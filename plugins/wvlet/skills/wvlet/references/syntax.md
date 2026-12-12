@@ -8,8 +8,8 @@ Keywords are lower case. Each operator reads the output of the line above it. Sn
 ```wvlet
 from orders                       -- a table in the current schema
 from sales.orders                 -- schema.table
-from 'data/orders.parquet'        -- a file (Parquet, CSV, JSON) read by DuckDB
-from 'logs/*.json'                -- a glob
+from 'data/orders.parquet'        -- a file: Parquet, CSV, TSV, or JSON
+from 'logs/*.parquet'             -- a glob of Parquet files
 from sql"select * from orders"    -- raw SQL as a relation
 from sql"select * from t" in td   -- raw SQL sent to connector td, unparsed
 ```

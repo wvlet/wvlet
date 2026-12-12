@@ -71,7 +71,7 @@ where ...        -- Apply filtering conditions
 where ...        -- [optional] Apply more filtering conditions
 add   ... as ... -- Add new columns
 group by ...     -- Group rows by the given columns
-agg ...          -- Add group aggregation expressions, e.g., _.count, amount.sum
+agg ...          -- Add group aggregation expressions, such as _.count and amount.sum
 where ...        -- Apply filtering conditions for groups (HAVING clause in SQL)
 exclude ...      -- Remove columns from the output
 shift ...        -- Shift the column position to the left
@@ -307,7 +307,7 @@ One of the major difference from traditional SQL is that wvlet uses single or do
 
 | Operator                                              | Description                                                                                                                                              |
 |:------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 'single quote'                                        | String literal for representing string values, file names, etc.                                                                                          |
+| 'single quote'                                        | String literal for string values and file names                                                                                                           |
 | "double quote"                                        | Same as single quote strings                                                                                                                             |
 | """triple quote string"""                             | Multi-line strings                                                                                                                                       |
 | \`(back quote)\`                                      | Column or table name, which requires quotations                                                                                                          |
@@ -324,10 +324,10 @@ One of the major difference from traditional SQL is that wvlet uses single or do
 | `1`, `2`, ...                                         | Refers to 1-origin column index for `order by` clause                                                                                                    |
 | `expr`::`type`                                        | Type cast the value to the target type. Equivalent to cast(`expr` as `type`) in SQL                                                                      |
 | '2025-01-01'::date                                    | Cast the string to a date value                                                                                                                          |
-| '1 year':duration, '30 days':duration                 | A duration (SQL's interval) value. Supports units: day, days, hour, hours, minute, minutes, second, seconds, month, months, year, years, etc. A date plus a duration is a timestamp on the wvlet engine and DuckDB; Trino gives a date and accepts only day, month, and year durations there        |
+| '1 year':duration, '30 days':duration                 | A duration (SQL's interval) value. Supports units: day, days, hour, hours, minute, minutes, second, seconds, month, months, year, and years. A date plus a duration is a timestamp on the Wvlet engine and DuckDB. Trino gives a date and accepts only day, month, and year durations there        |
 
 :::note Type Annotations vs Type Casting
-Single colon `:` is used for **type annotations** in declarations (e.g., `param: int`, `val name: string`), while double colon `::` is used for **runtime type casting** (e.g., `value::int`, `'2025-01-01'::date`).
+Single colon `:` is used for **type annotations** in declarations, such as `param: int` and `val name: string`, while double colon `::` is used for **runtime type casting**, such as `value::int` and `'2025-01-01'::date`.
 :::
 ### Variable Definition
 
@@ -395,8 +395,8 @@ The loop variable behaves like a `val` that is visible only inside the loop body
 in expressions, in `s"..."` strings, and in backquote-interpolated table names, including
 `save to` and `append to` targets.
 
-The values can come from an array, a `val` holding an array, an array computed by the database
-engine such as `range(1, 4)` (integers from 1 up to, but not including, 4), or a parenthesized
+The values can come from an array, a `val` holding an array, an array computed by a
+function such as `range(1, 4)` (integers from 1 up to, but not including, 4), or a parenthesized
 query. A computed array or a query is evaluated once before the loop starts. For a single-column
 query, the loop variable is bound to each value. For a query with several columns, it is bound to
 each row, and the body reads the columns as fields (`p.dt`):
@@ -481,9 +481,9 @@ To get NULL when an operand is NULL, test it first: `if x is null then null else
 | `expr` __in__ (`v1`, `v2`, ...)      | True if the expression value is in the given list                                |
 | `expr` __in__ \{ from ... \}         | True if the expression value is in the given list provided by a sub query        |
 | `expr` __not in__ (`v1`, `v2`, ...)  | True if the expression is not in the given list                                  |
-| `expr` __between__ `v1` __and__ `v2` | True if the expression value is between v1 and v2, i.e., v1 &le; (value) &le; v2 |
-| `expr` __like__ `pattern`            | True if the expression matches the given pattern, e.g., `'abc%'`                 |
-| `expr` __like__ `pattern` __escape__ `char` | Like with escape character for escaping wildcards, e.g., `'ab\_c' escape '\'`   |
+| `expr` __between__ `v1` __and__ `v2` | True if the expression value is between v1 and v2, that is, v1 &le; (value) &le; v2 |
+| `expr` __like__ `pattern`            | True if the expression matches the given pattern, such as `'abc%'`              |
+| `expr` __like__ `pattern` __escape__ `char` | Like with escape character for escaping wildcards, such as `'ab\_c' escape '\'`|
 | `expr` __not like__ `pattern`        | True if the expression does not match the given pattern                          |
 | `expr` __not like__ `pattern` __escape__ `char` | Not like with escape character for escaping wildcards                    |
 | __exists__ \{ from ... \}            | True if the subquery returns any rows                                            |
@@ -564,11 +564,10 @@ select arr[1] as first_element
 
 ### Map Expressions
 
-You can construct map values with
-`map {k1: v1, k2: v2, ...}` syntax. Unlike struct expressions, keys (k1, k2, ...) needs to be the same type values, and values (v1, v2, ...) also need to be the same type values:
+Write a map value as `map {k1: v1, k2: v2, ...}`. Unlike in a struct, all keys must have the same type, and all values must have the same type. Write string keys in double quotes:
 
 ```wvlet
-select map {'a': 1, 'b': 2} as m
+select map {"a": 1, "b": 2} as m
 ```
 
 ### Struct/Row Expressions
@@ -624,12 +623,12 @@ The lambda parameter takes the element type of the array, so `s` above is a stri
 - `xs.transform(x -> ...)`: apply the lambda to each element.
 - `xs.filter(x -> ...)`: keep the elements for which the lambda returns true.
 - `xs.reduce((acc, x) -> ...)`: fold the elements from the first one. An empty array is an error.
-- `xs.reduce(init, (acc, x) -> ...)`: fold the elements from an initial value, which an empty array returns. The accumulator takes the type of the initial value, e.g. `prices.reduce('', (acc, p) -> acc + p.to_string)`.
+- `xs.reduce(init, (acc, x) -> ...)`: fold the elements from an initial value, which an empty array returns. The accumulator takes the type of the initial value, as in `prices.reduce('', (acc, p) -> acc + p.to_string)`.
 - `xs.exists(x -> ...)`: true if the lambda is true for some element; false for an empty array.
 - `xs.forall(x -> ...)`: true if the lambda is true for every element; true for an empty array.
-- `xs.zip_with(ys, (x, y) -> ...)`: combine the elements at the same position, e.g. `prices.zip_with(quantities, (p, q) -> p * q)`. The shorter array is padded with NULL, and a NULL array gives NULL.
+- `xs.zip_with(ys, (x, y) -> ...)`: combine the elements at the same position, as in `prices.zip_with(quantities, (p, q) -> p * q)`. The shorter array is padded with NULL, and a NULL array gives NULL.
 
-Like SQL `or` and `and`, `exists` and `forall` return NULL when no element decides the answer and the lambda gives NULL for some element, e.g. `[1, null].exists(x -> x > 5)`.
+Like SQL `or` and `and`, `exists` and `forall` return NULL when no element decides the answer and the lambda gives NULL for some element, as in `[1, null].exists(x -> x > 5)`.
 
 To pass multiple arguments to the lambda function, wrap the parameters in parentheses:
 
@@ -662,64 +661,23 @@ select
 └──────────────┘
 ```
 
-These methods are available on DuckDB, Trino, and the wvlet engine. An engine's own functions also accept lambdas, e.g. DuckDB's `list_transform(xs, x -> x + 1)`.
+These methods run on the Wvlet engine, DuckDB, and Trino. An engine's own functions also accept lambdas, such as DuckDB's `list_transform(xs, x -> x + 1)`.
 
 ## Examples
 
 ### show tables
 
-To find a target table to query in the current database (schema), you can use the `show tables` query:
+List the tables of the current schema:
 
 ```wvlet
 show tables
 ```
 
-The output of `show tables` can be followed by the `where` clause to filter the table names:
+Add `in` to list the tables of another schema, and `where` to filter the table names. Every Wvlet engine session has the [sample data](../engines/wvlet-engine-sample-data.md) tables of TPC-H and TPC-DS:
 
 ```wvlet
-show tables
-where name like 'n%';
-
-┌────────┐
-│  name  │
-│ string │
-├────────┤
-│ nation │
-├────────┤
-│ 1 rows │
-└────────┘
-```
-
-### show schemas
-
-To find a target database (schema) to query in the current catalog, you can use the `show schemas` query:
-
-```wvlet
-show schemas;
-
-┌─────────┬────────────────────┐
-│ catalog │        name        │
-│ string  │       string       │
-├─────────┼────────────────────┤
-│ memory  │ information_schema │
-│ system  │ information_schema │
-│ temp    │ information_schema │
-│ memory  │ main               │
-│ system  │ main               │
-│ temp    │ main               │
-│ memory  │ pg_catalog         │
-│ system  │ pg_catalog         │
-│ temp    │ pg_catalog         │
-├─────────┴────────────────────┤
-│ 9 rows                       │
-└──────────────────────────────┘
-```
-
-These schema names can be used to specify the target schema in the `show tables` command:
-
-```wvlet
-show tables in main 
-where name like 'p%';
+show tables in tpch.tiny
+where name like 'p%'
 
 ┌──────────┐
 │   name   │
@@ -732,70 +690,97 @@ where name like 'p%';
 └──────────┘
 ```
 
-### show catalogs
+### show schemas
 
-List all available catalogs:
+List the schemas of a catalog:
 
 ```wvlet
-show catalogs;
+show schemas in tpch
+
+┌─────────┬────────┐
+│ catalog │  name  │
+│ string  │ string │
+├─────────┼────────┤
+│ tpch    │ tiny   │
+│ tpch    │ sf1    │
+│ tpch    │ sf10   │
+│ tpch    │ sf100  │
+│ tpch    │ sf1000 │
+├─────────┴────────┤
+│ 5 rows           │
+└──────────────────┘
+```
+
+Without `in`, `show schemas` lists the schemas of the current catalog.
+
+### show catalogs
+
+List the catalogs:
+
+```wvlet
+show catalogs
 
 ┌────────┐
 │  name  │
 │ string │
 ├────────┤
-│ memory │
-│ system │
-│ temp   │
+│ wvlet  │
+│ tpch   │
+│ tpcds  │
 ├────────┤
 │ 3 rows │
 └────────┘
 ```
 
+On a database connector, these commands list the database's tables, schemas, and catalogs.
+
 ### from
 
-Read rows from a given table:
+Read rows from a table:
 
 ```wvlet
 from nation
 ```
 
-In DuckDB backend, you can read data from local Parquet, CSV/TSV, JSON, or
-newline-delimited JSON (`.jsonl`, `.ndjson`) files. CSV and JSON files may be
-gzip (`.gz`) or zstd (`.zst`) compressed; the format is detected from the file extension:
+Read a file by its path. The extension sets the format:
+
+- Parquet: `.parquet`
+- CSV or TSV with a header row: `.csv`, `.tsv`, and gzip-compressed `.csv.gz`
+- JSON, either an array of records or one record per line: `.json`, `.jsonl`, `.ndjson`, and gzip-compressed `.json.gz` and `.jsonl.gz`
 
 ```wvlet
 from 'sample.parquet'
 from 'events.jsonl.gz'
-from 'users.csv.zst'
+from 'users.csv'
 ```
 
-Or from files on the Web:
+Read files on the web or on S3 the same way:
 
 ```wvlet
 from 'https://(path to your data)/sample.parquet'
+from 's3://my-bucket/events/*.parquet'
 ```
 
-Reading data from an URL will also work for S3 Presigned URLs.
+[Tables and Files](../engines/wvlet-engine-tables.md) covers folders, globs, Iceberg tables, and saving results. The [file format reference](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) lists every format.
 
-The column names and types of a file are inferred when the query is compiled. For Parquet and
-CSV files, DuckDB reads only the metadata it needs. For a JSON file containing an array of
-records, or a JSON Lines file, the schema is inferred from the first 20,480 records (the same
-sample size DuckDB uses), so a field that first appears after that point will not be part of the
-inferred schema.
-Inferred schemas are cached while the file is unchanged, so repeated compiles of the same query
-do not re-read the file.
+Wvlet reads a file's column names and types when it compiles the query. It reads the footer of a Parquet file, scans the values of a CSV file, and reads the first 20,480 records of a JSON file. A JSON field that first appears after those records is not in the schema. Wvlet keeps the schema until the file changes, so compiling the query again doesn't read the file again.
+
+:::note
+With the [DuckDB connector](../engines/duckdb.md), DuckDB reads the file, so DuckDB's formats and URLs apply. For example, it also reads zstd-compressed files such as `users.csv.zst`, and URLs with a query string, such as S3 presigned URLs. The Wvlet engine doesn't read those yet.
+:::
 
 #### Raw SQL statements
 
-In case you need to use a raw SQL statement, you can use the `sql` string interpolation:
+To use a SQL statement inside a query, write it with the `sql` string interpolation:
 
 ```wvlet
 from sql"select * from nation"
 ```
 
+On the Wvlet engine, Wvlet parses the SQL and runs it, with DuckDB's function names. On a database connector, Wvlet sends the SQL to the database.
+
 :::warning
-Although raw SQL statements are convenient, Wvlet needs to issue a real query to the target DBMS to inspect the data types of the query result,
-which might slowdown the query or cause errors in the subsequent relational operators.
+On a database connector, Wvlet runs an extra query on the database to learn the column types of the SQL result. This query adds time, and it can make the operators that follow the SQL fail.
 :::
 
 ### where
@@ -913,7 +898,7 @@ select n_name as nation_name, region = n_regionkey
 Unlike SQL, Wvlet has no implicit aliases: `select n_name nation_name` is a compile error that suggests `as`, because an identifier after a column list applies a partial query (`def name = where ...`) and a missing comma would otherwise silently rename a column. The same applies to `add` and `agg`.
 
 As in SQL, arbitrary expressions can be used in select statements. Note that, however, in Wvlet, you usually don't need to use select statement
-as the other column-at-a-time operators, like `add`, `exclude`, `shift`, etc. can be used for manipulating column values.
+as the other column-at-a-time operators, such as `add`, `exclude`, and `shift`, can be used for manipulating column values.
 
 ### rename
 
@@ -949,7 +934,7 @@ from nation
 shift to right n_comment
 ```
 
-`rename`, `exclude`, and `shift` need the input columns. When the compiler doesn't know them, e.g., `wvlet compile` for a table with no catalog schema, they compile to star modifiers such as `select * exclude (n_comment)` and `select * rename (n_name as nation_name)` on DuckDB and Snowflake (BigQuery has `* except` but no rename). Other SQL engines, such as Trino and Hive, report an error naming the operator and the table; give the table a schema or select the columns explicitly.
+`rename`, `exclude`, and `shift` need the input columns. When the compiler doesn't know them, as with `wvlet compile` for a table with no catalog schema, they compile to star modifiers such as `select * exclude (n_comment)` and `select * rename (n_name as nation_name)` on DuckDB and Snowflake (BigQuery has `* except` but no rename). Other SQL engines, such as Trino and Hive, report an error naming the operator and the table; give the table a schema or select the columns explicitly.
 
 
 ### group by
@@ -983,7 +968,7 @@ group by id, category;
 ```
 
 :::note
-In SQL, you need to specify aggregation operators like `count`, `sum`, `avg`, etc. to generate output from `GROUP BY`.
+In SQL, you need to specify aggregation operators such as `count`, `sum`, and `avg` to generate output from `GROUP BY`.
 In Wvlet, the default aggregation operator `arbitrary (any)` is used, which returns an arbitrary value from each group.
 :::
 
@@ -1015,7 +1000,7 @@ select id, category;
 ```
 
 :::tip
-While you can also reference grouping keys using `_1`, `_2`, etc. in the order they appear in the `group by` clause, it's recommended to use column names for better readability and maintainability.
+While you can also reference grouping keys using `_1`, `_2`, and so on, in the order they appear in the `group by` clause, it's recommended to use column names for better readability and maintainability.
 :::
 
 ### agg
@@ -1220,7 +1205,7 @@ order by month, total_revenue desc;
 ```
 
 :::tip
-The `_` underscore in aggregations represents the group of rows, as in `_.count`. To aggregate a column, call the function on the column itself: `amount.sum`, `amount.avg`, `amount.max`, `amount.min`, `product.count_distinct`, `product.to_array`, `product.max_by(amount)`, `product.min_by(amount)`, etc. SQL aggregate functions such as `count(distinct product)` also work.
+The `_` underscore in aggregations represents the group of rows, as in `_.count`. To aggregate a column, call the function on the column itself: `amount.sum`, `amount.avg`, `amount.max`, `amount.min`, `product.count_distinct`, `product.to_array`, `product.max_by(amount)`, and `product.min_by(amount)`. SQL aggregate functions such as `count(distinct product)` also work.
 :::
 
 :::note
@@ -1809,17 +1794,16 @@ agg _.count;
 
 ### unpivot
 
-The `unpivot` operator transforms multiple columns into rows. This is useful when you need to transform wide table into a long table. Currently, unpivot is available only in DuckDB backend.
+The `unpivot` operator turns columns into rows, which changes a wide table into a long one. `unpivot sales for month in (jan, feb, ...)` gives one row for each input row and listed column. `month` holds the column name and `sales` its value. Without a value column name (`unpivot for month in (...)`), the value column is `value`:
 
-Example:
 ```wvlet
-val sales(id, dept, jan, feb, mar, apr, may, jun) = [
+val monthly(id, dept, jan, feb, mar, apr, may, jun) = [
   [1, 'electronics', 1, 2, 3, 4, 5, 6],
   [2, 'clothes', 10, 20, 30, 40, 50, 60],
   [3, 'cars', 100, 200, 300, 400, 500, 600]
 ]
 
-from sales
+from monthly
 unpivot
   sales for month in (jan, feb, mar, apr, may, jun)
 
@@ -1828,28 +1812,29 @@ unpivot
 │ int │   string    │ string │  int  │
 ├─────┼─────────────┼────────┼───────┤
 │   1 │ electronics │ jan    │     1 │
-│   1 │ electronics │ feb    │     2 │
-│   1 │ electronics │ mar    │     3 │
-│   1 │ electronics │ apr    │     4 │
-│   1 │ electronics │ may    │     5 │
-│   1 │ electronics │ jun    │     6 │
 │   2 │ clothes     │ jan    │    10 │
-│   2 │ clothes     │ feb    │    20 │
-│   2 │ clothes     │ mar    │    30 │
-│   2 │ clothes     │ apr    │    40 │
-│   2 │ clothes     │ may    │    50 │
-│   2 │ clothes     │ jun    │    60 │
 │   3 │ cars        │ jan    │   100 │
+│   1 │ electronics │ feb    │     2 │
+│   2 │ clothes     │ feb    │    20 │
 │   3 │ cars        │ feb    │   200 │
+│   1 │ electronics │ mar    │     3 │
+│   2 │ clothes     │ mar    │    30 │
 │   3 │ cars        │ mar    │   300 │
+│   1 │ electronics │ apr    │     4 │
+│   2 │ clothes     │ apr    │    40 │
 │   3 │ cars        │ apr    │   400 │
+│   1 │ electronics │ may    │     5 │
+│   2 │ clothes     │ may    │    50 │
 │   3 │ cars        │ may    │   500 │
+│   1 │ electronics │ jun    │     6 │
+│   2 │ clothes     │ jun    │    60 │
 │   3 │ cars        │ jun    │   600 │
 ├─────┴─────────────┴────────┴───────┤
 │ 18 rows                            │
 └────────────────────────────────────┘
-
 ```
+
+The rows come in no fixed order. Add `order by` when the order matters. `unpivot` runs on the Wvlet engine and DuckDB. The SQL that Wvlet generates for it uses DuckDB's `UNPIVOT` syntax, which Trino and Snowflake reject.
 
 ### sample
 
@@ -1918,22 +1903,17 @@ sample bernoulli (10%)
 ```
 
 :::tip
-Reservoir sampling of a number of rows returns exactly that many rows (if available). A percentage returns approximately that share of the rows with `system` and `bernoulli`, and on the wvlet engine with every method.
+Reservoir sampling of a number of rows returns exactly that many rows (if available). A percentage returns approximately that share of the rows with `system` and `bernoulli`, and on the Wvlet engine with every method.
 :::
 
-Trino's `TABLESAMPLE` has only `bernoulli` and `system`, and takes only a percentage. In the SQL generated for Trino:
-
-- a sample of a number of rows, with any method, becomes `order by random() limit n`, which reads the whole input.
-- a `reservoir` percentage, the default for `sample 10%`, becomes `tablesample bernoulli`.
-
-In the wvlet engine, a sample of a number of rows:
+On the Wvlet engine, a sample of a number of rows:
 
 - draws the rows uniformly from the whole input, for every sampling method. Use `limit` for the first rows.
 - keeps them in input order.
 - uses a fixed seed: a rerun returns the same rows as long as the input's rows come in the same order. The order of a parallel aggregation's groups can change between runs, and other file layouts, platforms, or wvlet versions may give other rows.
 - reads its whole input, except that over an unfiltered Parquet table it reads only the row groups holding sampled rows.
 
-In the wvlet engine, a sample of a percentage:
+On the Wvlet engine, a sample of a percentage:
 
 - keeps each row independently with that probability, for every sampling method, so the count is approximate. A percentage outside 0 to 100 is an error.
 - keeps the rows in input order, and draws separately for each `sample` in a query, except that samples at the same text position of two model files draw alike.
@@ -1941,9 +1921,14 @@ In the wvlet engine, a sample of a percentage:
 - gives every reader of a model in a query the same rows under the same condition. It may not hold over an aggregation, a union, or a join that spills to disk; use a `with` definition there, which is computed once when it is read several times.
 - reads its whole input.
 
+Trino's `TABLESAMPLE` has only `bernoulli` and `system`, and takes only a percentage. In the SQL generated for Trino:
+
+- a sample of a number of rows, with any method, becomes `order by random() limit n`, which reads the whole input.
+- a `reservoir` percentage, the default for `sample 10%`, becomes `tablesample bernoulli`.
+
 #### Rendezvous sampling
 
-`sample rendezvous (p%) by key, ...` keeps a row when the hash of its keys falls under the rate `p%`. The sample depends only on the key values, so every relation sampled by the same keys, rate, and seed keeps the same key values, and all rows of a key are kept or dropped together. Use it to sample by a privacy unit (e.g., a user id) for differentially private queries, or to sample both sides of a join consistently:
+`sample rendezvous (p%) by key, ...` keeps a row when the hash of its keys falls under the rate `p%`. The sample depends only on the key values, so every relation sampled by the same keys, rate, and seed keeps the same key values, and all rows of a key are kept or dropped together. Use it to sample by a privacy unit, such as a user id, for differentially private queries, or to sample both sides of a join consistently:
 
 ```wvlet
 -- Orders and users sampled by the user id still join: each sampled order finds its user
@@ -1959,6 +1944,10 @@ from page_views
 sample rendezvous (1%, seed = 42) by user_id, session_id
 ```
 
+- Rows with a null key are never sampled.
+- The Wvlet engine and DuckDB both use DuckDB's `hash(seed, keys...)`, so they keep the same rows. Trino uses `xxhash64` over the keys' text, so its sample differs. Other databases don't support rendezvous sampling yet.
+- The hash is not cryptographic: for differential privacy, choose a random seed per release and keep it secret, since an adversary who knows the seed knows which keys are sampled.
+
 #### At most k rows per key
 
 `sample rendezvous (k) by key, ...` keeps at most `k` rows of each key value: the `k` rows whose seeded hash of all their columns is the smallest. Differentially private aggregations use it to bound user contribution: after grouping by the privacy unit and the group keys, it keeps at most `k` groups per user, so one user changes at most `k` groups of the result:
@@ -1973,11 +1962,7 @@ group by browser_agent
 agg uid.count_distinct as users
 ```
 
-The choice depends only on the row values and the seed, so running the query again keeps the same rows. This form runs only in the wvlet engine.
-
-- Rows with a null key are never sampled.
-- The wvlet engine and DuckDB both use DuckDB's `hash(seed, keys...)`, so they keep the same rows; Trino uses `xxhash64` over the keys' text, so its sample differs. Other databases don't support it yet.
-- The hash is not cryptographic: for differential privacy, choose a random seed per release and keep it secret, since an adversary who knows the seed knows which keys are sampled.
+The choice depends only on the row values and the seed, so running the query again keeps the same rows. Rows with a null key are never kept. This form runs only on the Wvlet engine.
 
 ### with
 

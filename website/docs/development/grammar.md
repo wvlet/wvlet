@@ -1,204 +1,421 @@
+# Language grammar
 
-# Language Grammar
+This page describes the grammar of the Wvlet query language in an ANTLR-style notation, for contributors working on the parser.
 
-This document describes the grammar of Wvlet language. 
+The grammar follows the parser as of the current release. The parser, [`WvletParser.scala`](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/WvletParser.scala), is the source of truth: where this page and the parser disagree, the parser is right.
 
-:::warning
-As of September 2024, Wvlet is still under active development. The language syntax and grammar structure may change, so use this grammar just as a reference.
-:::
+Words in quotes that are not keywords in `WvletToken.scala`, such as `table`, `reshape`, `transaction`, `until`, `at`, `version`, `cast`, and `seed`, are soft keywords: the parser matches them only in the positions shown here, and they remain plain identifiers elsewhere.
 
+## Lexical elements
 
 ```antlr4
-packageDef: 'package' qualifiedId statement*
-
-qualifiedId: identifier ('.' identifier)*
+qualifiedId: identifier ('.' identifier)* ('.' '*')?
 
 identifier  : IDENTIFIER
             | BACKQUOTED_IDENTIFIER
+            | backquoteInterpolation  # s`...${expr}...`
+            | DOUBLE_QUOTED_STRING     # "name"
+            | INTEGER_VALUE            # digit identifier, e.g. _.1
+            | '_'
             | '*'
-            | reserved  # Necessary to use reserved words as identifiers
-IDENTIFIER  : (LETTER | '_') (LETTER | DIGIT | '_')*
+            | keyword                  # keywords can be used as identifiers where an identifier is expected
+IDENTIFIER  : (LETTER | '_' | '$') (LETTER | DIGIT | '_')*
 BACKQUOTED_IDENTIFIER: '`' (~'`' | '``')+ '`'
-// All reserved keywords (TokenType.Keyword)
-reserved   : 'from' | 'select' | 'agg' | 'where' | 'group' | 'by' | ...
+// All keywords (TokenType.Keyword in WvletToken.scala). Non-reserved keywords
+// (count, concat, flow, stage, route, fork, merge, depends, wait, activate, activity,
+// each, end, call) can also start an expression
+keyword    : 'from' | 'select' | 'agg' | 'where' | 'group' | 'by' | ...
 
+stringLiteral   : SINGLE_QUOTED_STRING | DOUBLE_QUOTED_STRING | TRIPLE_QUOTED_STRING
 
-statements: statement+
+strInterpolation: IDENTIFIER '"' stringPart* '"'          # e.g. sql"...", json"..."
+                | IDENTIFIER '"""' stringPart* '"""'      # triple quotes string
+backquoteInterpolation: 's' '`' stringPart* '`'
+stringPart      : STRING_PART | '${' expression '}'
+
+lineComment: '--' ~[\r\n]*
+docComment : '---' .*? '---'
+```
+
+## Statements
+
+```antlr4
+program   : packageDef | statements
+packageDef: 'package' qualifiedId statements
+
+statements: (statement | ';')*
 statement : importStatement
-          | modelDef
-          | query ';'?
+          | importDatabase
+          | query
           | typeDef
-          | funDef
-          | showCommand queryOp*
-          | executeCommand expression
+          | tableDef
+          | traitDef
+          | extendDef
+          | modelDef
+          | defStatement
+          | valDef
+          | flowDef
+          | runFlowStatement
+          | callToolStatement
+          | forLoop
+          | transactionBlock
+          | showCommand
+          | executeCommand
+          | 'describe' relationPrimary
+          | 'explain' (query | strInterpolation)   # sql"..." for raw SQL
+          | useStatement
+          | createStatement
+          | dropStatement
+          | renameStatement
+          | reshapeStatement
+          | restoreStatement
+          | 'truncate' qualifiedId
+          | saveBlockStatement
 
 importStatement: 'import' importRef
 importRef      : qualifiedId ('.' '*')?
                | qualifiedId 'as' identifier
 
-modelDef   : 'model' identifier modelParams? (':' qualifiedId)? '=' '{' modelBody
-modelBody  : query '}'
-modelParams: '(' modelParam (',' modelParam)* ')'
-modelParam : identifier ':' identifier ('=' expression)?
+// The alias defaults to the last path segment without a database file extension
+importDatabase : 'import' 'database'? stringLiteral ('as' identifier)? saveOptions?
 
+useStatement: 'use' stringLiteral ('as' identifier)? saveOptions?   # same as import database
+            | 'use' 'schema'? qualifiedId
+            | 'use' 'connector' qualifiedId
+            | 'use' 'database' identifier
+            | 'use' 'device' identifier
+            | 'use' 'branch' identifier
+
+createStatement: 'create' 'schema' qualifiedId ('in' stringLiteral)? ifNotExists? saveOptions?
+               | 'create' 'database' stringLiteral ('as' identifier)? ifNotExists? saveOptions?
+               | 'create' 'table' qualifiedId ifNotExists?
+               | 'create' 'or' 'replace' 'table' qualifiedId
+               | 'create' 'table' qualifiedId 'clone' qualifiedId tablePin?
+               | 'create' 'snapshot' identifier
+               | 'create' 'branch' identifier ('at' 'version' INTEGER_VALUE)?
+
+dropStatement: 'drop' 'schema' qualifiedId ifExists? saveOptions?   # with cascade: true
+             | 'drop' 'table' qualifiedId ifExists?
+             | 'drop' 'view' qualifiedId ifExists?
+             | 'drop' 'branch' identifier
+
+ifNotExists: 'if' 'not' 'exists'
+ifExists   : 'if' 'exists'
+
+renameStatement: 'rename' ('table' | 'schema') qualifiedId 'to' qualifiedId
+
+reshapeStatement: 'reshape' qualifiedId '{' reshapeOp* '}'
+reshapeOp       : 'add' identifier ':' dataType
+                | 'rename' identifier 'as' identifier
+                | 'exclude' identifier
+                | 'cast' identifier 'as' dataType
+                | 'set' identifier 'not' 'null'
+                | 'set' identifier '=' expression
+                | 'drop' identifier 'not' 'null'
+                | 'drop' identifier 'default'
+
+restoreStatement: 'restore' 'table' qualifiedId tablePin? ('as' qualifiedId)?
+
+// Block forms of the save and append operators
+saveBlockStatement: 'save' 'to' updateTarget ifNotExists? saveOptions? '{' queryBody '}'
+                  | 'save' 'as' 'view' qualifiedId '{' queryBody '}'
+                  | 'append' 'to' updateTarget appendColumns? appendKeys? '{' queryBody '}'
+
+// The loop runs over an array value or the first column of a query result.
+// The 'until' expression is a sub-query, e.g. (from ...)
+forLoop: 'for' identifier 'in' expression ('until' expression)? '{' statements '}'
+
+// Transaction blocks don't nest
+transactionBlock: 'transaction' '{' statements '}'
+
+showCommand: 'show' ('models' | 'tables' | 'schemas' | 'databases' | 'columns') ('in' qualifiedId)? queryBlock*
+           | 'show' 'versions' 'in' qualifiedId queryBlock*
+           | 'show' showType queryBlock*
+           | 'show' 'createView' primaryExpression queryBlock*
+           | 'show' 'query' primaryExpression
+// The remaining ShowType names
+showType   : 'catalogs' | 'functions' | 'createTable' | 'createSchema' | 'createMaterializedView'
+           | 'createFunction' | 'grants' | 'stats' | 'branches' | 'currentRoles' | 'roleGrants'
+           | 'session'
+
+executeCommand: 'execute' expression
+```
+
+## Definitions
+
+```antlr4
+modelDef   : 'model' identifier modelParams? (':' identifier)? typeExtends? ('in' identifier)? configBlock?
+             '=' '{' modelBody
+modelBody  : query '}'
+modelParams: '(' defParam (',' defParam)* ')'
+
+typeDef    : 'type' identifier typeParams? context? typeExtends? ('=' '{' typeElem* '}')?
+typeParams : '[' typeParam (',' typeParam)* ']'
+typeParam  : INTEGER_VALUE                     # e.g. decimal[15, 2]
+           | identifier ('of' identifier)?
+typeExtends: 'extends' identifier (',' identifier)*
+typeElem   : funDef | fieldDef
+
+// A stored relation's shape, read by `create table`
+tableDef   : 'table' identifier context? typeExtends? '=' '{' typeElem* '}'
+           | 'table' identifier context? 'like' identifier
+// A trait has def members only, and its context names a dialect
+traitDef   : 'trait' identifier typeParams? context? typeExtends? ('=' '{' funDef* '}')?
+extendDef  : 'extend' qualifiedId 'as' identifier '[' dataType ']' '=' '{' funDef* '}'
+
+// Field constraints must be on the same line as the field
+fieldDef        : identifier ':' identifier typeParams? fieldConstraint*
+fieldConstraint : '=' expression
+                | 'not' 'null'
+                | 'primary' 'key'
+                | 'unique'
+
+// A context is a dialect name (in duckdb) or a table location (in catalog.schema)
+context    : 'in' contextItem (',' contextItem)*
+contextItem: identifier ('.' identifier)?
+
+funDef     : 'def' funName defParams? context? (':' dataType)? ('=' funBody)?
+funBody    : 'native' | expression
+funName    : identifier | symbol
+symbol     : '+' | '-' | '*' | '/' | '%' | '&' | '=' | '!=' | '<' | '<=' | '>' | '>='
+defParams  : '(' (defParam (',' defParam)*)? ')'
+defParam   : identifier ':' identifier '*'? ('=' expression)?   # '*' for variable-length arguments
+
+// A top-level def whose body starts with a query operator
+// (where, select, group, order, limit, agg, add, exclude, shift, rename, pivot, unpivot, test)
+// defines a partial query, applied with `| name` or `| name(args)`
+defStatement: funDef
+            | 'def' funName defParams? '=' queryBlock+
+
+valDef     : 'val' identifier (':' identifier)? '=' expression
+           | 'val' identifier '(' namedType (',' namedType)* ')' '=' expression   # table value, e.g. val t(id, name) = [...]
+```
+
+## Flows
+
+```antlr4
+flowDef      : 'flow' identifier flowCondition? defParams? configBlock? '=' '{' (stageDef ';'*)* '}'
+flowCondition: 'depends' 'on' identifier
+             | 'if' identifier '.' ('failed' | 'done')
+
+stageDef     : 'stage' identifier ('if' stageTrigger)? configBlock? ('in' identifier)? '=' stageInput
+               ('depends' 'on' identifier (',' identifier)*)?
+stageInput   : querySingle update?              # starts with 'from'; update is save to or append to
+             | 'merge' identifier (',' identifier)* ('on' expression)? queryBlock*
+             | relation
+             | /* empty, when followed by 'depends' */
+stageTrigger : stageTrigger 'or' stageTrigger
+             | stageTrigger 'and' stageTrigger
+             | '(' stageTrigger ')'
+             | identifier '.' ('failed' | 'done')
+
+configBlock  : 'with' '{' (configItem (';' | ',')*)* '}'
+configItem   : identifier ':' configValue
+configValue  : 'activate' '(' expression (',' activateParam)* ')'
+             | INTEGER_VALUE durationUnit          # duration, e.g. 5m
+             | expression
+durationUnit : 'ms' | 's' | 'm' | 'h' | 'd'
+
+runFlowStatement : 'run' 'flow' identifier ('(' functionArg (',' functionArg)* ')')? queryBlock*
+callToolStatement: 'call' (identifier '.')? identifier '(' (activateParam (',' activateParam)*)? ')' queryBlock*
+
+activateParam: identifier ':' expression
+             | identifier '=' expression
+             | expression
+```
+
+## Queries
+
+```antlr4
 // top-level query
 query      : queryBody update?
 queryBody  : querySingle queryBlock*
 // A rule for sub queries
-querySingle: 'from' relation (',' relation)* ','? queryBlock*
-           | 'select' selectItems queryBlock*
+querySingle: 'from' relation (',' relation)* queryBlock*
+           | selectExpr queryBlock*
            // For braced query, do not continue queryBlock for disambiguation
-           | '{' queryBody '}' ('as' identifier)?
-           | 'with' tableAlias 'as' '{' queryBody '}'
+           | '{' queryBody '}'
+           | withQuery
 
-tableAlias: identifier '(' columnAlias (',' columnAlias)* ')'
-columnAlias: identifier (':' identifier)? // column alias (: type)
+withQuery : ('with' withAlias 'as' ('{' queryBody '}' | arrayValue))+ queryBody
+withAlias : identifier ('(' namedType (',' namedType)* ')')?
 
-// relation that can be used after 'from', 'join', 'concat' (set operation), etc.:
-relation       : relationPrimary ('as' tableAlias)?
-relationPrimary: qualifiedId ('(' functionArg (',' functionArg)* ')')?
-               | querySingle
-               | str               // file scan
-               | strInterpolation  // embedded raw SQL
+tableAlias: identifier ('(' namedType (',' namedType)* ')')?
+namedType : identifier (':' dataType)?   // column alias (: type)
+
+// relation that can be used after 'from', 'join', 'intersect', 'except', etc.
+relation       : relationPrimary ('in' identifier)? ('as' tableAlias)?   # 'in <connector>' only after sql"..."
+relationPrimary: qualifiedId '(' (functionArg (',' functionArg)*)? ')'    # table function
+               | qualifiedId tablePin?                                    # table reference
+               | querySingle                                                # starting with 'from', 'select', or '{'
+               | stringLiteral                                            # file scan
+               | strInterpolation                                         # sql"..." raw SQL, json"..." raw JSON
+               | backquoteInterpolation                                   # table name
                | arrayValue
-arrayValue     : '[' arrayValue (',' arrayValue)* ','? ']'
+arrayValue     : '[' (array (',' array)* ','?)? ']'
 
+tablePin: 'at' 'version' INTEGER_VALUE
+        | 'at' 'snapshot' identifier
+        | 'at' 'branch' identifier
 
+update       : 'save' 'to' updateTarget ifNotExists? saveOptions?
+             | 'save' 'as' 'view' qualifiedId
+             | 'append' 'to' updateTarget appendColumns? appendKeys?
+             | 'delete'
+             | 'update' assignment (',' assignment)*
+updateTarget : qualifiedId | stringLiteral
+appendColumns: '(' (identifier (',' identifier)*)? ')'
+appendKeys   : 'on' identifier (',' identifier)*
+assignment   : identifier '=' expression
+saveOptions  : 'with' saveOption (',' saveOption)* ','?
+saveOption   : identifier ':' expression
+```
 
+`delete` and `update` require the query to be a single table or file reference followed only by filtering operators.
+
+## Relational operators
+
+```antlr4
 queryBlock: '|' queryBlock  // pipe operator for explicit split
-          |  joinExpr
-          | 'group' 'by' groupByItemList
+          | joinExpr
           | 'where' booleanExpression
-          | 'select' 'distinct'? selectItems
+          | selectExpr
+          | 'group' 'by' groupByItemList
           | 'agg' selectItems
+          | 'count'
           | 'pivot' 'on' pivotItem (',' pivotItem)* ','?
                ('group' 'by' groupByItemList)?
-               ('agg' selectItems)?
-          | 'unpivot' unpivotItem (',' unpivotItem)* ','?
-          | 'limit' INTEGER_VALUE
-          | 'offset' INTEGER_VALUE
-          | 'order' 'by' sortItem (',' sortItem)* ','?)?
-          | 'add' selectItems
-          | 'exclude' identifier ((',' identifier)* ','?)?
-          | 'shift' identifier (',' identifier)* ','?
+          | 'unpivot' unpivotItem
+          | 'limit' expression
+          | 'order' 'by' sortItem (',' sortItem)*
+          | 'add' ('to' ('left' | 'right'))? selectItems
+          | 'exclude' identifier (',' identifier)* ','?
+          | 'rename' identifier 'as' identifier (',' identifier 'as' identifier)*
+          | 'shift' ('to' ('left' | 'right'))? identifier (',' identifier)* ','?
+          | 'cast' 'as' qualifiedId
           | 'test' testExpr
-          | 'show' identifier
           | 'sample' sampleExpr
-          | 'concat' relation
-          | ('intersect' | 'except') 'all'? relation
+          | 'concat' ('{' queryBody '}' | queryBody)
+          | ('intersect' | 'except') 'all'? 'from'? relation
           | 'dedup'
           | 'describe'
-          | 'debug' '{' (queryBlock | update)+ '}'
-          | 'explain' (query | rawSql)
+          | 'debug' '{' (queryBlock | update)* '}'
+          | flowOp
+          | identifier ('(' (functionArg (',' functionArg)*)? ')')?   # partial query application
 
-update       : 'save' 'as' updateTarget saveOptions?
-             | 'append' 'to' updateTarget
-             | 'delete'
-updateTarget : qualifiedId | stringLiteral 
-saveOptions: 'with' updateOption (',' saveOption)* ','?
-saveOption : identifier ':' expression
+selectExpr: 'select' 'distinct'? selectItems
+          | 'select' 'as' identifier
 
-joinExpr    : 'asof'? joinType? 'join' relation joinCriteria
-            | 'cross' 'join' relation
+joinExpr    : 'asof'? joinType? 'join' relation joinCriteria?
+            | 'asof'? 'cross' 'join' relation
 joinType    : 'inner' | 'left' | 'right' | 'full'
 joinCriteria: 'on' booleanExpression
             // using equi join keys
             | 'on' identifier (',' identifier)*
 
 groupByItemList: groupByItem (',' groupByItem)* ','?
-groupByItem    : expression ('as' identifier (':' identifier)?)?
+groupByItem    : selectItem
 
 selectItems: selectItem (',' selectItem)* ','?
-selectItem : (identifier '=')? expression
+selectItem : identifier '=' expression
            | expression ('as' identifier)?
 
-window     : 'over' '(' windowSpec ')'
-windowSpec : ('partition' 'by' expression (',' expression)*)?
-             ('order' 'by' sortItem (',' sortItem)*)?
-             frameSpec?
-frameSpec  | ('rows' | 'range') frame
-frame      : '[' frameBound? ':' frameBound? ']'
-frameBound : INTEGER_VALUE | INTEGER_VALUE 'days' 
-
-testExpr: booleanExpression
-
-showCommand: 'show' identifier ('in' qualifiedId)?
-
-executeCommand: 'execute' expression
+testExpr: expression
 
 sampleExpr: sampleSize
-          | ('reservoir' | 'system') '(' sampleSize ')'
-
-sampleSize:  ((integerLiteral 'rows'?) | (floatLiteral '%'))
+          | samplingMethod '(' sampleSize ')'
+          | 'rendezvous' '(' sampleSize (',' 'seed' '=' '-'? INTEGER_VALUE)? ')' 'by' expression (',' expression)*
+samplingMethod: 'reservoir' | 'system' | 'bernoulli'
+sampleSize: INTEGER_VALUE '%'?    # row count or percentage
+          | DECIMAL_VALUE '%'
 
 sortItem: expression ('asc' | 'desc')? ('nulls' ('first' | 'last'))?
 
-pivotItem: identifier ('in' '(' (valueExpression (',' valueExpression)*) ')')?
+pivotItem: identifier ('in' '(' literal (',' literal)* ')')?
 
-unpivotItem: identifier 'for' identifier 'in' '(' identifier (',' identifier)*')' ('with' 'nulls')?
+unpivotItem: identifier? 'for' identifier 'in' '(' identifier (',' identifier)* ')'
 
-typeDef    : 'type' identifier typeParams? context? typeExtends? '=' '{' typeElem* '}'
-typeParams : '[' typeParam (',' typeParam)* ']'
-typeParam  : identifier ('of' identifier)?
-typeExtends: 'extends' qualifiedId (',' qualifiedId)*
-typeElem   : valDef | funDef
+flowOp: 'route' ('by' expression)? '{' (routeCase ';'*)* '}'
+      | 'fork' '{' (stageDef ';'*)* '}'
+      | 'wait' '(' expression ')'
+      | 'wait' 'until' expression
+      | 'activate' '(' expression (',' activateParam)* ')'
+      | 'activity' expression
+      | 'for' 'each' expression 'activity' expression
+      | 'end' '(' ')'
+      | '->' identifier    # jump to a flow
+routeCase: 'case' expression '->' identifier   # with 'by', an integer case is a percentage
+         | 'else' '->' identifier
+```
 
-valDef     : identifier ':' identifier typeParams? ('=' expression)?
-funDef:    : 'def' funName defParams? (':' identifier '*'?)? ('=' expression)?
-funName    : identifier | symbol
-symbol     : '+' | '-' | '*' | '/' | '%' | '&' | '|' | '=' | '==' | '!=' | '<' | '<=' | '>' | '>=' | '&&' | '||'
-defParams  : '(' defParam (',' defParam)* ')'
-defParam   : identifier ':' identifier ('=' expression)?
+## Expressions
 
-context    : '(' 'in' contextItem (',' contextItem)* ')'
-contextItem: identifier (':' identifier)?
-
-strInterpolation: identifier
-                | '"' stringPart* '"'
-                | '"""' stringPart* '"""'  # triple quotes string
-stringPart      : stringLiteral | '${' expression '}'
-
-
+```antlr4
+// Precedence from low to high: or, and, not, comparison, +/-, * / %, unary +/-
 expression        : booleanExpression
-booleanExpression : ('!' | 'not') booleanExpression
+booleanExpression : booleanExpression 'or' booleanExpression
+                  | booleanExpression 'and' booleanExpression
+                  | ('!' | 'not') valueExpression
                   | valueExpression
-                  | booleanExpression ('and' | 'or') booleanExpression
-valueExpression   : ('-' | '+') valueExpression  
+valueExpression   : ('-' | '+') valueExpression
                   | primaryExpression
                   | valueExpression arithmeticOperator valueExpression
                   | valueExpression comparisonOperator valueExpression
+                  | valueExpression 'not'? 'in' '(' valueExpression (',' valueExpression)* ')'
+                  | valueExpression 'not'? 'like' valueExpression ('escape' valueExpression)?
                   | valueExpression 'between' valueExpression 'and' valueExpression
+                  | valueExpression 'should' 'not'? ('be' 'exactly'? | 'contain') booleanExpression   # test assertion
 
 arithmeticOperator: '+' | '-' | '*' | '/' | '%'
-comparisonOperator: '=' | '==' | 'is' | '!=' | 'is' 'not' | '<' | '<=' | '>' | '>=' | 'like' | 'contains' 
+comparisonOperator: '=' | '==' | '!=' | 'is' | 'is' 'not' | '<' | '<=' | '>' | '>='
 
 // Expression that can be chained with '.' operator
 primaryExpression : 'this'
                   | '_'
                   | literal
-                  | primaryExpression '::' identifier # double-colon type cast
-                  | query
                   | 'case' expression? whenExpr+ elseExpr?                        # case-when
-                  | '{' querySingle '}'                                           # subquery
+                  | 'if' booleanExpression 'then' expression 'else' expression    # if-then-else
+                  | 'exists' '{' queryBody '}'
+                  | 'from' relation queryBlock*                                   # subquery
+                  | '{' queryBody '}'                                             # subquery, starting with 'from'
                   | '(' expression ')'                                            # parenthesized expression
-                  | '[' expression (',' expression)* ']'                          # array
-                  | '{' rowElem (',' rowElem)* '}'                                # struct, row
-                  | 'map' {' rowElem (',' rowElem)* '}'                           # map value
-                  | 'if' booleanExpresssion 'then' expression 'else' expression   # if-then-else
-                  | qualifiedId
-                  | primaryExpression '.' primaryExpression
-                  | primaryExpression '(' functionArg? (',' functionArg)* ')' window? # function call
-                  | primaryExpression '[' expression ']'                              # array access
-                  | primaryExpression identifier expression                           # function infix
+                  | '(' expression (',' expression)+ ')'                          # row
+                  | array
+                  | '{' (structField (',' structField)*)? '}'                     # struct
+                  | '{' array (',' array)* ','? '}'                               # rows in any order, after 'should be'
+                  | 'map' '{' (mapEntry (',' mapEntry)*)? '}'                     # map value
+                  | strInterpolation
+                  | lambdaExpr
+                  | identifier
+                  | primaryExpression '.' identifier
+                  | primaryExpression '(' (functionArg (',' functionArg)*)? ')' window?   # function call
+                  | primaryExpression '[' expression ']'                                  # array access
+                  | primaryExpression window
+                  | primaryExpression '::' dataType                                       # type cast
 
-rowElem           : stringLiteral ':' expression
-functionArg       | (identifier '=')? expression
+array             : '[' (expression (',' expression)* ','?)? ']'
+structField       : (stringLiteral | identifier) ':' expression
+mapEntry          : identifier ':' expression
+functionArg       : 'distinct'? (identifier ('=>' | ':=') expression   # named argument
+                                | identifier '=' expression             # named argument of a table function, flow, or def parameter; otherwise a comparison
+                                | expression)
 
-literal           : 'null' | '-'? integerLiteral | '-'? floatLiteral | booleanLiteral | stringLiteral
+literal           : ('null' | 'true' | 'false' | INTEGER_VALUE | DECIMAL_VALUE | DOUBLE_VALUE
+                    | FLOAT_VALUE | EXP_VALUE | stringLiteral) (':' dataType)?       # typed literal, e.g. '2024-01-01':date
 
 whenExpr          : 'when' booleanExpression 'then' expression
 elseExpr          : 'else' expression
 lambdaExpr        : lambdaParams '->' expression
-lambdaParams      : identirifer 
-                  | '(' (identifier (',' identifier)*)? ')'
+lambdaParams      : identifier
+                  | '(' identifier (',' identifier)* ')'
+
+window            : 'over' '(' ('partition' 'by' expression (',' expression)*)?
+                               ('order' 'by' sortItem (',' sortItem)*)?
+                               frameSpec? ')'
+frameSpec         : 'rows' '[' frameBound? ',' frameBound? ']'
+// 0 is the current row, a negative value preceding rows, a positive value following rows.
+// An omitted bound is unbounded
+frameBound        : '-'? INTEGER_VALUE
+
+dataType          : identifier typeParams?
 ```

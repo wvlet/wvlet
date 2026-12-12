@@ -1,6 +1,6 @@
 # Standard Library Functions
 
-Wvlet ships with a standard library of functions that you call with dot syntax on column values, e.g. `name.upper` or `price.round(2)`. Functions compile to the SQL of the target database engine: when engines differ (e.g. DuckDB, Trino, Hive, Snowflake, and BigQuery), Wvlet picks the right SQL for the engine you are compiling for, so the same query works across engines.
+Wvlet has a standard library of functions that you call with dot syntax on column values, such as `name.upper` or `price.round(2)`. They run on the [Wvlet engine](../engines/wvlet-engine.md#functions). When you compile a query for a database such as DuckDB, Trino, Hive, Snowflake, or BigQuery, Wvlet writes each function in that database's SQL, so the same query runs on each of them.
 
 This page is a guided tour of the most common functions. For the complete listing generated from the library sources, see the [Standard Library Reference](stdlib-reference.md).
 
@@ -64,7 +64,7 @@ Available on all values:
 | `s.regexp_extract(pattern)` | First substring matching the regex, or NULL when nothing matches |
 | `s.regexp_extract(pattern, group)` | Regex capture group |
 | `s.regexp_replace(pattern, replacement)` | Replace every regex match |
-| `fmt.format(a, ...)` | printf-style, up to 5 arguments: `%s` takes text, `%d` an int or long, `%f` a double or decimal, and `%%` is `%`, e.g. `'%05d %.2f'.format(42, 3.14159)` is `00042 3.14`. A width and `-` work with all three, `0` and `+` with numbers, and a precision with `%f`. Other specifiers are engine-specific; a `%f` tie can round differently per engine. A NULL argument gives NULL. Not on Snowflake |
+| `fmt.format(a, ...)` | printf-style, up to 5 arguments: `%s` takes text, `%d` an int or long, `%f` a double or decimal, and `%%` is `%`: `'%05d %.2f'.format(42, 3.14159)` is `00042 3.14`. A width and `-` work with all three, `0` and `+` with numbers, and a precision with `%f`. Other specifiers are engine-specific; a `%f` tie can round differently per engine. A NULL argument gives NULL. Not on Snowflake |
 | `s.split(separator)` | Split into an `array[string]` |
 | `s.levenshtein(other)` | Edit distance |
 | `s.hamming_distance(other)` | Number of positions with different characters (same length required) |
@@ -79,12 +79,12 @@ Available on all values:
 | `s.to_base64` / `s.from_base64` | Base64 encoding of the UTF-8 bytes, and its inverse |
 | `s.to_hex` / `s.from_hex` | Lowercase hex of the UTF-8 bytes, and its inverse (either case) |
 | `uuid` | A random version-4 UUID string, new for every row (not on Hive); `uuid()` works too |
-| `uuidv7` | A time-ordered version-7 UUID string, new for every row (DuckDB and the wvlet engine) |
-| `s.to_uuid` | A string as a `uuid` in lowercase text; an invalid UUID is an error (DuckDB, Trino, and the wvlet engine) |
-| `id.to_base62` / `s.from_base62` | A `uuid` as a 22-character, URL-safe Base62 text that sorts as the UUID does, and its inverse, e.g. `uuidv7.to_base62`. Call `to_uuid` on a string column first (wvlet engine) |
-| `nanoid` / `nanoid(size)` / `nanoid(size, alphabet)` | A random URL-safe id, new for every row: 21 characters of `A-Za-z0-9_-` by default, up to 1024 (wvlet engine) |
+| `uuidv7` | A time-ordered version-7 UUID string, new for every row (DuckDB and the Wvlet engine) |
+| `s.to_uuid` | A string as a `uuid` in lowercase text; an invalid UUID is an error (DuckDB, Trino, and the Wvlet engine) |
+| `id.to_base62` / `s.from_base62` | A `uuid` as a 22-character, URL-safe Base62 text that sorts as the UUID does, and its inverse, as in `uuidv7.to_base62`. Call `to_uuid` on a string column first (Wvlet engine) |
+| `nanoid` / `nanoid(size)` / `nanoid(size, alphabet)` | A random URL-safe id, new for every row: 21 characters of `A-Za-z0-9_-` by default, up to 1024 (Wvlet engine) |
 | `s.to_timestamp(format)` / `s.try_to_timestamp(format)` | Parse with strftime codes (`'%Y-%m-%d %H:%M:%S'`); the whole string must match, and the `try_` form returns NULL instead of failing (DuckDB, Trino, BigQuery) |
-| `s.json_extract(path)` | Extract a JSON value with a JSONPath (e.g. `'$.a.b'`) |
+| `s.json_extract(path)` | Extract a JSON value with a JSONPath, such as `'$.a.b'` |
 | `s.json_extract_string(path)` | Extract a JSON value as a plain string |
 
 ## Math Functions
@@ -96,7 +96,7 @@ Available on numeric values (int, long, float, double, decimal):
 | `x.abs` | Absolute value |
 | `x.ceil` / `x.floor` | Round up / down |
 | `x.round(digits)` | Round to the given number of digits (ties away from zero) |
-| `x.round_half_even` / `x.round_half_even(digits)` | Round ties to the even neighbor (banker's rounding: 2.5 → 2, 3.5 → 4); DuckDB, Hive, and the wvlet engine |
+| `x.round_half_even` / `x.round_half_even(digits)` | Round ties to the even neighbor (banker's rounding: 2.5 → 2, 3.5 → 4); DuckDB, Hive, and the Wvlet engine |
 | `x.truncate` | Drop the fractional part |
 | `x.sqrt` / `x.cbrt` | Square/cube root |
 | `x.exp` / `x.ln` / `x.log10` / `x.log2` | Exponential and logarithms |
@@ -113,7 +113,7 @@ On float/double values: `x.is_nan`, `x.is_finite`, `x.is_infinite`, and trigonom
 
 On numeric values: `x.from_unixtime` interprets the number as unix epoch seconds in UTC and returns a timestamp; a fractional value keeps its fraction to the microsecond (not on Hive).
 
-On integer values: `x.gcd(y)` / `x.lcm(y)` give the greatest common divisor and least common multiple, and `n.factorial` gives n! for n from 0 to 20; these three are available on DuckDB and the wvlet engine.
+On integer values: `x.gcd(y)` / `x.lcm(y)` give the greatest common divisor and least common multiple, and `n.factorial` gives n! for n from 0 to 20; these three are available on DuckDB and the Wvlet engine.
 
 ## Date and Timestamp Functions
 
@@ -136,7 +136,7 @@ On `date` and `timestamp` values:
 
 Additionally on timestamps: `hour`, `minute`, `second`, `add_seconds(n)`, `add_minutes(n)`, `add_hours(n)`, `diff_seconds(other)`, `diff_minutes(other)`, `diff_hours(other)`, `to_unixtime` (epoch seconds, floored to a whole second), and `to_date`.
 
-Stdlib timestamps are UTC wall-clock times. `ts.to_time_zone(zone)` converts one to the wall-clock time in an IANA zone (e.g. `'Asia/Tokyo'`), and `ts.from_time_zone(zone)` converts the zone's wall-clock time back to UTC. A wall-clock time skipped by a daylight-saving transition uses the offset before it, and a repeated one the offset after it.
+Stdlib timestamps are UTC wall-clock times. `ts.to_time_zone(zone)` converts one to the wall-clock time in an IANA zone, such as `'Asia/Tokyo'`,, and `ts.from_time_zone(zone)` converts the zone's wall-clock time back to UTC. A wall-clock time skipped by a daylight-saving transition uses the offset before it, and a repeated one the offset after it.
 
 `current_date` and `current_timestamp`, written without parentheses, give today's date and the current time in UTC.
 
@@ -173,11 +173,11 @@ agg
   _.count.pretty_count as requests
 ```
 
-These functions run on the wvlet engine, DuckDB, and Trino. Elapsed times don't work on Snowflake or Hive yet: Snowflake's INTERVAL column type is still a preview feature, and Hive can't turn an interval back into a number.
+These functions run on the Wvlet engine, DuckDB, and Trino. Elapsed times don't work on Snowflake or Hive yet: Snowflake's INTERVAL column type is still a preview feature, and Hive can't turn an interval back into a number.
 
 ## Array Functions
 
-On array values (e.g. from `split`, array literals, or `array_agg`):
+On array values, such as the results of `split`, array literals, and `array_agg`:
 
 | Function | Description |
 |----------|-------------|
@@ -194,7 +194,7 @@ On array values (e.g. from `split`, array literals, or `array_agg`):
 
 ## Map Functions
 
-On map values (e.g. `map {"a": 1, "b": 2}`):
+On map values, such as `map {"a": 1, "b": 2}`:
 
 | Function | Description |
 |----------|-------------|
@@ -225,7 +225,7 @@ aggregation functions apply (see also [Aggregation](index.md#group-by)):
 | `c.median` | Median value |
 | `c.stddev` / `c.variance` | Sample standard deviation / variance |
 | `c.stddev_pop` / `c.stddev_samp` / `c.var_pop` / `c.var_samp` | Population/sample variants |
-| `c.approx_quantile(pos)` | Approximate quantile (e.g. `0.95`) |
+| `c.approx_quantile(pos)` | Approximate quantile, such as `0.95` |
 | `y.corr(x)` / `y.covar_pop(x)` / `y.covar_samp(x)` | Correlation and covariance of (y, x) pairs |
 | `y.regr_slope(x)` / `y.regr_intercept(x)` | Least-squares line of y over x |
 | `y.regr_r2(x)` / `y.regr_count(x)` | Coefficient of determination / number of non-NULL pairs |
@@ -270,15 +270,23 @@ select
 
 ## Engine-Specific Functions
 
-Functions above compile to each target engine's SQL automatically. You can also define your own functions, including engine-specific variants, selected by the compile target:
+Wvlet translates the functions above for each engine, except where a row names the engines it runs on. To add your own function, define it with `def`. To give it a different body on one engine, add a variant with `in <engine>`:
 
 ```wvlet
--- Selected when compiling for DuckDB
-def bit_count(x: long) in duckdb: int = sql"bit_count(${x})"
--- Selected when compiling for Trino
-def bit_count(x: long) in trino: int = sql"bitwise_bit_count(${x})"
+-- The Wvlet engine, DuckDB, and every engine without its own variant
+def edit_distance(a: string, b: string): long = sql"levenshtein(${a}, ${b})"
+-- Trino
+def edit_distance(a: string, b: string) in trino: long = sql"levenshtein_distance(${a}, ${b})"
+
+select edit_distance('kitten', 'sitting') as d
 ```
 
-Supported dialect contexts include `duckdb`, `trino`, `hive`, `snowflake`, and `bigquery`. Note that pattern strings remain engine-specific even when the function name is mapped: `format` takes a strftime-style pattern on DuckDB and BigQuery (`'%Y-%m-%d'`), a MySQL-style pattern on Trino (`'%Y-%m-%d'` with `%i` for minutes), a Java SimpleDateFormat pattern on Hive (`'yyyy-MM-dd'`), and a SQL format model on Snowflake (`'YYYY-MM-DD'`). Similarly, Hive's `split` treats the separator as a regular expression, and Snowflake's JSON paths omit the leading `$.`.
+The engine that runs the query, or the database you compile it for, picks the variant. The contexts are `wvlet`, `duckdb`, `trino`, `hive`, `snowflake`, and `bigquery`. The Wvlet engine uses an `in wvlet` variant first, then an `in duckdb` variant, then the definition without a context. Inside `sql"..."`, write the function names of the engine that the variant is for. On the Wvlet engine, use DuckDB's names.
 
-All DuckDB and Trino engine functions are bundled with the standard library, so calls like `bit_count(x)` type-check offline out of the box and compile to the SQL of the engine you target. For other databases, or engine-specific UDFs, import the engine's function catalog with [`wvlet catalog import`](../usage/catalog-import.md).
+Pattern strings stay engine-specific even when Wvlet maps the function name:
+
+- `format` takes a strftime-style pattern on the Wvlet engine, DuckDB, and BigQuery (`'%Y-%m-%d'`), a MySQL-style pattern on Trino (`'%Y-%m-%d'` with `%i` for minutes), a Java SimpleDateFormat pattern on Hive (`'yyyy-MM-dd'`), and a SQL format model on Snowflake (`'YYYY-MM-DD'`).
+- Hive's `split` treats the separator as a regular expression.
+- Snowflake's JSON paths omit the leading `$.`.
+
+On the Wvlet engine, a call must name a standard library function or a function that the engine implements. Any other name fails with `FUNCTION_NOT_FOUND` when the query compiles. When you compile for DuckDB or Trino, their own functions are bundled with the standard library, so calls such as `bit_count(x)` type-check offline and pass through to the generated SQL. For other databases, or for user-defined functions of a database, import its function catalog with [`wvlet catalog import`](../usage/catalog-import.md).

@@ -1,246 +1,468 @@
-# SQL Grammar
+# SQL grammar
 
-The SQL parser in Wvlet is based on Apache Calcite's [SQL Language](https://calcite.apache.org/docs/reference.html) definition.
+This page describes the SQL grammar that Wvlet's SQL parser accepts, for contributors who change the parser.
 
-## Identifiers and Keywords
+The parser, [`SqlParser.scala`](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala), is the source of truth. If this page and the parser disagree, the parser is right.
 
-### Reserved Keywords
-Reserved keywords are SQL language tokens that have special meaning and cannot be used as unquoted identifiers. Examples include: `SELECT`, `FROM`, `WHERE`, `GROUP`, `BY`, `ORDER`, `JOIN`, etc.
+`SqlParser` is a hand-written recursive-descent parser. Its grammar started from Apache Calcite's [SQL grammar](https://calcite.apache.org/docs/reference.html), and it now also accepts syntax from Trino, DuckDB, and Hive.
 
-### Non-Reserved Keywords
+## Identifiers and keywords
 
-Non-reserved keywords are SQL language tokens that have special meaning in certain contexts but can still be used as unquoted identifiers. These keywords can be used as table names, column names, or function names without requiring quotes.
+Keyword tokens are defined in [`SqlToken.scala`](https://github.com/wvlet/wvlet/blob/main/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlToken.scala). Keywords are case-insensitive. A keyword is reserved unless it is listed in `SqlToken.nonReservedKeywords`.
+
+An identifier is an unquoted name, a non-reserved keyword, a double-quoted name (`"name"`), or a back-quoted name (`` `name` ``).
+
+Some words in the grammar below, such as `BEGIN`, `COMMIT`, `CLONE`, `CASCADE`, `VERSION`, `LAMBDA`, `DIV`, and `WITHIN`, are not keyword tokens. The parser matches them as identifiers in the places where they have a meaning, so they can be used as names anywhere else.
+
+### Reserved keywords
+
+Reserved keywords have special meaning and cannot be used as unquoted identifiers:
+
+`ALTER`, `AND`, `ARRAY`, `AS`, `ASOF`, `BETWEEN`, `BY`, `CASE`, `CAST`, `CREATE`, `CROSS`, `DEALLOCATE`, `DELETE`, `DISTINCT`, `DROP`, `ELSE`, `END`, `ESCAPE`, `EXCEPT`, `EXCLUDING`, `EXECUTE`, `EXISTS`, `EXTRACT`, `FALSE`, `FOR`, `FROM`, `FULL`, `GROUP`, `HAVING`, `IGNORE`, `IN`, `INCLUDING`, `INNER`, `INSERT`, `INTERSECT`, `INTO`, `IS`, `JOIN`, `LATERAL`, `LEFT`, `LIKE`, `LIMIT`, `MATCHED`, `NATURAL`, `NOT`, `NULL`, `NULLABLE`, `ON`, `ONLY`, `OR`, `ORDER`, `OUTER`, `OVER`, `OVERWRITE`, `PIVOT`, `PREPARE`, `QUALIFY`, `RECURSIVE`, `RESPECT`, `RIGHT`, `RLIKE`, `SELECT`, `SPECIFIC`, `TABLESAMPLE`, `THEN`, `TO`, `TRUE`, `TRY_CAST`, `UNBOUNDED`, `UNION`, `UNKNOWN`, `UNNEST`, `UNPIVOT`, `UPSERT`, `USING`, `VALUES`, `WHEN`, `WHERE`, `WINDOW`, `WITH`.
+
+Some of them, such as `PIVOT`, `UNPIVOT`, `WINDOW`, `QUALIFY`, and `NATURAL`, have no grammar rule yet, but they are still reserved.
+
+Where the grammar needs a name, such as an alias after `AS`, the parser also accepts a reserved keyword: `select 1 as select` parses.
+
+### Non-reserved keywords
+
+Non-reserved keywords have special meaning in certain contexts but can still be used as unquoted identifiers: table names, column names, aliases, or function names.
 
 Examples of non-reserved keywords:
-- `IF` - Can be used as a function name: `IF(condition, true_value, false_value)`
-- `KEY`, `PRIMARY`, `UNIQUE`, `INDEX` - Can be used as column names
-- `SYSTEM`, `FIRST`, `LAST`, `ASC`, `DESC` - Can be used as identifiers
-- `ROW`, `ROWS`, `RANGE` - Can be used in window specifications or as identifiers
-- And others related to DDL and window functions
+- `IF`, `REPLACE`, `TRIM`, `FILTER` - Can be used as function names: `if(condition, true_value, false_value)`
+- `KEY`, `VALUE`, `PRIMARY`, `UNIQUE`, `INDEX` - Can be used as column names
+- `DATE`, `TIME`, `TIMESTAMP`, `DECIMAL`, `JSON`, `MAP`, `INTERVAL` - Start a literal (`DATE '2024-01-01'`), and can also be used as column names or function names: `date(ts)`
+- `FIRST`, `LAST`, `ASC`, `DESC`, `NULLS`, `OFFSET`, `FETCH` - Can be used as identifiers
+- `ROW`, `ROWS`, `RANGE`, `PARTITION` - Can be used in window specifications or as identifiers
+- `TABLE`, `SCHEMA`, `VIEW`, `CATALOG`, `DATABASE` - Can be used as table names
+- `SET`, `RESET`, `SHOW`, `USE`, `UPDATE`, `MERGE`, `EXPLAIN`, `DESCRIBE` - Start a statement, and can be used as identifiers elsewhere
+- And others related to DDL, `EXPLAIN` options, `SHOW` statements, and Hive's `CLUSTER BY`, `DISTRIBUTE BY`, and `SORT BY`
 
 This allows for more flexible SQL writing without requiring quoted identifiers in many common cases.
 
+## Grammar
 
 ```antlr4
+statementList:
+      { statement | transaction } [ ';' { statement | transaction } ]* [ ';' ]
+
+transaction:
+      BEGIN [ TRANSACTION | WORK ] ';'
+      [ statement ';' ]*
+      { COMMIT | ROLLBACK } [ TRANSACTION | WORK ]
+      // Transactions don't nest
+
 statement:
       setStatement
   |   resetStatement
+  |   alterTable
   |   explain
   |   describe
   |   insert
-  |   update
-  |   merge
+  |   WITH [ RECURSIVE ] withItem [, withItem ]* insert
   |   delete
+  |   createSchema
+  |   createView
+  |   createTable
+  |   drop
+  |   prepare
+  |   execute
+  |   deallocate
   |   query
-
-statementList:
-      statement [ ';' statement ]* [ ';' ]
+  |   show
+  |   use
 
 setStatement:
-      [ ALTER { SYSTEM | SESSION } ] SET identifier '=' expression
+      [ ALTER [ SYSTEM | SESSION ] ] SET [ SESSION ] qualifiedName '=' expression
 
 resetStatement:
-      [ ALTER { SYSTEM | SESSION } ] RESET identifier
-  |   [ ALTER { SYSTEM | SESSION } ] RESET ALL
+      [ ALTER [ SYSTEM | SESSION ] ] RESET qualifiedName
+  |   [ ALTER [ SYSTEM | SESSION ] ] RESET ALL
+
+alterTable:
+      ALTER TABLE [ IF EXISTS ] qualifiedName alterTableAction
+
+alterTableAction:
+      RENAME TO qualifiedName
+  |   RENAME COLUMN [ IF EXISTS ] column TO column
+  |   ADD COLUMN [ IF NOT EXISTS ] column type [ columnAttribute ]*
+  |   DROP COLUMN [ IF EXISTS ] column
+  |   ALTER [ COLUMN ] column alterColumnAction
+  |   SET AUTHORIZATION '(' [ USER | ROLE ] identifier ')'
+  |   SET PROPERTIES property [, property ]*
+  |   EXECUTE identifier [ '(' property [, property ]* ')' ] [ WHERE booleanExpression ]
+
+alterColumnAction:
+      SET DATA TYPE type [ USING expression ]
+  |   TYPE type [ USING expression ]
+  |   SET DEFAULT expression
+  |   SET NOT NULL
+  |   DROP NOT NULL
+  |   DROP DEFAULT
+
+property:
+      identifier '=' expression
 
 explain:
-      EXPLAIN PLAN
-      [ WITH TYPE | WITH IMPLEMENTATION | WITHOUT IMPLEMENTATION ]
-      [ EXCLUDING ATTRIBUTES | INCLUDING [ ALL ] ATTRIBUTES ]
-      [ AS JSON | AS XML | AS DOT ]
-      FOR { query | insert | update | merge | delete }
+      EXPLAIN ANALYZE [ VERBOSE ] explainable
+  |   EXPLAIN [ '(' explainOption [, explainOption ]* ')' ] [ PLAN ] [ FOR ] explainable
+
+explainOption:
+      FORMAT { TEXT | GRAPHVIZ | JSON }
+  |   TYPE { LOGICAL | DISTRIBUTED | VALIDATE | IO }
+
+explainable:
+      query                 // starting with SELECT or WITH
+  |   WITH [ RECURSIVE ] withItem [, withItem ]* insert
+  |   values
+  |   createSchema
+  |   createView
+  |   createTable
+  |   merge
+  |   delete
+  |   show
+  |   use
 
 describe:
-      DESCRIBE DATABASE databaseName
-  |   DESCRIBE CATALOG [ databaseName . ] catalogName
-  |   DESCRIBE SCHEMA [ [ databaseName . ] catalogName ] . schemaName
-  |   DESCRIBE [ TABLE ] [ [ [ databaseName . ] catalogName . ] schemaName . ] tableName [ columnName ]
-  |   DESCRIBE [ STATEMENT ] { query | insert | update | merge | delete }
+      DESCRIBE { INPUT | OUTPUT } statementName
 
 insert:
-      { INSERT | UPSERT } INTO tablePrimary
-      [ '(' column [, column ]* ')' ]
-      query
+      INSERT INTO [ TABLE ] qualifiedName [ '(' column [, column ]* ')' ] query
+  |   INSERT OVERWRITE TABLE qualifiedName query
 
-update:
-      UPDATE tablePrimary
-      SET assign [, assign ]*
-      [ WHERE booleanExpression ]
+merge:
+      MERGE INTO qualifiedName [ alias ]
+      USING tablePrimary
+      ON booleanExpression
+      [ WHEN MATCHED THEN UPDATE SET assign [, assign ]* ]
+      [ WHEN NOT MATCHED THEN INSERT values ]
 
 assign:
       identifier '=' expression
 
-merge:
-      MERGE INTO tablePrimary [ [ AS ] alias ]
-      USING tablePrimary
-      ON booleanExpression
-      [ WHEN MATCHED THEN UPDATE SET assign [, assign ]* ]
-      [ WHEN NOT MATCHED THEN INSERT VALUES '(' value [ , value ]* ')' ]
-
 delete:
-      DELETE FROM tablePrimary [ [ AS ] alias ]
+      DELETE FROM { qualifiedName | stringLiteral }
       [ WHERE booleanExpression ]
 
-query:
-      values
-  |   WITH [ RECURSIVE ] withItem [ , withItem ]* query
-  |   {
-          select
-      |   selectWithoutFrom
-      |   query UNION [ ALL | DISTINCT ] query
-      |   query EXCEPT [ ALL | DISTINCT ] query
-      |   query MINUS [ ALL | DISTINCT ] query
-      |   query INTERSECT [ ALL | DISTINCT ] query
+createSchema:
+      CREATE [ OR REPLACE ] SCHEMA [ IF NOT EXISTS ] qualifiedName
+
+createView:
+      CREATE [ OR REPLACE ] VIEW qualifiedName AS query
+
+createTable:
+      CREATE [ OR REPLACE ] [ TABLE ] [ IF NOT EXISTS ] qualifiedName
+      {
+          CLONE qualifiedName
+      |   [ '(' tableElement [, tableElement ]* ')' ]
+          [ COMMENT stringLiteral ]
+          [ WITH '(' property [, property ]* ')' ]
+      |   [ '(' column [, column ]* ')' ]
+          [ COMMENT stringLiteral ]
+          [ WITH '(' property [, property ]* ')' ]
+          AS query [ WITH [ NO ] DATA ]
       }
+      // OR REPLACE and IF NOT EXISTS exclude each other; CLONE takes neither
+
+tableElement:
+      LIKE qualifiedName [ { INCLUDING | EXCLUDING } PROPERTIES ]
+  |   column type [ columnAttribute ]*
+
+columnAttribute:
+      NOT NULL
+  |   COMMENT stringLiteral
+  |   DEFAULT expression
+  |   WITH '(' property [, property ]* ')'
+  |   FIRST
+  |   LAST
+  |   AFTER column
+
+drop:
+      DROP [ TABLE ] [ IF EXISTS ] qualifiedName
+  |   DROP VIEW [ IF EXISTS ] qualifiedName
+  |   DROP SCHEMA [ IF EXISTS ] qualifiedName [ CASCADE | RESTRICT ]
+
+prepare:
+      PREPARE identifier { FROM | AS } explainable
+
+execute:
+      EXECUTE identifier [ '(' [ expression [, expression ]* ] ')' ]
+  |   EXECUTE identifier USING expression [, expression ]*
+
+deallocate:
+      DEALLOCATE [ PREPARE ] identifier
+
+show:
+      SHOW CREATE { TABLE | VIEW | SCHEMA | MATERIALIZED VIEW | FUNCTION } qualifiedName
+  |   SHOW { DATABASES | SCHEMAS | TABLES } [ { FROM | IN } qualifiedName ] [ LIKE expression ]
+  |   SHOW CATALOGS [ LIKE expression ]
+  |   SHOW COLUMNS FROM qualifiedName [ LIKE expression ]
+  |   SHOW FUNCTIONS [ LIKE expression ]
+  |   SHOW GRANTS [ ON [ TABLE ] qualifiedName ]
+  |   SHOW STATS FOR qualifiedName
+  |   SHOW BRANCHES [ { FROM | IN } TABLE qualifiedName ]
+  |   SHOW CURRENT ROLES [ { FROM | IN } qualifiedName ]
+  |   SHOW ROLE GRANTS [ { FROM | IN } qualifiedName ]
+  |   SHOW SESSION
+
+use:
+      USE qualifiedName
+
+query:
+      WITH [ RECURSIVE ] withItem [ , withItem ]* query
+  |   queryTerm
       [ ORDER BY orderItem [, orderItem ]* ]
-      [ LIMIT [ start, ] { count | ALL } ]
-      [ OFFSET start { ROW | ROWS } ]
-      [ FETCH { FIRST | NEXT } [ count ] { ROW | ROWS } ONLY ]
+      { [ limitOffset ] [ hiveWriteClause ]* | [ hiveWriteClause ]* limitOffset }
+
+queryTerm:
+      setOperand
+  |   queryTerm { UNION | EXCEPT } [ ALL | DISTINCT ] queryTerm
+  |   queryTerm INTERSECT [ ALL | DISTINCT ] queryTerm
+      // INTERSECT binds tighter than UNION and EXCEPT; all of them associate to the left
+
+setOperand:
+      select
+  |   values
+  |   '(' query ')'
 
 withItem:
       name
-      [ '(' column [, column ]* ')' ]
+      [ '(' typedColumn [, typedColumn ]* ')' ]
       AS '(' query ')'
+
+typedColumn:
+      column [ ':' type ]
 
 orderItem:
       expression [ ASC | DESC ] [ NULLS FIRST | NULLS LAST ]
 
-select:
-      SELECT [ hintComment ] [ STREAM ] [ ALL | DISTINCT ]
-          { * | projectItem [, projectItem ]* }
-      FROM tableExpression
-      [ WHERE booleanExpression ]
-      [ GROUP BY [ ALL | DISTINCT ] { groupItem [, groupItem ]* } ]
-      [ HAVING booleanExpression ]
-      [ WINDOW windowName AS windowSpec [, windowName AS windowSpec ]* ]
-      [ QUALIFY booleanExpression ]
+limitOffset:
+      LIMIT { count | ALL } [ OFFSET start [ ROW | ROWS ] ]
+  |   OFFSET start [ ROW | ROWS ] [ LIMIT { count | ALL } | fetchFirst ]
+  |   fetchFirst
 
-selectWithoutFrom:
-      SELECT [ ALL | DISTINCT ]
-          { * | projectItem [, projectItem ]* }
+fetchFirst:
+      FETCH { FIRST | NEXT } [ count ] { ROW | ROWS } ONLY
+
+hiveWriteClause:
+      CLUSTER BY expression [, expression ]*
+  |   DISTRIBUTE BY expression [, expression ]*
+  |   SORT BY orderItem [, orderItem ]*
+      // CLUSTER BY can't be combined with DISTRIBUTE BY or SORT BY
+
+select:
+      SELECT [ DISTINCT ]
+          projectItem [, projectItem ]*
+      [ FROM tableExpression ]
+      [ WHERE booleanExpression ]
+      [ GROUP BY [ DISTINCT ] groupItem [, groupItem ]* ]
+      [ HAVING booleanExpression ]
 
 projectItem:
       expression [ [ AS ] columnAlias ]
+  |   functionCall AS '(' columnAlias [, columnAlias ]* ')'
+  |   '*'
   |   tableAlias . *
 
 tableExpression:
-      tableReference [, tableReference ]*
-  |   tableExpression [ NATURAL ] [ { LEFT | RIGHT | FULL } [ OUTER ] ] [ ASOF ] JOIN tableExpression [ joinCondition ]
-  |   tableExpression CROSS JOIN tableExpression
-  |   tableExpression [ CROSS | OUTER ] APPLY tableExpression
+      tableReference
+  |   tableExpression ',' tableReference
+  |   tableExpression [ ASOF ] [ INNER | { LEFT | RIGHT | FULL } [ OUTER ] ] JOIN tableReference [ joinCondition ]
+  |   tableExpression [ ASOF ] CROSS JOIN tableReference
+  |   tableExpression LATERAL VIEW [ OUTER ] functionName '(' expression [, expression ]* ')'
+          tableAlias [ AS columnAlias [, columnAlias ]* ]
+  |   tableExpression LATERAL '(' query ')'
+  |   tableExpression tableSample [ AS alias ]
 
 joinCondition:
       ON booleanExpression
-  |   MATCH_CONDITION booleanExpression ON booleanExpression
+  |   ON column [, column ]*        // the same as USING
   |   USING '(' column [, column ]* ')'
+
+tableSample:
+      TABLESAMPLE { SYSTEM | BERNOULLI | RESERVOIR } '(' sampleSize ')'
+
+sampleSize:
+      integer [ ROWS | '%' ]
+  |   expression                    // a percentage
+      // An integer without a unit is a percentage for SYSTEM and BERNOULLI, and a row count for RESERVOIR
 
 tableReference:
       tablePrimary
-      [ FOR SYSTEM_TIME AS OF expression ]
-      [ pivot ]
-      [ unpivot ]
-      [ matchRecognize ]
-      [ [ AS ] alias [ '(' columnAlias [, columnAlias ]* ')' ] ]
+      [ [ AS ] alias [ '(' typedColumn [, typedColumn ]* ')' ] ]
 
 tablePrimary:
-      [ [ catalogName . ] schemaName . ] tableName
-      '(' TABLE [ [ catalogName . ] schemaName . ] tableName ')'
-  |   tablePrimary [ hintComment ] [ EXTEND ] '(' columnDecl [, columnDecl ]* ')'
+      qualifiedName
+  |   qualifiedName FOR VERSION AS OF integer
+  |   qualifiedName '(' [ functionArg [, functionArg ]* ] ')'      // a table function
+  |   stringLiteral                 // a data file, e.g., 'data.parquet'
   |   [ LATERAL ] '(' query ')'
-  |   UNNEST '(' expression ')' [ WITH ORDINALITY ]
-  |   [ LATERAL ] TABLE '(' [ SPECIFIC ] functionName '(' expression [, expression ]* ')' ')'
-
-columnDecl:
-      column type [ NOT NULL ]
-
-hint:
-      hintName
-  |   hintName '(' hintOptions ')'
-
-hintOptions:
-      hintKVOption [, hintKVOption ]*
-  |   optionName [, optionName ]*
-  |   optionValue [, optionValue ]*
-
-hintKVOption:
-      optionName '=' stringLiteral
-  |   stringLiteral '=' stringLiteral
-
-optionValue:
-      stringLiteral
-  |   numericLiteral
-
-columnOrList:
-      column
-  |   '(' column [, column ]* ')'
-
-exprOrList:
-      expr
-  |   '(' expr [, expr ]* ')'
-
-pivot:
-      PIVOT '('
-      pivotAgg [, pivotAgg ]*
-      FOR pivotList
-      IN '(' pivotExpr [, pivotExpr ]* ')'
-      ')'
-
-pivotAgg:
-      agg '(' [ ALL | DISTINCT ] value [, value ]* ')'
-      [ [ AS ] alias ]
-
-pivotList:
-      columnOrList
-
-pivotExpr:
-      exprOrList [ [ AS ] alias ]
-
-unpivot:
-      UNPIVOT [ INCLUDING NULLS | EXCLUDING NULLS ] '('
-      unpivotMeasureList
-      FOR unpivotAxisList
-      IN '(' unpivotValue [, unpivotValue ]* ')'
-      ')'
-
-unpivotMeasureList:
-      columnOrList
-
-unpivotAxisList:
-      columnOrList
-
-unpivotValue:
-      column [ AS literal ]
-  |   '(' column [, column ]* ')' [ AS '(' literal [, literal ]* ')' ]
+  |   '(' tableExpression ')'
+  |   UNNEST '(' expression [, expression ]* ')' [ WITH ORDINALITY ]
+  |   values
 
 values:
-      { VALUES | VALUE } expression [, expression ]*
+      VALUES valuesRow [, valuesRow ]*
+
+valuesRow:
+      '(' expression [, expression ]* ')'
+  |   expression
 
 groupItem:
       expression
-  |   '(' ')'
   |   '(' expression [, expression ]* ')'
-  |   CUBE '(' expression [, expression ]* ')'
-  |   ROLLUP '(' expression [, expression ]* ')'
-  |   GROUPING SETS '(' groupItem [, groupItem ]* ')'
+  |   CUBE '(' [ expression [, expression ]* ] ')'
+  |   ROLLUP '(' [ expression [, expression ]* ] ')'
+  |   GROUPING SETS '(' groupingSet [, groupingSet ]* ')'
 
-window:
-      windowName
-  |   windowSpec
+groupingSet:
+      '(' [ expression [, expression ]* ] ')'
+
+expression:
+      booleanExpression
+      // Precedence, lowest first: OR, AND, NOT, predicates, + and -, * / % // DIV, unary + and -
+
+booleanExpression:
+      booleanExpression OR booleanExpression
+  |   booleanExpression AND booleanExpression
+  |   { NOT | '!' } valueExpression
+  |   valueExpression
+
+valueExpression:
+      arithmeticExpression
+  |   valueExpression { '=' | '!=' | '<>' | '<' | '>' | '<=' | '>=' } arithmeticExpression
+  |   valueExpression IS [ NOT ] { NULL | TRUE | FALSE }
+  |   valueExpression IS [ NOT ] DISTINCT FROM arithmeticExpression
+  |   valueExpression [ NOT ] IN '(' { query | valueExpression [, valueExpression ]* } ')'
+  |   valueExpression [ NOT ] LIKE arithmeticExpression [ ESCAPE valueExpression ]
+  |   valueExpression [ NOT ] RLIKE arithmeticExpression
+  |   valueExpression BETWEEN arithmeticExpression AND arithmeticExpression
+
+arithmeticExpression:
+      arithmeticExpression { '+' | '-' } arithmeticExpression
+  |   arithmeticExpression { '*' | '/' | '%' | '//' | DIV } arithmeticExpression
+  |   { '+' | '-' } arithmeticExpression
+  |   parameter
+  |   primaryExpression
+
+parameter:
+      '?'
+  |   '$' integer
+  |   '$' identifier
+
+primaryExpression:
+      literal
+  |   identifier
+  |   '*'
+  |   '(' expression ')'
+  |   '(' query ')'
+  |   EXISTS '(' query ')'
+  |   CASE [ expression ] [ WHEN booleanExpression THEN expression ]* [ ELSE expression ] END
+  |   { CAST | TRY_CAST } '(' expression AS type ')'
+  |   primaryExpression '::' type
+  |   TRIM '(' [ LEADING | TRAILING | BOTH ] [ expression ] FROM expression ')'
+  |   TRIM '(' expression [, expression ] ')'
+  |   EXTRACT '(' identifier FROM expression ')'
+  |   functionCall
+  |   primaryExpression '.' identifier
+  |   primaryExpression '.' identifier '(' [ functionArg [, functionArg ]* ] ')' [ OVER windowSpec ]
+  |   primaryExpression '[' expression ']'
+  |   primaryExpression AT TIME ZONE valueExpression
+  |   primaryExpression [ IGNORE NULLS | RESPECT NULLS ] OVER windowSpec
+  |   lambda
+  |   [ ARRAY ] '[' [ expression [, expression ]* ] ']'
+  |   ARRAY '(' [ expression [, expression ]* ] ')'
+  |   MAP '{' [ expression ':' expression [, expression ':' expression ]* ] '}'
+  |   MAP '(' [ expression [, expression ]* ] ')'
+  |   INTERVAL [ '+' | '-' ] literal intervalField [ TO intervalField ]
+  |   { DATE | TIME | TIMESTAMP } stringLiteral
+  |   DECIMAL literal
+  |   JSON stringLiteral
+  |   typeName stringLiteral        // e.g., IPADDRESS '10.0.0.1'
+
+lambda:
+      identifier '->' expression
+  |   '(' [ identifier [, identifier ]* ] ')' '->' expression
+  |   LAMBDA identifier [, identifier ]* ':' expression
+
+functionCall:
+      functionName '(' [ functionArg [, functionArg ]* ] ')' functionCallTail
+  |   jsonObject
+  |   jsonPathFunction
+  |   listagg
+
+functionCallTail:
+      [ IGNORE NULLS | RESPECT NULLS ]
+      [ OVER windowSpec ]
+      [ FILTER '(' WHERE booleanExpression ')' ]
+
+functionArg:
+      [ DISTINCT ] expression [ ORDER BY orderItem [, orderItem ]* ]
+  |   identifier { '=>' | ':=' } expression [ ORDER BY orderItem [, orderItem ]* ]
+  |   identifier '=' expression     // a named argument of a table function only
+
+jsonObject:
+      JSON_OBJECT '(' [ jsonKeyValues ] [ jsonObjectModifier ]* ')'
+
+jsonKeyValues:
+      KEY expression VALUE expression [, KEY expression VALUE expression ]*
+  |   expression ',' expression [, expression ',' expression ]*
+
+jsonObjectModifier:
+      { NULL | ABSENT } ON NULL
+  |   { WITH | WITHOUT } UNIQUE { KEYS | KEY }
+
+jsonPathFunction:
+      { JSON_VALUE | JSON_QUERY } '(' expression [ FORMAT JSON ] ',' expression
+      [ RETURNING type [ FORMAT JSON ] ]
+      [ jsonWrapper ]
+      [ { KEEP | OMIT } QUOTES [ ON SCALAR STRING ] ]
+      [ jsonBehavior ON { EMPTY | ERROR } ]*
+      ')'
+      // FORMAT JSON after RETURNING, jsonWrapper, and QUOTES are for JSON_QUERY only
+
+jsonWrapper:
+      WITHOUT [ ARRAY ] WRAPPER
+  |   WITH [ CONDITIONAL | UNCONDITIONAL ] [ ARRAY ] WRAPPER
+
+jsonBehavior:
+      NULL
+  |   ERROR
+  |   DEFAULT expression
+  |   EMPTY ARRAY
+  |   EMPTY OBJECT
+
+listagg:
+      LISTAGG '(' functionArg [, functionArg ]*
+      [ ON OVERFLOW { ERROR | TRUNCATE [ stringLiteral ] { WITH | WITHOUT } COUNT } ]
+      ')'
+      [ WITHIN GROUP '(' ORDER BY orderItem [, orderItem ]* ')' ]
+      functionCallTail
 
 windowSpec:
       '('
-      [ windowName ]
-      [ ORDER BY orderItem [, orderItem ]* ]
       [ PARTITION BY expression [, expression ]* ]
-      [
-          RANGE numericOrIntervalExpression { PRECEDING | FOLLOWING [exclude]}
-      |   ROWS numericExpression { PRECEDING | FOLLOWING [exclude] }
-      ]
+      [ ORDER BY orderItem [, orderItem ]* ]
+      [ windowFrame ]
       ')'
 
-exclude:
-      EXCLUDE NO OTHERS
-  |   EXCLUDE CURRENT ROW
-  |   EXCLUDE GROUP
-  |   EXCLUDE TIES
+windowFrame:
+      { ROWS | RANGE } frameBound
+  |   { ROWS | RANGE } BETWEEN frameBound AND frameBound
+  |   { ROWS | RANGE } '[' [ integer ] ':' [ integer ] ']'
+
+frameBound:
+      UNBOUNDED { PRECEDING | FOLLOWING }
+  |   CURRENT { ROW | ROWS }
+  |   [ '+' | '-' ] integer { PRECEDING | FOLLOWING }
+
+type:
+      TIMESTAMP [ '(' integer ')' ] [ { WITH | WITHOUT } TIME ZONE ]
+  |   typeName [ '(' typeParameter [, typeParameter ]* ')' ]
+  |   typeName '<' typeParameter [, typeParameter ]* '>'
+
+qualifiedName:
+      identifier [ '.' identifier ]*
 ```
+
+`UPSERT`, `UPDATE`, and a top-level `MERGE` don't parse today, although `SqlParser` has code for them. `MERGE` parses only after `EXPLAIN` or `PREPARE`.

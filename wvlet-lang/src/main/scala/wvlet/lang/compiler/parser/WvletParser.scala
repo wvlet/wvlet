@@ -37,7 +37,7 @@ import scala.collection.mutable.ListBuffer
 import scala.util.Try
 
 /**
-  * Wvlet Language Parser. The grammar is described in `docs/internal/grammar.md` file.
+  * Wvlet Language Parser. The grammar is described in `website/docs/development/grammar.md`.
   * @param unit
   */
 object WvletParser:
