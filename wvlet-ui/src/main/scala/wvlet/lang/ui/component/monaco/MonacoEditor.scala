@@ -86,6 +86,12 @@ object MonacoEditor extends js.Object:
     * Like the other `registerLanguageServices`, for services that answer later: both callbacks also
     * get the id of the editor asked, and return a promise of the result
     */
+  /**
+    * Keep every editor's theme in step with the page's `data-theme` (or the system preference when
+    * it is unset). Call once per page
+    */
+  def followDocumentTheme(): Unit = js.native
+
   @scala.scalajs.js.annotation.JSName("registerLanguageServices")
   def registerAsyncLanguageServices(
       hover: js.Function3[String, Int, String, js.Promise[js.Any]],

@@ -214,11 +214,32 @@ export class MonacoEditor {
 
     /** Switch every editor between the dark and light themes */
     setDarkMode(dark: boolean): void {
-        if (dark == MonacoEditor.darkMode && this.editor) {
-            return;
-        }
         MonacoEditor.darkMode = dark;
         monaco.editor.setTheme(this.themeName());
+    }
+
+    private static followingDocumentTheme: boolean = false;
+
+    /**
+     * Keep every editor's theme in step with the page: dark when the root element's `data-theme`
+     * is `dark`, or when it is unset and the system prefers dark. Call once per page.
+     */
+    static followDocumentTheme(): void {
+        if (MonacoEditor.followingDocumentTheme) {
+            return;
+        }
+        MonacoEditor.followingDocumentTheme = true;
+        const root = document.documentElement;
+        const media = window.matchMedia('(prefers-color-scheme: dark)');
+        const apply = () => {
+            const attr = root.getAttribute('data-theme');
+            MonacoEditor.darkMode = attr === 'dark' || (attr !== 'light' && media.matches);
+            MonacoEditor.defineThemes();
+            monaco.editor.setTheme(MonacoEditor.darkMode ? 'vs-wvlet' : 'vs-wvlet-light');
+        };
+        new MutationObserver(apply).observe(root, {attributes: true, attributeFilter: ['data-theme']});
+        media.addEventListener('change', apply);
+        apply();
     }
 
     /** Change the language used for syntax highlighting */

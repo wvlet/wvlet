@@ -37,6 +37,7 @@ object EditorServices:
     conn = connection
     if !registered then
       registered = true
+      MonacoEditor.followDocumentTheme()
       MonacoEditor.registerAsyncLanguageServices(
         (text, offset, editorId) =>
           promiseOf(

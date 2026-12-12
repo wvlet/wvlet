@@ -125,14 +125,14 @@ class Notebook(conn: ServerConnection):
     }
     .run()
 
-  /** Read a kept query's SQL and plans, and pass them to `f` */
-  def detailOf(queryId: String)(f: QueryDetail => Unit): Unit = conn
+  /** Read a kept query's SQL and plans, and pass them, or why they couldn't be read, to `f` */
+  def detailOf(queryId: String)(f: Either[String, QueryDetail] => Unit): Unit = conn
     .rpc
     .FrontendApi
     .getQueryDetail(QueryDetailRequest(queryId))
-    .map(f)
-    .recover { case _: Throwable =>
-      ()
+    .map(d => f(Right(d)))
+    .recover { case e: Throwable =>
+      f(Left(conn.errorMessage(e)))
     }
     .run()
 
@@ -250,7 +250,9 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
   private var subscriptions: Seq[Cancelable]              = Nil
   private var liveCheck: Option[EditorServices.LiveCheck] = None
   private val tab: RxVar[ResultTab]                       = Rx.variable(ResultTab.Rows)
-  private val detail: RxVar[Option[QueryDetail]]          = Rx.variable(None)
+  // The SQL and plans of the cell's latest finished run, by query id
+  private val detail: RxVar[Option[(String, Either[String, QueryDetail])]] = Rx.variable(None)
+  private var fetching: Option[String]                                     = None
 
   private def runCell(): Unit = monaco.foreach { m =>
     val sel = m.getSelectedText()
@@ -278,7 +280,6 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
     monaco = Some(m)
     m.render()
     m.enableAutoHeight(60, 480)
-    m.setDarkMode(ExploreView.isDark)
     EditorServices.attach(editorId, nb.sessionId)
     val check = EditorServices.LiveCheck(m, nb.sessionId)
     liveCheck = Some(check)
@@ -388,16 +389,16 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
                 div(cls -> "wv-cell__result wv-muted", "Running…")
     }
 
-  private def selectTab(t: ResultTab, queryId: Option[String]): Unit =
-    tab := t
-    if t != ResultTab.Rows then
-      queryId
-        .filter(id => !detail.get.exists(_.summary.queryId == id))
-        .foreach { id =>
-          nb.detailOf(id) { d =>
-            detail := Some(d)
-          }
-        }
+  // Read the SQL and plans of `queryId` once; a rerun of the cell reads its new query's
+  private def ensureDetail(queryId: Option[String]): Unit = queryId
+    .filter(id => !detail.get.exists(_._1 == id) && !fetching.contains(id))
+    .foreach { id =>
+      fetching = Some(id)
+      nb.detailOf(id) { d =>
+        fetching = None
+        detail := Some(id -> d)
+      }
+    }
 
   private def resultTabs(queryId: Option[String], res: Option[QueryResult]): RxElement = tab.map {
     t =>
@@ -407,7 +408,7 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
         cls              -> "wv-tabs__tab",
         aria("selected") -> (x == t).toString,
         onclick          -> { (_: dom.MouseEvent) =>
-          selectTab(x, queryId)
+          tab := x
         },
         label
       )
@@ -447,16 +448,20 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
       queryId: Option[String],
       pick: QueryDetail => Seq[String],
       empty: String
-  ): RxElement = detail.map {
-    case Some(d) if queryId.contains(d.summary.queryId) =>
-      val texts = pick(d)
-      if texts.isEmpty then
-        div(cls -> "wv-muted", empty)
-      else
-        pre(cls -> "wv-pre wv-cell__detail", texts.mkString("\n\n"))
-    case _ =>
-      div(cls -> "wv-muted", "Loading…")
-  }
+  ): RxElement =
+    ensureDetail(queryId)
+    detail.map {
+      case Some((id, Right(d))) if queryId.contains(id) =>
+        val texts = pick(d)
+        if texts.isEmpty then
+          div(cls -> "wv-muted wv-cell__detail", empty)
+        else
+          pre(cls -> "wv-pre wv-cell__detail", texts.mkString("\n\n"))
+      case Some((id, Left(e))) if queryId.contains(id) =>
+        div(cls -> "wv-cell__detail", div(cls -> "wv-error", role -> "alert", e))
+      case _ =>
+        div(cls -> "wv-muted wv-cell__detail", "Loading…")
+    }
 
   override def render: RxElement = div(
     cls -> "wv-cell wv-cell--query",
@@ -556,11 +561,6 @@ class ExploreView(nb: Notebook, conn: ServerConnection) extends RxElement:
 end ExploreView
 
 object ExploreView:
-  def isDark: Boolean =
-    val attr = dom.document.documentElement.getAttribute("data-theme")
-    attr == "dark" ||
-    (attr != "light" && dom.window.matchMedia("(prefers-color-scheme: dark)").matches)
-
   /** Rows as tab-separated text with a header line; nulls are empty */
   def toTSV(r: QueryResult): String =
     def field(v: Any): String = Option(v)

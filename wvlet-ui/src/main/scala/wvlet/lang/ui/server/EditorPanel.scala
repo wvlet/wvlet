@@ -226,7 +226,6 @@ class EditorPanel(editor: EditorState) extends RxElement:
     liveCheck = Some(check)
     m.onTextChange(() => check.schedule())
     check.checkNow()
-    m.setDarkMode(dom.document.documentElement.getAttribute("data-theme") == "dark")
     subscriptions = Seq(
       editor
         .text
