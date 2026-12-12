@@ -428,6 +428,21 @@ class ClusterCoordinator(
     engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedJoinFilters) &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedBloomJoinFilters)
 
+  private val bloomMaxWords =
+    if engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedLargeJoinBlooms)
+    then
+      KeyBloom.LargeMaxWords
+    else
+      KeyBloom.MaxWords
+
+  private val foldBlooms = bloomMaxWords > KeyBloom.MaxWords
+
+  private val bloomProbeRatio =
+    if bloomMaxWords > KeyBloom.MaxWords then
+      JoinFilters.LargeBloomProbeRatio
+    else
+      JoinFilters.BloomProbeRatio
+
   // The copies of a broadcast build a worker holds: each of its slots builds its own
   private val workerCopies: Long = options.taskSlots.toLong
 
@@ -765,6 +780,8 @@ class ClusterCoordinator(
     var stats: IndexedSeq[BucketStats] = IndexedSeq.empty
     // The committed attempt's join keys, when it was asked for them (a join filter's build)
     var keys: Map[Int, KeyStats] = Map.empty
+    // The key columns whose Bloom filter this task ORed into its build's (`blooms`)
+    var bloomed: Set[Int] = Set.empty
     // The worker holding the committed attempt's pages in memory (null: none, read the store)
     var committedOn: WorkerState = null
     // When the current attempt was leased and the task committed, and the streams it reads
@@ -809,6 +826,10 @@ class ClusterCoordinator(
     private val keyColumns     = mutable.Map.empty[Int, IndexedSeq[Int]]
     // The words of the Bloom filter each build stage's tasks report its keys in
     private val bloomWords = mutable.Map.empty[Int, Int]
+
+    // Each build stage's and key column's Bloom filter, ORed from its tasks' as they commit, so
+    // that one copy is held instead of one per task
+    private val blooms = mutable.Map.empty[(Int, Int), KeyBloom]
 
     @volatile
     private var failure: Throwable = null
@@ -868,7 +889,7 @@ class ClusterCoordinator(
             val f = fs.head
             (
               joinFilters && JoinFilters.buildRows(stages, f) <= options.joinFilterBuildRows ||
-                bloomJoinFilters && JoinFilters.worthWaiting(stages, f)
+                bloomJoinFilters && JoinFilters.worthWaiting(stages, f, bloomProbeRatio)
             ) && !inBroadcast(f.probe) && !inBroadcast(f.build)
           }
           .foreach { fs =>
@@ -877,7 +898,10 @@ class ClusterCoordinator(
             keyColumns(f.build) =
               (keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)).distinct
             if bloomJoinFilters then
-              bloomWords(f.build) = KeyBloom.wordsFor(JoinFilters.boundRows(stages, f.build))
+              bloomWords(f.build) = KeyBloom.wordsFor(
+                JoinFilters.boundRows(stages, f.build),
+                bloomMaxWords
+              )
           }
       advance()
 
@@ -933,12 +957,25 @@ class ClusterCoordinator(
         else
           0L
       ts.stats = bucketStats
-      ts.keys = keys
+      lazy val stage = tasks.indexWhere(_.contains(ts))
+      ts.keys = keys.map { (c, k) =>
+        k.bloom match
+          case Some(b) =>
+            val acc = blooms.getOrElseUpdate((stage, c), KeyBloom.empty(b.words.length))
+            if acc.words.length == b.words.length then
+              acc.addAll(b)
+              ts.bloomed += c
+            c -> k.copy(bloom = None)
+          case None =>
+            c -> k
+      }
       bucketStats.foreach { b =>
         stats.pages.addAndGet(b.pages)
         stats.pageRows.addAndGet(b.rows)
         stats.pageBytes.addAndGet(b.bytes)
       }
+
+    end commit
 
     /** Whether some consumer may have read pages of `stage`: a task reading it was leased */
     def consumersLeased(stage: Int): Boolean =
@@ -993,10 +1030,14 @@ class ClusterCoordinator(
               changed = true
               filterProbe(fs)
               decided(probe)
-              // The build's keys (Bloom filters up to 16 MB per task) are done with
+              // The build's keys and Bloom filters are done with
               val build = fs.head.build
               if !pendingFilters.values.exists(_.head.build == build) then
-                tasks(build).foreach(_.keys = Map.empty)
+                tasks(build).foreach { t =>
+                  t.keys = Map.empty
+                  t.bloomed = Set.empty
+                }
+                blooms.filterInPlace((k, _) => k._1 != build)
           }
         unmapped
           .toSeq
@@ -1073,6 +1114,24 @@ class ClusterCoordinator(
               val per = keys.map(_.get(fs(i).buildColumn))
               Option
                 .when(per.nonEmpty && per.forall(_.nonEmpty))(KeyStats.mergeAll(per.flatten))
+                .map { k =>
+                  val col = fs(i).buildColumn
+                  k.copy(bloom =
+                    blooms
+                      .get((fs.head.build, col))
+                      .filter(_ => tasks(fs.head.build).forall(_.bloomed.contains(col)))
+                  )
+                }
+                // Sized for the build's bound, folded to about its keys: a smaller filter probes
+                // in cache more often
+                .map(k =>
+                  if foldBlooms then
+                    k.copy(bloom =
+                      k.bloom.map(b => b.folded(KeyBloom.wordsFor(b.keys, b.words.length)))
+                    )
+                  else
+                    k
+                )
                 .filter(JoinFilters.selective(probe, fs(i), _))
                 .map(i -> _)
             }

@@ -1874,6 +1874,13 @@ enum Optimization(val name: String):
     */
   case DistributedBloomJoinFilters extends Optimization("distributed_bloom_join_filters")
 
+  /**
+    * With `distributed_bloom_join_filters`, a build's Bloom filter may take up to 128 MB instead of
+    * 16 MB, at no fewer than 6 bits per key, so that builds of tens of millions of keys (TPC-H q3's
+    * and q5's orders under lineitem) filter their probes too
+    */
+  case DistributedLargeJoinBlooms extends Optimization("distributed_large_join_blooms")
+
 end Optimization
 
 object Optimization:
