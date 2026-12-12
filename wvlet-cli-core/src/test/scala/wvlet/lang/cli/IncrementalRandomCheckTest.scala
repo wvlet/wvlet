@@ -1,10 +1,5 @@
 package wvlet.lang.cli
 
-import wvlet.lang.compiler.DBType
-import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.runner.FlowExecutionResult
-import wvlet.lang.runner.ModelBuildPlan
-import wvlet.lang.runner.ModelBuilder
 import wvlet.uni.io.IO
 import wvlet.uni.test.UniTest
 
@@ -15,7 +10,7 @@ import scala.util.Random
   * after every step, compares each model's table with a full rebuild of the same models over the
   * same sources (Enzyme's randomized check)
   */
-class IncrementalRandomCheckTest extends UniTest:
+class IncrementalRandomCheckTest extends UniTest with IncrementalBuildSupport:
 
   private val modelsFile = "spec/incremental/models.wv"
   private val sources    = Set("rc_orders", "rc_customers")
@@ -34,39 +29,6 @@ class IncrementalRandomCheckTest extends UniTest:
     }
     .toList
     .filterNot(sources)
-
-  private def project(): String =
-    val dir = IO.createTempDirectory(prefix = "incremental-random-check")
-    IO.writeString(dir.resolve("models.wv"), IO.readString(modelsFile))
-    dir.path
-
-  private def build(
-      dir: String,
-      select: List[String],
-      fullRefresh: Boolean,
-      at: Long
-  ): FlowExecutionResult =
-    val workEnv = WorkEnv(dir)
-    val builder = ModelBuilder(WvletBuildOption(workFolder = dir).resolveProfile, workEnv)
-    val result  =
-      try builder.build(
-          ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet),
-          fullRefresh,
-          Some(at)
-        )
-      finally builder.close()
-    if result.hasError then
-      fail(result.stageResults.flatMap(_.error).map(_.toString).mkString("\n"))
-    result
-
-  private def runOn(dir: String, statements: String): String =
-    val out = java.io.ByteArrayOutputStream()
-    Console.withOut(out)(
-      WvletCli
-        .launcher
-        .execute(Array("run", s"import '${dir}/target/lstore/main' as d\n${statements}"))
-    )
-    out.toString
 
   // The rows of models as sorted lines, so the comparison ignores row order
   private def rowsOf(dir: String, models: List[String]): List[String] =
@@ -117,10 +79,10 @@ class IncrementalRandomCheckTest extends UniTest:
     val names = models
     seeds.foreach { seed =>
       val r          = Random(seed)
-      val (inc, ref) = (project(), project())
+      val (inc, ref) = (project(IO.readString(modelsFile)), project(IO.readString(modelsFile)))
       var at         = day(6)
       // Both builds start from the same sources
-      List(inc, ref).foreach(dir => build(dir, Nil, fullRefresh = false, at))
+      List(inc, ref).foreach(dir => build(dir, at = Some(at)))
       var id             = 5L
       val log            = List.newBuilder[String]
       val actions        = List.newBuilder[String]
@@ -132,8 +94,8 @@ class IncrementalRandomCheckTest extends UniTest:
         log += kind
         List(inc, ref).foreach(runOn(_, statements))
         at += day(r.nextInt(3)) - day(0)
-        val result = build(inc, names, fullRefresh = false, at)
-        build(ref, names, fullRefresh = true, at)
+        val result = build(inc, names, at = Some(at))
+        build(ref, names, fullRefresh = true, at = Some(at))
         names.foreach(m => result.stageResult(m).flatMap(_.action).foreach(actions += _))
         if rowsOf(inc, names) != rowsOf(ref, names) then
           val m = names.find(m => rowsOf(inc, List(m)) != rowsOf(ref, List(m))).getOrElse("?")
@@ -144,8 +106,9 @@ class IncrementalRandomCheckTest extends UniTest:
               s"rebuild:\n${rowsOf(ref, List(m)).mkString("\n")}"
           )
       }
-      // The steps exercise the delta rules, not only rebuilds
-      actions.result().count(_.startsWith("incremental")) > names.size shouldBe true
+      // The steps exercise the delta rules, not only rebuilds and compactions
+      actions.result().count(a => a.startsWith("incremental") && !a.contains("(0 changes)")) >
+        names.size shouldBe true
     }
   }
 

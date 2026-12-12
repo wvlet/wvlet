@@ -19,12 +19,7 @@ import wvlet.uni.test.UniTest
   * `materialized: 'incremental'` models built by the sequential [[ModelBuilder]]: the `no data` and
   * `full` actions, the refresh state in table properties, and `--full-refresh`
   */
-class IncrementalBuildTest extends UniTest:
-
-  private def project(models: String): String =
-    val dir = IO.createTempDirectory(prefix = "incremental-build-test")
-    IO.writeString(dir.resolve("models.wv"), models)
-    dir.path
+class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
 
   private val models =
     """model inc_src with { materialized: 'table' } = {
@@ -37,29 +32,6 @@ class IncrementalBuildTest extends UniTest:
       |  agg _.count as n
       |}
       |""".stripMargin
-
-  private def build(
-      dir: String,
-      select: List[String] = Nil,
-      fullRefresh: Boolean = false,
-      profile: Option[Profile] = None,
-      at: Option[Long] = None
-  ): FlowExecutionResult =
-    val workEnv = WorkEnv(dir)
-    val p       = profile.getOrElse(WvletBuildOption(workFolder = dir).resolveProfile)
-    val builder = ModelBuilder(p, workEnv)
-    val result  =
-      try builder.build(ModelBuildPlan.plan(dir, workEnv, select, DBType.Wvlet), fullRefresh, at)
-      finally builder.close()
-    if result.hasError then
-      fail(
-        result
-          .stageResults
-          .flatMap(_.error)
-          .map(e => e.toString + e.getStackTrace.take(25).mkString("\n  ", "\n  ", ""))
-          .mkString("\n")
-      )
-    result
 
   private def actionOf(result: FlowExecutionResult, model: String): Option[String] = result
     .stageResult(model)
@@ -226,17 +198,6 @@ class IncrementalBuildTest extends UniTest:
       Map("inc_counts" -> "full (inc_src was rebuilt)")
     cli.build(WvletBuildOption(workFolder = dir).withDryRun(true))
   }
-
-  private def runCli(args: String*): String =
-    val out = java.io.ByteArrayOutputStream()
-    Console.withOut(out)(WvletCli.launcher.execute(args.toArray))
-    out.toString
-
-  // Runs statements on the build's L-Store database of `schema`, imported as d
-  private def runOn(dir: String, statements: String, schema: String = "main"): String = runCli(
-    "run",
-    s"import '${dir}/target/lstore/${schema}' as d\n${statements}"
-  )
 
   private def idsOf(dir: String, table: String, schema: String = "main"): String = runOn(
     dir,
