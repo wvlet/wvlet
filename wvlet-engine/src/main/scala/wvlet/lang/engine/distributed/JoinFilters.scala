@@ -72,6 +72,22 @@ final class KeyBloom(val words: Array[Long]):
 
   def |(o: KeyBloom): KeyBloom = KeyBloom(Array.tabulate(words.length)(i => words(i) | o.words(i)))
 
+  /**
+    * The filter in `n` words (a power of two, at most as many): each word ORs the words whose index
+    * it prefixes, as a key's word is the top bits of its hash. Holds every key this holds
+    */
+  def folded(n: Int): KeyBloom =
+    if n >= words.length then
+      this
+    else
+      val f     = KeyBloom.empty(n)
+      val ratio = words.length / n
+      var i     = 0
+      while i < words.length do
+        f.words(i / ratio) |= words(i)
+        i += 1
+      f
+
   /** Adds the keys of `o`, a filter of as many words */
   def addAll(o: KeyBloom): Unit =
     var i = 0
@@ -134,11 +150,14 @@ object KeyBloom:
   val MinWords: Int = 1 << 10
   val MaxWords: Int = 1 << 21
 
-  /** The words of a filter for about `rows` keys */
-  def wordsFor(rows: Double): Int =
+  /** The most words of a filter with `distributed_large_join_blooms` (128 MB) */
+  val LargeMaxWords: Int = 1 << 24
+
+  /** The words of a filter for about `rows` keys, at most `maxWords` */
+  def wordsFor(rows: Double, maxWords: Int = MaxWords): Int =
     val want = math.max(rows, 1.0) * BitsPerKey / 64
-    if want >= MaxWords then
-      MaxWords
+    if want >= maxWords then
+      maxWords
     else
       math.max(MinWords, Integer.highestOneBit(math.ceil(want).toInt - 1) << 1)
 
@@ -155,6 +174,8 @@ object KeyBloom:
     else
       words.indices.foreach(i => words(i) = in.readLong())
     KeyBloom(words)
+
+end KeyBloom
 
 object KeyStats:
   /**
@@ -423,11 +444,19 @@ object JoinFilters:
 
   /**
     * The Bloom filter of `keys` when it has room enough for them: at least [[MinBloomBits]] bits
-    * per key, so it accepts few other values
+    * per key, so it accepts few other values, or [[LargeMinBloomBits]] in a filter larger than
+    * [[KeyBloom.MaxWords]]
     */
   private def bloomOf(keys: KeyStats): Option[KeyBloom] = keys
     .bloom
-    .filter(b => b.keys * MinBloomBits <= b.words.length * 64.0)
+    .filter { b =>
+      val minBits =
+        if b.words.length > KeyBloom.MaxWords then
+          LargeMinBloomBits
+        else
+          MinBloomBits
+      b.keys * minBits <= b.words.length * 64.0
+    }
 
   /**
     * About the share of the probe column's range that `keys` passes (1 when the range is unknown),
@@ -449,13 +478,16 @@ object JoinFilters:
   /** The fewest bits per key of a Bloom filter that filters (about 2% false positives at 8) */
   val MinBloomBits: Int = 8
 
+  /** The fewest bits per key of a filter larger than [[KeyBloom.MaxWords]] */
+  val LargeMinBloomBits: Int = 6
+
   /**
     * Whether `distributed_bloom_join_filters` holds probe stage `f.probe` for its build: the probe
     * is estimated at least [[BloomProbeRatio]] times the build's rows, so reading fewer of its rows
     * is worth the wait
     */
-  def worthWaiting(plan: StagePlan, f: StageJoinFilter): Boolean =
-    Stats.rows(plan.stages(f.probe).plan) >= BloomProbeRatio * boundRows(plan, f.build)
+  def worthWaiting(plan: StagePlan, f: StageJoinFilter, ratio: Double = BloomProbeRatio): Boolean =
+    Stats.rows(plan.stages(f.probe).plan) >= ratio * boundRows(plan, f.build)
 
   /** The build stage's estimated rows, as its plan reads them (exchange inputs unknown) */
   def buildRows(plan: StagePlan, f: StageJoinFilter): Double = Stats.rows(plan.stages(f.build).plan)
@@ -480,6 +512,9 @@ object JoinFilters:
 
   /** How many times its build's estimated rows a probe stage reads to wait for a Bloom filter */
   val BloomProbeRatio: Double = 4.0
+
+  /** [[BloomProbeRatio]] with `distributed_large_join_blooms` */
+  val LargeBloomProbeRatio: Double = 2.0
 
   private def scanOf(p: RuntimePlan, column: Int): Option[Scan] =
     p match

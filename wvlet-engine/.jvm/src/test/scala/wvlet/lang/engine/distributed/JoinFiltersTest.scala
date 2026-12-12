@@ -204,4 +204,15 @@ class JoinFiltersTest extends UniTest:
       true
   }
 
+  test("should fold a Bloom filter to fewer words holding the same keys") {
+    val b = KeyBloom.empty(1 << 14)
+    (0 until 500).foreach(k => b.add(k.toLong * 7919))
+    val f = b.folded(1 << 10)
+    f.words.length shouldBe (1 << 10)
+    (0 until 500).forall(k => f.mayContain(k.toLong * 7919)) shouldBe true
+    (f.keys - b.keys).abs < 50 shouldBe true
+    b.folded(1 << 15) shouldBeTheSameInstanceAs b
+    KeyBloom.wordsFor(b.keys, b.words.length) shouldBe (1 << 10)
+  }
+
 end JoinFiltersTest
