@@ -1881,6 +1881,14 @@ enum Optimization(val name: String):
     */
   case DistributedLargeJoinBlooms extends Optimization("distributed_large_join_blooms")
 
+  /**
+    * A distributed query's coordinator leases the queued tasks of its lowest stage first, instead
+    * of those queued first, so that a stage queued late (after a broadcast switch or a join filter)
+    * doesn't wait behind later independent scans (TPC-H q21's filtered lineitem join behind two
+    * plain lineitem scans)
+    */
+  case DistributedStageOrderLeases extends Optimization("distributed_stage_order_leases")
+
 end Optimization
 
 object Optimization:

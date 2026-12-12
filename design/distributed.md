@@ -130,6 +130,7 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 - Unlike activity items, task attempts are idempotent: an expired lease starts a new attempt at once, and a straggler may get a speculative attempt while the first keeps running.
 - A heartbeat from an attempt whose task committed or was superseded is answered with *cancel*.
 - A task that runs out of attempts fails the query.
+- Lease order: the coordinator leases queued tasks in the order their stages were queued, or with `distributed_stage_order_leases` (on) the first query's lowest queued stage first (`ClusterCoordinator.next`). Stages are numbered producers first, so a stage queued late (after a broadcast switch or a join filter decision) doesn't wait behind later independent scans: TPC-H q21's lineitem ⋈ Saudi suppliers, queued 0.2 s in, waited 53 s behind two plain lineitem scans, which delayed its join chain (q21 148 → 130 s on two Sparks at SF1000).
 
 ## In-process cluster
 

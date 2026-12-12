@@ -428,6 +428,10 @@ class ClusterCoordinator(
     engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedJoinFilters) &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedBloomJoinFilters)
 
+  private val stageOrderLeases = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedStageOrderLeases)
+
   private val bloomMaxWords =
     if engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedLargeJoinBlooms)
     then
@@ -627,7 +631,7 @@ class ClusterCoordinator(
       if waitMillis > 0 && !leasable then
         lock.wait(waitMillis)
       val w = workers.get(worker).filter(!_.lost)
-      val i = queue.indexWhere(pick)
+      val i = next(pick)
       if closed || w.isEmpty || i < 0 then
         None
       else
@@ -637,6 +641,26 @@ class ClusterCoordinator(
         lock.notifyAll()
         Some(l)
     }
+
+  /**
+    * The queued task to lease next: the first, or with `distributed_stage_order_leases` the first
+    * of the lowest stage of the first query's run, as producers are numbered before their
+    * consumers. A lost worker's task queued again goes first either way
+    */
+  private def next(pick: Pending => Boolean): Int =
+    val first = queue.indexWhere(pick)
+    if !stageOrderLeases || first < 0 || queue(first).retry then
+      first
+    else
+      val run  = queue(first).run
+      var best = first
+      var i    = first + 1
+      while i < queue.size do
+        val p = queue(i)
+        if (p.run eq run) && p.stage < queue(best).stage && pick(p) then
+          best = i
+        i += 1
+      best
 
   def locate(task: ProducerTask, avoid: Int, waitMillis: Long): ProducerLocation = lock
     .synchronized {
@@ -751,7 +775,8 @@ class ClusterCoordinator(
   /** A failure after which the query runs again */
   private class RetryQuery(msg: String, cause: Throwable = null) extends Exception(msg, cause)
 
-  private case class Pending(run: QueryRun, stage: Int, task: Int)
+  // `retry`: a lost worker's task, queued first and leased before stage order applies
+  private case class Pending(run: QueryRun, stage: Int, task: Int, retry: Boolean = false)
 
   // A queued task that reads no exchange, so it never waits for another task
   private def isLeaf(p: Pending): Boolean = p.run.stages.stages(p.stage).inputs.isEmpty
@@ -1470,10 +1495,10 @@ class ClusterCoordinator(
           (s.replayable || !run.consumersLeased(s.id)) && ts.attempts < options.taskAttempts
         then
           stats.taskRetries.incrementAndGet()
-          queue.insert(0, Pending(run, s.id, t))
+          queue.insert(0, Pending(run, s.id, t, retry = true))
         else if s.replayable && s.inputs.isEmpty && ts.attempts < options.taskAttempts then
           stats.taskRetries.incrementAndGet()
-          queue.insert(0, Pending(run, s.id, t))
+          queue.insert(0, Pending(run, s.id, t, retry = true))
         else
           run.fail(
             StatusCode.QUERY_EXECUTION_FAILURE.newException(s"Worker ${w.info.id} was lost"),

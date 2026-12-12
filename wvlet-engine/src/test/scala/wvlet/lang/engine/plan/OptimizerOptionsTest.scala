@@ -274,7 +274,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_concurrent_spool_reads",
         "distributed_shared_scan_splits",
         "distributed_bloom_join_filters",
-        "distributed_large_join_blooms"
+        "distributed_large_join_blooms",
+        "distributed_stage_order_leases"
       )
   }
 

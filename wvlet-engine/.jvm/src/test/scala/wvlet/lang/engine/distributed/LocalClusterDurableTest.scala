@@ -103,8 +103,19 @@ class LocalClusterDurableTest extends UniTest:
     val e       = engine()
     val cluster = LocalCluster(e, options(store).withWorkers(3))
     try
-      // Each worker runs one task at a time: the worker that starts its second task first has
-      // committed its first, and dies
+      // Each worker runs one task at a time: the worker that first starts a second task, of a scan,
+      // has committed its first, and dies. A lost scan runs again as a task, while a lost task
+      // whose consumers were leased would run the query again
+      val leaves =
+        withQuery("q3")(q =>
+          cluster
+            .prepare(e.runtimePlan(GenSQL.expand(q, summon[Context])))
+            .stages
+            .stages
+            .filter(_.inputs.isEmpty)
+            .map(_.id)
+            .toSet
+        )
       val ran       = ConcurrentHashMap[Int, String]()
       val starts    = ConcurrentHashMap[String, Integer]()
       val committed = AtomicReference[String]()
@@ -112,7 +123,7 @@ class LocalClusterDurableTest extends UniTest:
         val task = s"${a.query}/${a.stage}/${a.task}"
         starts.merge(task, 1, Integer.sum)
         val first = ran.putIfAbsent(worker, task)
-        if first != null && committed.compareAndSet(null, first) then
+        if first != null && leaves(a.stage) && committed.compareAndSet(null, first) then
           cluster.killWorker(worker)
       }
       rows(e.withAccelerator(ClusterAccelerator(cluster)), "q3") shouldBe local
@@ -123,6 +134,7 @@ class LocalClusterDurableTest extends UniTest:
       objects(store) shouldBe Nil
     finally
       cluster.close()
+    end try
   }
 
   test("should resume a query on a new coordinator, running only tasks that didn't commit") {
