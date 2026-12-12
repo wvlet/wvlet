@@ -172,6 +172,8 @@ class CdpBenchMain:
         description = "Share of events conditions with no event source, 0 to 1"
       )
       segmentAnySource: Option[Double] = None,
+      @option(prefix = "--segment-ref-depth", description = "Longest chain of references")
+      segmentRefDepth: Option[Int] = None,
       @option(
         prefix = "--retention-versions",
         description = "Keep this many versions and no days, so expiry runs during the sweep"
@@ -197,7 +199,8 @@ class CdpBenchMain:
         segmentComplexity,
         segmentConditions,
         segmentGroups,
-        segmentAnySource
+        segmentAnySource,
+        segmentRefDepth
       ),
       retentionVersions = retentionVersions,
       keep = keep

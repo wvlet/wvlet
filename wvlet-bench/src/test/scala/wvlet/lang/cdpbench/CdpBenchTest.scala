@@ -857,11 +857,24 @@ class CdpBenchTest extends UniTest:
         base :+ CdpAudienceRule("no_buyer", 1, 1, "events", negate = true, minCount = 1)
       )
     }
-    // A reference to an audience that has references itself
+    // A chain of two references, beyond the default depth of one, but within a depth of two
+    val nested = base :+ CdpAudienceRule("nested", 1, 1, "audience", ref = "cart_email")
     intercept[WvletLangException] {
-      CdpAudienceRules.validate(
-        base :+ CdpAudienceRule("nested", 1, 1, "audience", ref = "cart_email")
-      )
+      CdpAudienceRules.validate(nested)
+    }
+    CdpAudienceRules.validate(nested, maxRefDepth = 2)
+    CdpAudienceRules.refDepths(nested)("nested") shouldBe 2
+    // A cycle of references, at any depth
+    val cycle = Seq(
+      CdpAudienceRule("x", 1, 1, "audience", ref = "y"),
+      CdpAudienceRule("y", 1, 1, "audience", ref = "x")
+    )
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(base ++ cycle, maxRefDepth = 10)
+    }
+    // A reference to an unknown audience
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(base :+ CdpAudienceRule("lost", 1, 1, "audience", ref = "none"))
     }
     // A raw source instead of an event source
     intercept[WvletLangException] {
@@ -972,7 +985,7 @@ class CdpBenchTest extends UniTest:
       24,
       3600L,
       candidates,
-      CdpSegmentComplexity.of("medium", Some(2), Some(2), Some(0))
+      CdpSegmentComplexity.of("medium", Some(2), Some(2), Some(0), Some(1))
     ) shouldBe simple
     intercept[WvletLangException] {
       CdpSegmentComplexity.of("huge")
@@ -998,6 +1011,8 @@ class CdpBenchTest extends UniTest:
       (widest > 2 && widest <= c.conditions) shouldBe true
       shapes.map(_.groups).max shouldBe c.groups
       (shapes.map(_.references).sum > 0) shouldBe true
+      // Chains of references reach the preset's depth and no further
+      CdpAudienceRules.refDepths(rules).values.max shouldBe c.refDepth
       // About the preset's share of events conditions has no source
       val generated = rules.filter(r => r.audience.startsWith("g") && r.kind == "events")
       val anyShare  = generated.count(_.eventSource.isEmpty).toDouble / generated.size
