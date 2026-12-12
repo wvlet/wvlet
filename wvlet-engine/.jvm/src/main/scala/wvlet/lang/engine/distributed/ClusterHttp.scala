@@ -239,16 +239,12 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
   private val client = ClusterHttp.Client(token)
   private val base   = uri.stripSuffix("/")
 
+  private def send(name: String, waitMillis: Long = 0)(f: DataOutputStream => Unit): Array[Byte] =
+    client.send("POST", URI(s"${base}/cluster/${name}"), write(f), timeoutMillis + waitMillis)
+
   private def call[A](name: String, waitMillis: Long = 0)(f: DataOutputStream => Unit)(
       reply: DataInputStream => A
-  ): A =
-    val bytes = client.send(
-      "POST",
-      URI(s"${base}/cluster/${name}"),
-      write(f),
-      timeoutMillis + waitMillis
-    )
-    read(bytes)(reply)
+  ): A = read(send(name, waitMillis)(f))(reply)
 
   def register(worker: WorkerInfo): Unit = call("register")(writeWorker(_, worker))(_ => ())
 
@@ -296,10 +292,10 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
     }(_ => ())
 
   def bloom(query: String, id: Long): Array[Byte] =
-    call("bloom") { out =>
+    send("bloom") { out =>
       out.writeUTF(query)
       out.writeLong(id)
-    }(_.readAllBytes())
+    }
 
 end HttpCoordinatorClient
 
