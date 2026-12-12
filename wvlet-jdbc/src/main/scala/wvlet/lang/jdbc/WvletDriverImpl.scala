@@ -86,7 +86,13 @@ class WvletDriverImpl extends Driver:
             case NonFatal(e) =>
               throw SQLException(s"The init file ${init} failed: ${e}", "08001", e)
         }
-        WvletConnection(engine, url, language)
+        val streamResults = property("stream_results").exists { v =>
+          v.toBooleanOption
+            .getOrElse(
+              throw SQLException(s"Invalid stream_results: ${v}. Use true or false", "08001")
+            )
+        }
+        WvletConnection(engine, url, language, streamResults)
       catch
         case NonFatal(e) =>
           engine.close()
@@ -98,7 +104,11 @@ class WvletDriverImpl extends Driver:
     val language = DriverPropertyInfo("language", "auto")
     language.description = "The language of query text: auto, sql, or wvlet"
     language.choices = Array("auto", "sql", "wvlet")
-    Array(init, language)
+    val stream = DriverPropertyInfo("stream_results", "false")
+    stream.description =
+      "Read rows from the running query as the result set is read, instead of after it ends"
+    stream.choices = Array("true", "false")
+    Array(init, language, stream)
 
   override def getMajorVersion: Int     = WvletDriverImpl.versionPart(0)
   override def getMinorVersion: Int     = WvletDriverImpl.versionPart(1)

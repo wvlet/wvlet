@@ -14,7 +14,6 @@
 package wvlet.lang.engine
 
 import wvlet.lang.engine.exec.MemoryContext
-import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.SpillFile
@@ -66,18 +65,19 @@ object SpooledResult:
   private val blockBytes = 4L << 20
 
   /**
-    * Drain `op` into a result holding up to `memoryBudgetBytes` in memory (reserved in `memory`, as
-    * [[MemoryContext.drain]] reserves them) and the rest in files under `directory`. Where files
-    * can't be written ([[SpillCompat.isSupported]]), every batch stays in memory
+    * Drain the batches of `next` (null at the end) into a result holding up to `memoryBudgetBytes`
+    * in memory (reserved in `memory`, as [[MemoryContext.drain]] reserves them) and the rest in
+    * files under `directory`. Where files can't be written ([[SpillCompat.isSupported]]), every
+    * batch stays in memory
     */
   private[engine] def drain(
-      op: Operator,
+      schema: Schema,
+      next: () => Batch | Null,
       memory: MemoryContext,
       memoryBudgetBytes: Long,
       directory: String,
       latin1Strings: Boolean
   ): SpooledResult =
-    val schema                   = op.schema
     val head                     = Seq.newBuilder[Batch]
     var headBytes                = 0L
     var rows                     = 0L
@@ -93,7 +93,7 @@ object SpooledResult:
         pendingBytes = 0L
 
     try
-      var b = op.next()
+      var b = next()
       while b != null do
         memory.checkKilled()
         QueryToken.check()
@@ -113,7 +113,7 @@ object SpooledResult:
           pendingBytes += bytes
           if pendingBytes >= blockBytes then
             flush()
-        b = op.next()
+        b = next()
       flush()
       if file != null then
         file.nn.finish()

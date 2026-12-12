@@ -51,11 +51,14 @@ import scala.util.control.NonFatal
   *   the URL the connection was opened with
   * @param language
   *   the language of query text: [[QueryLanguage.Auto]] detects SQL or Wvlet per text
+  * @param streamResults
+  *   whether result sets pull rows from the running query as they are read (`stream_results`)
   */
 class WvletConnection(
     private[jdbc] val engine: WvletEmbed,
     val url: String,
-    val language: QueryLanguage
+    val language: QueryLanguage,
+    val streamResults: Boolean = false
 ) extends Connection
     with Unsupported:
   private var closed   = false
@@ -86,9 +89,16 @@ class WvletConnection(
       timeoutSeconds: Int,
       maxRows: Int
   ): WvletEmbedCursor =
-    running(owner, timeoutSeconds)(cancelled =>
-      engine.openQuery(text, language, maxRows, cancelled)
+    val rows =
+      running(owner, timeoutSeconds)(cancelled =>
+        engine.openQuery(text, language, maxRows, streamResults, cancelled)
+      )
+    // Each pull of a streamed result runs as a call of `owner`, which its cancel reaches
+    rows.setPullGuard(
+      new WvletEmbedCursor.PullGuard:
+        def apply[A](body: (() => Boolean) => A): A = running(owner, 0)(body)
     )
+    rows
 
   /** Run `text` in `lang`, with every row in memory and errors as SQLExceptions */
   private[jdbc] def runIn(text: String, lang: QueryLanguage): WvletEmbedResult =
@@ -97,6 +107,9 @@ class WvletConnection(
   private def running[A](owner: AnyRef | Null, timeoutSeconds: Int)(body: (() => Boolean) => A): A =
     checkOpen()
     runLock.synchronized {
+      // Spooling an open streamed result belongs to that result, not to this call's timeout
+      if timeoutSeconds > 0 then
+        engine.spoolOpenStreams()
       cancelLock.synchronized {
         runner = owner
         cancelPending = false

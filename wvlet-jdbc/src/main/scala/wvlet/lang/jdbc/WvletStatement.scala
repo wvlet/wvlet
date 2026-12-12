@@ -27,14 +27,17 @@ import scala.collection.mutable
   * no update count beyond 0, since writes (`save to`, `create table`) report no row counts.
   */
 class WvletStatement(protected val connection: WvletConnection) extends Statement with Unsupported:
-  private var closed                          = false
+  private var closed = false
+  // Read by cancel() from another thread
+  @volatile
   private var currentResult: ResultSet | Null = null
-  private var updateCount                     = -1
-  private var maxRows                         = 0
-  private var queryTimeout                    = 0
-  private var fetchSize                       = 0
-  private var closeWhenDone                   = false
-  private val batch                           = mutable.ArrayBuffer.empty[String]
+
+  private var updateCount   = -1
+  private var maxRows       = 0
+  private var queryTimeout  = 0
+  private var fetchSize     = 0
+  private var closeWhenDone = false
+  private val batch         = mutable.ArrayBuffer.empty[String]
 
   protected def checkOpen(): Unit =
     if closed then
@@ -111,7 +114,12 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     finally batch.clear()
 
   /** Stop this statement's running query, which then fails with SQLSTATE 57014 */
-  override def cancel(): Unit = connection.cancel(this)
+  override def cancel(): Unit =
+    connection.cancel(this)
+    currentResult match
+      case r: WvletResultSet =>
+        r.cancelQuery()
+      case _ =>
 
   override def close(): Unit =
     if !closed then

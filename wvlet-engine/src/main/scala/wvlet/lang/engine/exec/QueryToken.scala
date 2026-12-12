@@ -26,7 +26,11 @@ import wvlet.lang.compiler.QueryCancel
   *   The query that this one runs inside (e.g. a statement's inner read), or null
   */
 final class QueryToken private (private val parent: QueryToken):
-  private val owner = Thread.currentThread()
+  @volatile
+  private var owner = Thread.currentThread()
+
+  /** Make the current thread the query's owner, for a query run in steps on several threads */
+  private[engine] def adopt(): Unit = owner = Thread.currentThread()
 
   @volatile
   private var stopped = false
@@ -184,8 +188,15 @@ object QueryToken:
     */
   def asQuery[A](body: QueryToken => A): A =
     val t = QueryToken(current)
+    resume(t)(body(t))
+
+  /** A token for a query run in several steps, each through [[resume]] */
+  private[engine] def open(): QueryToken = QueryToken(current)
+
+  /** Run `body` as a step of query `t`, failing as [[asQuery]] does */
+  private[engine] def resume[A](t: QueryToken)(body: => A): A =
     try
-      val r = withCurrent(t)(body(t))
+      val r = withCurrent(t)(body)
       if t.interrupted then
         throw t.error()
       r

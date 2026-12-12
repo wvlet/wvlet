@@ -13,6 +13,7 @@
  */
 package wvlet.lang.jdbc
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbedColumn
 import wvlet.lang.embedded.WvletEmbedCursor
@@ -54,10 +55,19 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
     try
       body
     catch
+      // A streamed read's error, mapped as the statement's
+      case e: SQLException =>
+        throw e
+      // A streamed query cancelled between reads
+      case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
+        throw WvletConnection.toSQLException(e)
       case e: WvletLangException =>
         throw SQLException(e.getMessage, "24000", e)
       case NonFatal(e) =>
         throw SQLException(Option(e.getMessage).getOrElse(e.toString), "HY000", e)
+
+  /** Stop a streamed query between reads ([[WvletEmbedCursor.cancel]]) */
+  private[jdbc] def cancelQuery(): Unit = rows.cancel()
 
   private def hasMore: Boolean =
     !closed && !pastLast && (maxRows <= 0 || rowNumber < maxRows) && reading(rows.hasNext)

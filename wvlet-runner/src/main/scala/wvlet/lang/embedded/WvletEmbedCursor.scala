@@ -21,16 +21,31 @@ import wvlet.lang.api.StatusCode
   * file, which [[close]] deletes: close every cursor, e.g. with try-with-resources. Reading a
   * closed cursor fails. A cursor holds no lock of its engine, so the engine runs other queries
   * meanwhile.
+  *
+  * A streaming cursor (`stream = true`) pulls its rows from the running query as it is read, each
+  * pull taking the engine as a call does; a call of the engine for another query first moves the
+  * remaining rows to memory and disk, as above. Closing a streaming cursor waits for a call running
+  * on the engine.
   */
 class WvletEmbedCursor private[embedded] (
     /** The result columns */
     val columns: IndexedSeq[WvletEmbedColumn],
     source: Iterator[IndexedSeq[Any]],
-    onClose: () => Unit
+    onClose: () => Unit,
+    onCancel: () => Unit = () => ()
 ) extends Iterator[IndexedSeq[Any]]
     with AutoCloseable:
   @volatile
   private var closed = false
+
+  // Runs each pull of a streaming cursor, e.g. as a call of its JDBC statement so that a cancel
+  // of the statement reaches it
+  @volatile
+  private var pullGuard: WvletEmbedCursor.PullGuard = WvletEmbedCursor.PullGuard.direct
+
+  private[lang] def setPullGuard(g: WvletEmbedCursor.PullGuard): Unit = pullGuard = g
+
+  private[embedded] def guardPull[A](body: (() => Boolean) => A): A = pullGuard(body)
 
   /** The number of columns */
   def columnCount: Int = columns.size
@@ -58,6 +73,12 @@ class WvletEmbedCursor private[embedded] (
     try WvletEmbedResult(columns, read(source.toIndexedSeq))
     finally close()
 
+  /**
+    * Stop a streaming cursor's query between reads: the next read fails with `QUERY_CANCELLED`. A
+    * read already running is stopped by [[WvletEmbed.cancel]]
+    */
+  def cancel(): Unit = onCancel()
+
   /** Release the rows, deleting their temporary file */
   override def close(): Unit =
     val first = synchronized {
@@ -71,4 +92,13 @@ class WvletEmbedCursor private[embedded] (
 end WvletEmbedCursor
 
 object WvletEmbedCursor:
+  /** Runs a pull, passing whether it was cancelled before it could start */
+  private[lang] trait PullGuard:
+    def apply[A](body: (() => Boolean) => A): A
+
+  private[lang] object PullGuard:
+    val direct: PullGuard =
+      new PullGuard:
+        def apply[A](body: (() => Boolean) => A): A = body(() => false)
+
   private def closedError = StatusCode.INVALID_ARGUMENT.newException("The query result is closed")

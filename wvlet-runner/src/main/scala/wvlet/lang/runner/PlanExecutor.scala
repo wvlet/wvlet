@@ -71,10 +71,12 @@ class PlanExecutor(
     finalQueryOutput = output
     this
 
-  private val spooled = mutable.ListBuffer.empty[SpooledRows]
+  private val spooled = mutable.ListBuffer.empty[QueryResult & AutoCloseable]
 
-  /** The results spooled since the last call, also those of a statement that failed */
-  def takeSpooled(): List[SpooledRows] =
+  /**
+    * The spooled and streamed results since the last call, also those of a statement that failed
+    */
+  def takeSpooled(): List[QueryResult & AutoCloseable] =
     val l = spooled.toList
     spooled.clear()
     l
@@ -91,6 +93,13 @@ class PlanExecutor(
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         sending(TestedError.Sent.Engine) {
           val rows = session.executeSpooled(session.runProcedures(q), budget, dir)
+          spooled += rows
+          rows
+        }
+      case (FinalQueryOutput.Streamed, q: Relation, Some(session)) if !needsExactTotal =>
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          val rows = session.openStream(session.runProcedures(q))
           spooled += rows
           rows
         }
@@ -265,3 +274,6 @@ object PlanExecutor:
 
     /** At most `rows` rows */
     case Head(rows: Int)
+
+    /** All rows, pulled from the running query by one reader ([[StreamedRows]]) */
+    case Streamed

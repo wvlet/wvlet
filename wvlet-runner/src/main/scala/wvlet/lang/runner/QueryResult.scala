@@ -22,7 +22,10 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
 import wvlet.lang.model.plan.LogicalPlan
+import wvlet.lang.engine.EngineQueryStream
 import wvlet.lang.engine.SpooledResult
+import wvlet.lang.engine.vector.Batch
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.vector.ValueOps
 import wvlet.uni.log.LogSupport
 
@@ -234,20 +237,7 @@ class SpooledRows(val schema: RelationType, result: SpooledResult)
   def rowCount: Long = result.rowCount
 
   /** The rows by column position, converted as they are read. Reading after [[close]] fails */
-  def rows: Iterator[IndexedSeq[Any]] =
-    val types = result.schema.types
-    result
-      .batches
-      .flatMap { b =>
-        val columns = b.columns
-        Iterator
-          .range(0, b.size)
-          .map(i =>
-            IndexedSeq.tabulate(columns.length)(c =>
-              ValueOps.toExternal(columns(c).get(i), types(c))
-            )
-          )
-      }
+  def rows: Iterator[IndexedSeq[Any]] = result.batches.flatMap(SpooledRows.rowsOf(result.schema, _))
 
   override def close(): Unit = result.close()
 
@@ -255,3 +245,76 @@ class SpooledRows(val schema: RelationType, result: SpooledResult)
   override def toString: String = s"${rowCount} rows (spooled)"
 
 end SpooledRows
+
+object SpooledRows:
+  /** The rows of `b` by column position, as the runner's external values */
+  private[runner] def rowsOf(schema: Schema, b: Batch): Iterator[IndexedSeq[Any]] =
+    val types   = schema.types
+    val columns = b.columns
+    Iterator
+      .range(0, b.size)
+      .map(i =>
+        IndexedSeq.tabulate(columns.length)(c => ValueOps.toExternal(columns(c).get(i), types(c)))
+      )
+
+/**
+  * The rows of a query still running in the engine, pulled one batch at a time by one reader
+  * ([[EngineQueryStream]]). [[spool]] moves the remaining rows to a [[SpooledResult]], e.g. before
+  * the engine runs another query. Calls must not run concurrently, except [[cancel]]
+  */
+class StreamedRows(val schema: RelationType, stream: EngineQueryStream)
+    extends QueryResult
+    with AutoCloseable:
+  private var spooled: SpooledResult | Null          = null
+  private var spooledBatches: Iterator[Batch] | Null = null
+  private var spoolError: Throwable | Null           = null
+
+  @volatile
+  private var cancelled = false
+
+  /** Whether [[cancel]] was called while the rows still come from the running query */
+  def isCancelled: Boolean = cancelled && spooled == null && spoolError == null && stream.isRunning
+
+  /** The rows of the next batch, or null after the last one */
+  def nextBatch(): Iterator[IndexedSeq[Any]] | Null =
+    if spoolError != null then
+      throw spoolError.nn
+    val b: Batch | Null =
+      if spooledBatches == null then
+        stream.next()
+      else if spooledBatches.nn.hasNext then
+        spooledBatches.nn.next()
+      else
+        null
+    if b == null then
+      null
+    else
+      SpooledRows.rowsOf(stream.schema, b.nn)
+
+  /**
+    * Run the query to its end, keeping the remaining rows up to `memoryBudgetBytes` in memory and
+    * the rest on disk. A failure is raised by the next [[nextBatch]]
+    */
+  def spool(memoryBudgetBytes: Long, directory: Option[String]): Unit =
+    if spooled == null && spoolError == null then
+      try
+        val s = stream.spoolRest(memoryBudgetBytes, directory)
+        spooled = s
+        spooledBatches = s.batches
+      catch
+        case e: Throwable =>
+          spoolError = e
+
+  /** Mark the query cancelled by its reader, who then closes it */
+  def cancel(): Unit = cancelled = true
+
+  override def close(): Unit =
+    spooledBatches = null
+    if spooled != null then
+      spooled.nn.close()
+    stream.close()
+
+  // Printing must not read the rows, which only the reader reads
+  override def toString: String = "rows (streamed)"
+
+end StreamedRows
