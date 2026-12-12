@@ -62,6 +62,8 @@ flow cdp_init = {
     | select r.order_id, r.line_no, r.status, r.updated_sec, r.arrival_sec
   stage empty_erasures = from [['', 0]] as t(customer_id, erased_sec)
     | where false
+  stage empty_reference_changes = from [[0, '', '']] as t(epoch, kind, key)
+    | where false
   stage empty_state = from [['', '', 0, 0, 0, 0]]
       as t(customer_id, state, entered_sec, wait_until_sec, exited_sec, goal_sec)
     | where false
@@ -119,6 +121,8 @@ flow cdp_init = {
   stage save_order_update_source = from order_update_norm save to cdp.main.order_update_source
   stage save_order_update_landing = from order_update_init save to cdp.main.order_update_landing
   stage save_erasures = from empty_erasures save to cdp.main.erasures
+  stage save_reference_changes = from empty_reference_changes
+    save to cdp.main.reference_changes
   stage save_batch_erasures = from empty_erasures save to cdp.main.batch_erasures
   stage save_state = from empty_state save to cdp.main.journey_state
   stage save_recovery = from empty_recovery save to cdp.main.recovery_state

@@ -1,0 +1,38 @@
+-- L1: recompute the lines of the orders with a line or status update sealed in the epoch, keep the
+-- others, and record those orders in reference_changes for the audience scope
+flow cdp_order_lines_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
+  stage new_lines = from cdp.main.order_line_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | select order_id
+  stage new_updates = from cdp.main.order_update_landing
+    | where arrival_sec > prev_cutoff and arrival_sec <= cutoff
+    | select order_id
+  stage changed = merge new_lines, new_updates
+    | select distinct order_id
+  stage updates = from cdp.main.order_update_landing as u
+    | join changed as k on u.order_id = k.order_id
+    | select u.order_id, u.line_no, u.status
+  stage cancelled = from updates
+    | where line_no = 0 and status = 'cancelled'
+    | select distinct order_id
+  stage returned = from updates
+    | where line_no > 0 and status = 'returned'
+    | select distinct order_id, line_no
+  stage recomputed = from cdp.main.order_line_landing as l
+    | join changed as k on l.order_id = k.order_id
+    | left join cancelled as c on l.order_id = c.order_id
+    | left join returned as r on l.order_id = r.order_id and l.line_no = r.line_no
+    | select l.order_id, l.line_no, l.product_id, l.quantity, l.unit_price,
+        if c.order_id is not null then 'cancelled'
+        else if r.order_id is not null then 'returned'
+        else 'kept' as status
+  stage kept = from cdp.main.order_line_state as p
+    | left join changed as k on p.order_id = k.order_id
+    | where k.order_id is null
+    | select p.order_id, p.line_no, p.product_id, p.quantity, p.unit_price, p.status
+  stage state = merge kept, recomputed
+  stage publish_state = from state save to cdp.main.order_line_state
+  stage record = from changed
+    | select epoch as epoch, 'order' as kind, order_id as key
+    | append to cdp.main.reference_changes
+}

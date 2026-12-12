@@ -1,4 +1,4 @@
--- The seven base audiences
+-- The base audiences
 with cart_recent as {
   from cart_window as w
   join identity_map as m
@@ -46,6 +46,13 @@ with unsubscribed as {
     and not coalesce(p.email_opt_in and p.email_opt_in_sec >= e.event_sec, false)
   select distinct e.profile_id
 }
+-- A kept line of an accepted, unerased purchase of the profile, at any time
+with category_buyers as {
+  from behavior_orders as o
+  join order_line_state as l on l.order_id = o.event_id
+  where l.status = 'kept'
+  select distinct o.profile_id
+}
 with cart_email as {
   from cart_recent
   select profile_id
@@ -60,4 +67,5 @@ concat { from cart_email select 'cart_email', profile_id }
 concat { from cart_known select 'cart_known', profile_id }
 concat { from purchased select 'purchased', profile_id }
 concat { from unsubscribed select 'unsubscribed', profile_id }
+concat { from category_buyers select 'category_buyers', profile_id }
 save to audience_members

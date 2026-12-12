@@ -7,6 +7,7 @@ epoch,audience,profile_id
 1,cart_recent,c:c003
 1,cart_recent,c:c006
 1,cart_recent,d:a-e5c3
+1,category_buyers,c:c002
 1,email_reachable,c:c001
 1,email_reachable,c:c002
 1,email_reachable,c:c005
@@ -29,6 +30,8 @@ epoch,audience,profile_id
 2,cart_recent,c:c003
 2,cart_recent,c:c004
 2,cart_recent,d:a-e5c3
+2,category_buyers,c:c001
+2,category_buyers,c:c002
 2,email_reachable,c:c001
 2,email_reachable,c:c002
 2,email_reachable,c:c005
@@ -43,6 +46,8 @@ epoch,audience,profile_id
 2,reachable,c:c007
 3,cart_known,c:c004
 3,cart_recent,c:c004
+3,category_buyers,c:c001
+3,category_buyers,c:c002
 3,email_reachable,c:c001
 3,email_reachable,c:c002
 3,email_reachable,c:c005
@@ -58,6 +63,8 @@ epoch,audience,profile_id
 4,cart_email,c:c005
 4,cart_known,c:c005
 4,cart_recent,c:c005
+4,category_buyers,c:c001
+4,category_buyers,c:c003
 4,email_reachable,c:c001
 4,email_reachable,c:c002
 4,email_reachable,c:c005
@@ -72,6 +79,7 @@ epoch,audience,profile_id
 5,cart_email,c:c005
 5,cart_known,c:c005
 5,cart_recent,c:c005
+5,category_buyers,c:c003
 5,email_reachable,c:c001
 5,email_reachable,c:c002
 5,email_reachable,c:c003
@@ -87,6 +95,7 @@ epoch,audience,profile_id
 6,cart_email,c:c004
 6,cart_known,c:c004
 6,cart_recent,c:c004
+6,category_buyers,c:c005
 6,email_reachable,c:c001
 6,email_reachable,c:c002
 6,email_reachable,c:c004

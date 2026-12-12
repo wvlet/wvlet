@@ -98,4 +98,4 @@ Open questions, recorded instead of blocking:
 
 ## Status
 
-- PR 1 (dataset) in review.
+- PR 1 (dataset) merged (#3045). PR 2 (order lines and status) in review (#3054).

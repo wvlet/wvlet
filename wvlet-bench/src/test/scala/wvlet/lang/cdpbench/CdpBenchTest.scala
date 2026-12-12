@@ -96,6 +96,18 @@ class CdpBenchTest extends UniTest:
     (6, "reminder", "outcome:reminded", 0L, 2L)
   )
 
+  // The order with a line or status update sealed in each epoch of the tiny fixture
+  private val expectedOrderChanges: Map[Int, String] = Map(
+    2 -> "e104",
+    3 -> "e107",
+    4 -> "e002",
+    5 -> "e104",
+    6 -> "e109"
+  )
+
+  // A profile in L1's scope only through its order's update: no event, edge, or identity change
+  private val expectedOrderScope: Map[Int, String] = Map(4 -> "c:c002", 5 -> "c:c001")
+
   // Expected components as (component, sorted nodes)
   private def expectedIdentity(epoch: Int): Seq[Seq[String]] = expected("identity.csv", epoch)
 
@@ -130,6 +142,7 @@ class CdpBenchTest extends UniTest:
     "cart_email",
     "cart_known",
     "cart_recent",
+    "category_buyers",
     "email_reachable",
     "purchased",
     "reachable",
@@ -208,6 +221,19 @@ class CdpBenchTest extends UniTest:
         // Every strategy agrees with the reference after every epoch
 
         val refOutputs = assertAgree(ref, arms.tail, e)
+        // L1 records the orders with a line or update sealed in the epoch, and scopes their
+        // profiles: c002's return (epoch 4) and c001's cancellation (epoch 5) have no event
+        arms
+          .filter(_.strategy == CdpStrategy.L1)
+          .foreach { l1 =>
+            text(l1.rows(s"""from cdp.main.reference_changes
+                |where epoch = ${e.epoch}
+                |select kind, key
+                |order by kind, key""".stripMargin)) shouldBe
+              expectedOrderChanges.get(e.epoch).toSeq.map(o => Seq("order", o))
+            val scope = text(l1.rows("from cdp.main.audience_scope\nselect profile_id")).flatten
+            expectedOrderScope.get(e.epoch).foreach(p => scope shouldContain p)
+          }
         // B's prep outputs agree: its segment queries follow the policy's window; its journey tick
         // matches the hand-derived state, and its differences from the reference's journeys are
         // reported findings
@@ -732,7 +758,8 @@ class CdpBenchTest extends UniTest:
             Seq(Seq("c:c005", "c005", "null", "null", "null", "null", "null", "null"))
           profileEvents(ref).filter(_(1) == "c:c005") shouldBe
             Seq(Seq("orders", "c:c005", "e109"), Seq("web", "c:c005", "e109"))
-          audienceMembers(ref).filter(_(1) == "c:c005") shouldBe Seq(Seq("purchased", "c:c005"))
+          audienceMembers(ref).filter(_(1) == "c:c005") shouldBe
+            Seq(Seq("category_buyers", "c:c005"), Seq("purchased", "c:c005"))
     }
   }
 
@@ -911,6 +938,32 @@ class CdpBenchTest extends UniTest:
         base :+ CdpAudienceRule("loyal", 1, 1, "computed", attribute = "visits", minCount = 3)
       )
     }
+    // Order lines of a product attribute not supported yet, with no count, or with an events field
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+
+          CdpAudienceRule(
+            "shoe_buyers",
+            1,
+            1,
+            "order_lines",
+            attribute = "category",
+            value = "shoes",
+            minCount = 1
+          )
+      )
+    }
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(base :+ CdpAudienceRule("buyers", 1, 1, "order_lines"))
+    }
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+ CdpAudienceRule("refunds", 1, 1, "order_lines", eventType = "refund", minCount = 1)
+      )
+    }
+    CdpAudienceRules.validate(
+      base :+ CdpAudienceRule("repeat_buyers", 1, 1, "order_lines", windowSec = 3600, minCount = 2)
+    )
   }
 
   test("refuse computed attributes the flows can't compute") {
@@ -956,9 +1009,9 @@ class CdpBenchTest extends UniTest:
     // Deterministic for the same candidates, and the rules of the default complexity are pinned
     CdpAudienceRules.curated(24, 3600L, candidates) shouldBe rules
     CdpGenTest.digest(CdpAudienceRules.saveStatement(rules)) shouldBe
-      "959c7245de034c8641140120aeeafb54827a744733cdd92d728ebd5e544c2e9e"
+      "d9e89e01b8e35ae06c5d3d9ab9a5df3a829eec05d177d79506b09a1384b10bd7"
     // Every rule kind and shape appears
-    rules.map(_.kind).distinct.sorted shouldBe Seq("attribute", "audience", "events")
+    rules.map(_.kind).distinct.sorted shouldBe Seq("attribute", "audience", "events", "order_lines")
     rules.exists(r => r.audience.startsWith("g") && r.grp == 2) shouldBe true
     rules.exists(r => r.audience.startsWith("g") && r.negate) shouldBe true
     // An Or never repeats one event family at two thresholds: the weaker one alone is the same
