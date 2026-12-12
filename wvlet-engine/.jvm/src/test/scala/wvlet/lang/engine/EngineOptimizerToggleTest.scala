@@ -425,6 +425,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // Folder scans and estimates read the same footers, only on more threads
     Optimization.ParallelFolderFooters ->
       "Changes how many threads parse a folder's footers, not the plan",
+    // ParquetFooterCacheTest checks the limits with and without the flag
+    Optimization.ParquetFooterCacheChunks ->
+      "Changes how many parsed Parquet footers are kept, not the plan",
     // LogCatalogPruningTest checks the pruned files, plans, and conflicts of L-Store tables
     Optimization.LogCatalogPruning -> "No TPC-H or TPC-DS table is an L-Store table",
     // LogCatalogRootsTest checks that writes compact only with the flag, and the same reads
