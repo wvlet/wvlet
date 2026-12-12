@@ -2706,3 +2706,24 @@ button.wv-live {
 .wv-tok--comment { color: var(--wv-tok-comment); font-style: italic; }
 .wv-tok--operator { color: var(--wv-tok-operator); }
 .wv-tok--type { color: var(--wv-tok-type); }
+
+/* A cell's result keeps a steady height: a run, a short result, or a tab switch does not move the cells below */
+.wv-cell--query .wv-cell__result {
+    min-height: 160px;
+}
+
+.wv-cell__running {
+    padding: 10px 12px;
+    box-sizing: border-box;
+}
+
+/* Query filters stay on one line, so opening the inspector does not push the list down */
+.wv-chips--filters {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+}
+
+.wv-chips--filters > * {
+    flex: none;
+}

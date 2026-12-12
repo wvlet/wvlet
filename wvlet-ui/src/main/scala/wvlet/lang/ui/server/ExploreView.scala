@@ -78,8 +78,13 @@ class Notebook(conn: ServerConnection):
     c
 
   def add(kind: CellKind, text: String = "", origin: String = ""): Unit =
-    cells := cells.get :+ newCell(kind, text, origin)
+    val c = newCell(kind, text, origin)
+    focusOnMount = Some(c.id)
+    cells := cells.get :+ c
     save()
+
+  // A cell added by the user: its view scrolls to it and focuses its editor once mounted
+  private[server] var focusOnMount: Option[Int] = None
 
   /** Add a query cell with `text` and run it */
   def addAndRun(text: String, origin: String = ""): Unit =
@@ -97,10 +102,37 @@ class Notebook(conn: ServerConnection):
     val c    = NotebookCell(-1, CellKind.Query, text, s"preview of ${table}")
     preview := Some(table -> c)
     run(c, text)
+    // The dock covers the bottom of the window: lift the cell being edited above it
+    js.timers.setTimeout(0)(revealAboveDock())
+
+  private def revealAboveDock(): Unit =
+    for
+      id   <- focusedId
+      el   <- Option(dom.document.getElementById(id))
+      dock <- Option(dom.document.querySelector(".wv-dock"))
+    do
+      val overlap = el.getBoundingClientRect().bottom - dock.getBoundingClientRect().top + 16
+      if overlap > 0 then
+        dom.window.scrollBy(0, math.ceil(overlap).toInt)
 
   def closePreview(): Unit =
     preview.get.foreach((_, c) => stopPolling(c))
     preview := None
+
+  // Esc closes the preview from anywhere, the editor included (capture phase: Monaco stops the
+  // key), unless the editor's completion list is open and Esc is closing it
+  dom
+    .document
+    .addEventListener(
+      "keydown",
+      (e: dom.KeyboardEvent) =>
+        if e.key == "Escape" && preview.get.nonEmpty &&
+          dom.document.querySelector(".suggest-widget.visible") == null
+        then
+          closePreview()
+          focused.foreach(_.focus()),
+      true
+    )
 
   /** Keep the preview as a query cell, with its result, at the end of the notebook */
   def keepPreview(): Unit = preview
@@ -108,20 +140,22 @@ class Notebook(conn: ServerConnection):
     .foreach { (table, p) =>
       val c = newCell(CellKind.Query, p.text.get, s"from the catalog: ${table}")
       c.run := p.run.get
+      // A preview still running goes on in the kept cell
+      p.poll
+        .foreach { h =>
+          c.poll = Some(h)
+          c.runSeq = p.runSeq
+          p.poll = None
+        }
+      focusOnMount = Some(c.id)
       cells := cells.get :+ c
       save()
       closePreview()
-      // Show the kept cell where it landed, at the end of the notebook
-      js.timers
-        .setTimeout(0) {
-          Option(dom.document.getElementById(s"wv-cell-${c.id}")).foreach(
-            _.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "center"))
-          )
-        }
     }
 
   // The editor of the query cell typed in last, where names picked in the catalog go
   private[server] var focused: Option[MonacoEditor] = None
+  private[server] var focusedId: Option[String]     = None
 
   /** Insert `text` at the cursor of the cell typed in last, or start a cell with it */
   def insert(text: String): Unit =
@@ -239,13 +273,7 @@ object Notebook:
   /** Rows a table preview reads */
   val PreviewRows: Int = 100
 
-  private val starter = Seq(
-    (
-      CellKind.Text,
-      "Explore: write Wvlet, run a cell with ⌘↵, keep notes between cells. Open a query from Pulse, Agents, or Queries to start from it."
-    ),
-    (CellKind.Query, "show tables\n")
-  )
+  private val starter = Seq((CellKind.Query, "show tables\n"))
 
   private def load(): Seq[NotebookCell] =
     val saved: Seq[(CellKind, String, String)] = Try {
@@ -290,7 +318,20 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
   private val detail: RxVar[Option[(String, Either[String, QueryDetail])]] = Rx.variable(None)
   private var fetching: Option[String]                                     = None
 
+  // While a cell reruns, it keeps the height it had, so the cells below stay in place
+  private def holdHeight(): Unit = Option(dom.document.getElementById(editorId))
+    .flatMap(e => Option(e.closest(".wv-cell")))
+    .foreach { cell =>
+      cell.asInstanceOf[dom.HTMLElement].style.minHeight =
+        s"${cell.getBoundingClientRect().height}px"
+    }
+
+  private def releaseHeight(): Unit = Option(dom.document.getElementById(editorId))
+    .flatMap(e => Option(e.closest(".wv-cell")))
+    .foreach(_.asInstanceOf[dom.HTMLElement].style.minHeight = "")
+
   private def runCell(): Unit = monaco.foreach { m =>
+    holdHeight()
     val sel = m.getSelectedText()
     if sel.trim.nonEmpty then
       nb.run(c, sel)
@@ -311,6 +352,7 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
                 runCell()
               case "focus" =>
                 nb.focused = monaco
+                nb.focusedId = Some(editorId)
               case _ =>
       )
     monaco = Some(m)
@@ -320,8 +362,27 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
     val check = EditorServices.LiveCheck(m, nb.sessionId)
     liveCheck = Some(check)
     m.onTextChange(() => check.schedule())
-    check.checkNow()
+    if m.getText().trim.nonEmpty then
+      check.checkNow()
+    if nb.focusOnMount.contains(c.id) then
+      nb.focusOnMount = None
+      js.timers
+        .setTimeout(0) {
+          Option(dom.document.getElementById(editorId)).foreach(
+            _.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "nearest"))
+          )
+          m.focus()
+        }
     subscriptions = Seq(
+      c.run
+        .map { r =>
+          if r.forall(x =>
+              x.error.nonEmpty || x.info.exists(i => i.status.isFinished || i.errors.nonEmpty)
+            )
+          then
+            js.timers.setTimeout(0)(releaseHeight())
+        }
+        .subscribe(),
       Rx.intervalMillis(300)
         .map { _ =>
           val t = m.getText()
@@ -348,6 +409,7 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
     EditorServices.detach(editorId)
     if nb.focused.exists(f => monaco.exists(_ eq f)) then
       nb.focused = None
+      nb.focusedId = None
     monaco.foreach(_.dispose())
     monaco = None
 
@@ -373,7 +435,12 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
         role             -> "tab",
         cls              -> "wv-tabs__tab",
         aria("selected") -> (x == t).toString,
-        onclick          -> { (_: dom.MouseEvent) =>
+        onclick          -> { (e: dom.MouseEvent) =>
+          // Hold the result area's height, so a shorter tab does not pull up the cells below
+          Option(e.target.asInstanceOf[dom.Element].closest(".wv-cell__result")).foreach { r =>
+            r.asInstanceOf[dom.HTMLElement].style.minHeight =
+              s"${r.getBoundingClientRect().height}px"
+          }
           tab := x
         },
         label
@@ -548,7 +615,7 @@ class ExploreView(nb: Notebook, conn: ServerConnection) extends RxElement:
         h1("Explore"),
         p(
           cls -> "wv-lede",
-          "Write Wvlet and run it on this server, cell by cell. Errors show as you type, and completion knows this session's tables and columns. Open a query from Pulse, Agents, or Queries to start from it; each cell keeps where it came from. Cells are saved in this browser."
+          "Write Wvlet and run it on this server, cell by cell. Errors show as you type, and completion knows this session's tables and columns. Open a query from Pulse, Agents, or Queries to start from it; each cell keeps where it came from. The text of the cells is saved in this browser."
         )
       ),
       div(cls -> "wv-view__tools", span(cls -> "wv-tag", s"session ${nb.sessionId}"))
@@ -655,7 +722,7 @@ object ExploreView:
               case Some(info) if info.status.isFinished =>
                 div(cls -> "wv-cell__result", finished(r.queryId, info.result))
               case _ =>
-                div(cls -> "wv-cell__result wv-muted", "Running…")
+                div(cls -> "wv-cell__result wv-cell__running wv-muted", "Running…")
     }
 
   /** Rows as tab-separated text with a header line; nulls are empty */

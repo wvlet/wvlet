@@ -92,7 +92,11 @@ class CatalogBrowser(conn: ServerConnection, nb: Notebook) extends RxElement:
         tpe       -> "button",
         cls       -> "wv-catalog__name",
         titleAttr -> s"Show the first rows of ${qualified(l, t)}",
-        onclick   -> { (_: dom.MouseEvent) =>
+        // Keep the focus in the editor being typed in
+        onmousedown -> { (e: dom.MouseEvent) =>
+          e.preventDefault()
+        },
+        onclick -> { (_: dom.MouseEvent) =>
           nb.previewTable(qualified(l, t))
         },
         t.name
