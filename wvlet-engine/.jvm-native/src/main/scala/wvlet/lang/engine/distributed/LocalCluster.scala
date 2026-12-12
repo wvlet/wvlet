@@ -34,28 +34,13 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
 
   private val transport: PageTransport =
     (worker: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) =>
-      val w  = workers(worker.id.stripPrefix("w").toInt)
-      val id = AttemptId(task.query, task.stage, task.task, attempt)
-      new PageFetcher:
-        def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
-          w.output(id) match
-            case Right(out) =>
-              out.fetch(consumer, bucket, token, maxBytes, options.heartbeatMillis)
-            case Left(true) =>
-              FetchResult.UnknownAttempt
-            case Left(false) =>
-              // Leased but not started yet
-              Thread.sleep(1)
-              FetchResult.Pages(IndexedSeq.empty, token, false)
-
-        override def fetchStarts(
-            buckets: IndexedSeq[Int],
-            maxBytes: Long
-        ): IndexedSeq[FetchResult] = w
-          .output(id)
-          .fold(_ => IndexedSeq.empty, _.buffer.fetchStarts(consumer, buckets, maxBytes))
-
-        override def done(): Unit = w.output(id).foreach(_.buffer.finishReader(consumer))
+      PageTransport.direct(
+        workers(worker.id.stripPrefix("w").toInt).output,
+        AttemptId(task.query, task.stage, task.task, attempt),
+        consumer,
+        options.heartbeatMillis,
+        1
+      )
 
   val coordinator = ClusterCoordinator(engine, clusterOptions, transport)
 

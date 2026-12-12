@@ -1925,6 +1925,13 @@ enum Optimization(val name: String):
     */
   case DistributedHavingBuildFilters extends Optimization("distributed_having_build_filters")
 
+  /**
+    * A worker process of an HTTP cluster reads the pages of its own producer attempts from their
+    * buffers and spools in process, instead of over HTTP to itself, which copies every page into a
+    * reply and back
+    */
+  case DistributedLocalPageReads extends Optimization("distributed_local_page_reads")
+
 end Optimization
 
 object Optimization:
