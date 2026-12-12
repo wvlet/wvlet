@@ -45,12 +45,13 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   protected def run(text: String): Boolean =
     checkOpen()
     closeResult()
-    val result = connection.run(text, this, queryTimeout)
-    if result.columns.nonEmpty then
-      currentResult = WvletResultSet(result, this, maxRows)
+    val rows = connection.run(text, this, queryTimeout, maxRows)
+    if rows.columns.nonEmpty then
+      currentResult = new WvletResultSet(rows, this, maxRows)
       updateCount = -1
       true
     else
+      rows.close()
       updateCount = 0
       false
 

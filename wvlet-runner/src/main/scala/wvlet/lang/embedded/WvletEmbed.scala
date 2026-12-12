@@ -26,6 +26,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.api.Span
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.plan.ExtendDef
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.LogicalPlan
@@ -42,6 +43,7 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.SqlConnectorProvider
+import wvlet.lang.runner.SpooledRows
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 
@@ -88,7 +90,8 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     connectorProvider,
     profile,
     workEnv,
-    rowLimit = Int.MaxValue,
+    // Only the last query's rows are returned, all of them; earlier queries keep only these
+    rowLimit = WvletEmbed.otherQueryRows,
     initialEngineSessions = Map(config -> session)
   )
 
@@ -99,6 +102,21 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
   private var runningThread: Thread | Null = null
   private var interruptedByCancel          = false
   private var closing                      = false
+
+  // Tests set a small budget and their own folder to see results spill
+  @volatile
+  private var resultMemoryBytes: Long = WvletEmbed.resultMemoryBytes
+
+  @volatile
+  private var resultSpillDirectory: Option[String] = None
+
+  private[lang] def setResultSpill(memoryBytes: Long, directory: Option[String]): Unit =
+    resultMemoryBytes = memoryBytes
+    resultSpillDirectory = directory
+
+  // Cursors not closed yet, closed with the engine. Guarded by itself, not the engine's lock, so
+  // that closing a cursor never waits for a running query
+  private val openCursors = mutable.Set.empty[WvletEmbedCursor]
 
   // One unit per definition kept from earlier calls, keyed by kind and name
   private val definitions = mutable.LinkedHashMap.empty[String, CompilationUnit]
@@ -144,7 +162,47 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
       text: String,
       language: QueryLanguage,
       cancelled: () => Boolean
-  ): WvletEmbedResult = synchronized {
+  ): WvletEmbedResult =
+    // Read into memory anyway, so its rows never go to disk
+    execute(text, language, PlanExecutor.FinalQueryOutput.Spooled(Long.MaxValue), cancelled)
+      .toResult
+
+  /**
+    * Compile and run statements as [[query]] does, returning the rows of the last query as a
+    * cursor. Up to [[WvletEmbed.resultMemoryBytes]] of the result is held in memory, and the rest
+    * in a temporary file that [[WvletEmbedCursor.close]] deletes (only in memory on Scala.js).
+    *
+    * @param maxRows
+    *   the most rows to return, when positive: the query keeps only these, so nothing goes to disk
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def openQuery(
+      text: String,
+      language: QueryLanguage = QueryLanguage.Wvlet,
+      maxRows: Int = 0
+  ): WvletEmbedCursor = openQuery(text, language, maxRows, () => false)
+
+  /** [[openQuery]] that fails before running when `cancelled` holds, as [[query]] does */
+  private[lang] def openQuery(
+      text: String,
+      language: QueryLanguage,
+      maxRows: Int,
+      cancelled: () => Boolean
+  ): WvletEmbedCursor =
+    val output =
+      if maxRows > 0 then
+        PlanExecutor.FinalQueryOutput.Head(maxRows)
+      else
+        PlanExecutor.FinalQueryOutput.Spooled(resultMemoryBytes, resultSpillDirectory)
+    execute(text, language, output, cancelled)
+
+  private def execute(
+      text: String,
+      language: QueryLanguage,
+      output: PlanExecutor.FinalQueryOutput,
+      cancelled: () => Boolean
+  ): WvletEmbedCursor = synchronized {
     checkOpen()
     cancelLock.synchronized {
       if closing then
@@ -154,7 +212,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
         throw StatusCode.QUERY_CANCELLED.newException("The query was cancelled")
       runningThread = Thread.currentThread()
     }
-    try run(text, language)
+    try run(text, language, output)
     finally cancelLock.synchronized {
         runningThread = null
         // A cancel landing after the call finished leaves no interrupt behind for the caller
@@ -175,7 +233,11 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
       t.interrupt()
   }
 
-  private def run(text: String, language: QueryLanguage): WvletEmbedResult =
+  private def run(
+      text: String,
+      language: QueryLanguage,
+      output: PlanExecutor.FinalQueryOutput
+  ): WvletEmbedCursor =
     val (unit, plan) = WvletEmbed.parse(text, language)
     val newDefs      =
       if unit.sourceFile.isSQL then
@@ -195,14 +257,28 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
         .getContextOf(unit)
         .withDebugRun(true)
         .newContext(Symbol.NoSymbol)
-      val result = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
-      WvletEmbed.firstError(result).foreach(throw _)
-      newDefs.foreach((key, defText) => definitions(key) = CompilationUnit.fromWvletString(defText))
-      updateViews(compileResult.typedPlans)
-      WvletEmbed
-        .lastTable(result)
-        .map(WvletEmbedResult.fromTableRows)
-        .getOrElse(WvletEmbedResult.empty)
+      val result =
+        try
+          executor.setFinalQueryOutput(output).execute(ExecutionPlanner.plan(unit, ctx), ctx)
+        catch
+          case e: Throwable =>
+            executor.takeSpooled().foreach(_.close())
+            throw e
+      val spooled = executor.takeSpooled()
+      val last    = WvletEmbed.lastTable(result)
+      // Only the returned rows stay; the others are released here, on success or failure
+      spooled.filterNot(s => last.exists(_ eq s)).foreach(_.close())
+      try
+        WvletEmbed.firstError(result).foreach(throw _)
+        newDefs.foreach((key, defText) =>
+          definitions(key) = CompilationUnit.fromWvletString(defText)
+        )
+        updateViews(compileResult.typedPlans)
+        cursorOf(last)
+      catch
+        case e: Throwable =>
+          spooled.foreach(_.close())
+          throw e
     catch
       case e: Throwable =>
         replaced.foreach((key, u) =>
@@ -210,9 +286,30 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
         )
         throw e
     finally
+      executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
       compiler.releaseUnit(unit)
+    end try
 
   end run
+
+  private def cursorOf(rows: Option[QueryResult]): WvletEmbedCursor =
+    rows match
+      case Some(s: SpooledRows) =>
+        val columns                       = WvletEmbed.columnsOf(s.schema)
+        lazy val cursor: WvletEmbedCursor = WvletEmbedCursor(
+          columns,
+          s.rows,
+          () =>
+            openCursors.synchronized(openCursors -= cursor)
+            s.close()
+        )
+        openCursors.synchronized(openCursors += cursor)
+        cursor
+      case Some(t: TableRows) =>
+        val r = WvletEmbedResult.fromTableRows(t)
+        WvletEmbedCursor(r.columns, r.rows.iterator, () => ())
+      case _ =>
+        WvletEmbedCursor(IndexedSeq.empty, Iterator.empty, () => ())
 
   // Column names and Wvlet type names of the kept models, listed as views in information_schema
   private val modelColumns = mutable.LinkedHashMap.empty[String, Seq[(String, String)]]
@@ -257,6 +354,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
   private def closeEngine(): Unit = synchronized {
     if !closed then
       closed = true
+      openCursors.synchronized(openCursors.toList).foreach(_.close())
       executor.close()
       connectorProvider.close()
   }
@@ -264,6 +362,15 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
 end WvletEmbed
 
 object WvletEmbed:
+  /**
+    * The bytes of a result held in memory by [[WvletEmbed.openQuery]], in the engine's columnar
+    * form; the rest of the rows go to a temporary file
+    */
+  val resultMemoryBytes: Long = 64L << 20
+
+  // The rows kept of the queries before the last one of a call, which no call returns
+  private val otherQueryRows = 100
+
   /** The schema registered tables belong to */
   val schemaName: String = "main"
 
@@ -428,11 +535,18 @@ object WvletEmbed:
 
   end definitionsOf
 
-  private def lastTable(r: QueryResult): Option[TableRows] =
+  // The rows of the last query, in memory or spooled
+  private def lastTable(r: QueryResult): Option[QueryResult] =
     flatten(r)
-      .collect { case t: TableRows =>
-        t
+      .collect {
+        case t: TableRows =>
+          t
+        case s: SpooledRows =>
+          s
       }
       .lastOption
+
+  private[embedded] def columnsOf(schema: RelationType): IndexedSeq[WvletEmbedColumn] =
+    schema.fields.map(f => WvletEmbedColumn(f.name.name, f.dataType.wvExpr)).toIndexedSeq
 
 end WvletEmbed

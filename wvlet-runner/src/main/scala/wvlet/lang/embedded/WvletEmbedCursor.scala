@@ -1,0 +1,74 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.embedded
+
+import wvlet.lang.api.StatusCode
+
+/**
+  * Rows of a query run by [[WvletEmbed.openQuery]], read forward once, with the values described in
+  * [[WvletEmbedResult]]. Rows past the engine's result memory budget are read back from a temporary
+  * file, which [[close]] deletes: close every cursor, e.g. with try-with-resources. Reading a
+  * closed cursor fails. A cursor holds no lock of its engine, so the engine runs other queries
+  * meanwhile.
+  */
+class WvletEmbedCursor private[embedded] (
+    /** The result columns */
+    val columns: IndexedSeq[WvletEmbedColumn],
+    source: Iterator[IndexedSeq[Any]],
+    onClose: () => Unit
+) extends Iterator[IndexedSeq[Any]]
+    with AutoCloseable:
+  @volatile
+  private var closed = false
+
+  /** The number of columns */
+  def columnCount: Int = columns.size
+
+  /** Whether [[close]] was called, directly or by closing the engine */
+  def isClosed: Boolean = closed
+
+  private def read[A](body: => A): A =
+    if closed then
+      throw WvletEmbedCursor.closedError
+    try
+      body
+    catch
+      // A close on another thread deletes the file being read
+      case e: Throwable if closed =>
+        throw WvletEmbedCursor.closedError
+
+  override def hasNext: Boolean = read(source.hasNext)
+
+  /** The next row by column position */
+  override def next(): IndexedSeq[Any] = read(source.next())
+
+  /** Read the remaining rows into a [[WvletEmbedResult]], and close the cursor */
+  def toResult: WvletEmbedResult =
+    try WvletEmbedResult(columns, read(source.toIndexedSeq))
+    finally close()
+
+  /** Release the rows, deleting their temporary file */
+  override def close(): Unit =
+    val first = synchronized {
+      val wasOpen = !closed
+      closed = true
+      wasOpen
+    }
+    if first then
+      onClose()
+
+end WvletEmbedCursor
+
+object WvletEmbedCursor:
+  private def closedError = StatusCode.INVALID_ARGUMENT.newException("The query result is closed")

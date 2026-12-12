@@ -13,7 +13,9 @@
  */
 package wvlet.lang.jdbc
 
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbedColumn
+import wvlet.lang.embedded.WvletEmbedCursor
 import wvlet.lang.embedded.WvletEmbedResult
 
 import java.io.InputStream
@@ -32,23 +34,32 @@ import java.sql.Statement
 import java.util.Calendar
 
 /**
-  * A forward-only, read-only cursor over rows a query returned. Rows are held in memory, as
-  * [[WvletEmbedResult]] holds them.
+  * A forward-only, read-only cursor over rows a query returned, read from a [[WvletEmbedCursor]]:
+  * large results come from a temporary file, which [[close]] deletes.
   */
-class WvletResultSet(result: WvletEmbedResult, statement: Statement | Null = null, maxRows: Int = 0)
+class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null, maxRows: Int = 0)
     extends ResultSet
     with Unsupported:
-  private val columns: IndexedSeq[WvletEmbedColumn] = result.columns
-  private val rows: IndexedSeq[IndexedSeq[Any]]     =
-    if maxRows > 0 then
-      result.rows.take(maxRows)
-    else
-      result.rows
+  private val columns: IndexedSeq[WvletEmbedColumn] = rows.columns
 
-  private var cursor        = -1
-  private var closed        = false
-  private var lastWasNull   = false
-  private var fetchSizeHint = 0
+  // The 1-based number of the current row; 0 before the first, and past the last after it
+  private var rowNumber                       = 0
+  private var current: IndexedSeq[Any] | Null = null
+  private var pastLast                        = false
+  private var closed                          = false
+  private var lastWasNull                     = false
+  private var fetchSizeHint                   = 0
+
+  // Reads of the cursor, with its errors (e.g. a closed engine) as SQLExceptions
+  private def reading[A](body: => A): A =
+    try
+      body
+    catch
+      case e: WvletLangException =>
+        throw SQLException(e.getMessage, "24000", e)
+
+  private def hasMore: Boolean =
+    !pastLast && (maxRows <= 0 || rowNumber < maxRows) && reading(rows.hasNext)
 
   private lazy val labelIndex: Map[String, Int] =
     columns.zipWithIndex.reverse.map((c, i) => c.name.toLowerCase -> (i + 1)).toMap
@@ -59,11 +70,12 @@ class WvletResultSet(result: WvletEmbedResult, statement: Statement | Null = nul
 
   private def value(columnIndex: Int): Any =
     checkOpen()
-    if cursor < 0 || cursor >= rows.size then
+    val row = current
+    if row == null then
       throw SQLException("The cursor is not on a row", "24000")
     if columnIndex < 1 || columnIndex > columns.size then
       throw SQLException(s"Column index out of range: ${columnIndex}", "07009")
-    val v = rows(cursor)(columnIndex - 1)
+    val v = row(columnIndex - 1)
     lastWasNull = v == null
     v
 
@@ -79,11 +91,22 @@ class WvletResultSet(result: WvletEmbedResult, statement: Statement | Null = nul
 
   override def next(): Boolean =
     checkOpen()
-    if cursor < rows.size then
-      cursor += 1
-    cursor < rows.size
+    if hasMore then
+      current = reading(rows.next())
+      rowNumber += 1
+      true
+    else
+      if !pastLast && rowNumber > 0 then
+        rowNumber += 1
+      current = null
+      pastLast = true
+      false
 
-  override def close(): Unit                  = closed = true
+  override def close(): Unit =
+    closed = true
+    current = null
+    rows.close()
+
   override def isClosed: Boolean              = closed
   override def wasNull(): Boolean             = lastWasNull
   override def getMetaData: ResultSetMetaData = WvletResultSetMetaData(columns)
@@ -95,15 +118,15 @@ class WvletResultSet(result: WvletEmbedResult, statement: Statement | Null = nul
   )
 
   override def getRow: Int =
-    if cursor >= 0 && cursor < rows.size then
-      cursor + 1
+    if current != null then
+      rowNumber
     else
       0
 
-  override def isBeforeFirst: Boolean = cursor < 0 && rows.nonEmpty
-  override def isAfterLast: Boolean   = cursor >= rows.size && rows.nonEmpty
-  override def isFirst: Boolean       = cursor == 0 && rows.nonEmpty
-  override def isLast: Boolean        = cursor == rows.size - 1 && rows.nonEmpty
+  override def isBeforeFirst: Boolean = rowNumber == 0 && hasMore
+  override def isAfterLast: Boolean   = pastLast && rowNumber > 0
+  override def isFirst: Boolean       = rowNumber == 1 && current != null
+  override def isLast: Boolean        = current != null && !hasMore
   override def getType: Int           = ResultSet.TYPE_FORWARD_ONLY
   override def getConcurrency: Int    = ResultSet.CONCUR_READ_ONLY
   override def getHoldability: Int    = ResultSet.CLOSE_CURSORS_AT_COMMIT
@@ -422,10 +445,15 @@ class WvletResultSet(result: WvletEmbedResult, statement: Statement | Null = nul
 end WvletResultSet
 
 object WvletResultSet:
+  /** A result set of rows in memory */
+  def apply(result: WvletEmbedResult, statement: Statement | Null): WvletResultSet =
+    new WvletResultSet(result.cursor, statement)
+
   /** A result set of `columns` (name, Wvlet type name) and `rows`, for metadata calls */
   def of(columns: Seq[(String, String)], rows: Seq[Seq[Any]]): WvletResultSet = WvletResultSet(
     WvletEmbedResult(
       columns.map((n, t) => WvletEmbedColumn(n, t)).toIndexedSeq,
       rows.map(_.toIndexedSeq).toIndexedSeq
-    )
+    ),
+    null
   )

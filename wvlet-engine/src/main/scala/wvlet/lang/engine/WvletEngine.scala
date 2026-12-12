@@ -424,6 +424,28 @@ class WvletEngine(
     }
 
   /**
+    * Run a query relation for a reader that reads its rows after the query ends (the embedded
+    * engine's cursors): up to `memoryBudgetBytes` of its output stays in memory, and the rest goes
+    * to a spill file the result owns, under `directory` (by default the engine's spill folder). The
+    * caller closes the result
+    */
+  def executeSpooled(r: Relation, memoryBudgetBytes: Long, directory: Option[String] = None)(using
+      ctx: Context
+  ): SpooledResult =
+    runQuery(r) { (op, memory) =>
+      lazy val planText = op.explain()
+      debug(s"[physical plan]\n${planText}")
+      ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
+      SpooledResult.drain(
+        op,
+        memory,
+        memoryBudgetBytes,
+        directory.orElse(spillDirectory).getOrElse(SpillCompat.defaultDirectory),
+        latin1Strings = optimizer.isEnabled(Optimization.Latin1SpillStrings)
+      )
+    }
+
+  /**
     * Plan `r` and pass its operators and memory context to `run`, as one query: what every caller
     * that runs a query (execute, benchmarks) goes through, so that a failed query leaves nothing
     * behind for later ones.

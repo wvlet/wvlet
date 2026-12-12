@@ -24,6 +24,7 @@ import java.sql.SQLException
 import java.sql.Types
 import java.util.Properties
 import scala.collection.mutable
+import scala.jdk.CollectionConverters.*
 import scala.util.Using
 
 /** The embedded JDBC driver through plain java.sql calls, as tools and Spark make them */
@@ -286,6 +287,79 @@ class WvletJdbcTest extends UniTest:
     WvletDriverImpl.parseUrl("jdbc:wvlet:data?init=a%20b.wv&language=sql") shouldBe
       ("data", Map("init" -> "a b.wv", "language" -> "sql"))
     WvletDriver().acceptsURL("jdbc:duckdb:") shouldBe false
+  }
+
+  // A connection whose results spill past 1 byte into `dir`
+  private def withSpillingConnection[A](body: (Connection, Path) => A): A =
+    val dir = Files.createTempDirectory("wvlet-jdbc-spill")
+    withConnection("language" -> "sql") { c =>
+      c.unwrap(classOf[WvletConnection]).engine.setResultSpill(1L, Some(dir.toString))
+      body(c, dir)
+    }
+
+  private def spillFolders(dir: Path): Seq[Path] =
+    Using.resource(Files.list(dir))(
+      _.iterator().asScala.filter(_.getFileName.toString.startsWith("wvlet-spill-")).toList
+    )
+
+  private val lineitemQuery =
+    s"select l_orderkey, l_comment from '${data}/lineitem.parquet' order by l_orderkey, l_linenumber"
+
+  test("should read a result larger than the memory budget from disk") {
+    withSpillingConnection { (c, dir) =>
+      val st = c.createStatement()
+      val rs = st.executeQuery(lineitemQuery)
+      spillFolders(dir).size shouldBe 1
+      rs.isBeforeFirst shouldBe true
+      var n    = 0
+      var last = 0L
+      while rs.next() do
+        n += 1
+        rs.getRow shouldBe n
+        val k = rs.getLong(1)
+        (k >= last) shouldBe true
+        last = k
+      n shouldBe 60175
+      rs.isAfterLast shouldBe true
+      rs.close()
+      spillFolders(dir) shouldBe Nil
+      st.close()
+    }
+  }
+
+  test("should delete a spilled result when its statement runs again or closes") {
+    withSpillingConnection { (c, dir) =>
+      val st = c.createStatement()
+      st.executeQuery(lineitemQuery).next() shouldBe true
+      st.executeQuery(lineitemQuery).next() shouldBe true
+      spillFolders(dir).size shouldBe 1
+      st.close()
+      spillFolders(dir) shouldBe Nil
+    }
+  }
+
+  test("should fail to read a spilled result after its connection closed") {
+    val dir = Files.createTempDirectory("wvlet-jdbc-spill")
+    val c   = DriverManager.getConnection(s"jdbc:wvlet:${project}?language=sql")
+    c.unwrap(classOf[WvletConnection]).engine.setResultSpill(1L, Some(dir.toString))
+    val rs = c.createStatement().executeQuery(lineitemQuery)
+    rs.next() shouldBe true
+    c.close()
+    spillFolders(dir) shouldBe Nil
+    val e = intercept[SQLException] {
+      rs.next()
+    }
+    e.getSQLState shouldBe "24000"
+  }
+
+  test("should keep only maxRows rows without writing to disk") {
+    withSpillingConnection { (c, dir) =>
+      val st = c.createStatement()
+      st.setMaxRows(5)
+      val rs = st.executeQuery(lineitemQuery)
+      spillFolders(dir) shouldBe Nil
+      rows(rs).size shouldBe 5
+    }
   }
 
 end WvletJdbcTest

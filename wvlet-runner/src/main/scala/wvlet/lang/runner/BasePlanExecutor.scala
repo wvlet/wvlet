@@ -270,6 +270,10 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   /** Whether the last query of a statement returns every row, instead of the displayed ones */
   protected def finalQueryAllRows: Boolean = false
 
+  /** Execute the final query of a statement when [[finalQueryAllRows]] */
+  protected def executeFinalQuery(plan: LogicalPlan)(using Context): QueryResult =
+    executeQueryAllRows(plan)
+
   /** The last query of `e`, which is not one of its debug blocks */
   private def lastQuery(e: ExecutionPlan): Option[ExecuteQuery] =
     e match
@@ -445,7 +449,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     def processQuery(q: ExecuteQuery)(using Context): QueryResult =
       val plan = q.plan
       if finalQuery.exists(_ eq q) then
-        report(executeQueryAllRows(plan))
+        report(executeFinalQuery(plan))
       else if tested.exists(_ eq q) then
         val all = executeQueryAllRows(plan)
         // Display and return only the first rows, and keep all of them for the tests

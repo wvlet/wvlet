@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.embedded.WvletEmbedCursor
 import wvlet.lang.embedded.WvletEmbedResult
 
 import java.sql.Blob
@@ -75,23 +76,26 @@ class WvletConnection(
   private var cancelPending = false
 
   /**
-    * Run `text` of statement `owner` in the connection's language. With `timeoutSeconds` > 0, the
+    * Run `text` of statement `owner` in the connection's language, returning at most `maxRows` rows
+    * when positive; large results are read from a temporary file. With `timeoutSeconds` > 0, the
     * query is cancelled that long after it gets the engine, failing with SQLTimeoutException
     */
-  private[jdbc] def run(text: String, owner: AnyRef, timeoutSeconds: Int): WvletEmbedResult = runIn(
-    text,
-    language,
-    owner,
-    timeoutSeconds
-  )
-
-  /** Run `text` in `lang`, with errors as SQLExceptions */
-  private[jdbc] def runIn(
+  private[jdbc] def run(
       text: String,
-      lang: QueryLanguage,
-      owner: AnyRef | Null = null,
-      timeoutSeconds: Int = 0
-  ): WvletEmbedResult =
+      owner: AnyRef,
+      timeoutSeconds: Int,
+      maxRows: Int
+  ): WvletEmbedCursor =
+    running(owner, timeoutSeconds)(cancelled =>
+      engine.openQuery(text, language, maxRows, cancelled)
+    )
+
+  /** Run `text` in `lang`, with every row in memory and errors as SQLExceptions */
+  private[jdbc] def runIn(text: String, lang: QueryLanguage): WvletEmbedResult =
+    running(null, 0)(cancelled => engine.query(text, lang, cancelled))
+
+  // Run `body` as statement `owner`'s turn on the engine, with errors as SQLExceptions
+  private def running[A](owner: AnyRef | Null, timeoutSeconds: Int)(body: (() => Boolean) => A): A =
     checkOpen()
     runLock.synchronized {
       cancelLock.synchronized {
@@ -108,7 +112,7 @@ class WvletConnection(
           WvletConnection.timer.schedule(onTimeout, timeoutSeconds.toLong, TimeUnit.SECONDS)
         )
       try
-        engine.query(text, lang, () => cancelPending)
+        body(() => cancelPending)
       catch
         case e: WvletLangException if timedOut.get() =>
           throw SQLTimeoutException(
@@ -127,7 +131,7 @@ class WvletConnection(
         }
     }
 
-  end runIn
+  end running
 
   /** Cancel the text of statement `owner` if it is running */
   private[jdbc] def cancel(owner: AnyRef | Null): Unit = cancelLock.synchronized {

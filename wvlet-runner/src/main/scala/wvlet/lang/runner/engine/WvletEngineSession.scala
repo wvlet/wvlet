@@ -86,6 +86,7 @@ import wvlet.lang.engine.catalog.RemoteText
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.lang.runner.SpooledRows
 import wvlet.lang.runner.TableRows
 import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
@@ -1828,6 +1829,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         val cap = Option.when(!exactTotal)(WvletEngineSession.MaxCountedRows)
         guarded(queryEngine.executeHead(pinReads(r), rowLimit, cap))
     EngineTableRows.of(result, rowLimit)
+
+  /**
+    * Execute a query relation, keeping all its rows for one reader: up to `memoryBudgetBytes` in
+    * memory and the rest on disk, under `directory` when given. The caller closes the result
+    */
+  def executeSpooled(r: Relation, memoryBudgetBytes: Long, directory: Option[String])(using
+      ctx: Context
+  ): SpooledRows =
+    val result = guarded(queryEngine.executeSpooled(pinReads(r), memoryBudgetBytes, directory))
+    SpooledRows(EngineTableRows.schemaOf(result.schema), result)
 
   /**
     * The first `keep` rows of a query as engine values; its `rowCount` counts rows up to `keep`, so

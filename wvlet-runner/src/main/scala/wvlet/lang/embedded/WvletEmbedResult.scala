@@ -51,6 +51,9 @@ case class WvletEmbedResult(
   /** The value at (`row`, `column`), both 0-based; `null` for NULL */
   def get(row: Int, column: Int): Any = rows(row)(column)
 
+  /** A cursor over the rows, as [[WvletEmbed.openQuery]] returns; closing it releases nothing */
+  def cursor: WvletEmbedCursor = WvletEmbedCursor(columns, rows.iterator, () => ())
+
   /**
     * The result as JSON: `{"columns":[{"name":..,"type":..},...],"rows":[[v1,v2,...],...]}`, with
     * values as described in [[WvletEmbedResult]]. The C and SDK bindings return this document
@@ -73,8 +76,7 @@ object WvletEmbedResult:
   val empty: WvletEmbedResult = WvletEmbedResult(IndexedSeq.empty, IndexedSeq.empty)
 
   private[embedded] def fromTableRows(t: TableRows): WvletEmbedResult =
-    val columns =
-      t.schema.fields.map(f => WvletEmbedColumn(f.name.name, f.dataType.wvExpr)).toIndexedSeq
+    val columns = WvletEmbed.columnsOf(t.schema)
     // Without repeated column names, each row map holds every column in order
     val rows = t.positionalRows.getOrElse(t.rows.map(_.values.toIndexedSeq)).toIndexedSeq
     WvletEmbedResult(columns, rows)
