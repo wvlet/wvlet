@@ -268,6 +268,7 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_skew_join",
         "distributed_verified_broadcast",
         "distributed_verified_broadcast_left",
+        "distributed_shared_task_sources",
         "distributed_exchange_scatter",
         "distributed_worker_sized_broadcast"
       )

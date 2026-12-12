@@ -32,7 +32,11 @@ import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 
 /** Reads a plan fragment written by [[FragmentWriter]], see [[FragmentCodec]] */
-private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjects):
+private[distributed] class FragmentReader(
+    bytes: Array[Byte],
+    locals: LocalObjects,
+    parquet: SourceDescriptor.Parquet => TableSource = SourceDescriptor.openParquet
+):
   import FragmentTags as T
 
   private val in = DataInputStream(ByteArrayInputStream(bytes))
@@ -110,7 +114,7 @@ private[distributed] class FragmentReader(bytes: Array[Byte], locals: LocalObjec
   private def source(): TableSource =
     int() match
       case T.Descriptor =>
-        SourceDescriptor.open(descriptor())
+        SourceDescriptor.open(descriptor(), parquet)
       case T.LocalSource =>
         local()
       case tag =>
