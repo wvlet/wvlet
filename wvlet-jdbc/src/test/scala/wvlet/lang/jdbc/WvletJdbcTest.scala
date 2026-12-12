@@ -28,6 +28,10 @@ import scala.util.Using
 
 /** The embedded JDBC driver through plain java.sql calls, as tools and Spark make them */
 class WvletJdbcTest extends UniTest:
+  // DriverManager scans the classpath for drivers once per JVM, and sbt shares the test JVM
+  // across modules, so register the driver the way tools do: by loading its class
+  Class.forName("wvlet.lang.jdbc.WvletDriver")
+
   private val data = Path.of("spec/tpch/data").toAbsolutePath.toString
 
   // A folder with the TPC-H files and an init script defining models over them
@@ -189,8 +193,10 @@ class WvletJdbcTest extends UniTest:
       DriverManager.getConnection(s"jdbc:wvlet:${project}?init=no_such_file.wv")
     }
     e.getSQLState shouldBe "08001"
-    intercept[SQLException](DriverManager.getConnection("jdbc:wvlet:/no/such/folder"))
-      .getSQLState shouldBe "08001"
+    e.getMessage shouldContain "no_such_file.wv"
+    val missing = intercept[SQLException](DriverManager.getConnection("jdbc:wvlet:/no/such/folder"))
+    missing.getSQLState shouldBe "08001"
+    missing.getMessage shouldContain "/no/such/folder"
   }
 
   test("should apply maxRows and close results") {
