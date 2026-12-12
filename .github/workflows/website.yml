@@ -8,6 +8,7 @@ on:
       - 'website/**'
       - '.github/workflows/website.yml'
       - 'wvlet-ui-playground/**'
+      - 'wvlet-ui-docs-runner/**'
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
@@ -45,14 +46,16 @@ jobs:
           cache-dependency-path: ./pnpm-lock.yaml
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
-      - name: Build playground
-        run: JVM_OPTS=-Xmx4g ./sbt "playground/fullLinkJS"
+      - name: Build playground and docs runner
+        run: JVM_OPTS=-Xmx4g ./sbt "playground/fullLinkJS; docsRunner/fullLinkJS"
       - name: Build playground web site
         run: pnpm run build-playground
       - name: Copy playground web site to website
         run: |
           rm -rf website/static/playground
           cp -r wvlet-ui-playground/dist website/static/playground
+      - name: Build the docs runner into website/static/runner
+        run: pnpm run build-runner
       - name: Build Docusaurus
         run: pnpm --filter website run build
       - name: Upload Build Artifact

@@ -361,7 +361,7 @@ where _.price > 50
 
 You can specify type annotations for table columns:
 
-```wvlet
+```wvlet run
 -- With type annotations
 val users(id:int, name:string, active:boolean) = [
   [1, "Alice", true],
@@ -493,7 +493,7 @@ To get NULL when an operand is NULL, test it first: `if x is null then null else
 
 `if ... then .. else` expression can be used to switch the output value based on the condition:
 
-```wvlet
+```wvlet run
 from lineitem
 select
   if l_returnflag = 'A' then 1 else 0
@@ -502,7 +502,7 @@ select
 
 The `if` expression can be nested as follows:
 
-```wvlet
+```wvlet run
 from lineitem
 select
   if l_returnflag = 'A' then 1
@@ -515,7 +515,7 @@ select
 
 To switch the output value based on the input value, you can use the `case` expression:
 
-```wvlet
+```wvlet run
 from lineitem
 select
   case l_returnflag
@@ -527,7 +527,7 @@ select
 
 You can also use the `case` expression with conditional expressions for clarity:
 
-```wvlet
+```wvlet run
 from lineitem
 select 
   case 
@@ -551,13 +551,13 @@ Unlike SQL, Wvlet doesn't require `end` at the end of case expressions.
 
 You can construct array values with `[e1, e2, ...]` syntax:
 
-```wvlet
+```wvlet run
 select ['a', 'b', 'c'] as arr
 ```
 
 Arrays can be accessed with index (1-origin):
 
-```wvlet
+```wvlet run
 select ['a', 'b', 'c'] as arr
 select arr[1] as first_element
 ```
@@ -566,7 +566,7 @@ select arr[1] as first_element
 
 Write a map value as `map {k1: v1, k2: v2, ...}`. Unlike in a struct, all keys must have the same type, and all values must have the same type. Write string keys in double quotes:
 
-```wvlet
+```wvlet run
 select map {"a": 1, "b": 2} as m
 ```
 
@@ -574,7 +574,7 @@ select map {"a": 1, "b": 2} as m
 
 Struct (row) expressions are used to represent key-value pairs. You can access the values by name:
 
-```wvlet
+```wvlet run
 select {'i': 3, 's': 'str'} as obj
 select 
   -- Name based access
@@ -585,7 +585,7 @@ select
 
 Note that key names in a struct do not require quotes for plain key names:
 
-```wvlet
+```wvlet run
 select {k1:1, k2:'v1'} as obj
 select obj.k1, obj.k2
 ```
@@ -594,7 +594,7 @@ select obj.k1, obj.k2
 
 To manipulate array values, call `transform`, `filter`, or `reduce` on an array with a lambda expression, as in Scala collections:
 
-```wvlet
+```wvlet run
 select [4, 5, 6].transform(x -> x + 1) as arr
 ```
 
@@ -669,7 +669,7 @@ These methods run on the Wvlet engine, DuckDB, and Trino. An engine's own functi
 
 List the tables of the current schema:
 
-```wvlet
+```wvlet run
 show tables
 ```
 
@@ -738,7 +738,7 @@ On a database connector, these commands list the database's tables, schemas, and
 
 Read rows from a table:
 
-```wvlet
+```wvlet run
 from nation
 ```
 
@@ -773,7 +773,7 @@ With the [DuckDB connector](../engines/duckdb.md), DuckDB reads the file, so Duc
 
 To use a SQL statement inside a query, write it with the `sql` string interpolation:
 
-```wvlet
+```wvlet run
 from sql"select * from nation"
 ```
 
@@ -787,14 +787,14 @@ On a database connector, Wvlet runs an extra query on the database to learn the 
 
 You can apply a filter condition to the input rows:
 
-```wvlet
+```wvlet run
 from nation
 where n_regionkey = 1
 ```
 
 Unlike SQL, applying multiple `where` clauses is allowed in Wvlet:
 
-```wvlet
+```wvlet run
 from nation
 where n_regionkey = 1
 where n_name like 'U%'
@@ -806,25 +806,25 @@ This is useful even when you need to generate Wvlet queries programatically as y
 
 Wvlet has a shorthand notation for counting the number of input rows:
 
-```wvlet
+```wvlet run
 from nation
 count
 ```
 
 This is equilvalen to:
-```wvlet
+```wvlet run
 from nation
 select _.count
 ```
 
 Or more SQL-like expression can be used too:
-```wvlet
+```wvlet run
 from nation
 select count(*)
 ```
 
 For clarity, you can use pipe `|` before the count operator:
-```wvlet
+```wvlet run
 from nation
 select n_name, n_regionkey,
 -- pipe (|) is required after trailing comma
@@ -883,14 +883,14 @@ limit 5;
 
 Output only the selected columns from the input:
 
-```wvlet
+```wvlet run
 from nation
 select n_name, n_regionkey
 ```
 
 Name an output column with `expr as name`, or put the name first with `name = expr`:
 
-```wvlet
+```wvlet run
 from nation
 select n_name as nation_name, region = n_regionkey
 ```
@@ -904,7 +904,7 @@ as the other column-at-a-time operators, such as `add`, `exclude`, and `shift`, 
 
 The `rename` operator changes the column names in the input rows. This is useful when you want to rename columns in the output.
 
-```wvlet
+```wvlet run
 from nation
 rename n_name as nation_name
 ```
@@ -913,7 +913,7 @@ rename n_name as nation_name
 
 The `exclude` operator removes specified columns from the input rows. This is useful when you want to drop certain columns from the output.
 
-```wvlet
+```wvlet run
 from nation
 exclude n_regionkey
 ```
@@ -923,13 +923,13 @@ exclude n_regionkey
 The `shift` operator changes the position of specified columns in the input rows. You can move columns to the left or right.
 
 Shift to the left (default):
-```wvlet
+```wvlet run
 from nation
 shift n_name
 ```
 
 Shift to the right:
-```wvlet
+```wvlet run
 from nation
 shift to right n_comment
 ```
@@ -1216,14 +1216,14 @@ The `where` clause after `agg` is equivalent to SQL's `HAVING` clause - it filte
 
 Limit the number of output rows:
 
-```wvlet
+```wvlet run
 from nation
 limit 10
 ```
 
 The row count can also be a constant expression: a `val`, a model argument, a `def` parameter, or arithmetic over them. It is folded to an integer literal at compile time, so the generated SQL always has `LIMIT <integer>`:
 
-```wvlet
+```wvlet run
 def top(n: int) = order by n_nationkey desc | limit n
 
 from nation
@@ -1236,7 +1236,7 @@ A value that is not a constant non-negative integer, such as a column, is a comp
 
 Sort the output rows by the given column:
 
-```wvlet
+```wvlet run
 from nation
 order by n_name
 limit 5
@@ -1575,7 +1575,7 @@ The ordering of rows is not guaranteed in the `concat` operator. If you need to 
 
 You can concatenate multiple subqueries:
 
-```wvlet
+```wvlet run
 from nation
 where n_regionkey = 0
 concat {
@@ -1968,7 +1968,7 @@ The choice depends only on the row values and the seed, so running the query aga
 
 To define a local subquery definition, use the `with` expression:
 
-```wvlet
+```wvlet run
 with t1 as {
   from nation
   where n_regionkey = 1
@@ -1977,7 +1977,7 @@ from t1
 ```
 
 You can define multiple subqueries: 
-```wvlet
+```wvlet run
 with t1 as {
   from nation
   where n_regionkey = 1
@@ -2110,7 +2110,7 @@ order by total_revenue desc
 ```
 
 **Time window aggregation:**
-```wvlet
+```wvlet run
 val orders(id, order_date, amount) = [
   [1, "2025-10-25", 100],
   [2, "2025-10-24", 150],

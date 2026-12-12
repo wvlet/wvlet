@@ -132,6 +132,7 @@ lazy val jsProjects: Seq[ProjectReference] = Seq(
   ui,
   uiMain,
   playground,
+  docsRunner,
   sdkJs,
   vscodeRunner,
   cliCore.js
@@ -229,6 +230,59 @@ lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   )
   .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(api)
+
+/**
+  * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js
+  * test can run them without file access
+  */
+def generateDocExamples(docsDir: File): String =
+  val fence                      = """^(\s*)```wvlet\s+(.*)$""".r
+  def literal(s: String): String =
+    "\"" +
+      s.flatMap {
+        case '"' =>
+          "\\\""
+        case '\\' =>
+          "\\\\"
+        case '\n' =>
+          "\\n"
+        case '\r' =>
+          ""
+        case c =>
+          c.toString
+      } + "\""
+  val files    = ((docsDir ** "*.md") +++ (docsDir ** "*.mdx")).get().sortBy(_.getPath)
+  val examples = files.flatMap { f =>
+    val path  = f.relativeTo(docsDir).get.getPath.replace("\\", "/")
+    val lines = IO.readLines(f).toIndexedSeq
+    lines
+      .zipWithIndex
+      .collect {
+        case (fence(indent, info), i) if info.trim.split("\\s+").contains("run") =>
+          val body = lines
+            .drop(i + 1)
+            .takeWhile(!_.trim.startsWith("```"))
+            .map(l =>
+              if l.startsWith(indent) then
+                l.drop(indent.length)
+              else
+                l
+            )
+          s"    DocExample(${literal(path)}, ${i + 1}, ${literal(body.mkString("\n"))})"
+      }
+  }
+  s"""|package wvlet.lang.ui.docs
+      |
+      |/** A ```wvlet run block of website/docs: its file, 1-origin fence line, and code */
+      |case class DocExample(file: String, line: Int, code: String)
+      |
+      |object DocExamples:
+      |  val all: Seq[DocExample] = Seq(
+      |${examples.mkString(",\n")}
+      |  )
+      |""".stripMargin
+
+end generateDocExamples
 
 /**
   * Embed the query files under `path` (`.wv`, or the given extensions) as Scala strings in
@@ -1101,6 +1155,30 @@ lazy val playground = project
   )
   // Queries run on the in-process columnar engine, in the browser
   .dependsOn(ui, lang.js, engine.js, runner.js)
+
+// The engine-only module the docs site loads when a reader runs an example; see
+// website/src/theme/CodeBlock
+lazy val docsRunner = project
+  .enablePlugins(ScalaJSPlugin)
+  .in(file("wvlet-ui-docs-runner"))
+  .settings(
+    buildSettings,
+    skipPublish,
+    name           := "wvlet-ui-docs-runner",
+    description    := "Runs the runnable examples of the docs site on the in-browser engine",
+    Test / jsEnv   := Def.uncached(new org.scalajs.jsenv.nodejs.NodeJSEnv()),
+    docExamplesGen := {
+      val docsDir    = (ThisBuild / baseDirectory).value / "website" / "docs"
+      val targetFile = (Test / sourceManaged).value / "wvlet/lang/ui/docs/DocExamples.scala"
+      IO.write(targetFile, generateDocExamples(docsDir))
+      Seq(targetFile)
+    },
+    Test / sourceGenerators += docExamplesGen.taskValue,
+    scalaJSLinkerConfig ~= {
+      _.withCheckIR(true).withModuleKind(ModuleKind.ESModule)
+    }
+  )
+  .dependsOn(playground)
 
 // uni's rx-html embeds plain strings and DOM nodes as element children through `given
 // Conversion`s (wvlet.uni.dom.all.stringToDomNode etc.), which Scala 3 gates behind the

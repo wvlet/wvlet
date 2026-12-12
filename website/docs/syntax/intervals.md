@@ -9,7 +9,7 @@ Rows with a start and an end, such as jobs, sessions, bookings, or validity peri
 - `interval_depth(start, end)`: how many intervals are open at each moment, for peak concurrency or load over time.
 - `interval_merge(start, end)`: the ranges the intervals cover, for busy periods or gaps between them.
 
-```wvlet
+```wvlet run
 val jobs(name, started_at, ended_at) = [
   ['a', 1, 5],
   ['b', 3, 7],

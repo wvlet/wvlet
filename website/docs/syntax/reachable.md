@@ -6,7 +6,7 @@ description: Find every node below or downstream of each node in a graph, with t
 
 `reachable(src, dst)` follows the rows as links from `src` to `dst` and returns every node each start node leads to, with the number of steps on the shortest way there. Use it for org charts, bills of materials, category trees, and lineage: anything you would otherwise write as a recursive query.
 
-```wvlet
+```wvlet run
 val reports_to(manager, employee) = [
   ['ann', 'bob'],
   ['ann', 'cat'],

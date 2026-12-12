@@ -8,10 +8,12 @@ An `over (...)` clause defines the window:
 - `order by (key)` orders the rows within each group.
 - `rows [start:end]` sets the range of rows around the current row.
 
-This query calculates the total amount of orders for each customer:
-```wvlet
+This query calculates the running total of each customer's orders:
+```wvlet run
 from orders
-select sum(amount) over (partition by customer_id order by order_date)
+select o_custkey, o_orderdate, o_totalprice,
+  sum(o_totalprice) over (partition by o_custkey order by o_orderdate) as running_total
+order by o_custkey, o_orderdate
 ```
 
 ## Window Frame 
@@ -29,11 +31,13 @@ In Wvlet, you can specify range of rows in each window with the following syntax
 
 `rows [,0]` is the default window frame if no frame is specified. This means the window frame includes all rows from the first row of the partition to the current row. To explicitly specify the window frame, you can use the `rows` keyword as follows:
 
-```wvlet
+```wvlet run
 from orders
-select amount.sum() over (
-    partition by customer_id
-    order by order_date
+select o_custkey, o_orderdate,
+  o_totalprice.sum() over (
+    partition by o_custkey
+    order by o_orderdate
     rows [,0]
   ) as cumulative_amount
+order by o_custkey, o_orderdate
 ```

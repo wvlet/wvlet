@@ -1,6 +1,7 @@
 packages:
   - 'wvlet-ui-main'
   - 'wvlet-ui-playground'
+  - 'wvlet-ui-docs-runner'
   - 'vscode-wvlet'
   - 'website'
   - 'highlightjs-wvlet'
