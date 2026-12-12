@@ -247,6 +247,17 @@ Every dataset, tiny or generated, has the same tables with the same columns. The
 
 The clock isn't part of a dataset: the driver generates it from the run's origin, interval, and number of epochs, so one stream replays at any interval.
 
+### What the dataset covers
+
+Every source is keyed by a customer or a device: the CRM, attribute updates, deletion requests, and events. Data that isn't about a customer exists only as columns of events, or not at all:
+
+- Orders are `purchase` events, one product and one amount each, and `behavior_orders` selects them from the events. There are no order lines, and no returns, cancellations, or other later changes to an order.
+- Products are ids (`sku-<n>`) in events. There is no product catalog, so no category, brand, or price, and no segment condition can test them.
+- Campaigns are the generator's weekly email and push schedules, visible only as `email_*` and `push_*` events. There is no campaign or message table.
+- Stores and offline purchases, support tickets, loyalty programs, B2B accounts, and households aren't modelled.
+
+So every segment condition tests a profile attribute, a computed attribute, or a count of events. A change can reach a profile only through its own events, attribute updates, identity links, or erasures, never through a shared reference table such as a recategorized product.
+
 ## Tiny fixture
 
 - Seven customers (`c001`–`c007`) and seven devices, one of them anonymous until it logs in; seven snapshot events, seventeen stream deliveries, and three attribute updates over 09:00–12:00 on 2026-03-02.
