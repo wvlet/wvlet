@@ -1,10 +1,12 @@
 # Window Function
 
-Window function computes the data against the whole query result.
+A window function computes a value for each row from a group of related rows, such as a running total per customer. Unlike `group by`, it keeps every input row.
 
-- partition by (key): Split the query result into multiple partitions based on the key.
-- order by (key): Define ordering of the rows within each partition.
-- rows [start:end]: Define the range of rows in each window.
+An `over (...)` clause defines the window:
+
+- `partition by (key)` splits the rows into groups by the key.
+- `order by (key)` orders the rows within each group.
+- `rows [start:end]` sets the range of rows around the current row.
 
 This query calculates the total amount of orders for each customer:
 ```wvlet

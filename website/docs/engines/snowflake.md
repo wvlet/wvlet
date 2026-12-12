@@ -1,6 +1,6 @@
 # Snowflake
 
-Wvlet supports connecting to Snowflake databases via JDBC. On the JVM CLI, the Snowflake JDBC driver is downloaded the first time you use Snowflake; see [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake).
+Run Wvlet queries on tables in Snowflake. Wvlet compiles each query to Snowflake SQL and sends it through JDBC. The JVM `wvlet` downloads the Snowflake JDBC driver the first time you use Snowflake. See [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake).
 
 ## Connecting to Snowflake
 
