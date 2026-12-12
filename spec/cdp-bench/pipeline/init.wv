@@ -64,6 +64,8 @@ flow cdp_init = {
     | where false
   stage empty_unify_marks = from [[0, 0, 0, 0]] as t(epoch, since_sec, mark_sec, source_rows)
     | where false
+  stage empty_identity_map = from [['', '', '', '']] as t(key_type, key_value, node, component_id)
+    | where false
   stage save_customers = from customers_src save to cdp.main.customers
   stage save_truth = from truth_src save to cdp.main.truth_identities
   stage save_snapshot = from snapshot_norm save to cdp.main.snapshot_events
@@ -94,4 +96,5 @@ flow cdp_init = {
     save to cdp.main.segment_statistics
   stage save_unify_graph = from empty_unify_graph save to cdp.main.unify_graph
   stage save_unify_marks = from empty_unify_marks save to cdp.main.unify_marks
+  stage save_identity_map = from empty_identity_map save to cdp.main.identity_map
 }

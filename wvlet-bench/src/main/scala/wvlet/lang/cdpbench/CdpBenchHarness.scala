@@ -479,14 +479,15 @@ object CdpStrategy:
 
   /**
     * The baseline: each job in the production shape, limits included, that the `L*` candidates are
-    * costed against. Unification runs in full at the first epoch and after an erasure, and
-    * otherwise extracts only the events after its high-water mark into the previous graph; it stops
-    * after `merge_iterations` passes (`merge_iterations_incremental` after an incremental
-    * extraction) even when the graph hasn't converged. The audience build rebuilds the profiles,
-    * every behavior table, and the activities in every run, and the journey step is the tick over
-    * journey definitions; the other jobs run `L0`'s flows until their tracks give them a production
-    * shape. Segmentation runs one generated query per audience ([[segments]]). Compared with `L0`
-    * after every epoch, its differences are reported findings, not failures
+    * costed against. Unification runs in full at the first epoch, and afterwards extracts only the
+    * events after its high-water mark into the previous graph, re-deriving an erased customer's
+    * previous component; it stops after `merge_iterations` passes (`merge_iterations_incremental`
+    * after an incremental extraction) even when the graph hasn't converged. The audience build
+    * rebuilds the profiles, every behavior table, and the activities in every run, and the journey
+    * step is the tick over journey definitions; the other jobs run `L0`'s flows until their tracks
+    * give them a production shape. Segmentation runs one generated query per audience
+    * ([[segments]]). Compared with `L0` after every epoch, its differences are reported findings,
+    * not failures
     */
   val B: CdpStrategy = L0.copy(
     name = "B",
