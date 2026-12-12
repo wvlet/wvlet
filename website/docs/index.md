@@ -321,7 +321,7 @@ model daily_sales with { materialized: 'incremental' } = {
 }
 ```
 
-When rows are appended to `orders`, the build aggregates only the new paid orders and updates the totals of the days they fall on. When `orders` is unchanged, the build skips the model:
+When rows are appended to `orders`, the build updates the totals of only the days the new paid orders fall on. When `orders` is unchanged, the build skips the model:
 
 ```
 flow build (run: ...):
