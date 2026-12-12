@@ -137,6 +137,10 @@ class ClusterWorker(
       case None =>
         SourceDescriptor.openParquet
 
+  private val concurrentSpoolReads = engine
+    .optimizer
+    .isEnabled(Optimization.DistributedConcurrentSpoolReads)
+
   // This worker's share of the engine's spill threshold
   private val shareBytes: Long =
     val t = engine.querySpillThresholdBytes
@@ -388,7 +392,7 @@ class ClusterWorker(
             SpoolTier(
               "local",
               options.localSpoolBytes,
-              () => LocalExchangeSpool(d.getPath, a.producer, a.attempt)
+              () => LocalExchangeSpool(d.getPath, a.producer, a.attempt, concurrentSpoolReads)
             ) +: objectTier.toIndexedSeq
           )
     val spool  = Option.when(tiers.nonEmpty)(TieredSpool(tiers))
