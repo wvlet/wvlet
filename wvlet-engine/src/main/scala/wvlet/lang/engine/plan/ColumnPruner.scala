@@ -513,6 +513,8 @@ object VExprs:
         x.copy(child = f(x.child))
       case x: InList =>
         x.copy(child = f(x.child))
+      case x: wvlet.lang.engine.distributed.InKeyBloom =>
+        x.copy(child = f(x.child))
       case x: InExprs =>
         x.copy(child = f(x.child), list = x.list.map(f))
       case x: CaseWhen =>

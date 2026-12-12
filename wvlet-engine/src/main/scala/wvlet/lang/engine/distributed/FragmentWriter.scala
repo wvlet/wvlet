@@ -468,6 +468,10 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
         int(T.SharedRef)
         int(k)
         ptype(t)
+      case InKeyBloom(child, bloom) =>
+        int(T.InKeyBloom)
+        expr(child)
+        bloom.write(out)
       case other =>
         int(T.LocalExpr)
         local(s"expression ${other.getClass.getSimpleName}", other)

@@ -1864,6 +1864,16 @@ enum Optimization(val name: String):
     */
   case DistributedSharedScanSplits extends Optimization("distributed_shared_scan_splits")
 
+  /**
+    * In a distributed query, a partitioned join that drops unmatched probe rows, whose probe stage
+    * reads scans estimated at least 4 times its build's rows (bounded by its producers'), holds the
+    * probe stage until the build commits (also without `ClusterOptions.joinFilters`), and the probe
+    * stage reads only rows whose integer key is in a Bloom filter of the build's keys, when the
+    * build has too many keys for a list and too wide a range (TPC-H q9's green parts under
+    * lineitem)
+    */
+  case DistributedBloomJoinFilters extends Optimization("distributed_bloom_join_filters")
+
 end Optimization
 
 object Optimization:

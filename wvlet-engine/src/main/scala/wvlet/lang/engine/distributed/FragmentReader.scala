@@ -325,6 +325,9 @@ private[distributed] class FragmentReader(
         PerSharedDictEntry(expr(), int(), expr())
       case T.SharedRef =>
         SharedRef(int(), ptype())
+      case T.InKeyBloom =>
+        val child = expr()
+        InKeyBloom(child, KeyBloom.read(in))
       case T.LocalExpr =>
         local()
       case tag =>

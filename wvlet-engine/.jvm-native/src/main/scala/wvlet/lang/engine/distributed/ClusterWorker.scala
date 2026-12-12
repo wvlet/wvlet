@@ -427,7 +427,7 @@ class ClusterWorker(
         slice(rt)
       )
       stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
-      val keys = lease.keyColumn.map(KeyStatsCollector(_))
+      val keys = lease.keyColumns.map(c => c -> KeyStatsCollector(c, lease.keyBloomWords))
       runPlan(rt, out, plan, keys)
       rt.check()
       out.signal()
@@ -440,7 +440,8 @@ class ClusterWorker(
         buffer.commit(a.attempt, options.exchangeStore.get.markers)
       else
         spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
-      report(rt)(coordinator.complete(info.id, a, buckets, keys.flatMap(_.result)))
+      val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
+      report(rt)(coordinator.complete(info.id, a, buckets, keyStats))
       if spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {
           // Attempts dropped or with every page released hold nothing to spill
@@ -554,7 +555,7 @@ class ClusterWorker(
       rt: RunningTask,
       out: AttemptOutput,
       plan: RuntimePlan,
-      keys: Option[KeyStatsCollector]
+      keys: IndexedSeq[(Int, KeyStatsCollector)]
   ): Unit = engine.asQuery {
     QueryToken.asQuery { token =>
       val memory = engine.newQueryMemory(taskSpillBytes)
@@ -572,7 +573,7 @@ class ClusterWorker(
             var b = op.next()
             while b != null do
               rt.check()
-              keys.foreach(_.add(b))
+              keys.foreach(_._2.add(b))
               val t0 = System.nanoTime()
               sink.add(b)
               stats.sinkNanos.addAndGet(System.nanoTime() - t0)

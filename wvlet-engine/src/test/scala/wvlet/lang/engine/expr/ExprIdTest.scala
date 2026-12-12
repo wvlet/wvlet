@@ -444,7 +444,14 @@ class ExprIdTest extends UniTest:
     // Near misses of every class the generator builds
     val built =
       oneOfEach.map(_.getClass.getSimpleName).toSet --
-        Set("Materialized", "SharedRef", "FusedDecimalMul", "PerDictEntry", "PerSharedDictEntry")
+        Set(
+          "Materialized",
+          "SharedRef",
+          "FusedDecimalMul",
+          "PerDictEntry",
+          "PerSharedDictEntry",
+          "InKeyBloom"
+        )
     (built -- classes) shouldBe Set.empty
   }
 

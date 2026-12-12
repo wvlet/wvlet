@@ -48,8 +48,10 @@ class ClusterWireTest extends UniTest:
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(readers = None))
       .readers shouldBe None
     // A join filter's build reports the keys of an output column
-    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(keyColumn = Some(2)))
-      .keyColumn shouldBe Some(2)
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(keyColumns = IndexedSeq(2, 0)))
+      .keyColumns shouldBe IndexedSeq(2, 0)
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(keyBloomWords = 1024))
+      .keyBloomWords shouldBe 1024
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(inputsCommitted = true))
       .inputsCommitted shouldBe true
   }
@@ -76,8 +78,21 @@ class ClusterWireTest extends UniTest:
       withReaders
     val stats = IndexedSeq(BucketStats(0, 1, 2, 3), BucketStats(1, 4, 5, 6))
     roundTrip(ClusterWire.writeStats, ClusterWire.readStats)(stats) shouldBe stats
-    Seq(None, Some(KeyStats(1, 9, Some(IndexedSeq(1L, 5L, 9L)))), Some(KeyStats(-3, 7, None)))
-      .foreach(k => roundTrip(ClusterWire.writeKeys, ClusterWire.readKeys)(k) shouldBe k)
+    // Bloom filters with few words set (sent by index) and with most set
+    val sparse = KeyBloom.empty(1024)
+    (1 to 10).foreach(sparse.add(_))
+    val dense = KeyBloom(Array.fill(1024)(5L))
+    Seq(
+      None,
+      Some(KeyStats(1, 9, Some(IndexedSeq(1L, 5L, 9L)))),
+      Some(KeyStats(-3, 7, None)),
+      Some(KeyStats(1, 10, None, Some(sparse))),
+      Some(KeyStats(1, 10, None, Some(dense)))
+    ).foreach(k => roundTrip(ClusterWire.writeKeys, ClusterWire.readKeys)(k) shouldBe k)
+    val byColumn = Map(0 -> KeyStats(-3, 7, None), 2 -> KeyStats(1, 10, None, Some(sparse)))
+    Seq(Map.empty[Int, KeyStats], byColumn).foreach(k =>
+      roundTrip(ClusterWire.writeKeyColumns, ClusterWire.readKeyColumns)(k) shouldBe k
+    )
     val e =
       roundTrip(ClusterWire.writeError, ClusterWire.readError)(
         StatusCode.SYNTAX_ERROR.newException("too big")

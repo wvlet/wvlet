@@ -184,7 +184,8 @@ class LocalClusterDurableTest extends UniTest:
       second.close()
   }
 
-  // Tasks that started before every task of a stage they read committed, with re-planning off
+  // Tasks that started before every task of a stage they read committed, with re-planning and
+  // join filters (which hold a probe stage for its build) off
   private def earlyStarts(stageByStage: Boolean): (Seq[String], Seq[String]) =
     val store = MemoryObjectStore()
     val e     = WvletEngine(
@@ -192,6 +193,7 @@ class LocalClusterDurableTest extends UniTest:
       optimizer = OptimizerOptions()
         .withDisabled(Optimization.DistributedAdaptiveBroadcast)
         .withDisabled(Optimization.DistributedAdaptiveBuckets)
+        .withDisabled(Optimization.DistributedBloomJoinFilters)
     )
     EngineTPCHBench
       .tables

@@ -385,6 +385,10 @@ object ExprSamples:
         of("inner")(x.copy(inner = NotExpr(x.inner))) ++
           of("column")(x.copy(column = x.column + 1)) ++
           of("local")(x.copy(local = otherChild(x.local)))
+      case x: wvlet.lang.engine.distributed.InKeyBloom =>
+        val more = wvlet.lang.engine.distributed.KeyBloom(x.bloom.words.clone())
+        more.add(2L)
+        of("child")(x.copy(child = otherChild(x.child))) ++ of("bloom")(x.copy(bloom = more))
       case other =>
         throw IllegalArgumentException(s"ExprSamples.changes doesn't know ${cls}")
     end match
@@ -438,6 +442,11 @@ object ExprSamples:
         }
 
   /** One expression of every class, not evaluated by the tests that use it */
+  private def keyBloom: wvlet.lang.engine.distributed.KeyBloom =
+    val bloom = wvlet.lang.engine.distributed.KeyBloom.empty(1024)
+    bloom.add(1L)
+    bloom
+
   def oneOfEach: Seq[VExpr] =
     val s     = col(PType.Str)
     val b     = col(PType.Bool)
@@ -471,7 +480,8 @@ object ExprSamples:
       FusedDecimalMul(d, inner, innerLeft = false, PType.Decimal(21, 4)),
       CommonSubexpressions.SharedRef(0, PType.Str),
       PerDictEntry(like, 0, like),
-      PerSharedDictEntry(like, 0, like)
+      PerSharedDictEntry(like, 0, like),
+      wvlet.lang.engine.distributed.InKeyBloom(col(PType.Int64), keyBloom)
     )
 
   end oneOfEach
