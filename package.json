@@ -8,6 +8,7 @@
     "build-ui": "pnpm --filter wvlet-ui-main run build",
     "playground": "pnpm --filter wvlet-ui-playground run dev",
     "build-playground": "pnpm --filter wvlet-ui-playground run build",
+    "build-runner": "pnpm --filter wvlet-ui-docs-runner run build",
     "build-vscode-extension": "pnpm --filter wvlet run package"
   },
   "dependencies": {

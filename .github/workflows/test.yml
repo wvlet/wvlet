@@ -50,6 +50,8 @@ jobs:
               # The bundled AI-agent skill is compiled and run by SkillSnippetTest
               - 'plugins/**'
               - 'website/docs/for-ai-agents.md'
+              # DocExamplesTest runs every ```wvlet run block of the docs on the browser engine
+              - 'website/docs/**'
             lstore:
               - '.github/workflows/test.yml'
               - 'project/**'
@@ -189,9 +191,11 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --frozen-lockfile
       - name: Build Scala.js
-        run: JVM_OPTS=-Xmx4g ./sbt "playground/fullLinkJS"
+        run: JVM_OPTS=-Xmx4g ./sbt "playground/fullLinkJS; docsRunner/fullLinkJS"
       - name: Build playground web site
         run: pnpm run build-playground
+      - name: Build the docs runner
+        run: pnpm run build-runner
   test_native:
     name: Scala Native
     needs: changes

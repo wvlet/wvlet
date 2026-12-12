@@ -4,12 +4,12 @@ Wvlet has a standard library of functions that you call with dot syntax on colum
 
 This page is a guided tour of the most common functions. For the complete listing generated from the library sources, see the [Standard Library Reference](stdlib-reference.md).
 
-```wvlet
+```wvlet run
 from orders
 select
-  customer_name.upper as customer,
-  order_date.year as order_year,
-  amount.round(2) as amount
+  o_clerk.lower as clerk,
+  o_orderdate.year as order_year,
+  o_totalprice.round(0) as amount
 ```
 
 Functions can be chained:
@@ -232,14 +232,16 @@ aggregation functions apply (see also [Aggregation](index.md#group-by)):
 | `c.kurtosis` / `c.skewness` | Sample excess kurtosis / sample skewness |
 | `c.bit_and` / `c.bit_or` / `c.bit_xor` | Bitwise aggregates of integers |
 
-```wvlet
+```wvlet run
 from orders
-group by customer_id
+group by o_custkey
 agg
   _.count as order_count,
-  amount.sum as total,
-  amount.approx_quantile(0.95) as p95,
-  product.string_agg(',') as products
+  o_totalprice.sum as total,
+  o_totalprice.approx_quantile(0.95) as p95,
+  o_orderpriority.string_agg(',') as priorities
+order by total desc
+limit 10
 ```
 
 ## Window Functions
@@ -258,21 +260,22 @@ Window (analytic) functions compute a value over a set of rows related to the cu
 
 Aggregation functions (`sum`, `avg`, `count`, ...) also accept an `over(...)` clause. The window clause supports `partition by`, `order by`, and row frames (`rows[-1, 0]`):
 
-```wvlet
+```wvlet run
 from orders
 select
-  customer_id,
-  order_date,
-  row_number() over (partition by customer_id order by order_date) as nth_order,
-  amount.lag over (partition by customer_id order by order_date) as prev_amount,
-  amount.sum over (partition by customer_id) as customer_total
+  o_custkey,
+  o_orderdate,
+  row_number() over (partition by o_custkey order by o_orderdate) as nth_order,
+  o_totalprice.lag over (partition by o_custkey order by o_orderdate) as prev_amount,
+  o_totalprice.sum over (partition by o_custkey) as customer_total
+order by o_custkey, o_orderdate
 ```
 
 ## Engine-Specific Functions
 
 Wvlet translates the functions above for each engine, except where a row names the engines it runs on. To add your own function, define it with `def`. To give it a different body on one engine, add a variant with `in <engine>`:
 
-```wvlet
+```wvlet run
 -- The Wvlet engine, DuckDB, and every engine without its own variant
 def edit_distance(a: string, b: string): long = sql"levenshtein(${a}, ${b})"
 -- Trino

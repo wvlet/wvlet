@@ -1,0 +1,156 @@
+/* The code block's own bottom margin moves below the toolbar and result */
+.runnable {
+  margin-bottom: var(--ifm-leading);
+}
+
+.runnable > :first-child {
+  margin-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.35rem 0.75rem;
+  background: var(--wv-code-bg);
+  border-top: 1px solid hsl(var(--wv-line));
+  border-radius: 0 0 var(--ifm-code-border-radius) var(--ifm-code-border-radius);
+  font-size: 0.85rem;
+}
+
+.runButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.7rem;
+  border: none;
+  border-radius: 0.3rem;
+  background: hsl(var(--wv-primary));
+  color: hsl(var(--wv-bg));
+  font-weight: 600;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.runButton:disabled {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.runButton:not(:disabled):hover {
+  filter: brightness(1.1);
+}
+
+.playgroundLink {
+  color: hsl(var(--wv-ink-2));
+}
+
+.clearButton {
+  margin-left: auto;
+  border: none;
+  background: none;
+  color: hsl(var(--wv-ink-2));
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding: 0;
+}
+
+.clearButton:hover {
+  color: hsl(var(--wv-ink));
+}
+
+.result {
+  margin-top: 0.5rem;
+  border: 1px solid hsl(var(--wv-line));
+  border-radius: var(--ifm-code-border-radius);
+  overflow: hidden;
+}
+
+.tableScroll {
+  max-height: 24rem;
+  overflow: auto;
+}
+
+/* Overrides Infima's table styles: compact, monospace cells, sticky header */
+.table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.8rem;
+}
+
+.table th,
+.table td {
+  padding: 0.25rem 0.6rem;
+  border: none;
+  border-bottom: 1px solid hsl(var(--wv-line));
+  white-space: nowrap;
+  text-align: left;
+}
+
+/* A long value shows in full in its tooltip */
+.table td {
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table thead th {
+  position: sticky;
+  top: 0;
+  background: hsl(var(--wv-bg-2));
+  font-weight: 600;
+}
+
+.table tr,
+.table tr:nth-child(2n) {
+  background: transparent;
+  border: none;
+}
+
+.typeName {
+  display: block;
+  font-weight: 400;
+  font-size: 0.7rem;
+  color: hsl(var(--wv-ink-2));
+}
+
+.numeric {
+  text-align: right !important;
+}
+
+.null {
+  color: hsl(var(--wv-ink-2));
+  font-style: italic;
+}
+
+.footer {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.75rem;
+  color: hsl(var(--wv-ink-2));
+  background: hsl(var(--wv-bg-2));
+}
+
+.error {
+  margin: 0.5rem 0 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--ifm-code-border-radius);
+  background: hsl(0 70% 50% / 0.08);
+  color: hsl(0 60% 40%);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+}
+
+.result .error {
+  margin: 0;
+  border-radius: 0;
+}
+
+html[data-theme='dark'] .error {
+  color: hsl(0 80% 75%);
+}

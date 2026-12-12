@@ -2,7 +2,7 @@
 # AsOf Join
 
 An AsOf join matches each row with the most recent row of another table at that row's time (_as of_ that time). For example, to value a stock holding on each date, join the holdings with the latest stock price on or before the holding date:
-```wvlet
+```wvlet run
 val holding(symbol, date, shares) = [
   ['AAPL', '2024-11-07', 1.0],
   ['AAPL', '2024-11-08', 2.0],

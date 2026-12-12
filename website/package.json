@@ -35,6 +35,7 @@
     "@docusaurus/tsconfig": "^3.10.2",
     "@docusaurus/types": "^3.10.2",
     "@types/prismjs": "^1.26.6",
+    "@types/react": "19.2.17",
     "typescript": "~7.0.2",
     "utility-types": "^3.11.0"
   },

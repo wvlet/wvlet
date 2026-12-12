@@ -37,6 +37,8 @@ wv> show tables in tpch.tiny;
 └──────────┘
 ```
 
+The examples below show the query and the table the shell prints for it. Click **Run** under a query to run it in your browser on the same engine, or **Open in Playground** to edit it. In the shell, end a query with `;`. While you type a multi-line query, the shell starts each new line with `│`, which isn't part of the query.
+
 The simplest form of queries is `from (table name)`:
 
 ```wvlet
@@ -64,9 +66,12 @@ The values in the `tpch` tables follow the TPC-H specification but aren't those 
 
 To limit the number of rows to display, you can use the `limit` operator:
 
-```wvlet
-wv> from tpch.tiny.customer
-  │ limit 3;
+```wvlet run
+from tpch.tiny.customer
+limit 3
+```
+
+```
 ┌───────────┬────────────────────┬──────────────────────────────────┬─────────────┬──────>
 │ c_custkey │       c_name       │            c_address             │ c_nationkey │     c>
 │   long    │       string       │              string              │    long     │     s>
@@ -79,16 +84,15 @@ wv> from tpch.tiny.customer
 └────────────────────────────────────────────────────────────────────────────────────────>
 ```
 
-:::tip
-Separators `│` between lines are shown only while editing queries. You don't need to type `│` in the Wvlet shell or in query files.
-:::
-
 To select specific columns, you can use the `select` operator:
 
-```wvlet
-wv> from tpch.tiny.customer
-  │ select c_name, c_nationkey
-  │ limit 5;
+```wvlet run
+from tpch.tiny.customer
+select c_name, c_nationkey
+limit 5
+```
+
+```
 ┌────────────────────┬─────────────┐
 │       c_name       │ c_nationkey │
 │       string       │    long     │
@@ -105,11 +109,14 @@ wv> from tpch.tiny.customer
 
 To select specific rows from the table, you can use the `where` operator:
 
-```wvlet
-wv> from tpch.tiny.customer
-  │ where c_nationkey = 1
-  │ select c_name, c_address
-  │ limit 5;
+```wvlet run
+from tpch.tiny.customer
+where c_nationkey = 1
+select c_name, c_address
+limit 5
+```
+
+```
 ┌────────────────────┬──────────────────────────────────────────┐
 │       c_name       │                c_address                 │
 │       string       │                  string                  │
@@ -130,8 +137,11 @@ wv> from tpch.tiny.customer
 
 In Wvlet, each query line often matches a single [relational operator](./), which processes a given input table and returns a new table. Newlines, however, are not mandatory. You can fit the whole query within a single line, which is convenient for quick data exploration:
 
-```wvlet
-wv> from tpch.tiny.customer where c_mktsegment = 'HOUSEHOLD' limit 5;
+```wvlet run
+from tpch.tiny.customer where c_mktsegment = 'HOUSEHOLD' limit 5
+```
+
+```
 ┌───────────┬────────────────────┬───────────────────────────────────────┬─────────────┬─>
 │ c_custkey │       c_name       │               c_address               │ c_nationkey │ >
 │   long    │       string       │                string                 │    long     │ >
@@ -150,12 +160,15 @@ wv> from tpch.tiny.customer where c_mktsegment = 'HOUSEHOLD' limit 5;
 
 The multi-line syntax is convenient for improving the readability of your queries. As Wvlet adopts a flow-style syntax, you can add comments to each line of the query:
 
-```wvlet
-wv> from tpch.tiny.customer
-  │ -- Select customers for each market segment, e.g., HOUSEHOLD, BUILDING, etc.
-  │ group by c_mktsegment
-  │ -- Report the number of customers in each market segment
-  │ agg _.count as customer_count;
+```wvlet run
+from tpch.tiny.customer
+-- Select customers for each market segment, e.g., HOUSEHOLD, BUILDING, etc.
+group by c_mktsegment
+-- Report the number of customers in each market segment
+agg _.count as customer_count
+```
+
+```
 ┌──────────────┬────────────────┐
 │ c_mktsegment │ customer_count │
 │    string    │      long      │
@@ -178,9 +191,12 @@ Comments in Wvlet start with `--` and continue to the end of the line.
 
 To learn about the table schema, the list of columns and types in the table, you can use the `describe` operator:
 
-```wvlet
-wv> from tpch.tiny.customer
-  │ describe;
+```wvlet run
+from tpch.tiny.customer
+describe
+```
+
+```
 ┌──────────────┬───────────────┐
 │ column_name  │  column_type  │
 │    string    │    string     │
@@ -200,10 +216,13 @@ wv> from tpch.tiny.customer
 
 `describe` is also a relational operator, which can be filtered by the `where` operator:
 
-```wvlet
-wv> from tpch.tiny.customer
-  │ describe
-  │ where column_name like '%name%';
+```wvlet run
+from tpch.tiny.customer
+describe
+where column_name like '%name%'
+```
+
+```
 ┌─────────────┬─────────────┐
 │ column_name │ column_type │
 │   string    │   string    │

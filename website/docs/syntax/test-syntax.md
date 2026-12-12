@@ -100,7 +100,7 @@ select name
 
 Without `order by`, databases may return rows in any order. Write the expected rows in braces to ignore the order of rows. Duplicates count: `{[1], [1]}` isn't `{[1]}`. Write `[]` for no rows.
 
-```wvlet
+```wvlet run
 from [[1], [2], [2]] as t(id)
 test _.rows should be {[2], [1], [2]}
 test _.rows should not be {[1], [2]}
@@ -122,7 +122,7 @@ test _.rows should not be {[1], [2]}
 | array | `[1, 2]` | Each element |
 | any | `null` | NULL |
 
-```wvlet
+```wvlet run
 from [[1, 1.5, 'a']] as t(id, price, name)
 test _.rows should be exactly [[1, 1.5, 'a']]
 test _.rows should not be exactly [['1', 1.5, 'a']]

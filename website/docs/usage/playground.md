@@ -6,6 +6,8 @@ sidebar_label: Playground
 
 The [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs Wvlet queries in your browser, with no installation and no server. Queries run on Wvlet's own columnar [engine](../engines/wvlet-engine.md), compiled to JavaScript, over TPC-H tables generated in the page.
 
+Examples in these docs with a **Run** button run on the same engine, right on the page: **Run** shows the first 100 rows below the query, and **Open in Playground** opens the query here to edit it. The engine downloads (about 1.6 MB) on the first click of Run.
+
 ## Notebook
 
 The middle of the page is a notebook, like Jupyter's: **text cells** (markdown) and **query cells**, each query with its result table right below it.

@@ -246,12 +246,17 @@ importers:
       '@types/prismjs':
         specifier: ^1.26.6
         version: 1.26.6
+      '@types/react':
+        specifier: 19.2.17
+        version: 19.2.17
       typescript:
         specifier: ~7.0.2
         version: 7.0.2
       utility-types:
         specifier: ^3.11.0
         version: 3.11.0
+
+  wvlet-ui-docs-runner: {}
 
   wvlet-ui-main: {}
 

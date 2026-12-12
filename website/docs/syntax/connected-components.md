@@ -6,7 +6,7 @@ description: Group ids that are linked directly or through other ids, such as em
 
 `connected_components(src, dst)` groups the ids of a graph into connected components: two ids are in one component when a chain of rows links them. Use it to unify identifiers, for example to give every email and device of one customer the same id.
 
-```wvlet
+```wvlet run
 val links(id, other) = [
   ['ann@mail', 'device-1'],
   ['ann@work', 'device-1'],
