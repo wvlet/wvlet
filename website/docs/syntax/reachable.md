@@ -19,23 +19,6 @@ from reports_to
 order by origin, depth, node
 ```
 
-```
-┌────────┬────────┬───────┐
-│ origin │  node  │ depth │
-│ string │ string │ long  │
-├────────┼────────┼───────┤
-│ ann    │ bob    │     1 │
-│ ann    │ cat    │     1 │
-│ ann    │ dan    │     2 │
-│ ann    │ eve    │     3 │
-│ bob    │ dan    │     1 │
-│ bob    │ eve    │     2 │
-│ dan    │ eve    │     1 │
-├────────┴────────┴───────┤
-│ 7 rows                  │
-└─────────────────────────┘
-```
-
 ## Start from chosen nodes
 
 Add a `where` on `origin` right after `reachable` to walk only from those nodes:

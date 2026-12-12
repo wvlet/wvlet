@@ -598,18 +598,7 @@ To manipulate array values, call `transform`, `filter`, or `reduce` on an array 
 select [4, 5, 6].transform(x -> x + 1) as arr
 ```
 
-The lambda `x -> x + 1` is applied to each element of the array:
-
-```
-┌────────────┐
-│    arr     │
-│ array(int) │
-├────────────┤
-│ [5, 6, 7]  │
-├────────────┤
-│ 1 rows     │
-└────────────┘
-```
+The lambda `x -> x + 1` is applied to each element of the array.
 
 These methods can be chained, and they work on array columns too:
 
@@ -935,7 +924,6 @@ shift to right n_comment
 ```
 
 `rename`, `exclude`, and `shift` need the input columns. When the compiler doesn't know them, as with `wvlet compile` for a table with no catalog schema, they compile to star modifiers such as `select * exclude (n_comment)` and `select * rename (n_name as nation_name)` on DuckDB and Snowflake (BigQuery has `* except` but no rename). Other SQL engines, such as Trino and Hive, report an error naming the operator and the table; give the table a schema or select the columns explicitly.
-
 
 ### group by
 

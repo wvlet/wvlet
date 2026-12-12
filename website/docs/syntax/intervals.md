@@ -22,23 +22,6 @@ from jobs
 order by at
 ```
 
-```
-┌─────┬───────┐
-│ at  │ depth │
-│ int │ long  │
-├─────┼───────┤
-│   1 │     1 │
-│   3 │     2 │
-│   5 │     1 │
-│   7 │     1 │
-│   9 │     0 │
-│  11 │     1 │
-│  12 │     0 │
-├─────┴───────┤
-│ 7 rows      │
-└─────────────┘
-```
-
 Each row says that from `at` until the next `at`, `depth` intervals were open: two jobs ran from 3 to 5, and none from 9 to 11.
 
 ## Intervals are half-open
