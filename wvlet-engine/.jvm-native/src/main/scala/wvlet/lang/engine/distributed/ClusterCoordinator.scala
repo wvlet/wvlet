@@ -433,6 +433,10 @@ class ClusterCoordinator(
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedWorkerSharedBlooms)
 
+  private val havingBuildFilters = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedHavingBuildFilters)
+
   private val stageOrderLeases = engine
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedStageOrderLeases)
@@ -979,7 +983,10 @@ class ClusterCoordinator(
             val f = fs.head
             (
               joinFilters && JoinFilters.buildRows(stages, f) <= options.joinFilterBuildRows ||
-                bloomJoinFilters && JoinFilters.worthWaiting(stages, f, bloomProbeRatio)
+                bloomJoinFilters && (
+                  JoinFilters.worthWaiting(stages, f, bloomProbeRatio) ||
+                    havingBuildFilters && JoinFilters.havingBuild(stages, f)
+                )
             ) && !inBroadcast(f.probe) && !inBroadcast(f.build)
           }
           .foreach { fs =>
@@ -989,11 +996,18 @@ class ClusterCoordinator(
             keyColumns(f.build) =
               (keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)).distinct
             if bloomJoinFilters then
+              // A HAVING build bounded only by its input rows: its output is usually far smaller
+              val maxWords =
+                if JoinFilters.worthWaiting(stages, f, bloomProbeRatio) then
+                  bloomMaxWords
+                else
+                  math.min(bloomMaxWords, KeyBloom.MaxWords)
               bloomWords(f.build) = KeyBloom.wordsFor(
                 JoinFilters.boundRows(stages, f.build),
-                bloomMaxWords
+                maxWords
               )
           }
+      end if
       advance()
 
     end init

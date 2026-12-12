@@ -489,6 +489,25 @@ object JoinFilters:
   def worthWaiting(plan: StagePlan, f: StageJoinFilter, ratio: Double = BloomProbeRatio): Boolean =
     Stats.rows(plan.stages(f.probe).plan) >= ratio * boundRows(plan, f.build)
 
+  /**
+    * Whether `f`'s build stage ends in a HAVING filter over its aggregation (TPC-H q18's
+    * `sum(l_quantity) > 300` per order): a barrier whose output size no estimate knows, but which
+    * the filter usually makes small, so that a probe waiting for it reads few rows
+    * (`distributed_having_build_filters`)
+    */
+  def havingBuild(plan: StagePlan, f: StageJoinFilter): Boolean =
+    def below(p: RuntimePlan): RuntimePlan =
+      p match
+        case Project(c, _, _) =>
+          below(c)
+        case other =>
+          other
+    below(plan.stages(f.build).plan) match
+      case Filter(c, _, _) =>
+        below(c).isInstanceOf[Aggregate]
+      case _ =>
+        false
+
   /** The build stage's estimated rows, as its plan reads them (exchange inputs unknown) */
   def buildRows(plan: StagePlan, f: StageJoinFilter): Double = Stats.rows(plan.stages(f.build).plan)
 
