@@ -38,6 +38,7 @@ object EditorServices:
     if !registered then
       registered = true
       MonacoEditor.followDocumentTheme()
+      Highlight.warmUp()
       MonacoEditor.registerAsyncLanguageServices(
         (text, offset, editorId) =>
           promiseOf(

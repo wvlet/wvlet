@@ -27,8 +27,8 @@ import wvlet.uni.ui.Select
 
 /**
   * The tables of the notebook session's catalog, beside the Explore cells: pick a schema, filter by
-  * name, unfold a table for its columns. Clicking a name inserts it into the cell typed in last;
-  * **Query** adds a cell that reads the table.
+  * name, unfold a table for its columns. Clicking a table shows its first rows above the cells;
+  * **Insert** and clicking a column put the name into the cell typed in last.
   */
 class CatalogBrowser(conn: ServerConnection, nb: Notebook) extends RxElement:
   private val listing: RxVar[Option[CatalogListing]] = Rx.variable(None)
@@ -91,20 +91,20 @@ class CatalogBrowser(conn: ServerConnection, nb: Notebook) extends RxElement:
       button(
         tpe       -> "button",
         cls       -> "wv-catalog__name",
-        titleAttr -> s"Insert ${qualified(l, t)}",
+        titleAttr -> s"Show the first rows of ${qualified(l, t)}",
         onclick   -> { (_: dom.MouseEvent) =>
-          nb.insert(qualified(l, t))
+          nb.previewTable(qualified(l, t))
         },
         t.name
       ),
       button(
         tpe       -> "button",
         cls       -> "wv-catalog__query",
-        titleAttr -> s"New cell: from ${qualified(l, t)} | limit 100",
+        titleAttr -> s"Insert ${qualified(l, t)} into the cell typed in last",
         onclick   -> { (_: dom.MouseEvent) =>
-          nb.addAndRun(s"from ${qualified(l, t)}\n| limit 100", s"from the catalog")
+          nb.insert(qualified(l, t))
         },
-        "Query"
+        "Insert"
       )
     ),
     if unfolded then

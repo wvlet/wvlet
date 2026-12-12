@@ -183,7 +183,7 @@ class AgentsView(live: LiveData, actions: UiActions) extends RxElement:
                           "muted"
                       }"
                 ),
-                code(s.signature)
+                code(Highlight(s.signature))
               ),
               td(
                 cls -> "wv-num",

@@ -92,6 +92,12 @@ object MonacoEditor extends js.Object:
     */
   def followDocumentTheme(): Unit = js.native
 
+  /**
+    * Split `text` into tokens with the editors' tokenizer for `lang` (`wvlet` or `sql`): per line,
+    * objects with each token's start `offset` and `type`, e.g. `keyword.wvlet`
+    */
+  def tokenize(text: String, lang: String): js.Array[js.Array[js.Dynamic]] = js.native
+
   @scala.scalajs.js.annotation.JSName("registerLanguageServices")
   def registerAsyncLanguageServices(
       hover: js.Function3[String, Int, String, js.Promise[js.Any]],

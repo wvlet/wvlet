@@ -293,7 +293,7 @@ class QueryPane(state: ConsoleState, openInEditor: String => Unit, newQuery: () 
       span(cls -> s"wv-dot wv-dot--${status}", titleAttr -> status, ariaLabel -> status),
       div(
         cls -> "wv-row__main",
-        div(cls -> "wv-row__head", titleAttr -> q.queryHead, q.queryHead),
+        div(cls -> "wv-row__head", titleAttr -> q.queryHead, Highlight(q.queryHead)),
         div(
           cls -> "wv-row__meta",
           span(cls -> "wv-mono", q.queryId),

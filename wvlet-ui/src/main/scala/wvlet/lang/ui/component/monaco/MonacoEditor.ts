@@ -218,6 +218,25 @@ export class MonacoEditor {
         monaco.editor.setTheme(this.themeName());
     }
 
+    private static languagesWarmed: boolean = false;
+
+    /**
+     * Split `text` into colored tokens with the editors' tokenizer for `lang`: per line, each
+     * token's start offset and type (e.g. `keyword.wvlet`). Until the language's tokenizer has
+     * loaded, a line is one token of type ''.
+     */
+    static tokenize(text: string, lang: string): {offset: number, type: string}[][] {
+        if (!MonacoEditor.languagesWarmed) {
+            MonacoEditor.languagesWarmed = true;
+            // Creating a model activates the languages' lazily loaded tokenizers
+            for (const l of ['wvlet', 'sql']) {
+                monaco.editor.createModel('', l).dispose();
+            }
+        }
+        return monaco.editor.tokenize(text, lang)
+            .map(line => line.map(t => ({offset: t.offset, type: t.type})));
+    }
+
     private static followingDocumentTheme: boolean = false;
 
     /**

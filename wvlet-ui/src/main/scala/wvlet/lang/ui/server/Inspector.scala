@@ -58,7 +58,12 @@ class Inspector(state: ConsoleState, openInEditor: String => Unit) extends RxEle
       .getOrElse(span())
   )
 
-  private def code(items: Seq[String], empty: String, wrap: Boolean = true): RxElement =
+  private def code(
+      items: Seq[String],
+      empty: String,
+      wrap: Boolean = true,
+      lang: Option[String] = None
+  ): RxElement =
     if items.isEmpty then
       div(cls -> "wv-empty wv-empty--small", empty)
     else
@@ -80,7 +85,7 @@ class Inspector(state: ConsoleState, openInEditor: String => Unit) extends RxEle
                   else
                     "wv-pre wv-pre--nowrap"
                 ),
-                text
+                lang.map(l => Highlight(text, l)).getOrElse(span(text))
               )
             )
           }
@@ -128,9 +133,9 @@ class Inspector(state: ConsoleState, openInEditor: String => Unit) extends RxEle
           case "plan" =>
             code(d.enginePlans, "No statement ran on the wvlet engine.", wrap = false)
           case "sql" =>
-            code(d.sql, "No SQL was sent to another engine.")
+            code(d.sql, "No SQL was sent to another engine.", lang = Some("sql"))
           case _ =>
-            code(Seq(d.query), "")
+            code(Seq(d.query), "", lang = Some("wvlet"))
       )
     )
   }

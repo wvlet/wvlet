@@ -2629,3 +2629,49 @@ button.wv-live {
         max-height: 320px;
     }
 }
+
+.wv-preview {
+    margin-bottom: 14px;
+    border-color: var(--uni-accent);
+}
+
+.wv-preview__table {
+    font: 600 var(--uni-font-size-sm) var(--uni-font-mono);
+}
+
+/* Query text colored like the editors (Highlight.scala) */
+:root {
+    --wv-tok-keyword: #0b6bcb;
+    --wv-tok-string: #b35900;
+    --wv-tok-number: #098658;
+    --wv-tok-comment: #6a737d;
+    --wv-tok-operator: #7c3aed;
+    --wv-tok-type: #8a3ffc;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --wv-tok-keyword: #58ccf0;
+        --wv-tok-string: #f4c099;
+        --wv-tok-number: #b5cea8;
+        --wv-tok-comment: #7282a4;
+        --wv-tok-operator: #bd93f9;
+        --wv-tok-type: #cc99cc;
+    }
+}
+
+:root[data-theme="dark"] {
+    --wv-tok-keyword: #58ccf0;
+    --wv-tok-string: #f4c099;
+    --wv-tok-number: #b5cea8;
+    --wv-tok-comment: #7282a4;
+    --wv-tok-operator: #bd93f9;
+    --wv-tok-type: #cc99cc;
+}
+
+.wv-tok--keyword, .wv-tok--function { color: var(--wv-tok-keyword); }
+.wv-tok--string { color: var(--wv-tok-string); }
+.wv-tok--number { color: var(--wv-tok-number); }
+.wv-tok--comment { color: var(--wv-tok-comment); font-style: italic; }
+.wv-tok--operator { color: var(--wv-tok-operator); }
+.wv-tok--type { color: var(--wv-tok-type); }
