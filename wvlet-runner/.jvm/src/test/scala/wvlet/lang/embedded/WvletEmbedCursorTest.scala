@@ -28,7 +28,6 @@ class WvletEmbedCursorTest extends UniTest:
        |select l_orderkey, l_linenumber, l_extendedprice, l_shipdate, l_comment, [l_linenumber, l_suppkey] as ids
        |order by l_orderkey, l_linenumber""".stripMargin
 
-  // An engine whose results spill past 1 byte, into a folder of their own
   private def withSpillingEngine[A](body: (WvletEmbed, Path) => A): A =
     val dir = Files.createTempDirectory("wvlet-result-spill")
     Using.resource(WvletEmbed.open()) { engine =>

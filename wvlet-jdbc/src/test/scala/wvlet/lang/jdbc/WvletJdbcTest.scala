@@ -289,7 +289,6 @@ class WvletJdbcTest extends UniTest:
     WvletDriver().acceptsURL("jdbc:duckdb:") shouldBe false
   }
 
-  // A connection whose results spill past 1 byte into `dir`
   private def withSpillingConnection[A](body: (Connection, Path) => A): A =
     val dir = Files.createTempDirectory("wvlet-jdbc-spill")
     withConnection("language" -> "sql") { c =>
@@ -359,6 +358,17 @@ class WvletJdbcTest extends UniTest:
       val rs = st.executeQuery(lineitemQuery)
       spillFolders(dir) shouldBe Nil
       rows(rs).size shouldBe 5
+    }
+  }
+
+  test("should run a statement's tests on every row under maxRows") {
+    withConnection("language" -> "wvlet") { c =>
+      val st = c.createStatement()
+      st.setMaxRows(5)
+      val rs = st.executeQuery(s"from '${data}/nation.parquet'\ntest _.size should be 25")
+      rows(rs).size shouldBe 5
+      rs.isClosed shouldBe true
+      rs.isBeforeFirst shouldBe false
     }
   }
 

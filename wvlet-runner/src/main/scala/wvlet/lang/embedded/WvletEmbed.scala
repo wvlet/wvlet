@@ -90,7 +90,6 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     connectorProvider,
     profile,
     workEnv,
-    // Only the last query's rows are returned, all of them; earlier queries keep only these
     rowLimit = WvletEmbed.otherQueryRows,
     initialEngineSessions = Map(config -> session)
   )
@@ -103,7 +102,6 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
   private var interruptedByCancel          = false
   private var closing                      = false
 
-  // Tests set a small budget and their own folder to see results spill
   @volatile
   private var resultMemoryBytes: Long = WvletEmbed.resultMemoryBytes
 
@@ -163,7 +161,6 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
       language: QueryLanguage,
       cancelled: () => Boolean
   ): WvletEmbedResult =
-    // Read into memory anyway, so its rows never go to disk
     execute(text, language, PlanExecutor.FinalQueryOutput.Spooled(Long.MaxValue), cancelled)
       .toResult
 
@@ -266,7 +263,6 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
             throw e
       val spooled = executor.takeSpooled()
       val last    = WvletEmbed.lastTable(result)
-      // Only the returned rows stay; the others are released here, on success or failure
       spooled.filterNot(s => last.exists(_ eq s)).foreach(_.close())
       try
         WvletEmbed.firstError(result).foreach(throw _)
@@ -368,7 +364,6 @@ object WvletEmbed:
     */
   val resultMemoryBytes: Long = 64L << 20
 
-  // The rows kept of the queries before the last one of a call, which no call returns
   private val otherQueryRows = 100
 
   /** The schema registered tables belong to */
@@ -535,7 +530,6 @@ object WvletEmbed:
 
   end definitionsOf
 
-  // The rows of the last query, in memory or spooled
   private def lastTable(r: QueryResult): Option[QueryResult] =
     flatten(r)
       .collect {

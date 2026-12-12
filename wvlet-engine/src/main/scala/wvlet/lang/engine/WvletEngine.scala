@@ -432,18 +432,28 @@ class WvletEngine(
   def executeSpooled(r: Relation, memoryBudgetBytes: Long, directory: Option[String] = None)(using
       ctx: Context
   ): SpooledResult =
-    runQuery(r) { (op, memory) =>
-      lazy val planText = op.explain()
-      debug(s"[physical plan]\n${planText}")
-      ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
-      SpooledResult.drain(
-        op,
-        memory,
-        memoryBudgetBytes,
-        directory.orElse(spillDirectory).getOrElse(SpillCompat.defaultDirectory),
-        latin1Strings = optimizer.isEnabled(Optimization.Latin1SpillStrings)
-      )
-    }
+    var spooled: SpooledResult | Null = null
+    try
+      runQuery(r) { (op, memory) =>
+        lazy val planText = op.explain()
+        debug(s"[physical plan]\n${planText}")
+        ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
+        val s = SpooledResult.drain(
+          op,
+          memory,
+          memoryBudgetBytes,
+          directory.orElse(spillDirectory).getOrElse(SpillCompat.defaultDirectory),
+          latin1Strings = optimizer.isEnabled(Optimization.Latin1SpillStrings)
+        )
+        spooled = s
+        s
+      }
+    catch
+      // Closing the query's operators failed after its output was spooled
+      case e: Throwable =>
+        if spooled != null then
+          spooled.nn.close()
+        throw e
 
   /**
     * Plan `r` and pass its operators and memory context to `run`, as one query: what every caller

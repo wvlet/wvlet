@@ -233,11 +233,6 @@ class SpooledRows(val schema: RelationType, result: SpooledResult)
   /** The rows of the query */
   def rowCount: Long = result.rowCount
 
-  /** The rows held on disk */
-  def spilledRows: Long = result.spilledRows
-
-  def isClosed: Boolean = result.isClosed
-
   /** The rows by column position, converted as they are read. Reading after [[close]] fails */
   def rows: Iterator[IndexedSeq[Any]] =
     val types = result.schema.types

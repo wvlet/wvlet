@@ -94,7 +94,6 @@ class WvletConnection(
   private[jdbc] def runIn(text: String, lang: QueryLanguage): WvletEmbedResult =
     running(null, 0)(cancelled => engine.query(text, lang, cancelled))
 
-  // Run `body` as statement `owner`'s turn on the engine, with errors as SQLExceptions
   private def running[A](owner: AnyRef | Null, timeoutSeconds: Int)(body: (() => Boolean) => A): A =
     checkOpen()
     runLock.synchronized {

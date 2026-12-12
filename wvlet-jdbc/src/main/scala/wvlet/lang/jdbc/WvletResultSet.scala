@@ -32,6 +32,7 @@ import java.sql.SQLWarning
 import java.sql.SQLXML
 import java.sql.Statement
 import java.util.Calendar
+import scala.util.control.NonFatal
 
 /**
   * A forward-only, read-only cursor over rows a query returned, read from a [[WvletEmbedCursor]]:
@@ -42,7 +43,6 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
     with Unsupported:
   private val columns: IndexedSeq[WvletEmbedColumn] = rows.columns
 
-  // The 1-based number of the current row; 0 before the first, and past the last after it
   private var rowNumber                       = 0
   private var current: IndexedSeq[Any] | Null = null
   private var pastLast                        = false
@@ -50,16 +50,17 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
   private var lastWasNull                     = false
   private var fetchSizeHint                   = 0
 
-  // Reads of the cursor, with its errors (e.g. a closed engine) as SQLExceptions
   private def reading[A](body: => A): A =
     try
       body
     catch
       case e: WvletLangException =>
         throw SQLException(e.getMessage, "24000", e)
+      case NonFatal(e) =>
+        throw SQLException(Option(e.getMessage).getOrElse(e.toString), "HY000", e)
 
   private def hasMore: Boolean =
-    !pastLast && (maxRows <= 0 || rowNumber < maxRows) && reading(rows.hasNext)
+    !closed && !pastLast && (maxRows <= 0 || rowNumber < maxRows) && reading(rows.hasNext)
 
   private lazy val labelIndex: Map[String, Int] =
     columns.zipWithIndex.reverse.map((c, i) => c.name.toLowerCase -> (i + 1)).toMap

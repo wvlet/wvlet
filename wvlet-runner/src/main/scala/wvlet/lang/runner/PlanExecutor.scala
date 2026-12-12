@@ -71,7 +71,6 @@ class PlanExecutor(
     finalQueryOutput = output
     this
 
-  // Results spooled since the last takeSpooled, which the caller closes
   private val spooled = mutable.ListBuffer.empty[SpooledRows]
 
   /** The results spooled since the last call, also those of a statement that failed */
@@ -95,7 +94,7 @@ class PlanExecutor(
           spooled += rows
           rows
         }
-      case (FinalQueryOutput.Head(n), _, _) =>
+      case (FinalQueryOutput.Head(n), _, _) if !needsExactTotal =>
         executeQuery(plan, n)
       case _ =>
         executeQueryAllRows(plan)

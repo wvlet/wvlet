@@ -40,16 +40,6 @@ final class SpooledResult private (
   @volatile
   private var closed = false
 
-  /** The rows written to the spill file */
-  def spilledRows: Long =
-    if file == null then
-      0L
-    else
-      file.rows
-
-  /** Whether [[close]] was called */
-  def isClosed: Boolean = closed
-
   /**
     * The batches in order: the ones in memory, then the spill file's, decoded one block at a time.
     * Reading after [[close]] fails
@@ -73,7 +63,6 @@ final class SpooledResult private (
 end SpooledResult
 
 object SpooledResult:
-  // Batches are written to the spill file in blocks of about this size, the memory a reader holds
   private val blockBytes = 4L << 20
 
   /**
