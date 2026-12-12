@@ -222,15 +222,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     synchronized {
       checkOpen()
       if spoolStreams then
-        openStreams
-          .toList
-          .foreach { s =>
-            if s.isCancelled then
-              closeStream(s)
-            else
-              s.spool(resultMemoryBytes, resultSpillDirectory)
-          }
-        openStreams.clear()
+        spoolOpenStreams()
       cancelLock.synchronized {
         if closing then
           checkOpen()
@@ -248,6 +240,22 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
             Thread.interrupted()
         }
     }
+
+  /**
+    * Move the remaining rows of open streamed results to memory and disk (closing cancelled ones),
+    * before another query runs. A caller with a query timeout calls this before starting its timer
+    */
+  private[lang] def spoolOpenStreams(): Unit = synchronized {
+    openStreams
+      .toList
+      .foreach { s =>
+        if s.isCancelled then
+          closeStream(s)
+        else
+          s.spool(resultMemoryBytes, resultSpillDirectory)
+      }
+    openStreams.clear()
+  }
 
   private def closeStream(s: StreamedRows): Unit = synchronized {
     openStreams -= s

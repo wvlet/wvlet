@@ -475,13 +475,7 @@ class WvletEngine(
           token.abandon()
           memory.abandon()
           memory.close()
-          e match
-            case e: OutOfMemoryError =>
-              throw MemoryContext.outOfHeap(memory, e)
-            case e: ArithmeticException =>
-              throw NumberOutOfRange(e)
-            case _ =>
-              throw e
+          throw EngineQueryStream.queryError(memory, e)
     lazy val planText = op.explain()
     debug(s"[physical plan]\n${planText}")
     ctx.queryProgressMonitor.engineQueryStarted(planText, memory)

@@ -107,6 +107,9 @@ class WvletConnection(
   private def running[A](owner: AnyRef | Null, timeoutSeconds: Int)(body: (() => Boolean) => A): A =
     checkOpen()
     runLock.synchronized {
+      // Spooling an open streamed result belongs to that result, not to this call's timeout
+      if timeoutSeconds > 0 then
+        engine.spoolOpenStreams()
       cancelLock.synchronized {
         runner = owner
         cancelPending = false

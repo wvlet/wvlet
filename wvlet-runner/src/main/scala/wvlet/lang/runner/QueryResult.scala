@@ -272,8 +272,8 @@ class StreamedRows(val schema: RelationType, stream: EngineQueryStream)
   @volatile
   private var cancelled = false
 
-  /** Whether [[cancel]] was called */
-  def isCancelled: Boolean = cancelled
+  /** Whether [[cancel]] was called while the rows still come from the running query */
+  def isCancelled: Boolean = cancelled && spooled == null && spoolError == null && stream.isRunning
 
   /** The rows of the next batch, or null after the last one */
   def nextBatch(): Iterator[IndexedSeq[Any]] | Null =

@@ -42,6 +42,9 @@ final class EngineQueryStream private[engine] (
 
   def schema: Schema = op.schema
 
+  /** Whether the query may produce more batches */
+  def isRunning: Boolean = !finished
+
   private[engine] def start(): Unit =
     first = pull(op.next())
     if first == null then
@@ -87,6 +90,7 @@ final class EngineQueryStream private[engine] (
 
   // A failure is kept, so that later reads raise it too
   private def pull[A](body: => A): A =
+    token.adopt()
     try
       TaskGroup.withGroup(group) {
         QueryToken.resume(token) {
@@ -97,13 +101,7 @@ final class EngineQueryStream private[engine] (
               token.abandon()
               memory.abandon()
               finish(abandon = false)
-              e match
-                case e: OutOfMemoryError =>
-                  throw MemoryContext.outOfHeap(memory, e)
-                case e: ArithmeticException =>
-                  throw NumberOutOfRange(e)
-                case _ =>
-                  throw e
+              throw EngineQueryStream.queryError(memory, e)
         }
       }
     catch
@@ -116,6 +114,7 @@ final class EngineQueryStream private[engine] (
     if !finished then
       finished = true
       first = null
+      token.adopt()
       if abandon then
         token.abandon()
       try
@@ -135,3 +134,14 @@ final class EngineQueryStream private[engine] (
       finish(abandon = true)
 
 end EngineQueryStream
+
+object EngineQueryStream:
+  /** A failure of a query as [[WvletEngine.runQuery]] reports it */
+  private[engine] def queryError(memory: MemoryContext, e: Throwable): Throwable =
+    e match
+      case e: OutOfMemoryError =>
+        MemoryContext.outOfHeap(memory, e)
+      case e: ArithmeticException =>
+        NumberOutOfRange(e)
+      case _ =>
+        e

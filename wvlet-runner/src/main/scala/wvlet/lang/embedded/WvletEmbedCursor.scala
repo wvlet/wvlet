@@ -24,7 +24,8 @@ import wvlet.lang.api.StatusCode
   *
   * A streaming cursor (`stream = true`) pulls its rows from the running query as it is read, each
   * pull taking the engine as a call does; a call of the engine for another query first moves the
-  * remaining rows to memory and disk, as above.
+  * remaining rows to memory and disk, as above. Closing a streaming cursor waits for a call running
+  * on the engine.
   */
 class WvletEmbedCursor private[embedded] (
     /** The result columns */
