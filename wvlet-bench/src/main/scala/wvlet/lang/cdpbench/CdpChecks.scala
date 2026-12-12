@@ -300,6 +300,7 @@ object CdpChecks:
       "profiles",
       "activities",
       "profile_attributes_computed",
+      "order_line_state",
       "audience_members",
       "audience_changes"
     ) ++ behaviors.map(b => s"behavior_${b}")
@@ -387,6 +388,7 @@ object CdpChecks:
     "behavior_orders"             -> Seq("profile_id", "event_id"),
     "activities"                  -> Seq("profile_id", "activity_index", "behavior", "event_id"),
     "profile_attributes_computed" -> Seq("profile_id", "attribute", "num_value", "text_value"),
+    "order_line_state"            -> Seq("order_id", "line_no", "product_id", "status"),
     "audience_members"            -> Seq("audience", "profile_id"),
     "audience_changes"            -> Seq("epoch", "audience", "profile_id", "change"),
     "journey_state"               ->

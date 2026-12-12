@@ -1,0 +1,22 @@
+-- Order lines: every line landed by the cutoff with its status, `cancelled` when a sealed update
+-- cancels its order (line_no 0), else `returned` when one returns the line, else `kept`. A line
+-- counts for its order's profile only while the order's purchase event is accepted and not erased,
+-- which the conditions check through behavior_orders.
+
+-- L0 and B: every line's status from all sealed lines and updates
+flow cdp_order_lines_full = {
+  stage cancelled = from cdp.main.order_update_landing
+    | where line_no = 0 and status = 'cancelled'
+    | select distinct order_id
+  stage returned = from cdp.main.order_update_landing
+    | where line_no > 0 and status = 'returned'
+    | select distinct order_id, line_no
+  stage state = from cdp.main.order_line_landing as l
+    | left join cancelled as c on l.order_id = c.order_id
+    | left join returned as r on l.order_id = r.order_id and l.line_no = r.line_no
+    | select l.order_id, l.line_no, l.product_id, l.quantity, l.unit_price,
+        if c.order_id is not null then 'cancelled'
+        else if r.order_id is not null then 'returned'
+        else 'kept' as status
+  stage publish_state = from state save to cdp.main.order_line_state
+}

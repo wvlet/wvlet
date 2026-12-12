@@ -89,7 +89,24 @@ flow cdp_audiences_evaluate(cutoff: long) = {
     | where (r.value != '' and c.text_value = r.value)
         or (r.value = '' and c.num_value >= r.min_count)
     | select distinct r.audience, r.grp, r.cond, r.negate, c.profile_id
-  stage base_matches = merge attribute_matches, event_matches, bounded_matches, computed_matches
+  -- Order-lines conditions count the kept lines of the profile's orders whose purchase event is in
+  -- the window
+  stage line_rules = from rules
+    | where kind = 'order_lines'
+  stage line_matches = from cdp.main.behavior_orders as o
+    | join scope as s on o.profile_id = s.profile_id
+    | join cdp.main.order_line_state as l on l.order_id = o.event_id
+    | join line_rules as r
+      on r.window_sec = 0 or (o.event_sec > cutoff - r.window_sec and o.event_sec <= cutoff)
+    | where l.status = 'kept'
+    | select distinct r.audience, r.grp, r.cond, r.negate, r.min_count, o.profile_id, l.order_id,
+        l.line_no
+    | group by audience, grp, cond, negate, min_count, profile_id
+    | agg _.count as n
+    | where n >= min_count
+    | select audience, grp, cond, negate, profile_id
+  stage base_matches = merge attribute_matches, event_matches, bounded_matches, computed_matches,
+      line_matches
   -- The levels (cdp_audiences_level) start from no evaluated audience
   stage publish_matches = from base_matches save to cdp.main.audience_matches
   stage publish_members = from base_matches

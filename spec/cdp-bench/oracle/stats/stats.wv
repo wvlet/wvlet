@@ -4,6 +4,7 @@ with audiences as {
     ['cart_email'],
     ['cart_known'],
     ['cart_recent'],
+    ['category_buyers'],
     ['email_reachable'],
     ['purchased'],
     ['reachable'],

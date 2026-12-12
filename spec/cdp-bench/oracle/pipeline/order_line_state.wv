@@ -1,0 +1,21 @@
+-- Order lines received by the cutoff, each cancelled when an update received by then cancels its
+-- order (line 0), else returned when one returns the line, else kept
+with cancelled as {
+  from order_updates
+  where arrival_sec <= run_cutoff and line_no = 0 and status = 'cancelled'
+  select distinct order_id
+}
+with returned as {
+  from order_updates
+  where arrival_sec <= run_cutoff and line_no > 0 and status = 'returned'
+  select distinct order_id, line_no
+}
+from order_lines as l
+left join cancelled as c on c.order_id = l.order_id
+left join returned as r on r.order_id = l.order_id and r.line_no = l.line_no
+where l.arrival_sec <= run_cutoff
+select l.order_id, l.line_no, l.product_id,
+  if c.order_id is not null then 'cancelled'
+  else if r.order_id is not null then 'returned'
+  else 'kept' as status
+save to order_line_state

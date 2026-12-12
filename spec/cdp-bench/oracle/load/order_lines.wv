@@ -1,0 +1,8 @@
+-- The order lines, by arrival time in UTC epoch seconds
+from raw_order_lines
+select
+  order_id.to_string as order_id,
+  line_no.to_string.to_int as line_no,
+  product_id.to_string as product_id,
+  received_at.to_string.to_timestamp.to_unixtime as arrival_sec
+save to order_lines

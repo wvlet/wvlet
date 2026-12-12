@@ -1,10 +1,10 @@
 -- L1 scope: the profiles whose membership may have changed. A profile is affected when the epoch
 -- accepted an event or an attribute update of one of its keys, identity moved one of its keys,
 -- merged it away, or rebuilt its component after an erasure, its computed attributes were
--- recomputed (attribute_scope), or one of its profile
--- events crossed the edge of a rule window: entered it (event time in (prev_cutoff, cutoff]) or
--- left it (in (prev_cutoff - w, cutoff - w]). The first epoch has no previous membership, so every
--- profile is affected
+-- recomputed (attribute_scope), one of its orders had a line or status update sealed in the epoch
+-- (reference_changes), or one of its profile events crossed the edge of a rule window of any kind:
+-- entered it (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w, cutoff - w]).
+-- The first epoch has no previous membership, so every profile is affected
 flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
   stage event_nodes = from cdp.main.batch_accepted
     | where customer_id is not null or anonymous_id is not null
@@ -21,8 +21,9 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
     | select distinct m.component_id as profile_id
   stage merged_away = from cdp.main.identity_changes
     | select distinct old_component_id as profile_id
+  -- An order line's time is its purchase's event time, a profile event too
   stage windows = from cdp.main.audience_rules
-    | where kind = 'events' and window_sec > 0
+    | where window_sec > 0
     | select distinct window_sec
   -- Window 0 is the cutoff itself: events whose time the epoch reached
   stage edges = from windows
@@ -43,8 +44,14 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
   stage attribute_profiles = from cdp.main.attribute_scope
     | select profile_id
   stage rebuilt = from cdp.main.identity_rebuilt
+  -- The profiles of the orders with a line or status update sealed in the epoch, through the
+  -- order's purchase event: a return or a late line moves a member with no new event
+  stage order_profiles = from cdp.main.reference_changes as c
+    | join cdp.main.behavior_orders as o on o.event_id = c.key
+    | where c.epoch = epoch and c.kind = 'order'
+    | select distinct o.profile_id
   stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch, attribute_profiles,
-      rebuilt
+      rebuilt, order_profiles
     | select distinct profile_id
   stage publish_scope = from scope save to cdp.main.audience_scope
 }

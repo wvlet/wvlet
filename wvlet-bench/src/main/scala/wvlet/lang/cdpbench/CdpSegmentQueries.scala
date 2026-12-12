@@ -153,6 +153,8 @@ object CdpSegmentQueries:
             s"${alias}.profile_id in (from ${table(
                 "profile_attributes_computed"
               )} where attribute = '${r.attribute}' and ${test} select profile_id)"
+          case "order_lines" =>
+            s"${alias}.profile_id in (${indent(orderLines(r)).trim})"
           case "audience" =>
             s"${alias}.profile_id in (${indent(audience(r.ref, s"r${depth + 1}", depth + 1)).trim})"
           case other =>
@@ -207,6 +209,20 @@ object CdpSegmentQueries:
       s"from ${source}${joinProfile}${where}${select}"
 
     end events
+
+    // The profiles with at least min_count kept lines of their orders, timed by the purchase
+    private def orderLines(r: CdpAudienceRule): String =
+      val filters = ("l.status = 'kept'" +: window(r.windowSec).toSeq).mkString("\n  and ")
+      val select  =
+        if r.minCount <= 1 then
+          "\nselect distinct e.profile_id"
+        else
+          // One row per line: an order is one event of its profile
+          s"\nselect e.profile_id\ngroup by profile_id\nagg _.count as n\nwhere n >= ${r
+              .minCount}\nselect profile_id"
+      s"""from ${table("behavior_orders")} as e
+         |join ${table("order_line_state")} as l on l.order_id = e.event_id
+         |where ${filters}${select}""".stripMargin
 
     private def window(windowSec: Long): Option[String] =
       if windowSec == 0 then
