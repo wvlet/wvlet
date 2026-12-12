@@ -311,7 +311,7 @@ Use `if <stage>.done` to define stages that run regardless of success or failure
 
 ```wvlet
 flow pipeline_with_cleanup = {
-  stage process = from source apply transform()
+  stage process = from source | transform()
   stage cleanup if process.done = from process apply archive()
 }
 ```
@@ -494,7 +494,7 @@ flow main_flow = {
 `end()` marks an explicit terminal stage and passes its input through unchanged:
 
 ```wvlet
-stage done = from send apply end()
+stage done = from send | end()
 ```
 
 ## Flow Dependencies

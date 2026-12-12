@@ -2920,8 +2920,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate
         // the query: they start a new statement, never a partial query application
         input
-      case id
-          if id.isIdentifier && t.str == WvletParser.applyKeyword &&
+      case WvletToken.IDENTIFIER
+          if t.str == WvletParser.applyKeyword &&
             scanner.peekAhead(2).lift(1).exists(_.token.isIdentifier) =>
         consume(WvletToken.IDENTIFIER)
         partialQueryApply(input, t)

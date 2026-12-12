@@ -55,6 +55,10 @@ class ApplyOperatorTest extends UniTest:
     forms.map(applied).distinct shouldBe List(List(("in_segment", 1), ("is_adult", 0)))
   }
 
+  test("should read a backquoted `apply` as a fragment name") {
+    applied("from org\n`apply`\nis_adult") shouldBe List(("apply", 0), ("is_adult", 0))
+  }
+
   test("should keep `apply` usable as a function name") {
     val plan = parse("from [[1]] as t(x)\nselect apply([x], v -> v + 1) as y")
     collect(plan) { case p: Project =>

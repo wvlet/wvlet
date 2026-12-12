@@ -219,7 +219,7 @@ val runs(created_at, elapsed) = [[1, 4], [3, 4], [9, 1]]
 from runs
 cast as job_run
 apply interval_merge
-| order by start_at
+order by start_at
 test _.rows should be [[1, 7, 2], [9, 10, 1]]
 ```
 
