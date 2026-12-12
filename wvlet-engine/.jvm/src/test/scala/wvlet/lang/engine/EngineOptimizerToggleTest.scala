@@ -590,6 +590,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // LocalExchangeSpoolTest reads pages back with it on and off, and from many threads
     Optimization.DistributedConcurrentSpoolReads ->
       "Only a distributed query's workers read it, not the local plan",
+    // SharedScanSplitsTest selects a shared folder's row groups once and checks the parts
+    Optimization.DistributedSharedScanSplits ->
+      "Only a distributed query's workers read it, not the local plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",

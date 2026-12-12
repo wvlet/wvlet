@@ -126,7 +126,9 @@ class ClusterWorker(
 
   private val sharedSources =
     Option.when(engine.optimizer.isEnabled(Optimization.DistributedSharedTaskSources))(
-      SharedSources()
+      SharedSources(sharedPlanning =
+        engine.optimizer.isEnabled(Optimization.DistributedSharedScanSplits)
+      )
     )
 
   // The Parquet sources of a task of `query`

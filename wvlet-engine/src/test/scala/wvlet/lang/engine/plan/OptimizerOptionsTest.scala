@@ -271,7 +271,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_shared_task_sources",
         "distributed_exchange_scatter",
         "distributed_worker_sized_broadcast",
-        "distributed_concurrent_spool_reads"
+        "distributed_concurrent_spool_reads",
+        "distributed_shared_scan_splits"
       )
   }
 

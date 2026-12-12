@@ -94,13 +94,18 @@ object SourceDescriptor:
 
   /**
     * A new source that reads the Parquet data `p` describes, with its folder listed (and its files
-    * opened) before it is returned, so that the tasks sharing it don't each list it
+    * opened) before it is returned, so that the tasks sharing it don't each list it. With
+    * `sharedPlanning`, a folder of plain files also selects each scan's row groups once for those
+    * tasks, reading footers in parallel ([[ParquetFolder.sharedPlanning]])
     */
-  def openListed(p: Parquet): TableSource =
+  def openListed(p: Parquet, sharedPlanning: Boolean = false): TableSource =
     val s = openParquet(p)
     s match
       case ps: ParquetSource =>
-        ps.folder
+        ps.folder match
+          case Some(f: ParquetFolder) if sharedPlanning =>
+            f.sharedPlanning = true
+          case _ =>
       case _ =>
     s
 
