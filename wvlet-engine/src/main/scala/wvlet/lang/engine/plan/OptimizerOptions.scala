@@ -89,6 +89,16 @@ enum Optimization(val name: String):
   case ParquetFooterCache extends Optimization("parquet_footer_cache")
 
   /**
+    * Keep the schema of a local Parquet folder across queries
+    * ([[wvlet.lang.engine.catalog.ParquetFooterCache.datasetSchema]]), keyed by its files' paths,
+    * sizes, and last-modified times, so that each source of a folder doesn't parse every file's
+    * footer again for its schema (TPC-H SF1000's 500-file tables on every distributed worker in
+    * every query). The cache is shared by the process, so the `wvlet.engine.optimizer.disabled`
+    * system property (or environment variable) of the process turns this off, not a query's options
+    */
+  case ParquetDatasetSchemaCache extends Optimization("parquet_dataset_schema_cache")
+
+  /**
     * Planning remembers whether a subquery is correlated (`planning_memo`), as it plans the
     * subquery to see whether a column is missing. The binder's missing-column signal, which these
     * checks and `bindsIn` catch, carries no stack trace. Small TPC-DS queries with a correlated

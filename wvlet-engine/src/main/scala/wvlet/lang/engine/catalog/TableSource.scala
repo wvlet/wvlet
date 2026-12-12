@@ -861,8 +861,10 @@ class ParquetSource(
         if isRemote && perQuery then
           // uni reads every file's footer for a dataset's schema
           RemoteFiles.datasetSchema(path, s3, queryTable.listedVersions(ds))(ds.schema)
-        else
+        else if isRemote then
           ds.schema
+        else
+          ParquetFooterCache.datasetSchema(ds)(ds.schema)
       catch
         case e: Exception if isRemote =>
           throw RemoteFiles.datasetError(path, e)

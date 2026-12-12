@@ -66,6 +66,41 @@ class ParquetFooterCacheTest extends UniTest:
     second.file.numRows shouldBe 25L
   }
 
+  test("should keep a folder's schema until one of its files changes") {
+    val folder = dir.resolve("schema-folder")
+    Files.createDirectories(folder)
+    val a = folder.resolve("a.parquet")
+    Files.copy(nation, a, StandardCopyOption.REPLACE_EXISTING)
+    a.toFile.setLastModified(minuteAgo)
+    val b = folder.resolve("b.parquet")
+    Files.copy(nation, b, StandardCopyOption.REPLACE_EXISTING)
+    b.toFile.setLastModified(minuteAgo)
+    var reads                      = 0
+    def schemaOf(enabled: Boolean) =
+      val ds = ParquetSource.openDataset(folder.toString)
+      try
+        ParquetFooterCache.datasetSchema(ds, enabled) {
+          reads += 1
+          ds.schema
+        }
+      finally ds.close()
+    ParquetFooterCache.clear()
+    val first = schemaOf(enabled = true)
+    schemaOf(enabled = true) shouldBe first
+    reads shouldBe 1
+    schemaOf(enabled = false)
+    reads shouldBe 2
+    b.toFile.setLastModified(minuteAgo - 60000)
+    schemaOf(enabled = true) shouldBe first
+    reads shouldBe 3
+    // Written just now: read again each time
+    b.toFile.setLastModified(System.currentTimeMillis())
+    schemaOf(enabled = true)
+    schemaOf(enabled = true)
+    reads shouldBe 5
+    ParquetFooterCache.clear()
+  }
+
   test("should parse again when the file size changes") {
     val path = copy(nation, "size.parquet")
     open(path).hit shouldBe false
