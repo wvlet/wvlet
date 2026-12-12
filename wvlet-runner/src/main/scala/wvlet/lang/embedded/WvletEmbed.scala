@@ -46,6 +46,7 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Wvlet's columnar query engine embedded in the application process, the way an app embeds DuckDB
@@ -112,10 +113,25 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     *   when the query fails to compile, a statement fails, or a `test` assertion fails. The
     *   exception carries a status code and the source location
     */
-  def query(text: String): WvletEmbedResult = synchronized {
+  def query(text: String): WvletEmbedResult = query(text, QueryLanguage.Wvlet)
+
+  /**
+    * Compile and run statements written in `language`. SQL statements see the definitions of
+    * earlier Wvlet calls and the saved tables, but keep no definitions of their own. With
+    * [[QueryLanguage.Auto]], the language is detected by parsing, as [[QueryLanguage.Auto]]
+    * describes.
+    *
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def query(text: String, language: QueryLanguage): WvletEmbedResult = synchronized {
     checkOpen()
-    val unit    = CompilationUnit.fromWvletString(text)
-    val newDefs = WvletEmbed.definitionsOf(ParserPhase.parseOnly(unit, isContextUnit = false), text)
+    val (unit, plan) = WvletEmbed.parse(text, language)
+    val newDefs      =
+      if unit.sourceFile.isSQL then
+        Nil
+      else
+        WvletEmbed.definitionsOf(plan, text)
     val replaced = newDefs.flatMap((key, _) => definitions.remove(key).map(key -> _))
     // Released before compiling, so the new definitions take effect within this call too
     replaced.foreach((_, u) => compiler.releaseUnit(u))
@@ -132,6 +148,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
       val result = executor.execute(ExecutionPlanner.plan(unit, ctx), ctx)
       WvletEmbed.firstError(result).foreach(throw _)
       newDefs.foreach((key, defText) => definitions(key) = CompilationUnit.fromWvletString(defText))
+      updateViews(compileResult.typedPlans)
       WvletEmbed
         .lastTable(result)
         .map(WvletEmbedResult.fromTableRows)
@@ -145,6 +162,37 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     finally
       compiler.releaseUnit(unit)
   }
+
+  // Column names and Wvlet type names of the kept models, listed as views in information_schema
+  private val modelColumns = mutable.LinkedHashMap.empty[String, Seq[(String, String)]]
+
+  private def updateViews(typedPlans: List[LogicalPlan]): Unit =
+    typedPlans.foreach { plan =>
+      val (pkg, statements) =
+        plan match
+          case p: PackageDef if p.name.nonEmpty =>
+            (s"${p.name.fullName}.", p.statements)
+          case p: PackageDef =>
+            ("", p.statements)
+          case other =>
+            ("", List(other))
+      statements.foreach {
+        case m: ModelDef if m.params.isEmpty =>
+          modelColumns(s"${pkg}${m.name.fullName}") = m
+            .relationType
+            .fields
+            .map(f => f.name.name -> f.dataType.wvExpr)
+        case _ =>
+      }
+    }
+    val kept = definitions
+      .keySet
+      .collect {
+        case k if k.startsWith("model:") =>
+          k.stripPrefix("model:")
+      }
+    modelColumns.filterInPlace((name, _) => kept.contains(name))
+    session.engine.catalog.setViews(modelColumns.toSeq)
 
   /** Release the engine. Later calls fail */
   override def close(): Unit = synchronized {
@@ -165,6 +213,99 @@ object WvletEmbed:
 
   /** Open an engine that resolves relative paths against `baseDir` */
   def open(baseDir: String): WvletEmbed = WvletEmbed(baseDir)
+
+  // Keywords that start Wvlet statements and no SQL statement
+  private val wvletOnlyKeywords = Set(
+    "from",
+    "model",
+    "val",
+    "def",
+    "type",
+    "import",
+    "package",
+    "flow",
+    "test",
+    "debug",
+    "extend",
+    "partial",
+    "agg",
+    "transaction"
+  )
+
+  /**
+    * Whether `text`'s first keyword starts only Wvlet statements: the language whose syntax error
+    * to report when neither parser accepts the text. Keywords are matched case-sensitively, as the
+    * Wvlet parser does
+    */
+  private[embedded] def looksLikeWvlet(text: String): Boolean =
+    // Skip blank lines, `--` comments, and `---` doc comment blocks
+    var inDoc = false
+    val body  = text
+      .linesIterator
+      .map(_.trim)
+      .dropWhile { l =>
+        if l == "---" then
+          inDoc = !inDoc
+          true
+        else
+          inDoc || l.isEmpty || l.startsWith("--")
+      }
+      .mkString(" ")
+    val keyword = body.takeWhile(c => c.isLetter || c == '_')
+    wvletOnlyKeywords.contains(keyword)
+
+  private def statementCount(plan: LogicalPlan): Int =
+    plan match
+      case p: PackageDef =>
+        p.statements.size
+      case _ =>
+        1
+
+  /**
+    * Parse `text` in `language`. For [[QueryLanguage.Auto]], text only one parser accepts is in
+    * that language. Text both accept is Wvlet (e.g. `select 1`, or `select s"${x}"`, which SQL
+    * reads differently), unless the Wvlet parser splits it into more statements: lowercase `select
+    * a from t` is one SQL query, but `select a` and `from t` in Wvlet
+    */
+  private[embedded] def parse(
+      text: String,
+      language: QueryLanguage
+  ): (CompilationUnit, LogicalPlan) =
+    def parseAs(unit: CompilationUnit) = (unit, ParserPhase.parseOnly(unit, isContextUnit = false))
+    def attempt(unit: CompilationUnit) =
+      try
+        Right(parseAs(unit))
+      catch
+        case e: WvletLangException =>
+          Left(e)
+        // An unchecked parser failure on the other language's text is a rejection too
+        case NonFatal(e) =>
+          Left(StatusCode.SYNTAX_ERROR.newException(Option(e.getMessage).getOrElse(e.toString), e))
+    language match
+      case QueryLanguage.Wvlet =>
+        parseAs(CompilationUnit.fromWvletString(text))
+      case QueryLanguage.Sql =>
+        parseAs(CompilationUnit.fromSqlString(text))
+      case QueryLanguage.Auto =>
+        (
+          attempt(CompilationUnit.fromSqlString(text)),
+          attempt(CompilationUnit.fromWvletString(text))
+        ) match
+          case (Right(sql), Right(wv)) if statementCount(wv._2) > statementCount(sql._2) =>
+            sql
+          case (_, Right(wv)) =>
+            wv
+          case (Right(sql), _) =>
+            sql
+          case (Left(sqlError), Left(wvletError)) =>
+            throw (
+              if looksLikeWvlet(text) then
+                wvletError
+              else
+                sqlError
+            )
+
+  end parse
 
   // Statement results nest in lists and plan results; walk them in statement order
   private def flatten(r: QueryResult): Seq[QueryResult] =

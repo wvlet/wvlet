@@ -67,6 +67,8 @@ Manage data with Wvlet statements; the API only opens, queries, and closes an en
 ## Queries and results
 
 - `query(text)` runs every statement in order (`save to`, `create table`, and `test` assertions included) and returns the rows of the last query. Text with no query, such as a lone `save to`, returns an empty result.
+- `query(text, QueryLanguage.Sql)` runs SQL text instead. SQL sees the models, saved tables, and other definitions of earlier calls, but keeps no definitions of its own. `QueryLanguage.Auto` runs SQL and Wvlet text alike: text that only one parser accepts runs in that language, and text both accept, such as `select 1`, runs as Wvlet unless Wvlet would read it as more statements (lowercase `select a from t` is one SQL query).
+- `information_schema.tables` lists saved tables (`BASE TABLE`) and models (`VIEW`) in schema `main` of catalog `memory`, and `information_schema.columns` lists their columns with Wvlet type names. `memory.main.<table>` names a saved table.
 - A syntax error, an unknown column, a failed statement, or a failed `test` throws `WvletLangException`, with a status code (`e.statusCode`) and the source location.
 - Each column has a name and a Wvlet type name (`int`, `long`, `double`, `string`, `decimal[15,2]`, `date`, ...).
 - Values are `Long` for integers, `Double`, `Boolean`, and `String`. Decimals, dates, and timestamps are strings, so no precision is lost. Arrays are `Seq`s, maps are `Map`s, and NULL is `null`.
