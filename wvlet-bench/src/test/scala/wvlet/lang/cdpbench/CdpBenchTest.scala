@@ -987,8 +987,7 @@ class CdpBenchTest extends UniTest:
     // A campaign condition with no value, or with a key type
     intercept[WvletLangException] {
       CdpAudienceRules.validate(
-        base :+
-          CdpAudienceRule("promo", 1, 1, "campaign", attribute = "objective", minCount = 1)
+        base :+ CdpAudienceRule("promo", 1, 1, "campaign", attribute = "objective", minCount = 1)
       )
     }
     intercept[WvletLangException] {

@@ -227,7 +227,9 @@ object CdpChecks:
       "cart_customers"         -> cartCustomers(a),
       "profiles"               -> profiles(a)
     ) ++ behaviors.map(b => s"behavior_${b}" -> behavior(a, b)) ++
-      Seq("product_catalog", "campaign_catalog", "order_line_state").map(t => t -> compared(a, t)) ++
+      Seq("product_catalog", "campaign_catalog", "order_line_state").map(t =>
+        t -> compared(a, t)
+      ) ++
       Seq(
         "activities"                  -> activities(a),
         "profile_attributes_computed" -> attributesComputed(a),
