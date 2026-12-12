@@ -62,10 +62,10 @@ Lane: Standard. Three PRs, in order.
 - **Time each segment inside the journey block.** The block runs as one transaction statement, so per-statement times are not available. A separate statistics step matches production and keeps the step times comparable.
 - **A strategy that shares conditions across `B`'s compiled queries** (each distinct condition's members computed once per epoch, segments combined by condition key). This sits between `B` and the `L*` interpreter. Decide after PR 3's numbers show how much repeated conditions cost.
 
-## Open questions
+## Assumptions
 
-- Are the presets close to production rule sets? How many conditions per segment are typical, and how deep do references go? The presets should bracket what production sees.
-- Should `complex` also add computed-attribute conditions to curated audiences? Today curation can't use them (stated in `2026-12-04-cdp-bench.md`), because candidate counts would need the attribute functions over the snapshot.
+- The presets bracket production rule sets: `simple` is today's generated rules, `complex` is wider than most production segments, and `medium` sits between. Revisit them when production rule statistics are available; the report records each segment's actual shape, so runs stay comparable.
+- Curated audiences still don't use computed-attribute conditions, at any preset. That needs the attribute functions over the snapshot when the driver curates, a separate change listed in `2026-12-04-cdp-bench.md`.
 
 ## Status
 
