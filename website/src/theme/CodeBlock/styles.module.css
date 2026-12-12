@@ -63,6 +63,9 @@
 }
 
 .result {
+  /* As wide as its columns, up to the code block's width */
+  width: fit-content;
+  max-width: 100%;
   margin-top: 0.5rem;
   border: 1px solid hsl(var(--wv-line));
   border-radius: var(--ifm-code-border-radius);
@@ -77,7 +80,6 @@
 /* Overrides Infima's table styles: compact, monospace cells, sticky header */
 .table {
   display: table;
-  width: 100%;
   margin: 0;
   border-collapse: collapse;
   font-family: var(--ifm-font-family-monospace);
@@ -144,6 +146,10 @@
   color: hsl(0 60% 40%);
   font-size: 0.8rem;
   white-space: pre-wrap;
+}
+
+.result:has(.error) {
+  width: auto;
 }
 
 .result .error {

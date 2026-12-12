@@ -37,7 +37,7 @@ wv> show tables in tpch.tiny;
 └──────────┘
 ```
 
-The examples below show the query and the table the shell prints for it. Click **Run** under a query to run it in your browser on the same engine, or **Open in Playground** to edit it. In the shell, end a query with `;`. While you type a multi-line query, the shell starts each new line with `│`, which isn't part of the query.
+Each example below shows its result, computed on the same engine. Click **Run** to run it again in your browser, or **Open in Playground** to edit it. In the shell, end a query with `;`. While you type a multi-line query, the shell starts each new line with `│`, which isn't part of the query.
 
 The simplest form of queries is `from (table name)`:
 
@@ -60,28 +60,11 @@ wv> from tpch.tiny.customer;
 
 This query returns all the columns in the `customer` table. If the query result doesn't fit to the screen, the Wvlet shell enters [UNIX `less` command](https://en.wikipedia.org/wiki/Less_(Unix)) mode, which allows you to navigate table data using arrow keys, page up/down keys, and the `q` key to exit the mode. See [Interactive Shell](../usage/repl.md) for the list of the available shortcut keys.
 
-:::tip
-The values in the `tpch` tables follow the TPC-H specification but aren't those of the reference `dbgen` generator, so your numbers won't match the official TPC-H answers. To use DuckDB's `dbgen` data instead (DuckDB is included in the npm package, and the JVM CLI [downloads its driver](../usage/install.md#adding-duckdb-or-snowflake) on first use), start the shell with `wvlet repl -t duckdb` and run `execute sql"call dbgen(sf=0.01)"`; the tables are then named without the `tpch.tiny.` prefix.
-:::
-
 To limit the number of rows to display, you can use the `limit` operator:
 
 ```wvlet run
 from tpch.tiny.customer
 limit 3
-```
-
-```
-┌───────────┬────────────────────┬──────────────────────────────────┬─────────────┬──────>
-│ c_custkey │       c_name       │            c_address             │ c_nationkey │     c>
-│   long    │       string       │              string              │    long     │     s>
-├───────────┼────────────────────┼──────────────────────────────────┼─────────────┼──────>
-│         1 │ Customer#000000001 │ 6WssTynb387PEmdkrsq3ZfVYAgL2YbZ0 │           6 │ 16-54>
-│         2 │ Customer#000000002 │ 0YJH3zUJjjA7Wpe0hb7Z2D           │          21 │ 31-56>
-│         3 │ Customer#000000003 │ JNGJkuS483CGh7QelzEevplGMT0I77u  │           0 │ 10-19>
-├───────────┴────────────────────┴──────────────────────────────────┴─────────────┴──────>
-│ 3 rows                                                                                 >
-└────────────────────────────────────────────────────────────────────────────────────────>
 ```
 
 To select specific columns, you can use the `select` operator:
@@ -92,21 +75,6 @@ select c_name, c_nationkey
 limit 5
 ```
 
-```
-┌────────────────────┬─────────────┐
-│       c_name       │ c_nationkey │
-│       string       │    long     │
-├────────────────────┼─────────────┤
-│ Customer#000000001 │           6 │
-│ Customer#000000002 │          21 │
-│ Customer#000000003 │           0 │
-│ Customer#000000004 │           4 │
-│ Customer#000000005 │          11 │
-├────────────────────┴─────────────┤
-│ 5 rows                           │
-└──────────────────────────────────┘
-```
-
 To select specific rows from the table, you can use the `where` operator:
 
 ```wvlet run
@@ -114,21 +82,6 @@ from tpch.tiny.customer
 where c_nationkey = 1
 select c_name, c_address
 limit 5
-```
-
-```
-┌────────────────────┬──────────────────────────────────────────┐
-│       c_name       │                c_address                 │
-│       string       │                  string                  │
-├────────────────────┼──────────────────────────────────────────┤
-│ Customer#000000060 │ x1TuMVRHKcnIwGZWWi                       │
-│ Customer#000000098 │ 4u7vh3lRgQnOLq0fpjkM5r1nMOhC,SUk5su      │
-│ Customer#000000117 │ ubT6riSam5zisD2tL                        │
-│ Customer#000000130 │ 4sXPTI6oPZ                               │
-│ Customer#000000153 │ jxt43opIMcgNXk251dY5enRmvJNlwn9UscB2J2KZ │
-├────────────────────┴──────────────────────────────────────────┤
-│ 5 rows                                                        │
-└───────────────────────────────────────────────────────────────┘
 ```
 
 ## Writing Queries
@@ -141,21 +94,6 @@ In Wvlet, each query line often matches a single [relational operator](./), whic
 from tpch.tiny.customer where c_mktsegment = 'HOUSEHOLD' limit 5
 ```
 
-```
-┌───────────┬────────────────────┬───────────────────────────────────────┬─────────────┬─>
-│ c_custkey │       c_name       │               c_address               │ c_nationkey │ >
-│   long    │       string       │                string                 │    long     │ >
-├───────────┼────────────────────┼───────────────────────────────────────┼─────────────┼─>
-│         2 │ Customer#000000002 │ 0YJH3zUJjjA7Wpe0hb7Z2D                │          21 │ >
-│         3 │ Customer#000000003 │ JNGJkuS483CGh7QelzEevplGMT0I77u       │           0 │ >
-│         6 │ Customer#000000006 │ nWt8Mrij5u                            │           7 │ >
-│        10 │ Customer#000000010 │ kd0gojXB41qhfehP2cmPN0y5VL1iwLIe4     │           7 │ >
-│        28 │ Customer#000000028 │ JP1U6jgwEnXiMzaT7BKSF97PaQVfymaQOwMN5 │           8 │ >
-├───────────┴────────────────────┴───────────────────────────────────────┴─────────────┴─>
-│ 5 rows                                                                                 >
-└────────────────────────────────────────────────────────────────────────────────────────>
-```
-
 ### Adding Comments
 
 The multi-line syntax is convenient for improving the readability of your queries. As Wvlet adopts a flow-style syntax, you can add comments to each line of the query:
@@ -166,21 +104,6 @@ from tpch.tiny.customer
 group by c_mktsegment
 -- Report the number of customers in each market segment
 agg _.count as customer_count
-```
-
-```
-┌──────────────┬────────────────┐
-│ c_mktsegment │ customer_count │
-│    string    │      long      │
-├──────────────┼────────────────┤
-│ BUILDING     │            324 │
-│ HOUSEHOLD    │            285 │
-│ FURNITURE    │            307 │
-│ MACHINERY    │            275 │
-│ AUTOMOBILE   │            309 │
-├──────────────┴────────────────┤
-│ 5 rows                        │
-└───────────────────────────────┘
 ```
 
 Comments in Wvlet start with `--` and continue to the end of the line.
@@ -196,41 +119,12 @@ from tpch.tiny.customer
 describe
 ```
 
-```
-┌──────────────┬───────────────┐
-│ column_name  │  column_type  │
-│    string    │    string     │
-├──────────────┼───────────────┤
-│ c_custkey    │ long          │
-│ c_name       │ string        │
-│ c_address    │ string        │
-│ c_nationkey  │ long          │
-│ c_phone      │ string        │
-│ c_acctbal    │ decimal(15,2) │
-│ c_mktsegment │ string        │
-│ c_comment    │ string        │
-├──────────────┴───────────────┤
-│ 8 rows                       │
-└──────────────────────────────┘
-```
-
 `describe` is also a relational operator, which can be filtered by the `where` operator:
 
 ```wvlet run
 from tpch.tiny.customer
 describe
 where column_name like '%name%'
-```
-
-```
-┌─────────────┬─────────────┐
-│ column_name │ column_type │
-│   string    │   string    │
-├─────────────┼─────────────┤
-│ c_name      │ string      │
-├─────────────┴─────────────┤
-│ 1 rows                    │
-└───────────────────────────┘
 ```
 
 ### Quick Schema Check

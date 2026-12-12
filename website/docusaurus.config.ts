@@ -4,6 +4,7 @@ import type * as Preset from '@docusaurus/preset-classic';
 import {execSync} from 'node:child_process';
 import vscodePackage from '../vscode-wvlet/package.json';
 import sidebars from './sidebars';
+import wvletResults from './src/remark/wvletResults.mjs';
 
 // The current Wvlet release for structured data: the latest stable release tag. Releases are cut by
 // tags alone (see design/releasing.md), so package.json's version is only a fallback for checkouts
@@ -173,6 +174,8 @@ const config: Config = {
       {
         docs: {
           sidebarPath: './sidebars.ts',
+          // Shows the result of each ```wvlet run block before a reader clicks Run
+          beforeDefaultRemarkPlugins: [wvletResults],
           // Read last-update dates from git; the sitemap uses them for <lastmod>.
           // CI checks out full history (fetch-depth: 0) so these are accurate.
           showLastUpdateTime: true,

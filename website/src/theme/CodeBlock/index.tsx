@@ -13,7 +13,8 @@ type RunResult = {
   rows?: (string | null)[][];
   totalRows?: number;
   error?: string;
-  elapsedMillis: number;
+  // Absent from results computed when the site was built
+  elapsedMillis?: number;
 };
 
 type Runner = {runWvlet(query: string): RunResult};
@@ -32,13 +33,27 @@ function loadRunner(url: string): Promise<Runner> {
   return runner;
 }
 
+/** The result the site build computed for a block (see src/remark/wvletResults.mjs) */
+function builtResult(metastring: string | undefined): RunResult | undefined {
+  const m = /(?:^|\s)wvlet-result=(\S+)/.exec(metastring ?? '');
+  if (!m) return undefined;
+  try {
+    const base64 = m[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes)) as RunResult;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A ```wvlet run block: the code, a Run button, and the result below it */
 function RunnableWvlet(props: Props & {query: string}): ReactNode {
   const {query, ...codeProps} = props;
+  const built = builtResult(props.metastring);
   const runnerUrl = useBaseUrl('/runner/wvlet-runner.js');
   const playgroundUrl = `${useBaseUrl('/playground/')}#wvlet=${encodeURIComponent(query.trim())}`;
   const [state, setState] = useState<'idle' | 'loading' | 'running'>('idle');
-  const [result, setResult] = useState<RunResult | undefined>();
+  const [result, setResult] = useState<RunResult | undefined>(built);
   const [loadError, setLoadError] = useState(false);
 
   async function run() {
@@ -87,7 +102,7 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
 }
 
 function ResultView({result}: {result: RunResult}): ReactNode {
-  const elapsed = `${result.elapsedMillis.toFixed(0)} ms`;
+  const elapsed = result.elapsedMillis === undefined ? '' : ` · ${result.elapsedMillis.toFixed(0)} ms`;
   if (result.error !== undefined) {
     return (
       <div className={styles.result}>
@@ -135,7 +150,8 @@ function ResultView({result}: {result: RunResult}): ReactNode {
         </div>
       )}
       <div className={styles.footer}>
-        {count} · {elapsed}
+        {count}
+        {elapsed}
       </div>
     </div>
   );
