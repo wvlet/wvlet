@@ -126,7 +126,7 @@ model active_users extends user_key with { materialized: 'incremental' } = {
 }
 ```
 
-The model must have every column of the declarations it extends, with a compatible type, or it fails to compile. Its changes are then applied by key: a changed row replaces the stored row of its key, and only files whose statistics may hold a changed key are rewritten. A build fails without changing the table when the change inserts a key the table already holds or deletes a key it doesn't hold; `--full-refresh` rebuilds it.
+The model must have every column of the declarations it extends, with a compatible type, or it fails to compile. Its changes are then applied by key: a changed row replaces the stored row of its key, and only files whose statistics may hold a changed key are rewritten. A build fails without changing the table when the change inserts a key the table already holds or deletes a key it doesn't hold; `--full-refresh` rebuilds it. A full build fails the same way when the query returns two rows with the same key, so fix the query or the declared key before building again.
 
 Aggregations and `distinct` are refreshed by group. The group keys are the model's key, so you don't declare one:
 
