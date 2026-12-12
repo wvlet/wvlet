@@ -1889,6 +1889,13 @@ enum Optimization(val name: String):
     */
   case DistributedStageOrderLeases extends Optimization("distributed_stage_order_leases")
 
+  /**
+    * A distributed query's fragments name a Bloom join filter of 512 KB or more by an id, and each
+    * worker fetches it from the coordinator and decodes it once for the query's tasks, instead of
+    * every lease carrying it and every task decoding its own copy (up to 128 MB each)
+    */
+  case DistributedWorkerSharedBlooms extends Optimization("distributed_worker_shared_blooms")
+
 end Optimization
 
 object Optimization:

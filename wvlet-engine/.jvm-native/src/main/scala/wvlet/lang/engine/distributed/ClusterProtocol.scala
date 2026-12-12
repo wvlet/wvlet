@@ -122,6 +122,12 @@ trait CoordinatorApi:
   /** The attempt failed with `error`; with `retry`, the query runs again */
   def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit
 
+  /**
+    * The Bloom filter `id` of `query`'s fragments ([[KeyBloom.write]]), which they name instead of
+    * holding it (`distributed_worker_shared_blooms`); empty when the query ended
+    */
+  def bloom(query: String, id: Long): Array[Byte]
+
 end CoordinatorApi
 
 /** How a consumer reaches a producer attempt's pages: in this process, or over the network */

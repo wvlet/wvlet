@@ -428,6 +428,10 @@ class ClusterCoordinator(
     engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedJoinFilters) &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedBloomJoinFilters)
 
+  private val workerSharedBlooms = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedWorkerSharedBlooms)
+
   private val stageOrderLeases = engine
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedStageOrderLeases)
@@ -512,13 +516,24 @@ class ClusterCoordinator(
     here + p.children.map(bucketJoins).sum
 
   // A stage's fragment as bytes, referring to `locals` (noted in `bound`) when it can't leave
-  private def encode(s: QueryStage, locals: LocalTable, bound: mutable.Map[Int, String]) =
+  private def encode(
+      s: QueryStage,
+      locals: LocalTable,
+      bound: mutable.Map[Int, String],
+      blooms: KeyBloom => Option[Long] = _ => None
+  ) =
     try
-      FragmentCodec.encode(s.plan, LocalObjects.none)
+      FragmentCodec.encode(s.plan, LocalObjects.none, blooms)
     catch
       case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
         bound(s.id) = e.getMessage
-        FragmentCodec.encode(s.plan, locals)
+        FragmentCodec.encode(s.plan, locals, blooms)
+
+  // Ids of Bloom filters that workers fetch, unique across queries, retries and coordinators
+  // (workers cache them by query and id, and a resumed query keeps its id)
+  private val bloomIds = AtomicLong(
+    java.util.concurrent.ThreadLocalRandom.current().nextLong() & (Long.MaxValue >> 1)
+  )
 
   /** Run a planned query and return its rows, running it again after a retryable failure */
   def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch] = run(plan, None, cancel)
@@ -729,6 +744,11 @@ class ClusterCoordinator(
     .synchronized(runs.find(_.id == attempt.query))
     .foreach(_.fail(error, retry))
 
+  def bloom(query: String, id: Long): Array[Byte] = lock
+    .synchronized(runs.find(_.id == query))
+    .flatMap(r => Option(r.sharedBlooms.get(id)))
+    .getOrElse(Array.emptyByteArray)
+
   // The coordinator
 
   // The exchange store of a durable cluster
@@ -817,6 +837,17 @@ class ClusterCoordinator(
     def attemptOf(n: Int): Option[Attempt] = Option(current).filter(_.number == n)
 
   private final class QueryRun(val id: String, initial: ClusterPlan, resumed: Boolean):
+    // The Bloom filters this query's fragments name by id, as KeyBloom.write wrote them
+    val sharedBlooms = java.util.concurrent.ConcurrentHashMap[Long, Array[Byte]]()
+
+    // A filter of at least SharedBloomWords words, registered for workers to fetch once each
+    private def shareBloom(b: KeyBloom): Option[Long] =
+      Option.when(workerSharedBlooms && b.words.length >= ClusterCoordinator.SharedBloomWords) {
+        val id = bloomIds.incrementAndGet()
+        sharedBlooms.put(id, ClusterWire.write(b.write))
+        id
+      }
+
     // The plan as re-planned so far: stages not yet queued may change at a barrier
     var plan: ClusterPlan = initial
 
@@ -1114,7 +1145,9 @@ class ClusterCoordinator(
       .broadcastSwitch(stages, build)
       .foreach { next =>
         val bound = mutable.Map.from(plan.processBound) -= c -= probe
-        val bytes = plan.fragments.updated(c, encode(next.stages(c), plan.locals, bound))
+        val bytes = plan
+          .fragments
+          .updated(c, encode(next.stages(c), plan.locals, bound, shareBloom))
         plan = ClusterPlan(next, bytes, plan.locals, bound.toMap)
         tasks(c) = Array.fill(next.stages(c).tasks)(TaskState())
         tasks(probe) = Array.empty
@@ -1176,7 +1209,7 @@ class ClusterCoordinator(
           val bound = mutable.Map.from(plan.processBound) -= f.probe
           plan = ClusterPlan(
             StagePlan(stages.stages.updated(f.probe, next)),
-            plan.fragments.updated(f.probe, encode(next, plan.locals, bound)),
+            plan.fragments.updated(f.probe, encode(next, plan.locals, bound, shareBloom)),
             plan.locals,
             bound.toMap
           )
@@ -1511,6 +1544,12 @@ class ClusterCoordinator(
 end ClusterCoordinator
 
 object ClusterCoordinator:
+  /**
+    * The fewest words (512 KB) of a Bloom filter that fragments name by id for workers to fetch
+    * once each, with `distributed_worker_shared_blooms`
+    */
+  final val SharedBloomWords = 1 << 16
+
   /** The consumer id of the coordinator reading the root stage */
   final val ResultConsumer = "coordinator"
 

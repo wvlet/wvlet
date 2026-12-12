@@ -131,6 +131,25 @@ class ClusterWorker(
       )
     )
 
+  // The Bloom filters fragments of each query name by id, fetched and decoded once per worker
+  private val sharedBlooms = java.util.concurrent.ConcurrentHashMap[(String, Long), KeyBloom]()
+
+  private def blooms(query: String): Long => KeyBloom =
+    id =>
+      val b = sharedBlooms.computeIfAbsent(
+        (query, id),
+        _ =>
+          val bytes = coordinator.bloom(query, id)
+          if bytes.isEmpty then
+            throw TaskStopped()
+          ClusterWire.read(bytes)(KeyBloom.read)
+      )
+      // The query may have been dropped while this fetched it
+      if dropped.synchronized(dropped.contains(query)) then
+        sharedBlooms.remove((query, id))
+        throw TaskStopped()
+      b
+
   // The Parquet sources of a task of `query`
   private def sources(query: String): SourceDescriptor.Parquet => TableSource =
     sharedSources match
@@ -351,6 +370,7 @@ class ClusterWorker(
   private def dropQuery(query: String): Unit =
     if dropped.synchronized(dropped.add(query)) then
       sharedSources.foreach(_.drop(query))
+      sharedBlooms.keySet().removeIf(_._1 == query)
       (running.keys.asScala ++ outputs.keys.asScala).filter(_.query == query).foreach(dropAttempt)
 
   private def dropAttempt(a: AttemptId): Unit =
@@ -423,7 +443,7 @@ class ClusterWorker(
       onTaskStart(a)
       val start = System.nanoTime()
       val plan  = TaskBinder.bind(
-        FragmentCodec.decode(lease.fragment, lease.locals, sources(a.query)),
+        FragmentCodec.decode(lease.fragment, lease.locals, sources(a.query), blooms(a.query)),
         slice(rt)
       )
       stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
