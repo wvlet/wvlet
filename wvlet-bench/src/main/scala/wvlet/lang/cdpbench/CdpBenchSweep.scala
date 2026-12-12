@@ -21,28 +21,30 @@ import java.nio.file.Paths
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
-/** The measurements of one interval of a sweep */
+/** The measurements of one cell of a sweep: an interval, number of audiences, and complexity */
 case class CdpSweepCell(
     run: CdpRun,
     wallSec: Double,
     steps: Seq[CdpStepMetric],
     flows: Seq[CdpFlowMetric],
-    states: Seq[CdpStateMetric]
+    states: Seq[CdpStateMetric],
+    segmentCosts: Seq[CdpSegmentCost] = Nil
 )
 
 /**
   * Options of an interval sweep: the intervals (seconds), horizons per interval over
   * [[CdpBenchSweep.defaultHorizonSec]], the strategies (the reference `L0` always runs; `B` only
-  * when named), the number of audiences and the complexity of curated ones, a retention of that
-  * many versions and no days (so automatic expiry runs during the sweep), and whether to keep each
-  * interval's databases
+  * when named), the numbers of audiences and the complexities of curated ones (crossed with the
+  * intervals), whether `B` probes each segment's count query, a retention of that many versions and
+  * no days (so automatic expiry runs during the sweep), and whether to keep each cell's databases
   */
 case class CdpSweepOptions(
     intervals: Seq[Long] = CdpBenchSweep.defaultIntervals,
     horizons: Map[Long, Long] = Map.empty,
     strategies: Seq[CdpStrategy] = CdpStrategy.all,
-    audiences: Int = CdpAudienceRules.baseCount,
-    segmentComplexity: CdpSegmentComplexity = CdpSegmentComplexity.simple,
+    audiences: Seq[Int] = Seq(CdpAudienceRules.baseCount),
+    segmentComplexities: Seq[CdpSegmentComplexity] = Seq(CdpSegmentComplexity.simple),
+    segmentProbe: Boolean = false,
     retentionVersions: Option[Int] = None,
     keep: Boolean = false
 )
@@ -53,8 +55,11 @@ case class CdpSweepOptions(
   *
   * Each interval writes the run's TSV files to `target/cdp-bench/<sweep>/<interval>/`, and the
   * sweep writes `summary.md` and `sweep.tsv` to `target/cdp-bench/<sweep>/` after every interval.
-  * [[CdpBenchSweep.report]] merges the `sweep.tsv` of finished sweeps (other scales or arrival
-  * rates) into `target/cdp-bench/report-<time>/`.
+  * With several numbers of audiences or complexities, each cell writes to
+  * `<interval>/a<audiences>-<complexity>/`, and the sweep writes the segment scaling report
+  * ([[CdpSegmentScaling]]) instead of the interval summary. [[CdpBenchSweep.report]] merges the
+  * `sweep.tsv` of finished sweeps (other scales or arrival rates) into
+  * `target/cdp-bench/report-<time>/`.
   */
 object CdpBenchSweep:
   /** Sweep the intervals of `opts` over the dataset in `dataDir`, generated from `params` */
@@ -66,22 +71,51 @@ object CdpBenchSweep:
           .format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))}"
     val cells = Seq.newBuilder[CdpSweepCell]
     var path  = Paths.get("target", "cdp-bench", sweepId)
-    opts
-      .intervals
-      .sortBy(-_)
-      .foreach { interval =>
-        val horizon = horizons.getOrElse(interval, 7 * 86400L)
-        val cell    = runCell(sweepId, dataDir, interval, horizon, opts, log)
-        cells += cell
-        path = writeSummary(sweepId, params, opts.strategies, cells.result())
-        log(f"${label(interval)}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${path}")
-      }
+    val grid  =
+      for
+        n <- opts.audiences
+        c <- opts.segmentComplexities
+      yield (n, c)
+    val segment = grid.size > 1
+    for
+      interval <- opts.intervals.sortBy(-_)
+      (n, c)   <- grid
+    do
+      val horizon = horizons.getOrElse(interval, 7 * 86400L)
+      val name    =
+        if segment then
+          s"${label(interval)}/a${n}-${c.name}"
+        else
+          label(interval)
+      val cell = runCell(sweepId, name, dataDir, interval, horizon, n, c, opts, log)
+      cells += cell
+      path =
+        if segment then
+          CdpSegmentScaling.write(
+            Paths.get("target", "cdp-bench", sweepId),
+            cells.result().flatMap(CdpSegmentScaling.rows(params.fixtureId, _))
+          )
+        else
+          writeSummary(sweepId, params, opts.strategies, cells.result())
+      log(f"${name}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${path}")
+    end for
     path
 
-  /** Merge the `sweep.tsv` of finished sweeps into one report; returns its path */
+  end run
+
+  /**
+    * Merge the `sweep.tsv` of finished sweeps into one report, and their `segment_cells.tsv` into
+    * `segment_scaling.tsv` next to it; returns the report's path
+    */
   def report(dirs: Seq[String], log: String => Unit): Path =
-    val rows = dirs.flatMap(d => CdpSweepRow.read(Paths.get(d, "sweep.tsv")))
-    val path = writeReport(rows)
+    val rows = dirs
+      .map(d => Paths.get(d, "sweep.tsv"))
+      .filter(Files.exists(_))
+      .flatMap(CdpSweepRow.read)
+    val segments = dirs.flatMap(d => CdpSegmentScaling.read(Paths.get(d, "segment_cells.tsv")))
+    val path     = writeReport(rows)
+    if segments.nonEmpty then
+      log(s"cdp-bench segment scaling: ${CdpSegmentScaling.write(path.getParent, segments)}")
     log(s"cdp-bench report of ${rows.map(_.fixtureId).distinct.mkString(", ")}: ${path}")
     path
 
@@ -100,9 +134,12 @@ object CdpBenchSweep:
   /** One interval: every strategy over the horizon, checked against the reference every epoch */
   private def runCell(
       sweepId: String,
+      name: String,
       dataDir: Path,
       interval: Long,
       horizon: Long,
+      audiences: Int,
+      complexity: CdpSegmentComplexity,
       opts: CdpSweepOptions,
       log: String => Unit
   ): CdpSweepCell =
@@ -116,14 +153,15 @@ object CdpBenchSweep:
     )
     val sized = base
       .withEpochs(math.min(base.epochs.toLong, horizon / interval).toInt)
-      .withAudiences(opts.audiences)
-      .withSegmentComplexity(opts.segmentComplexity)
+      .withAudiences(audiences)
+      .withSegmentComplexity(complexity)
+      .withSegmentProbe(opts.segmentProbe)
     val run = opts.retentionVersions.fold(sized)(n => sized.withRetentionVersions(n))
     require(
       run.epochs > 0,
       s"horizon ${label(horizon)} is shorter than interval ${label(interval)}"
     )
-    val runId = s"${sweepId}/${label(interval)}"
+    val runId = s"${sweepId}/${name}"
     val arms  = strategies.map(s => CdpBenchArm(s, CdpBenchArm.newDbPath(runId, s.name), run))
     val ref   = arms.head
     val t0    = System.nanoTime()
@@ -157,7 +195,8 @@ object CdpBenchSweep:
         states = arms.flatMap(_.stateMetrics),
         freshness = arms.flatMap(_.freshness),
         maintenance = arms.flatMap(_.maintenance),
-        audienceRules = ref.audienceRules
+        audienceRules = ref.audienceRules,
+        segmentCosts = arms.flatMap(_.segmentCosts)
       )
       ok = true
       CdpSweepCell(
@@ -165,7 +204,8 @@ object CdpBenchSweep:
         wallSec,
         arms.flatMap(_.metrics).toSeq,
         arms.flatMap(_.flowMetrics).toSeq,
-        arms.flatMap(_.stateMetrics).toSeq
+        arms.flatMap(_.stateMetrics).toSeq,
+        arms.flatMap(_.segmentCosts).toSeq
       )
     finally
       arms.foreach(_.close())
@@ -259,6 +299,8 @@ object CdpBenchSweep:
         "attributes"
       case f if f.startsWith("cdp_window") =>
         "window"
+      case f if f.startsWith("cdp_audience") =>
+        "audiences"
       case f =>
         f.stripPrefix("cdp_")
 
@@ -296,8 +338,8 @@ object CdpBenchSweep:
       case other =>
         other
 
-  /** Step totals in report order: `epoch` is prep + journey + lazy stats reads */
-  val stepTotals: Seq[String] = Seq("prep step", "journey step", "epoch")
+  /** Step totals in report order: `epoch` is prep + journey + statistics + lazy stats reads */
+  val stepTotals: Seq[String] = Seq("prep step", "journey step", "statistics step", "epoch")
 
   def median(xs: Seq[Double]): Option[Double] =
     if xs.isEmpty then
@@ -381,13 +423,14 @@ object CdpBenchSweep:
           else
             step("prep", e)
         ),
-      "journey step" -> series(e => step("journey", e)),
-      "epoch"        ->
+      "journey step"    -> series(e => step("journey", e)),
+      "statistics step" -> series(e => step("statistics", e)),
+      "epoch"           ->
         series(e =>
           if e == 0 then
             step("init", 0)
           else
-            step("prep", e) + step("journey", e) + step("stats", e)
+            step("prep", e) + step("journey", e) + step("statistics", e) + step("stats", e)
         )
     )
     (apps ++ totals).toMap

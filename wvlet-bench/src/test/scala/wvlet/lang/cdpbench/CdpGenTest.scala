@@ -19,6 +19,7 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import scala.jdk.CollectionConverters.*
 
 /**
   * The cdp-bench generator: deterministic rows, calibration targets, the arrival model, the
@@ -290,7 +291,7 @@ class CdpGenTest extends UniTest:
 
   test("evaluate medium-complexity audiences the same in every strategy, B, and DuckDB") {
     requireFullTests(ignore)
-    checkComplexity(CdpSegmentComplexity.medium)
+    checkComplexity(CdpSegmentComplexity.medium, probe = true)
   }
 
   test("evaluate complex audiences with chains of references level by level, as B does") {
@@ -302,12 +303,13 @@ class CdpGenTest extends UniTest:
   // strategy equals L0 after every epoch, L0 equals the oracle, and B's query of every audience
   // gives the same members on L-Store and DuckDB; the L* strategies evaluate one level per step
   // of reference depth
-  private def checkComplexity(complexity: CdpSegmentComplexity): Unit =
+  private def checkComplexity(complexity: CdpSegmentComplexity, probe: Boolean = false): Unit =
     val dir = tmpDir(complexity.name)
     CdpDataset.write(ciParams, dir)
     val run = generatedRun(dir, 86400L, 12 * 3600L, 12 * 3600L)
       .withAudiences(24)
       .withSegmentComplexity(complexity)
+      .withSegmentProbe(probe)
     val runId    = s"${complexity.name}-${System.nanoTime()}"
     val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
     val ref      = arms.head
@@ -351,8 +353,20 @@ class CdpGenTest extends UniTest:
       // Most generated audiences have members at the last epoch
       val last = checked.filter(r => r.epoch == run.epochs && r.windowMode == "cutoff")
       (last.count(r => r.audience.startsWith("g") && r.members > 0) > 8) shouldBe true
+      // Every arm timed its insert statistics as a step of its own after each journey
+      (arms :+ baseline).foreach { a =>
+        a.metrics.filter(_.step == "statistics").map(_.epoch) shouldBe run.clock.map(_.epoch)
+      }
+      // B's segment and count queries were compiled for every segment after every epoch, and
+      // probed when asked
+      val costs = baseline.segmentCosts.toSeq
+      costs.size shouldBe 24 * run.epochs
+      costs.forall(c => c.planNodes > 0 && c.countPlanNodes > c.planNodes) shouldBe true
+      costs.forall(_.probeMs.isDefined) shouldBe probe
+      arms.forall(_.segmentCosts.isEmpty) shouldBe true
       val path = writeMetrics(runId, run, arms :+ baseline, Nil)
       Files.readAllLines(path.resolveSibling("segment_shapes.tsv")).size shouldBe 25
+      Files.readAllLines(path.resolveSibling("segment_cost.tsv")).size shouldBe costs.size + 1
       info(
         s"cdp-bench ${complexity.name} segment shapes: ${path.resolveSibling("segment_shapes.tsv")}"
       )
@@ -362,6 +376,34 @@ class CdpGenTest extends UniTest:
     end try
 
   end checkComplexity
+
+  test("sweep audience counts and complexities into a segment scaling report") {
+    requireFullTests(ignore)
+    val dir = tmpDir("segment-sweep")
+    CdpDataset.write(ciParams, dir)
+    val opts = CdpSweepOptions(
+      intervals = Seq(86400L),
+      horizons = Map(86400L -> 2 * 86400L),
+      strategies = CdpBenchSweep.strategiesNamed(Seq("B", "L1")),
+      audiences = Seq(7, 12),
+      segmentComplexities = Seq(CdpSegmentComplexity.simple, CdpSegmentComplexity.medium)
+    )
+    val path = CdpBenchSweep.run(ciParams, dir, opts, info(_))
+    path.getFileName.toString shouldBe "segment_scaling.tsv"
+    val rows = CdpSegmentScaling.read(path.resolveSibling("segment_cells.tsv"))
+    rows.map(r => (r.audiences, r.complexity)).distinct.size shouldBe 4
+    rows.map(_.strategy).distinct.sorted shouldBe Seq("B", "L0", "L1")
+    rows.forall(r => r.epochs == 2 && r.segmentationMs > 0 && r.statisticsMs > 0) shouldBe true
+    // Only B compiles a query per segment; more audiences give longer query text in total
+    rows.filter(_.strategy != "B").forall(_.compileMs == 0) shouldBe true
+    val b = rows.filter(r => r.strategy == "B" && r.complexity == "medium").sortBy(_.audiences)
+    (b.last.queryChars > b.head.queryChars && b.forall(_.compileMs > 0)) shouldBe true
+    val report = Files.readAllLines(path).asScala.toSeq
+    report.size shouldBe rows.size + 1
+    // Each strategy and complexity has a slope over its two audience counts
+    report.tail.forall(_.split("\t", -1).takeRight(2).forall(_.nonEmpty)) shouldBe true
+    info(s"cdp-bench segment scaling: ${path}")
+  }
 
   test("run a generated dataset through every strategy, agreeing after every epoch") {
     requireFullTests(ignore)

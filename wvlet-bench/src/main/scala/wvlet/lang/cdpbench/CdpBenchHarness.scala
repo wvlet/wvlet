@@ -69,7 +69,8 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * `activityCap` is the number of ranks the activities table keeps per profile. `segmentWindow` is
   * the time-window semantics of `B`'s segment queries (see [[CdpSegmentQueries]]).
   * `segmentComplexity` bounds the groups and conditions of curated audiences (see
-  * [[CdpSegmentComplexity]]). Every value is recorded with the run's metrics.
+  * [[CdpSegmentComplexity]]). `segmentProbe` runs each of `B`'s segment count queries alone after
+  * every epoch, outside the measured steps. Every value is recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -95,7 +96,8 @@ case class CdpRun(
     mergeIterationsIncremental: Int = CdpRun.defaultMergeIterationsIncremental,
     fixpointPasses: Int = CdpRun.defaultFixpointPasses,
     segmentWindow: String = "cutoff",
-    segmentComplexity: CdpSegmentComplexity = CdpSegmentComplexity.simple
+    segmentComplexity: CdpSegmentComplexity = CdpSegmentComplexity.simple,
+    segmentProbe: Boolean = false
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -117,6 +119,7 @@ case class CdpRun(
   def withActivityCap(n: Int): CdpRun                        = copy(activityCap = n)
   def withSegmentWindow(m: String): CdpRun                   = copy(segmentWindow = m)
   def withSegmentComplexity(c: CdpSegmentComplexity): CdpRun = copy(segmentComplexity = c)
+  def withSegmentProbe(probe: Boolean): CdpRun               = copy(segmentProbe = probe)
   def withKeyPriority(keys: Seq[String]): CdpRun             =
     // Extraction joins every identifier to its key's priority, so a missing key type would drop
     // its identifiers from the graph
@@ -538,6 +541,24 @@ end CdpStrategy
   * transaction that published nothing); `dbVersion` is the database's head version after the step
   * on branch `main`; `cpuSec` and `peakHeapBytes` are the process CPU and peak heap of the step
   */
+/**
+  * The cost of one segment's queries in strategy `B` after one epoch: the segment query's text
+  * length, plan nodes (subqueries included), and compile time, the same for its insert-statistics
+  * count query, and with `--segment-probe`, the count query's execute time when run alone
+  */
+case class CdpSegmentCost(
+    strategy: String,
+    epoch: Int,
+    segment: String,
+    queryChars: Int,
+    planNodes: Int,
+    compileMs: Double,
+    countChars: Int,
+    countPlanNodes: Int,
+    countCompileMs: Double,
+    probeMs: Option[Double]
+)
+
 case class CdpStepMetric(
     strategy: String,
     epoch: Int,
@@ -985,7 +1006,12 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         run.segmentComplexity
       )
       execute(CdpAudienceRules.saveStatement(audienceRules))
-    recordMaintenance(0, "init", prepTables ++ journeyTables, _ => "reinitialize")
+    recordMaintenance(
+      0,
+      "init",
+      prepTables ++ journeyTables ++ statisticsTables,
+      _ => "reinitialize"
+    )
 
   end init
 
@@ -1140,14 +1166,6 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     * the caller checks is the epoch's prep version
     */
   def journey(e: CdpEpoch, extraAudit: String = ""): Long =
-    val insertStatistics =
-      if strategy.statsLoop then
-        val counted = rows(CdpInsertStatistics.countedQuery(e.cutoff)).map(_.head.toString).toSet
-        CdpInsertStatistics
-          .loopStatements(audienceRules, e, run.segmentWindow, counted)
-          .replace("\n", "\n  ")
-      else
-        flowSucceeds(s"cdp_insert_statistics(epoch = ${e.epoch}, cutoff = ${e.cutoff})")
     step(e.epoch, "journey")(
       s"""transaction {
         |  from cdp.main.batch_progress
@@ -1165,15 +1183,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
           else
             flowSucceeds(s"cdp_stats(epoch = ${e.epoch}, cutoff = ${e.cutoff})")
         }
-        |  ${insertStatistics}
         |  ${flowSucceeds(progress(e, "journey"))}
-        |
-        |  from cdp.main.segment_statistics
-        |  where epoch = ${e.epoch}
-        |  group by segment
-        |  agg _.count as n
-        |  where n > 1
-        |  test _.size should be 0
         |
         |  ${journeyAudits}
         |  ${extraAudit}
@@ -1196,9 +1206,106 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       )
     recordMaintenance(e.epoch, "journey", journeyTables, refreshAction)
     lastJourneyEpoch = e.epoch
-    head
+    val version = head
+    statistics(e)
+    version
 
   end journey
+
+  /**
+    * The insert statistics of the build of epoch `e`, in a transaction of their own after the
+    * journey block, as production runs them as a separate job: `B` counts each segment's query in
+    * turn, the `L*` strategies count every segment in one pass. An audit refuses a build that
+    * writes a segment twice. The step's time joins the epoch's on the replay clock. Then, outside
+    * the measured steps, `B`'s segment and count queries are compiled to record their cost in
+    * [[segmentCosts]], and with `run.segmentProbe` each count query runs alone on the committed
+    * version
+    */
+  def statistics(e: CdpEpoch): Unit =
+    val insert =
+      if strategy.statsLoop then
+        val counted = rows(CdpInsertStatistics.countedQuery(e.cutoff)).map(_.head.toString).toSet
+        CdpInsertStatistics
+          .loopStatements(audienceRules, e, run.segmentWindow, counted)
+          .replace("\n", "\n  ")
+      else
+        flowSucceeds(s"cdp_insert_statistics(epoch = ${e.epoch}, cutoff = ${e.cutoff})")
+    step(e.epoch, "statistics")(s"""transaction {
+        |  ${insert}
+        |
+        |  from cdp.main.segment_statistics
+        |  where epoch = ${e.epoch}
+        |  group by segment
+        |  agg _.count as n
+        |  where n > 1
+        |  test _.size should be 0
+        |}""".stripMargin)
+    lastCommitSec += metrics.last.durationSec
+    recordMaintenance(e.epoch, "statistics", statisticsTables, refreshAction)
+    if strategy.statsLoop then
+      recordSegmentCosts(e)
+
+  end statistics
+
+  /** The compile cost of `B`'s queries per epoch and segment, recorded by [[statistics]] */
+  val segmentCosts: ListBuffer[CdpSegmentCost] = ListBuffer.empty
+
+  private def recordSegmentCosts(e: CdpEpoch): Unit = CdpAudienceRules
+    .names(audienceRules)
+    .foreach { a =>
+      val segment = CdpSegmentQueries.query(
+        a,
+        audienceRules,
+        e.cutoff,
+        run.segmentWindow,
+        "cdp.main."
+      )
+      val count = CdpInsertStatistics.countQuery(
+        a,
+        audienceRules,
+        e.epoch,
+        e.cutoff,
+        e.cutoff,
+        "build",
+        run.segmentWindow
+      )
+      val (segmentNodes, segmentMs) = compileOnly(segment)
+      val (countNodes, countMs)     = compileOnly(count)
+      val probeMs                   = Option.when(run.segmentProbe)(execute(count)._3)
+      segmentCosts +=
+        CdpSegmentCost(
+          arm,
+          e.epoch,
+          a,
+          segment.length,
+          segmentNodes,
+          segmentMs,
+          count.length,
+          countNodes,
+          countMs,
+          probeMs
+        )
+    }
+
+  /**
+    * Compile `statement` alone, without the Flows in scope, as a segmentation job compiles one
+    * segment's query; returns its plan's node count (subqueries included) and the compile time in
+    * milliseconds
+    */
+  def compileOnly(statement: String): (Int, Double) =
+    val unit = CompilationUnit.fromWvletString(statement)
+    val t0   = System.nanoTime()
+    val res  = newCompiler.compileMultipleUnits(Nil, unit)
+    val t1   = System.nanoTime()
+    if res.hasFailures then
+      throw res.failureException
+    var nodes = 0
+    unit
+      .resolvedPlan
+      .traverse { case _ =>
+        nodes += 1
+      }
+    (nodes, (t1 - t0) / 1e6)
 
   // The epoch of the last journey block, the run a rule change's statistic belongs to
   private var lastJourneyEpoch: Int = 0
@@ -1555,8 +1662,12 @@ object CdpBenchArm:
     "journey"      -> Seq("journey_state", "intents"),
     "recovery"     -> Seq("recovery_state", "recovery_intents"),
     "journey_tick" -> Seq("journey_tick_state", "journey_tick_history", "journey_tick_actions"),
-    "stats"        -> Seq("stats"),
-    "statistics"   -> Seq("audience_statistics", "segment_statistics")
+    "stats"        -> Seq("stats")
+  )
+
+  /** The insert statistics' tables, written by the `statistics` step */
+  val statisticsTables: Seq[(String, Seq[String])] = Seq(
+    "statistics" -> Seq("audience_statistics", "segment_statistics")
   )
 
   /** The job folders of `spec/cdp-bench`, one `.wv` file per Flow or model */
@@ -1761,7 +1872,8 @@ object CdpBenchArm:
     * flow stage's time and rows in `flows.tsv`, the arms' sizes per epoch in `state.tsv`, freshness
     * per strategy, epoch, and stage in `freshness.tsv` and pooled over the run in
     * `freshness_summary.tsv`, per-table maintenance in `maintenance.tsv`, and the shape of each of
-    * `audienceRules`' audiences in `segment_shapes.tsv`
+    * `audienceRules`' audiences in `segment_shapes.tsv`, and `B`'s compile cost per epoch and
+    * segment in `segment_cost.tsv`
     */
   def writeMetrics(
       runId: String,
@@ -1773,7 +1885,8 @@ object CdpBenchArm:
       states: Seq[CdpStateMetric] = Nil,
       freshness: Seq[CdpFreshness] = Nil,
       maintenance: Seq[CdpMaintenance] = Nil,
-      audienceRules: Seq[CdpAudienceRule] = Nil
+      audienceRules: Seq[CdpAudienceRule] = Nil,
+      segmentCosts: Seq[CdpSegmentCost] = Nil
   ): Path =
     def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
@@ -1807,6 +1920,7 @@ object CdpBenchArm:
         "segment_groups"     -> run.segmentComplexity.groups,
         "segment_any_source" -> run.segmentComplexity.anySource,
         "segment_ref_depth"  -> run.segmentComplexity.refDepth,
+        "segment_probe"      -> run.segmentProbe,
         "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
         "reference"          -> CdpStrategy.reference.name,
         "strategies"         -> strategies.map(_.name).mkString(","),
@@ -1853,6 +1967,21 @@ object CdpBenchArm:
             s"${x.audience}\t${x.groups}\t${x.conditions}\t${x.references}\t${x.anySource}\t${x
                 .queryChars}"
           )
+      )
+    if segmentCosts.nonEmpty then
+      write(
+        "segment_cost.tsv",
+        Seq(
+          "strategy\tepoch\tsegment\tquery_chars\tplan_nodes\tcompile_ms",
+          "count_chars\tcount_plan_nodes\tcount_compile_ms\tprobe_ms"
+        ).mkString("\t"),
+        segmentCosts.map(c =>
+          f"${c.strategy}\t${c.epoch}\t${c.segment}\t${c.queryChars}\t${c.planNodes}\t${c
+              .compileMs}%.1f\t${c.countChars}\t${c.countPlanNodes}\t${c.countCompileMs}%.1f\t${c
+              .probeMs
+              .map(ms => f"${ms}%.1f")
+              .getOrElse("")}"
+        )
       )
     def opt(v: Option[Long]): String = v.map(_.toString).getOrElse("")
     Files.writeString(
@@ -1962,7 +2091,8 @@ object CdpBenchArm:
     arms.flatMap(_.stateMetrics),
     arms.flatMap(_.freshness),
     arms.flatMap(_.maintenance),
-    arms.headOption.map(_.audienceRules).getOrElse(Nil)
+    arms.headOption.map(_.audienceRules).getOrElse(Nil),
+    arms.flatMap(_.segmentCosts)
   )
 
   private def mb(bytes: Long): String = f"${bytes / 1048576.0}%.1f"
