@@ -30,6 +30,7 @@ The models show up as views, with their columns and types. Tools query them by n
 - `PreparedStatement` parameters (`?`) work with strings, numbers, booleans, dates, and timestamps.
 - Results are read-only, and you can only move forward through them.
 - Every statement commits on its own, and there are no transactions.
+- Stop a running query with your tool's cancel button or `Statement.cancel()`, or set a limit with `Statement.setQueryTimeout(seconds)`. The query fails with SQLSTATE `57014`, and the connection stays usable. Statements that already finished keep their effects, such as saved tables.
 
 ## Spark
 
@@ -81,5 +82,4 @@ With Maven or sbt, depend on `org.wvlet.lang:wvlet-jdbc_3` from `https://repo.wv
 ## Limits
 
 - The driver reports no catalogs and no schemas. Tables and models are named by their bare names.
-- `Statement.cancel()` does nothing yet. A running query runs to the end.
 - Primary keys, indexes, and procedures are reported as empty.

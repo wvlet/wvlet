@@ -45,7 +45,7 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
   protected def run(text: String): Boolean =
     checkOpen()
     closeResult()
-    val result = connection.run(text)
+    val result = connection.run(text, this, queryTimeout)
     if result.columns.nonEmpty then
       currentResult = WvletResultSet(result, this, maxRows)
       updateCount = -1
@@ -53,6 +53,8 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     else
       updateCount = 0
       false
+
+  end run
 
   private def closeResult(): Unit =
     if currentResult != null then
@@ -107,13 +109,12 @@ class WvletStatement(protected val connection: WvletConnection) extends Statemen
     try batch.map(sql => executeUpdate(sql)).toArray
     finally batch.clear()
 
-  override def cancel(): Unit =
-    // A running query can't be interrupted yet; the call is a no-op rather than an error, since
-    // tools call it when a user closes a result tab
-    ()
+  /** Stop this statement's running query, which then fails with SQLSTATE 57014 */
+  override def cancel(): Unit = connection.cancel(this)
 
   override def close(): Unit =
     if !closed then
+      cancel()
       closeResult()
       closed = true
 

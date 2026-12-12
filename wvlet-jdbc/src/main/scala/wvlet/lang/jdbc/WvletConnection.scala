@@ -29,6 +29,7 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLClientInfoException
 import java.sql.SQLException
+import java.sql.SQLTimeoutException
 import java.sql.SQLWarning
 import java.sql.SQLXML
 import java.sql.Savepoint
@@ -36,6 +37,8 @@ import java.sql.Statement
 import java.sql.Struct
 import java.util.Properties
 import java.util.concurrent.Executor
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import scala.util.control.NonFatal
 
 /**
@@ -61,19 +64,77 @@ class WvletConnection(
     if closed then
       throw SQLException("The connection is closed", "08003")
 
-  /** Run `text` in the connection's language */
-  private[jdbc] def run(text: String): WvletEmbedResult = runIn(text, language)
+  // Statements take turns on the engine; `runner` is the one whose text runs, so that a cancel
+  // from another statement of the connection stops nothing
+  private val runLock               = Object()
+  private val cancelLock            = Object()
+  private var runner: AnyRef | Null = null
+
+  // A cancel of `runner` before the engine started its call
+  @volatile
+  private var cancelPending = false
+
+  /**
+    * Run `text` of statement `owner` in the connection's language. With `timeoutSeconds` > 0, the
+    * query is cancelled that long after it gets the engine, failing with SQLTimeoutException
+    */
+  private[jdbc] def run(text: String, owner: AnyRef, timeoutSeconds: Int): WvletEmbedResult = runIn(
+    text,
+    language,
+    owner,
+    timeoutSeconds
+  )
 
   /** Run `text` in `lang`, with errors as SQLExceptions */
-  private[jdbc] def runIn(text: String, lang: QueryLanguage): WvletEmbedResult =
+  private[jdbc] def runIn(
+      text: String,
+      lang: QueryLanguage,
+      owner: AnyRef | Null = null,
+      timeoutSeconds: Int = 0
+  ): WvletEmbedResult =
     checkOpen()
-    try
-      engine.query(text, lang)
-    catch
-      case e: WvletLangException =>
-        throw WvletConnection.toSQLException(e)
-      case NonFatal(e) =>
-        throw SQLException(Option(e.getMessage).getOrElse(e.toString), "HY000", e)
+    runLock.synchronized {
+      cancelLock.synchronized {
+        runner = owner
+        cancelPending = false
+      }
+      val timedOut            = java.util.concurrent.atomic.AtomicBoolean(false)
+      val onTimeout: Runnable =
+        () =>
+          timedOut.set(true)
+          cancel(owner)
+      val timer =
+        Option.when(timeoutSeconds > 0 && owner != null)(
+          WvletConnection.timer.schedule(onTimeout, timeoutSeconds.toLong, TimeUnit.SECONDS)
+        )
+      try
+        engine.query(text, lang, () => cancelPending)
+      catch
+        case e: WvletLangException if timedOut.get() =>
+          throw SQLTimeoutException(
+            s"The query timed out after ${timeoutSeconds}s",
+            "57014",
+            WvletConnection.toSQLException(e)
+          )
+        case e: WvletLangException =>
+          throw WvletConnection.toSQLException(e)
+        case NonFatal(e) =>
+          throw SQLException(Option(e.getMessage).getOrElse(e.toString), "HY000", e)
+      finally
+        timer.foreach(_.cancel(false))
+        cancelLock.synchronized {
+          runner = null
+        }
+    }
+
+  end runIn
+
+  /** Cancel the text of statement `owner` if it is running */
+  private[jdbc] def cancel(owner: AnyRef | Null): Unit = cancelLock.synchronized {
+    if owner != null && (runner eq owner) then
+      cancelPending = true
+      engine.cancel()
+  }
 
   override def createStatement(): Statement =
     checkOpen()
@@ -199,6 +260,19 @@ class WvletConnection(
 end WvletConnection
 
 object WvletConnection:
+  // Fires query timeouts on a daemon thread, so it never keeps a tool's JVM running. Cancelled
+  // timers leave the queue at once rather than hold their statement until their delay passes
+  private lazy val timer: ScheduledThreadPoolExecutor =
+    val t = ScheduledThreadPoolExecutor(
+      1,
+      r =>
+        val th = Thread(r, "wvlet-jdbc-query-timeout")
+        th.setDaemon(true)
+        th
+    )
+    t.setRemoveOnCancelPolicy(true)
+    t
+
   /** A Wvlet error as a SQLException, with a SQLSTATE for its status code */
   def toSQLException(e: WvletLangException): SQLException =
     val state =
@@ -211,6 +285,10 @@ object WvletConnection:
           "42S22"
         case StatusCode.NOT_IMPLEMENTED =>
           "0A000"
+        case StatusCode.QUERY_CANCELLED =>
+          "57014"
         case _ =>
           "HY000"
     SQLException(s"[${e.statusCode.name}] ${e.getMessage}", state, e)
+
+end WvletConnection
