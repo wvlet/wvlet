@@ -25,11 +25,9 @@ import wvlet.lang.compiler.analyzer.SymbolLabeler
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.typer.Typer
 import wvlet.lang.compiler.parser.WvletParser
-import wvlet.lang.compiler.planner.ExecutionPlanRewriter
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.transform.HiveRewriteFunctions
 import wvlet.lang.compiler.transform.HiveRewriteUnnest
-import wvlet.lang.compiler.transform.Incrementalize
 import wvlet.lang.compiler.transform.PreprocessLocalExpr
 import wvlet.lang.compiler.transform.FoldReachableSeeds
 import wvlet.lang.compiler.transform.RewriteExpr
@@ -76,15 +74,14 @@ object Compiler extends LogSupport:
     FoldReachableSeeds,   // Start reachable's walks only at the nodes a where on origin keeps
     TrinoRewritePivot,    // Rewrite pivot to group-by for engines not supporting pivot functions
     HiveRewriteFunctions, // Rewrite functions for Hive compatibility
-    HiveRewriteUnnest,    // Rewrite UNNEST to LATERAL VIEW for Hive
-    Incrementalize        // Create an incrementalized plan for a subscription
+    HiveRewriteUnnest     // Rewrite UNNEST to LATERAL VIEW for Hive
   )
 
   /**
     * Generate SQL, Scala, or other code from the logical plan
     * @return
     */
-  def codeGenPhases: List[Phase] = List(ExecutionPlanner, ExecutionPlanRewriter)
+  def codeGenPhases: List[Phase] = List(ExecutionPlanner)
 
   def allPhases: List[List[Phase]] = List(analysisPhases, transformPhases, codeGenPhases)
 

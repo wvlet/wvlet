@@ -49,8 +49,8 @@ Build logic is in `build.sbt` (`projectJVM`, `projectJS`, `projectNative` aggreg
 `Compiler.allPhases` in `wvlet-lang` runs three groups over each compilation unit:
 
 1. **Analysis:** `ParserPhase` (Wvlet or SQL → untyped `LogicalPlan`), `PreprocessLocalExpr`, `SymbolLabeler` (symbols for named entities), `RemoveUnusedQueries`, `Typer` (bottom-up typing with `TyperRules` and `TypeInference`), `SQLValidator`, `ModelDependencyAnalyzer`.
-2. **Transform:** `RewriteExpr` and engine-specific rewrites (`TrinoRewritePivot`, `HiveRewriteFunctions`, `HiveRewriteUnnest`), plus `Incrementalize` for subscriptions.
-3. **Code generation:** `ExecutionPlanner` and `ExecutionPlanRewriter` produce the execution plan; `SqlGenerator` folds plan nodes into SELECT blocks per `DBType` dialect.
+2. **Transform:** `RewriteExpr` and engine-specific rewrites (`TrinoRewritePivot`, `HiveRewriteFunctions`, `HiveRewriteUnnest`).
+3. **Code generation:** `ExecutionPlanner` produces the execution plan; `SqlGenerator` folds plan nodes into SELECT blocks per `DBType` dialect.
 
 Name lookup, coercion, operator typing, SELECT folding, and rewrites have Lean models; see [formal verification](design/formal-verification.md).
 

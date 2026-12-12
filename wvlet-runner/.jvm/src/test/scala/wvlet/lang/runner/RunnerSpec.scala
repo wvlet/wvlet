@@ -166,11 +166,7 @@ object RunnerSpecNeg:
 
 end RunnerSpecNeg
 
-class RunnerSpecCDPBehavior
-    extends RunnerSpec(
-      "spec/cdp_behavior",
-      ignoredSpec = Map("behavior.wv" -> "Need to support subscribe")
-    )
+class RunnerSpecCDPBehavior extends RunnerSpec("spec/cdp_behavior")
 
 class RunnerSpecSqlBasic
     extends RunnerSpec(

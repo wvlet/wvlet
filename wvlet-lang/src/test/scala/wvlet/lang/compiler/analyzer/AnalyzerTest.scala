@@ -16,7 +16,6 @@ package wvlet.lang.compiler.analyzer
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Name
 import wvlet.lang.model.plan.Query
-import wvlet.lang.model.plan.Subscribe
 import wvlet.uni.test.UniTest
 import wvlet.uni.test.{defined, empty}
 

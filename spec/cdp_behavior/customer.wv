@@ -52,7 +52,6 @@ model a2 = {
     _.max_by(time)
 }
 
--- @config(watermark_column='time', window_size='1h')
 model cdp_customers = {
   from m
   left join a0 on td_client_id
