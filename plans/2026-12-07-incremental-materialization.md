@@ -141,6 +141,7 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 - A cdp-bench arm `L2-auto` runs the compiler-maintained models against `L0` in every epoch.
 - Incremental refresh needs L-Store. Iceberg and in-memory engine tables, and SQL connectors (DuckDB, Trino, Snowflake), build an `incremental` model as `full (no change feed on <target>)`. Snowflake `CHANGES` or Delta change feeds could later serve as change sources there.
 - Later work, kept out of these PRs:
+  - delta rules for outer joins and partitioned windows (DBSP's join, difference, and `distinct`; per-partition recompute), each with its Lean model, then the cdp-bench arm `L2-auto`;
   - a `frozen:` finalization predicate (Snowflake frozen regions; Dataflow Revisited's declared constraints on change), so late source changes to finalized rows can be ignored or rejected;
   - a freshness contract (`target_lag`) for flows that schedule builds;
   - pinning recorded versions with snapshots, if retention-based fallbacks prove common;
@@ -159,6 +160,7 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 4. Inner join.
 5. Linear and per-group aggregates, `distinct`, `model ... extends` keys with keyed apply, the context-function class, and the time-window filter rule.
 6. The randomized checker, the cdp-bench arm, and the docs.
+   - Revised on 2026-12-11: split into 6a (the randomized checker, `spec/incremental/`) and 6c (the docs). The user deferred 6b, the cdp-bench arm `L2-auto`: most `L0` Flows use outer joins, window functions, or repeated unification passes, which have no delta rule yet, so the arm would rebuild nearly every output. It follows delta rules for outer joins and partitioned windows.
 7. Remove `subscribe()`, `Incrementalize`'s old rules, and the `IncrementalTableScan` and `IncrementalAppend` nodes. Rewrite the front-page example.
 
 ## Alternatives and Why Not?

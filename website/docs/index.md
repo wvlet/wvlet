@@ -310,11 +310,11 @@ Modules resolve from the local project folder. To share models across projects, 
 
 ### Incremental Processing
 
-:::warning
-Incremental processing feature is planned to be available in 2027.
+:::info
+Incremental models are available: mark a model with `materialized: 'incremental'`, and `wvlet build` applies only what changed in its sources since the last build. See [Incremental models](./syntax/model-pipelines#incremental-models). The `subscribe()` example below is an earlier design that will be replaced.
 :::
 
-Build reproducible data processing pipelines with incremental processing. 
+Build reproducible data processing pipelines with incremental processing.
 
 Example:
 ```wvlet
