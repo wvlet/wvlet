@@ -398,6 +398,7 @@ class ClusterCoordinator(
     .withBuckets(options.hashBuckets)
     .withBroadcastRows(options.broadcastRows)
     .withBroadcastBytes(options.broadcastBytes)
+    .withWorkerCopies(options.taskSlots)
     .withAdaptiveBroadcastRows(options.adaptiveEstimateRows)
     .withSortMergeRows(options.sortMergeRows)
 
