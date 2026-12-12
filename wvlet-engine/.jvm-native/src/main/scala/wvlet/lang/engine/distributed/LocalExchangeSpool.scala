@@ -16,19 +16,32 @@ package wvlet.lang.engine.distributed
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.ClosedByInterruptException
+import java.nio.channels.ClosedChannelException
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 
 /**
   * A spool on the producer's local disk: one data file `<dir>/data` of the attempt's pages, and the
   * index `<dir>/index`, written to a temporary file and renamed into place. Pages are written
-  * without buffering, so a page is readable as soon as [[write]] returns
+  * without buffering, so a page is readable as soon as [[write]] returns.
+  *
+  * With `concurrentReads` (`distributed_concurrent_spool_reads`), [[read]] reads at the page's
+  * offset of one shared `FileChannel` (`pread`), so the fetches of many consumers read at once;
+  * otherwise reads take turns on one seek-and-read file
   */
-final class LocalExchangeSpool(val dir: File) extends ExchangeSpool:
+final class LocalExchangeSpool(val dir: File, concurrentReads: Boolean = true)
+    extends ExchangeSpool:
   private val dataFile              = File(dir, "data")
   private var out: FileOutputStream = null
   private var in: RandomAccessFile  = null
-  private var position              = 0L
+  @volatile
+  private var channel: FileChannel = null
+
+  private var position = 0L
   @volatile
   private var deleted = false
 
@@ -48,6 +61,48 @@ final class LocalExchangeSpool(val dir: File) extends ExchangeSpool:
     }
 
   def read(loc: SpoolLocation): ExchangePage =
+    if concurrentReads then
+      readAt(loc)
+    else
+      readLocked(loc)
+
+  private def readAt(loc: SpoolLocation): ExchangePage =
+    var ch = channel
+    if ch == null then
+      ch = synchronized {
+        require(!deleted, s"Reading deleted spool ${dir}")
+        if channel == null then
+          channel = FileChannel.open(dataFile.toPath, StandardOpenOption.READ)
+        channel
+      }
+    val buf = ByteBuffer.allocate(loc.length)
+    try
+      while buf.hasRemaining do
+        if ch.read(buf, loc.offset + buf.position()) < 0 then
+          throw java.io.EOFException(s"Spool ${dir} ends before ${loc}")
+    catch
+      // An interrupted read closes the channel for every reader: the next read opens it again
+      case _: ClosedByInterruptException =>
+        synchronized {
+          if channel eq ch then
+            channel = null
+        }
+        Thread.currentThread().interrupt()
+        throw java.io.InterruptedIOException(s"Interrupted reading spool ${dir}")
+      case _: ClosedChannelException if deleted =>
+        throw IllegalArgumentException(s"Reading deleted spool ${dir}")
+      // Closed by another reader's interrupt
+      case _: ClosedChannelException =>
+        synchronized {
+          if channel eq ch then
+            channel = null
+        }
+        return readAt(loc)
+    ExchangePage.read(buf.array())
+
+  end readAt
+
+  private def readLocked(loc: SpoolLocation): ExchangePage =
     val bytes = new Array[Byte](loc.length)
     synchronized {
       require(!deleted, s"Reading deleted spool ${dir}")
@@ -72,7 +127,7 @@ final class LocalExchangeSpool(val dir: File) extends ExchangeSpool:
   def delete(): Unit = synchronized {
     if !deleted then
       deleted = true
-      Seq(out, in).foreach { c =>
+      Seq(out, in, channel).foreach { c =>
         if c != null then
           try
             c.close()
@@ -87,8 +142,13 @@ end LocalExchangeSpool
 
 object LocalExchangeSpool:
   /** The spool of `attempt` of `task` in `<root>/<query>/<stage>/<task>/<attempt>` */
-  def apply(root: String, task: ProducerTask, attempt: Int): LocalExchangeSpool =
-    new LocalExchangeSpool(File(root, ExchangePaths.attemptPath(task, attempt)))
+  def apply(
+      root: String,
+      task: ProducerTask,
+      attempt: Int,
+      concurrentReads: Boolean = true
+  ): LocalExchangeSpool =
+    new LocalExchangeSpool(File(root, ExchangePaths.attemptPath(task, attempt)), concurrentReads)
 
   /** The index of the attempt whose spool is in `dir`, if it was written */
   def readIndex(dir: File): Option[SpoolIndex] =

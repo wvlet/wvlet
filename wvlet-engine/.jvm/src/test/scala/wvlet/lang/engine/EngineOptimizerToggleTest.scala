@@ -587,6 +587,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only a distributed query's coordinator reads it, not the local plan",
     Optimization.DistributedSharedTaskSources ->
       "Only a distributed query's workers read it, not the local plan",
+    // LocalExchangeSpoolTest reads pages back with it on and off, and from many threads
+    Optimization.DistributedConcurrentSpoolReads ->
+      "Only a distributed query's workers read it, not the local plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",

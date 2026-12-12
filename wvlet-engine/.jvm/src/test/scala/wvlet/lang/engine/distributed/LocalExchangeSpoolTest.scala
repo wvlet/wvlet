@@ -77,6 +77,49 @@ class LocalExchangeSpoolTest extends UniTest:
     }
   }
 
+  test("should read spilled pages from many threads at once, with concurrent reads on and off") {
+    Seq(true, false).foreach { concurrent =>
+      withRoot { root =>
+        val spool = LocalExchangeSpool(root.getPath, task, 0, concurrent)
+        val buf   = ExchangeBuffer(task, 4, ExchangeDurability.Local, spool, Long.MaxValue, 0L)
+        buf.setReaders(0, Set("c"))
+        val sink = ExchangeSink(schema, ExchangePartitioning.Hash(IndexedSeq(0), 4), buf, 7)
+        (0 until 50).foreach(i => sink.add(batch((i * 100L) until (i * 100L + 100))))
+        sink.finish()
+        buf.commit(0, MemoryCommitMarkers()) shouldBe CommitRecord.Committed(0)
+        val locations = LocalExchangeSpool.readIndex(spool.dir).get.entries.map(_.location)
+        locations.size shouldBe (0 until 4).map(buf.pages(_)).sum.toInt
+        val expected = locations.map(l => spool.read(l).bytes.toSeq)
+        val pool     = java.util.concurrent.Executors.newFixedThreadPool(8)
+        try
+          val reads = (0 until 8).map { t =>
+            pool.submit { () =>
+              locations
+                .indices
+                .reverse
+                .map(i => (i + t * 13) % locations.size)
+                .forall(i => spool.read(locations(i)).bytes.toSeq == expected(i))
+            }
+          }
+          reads.map(_.get()).forall(identity) shouldBe true
+        finally
+          pool.shutdown()
+        if concurrent then
+          // An interrupted read closes the shared channel; the next read opens it again
+          Thread.currentThread().interrupt()
+          intercept[java.io.InterruptedIOException] {
+            spool.read(locations.head)
+          }
+          Thread.interrupted() shouldBe true
+          spool.read(locations.head).bytes.toSeq shouldBe expected.head
+        spool.delete()
+        intercept[IllegalArgumentException] {
+          spool.read(locations.head)
+        }
+      }
+    }
+  }
+
   private def pagesOf(r: FetchResult): FetchResult.Pages =
     r match
       case p: FetchResult.Pages =>

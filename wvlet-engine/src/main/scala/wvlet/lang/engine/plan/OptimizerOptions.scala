@@ -1850,6 +1850,12 @@ enum Optimization(val name: String):
     */
   case DistributedWorkerSizedBroadcast extends Optimization("distributed_worker_sized_broadcast")
 
+  /**
+    * A worker reads spilled exchange pages from its local spool at their offsets of one shared file
+    * channel, so many consumers' fetches read at once, instead of taking turns on one file
+    */
+  case DistributedConcurrentSpoolReads extends Optimization("distributed_concurrent_spool_reads")
+
 end Optimization
 
 object Optimization:
