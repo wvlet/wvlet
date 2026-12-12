@@ -33,7 +33,7 @@ class DocExamplesTest extends UniTest:
       test(s"should run ${e.file}:${e.line}") {
         val out = engine.run(e.code, rowLimit = DocsRunner.rowLimit)
         DocsRunner.errorOf(out) shouldBe None
-        out.result.isDefined shouldBe true
+        out.result.exists(_.columns.nonEmpty) shouldBe true
       }
     }
 

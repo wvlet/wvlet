@@ -9,7 +9,7 @@ type Props = WrapperProps<typeof CodeBlockType>;
 
 /** What wvlet-runner.js's runWvlet returns: a result table or an error */
 type RunResult = {
-  columns?: {name: string; typeName: string}[];
+  columns?: {name: string; typeName: string; numeric: boolean}[];
   rows?: (string | null)[][];
   totalRows?: number;
   error?: string;
@@ -64,7 +64,11 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
       setState('running');
       // Let the button repaint before the engine takes the main thread
       await new Promise((resolve) => setTimeout(resolve, 20));
-      setResult(r.runWvlet(query));
+      try {
+        setResult(r.runWvlet(query));
+      } catch (e) {
+        setResult({error: String(e)});
+      }
     } catch (e) {
       console.error('Failed to load the Wvlet engine', e);
       setLoadError(true);
@@ -138,7 +142,7 @@ function ResultView({result}: {result: RunResult}): ReactNode {
                   {row.map((v, j) => (
                     <td
                       key={j}
-                      className={isNumeric(columns[j]?.typeName) ? styles.numeric : undefined}
+                      className={columns[j]?.numeric ? styles.numeric : undefined}
                       title={v !== null && v.length > 40 ? v : undefined}>
                       {v === null ? <span className={styles.null}>null</span> : v}
                     </td>
@@ -155,11 +159,6 @@ function ResultView({result}: {result: RunResult}): ReactNode {
       </div>
     </div>
   );
-}
-
-function isNumeric(typeName: string | undefined): boolean {
-  const t = (typeName ?? '').toLowerCase();
-  return ['int', 'long', 'double', 'float', 'bigint', 'integer'].includes(t) || t.startsWith('decimal');
 }
 
 /**

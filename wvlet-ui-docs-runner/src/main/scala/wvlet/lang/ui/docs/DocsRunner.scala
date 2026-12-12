@@ -40,11 +40,12 @@ object DocsRunner:
     .orElse {
       out
         .checks
-        .collectFirst {
-          case t: Check.Test if t.isFailure =>
+        .find(_.isFailure)
+        .map {
+          case t: Check.Test =>
             s"Test failed at line ${t.line}: ${t.source}\n${t.message}"
-          case Check.Debug(line, source, Left(e)) =>
-            s"debug at line ${line} failed: ${e}"
+          case d: Check.Debug =>
+            s"debug at line ${d.line} failed: ${d.result.left.getOrElse("")}"
         }
     }
     .orElse {
@@ -54,8 +55,8 @@ object DocsRunner:
     }
 
   /** Run the last statement of `query` and return the result for the site to render */
-  def run(query: String, engine: PlaygroundEngine): js.Object =
-    val out = engine.run(query, rowLimit = rowLimit)
+  def run(query: String, target: PlaygroundEngine): js.Object =
+    val out = target.run(query, rowLimit = rowLimit)
     errorOf(out) match
       case Some(e) =>
         js.Dynamic.literal(error = e, elapsedMillis = out.elapsedMillis)
@@ -65,7 +66,9 @@ object DocsRunner:
           .literal(
             columns =
               t.columns
-                .map(c => js.Dynamic.literal(name = c.name, typeName = c.typeName))
+                .map(c =>
+                  js.Dynamic.literal(name = c.name, typeName = c.typeName, numeric = c.isNumeric)
+                )
                 .toJSArray,
             rows = t.rows.map(_.map(_.orNull).toJSArray).toJSArray,
             totalRows = t.totalRows,

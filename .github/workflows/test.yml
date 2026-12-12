@@ -20,6 +20,7 @@ jobs:
       pull-requests: read
     outputs:
       src: ${{ steps.filter.outputs.src }}
+      docs: ${{ steps.filter.outputs.docs }}
       lstore: ${{ steps.filter.outputs.lstore }}
       highlighters: ${{ steps.filter.outputs.highlighters }}
     steps:
@@ -50,7 +51,8 @@ jobs:
               # The bundled AI-agent skill is compiled and run by SkillSnippetTest
               - 'plugins/**'
               - 'website/docs/for-ai-agents.md'
-              # DocExamplesTest runs every ```wvlet run block of the docs on the browser engine
+            # DocExamplesTest runs every ```wvlet run block of the docs on the browser engine
+            docs:
               - 'website/docs/**'
             lstore:
               - '.github/workflows/test.yml'
@@ -118,6 +120,31 @@ jobs:
           check_name: Test Report Scala 3.x
           annotate_only: true
           detailed_summary: true
+  test_doc_examples:
+    # Scala.js runs DocExamplesTest with the other tests when the source changes
+    name: Docs examples
+    needs: changes
+    if: ${{ needs.changes.outputs.docs == 'true' && needs.changes.outputs.src != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+      - uses: ./.github/actions/sbt-cache
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          check-latest: true
+          cache: pnpm
+          cache-dependency-path: ./pnpm-lock.yaml
+      # The linked Scala.js code imports koffi
+      - name: Install pnpm dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run the docs' runnable examples
+        run: JVM_OPTS=-Xmx4g ./sbt "docsRunner/testOnly *DocExamplesTest"
   test_js:
     name: Scala.js
     needs: changes
@@ -337,6 +364,7 @@ jobs:
       - code_format
       - test_scala_3
       - test_js
+      - test_doc_examples
       - test_playground
       - test_native
       - test_lstore_s3
