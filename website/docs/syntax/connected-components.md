@@ -20,23 +20,6 @@ from links
 order by component, node
 ```
 
-```
-┌────────────┬────────────┐
-│    node    │ component  │
-│   string   │   string   │
-├────────────┼────────────┤
-│ ann@mail   │ ann@mail   │
-│ ann@work   │ ann@mail   │
-│ device-1   │ ann@mail   │
-│ phone-7    │ ann@mail   │
-│ bob@mail   │ bob@mail   │
-│ device-2   │ bob@mail   │
-│ carol@mail │ carol@mail │
-├────────────┴────────────┤
-│ 7 rows                  │
-└─────────────────────────┘
-```
-
 ## What it returns
 
 - One row per id (`node`), with `component`: the smallest id of its component, by the sort order of the column type (string order for strings). The same edges give the same component ids on every run and engine.
