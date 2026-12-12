@@ -6,6 +6,7 @@ Use Wvlet from your own code. Some bindings run queries in your process on the [
 | Language | Run queries in-process | Compile to SQL |
 | --- | --- | --- |
 | [Java / Scala](jvm.md) | ✅ | ✅ |
+| [JDBC](jdbc.md): DBeaver, DataGrip, Spark, Java apps | ✅ preview | |
 | [Python](python.md) | ✅ preview | ✅ |
 | [C / C++ / Rust](c.md) (and other languages with a C FFI) | ✅ preview | ✅ |
 | [TypeScript / JavaScript](typescript.md) | planned | ✅ |
@@ -58,6 +59,10 @@ console.log(sql);  // SELECT name, age FROM users WHERE age > 18
 ```
 
 It is pure JavaScript, compiled with Scala.js, so it needs no native library and works in Node.js and browsers.
+
+### [JDBC (embedded engine)](jdbc.md)
+
+Query files from DBeaver, DataGrip, Spark, or any JDBC application, with the engine running in-process: `jdbc:wvlet:/path/to/data`. SQL and Wvlet both work.
 
 ### [Java / Scala (embedded engine)](jvm.md)
 

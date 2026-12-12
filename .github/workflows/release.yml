@@ -66,6 +66,13 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" \
           "wvlet-cli/target/wvlet-cli-${VERSION}.tar.gz" \
           --clobber --repo="$GITHUB_REPOSITORY"
+      - name: Upload wvlet-jdbc-(version)-all.jar to GitHub release
+        # The JDBC driver as one jar, for tools that take a single driver jar (DBeaver, DataGrip)
+        run: |
+          ./sbt jdbc/allInOneJar
+          gh release upload "$GITHUB_REF_NAME" \
+          target/out/jvm/scala-*/wvlet-jdbc/wvlet-jdbc-${VERSION}-all.jar \
+          --clobber --repo="$GITHUB_REPOSITORY"
   platform_packages:
     # wvlet-cli-(version)-(os)-(arch).tar.gz: the CLI plus a jlink'd Java runtime, so that
     # Homebrew needs no openjdk formula. Each runtime is linked and smoke-tested on its own

@@ -96,6 +96,7 @@ const sidebars: SidebarsConfig = {
           items: [
             'engines/wvlet-engine-embedding',
             'bindings/jvm',
+            'bindings/jdbc',
             'bindings/c',
             'bindings/python',
             'bindings/typescript',

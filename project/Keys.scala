@@ -25,3 +25,8 @@ object WvletBuildKeys:
   lazy val packUiAssets = taskKey[Unit](
     "Install pnpm deps, link uiMain via fullLinkJS, and run Vite build-ui"
   )
+
+  @transient
+  lazy val allInOneJar = taskKey[File](
+    "One jar holding the project and its runtime dependencies, for tools that take one driver jar"
+  )
