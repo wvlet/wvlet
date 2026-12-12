@@ -23,6 +23,7 @@ import wvlet.uni.test.UniTest
 
 import java.io.File
 import java.nio.file.Files
+import scala.util.control.NonFatal
 
 /**
   * TPC-H on worker processes on several hosts against the local engine: each query's rows must
@@ -58,7 +59,13 @@ import java.nio.file.Files
   *     `target/distributed-bench/<query>.plan`
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker
   *     (default a slot per 2 of this host's engine threads, as a worker process takes), tasks per
-  *     stage, buckets, timed runs (default 2), and query names (default all)
+  *     stage, buckets, timed runs (default 2; 0 times one cold run), and query names (default all)
+  *   - `WVLET_DIST_BENCH_LOCAL`: `false` to skip the local engine runs; the `digest` column (of the
+  *     sorted result rows) then compares results with another configuration's TSV
+  *
+  * A query that fails on either engine gets its error in the `matched` column, and the next query
+  * runs. Each query's line is also appended to `target/distributed-bench/progress.tsv` as soon as
+  * it finishes.
   */
 class DistributedTPCHBench extends UniTest:
   private def env(name: String): Option[String] = sys.env.get(s"WVLET_DIST_BENCH_${name}")
@@ -187,7 +194,10 @@ class DistributedTPCHBench extends UniTest:
               EngineTPCHBench.benchUnit(u, "spec/tpch", env("SF").map(_.toDouble).getOrElse(1.0))
           )
         val lines = Seq.newBuilder[String]
-        lines += "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched\tbucket_joins"
+        outDir.mkdirs()
+        val progress = File(outDir, "progress.tsv").toPath
+        Files.deleteIfExists(progress)
+        lines += "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched\tbucket_joins\tdigest"
         val stageLines = Seq.newBuilder[String]
         stageLines +=
           "query\tstage\ttasks\tmax_ms\tmedian_ms\tratio\tmax_in_mb\tmedian_in_mb\tidle_slots\tlabel"
@@ -201,33 +211,73 @@ class DistributedTPCHBench extends UniTest:
             .getOrElse(
               fail(s"No query in ${name}: ${summon[Context].compilationUnit.executionPlan}")
             )
-          val sql                                       = GenSQL.expand(query, summon[Context])
-          def time(e: WvletEngine): (Long, Seq[String]) =
-            var rows = Seq.empty[String]
-            val ms   = (0 to runs).map { _ =>
-              val start = System.nanoTime()
-              rows = e.execute(sql).toExternalRows().map(_.mkString("|")).sorted
-              (System.nanoTime() - start) / 1_000_000
-            }
-            (ms.drop(1).min, rows)
+          val sql = GenSQL.expand(query, summon[Context])
+          def time(e: WvletEngine): Either[String, (Long, Seq[String])] =
+            try
+              var rows = Seq.empty[String]
+              val ms   = (0 to runs).map { _ =>
+                val start = System.nanoTime()
+                rows = e.execute(sql).toExternalRows().map(_.mkString("|")).sorted
+                (System.nanoTime() - start) / 1_000_000
+              }
+              Right((ms.drop(1).minOption.getOrElse(ms.head), rows))
+            catch
+              case NonFatal(err) =>
+                Left(
+                  s"${err.getClass.getSimpleName}: ${err.getMessage}"
+                    .replaceAll("\\s+", " ")
+                    .take(200)
+                )
           if env("EXPLAIN").contains("true") then
             outDir.mkdirs()
             Files.writeString(
               File(outDir, s"${name}.plan").toPath,
               cluster.prepare(dist.runtimePlan(query)).explain
             )
-          val (lt, lr) = time(local)
-          val before   = cluster.stats.bucketJoins.get()
-          val (dt, dr) = time(dist)
+          val l =
+            if env("LOCAL").contains("false") then
+              None
+            else
+              Some(time(local))
+          val before = cluster.stats.bucketJoins.get()
+          val d      = time(dist)
           // Per run: every run plans the query again
           val bucketJoins = (cluster.stats.bucketJoins.get() - before) / (runs + 1)
-          val ratio       = dt.toDouble / lt
-          val line = f"${name}\t${lt}\t${dt}\t${ratio}%.2f\t${lr.size}\t${lr == dr}\t${bucketJoins}"
+          def digest(rows: Seq[String]): String =
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            rows.foreach(r => md.update((r + "\n").getBytes("UTF-8")))
+            md.digest().take(8).map(b => f"${b & 0xff}%02x").mkString
+          val lt      = l.flatMap(_.toOption).map(_._1)
+          val dt      = d.toOption.map(_._1)
+          val ratio   = lt.zip(dt).map((a, b) => f"${b.toDouble / a}%.2f").getOrElse("")
+          val rows    = d.toOption.orElse(l.flatMap(_.toOption)).map(_._2)
+          val matched =
+            (l, d) match
+              case (Some(Left(err)), _) =>
+                s"local error: ${err}"
+              case (_, Left(err)) =>
+                s"error: ${err}"
+              case (Some(Right((_, lr))), Right((_, dr))) =>
+                (lr == dr).toString
+              case _ =>
+                ""
+          val line =
+            s"${name}\t${lt.getOrElse(-1L)}\t${dt.getOrElse(-1L)}\t${ratio}\t${rows
+                .map(_.size)
+                .getOrElse(-1)}\t${matched}\t${bucketJoins}\t${rows.map(digest).getOrElse("")}"
           info(line)
           lines += line
+          Files.writeString(
+            progress,
+            line + "\n",
+            java.nio.file.StandardOpenOption.CREATE,
+            java.nio.file.StandardOpenOption.APPEND
+          )
+          // A failed run may leave the previous query's timings
           cluster
             .coordinator
             .lastQueryTimings
+            .filter(_ => d.isRight)
             .foreach { t =>
               t.skew
                 .foreach { s =>
