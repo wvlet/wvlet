@@ -5,6 +5,7 @@ epoch,event_source,profile_id,event_ids
 1,email,c:c007,e007
 1,orders,c:c002,e002
 1,web,c:c001,e001 e101
+1,web,c:c002,e008
 1,web,c:c004,e004
 1,web,c:c005,e005
 1,web,d:a-e5c3,e112
@@ -15,6 +16,7 @@ epoch,event_source,profile_id,event_ids
 2,orders,c:c001,e104
 2,orders,c:c002,e002
 2,web,c:c001,e001 e101 e104
+2,web,c:c002,e008
 2,web,c:c004,e004 e105
 2,web,c:c005,e005
 2,web,d:a-e5c3,e112
@@ -25,6 +27,7 @@ epoch,event_source,profile_id,event_ids
 3,orders,c:c001,e104
 3,orders,c:c002,e002
 3,web,c:c001,e001 e101 e104
+3,web,c:c002,e008
 3,web,c:c004,e004 e105
 3,web,c:c005,e005
 3,web,d:a-e5c3,e112
@@ -36,6 +39,7 @@ epoch,event_source,profile_id,event_ids
 4,orders,c:c002,e002
 4,orders,c:c003,e107
 4,web,c:c001,e001 e101 e104
+4,web,c:c002,e008
 4,web,c:c004,e004 e105
 4,web,c:c005,e005 e108 e112 e113
 5,app,c:c002,e002 e102 e106
@@ -48,6 +52,7 @@ epoch,event_source,profile_id,event_ids
 5,orders,c:c003,e107
 5,orders,c:c005,e109
 5,web,c:c001,e001 e101 e104
+5,web,c:c002,e008
 5,web,c:c004,e004 e105
 5,web,c:c005,e005 e108 e109 e112 e113
 6,app,c:c002,e002 e102 e106
@@ -59,5 +64,6 @@ epoch,event_source,profile_id,event_ids
 6,orders,c:c002,e002
 6,orders,c:c005,e109
 6,web,c:c001,e001 e101 e104
+6,web,c:c002,e008
 6,web,c:c004,e004 e105 e110
 6,web,c:c005,e005 e108 e109 e112 e113

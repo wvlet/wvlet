@@ -1,0 +1,12 @@
+-- The catalog versions, times as UTC epoch seconds
+from raw_products
+select
+  product_id.to_string as product_id,
+  category.to_string as category,
+  brand.to_string as brand,
+  price_tier.to_string as price_tier,
+  list_price.to_string.to_long as list_price,
+  currency.to_string as currency,
+  updated_at.to_string.to_timestamp.to_unixtime as updated_sec,
+  received_at.to_string.to_timestamp.to_unixtime as arrival_sec
+save to products

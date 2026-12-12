@@ -397,8 +397,11 @@ object CdpStrategy:
 
   private val finalize = call("cdp_attributes_finalize")
 
-  /** Every order line's status recomputed from all sealed lines and updates */
-  private val orderLinesFull = call("cdp_order_lines_full")
+  /**
+    * The reference data recomputed from all sealed rows: the product catalog's current versions and
+    * every order line's status
+    */
+  private val referenceFull = Seq(call("cdp_product_catalog_full"), call("cdp_order_lines_full"))
 
   /** Computed attributes recomputed for every profile */
   private val attributesFull = Seq(
@@ -418,13 +421,9 @@ object CdpStrategy:
     profiles = profilesFull,
     attributes = attributesFull,
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
-    audiences = Seq(
-      orderLinesFull,
-      call("cdp_audience_scope_full"),
-      evaluate,
-      levels,
-      call("cdp_audiences_full", "epoch")
-    ),
+    audiences =
+      referenceFull ++
+        Seq(call("cdp_audience_scope_full"), evaluate, levels, call("cdp_audiences_full", "epoch")),
     lazyStats = false
   )
 
@@ -440,7 +439,7 @@ object CdpStrategy:
     description = "incremental events, identity, profiles, and attributes, window by scan",
     initFlows =
       unify("fixpoint_passes") ++ profilesFull ++ attributesFull ++
-        Seq(call("cdp_attribute_state_init"), orderLinesFull),
+        (call("cdp_attribute_state_init") +: referenceFull),
     events = Seq(call("cdp_events_incremental", eventParams*)),
     identity =
       Seq(
@@ -461,6 +460,7 @@ object CdpStrategy:
     ),
     window = Seq(call("cdp_window_scan", "cutoff", "window_sec")),
     audiences = Seq(
+      call("cdp_product_catalog_incremental", eventParams*),
       call("cdp_order_lines_incremental", eventParams*),
       call("cdp_audience_scope_incremental", eventParams*),
       evaluate,
@@ -505,7 +505,7 @@ object CdpStrategy:
         "full audience build, a query per segment, and journey tick over definitions",
     identity = unify("merge_iterations", Some("merge_iterations_incremental")),
     converges = false,
-    audiences = Seq(orderLinesFull, segments, call("cdp_audiences_full", "epoch")),
+    audiences = referenceFull ++ Seq(segments, call("cdp_audiences_full", "epoch")),
     journeyTick = true,
     statsLoop = true
   )
@@ -1663,7 +1663,14 @@ object CdpBenchArm:
       ),
     "attributes" -> Seq("profile_attributes_computed"),
     "window"     -> Seq("cart_window"),
-    "audiences" -> Seq("order_line_state", "cart_customers", "audience_members", "audience_changes")
+    "audiences"  ->
+      Seq(
+        "product_catalog",
+        "order_line_state",
+        "cart_customers",
+        "audience_members",
+        "audience_changes"
+      )
   )
 
   /** The output tables of each journey-step application */

@@ -1,0 +1,44 @@
+-- The current version of each product among the rows received by the cutoff: the latest by its
+-- update time; of rows with the same time, the greatest by category, brand, price tier, list price,
+-- currency, then arrival
+with received as {
+  from products
+  where arrival_sec <= run_cutoff
+}
+with latest as {
+  from received
+  group by product_id
+  select product_id, max(updated_sec) as updated_sec
+}
+with tied as {
+  from received as r
+  join latest as t on t.product_id = r.product_id and t.updated_sec = r.updated_sec
+  select r.*
+}
+from tied as r
+where not exists {
+  from tied as o
+  where
+    o.product_id = r.product_id
+    and (
+      o.category > r.category
+      or (o.category = r.category and o.brand > r.brand)
+      or (o.category = r.category and o.brand = r.brand and o.price_tier > r.price_tier)
+      or (
+        o.category = r.category and o.brand = r.brand and o.price_tier = r.price_tier
+        and o.list_price > r.list_price
+      )
+      or (
+        o.category = r.category and o.brand = r.brand and o.price_tier = r.price_tier
+        and o.list_price = r.list_price and o.currency > r.currency
+      )
+      or (
+        o.category = r.category and o.brand = r.brand and o.price_tier = r.price_tier
+        and o.list_price = r.list_price and o.currency = r.currency
+        and o.arrival_sec > r.arrival_sec
+      )
+    )
+}
+select r.product_id, r.category, r.brand, r.price_tier, r.list_price, r.currency, r.updated_sec,
+  r.arrival_sec
+save to product_catalog
