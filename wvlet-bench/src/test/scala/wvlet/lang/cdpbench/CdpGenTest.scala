@@ -73,9 +73,86 @@ class CdpGenTest extends UniTest:
     val partEvents = part.snapshot.map(_.eventId).toSet ++ part.stream.map(_.eventId)
     whole.snapshot.filter(e => partEvents.contains(e.eventId)) shouldBe part.snapshot
     whole.stream.filter(e => partEvents.contains(e.eventId)) shouldBe part.stream
+    whole.orderLines.filter(l => partEvents.contains(l.orderId)) shouldBe part.orderLines
+    whole.orderUpdates.filter(u => partEvents.contains(u.orderId)) shouldBe part.orderUpdates
+    // The catalog and campaigns don't depend on the people
+    CdpGen(p).reference.catalog shouldBe CdpGen(ciParams).reference.catalog
+    CdpGen(p).reference.campaigns shouldBe CdpGen(ciParams).reference.campaigns
     // Another seed gives other rows
     CdpDataset.lines(CdpGen(p.withSeed(2)).generate(0, 300)).toSeq shouldNotBe
       CdpDataset.lines(whole).toSeq
+  }
+
+  test("add reference data without moving the values of the other tables") {
+    val gen  = CdpGen(ciParams)
+    val rows = gen.generate(0, ciParams.people)
+    // The tables as they were before reference data: events without their campaign
+    def f(v: Any): String =
+      v match
+        case null | None =>
+          ""
+        case Some(x) =>
+          x.toString
+        case other =>
+          other.toString
+    def line(t: String, values: Iterator[Any]): String = values.map(f).mkString(s"${t}|", "|", "")
+    val before                                         =
+      rows.customers.map(c => line("customers", c.productIterator)) ++
+        rows.updates.map(u => line("attribute_updates", u.productIterator)) ++
+        rows.deletions.map(d => line("deletion_requests", d.productIterator)) ++
+        rows.snapshot.map(e => line("snapshot_events", e.productIterator.take(11))) ++
+        rows.stream.map(e => line("stream_events", e.productIterator.take(11))) ++
+        rows.identities.map(i => line("identities", i.productIterator))
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    before.foreach(l => md.update(s"${l}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+    CdpDataset.checksum(Seq(md.digest())) shouldBe CdpGenTest.ciChecksumBeforeReference
+
+    // Message events name one of their week's campaigns, and only they do
+    val events    = rows.snapshot ++ rows.stream
+    val campaigns = gen.reference.campaigns.map(_.campaignId).toSet
+    events.foreach { e =>
+      (e.campaignId != null) shouldBe (e.source == "email" || e.source == "push")
+      if e.campaignId != null then
+        campaigns.contains(e.campaignId) shouldBe true
+    }
+    // Every order line belongs to a purchase, its first line to the purchase's product
+    val purchases = events.filter(_.eventType == "purchase").map(e => e.eventId -> e).toMap
+    rows
+      .orderLines
+      .foreach { l =>
+        purchases.contains(l.orderId) shouldBe true
+        (l.receivedSec > purchases(l.orderId).eventSec - 3600) shouldBe true
+        if l.lineNo == 1 then
+          l.productId shouldBe purchases(l.orderId).productId
+      }
+    purchases.keySet shouldBe rows.orderLines.map(_.orderId).toSet
+    rows.orderUpdates.foreach(u => purchases.contains(u.orderId) shouldBe true)
+    // At the calibration scale, returns of history orders arrive during the horizon
+    val origin            = ciParams.originSec
+    val calibrationOrders = (calibration.snapshot ++ calibration.stream)
+      .filter(_.eventType == "purchase")
+      .map(e => e.eventId -> e.eventSec)
+      .toMap
+    calibration
+      .orderUpdates
+      .exists(u =>
+        u.status == "returned" && u.receivedSec > origin && calibrationOrders(u.orderId) < origin
+      ) shouldBe true
+    calibration.orderUpdates.exists(_.status == "cancelled") shouldBe true
+    val first = gen.reference.catalog.groupBy(_.productId).map((id, vs) => id -> vs.head.category)
+    val recategorized =
+      gen
+        .reference
+        .catalog
+        .filter(v => v.receivedSec > origin && v.category != first(v.productId))
+        .map(_.productId)
+        .toSet
+    // The incremental case needs a recategorization during the run of a product its people touched
+    val touched =
+      events.filter(_.productId != null).map(_.productId).toSet ++ rows.orderLines.map(_.productId)
+    (recategorized & touched).nonEmpty shouldBe true
+    gen.reference.catalog.map(_.productId).toSet.size shouldBe CdpGen.Products
+    gen.reference.campaigns.exists(c => c.receivedSec > origin) shouldBe true
   }
 
   test("hit every calibration target at the calibration scale") {
@@ -250,7 +327,7 @@ class CdpGenTest extends UniTest:
     Files.exists(ds.resolve("manifest.json")) shouldBe true
     CdpDataset.readManifest(ds).flatMap(CdpDataset.field(_, "fixture_id")) shouldBe
       Some(ciParams.fixtureId)
-    for t <- CdpDataset.tables do
+    for t <- CdpDataset.allTables do
       Files.isDirectory(ds.resolve(t)) shouldBe true
     m.rows shouldBe CdpGenTest.ciRows
     m.checksum shouldBe CdpGenTest.ciChecksum
@@ -464,9 +541,17 @@ object CdpGenTest:
     "deletion_requests" -> 6L,
     "snapshot_events"   -> 840L,
     "stream_events"     -> 1951L,
-    "truth/identities"  -> 389L
+    "order_lines"       -> 19L,
+    "order_updates"     -> 0L,
+    "truth/identities"  -> 389L,
+    "products"          -> 36500L,
+    "campaigns"         -> 78L
   )
 
-  val ciChecksum: String = "a5369cd74a16da10a822feb5eddfbadefaaae1b1c7294ceceb3c1a3e8a61a06c"
+  val ciChecksum: String = "9e49c75806a81e87f5aa39707a1d81cb7b9f642f6df5d898b1a58baebde74690"
+
+  /** The checksum of the CI dataset's tables before reference data; their values haven't moved */
+  val ciChecksumBeforeReference: String =
+    "a5369cd74a16da10a822feb5eddfbadefaaae1b1c7294ceceb3c1a3e8a61a06c"
 
 end CdpGenTest

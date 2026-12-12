@@ -46,7 +46,9 @@ case class CdpEvent(
     amount: Option[Double],
     currency: String,
     eventSec: Long,
-    receivedSec: Long
+    receivedSec: Long,
+    // The campaign of an email or push event; null for other events
+    campaignId: String = null
 )
 
 /** Hidden ground truth: the person behind an identity key, as a row of `truth/identities` */
@@ -76,6 +78,8 @@ case class CdpRows(
     snapshot: IndexedSeq[CdpEvent],
     stream: IndexedSeq[CdpEvent],
     identities: IndexedSeq[CdpIdentity],
+    orderLines: IndexedSeq[CdpOrderLine],
+    orderUpdates: IndexedSeq[CdpOrderUpdate],
     stats: CdpGenStats
 )
 
@@ -224,6 +228,9 @@ class CdpGen(val params: CdpGenParams):
       }
       .sortBy(_._1)
 
+  /** The catalog, campaigns, and order rows */
+  val reference: CdpGenReference = CdpGenReference(params, campaignStart)
+
   private def release(t: Long, r: CdpRandom): Long =
     outages.find((s, e) => t >= s && t < e) match
       case Some((_, e)) =>
@@ -254,6 +261,8 @@ class CdpGen(val params: CdpGenParams):
       out.snapshot.toIndexedSeq,
       out.stream.toIndexedSeq,
       out.identities.toIndexedSeq,
+      out.orderLines.toIndexedSeq,
+      out.orderUpdates.toIndexedSeq,
       stats
     )
 
@@ -263,12 +272,14 @@ class CdpGen(val params: CdpGenParams):
     generate(from, until)
 
   private class Out:
-    val customers  = ArrayBuffer.empty[CdpCustomer]
-    val updates    = ArrayBuffer.empty[CdpAttributeUpdate]
-    val deletions  = ArrayBuffer.empty[CdpDeletionRequest]
-    val snapshot   = ArrayBuffer.empty[CdpEvent]
-    val stream     = ArrayBuffer.empty[CdpEvent]
-    val identities = ArrayBuffer.empty[CdpIdentity]
+    val customers    = ArrayBuffer.empty[CdpCustomer]
+    val updates      = ArrayBuffer.empty[CdpAttributeUpdate]
+    val deletions    = ArrayBuffer.empty[CdpDeletionRequest]
+    val snapshot     = ArrayBuffer.empty[CdpEvent]
+    val stream       = ArrayBuffer.empty[CdpEvent]
+    val identities   = ArrayBuffer.empty[CdpIdentity]
+    val orderLines   = ArrayBuffer.empty[CdpOrderLine]
+    val orderUpdates = ArrayBuffer.empty[CdpOrderUpdate]
 
   private case class Device(anonymousId: String, source: String, loginSec: Long):
     def mobile: Boolean = source != "web"
@@ -288,7 +299,8 @@ class CdpGen(val params: CdpGenParams):
       batchedAt: Long,
       // The device clock's offset: the recorded event time is eventSec + skewSec, capped at the
       // first delivery
-      skewSec: Long = 0
+      skewSec: Long = 0,
+      campaignId: String = null
   )
 
   /** A person before any activity: the first draws of the person's stream */
@@ -525,11 +537,14 @@ class CdpGen(val params: CdpGenParams):
         else
           null
       )
-    val gen              = Array.fill(nDevices)(0)
-    val skews            = devices.indices.map(d => deviceSkew(p, d, devices(d)))
-    lazy val sharedSkew  = deviceSkew(p - 1, 0, sharedDevice)
-    val churned          = ArrayBuffer.empty[String]
-    val raws             = ArrayBuffer.empty[Raw]
+    val gen             = Array.fill(nDevices)(0)
+    val skews           = devices.indices.map(d => deviceSkew(p, d, devices(d)))
+    lazy val sharedSkew = deviceSkew(p - 1, 0, sharedDevice)
+    val churned         = ArrayBuffer.empty[String]
+    val raws            = ArrayBuffer.empty[Raw]
+    val orders          = ArrayBuffer.empty[CdpOrder]
+    // Each send's campaign draws from its own stream, so it moves no other value
+    val cr               = CdpRandom.forKey(params.seed, 12, p)
     var seq              = 0
     def nextId(): String =
       seq += 1
@@ -621,6 +636,7 @@ class CdpGen(val params: CdpGenParams):
             stage = 2
             if r.bernoulli(PPurchaseGivenCheckout) then
               add("purchase", products.head, Some(orderValue(r, market)), cust)
+              orders += CdpOrder(events.last.eventId, events.last.eventSec, products)
               stage = 3
         if shared && cust != null && x.bernoulli(LogoutRate) then
           add("logout", null, None, cust)
@@ -642,8 +658,13 @@ class CdpGen(val params: CdpGenParams):
       var c       = campaignStart(EmailCampaignDow, EmailCampaignHour)
       while c < horizonEnd do
         if optedIn && c >= signup && r.bernoulli(CampaignReach) then
-          val msg                                 = s"m${pkey}-${c / 86400}"
-          val sent                                = c + r.nextLong(1800)
+          val msg      = s"m${pkey}-${c / 86400}"
+          val sent     = c + r.nextLong(1800)
+          val campaign = reference.campaignId(
+            "email",
+            c,
+            cr.nextInt(CdpGenReference.EmailCampaignsPerWeek)
+          )
           def m(eventType: String, at: Long): Raw = Raw(
             nextId(),
             null,
@@ -655,7 +676,8 @@ class CdpGen(val params: CdpGenParams):
             None,
             null,
             at,
-            -1
+            -1,
+            campaignId = campaign
           )
           raws += m("email_send", sent)
           val opened  = r.bernoulli(EmailOpenRate)
@@ -686,8 +708,13 @@ class CdpGen(val params: CdpGenParams):
       while c < horizonEnd do
         // Only a device that has logged in receives pushes for the customer
         if c >= dev.loginSec && r.bernoulli(CampaignReach) then
-          val msg                                 = s"n${pkey}-${c / 86400}"
-          val sent                                = c + r.nextLong(600)
+          val msg      = s"n${pkey}-${c / 86400}"
+          val sent     = c + r.nextLong(600)
+          val campaign = reference.campaignId(
+            "push",
+            c,
+            cr.nextInt(CdpGenReference.PushCampaignsPerWeek)
+          )
           def m(eventType: String, at: Long): Raw = Raw(
             nextId(),
             dev.anonymousId,
@@ -699,7 +726,8 @@ class CdpGen(val params: CdpGenParams):
             None,
             null,
             at,
-            -1
+            -1,
+            campaignId = campaign
           )
           raws += m("push_send", sent)
           val opened = r.bernoulli(PushOpenRate)
@@ -707,11 +735,14 @@ class CdpGen(val params: CdpGenParams):
             raws += m("push_open", sent + 5 + r.exp(1200.0).toLong)
           stats.addPush(opened)
         c += 7 * 86400L
+      end while
+    end if
     if known then
       stats.addPushConsent(hasMobile, devices.head.mobile, pushOptIn)
 
     val arrived = arrive(r, raws.toIndexedSeq, out, stats)
     import arrived.*
+    reference.orderRows(p, market, orders.toSeq, out.orderLines, out.orderUpdates, stats)
     stats.addPerson(behavioural, streamEvents > 0, raws.nonEmpty, identified, known)
 
     if known then
@@ -935,7 +966,8 @@ class CdpGen(val params: CdpGenParams):
           e.amount,
           e.currency,
           recorded,
-          at
+          at,
+          e.campaignId
         )
         val overtakes = sessionLatest.get(e.sessionId).exists(ds.head < _)
         sessionLatest(e.sessionId) = math.max(

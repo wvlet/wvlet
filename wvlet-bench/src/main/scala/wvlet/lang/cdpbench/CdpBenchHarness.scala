@@ -928,6 +928,10 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  ${load("deletion_requests", "raw_deletion_requests")}
         |  ${load("snapshot_events", "raw_snapshot_events")}
         |  ${load("stream_events", "raw_stream_events")}
+        |  ${load("order_lines", "raw_order_lines")}
+        |  ${load("order_updates", "raw_order_updates")}
+        |  ${load("products", "raw_products")}
+        |  ${load("campaigns", "raw_campaigns")}
         |  from '${dataFile(s"${run.dataDir}/truth", "identities").toAbsolutePath}'
         |    save to cdp.main.raw_truth_identities
         |  from '${clockFile}' save to cdp.main.clock
@@ -1441,7 +1445,7 @@ object CdpBenchArm:
     CdpDataset.readManifest(dir).flatMap(CdpDataset.field(_, "fixture_id")) match
       case Some(id) if id == run.fixtureId =>
         CdpDataset
-          .tables
+          .allTables
           .find(t =>
             Seq(s"${t}.csv", s"${t}.parquet", t).forall(n => !Files.exists(dir.resolve(n)))
           )

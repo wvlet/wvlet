@@ -503,6 +503,10 @@ class CdpBenchTest extends UniTest:
         "deletion_requests",
         "snapshot_events",
         "stream_events",
+        "order_lines",
+        "order_updates",
+        "products",
+        "campaigns",
         "truth/identities"
       ).foreach { t =>
         // Relative paths resolve against the arm's work folder
@@ -532,6 +536,10 @@ class CdpBenchTest extends UniTest:
       "attribute_updates.csv",
       "deletion_requests.csv",
       "snapshot_events.csv",
+      "order_lines.csv",
+      "order_updates.csv",
+      "products.csv",
+      "campaigns.csv",
       "truth/identities.csv"
     ).foreach { f =>
       Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
@@ -539,7 +547,7 @@ class CdpBenchTest extends UniTest:
     Files.writeString(
       dir.resolve("stream_events.csv"),
       Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
-        "e116,,c002,m-0201,email,email_unsubscribe,,,,2026-03-02 10:20:00,2026-03-02 10:21:00\n"
+        "e116,,c002,m-0201,email,email_unsubscribe,,,,2026-03-02 10:20:00,2026-03-02 10:21:00,\n"
     )
     Files.writeString(dir.resolve("manifest.json"), """{ "fixture_id": "cdp-bench-tiny-unsub" }""")
     val run = tinyRun.withDataDir(dir.toString).withFixtureId("cdp-bench-tiny-unsub")
@@ -583,6 +591,10 @@ class CdpBenchTest extends UniTest:
       "attribute_updates.csv",
       "deletion_requests.csv",
       "snapshot_events.csv",
+      "order_lines.csv",
+      "order_updates.csv",
+      "products.csv",
+      "campaigns.csv",
       "truth/identities.csv"
     ).foreach { f =>
       Files.copy(Paths.get(tinyRun.dataDir, f), dir.resolve(f))
@@ -590,8 +602,8 @@ class CdpBenchTest extends UniTest:
     Files.writeString(
       dir.resolve("stream_events.csv"),
       Files.readString(Paths.get(tinyRun.dataDir, "stream_events.csv")) +
-        "e117,a-3b7e,c002,s-0201,ios,purchase,sku-2201,18.00,USD,2026-03-02 09:50:00,2026-03-02 09:51:00\n" +
-        "e118,a-c18f,,s-0301,android,purchase,sku-3301,2500,JPY,2026-03-02 10:05:00,2026-03-02 10:06:00\n"
+        "e117,a-3b7e,c002,s-0201,ios,purchase,sku-2201,18.00,USD,2026-03-02 09:50:00,2026-03-02 09:51:00,\n" +
+        "e118,a-c18f,,s-0301,android,purchase,sku-3301,2500,JPY,2026-03-02 10:05:00,2026-03-02 10:06:00,\n"
     )
     Files.writeString(dir.resolve("manifest.json"), """{ "fixture_id": "cdp-bench-tiny-goal" }""")
     val run = tinyRun.withDataDir(dir.toString).withFixtureId("cdp-bench-tiny-goal")
@@ -635,6 +647,10 @@ class CdpBenchTest extends UniTest:
       "deletion_requests.csv",
       "snapshot_events.csv",
       "stream_events.csv",
+      "order_lines.csv",
+      "order_updates.csv",
+      "products.csv",
+      "campaigns.csv",
       "truth/identities.csv"
     ).foreach { f =>
       replace.get(f) match
@@ -689,7 +705,7 @@ class CdpBenchTest extends UniTest:
         "stream_events.csv"     -> (
           read("stream_events.csv") +
             "e109,a-e5c3,c005,s-0108,web,purchase,sku-5120,35.90,EUR,2026-03-02 11:20:27," +
-            "2026-03-02 11:40:00\n"
+            "2026-03-02 11:40:00,\n"
         )
       )
     )

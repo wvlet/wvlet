@@ -1,8 +1,8 @@
-event_id,anonymous_id,customer_id,session_id,source,event_type,product_id,amount,currency,event_time,received_at
-e001,a-9d41,c001,s-0001,web,page_view,,,,2026-03-02 07:00:14,2026-03-02 07:00:15
-e002,a-3b7e,c002,s-0002,ios,purchase,sku-1042,19.99,USD,2026-03-02 07:30:41,2026-03-02 07:30:43
-e003,a-c18f,c003,s-0003,android,page_view,,,,2026-03-02 08:00:09,2026-03-02 08:00:12
-e004,a-5e22,c004,s-0004,web,add_to_cart,sku-2210,,,2026-03-02 08:15:30,2026-03-02 08:15:31
-e005,a-77d0,c005,s-0005,web,page_view,,,,2026-03-02 08:50:02,2026-03-02 08:50:03
-e006,a-0f6b,c006,s-0006,ios,add_to_cart,sku-3307,,,2026-03-02 08:40:55,2026-03-02 08:40:56
-e007,,c007,m-0701,email,email_open,,,,2026-03-02 08:20:00,2026-03-02 08:20:02
+event_id,anonymous_id,customer_id,session_id,source,event_type,product_id,amount,currency,event_time,received_at,campaign_id
+e001,a-9d41,c001,s-0001,web,page_view,,,,2026-03-02 07:00:14,2026-03-02 07:00:15,
+e002,a-3b7e,c002,s-0002,ios,purchase,sku-1042,19.99,USD,2026-03-02 07:30:41,2026-03-02 07:30:43,
+e003,a-c18f,c003,s-0003,android,page_view,,,,2026-03-02 08:00:09,2026-03-02 08:00:12,
+e004,a-5e22,c004,s-0004,web,add_to_cart,sku-2210,,,2026-03-02 08:15:30,2026-03-02 08:15:31,
+e005,a-77d0,c005,s-0005,web,page_view,,,,2026-03-02 08:50:02,2026-03-02 08:50:03,
+e006,a-0f6b,c006,s-0006,ios,add_to_cart,sku-3307,,,2026-03-02 08:40:55,2026-03-02 08:40:56,
+e007,,c007,m-0701,email,email_open,,,,2026-03-02 08:20:00,2026-03-02 08:20:02,email-2026-02-24-1

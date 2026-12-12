@@ -55,8 +55,16 @@ object CdpDataset:
     "deletion_requests",
     "snapshot_events",
     "stream_events",
+    "order_lines",
+    "order_updates",
     "truth/identities"
   )
+
+  /** The tables that don't depend on the people, written once per dataset */
+  val referenceTables: Seq[String] = Seq("products", "campaigns")
+
+  /** Every table of a dataset */
+  def allTables: Seq[String] = tables ++ referenceTables
 
   val manifestFile: String = "manifest.json"
 
@@ -82,7 +90,45 @@ object CdpDataset:
     "amount"       -> PType.Float64,
     "currency"     -> PType.Str,
     "event_time"   -> PType.Str,
-    "received_at"  -> PType.Str
+    "received_at"  -> PType.Str,
+    "campaign_id"  -> PType.Str
+  )
+
+  private val orderLineSchema = schema(
+    "order_id"    -> PType.Str,
+    "line_no"     -> PType.Int64,
+    "product_id"  -> PType.Str,
+    "quantity"    -> PType.Int64,
+    "unit_price"  -> PType.Float64,
+    "received_at" -> PType.Str
+  )
+
+  private val orderUpdateSchema = schema(
+    "order_id"    -> PType.Str,
+    "line_no"     -> PType.Int64,
+    "status"      -> PType.Str,
+    "updated_at"  -> PType.Str,
+    "received_at" -> PType.Str
+  )
+
+  private val productSchema = schema(
+    "product_id"  -> PType.Str,
+    "category"    -> PType.Str,
+    "brand"       -> PType.Str,
+    "price_tier"  -> PType.Str,
+    "list_price"  -> PType.Int64,
+    "currency"    -> PType.Str,
+    "updated_at"  -> PType.Str,
+    "received_at" -> PType.Str
+  )
+
+  private val campaignSchema = schema(
+    "campaign_id" -> PType.Str,
+    "channel"     -> PType.Str,
+    "objective"   -> PType.Str,
+    "category"    -> PType.Str,
+    "updated_at"  -> PType.Str,
+    "received_at" -> PType.Str
   )
 
   private val customerSchema = schema(
@@ -176,10 +222,66 @@ object CdpDataset:
         ),
         strs(rows)(_.currency),
         strs(rows)(e => timeText(e.eventSec)),
-        strs(rows)(e => timeText(e.receivedSec))
+        strs(rows)(e => timeText(e.receivedSec)),
+        strs(rows)(_.campaignId)
       ),
       rows.size
     )
+
+  private def longs[A](rows: IndexedSeq[A])(f: A => Long): Vec = LongVec(
+    PType.Int64,
+    rows.map(f).toArray,
+    null
+  )
+
+  private def orderLineBatch(rows: IndexedSeq[CdpOrderLine]): Batch = Batch(
+    Array(
+      strs(rows)(_.orderId),
+      longs(rows)(_.lineNo.toLong),
+      strs(rows)(_.productId),
+      longs(rows)(_.quantity.toLong),
+      DoubleVec(rows.map(_.unitPrice).toArray, null),
+      strs(rows)(l => timeText(l.receivedSec))
+    ),
+    rows.size
+  )
+
+  private def orderUpdateBatch(rows: IndexedSeq[CdpOrderUpdate]): Batch = Batch(
+    Array(
+      strs(rows)(_.orderId),
+      longs(rows)(_.lineNo.toLong),
+      strs(rows)(_.status),
+      strs(rows)(u => timeText(u.updatedSec)),
+      strs(rows)(u => timeText(u.receivedSec))
+    ),
+    rows.size
+  )
+
+  private def productBatch(rows: IndexedSeq[CdpProduct]): Batch = Batch(
+    Array(
+      strs(rows)(_.productId),
+      strs(rows)(_.category),
+      strs(rows)(_.brand),
+      strs(rows)(_.priceTier),
+      longs(rows)(_.listPrice),
+      strs(rows)(_.currency),
+      strs(rows)(p => timeText(p.updatedSec)),
+      strs(rows)(p => timeText(p.receivedSec))
+    ),
+    rows.size
+  )
+
+  private def campaignBatch(rows: IndexedSeq[CdpCampaign]): Batch = Batch(
+    Array(
+      strs(rows)(_.campaignId),
+      strs(rows)(_.channel),
+      strs(rows)(_.objective),
+      strs(rows)(_.category),
+      strs(rows)(c => timeText(c.updatedSec)),
+      strs(rows)(c => timeText(c.receivedSec))
+    ),
+    rows.size
+  )
 
   private def customerBatch(rows: IndexedSeq[CdpCustomer]): Batch = Batch(
     Array(
@@ -215,6 +317,7 @@ object CdpDataset:
         case other =>
           other.toString
     def event(t: String)(e: CdpEvent): String = e.productIterator.map(f).mkString(s"${t}|", "|", "")
+    def row(t: String)(p: Product): String    = p.productIterator.map(f).mkString(s"${t}|", "|", "")
     rows.customers.iterator.map(_.productIterator.map(f).mkString("customers|", "|", "")) ++
       rows.updates.iterator.map(_.productIterator.map(f).mkString("attribute_updates|", "|", "")) ++
       rows
@@ -223,7 +326,22 @@ object CdpDataset:
         .map(_.productIterator.map(f).mkString("deletion_requests|", "|", "")) ++
       rows.snapshot.iterator.map(event("snapshot_events")) ++
       rows.stream.iterator.map(event("stream_events")) ++
-      rows.identities.iterator.map(_.productIterator.map(f).mkString("identities|", "|", ""))
+      rows.identities.iterator.map(_.productIterator.map(f).mkString("identities|", "|", "")) ++
+      rows.orderLines.iterator.map(row("order_lines")) ++
+      rows.orderUpdates.iterator.map(row("order_updates"))
+
+  /** SHA-256 of the rows of the tables that don't depend on the people */
+  def referenceDigest(gen: CdpGen): Array[Byte] =
+    val md                               = MessageDigest.getInstance("SHA-256")
+    def add(t: String)(p: Product): Unit = md.update(
+      p.productIterator
+        .map(v => Option(v).map(_.toString).getOrElse(""))
+        .mkString(s"${t}|", "|", "\n")
+        .getBytes(StandardCharsets.UTF_8)
+    )
+    gen.reference.catalog.foreach(add("products"))
+    gen.reference.campaigns.foreach(add("campaigns"))
+    md.digest()
 
   /** SHA-256 of the lines of `rows` */
   def digest(rows: CdpRows): Array[Byte] =
@@ -248,6 +366,8 @@ object CdpDataset:
     write("snapshot_events", eventSchema, eventBatch(rows.snapshot))
     write("stream_events", eventSchema, eventBatch(rows.stream))
     write("truth/identities", identitySchema, identityBatch(rows.identities))
+    write("order_lines", orderLineSchema, orderLineBatch(rows.orderLines))
+    write("order_updates", orderUpdateSchema, orderUpdateBatch(rows.orderUpdates))
 
   /**
     * Generate the dataset of `params` into `dir`, block by block in parallel, then write its
@@ -282,6 +402,8 @@ object CdpDataset:
                 rows.deletions.size.toLong,
                 rows.snapshot.size.toLong,
                 rows.stream.size.toLong,
+                rows.orderLines.size.toLong,
+                rows.orderUpdates.size.toLong,
                 rows.identities.size.toLong
               )
               (digest(rows), counts, rows.stats)
@@ -292,22 +414,40 @@ object CdpDataset:
         .toSeq
       val stats = CdpGenStats(params)
       results.foreach(r => stats.merge(r._3))
-      val counts   = results.map(_._2).reduce((a, b) => a.zip(b).map(_ + _))
+      val counts = results.map(_._2).reduce((a, b) => a.zip(b).map(_ + _))
+      DataFileWriter.write(
+        tmp.resolve("products").resolve("part-00000.parquet").toString,
+        productSchema,
+        Seq(productBatch(gen.reference.catalog))
+      )
+      DataFileWriter.write(
+        tmp.resolve("campaigns").resolve("part-00000.parquet").toString,
+        campaignSchema,
+        Seq(campaignBatch(gen.reference.campaigns))
+      )
       val manifest = CdpManifest(
         params,
-        tables.zip(counts),
-        checksum(results.map(_._1)),
+        tables.zip(counts) ++
+          Seq(
+            "products"  -> gen.reference.catalog.size.toLong,
+            "campaigns" -> gen.reference.campaigns.size.toLong
+          ),
+        checksum(results.map(_._1) :+ referenceDigest(gen)),
         stats.observed
       )
       // A dataset without updates or deletion requests still has the table, as one file with no
       // rows
-      Seq("attribute_updates" -> attributeUpdateSchema, "deletion_requests" -> deletionSchema)
-        .foreach { (table, s) =>
-          val folder = tmp.resolve(table)
-          if !Files.exists(folder) then
-            Files.createDirectories(folder)
-            DataFileWriter.write(folder.resolve("part-00000.parquet").toString, s, Seq.empty)
-        }
+      Seq(
+        "attribute_updates" -> attributeUpdateSchema,
+        "deletion_requests" -> deletionSchema,
+        "order_lines"       -> orderLineSchema,
+        "order_updates"     -> orderUpdateSchema
+      ).foreach { (table, s) =>
+        val folder = tmp.resolve(table)
+        if !Files.exists(folder) then
+          Files.createDirectories(folder)
+          DataFileWriter.write(folder.resolve("part-00000.parquet").toString, s, Seq.empty)
+      }
       Files.writeString(tmp.resolve(manifestFile), toJson(manifest, gen))
       Files.createDirectories(dir.getParent)
       Files.move(tmp, dir, StandardCopyOption.ATOMIC_MOVE)
