@@ -105,10 +105,12 @@ trait PlannerJoins:
 
   /**
     * Replace uncorrelated scalar subqueries with NULL, for deciding which inputs a condition reads
-    * without evaluating the subqueries
+    * without evaluating the subqueries. Those [[joinsScalarSubquery]] keeps stay, so that their
+    * conditions join them
     */
   private[engine] def withoutScalarSubqueries(e: Expression): Expression = e.transformExpression {
-    case s: SubQueryExpression if !isCorrelated(s.query, Schema.empty) =>
+    case s: SubQueryExpression
+        if !isCorrelated(s.query, Schema.empty) && !joinsScalarSubquery(s.query) =>
       NullLiteral(s.span)
   }
 

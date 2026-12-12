@@ -74,6 +74,7 @@ final case class CutOptions(
     filteredEstimates: Option[OptimizerOptions] = Some(OptimizerOptions()),
     broadcastBytes: Long = 1L << 30,
     sharedStages: Boolean = false,
+    sharedSubplans: Boolean = false,
     mergeJoins: Boolean = false,
     mergeAnyKey: Boolean = true,
     mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows,
@@ -109,6 +110,7 @@ final case class CutOptions(
   def withBroadcastBytes(n: Long): CutOptions                = copy(broadcastBytes = n)
   def withColumnPruning(b: Boolean): CutOptions              = copy(columnPruning = b)
   def withSharedStages(b: Boolean): CutOptions               = copy(sharedStages = b)
+  def withSharedSubplans(b: Boolean): CutOptions             = copy(sharedSubplans = b)
   def withMergeJoins(b: Boolean): CutOptions                 = copy(mergeJoins = b)
   def withMergeMinBuildRows(rows: Double): CutOptions        = copy(mergeMinBuildRows = rows)
   def withSortMergeJoins(b: Boolean): CutOptions             = copy(sortMergeJoins = b)
@@ -143,6 +145,7 @@ object CutOptions:
         o.isEnabled(Optimization.PruneColumns),
     filteredEstimates = Option.when(o.isEnabled(Optimization.DistributedFilteredBroadcast))(o),
     sharedStages = o.isEnabled(Optimization.DistributedSharedStages),
+    sharedSubplans = o.isEnabled(Optimization.DistributedSharedSubplans),
     // A consumer task merges only when its engine merges joins
     mergeJoins =
       o.isEnabled(Optimization.DistributedMergeJoin) && o.isEnabled(Optimization.MergeJoin),
@@ -223,7 +226,12 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
   )
 
   /** The stages of `plan` */
-  def cut(plan: RuntimePlan): StagePlan =
+  def cut(input: RuntimePlan): StagePlan =
+    val plan =
+      if options.sharedStages && options.sharedSubplans then
+        EqualSubplans.share(input)
+      else
+        input
     if options.sharedStages then
       cteReads = countCTEReads(plan)
     nextId = maxColumnId(plan) + 1
@@ -243,7 +251,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     if stuck.isEmpty then
       out
     else
-      StageCutter(options, broadcastAtCut ++ stuck).cut(plan)
+      StageCutter(options, broadcastAtCut ++ stuck).cut(input)
 
   private def newColumn(name: String, ptype: PType): Column =
     val c = Column(ColumnId(nextId), name, ptype)
@@ -968,13 +976,8 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     * does more than read scans, which costs less to repeat than to exchange
     */
   private def computedOnce(cte: SharedCTE): Boolean =
-    def onlyScans(p: RuntimePlan): Boolean =
-      p match
-        case _: Scan | _: Values | _: Filter | _: Project | _: Unnest =>
-          p.children.forall(onlyScans)
-        case _ =>
-          false
-    options.sharedStages && cteReads.getOrElse(cte, 0) > 1 && !onlyScans(cte.body)
+    options.sharedStages && cteReads.getOrElse(cte, 0) > 1 &&
+      !StageCutter.onlyScans(cte.body, throughCTEs = false)
 
   // A read of `r.cte`'s stage, cut once: hashed reads spread over tasks, gathered ones in task 0
   private def readShared(r: CTERef): (RuntimePlan, Dist) =
@@ -1117,6 +1120,20 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
 end StageCutter
 
 object StageCutter:
+
+  /**
+    * Whether `p` only reads scans (with filters, projections and unnests over them), which costs
+    * less to repeat than to exchange; with `throughCTEs`, also through the bodies of CTEs it reads
+    */
+  private[distributed] def onlyScans(p: RuntimePlan, throughCTEs: Boolean): Boolean =
+    p match
+      case CTERef(cte, _) if throughCTEs =>
+        onlyScans(cte.body, throughCTEs)
+      case _: Scan | _: Values | _: Filter | _: Project | _: Unnest =>
+        p.children.forall(onlyScans(_, throughCTEs))
+      case _ =>
+        false
+
   /** Whether `p` is a scan read by bucket ([[BucketedSource]]), as a bucket join reads them */
   def isBucketed(p: RuntimePlan): Boolean =
     p match

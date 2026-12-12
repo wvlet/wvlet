@@ -162,10 +162,17 @@ class Planner(
     */
   private def planRoot(r: Relation): Operator =
     try
-      val bound     = cteJoinKeys(runtimeBinder.bind(r))
-      val optimized = optimizeRuntime(bound)
-      rootPlans = Some(RootPlans(bound, optimized))
+      var bound     = cteJoinKeys(runtimeBinder.bind(r))
+      var optimized = optimizeRuntime(bound)
       cpuRoot = accelerator.exists(a => enabled(Optimization.GpuOffload) && !a.offers(optimized))
+      if cpuRoot && scalarJoins then
+        // Kept on the CPU: computed at plan time, as without the accelerator
+        scalarJoins = false
+        noScalarJoins = true
+        runtimeBinder.clearBoundInputs()
+        bound = cteJoinKeys(runtimeBinder.bind(r))
+        optimized = optimizeRuntime(bound)
+      rootPlans = Some(RootPlans(bound, optimized))
       // A raced root is lowered accelerated first, then on the CPU as if declined
       val raced = accelerator
         .filter(a => enabled(Optimization.GpuOffload) && !cpuRoot && a.races(optimized))
@@ -198,6 +205,10 @@ class Planner(
   // Whether the accelerator declined the root plan, so that the whole query, CTE bodies too,
   // lowers to CPU operators ([[PlanAccelerator.offers]])
   private[plan] var cpuRoot: Boolean = false
+
+  // Whether binding joined a scalar subquery ([[joinsScalarSubquery]]), and whether not to
+  private[plan] var scalarJoins: Boolean   = false
+  private[plan] var noScalarJoins: Boolean = false
 
   /**
     * Compute the shared CTEs that joins of `bound` read (inner join graphs, and outer, semi, and

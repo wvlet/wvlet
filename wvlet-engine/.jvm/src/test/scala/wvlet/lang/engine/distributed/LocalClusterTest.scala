@@ -59,6 +59,50 @@ class LocalClusterTest extends UniTest:
       e.execute(GenSQL.expand(q, summon[Context])).toExternalRows().map(_.mkString("|")).sorted
     )
 
+  test("should run q15's scalar subquery on the cluster, sharing its aggregation of lineitem") {
+    val expected = rows(engine(), "q15")
+    // Stages, and those that read lineitem
+    def stages(o: OptimizerOptions): (Int, Int) =
+      val e       = engine(o)
+      val cluster = LocalCluster(e, ClusterOptions().withWorkers(2))
+      try
+        val dist = e.withAccelerator(ClusterAccelerator(cluster))
+        rows(dist, "q15") shouldBe expected
+        // The plan the query runs, after the planner shares its equal scans
+        withQuery("q15") { q =>
+          val text  = dist.physicalPlan(GenSQL.expand(q, summon[Context])).explain()
+          val lines = text.linesIterator.toSeq
+          (lines.count(_.trim.startsWith("Stage ")), lines.count(_.contains("Scan[lineitem]")))
+        }
+      finally
+        cluster.close()
+    val on  = stages(OptimizerOptions())
+    val off = stages(OptimizerOptions().withDisabled(Optimization.DistributedScalarSubqueryJoins))
+    (on._1 > off._1) shouldBe true
+    // The join and the max read one shared aggregation of lineitem
+    on._2 shouldBe 1
+    stages(OptimizerOptions().withDisabled(Optimization.DistributedSharedSubplans))._2 shouldBe 2
+  }
+
+  test("should reject a grouped scalar subquery on the cluster, as the local engine does") {
+    val e       = engine()
+    val cluster = LocalCluster(e, ClusterOptions().withWorkers(2))
+    try
+      val dist = e.withAccelerator(ClusterAccelerator(cluster))
+      withSql(
+        """select n_name from nation n join region r on n.n_regionkey = r.r_regionkey
+          |where n_nationkey = (
+          |  select max(c_nationkey) from customer group by c_mktsegment having count(*) > 0)"""
+          .stripMargin
+      ) { q =>
+        intercept[wvlet.lang.api.WvletLangException] {
+          dist.execute(GenSQL.expand(q, summon[Context])).toExternalRows()
+        }.getMessage shouldContain "more than one row"
+      }
+    finally
+      cluster.close()
+  }
+
   test("should say which stages can't leave this process") {
     val e       = engine()
     val cluster = LocalCluster(e)

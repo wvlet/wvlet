@@ -44,6 +44,13 @@ trait PlanAccelerator:
   def recomputesSharedCTEs: Boolean = false
 
   /**
+    * Whether the planner joins an uncorrelated scalar subquery over a global aggregate to its
+    * one-row result instead of computing it at plan time (`distributed_scalar_subquery_joins`), so
+    * that this accelerator computes it with the rest of the query
+    */
+  def joinsScalarSubqueries: Boolean = false
+
+  /**
     * Whether to offer the subtrees of `root`, a plan the planner is about to lower, at all. False
     * runs the whole plan on the CPU as if there were no accelerator, with the plan-time CTE
     * re-planning of [[recomputesSharedCTEs]] too (a cluster choosing the local engine for a small
