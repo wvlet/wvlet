@@ -300,6 +300,7 @@ object CdpChecks:
       "profiles",
       "activities",
       "profile_attributes_computed",
+      "product_catalog",
       "order_line_state",
       "audience_members",
       "audience_changes"
@@ -388,10 +389,12 @@ object CdpChecks:
     "behavior_orders"             -> Seq("profile_id", "event_id"),
     "activities"                  -> Seq("profile_id", "activity_index", "behavior", "event_id"),
     "profile_attributes_computed" -> Seq("profile_id", "attribute", "num_value", "text_value"),
-    "order_line_state"            -> Seq("order_id", "line_no", "product_id", "status"),
-    "audience_members"            -> Seq("audience", "profile_id"),
-    "audience_changes"            -> Seq("epoch", "audience", "profile_id", "change"),
-    "journey_state"               ->
+    "product_catalog"             ->
+      Seq("product_id", "category", "brand", "price_tier", "list_price", "updated_sec"),
+    "order_line_state" -> Seq("order_id", "line_no", "product_id", "status"),
+    "audience_members" -> Seq("audience", "profile_id"),
+    "audience_changes" -> Seq("epoch", "audience", "profile_id", "change"),
+    "journey_state"    ->
       Seq("customer_id", "state", "entered_sec", "wait_until_sec", "exited_sec", "goal_sec"),
     "intents"          -> Seq("epoch", "customer_id", "action"),
     "recovery_state"   -> Seq("customer_id", "state", "entered_sec", "next_sec", "exited_sec"),

@@ -1,4 +1,5 @@
 epoch,audience,profile_id,change
+1,brand_viewers,c:c002,entered
 1,cart_email,c:c001,entered
 1,cart_known,c:c001,entered
 1,cart_known,c:c003,entered
@@ -43,11 +44,11 @@ epoch,audience,profile_id,change
 4,cart_recent,c:c004,exited
 4,cart_recent,c:c005,entered
 4,category_buyers,c:c002,exited
-4,category_buyers,c:c003,entered
 4,purchased,c:c001,exited
 4,purchased,c:c003,entered
 4,reachable,c:c006,exited
 5,category_buyers,c:c001,exited
+5,category_buyers,c:c002,entered
 5,email_reachable,c:c003,entered
 5,email_reachable,c:c004,entered
 5,email_reachable,c:c007,exited
@@ -59,8 +60,6 @@ epoch,audience,profile_id,change
 6,cart_known,c:c005,exited
 6,cart_recent,c:c004,entered
 6,cart_recent,c:c005,exited
-6,category_buyers,c:c003,exited
-6,category_buyers,c:c005,entered
 6,email_reachable,c:c003,exited
 6,email_reachable,c:c007,entered
 6,purchased,c:c003,exited

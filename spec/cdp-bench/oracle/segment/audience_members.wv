@@ -46,12 +46,21 @@ with unsubscribed as {
     and not coalesce(p.email_opt_in and p.email_opt_in_sec >= e.event_sec, false)
   select distinct e.profile_id
 }
--- A kept line of an accepted, unerased purchase of the profile, at any time
+-- A kept line of an accepted, unerased purchase of the profile, at any time, of a product whose
+-- current category is apparel
 with category_buyers as {
   from behavior_orders as o
   join order_line_state as l on l.order_id = o.event_id
-  where l.status = 'kept'
+  join product_catalog as c on c.product_id = l.product_id
+  where l.status = 'kept' and c.category = 'apparel'
   select distinct o.profile_id
+}
+-- A product view, at any time, of a product whose current brand is b065
+with brand_viewers as {
+  from profile_events as e
+  join product_catalog as c on c.product_id = e.product_id
+  where e.event_type = 'product_view' and c.brand = 'b065'
+  select distinct e.profile_id
 }
 with cart_email as {
   from cart_recent
@@ -68,4 +77,5 @@ concat { from cart_known select 'cart_known', profile_id }
 concat { from purchased select 'purchased', profile_id }
 concat { from unsubscribed select 'unsubscribed', profile_id }
 concat { from category_buyers select 'category_buyers', profile_id }
+concat { from brand_viewers select 'brand_viewers', profile_id }
 save to audience_members

@@ -1,8 +1,9 @@
 -- L1 scope: the profiles whose membership may have changed. A profile is affected when the epoch
 -- accepted an event or an attribute update of one of its keys, identity moved one of its keys,
 -- merged it away, or rebuilt its component after an erasure, its computed attributes were
--- recomputed (attribute_scope), one of its orders had a line or status update sealed in the epoch
--- (reference_changes), or one of its profile events crossed the edge of a rule window of any kind:
+-- recomputed (attribute_scope), one of its orders had a line or status update sealed in the epoch,
+-- a product of one of its profile events or order lines had a catalog row sealed in the epoch
+-- (both through reference_changes), or one of its profile events crossed the edge of a rule window of any kind:
 -- entered it (event time in (prev_cutoff, cutoff]) or left it (in (prev_cutoff - w, cutoff - w]).
 -- The first epoch has no previous membership, so every profile is affected
 flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long) = {
@@ -52,8 +53,21 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
   stage order_profiles = from changed_orders as c
     | join cdp.main.behavior_orders as o on o.event_id = c.key
     | select distinct o.profile_id
+  -- The products with a catalog row sealed in the epoch, whether or not it won: the profiles with a
+  -- profile event of one, at any time, and the profiles of orders with a line of one, which needn't
+  -- appear in any event of the profile
+  stage changed_products = from cdp.main.reference_changes as c
+    | where c.epoch = epoch and c.kind = 'product'
+    | select c.key as product_id
+  stage product_event_profiles = from cdp_profile_events as e
+    | join changed_products as p on e.product_id = p.product_id
+    | select distinct e.profile_id
+  stage product_line_profiles = from cdp.main.order_line_state as l
+    | join changed_products as p on l.product_id = p.product_id
+    | join cdp.main.behavior_orders as o on o.event_id = l.order_id
+    | select distinct o.profile_id
   stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch, attribute_profiles,
-      rebuilt, order_profiles
+      rebuilt, order_profiles, product_event_profiles, product_line_profiles
     | select distinct profile_id
   stage publish_scope = from scope save to cdp.main.audience_scope
 }

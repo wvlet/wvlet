@@ -137,7 +137,8 @@ object CdpOracle:
     "snapshot_events",
     "stream_events",
     "order_lines",
-    "order_updates"
+    "order_updates",
+    "products"
   )
 
   /** The steps of an epoch up to the identity rounds, in order */
@@ -170,6 +171,7 @@ object CdpOracle:
     "audience/behavior_app.wv",
     "audience/behavior_email.wv",
     "audience/behavior_orders.wv",
+    "pipeline/product_catalog.wv",
     "pipeline/order_line_state.wv",
     "audience/activities.wv",
     "audience/profile_attributes_computed.wv",

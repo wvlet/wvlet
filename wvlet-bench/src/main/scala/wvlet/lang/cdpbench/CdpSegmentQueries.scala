@@ -153,6 +153,8 @@ object CdpSegmentQueries:
             s"${alias}.profile_id in (from ${table(
                 "profile_attributes_computed"
               )} where attribute = '${r.attribute}' and ${test} select profile_id)"
+          case "product" =>
+            s"${alias}.profile_id in (${indent(events(r)).trim})"
           case "order_lines" =>
             s"${alias}.profile_id in (${indent(orderLines(r)).trim})"
           case "audience" =>
@@ -166,19 +168,36 @@ object CdpSegmentQueries:
 
     end condition
 
-    // The profiles with at least min_count matching events
+    // The current catalog version of the product `col`, when the condition tests a product
+    // attribute: a join and a filter
+    private def catalog(r: CdpAudienceRule, col: String): (String, Option[String]) =
+      if r.attribute.isEmpty then
+        ("", None)
+      else
+        (
+          s"\njoin ${table("product_catalog")} as c on c.product_id = ${col}",
+          Some(s"c.${r.attribute} = '${r.value}'")
+        )
+
+    // The profiles with at least min_count matching events; a product condition counts only events
+    // whose product's current attribute is the value
     private def events(r: CdpAudienceRule): String =
       val source =
         if r.eventSource.nonEmpty then
           s"${table(s"behavior_${r.eventSource}")} as e"
         else
           // Any source counts each event once, though an event may be in several behaviors
-          val cols  = "profile_id, node, event_id, event_type, event_sec"
+          val cols  = "profile_id, node, event_id, event_type, product_id, event_sec"
           val first = s"from ${table(s"behavior_${behaviors.head}")} select ${cols}"
           val rest  = behaviors
             .tail
             .map(b => s"concat { from ${table(s"behavior_${b}")} select ${cols} }")
           (first +: rest :+ s"select distinct ${cols}").mkString("{\n  ", "\n  ", "\n} as e")
+      val (joinCatalog, product) =
+        if r.kind == "product" then
+          catalog(r, "e.product_id")
+        else
+          ("", None)
       val joinProfile =
         if r.afterAttribute.nonEmpty then
           s"\njoin ${table("profiles")} as p on e.profile_id = p.profile_id"
@@ -186,6 +205,7 @@ object CdpSegmentQueries:
           ""
       val filters =
         Seq(
+          product,
           Option.when(r.eventType.nonEmpty)(s"e.event_type = '${r.eventType}'"),
           window(r.windowSec),
           Option.when(r.keyType == "customer_id")("e.node.starts_with('c:')"),
@@ -206,14 +226,18 @@ object CdpSegmentQueries:
           // One row per event, so counting rows counts events
           s"\nselect e.profile_id\ngroup by profile_id\nagg _.count as n\nwhere n >= ${r
               .minCount}\nselect profile_id"
-      s"from ${source}${joinProfile}${where}${select}"
+      s"from ${source}${joinCatalog}${joinProfile}${where}${select}"
 
     end events
 
-    // The profiles with at least min_count kept lines of their orders, timed by the purchase
+    // The profiles with at least min_count kept lines of their orders, timed by the purchase, of a
+    // product whose current attribute is the value when the condition names one
     private def orderLines(r: CdpAudienceRule): String =
-      val filters = ("l.status = 'kept'" +: window(r.windowSec).toSeq).mkString("\n  and ")
-      val select  =
+      val (joinCatalog, product) = catalog(r, "l.product_id")
+      val filters = ("l.status = 'kept'" +: (window(r.windowSec).toSeq ++ product)).mkString(
+        "\n  and "
+      )
+      val select =
         if r.minCount <= 1 then
           "\nselect distinct e.profile_id"
         else
@@ -221,7 +245,7 @@ object CdpSegmentQueries:
           s"\nselect e.profile_id\ngroup by profile_id\nagg _.count as n\nwhere n >= ${r
               .minCount}\nselect profile_id"
       s"""from ${table("behavior_orders")} as e
-         |join ${table("order_line_state")} as l on l.order_id = e.event_id
+         |join ${table("order_line_state")} as l on l.order_id = e.event_id${joinCatalog}
          |where ${filters}${select}""".stripMargin
 
     private def window(windowSec: Long): Option[String] =

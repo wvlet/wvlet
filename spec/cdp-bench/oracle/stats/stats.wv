@@ -1,6 +1,7 @@
 -- Statistics of the epoch
 with audiences as {
   from [
+    ['brand_viewers'],
     ['cart_email'],
     ['cart_known'],
     ['cart_recent'],
