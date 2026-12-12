@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.pipeline
 
 import wvlet.lang.api.Span
+import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.parser.WvletParser
@@ -363,26 +364,30 @@ object KeyedDelta:
 
   /** A query of one key of table `name` that has more than one row, over columns `keyNames` */
   def repeatedKey(keyNames: List[String], name: String, span: Span): Relation =
-    val cols = keyNames.map(NameExpr.fromString(_).toWvletAttributeName).mkString(", ")
-    val text =
+    // Placeholders keep the names out of the text, so no name needs quoting
+    val names = keyNames.zipWithIndex.map((n, i) => keyColumn(i) -> n).toMap
+    val cols  = names.keys.toList.sorted.mkString(", ")
+    val text  =
       s"""from __wvlet_keyed
          |group by ${cols}
          |select ${cols}, count(*) as __wvlet_rows
          |where __wvlet_rows > 1
          |select ${cols}
          |limit 1""".stripMargin
-    val query =
-      WvletParser(CompilationUnit.fromWvletString(text)).parse() match
-        case p: PackageDef =>
-          p.statements
-            .collectFirst { case q: Query =>
-              q.body
-            }
-            .get
-    query
+    val parsed = WvletParser(CompilationUnit.fromWvletString(text)).parse()
+    parsed
+      .children
+      .collectFirst { case q: Query =>
+        q.body
+      }
+      .getOrElse(throw StatusCode.UNEXPECTED_STATE.newException(s"Can't parse ${text}"))
       .transformUp {
         case t: TableRef if t.name.leafName == "__wvlet_keyed" =>
           scanOf(name, span)
+      }
+      .transformUpExpressions {
+        case UnquotedIdentifier(n, sp) if names.contains(n) =>
+          UnquotedIdentifier(names(n), sp)
       }
       .asInstanceOf[Relation]
 

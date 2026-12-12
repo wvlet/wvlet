@@ -820,14 +820,32 @@ class IncrementalBuildTest extends UniTest:
 
   test("fail a full build whose rows repeat a primary key") {
     val dir = project(keyedModels + """
+          |type model_key = {
+          |  `model`: string primary key
+          |}
+          |
           |model key_repeated extends user_key with { materialized: 'incremental' } = {
           |  from [[1, 'a'], [1, 'b']] as t(id, name)
           |}
+          |
+          |model key_keyword extends model_key with { materialized: 'incremental' } = {
+          |  from [['m', 1], ['m', 2]] as t(`model`, n)
+          |}
+          |
+          |model key_grouped extends user_key with { materialized: 'incremental' } = {
+          |  from [[1, 'a'], [1, 'b']] as t(id, name)
+          |  group by id, name
+          |  agg _.count as n
+          |}
           |""".stripMargin)
-    val failed = tryBuild(dir, List("key_repeated"))
-    failed.hasError shouldBe true
-    failed.stageResults.flatMap(_.error).map(_.getMessage).mkString shouldContain
-      "key_repeated has more than one row of key (1) in id"
+    def errorOf(model: String): String =
+      val failed = tryBuild(dir, List(model))
+      failed.hasError shouldBe true
+      failed.stageResults.flatMap(_.error).map(_.getMessage).mkString
+    errorOf("key_repeated") shouldContain "key_repeated has more than one row of key (1) in id"
+    errorOf("key_keyword") shouldContain "key_keyword has more than one row of key (m) in model"
+    // An aggregation is applied by its group keys, not by the declared key
+    tryBuild(dir, List("key_grouped")).hasError shouldBe false
   }
 
 end IncrementalBuildTest

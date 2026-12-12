@@ -1977,7 +1977,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           applyDelta(s.child, key, delta, model.key)
         case None if refresh.action != RefreshAction.NoData =>
           saveStatement(s)
-          checkUniqueKey(key, model, s.span)
+          checkUniqueKey(s.child, key, model)
           synchronized(buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt)
           refresh.action
         case None =>
@@ -1998,13 +1998,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   end refreshIncremental
 
   // Fails the build when the rebuilt table of a model with `primary key` columns holds a key twice,
-  // which no later apply by key could match
-  private def checkUniqueKey(key: String, model: IncrementalModel, span: Span)(using
+  // which no later apply by key could match. An aggregation or `distinct` is applied by its own
+  // rows, not by that key
+  private def checkUniqueKey(body: Relation, key: String, model: IncrementalModel)(using
       Context
   ): Unit =
-    if model.key.nonEmpty then
+    if model.key.nonEmpty && KeyedDelta.of(body).isEmpty then
       ZSet
-        .rowsOf(run(KeyedDelta.repeatedKey(model.key, key, span)).batches)
+        .rowsOf(run(KeyedDelta.repeatedKey(model.key, key, body.span)).batches)
         .toSeq
         .headOption
         .foreach { row =>
