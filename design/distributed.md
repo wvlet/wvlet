@@ -195,6 +195,16 @@ With `distributed_mode_selection`, a cluster's `ClusterAccelerator` chooses per 
   - Known limitation: a cancelled durable query's prefix is purged when the run ends, while its workers may still be writing until their next heartbeat.
 - Tests: `ClusterModeTest` (sizing, local and cluster choices, overrides, the toggle off, a local choice planning as the local engine does, the durability rule, one cluster running a `none` and a `durable` query, a durable query refused without a store). `ClusterRaceTest` (each side winning, with no attempt or spool file left on the workers and the losing local side closed; a planned race; the toggle off; the race band).
 
+## Scaling
+
+The cluster is measured as scaling, from one host to two, on data one host can't hold in memory. It isn't measured as parity with the local engine.
+
+- Setup: TPC-H SF1000 as Parquet (337 GB per host: DuckDB `dbgen` in 500 steps, 500 files per large table, 122,880-row row groups, Snappy), at the same path on spark1 and spark2. `DistributedTPCHBench` with `WVLET_DIST_BENCH_LOCAL=false`, one cold run per query with page caches dropped per configuration, default slots (10 per worker), 48 GB worker heaps, and `distributed_mode_selection` and `distributed_race_local` off.
+- Baseline: one host 2975 s, two hosts 1716 s (1.73x); q8 (0.22x) and q2 (0.53x) ran slower on two hosts. With `distributed_worker_sized_broadcast`, `distributed_concurrent_spool_reads` and `distributed_shared_task_sources`: one host 1808 s, two hosts 902 s (2.00x). On one and two hosts, every query returns the same rows (`digest` column) as the local engine.
+- Per query, 2-host speedup: q4 2.53, q7 2.48, q18 2.25, q10 2.22, q5 2.21, q21 2.15, q3 2.04, q20 1.96, q13 1.91, q17 1.86, q8 1.85, q9 1.83, q14 1.80, q19 1.76, q12 1.68, q22 1.68, q16 1.57, q6 1.56, q15 1.51, q1 1.45, q11 1.25, q2 1.20.
+- Below 1.5x: q2 and q11 take 5–6.5 s, mostly fixed planning and stage start. q1 is one lineitem scan with an aggregation.
+- Known next steps: q9 (212 s on two hosts) has a 3.9x straggler in its orders join stage, and hashes about 18 GB per task into its lineitem join. Reusing a source's listing across queries needs the coordinator to pin the files it planned with. TPC-DS SF1000 needs a generator that writes in steps. Comparisons with Trino and Spark, and runs on cloud workers, remain.
+
 ## Coordinator recovery
 
 Under `durable`, a query's coordinator state lives in the exchange's object store under `<root>/<query>/`, every record written once with `putIfAbsent` (`QueryJournal`), so a coordinator that restarts resumes the query from a listing. Workers keep running, writing, and committing the attempts they leased while no coordinator runs.
