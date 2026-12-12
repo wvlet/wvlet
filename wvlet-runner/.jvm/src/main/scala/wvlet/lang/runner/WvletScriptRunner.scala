@@ -22,6 +22,7 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.runner.editor.SessionLanguageService
 import wvlet.lang.runner.*
 import wvlet.uni.log.LogSupport
 import wvlet.uni.log.Logger
@@ -68,7 +69,8 @@ class WvletScriptRunner(
 
   override def close(): Unit = queryExecutor.close()
 
-  private val compiler =
+  // The session's compiler, and a factory for others like it (the language service's)
+  private def newCompiler(): Compiler =
     val c = Compiler(
       CompilerOptions(
         sourceFolders = List(workEnv.path),
@@ -132,7 +134,18 @@ class WvletScriptRunner(
 
     c
 
-  end compiler
+  end newCompiler
+
+  private val compiler = newCompiler()
+
+  /**
+    * Compile errors, completion, hover, and catalog listings for editors of this session. It uses a
+    * compiler of its own, so it may be called while a statement of the session runs
+    */
+  lazy val languageService: SessionLanguageService = SessionLanguageService(
+    () => newCompiler(),
+    () => (compiler.getDefaultCatalog, compiler.getDefaultSchema)
+  )
 
   queryExecutor.setRecompiler { (unit, dbType, context) =>
     val text    = unit.sourceFile.getContentAsString

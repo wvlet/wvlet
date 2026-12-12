@@ -285,7 +285,7 @@ class PulseView(live: LiveData, actions: UiActions) extends RxElement:
                 cls -> "wv-intent__text",
                 span(
                   cls -> "wv-intent__goal",
-                  c.signatures.headOption.map(_.signature).getOrElse("")
+                  Highlight(c.signatures.headOption.map(_.signature).getOrElse(""))
                 ),
                 span(
                   cls -> "wv-intent__client",

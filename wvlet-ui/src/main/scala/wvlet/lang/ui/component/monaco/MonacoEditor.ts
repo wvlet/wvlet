@@ -2,6 +2,9 @@ import * as monaco from 'monaco-editor';
 import {KeyCode, KeyMod} from "monaco-editor";
 import {setFunctionNames} from './WvletLanguage';
 
+type HoverResult = {content: string, startLine: number, startColumn: number, endLine: number, endColumn: number};
+type CompletionResult = {label: string, kind: number, detail: string};
+
 export class MonacoEditor {
     private id: string;
     private initialText: string;
@@ -27,8 +30,8 @@ export class MonacoEditor {
      * `functionNames` are highlighted as functions after a dot.
      */
     static registerLanguageServices(
-        hover: (text: string, offset: number) => {content: string, startLine: number, startColumn: number, endLine: number, endColumn: number} | null,
-        complete: (text: string, offset: number) => {label: string, kind: number, detail: string}[],
+        hover: (text: string, offset: number, editorId: string) => HoverResult | null | Promise<HoverResult | null>,
+        complete: (text: string, offset: number, editorId: string) => CompletionResult[] | Promise<CompletionResult[]>,
         functionNames: string[] = []
     ): void {
         if (MonacoEditor.languageServicesRegistered) {
@@ -45,14 +48,18 @@ export class MonacoEditor {
         };
         monaco.languages.registerHoverProvider('wvlet', {
             provideHover: (model, position) => {
-                const h = hover(model.getValue(), model.getOffsetAt(position));
-                if (!h) {
-                    return null;
-                }
-                return {
-                    contents: [{value: h.content}],
-                    range: new monaco.Range(h.startLine, h.startColumn, h.endLine, h.endColumn),
-                };
+                const owner = MonacoEditor.ownerOf(model);
+                return Promise.resolve(hover(model.getValue(), model.getOffsetAt(position), owner))
+                    .then(h => {
+                        if (!h || !h.content) {
+                            return null;
+                        }
+                        return {
+                            contents: [{value: h.content}],
+                            range: new monaco.Range(h.startLine, h.startColumn, h.endLine, h.endColumn),
+                        };
+                    })
+                    .catch(() => null);
             }
         });
         monaco.languages.registerCompletionItemProvider('wvlet', {
@@ -69,9 +76,11 @@ export class MonacoEditor {
                 const R = monaco.languages.CompletionItemInsertTextRule;
                 const asCall = (i: {kind: number, detail: string}) =>
                     i.kind === 3 && i.detail.startsWith('(') && !isCalled;
-                const items = complete(model.getValue(), model.getOffsetAt(position));
-                return {
-                    suggestions: items.map((i, index) => ({
+                const owner = MonacoEditor.ownerOf(model);
+                return Promise.resolve(complete(model.getValue(), model.getOffsetAt(position), owner))
+                    .catch(() => [] as CompletionResult[])
+                    .then(items => ({
+                    suggestions: (items ?? []).map((i, index) => ({
                         label: i.label,
                         // The items come best first; Monaco would sort equal matches by label
                         sortText: String(index).padStart(5, '0'),
@@ -81,9 +90,59 @@ export class MonacoEditor {
                         insertTextRules: asCall(i) ? R.InsertAsSnippet : R.None,
                         range: range,
                     }))
-                };
+                }));
             }
         });
+    }
+
+    // The id of the editor that owns each model, so the language services can tell editors apart
+    private static owners: Map<string, string> = new Map();
+
+    private static ownerOf(model: monaco.editor.ITextModel): string {
+        return MonacoEditor.owners.get(model.uri.toString()) ?? "";
+    }
+
+    /**
+     * Show compile errors as squiggles: each has a 1-origin `line` and `column` and a `message`. A
+     * line of 0 marks the first line. An empty array clears them.
+     */
+    setDiagnostics(diagnostics: {line: number, column: number, message: string}[]): void {
+        const model = this.editor?.getModel();
+        if (!model) {
+            return;
+        }
+        monaco.editor.setModelMarkers(model, 'wvlet-check', diagnostics.map(d => {
+            const line = Math.max(1, Math.min(d.line || 1, model.getLineCount()));
+            const start = Math.max(1, d.column || 1);
+            // Underline to the end of the word at the error, or the rest of the line
+            const word = model.getWordAtPosition({lineNumber: line, column: start});
+            const end = word && word.endColumn > start ? word.endColumn : model.getLineMaxColumn(line);
+            return {
+                severity: monaco.MarkerSeverity.Error,
+                message: d.message,
+                startLineNumber: line,
+                startColumn: start,
+                endLineNumber: line,
+                endColumn: Math.max(end, start + 1),
+            };
+        }));
+    }
+
+    /** Call `handler` after each edit of the text */
+    onTextChange(handler: () => void): void {
+        this.editor?.onDidChangeModelContent(() => handler());
+    }
+
+    /** Replace the selection (or insert at the cursor) with `text`, and focus the editor */
+    insertText(text: string): void {
+        if (!this.editor) {
+            return;
+        }
+        const sel = this.editor.getSelection();
+        if (sel) {
+            this.editor.executeEdits('insert', [{range: sel, text: text, forceMoveMarkers: true}]);
+        }
+        this.editor.focus();
     }
 
     hello(): void {
@@ -155,11 +214,51 @@ export class MonacoEditor {
 
     /** Switch every editor between the dark and light themes */
     setDarkMode(dark: boolean): void {
-        if (dark == MonacoEditor.darkMode && this.editor) {
-            return;
-        }
         MonacoEditor.darkMode = dark;
         monaco.editor.setTheme(this.themeName());
+    }
+
+    private static languagesWarmed: boolean = false;
+
+    /**
+     * Split `text` into colored tokens with the editors' tokenizer for `lang`: per line, each
+     * token's start offset and type (e.g. `keyword.wvlet`). Until the language's tokenizer has
+     * loaded, a line is one token of type ''.
+     */
+    static tokenize(text: string, lang: string): {offset: number, type: string}[][] {
+        if (!MonacoEditor.languagesWarmed) {
+            MonacoEditor.languagesWarmed = true;
+            // Creating a model activates the languages' lazily loaded tokenizers
+            for (const l of ['wvlet', 'sql']) {
+                monaco.editor.createModel('', l).dispose();
+            }
+        }
+        return monaco.editor.tokenize(text, lang)
+            .map(line => line.map(t => ({offset: t.offset, type: t.type})));
+    }
+
+    private static followingDocumentTheme: boolean = false;
+
+    /**
+     * Keep every editor's theme in step with the page: dark when the root element's `data-theme`
+     * is `dark`, or when it is unset and the system prefers dark. Call once per page.
+     */
+    static followDocumentTheme(): void {
+        if (MonacoEditor.followingDocumentTheme) {
+            return;
+        }
+        MonacoEditor.followingDocumentTheme = true;
+        const root = document.documentElement;
+        const media = window.matchMedia('(prefers-color-scheme: dark)');
+        const apply = () => {
+            const attr = root.getAttribute('data-theme');
+            MonacoEditor.darkMode = attr === 'dark' || (attr !== 'light' && media.matches);
+            MonacoEditor.defineThemes();
+            monaco.editor.setTheme(MonacoEditor.darkMode ? 'vs-wvlet' : 'vs-wvlet-light');
+        };
+        new MutationObserver(apply).observe(root, {attributes: true, attributeFilter: ['data-theme']});
+        media.addEventListener('change', apply);
+        apply();
     }
 
     /** Change the language used for syntax highlighting */
@@ -286,6 +385,7 @@ export class MonacoEditor {
     /** Release the editor, e.g. when its page or notebook cell goes away */
     dispose(): void {
         if (this.editor) {
+            MonacoEditor.owners.delete(this.editor.getModel()?.uri.toString() ?? "");
             this.editor.dispose();
             this.editor = null;
             this.markers = null;
@@ -326,10 +426,13 @@ export class MonacoEditor {
             hideCursorInOverviewRuler: true,
             wordWrapBreakAfterCharacters: '.,;',
             automaticLayout: true,
+            // Completion and hover popups escape the editor's box, so a one-line cell can show them
+            fixedOverflowWidgets: true,
             tabSize: 2
         })
 
         this.markers = null;
+        MonacoEditor.owners.set(this.editor.getModel().uri.toString(), this.id);
         this.tokenizeNow();
         // Tell the page which editor has the focus, e.g. to select its notebook cell
         this.editor.onDidFocusEditorText(() => this.action('focus'));

@@ -99,6 +99,14 @@ The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendA
 
 Every token holder can list every session's queries, including their text.
 
+## Editor API
+
+Editors can ask the server about Wvlet text before running it. `EditorApi` (`POST /wvlet.lang.api.v1.editor.EditorApi/<method>`) compiles the text in the session given by `sessionId`, with that session's catalogs and `use` context, and runs nothing:
+
+- `checkQuery` returns the text's compile errors with their line and column. A name the catalog doesn't have is reported when the query runs, not here.
+- `completeQuery` and `hoverQuery` take a 0-origin `offset` and return completion candidates (keywords, tables, columns, functions), or the type and docs under the cursor.
+- `listCatalog` lists the schemas of the session's current catalog and the tables of one schema with their columns.
+
 ## Authentication
 
 To require a bearer token for all query (RPC) requests, start the server with a token. Prefer the environment variable so the secret stays out of the process list:

@@ -51,6 +51,18 @@ class MonacoEditor(
   /** Call `handler` with the index, in the last `setLineMarkers`, of each marker clicked */
   def onMarkerClick(handler: js.Function1[Int, Unit]): Unit = js.native
 
+  /**
+    * Show compile errors as squiggles: each element has `line` and `column` (1-origin) and
+    * `message`. An empty array clears them.
+    */
+  def setDiagnostics(diagnostics: js.Array[js.Dynamic]): Unit = js.native
+
+  /** Call `handler` after each edit of the text */
+  def onTextChange(handler: js.Function0[Unit]): Unit = js.native
+
+  /** Replace the selection (or insert at the cursor) with `text`, and focus the editor */
+  def insertText(text: String): Unit = js.native
+
 end MonacoEditor
 
 /** Static members of the MonacoEditor class */
@@ -67,6 +79,29 @@ object MonacoEditor extends js.Object:
   def registerLanguageServices(
       hover: js.Function2[String, Int, js.Any],
       complete: js.Function2[String, Int, js.Array[js.Dynamic]],
+      functionNames: js.Array[String]
+  ): Unit = js.native
+
+  /**
+    * Like the other `registerLanguageServices`, for services that answer later: both callbacks also
+    * get the id of the editor asked, and return a promise of the result
+    */
+  /**
+    * Keep every editor's theme in step with the page's `data-theme` (or the system preference when
+    * it is unset). Call once per page
+    */
+  def followDocumentTheme(): Unit = js.native
+
+  /**
+    * Split `text` into tokens with the editors' tokenizer for `lang` (`wvlet` or `sql`): per line,
+    * objects with each token's start `offset` and `type`, e.g. `keyword.wvlet`
+    */
+  def tokenize(text: String, lang: String): js.Array[js.Array[js.Dynamic]] = js.native
+
+  @scala.scalajs.js.annotation.JSName("registerLanguageServices")
+  def registerAsyncLanguageServices(
+      hover: js.Function3[String, Int, String, js.Promise[js.Any]],
+      complete: js.Function3[String, Int, String, js.Promise[js.Array[js.Dynamic]]],
       functionNames: js.Array[String]
   ): Unit = js.native
 

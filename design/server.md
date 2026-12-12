@@ -28,6 +28,13 @@
 - `getClusterInfo` reads the memory pool (including `MemoryPool.killedQueries`) and `TaskRunner.load` (busy threads and waiting tasks of the engine task pools against `parallelism`, not the coordinator pools; snapshots, not synchronized). Neither changes plans, so neither has an `Optimization` toggle.
 - Any token holder sees every session's queries; per-user access control is a follow-up.
 
+## Editor language services
+
+- `EditorApi` ([`EditorApiImpl`](../wvlet-server/src/main/scala/wvlet/lang/server/EditorApiImpl.scala)) answers `checkQuery`, `completeQuery`, `hoverQuery`, and `listCatalog` for a session's editors, without running anything. The Explore cells and the Queries editor of the web UI call it.
+- Each session's [`SessionLanguageService`](../wvlet-runner/src/main/scala/wvlet/lang/runner/editor/SessionLanguageService.scala) compiles on a compiler of its own, made by the same factory as the session's: completion and hover compile units into the compiler they're given, and the session's compiler isn't thread-safe, so they must never touch it while a statement runs. Before each call it takes the session's current catalog and schema, so `use` applies. Calls are serialized per session.
+- A check reports the compile errors of the text; the typer leaves unknown table names unresolved, so those surface when the query runs.
+- Test: `./sbt "server/testOnly *EditorApiImplTest"`.
+
 ## Limits
 
 - CPU: in-process engine queries share one task pool, which picks tasks across queries by a multilevel feedback queue on their run time ([engine](engine.md#fair-task-scheduling)), so a short query isn't queued behind a long one's morsels. Coordinator tasks are picked across queries the same way, by their own run time, and a query computing shared CTE results runs those no coordinator has started itself. Tasks are not preempted, and queries routed to DuckDB or Trino are outside it.

@@ -2,6 +2,7 @@ package wvlet.lang.server
 
 import wvlet.lang.api.{StatusCode, UrlRedaction}
 import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
+import wvlet.lang.api.v1.editor.EditorApi
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
 import wvlet.lang.api.v1.task.TaskApi
@@ -409,6 +410,7 @@ object WvletServer extends LogSupport:
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
       .bindImpl[TaskApi, TaskApiImpl]
+      .bindImpl[EditorApi, EditorApiImpl]
       // Durable by default: queued and in-flight attempts survive a server restart
       .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
         val queue = TaskQueue(ItemStores.forWorkEnv(workEnv))
@@ -425,13 +427,15 @@ object WvletServer extends LogSupport:
         val fileApi     = session.build[FileApi]
         val flowApi     = session.build[FlowApi]
         val taskApi     = session.build[TaskApi]
+        val editorApi   = session.build[EditorApi]
         val staticApi   = session.build[StaticContentApi]
         val rpc         = MultiRpcHandler(
           Seq(
             RPCRouter.of[FrontendApi](frontendApi),
             RPCRouter.of[FileApi](fileApi),
             RPCRouter.of[FlowApi](flowApi),
-            RPCRouter.of[TaskApi](taskApi)
+            RPCRouter.of[TaskApi](taskApi),
+            RPCRouter.of[EditorApi](editorApi)
           )
         )
         val guardedRpc = resolvedConf

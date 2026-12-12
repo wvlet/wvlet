@@ -188,8 +188,9 @@ object EditorState:
 class EditorPanel(editor: EditorState) extends RxElement:
   private val editorId = "wv-editor"
 
-  private var monaco: Option[MonacoEditor]   = None
-  private var subscriptions: Seq[Cancelable] = Nil
+  private var monaco: Option[MonacoEditor]                = None
+  private var subscriptions: Seq[Cancelable]              = Nil
+  private var liveCheck: Option[EditorServices.LiveCheck] = None
 
   private def runAll(): Unit = monaco.foreach { m =>
     val sel = m.getSelectedText()
@@ -220,7 +221,11 @@ class EditorPanel(editor: EditorState) extends RxElement:
     val m = new MonacoEditor(editorId, "wvlet", editor.text.get, action = cmd => onAction(cmd))
     monaco = Some(m)
     m.render()
-    m.setDarkMode(dom.document.documentElement.getAttribute("data-theme") == "dark")
+    EditorServices.attach(editorId, editor.sessionId)
+    val check = EditorServices.LiveCheck(m, editor.sessionId)
+    liveCheck = Some(check)
+    m.onTextChange(() => check.schedule())
+    check.checkNow()
     subscriptions = Seq(
       editor
         .text
@@ -242,6 +247,9 @@ class EditorPanel(editor: EditorState) extends RxElement:
   override def beforeUnmount: Unit =
     subscriptions.foreach(_.cancel)
     subscriptions = Nil
+    liveCheck.foreach(_.stop())
+    liveCheck = None
+    EditorServices.detach(editorId)
     monaco.foreach(_.dispose())
     monaco = None
 

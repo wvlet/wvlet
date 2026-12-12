@@ -14,6 +14,7 @@
 package wvlet.lang.ui.server
 
 import org.scalajs.dom
+import scala.scalajs.js
 import wvlet.lang.api.v1.query.FacetCount
 import wvlet.lang.api.v1.query.QueryList
 import wvlet.lang.api.v1.query.QueryStatus
@@ -202,7 +203,7 @@ class QueryPane(state: ConsoleState, openInEditor: String => Unit, newQuery: () 
       .map { (l, st, se, pr, tx) =>
         val facets = l.map(_.facets)
         div(
-          cls       -> "wv-chips",
+          cls       -> "wv-chips wv-chips--filters",
           role      -> "group",
           ariaLabel -> "Filters",
           statusChips(l, st),
@@ -293,7 +294,7 @@ class QueryPane(state: ConsoleState, openInEditor: String => Unit, newQuery: () 
       span(cls -> s"wv-dot wv-dot--${status}", titleAttr -> status, ariaLabel -> status),
       div(
         cls -> "wv-row__main",
-        div(cls -> "wv-row__head", titleAttr -> q.queryHead, q.queryHead),
+        div(cls -> "wv-row__head", titleAttr -> q.queryHead, Highlight(q.queryHead)),
         div(
           cls -> "wv-row__meta",
           span(cls -> "wv-mono", q.queryId),
@@ -380,9 +381,45 @@ class QueryPane(state: ConsoleState, openInEditor: String => Unit, newQuery: () 
             state.notice := Some(s"Could not copy ${text}")
         }(using scala.scalajs.concurrent.JSExecutionContext.queue)
 
+  // New queries enter at the top. The selected row's last seen position (after each render and
+  // each scroll) lets a re-render scroll the list back, so the row being read stays in place
+  private var anchor: Option[(String, Double)] = None
+
+  private def rowOf(id: String): Option[dom.Element] = Option(
+    dom.document.querySelector(s"[data-query-id='${id}']")
+  )
+
+  private def recordAnchor(id: String): Unit = rowOf(id).foreach(r =>
+    anchor = Some(id -> r.getBoundingClientRect().top)
+  )
+
+  dom
+    .document
+    .addEventListener("scroll", (_: dom.Event) => state.selected.get.foreach(recordAnchor), true)
+
+  private def keepInPlace(selected: Option[String]): Unit =
+    js.timers
+      .setTimeout(0) {
+        selected match
+          case None =>
+            anchor = None
+          case Some(id) =>
+            for
+              (anchored, before) <- anchor
+              if anchored == id
+              row  <- rowOf(id)
+              pane <- Option(row.closest(".wv-pane__body"))
+            do
+              val shift = row.getBoundingClientRect().top - before
+              if math.abs(shift) >= 1 then
+                pane.scrollTop += shift
+            recordAnchor(id)
+      }
+
   private def rows(l: QueryList): RxElement = Rx
     .join(state.selected, state.checked, state.canceling, state.cluster)
     .map { (sel, chk, canc, c) =>
+      keepInPlace(sel)
       val now   = Instant.now()
       val times = ConsoleLayout.timeBars(l.queries)
       val mems  = ConsoleLayout.memoryBars(l.queries)
