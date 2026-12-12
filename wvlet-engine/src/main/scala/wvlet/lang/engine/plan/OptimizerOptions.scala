@@ -1835,6 +1835,13 @@ enum Optimization(val name: String):
     */
   case DistributedExchangeScatter extends Optimization("distributed_exchange_scatter")
 
+  /**
+    * A distributed join's build is a verified broadcast candidate when its estimated copies on one
+    * worker (one per slot) fit the byte limit, instead of its copies in every task of the cluster,
+    * so adding workers doesn't turn its broadcast into an exchange of the probe side
+    */
+  case DistributedWorkerSizedBroadcast extends Optimization("distributed_worker_sized_broadcast")
+
 end Optimization
 
 object Optimization:

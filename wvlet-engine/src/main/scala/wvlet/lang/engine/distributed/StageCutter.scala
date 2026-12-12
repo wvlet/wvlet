@@ -18,6 +18,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.BucketedSource
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.Aggregates
+import wvlet.lang.engine.exec.JoinBuild
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.exec.MergeJoinOp
 import wvlet.lang.engine.exec.MemoryContext
@@ -47,6 +48,11 @@ import StageCutter.*
   * `verifiedBroadcast`, such a build estimated past `broadcastRows` is cut partitioned instead, as
   * a [[QueryStage.verifyBroadcast]] candidate, for the coordinator to check its actual size; with
   * `verifiedBroadcastLeft` too, so is the left input of a join per right row that builds on it.
+  * With `workerSizedBroadcast` and `workerCopies`, a build is such a candidate when its estimated
+  * copies on one worker (one per slot, with the join's index per row, as the coordinator's run-time
+  * check counts them) are at most `broadcastBytes`, instead of its copies in every task: the
+  * candidates stay the same as workers are added. A candidate the coordinator can't switch still
+  * broadcasts at the cut only within `broadcastBytes` over every task.
   *
   * With `mergeJoins`, a partitioned join whose inputs are sorted sources and whose build is
   * estimated at least `mergeMinBuildRows` rows runs as a merge join: each producer stream is sorted
@@ -75,7 +81,9 @@ final case class CutOptions(
     sortMergeRows: Double = Double.PositiveInfinity,
     bucketJoins: Boolean = true,
     bucketJoinChains: Boolean = true,
-    broadcastLeft: Boolean = true
+    broadcastLeft: Boolean = true,
+    workerSizedBroadcast: Boolean = false,
+    workerCopies: Option[Int] = None
 ):
   require(tasks > 0, s"tasks must be positive: ${tasks}")
 
@@ -110,6 +118,8 @@ final case class CutOptions(
   def withBroadcastLeft(b: Boolean): CutOptions              = copy(broadcastLeft = b)
   def withVerifiedBroadcast(b: Boolean): CutOptions          = copy(verifiedBroadcast = b)
   def withVerifiedBroadcastLeft(b: Boolean): CutOptions      = copy(verifiedBroadcastLeft = b)
+  def withWorkerSizedBroadcast(b: Boolean): CutOptions       = copy(workerSizedBroadcast = b)
+  def withWorkerCopies(n: Int): CutOptions                   = copy(workerCopies = Some(n))
 
 end CutOptions
 
@@ -127,6 +137,7 @@ object CutOptions:
       o.isEnabled(Optimization.DistributedAdaptiveBroadcast) &&
         o.isEnabled(Optimization.DistributedVerifiedBroadcast) &&
         o.isEnabled(Optimization.DistributedVerifiedBroadcastLeft),
+    workerSizedBroadcast = o.isEnabled(Optimization.DistributedWorkerSizedBroadcast),
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
@@ -403,7 +414,8 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     // its check can't be switched
     def broadcastableLeft =
       if options.verifiedBroadcast && options.adaptiveBroadcast then
-        leftRows <= options.broadcastRows || checkLeft && verifyLeft < 0
+        leftRows <= options.broadcastRows ||
+        checkLeft && verifyLeft < 0 && broadcastable(j.left, leftRows)
       else
         broadcastable(j.left, leftRows)
     lazy val bucketed =
@@ -603,7 +615,7 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     options.verifiedBroadcast && options.adaptiveBroadcast && options.broadcastJoins &&
       perLeftRow(j.kind) && ld != Dist.Single && j.leftKeys.nonEmpty &&
       sameTypes(j.leftKeys, j.rightKeys) && mergeKey(j).isEmpty && rows > options.broadcastRows &&
-      broadcastable(j.right, rows)
+      verifiableSize(j.right, rows)
 
   // The estimated rows of a join input
   private def inputRows(input: RuntimePlan): Double = options
@@ -626,7 +638,18 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
     options.verifiedBroadcastLeft && options.verifiedBroadcast && options.adaptiveBroadcast &&
       options.broadcastLeft && options.broadcastJoins && j.buildLeft && perRightRow(j.kind) &&
       rd != Dist.Single && j.leftKeys.nonEmpty && sameTypes(j.leftKeys, j.rightKeys) &&
-      mergeKey(j).isEmpty && rows > options.broadcastRows && broadcastable(j.left, rows)
+      mergeKey(j).isEmpty && rows > options.broadcastRows && verifiableSize(j.left, rows)
+
+  // Whether a build input of about `rows` rows is small enough to check at run time
+  private def verifiableSize(input: RuntimePlan, rows: Double): Boolean =
+    options.workerCopies match
+      case Some(copies) if options.workerSizedBroadcast =>
+        options.filteredEstimates.nonEmpty &&
+        rows * (
+          input.output.map(c => MemoryContext.valueBytes(c.ptype)).sum + JoinBuild.IndexBytesPerRow
+        ) * copies <= options.broadcastBytes
+      case _ =>
+        broadcastable(input, rows)
 
   // The next verified broadcast's number, or -1 when an earlier cut found it can't be switched
   private def verifyNumber(): Int =

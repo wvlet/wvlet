@@ -46,7 +46,8 @@ class StageCutterTest extends UniTest:
       query: String,
       o: OptimizerOptions = OptimizerOptions(),
       broadcastRows: Double = 100_000,
-      broadcastBytes: Option[Long] = None
+      broadcastBytes: Option[Long] = None,
+      cut: CutOptions => CutOptions = identity
   ): StagePlan =
     val plan  = planOf(query)
     val bytes = broadcastBytes.getOrElse(
@@ -56,7 +57,7 @@ class StageCutterTest extends UniTest:
         1L << 30
     )
     val stages = StageCutter(
-      CutOptions.of(o).withBroadcastRows(broadcastRows).withBroadcastBytes(bytes)
+      cut(CutOptions.of(o).withBroadcastRows(broadcastRows).withBroadcastBytes(bytes))
     ).cut(plan)
     // Every fragment ships as bytes and decodes to a plan that explains the same
     stages
@@ -170,6 +171,27 @@ class StageCutterTest extends UniTest:
       broadcastBytes = Some(1L << 20)
     )
     unverified.stages.exists(_.output == ExchangePartitioning.Broadcast) shouldBe true
+  }
+
+  test("should size verified candidates per worker with distributed_worker_sized_broadcast") {
+    def verified(p: StagePlan) = p.stages.count(s => s.verifyBroadcast && s.broadcastCandidate)
+    // q8's filtered part: one worker's copy fits 1 MB; a copy in each of a million tasks doesn't
+    def q8(o: OptimizerOptions, bytes: Long, tasks: Int) = stagesOf(
+      "q8",
+      o,
+      broadcastRows = 0,
+      broadcastBytes = Some(bytes),
+      cut = _.withTasks(tasks).withWorkerCopies(1)
+    )
+    val off = OptimizerOptions().withDisabled(Optimization.DistributedWorkerSizedBroadcast)
+    val on  = q8(OptimizerOptions(), 1L << 20, 1_000_000)
+    debug(on.explain)
+    verified(on) > 0 shouldBe true
+    verified(q8(off, 1L << 20, 1_000_000)) shouldBe 0
+    // The candidates don't depend on the number of tasks
+    verified(q8(OptimizerOptions(), 1L << 20, 4)) shouldBe verified(on)
+    // Past the byte limit, no build is a candidate
+    verified(q8(OptimizerOptions(), 1, 4)) shouldBe 0
   }
 
   test("should aggregate in the producer tasks with distributed_partial_aggregation") {
