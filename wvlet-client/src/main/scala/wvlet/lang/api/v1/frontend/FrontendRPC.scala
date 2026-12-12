@@ -14,6 +14,7 @@
 package wvlet.lang.api.v1.frontend
 
 import wvlet.lang.api.v1.frontend.client.{
+  EditorApiClient,
   FileApiClient,
   FlowApiClient,
   FrontendApiClient,
@@ -39,6 +40,7 @@ object FrontendRPC:
     val FileApi: FileApiClient.SyncClient         = new FileApiClient.SyncClient(http)
     val FlowApi: FlowApiClient.SyncClient         = new FlowApiClient.SyncClient(http)
     val TaskApi: TaskApiClient.SyncClient         = new TaskApiClient.SyncClient(http)
+    val EditorApi: EditorApiClient.SyncClient     = new EditorApiClient.SyncClient(http)
     override def close(): Unit                    = http.close()
   end RPCSyncClient
 
@@ -47,6 +49,7 @@ object FrontendRPC:
     val FileApi: FileApiClient.AsyncClient         = new FileApiClient.AsyncClient(http)
     val FlowApi: FlowApiClient.AsyncClient         = new FlowApiClient.AsyncClient(http)
     val TaskApi: TaskApiClient.AsyncClient         = new TaskApiClient.AsyncClient(http)
+    val EditorApi: EditorApiClient.AsyncClient     = new EditorApiClient.AsyncClient(http)
     override def close(): Unit                     = http.close()
   end RPCAsyncClient
 

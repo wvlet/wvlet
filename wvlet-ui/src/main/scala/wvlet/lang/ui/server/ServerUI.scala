@@ -46,6 +46,8 @@ class ServerUI(conn: ServerConnection) extends Polling:
   private val theme: RxVar[ColorScheme] = Rx.variable(ServerUI.savedTheme)
   private var themeBinding              = Cancelable.empty
 
+  EditorServices.register(conn)
+
   override protected def refresh(): Unit = live.refresh(full =
     Page.current.get match
       case Page.Console(_) | Page.Runs =>
@@ -223,7 +225,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
           live.client := sel
         AgentsView(live, actions)
       case Page.Explore =>
-        ExploreView(notebook)
+        ExploreView(notebook, conn)
       case Page.Runs =>
         FlowRunsPage(conn)
       case Page.Console(_) =>

@@ -2459,3 +2459,173 @@ button.wv-live {
     color: var(--uni-muted);
     font-size: var(--uni-font-size-sm);
 }
+
+/* ---- Explore: catalog beside the cells ---- */
+.wv-explore__body {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+    gap: 18px;
+    align-items: start;
+}
+
+.wv-explore__cells {
+    min-width: 0;
+}
+
+.wv-catalog {
+    position: sticky;
+    top: calc(var(--wv-strip-h) + 12px);
+    max-height: calc(100vh - var(--wv-strip-h) - 36px);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--uni-line);
+    border-radius: var(--uni-radius-lg);
+    background: var(--uni-surface);
+    font-size: var(--uni-font-size-sm);
+    min-width: 0;
+}
+
+.wv-catalog__head {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.wv-catalog__title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.wv-catalog__catalog {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: var(--uni-font-mono);
+}
+
+.wv-catalog__filter {
+    width: 100%;
+    padding: 5px 8px;
+    border: 1px solid var(--uni-line);
+    border-radius: var(--uni-radius);
+    background: var(--uni-bg);
+    color: var(--uni-fg);
+    font: inherit;
+}
+
+.wv-catalog__tables, .wv-catalog__columns {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.wv-catalog__tables {
+    overflow-y: auto;
+    min-height: 0;
+}
+
+.wv-catalog > div:last-child {
+    overflow-y: auto;
+    min-height: 0;
+}
+
+.wv-catalog__row {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: var(--uni-radius);
+}
+
+.wv-catalog__row:hover {
+    background: var(--uni-hover);
+}
+
+.wv-catalog__fold, .wv-catalog__name, .wv-catalog__query, .wv-catalog__column {
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+}
+
+.wv-catalog__fold {
+    width: 20px;
+    color: var(--uni-faint);
+}
+
+.wv-catalog__name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--uni-font-mono);
+    padding: 3px 0;
+}
+
+.wv-catalog__query {
+    padding: 2px 6px;
+    color: var(--uni-accent);
+    visibility: hidden;
+}
+
+.wv-catalog__row:hover .wv-catalog__query, .wv-catalog__query:focus-visible {
+    visibility: visible;
+}
+
+.wv-catalog__columns {
+    margin: 0 0 4px 20px;
+}
+
+.wv-catalog__column {
+    display: flex;
+    width: 100%;
+    gap: 8px;
+    padding: 2px 4px;
+    border-radius: var(--uni-radius);
+    font-family: var(--uni-font-mono);
+}
+
+.wv-catalog__column:hover {
+    background: var(--uni-hover);
+}
+
+.wv-catalog__type {
+    margin-left: auto;
+    color: var(--uni-faint);
+}
+
+.wv-catalog__empty {
+    padding: 4px 2px;
+}
+
+.wv-cell__tabs {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 8px 0 4px;
+}
+
+.wv-cell__tabs .wv-tabs {
+    margin: 0;
+    border-bottom: none;
+}
+
+.wv-cell__detail {
+    margin: 0;
+    padding: 8px 12px;
+}
+
+@media (max-width: 1100px) {
+    .wv-explore__body {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .wv-catalog {
+        position: static;
+        max-height: 320px;
+    }
+}
