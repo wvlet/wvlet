@@ -171,7 +171,7 @@ flow data_pipeline = {
     timeout: 5m
     retry_delay: 1s
     backoff: 'exponential'
-  } = from api_source | fetch_data()
+  } = from api_source apply fetch_data()
 
   stage load with {
     retries: 5
@@ -204,7 +204,7 @@ flow daily_etl with {
   concurrency: 1
 } = {
   stage extract = from source | select *
-  stage transform = from extract | clean()
+  stage transform = from extract apply clean()
   stage load = from transform save to warehouse
 }
 ```
@@ -311,8 +311,8 @@ Use `if <stage>.done` to define stages that run regardless of success or failure
 
 ```wvlet
 flow pipeline_with_cleanup = {
-  stage process = from source | transform()
-  stage cleanup if process.done = from process | archive()
+  stage process = from source apply transform()
+  stage cleanup if process.done = from process apply archive()
 }
 ```
 
@@ -494,7 +494,7 @@ flow main_flow = {
 `end()` marks an explicit terminal stage and passes its input through unchanged:
 
 ```wvlet
-stage done = from send | end()
+stage done = from send apply end()
 ```
 
 ## Flow Dependencies
@@ -505,8 +505,8 @@ Use `depends on` to create cross-flow dependencies. The dependent flow runs only
 
 ```wvlet
 flow reporting depends on daily_etl = {
-  stage generate = from warehouse | create_report()
-  stage publish = from generate | upload_to_dashboard()
+  stage generate = from warehouse apply create_report()
+  stage publish = from generate apply upload_to_dashboard()
 }
 ```
 
@@ -518,12 +518,12 @@ Use `if <flow_name>.failed` or `if <flow_name>.done` for error handling and clea
 -- Recovery flow: runs when daily_etl fails
 flow recovery if daily_etl.failed = {
   stage alert = from source | select 'error'
-  stage log = from source | log_failure()
+  stage log = from source apply log_failure()
 }
 
 -- Cleanup flow: runs when daily_etl finishes (any state)
 flow cleanup if daily_etl.done = {
-  stage archive = from logs | compress()
+  stage archive = from logs apply compress()
 }
 ```
 
@@ -536,7 +536,7 @@ When both `depends on` and `schedule` are specified, the schedule determines **w
 flow analytics depends on ingestion with {
   schedule: cron('0 3 * * *')
 } = {
-  stage analyze = from data | run_analytics()
+  stage analyze = from data apply run_analytics()
 }
 ```
 
@@ -938,7 +938,7 @@ flow daily_etl with {
 
 -- Downstream reporting depends on ETL success
 flow daily_reporting depends on daily_etl = {
-  stage report = from warehouse | create_report()
+  stage report = from warehouse apply create_report()
 }
 
 -- Recovery flow handles ETL failure
@@ -955,13 +955,13 @@ flow resilient_pipeline = {
   stage primary with {
     retries: 3
     timeout: 5m
-  } = from primary_api | fetch_data()
+  } = from primary_api apply fetch_data()
 
   -- Fallback: runs only if primary fails
-  stage fallback if primary.failed = from backup_api | fetch_data()
+  stage fallback if primary.failed = from backup_api apply fetch_data()
 
   -- Transform: runs when primary succeeds
-  stage transform = from primary | normalize()
+  stage transform = from primary apply normalize()
 
   -- Notify on completion
   stage notify if primary.done = from primary | select 'pipeline complete'

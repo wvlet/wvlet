@@ -13,8 +13,8 @@ When each row links two ids (a manager and a report, a part and its component, a
 
 ```wvlet
 from reports_to
-| reachable(manager, employee)
-| where origin = 'ann'
+apply reachable(manager, employee)
+where origin = 'ann'
 ```
 
 - `connected_components` treats each row as an undirected link; `reachable` follows each row from `src` to `dst`.
@@ -22,7 +22,7 @@ from reports_to
 
 ## Name the edge columns once
 
-Map rows to edges once with `extend`, then call a graph operator with no column arguments:
+Map rows to edges once with `extend`, then apply a graph operator with no column arguments:
 
 ```wvlet
 extend reports_to as edge[string] = {
@@ -30,12 +30,12 @@ extend reports_to as edge[string] = {
   def edge_dst = employee_id
 }
 
-from reports_to reachable
+from reports_to apply reachable
 ```
 
 - `edge[A]` has two members, `edge_src` and `edge_dst`, both of type `A`. Each def is an expression over the columns.
 - When the name of a mapping is a table, a model, or a `val` table, its rows have the mapping. For other rows, add `cast as reports_to` before the operator. The mapping holds through `where`, `order by`, and `limit`, and ends at `select`, `join`, or `agg`.
-- Other arguments still go in parentheses: `from reports_to reachable(max_depth = 3)`.
+- Other arguments still go in parentheses: `from reports_to apply reachable(max_depth = 3)`.
 - The same mapping form gives interval operators their columns; see [intervals](intervals.md#name-the-interval-columns-once).
 
 ## Engines

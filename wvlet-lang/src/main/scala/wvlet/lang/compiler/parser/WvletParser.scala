@@ -48,6 +48,12 @@ object WvletParser:
     */
   val statementHeadSoftKeywords: Set[String] = Set("table", "trait", "reshape", "restore")
 
+  /**
+    * Soft keyword that applies a partial query or a built-in operator to the rows so far (`apply
+    * reachable(src, dst)`). It stays a plain identifier elsewhere, e.g., DuckDB's `apply` function
+    */
+  val applyKeyword: String = "apply"
+
   private val databaseFileExtensions = List(".duckdb", ".ddb", ".db", ".sqlite")
 
   /**
@@ -64,6 +70,8 @@ object WvletParser:
       name.matches("[A-Za-z_][A-Za-z0-9_]*") &&
         !WvletToken.keywords.exists(k => k.isReservedKeyword && k.str == name.toLowerCase)
     )(name)
+
+end WvletParser
 
 class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends LogSupport:
 
@@ -2779,6 +2787,19 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               t.sourceLocation
             )
 
+  private def partialQueryApply(input: Relation, t: TokenData[WvletToken]): Relation =
+    val name = identifier()
+    val args =
+      scanner.lookAhead().token match
+        case WvletToken.L_PAREN =>
+          consume(WvletToken.L_PAREN)
+          val argList = functionArgs()
+          consume(WvletToken.R_PAREN)
+          argList
+        case _ =>
+          Nil
+    PartialQueryApply(input, name, args, spanFrom(t))
+
   def queryBlock(input: Relation): Relation = node {
     queryBlockSingle(input) match
       case r if r eq input =>
@@ -2899,19 +2920,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate
         // the query: they start a new statement, never a partial query application
         input
+      case id
+          if id.isIdentifier && t.str == WvletParser.applyKeyword &&
+            scanner.peekAhead(2).lift(1).exists(_.token.isIdentifier) =>
+        consume(WvletToken.IDENTIFIER)
+        partialQueryApply(input, t)
       case id if id.isIdentifier =>
         // Potential partial query application: `relation | partial_query` or `relation | partial_query(args)`
-        val name = identifier()
-        val args =
-          scanner.lookAhead().token match
-            case WvletToken.L_PAREN =>
-              consume(WvletToken.L_PAREN)
-              val argList = functionArgs()
-              consume(WvletToken.R_PAREN)
-              argList
-            case _ =>
-              Nil
-        PartialQueryApply(input, name, args, spanFrom(t))
+        partialQueryApply(input, t)
       case _ =>
         input
     end match

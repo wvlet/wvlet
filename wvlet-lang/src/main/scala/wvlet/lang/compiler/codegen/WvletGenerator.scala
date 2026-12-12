@@ -7,6 +7,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
+import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.SyntaxTreeNode
@@ -712,7 +713,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             expr(p.partialQueryRef) + paren(cl(p.args.map(a => expr(a))))
         relation(p.child) /
           code(p) {
-            text("|") + ws + partialQueryCall
+            text(WvletParser.applyKeyword) + ws + partialQueryCall
           }
       case r: Reachable =>
         val args =
@@ -721,7 +722,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         val call =
           relation(r.child) /
             code(r) {
-              text("|") + ws + text(Reachable.name) + paren(cl(args))
+              text(WvletParser.applyKeyword) + ws + text(Reachable.name) + paren(cl(args))
             }
         r.seed match
           case Some(c) =>
@@ -731,7 +732,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
       case c: ConnectedComponents =>
         relation(c.child) /
           code(c) {
-            text("|") + ws + text(ConnectedComponents.name) + paren(cl(expr(c.src), expr(c.dst)))
+            text(WvletParser.applyKeyword) + ws + text(ConnectedComponents.name) +
+              paren(cl(expr(c.src), expr(c.dst)))
           }
       case s: Show =>
         if s.showType == ShowType.grants && !s.inExpr.isEmpty then

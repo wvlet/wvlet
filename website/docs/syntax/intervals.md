@@ -18,7 +18,7 @@ val jobs(name, started_at, ended_at) = [
 ]
 
 from jobs
-| interval_depth(started_at, ended_at)
+apply interval_depth(started_at, ended_at)
 order by at
 ```
 
@@ -38,8 +38,8 @@ Each row covers `[start, end)`: it includes its start and excludes its end. A jo
 
 ```wvlet
 from jobs
-| interval_depth(started_at, ended_at)
-| agg depth.max as peak
+apply interval_depth(started_at, ended_at)
+agg depth.max as peak
 ```
 
 To count the intervals open at one moment, filter the rows directly:
@@ -56,7 +56,7 @@ count
 
 ```wvlet
 from jobs
-| interval_merge(started_at, ended_at)
+apply interval_merge(started_at, ended_at)
 order by start_at
 ```
 
@@ -87,12 +87,12 @@ extend job_run as interval[timestamp] = {
 from job_runs
 where status = 'success'
 cast as job_run
-interval_depth
+apply interval_depth
 ```
 
 - `interval[A]` has two members, `interval_start` and `interval_end`, both of type `A`: a number, date, timestamp, or string type. Each def is an expression over the columns, so `def interval_end = created_at + elapsed` works too.
 - `cast as job_run` gives the rows the mapping. It keeps every column and changes no SQL. The mapping holds through `where`, `order by`, and `limit`, and ends at an operator that changes the columns, such as `select`, `join`, or `agg`: cast again after one.
-- When the name of a mapping is a table, a model, or a `val` table, its rows have the mapping without a cast: after `extend job_runs as interval[timestamp] = { ... }`, write `from job_runs interval_depth`.
+- When the name of a mapping is a table, a model, or a `val` table, its rows have the mapping without a cast: after `extend job_runs as interval[timestamp] = { ... }`, write `from job_runs apply interval_depth`.
 - Wvlet checks the mapping against the rows: each def must use their columns and have type `A`.
 - Passing columns explicitly, `interval_depth(started_at, ended_at)`, still works on any rows.
 

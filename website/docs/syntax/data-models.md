@@ -78,7 +78,7 @@ limit 3
 
 ## Functions and Query Fragments
 
-`def` defines a function. A function whose body is an expression returns a value and can be used wherever an expression is allowed. A function whose body is a relational operator, such as `where`, `select`, or `order by`, is a query fragment: write its name as a line of a query to apply it. Both can take parameters:
+`def` defines a function. A function whose body is an expression returns a value and can be used wherever an expression is allowed. A function whose body is a relational operator, such as `where`, `select`, or `order by`, is a query fragment: apply it to the rows so far with `apply name` or `apply name(args)`. Both can take parameters:
 
 ```wvlet
 -- A scalar function
@@ -87,7 +87,7 @@ def balance_band(bal: double): string = if bal >= 5000 then 'high' else 'low'
 def in_segment(segment: string) = where c_mktsegment = segment
 
 from customers_in(nation = 1)
-in_segment('HOUSEHOLD')
+apply in_segment('HOUSEHOLD')
 add balance_band(c_acctbal) as band
 group by band
 agg _.count as customers
@@ -105,6 +105,8 @@ agg _.count as customers
 
 - Functions are inlined into the query at compile time, so they run on the Wvlet engine and in the generated SQL alike.
 - A query fragment applies to any input that has the columns it uses, so `in_segment` works on `tpch.tiny.customer` and on any model built from it.
+- Built-in operators such as [`reachable`](reachable.md) and [`interval_depth`](intervals.md) are applied the same way: `apply reachable(manager, employee)`.
+- `apply` is optional: a fragment's name alone on a line, or after `|`, applies it too.
 - Fragments chain with other operators: `def high_balance = where c_acctbal >= 5000 | select c_name` is one fragment of two operators.
 - To give a function a different implementation per SQL engine, write a variant with `in <engine>`, as the [standard library](stdlib.md) does.
 

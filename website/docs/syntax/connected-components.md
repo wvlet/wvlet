@@ -16,7 +16,7 @@ val links(id, other) = [
 ]
 
 from links
-| connected_components(id, other)
+apply connected_components(id, other)
 order by component, node
 ```
 
@@ -32,7 +32,7 @@ order by component, node
 from accounts
 join {
   from links
-  | connected_components(id, other)
+  apply connected_components(id, other)
 } as c on accounts.email = c.node
 select accounts.email, accounts.name, c.component as person_id
 ```
@@ -49,7 +49,7 @@ extend shared_device as edge[string] = {
 
 from logins
 cast as shared_device
-connected_components
+apply connected_components
 ```
 
 The mapping works the same for every graph operator; see [graphs](graphs.md#name-the-edge-columns-once).
