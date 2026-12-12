@@ -2,7 +2,7 @@
 
 The Slack connector exposes a Slack workspace as queryable tables and lets flows post messages
 back to channels. It is a *source* connector: it has no SQL engine of its own, so its tables are
-staged automatically into the active engine (e.g. DuckDB) when a query references them.
+copied into the active engine, the Wvlet engine by default, when a query reads them.
 
 ## Configuration
 

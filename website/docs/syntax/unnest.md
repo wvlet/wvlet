@@ -1,7 +1,7 @@
 
 # Unnest
 
-The `unnest` function is used to expand an array into table rows:
+`unnest` expands an array into table rows, one row per element:
 
 ```wvlet
 from unnest([1, 2, 3]) as t(number)

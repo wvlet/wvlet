@@ -106,7 +106,7 @@ Install directly from the [VS Code Marketplace](https://marketplace.visualstudio
 
 The extension supports both stable and pre-release versions. Pre-release versions allow early access to new features.
 
-For full details, including troubleshooting and development guides, please see the [VS Code Extension documentation](./vscode.md).
+For troubleshooting and development guides, see the [VS Code Extension documentation](./vscode.md).
 
 ## Building From Source
 

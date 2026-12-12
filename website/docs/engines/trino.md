@@ -4,6 +4,8 @@ description: "Connect Wvlet to Trino with a profile in ~/.wvlet/profiles.json, u
 
 # Trino
 
+Run Wvlet queries on tables in a Trino cluster. Wvlet compiles each query to Trino SQL and sends it to the cluster. Define the cluster as a connector in a profile, then select it with `--profile <name>`.
+
 ## Connecting to Trino
 
 A profile describes a working environment and can activate multiple connectors at once. Each entry in `connectors` is a named connection; the one marked `"default": true` (or the first one) is the engine your queries run on.

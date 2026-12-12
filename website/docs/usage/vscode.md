@@ -5,7 +5,7 @@ sidebar_position: 8
 
 # VS Code Extension
 
-The Wvlet extension provides syntax highlighting, language support, and query execution for `.wv` files in Visual Studio Code.
+The Wvlet extension for Visual Studio Code highlights, checks, and runs `.wv` files.
 
 ## Installation
 

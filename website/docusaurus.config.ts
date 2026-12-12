@@ -142,7 +142,7 @@ const config: Config = {
     mermaid: true,
   },
   themes: ['@docusaurus/theme-mermaid'],
-  clientModules: ['./src/clientModules/diagramGradients.ts'],
+  clientModules: ['./src/clientModules/diagramGradients.ts', './src/clientModules/reloadOnStaleChunk.ts'],
 
   plugins: [
     ['@docusaurus/plugin-client-redirects', {redirects: docRedirects}],

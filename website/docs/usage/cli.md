@@ -5,7 +5,7 @@ sidebar_label: Generate SQL
 
 # Generate SQL Queries
 
-`wvlet compile` commands generate SQL queries from the given input Wvlet query.
+`wvlet compile` prints the SQL that a Wvlet query compiles to, without running it. Use it to read the SQL behind a query or to run the SQL with another tool. It prints DuckDB SQL by default. Pass `--target` to choose another dialect.
 
 ```bash
 $ wvlet compile "from lineitem limit 10"

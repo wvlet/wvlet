@@ -1,13 +1,7 @@
 
 # AsOf Join
 
-:::warning
-Note: AsOf join is supported only in DuckDB, Snowflake, but not yet in Trino [trinodb/trino#21759](https://github.com/trinodb/trino/issues/21759), Hive, etc.
-:::
-
-AsOf join is useful when you want to join two tables by looking at the most recent value from the specific time (_as of this time_) for each record.
-
-For example, if you want to know the share holding value at a specific date, you can join the holding table with the stock table by looking at the most recent stock price at the holding date:
+An AsOf join matches each row with the most recent row of another table at that row's time (_as of_ that time). For example, to value a stock holding on each date, join the holdings with the latest stock price on or before the holding date:
 ```wvlet
 val holding(symbol, date, shares) = [
   ['AAPL', '2024-11-07', 1.0],
@@ -45,3 +39,5 @@ This query looks up the most recent stock price from the stock table, and comput
 └────────────────────────────────────────────────────────────┘
 ```
 
+
+AsOf joins run on the Wvlet engine, DuckDB, and Snowflake. Trino and Hive don't support them yet ([trinodb/trino#21759](https://github.com/trinodb/trino/issues/21759)).

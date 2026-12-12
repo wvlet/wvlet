@@ -1,6 +1,6 @@
 # Test Syntax
 
-In wvlet, you can insert `test` statements in the middle of a query. For example, you can test the number of rows, column names, or the query result itself:
+Add `test` statements to a query to check its result as it runs. A test can check the number of rows, the column names, or the output itself:
 
 ```json title='person.json'
 [

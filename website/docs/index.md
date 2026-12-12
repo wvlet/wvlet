@@ -160,7 +160,7 @@ agg _.count as cnt
 
 #### Dual-Syntax Support: SQL and Wvlet
 
-Wvlet supports SQL syntax for compatibility with existing SQL queries. You can write SQL queries in `.sql` files and leverage the same capabilities as Wvlet queries, including running them on the Wvlet engine. `wvlet to_wvlet` converts a SQL query into the flow-style syntax.
+Wvlet supports SQL syntax for compatibility with existing SQL queries. You can write SQL queries in `.sql` files and use the same features as Wvlet queries, including running them on the Wvlet engine. `wvlet to_wvlet` converts a SQL query into the flow-style syntax.
 
 ### Column-Level Operators
 
