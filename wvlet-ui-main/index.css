@@ -2630,9 +2630,40 @@ button.wv-live {
     }
 }
 
-.wv-preview {
-    margin-bottom: 14px;
-    border-color: var(--uni-accent);
+/* Table preview docked at the bottom of the window, over the page (TablePreview) */
+.wv-dock {
+    position: fixed;
+    z-index: 20;
+    left: var(--wv-rail-w);
+    right: 0;
+    bottom: 0;
+    height: 40vh;
+    display: flex;
+    flex-direction: column;
+    border-top: 2px solid var(--uni-accent);
+    background: var(--uni-surface);
+    box-shadow: 0 -6px 18px rgb(0 0 0 / 0.12);
+}
+
+.wv-dock__body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+}
+
+.wv-dock__body > .wv-cell__result {
+    max-height: none;
+    border-top: none;
+}
+
+.wv-dock__spacer {
+    height: calc(40vh + 16px);
+}
+
+@media (max-width: 1100px) {
+    .wv-dock {
+        left: 0;
+    }
 }
 
 .wv-preview__table {

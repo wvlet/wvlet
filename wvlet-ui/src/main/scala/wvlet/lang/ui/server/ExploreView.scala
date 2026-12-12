@@ -111,6 +111,13 @@ class Notebook(conn: ServerConnection):
       cells := cells.get :+ c
       save()
       closePreview()
+      // Show the kept cell where it landed, at the end of the notebook
+      js.timers
+        .setTimeout(0) {
+          Option(dom.document.getElementById(s"wv-cell-${c.id}")).foreach(
+            _.asInstanceOf[js.Dynamic].scrollIntoView(js.Dynamic.literal(block = "center"))
+          )
+        }
     }
 
   // The editor of the query cell typed in last, where names picked in the catalog go
@@ -454,8 +461,9 @@ class QueryCellView(nb: Notebook, c: NotebookCell) extends RxElement:
 end QueryCellView
 
 /**
-  * The first rows of a table picked in the catalog, above the cells. It runs in the notebook's
-  * session, so it shows in Queries like a cell's run
+  * The first rows of a table picked in the catalog, in a panel docked at the bottom of the window.
+  * It overlays the page instead of taking room in it, so the cells being edited never move. It runs
+  * in the notebook's session, so it shows in Queries like a cell's run
   */
 class TablePreview(nb: Notebook) extends RxElement:
   override def render: RxElement = nb
@@ -465,24 +473,34 @@ class TablePreview(nb: Notebook) extends RxElement:
         span()
       case Some((table, c)) =>
         div(
-          cls       -> "wv-cell wv-preview",
-          ariaLabel -> s"Preview of ${table}",
-          div(
-            cls -> "wv-cell__bar",
-            span(cls -> "wv-cell__kind", "preview"),
-            span(cls -> "wv-preview__table", table),
-            ExploreView.runStatus(c),
-            div(cls -> "wv-grow"),
-            Button("Open as cell").withSize(ButtonSize.Small).onClick(() => nb.keepPreview()),
-            IconButton("Close the preview", span("✕")).onClick(() => nb.closePreview())
-          ),
-          ExploreView.runResult(
-            c,
-            (_, res) =>
-              res.map(EditorPanel.resultTable).getOrElse(span(cls -> "wv-muted", "No rows."))
+          // Room under the last cell, so the dock never hides it
+          div(cls -> "wv-dock__spacer", aria("hidden") -> "true"),
+          section(
+            cls       -> "wv-dock",
+            role      -> "region",
+            ariaLabel -> s"Preview of ${table}",
+            div(
+              cls -> "wv-cell__bar",
+              span(cls -> "wv-cell__kind", "preview"),
+              span(cls -> "wv-preview__table", table),
+              ExploreView.runStatus(c),
+              div(cls -> "wv-grow"),
+              Button("Open as cell").withSize(ButtonSize.Small).onClick(() => nb.keepPreview()),
+              IconButton("Close the preview", span("✕")).onClick(() => nb.closePreview())
+            ),
+            div(
+              cls -> "wv-dock__body",
+              ExploreView.runResult(
+                c,
+                (_, res) =>
+                  res.map(EditorPanel.resultTable).getOrElse(span(cls -> "wv-muted", "No rows."))
+              )
+            )
           )
         )
     }
+
+end TablePreview
 
 /** A text cell */
 class TextCellView(nb: Notebook, c: NotebookCell) extends RxElement:
@@ -540,7 +558,6 @@ class ExploreView(nb: Notebook, conn: ServerConnection) extends RxElement:
       catalog,
       div(
         cls -> "wv-explore__cells",
-        preview,
         nb.cells
           .map { cs =>
             val ids = cs.map(_.id).toSet
@@ -551,7 +568,8 @@ class ExploreView(nb: Notebook, conn: ServerConnection) extends RxElement:
           cls -> "wv-notebook__add",
           Button("+ Wvlet").withSize(ButtonSize.Small).onClick(() => nb.add(CellKind.Query)),
           Button("+ Text").withSize(ButtonSize.Small).onClick(() => nb.add(CellKind.Text))
-        )
+        ),
+        preview
       )
     )
   )
