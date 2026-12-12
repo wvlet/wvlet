@@ -1000,14 +1000,15 @@ class CdpBenchTest extends UniTest:
             }
           passes(b3) shouldBe passes(ref).filterNot(_ == Seq("5", "3", "0"))
           passes(b1).filter(_.head == "5") shouldBe Seq(Seq("5", "1", "1"))
-          // B refreshes in full at epoch 1 and at epoch 6, which erases c003; epochs 2-5 read
-          // only the event pairs that arrived after the last mark
+          // B refreshes in full at epoch 1 only; epochs 2-6 read the event pairs that arrived
+          // after the last mark, and epoch 6, which erases c003, also re-reads the rows of
+          // c003's previous component, still fewer than a full run
           def marks(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.unify_marks
               |where epoch > 0
               |select epoch, since_sec >= 0 as incremental, source_rows
               |order by epoch""".stripMargin))
           marks(b3).map(_.take(2)) shouldBe
-            (1 to 6).map(epoch => Seq(epoch.toString, (epoch != 1 && epoch != 6).toString))
+            (1 to 6).map(epoch => Seq(epoch.toString, (epoch != 1).toString))
           marks(ref).map(_(1)).distinct shouldBe Seq("false")
           marks(b3)
             .zip(marks(ref))

@@ -2,24 +2,41 @@
 -- the events) sorts its identifiers by key priority (`unify_keys`, run data); the first non-empty
 -- one leads the row, and every identifier of the row, the leader too, is written as its follower.
 -- Nodes are typed keys (`c:` customer id, `d:` anonymous device id, `e:` email, `p:` phone).
--- A full run reads every row. An incremental run reads only the events that arrived after the last
--- run's high-water mark (`unify_marks`) and adds their edges to the previous graph; it falls back
--- to a full run when there is no mark yet or the epoch has an erasure, which removes edges. The
--- CRM is loaded once, so an incremental run reads none of it.
+-- A full run reads every row. An incremental run starts from the last run's high-water mark
+-- (`unify_marks`): it adds the edges of the events that arrived after it to the previous graph.
+-- An erasure removes rows, each holding the erased customer or a device it was seen on. The run
+-- drops the previous components (`identity_map`) of those keys, those seen after the mark too,
+-- and re-derives their edges from the remaining rows that touch them, as L1 does. The CRM is
+-- loaded once, so an incremental run reads only the CRM records of those components.
 flow cdp_unify_extract(epoch: int, incremental: boolean) = {
   stage keys = from cdp.main.unify_keys
   stage last_mark = from cdp.main.unify_marks
     | agg mark_sec.max as mark_sec
-  stage erased = from cdp.main.batch_erasures
-    | agg _.count as erasures
   -- since_sec < 0 is a full run
   stage mode = from last_mark
-    | cross join erased
-    | select if incremental and mark_sec is not null and erasures = 0 then mark_sec else -1
-        as since_sec
+    | select if incremental and mark_sec is not null then mark_sec else -1 as since_sec
+  stage erased_keys = from cdp.main.batch_erasures
+    | select 'c:' + customer_id as node
+    concat {
+      from cdp.main.landing as a
+      | join cdp.main.batch_erasures as b on a.customer_id = b.customer_id
+      | cross join mode as r
+      | where a.anonymous_id is not null and a.arrival_sec > r.since_sec
+          and a.arrival_sec <= b.erased_sec
+      | select 'd:' + a.anonymous_id as node
+    }
+  stage erased_components = from erased_keys as e
+    | join cdp.main.identity_map as m on m.node = e.node
+    | cross join mode as r
+    | where r.since_sec >= 0
+    | select distinct m.component_id
+  stage affected = from cdp.main.identity_map as m
+    | join erased_components as x on m.component_id = x.component_id
+    | select distinct m.node
   stage crm = from cdp_crm as c
     | cross join mode as r
-    | where r.since_sec < 0
+    | left join affected as a on 'c:' + c.customer_id = a.node
+    | where r.since_sec < 0 or a.node is not null
     | select c.customer_id, c.email, c.phone
   stage crm_ids = from crm
     | select 'r:' + customer_id as row_id, 'customer_id' as key_type, 'c:' + customer_id as node
@@ -35,7 +52,10 @@ flow cdp_unify_extract(epoch: int, incremental: boolean) = {
     }
   stage event_rows = from cdp.main.events as e
     | cross join mode as r
-    | where (e.customer_id is not null or e.anonymous_id is not null) and e.arrival_sec > r.since_sec
+    | left join affected as ac on 'c:' + e.customer_id = ac.node
+    | left join affected as ad on 'd:' + e.anonymous_id = ad.node
+    | where (e.customer_id is not null or e.anonymous_id is not null)
+        and (e.arrival_sec > r.since_sec or ac.node is not null or ad.node is not null)
     | select distinct e.customer_id, e.anonymous_id
   stage event_ids = from event_rows
     | where customer_id is not null
@@ -60,7 +80,9 @@ flow cdp_unify_extract(epoch: int, incremental: boolean) = {
     | select r.node as follower, l.leader as leader
   stage kept_edges = from cdp.main.unify_graph as g
     | cross join mode as r
-    | where r.since_sec >= 0
+    | left join affected as f on g.follower = f.node
+    | left join affected as l on g.leader = l.node
+    | where r.since_sec >= 0 and f.node is null and l.node is null
     | select g.follower, g.leader
   stage graph = merge new_edges, kept_edges
     | select distinct follower, leader
