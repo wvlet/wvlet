@@ -295,11 +295,15 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
       out.writeBoolean(retry)
     }(_ => ())
 
-  def bloom(query: String, id: Long): Array[Byte] =
-    call("bloom") { out =>
+  def bloom(query: String, id: Long): Array[Byte] = client.send(
+    "POST",
+    URI(s"${base}/cluster/bloom"),
+    write { out =>
       out.writeUTF(query)
       out.writeLong(id)
-    }(_.readAllBytes())
+    },
+    timeoutMillis
+  )
 
 end HttpCoordinatorClient
 
