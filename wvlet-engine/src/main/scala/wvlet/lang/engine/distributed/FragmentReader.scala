@@ -35,7 +35,8 @@ import java.io.DataInputStream
 private[distributed] class FragmentReader(
     bytes: Array[Byte],
     locals: LocalObjects,
-    parquet: SourceDescriptor.Parquet => TableSource = SourceDescriptor.openParquet
+    parquet: SourceDescriptor.Parquet => TableSource = SourceDescriptor.openParquet,
+    blooms: Long => KeyBloom = FragmentCodec.noBlooms
 ):
   import FragmentTags as T
 
@@ -328,6 +329,9 @@ private[distributed] class FragmentReader(
       case T.InKeyBloom =>
         val child = expr()
         InKeyBloom(child, KeyBloom.read(in))
+      case T.InKeyBloomRef =>
+        val child = expr()
+        InKeyBloom(child, blooms(long()))
       case T.LocalExpr =>
         local()
       case tag =>

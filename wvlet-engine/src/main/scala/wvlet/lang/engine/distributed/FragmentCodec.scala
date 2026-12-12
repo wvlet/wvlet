@@ -31,24 +31,36 @@ object FragmentCodec:
   /** The codec version; a decoder rejects another one */
   val Version: Int = 3
 
-  /** The bytes of `plan`, with objects that stay in this process put into `locals` */
-  def encode(plan: RuntimePlan, locals: LocalObjects = LocalObjects.none): Array[Byte] =
-    val w = FragmentWriter(locals)
+  /**
+    * The bytes of `plan`, with objects that stay in this process put into `locals`, and the Bloom
+    * filters `blooms` gives an id for as that id, for the reader to fetch once
+    */
+  def encode(
+      plan: RuntimePlan,
+      locals: LocalObjects = LocalObjects.none,
+      blooms: KeyBloom => Option[Long] = _ => None
+  ): Array[Byte] =
+    val w = FragmentWriter(locals, blooms)
     w.header()
     w.plan(plan)
     w.result
 
   /**
-    * The plan of bytes written by [[encode]], with references into `locals`, and its Parquet
-    * sources from `parquet`
+    * The plan of bytes written by [[encode]], with references into `locals`, its Parquet sources
+    * from `parquet`, and the Bloom filters written as ids from `blooms`
     */
   def decode(
       bytes: Array[Byte],
       locals: LocalObjects = LocalObjects.none,
-      parquet: SourceDescriptor.Parquet => TableSource = SourceDescriptor.openParquet
+      parquet: SourceDescriptor.Parquet => TableSource = SourceDescriptor.openParquet,
+      blooms: Long => KeyBloom = noBlooms
   ): RuntimePlan =
-    val r = FragmentReader(bytes, locals, parquet)
+    val r = FragmentReader(bytes, locals, parquet, blooms)
     r.header()
     r.plan()
+
+  /** For fragments with no Bloom filter written as an id */
+  val noBlooms: Long => KeyBloom =
+    id => throw IllegalStateException(s"No Bloom filter ${id} to read the fragment with")
 
 end FragmentCodec

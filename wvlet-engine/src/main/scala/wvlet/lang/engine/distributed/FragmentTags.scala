@@ -65,6 +65,7 @@ private[distributed] object FragmentTags:
   final val SharedRef          = 21
   final val LocalExpr          = 22
   final val InKeyBloom         = 23
+  final val InKeyBloomRef      = 24
 
   // Function references
   final val Opaque = 0

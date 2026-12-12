@@ -28,7 +28,10 @@ import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 
 /** Writes a plan fragment, see [[FragmentCodec]] */
-private[distributed] class FragmentWriter(locals: LocalObjects):
+private[distributed] class FragmentWriter(
+    locals: LocalObjects,
+    blooms: KeyBloom => Option[Long] = _ => None
+):
   import FragmentTags as T
 
   private val bytes = ByteArrayOutputStream()
@@ -469,9 +472,15 @@ private[distributed] class FragmentWriter(locals: LocalObjects):
         int(k)
         ptype(t)
       case InKeyBloom(child, bloom) =>
-        int(T.InKeyBloom)
-        expr(child)
-        bloom.write(out)
+        blooms(bloom) match
+          case Some(id) =>
+            int(T.InKeyBloomRef)
+            expr(child)
+            long(id)
+          case None =>
+            int(T.InKeyBloom)
+            expr(child)
+            bloom.write(out)
       case other =>
         int(T.LocalExpr)
         local(s"expression ${other.getClass.getSimpleName}", other)

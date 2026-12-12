@@ -218,6 +218,9 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
         )
         api.fail(worker, attempt, error, retry)
         Reply.ok(_ => ())
+      case IndexedSeq("cluster", "bloom") =>
+        val (query, id) = in(i => (i.readUTF(), i.readLong()))
+        Reply(200, api.bloom(query, id))
       case _ =>
         Reply(404, Array.emptyByteArray)
     end match
@@ -291,6 +294,12 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
       writeError(out, error)
       out.writeBoolean(retry)
     }(_ => ())
+
+  def bloom(query: String, id: Long): Array[Byte] =
+    call("bloom") { out =>
+      out.writeUTF(query)
+      out.writeLong(id)
+    }(_.readAllBytes())
 
 end HttpCoordinatorClient
 

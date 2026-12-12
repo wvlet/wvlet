@@ -173,6 +173,18 @@ class JoinFiltersTest extends UniTest:
     (0 until 5).map(out.asInstanceOf[BoolVec].values(_)) shouldBe
       IndexedSeq(true, true, false, true, false)
     FragmentCodec.decode(FragmentCodec.encode(next.plan)).explain shouldBe next.plan.explain
+    // A filter written as an id, read from the worker's copy
+    val shared = scala.collection.mutable.Map.empty[Long, KeyBloom]
+    val byId   = FragmentCodec.encode(
+      next.plan,
+      blooms =
+        b =>
+          shared(7L) = b
+          Some(7L)
+    )
+    (byId.length < FragmentCodec.encode(next.plan).length) shouldBe true
+    FragmentCodec.decode(byId, blooms = shared).explain shouldBe next.plan.explain
+    intercept[IllegalStateException](FragmentCodec.decode(byId))
     // Builds with keys of other sizes don't merge filters
     a.merge(a.copy(bloom = Some(KeyBloom.empty(2048)))).bloom shouldBe None
     KeyBloom.wordsFor(1) shouldBe KeyBloom.MinWords
