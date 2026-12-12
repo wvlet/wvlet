@@ -203,46 +203,52 @@ The cluster is measured as scaling, from one host to two, on data one host can't
 - Baseline: one host 2975 s, two hosts 1716 s (1.73x); q8 (0.22x) and q2 (0.53x) ran slower on two hosts. With `distributed_worker_sized_broadcast`, `distributed_concurrent_spool_reads` and `distributed_shared_task_sources`: one host 1808 s, two hosts 902 s (2.00x). On one and two hosts, every query returns the same rows (`digest` column) as the local engine.
 - Per query, 2-host speedup: q4 2.53, q7 2.48, q18 2.25, q10 2.22, q5 2.21, q21 2.15, q3 2.04, q20 1.96, q13 1.91, q17 1.86, q8 1.85, q9 1.83, q14 1.80, q19 1.76, q12 1.68, q22 1.68, q16 1.57, q6 1.56, q15 1.51, q1 1.45, q11 1.25, q2 1.20.
 - Below 1.5x: q2 and q11 take 5–6.5 s, mostly fixed planning and stage start. q1 is one lineitem scan with an aggregation.
-- Known next steps: q9 (212 s on two hosts) has a 3.9x straggler in its orders join stage, and hashes about 18 GB per task into its lineitem join. Reusing a source's listing across queries needs the coordinator to pin the files it planned with. TPC-DS SF1000 needs a generator that writes in steps. Runs on cloud workers remain; see [Comparison with Trino and Spark](#comparison-with-trino-and-spark) for the gaps to Trino.
+- Known next steps: q9 (212 s on two hosts) has a 3.9x straggler in its orders join stage, and hashes about 18 GB per task into its lineitem join. Reusing a source's listing across queries needs the coordinator to pin the files it planned with. TPC-DS SF1000 needs a generator that writes in steps. Runs on cloud workers remain; see [Comparison with Trino and Spark](#comparison-with-trino-and-spark) for the gaps to Trino, and check that Wvlet's q19 lineitem scan gets the filters Spark derives from its `or` branches.
 
 ## Comparison with Trino and Spark
 
-The same TPC-H SF1000 Parquet files on the same two hosts, as the [Scaling](#scaling) setup, with each engine's documented settings and no per-query tuning. Results and configurations are under `~/wvlet-gpu-bench/d9-results/` on spark1 (`trino-sf1000.tsv` and `trino-sf1000-config/`).
+The same TPC-H SF1000 Parquet files on the same two hosts, as the [Scaling](#scaling) setup, with each engine's documented settings and no per-query tuning. Results and configurations are under `~/wvlet-gpu-bench/d9-results/` on spark1 (`trino-sf1000.tsv` and `trino-sf1000-config/`; `spark-sf1000.tsv` and `spark-sf1000-config/`).
 
 - Trino 484 (its own release, JDK 25): the coordinator on spark1 also runs tasks (`node-scheduler.include-coordinator=true`), since a dedicated coordinator would leave one of two hosts idle; a worker on spark2. 92 GB heaps (about 75% of RAM), `query.max-memory-per-node=64GB`, `query.max-memory=128GB`, default `task.concurrency`, no spill (no query needed it). Hive connector with a file metastore and `fs.local.enabled`, external tables over the Parquet folders, and `ANALYZE` on every table, since Trino's cost-based join ordering needs table statistics. Query texts are `spec/sql/tpc-h` with q11's fraction scaled to 0.0001 / SF, as `EngineTPCHBench.benchUnit` does. Cold: page caches dropped on both hosts before each query; warm: the faster of two runs without dropping (q9's warm runs were both slower than its cold run).
-- Rows: all 22 queries return the same rows as Wvlet; the digest differs only for q1, q8, q14 and q17, where Trino rounds decimal `avg` and division to the type's scale (its values equal Apache Spark's and DuckDB's).
+- Apache Spark 4.3.0 (its own release, JDK 25): a standalone cluster with the master and one worker on spark1 and a worker on spark2, over the cluster link; 4 executors of 5 cores and 20 GB heap per host (40 cores in all), an 8 GB driver on spark1. Settings per Spark's tuning guide: AQE on (the default), `spark.sql.shuffle.partitions=2000` for AQE to coalesce, the default broadcast threshold, Kryo, local shuffle directories on each host's NVMe. Temporary views over the Parquet folders (`spark.read.parquet`); query texts are the standard TPC-H texts with Wvlet's parameters, q11's fraction scaled the same way. Cold and warm as for Trino (one Spark application per group of queries). Times, configuration and per-query task metrics: `spark-sf1000.tsv`, `spark-sf1000-config/` and `spark-sf1000-taskstats.tsv`.
+- Rows: all 22 queries return the same rows as Wvlet; the digest differs only for q1, q8, q14 and q17, where Trino rounds decimal `avg` and division to the type's scale (its values equal Apache Spark's and DuckDB's). Spark returns as many rows as Wvlet on all 22 queries, with the same values as Trino on those checked (q5, q6, q14, q19, q22).
 
-| Query | Wvlet 2 hosts (s) | Trino cold (s) | Trino warm (s) |
-| --- | ---: | ---: | ---: |
-| q1 | 18.5 | 14.2 | 11.7 |
-| q2 | 4.7 | 7.4 | 6.1 |
-| q3 | 54.5 | 30.1 | 28.2 |
-| q4 | 27.8 | 21.8 | 21.0 |
-| q5 | 108.0 | 46.8 | 44.9 |
-| q6 | 10.4 | 6.4 | 5.0 |
-| q7 | 46.4 | 25.7 | 25.3 |
-| q8 | 26.7 | 20.9 | 20.0 |
-| q9 | 211.7 | 133.1 | 143.0 |
-| q10 | 47.3 | 35.5 | 33.3 |
-| q11 | 5.2 | 8.3 | 5.0 |
-| q12 | 19.8 | 19.6 | 16.6 |
-| q13 | 20.7 | 36.8 | 36.3 |
-| q14 | 15.8 | 11.4 | 10.4 |
-| q15 | 26.1 | 16.6 | 16.1 |
-| q16 | 8.4 | 9.1 | 9.0 |
-| q17 | 14.3 | 17.7 | 17.7 |
-| q18 | 44.3 | 39.6 | 37.9 |
-| q19 | 19.7 | 19.2 | 18.0 |
-| q20 | 29.7 | 12.9 | 11.6 |
-| q21 | 135.1 | 99.5 | 98.7 |
-| q22 | 7.7 | 9.7 | 8.3 |
-| Total | 902.8 | 642.3 | 624.1 |
+| Query | Wvlet 2 hosts (s) | Trino cold (s) | Trino warm (s) | Spark cold (s) | Spark warm (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| q1 | 18.5 | 14.2 | 11.7 | 152.1 | 147.9 |
+| q2 | 4.7 | 7.4 | 6.1 | 44.7 | 37.5 |
+| q3 | 54.5 | 30.1 | 28.2 | 77.4 | 69.2 |
+| q4 | 27.8 | 21.8 | 21.0 | 55.5 | 51.8 |
+| q5 | 108.0 | 46.8 | 44.9 | 147.8 | 145.6 |
+| q6 | 10.4 | 6.4 | 5.0 | 8.6 | 6.4 |
+| q7 | 46.4 | 25.7 | 25.3 | 86.5 | 78.1 |
+| q8 | 26.7 | 20.9 | 20.0 | 170.8 | 170.3 |
+| q9 | 211.7 | 133.1 | 143.0 | 232.7 | 228.9 |
+| q10 | 47.3 | 35.5 | 33.3 | 49.9 | 47.4 |
+| q11 | 5.2 | 8.3 | 5.0 | 41.0 | 34.9 |
+| q12 | 19.8 | 19.6 | 16.6 | 36.8 | 33.4 |
+| q13 | 20.7 | 36.8 | 36.3 | 56.6 | 53.6 |
+| q14 | 15.8 | 11.4 | 10.4 | 17.0 | 14.4 |
+| q15 | 26.1 | 16.6 | 16.1 | 42.1 | 38.6 |
+| q16 | 8.4 | 9.1 | 9.0 | 21.5 | 19.6 |
+| q17 | 14.3 | 17.7 | 17.7 | 312.8 | 317.8 |
+| q18 | 44.3 | 39.6 | 37.9 | 194.4 | 189.5 |
+| q19 | 19.7 | 19.2 | 18.0 | 17.0 | 13.5 |
+| q20 | 29.7 | 12.9 | 11.6 | 48.3 | 39.7 |
+| q21 | 135.1 | 99.5 | 98.7 | 237.3 | 232.7 |
+| q22 | 7.7 | 9.7 | 8.3 | 30.0 | 27.4 |
+| Total | 902.8 | 642.3 | 624.1 | 2080.8 | 1998.2 |
 
 - Wvlet takes 1.41x Trino's cold time in total. Trino is ahead by 1.5x or more on q5 (2.3x), q20 (2.3x), q3, q7, q6, q9 and q15; Wvlet is ahead on q13 (Trino evaluates `o_comment not like` over 1.5 billion orders rows), q2, q11, q22, q17 and q16.
 - Why Trino wins the clear cases (from `EXPLAIN ANALYZE`):
   - It joins a small filtered dimension into the fact table's scan stage before the hash exchange: in q5 the supplier rows of ASIA (2 million) are broadcast into the lineitem stage, so 1.2 billion of 6 billion lineitem rows (48 GB) go through the exchange, where Wvlet hashes all of lineitem; q7 does the same with the FRANCE and GERMANY suppliers.
   - Dynamic filters reach scans in other stages: in q20 the `part` rows matching `forest%` filter lineitem's `l_partkey` at the scan (98.7% of rows dropped with the date range), and a partial aggregation on (`l_partkey`, `l_suppkey`) runs before the exchange; Wvlet exchanges about 32 GB into its aggregation stage.
   - q9 runs the same partitioned joins in both; Wvlet's gap there is the orders join straggler in [Scaling](#scaling).
+- Spark takes 2.3x Wvlet's cold time in total (2081 s against 903 s). Wvlet's cold time is lower on 20 of 22 queries, most by the plan rather than the scan: q17 22x (Spark's decorrelated `avg` aggregates all of lineitem by part key, 169 GB through the exchange, where the filtered part is the build), q1 8x (decimal arithmetic in Spark runs on `java.math.BigDecimal`: 5,260 CPU seconds), q2 and q11 8–10x (sort-merge joins over shuffled partsupp), q8 6.4x and q18 4.4x (about 180 GB and 100 GB shuffled).
+- Where Spark wins (task metrics from its event log):
+  - q6, 6.4 s warm and 8.6 s cold against 10.4 s: the whole scan costs Spark 184 CPU seconds, under 5 s over its 40 cores, and its file listing is made once per session. Wvlet's gap is per-query fixed cost, the listing and footers each query reads again (7.2 s when shared across queries, see [Plan fragments](#plan-fragments)).
+  - q19, 13.5 s warm against 19.7 s: Spark derives the conjuncts every `or` branch shares (`l_shipinstruct`, `l_shipmode`, the `l_quantity` ranges) as scan filters, so 3.2 GB of lineitem reaches its sort-merge join with part.
+  - q14 is even: 14.4 s warm against 15.8 s, but 17.0 s cold.
 
 ## Coordinator recovery
 
