@@ -67,8 +67,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * the reminder and recovery journeys as definitions). `simCadences` are the tick cadences, in
   * epochs, at which the journey simulation runs `B`'s definitions on branches of its database.
   * `activityCap` is the number of ranks the activities table keeps per profile. `segmentWindow` is
-  * the time-window semantics of `B`'s segment queries (see [[CdpSegmentQueries]]). Every value is
-  * recorded with the run's metrics.
+  * the time-window semantics of `B`'s segment queries (see [[CdpSegmentQueries]]).
+  * `segmentComplexity` bounds the groups and conditions of curated audiences (see
+  * [[CdpSegmentComplexity]]). Every value is recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -93,28 +94,30 @@ case class CdpRun(
     mergeIterations: Int = CdpRun.defaultMergeIterations,
     mergeIterationsIncremental: Int = CdpRun.defaultMergeIterationsIncremental,
     fixpointPasses: Int = CdpRun.defaultFixpointPasses,
-    segmentWindow: String = "cutoff"
+    segmentWindow: String = "cutoff",
+    segmentComplexity: CdpSegmentComplexity = CdpSegmentComplexity.simple
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
     val start = origin.toEpochSecond(ZoneOffset.UTC)
     (1 to epochs).map(b => CdpEpoch(b, start + (b - 1) * intervalSec, start + b * intervalSec))
 
-  def withFixtureId(id: String): CdpRun          = copy(fixtureId = id)
-  def withDataDir(dir: String): CdpRun           = copy(dataDir = dir)
-  def withOrigin(time: LocalDateTime): CdpRun    = copy(origin = time)
-  def withIntervalSec(sec: Long): CdpRun         = copy(intervalSec = sec)
-  def withEpochs(n: Int): CdpRun                 = copy(epochs = n)
-  def withWindowSec(sec: Long): CdpRun           = copy(windowSec = sec)
-  def withWaitSec(sec: Long): CdpRun             = copy(waitSec = sec)
-  def withCapSec(sec: Long): CdpRun              = copy(capSec = sec)
-  def withCapCount(n: Int): CdpRun               = copy(capCount = n)
-  def withTargetLagSec(sec: Long): CdpRun        = copy(targetLagSec = sec)
-  def withAudiences(n: Int): CdpRun              = copy(audiences = n)
-  def withMergePolicy(p: String): CdpRun         = copy(mergePolicy = p)
-  def withActivityCap(n: Int): CdpRun            = copy(activityCap = n)
-  def withSegmentWindow(m: String): CdpRun       = copy(segmentWindow = m)
-  def withKeyPriority(keys: Seq[String]): CdpRun =
+  def withFixtureId(id: String): CdpRun                      = copy(fixtureId = id)
+  def withDataDir(dir: String): CdpRun                       = copy(dataDir = dir)
+  def withOrigin(time: LocalDateTime): CdpRun                = copy(origin = time)
+  def withIntervalSec(sec: Long): CdpRun                     = copy(intervalSec = sec)
+  def withEpochs(n: Int): CdpRun                             = copy(epochs = n)
+  def withWindowSec(sec: Long): CdpRun                       = copy(windowSec = sec)
+  def withWaitSec(sec: Long): CdpRun                         = copy(waitSec = sec)
+  def withCapSec(sec: Long): CdpRun                          = copy(capSec = sec)
+  def withCapCount(n: Int): CdpRun                           = copy(capCount = n)
+  def withTargetLagSec(sec: Long): CdpRun                    = copy(targetLagSec = sec)
+  def withAudiences(n: Int): CdpRun                          = copy(audiences = n)
+  def withMergePolicy(p: String): CdpRun                     = copy(mergePolicy = p)
+  def withActivityCap(n: Int): CdpRun                        = copy(activityCap = n)
+  def withSegmentWindow(m: String): CdpRun                   = copy(segmentWindow = m)
+  def withSegmentComplexity(c: CdpSegmentComplexity): CdpRun = copy(segmentComplexity = c)
+  def withKeyPriority(keys: Seq[String]): CdpRun             =
     // Extraction joins every identifier to its key's priority, so a missing key type would drop
     // its identifiers from the graph
     require(
@@ -896,6 +899,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
               .mkString(", ")}"
         )
     CdpSegmentQueries.validateMode(run.segmentWindow)
+    run.segmentComplexity.validate()
     val clockFile = Paths.get(s"${dbPath}-clock.csv").toAbsolutePath
     Files.writeString(
       clockFile,
@@ -938,7 +942,12 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  ${calls(CdpFlowCall("cdp_init") +: strategy.initFlows, initEpoch)}
         |}""".stripMargin)
     if curate then
-      audienceRules = CdpAudienceRules.curated(run.audiences, run.windowSec, audienceCandidates())
+      audienceRules = CdpAudienceRules.curated(
+        run.audiences,
+        run.windowSec,
+        audienceCandidates(),
+        run.segmentComplexity
+      )
       execute(CdpAudienceRules.saveStatement(audienceRules))
     recordMaintenance(0, "init", prepTables ++ journeyTables, _ => "reinitialize")
 
@@ -1702,7 +1711,8 @@ object CdpBenchArm:
     * and strategies in `run.tsv`, the identity scores per strategy and epoch in `scores.tsv`, each
     * flow stage's time and rows in `flows.tsv`, the arms' sizes per epoch in `state.tsv`, freshness
     * per strategy, epoch, and stage in `freshness.tsv` and pooled over the run in
-    * `freshness_summary.tsv`, and per-table maintenance in `maintenance.tsv`
+    * `freshness_summary.tsv`, per-table maintenance in `maintenance.tsv`, and the shape of each of
+    * `audienceRules`' audiences in `segment_shapes.tsv`
     */
   def writeMetrics(
       runId: String,
@@ -1713,7 +1723,8 @@ object CdpBenchArm:
       flows: Seq[CdpFlowMetric] = Nil,
       states: Seq[CdpStateMetric] = Nil,
       freshness: Seq[CdpFreshness] = Nil,
-      maintenance: Seq[CdpMaintenance] = Nil
+      maintenance: Seq[CdpMaintenance] = Nil,
+      audienceRules: Seq[CdpAudienceRule] = Nil
   ): Path =
     def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
@@ -1742,6 +1753,10 @@ object CdpBenchArm:
         "merge_policy"       -> run.mergePolicy,
         "activity_cap"       -> run.activityCap,
         "segment_window"     -> run.segmentWindow,
+        "segment_complexity" -> run.segmentComplexity.name,
+        "segment_conditions" -> run.segmentComplexity.conditions,
+        "segment_groups"     -> run.segmentComplexity.groups,
+        "segment_any_source" -> run.segmentComplexity.anySource,
         "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
         "reference"          -> CdpStrategy.reference.name,
         "strategies"         -> strategies.map(_.name).mkString(","),
@@ -1778,6 +1793,17 @@ object CdpBenchArm:
           )
       ).mkString("", "\n", "\n")
     )
+    if audienceRules.nonEmpty then
+      write(
+        "segment_shapes.tsv",
+        "audience\tgroups\tconditions\treferences\tany_source\tquery_chars",
+        CdpSegmentQueries
+          .shapes(audienceRules, run.clock.lastOption.fold(0L)(_.cutoff), run.segmentWindow)
+          .map(x =>
+            s"${x.audience}\t${x.groups}\t${x.conditions}\t${x.references}\t${x.anySource}\t${x
+                .queryChars}"
+          )
+      )
     def opt(v: Option[Long]): String = v.map(_.toString).getOrElse("")
     Files.writeString(
       p.resolveSibling("flows.tsv"),
@@ -1885,7 +1911,8 @@ object CdpBenchArm:
     arms.flatMap(_.flowMetrics),
     arms.flatMap(_.stateMetrics),
     arms.flatMap(_.freshness),
-    arms.flatMap(_.maintenance)
+    arms.flatMap(_.maintenance),
+    arms.headOption.map(_.audienceRules).getOrElse(Nil)
   )
 
   private def mb(bytes: Long): String = f"${bytes / 1048576.0}%.1f"

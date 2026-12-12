@@ -33,14 +33,16 @@ case class CdpSweepCell(
 /**
   * Options of an interval sweep: the intervals (seconds), horizons per interval over
   * [[CdpBenchSweep.defaultHorizonSec]], the strategies (the reference `L0` always runs; `B` only
-  * when named), the number of audiences, a retention of that many versions and no days (so
-  * automatic expiry runs during the sweep), and whether to keep each interval's databases
+  * when named), the number of audiences and the complexity of curated ones, a retention of that
+  * many versions and no days (so automatic expiry runs during the sweep), and whether to keep each
+  * interval's databases
   */
 case class CdpSweepOptions(
     intervals: Seq[Long] = CdpBenchSweep.defaultIntervals,
     horizons: Map[Long, Long] = Map.empty,
     strategies: Seq[CdpStrategy] = CdpStrategy.all,
     audiences: Int = CdpAudienceRules.baseCount,
+    segmentComplexity: CdpSegmentComplexity = CdpSegmentComplexity.simple,
     retentionVersions: Option[Int] = None,
     keep: Boolean = false
 )
@@ -115,6 +117,7 @@ object CdpBenchSweep:
     val sized = base
       .withEpochs(math.min(base.epochs.toLong, horizon / interval).toInt)
       .withAudiences(opts.audiences)
+      .withSegmentComplexity(opts.segmentComplexity)
     val run = opts.retentionVersions.fold(sized)(n => sized.withRetentionVersions(n))
     require(
       run.epochs > 0,
@@ -153,7 +156,8 @@ object CdpBenchSweep:
         flows = arms.flatMap(_.flowMetrics),
         states = arms.flatMap(_.stateMetrics),
         freshness = arms.flatMap(_.freshness),
-        maintenance = arms.flatMap(_.maintenance)
+        maintenance = arms.flatMap(_.maintenance),
+        audienceRules = ref.audienceRules
       )
       ok = true
       CdpSweepCell(

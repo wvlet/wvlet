@@ -85,6 +85,23 @@ object CdpSegmentQueries:
       }
       .mkString("\n")
 
+  /**
+    * The shape of every audience of `rules`, in rule order: its groups, conditions, references,
+    * events conditions with no source, and the length of its query at `cutoff`
+    */
+  def shapes(rules: Seq[CdpAudienceRule], cutoff: Long, windowMode: String): Seq[CdpSegmentShape] =
+    queries(rules, cutoff, windowMode, "cdp.main.").map { (a, q) =>
+      val conds = rules.filter(_.audience == a).groupBy(r => (r.grp, r.cond)).values.map(_.head)
+      CdpSegmentShape(
+        a,
+        groups = conds.map(_.grp).toSet.size,
+        conditions = conds.size,
+        references = conds.count(_.kind == "audience"),
+        anySource = conds.count(r => r.kind == "events" && r.eventSource.isEmpty),
+        queryChars = q.length
+      )
+    }
+
   private def indent(s: String): String = s.linesIterator.map(l => s"  ${l}").mkString("\n")
 
   private case class Gen(
@@ -214,14 +231,14 @@ object CdpSegmentCheck:
   import java.nio.file.Paths
 
   /**
-    * Run every base audience's query after epoch `e`, under each window mode, on `b`'s L-Store
-    * database and, compiled to DuckDB SQL, over the oracle's tables, and fail unless both give the
-    * same members. Under the `cutoff` mode the members must also be the oracle's. Returns the
-    * member counts per mode, whose differences are findings of the segmentation job
+    * Run every audience's query after epoch `e`, under each window mode, on `b`'s L-Store database
+    * and, compiled to DuckDB SQL, over the oracle's tables, and fail unless both give the same
+    * members. Under the `cutoff` mode the members of a base audience must also be the oracle's.
+    * Returns the member counts per mode, whose differences are findings of the segmentation job
     */
   def agree(b: CdpBenchArm, oracle: CdpOracle, e: CdpEpoch): Seq[CdpSegmentWindowRow] =
-    val base  = CdpAudienceRules.names(CdpAudienceRules.base(0)).toSet
-    val rules = b.audienceRules.filter(r => base.contains(r.audience))
+    val base  = CdpOracle.audiences
+    val rules = b.audienceRules
     val want  =
       oracle
         .query("from audience_members\nselect audience, profile_id")
@@ -242,7 +259,7 @@ object CdpSegmentCheck:
               .toSeq
               .sorted} but DuckDB ${duckdb.toSeq.sorted}"
         )
-      if mode == "cutoff" && duckdb != want.getOrElse(a, Set.empty) then
+      if mode == "cutoff" && base.contains(a) && duckdb != want.getOrElse(a, Set.empty) then
         throw AssertionError(
           s"segment ${a} at epoch ${e.epoch} gives ${duckdb.toSeq.sorted} but the oracle ${want
               .getOrElse(a, Set.empty)

@@ -69,4 +69,5 @@ Lane: Standard. Three PRs, in order.
 
 ## Status
 
-- Not started.
+- PR 1 (complexity knobs) done: `CdpSegmentComplexity` presets and overrides, recorded in `run.tsv` and set by the sweep's `--segment-complexity`, `--segment-conditions`, `--segment-groups`, and `--segment-any-source`; any-source candidates in `cdp_audience_candidates`; `segment_shapes.tsv`; `CdpSegmentCheck` checks every audience. Tests pin the default rules (synthetic candidates and the CI dataset's) and run the CI dataset at `medium` through every strategy, `B`, the oracle, and DuckDB. Every fifth wide audience starts with a reference, one level deep until PR 2.
+- PR 2 (reference depth) and PR 3 (per-segment cost and the scaling report): not started.
