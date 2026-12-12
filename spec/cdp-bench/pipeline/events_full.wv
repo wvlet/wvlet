@@ -23,17 +23,17 @@ flow cdp_events_full(epoch: int, prev_cutoff: long, cutoff: long) = {
     | where (x.customer_id is null or a.arrival_sec > x.erased_sec)
         and (a.customer_id is not null or v.anonymous_id is null or a.arrival_sec > v.erased_sec)
     | select a.event_id, a.anonymous_id, a.customer_id, a.session_id, a.source, a.event_type,
-        a.product_id, a.amount, a.currency, a.event_sec, a.arrival_sec
+        a.product_id, a.amount, a.currency, a.campaign_id, a.event_sec, a.arrival_sec
   stage kept_snapshot = from cdp.main.snapshot_events as s
     | left join erasures as x on s.customer_id = x.customer_id
     | left join erased_devices as v on s.anonymous_id = v.anonymous_id
     | where (x.customer_id is null or s.arrival_sec > x.erased_sec)
         and (s.customer_id is not null or v.anonymous_id is null or s.arrival_sec > v.erased_sec)
     | select s.event_id, s.anonymous_id, s.customer_id, s.session_id, s.source, s.event_type,
-        s.product_id, s.amount, s.currency, s.event_sec, s.arrival_sec
+        s.product_id, s.amount, s.currency, s.campaign_id, s.event_sec, s.arrival_sec
   stage first_arrivals = from kept_arrivals
     | group by event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
-        amount, currency, event_sec
+        amount, currency, campaign_id, event_sec
     | agg arrival_sec.min as arrival_sec
   stage stream_accepted = from first_arrivals as a
     | join cdp.main.clock as c
@@ -41,11 +41,11 @@ flow cdp_events_full(epoch: int, prev_cutoff: long, cutoff: long) = {
     | left join kept_snapshot as s on a.event_id = s.event_id
     | where s.event_id is null
     | select a.event_id, a.anonymous_id, a.customer_id, a.session_id, a.source, a.event_type,
-        a.product_id, a.amount, a.currency, a.event_sec, a.arrival_sec,
+        a.product_id, a.amount, a.currency, a.campaign_id, a.event_sec, a.arrival_sec,
         c.epoch as sealed_epoch, a.event_sec <= c.prev_cutoff_sec as is_late
   stage snapshot = from kept_snapshot
     | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
-        amount, currency, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
+        amount, currency, campaign_id, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
   stage all_events = merge snapshot, stream_accepted
   stage publish_events = from all_events save to cdp.main.events
   stage publish_batch = from stream_accepted

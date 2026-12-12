@@ -7,6 +7,7 @@ with audiences as {
     ['cart_recent'],
     ['category_buyers'],
     ['email_reachable'],
+    ['promo_clickers'],
     ['purchased'],
     ['reachable'],
     ['unsubscribed']

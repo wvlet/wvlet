@@ -686,7 +686,7 @@ object CdpGenTest:
     "a5369cd74a16da10a822feb5eddfbadefaaae1b1c7294ceceb3c1a3e8a61a06c"
 
   /** The SHA-256 of the CI dataset's 24 curated audiences under the `simple` complexity */
-  val ciRulesDigest: String = "0bf2fbb09545d1edd91db3aa5a6ec11cef5624addf10bae08a3dcf4960934ff7"
+  val ciRulesDigest: String = "7a616e3718b0fda7841c90ee667db39af632e6dcf84e52854b6d727d2686ff8d"
 
   def digest(s: String): String =
     java

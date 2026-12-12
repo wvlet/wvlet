@@ -98,4 +98,4 @@ Open questions, recorded instead of blocking:
 
 ## Status
 
-- PR 1 (dataset) merged (#3045). PR 2 (order lines and status) merged (#3054). PR 3 (catalog) in review (#3060).
+- PR 1 (dataset) merged (#3045). PR 2 (order lines and status) merged (#3054). PR 3 (catalog) merged (#3060). PR 4 (campaigns) in review (#3062).

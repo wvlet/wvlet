@@ -62,6 +62,18 @@ with brand_viewers as {
   where e.event_type = 'product_view' and c.brand = 'b065'
   select distinct e.profile_id
 }
+-- An email click in the window whose campaign's current objective is promo
+with promo_clickers as {
+  from profile_events as e
+  join campaign_catalog as c on c.campaign_id = e.campaign_id
+  where
+    e.event_source = 'email'
+    and e.event_type = 'email_click'
+    and c.objective = 'promo'
+    and e.event_sec > run_cutoff - run_window_sec
+    and e.event_sec <= run_cutoff
+  select distinct e.profile_id
+}
 with cart_email as {
   from cart_recent
   select profile_id
@@ -78,4 +90,5 @@ concat { from purchased select 'purchased', profile_id }
 concat { from unsubscribed select 'unsubscribed', profile_id }
 concat { from category_buyers select 'category_buyers', profile_id }
 concat { from brand_viewers select 'brand_viewers', profile_id }
+concat { from promo_clickers select 'promo_clickers', profile_id }
 save to audience_members

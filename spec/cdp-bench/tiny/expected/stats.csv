@@ -1,7 +1,7 @@
-epoch,events_total,arrivals_sealed,duplicates,late_events,cart_customers,waiting,converted,reminded,intents_total,profiles_total,audience_brand_viewers,audience_cart_email,audience_cart_known,audience_cart_recent,audience_category_buyers,audience_email_reachable,audience_purchased,audience_reachable,audience_unsubscribed,audience_entered_brand_viewers,audience_entered_cart_email,audience_entered_cart_known,audience_entered_cart_recent,audience_entered_category_buyers,audience_entered_email_reachable,audience_entered_purchased,audience_entered_reachable,audience_entered_unsubscribed,audience_exited_brand_viewers,audience_exited_cart_email,audience_exited_cart_known,audience_exited_cart_recent,audience_exited_category_buyers,audience_exited_email_reachable,audience_exited_purchased,audience_exited_reachable,audience_exited_unsubscribed,erased_customers
-1,12,5,1,0,3,3,0,0,0,8,1,1,3,4,1,4,0,7,0,1,1,3,4,1,4,0,7,0,0,0,0,0,0,0,0,0,0,0
-2,15,9,2,1,4,5,0,0,0,8,1,2,4,5,2,4,1,7,0,0,1,2,2,1,0,1,0,0,0,0,1,1,0,0,0,0,0,0
-3,15,9,2,1,1,2,1,2,2,8,1,0,1,1,2,4,1,7,0,0,0,0,0,0,0,0,0,0,0,2,3,4,0,0,0,0,0,0
-4,18,12,2,1,1,1,1,4,4,7,1,1,1,1,1,4,1,6,0,0,1,1,1,0,0,1,0,0,0,0,1,1,1,0,1,1,0,0
-5,21,15,2,1,1,1,1,4,4,6,1,1,1,1,1,5,2,5,0,0,0,0,0,1,2,1,0,0,0,0,0,0,1,1,0,1,0,0
-6,19,16,2,1,1,0,2,3,3,6,1,1,1,1,1,5,1,5,0,0,1,1,1,0,1,0,1,0,0,1,1,1,0,1,1,1,0,1
+epoch,events_total,arrivals_sealed,duplicates,late_events,cart_customers,waiting,converted,reminded,intents_total,profiles_total,audience_brand_viewers,audience_cart_email,audience_cart_known,audience_cart_recent,audience_category_buyers,audience_email_reachable,audience_promo_clickers,audience_purchased,audience_reachable,audience_unsubscribed,audience_entered_brand_viewers,audience_entered_cart_email,audience_entered_cart_known,audience_entered_cart_recent,audience_entered_category_buyers,audience_entered_email_reachable,audience_entered_promo_clickers,audience_entered_purchased,audience_entered_reachable,audience_entered_unsubscribed,audience_exited_brand_viewers,audience_exited_cart_email,audience_exited_cart_known,audience_exited_cart_recent,audience_exited_category_buyers,audience_exited_email_reachable,audience_exited_promo_clickers,audience_exited_purchased,audience_exited_reachable,audience_exited_unsubscribed,erased_customers
+1,12,5,1,0,3,3,0,0,0,8,1,1,3,4,1,4,0,0,7,0,1,1,3,4,1,4,0,0,7,0,0,0,0,0,0,0,0,0,0,0,0
+2,15,9,2,1,4,5,0,0,0,8,1,2,4,5,2,4,0,1,7,0,0,1,2,2,1,0,0,1,0,0,0,0,1,1,0,0,0,0,0,0,0
+3,15,9,2,1,1,2,1,2,2,8,1,0,1,1,2,4,0,1,7,0,0,0,0,0,0,0,0,0,0,0,0,2,3,4,0,0,0,0,0,0,0
+4,18,12,2,1,1,1,1,4,4,7,1,1,1,1,1,4,0,1,6,0,0,1,1,1,0,0,0,1,0,0,0,0,1,1,1,0,0,1,1,0,0
+5,21,15,2,1,1,1,1,4,4,6,1,1,1,1,1,5,0,2,5,0,0,0,0,0,1,2,0,1,0,0,0,0,0,0,1,1,0,0,1,0,0
+6,19,16,2,1,1,0,2,3,3,6,1,1,1,1,1,5,1,1,5,0,0,1,1,1,0,1,1,0,1,0,0,1,1,1,0,1,0,1,1,0,1

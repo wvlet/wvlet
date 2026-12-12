@@ -106,6 +106,7 @@ epoch,audience,profile_id
 6,email_reachable,c:c004
 6,email_reachable,c:c005
 6,email_reachable,c:c007
+6,promo_clickers,c:c006
 6,purchased,c:c005
 6,reachable,c:c001
 6,reachable,c:c002

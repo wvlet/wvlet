@@ -38,7 +38,7 @@ flow cdp_audiences_evaluate(cutoff: long) = {
   stage scoped_events = from cdp_profile_events as e
     | join scope as s on e.profile_id = s.profile_id
     | select e.profile_id, e.event_source, e.event_type, e.event_id, e.event_sec, e.node,
-        e.product_id
+        e.product_id, e.campaign_id
   stage source_events = from scoped_events
     | select profile_id, event_source, event_type, event_id, event_sec
   stage any_source_events = from scoped_events
@@ -108,6 +108,24 @@ flow cdp_audiences_evaluate(cutoff: long) = {
     | agg _.count as n
     | where n >= min_count
     | select audience, grp, cond, negate, profile_id
+  -- Campaign conditions count the profile events whose campaign's current attribute (campaign_id,
+  -- objective, or category in campaign_catalog) is the value; source '' counts each event once
+  stage campaign_rules = from rules
+    | where kind = 'campaign'
+  stage campaign_matches = from scoped_events as e
+    | join cdp.main.campaign_catalog as c on c.campaign_id = e.campaign_id
+    | join campaign_rules as r
+      on (r.event_source = '' or r.event_source = e.event_source)
+        and (r.event_type = '' or r.event_type = e.event_type)
+    | where (r.window_sec = 0 or (e.event_sec > cutoff - r.window_sec and e.event_sec <= cutoff))
+        and ((r.attribute = 'campaign_id' and c.campaign_id = r.value)
+          or (r.attribute = 'objective' and c.objective = r.value)
+          or (r.attribute = 'category' and c.category = r.value))
+    | select distinct r.audience, r.grp, r.cond, r.negate, r.min_count, e.profile_id, e.event_id
+    | group by audience, grp, cond, negate, min_count, profile_id
+    | agg _.count as n
+    | where n >= min_count
+    | select audience, grp, cond, negate, profile_id
   -- Order-lines conditions count the kept lines of the profile's orders whose purchase event is in
   -- the window, of any product when the attribute is '', else of a product whose current
   -- attribute is the value
@@ -131,7 +149,7 @@ flow cdp_audiences_evaluate(cutoff: long) = {
     | where n >= min_count
     | select audience, grp, cond, negate, profile_id
   stage base_matches = merge attribute_matches, event_matches, bounded_matches, computed_matches,
-      product_matches, line_matches
+      product_matches, campaign_matches, line_matches
   -- The levels (cdp_audiences_level) start from no evaluated audience
   stage publish_matches = from base_matches save to cdp.main.audience_matches
   stage publish_members = from base_matches
