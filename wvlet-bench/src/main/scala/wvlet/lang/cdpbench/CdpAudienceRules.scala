@@ -308,6 +308,11 @@ object CdpAudienceRules:
           fail(s"audience ${r.audience} counts order lines with min_count < 1 or a negative window")
         case "order_lines" if !lineAttributes.contains(r.attribute) || r.value.nonEmpty =>
           fail(s"audience ${r.audience} counts order lines of unknown attribute ${r.attribute}")
+        case "order_lines"
+            if Seq(r.eventSource, r.eventType, r.keyType, r.afterAttribute, r.ref).exists(
+              _.nonEmpty
+            ) =>
+          fail(s"audience ${r.audience} counts order lines with an events-only field")
         case "computed" if !computedAttributes.contains(r.attribute) =>
           fail(s"audience ${r.audience} tests unknown computed attribute ${r.attribute}")
         case "audience" if !known.contains(r.ref) =>

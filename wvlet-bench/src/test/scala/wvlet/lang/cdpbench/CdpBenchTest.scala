@@ -938,7 +938,7 @@ class CdpBenchTest extends UniTest:
         base :+ CdpAudienceRule("loyal", 1, 1, "computed", attribute = "visits", minCount = 3)
       )
     }
-    // Order lines of a product attribute not supported yet, or with no count
+    // Order lines of a product attribute not supported yet, with no count, or with an events field
     intercept[WvletLangException] {
       CdpAudienceRules.validate(
         base :+
@@ -955,6 +955,11 @@ class CdpBenchTest extends UniTest:
     }
     intercept[WvletLangException] {
       CdpAudienceRules.validate(base :+ CdpAudienceRule("buyers", 1, 1, "order_lines"))
+    }
+    intercept[WvletLangException] {
+      CdpAudienceRules.validate(
+        base :+ CdpAudienceRule("refunds", 1, 1, "order_lines", eventType = "refund", minCount = 1)
+      )
     }
     CdpAudienceRules.validate(
       base :+ CdpAudienceRule("repeat_buyers", 1, 1, "order_lines", windowSec = 3600, minCount = 2)

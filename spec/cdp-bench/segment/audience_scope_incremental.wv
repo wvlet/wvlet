@@ -46,9 +46,11 @@ flow cdp_audience_scope_incremental(epoch: int, prev_cutoff: long, cutoff: long)
   stage rebuilt = from cdp.main.identity_rebuilt
   -- The profiles of the orders with a line or status update sealed in the epoch, through the
   -- order's purchase event: a return or a late line moves a member with no new event
-  stage order_profiles = from cdp.main.reference_changes as c
-    | join cdp.main.behavior_orders as o on o.event_id = c.key
+  stage changed_orders = from cdp.main.reference_changes as c
     | where c.epoch = epoch and c.kind = 'order'
+    | select c.key
+  stage order_profiles = from changed_orders as c
+    | join cdp.main.behavior_orders as o on o.event_id = c.key
     | select distinct o.profile_id
   stage scope = merge touched_profiles, merged_away, crossed_edge, first_epoch, attribute_profiles,
       rebuilt, order_profiles
