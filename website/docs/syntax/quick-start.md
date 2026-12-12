@@ -12,7 +12,7 @@ Let's start with a simple example. If you haven't installed the `wvlet` command,
 Every Wvlet engine session can read a generated [TPC-H benchmark](https://www.tpc.org/tpch/) data set as `tpch.<scale>.<table>`. This tutorial uses the smallest one, `tpch.tiny` (scale factor 0.01). Rows are generated in memory while a query reads them, so nothing is written to disk. See [Built-in tpch and tpcds catalogs](../engines/wvlet-engine-sample-data.md) for larger scale factors and the TPC-DS tables.
 
 :::tip
-The prompt is `wv>`, after the `wv` alias of `wvlet repl` on the JVM CLI. To run one query without the shell, use `wvlet run`, for example `wvlet run "from tpch.tiny.customer limit 3"`.
+The shell's prompt is `wv>`. To run one query without the shell, use `wvlet run`, for example `wvlet run "from tpch.tiny.customer limit 3"`.
 :::
 
 Start the shell:
@@ -109,26 +109,17 @@ where column_name like '%name%'
 A more convenient way to see the table schema is to use `ctrl-j ctrl-d` shortcut keys in the Wvlet shell:
 
 ```wvlet
-describe (line:1): from tpch.tiny.customer
-┌──────────────┬───────────────┐
-│ column_name  │  column_type  │
-│    string    │    string     │
-├──────────────┼───────────────┤
-│ c_custkey    │ long          │
-│ c_name       │ string        │
-│ c_address    │ string        │
-│ c_nationkey  │ long          │
-│ c_phone      │ string        │
-│ c_acctbal    │ decimal(15,2) │
-│ c_mktsegment │ string        │
-│ c_comment    │ string        │
-├──────────────┴───────────────┤
-│ 8 rows                       │
-└──────────────────────────────┘
-wv> from tpch.tiny.customer  -- Press ctrl-j ctrl-d sequence here
-  │ where c_nationkey = 1
-  │ select c_name, c_nationkey
-  │ limit 5;
+from tpch.tiny.customer -- Press ctrl-j ctrl-d here
+where c_nationkey = 1
+select c_name, c_nationkey
+limit 5
+```
+
+The shell shows the schema of `from tpch.tiny.customer`:
+
+```wvlet run
+from tpch.tiny.customer
+describe
 ```
 
 `ctrl-j ctrl-d` internally runs `(the query fragment up to the current line) describe` to show the schema of the current query fragment.
@@ -136,20 +127,19 @@ wv> from tpch.tiny.customer  -- Press ctrl-j ctrl-d sequence here
 You can also check the schema in the middle of a query:
 
 ```wvlet
-describe (line:3): select c_name, c_nationkey
-┌─────────────┬─────────────┐
-│ column_name │ column_type │
-│   string    │   string    │
-├─────────────┼─────────────┤
-│ c_name      │ string      │
-│ c_nationkey │ long        │
-├─────────────┴─────────────┤
-│ 2 rows                    │
-└───────────────────────────┘
-wv> from tpch.tiny.customer
-  │ where c_nationkey = 1
-  │ select c_name, c_nationkey -- Press ctrl-j ctrl-d here
-  │ limit 5;
+from tpch.tiny.customer
+where c_nationkey = 1
+select c_name, c_nationkey -- Press ctrl-j ctrl-d here
+limit 5
+```
+
+The shell shows the schema of the query up to the `select` line:
+
+```wvlet run
+from tpch.tiny.customer
+where c_nationkey = 1
+select c_name, c_nationkey
+describe
 ```
 
 ### Test Run to Peek Data
@@ -157,41 +147,30 @@ wv> from tpch.tiny.customer
 While editing queries, you will often need to look at the actual data. Type `ctrl-j` `ctrl-t` (test run) to see the intermediate query results at the line:
 
 ```wvlet
-wv> from tpch.tiny.customer -- type ctrl-j ctrl-t here
-  │ where c_nationkey = 1
-  │ select c_name, c_nationkey
-  │ limit 5;
-debug (line:1): from tpch.tiny.customer
-┌───────────┬────────────────────┬──────────────────────────────────────────┬────────────>
-│ c_custkey │       c_name       │                c_address                 │ c_nationkey>
-│   long    │       string       │                  string                  │    long    >
-├───────────┼────────────────────┼──────────────────────────────────────────┼────────────>
-│         1 │ Customer#000000001 │ 6WssTynb387PEmdkrsq3ZfVYAgL2YbZ0         │           6>
-│         2 │ Customer#000000002 │ 0YJH3zUJjjA7Wpe0hb7Z2D                   │          21>
-│         3 │ Customer#000000003 │ JNGJkuS483CGh7QelzEevplGMT0I77u          │           0>
-│         4 │ Customer#000000004 │ U5e440uOu8                               │           4>
-│         5 │ Customer#000000005 │ mUNNyEWYOfBICOv6u9E3xAZxl2CBHc2Vi        │          11>
-│         6 │ Customer#000000006 │ nWt8Mrij5u                               │           7>
-│         7 │ Customer#000000007 │ okyeONh,52YQM1W60wSpFRHbT                │          19>
-│         8 │ Customer#000000008 │ lH11rDSC6kcUVNJdbrTgJmsndkrLvb1Mt        │          12>
-│         9 │ Customer#000000009 │ P0dmfCY5IrWFQwBP9,CPFCLYNApbksZ          │          18>
+from tpch.tiny.customer -- Type ctrl-j ctrl-t here
+where c_nationkey = 1
+select c_name, c_nationkey
+limit 5
+```
+
+The shell shows the rows of `from tpch.tiny.customer`:
+
+```wvlet run
+from tpch.tiny.customer
 ```
 
 Test run is useful to refine your query as you add more relational operators:
 
 ```wvlet
-wv> from tpch.tiny.customer
-  │ select c_custkey, c_name, c_nationkey -- type ctrl-j ctrl-t here
-debug (line:2): select c_custkey, c_name, c_nationkey
-┌───────────┬────────────────────┬─────────────┐
-│ c_custkey │       c_name       │ c_nationkey │
-│   long    │       string       │    long     │
-├───────────┼────────────────────┼─────────────┤
-│         1 │ Customer#000000001 │           6 │
-│         2 │ Customer#000000002 │          21 │
-│         3 │ Customer#000000003 │           0 │
-│         4 │ Customer#000000004 │           4 │
-│         5 │ Customer#000000005 │          11 │
+from tpch.tiny.customer
+select c_custkey, c_name, c_nationkey -- Type ctrl-j ctrl-t here
+```
+
+The shell shows the rows of the query up to that line:
+
+```wvlet run
+from tpch.tiny.customer
+select c_custkey, c_name, c_nationkey
 ```
 
 ## Reusing Queries
@@ -199,29 +178,21 @@ debug (line:2): select c_custkey, c_name, c_nationkey
 In Wvlet, you can name a query using the `select as` operator, and refer to the named query result in the subsequent queries:
 
 ```wvlet
-wv> from tpch.tiny.customer
-  │ where c_nationkey = 1
-  │ -- Name the query as domestic_customer
-  │ select as domestic_customer;
+from tpch.tiny.customer
+where c_nationkey = 1
+-- Name the query as domestic_customer
+select as domestic_customer
 ```
 
 You can refer to the named query result in the subsequent queries:
 
-```wvlet
-wv> from domestic_customer
-  │ limit 5;
-┌───────────┬────────────────────┬──────────────────────────────────────────┬────────────>
-│ c_custkey │       c_name       │                c_address                 │ c_nationkey>
-│   long    │       string       │                  string                  │    long    >
-├───────────┼────────────────────┼──────────────────────────────────────────┼────────────>
-│        60 │ Customer#000000060 │ x1TuMVRHKcnIwGZWWi                       │           1>
-│        98 │ Customer#000000098 │ 4u7vh3lRgQnOLq0fpjkM5r1nMOhC,SUk5su      │           1>
-│       117 │ Customer#000000117 │ ubT6riSam5zisD2tL                        │           1>
-│       130 │ Customer#000000130 │ 4sXPTI6oPZ                               │           1>
-│       153 │ Customer#000000153 │ jxt43opIMcgNXk251dY5enRmvJNlwn9UscB2J2KZ │           1>
-├───────────┴────────────────────┴──────────────────────────────────────────┴────────────>
-│ 5 rows                                                                                 >
-└────────────────────────────────────────────────────────────────────────────────────────>
+```wvlet run
+from tpch.tiny.customer
+where c_nationkey = 1
+select as domestic_customer;
+
+from domestic_customer
+limit 5
 ```
 
 Unlike SQL views, which are registered to the system catalog, named queries are available only in the current scope (e.g., the current Wvlet shell session).

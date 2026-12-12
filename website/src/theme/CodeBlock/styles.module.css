@@ -75,6 +75,28 @@
 .tableScroll {
   max-height: 24rem;
   overflow: auto;
+  /* Scrollbars appear only while the pointer is over the result */
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.tableScroll:hover {
+  scrollbar-color: hsl(var(--wv-ink-2) / 0.5) transparent;
+}
+
+/* Safari, which ignores scrollbar-color */
+.tableScroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.tableScroll::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 4px;
+}
+
+.tableScroll:hover::-webkit-scrollbar-thumb {
+  background: hsl(var(--wv-ink-2) / 0.5);
 }
 
 /* Overrides Infima's table styles: compact, monospace cells, sticky header */
