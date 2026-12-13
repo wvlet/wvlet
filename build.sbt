@@ -246,7 +246,8 @@ lazy val oltp = crossProject(JVMPlatform, NativePlatform)
     libraryDependencies += "org.postgresql" % "postgresql" % "42.7.15" % Test
   )
   .nativeSettings(uniNativeCurlLinking)
-  .dependsOn(api)
+  // Tests use L-Store's MemoryObjectStore and its fault hooks
+  .dependsOn(api, lstore % Test)
 
 /**
   * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js

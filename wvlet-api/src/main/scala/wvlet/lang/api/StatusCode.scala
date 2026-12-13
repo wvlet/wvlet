@@ -105,6 +105,8 @@ enum StatusCode(statusType: StatusType):
   // An exchange page between distributed tasks failed its checksum, is truncated, or has another
   // codec version
   case CORRUPTED_EXCHANGE_PAGE extends StatusCode(StatusType.InternalError)
+  // An OLTP log writer whose epoch a newer writer took; it can't acknowledge commits any more
+  case LOG_FENCED extends StatusCode(StatusType.InternalError)
 
   case RESOURCE_EXHAUSTED extends StatusCode(StatusType.ResourceExhausted)
 

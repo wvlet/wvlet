@@ -15,6 +15,8 @@ package wvlet.lang.oltp.bench
 
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.log.LogSupport
 
 import wvlet.uni.io.FileSystem
@@ -32,11 +34,12 @@ import scala.collection.mutable
   * ./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.bench.OltpBench --target=oltp-disk --workload=tpcc --clients=32"
   * }}}
   *
-  * Options (`--name=value`): target (oltp-memory, oltp-disk, postgres), workload (ycsb-a, tpcc),
-  * clients, seconds, warmup (seconds), records (YCSB), warehouses (TPC-C), iso (si or ssi; Postgres
-  * runs at REPEATABLE READ, which is SI), resolvers, replica (true: transactions read on a client
-  * replica, and its lag is sampled), dir (oltp-disk), and for Postgres url, user, password (or
-  * OLTP_BENCH_PG_URL, OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
+  * Options (`--name=value`): target (oltp-memory, oltp-disk, oltp-replicated,
+  * oltp-replicated-local, postgres), workload (ycsb-a, tpcc), clients, seconds, warmup (seconds),
+  * records (YCSB), warehouses (TPC-C), iso (si or ssi; Postgres runs at REPEATABLE READ, which is
+  * SI), resolvers, replica (true: transactions read on a client replica, and its lag is sampled),
+  * dir (oltp-disk, oltp-replicated), and for Postgres url, user, password (or OLTP_BENCH_PG_URL,
+  * OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
   */
 object OltpBench extends LogSupport:
   case class Options(
@@ -137,6 +140,14 @@ object OltpBench extends LogSupport:
       case "oltp-disk" =>
         val dir = o.dir.map(IOPath.parse).getOrElse(FileSystem.createTempDirectory("oltp-bench"))
         OltpTarget.onDisk(dir, storeConfig(o), o.replica)
+      case "oltp-replicated" | "oltp-replicated-local" =>
+        val parent = o.dir.map(IOPath.parse).getOrElse(FileSystem.tempDirectory / "oltp-bench")
+        OltpTarget.replicated(
+          parent,
+          storeConfig(o),
+          overHttp = o.target == "oltp-replicated",
+          replica = o.replica
+        )
       case "postgres" =>
         val pg = PostgresTarget(
           o.pgUrl.getOrElse(throw IllegalArgumentException("Set --url or OLTP_BENCH_PG_URL")),

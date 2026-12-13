@@ -48,6 +48,16 @@ class OltpBenchTest extends UniTest:
     r.kinds.map(_.kind) shouldBe Seq("new-order", "payment")
   }
 
+  test("should run YCSB-A on the replicated log") {
+    val o = tiny("ycsb-a").copy(
+      target = "oltp-replicated",
+      dir = Some(OltpTestDirs.newDir("bench").toString)
+    )
+    val r = OltpBench.run(o)
+    debug(r.report)
+    (r.commits > 0L) shouldBe true
+  }
+
   test("should keep TPC-C consistent with one client") {
     val target   = OltpTarget.inMemory(OltpConfig())
     val workload = TpccLite(warehouses = 1, customersPerDistrict = 30, items = 200)
