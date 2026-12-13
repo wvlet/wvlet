@@ -83,7 +83,9 @@ class EngineJsonExtractTest extends UniTest:
       """select json_extract('{"2": 5}', '2') as x""",
       """select json_extract('{"a\"b": 1}', '$."a\"b"') as x""",
       """select json_extract_string('{"a.b": "x"}', '$."a.b"') as x""",
-      """select json_extract_string('[1, 2, 42]', 0) as x"""
+      """select json_extract_string('[1, 2, 42]', 0) as x""",
+      """select json_extract('[1, 2]', 3000000000) as x""",
+      """select json_extract('{"": 5}', -3000000000) as x"""
     )
     val (_, e) = runner.results(
       KnownDifferences.Entry(

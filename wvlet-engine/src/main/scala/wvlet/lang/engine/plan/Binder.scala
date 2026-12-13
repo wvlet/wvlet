@@ -994,8 +994,6 @@ class Binder(
         Const(j.value, PType.Str)
       case c: Cast if TypeCasts.listLevels(c.castType).nonEmpty =>
         listCast(c)
-      case c: Cast if c.castType == DataType.JsonType && bind(c.expr).ptype == PType.Str =>
-        RowFns("json_cast", Seq(bind(c.expr)), PType.Str)("json_cast", c.tryCast)
       case c: Cast =>
         val child = bind(c.expr)
         val range = TypeCasts.integerRange(c.castType)
@@ -1006,6 +1004,8 @@ class Binder(
             .INVALID_ARGUMENT
             .newException(s"A value of type ${child.ptype.name} can't be cast to the NULL type")
         child match
+          case _ if c.castType == DataType.JsonType && child.ptype == PType.Str =>
+            RowFns("json_cast", Seq(child), PType.Str)("json_cast", c.tryCast)
           case _ if range.nonEmpty =>
             val r = range.get
             // The whole cast is one call, so that nothing unwraps it without its range check

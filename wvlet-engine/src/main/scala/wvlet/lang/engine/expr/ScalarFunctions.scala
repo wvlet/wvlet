@@ -1948,6 +1948,9 @@ object JsonPath:
   /** The path of an argument: an integer `i` is `$[i]`, or `$[#-n]` for `-n` */
   def pathOf(arg: Any): String =
     arg match
+      // An index no array can have misses, as in DuckDB
+      case i: Long if i < Int.MinValue || i > Int.MaxValue =>
+        s"$$[${Int.MaxValue}]"
       case i: Long if i < 0 =>
         s"$$[#${i}]"
       case i: Long =>
@@ -1998,6 +2001,10 @@ object JsonPath:
             else
               end0
           val key = p.substring(i + 1, end)
+          if key.isEmpty && (end == p.length || p.charAt(end) != '.') then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"JSON path error near '${p.substring(i)}'")
           if key == "*" || key == "**" || key.isEmpty then
             // `$.*` and `$..b` select several values, as a list
             throw StatusCode
