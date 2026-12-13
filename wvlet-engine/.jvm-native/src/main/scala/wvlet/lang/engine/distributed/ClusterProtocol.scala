@@ -138,6 +138,44 @@ trait PageTransport:
     */
   def fetcher(worker: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String): PageFetcher
 
+/** Page fetchers that read a worker's attempts in the consumer's process */
+object PageTransport:
+  /**
+    * A fetcher of attempt `id`'s pages from the outputs of a worker in this process (`output`, as
+    * [[ClusterWorker.output]]), read as `consumer` without copying them, with the answers of
+    * `WorkerServer`: a fetch waits up to `waitMillis` for a page, `idleMillis` while the attempt
+    * has not started, and a failed read is [[FetchResult.UnknownAttempt]]
+    */
+  def direct(
+      output: AttemptId => Either[Boolean, AttemptOutput],
+      id: AttemptId,
+      consumer: String,
+      waitMillis: Long,
+      idleMillis: Long
+  ): PageFetcher =
+    new PageFetcher:
+      def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
+        output(id) match
+          case Right(out) =>
+            try
+              out.fetch(consumer, bucket, token, maxBytes, waitMillis)
+            catch
+              case e: Exception if !e.isInstanceOf[InterruptedException] =>
+                FetchResult.UnknownAttempt
+          case Left(true) =>
+            FetchResult.UnknownAttempt
+          case Left(false) =>
+            // Leased but not started yet
+            Thread.sleep(idleMillis)
+            FetchResult.Pages(IndexedSeq.empty, token, false)
+
+      override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
+        output(id).fold(_ => IndexedSeq.empty, _.buffer.fetchStarts(consumer, buckets, maxBytes))
+
+      override def done(): Unit = output(id).foreach(_.buffer.finishReader(consumer))
+
+end PageTransport
+
 /** A task's query stopped, or its worker died: the task ends without reporting */
 final class TaskStopped extends Exception("stopped", null, false, false)
 

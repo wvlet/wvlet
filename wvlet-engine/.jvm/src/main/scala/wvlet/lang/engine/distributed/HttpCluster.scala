@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
 
@@ -81,22 +82,35 @@ class HttpClusterWorker(
 
   private val pollMillis = options.heartbeatMillis * 10
   // Until the worker exists, every attempt is one it hasn't started yet
-  private val server = WorkerServer(
-    a => Option(worker).fold(Left(false))(_.output(a)),
-    host,
-    port,
-    token,
-    pollMillis
-  )
+  private def outputs(a: AttemptId): Either[Boolean, AttemptOutput] =
+    Option(worker).fold(Left(false))(_.output(a))
+
+  private val server = WorkerServer(outputs, host, port, token, pollMillis)
 
   val info: WorkerInfo = WorkerInfo(id, s"http://${advertisedHost}:${server.boundPort}")
+
+  private def localPages(http: PageTransport): PageTransport =
+    if engine.optimizer.isEnabled(Optimization.DistributedLocalPageReads) then
+      (w: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String) =>
+        if w.id == id then
+          PageTransport.direct(
+            outputs,
+            AttemptId(task.query, task.stage, task.task, attempt),
+            consumer,
+            pollMillis,
+            math.min(pollMillis, 100L)
+          )
+        else
+          http.fetcher(w, task, attempt, consumer)
+    else
+      http
 
   try
     worker = ClusterWorker(
       info,
       engine,
       HttpCoordinatorClient(coordinatorUri, token),
-      HttpPageTransport(token, pollMillis),
+      localPages(HttpPageTransport(token, pollMillis)),
       options,
       spoolDir
     )
