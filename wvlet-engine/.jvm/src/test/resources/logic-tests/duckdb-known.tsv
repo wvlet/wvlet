@@ -283,40 +283,6 @@ ENUM is an unknown type	types/enum/standalone_enum.test	28	the engine accepts wh
 ENUM is an unknown type	types/enum/standalone_enum.test	33	the engine accepts what must fail	a9e9f28fa5ae	1
 ENUM is an unknown type	types/enum/standalone_enum.test	38	the engine accepts what must fail	88b4207b563f	1
 ENUM is an unknown type	types/enum/standalone_enum.test	5	same values, other class	d58d1686e626	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/aggregate_state_union.test	14	rows differ	4b8f1ee1578c	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/approx_quantile_export_state.test	6	same values, other class	312ff1527cfe	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/arg_min_max_export_state.test	6	same values, other class	b1a1f3db7ae0	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/avg_timestamp_export_state.test	12	rows differ	d61bb6c544ba	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	16	same values, other class	5686d965c08b	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	22	same values, other class	33ed7b30942c	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	28	same values, other class	29fc1a624bb3	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	5	same values, other class	c9a641da5bd6	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	79	same values, other class	369ed4bf9095	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	84	same values, other class	f9f7edc15ec2	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	89	same values, other class	684ef9d34572	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/count_export_state.test	5	same values, other class	4ae295b2e16b	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/first_last_export_state.test	11	same values, other class	31c1831f069f	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/first_last_export_state.test	44	same values, other class	eb07dc91eeff	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/list_export_state.test	17	same values, other class	c1ade21606f2	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/minmax_export_state.test	11	same values, other class	82eeb08fc65a	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/minmax_export_state.test	17	same values, other class	2fec0b223ac8	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/minmax_export_state.test	23	same values, other class	3d5ca8f161ea	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/minmax_export_state.test	28	same values, other class	3a6cf47cd46f	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/minmax_export_state.test	34	same values, other class	7d864121b52d	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/minmax_export_state.test	39	same values, other class	c53ff6d41fb5	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/minmax_export_state.test	6	same values, other class	cc87b5d904f7	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/ordered_aggregate_export_state.test	190	rows differ	8a0b904d9fbd	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/ordered_aggregate_export_state.test	48	rows differ	220ba7bb3d68	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/ordered_aggregate_export_state.test	54	rows differ	584ba45a3efc	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/ordered_aggregate_export_state.test	85	rows differ	7af827de27fb	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/product_export_state.test	12	same values, other class	d013908131d8	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/product_export_state.test	18	same values, other class	acb0b46e0f38	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/product_export_state.test	6	same values, other class	f3939488ec72	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/test_corr_state_export.test	12	rows differ	f405e44ac025	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/test_export_state_distinct.test	26	the engine accepts what must fail	faebcfc58a24	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/test_export_state_distinct.test	32	the engine accepts what must fail	33586effd483	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/test_export_state_distinct.test	37	the engine accepts what must fail	bee18f5cb2c4	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/test_export_state_distinct.test	42	the engine accepts what must fail	021fb56681c5	1
 FLOAT is computed as DOUBLE	cast/double_float_cast.test	9	rows differ	e24284680d17	1
 FLOAT is computed as DOUBLE	function/generic/hash_func.test	19	rows differ	6a4a60482277	1
 FLOAT is computed as DOUBLE	function/numeric/test_round_double_exact_midpoint.test	26	rows differ	aeca05ee22e2	1
@@ -1003,89 +969,7 @@ a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast
 a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	201	the engine accepts what must fail	f3a8f97cde5b	1
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	115	the engine accepts what must fail	df82a6818d7e	1
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	120	the engine accepts what must fail	4dc91aedd4c8	1
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	125	the engine accepts what must fail	011a87b37393	1
 a keyword as a bare alias is accepted	parser/bare_column_alias.test	130	the engine accepts what must fail	37fbb8f335eb	1
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	156	the engine accepts what must fail	24e263495c6e	1
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	178	the engine accepts what must fail	f3cfded0a3d4	1
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	184	the engine accepts what must fail	d98239969bd2	1
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	189	the engine accepts what must fail	a9f84a64ca04	1
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	194	the engine accepts what must fail	0e19753b6eed	1
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	211	rows differ	6fa67d4ee75a	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	091e4849d823	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	0df48f460f81	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	167ac23d5adc	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	16f8a90870fe	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	2114fcdae1de	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	21951f99031b	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	2d2466ed98f1	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	45be8f5962cc	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	55f53442ae0a	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	57fa013cdab5	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	59f29a994054	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	6060aa1ea125	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	694a18caf237	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	74ced4131522	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	7ff6d18b38d5	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	8cbca917d749	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	97cdd8b25631	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	993ded67d2ad	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	9f0947833f27	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	9f2f213393dd	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	a46e721212e2	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	b2be9af4d954	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	ba8cf9a76c40	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	baed84c96509	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	c365f98be042	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	ca7d16405fbc	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	db7aaa6ca0ec	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	dc8a0fe251d4	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	e3bf2551e5cd	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	e8880d188a11	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	ea5383c57085	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	ecfa504230b7	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	ee6ca551067f	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	ef5915cf7cc4	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	13	the engine accepts what must fail	f7a20fdf281a	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	33	the engine accepts what must fail	9db957279dba	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	33	the engine accepts what must fail	b46a04a2943d	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	33	the engine accepts what must fail	f2763c6ed23e	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	017c350ccc8c	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	11fb01f2d8e6	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	1613addf31ed	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	18836a661343	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	191cca70b05e	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	19aad31b0468	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	1a97a61a45a5	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	2e0d2d57a24a	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	33e21670a668	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	36fa121394fd	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	41ad9ad802e6	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	48b86f96729c	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	4aa78fa6fe61	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	4b0bf00aae1c	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	4e14c115fc9d	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	5b51395f469c	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	62146a6efe13	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	6cead86af5e0	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	896638b5b56a	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	8cc1fbcedc4d	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	909a08673d8d	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	941dace27c15	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	94347c776c74	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	a5196c8cdd3b	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	a75fe7f22d91	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	b19cdeedd6e6	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	c087932369a2	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	c3fa3d12765d	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	c636681116d0	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	c79942faaa8b	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	c9027cecd4df	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	cc718b75862a	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	d5d535f4c5cb	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	e1dbb99b368e	1
-a keyword as a bare alias is accepted	parser/bare_column_alias_keywords.test	8	the engine accepts what must fail	e6ee14580d54	1
 a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	176	rows differ	f3df54bb7689	1
 a list, struct or map cast to text prints as Scala does	cast/nested_union_variant_to_varchar_quoting.test	26	rows differ	00a53b01492a	1
 a list, struct or map cast to text prints as Scala does	cast/nested_union_variant_to_varchar_quoting.test	5	rows differ	1f1fe63c0af0	1
