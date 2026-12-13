@@ -61,23 +61,11 @@ class LsmStore private (dir: Option[IOPath], initial: LsmState) extends LogSuppo
     }
 
   /** The value of `key` at version `v` */
-  def get(key: Bytes, v: Long): Option[Bytes] =
-    val it                       = current.sources.iterator
-    var found: Option[Versioned] = None
-    while found.isEmpty && it.hasNext do
-      found = it.next().get(key, v)
-    found.flatMap(_.value)
+  def get(key: Bytes, v: Long): Option[Bytes] = LsmStore.getFrom(current.sources, key, v)
 
   /** The live entries in [from, until) at version `v`, in key order */
-  def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[(Bytes, Bytes)] =
-    if until.exists(_ <= from) then
-      Iterator.empty
-    else
-      LsmStore
-        .mergeNewest(current.sources.map(_.scan(from, until, v)))
-        .collect { case Versioned(k, _, Some(value)) =>
-          k -> value
-        }
+  def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[(Bytes, Bytes)] = LsmStore
+    .scanFrom(current.sources, from, until, v)
 
   /**
     * Moves the active memtable to the frozen list and starts an empty one, when it holds at least
@@ -187,6 +175,31 @@ object LsmStore:
       }
     val runs = names.map(n => SortedRun.read(dir / n)).toVector
     LsmStore(Some(dir), LsmState(Memtable(), Vector.empty, runs, flushed))
+
+  /**
+    * The value of `key` at version `v` in `sources`, newest first: the first source with an entry
+    */
+  def getFrom(sources: Seq[VersionedSource], key: Bytes, v: Long): Option[Bytes] =
+    val it                       = sources.iterator
+    var found: Option[Versioned] = None
+    while found.isEmpty && it.hasNext do
+      found = it.next().get(key, v)
+    found.flatMap(_.value)
+
+  /** The live entries in [from, until) at version `v` in `sources`, newest first, in key order */
+  def scanFrom(
+      sources: Seq[VersionedSource],
+      from: Bytes,
+      until: Option[Bytes],
+      v: Long
+  ): Iterator[(Bytes, Bytes)] =
+    if until.exists(_ <= from) then
+      Iterator.empty
+    else
+      mergeNewest(sources.map(_.scan(from, until, v))).collect {
+        case Versioned(k, _, Some(value)) =>
+          k -> value
+      }
 
   /**
     * Merges per-key iterators from sources ordered newest first: for a key several sources have,

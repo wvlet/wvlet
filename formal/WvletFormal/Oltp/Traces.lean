@@ -22,6 +22,13 @@ and log entries are natural numbers.
 - `epochs`: runs of the epoch model over 3 nodes with majority quorums (`Epoch.step`): whether
   each step applies, the log each recovery starts from, and each node's promise, epoch, and log
   and each writer's log at the end.
+- `replicas`: a client replica started from a checkpoint `gc h (replica log F)`
+  (`checkpoint_valid`) that takes tail batches and newer checkpoints (`rstep`), with
+  reads at a version and reads with a session token (`readSince`) between them: whether each step
+  applies and the applied version after it, and each read's value, or that the version is below
+  the horizon or not applied yet (`replica_reads`, `read_your_writes`). The cases are hand-written
+  (repeated, overlapping, and gapped batches, switches, tokens) and, for every checkpoint of a
+  six-version log, a run of batches and a switch with reads of every key at every version.
 -/
 import WvletFormal.Oltp.Commit
 import WvletFormal.Oltp.Replica
@@ -327,17 +334,91 @@ def epochScenarios : List (String × List Action) :=
       [.sealNode 1 0, .start 1, .recover 1 [0, 1], .sealNode 1 0, .recover 1 [0, 1],
         .sealNode 1 1, .recover 1 [0, 1], .recover 1 [0, 1]])]
 
+
+/-! ### Replicas -/
+
+/-- A step of a replica trace: a replica step, a read at a version, or a read with a token. -/
+inductive RTrace where
+  | tail (first last : Nat)
+  | switch (f h : Nat)
+  | read (v k : Nat)
+  | since (t k : Nat)
+
+def jrtrace : RTrace → String
+  | .tail a b => jobj [("tail", jnats [a, b])]
+  | .switch f h => jobj [("switch", jnats [f, h])]
+  | .read v k => jobj [("read", jnats [v, k])]
+  | .since t k => jobj [("readSince", jnats [t, k])]
+
+def jread (s : RState Nat Nat) (v k : Nat) : String :=
+  if v < s.gcAt then jobj [("read", jstr "expired")]
+  else if s.applied < v then jobj [("read", jstr "pending")]
+  else jobj [("value", jopt (readAt s.store v k))]
+
+def replicaJson (name : String) (log : List (Writes Nat Nat)) (f h : Nat) (steps : List RTrace) :
+    String :=
+  let ckpt := fun f h => gc h (replica log f)
+  let (results, _) := steps.foldl (fun (acc : List String × RState Nat Nat) st =>
+    let s := acc.2
+    let move := fun (a : RStep Nat Nat) => match rstep log s a with
+      | some s' => (acc.1 ++ [jobj [("applied", "true"), ("version", toString s'.applied)]], s')
+      | none => (acc.1 ++ [jobj [("applied", "false"), ("version", toString s.applied)]], s)
+    match st with
+    | .tail a b => move (.tail a b)
+    | .switch f' h' => move (.switch f' h' (ckpt f' h'))
+    | .read v k => (acc.1 ++ [jread s v k], s)
+    | .since t k =>
+      (acc.1 ++ [if s.applied < t then jobj [("read", jstr "pending")] else jread s s.applied k], s))
+    ([], boot f h (ckpt f h))
+  jobj [("name", jstr name),
+    ("log", jarr (log.map fun ws => jarr (ws.map fun w => jarr [toString w.1, jopt w.2]))),
+    ("checkpoint", jnats [f, h]), ("steps", jarr (steps.map jrtrace)), ("results", jarr results)]
+
+/-- Versions 1..6 over keys 1..4: inserts, updates, deletes, and a key written twice. -/
+def replicaLog : List (Writes Nat Nat) :=
+  [[(1, some 10), (2, some 20)], [(1, some 11), (3, some 30)], [(2, none), (4, some 40)],
+    [(3, some 31), (3, none), (1, some 12)], [(2, some 21), (4, none)], [(1, some 13), (3, some 32)]]
+
+def readsAll : List RTrace :=
+  (List.range 7).flatMap fun v => [1, 2, 3, 4].map fun k => .read v k
+
+def replicaScenarios : List (String × Nat × Nat × List RTrace) :=
+  [("a repeated or overlapping batch takes only the versions after the applied one",
+      (0, 0, [.tail 1 2, .tail 1 2, .tail 2 4, .read 4 1, .read 2 1])),
+    ("a batch that skips versions is rejected",
+      (2, 1, [.tail 4 5, .read 4 3, .tail 3 3, .tail 4 5, .read 4 3, .read 5 2])),
+    ("a read below the checkpoint's horizon expires",
+      (3, 2, [.read 1 1, .read 2 1, .read 3 1, .read 4 1, .tail 4 6, .read 6 3])),
+    ("a switch keeps the tail above the new checkpoint",
+      (1, 0, [.tail 2 5, .read 2 1, .switch 3 3, .read 2 1, .read 3 1, .read 4 1, .read 5 4])),
+    ("a switch past the applied version jumps ahead",
+      (1, 1, [.tail 2 2, .switch 5 4, .read 5 2, .read 3 1, .tail 3 6, .read 6 1])),
+    ("an older checkpoint is rejected", (3, 2, [.switch 2 1, .read 2 1, .read 3 3])),
+    ("a read with a token waits until the replica applied it",
+      (0, 0, [.since 3 4, .tail 1 2, .since 3 4, .tail 3 3, .since 3 4, .since 2 2, .tail 4 6,
+        .since 3 4, .since 6 1]))]
+
+def replicaGenerated : List (String × Nat × Nat × List RTrace) :=
+  (List.range 6).flatMap fun f => (List.range (f + 1)).map fun h =>
+    (s!"checkpoint at {f}, horizon {h}",
+      (f, h, readsAll ++ ([(f + 1, f + 1), (f + 3, 6), (f + 1, 6)].filter (fun b => b.1 ≤ b.2)).map
+        (fun b => RTrace.tail b.1 b.2) ++ readsAll ++
+        [.switch (min 6 (f + 2)) (min 6 (f + 2))] ++ readsAll))
+
 def fixture : String :=
   let commits := (commitScenarios ++ commitGenerated).map fun (n, w, ts) => commitJson n w ts
   let index := (indexScenarios ++ indexGenerated).map fun (n, ts) => indexJson n ts
   let epochs := epochScenarios.map fun (n, acts) => epochJson n acts
   let mirror := (mirrorScenarios ++ mirrorGenerated).map fun (n, log, as) => mirrorJson n log as
+  let replicas := (replicaScenarios ++ replicaGenerated).map fun (n, f, h, st) =>
+    replicaJson n replicaLog f h st
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe oltp-traces (do not edit by hand)\",\n" ++
   "  \"commits\": [\n" ++ ",\n".intercalate (commits.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"index\": [\n" ++ ",\n".intercalate (index.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"epochs\": [\n" ++ ",\n".intercalate (epochs.map ("    " ++ ·)) ++ "\n  ],\n" ++
-  "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ]\n" ++
+  "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"replicas\": [\n" ++ ",\n".intercalate (replicas.map ("    " ++ ·)) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.Oltp.Traces
