@@ -103,8 +103,12 @@ object SortedRun:
     * so a reader never sees a partial run. The layout is the magic, the max version, the entry
     * count, the entries (key length and key, version, value length or -1 and value), and the CRC32
     * of everything before it. Entries are streamed, so a run can exceed one buffer.
+    *
+    * @param chunkSize
+    *   the write buffer's size in bytes, at least 8
     */
   def write(run: SortedRun, path: IOPath, chunkSize: Int = defaultChunkSize): SortedRun =
+    checkChunkSize(chunkSize)
     val tmp = path.parent.getOrElse(IOPath.currentDir) / s"${path.fileName}.tmp"
     val fs  = FileSystem
     val out = RunWriter(
@@ -140,8 +144,14 @@ object SortedRun:
 
   end write
 
-  /** Reads the run at `path`, checking its CRC */
+  /**
+    * Reads the run at `path`, checking its CRC
+    *
+    * @param chunkSize
+    *   the read buffer's size in bytes, at least 8
+    */
   def read(path: IOPath, chunkSize: Int = defaultChunkSize): SortedRun =
+    checkChunkSize(chunkSize)
     def corrupt(msg: String) = StatusCode
       .CORRUPTED_DATA_FILE
       .newException(s"Sorted run ${path}: ${msg}")
@@ -188,6 +198,11 @@ object SortedRun:
   end read
 
   private val defaultChunkSize = 1 << 20
+
+  // A buffer must hold the widest field, a version
+  private def checkChunkSize(n: Int): Unit =
+    if n < 8 then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"A chunk size of ${n} is below 8 bytes")
 
   /** Appends through a buffer to `h`, keeping the CRC32 of everything written */
   private class RunWriter(h: FileHandle, chunkSize: Int) extends AutoCloseable:

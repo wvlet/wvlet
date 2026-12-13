@@ -92,10 +92,15 @@ class SegmentCommitLog(
       if lastSize < 0 || lastSize >= segmentBytes then
         val path = dir / segmentName(records.head.version)
         val next = fs.openFile(path, OpenOptions.default.withMode(OpenMode.CreateNew))
-        next.append(bytes)
-        next.datasync()
-        // Makes the new segment's name durable
-        fs.syncDirectory(dir)
+        try
+          next.append(bytes)
+          next.datasync()
+          // Makes the new segment's name durable
+          fs.syncDirectory(dir)
+        catch
+          case e: Throwable =>
+            next.close()
+            throw e
         closeHandle()
         handle = next
         segments = segments :+ (records.head.version -> path)
