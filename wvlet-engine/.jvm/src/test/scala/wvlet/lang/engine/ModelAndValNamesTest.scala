@@ -432,29 +432,35 @@ class ModelAndValNamesTest extends UniTest:
       engine(flow) shouldBe List("(exact,9,integer)")
   }
 
-  // Inlining a def puts the argument in the place of the field's name, so which field was meant
-  // isn't known. An error must stay one
-  test("fail on a field whose name a def replaced") {
-    val inVal =
-      "val p = {a: 1, v: 2}\nval v = 100\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x"
-    val inModel =
-      "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)"
-    for (run, flow, error) <- List[(String => List[String], String, String)](
-        (engine, inVal, "Failed to create DotRef node"),
-        (generated, inVal, "Failed to create DotRef node"),
-        (engine, inModel, "Unsupported arithmetic"),
-        (generated, inModel, "Could not find key")
+  // A def's parameter named like the field doesn't take the place of the field's name
+  for (name, flow, sql) <- List(
+      (
+        "a struct field named like a def parameter",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nfrom t select id, f(v) as x",
+        "select id, 1 + v as x from t"
+      ),
+      (
+        "a struct field named like a def parameter in a model",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)",
+        "select 1 + id as x from t"
+      ),
+      (
+        "a struct field named like a def parameter, without the parameter",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a\nfrom t select id, f(v) as x",
+        "select id, 1 as x from t"
+      ),
+      (
+        "a column of a relation named like a def parameter",
+        "def f(k: int): int = k + 1\nfrom t as r select r.id, f(v) as x",
+        "select id, v + 1 as x from t"
       )
-    do
-      // Not intercept[Exception], which would also catch its own failure
-      val result =
-        try
-          s"returned ${run(flow)}"
-        catch
-          case NonFatal(e) =>
-            e.getMessage
-      result shouldContain error
-  }
+    )
+  do
+    test(s"read ${name}") {
+      val expected = duckdb(cte + sql)
+      engine(flow) shouldBe expected
+      generated(flow) shouldBe expected
+    }
 
   // A def and a model of another file, whose offsets are those of the query by chance
   private def withLibrary(lib: String, query: String): List[String] =
@@ -476,14 +482,9 @@ class ModelAndValNamesTest extends UniTest:
 
   private val libraryVals = "val p = {a: 1, v: 2}\nval t(id, v) = [[1, 10]]\n"
 
-  test("fail on a field whose name the def of another file replaced") {
-    val query  = s"${libraryVals}val v = 100\nfrom t select f(v) as x"
-    val offset = query.indexOf("f(v)") + 2
-    val head   = "def f(a: int): int = p."
-    val lib    = "-- " + "x".repeat(offset - head.length - 4) + "\n" + head + "a + a\n"
-    lib.charAt(offset) shouldBe 'a'
-    val e = intercept[wvlet.lang.api.WvletLangException](withLibrary(lib, query))
-    e.getMessage shouldContain "Failed to create DotRef node"
+  test("read a field named like the parameter of a def of another file") {
+    val lib = "def f(a: int): int = p.a + a\n"
+    withLibrary(lib, s"${libraryVals}from t select f(v) as x") shouldBe List("(exact,11,integer)")
   }
 
   test("read a field in a model of another file") {

@@ -626,8 +626,13 @@ object FunctionInliner extends ContextLogSupport:
         case _ =>
           false
 
-    def bind(e: Expression, args: List[(TermName, Expression)]): Expression = e
-      .transformUpExpression {
+    def bind(e: Expression, args: List[(TermName, Expression)]): Expression =
+      // The name after a dot is a field or a method, never a parameter
+      val memberNames = java.util.IdentityHashMap[Expression, Expression]()
+      e.traverseExpressions { case d: DotRef =>
+        memberNames.put(d.name, d.name)
+      }
+      e.transformUpExpression {
         case th: This =>
           base match
             case DotRef(c: ContextInputRef, _, _, _) if countsThis(e) =>
@@ -638,16 +643,13 @@ object FunctionInliner extends ContextLogSupport:
               d.qualifier
             case _ =>
               th
-        case i: Identifier =>
+        case i: Identifier if !memberNames.containsKey(i) =>
           // Replace function arguments to the resolved args
           args.find(_._1 == i.toTermName) match
             case Some((_, expr)) =>
               expr
             case None =>
               i
-        case d: DotRef if args.exists((_, arg) => arg eq d.name) =>
-          // The argument took the place of a field's name
-          StructFields.markReplaced(d)
       }
 
     // Parameters without an argument take their default values, which may read `this` and the
