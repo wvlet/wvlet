@@ -33,6 +33,8 @@ import wvlet.lang.model.expr.SingleColumn
 import wvlet.lang.model.expr.StringPart
 import wvlet.lang.model.expr.UnquotedIdentifier
 import wvlet.lang.model.expr.UnresolvedGroupingKey
+import wvlet.lang.model.expr.UserFunctionCall
+import wvlet.lang.model.expr.TrueLiteral
 import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Filter
 import wvlet.lang.model.plan.GroupBy
@@ -639,6 +641,20 @@ class FederationPushdownConformanceTest extends UniTest:
       if side != "none" then
         plain(c("eager")) shouldBe plain(c("rows"))
     }
+  }
+
+  test("should keep a node calling a user-defined function out of remote parts") {
+    // Cut.lean's engineOnly_filter: no SQL connector runs such a condition, however portable
+    val replay = Replay()
+    val l      = replay.toPlan(Map("scan" -> JSONString("l")))
+    val call   = UserFunctionCall("f", Nil, DataType.BooleanType, Span.NoSpan)
+    FederationSplit.label(Filter(l, TrueLiteral(Span.NoSpan), Span.NoSpan), sites) shouldBe
+      FederationSplit.label(l, sites)
+    FederationSplit.label(Filter(l, call, Span.NoSpan), sites) shouldBe FederationSplit.Label.Mixed
+    FederationSplit.label(
+      Filter(l, And(TrueLiteral(Span.NoSpan), call, Span.NoSpan), Span.NoSpan),
+      sites
+    ) shouldBe FederationSplit.Label.Mixed
   }
 
 end FederationPushdownConformanceTest

@@ -257,23 +257,21 @@ class RuntimeBinder(planner: Planner):
             )
         val in     = bind(t.child)
         val binder = Binder(planner, BindScope(in.schema))
-        val args   = t
-          .args
-          .lazyZip(f.params)
-          .map { (a, p) =>
-            binder.bind(a) match
-              case e if e.ptype == p.ptype =>
-                BExpr.of(e, in.output)
-              case e =>
-                BExpr.of(CastExpr(e, p.ptype), in.output)
-          }
-          .toIndexedSeq
+        val args   =
+          t.args
+            .lazyZip(f.params)
+            .map { (a, p) =>
+              binder.bind(a) match
+                case e if e.ptype == p.ptype =>
+                  BExpr.of(e, in.output)
+                case e =>
+                  BExpr.of(CastExpr(e, p.ptype), in.output)
+            }
+            .toIndexedSeq
         val columns = f.columns.map(c => newColumn(Field(c.name, c.ptype))).toIndexedSeq
         RuntimePlan.TableFunction(in, f, args, columns)
       case _ =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(s"${t.name} is not a table function")
+        throw StatusCode.INVALID_ARGUMENT.newException(s"${t.name} is not a table function")
 
   /**
     * The connected components of the edges of `c`'s input. Both endpoints take the type of `src`,

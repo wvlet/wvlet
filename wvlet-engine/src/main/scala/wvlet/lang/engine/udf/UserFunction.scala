@@ -18,8 +18,8 @@ import wvlet.lang.engine.vector.*
 import wvlet.lang.model.DataType
 
 /**
-  * A parameter of a user-defined function, or a column a table function returns: a name and a
-  * Wvlet type name (`string`, `long`, `double`, ...)
+  * A parameter of a user-defined function, or a column a table function returns: a name and a Wvlet
+  * type name (`string`, `long`, `double`, ...)
   */
 case class UserFunctionParam(name: String, typeName: String):
   /** The engine type of the values */
@@ -144,12 +144,13 @@ object UserFunction:
       columns: Seq[(String, String)],
       deterministic: Boolean = false
   )(f: (IndexedSeq[Vec], Int) => UserTableFunction.Rows): UserTableFunction =
-    val (n, ps, cs, d) = (name, UserFunction.params(params), UserFunction.params(columns), deterministic)
+    val (n, ps, cs, d) =
+      (name, UserFunction.params(params), UserFunction.params(columns), deterministic)
     new UserTableFunction:
-      override def name: String                   = n
-      override def params: Seq[UserFunctionParam] = ps
-      override def columns: Seq[UserFunctionParam] = cs
-      override def deterministic: Boolean          = d
+      override def name: String                                                   = n
+      override def params: Seq[UserFunctionParam]                                 = ps
+      override def columns: Seq[UserFunctionParam]                                = cs
+      override def deterministic: Boolean                                         = d
       override def eval(args: IndexedSeq[Vec], rows: Int): UserTableFunction.Rows = f(args, rows)
 
   /**
@@ -173,7 +174,8 @@ object UserFunction:
             throw StatusCode
               .UDF_ERROR
               .newException(
-                s"Table function ${name} returned a row of ${row.size} values for ${types.size} columns"
+                s"Table function ${name} returned a row of ${row.size} values for ${types
+                    .size} columns"
               )
           inputRows += i
           var j = 0
@@ -188,6 +190,8 @@ object UserFunction:
         i += 1
       UserTableFunction.Rows(inputRows.result(), out.map(_.result()))
     }
+
+  end tableRows
 
   private def javaParams(names: Array[String], types: Array[String]): Seq[(String, String)] =
     if names.length != types.length then

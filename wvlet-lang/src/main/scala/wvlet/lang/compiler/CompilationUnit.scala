@@ -43,8 +43,7 @@ case class CompilationUnit(
     sourceFile: SourceFile,
     isPreset: Boolean = false,
     isHostFunctions: Boolean = false
-)
-    extends LogSupport
+) extends LogSupport
     with Ordered[CompilationUnit]:
 
   export sourceFile.isSQL

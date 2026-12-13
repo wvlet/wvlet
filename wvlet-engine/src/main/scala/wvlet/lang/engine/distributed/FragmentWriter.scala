@@ -355,8 +355,7 @@ private[distributed] class FragmentWriter(
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            s"User-defined table function ${fn.name} runs only in the process that registered it, " +
-              "not on distributed workers"
+            s"User-defined table function ${fn.name} runs only in its own process, not on workers"
           )
     end match
 

@@ -911,6 +911,8 @@ object FunctionInliner extends ContextLogSupport:
       }
     }
 
+  end tableFunction
+
   /**
     * `reachable(src, dst)` or `reachable(src, dst, max_depth = n)` as a [[Reachable]] relation,
     * where n is a positive integer literal

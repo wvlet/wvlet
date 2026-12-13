@@ -38,8 +38,8 @@ case class NativeExpression(
   override protected def structuralType: DataType = retType.getOrElse(DataType.UnknownType)
 
 /**
-  * A call of a user-defined scalar function that a host application registered. It runs only on
-  * the Wvlet engine, and optimizers treat it as opaque: it is never folded or moved
+  * A call of a user-defined scalar function that a host application registered. It runs only on the
+  * Wvlet engine, and optimizers treat it as opaque: it is never folded or moved
   *
   * @param name
   *   the function's name

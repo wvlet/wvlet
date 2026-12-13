@@ -419,6 +419,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           FunctionDef(Name.termName(name.leafName), args, defScope, retType, None, spanFrom(t)),
           spanFrom(t)
         )
+    end match
   }
 
   /**
@@ -2227,7 +2228,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       throw StatusCode
         .SYNTAX_ERROR
         .newException("A row type has one or more columns", start.sourceLocation)
-    DataType.SchemaType(None, Name.typeName(functionName), cols.map(c => NamedType(c.name, c.dataType)))
+    DataType.SchemaType(
+      None,
+      Name.typeName(functionName),
+      cols.map(c => NamedType(c.name, c.dataType))
+    )
 
   def defArgs(): List[DefArg] =
     val t = scanner.lookAhead()

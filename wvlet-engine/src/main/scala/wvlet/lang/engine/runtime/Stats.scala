@@ -246,8 +246,7 @@ object Stats:
         case Values(_, _) | Sort(_, _, _) | Limit(_, _, _) | Aggregate(_, _, _, _) |
             InnerJoins(_, _) | Union(_, _) | SetOp(_, _, _, _, _) | Distinct(_) | Window(_, _, _) |
             Unnest(_, _, _, _, _) | AsOfJoin(_, _, _, _, _, _, _, _) |
-            Components(_, _, _, _, _, _) | Reach(_, _, _, _, _, _, _) |
-            TableFunction(_, _, _, _) =>
+            Components(_, _, _, _, _, _) | Reach(_, _, _, _, _, _, _) | TableFunction(_, _, _, _) =>
           // As CardinalityEstimator does over operators
           None
     trace(p, id)

@@ -28,7 +28,8 @@ private[engine] object UserFunctionCalls:
 
   /** Run `body`, a call of the function `name`, failing with UDF_ERROR when it throws */
   def guarded[A](name: String)(body: => A): A =
-    try body
+    try
+      body
     catch
       case e: WvletLangException =>
         throw e
@@ -39,8 +40,9 @@ private[engine] object UserFunctionCalls:
           .UDF_ERROR
           .newException(s"User-defined function ${name} failed: ${messageOf(e)}", e)
 
-  private def messageOf(e: Throwable): String =
-    Option(e.getMessage).filter(_.nonEmpty).getOrElse(e.getClass.getSimpleName)
+  private def messageOf(e: Throwable): String = Option(e.getMessage)
+    .filter(_.nonEmpty)
+    .getOrElse(e.getClass.getSimpleName)
 
   def fail(name: String, msg: String): Nothing =
     throw StatusCode.UDF_ERROR.newException(s"User-defined function ${name} ${msg}")
@@ -70,13 +72,7 @@ case class UserFunctionExpr(fn: UserScalarFunction, args: Seq[VExpr], ptype: PTy
   override def children: Seq[VExpr] = args
   override def isConstant: Boolean  = false
 
-  def id: ExprId = ExprId.of(
-    "udf",
-    ptype,
-    fn.name,
-    args,
-    hasValue = fn.deterministic
-  )
+  def id: ExprId = ExprId.of("udf", ptype, fn.name, args, hasValue = fn.deterministic)
 
   def sig: String = s"${fn.name}(${args.map(_.sig).mkString(",")})"
 
@@ -146,5 +142,7 @@ class UserTableFunctionOp(
           )
         }
       Batch(in.gather(idx, idx.length).columns ++ cols, idx.length)
+
+  end expand
 
 end UserTableFunctionOp

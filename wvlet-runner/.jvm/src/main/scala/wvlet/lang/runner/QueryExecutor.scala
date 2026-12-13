@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.connector.codec.JDBCCodec
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.StatusCode
@@ -852,6 +853,9 @@ class QueryExecutor(
       Placement.Active
     else
       if files && !sites.forall(readsLocalFiles) then
+        sites += FederationSplit.engine
+      // Only the engine's process holds user-defined functions
+      if UdfCalls.inPlan(plan) then
         sites += FederationSplit.engine
       sites.toList match
         case s :: Nil if s == activeSite =>

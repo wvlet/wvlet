@@ -299,8 +299,8 @@ object SqlGenerator:
     def plain(x: Expression): Boolean =
       x match
         case _: FunctionApply | _: WindowApply | _: InterpolatedString | _: NativeExpression |
-            _: UserFunctionCall | _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
-            _: TupleNotInRelation | _: Exists =>
+            _: UserFunctionCall | _: SubQueryExpression | _: InRelation | _: NotInRelation |
+            _: TupleInRelation | _: TupleNotInRelation | _: Exists =>
           false
         case _ =>
           x.children.forall(plain)
@@ -1439,7 +1439,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(
-            s"User-defined table function ${u.name} runs only on the Wvlet engine, not on ${dbType}",
+            s"User-defined table function ${u
+                .name} runs only on the Wvlet engine, not on ${dbType}",
             ctx.sourceLocationAt(u.span)
           )
       case c: ConnectedComponents =>

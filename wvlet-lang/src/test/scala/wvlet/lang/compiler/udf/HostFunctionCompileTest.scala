@@ -35,8 +35,10 @@ class HostFunctionCompileTest extends UniTest:
       |""".stripMargin
 
   private def compile(query: String, dbType: DBType, hostUnit: Boolean = true): String =
-    val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = dbType))
-    val fnUnit   =
+    val compiler = Compiler(
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = dbType)
+    )
+    val fnUnit =
       if hostUnit then
         CompilationUnit.ofHostFunctions(declarations)
       else
@@ -68,11 +70,16 @@ class HostFunctionCompileTest extends UniTest:
         s.columnTypes.map(_.name.name) shouldBe List("token", "pos")
       case other =>
         fail(s"Unexpected return type: ${other}")
-    defs.flatMap(_.expr).collect { case n: NativeExpression => n.hostFunction } shouldBe
-      List(true, true)
+    defs
+      .flatMap(_.expr)
+      .collect { case n: NativeExpression =>
+        n.hostFunction
+      } shouldBe List(true, true)
     functionDefs(declarations, hostUnit = false)
       .flatMap(_.expr)
-      .collect { case n: NativeExpression => n.hostFunction } shouldBe List(false, false)
+      .collect { case n: NativeExpression =>
+        n.hostFunction
+      } shouldBe List(false, false)
   }
 
   test("should reject a row type without columns") {

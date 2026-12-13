@@ -30,28 +30,25 @@ class WvletEmbedUdfTest extends UniTest:
 
   private val rows = "from [[1, 'a b'], [2, 'c'], [3, null]] as t(id, text)"
 
-  private val plusOne = UserFunction.scalarRows(
-    "plus_one",
-    Seq("x" -> "long"),
-    "long",
-    deterministic = true
-  ) { args =>
-    args(0) match
-      case null =>
-        null
-      case x: Long =>
-        x + 1
-  }
+  private val plusOne =
+    UserFunction.scalarRows("plus_one", Seq("x" -> "long"), "long", deterministic = true) { args =>
+      args(0) match
+        case null =>
+          null
+        case x: Long =>
+          x + 1
+    }
 
-  private val tokens = UserFunction.tableRows(
-    "tokens",
-    Seq("text" -> "string"),
-    Seq("token" -> "string", "pos" -> "int")
-  ) { args =>
-    Option(args(0).asInstanceOf[String])
-      .toSeq
-      .flatMap(_.split(" ").zipWithIndex.map((t, i) => IndexedSeq(t, i)))
-  }
+  private val tokens =
+    UserFunction.tableRows(
+      "tokens",
+      Seq("text"  -> "string"),
+      Seq("token" -> "string", "pos" -> "int")
+    ) { args =>
+      Option(args(0).asInstanceOf[String])
+        .toSeq
+        .flatMap(_.split(" ").zipWithIndex.map((t, i) => IndexedSeq(t, i)))
+    }
 
   test("should call a registered scalar function") {
     withEngine { engine =>
@@ -65,18 +62,19 @@ class WvletEmbedUdfTest extends UniTest:
 
   test("should call a function over vectors once per batch") {
     val calls = AtomicInteger()
-    val upper = UserFunction.scalar("upper_text", Seq("s" -> "string"), "string") { (args, n) =>
-      calls.incrementAndGet()
-      val b = VecBuilder(PType.Str, n)
-      (0 until n).foreach { i =>
-        args(0).get(i) match
-          case null =>
-            b.addNull()
-          case s: String =>
-            b.add(s.toUpperCase)
+    val upper =
+      UserFunction.scalar("upper_text", Seq("s" -> "string"), "string") { (args, n) =>
+        calls.incrementAndGet()
+        val b = VecBuilder(PType.Str, n)
+        (0 until n).foreach { i =>
+          args(0).get(i) match
+            case null =>
+              b.addNull()
+            case s: String =>
+              b.add(s.toUpperCase)
+        }
+        b.result()
       }
-      b.result()
-    }
     withEngine { engine =>
       engine.registerFunction(upper)
       val r = engine.query(s"${rows} select upper_text(text) as u")
@@ -110,12 +108,12 @@ class WvletEmbedUdfTest extends UniTest:
   test("should not evaluate a call with constant arguments at plan time") {
     // A function that numbers the rows of each batch: folded into a constant, every row would
     // get the same number
-    val rowNumber = UserFunction.scalar("row_number_in_batch", Seq("x" -> "long"), "long") {
-      (_, n) =>
+    val rowNumber =
+      UserFunction.scalar("row_number_in_batch", Seq("x" -> "long"), "long") { (_, n) =>
         val b = VecBuilder(PType.Int64, n)
         (0 until n).foreach(i => b.add(i.toLong))
         b.result()
-    }
+      }
     withEngine { engine =>
       engine.registerFunction(rowNumber)
       val r = engine.query(s"${rows} select row_number_in_batch(1) as n")
@@ -126,11 +124,11 @@ class WvletEmbedUdfTest extends UniTest:
   test("should keep a filter over a call above a join") {
     // Rows the function sees: pushed below the join, it would see every row of `a`
     val seen = AtomicInteger()
-    val keep = UserFunction.scalar("keep", Seq("x" -> "long"), "boolean", deterministic = true) {
-      (_, n) =>
+    val keep =
+      UserFunction.scalar("keep", Seq("x" -> "long"), "boolean", deterministic = true) { (_, n) =>
         seen.addAndGet(n)
         Vec.constant(PType.Bool, true, n)
-    }
+      }
     withEngine { engine =>
       engine.registerFunction(keep)
       val r = engine.query(
@@ -143,9 +141,10 @@ class WvletEmbedUdfTest extends UniTest:
   }
 
   test("should fail with UDF_ERROR when a function throws") {
-    val failing = UserFunction.scalarRows("fails", Seq("x" -> "long"), "long") { _ =>
-      throw IllegalStateException("broken model")
-    }
+    val failing =
+      UserFunction.scalarRows("fails", Seq("x" -> "long"), "long") { _ =>
+        throw IllegalStateException("broken model")
+      }
     withEngine { engine =>
       engine.registerFunction(failing)
       val e = intercept[WvletLangException] {
@@ -158,15 +157,16 @@ class WvletEmbedUdfTest extends UniTest:
   }
 
   test("should fail with UDF_ERROR when a function returns another type or row count") {
-    val wrongType = UserFunction.scalar("wrong_type", Seq("x" -> "long"), "long") { (args, n) =>
-      val b = VecBuilder(PType.Str, n)
-      (0 until n).foreach(_ => b.add("x"))
-      b.result()
-    }
-    val wrongRows = UserFunction.table("wrong_rows", Seq("x" -> "long"), Seq("y" -> "long")) {
-      (args, n) =>
+    val wrongType =
+      UserFunction.scalar("wrong_type", Seq("x" -> "long"), "long") { (args, n) =>
+        val b = VecBuilder(PType.Str, n)
+        (0 until n).foreach(_ => b.add("x"))
+        b.result()
+      }
+    val wrongRows =
+      UserFunction.table("wrong_rows", Seq("x" -> "long"), Seq("y" -> "long")) { (args, n) =>
         UserTableFunction.Rows(Array(2, 0), IndexedSeq(LongVec(PType.Int64, Array(1L, 2L), null)))
-    }
+      }
     withEngine { engine =>
       engine.registerFunction(wrongType)
       engine.registerFunction(wrongRows)
@@ -216,7 +216,9 @@ class WvletEmbedUdfTest extends UniTest:
   test("should reject invalid registrations") {
     withEngine { engine =>
       val builtin = intercept[WvletLangException] {
-        engine.registerFunction(UserFunction.scalarRows("upper", Seq("s" -> "string"), "string")(_(0)))
+        engine.registerFunction(
+          UserFunction.scalarRows("upper", Seq("s" -> "string"), "string")(_(0))
+        )
       }
       builtin.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       val badType = intercept[WvletLangException] {
