@@ -4,10 +4,12 @@
 
 ## Contract
 
-- Never drop anything silently. A model, seed, or test that can't be converted is written as a `TODO(dbt)` comment with the original code, its model definition commented out, and listed under TODO in `dbt-import-report.md`. A conversion that changes meaning (a removed `is_incremental()` block, a dropped config, a `severity: warn` test that now fails the run) is listed under Notes.
+- Convert only what has one systematic translation; leave the rest to an AI agent guided by the skill's [`references/dbt-migration.md`](../plugins/wvlet/skills/wvlet/references/dbt-migration.md). Don't widen the Jinja subset or render `dbt_utils` macros: make the TODO easier to resolve instead.
+- Never drop anything silently. A model, seed, or test that can't be converted is written as a `TODO(dbt)` comment with the original code, the model definition to write (`-- Rewrite as:`), the relations it references (`-- Reads:`), and the guide's name, and listed under TODO in `dbt-import-report.md`. A conversion that changes meaning (a removed `is_incremental()` block, a dropped config, a `severity: warn` test that now fails the run) is listed under Notes.
 - Never guess. The Jinja subset in [`DbtJinja`](../wvlet-lang/src/main/scala/wvlet/lang/dbt/DbtJinja.scala) throws `DbtUnsupportedException` for any name, statement, filter, or method it doesn't know. Add a construct only with a rendering that matches dbt's output.
 - Every written model and test file parses as Wvlet: the converter re-parses its output and turns a failure into a TODO, so a `WvletGenerator` gap shows in the report, not as a broken project.
 - `is_incremental()` is `false` and `this` is unavailable outside such a block, since a Wvlet incremental model equals its full rebuild. The rendered model is therefore dbt's full-refresh SQL.
+- The `unique_key` of an incremental model becomes a `type <model>_key` of `any primary key` columns that the model `extends` (`any` matches every type, so no column types are guessed). A key that isn't a list of column names stays a note.
 - Config precedence follows dbt: `config()` in the model, then the model's `config:` in a property file, then the deepest `+key` folder of `dbt_project.yml`, then `view`.
 - A generic test becomes a query returning the failing rows plus `test _.size should be 0`, as dbt's test SQL does. Tests of a model that wasn't converted are commented out, because a reference to an undefined model fails the whole folder's compile.
 

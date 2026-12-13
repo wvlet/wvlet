@@ -634,6 +634,17 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     rows shouldBe incremental
   }
 
+  test("apply by key a model whose key is declared as any") {
+    val dir = project(keyedModels.replace("id: int primary key", "id: any primary key"))
+    build(dir)
+    runOn(dir, "from [[1, 'x', 30]] as t(id, name, score)\nappend to d.main.key_users")
+    tryBuild(dir, List("key_scores"))
+      .stageResults
+      .flatMap(_.error)
+      .map(_.getMessage)
+      .mkString shouldContain "inserts key (1) that the table already holds"
+  }
+
   test("reject a model missing a column its extends declaration has") {
     val dir = project(keyedModels + """
           |model key_broken extends user_key with { materialized: 'incremental' } = {

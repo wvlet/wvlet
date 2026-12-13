@@ -126,7 +126,7 @@ model active_users extends user_key with { materialized: 'incremental' } = {
 }
 ```
 
-The model must have every column of the declarations it extends, with a compatible type, or it fails to compile. Its changes are then applied by key: a changed row replaces the stored row of its key, and only files whose statistics may hold a changed key are rewritten. A build fails without changing the table when the change inserts a key the table already holds or deletes a key it doesn't hold; `--full-refresh` rebuilds it. A full build fails the same way when the query returns two rows with the same key, so fix the query or the declared key before building again.
+The model must have every column of the declarations it extends, with a compatible type, or it fails to compile. A column declared as `any` matches any type, which `wvlet import dbt` uses for a dbt `unique_key`. Its changes are then applied by key: a changed row replaces the stored row of its key, and only files whose statistics may hold a changed key are rewritten. A build fails without changing the table when the change inserts a key the table already holds or deletes a key it doesn't hold; `--full-refresh` rebuilds it. A full build fails the same way when the query returns two rows with the same key, so fix the query or the declared key before building again.
 
 Aggregations and `distinct` are refreshed by group. The group keys are the model's key, so you don't declare one:
 
@@ -281,17 +281,21 @@ where status in ('completed', 'shipped')
 becomes:
 
 ```wvlet
-model completed_order_totals with { materialized: 'incremental' } = {
+type completed_order_totals_key = {
+  order_id: any primary key
+}
+
+model completed_order_totals extends completed_order_totals_key with { materialized: 'incremental' } = {
   from orders
   where status in ('completed', 'shipped')
   select order_id, customer_id, order_date, amount
 }
 ```
 
-The import renders the Jinja that dbt models commonly use: `ref()`, `source()` (as the table's `schema.identifier`), `var()` with the `vars` of `dbt_project.yml`, `config()`, `{% if %}`, `{% for %}`, `{% set %}`, and the macros of the project's `macros/` folder. It removes `{% if is_incremental() %}` blocks, because a Wvlet incremental model applies only the changed rows without a filter (see [Incremental models](#incremental-models)).
+The import renders the Jinja that dbt models commonly use: `ref()`, `source()` (as the table's `schema.identifier`), `var()` with the `vars` of `dbt_project.yml`, `config()`, `{% if %}`, `{% for %}`, `{% set %}`, and the macros of the project's `macros/` folder. It removes `{% if is_incremental() %}` blocks, because a Wvlet incremental model applies only the changed rows without a filter (see [Incremental models](#incremental-models)). The `unique_key` of an incremental model becomes the model's key: a declaration with `any primary key` columns that the model `extends`.
 
 :::warning
-Anything else, such as `adapter`, `run_query()`, `env_var()`, or macros of packages like `dbt_utils`, is not guessed. The model stays in its file as a commented-out `TODO(dbt)` with the original code, and the report lists it. Models that read a TODO model fail to compile until you rewrite it in Wvlet.
+Anything else, such as `adapter`, `run_query()`, `env_var()`, or macros of packages like `dbt_utils`, is not guessed. The model stays in its file as a commented-out `TODO(dbt)` with the original code, the model definition to write, and the models it reads, and the report lists it. Models that read a TODO model fail to compile until you rewrite it in Wvlet. An AI agent can do the rewrite: `wvlet skill show dbt-migration` prints the guide it follows, with dbt-to-Wvlet mappings for macros and `dbt_utils`.
 :::
 
 After fixing the TODOs, build and test the project:

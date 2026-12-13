@@ -45,6 +45,9 @@ case class DbtImportResult(
     if todos.nonEmpty then
       b ++= s"${todos.size} TODO(s) need a manual fix:\n"
       todos.foreach(t => b ++= s"  ${t.file} (${t.source}): ${t.message}\n")
+      b ++=
+        s"Guide for rewriting them in Wvlet (for you or an AI agent): wvlet skill show ${DbtImporter
+            .skillGuide}\n"
     if notes.nonEmpty then
       b ++= s"${notes.size} note(s) on changes of meaning\n"
     b ++= s"See ${outDir}/${DbtImporter.reportFile}"
@@ -61,6 +64,9 @@ end DbtImportResult
 object DbtImporter extends LogSupport:
 
   val reportFile = "dbt-import-report.md"
+
+  /** The bundled skill reference that guides an agent through the TODOs */
+  val skillGuide = "dbt-migration"
 
   /** Seeds with more rows than this are copied as CSV files instead of inlined as values */
   val maxInlineSeedRows = 1000
@@ -446,12 +452,111 @@ object DbtImporter extends LogSupport:
     private def header(kind: String, path: String): String =
       s"-- Converted from dbt ${kind} ${path} by wvlet import dbt"
 
-    private def todoFile(kind: String, path: String, original: String, reason: String): String =
+    private def todoFile(
+        kind: String,
+        path: String,
+        original: String,
+        reason: String,
+        target: Option[String] = None
+    ): String =
+      val reads   = readsOf(original)
+      val context =
+        List(
+          Some(s"-- TODO(dbt): ${reason}"),
+          target.map(t => s"-- Rewrite as: ${t.replace("\n", "\n--   ")} = { ... }"),
+          Option.when(reads.nonEmpty)(s"-- Reads: ${reads.mkString(", ")}"),
+          Some(s"-- Guide: wvlet skill show ${skillGuide}")
+        ).flatten
       s"""${header(kind, path)}
-         |-- TODO(dbt): ${reason}
-         |-- Rewrite this ${kind} in Wvlet. The original dbt code:
+         |${context.mkString("\n")}
+         |-- The original dbt code:
          |${commentOut(original.stripTrailing())}
          |""".stripMargin
+
+    private val refPattern    = """ref\(\s*['"]([^'"]+)['"]\s*\)""".r
+    private val sourcePattern = """source\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*\)""".r
+
+    /** The Wvlet names of the models, seeds, and sources a dbt file references */
+    private def readsOf(code: String): List[String] =
+      val refs = refPattern
+        .findAllMatchIn(code)
+        .map(_.group(1))
+        .filter(n => modelNames.contains(n) || seedNames.contains(n))
+        .map(ident)
+      val sourceNames = sourcePattern
+        .findAllMatchIn(code)
+        .flatMap(m => sources.find(x => x.name == m.group(1) && x.table == m.group(2)))
+        .map(src => qualified(src.relation))
+      (refs ++ sourceNames).toList.distinct
+
+    /**
+      * The `model <name> [extends <key>] with { ... }` line of a model, and the key declaration a
+      * `unique_key` of an incremental model becomes
+      */
+    private def modelDefinition(
+        name: String,
+        config: collection.Map[String, Any],
+        modelNote: mutable.ListBuffer[String]
+    ): (Option[String], String) =
+      val materialized = config.get("materialized").map(_.toString).getOrElse("view")
+      val withConfig   = List.newBuilder[String]
+      val mapped       =
+        materialized match
+          case "view" | "table" | "incremental" =>
+            Some(materialized)
+          case "ephemeral" =>
+            None
+          case "materialized_view" =>
+            modelNote += "materialized_view is built as a table"
+            Some("table")
+          case other =>
+            modelNote += s"materialized '${other}' is built as a table"
+            Some("table")
+      mapped.foreach(x => withConfig += s"materialized: '${x}'")
+      config
+        .get("schema")
+        .foreach { s =>
+          withConfig += s"schema: ${stringLiteral(s.toString)}"
+          modelNote +=
+            s"schema '${s}' is used as given; dbt's default generate_schema_name prefixes it with the target schema"
+        }
+      config.get("alias").foreach(a => withConfig += s"alias: ${stringLiteral(a.toString)}")
+      val keyColumns =
+        config.get("unique_key") match
+          case Some(k) if mapped.contains("incremental") =>
+            asList(k).map(_.toString.trim)
+          case _ =>
+            Nil
+      val keyType =
+        Option.when(keyColumns.nonEmpty && keyColumns.forall(_.matches(identifier))) {
+          val columns = keyColumns.map(c => s"  ${ident(c)}: any primary key").mkString("\n")
+          s"type ${ident(s"${name}_key")} = {\n${columns}\n}"
+        }
+      if keyColumns.nonEmpty && keyType.isEmpty then
+        modelNote +=
+          s"unique_key ${keyColumns.mkString(", ")} is not a list of columns, so it isn't converted"
+      val dropped = config
+        .keys
+        .filterNot(k =>
+          translatedConfigs(k) || ignoredConfigs(k) || (k == "unique_key" && keyType.isDefined)
+        )
+      if dropped.nonEmpty then
+        val hint =
+          if dropped.exists(k => k == "unique_key" || k == "incremental_strategy") then
+            " (Wvlet incremental models apply only changed rows without them)"
+          else
+            ""
+        modelNote += s"configs not converted: ${dropped.mkString(", ")}${hint}"
+      val extendsText = keyType.map(_ => s" extends ${ident(s"${name}_key")}").getOrElse("")
+      val configText  =
+        withConfig.result() match
+          case Nil =>
+            ""
+          case l =>
+            s" with { ${l.mkString(", ")} }"
+      (keyType, s"model ${ident(name)}${extendsText}${configText}")
+
+    end modelDefinition
 
     private def convertModel(m: ModelSpec): Unit =
       val file = outputPath("models", m.name)
@@ -496,58 +601,23 @@ object DbtImporter extends LogSupport:
         note(file, m.path, "the model is disabled (enabled: false), so it isn't converted")
         disabled += ident(m.name)
         return
+      val (keyType, definition) = modelDefinition(m.name, config, modelNote)
+      val target                = keyType.fold(definition)(t => s"${t}\n\n${definition}")
       rendered.flatMap(convertSql) match
         case Left(reason) =>
           todo(file, m.path, reason)
-          out(file) = todoFile("model", m.path, m.sql, reason)
+          out(file) = todoFile("model", m.path, m.sql, reason, Some(target))
         case Right(body) =>
-          val materialized = config.get("materialized").map(_.toString).getOrElse("view")
-          val withConfig   = List.newBuilder[String]
-          val mapped       =
-            materialized match
-              case "view" | "table" | "incremental" =>
-                Some(materialized)
-              case "ephemeral" =>
-                None
-              case "materialized_view" =>
-                modelNote += "materialized_view is built as a table"
-                Some("table")
-              case other =>
-                modelNote += s"materialized '${other}' is built as a table"
-                Some("table")
-          mapped.foreach(x => withConfig += s"materialized: '${x}'")
-          config
-            .get("schema")
-            .foreach { s =>
-              withConfig += s"schema: ${stringLiteral(s.toString)}"
-              modelNote +=
-                s"schema '${s}' is used as given; dbt's default generate_schema_name prefixes it with the target schema"
-            }
-          config.get("alias").foreach(a => withConfig += s"alias: ${stringLiteral(a.toString)}")
-          val dropped = config.keys.filterNot(k => translatedConfigs(k) || ignoredConfigs(k))
-          if dropped.nonEmpty then
-            val hint =
-              if dropped.exists(k => k == "unique_key" || k == "incremental_strategy") then
-                " (Wvlet incremental models apply only changed rows without them)"
-              else
-                ""
-            modelNote += s"configs not converted: ${dropped.mkString(", ")}${hint}"
-          val configText =
-            withConfig.result() match
-              case Nil =>
-                ""
-              case l =>
-                s" with { ${l.mkString(", ")} }"
           val text =
             s"""${header("model", m.path)}
-               |model ${ident(m.name)}${configText} = {
+               |${keyType.map(t => s"${t}\n\n").getOrElse("")}${definition} = {
                |${indent(body)}
                |}
                |""".stripMargin
           parses(text) match
             case Left(reason) =>
               todo(file, m.path, reason)
-              out(file) = todoFile("model", m.path, m.sql, reason)
+              out(file) = todoFile("model", m.path, m.sql, reason, Some(target))
             case Right(_) =>
               out(file) = text
               defined += ident(m.name)
@@ -996,11 +1066,16 @@ object DbtImporter extends LogSupport:
       else
         b ++= "None.\n"
       b ++= "\n## Next steps\n\n"
+      if issues.exists(_.todo) then
+        b ++=
+          s"- Resolve the TODOs, for example with an AI agent: `wvlet skill show ${skillGuide}` prints the guide for rewriting each TODO in Wvlet and checking the result. Each TODO file names the model definition to write and the relations it reads.\n"
       b ++=
         "- Build the models: `wvlet build -w <this folder>`. The wvlet engine can't build `view` models yet, so a project with views builds with `-t duckdb` or a DuckDB profile.\n"
       b ++=
         "- Run the data tests of a model: `wvlet run -w <this folder> -f tests/<model>.wv`. Like any `wvlet run`, the tests read models from their sources, not the built tables.\n"
       b.result()
+
+    end report
 
     def run(): DbtImportResult =
       if !input.contains("dbt_project.yml") then

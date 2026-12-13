@@ -106,7 +106,8 @@ object ModelKeys:
     }
 
   private def compatible(actual: DataType, declared: DataType): Boolean =
-    !actual.isResolved || !declared.isResolved || actual.typeName == declared.typeName ||
-      TypeInference.canCoerce(actual, declared) || TypeInference.canCoerce(declared, actual)
+    declared == DataType.AnyType || !actual.isResolved || !declared.isResolved ||
+      actual.typeName == declared.typeName || TypeInference.canCoerce(actual, declared) ||
+      TypeInference.canCoerce(declared, actual)
 
 end ModelKeys

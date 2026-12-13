@@ -58,7 +58,6 @@ class DbtImporterTest extends UniTest:
           |""".stripMargin
     )
     r.files("models/m.wv") shouldContain "with { materialized: 'incremental' }"
-    r.notes.map(_.message).mkString shouldContain "unique_key"
     // ephemeral is the default of Wvlet models, so only the alias remains
     r.files("models/e.wv") shouldContain "model e with { alias: 'e2' } = {"
   }
@@ -90,12 +89,22 @@ class DbtImporterTest extends UniTest:
     val r = convert(
       "models/a.sql" -> "select {{ dbt_utils.star(ref('b')) }} from {{ ref('b') }}",
       "models/b.sql" -> "select 1 as x",
-      "models/c.sql" -> "select * from {{ ref('missing') }}"
+      "models/c.sql" -> "select * from {{ ref('missing') }}",
+      "models/k.sql" ->
+        "{{ config(materialized='incremental', unique_key='id') }}\nselect {{ dbt_utils.star(ref('b')) }} from {{ ref('b') }}"
     )
-    r.todos.map(_.file) shouldBe List("models/a.wv", "models/c.wv")
+    r.todos.map(_.file) shouldBe List("models/a.wv", "models/c.wv", "models/k.wv")
+    // The key declaration the definition extends is part of the header
+    r.files("models/k.wv") shouldContain "-- Rewrite as: type k_key = {\n--     id: any primary key"
+    // Unknown refs aren't Wvlet relations
+    r.files("models/c.wv") shouldNotContain "-- Reads:"
     val a = r.files("models/a.wv")
     a shouldContain "-- TODO(dbt): line 1: `dbt_utils` is not supported"
     a shouldContain "-- select {{ dbt_utils.star(ref('b')) }}"
+    // The header gives an agent what it needs to rewrite the model
+    a shouldContain "-- Rewrite as: model a with { materialized: 'table' } = { ... }"
+    a shouldContain "-- Reads: b"
+    a shouldContain s"-- Guide: wvlet skill show ${DbtImporter.skillGuide}"
     // The model itself is commented out, so nothing runs a wrong query
     a.linesIterator.exists(_.startsWith("model ")) shouldBe false
     r.files("models/c.wv") shouldContain "no model or seed named missing"
@@ -196,6 +205,26 @@ class DbtImporterTest extends UniTest:
     )
     r.todos shouldBe Nil
     r.files("tests/t.wv") shouldContain "test _.size should be 0"
+  }
+
+  test("should declare the unique_key of an incremental model as its key") {
+    val r = convert(
+      "models/k.sql" ->
+        "{{ config(materialized='incremental', unique_key=['id', 'day']) }}\nselect 1 as id, 2 as day",
+      "models/t.sql" -> "{{ config(materialized='table', unique_key='id') }}\nselect 1 as id",
+      "models/x.sql" ->
+        "{{ config(materialized='incremental', unique_key='id || day') }}\nselect 1 as id, 2 as day"
+    )
+    val k = r.files("models/k.wv")
+    k shouldContain "type k_key = {\n  id: any primary key\n  day: any primary key\n}"
+    k shouldContain "model k extends k_key with { materialized: 'incremental' } = {"
+    // A table rebuilds in full, so its unique_key needs no key
+    r.files("models/t.wv") shouldNotContain "extends"
+    r.files("models/x.wv") shouldNotContain "extends"
+    val notes = r.notes.map(n => s"${n.file}: ${n.message}")
+    notes.exists(n => n.startsWith("models/k.wv") && n.contains("unique_key")) shouldBe false
+    notes.exists(n => n.startsWith("models/x.wv") && n.contains("unique_key id || day")) shouldBe
+      true
   }
 
 end DbtImporterTest
