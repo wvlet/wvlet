@@ -570,7 +570,8 @@ class CdpGenTest extends UniTest:
       val l1References = references(CdpStrategy.L1).tail
       info(s"cdp-bench L1 reference scope per epoch: ${l1References.mkString(" ")}")
       l1References.exists(r =>
-        r.products > 0 && r.referenceAdded > 0 && r.scopeProfiles > r.eventProfiles
+        r.products > 0 && r.campaigns == 0 && r.orders == 0 && r.referenceAdded > 0 &&
+          r.scopeProfiles > r.eventProfiles
       ) shouldBe true
       references(CdpStrategy.L0).forall(_.referenceProfiles == 0) shouldBe true
       // Entries agree by construction; B issued actions and reached outcomes
