@@ -118,6 +118,11 @@ Every case has a `name`. Rejected transactions take no version, so versions stay
     - `ack` applies when every node of a quorum ever took a log of epoch e at least `length` long, even if it has moved on since.
   - Expected: `results`, one `{"applied": bool}` per step, with `"log"` for an applied recovery; `nodes`, each node's `promised`, `epoch`, and `log` at the end; and `logs`, `[e, log]` for every epoch's writer that has a log.
 
+- `replicas`: a client replica over a log of write sets (`log`, versions 1, 2, …) that starts from the checkpoint `[F, h]`: the versions 1..F compacted at horizon h.
+  - `steps`: `{"tail": [first, last]}` (a batch of the log's versions first..last), `{"switch": [F, h]}` (a newer checkpoint), `{"read": [v, k]}`, and `{"readSince": [t, k]}` (wait for token t, then read at the applied version).
+  - Rules (`Replica.rstep`): a batch applies when first is at most the applied version plus 1, and takes only its versions after the applied one; a switch applies when F is not older than the current checkpoint, and keeps the tail above F.
+  - Expected: `results`, one per step: `{"applied": bool, "version": n}` (the applied version after it) for a batch or switch, and `{"value": n or null}`, `{"read": "expired"}` (below the horizon), or `{"read": "pending"}` (not applied yet) for a read.
+
 ## Alternatives and Why Not?
 
 - **Keyed tables inside the L-Store log** (the survey's first recommendation): one log for OLTP and analytics, but every commit pays L-Store's commit path, and conflict checks would be serialized through the catalog committer.
