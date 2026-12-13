@@ -16,6 +16,8 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.expr.Kernels
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetFile
@@ -537,6 +539,10 @@ end ParquetFolder
 
 private[catalog] object ParquetFolder:
 
+  private lazy val processFileFooterCache: Boolean =
+    val o = OptimizerOptions.fromSystem()
+    o.isEnabled(Optimization.FolderFileFooterCache) && o.isEnabled(Optimization.ParquetFooterCache)
+
   /** The most scans whose row-group selection a shared folder keeps */
   val MaxSelections: Int = 8
 
@@ -626,7 +632,9 @@ private[catalog] object ParquetFolder:
     * doesn't read as a single file with the folder's `columns` ([[ParquetSource.columnTypes]]:
     * names, and Parquet physical and logical types, which decide what a row filter can test). With
     * `evolved`, a file may hold only some of the columns. With `parallelFooters`
-    * (`parallel_folder_footers`), the files' footers are read in parallel
+    * (`parallel_folder_footers`), the files' footers are read in parallel. With `fileFooterCache`
+    * (`folder_file_footer_cache`), the files read their footers through [[ParquetFooterCache]] even
+    * without `footerCache`
     */
   def open(
       name: String,
@@ -638,7 +646,8 @@ private[catalog] object ParquetFolder:
       evolved: Boolean = false,
       table: Boolean = false,
       reuse: IndexedSeq[ParquetSource] = IndexedSeq.empty,
-      parallelFooters: Boolean = false
+      parallelFooters: Boolean = false,
+      fileFooterCache: Boolean = processFileFooterCache
   ): Option[ParquetFolder] =
     // The dataset's columns are the files' columns, then the partition keys
     val k           = listing.keys.size
@@ -654,7 +663,7 @@ private[catalog] object ParquetFolder:
         if reuse.nonEmpty then
           reuse
         else
-          listing.files.map((p, _) => ParquetSource(name, p, footerCache))
+          listing.files.map((p, _) => ParquetSource(name, p, footerCache || fileFooterCache))
       if parallelFooters && reuse.isEmpty then
         TaskRunner.inParallel(TaskRunner.default, files.size) { i =>
           try
