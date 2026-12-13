@@ -71,4 +71,4 @@ Every `v*` tag publishes the JVM library modules to the wvlet Maven repository, 
 ## Dependency bumps
 
 - `SCALA_VERSION` must be at least the Scala version uni is built with (3.9 since uni 2026.1.22): TASTy compatibility is one-way, so an older compiler cannot read uni's class files. Bump `UNI_VERSION` (in `build.sbt` and `project/plugin.sbt`) and `SCALA_VERSION` together.
-- Bumping duckdb_jdbc also bumps the npm CLI's `@duckdb/node-bindings-*` pins; see [testing](testing.md#ratchets-and-gates). Bumping an engine dependency regenerates the stdlib catalogs; see [stdlib](stdlib.md).
+- Bumping an engine dependency regenerates the stdlib catalogs; see [stdlib](stdlib.md).

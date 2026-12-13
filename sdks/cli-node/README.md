@@ -1,6 +1,6 @@
 # @wvlet/cli
 
-The wvlet command-line tool for Node.js. Compile `.wv` flow-style queries to SQL and run them on DuckDB, Trino, or a wvlet server, without a JVM.
+The wvlet command-line tool for Node.js. Compile `.wv` flow-style queries to SQL and run them on the built-in wvlet engine, DuckDB, Trino, or a wvlet server, without a JVM.
 
 ## Install
 
@@ -8,7 +8,7 @@ The wvlet command-line tool for Node.js. Compile `.wv` flow-style queries to SQL
 npm install -g @wvlet/cli
 ```
 
-Requires Node.js 22+. DuckDB is included: the matching `@duckdb/node-bindings-<os>-<arch>` package (macOS, Linux glibc/musl, Windows; x64 and arm64) is installed as an optional dependency, so do not install with `--omit=optional`. To use another libduckdb, set `WVLET_LIBDUCKDB` to its absolute path.
+Requires Node.js 22+. Queries run on the built-in wvlet engine by default. DuckDB is not bundled: for `-t duckdb`, install DuckDB's shared library (`brew install duckdb`, or `libduckdb` from a DuckDB release) or set `WVLET_LIBDUCKDB` to its absolute path.
 
 ## Usage
 

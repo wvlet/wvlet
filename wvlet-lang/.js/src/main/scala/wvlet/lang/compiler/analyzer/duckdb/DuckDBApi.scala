@@ -116,20 +116,11 @@ private[duckdb] object DuckDBApi:
   /** Real [[DuckDBApi]] if libduckdb is loadable on this Node runtime, otherwise `None`. */
   def instance: Option[DuckDBApi] = cached
 
-  /**
-    * Error message for when no libduckdb could be loaded. Names the npm platform package that the
-    * `@wvlet/cli` install is expected to bring in, since a missing optional dependency (e.g.
-    * `npm install --omit=optional`) is the most likely cause for npm users.
-    */
+  /** Error message for when no libduckdb could be loaded */
   def notAvailableMessage: String =
-    val process = js.Dynamic.global.process
-    val base    = s"@duckdb/node-bindings-${process.platform}-${process.arch}"
-    val pkg     =
-      if process.platform.toString == "linux" then
-        s"${base} (or ${base}-musl on musl-based Linux)"
-      else
-        base
-    s"libduckdb is not available. If wvlet was installed with npm, reinstall it without --omit=optional so that ${pkg} is installed, or set WVLET_LIBDUCKDB to the absolute path of libduckdb"
+    "libduckdb is not available. Install DuckDB (e.g. `brew install duckdb`) or set " +
+      "WVLET_LIBDUCKDB to the absolute path of libduckdb: " +
+      "https://wvlet.org/wvlet/docs/usage/install#npm"
 
   private def tryLoad(): Option[DuckDBApi] = candidatePaths
     .iterator
@@ -146,14 +137,12 @@ private[duckdb] object DuckDBApi:
   /**
     * Resolution order:
     *   1. `WVLET_LIBDUCKDB` env var (explicit override)
-    *   2. `WVLET_BUNDLED_LIBDUCKDB`, set by the `@wvlet/cli` npm entry script to the libduckdb
-    *      shipped in the host's `@duckdb/node-bindings-<os>-<arch>` package
-    *   3. Well-known absolute paths for the current platform/arch
-    *   4. Bare `libduckdb` so the OS loader falls back to its own search path
+    *   2. Well-known absolute paths for the current platform/arch
+    *   3. Bare `libduckdb` so the OS loader falls back to its own search path
     */
   private def candidatePaths: List[String] =
     val process     = js.Dynamic.global.process
-    val envPaths    = envVar("WVLET_LIBDUCKDB").toList ++ envVar("WVLET_BUNDLED_LIBDUCKDB").toList
+    val envPaths    = envVar("WVLET_LIBDUCKDB").toList
     val platform    = process.platform.toString
     val arch        = process.arch.toString
     val systemPaths =
@@ -175,7 +164,12 @@ private[duckdb] object DuckDBApi:
           List("C:\\Program Files\\duckdb\\duckdb.dll")
         case _ =>
           Nil
-    envPaths ++ systemPaths ++ List("libduckdb")
+    val bareName =
+      if platform == "win32" then
+        "duckdb.dll"
+      else
+        "libduckdb"
+    envPaths ++ systemPaths ++ List(bareName)
 
   end candidatePaths
 

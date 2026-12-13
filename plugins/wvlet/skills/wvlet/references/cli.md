@@ -13,11 +13,11 @@
   offload wvlet-engine joins and aggregations. `use device cpu` / `use device gpu` (short: `use cpu` / `use gpu`) switch the following queries,
   a connector's `gpu: false|true` sets the default (`wvlet server` needs `gpu: true`), and
   `WVLET_GPU=off` skips the plugin.
-- `npm install -g @wvlet/cli` (Node.js 22+): `wvlet version`, `compile`, `to_wvlet`, `run`,
-  `repl`, `build`, `skill`, `import dbt`, with no JDK; its `install` says it needs the JVM CLI. Its `build`
-  runs one model at a time, doesn't enforce
-  `timeout`, and records no runs. `server`, `flow`, and `catalog` there exit with a message naming the
-  JVM CLI.
+- `npm install -g @wvlet/cli` (Node.js 22+): `wvlet version`, `compile`, `to_wvlet`, `run`, `repl`,
+  `build`, `skill`, `import dbt`, with no JDK and no bundled DuckDB (`-t duckdb` there needs a
+  system libduckdb, e.g. `brew install duckdb`, or `WVLET_LIBDUCKDB`); its `install` says it needs
+  the JVM CLI. Its `build` runs one model at a time, doesn't enforce `timeout`, and records no runs.
+  `server`, `flow`, and `catalog` there exit with a message naming the JVM CLI.
 
 ## Commands
 
