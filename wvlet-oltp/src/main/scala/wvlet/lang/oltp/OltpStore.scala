@@ -17,7 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.uni.log.LogSupport
 
-import java.nio.file.Path
+import wvlet.uni.io.IOPath
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -293,7 +293,7 @@ object OltpStore:
     * Opening replays the log after the newest flushed version.
     */
   def open(
-      dir: Path,
+      dir: IOPath,
       config: OltpConfig = OltpConfig(),
       check: Option[CommitCheck] = None
   ): OltpStore = OltpStore(

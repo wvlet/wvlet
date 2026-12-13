@@ -16,7 +16,7 @@ package wvlet.lang.oltp
 import wvlet.lang.api.StatusCode
 
 import java.nio.ByteBuffer
-import java.util.zip.CRC32
+import wvlet.uni.io.CRC32
 
 /** One write of a transaction: a put of `value`, or a delete when it is None */
 case class Write(key: Bytes, value: Option[Bytes]):
@@ -61,10 +61,13 @@ object TxnRecordCodec:
             buf.putInt(-1)
       }
     val end = buf.position()
-    val crc = CRC32()
-    crc.update(buf.array(), buf.arrayOffset() + start + headerSize, end - start - headerSize)
+    val crc = CRC32.compute(
+      buf.array(),
+      buf.arrayOffset() + start + headerSize,
+      end - start - headerSize
+    )
     buf.putInt(start, end - start - headerSize)
-    buf.putInt(start + 4, crc.getValue.toInt)
+    buf.putInt(start + 4, crc)
 
   def encode(records: Seq[TxnRecord]): Array[Byte] =
     val buf = ByteBuffer.allocate(records.map(encodedSize).sum)
@@ -93,37 +96,34 @@ object TxnRecordCodec:
         Decoded.Corrupt(s"body length ${bodyLen}")
       else if limit - offset - headerSize < bodyLen then
         Decoded.Incomplete
+      else if CRC32.compute(a, offset + headerSize, bodyLen) != crcRead then
+        Decoded.Corrupt("CRC mismatch")
       else
-        val crc = CRC32()
-        crc.update(a, offset + headerSize, bodyLen)
-        if crc.getValue.toInt != crcRead then
-          Decoded.Corrupt("CRC mismatch")
-        else
-          try
-            val version = buf.getLong()
-            val n       = buf.getInt()
-            val writes  = IndexedSeq.newBuilder[Write]
-            var i       = 0
-            while i < n do
-              val k = new Array[Byte](buf.getInt())
-              buf.get(k)
-              val vLen = buf.getInt()
-              val v    =
-                if vLen < 0 then
-                  None
-                else
-                  val va = new Array[Byte](vLen)
-                  buf.get(va)
-                  Some(Bytes.wrap(va))
-              writes += Write(Bytes.wrap(k), v)
-              i += 1
-            if buf.position() - offset != headerSize + bodyLen then
-              Decoded.Corrupt("body length does not match its writes")
-            else
-              Decoded.Record(TxnRecord(version, writes.result()), headerSize + bodyLen)
-          catch
-            case e: (java.nio.BufferUnderflowException | NegativeArraySizeException) =>
-              Decoded.Corrupt(e.toString)
+        try
+          val version = buf.getLong()
+          val n       = buf.getInt()
+          val writes  = IndexedSeq.newBuilder[Write]
+          var i       = 0
+          while i < n do
+            val k = new Array[Byte](buf.getInt())
+            buf.get(k)
+            val vLen = buf.getInt()
+            val v    =
+              if vLen < 0 then
+                None
+              else
+                val va = new Array[Byte](vLen)
+                buf.get(va)
+                Some(Bytes.wrap(va))
+            writes += Write(Bytes.wrap(k), v)
+            i += 1
+          if buf.position() - offset != headerSize + bodyLen then
+            Decoded.Corrupt("body length does not match its writes")
+          else
+            Decoded.Record(TxnRecord(version, writes.result()), headerSize + bodyLen)
+        catch
+          case e: (java.nio.BufferUnderflowException | NegativeArraySizeException) =>
+            Decoded.Corrupt(e.toString)
       end if
 
   /** Every record of `a`, failing on anything but whole records */

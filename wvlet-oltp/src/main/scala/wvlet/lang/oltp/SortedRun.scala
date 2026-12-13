@@ -15,14 +15,12 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 
-import java.io.BufferedOutputStream
-import java.io.DataOutputStream
+import wvlet.uni.io.CRC32
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.WriteOptions
+
 import java.nio.ByteBuffer
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.StandardCopyOption
-import java.util.zip.CRC32
-import java.util.zip.CheckedOutputStream
 
 /**
   * An immutable run of entries sorted by (key, newest version first), covering versions up to
@@ -34,7 +32,7 @@ final class SortedRun private (
     versions: Array[Long],
     values: Array[Option[Bytes]],
     val maxVersion: Long,
-    val file: Option[Path]
+    val file: Option[IOPath]
 ) extends VersionedSource:
   def size: Int = keys.length
 
@@ -71,7 +69,7 @@ final class SortedRun private (
 
   override def entries: Iterator[Versioned] = Iterator.range(0, keys.length).map(entry)
 
-  private[oltp] def withFile(path: Path): SortedRun = SortedRun(
+  private[oltp] def withFile(path: IOPath): SortedRun = SortedRun(
     keys,
     versions,
     values,
@@ -104,52 +102,55 @@ object SortedRun:
     * count, the entries (key length and key, version, value length or -1 and value), and the CRC32
     * of everything before it.
     */
-  def write(run: SortedRun, path: Path): SortedRun =
-    val tmp = path.resolveSibling(s"${path.getFileName}.tmp")
-    val crc = CRC32()
-    val out = DataOutputStream(
-      BufferedOutputStream(CheckedOutputStream(Files.newOutputStream(tmp), crc), 1 << 16)
-    )
-    try
-      out.writeInt(magic)
-      out.writeLong(run.maxVersion)
-      out.writeInt(run.size)
+  def write(run: SortedRun, path: IOPath): SortedRun =
+    val size =
       run
         .entries
-        .foreach { e =>
-          out.writeInt(e.key.length)
-          out.write(e.key.unsafeArray)
-          out.writeLong(e.version)
-          e.value match
-            case Some(v) =>
-              out.writeInt(v.length)
-              out.write(v.unsafeArray)
-            case None =>
-              out.writeInt(-1)
-        }
-      out.flush()
-      out.writeInt(crc.getValue.toInt)
-    finally
-      out.close()
-    fsync(tmp)
-    Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE)
-    SegmentCommitLog.syncDir(path.getParent)
+        .foldLeft(20L)((n, e) => n + 16 + e.key.length + e.value.map(_.length).getOrElse(0))
+    if size > Int.MaxValue then
+      throw StatusCode
+        .RESOURCE_EXHAUSTED
+        .newException(s"A sorted run of ${size} bytes is too large")
+    val buf = ByteBuffer.allocate(size.toInt)
+    buf.putInt(magic)
+    buf.putLong(run.maxVersion)
+    buf.putInt(run.size)
+    run
+      .entries
+      .foreach { e =>
+        buf.putInt(e.key.length)
+        buf.put(e.key.unsafeArray)
+        buf.putLong(e.version)
+        e.value match
+          case Some(v) =>
+            buf.putInt(v.length)
+            buf.put(v.unsafeArray)
+          case None =>
+            buf.putInt(-1)
+      }
+    buf.putInt(CRC32.compute(buf.array(), 0, buf.position()))
+    val tmp = path.parent.getOrElse(IOPath.currentDir) / s"${path.fileName}.tmp"
+    val fs  = FileSystem
+    fs.writeBytes(tmp, buf.array(), WriteOptions.default.withSync(true))
+    // Run names are unique, so an existing one means a bug, not a retry
+    if !fs.moveIfAbsent(tmp, path) then
+      fs.deleteIfExists(tmp)
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Sorted run ${path} already exists")
+    path.parent.foreach(fs.syncDirectory)
     run.withFile(path)
 
   end write
 
   /** Reads the run at `path`, checking its CRC */
-  def read(path: Path): SortedRun =
-    val bytes                = Files.readAllBytes(path)
+  def read(path: IOPath): SortedRun =
+    val bytes                = FileSystem.readBytes(path)
     def corrupt(msg: String) = StatusCode
       .CORRUPTED_DATA_FILE
       .newException(s"Sorted run ${path}: ${msg}")
     if bytes.length < 20 then
       throw corrupt("too short")
-    val crc = CRC32()
-    crc.update(bytes, 0, bytes.length - 4)
     val buf = ByteBuffer.wrap(bytes)
-    if buf.getInt(bytes.length - 4) != crc.getValue.toInt then
+    if buf.getInt(bytes.length - 4) != CRC32.compute(bytes, 0, bytes.length - 4) then
       throw corrupt("CRC mismatch")
     if buf.getInt() != magic then
       throw corrupt("bad magic")
@@ -176,10 +177,5 @@ object SortedRun:
     SortedRun(ks, vs, xs, maxVersion, Some(path))
 
   end read
-
-  private[oltp] def fsync(path: Path): Unit =
-    val ch = java.nio.channels.FileChannel.open(path, java.nio.file.StandardOpenOption.WRITE)
-    try ch.force(true)
-    finally ch.close()
 
 end SortedRun

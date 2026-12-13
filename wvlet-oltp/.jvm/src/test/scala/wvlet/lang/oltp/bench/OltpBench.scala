@@ -17,8 +17,8 @@ import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
 import wvlet.uni.log.LogSupport
 
-import java.nio.file.Files
-import java.nio.file.Path
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.TimeUnit
@@ -135,7 +135,7 @@ object OltpBench extends LogSupport:
       case "oltp-memory" =>
         OltpTarget.inMemory(storeConfig(o), o.replica)
       case "oltp-disk" =>
-        val dir = o.dir.map(Path.of(_)).getOrElse(Files.createTempDirectory("oltp-bench"))
+        val dir = o.dir.map(IOPath.parse).getOrElse(FileSystem.createTempDirectory("oltp-bench"))
         OltpTarget.onDisk(dir, storeConfig(o), o.replica)
       case "postgres" =>
         val pg = PostgresTarget(
