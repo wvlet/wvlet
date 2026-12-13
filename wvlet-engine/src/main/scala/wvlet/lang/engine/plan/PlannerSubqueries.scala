@@ -412,6 +412,10 @@ trait PlannerSubqueries:
           )
       b.join(p, body, kind, lk, rk, res.reduceOption((x, y) => AndExpr(x, y)), buildLeft)
     s match
+      case SubqueryConjunct.Exists(sub, _) =>
+        checkExistsItems(sub, items, outer)
+      case _ =>
+    s match
       case SubqueryConjunct.Exists(sub, negate)
           if alwaysExists(sub, items, correlated, outer, innerSchema) =>
         if negate then
@@ -713,6 +717,62 @@ trait PlannerSubqueries:
       case _ =>
         false
 
+  /**
+    * Check the select items of a correlated EXISTS, which its plan doesn't read: an item without
+    * aggregates binds over the subquery's input and the outer row (inner names first), and an
+    * aggregate reads a column of the subquery: one over outer columns only belongs to the outer
+    * query, which SQL rejects here
+    */
+  private def checkExistsItems(sub: Relation, items: Option[List[Attribute]], outer: Schema): Unit =
+    items.foreach { its =>
+      lazy val binder = residualBinder(outer, planRelation(selectInput(sub)).schema)
+      def checkAggregates(e: Expression): Unit =
+        Binder.expandTemplates(e) match
+          case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>
+          case f: FunctionApply
+              if f.window.isEmpty && Aggregates.isAggregate(Binder.functionName(f)) =>
+            val refs = mutable.BitSet.empty
+            Binder.callArgs(f).foreach(a => VExprs.collectRefs(binder.bind(a), refs))
+            if refs.nonEmpty && refs.forall(_ < outer.size) then
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"An aggregate in a correlated EXISTS reads only columns of the outer query: ${f}"
+                )
+          case other =>
+            other.children.foreach(checkAggregates)
+      its.foreach {
+        case _: AllColumns                                    =>
+        case item if isStar(item)                             =>
+        case SingleColumn(_, e, _) if isStar(e)               =>
+        case SingleColumn(_, DotRef(_, _: Wildcard, _, _), _) =>
+        case SingleColumn(_, _: Literal, _)                   =>
+        case item if Binder.containsAggregate(item)           =>
+          checkAggregates(item)
+        case item if hasSubquery(item) || Binder.containsWindow(item) =>
+        case item                                                     =>
+          binder.bind(item)
+      }
+    }
+
+  /** The input of a subquery's select: below its WHERE, GROUP BY, and HAVING */
+  private def selectInput(sub: Relation): Relation =
+    def below(r: Relation): Relation =
+      stripWrappers(r) match
+        case f: Filter =>
+          below(f.child)
+        case g: GroupBy =>
+          below(g.child)
+        case other =>
+          other
+    stripWrappers(sub) match
+      case p: Project =>
+        below(p.child)
+      case d: Distinct =>
+        below(d.child.child)
+      case other =>
+        below(other)
+
   private def isGrouped(r: Relation): Boolean =
     stripWrappers(r) match
       case f: Filter =>
@@ -755,6 +815,7 @@ trait PlannerSubqueries:
     val outerSchema                = b.op(outer).schema
     val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
     val innerSchema                = b.op(inner).schema
+    checkExistsItems(sub, items, outerSchema)
     if alwaysExists(sub, items, correlated, outerSchema, innerSchema) then
       return alwaysMarked(b, outer)
     val (pairs, rest) = correlationKeys(correlated, innerSchema, outerSchema)

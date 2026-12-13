@@ -99,8 +99,7 @@ object DamagedSql:
     "a literal of an unknown type" ->
       """(?<!as )\b(?!(?:date|timestamp|like|then|else|when|and|or|by|select|between|distinct|not|in|case)\b)[a-z]+ '\d{4}-"""
         .r,
-    "an unknown column in EXISTS" -> """exists \( select (?!s\d+\.\w+ as c\d+ from\b)""".r,
-    "a keyword as an alias"       -> """as from\b""".r
+    "a keyword as an alias" -> """as from\b""".r
   )
 
 end DamagedSql

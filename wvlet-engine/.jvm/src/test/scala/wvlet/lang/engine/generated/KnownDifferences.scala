@@ -286,14 +286,6 @@ object KnownDifferences:
       """select a + 1 as b, count(*) as n from (values (1), (2)) as t(a) group by a * 2""",
       duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
       engine = "integer, integer: (2, 1) (3, 1)"
-    ),
-    Entry(
-      "an unknown column in EXISTS",
-      "2026-11-29-wvlet-correctness-unknown-column-in-exists",
-      Sql,
-      """with s as (select 1 as c) select a from (values (1)) as t(a) where exists (select b from s where s.c = t.a)""",
-      duckdb = "error: Binder Error: Referenced column \"b\" not found in FROM clause",
-      engine = "integer: (1)"
     )
   )
 
