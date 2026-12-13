@@ -1761,15 +1761,36 @@ object ScalarFunctions:
     }
 
     // ---- JSON ----
-    reg("json_extract_string", "json_extract_path_text", "json_value")(exactly(2)) { args =>
-      fn("json_extract_string", args.map(str), PType.Str) { a =>
-        JsonPath.extract(a(0).asInstanceOf[String], a(1).asInstanceOf[String]) match
+    // An integer path is an index of an array: json_extract('[1, 2]', 1)
+    def jsonPathArgs(args: Seq[VExpr]): Seq[VExpr] = Seq(
+      str(args(0)),
+      if args(1).ptype.isIntegral then
+        toLong(args(1))
+      else
+        str(args(1))
+    )
+    reg("json_value")(exactly(2)) { args =>
+      // A scalar, unquoted as standard SQL's JSON_VALUE returns it: NULL for an object or array
+      fn("json_value", jsonPathArgs(args), PType.Str) { a =>
+        JsonPath.extract(a(0).asInstanceOf[String], JsonPath.pathOf(a(1))) match
+          case Some(_: wvlet.uni.json.JSON.JSONObject | _: wvlet.uni.json.JSON.JSONArray) |
+              Some(_: wvlet.uni.json.JSON.JSONNull) | None =>
+            null
+          case Some(s: wvlet.uni.json.JSON.JSONString) =>
+            s.v
+          case Some(v) =>
+            v.toJSON
+      }
+    }
+    reg("json_extract_string", "json_extract_path_text")(exactly(2)) { args =>
+      fn("json_extract_string", jsonPathArgs(args), PType.Str) { a =>
+        JsonPath.extract(a(0).asInstanceOf[String], JsonPath.pathOf(a(1))) match
           case Some(s: wvlet.uni.json.JSON.JSONString) =>
             s.v
           case Some(_: wvlet.uni.json.JSON.JSONNull) | None =>
             null
           case Some(other) =>
-            wvlet.uni.json.JSON.format(other)
+            other.toJSON
       }
     }
     reg("to_json")(exactly(1)) { args =>
@@ -1777,11 +1798,8 @@ object ScalarFunctions:
       fn("to_json", args, PType.Str)(a => JsonText.of(a(0), t))
     }
     reg("json_extract", "json_extract_path")(exactly(2)) { args =>
-      fn("json_extract", args.map(str), PType.Str) { a =>
-        JsonPath
-          .extract(a(0).asInstanceOf[String], a(1).asInstanceOf[String])
-          .map(wvlet.uni.json.JSON.format)
-          .orNull
+      fn("json_extract", jsonPathArgs(args), PType.Str) { a =>
+        JsonPath.extract(a(0).asInstanceOf[String], JsonPath.pathOf(a(1))).map(_.toJSON).orNull
       }
     }
 
@@ -1876,6 +1894,29 @@ object JsonPath:
   import wvlet.uni.json.JSON
   import wvlet.uni.json.JSON.*
 
+  // Words DuckDB's JSON reader takes as numbers
+  private val nonFinite = Set("nan", "-nan", "inf", "-inf", "infinity", "-infinity")
+
+  /** `json` when it parses as JSON, else an error, or NULL for TRY_CAST */
+  def validated(json: String, tryCast: Boolean): String =
+    val ok =
+      nonFinite.contains(json.trim.toLowerCase) || (
+        json.trim.nonEmpty && (
+          try
+            JSON.parseAny(json)
+            true
+          catch
+            case _: Exception =>
+              false
+        )
+      )
+    if ok then
+      json
+    else if tryCast then
+      null
+    else
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Malformed JSON: ${json}")
+
   def extract(json: String, path: String): Option[JSONValue] =
     val doc =
       try
@@ -1904,9 +1945,22 @@ object JsonPath:
       }
     }
 
+  /** The path of an argument: an integer `i` is `$[i]`, or `$[#-n]` for `-n` */
+  def pathOf(arg: Any): String =
+    arg match
+      case i: Long if i < 0 =>
+        s"$$[#${i}]"
+      case i: Long =>
+        s"$$[${i}]"
+      case s =>
+        s.asInstanceOf[String]
+
   private def steps(path: String): List[Either[String, Int]] =
     val p =
-      if path.startsWith("$") then
+      if path.isEmpty then
+        // DuckDB reads an empty path as the whole document
+        return Nil
+      else if path.startsWith("$") then
         path.drop(1)
       else if path.startsWith("/") then
         // JSON pointer (RFC 6901): ~1 is '/', ~0 is '~'
@@ -1921,6 +1975,21 @@ object JsonPath:
     var i   = 0
     while i < p.length do
       p.charAt(i) match
+        case '.' if i + 1 < p.length && p.charAt(i + 1) == '"' =>
+          // A quoted key may hold dots and brackets: $."a.b", with \" for a quote
+          val key = StringBuilder()
+          var j   = i + 2
+          while j < p.length && p.charAt(j) != '"' do
+            if p.charAt(j) == '\\' && j + 1 < p.length then
+              j += 1
+            key += p.charAt(j)
+            j += 1
+          if j >= p.length then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"JSON path error near '${p.substring(i)}'")
+          out += Left(key.result())
+          i = j + 1
         case '.' =>
           val end0 = p.indexWhere(c => c == '.' || c == '[', i + 1)
           val end  =
@@ -1928,7 +1997,13 @@ object JsonPath:
               p.length
             else
               end0
-          out += Left(p.substring(i + 1, end).stripPrefix("\"").stripSuffix("\""))
+          val key = p.substring(i + 1, end)
+          if key == "*" || key == "**" || key.isEmpty then
+            // `$.*` and `$..b` select several values, as a list
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(s"JSON path wildcards are not supported: ${path}")
+          out += Left(key)
           i = end
         case '[' =>
           val end = p.indexOf(']', i)
@@ -1940,7 +2015,11 @@ object JsonPath:
             .getOrElse(
               throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported JSON path: ${path}")
             )
-          if tok.startsWith("\"") || tok.startsWith("'") then
+          if tok == "*" then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(s"JSON path wildcards are not supported: ${path}")
+          else if tok.startsWith("\"") || tok.startsWith("'") then
             out += Left(tok.drop(1).dropRight(1))
           else if tok.startsWith("#-") then
             out += Right(-index(tok.drop(2)))

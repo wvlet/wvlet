@@ -994,6 +994,8 @@ class Binder(
         Const(j.value, PType.Str)
       case c: Cast if TypeCasts.listLevels(c.castType).nonEmpty =>
         listCast(c)
+      case c: Cast if c.castType == DataType.JsonType && bind(c.expr).ptype == PType.Str =>
+        RowFns("json_cast", Seq(bind(c.expr)), PType.Str)("json_cast", c.tryCast)
       case c: Cast =>
         val child = bind(c.expr)
         val range = TypeCasts.integerRange(c.castType)

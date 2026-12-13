@@ -234,8 +234,13 @@ object RowFns:
       args => r.cast(args(0), from, tryCast)
     },
     "interval_negate" -> (_ => a => a(0).asInstanceOf[Interval].negate),
-    "concat_strings"  -> (p => concatStrings(seq[PType](p(0)).toArray)),
-    "to_list"         -> (_ => x => x.toList),
+    // Text to JSON: the text, once it parses
+    "json_cast" -> { p =>
+      val tryCast = bool(p(0))
+      a => JsonPath.validated(str(a(0)), tryCast)
+    },
+    "concat_strings" -> (p => concatStrings(seq[PType](p(0)).toArray)),
+    "to_list"        -> (_ => x => x.toList),
     // The micros of a date or timestamp, as a decimal (`exact`) or a double
     "temporal_micros" -> { p =>
       val t     = ptype(p(0))
