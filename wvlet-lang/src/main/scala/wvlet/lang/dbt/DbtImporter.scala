@@ -463,7 +463,7 @@ object DbtImporter extends LogSupport:
       val context =
         List(
           Some(s"-- TODO(dbt): ${reason}"),
-          target.map(t => s"-- Rewrite as: ${t} = { ... }"),
+          target.map(t => s"-- Rewrite as: ${t.replace("\n", "\n--   ")} = { ... }"),
           Option.when(reads.nonEmpty)(s"-- Reads: ${reads.mkString(", ")}"),
           Some(s"-- Guide: wvlet skill show ${skillGuide}")
         ).flatten
@@ -478,7 +478,11 @@ object DbtImporter extends LogSupport:
 
     /** The Wvlet names of the models, seeds, and sources a dbt file references */
     private def readsOf(code: String): List[String] =
-      val refs        = refPattern.findAllMatchIn(code).map(m => ident(m.group(1)))
+      val refs = refPattern
+        .findAllMatchIn(code)
+        .map(_.group(1))
+        .filter(n => modelNames.contains(n) || seedNames.contains(n))
+        .map(ident)
       val sourceNames = sourcePattern
         .findAllMatchIn(code)
         .flatMap(m => sources.find(x => x.name == m.group(1) && x.table == m.group(2)))
@@ -598,10 +602,11 @@ object DbtImporter extends LogSupport:
         disabled += ident(m.name)
         return
       val (keyType, definition) = modelDefinition(m.name, config, modelNote)
+      val target                = keyType.fold(definition)(t => s"${t}\n\n${definition}")
       rendered.flatMap(convertSql) match
         case Left(reason) =>
           todo(file, m.path, reason)
-          out(file) = todoFile("model", m.path, m.sql, reason, Some(definition))
+          out(file) = todoFile("model", m.path, m.sql, reason, Some(target))
         case Right(body) =>
           val text =
             s"""${header("model", m.path)}
@@ -612,7 +617,7 @@ object DbtImporter extends LogSupport:
           parses(text) match
             case Left(reason) =>
               todo(file, m.path, reason)
-              out(file) = todoFile("model", m.path, m.sql, reason, Some(definition))
+              out(file) = todoFile("model", m.path, m.sql, reason, Some(target))
             case Right(_) =>
               out(file) = text
               defined += ident(m.name)

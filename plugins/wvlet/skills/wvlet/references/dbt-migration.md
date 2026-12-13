@@ -45,7 +45,7 @@ Anything it can't render without guessing stays in the file as a `TODO(dbt)`, an
 | `run_query(...)` to fetch values for SQL | a subquery or join in the model itself; for a fixed list, a `val` |
 | `env_var('X')`, `target.name` | a model parameter or a `val`; connection settings go in profiles |
 | `{{ this }}` outside `is_incremental()` | the model's own name is not readable from itself; restructure as a separate model |
-| Pre- and post-hooks | `execute` statements in a `flow` stage |
+| Pre- and post-hooks | not converted; run the hook SQL before or after `wvlet build` (model hooks are planned) |
 | Snapshots (SCD2) | not supported yet; keep them in dbt or write the merge with `append to t on keys` |
 | Python models | not supported; keep them outside Wvlet and read their output table |
 

@@ -89,9 +89,15 @@ class DbtImporterTest extends UniTest:
     val r = convert(
       "models/a.sql" -> "select {{ dbt_utils.star(ref('b')) }} from {{ ref('b') }}",
       "models/b.sql" -> "select 1 as x",
-      "models/c.sql" -> "select * from {{ ref('missing') }}"
+      "models/c.sql" -> "select * from {{ ref('missing') }}",
+      "models/k.sql" ->
+        "{{ config(materialized='incremental', unique_key='id') }}\nselect {{ dbt_utils.star(ref('b')) }} from {{ ref('b') }}"
     )
-    r.todos.map(_.file) shouldBe List("models/a.wv", "models/c.wv")
+    r.todos.map(_.file) shouldBe List("models/a.wv", "models/c.wv", "models/k.wv")
+    // The key declaration the definition extends is part of the header
+    r.files("models/k.wv") shouldContain "-- Rewrite as: type k_key = {\n--     id: any primary key"
+    // Unknown refs aren't Wvlet relations
+    r.files("models/c.wv") shouldNotContain "-- Reads:"
     val a = r.files("models/a.wv")
     a shouldContain "-- TODO(dbt): line 1: `dbt_utils` is not supported"
     a shouldContain "-- select {{ dbt_utils.star(ref('b')) }}"
