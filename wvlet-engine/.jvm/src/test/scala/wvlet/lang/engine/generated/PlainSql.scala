@@ -41,8 +41,7 @@ class PlainSql(table: (String, String) => String):
               query(x)
             case Body.SetOp(_, _, _, _) =>
               s"(${query(x)})"
-            case _
-                if x.order.nonEmpty || x.limit.nonEmpty || KnownDifferences.printsAsSelectStar(x) =>
+            case _ if x.order.nonEmpty || x.limit.nonEmpty =>
               s"(${query(x)})"
             case _ =>
               query(x)
@@ -93,24 +92,17 @@ class PlainSql(table: (String, String) => String):
                     expr(e)
                 )
                 .mkString(", ")}"
-        having
-          .filterNot(h => KnownDifferences.printsHavingAsFilter(h))
-          .foreach { h =>
-            // HAVING repeats the expressions behind the output names
-            val ks = keys.toMap
-            val as = aggs.toMap
-            lines +=
-              s"having ${printer(n =>
-                  ks.get(n).map(go(_)).orElse(as.get(n).map(a => (agg(a), PrimaryP)))
-                )(h)}"
-          }
+        having.foreach { h =>
+          // HAVING repeats the expressions behind the output names
+          val ks = keys.toMap
+          val as = aggs.toMap
+          lines +=
+            s"having ${printer(n =>
+                ks.get(n).map(go(_)).orElse(as.get(n).map(a => (agg(a), PrimaryP)))
+              )(h)}"
+        }
       case _ =>
-    q.body match
-      case Body.Aggregate(_, _, Some(h)) if KnownDifferences.printsHavingAsFilter(h) =>
-        val grouped = query(q.copy(body = q.body.withoutHaving, order = Nil, limit = None))
-        (s"select * from (${grouped}) as h where ${expr(h)}" +: sorted(q)).mkString(" ")
-      case _ =>
-        (lines.result() ++ sorted(q)).mkString(" ")
+    (lines.result() ++ sorted(q)).mkString(" ")
 
   end printBlock
 
