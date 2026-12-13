@@ -62,9 +62,10 @@ def TTx.toTxn (t : TTx) : Txn Nat Nat where
   dep := fun _ _ _ => rfl
 
 /-- Submit in order: the version each transaction commits at, and the final log. -/
-def outcomes (window : Option Nat) (ts : List TTx) : List (Option Nat) × List (Writes Nat Nat) :=
-  ts.foldl (fun (acc : List (Option Nat) × List (Writes Nat Nat)) t =>
-    match submit window acc.2 t.toTxn with
+def outcomes {K V : Type} [DecidableEq K] (window : Option Nat) (ts : List (Txn K V)) :
+    List (Option Nat) × List (Writes K V) :=
+  ts.foldl (fun (acc : List (Option Nat) × List (Writes K V)) t =>
+    match submit window acc.2 t with
     | some ws => (acc.1 ++ [some (acc.2.length + 1)], acc.2 ++ [ws])
     | none => (acc.1 ++ [none], acc.2)) ([], [])
 
@@ -77,7 +78,7 @@ def jstate (keys : List Nat) (s : State Nat Nat) : String :=
   jarr (keys.filterMap fun k => (s k).map fun v => jnats [k, v])
 
 def commitJson (name : String) (window : Option Nat) (ts : List TTx) : String :=
-  let (vs, log) := outcomes window ts
+  let (vs, log) := outcomes window (ts.map TTx.toTxn)
   let keys := sortNats (ts.flatMap fun t => t.writes.map (·.1))
   jobj [("name", jstr name), ("window", jopt window), ("txns", jarr (ts.map jtx)),
     ("results", jarr (vs.map fun v =>
@@ -148,10 +149,7 @@ def jrowop : RowOp → String
 open Wvlet.Oltp.Index in
 def indexJson (name : String) (ts : List TRowTx) : String :=
   let txns := ts.map fun t => rowTxn t.iso t.rv t.ops
-  let (vs, log) := txns.foldl (fun (acc : List (Option Nat) × List (Writes Key Val)) t =>
-    match submit none acc.2 t with
-    | some ws => (acc.1 ++ [some (acc.2.length + 1)], acc.2 ++ [ws])
-    | none => (acc.1 ++ [none], acc.2)) ([], [])
+  let (vs, log) := outcomes none txns
   let pks := sortNats (ts.flatMap fun t => t.ops.map RowOp.pk)
   let cols := sortNats (ts.flatMap fun t => t.ops.filterMap fun
     | .upsert _ c _ => some c
@@ -246,9 +244,9 @@ def epochScenarios : List (String × List Action) :=
       [.append 0 [1], .deliver 0 0 1, .deliver 0 1 1, .ack 0 1 [0, 1], .start 1, .sealNode 1 0,
         .sealNode 1 1, .recover 1 [0, 1], .append 0 [2], .deliver 0 0 2, .deliver 0 2 2,
         .ack 0 2 [0, 2], .ack 0 2 [2], .ack 0 1 [0, 1]]),
-    ("competing recoveries: the later epoch fences the earlier",
+    ("competing recoveries: a node sealed by the later epoch rejects the earlier seal",
       [.start 1, .start 2, .sealNode 2 0, .sealNode 2 1, .sealNode 1 1, .sealNode 1 2,
-        .recover 1 [1, 2], .recover 2 [0, 1], .append 2 [5], .deliver 2 1 1, .deliver 1 1 0]),
+        .recover 1 [1, 2], .recover 2 [0, 1], .append 2 [5], .deliver 2 1 1]),
     ("recovery takes the longest log of the latest epoch",
       [.append 0 [1, 2, 3], .deliver 0 0 3, .deliver 0 1 1, .deliver 0 2 2, .ack 0 1 [1, 2],
         .start 1, .sealNode 1 1, .sealNode 1 2, .recover 1 [1, 2]]),

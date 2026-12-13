@@ -97,7 +97,7 @@ Each milestone is a PR chain with its own work item. Benchmarks are recorded wit
 
 ### Conformance traces
 
-`cd formal && lake exe oltp-traces` writes `wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/oltp-traces.json`. The M1 conformance test replays it, and the Formal workflow fails when it is stale. Keys, values, and versions are natural numbers.
+`cd formal && lake exe oltp-traces` writes `wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/oltp-traces.json`. The M1 conformance test replays `commits` and `index`, the M4 log tier replays `epochs`, and the Formal workflow fails when the fixture is stale. Keys, values, and versions are natural numbers.
 
 Every case has a `name`. Rejected transactions take no version, so versions stay dense.
 
@@ -111,6 +111,11 @@ Every case has a `name`. Rejected transactions take no version, so versions stay
   - Expected: `results` as above, and `versions`, one `{"table": [[pk, col, payload], …], "index": [[col, pk], …]}` per version from 0, sorted.
 - `epochs`: runs over 3 log nodes (0, 1, 2) with majority quorums. Epoch 0 is the first writer and starts with the empty log; nodes start at epoch 0 with the empty log.
   - `steps`: `{"start": e}` (take epoch e by CAS; it must be the next one), `{"seal": [e, node]}`, `{"recover": [e, [node, …]]}` (start epoch e from the most up-to-date seal reply of those nodes), `{"append": [e, [entry, …]]}`, `{"deliver": [e, node, length]}` (send the first `length` entries of epoch e's log), and `{"ack": [e, length, [node, …]]}`. Entries are numbers.
+  - Rules (`Epoch.step`):
+    - `seal` applies only to a started epoch that has not recovered, on a node whose promise is at most e; the node then promises e.
+    - `recover` needs a quorum whose every node replied to e's seal.
+    - `deliver` applies when epoch e has a log, the length is between e's base length and its log length, the node's promise is at most e, and the log is newer than the node's: a later epoch, or a strictly longer log of the same epoch. The node then promises e and replaces its log; a late, duplicate, or shorter delivery does not apply.
+    - `ack` applies when every node of a quorum ever took a log of epoch e at least `length` long, even if it has moved on since.
   - Expected: `results`, one `{"applied": bool}` per step, with `"log"` for an applied recovery; `nodes`, each node's `promised`, `epoch`, and `log` at the end; and `logs`, `[e, log]` for every epoch's writer that has a log.
 
 ## Alternatives and Why Not?

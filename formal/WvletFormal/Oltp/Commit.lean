@@ -21,8 +21,9 @@ Theorems:
 - `serial_of_covered` / `ssi_serializable`: when every transaction's check set covers its reads
   (always under SSI; under SI when it writes every key it reads), the log equals running the
   committed transactions one at a time, each reading the latest state (`serialLog`).
-- `invariant_every_version`: a state invariant every transaction keeps when run alone holds at
-  every version of the log.
+- `invariant_every_version`: when every check covers its reads (`Covered`), a state invariant
+  every transaction keeps when run alone holds at every version of the log. Under SI without
+  covering, write skew can break such an invariant.
 - `resolvers_decide_same`: resolvers that each keep the writes of their own keys (any `owner`
   function onto `0..r-1`) reject exactly when one resolver over all keys would.
 - `window_decides_same`: a resolver that keeps only the writes after version `lo` decides as one
@@ -291,8 +292,8 @@ theorem ssi_serializable (window : Option Nat) (ts : List (Txn K V)) (h : ∀ t 
     runLog window ts = serialLog ((runHist window [] ts).map (·.1)) :=
   serial_of_covered window ts (fun t ht => Or.inl (h t ht))
 
-/-- An invariant that every transaction keeps when run alone on the latest state holds at every
-version of the log. -/
+/-- When every check covers its reads, an invariant that every transaction keeps when run alone on
+the latest state holds at every version of the log. -/
 theorem invariant_every_version (window : Option Nat) (ts : List (Txn K V)) (P : State K V → Prop)
     (h0 : P State.empty) (hc : ∀ t ∈ ts, Covered t) (hp : ∀ t ∈ ts, ∀ s, P s → P (apply s (t.run s))) :
     ∀ v, P (stateAt (runLog window ts) v) := by
