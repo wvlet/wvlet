@@ -516,12 +516,17 @@ the rows the cut replaces but not the cut's own (equality deletes, as Iceberg v2
 
 - `morCut_view`: the visible rows after a merge-on-read cut are the keyed rewrite of the visible
   rows before it, so every theorem about `rewrite` carries over.
+- `cowCut_view`: a copy-on-write cut, which rewrites only the files whose visible rows hold a
+  changed key and keeps the delete files, reads as the keyed rewrite too (as a permutation).
 - `compact_view`: a compaction of any data files, built from an older base and committed after
   later cuts, compactions, and retired delete files, keeps the visible rows (as a permutation). It
   writes the sources' visible rows at the base and dates them at the newest of their `since` and
   the deletes it applied, so a later delete still hides them and an applied one doesn't again.
 - `retire_view`: a delete file that no live data file is dated before hides nothing, so retiring
-  it keeps the visible rows.
+  it keeps the visible rows, alone or in a compaction's commit (checked after the compaction).
+- `feed_slice` / `feed_expired_iff`: the change feed reads the log after the pin, then the archive.
+  It gives the log's writes whatever their source, and it expires only when the archive starts
+  after the version the cut needs; an archive that ends before the log starts is a gap.
 - `lmirror_at_cursor` / `lretry_noop`: under any mix of merge-on-read and copy-on-write cuts,
   re-seeds, compactions, retired delete files, and cuts read through the archive (`feed`), the
   visible rows equal the OLTP snapshot at the cursor, and a retried cut is rejected.
@@ -573,13 +578,18 @@ omit [DecidableEq V] in
 theorem rewrite_eq (rows : List (K × V)) (ws : Writes K V) :
     rewrite rows ws = rows.filter (fun r => !writesKey ws r.1) ++ upserts ws := rfl
 
-/-- A merge-on-read cut: a delete file of every key the writes change and a data file of their
-new rows, in one commit. -/
-def morCut (L : Layers K V) (ws : Writes K V) : Layers K V :=
+/-- A merge-on-read cut with both of its files, even an empty one. -/
+def morCutAll (L : Layers K V) (ws : Writes K V) : Layers K V :=
   ⟨L.files ++ [⟨L.seq + 1, L.seq + 1, upserts ws⟩], L.dels ++ [⟨L.seq + 1, ws.map (·.1)⟩],
     L.seq + 1⟩
 
-/-- A copy-on-write cut or a re-seed: every file replaced by one file of `rows`. -/
+/-- A merge-on-read cut: a delete file of every key the writes change and a data file of their
+new rows, in one commit. It writes no data file without rows and no delete file without keys. -/
+def morCut (L : Layers K V) (ws : Writes K V) : Layers K V :=
+  ⟨L.files ++ (if (upserts ws).isEmpty then [] else [⟨L.seq + 1, L.seq + 1, upserts ws⟩]),
+    L.dels ++ (if ws.isEmpty then [] else [⟨L.seq + 1, ws.map (·.1)⟩]), L.seq + 1⟩
+
+/-- A re-seed: every file replaced by one file of `rows`. -/
 def replaceAll (L : Layers K V) (rows : List (K × V)) : Layers K V :=
   ⟨[⟨L.seq + 1, L.seq + 1, rows⟩], [], L.seq + 1⟩
 
@@ -604,9 +614,8 @@ theorem replaceAll_dated (L : Layers K V) (rows : List (K × V)) : (replaceAll L
   refine ⟨?_, ?_⟩ <;> simp [replaceAll]
 
 omit [DecidableEq V] in
-/-- A merge-on-read cut reads as the keyed rewrite. -/
-theorem morCut_view (L : Layers K V) (ws : Writes K V) (hd : L.Dated) :
-    view (morCut L ws) = rewrite (view L) ws := by
+theorem morCutAll_view (L : Layers K V) (ws : Writes K V) (hd : L.Dated) :
+    view (morCutAll L ws) = rewrite (view L) ws := by
   have hold : ∀ fs : List (DataFile K V), (∀ f ∈ fs, f.since ≤ L.seq) →
       fs.flatMap (visible (L.dels ++ [⟨L.seq + 1, ws.map (·.1)⟩])) =
         (fs.flatMap (visible L.dels)).filter (fun r => !writesKey ws r.1) := by
@@ -641,9 +650,34 @@ theorem morCut_view (L : Layers K V) (ws : Writes K V) (hd : L.Dated) :
         subst hm
         exact absurd hlt (Nat.lt_irrefl _)
     simp [this]
-  simp only [view, morCut, List.flatMap_append, List.flatMap_cons, List.flatMap_nil,
+  simp only [view, morCutAll, List.flatMap_append, List.flatMap_cons, List.flatMap_nil,
     List.append_nil]
   rw [hold L.files (fun f hf => (hd.1 f hf).1), hnew, rewrite_eq]
+
+omit [DecidableEq V] in
+theorem visible_empty_del (dels : List (DelFile K)) (s : Nat) :
+    (visible (dels ++ [⟨s, []⟩]) : DataFile K V → List (K × V)) = visible dels := by
+  funext f
+  simp [visible, deleted]
+
+omit [DecidableEq V] in
+/-- Dropping an empty file changes no row a reader sees. -/
+theorem view_morCut (L : Layers K V) (ws : Writes K V) : view (morCut L ws) = view (morCutAll L ws) := by
+  by_cases h2 : ws.isEmpty = true
+  · rw [List.isEmpty_iff] at h2
+    subst h2
+    have h1 : upserts ([] : Writes K V) = [] := rfl
+    simp [view, morCut, morCutAll, visible_empty_del, h1, visible]
+  · by_cases h1 : (upserts ws).isEmpty = true
+    · rw [List.isEmpty_iff] at h1
+      simp [view, morCut, morCutAll, h1, h2, visible]
+    · simp [view, morCut, morCutAll, h1, h2]
+
+omit [DecidableEq V] in
+/-- A merge-on-read cut reads as the keyed rewrite. -/
+theorem morCut_view (L : Layers K V) (ws : Writes K V) (hd : L.Dated) :
+    view (morCut L ws) = rewrite (view L) ws := by
+  rw [view_morCut, morCutAll_view L ws hd]
 
 omit [DecidableEq V] in
 theorem morCut_dated (L : Layers K V) (ws : Writes K V) (hd : L.Dated) : (morCut L ws).Dated := by
@@ -651,18 +685,94 @@ theorem morCut_dated (L : Layers K V) (ws : Writes K V) (hd : L.Dated) : (morCut
   · intro f hf
     rcases List.mem_append.mp hf with hm | hm
     · have := hd.1 f hm
-      exact ⟨by simp [morCut]; omega, by simp [morCut]; omega⟩
-    · simp at hm
-      subst hm
-      simp [morCut]
+      exact ⟨by simp only [morCut]; omega, by simp only [morCut]; omega⟩
+    · split at hm
+      · simp at hm
+      · simp at hm
+        subst hm
+        simp [morCut]
   · intro d hdel
     rcases List.mem_append.mp hdel with hm | hm
     · have := hd.2 d hm
-      simp [morCut]
+      simp only [morCut]
       omega
-    · simp at hm
-      subst hm
-      simp [morCut]
+    · split at hm
+      · simp at hm
+      · simp at hm
+        subst hm
+        simp [morCut]
+
+/-! #### Copy-on-write cuts -/
+
+/-- Whether a data file's visible rows hold a key the writes change. -/
+def touches (L : Layers K V) (ws : Writes K V) (f : DataFile K V) : Bool :=
+  (visible L.dels f).any fun r => writesKey ws r.1
+
+/-- The rows of a copy-on-write cut's file: the touched files' other visible rows, and the
+upserts. -/
+def cowRows (L : Layers K V) (ws : Writes K V) : List (K × V) :=
+  ((L.files.filter (touches L ws)).flatMap (visible L.dels)).filter (fun r => !writesKey ws r.1) ++
+    upserts ws
+
+/-- A copy-on-write cut: it retires the files whose visible rows hold a changed key and adds one
+file of `cowRows` at the next seq, so no delete file hides its rows. Delete files stay. -/
+def cowCut (L : Layers K V) (ws : Writes K V) : Layers K V :=
+  ⟨L.files.filter (fun f => !touches L ws f) ++
+      (if (cowRows L ws).isEmpty then [] else [⟨L.seq + 1, L.seq + 1, cowRows L ws⟩]),
+    L.dels, L.seq + 1⟩
+
+omit [DecidableEq V] in
+/-- A copy-on-write cut reads as the keyed rewrite, in another order. -/
+theorem cowCut_view (L : Layers K V) (ws : Writes K V) (hd : L.Dated) :
+    (view (cowCut L ws)).Perm (rewrite (view L) ws) := by
+  have hnew : visible L.dels (⟨L.seq + 1, L.seq + 1, cowRows L ws⟩ : DataFile K V) =
+      cowRows L ws := by
+    apply List.filter_eq_self.mpr
+    intro r _
+    have : deleted L.dels (L.seq + 1) r.1 = false := by
+      rw [deleted_false_iff]
+      intro d hd' hlt
+      exact absurd (hd.2 d hd') (by omega)
+    simp [this]
+  have hview : view (cowCut L ws) =
+      (L.files.filter (fun f => !touches L ws f)).flatMap (visible L.dels) ++ cowRows L ws := by
+    by_cases h : (cowRows L ws).isEmpty = true
+    · simp only [view, cowCut, h, ite_true, List.append_nil]
+      rw [List.isEmpty_iff.mp h, List.append_nil]
+    · simp only [view, cowCut, h, Bool.false_eq_true, ite_false, List.flatMap_append,
+        List.flatMap_cons, List.flatMap_nil, List.append_nil, hnew]
+  have hU : ((L.files.filter (fun f => !touches L ws f)).flatMap (visible L.dels)).filter
+      (fun r => !writesKey ws r.1) =
+      (L.files.filter (fun f => !touches L ws f)).flatMap (visible L.dels) := by
+    apply List.filter_eq_self.mpr
+    intro r hr
+    simp only [List.mem_flatMap, List.mem_filter] at hr
+    obtain ⟨f, ⟨_, hf⟩, hrf⟩ := hr
+    have ht : touches L ws f = false := by simpa using hf
+    simp only [touches, List.any_eq_false] at ht
+    simpa using ht r hrf
+  have hp := ((List.filter_append_perm (touches L ws) L.files).flatMap_right
+    (visible L.dels)).filter (fun r => !writesKey ws r.1)
+  rw [List.flatMap_append, List.filter_append, hU] at hp
+  rw [hview, rewrite_eq, cowRows, ← List.append_assoc]
+  exact (List.perm_append_comm.trans hp).append_right _
+
+omit [DecidableEq V] in
+theorem cowCut_dated (L : Layers K V) (ws : Writes K V) (hd : L.Dated) : (cowCut L ws).Dated := by
+  refine ⟨?_, ?_⟩
+  · intro f hf
+    rcases List.mem_append.mp hf with hm | hm
+    · have := hd.1 f (List.mem_filter.mp hm).1
+      exact ⟨by simp only [cowCut]; omega, by simp only [cowCut]; omega⟩
+    · split at hm
+      · simp at hm
+      · simp at hm
+        subst hm
+        simp [cowCut]
+  · intro d hdel
+    have := hd.2 d hdel
+    simp only [cowCut]
+    omega
 
 /-! #### Compaction -/
 
@@ -845,9 +955,9 @@ theorem compact_retry (b L : Layers K V) (pick : DataFile K V → Bool)
 
 /-! #### Retiring delete files -/
 
-/-- Retires the delete files `rm` selects. -/
+/-- Retires the delete files `rm` selects. It adds no file, so it needs no seq of its own. -/
 def retire (L : Layers K V) (rm : DelFile K → Bool) : Layers K V :=
-  ⟨L.files, L.dels.filter (fun d => !rm d), L.seq + 1⟩
+  ⟨L.files, L.dels.filter (fun d => !rm d), L.seq⟩
 
 /-- L-Store's check: no live data file is dated before a retired delete file. -/
 def appliedB (L : Layers K V) (rm : DelFile K → Bool) : Bool :=
@@ -892,48 +1002,73 @@ theorem retire_dated (L : Layers K V) (rm : DelFile K → Bool) (hd : L.Dated) :
 
 /-! #### The change feed: the pinned log and the archive -/
 
+/-- What the change feed gives for versions f+1..t. -/
+inductive FeedResult (K V : Type) where
+  | ok (ws : List (Writes K V))
+  /-- Neither the log nor the archive holds version f+1 (`VERSION_EXPIRED`): the subscriber
+  re-seeds. -/
+  | expired
+  /-- The archive holds version f+1 but ends before the log starts (`CORRUPTED_LOG_RECORD`). -/
+  | gap
+
 /--
-The writes of versions f+1..t from the change feed: the local log keeps the versions after `lo`,
-and the archive `arch` holds a prefix of the log. Versions after `lo` come from the log and
-earlier ones from the archive; when the archive doesn't reach them either, the feed has expired
-(`VERSION_EXPIRED`) and the subscriber re-seeds.
+The writes of versions f+1..t from the change feed. The local log keeps the versions after `lo`,
+and the archive `arch` holds versions `aLo`+1..`aLo` + its length. Versions after `lo` come from the
+log, and earlier ones from the archive.
 -/
-def feed (log arch : List (Writes K V)) (lo f t : Nat) : Option (List (Writes K V)) :=
-  if lo ≤ f then some (slice log f t)
-  else if min lo t ≤ arch.length then some (slice arch f (min lo t) ++ slice log (min lo t) t)
-  else none
+def feed (log arch : List (Writes K V)) (aLo lo f t : Nat) : FeedResult K V :=
+  if lo ≤ f then .ok (slice log f t)
+  else if f < aLo then .expired
+  else if min lo t ≤ aLo + arch.length then
+    .ok (slice arch (f - aLo) (min lo t - aLo) ++ slice log (min lo t) t)
+  else .gap
+
+/-- The archive holds the log's versions `aLo`+1..`aLo` + its length. -/
+def Archived (log arch : List (Writes K V)) (aLo : Nat) : Prop :=
+  arch = slice log aLo (aLo + arch.length)
 
 omit [DecidableEq K] [DecidableEq V] in
-theorem slice_prefix (log arch : List (Writes K V)) (hp : arch <+: log) (f m : Nat)
-    (hm : m ≤ arch.length) : slice arch f m = slice log f m := by
-  rw [List.prefix_iff_eq_take.mp hp]
-  simp only [slice, List.drop_take, List.take_take]
+theorem slice_archive (log arch : List (Writes K V)) (aLo : Nat) (ha : Archived log arch aLo)
+    (f m : Nat) (h1 : aLo ≤ f) (h2 : f ≤ m) (h3 : m ≤ aLo + arch.length) :
+    slice arch (f - aLo) (m - aLo) = slice log f m := by
+  rw [ha]
+  generalize arch.length = n at h3 ⊢
+  simp only [slice, List.drop_take, List.take_take, List.drop_drop]
+  have e : aLo + (f - aLo) = f := by omega
+  rw [e]
   congr 1
   omega
 
 omit [DecidableEq K] [DecidableEq V] in
 /-- The feed reads the log's writes, wherever they come from. -/
-theorem feed_slice (log arch : List (Writes K V)) (hp : arch <+: log) (lo f t : Nat) (h : f ≤ t)
-    (ws : List (Writes K V)) (hf : feed log arch lo f t = some ws) : ws = slice log f t := by
+theorem feed_slice (log arch : List (Writes K V)) (aLo : Nat) (ha : Archived log arch aLo)
+    (lo f t : Nat) (h : f ≤ t) (ws : List (Writes K V)) (hf : feed log arch aLo lo f t = .ok ws) :
+    ws = slice log f t := by
   simp only [feed] at hf
   split at hf
   · cases hf
     rfl
   · split at hf
-    · next hlo hm =>
-      cases hf
-      rw [slice_prefix log arch hp f _ hm, ← slice_split log f (min lo t) t (by omega) (by omega)]
     · cases hf
+    · split at hf
+      · next hlo hlt hm =>
+        cases hf
+        rw [slice_archive log arch aLo ha f _ (by omega) (by omega) hm,
+          ← slice_split log f (min lo t) t (by omega) (by omega)]
+      · cases hf
 
 omit [DecidableEq K] [DecidableEq V] in
-/-- The feed expires only when neither the log nor the archive holds version f+1..min lo t. -/
-theorem feed_none_iff (log arch : List (Writes K V)) (lo f t : Nat) :
-    feed log arch lo f t = none ↔ f < lo ∧ arch.length < min lo t := by
+/-- The feed expires exactly when the log starts after f and the archive starts after f too. -/
+theorem feed_expired_iff (log arch : List (Writes K V)) (aLo lo f t : Nat) :
+    feed log arch aLo lo f t = .expired ↔ f < lo ∧ f < aLo := by
   simp only [feed]
   split
-  · simp
+  · simp only [reduceCtorEq, false_iff]
     omega
-  · split <;> simp <;> omega
+  · split
+    · simp only [true_iff]
+      omega
+    · split <;> simp only [reduceCtorEq, false_iff] <;> omega
 
 /-! #### The subscriber over files -/
 
@@ -953,38 +1088,42 @@ inductive LAttempt (K V : Type) where
   | cow (f t : Nat)
   /-- Replace the rows with a snapshot `rows` at t. -/
   | reseed (t : Nat) (rows : List (K × V))
-  /-- A compaction built from base `b`. -/
-  | compact (b : Layers K V) (pick : DataFile K V → Bool)
+  /-- A compaction built from base `b` that also retires the delete files `rm` selects. -/
+  | compact (b : Layers K V) (pick : DataFile K V → Bool) (rm : DelFile K → Bool)
   /-- Retire the delete files `rm` selects. -/
   | retire (rm : DelFile K → Bool)
-  /-- Versions f+1..t read from the feed (the log after `lo`, then the archive) as a merge-on-read
-  cut. -/
-  | feed (arch : List (Writes K V)) (lo f t : Nat)
+  /-- Versions f+1..t read from the feed (the log after `lo`, then the archive of versions
+  `aLo`+1..) as a merge-on-read cut. -/
+  | feed (arch : List (Writes K V)) (aLo lo f t : Nat)
 
 /-- The commit rule: a cut lands only above the cursor; a compaction or a retirement lands when
-L-Store's checks pass; a cut from an expired feed isn't attempted. -/
+L-Store's checks pass, a retirement in a compaction's commit checked against the files after it;
+a cut from an expired feed or one with a gap isn't attempted. -/
 def lstep (log : List (Writes K V)) (m : LMirror K V) : LAttempt K V → Option (LMirror K V)
   | .mor f t => if t ≤ m.cursor then none else some ⟨morCut m.layers (slice log f t).flatten, t⟩
   | .cow f t =>
-    if t ≤ m.cursor then none
-    else some ⟨replaceAll m.layers (rewrite (view m.layers) (slice log f t).flatten), t⟩
+    if t ≤ m.cursor then none else some ⟨cowCut m.layers (slice log f t).flatten, t⟩
   | .reseed t r => if t ≤ m.cursor then none else some ⟨replaceAll m.layers r, t⟩
-  | .compact b pick => if compatB b m.layers pick then some ⟨compact b m.layers pick, m.cursor⟩
+  | .compact b pick rm =>
+    if compatB b m.layers pick && appliedB (compact b m.layers pick) rm then
+      some ⟨retire (compact b m.layers pick) rm, m.cursor⟩
     else none
   | .retire rm => if appliedB m.layers rm then some ⟨retire m.layers rm, m.cursor⟩ else none
-  | .feed arch lo f t =>
+  | .feed arch aLo lo f t =>
     if t ≤ m.cursor then none
-    else (feed log arch lo f t).map fun ws => ⟨morCut m.layers ws.flatten, t⟩
+    else match feed log arch aLo lo f t with
+      | .ok ws => some ⟨morCut m.layers ws.flatten, t⟩
+      | _ => none
 
 /-- What the writers may attempt: cuts as in `Valid`, a compaction from a base whose files are
-dated, and a feed whose archive is a prefix of the log. -/
+dated, and a feed whose archive holds the log's versions. -/
 def LValid (log : List (Writes K V)) (m : LMirror K V) : LAttempt K V → Prop
   | .mor f t => f ≤ m.cursor ∧ t ≤ log.length
   | .cow f t => f ≤ m.cursor ∧ t ≤ log.length
   | .reseed t r => t ≤ log.length ∧ (∀ k, look r k = stateAt log t k) ∧ Keyed r
-  | .compact b _ => b.Dated
+  | .compact b _ _ => b.Dated
   | .retire _ => True
-  | .feed arch _ f t => arch <+: log ∧ f ≤ m.cursor ∧ t ≤ log.length
+  | .feed arch aLo _ f t => Archived log arch aLo ∧ f ≤ m.cursor ∧ t ≤ log.length
 
 inductive LReachable (log : List (Writes K V)) : LMirror K V → Prop where
   | init : LReachable log LMirror.init
@@ -1009,6 +1148,15 @@ theorem lstep_cut (log : List (Writes K V)) (m : LMirror K V) (hi : LInv log m) 
   · rw [morCut_view _ _ hi.dated]
     exact rewrite_keyed _ _ hi.keyed
 
+omit [DecidableEq V] in
+/-- Visible rows that are a permutation of the invariant's keep it. -/
+theorem linv_perm (log : List (Writes K V)) (m : LMirror K V) (hi : LInv log m) (L : Layers K V)
+    (hp : (view L).Perm (view m.layers)) (hd : L.Dated) : LInv log ⟨L, m.cursor⟩ := by
+  refine ⟨?_, ((hp.map _).nodup_iff).mpr hi.keyed, hd, hi.committed⟩
+  intro k
+  rw [← look_perm _ _ hi.keyed hp.symm k]
+  exact hi.mirror k
+
 theorem lstep_inv (log : List (Writes K V)) (m m' : LMirror K V) (a : LAttempt K V)
     (hi : LInv log m) (hv : LValid log m a) (hs : lstep log m a = some m') : LInv log m' := by
   cases a with
@@ -1025,12 +1173,13 @@ theorem lstep_inv (log : List (Writes K V)) (m m' : LMirror K V) (a : LAttempt K
     · cases hs
     · next hc =>
       cases hs
-      refine ⟨?_, ?_, replaceAll_dated _ _, hv.2⟩
-      · intro k
-        rw [view_replaceAll]
-        exact batch_from_older log _ f m.cursor t hv.1 (by omega) hi.mirror k
-      · rw [view_replaceAll]
-        exact rewrite_keyed _ _ hi.keyed
+      have hp := cowCut_view m.layers (slice log f t).flatten hi.dated
+      have hk : Keyed (rewrite (view m.layers) (slice log f t).flatten) :=
+        rewrite_keyed _ _ hi.keyed
+      refine ⟨?_, ((hp.map _).nodup_iff).mpr hk, cowCut_dated _ _ hi.dated, hv.2⟩
+      intro k
+      rw [look_perm _ _ (((hp.map _).nodup_iff).mpr hk) hp k]
+      exact batch_from_older log _ f m.cursor t hv.1 (by omega) hi.mirror k
   | reseed t r =>
     simp only [lstep] at hs
     split at hs
@@ -1043,44 +1192,36 @@ theorem lstep_inv (log : List (Writes K V)) (m m' : LMirror K V) (a : LAttempt K
         exact hr k
       · rw [view_replaceAll]
         exact hk
-  | compact b pick =>
+  | compact b pick rm =>
     simp only [lstep] at hs
     split at hs
     · next hb =>
       cases hs
-      have hc := compatB_compat b m.layers pick hb
+      rw [Bool.and_eq_true] at hb
+      have hc := compatB_compat b m.layers pick hb.1
       have hp := compact_view b m.layers pick hv hc
-      refine ⟨?_, ((hp.map _).nodup_iff).mpr hi.keyed, compact_dated _ _ _ hv hi.dated hc,
-        hi.committed⟩
-      intro k
-      rw [← look_perm _ _ hi.keyed hp.symm k]
-      exact hi.mirror k
+      rw [← retire_view _ _ hb.2] at hp
+      exact linv_perm log m hi _ hp (retire_dated _ _ (compact_dated _ _ _ hv hi.dated hc))
     · cases hs
   | retire rm =>
     simp only [lstep] at hs
     split at hs
     · next ha =>
       cases hs
-      refine ⟨?_, ?_, retire_dated _ _ hi.dated, hi.committed⟩
-      · intro k
-        rw [retire_view _ _ ha]
-        exact hi.mirror k
-      · rw [retire_view _ _ ha]
-        exact hi.keyed
+      exact linv_perm log m hi _ (by rw [retire_view _ _ ha]) (retire_dated _ _ hi.dated)
     · cases hs
-  | feed arch lo f t =>
+  | feed arch aLo lo f t =>
     simp only [lstep] at hs
     split at hs
     · cases hs
     · next hc =>
-      obtain ⟨hp, hf, ht⟩ := hv
-      cases hfeed : feed log arch lo f t with
-      | none => rw [hfeed] at hs; cases hs
-      | some ws =>
-        rw [hfeed] at hs
+      obtain ⟨ha, hf, ht⟩ := hv
+      split at hs
+      · next ws hfeed =>
         cases hs
-        rw [feed_slice log arch hp lo f t (by omega) ws hfeed]
+        rw [feed_slice log arch aLo ha lo f t (by omega) ws hfeed]
         exact lstep_cut log m hi f t hf ht hc
+      · cases hs
 
 theorem lreachable_inv (log : List (Writes K V)) (m : LMirror K V) (h : LReachable log m) :
     LInv log m := by
@@ -1097,7 +1238,7 @@ theorem lmirror_at_cursor (log : List (Writes K V)) (m : LMirror K V) (h : LReac
 
 /-- A cut that landed is rejected when retried, whichever way it read its changes. -/
 theorem lretry_noop (log : List (Writes K V)) (m m' : LMirror K V) (a : LAttempt K V)
-    (hcut : ∀ b pick, a ≠ .compact b pick) (hret : ∀ rm, a ≠ .retire rm)
+    (hcut : ∀ b pick rm, a ≠ .compact b pick rm) (hret : ∀ rm, a ≠ .retire rm)
     (hs : lstep log m a = some m') : lstep log m' a = none := by
   cases a with
   | mor f t =>
@@ -1115,24 +1256,21 @@ theorem lretry_noop (log : List (Writes K V)) (m m' : LMirror K V) (a : LAttempt
     split at hs
     · cases hs
     · cases hs; simp
-  | compact b pick => exact absurd rfl (hcut b pick)
+  | compact b pick rm => exact absurd rfl (hcut b pick rm)
   | retire rm => exact absurd rfl (hret rm)
-  | feed arch lo f t =>
+  | feed arch aLo lo f t =>
     simp only [lstep] at hs ⊢
     split at hs
     · cases hs
-    · cases hfeed : feed log arch lo f t with
-      | none => rw [hfeed] at hs; cases hs
-      | some ws => rw [hfeed] at hs; cases hs; simp
+    · split at hs
+      · cases hs; simp
+      · cases hs
 
-/-- A cut read from the feed lands when it is above the cursor and the feed hasn't expired. -/
-theorem feed_progress (log arch : List (Writes K V)) (m : LMirror K V) (lo f t : Nat)
-    (h : m.cursor < t) (hf : feed log arch lo f t ≠ none) :
-    (lstep log m (.feed arch lo f t)).isSome := by
-  simp only [lstep, Nat.not_le.mpr h, ite_false]
-  cases hfeed : feed log arch lo f t with
-  | none => exact absurd hfeed hf
-  | some _ => rfl
+/-- A cut read from the feed lands when it is above the cursor and the feed gives the writes. -/
+theorem feed_progress (log arch : List (Writes K V)) (m : LMirror K V) (aLo lo f t : Nat)
+    (ws : List (Writes K V)) (h : m.cursor < t) (hf : feed log arch aLo lo f t = .ok ws) :
+    (lstep log m (.feed arch aLo lo f t)).isSome := by
+  simp [lstep, Nat.not_le.mpr h, hf]
 
 end Layers
 
