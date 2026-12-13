@@ -731,7 +731,12 @@ object GenSQL extends Phase("generate-sql"):
     // backquote interpolations exactly once for this region. As ModelScan is a leaf plan,
     // unexpanded model bodies are not in the tree yet, while ModelScan.modelArgs are. This
     // resolves model arguments in the caller's context before they are bound in the callee.
-    val substituted = substituteContextBindings(relation)
+    expandAllModels(substituteContextBindings(relation))
+
+  end expandRelation
+
+  /** Inline the models that a relation reads, also in the subqueries of its expressions */
+  private def expandAllModels(substituted: Relation)(using ctx: Context): Relation =
     // transformOnce of expandModels doesn't visit the plans in expressions, so expand the models of
     // subqueries first, the innermost ones before those around them. Inlined bodies come later, and
     // have theirs expanded in a context of their own
@@ -747,7 +752,7 @@ object GenSQL extends Phase("generate-sql"):
       .asInstanceOf[Relation]
     expandModels(subqueriesExpanded)
 
-  end expandRelation
+  end expandAllModels
 
   /** Inline the models that a relation reads, other than in the subqueries of its expressions */
   private def expandModels(substituted: Relation)(using ctx: Context): Relation =
@@ -843,8 +848,17 @@ object GenSQL extends Phase("generate-sql"):
             // Not a model definition: leave the scan as is
             None
           case rel =>
-            // Finally resolve types again
-            Some(Typer.resolveRelation(rel))
+            // Finally resolve types again. A parameter that stands for a model (from tbl) names
+            // the model only now, so expand the models it reads
+            val typed   = Typer.resolveRelation(rel)
+            var hasScan = false
+            typed.traverse { case _: ModelScan =>
+              hasScan = true
+            }
+            if hasScan then
+              Some(expandAllModels(typed))
+            else
+              Some(typed)
       case None =>
         warn(s"unknown model: ${m.name}")
         None

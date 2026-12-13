@@ -222,6 +222,26 @@ class ModelAndValNamesTest extends UniTest:
         "select k from u where w > 1"
       ),
       (
+        "a table parameter with an alias",
+        "model f(tbl: any) = { from tbl as x select x.k }\nfrom f(mu)",
+        "select k from u"
+      ),
+      (
+        "a table parameter in a subquery",
+        "model f(tbl: any) = { from t where k in (from tbl select k) select id }\nfrom f(mu)",
+        "select id from t where k in (select k from u)"
+      ),
+      (
+        "a table parameter for a model with a parameter",
+        "model f(tbl: any) = { from tbl select k }\nfrom f(nested)",
+        "select k from u where k <> 'x' and k in (select k from u where w > 1)"
+      ),
+      (
+        "a table parameter joined with the same model",
+        "model f(tbl: any) = { from mu join tbl as y on mu.k = y.k select mu.k }\nfrom f(mu)",
+        "select u.k from u join u as y on u.k = y.k"
+      ),
+      (
         "a table parameter with its qualifier",
         "model f(tbl: any) = { from tbl select tbl.k }\nfrom f(mu)",
         "select k from u"
@@ -335,11 +355,7 @@ class ModelAndValNamesTest extends UniTest:
         "generated SQL" -> generated
       )
     do
-      // Generated SQL names the model itself, which an item on this covers
-      val known = name.contains("table") && name.contains("parameter") && route == "generated SQL"
       test(s"${name}: ${route}") {
-        if known then
-          ignore("A parameter that stands for a model isn't expanded in generated SQL")
         val rows =
           try
             run(flow)

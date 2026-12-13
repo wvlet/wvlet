@@ -108,22 +108,6 @@ case class WvletServerConfig(
     )
     allowRemote: Seq[String] = Nil,
     @option(
-      prefix = "--allow-udf-dir",
-      description =
-        "Let queries run script functions (= native '<path>') in this folder, which the server's user must not be able to write. Repeatable. default: none, no user code runs"
-    )
-    allowUdfDirs: Seq[String] = Nil,
-    @option(
-      prefix = "--udf-env",
-      description = "Pass this environment variable to script functions. Repeatable"
-    )
-    udfEnv: Seq[String] = Nil,
-    @option(
-      prefix = "--udf-launcher",
-      description = "Run script functions under this command, e.g. an OS sandbox (split at spaces)"
-    )
-    udfLauncher: Option[String] = None,
-    @option(
       prefix = "--allow-driver-install",
       description =
         "Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off"
@@ -161,13 +145,6 @@ case class WvletServerConfig(
 
   /** What the server's queries may read remotely: only the paths under `--allow-remote` */
   def remoteAccessPolicy: RemoteAccessPolicy = RemoteAccessPolicy.allowPrefixes(allowRemote)
-
-  /** Which user code the server's queries may run: only scripts under `--allow-udf-dir` */
-  def udfPolicy: UdfPolicy = UdfPolicy.serverWith(
-    allowUdfDirs,
-    env = udfEnv,
-    launcher = UdfPolicy.launcherWords(udfLauncher)
-  )
 
   /** The folder of the daily query event logs (`query-events-yyyy-MM-dd.jsonl`) */
   def queryEventLogFolder: String = s"${workEnv.targetFolder}/logs"
@@ -400,32 +377,17 @@ object WvletServer extends LogSupport:
     .bindImpl[ProjectApi, ProjectApiImpl]
     .bindSingleton[ProjectFlowRuns]
 
-  /**
-    * Set what the server's queries may do, before anything can run a query or open a connector's
-    * tables. A server's queries come from others, so this is never undone for the life of the
-    * process
-    */
-  private def setProcessPolicies(config: WvletServerConfig): Unit =
+  def design(config: WvletServerConfig): Design =
+    // Before anything can run a query or open a connector's tables. A server's queries come from
+    // others, so this is never undone for the life of the process
     RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
-    // Queries of others run no user code, except scripts in the folders the operator allows
-    UdfPolicy.lockProcess(config.udfPolicy)
+    // Queries of others run no user code
+    UdfPolicy.restrictProcess(UdfPolicy.server)
     JdbcDriver.setAutoInstall(config.allowDriverInstall)
     // A server would hold a GPU memory pool for its life: offload only with a connector's `gpu: true`
     Accelerators.setEnabledByDefault(false)
     if config.allowRemote.nonEmpty then
       info(s"Queries may read remote files under: ${config.remoteAccessPolicy}")
-    if config.allowUdfDirs.nonEmpty then
-      info(s"Queries may run script functions in: ${config.allowUdfDirs.mkString(", ")}")
-
-  // Apart from design, whose bindings would pass the JVM's method size limit
-  private def configDesign(conf: WvletServerConfig): Design = Design
-    .newSilentDesign
-    .bindInstance[WvletServerConfig](conf)
-    .bindInstance[WorkEnv](conf.workEnv)
-    .bindInstance[Profile](profileOf(conf))
-
-  def design(config: WvletServerConfig): Design =
-    setProcessPolicies(config)
     // Bind the actual port that was acquired so downstream consumers of
     // WvletServerConfig observe the same port the HTTP server is listening on.
     val port         = unusedPortFrom(config.port)
@@ -434,7 +396,11 @@ object WvletServer extends LogSupport:
     val access       = resolvedConf.loadAccessControl()
     if !access.isAllowAll then
       info(s"Queries are checked against the access policy ${resolvedConf.accessPolicy.get}")
-    configDesign(resolvedConf)
+    Design
+      .newSilentDesign
+      .bindInstance[WvletServerConfig](resolvedConf)
+      .bindInstance[WorkEnv](resolvedConf.workEnv)
+      .bindInstance[Profile](profileOf(resolvedConf))
       .bindProvider[Profile, WvletScriptRunnerConfig] { (profile: Profile) =>
         WvletScriptRunnerConfig(
           interactive = false,
