@@ -100,11 +100,7 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 
 ## OLTP simulation
 
-`OltpSim` (`wvlet-oltp`, test package `sim`) runs log nodes, writers, sequencers, replicas, and clients (or, with the `records` workload, only the log tier under dense appends) in one thread on simulated time, network, and disks (`SimFileSystem`), and each seed draws its own fault rates. It checks the log tier's steps against a transcription of `Epoch.step`, the history against `Commit.accept` and serial execution in version order, index entries against rows, and that no acknowledged commit is lost.
-
-- CI runs a fixed seed set plus the seeds of past bugs (`OltpSimulationTest.regressions`). A failure prints its seed and `OLTP_SIM_SEEDS=<seed> ./sbt "oltpJVM/testOnly *OltpSimulationTest"`; a bug fix adds its seed to `regressions`.
-- The simulator re-implements the orchestration of `ReplicatedCommitLog` and `OltpStore` (quorum waits, truncation, group commit) as events. A change to those keeps `LogTierSim` and `TxnSim` in step, and a change to an Epoch or Commit model step updates `EpochModel` or `TxnSim.finalCheck`.
-- Long sweeps run on a DGX Spark: `wvlet-oltp/scripts/sim-sweep.sh <from> <to> [chunk] [--records]` takes `~/wvlet-bench.lock` per chunk.
+The OLTP simulator (`OltpSim`, `OltpSimulationTest`), its seed sets, and its sweeps are on the [OLTP page](oltp.md#simulation).
 
 ## Bug replay and mutants
 

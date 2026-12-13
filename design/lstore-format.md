@@ -152,7 +152,7 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 
 ## Mirrored tables
 
-An OLTP store (`wvlet-oltp`) publishes tables into L-Store through a subscriber (`MirrorSubscriber` in `wvlet-oltp`, package `wvlet.lang.oltp.mirror`), which applies whole OLTP transactions up to a cut version V in one commit ([plans/2026-12-13-oltp-m3-lstore-mirror.md](../plans/2026-12-13-oltp-m3-lstore-mirror.md)). Under writer feature `oltp_mirror`:
+An OLTP store (`wvlet-oltp`) publishes tables into L-Store through a subscriber (`MirrorSubscriber` in `wvlet-oltp`, package `wvlet.lang.oltp.mirror`), which applies whole OLTP transactions up to a cut version V in one commit ([OLTP mirror](oltp.md#l-store-mirror)). Under writer feature `oltp_mirror`:
 
 - A mirrored table has the property `wvlet.oltp.source`, the source's id, and `wvlet.oltp.version`, the OLTP version its rows hold (a decimal integer). Every commit of a source sets the version of all its tables, so they share one version.
 - A commit that writes the tables of source `<id>` records `"oltp:<id>": V` in its `reads`.
