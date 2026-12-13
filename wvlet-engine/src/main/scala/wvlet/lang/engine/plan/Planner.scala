@@ -1152,13 +1152,19 @@ class Planner(
 
   /** SQL text of an expression, with the whitespace inside its string literals kept */
   private[plan] def sqlText(e: Expression): String =
+    def print(dbType: DBType): String = SqlGenerator(
+      CodeFormatterConfig(sqlDBType = dbType, fitToLine = true, maxLineWidth = 10000)
+    ).print(e)
     try
-      SqlGenerator(
-        CodeFormatterConfig(sqlDBType = DBType.DuckDB, fitToLine = true, maxLineWidth = 10000)
-      ).print(e)
+      print(DBType.DuckDB)
     catch
       case _: Exception =>
-        e.toString
+        // DuckDB SQL refuses user-defined function calls, which only the Wvlet dialect prints
+        try
+          print(DBType.Wvlet)
+        catch
+          case _: Exception =>
+            e.toString
 
   private[plan] def isStar(e: Expression): Boolean =
     e match

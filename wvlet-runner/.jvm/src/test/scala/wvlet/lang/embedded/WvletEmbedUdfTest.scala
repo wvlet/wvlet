@@ -60,6 +60,14 @@ class WvletEmbedUdfTest extends UniTest:
     }
   }
 
+  test("should name an unaliased call's column after the call") {
+    withEngine { engine =>
+      engine.registerFunction(plusOne)
+      val r = engine.query(s"${rows} select plus_one(id), plus_one(id) + 1")
+      r.columns.map(_.name) shouldBe Seq("plus_one(id)", "plus_one(id) + 1")
+    }
+  }
+
   test("should call a function over vectors once per batch") {
     val calls = AtomicInteger()
     val upper =
