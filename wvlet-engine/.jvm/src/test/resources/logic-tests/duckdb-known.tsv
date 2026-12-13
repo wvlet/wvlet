@@ -376,10 +376,6 @@ GROUP BY: a column beside aggregates is accepted	error/mix_aggregate_and_non_agg
 GROUP BY: a column beside aggregates is accepted	subquery/scalar/test_grouped_correlated_subquery.test	68	the engine accepts what must fail	6980b4dcd9be	1
 GROUPING and GROUPING SETS over expressions	sql_export/result_modifiers.test	126	rows differ	380adc1fba51	1
 GROUPING and GROUPING SETS over expressions	sql_export/result_modifiers.test	143	rows differ	4eb227e2842a	1
-IN over a correlated subquery gives other rows	subquery/any_all/test_correlated_mark_row_identity.test	106	rows differ	4ea73c98b0d2	1
-IN over a correlated subquery gives other rows	subquery/any_all/test_correlated_mark_row_identity.test	40	rows differ	e87fb1bb04fa	8
-IN over a correlated subquery gives other rows	subquery/any_all/test_correlated_mark_row_identity.test	45	rows differ	1103e713b063	8
-IN over a correlated subquery gives other rows	subquery/any_all/test_correlated_mark_row_identity.test	98	rows differ	e87fb1bb04fa	1
 JSON functions and casts	cast/string_to_struct_cast.test	456	rows differ	b28ae4f9e67b	1
 JSON functions and casts	cast/string_to_struct_cast.test	488	rows differ	3e73cf450510	1
 JSON functions and casts	json/scalar/json_nested_casts.test	110	rows differ	f7cfda37a70e	1

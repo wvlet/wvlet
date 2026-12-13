@@ -7,8 +7,9 @@ grouped by `k`; the subquery of group `g` is `c` of the rows with `k = g`. The g
 without a NULL, values with a NULL, only a NULL, none (group 4, an empty subquery), duplicates, and
 values that match no target. Each uncorrelated case gives SQL's rows of `a not in` and `a in` as a
 WHERE, and the value of both per left row; the correlated case correlates the subquery by
-`k = b`. The rows come from SQL's semantics (`notIn`, `notInCorrelated`), which the engine's
-bindings are proved to equal (`Rule.lean`).
+`k = b`, as a NOT IN conjunct and as the values of IN and NOT IN per left row (`inCorrelated`,
+which `inMark` equals). The rows come from SQL's semantics (`notIn`, `notInCorrelated`),
+which the engine's bindings are proved to equal (`Rule.lean`).
 
 Columns: `a`, `b` on the left (ids 0, 1), `k`, `c` on the right (ids 2, 3).
 -/
@@ -90,6 +91,9 @@ def fixture : String :=
   jobj [ ("left", jarr (leftRows.map fun r => jarr (r.map jvalue)))
        , ("right", jarr (rightRows.map fun r => jarr (r.map jvalue)))
        , ("cases", "[\n  " ++ ",\n  ".intercalate (groups.map jcase) ++ "\n]")
-       , ("correlatedNotInRows", jarr ((notInCorrelated L corr a 3 ls rs).map jrow)) ] ++ "\n"
+       , ("correlatedNotInRows", jarr ((notInCorrelated L corr a 3 ls rs).map jrow))
+       , ("correlatedItems", jarr (ls.map fun x =>
+            jarr [jvalue (x 0), jvalue (x 1), jtri (inCorrelated L corr a 3 x rs),
+              jtri (inCorrelated L corr a 3 x rs).not])) ] ++ "\n"
 
 end Wvlet.NotIn.Traces

@@ -202,4 +202,24 @@ class NotInConformanceTest extends UniTest:
     joinKinds(query) shouldBe Seq(JoinKind.Anti)
   }
 
+  test("return the model's values of a correlated IN and NOT IN in select items") {
+    val expected = fixture("correlatedItems")
+    arr(expected).size shouldBe leftRows.size
+    check(
+      s"""from ${left} as l(a, b)
+         |select a, b,
+         |  a in (from ${right} as r(k, c) where k = l.b select c) as i,
+         |  a not in (from ${right} as r(k, c) where k = l.b select c) as n""".stripMargin,
+      expected
+    )
+    val r = s"(${sqlValues(rightRows)}) as r(k, c)"
+    check(
+      s"""select a, b, a in (select c from ${r} where k = l.b) as i,
+         |  a not in (select c from ${r} where k = l.b) as n
+         |from (${sqlValues(leftRows)}) as l(a, b)""".stripMargin,
+      expected,
+      sql = true
+    )
+  }
+
 end NotInConformanceTest

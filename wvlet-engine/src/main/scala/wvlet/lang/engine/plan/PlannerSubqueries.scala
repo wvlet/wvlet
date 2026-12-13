@@ -141,6 +141,37 @@ trait PlannerSubqueries:
           val (joined, column) = decorrelateExists(b, p, subqueryRelation(ex.child), plan, filtered)
           p = joined
           UnquotedIdentifier(column, NoSpan)
+        case _: In | _: NotIn | _: InRelation | _: NotInRelation
+            if correlatedIn(e, b.op(p).schema).isDefined =>
+          // [NOT] IN as a value: a CASE over correlated EXISTS flags (NotIn/Rule.lean, inMark)
+          val (target, sub, negate) = correlatedIn(e, b.op(p).schema).get
+          val saved                 = p
+          try
+            val targetName = hiddenName("in")
+            val outer      = b.op(p).schema
+            val bound      = Binder(this, BindScope(outer)).bind(target)
+            p = b.project(
+              p,
+              outer
+                .fields
+                .indices
+                .map(i => ColRef(i, outer.fields(i).ptype, outer.fields(i).name)) :+ bound,
+              Schema(outer.fields :+ Field(targetName, bound.ptype))
+            )
+            val mark = rewrite(inMark(sub, UnquotedIdentifier(targetName, NoSpan)))
+            if negate then
+              Not(mark, NoSpan)
+            else
+              mark
+          catch
+            case NonFatal(_) =>
+              p = saved
+              // As before this rewrite: IN over a list is rewritten inside, InRelation is kept
+              e match
+                case _: InRelation | _: NotInRelation =>
+                  e
+                case _ =>
+                  e.mapChildExpressions(rewrite)
         case _: SubQueryExpression | _: Exists | _: InRelation | _: NotInRelation =>
           e
         case other =>
@@ -150,6 +181,90 @@ trait PlannerSubqueries:
     (p, rewritten)
 
   end rewriteSubqueries
+
+  /**
+    * The target, the subquery, and whether it is negated, of `x [NOT] IN (subquery)` whose subquery
+    * is correlated to `outer` and selects one plain value over its WHERE: the shape [[inMark]]
+    * rewrites
+    */
+  private def correlatedIn(e: Expression, outer: Schema): Option[(Expression, Relation, Boolean)] =
+    val parsed =
+      Binder.expandTemplates(e) match
+        case in: InRelation =>
+          Some((in.a, in.in, false))
+        case in: NotInRelation =>
+          Some((in.a, in.in, true))
+        case _ =>
+          None
+    parsed.filter((_, sub, _) => inValue(sub).isDefined && isCorrelated(sub, outer))
+
+  /** The select item and its input of a subquery `select [distinct] v from ... [where ...]` */
+  private def inValue(sub: Relation): Option[(Expression, Relation)] =
+    val project =
+      stripWrappers(sub) match
+        case p: Project =>
+          Some(p)
+        case d: Distinct =>
+          Some(d.child)
+        case _ =>
+          None
+    project.flatMap { p =>
+      val value =
+        p.selectItems match
+          case List(s: SingleColumn) =>
+            Some(s.expr)
+          case List(a: Alias) =>
+            Some(a.expr)
+          case _ =>
+            None
+      value
+        .filter(v =>
+          !Binder.containsAggregate(v) && !Binder.containsWindow(v) && !hasSubquery(v) &&
+            !isStar(v) && !isGrouped(p.child) && !limitsOrSorts(p.child) &&
+            !callsVolatile(SubQueryExpression(sub, NoSpan))
+        )
+        .map(v => (v, p.child))
+    }
+
+  private def limitsOrSorts(r: Relation): Boolean =
+    stripWrappers(r) match
+      case _: Limit | _: Sort =>
+        true
+      case f: Filter =>
+        limitsOrSorts(f.child)
+      case _ =>
+        false
+
+  /**
+    * `target IN (sub)` as a CASE over three EXISTS: a value equal to the target, a NULL value, or
+    * any row for a NULL target. `target` names a column of the outer query that the subquery can't
+    * hide
+    */
+  private def inMark(sub: Relation, target: Expression): Expression =
+    val (value, input)                               = inValue(sub).get
+    def exists(cond: Option[Expression]): Expression =
+      val filtered =
+        cond match
+          case None =>
+            input
+          case Some(c) =>
+            input match
+              case f: Filter =>
+                Filter(f.child, And(f.filterExpr, c, NoSpan), f.span)
+              case other =>
+                Filter(input, c, NoSpan)
+      val one = SingleColumn(NameExpr.fromString("one"), LongLiteral(1, "1", NoSpan), NoSpan)
+      Exists(SubQueryExpression(Project(filtered, List(one), NoSpan), NoSpan), NoSpan)
+    CaseExpr(
+      None,
+      List(
+        WhenClause(exists(Some(Eq(value, target, NoSpan))), TrueLiteral(NoSpan), NoSpan),
+        WhenClause(exists(Some(IsNull(value, NoSpan))), NullLiteral(NoSpan), NoSpan),
+        WhenClause(And(IsNull(target, NoSpan), exists(None), NoSpan), NullLiteral(NoSpan), NoSpan)
+      ),
+      Some(FalseLiteral(NoSpan)),
+      NoSpan
+    )
 
   /**
     * Whether to join scalar subquery `sub` to its one-row result instead of computing it now: with
