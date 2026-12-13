@@ -531,9 +531,9 @@ class CdpGenTest extends UniTest:
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           arms.foreach(a => scores += a.identityScore(e.epoch))
-          val u = ref.unifyEpoch(e)
-          churn += ((e.epoch, u.canonicalChanged, u.persistentChanged))
           arms.foreach(_.recordState(e))
+          val u = ref.stateMetrics.last.unify
+          churn += ((e.epoch, u.canonicalChanged, u.persistentChanged))
         }
       // The run saw the stream's duplicates, late events, journey transitions, and identity links
       val last  = run.clock.last
