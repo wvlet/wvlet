@@ -20,6 +20,7 @@ import wvlet.lang.model.expr.UdfScript
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import scala.util.control.NonFatal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.engine.QueryClock
@@ -121,6 +122,17 @@ class Planner(
     s"__wv_${prefix}${hiddenSeq}"
 
   private[engine] def isHidden(f: Field): Boolean = f.name.startsWith("__wv_")
+
+  /**
+    * Whether the query is SQL, whose unqualified names must not match columns of two inputs. Flow
+    * queries keep reading the first match
+    */
+  private[engine] lazy val sqlNames: Boolean =
+    try
+      ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
+    catch
+      case NonFatal(_) =>
+        false
 
   // Named relations of WITH clauses
   private val cteDefs = mutable.HashMap.empty[String, AliasedRelation]
