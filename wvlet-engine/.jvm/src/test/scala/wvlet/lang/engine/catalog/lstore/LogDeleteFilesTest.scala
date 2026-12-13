@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
@@ -250,6 +251,47 @@ class LogDeleteFilesTest extends UniTest:
         reason shouldContain "still applies"
       case other =>
         fail(s"Expected a conflict: ${other}")
+  }
+
+  test("date a compacted file in a partition set from its rewrite, as an inline one") {
+    val root = newRoot()
+    val w    = LogWarehouse(root)
+    w.replace("t", schema, rows((1, 10)))
+    w.upsertByKey("t", schema, Seq("id"), keys(1), rows((1, 11)))
+    w.append("t", schema, rows((2, 20)))
+    w.refresh()
+    val last = w.catalog.head
+    // Every write of this one lists its files in a partition set
+    val sets = new LogWarehouse(root, w.catalog, maxInlineFileBytes = 1)
+    sets.rewriteFiles("t")
+    sets.refresh()
+    val files = sets.catalog.latest.files(tableId(sets))
+    files.size shouldBe 1
+    files.head._2.since shouldBe Some(last)
+    scanned(sets.table("t")) shouldBe Seq((1L, 11L), (2L, 20L))
+  }
+
+  test("hide rows by a key the table widened after the delete file") {
+    val narrow = Schema(IndexedSeq(Field("id", PType.Int32), Field("v", PType.Int64)))
+    val w      = LogWarehouse(newRoot())
+    def ints(rs: (Int, Long)*): Seq[Batch] = Seq(
+      Batch(
+        Array(Vec.fromValues(PType.Int32, rs.map(_._1)), Vec.fromValues(PType.Int64, rs.map(_._2))),
+        rs.size
+      )
+    )
+    w.replace("t", narrow, ints((1, 10), (2, 20)))
+    w.upsertByKey(
+      "t",
+      narrow,
+      Seq("id"),
+      Seq(Batch(Array(Vec.fromValues(PType.Int32, Seq(1))), 1)),
+      Nil
+    )
+    w.refresh()
+    w.alter("t", Seq(TableAlteration.WidenColumn("id", PType.Int64)), () => Nil, false)
+    w.refresh()
+    scanned(w.table("t")) shouldBe Seq((2L, 20L))
   }
 
 end LogDeleteFilesTest

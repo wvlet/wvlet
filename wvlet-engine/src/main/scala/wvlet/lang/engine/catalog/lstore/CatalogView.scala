@@ -298,7 +298,10 @@ trait CatalogReader:
           rr.byPointer.getOrElse(ptr, Nil).filter(_._1.n < e.set.count)
         else
           setSource.rows(e, predicate).map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
-      rows.filterNot((f, _) => tombstoned(id, f))
+      // A set a `RewriteFiles` added dates its files' rows, which delete files compare against
+      rows
+        .filterNot((f, _) => tombstoned(id, f))
+        .map((f, p) => f -> e.since.fold(p)(s => p.copy(since = Some(s))))
     }
 
   /**

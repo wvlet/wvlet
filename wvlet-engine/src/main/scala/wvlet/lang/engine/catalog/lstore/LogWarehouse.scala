@@ -1582,13 +1582,30 @@ class LogWarehouse(
               .sortBy(_._1.mkString(","))
               .map { (ids, group) =>
                 val keyCols = LogDeletes.keyNames(cols, ids, table)
-                keyCols.map(_.name) -> group.map((_, dp) => deleteKeysOf(id, dp.file, keyCols))
+                keyCols.map(_.name) ->
+                  group.map { (_, dp) =>
+                    // The key columns as the delete file holds them, so widened ones are cast
+                    val written = view
+                      .columns(id, dp.schemaVersion)
+                      .collect {
+                        case (i, c) if ids.contains(i) =>
+                          LogColumn(i, c.name, c.dataType)
+                      }
+                    deleteKeysOf(id, dp.file, keyCols, written)
+                  }
               }
           )
     }
 
+  end deletesOf
+
   // The keys of a delete file, read by column id with the key columns' current types
-  private def deleteKeysOf(id: LogId, file: DataFile, keyCols: Seq[LogColumn]): DeleteKeys =
+  private def deleteKeysOf(
+      id: LogId,
+      file: DataFile,
+      keyCols: Seq[LogColumn],
+      written: Seq[LogColumn]
+  ): DeleteKeys =
     val path = absolute(file.path)
     deleteKeys.keysOf(
       s"${path}:${keyCols.map(_.dataType).mkString(",")}", {
@@ -1600,7 +1617,7 @@ class LogWarehouse(
           keyCols,
           Nil,
           Map.empty,
-          olderColumns = Map(path -> keyCols)
+          olderColumns = Map(path -> written)
         )
         LogDeletes.keysOf(
           keyCols.map(_.name),

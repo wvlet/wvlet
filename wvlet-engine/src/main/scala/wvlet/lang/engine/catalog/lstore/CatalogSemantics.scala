@@ -756,7 +756,10 @@ object CatalogSemantics:
                 added >= 0 && added < ord
               ,
               (),
-              s"operation ${added} is not before operation ${ord}"
+              if added == -1 then
+                "a rewrite without added files dates no rows"
+              else
+                s"operation ${added} is not before operation ${ord}"
             )
             _ <- Either.cond(fileIds.nonEmpty, (), "a rewrite retires at least one file")
             _ <- Either.cond(
