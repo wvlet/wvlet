@@ -1791,6 +1791,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken.SORT =>
         val hinted = hivePartitionClauses(r)
         relationRest(hinted)
+      case id if id.isIdentifier && joinKindWord.nonEmpty =>
+        joinKindWord.get match
+          case "positional" =>
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                "POSITIONAL JOIN is not supported",
+                t.sourceLocation(using compilationUnit)
+              )
+          case kind =>
+            relationRest(semiOrAntiJoin(r, kind))
       case _ =>
         r
     end match
@@ -3762,12 +3773,74 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         tableAlias(r)
       case id
           if (id.isIdentifier || id == SqlToken.DOUBLE_QUOTE_STRING) &&
-            !startsClauseAfterRelation =>
+            !startsClauseAfterRelation && joinKindWord.isEmpty =>
         tableAlias(r)
       case _ =>
         r
 
   end relation
+
+  /**
+    * DuckDB's `semi`, `anti`, or `positional` before JOIN, which is the kind of the join, not the
+    * alias of the relation before it
+    */
+  private def joinKindWord: Option[String] =
+    val t = scanner.lookAhead()
+    Option
+      .when(t.token.isIdentifier)(t.str.toLowerCase)
+      .filter(w =>
+        Set("semi", "anti", "positional").contains(w) &&
+          scanner.peekTokens(2).lastOption.contains(SqlToken.JOIN)
+      )
+
+  /**
+    * `l SEMI JOIN r ON c` as `l WHERE EXISTS (SELECT 1 FROM r WHERE c)`, and ANTI JOIN as NOT
+    * EXISTS. USING keys compare the columns of `r` with those of `l`, which must have a name
+    */
+  private def semiOrAntiJoin(left: Relation, kind: String): Relation =
+    val t = consumeToken()
+    consume(SqlToken.JOIN)
+    val right = relation()
+    val cond  =
+      joinCriteria() match
+        case JoinOn(c, _) =>
+          c
+        case JoinUsing(keys, span) =>
+          def qualifierOf(r: Relation): NameExpr =
+            r match
+              case a: AliasedRelation =>
+                a.alias
+              case ref: TableRef =>
+                ref.name
+              case _ =>
+                unexpected(t, s"${kind.toUpperCase} JOIN USING needs a name for each side")
+          val (l, r) = (qualifierOf(left), qualifierOf(right))
+          keys
+            .map[Expression] { k =>
+              Eq(
+                DotRef(r, k, DataType.UnknownType, k.span),
+                DotRef(l, k, DataType.UnknownType, k.span),
+                k.span
+              )
+            }
+            .reduce((a, b) => And(a, b, span))
+        case _ =>
+          unexpected(scanner.lookAhead(), s"${kind.toUpperCase} JOIN needs ON or USING")
+    val one      = LongLiteral(1, "1", spanFrom(t))
+    val subQuery = Project(
+      Filter(right, cond, spanFrom(t)),
+      List(SingleColumn(EmptyName, one, spanFrom(t))),
+      spanFrom(t)
+    )
+    val exists = Exists(SubQueryExpression(subQuery, spanFrom(t)), spanFrom(t))
+    val filter =
+      if kind == "semi" then
+        exists
+      else
+        Not(exists, spanFrom(t))
+    Filter(left, filter, spanFrom(t))
+
+  end semiOrAntiJoin
 
   /**
     * True when the next non-reserved keyword starts a clause following a relation, rather than
@@ -3949,6 +4022,42 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       consumeIfExist(SqlToken.DISTINCT)
       true
 
+  private def joinCriteria(): JoinCriteria =
+    val t = scanner.lookAhead()
+    t.token match
+      case SqlToken.ON =>
+        consume(SqlToken.ON)
+        val cond = booleanExpression()
+        cond match
+          case i: Identifier =>
+            val joinKeys = List.newBuilder[NameExpr]
+            joinKeys += i
+
+            def nextKey: Unit =
+              val la = scanner.lookAhead()
+              la.token match
+                case SqlToken.COMMA =>
+                  consume(SqlToken.COMMA)
+                  val k = identifier()
+                  joinKeys += k
+                  nextKey
+                case other =>
+            // stop the search
+            nextKey
+            JoinUsing(joinKeys.result(), spanFrom(t))
+          case _ =>
+            JoinOn(cond, spanFrom(t))
+      case SqlToken.USING =>
+        consume(SqlToken.USING)
+        consume(SqlToken.L_PAREN)
+        val joinKeys = parseIdentifierList()
+        consume(SqlToken.R_PAREN)
+        JoinUsing(joinKeys, spanFrom(t))
+      case _ =>
+        NoJoinCriteria
+    end match
+  end joinCriteria
+
   def join(r: Relation): Relation =
     def joinType(): JoinType =
       val t = scanner.lookAhead()
@@ -3974,42 +4083,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           JoinType.FullOuterJoin
         case _ =>
           JoinType.InnerJoin
-
-    def joinCriteria(): JoinCriteria =
-      val t = scanner.lookAhead()
-      t.token match
-        case SqlToken.ON =>
-          consume(SqlToken.ON)
-          val cond = booleanExpression()
-          cond match
-            case i: Identifier =>
-              val joinKeys = List.newBuilder[NameExpr]
-              joinKeys += i
-
-              def nextKey: Unit =
-                val la = scanner.lookAhead()
-                la.token match
-                  case SqlToken.COMMA =>
-                    consume(SqlToken.COMMA)
-                    val k = identifier()
-                    joinKeys += k
-                    nextKey
-                  case other =>
-              // stop the search
-              nextKey
-              JoinUsing(joinKeys.result(), spanFrom(t))
-            case _ =>
-              JoinOn(cond, spanFrom(t))
-        case SqlToken.USING =>
-          consume(SqlToken.USING)
-          consume(SqlToken.L_PAREN)
-          val joinKeys = parseIdentifierList()
-          consume(SqlToken.R_PAREN)
-          JoinUsing(joinKeys, spanFrom(t))
-        case _ =>
-          NoJoinCriteria
-      end match
-    end joinCriteria
 
     val isAsOfJoin =
       scanner.lookAhead().token match

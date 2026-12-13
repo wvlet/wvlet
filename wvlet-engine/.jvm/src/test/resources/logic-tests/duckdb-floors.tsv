@@ -76,7 +76,7 @@ full	join/mark	5
 full	join/nearest	2
 full	join/pushdown	10
 full	join/right_outer	6
-full	join/semianti	1
+full	join/semianti	34
 full	json	25
 full	json/scalar	12
 full	json/table	1
