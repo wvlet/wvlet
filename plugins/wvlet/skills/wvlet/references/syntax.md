@@ -427,8 +427,8 @@ transaction {
 Statements in the block read its own writes. A conflicting concurrent commit re-runs the block
 (up to 3 times). One database per block; blocks don't nest.
 
-Tables of an `oltp` profile connector (`"type": "oltp"`, tables defined by a `create table` schema
-file) take the same statements. A key filter is a key lookup, and each statement or block is one
+Tables of an `oltp` profile connector (`"type": "oltp"`, `"properties": {"schema": "schema.sql"}`, a
+file of `create table` statements) take the same statements. A key filter is a key lookup, and each statement or block is one
 transaction; a conflict fails it with `COMMIT_CONFLICT` instead of re-running it:
 
 ```wvlet

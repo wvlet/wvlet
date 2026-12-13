@@ -36,12 +36,18 @@ Then add a connector of type `oltp` to your profile:
       "name": "dev",
       "connectors": [
         { "name": "wvlet", "type": "wvlet", "default": true },
-        { "name": "app", "type": "oltp", "schema": "schema.sql", "path": "data/app" }
+        {
+          "name": "app",
+          "type": "oltp",
+          "properties": { "schema": "schema.sql", "path": "data/app" }
+        }
       ]
     }
   ]
 }
 ```
+
+The connector takes these keys under `properties`:
 
 | Property | Meaning |
 | --- | --- |
