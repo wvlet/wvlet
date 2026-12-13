@@ -143,9 +143,9 @@ class LogNode(
     val next = Meta(e, e, start, meta.generation + 1)
     val path = dir / logDirName(next)
     fs.deleteRecursively(path)
+    // Opening the log syncs `dir`, so the new folder's name is durable before the meta switches
     val fresh = SegmentCommitLog(path, segmentBytes, fs)
     fresh.append(records)
-    fs.syncDirectory(dir)
     val old    = log
     val oldDir = dir / logDirName(meta)
     writeMeta(next)

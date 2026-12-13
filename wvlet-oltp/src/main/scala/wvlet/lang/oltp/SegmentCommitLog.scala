@@ -141,14 +141,15 @@ object SegmentCommitLog:
   private val appendDurably = WriteOptions.default.withMode(WriteMode.Append).withSync(true)
 
   /**
-    * Creates `dir` and its missing parents, syncing each one's parent, so their names survive a
-    * crash: files synced into a folder whose name was lost are lost with it
+    * Creates `dir` and its missing parents, and syncs the parent of each, so their names survive a
+    * crash: files synced into a folder whose name was lost are lost with it. The parent of `dir` is
+    * synced even when `dir` exists, in case a crash came between its creation and that sync.
     */
   private[oltp] def createDirectoryDurably(fs: FileSystemBase, dir: IOPath): Unit =
     if !fs.exists(dir) then
       dir.parent.foreach(createDirectoryDurably(fs, _))
       fs.createDirectory(dir)
-      dir.parent.foreach(fs.syncDirectory)
+    dir.parent.foreach(fs.syncDirectory)
 
   private def segmentName(firstVersion: Long): String = f"${firstVersion}%020d${suffix}"
 

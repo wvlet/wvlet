@@ -117,26 +117,39 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
     def dir(d: Dir): Dir =
       val names = (d.entries.keySet ++ d.synced.keySet).toSeq.sorted
       val out   = Dir()
-      names.foreach { n =>
+      val picks = names.flatMap { n =>
         val now  = d.entries.get(n)
         val dura = d.synced.get(n)
-        val pick =
-          if now == dura || rng.nextDouble() >= keepUnsynced then
-            dura
-          else
+        val keep = now != dura && rng.nextDouble() < keepUnsynced
+        (
+          if keep then
             now
-        pick.foreach {
-          case f: File =>
+          else
+            dura
+        ).map(e => (n, e, keep || now.contains(e)))
+      }
+      // A rename is atomic: a file kept under its new name loses its old one
+      val current =
+        picks
+          .collect { case (_, f: File, true) =>
+            f
+          }
+          .toSet
+      picks.foreach {
+        case (n, f: File, isCurrent) =>
+          if isCurrent || !current.contains(f) then
             out.entries = out.entries.updated(n, file(f))
-          case sub: Dir =>
-            out.entries = out.entries.updated(n, dir(sub))
-        }
+        case (n, sub: Dir, _) =>
+          out.entries = out.entries.updated(n, dir(sub))
       }
       out.synced = out.entries
       out
+    end dir
     root = dir(root)
     // What survived is now durable
     copies.values.foreach(f => f.synced = f.data)
+
+  end crash
 
   private def survivingBytes(f: File): Array[Byte] =
     if java.util.Arrays.equals(f.data, f.synced) || rng.nextDouble() >= keepUnsynced then
