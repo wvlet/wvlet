@@ -25,9 +25,9 @@ import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Field
+import wvlet.lang.engine.vector.LongVec
 import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
-import wvlet.lang.engine.vector.Vec
 import wvlet.lang.model.plan.ExecuteQuery
 import wvlet.lang.model.plan.ExecuteTasks
 import wvlet.lang.model.plan.ExecutionPlan
@@ -184,9 +184,9 @@ object MirrorAnalyticsBench extends LogSupport:
         i += 1
       val batch = Batch(
         Array(
-          Vec.fromValues(PType.Int64, k.toSeq),
-          Vec.fromValues(PType.Int64, g.toSeq),
-          Vec.fromValues(PType.Int64, v.toSeq)
+          LongVec(PType.Int64, k, null),
+          LongVec(PType.Int64, g, null),
+          LongVec(PType.Int64, v, null)
         ),
         n
       )
@@ -262,14 +262,16 @@ object MirrorAnalyticsBench extends LogSupport:
         (0 to o.reps).foreach { rep =>
           val t0     = System.nanoTime()
           val fromLs = runQuery(lstore, query)
-          lstoreTimes += millisSince(t0)
-          val t1   = System.nanoTime()
-          val snap = snapshot(store, version)
-          scanTimes += millisSince(t1)
+          val t1     = System.nanoTime()
+          val snap   = snapshot(store, version)
+          val t2     = System.nanoTime()
           val engine = WvletEngine()
           engine.catalog.register(snap)
           val fromOltp = runQuery(engine, query)
-          oltpTimes += millisSince(t1)
+          if rep > 0 then
+            lstoreTimes += (t1 - t0) / 1e6
+            scanTimes += (t2 - t1) / 1e6
+            oltpTimes += millisSince(t1)
           if fromLs != fromOltp then
             throw IllegalStateException(
               s"${name} differs at version ${version}:\n  lstore: ${fromLs.take(10)}\n" +

@@ -193,13 +193,7 @@ class PostgresTarget(
   private val local = ThreadLocal.withInitial[Connection] { () =>
     val c = DriverManager.getConnection(url, user, password)
     c.setAutoCommit(false)
-    c.setTransactionIsolation(
-      isolation match
-        case Isolation.SI =>
-          Connection.TRANSACTION_REPEATABLE_READ
-        case Isolation.SSI =>
-          Connection.TRANSACTION_SERIALIZABLE
-    )
+    c.setTransactionIsolation(PostgresTarget.jdbcLevel(isolation))
     all.synchronized(all += c)
     c
   }
@@ -279,3 +273,12 @@ class PostgresTarget(
   override def close(): Unit = all.synchronized(all.foreach(_.close()))
 
 end PostgresTarget
+
+object PostgresTarget:
+  /** The Postgres level of an OLTP isolation: REPEATABLE READ is SI, SERIALIZABLE is SSI */
+  def jdbcLevel(isolation: Isolation): Int =
+    isolation match
+      case Isolation.SI =>
+        Connection.TRANSACTION_REPEATABLE_READ
+      case Isolation.SSI =>
+        Connection.TRANSACTION_SERIALIZABLE

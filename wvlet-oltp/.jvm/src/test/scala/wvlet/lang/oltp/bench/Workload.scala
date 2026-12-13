@@ -70,8 +70,11 @@ class Ycsb(val name: String, readFraction: Double, records: Int, valueBytes: Int
 end Ycsb
 
 object Ycsb:
-  def a(records: Int): Ycsb = Ycsb("ycsb-a", 0.5, records)
-  def b(records: Int): Ycsb = Ycsb("ycsb-b", 0.95, records)
+  /** The share of reads in each workload */
+  val readFractions: Map[String, Double] = Map("ycsb-a" -> 0.5, "ycsb-b" -> 0.95)
+
+  def a(records: Int): Ycsb = Ycsb("ycsb-a", readFractions("ycsb-a"), records)
+  def b(records: Int): Ycsb = Ycsb("ycsb-b", readFractions("ycsb-b"), records)
 
 /**
   * The zipfian generator of YCSB (Gray et al., "Quickly generating billion-record synthetic

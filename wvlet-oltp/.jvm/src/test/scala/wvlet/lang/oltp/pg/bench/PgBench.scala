@@ -2,6 +2,8 @@ package wvlet.lang.oltp.pg.bench
 
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
+import wvlet.lang.oltp.bench.PostgresTarget
+import wvlet.lang.oltp.bench.Ycsb
 import wvlet.lang.oltp.bench.ZipfianGenerator
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.pg.PgSchema
@@ -224,9 +226,7 @@ object PgBench:
       val hists     = Array.fill(o.clients)(Histogram())
       val retries   = new Array[Long](o.clients)
       val failure   = java.util.concurrent.atomic.AtomicReference[Throwable]()
-      lazy val zipf = ZipfianGenerator(o.accounts)
-      if o.workload.startsWith("ycsb") then
-        zipf.nextScrambled(ThreadLocalRandom.current())
+      val zipf      = Option.when(o.workload.startsWith("ycsb"))(ZipfianGenerator(o.accounts))
       (0 until o.clients).foreach { i =>
         val th = Thread(() =>
           var c: Connection = null
@@ -238,16 +238,15 @@ object PgBench:
             )
             val set = c.prepareStatement("update pgbench_accounts set abalance = ? where aid = ?")
             if o.target == "postgres" then
-              c.setTransactionIsolation(
-                o.isolation match
-                  case Isolation.SI =>
-                    Connection.TRANSACTION_REPEATABLE_READ
-                  case Isolation.SSI =>
-                    Connection.TRANSACTION_SERIALIZABLE
-              )
+              c.setTransactionIsolation(PostgresTarget.jdbcLevel(o.isolation))
             if o.workload == "update" then
               c.setAutoCommit(false)
-            val rnd = ThreadLocalRandom.current()
+            val rnd                          = ThreadLocalRandom.current()
+            def pointSelect(aid: Long): Unit =
+              select.setLong(1, aid)
+              val rs = select.executeQuery()
+              rs.next()
+              rs.close()
             // Retries a statement in autocommit that failed to serialize
             def retrying(body: => Unit): Unit =
               var done = false
@@ -260,24 +259,12 @@ object PgBench:
                     if measuring.get() then
                       retries(i) += 1
             while !stop.get() do
-              val aid =
-                if o.workload.startsWith("ycsb") then
-                  zipf.nextScrambled(rnd) + 1
-                else
-                  rnd.nextLong(1, o.accounts + 1L)
+              val aid   = zipf.fold(rnd.nextLong(1, o.accounts + 1L))(_.nextScrambled(rnd) + 1)
               val start = System.nanoTime()
               o.workload match
                 case "ycsb-a" | "ycsb-b" =>
-                  val readFraction =
-                    if o.workload == "ycsb-a" then
-                      0.5
-                    else
-                      0.95
-                  if rnd.nextDouble() < readFraction then
-                    select.setLong(1, aid)
-                    val rs = select.executeQuery()
-                    rs.next()
-                    rs.close()
+                  if rnd.nextDouble() < Ycsb.readFractions(o.workload) then
+                    retrying(pointSelect(aid))
                   else
                     val v = rnd.nextInt()
                     retrying {
@@ -286,10 +273,7 @@ object PgBench:
                       set.executeUpdate()
                     }
                 case "select" =>
-                  select.setLong(1, aid)
-                  val rs = select.executeQuery()
-                  rs.next()
-                  rs.close()
+                  retrying(pointSelect(aid))
                 case "update" =>
                   val delta     = rnd.nextInt(-5000, 5001)
                   var committed = false
