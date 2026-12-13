@@ -1791,7 +1791,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.CLUSTER | SqlToken.DISTRIBUTE | SqlToken.SORT =>
         val hinted = hivePartitionClauses(r)
         relationRest(hinted)
-      case id if id.isIdentifier && joinKindWord.nonEmpty =>
+      case SqlToken.IDENTIFIER if joinKindWord.nonEmpty =>
         joinKindWord.get match
           case "positional" =>
             throw StatusCode
@@ -3787,11 +3787,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   private def joinKindWord: Option[String] =
     val t = scanner.lookAhead()
     Option
-      .when(t.token.isIdentifier)(t.str.toLowerCase)
+      .when(t.token == SqlToken.IDENTIFIER)(t.str.toLowerCase)
       .filter(w =>
-        Set("semi", "anti", "positional").contains(w) &&
-          scanner.peekTokens(2).lastOption.contains(SqlToken.JOIN)
+        joinKindWords.contains(w) && scanner.peekTokens(2).lastOption.contains(SqlToken.JOIN)
       )
+
+  private val joinKindWords = Set("semi", "anti", "positional")
 
   /**
     * `l SEMI JOIN r ON c` as `l WHERE EXISTS (SELECT 1 FROM r WHERE c)`, and ANTI JOIN as NOT
@@ -3800,32 +3801,45 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   private def semiOrAntiJoin(left: Relation, kind: String): Relation =
     val t = consumeToken()
     consume(SqlToken.JOIN)
-    val right = relation()
-    val cond  =
-      joinCriteria() match
-        case JoinOn(c, _) =>
-          c
-        case JoinUsing(keys, span) =>
-          def qualifierOf(r: Relation): NameExpr =
-            r match
-              case a: AliasedRelation =>
-                a.alias
-              case ref: TableRef =>
-                ref.name
-              case _ =>
-                unexpected(t, s"${kind.toUpperCase} JOIN USING needs a name for each side")
-          val (l, r) = (qualifierOf(left), qualifierOf(right))
-          keys
-            .map[Expression] { k =>
-              Eq(
-                DotRef(r, k, DataType.UnknownType, k.span),
-                DotRef(l, k, DataType.UnknownType, k.span),
-                k.span
-              )
-            }
-            .reduce((a, b) => And(a, b, span))
+    val right                                 = relation()
+    def nameOf(r: Relation): Option[NameExpr] =
+      r match
+        case a: AliasedRelation =>
+          Some(a.alias)
+        case ref: TableRef =>
+          Some(ref.name)
+        case f: Filter =>
+          // The left side of an earlier SEMI or ANTI JOIN
+          nameOf(f.child)
         case _ =>
-          unexpected(scanner.lookAhead(), s"${kind.toUpperCase} JOIN needs ON or USING")
+          None
+    // Inside the subquery, a name both sides have would read the right side only
+    (nameOf(left), nameOf(right)) match
+      case (Some(l), Some(r)) if l.fullName.equalsIgnoreCase(r.fullName) =>
+        unexpected(t, s"Duplicate table name ${r.fullName} in ${kind.toUpperCase} JOIN")
+      case _ =>
+    val cond =
+      // Unlike joinCriteria, ON reads a bare identifier as a condition, not as a USING key
+      if consumeIfExist(SqlToken.ON) then
+        booleanExpression()
+      else
+        joinCriteria() match
+          case JoinUsing(keys, span) =>
+            def qualifierOf(r: Relation): NameExpr = nameOf(r).getOrElse(
+              unexpected(t, s"${kind.toUpperCase} JOIN USING needs a name for each side")
+            )
+            val (l, r) = (qualifierOf(left), qualifierOf(right))
+            keys
+              .map[Expression] { k =>
+                Eq(
+                  DotRef(r, k, DataType.UnknownType, k.span),
+                  DotRef(l, k, DataType.UnknownType, k.span),
+                  k.span
+                )
+              }
+              .reduce((a, b) => And(a, b, span))
+          case _ =>
+            unexpected(scanner.lookAhead(), s"${kind.toUpperCase} JOIN needs ON or USING")
     val one      = LongLiteral(1, "1", spanFrom(t))
     val subQuery = Project(
       Filter(right, cond, spanFrom(t)),

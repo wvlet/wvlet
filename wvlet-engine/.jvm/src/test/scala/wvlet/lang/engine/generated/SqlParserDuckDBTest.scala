@@ -55,6 +55,23 @@ class SqlParserDuckDBTest extends UniTest:
       )
   }
 
+  test("should chain SEMI and ANTI JOIN and read a bare ON condition") {
+    sameAsDuckDB(s"${lr}select a, x from l semi join r using (a) anti join r as s on l.a = s.b")
+    sameAsDuckDB(s"${lr}select a, x from l semi join r using (a) semi join r as s using (a)")
+    sameAsDuckDB(
+      "with l(a) as (values (1), (2)), r(f) as (values (true), (false)) " +
+        "select a from l semi join r on f"
+    )
+  }
+
+  test("should reject a SEMI JOIN of two relations of the same name") {
+    rejected(s"${lr}select count(*) from l semi join l using (a)", "Duplicate table name l")
+    rejected(
+      s"${lr}select count(*) from l as t anti join r as t using (a)",
+      "Duplicate table name t"
+    )
+  }
+
   test("should reject POSITIONAL JOIN and SEMI JOIN USING over a join") {
     rejected(s"${lr}select count(*) from l positional join r", "POSITIONAL JOIN is not supported")
     rejected(
