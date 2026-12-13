@@ -491,6 +491,10 @@ object CdpAudienceRules:
       family: String
   )
 
+  // The candidate conditions of generated audiences: attribute values, event counts of one source,
+  // and event counts of any source
+  private case class Pools(attrConds: Seq[Cond], sourced: Seq[Cond], anySource: Seq[Cond])
+
   // A generated audience: its rules, estimated share, key, and the families of its conditions
   private case class Pick(
       rules: String => Seq[CdpAudienceRule],
@@ -528,43 +532,13 @@ object CdpAudienceRules:
     val m = n - baseCount
     if m == 0 then
       return baseRules
-    val population = candidates.find(_.kind == "population").map(_.members).getOrElse(0L)
-    if population == 0 then
-      throw StatusCode.INVALID_ARGUMENT.newException("no population to curate audiences from")
-    def share(c: CdpAudienceCandidate): Double   = c.members.toDouble / population
-    def usable(c: CdpAudienceCandidate): Boolean =
-      val s = share(c)
-      s >= minShare / 2 && s <= 0.9
-    val attrConds = candidates
-      .filter(c => c.kind == "attribute" && usable(c))
-      .sortBy(c => (c.attribute, c.value))
-      .map(c =>
-        Cond(
-          (a, g, k) => attr(a, g, k, c.attribute, c.value),
-          share(c),
-          s"a:${c.attribute}=${c.value}",
-          s"a:${c.attribute}"
-        )
-      )
-    def eventsOf(anySource: Boolean): Seq[Cond] = candidates
-      .filter(c => c.kind == "events" && c.eventSource.isEmpty == anySource && usable(c))
-      .sortBy(c => (c.eventSource, c.eventType, c.windowSec, c.minCount))
-      .map(c =>
-        Cond(
-          (a, g, k) => events(a, g, k, c.eventSource, c.eventType, c.windowSec, c.minCount),
-          share(c),
-          s"e:${c.eventSource}/${c.eventType}/${c.windowSec}/${c.minCount}",
-          s"e:${c.eventSource}/${c.eventType}/${c.windowSec}"
-        )
-      )
-    val sourced = eventsOf(anySource = false)
-    if sourced.isEmpty then
-      throw StatusCode.INVALID_ARGUMENT.newException("no event counts to curate audiences from")
+    val pool      = pools(candidates)
+    val attrConds = pool.attrConds
     if !complexity.isSimple then
-      val rules = baseRules ++ wide(m, attrConds, sourced, eventsOf(anySource = true), complexity)
+      val rules = baseRules ++ wide(m, pool, complexity)
       validate(rules, maxRefDepth = complexity.refDepth)
       return rules
-    val eventConds = sourced
+    val eventConds = pool.sourced
     val used       = collection.mutable.Set.empty[String]
     val generated  = collection.mutable.ArrayBuffer.empty[(String, Pick)]
     def best(picks: Iterator[Pick], t: Double): Option[Pick] =
@@ -647,6 +621,48 @@ object CdpAudienceRules:
 
   end curated
 
+  /**
+    * The candidate conditions of generated audiences, each with its share of the population:
+    * attribute values, event counts of one source, and event counts of any source. Refuses
+    * candidates without a population or event counts
+    */
+  private def pools(candidates: Seq[CdpAudienceCandidate]): Pools =
+    val population = candidates.find(_.kind == "population").map(_.members).getOrElse(0L)
+    if population == 0 then
+      throw StatusCode.INVALID_ARGUMENT.newException("no population to curate audiences from")
+    def share(c: CdpAudienceCandidate): Double   = c.members.toDouble / population
+    def usable(c: CdpAudienceCandidate): Boolean =
+      val s = share(c)
+      s >= minShare / 2 && s <= 0.9
+    val attrConds = candidates
+      .filter(c => c.kind == "attribute" && usable(c))
+      .sortBy(c => (c.attribute, c.value))
+      .map(c =>
+        Cond(
+          (a, g, k) => attr(a, g, k, c.attribute, c.value),
+          share(c),
+          s"a:${c.attribute}=${c.value}",
+          s"a:${c.attribute}"
+        )
+      )
+    def eventsOf(anySource: Boolean): Seq[Cond] = candidates
+      .filter(c => c.kind == "events" && c.eventSource.isEmpty == anySource && usable(c))
+      .sortBy(c => (c.eventSource, c.eventType, c.windowSec, c.minCount))
+      .map(c =>
+        Cond(
+          (a, g, k) => events(a, g, k, c.eventSource, c.eventType, c.windowSec, c.minCount),
+          share(c),
+          s"e:${c.eventSource}/${c.eventType}/${c.windowSec}/${c.minCount}",
+          s"e:${c.eventSource}/${c.eventType}/${c.windowSec}"
+        )
+      )
+    val sourced = eventsOf(anySource = false)
+    if sourced.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException("no event counts to curate audiences from")
+    Pools(attrConds, sourced, eventsOf(anySource = true))
+
+  end pools
+
   // The target share of generated audience `i` of `m`, log-spaced in minShare..maxShare
   private def targetShare(i: Int, m: Int): Double =
     if m == 1 then
@@ -667,80 +683,206 @@ object CdpAudienceRules:
     * reference to an earlier generated audience: one of the deepest whose chain the reference keeps
     * within `refDepth`, so chains reach the limit, then the closest in share
     */
-  private def wide(
-      m: Int,
-      attrConds: Seq[Cond],
-      sourced: Seq[Cond],
-      anySource: Seq[Cond],
-      complexity: CdpSegmentComplexity
-  ): Seq[CdpAudienceRule] =
-    def negated(c: Cond): Cond = Cond(
-      (a, g, k) => c.rows(a, g, k).withNegate(true),
-      1 - c.share,
-      s"!${c.key}",
-      c.family
-    )
+  private def wide(m: Int, pool: Pools, complexity: CdpSegmentComplexity): Seq[CdpAudienceRule] =
     val out = collection.mutable.ArrayBuffer.empty[CdpAudienceRule]
     // Earlier generated audiences as (name, estimated share, longest chain of references)
     val referable = collection.mutable.ArrayBuffer.empty[(String, Double, Int)]
     for i <- 0 until m do
       val name = f"g${i + 1}%03d"
       // Hashed, since java.util.Random's first draws of adjacent seeds are correlated
-      val rnd    = scala.util.Random(scala.util.hashing.MurmurHash3.stringHash(s"segment:${name}"))
-      val groups = 1 + rnd.nextInt(complexity.groups)
-      val target = 1 - math.pow(1 - targetShare(i, m), 1.0 / groups)
-      val refFirst = i % 5 == 4 && referable.exists(_._3 < complexity.refDepth)
-      var depth    = 0
-      var miss     = 1.0
-      // Groups start from the same state, so a group never starts with an earlier group's first
-      // condition, or two groups could be the same
-      val firsts = collection.mutable.Set.empty[String]
-      for g <- 1 to groups do
-        val conds    = 1 + rnd.nextInt(complexity.conditions)
-        val families = collection.mutable.Set.empty[String]
-        var share    = 1.0
-        var k        = 0
-        while k < conds do
-          val goal = math.pow(target, (k + 1).toDouble / conds)
-          val any  = rnd.nextDouble() < complexity.anySource
-          if g == 1 && k == 0 && refFirst then
-            val deepest    = referable.map(_._3).filter(_ < complexity.refDepth).max
-            val (r, s, rd) = referable.filter(_._3 == deepest).minBy((_, s, _) => distance(s, goal))
-            out += ref(name, g, 1, r)
-            share = s
-            depth = rd + 1
-            k += 1
-          else
-            val events =
-              if any && anySource.nonEmpty then
-                anySource
-              else
-                sourced
-            val pool =
-              if k == 0 then
-                attrConds ++ events
-              else
-                attrConds ++ events ++ events.map(negated)
-            pool
-              .filterNot(c => families.contains(c.family) || k == 0 && firsts.contains(c.key))
-              .minByOption(c => distance(share * c.share, goal)) match
-              case Some(c) =>
-                if k == 0 then
-                  firsts += c.key
-                out += c.rows(name, g, k + 1)
-                families += c.family
-                share *= c.share
-                k += 1
-              case None =>
-                k = conds
-          end if
-        end while
-        miss *= 1 - share
-      end for
-      referable += ((name, 1 - miss, depth))
+      val rnd = scala.util.Random(scala.util.hashing.MurmurHash3.stringHash(s"segment:${name}"))
+      val refFirst              = i % 5 == 4 && referable.exists(_._3 < complexity.refDepth)
+      val (rules, share, depth) = wideAudience(
+        name,
+        targetShare(i, m),
+        rnd,
+        refFirst,
+        referable.toSeq,
+        pool,
+        complexity
+      )
+      out ++= rules
+      referable += ((name, share, depth))
     end for
     out.toSeq
 
   end wide
+
+  /**
+    * One audience in the shape [[wide]] describes, targeting `targetShare` of profiles: its rules,
+    * its estimated share, and its longest chain of references. With `refFirst`, it starts with a
+    * reference to one of `referable` (name, estimated share, longest chain)
+    */
+  private def wideAudience(
+      name: String,
+      targetShare: Double,
+      rnd: scala.util.Random,
+      refFirst: Boolean,
+      referable: Seq[(String, Double, Int)],
+      pool: Pools,
+      complexity: CdpSegmentComplexity
+  ): (Seq[CdpAudienceRule], Double, Int) =
+    def negated(c: Cond): Cond = Cond(
+      (a, g, k) => c.rows(a, g, k).withNegate(true),
+      1 - c.share,
+      s"!${c.key}",
+      c.family
+    )
+    val attrConds = pool.attrConds
+    val sourced   = pool.sourced
+    val anySource = pool.anySource
+    val out       = collection.mutable.ArrayBuffer.empty[CdpAudienceRule]
+    val groups    = 1 + rnd.nextInt(complexity.groups)
+    val target    = 1 - math.pow(1 - targetShare, 1.0 / groups)
+    var depth     = 0
+    var miss      = 1.0
+    // Groups start from the same state, so a group never starts with an earlier group's first
+    // condition, or two groups could be the same
+    val firsts = collection.mutable.Set.empty[String]
+    for g <- 1 to groups do
+      val conds    = 1 + rnd.nextInt(complexity.conditions)
+      val families = collection.mutable.Set.empty[String]
+      var share    = 1.0
+      var k        = 0
+      while k < conds do
+        val goal = math.pow(target, (k + 1).toDouble / conds)
+        val any  = rnd.nextDouble() < complexity.anySource
+        if g == 1 && k == 0 && refFirst then
+          val deepest    = referable.map(_._3).filter(_ < complexity.refDepth).max
+          val (r, s, rd) = referable.filter(_._3 == deepest).minBy((_, s, _) => distance(s, goal))
+          out += ref(name, g, 1, r)
+          share = s
+          depth = rd + 1
+          k += 1
+        else
+          val events =
+            if any && anySource.nonEmpty then
+              anySource
+            else
+              sourced
+          val choices =
+            if k == 0 then
+              attrConds ++ events
+            else
+              attrConds ++ events ++ events.map(negated)
+          choices
+            .filterNot(c => families.contains(c.family) || k == 0 && firsts.contains(c.key))
+            .minByOption(c => distance(share * c.share, goal)) match
+            case Some(c) =>
+              if k == 0 then
+                firsts += c.key
+              out += c.rows(name, g, k + 1)
+              families += c.family
+              share *= c.share
+              k += 1
+            case None =>
+              k = conds
+        end if
+      end while
+      miss *= 1 - share
+    end for
+    (out.toSeq, 1 - miss, depth)
+
+  end wideAudience
+
+  /**
+    * The audiences of a rule-change stream ([[CdpRuleStream]]), curated from `candidates` under
+    * `complexity` the way generated audiences are under a non-`simple` complexity
+    */
+  class StreamCurator(candidates: Seq[CdpAudienceCandidate], complexity: CdpSegmentComplexity):
+    private val pool = pools(candidates)
+
+    /**
+      * A new audience `name` targeting `targetShare` of profiles, starting with a reference to one
+      * of `referable` (name, estimated share, longest chain) when `refFirst`: its rules, estimated
+      * share, and longest chain of references
+      */
+    def add(
+        name: String,
+        targetShare: Double,
+        rnd: scala.util.Random,
+        refFirst: Boolean,
+        referable: Seq[(String, Double, Int)]
+    ): (Seq[CdpAudienceRule], Double, Int) = wideAudience(
+      name,
+      targetShare,
+      rnd,
+      refFirst && referable.exists(_._3 < complexity.refDepth),
+      referable,
+      pool,
+      complexity
+    )
+
+    /**
+      * One edit of an audience's `rules`, as an agent tuning its size makes: an event count's
+      * `min_count` up or down, an attribute condition's value, a condition added to a group below
+      * the complexity's limit, or a condition removed from a group that keeps a positive one.
+      * References are never added or removed. Returns `rules` when no edit applies
+      */
+    def edit(rules: Seq[CdpAudienceRule], rnd: scala.util.Random): Seq[CdpAudienceRule] =
+      val name                               = rules.head.audience
+      def family(r: CdpAudienceRule): String =
+        r.kind match
+          case "attribute" =>
+            s"a:${r.attribute}"
+          case "events" =>
+            s"e:${r.eventSource}/${r.eventType}/${r.windowSec}"
+          case _ =>
+            s"r:${r.ref}"
+      def replace(r: CdpAudienceRule, by: CdpAudienceRule): Seq[CdpAudienceRule] = rules.map(x =>
+        if x == r then
+          by
+        else
+          x
+      )
+      val groups                  = rules.groupBy(_.grp).toSeq.sortBy(_._1)
+      def conds(g: Int): Seq[Int] = rules.filter(_.grp == g).map(_.cond).distinct
+      val counts                  = rules
+        .filter(_.kind == "events")
+        .map { r => () =>
+          val n =
+            if r.minCount <= 1 || rnd.nextBoolean() then
+              r.minCount + 1
+            else
+              r.minCount - 1
+          replace(r, r.withMinCount(n))
+        }
+      val values = rules
+        .filter(_.kind == "attribute")
+        .flatMap { r =>
+          val others = pool
+            .attrConds
+            .filter(c => c.family == family(r) && c.key != s"a:${r.attribute}=${r.value}")
+          Option.when(others.nonEmpty) { () =>
+            val c = others(rnd.nextInt(others.size))
+            replace(r, c.rows(name, r.grp, r.cond).withNegate(r.negate))
+          }
+        }
+      val adds = groups
+        .filter((g, _) => conds(g).size < complexity.conditions)
+        .flatMap { (g, rs) =>
+          val used    = rs.map(family).toSet
+          val choices = (pool.attrConds ++ pool.sourced).filterNot(c => used.contains(c.family))
+          Option.when(choices.nonEmpty) { () =>
+            val c       = choices(rnd.nextInt(choices.size))
+            val negated = c.key.startsWith("e:") && rnd.nextDouble() < 0.3
+            rules :+ c.rows(name, g, conds(g).max + 1).withNegate(negated)
+          }
+        }
+      val removes = rules
+        .filter(r =>
+          r.kind != "audience" && conds(r.grp).size > 1 &&
+            rules.exists(o => o.grp == r.grp && o.cond != r.cond && !o.negate)
+        )
+        .map(r => () => rules.filterNot(x => x.grp == r.grp && x.cond == r.cond))
+      val ops = counts ++ values ++ adds ++ removes
+      if ops.isEmpty then
+        rules
+      else
+        ops(rnd.nextInt(ops.size))()
+
+    end edit
+
+  end StreamCurator
 
 end CdpAudienceRules

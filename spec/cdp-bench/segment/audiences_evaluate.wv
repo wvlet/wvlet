@@ -1,8 +1,23 @@
 -- Match every condition but references for the profiles of audience_scope, into audience_matches;
--- cdp_audiences_level then evaluates the audiences level by level
-flow cdp_audiences_evaluate(cutoff: long) = {
+-- cdp_audiences_level then evaluates the audiences level by level. A backfill matches only the
+-- rules of the epoch's rebuilt audiences (audience_rebuilt), for every profile
+flow cdp_audiences_evaluate(cutoff: long, backfill: boolean) = {
   stage rules = from cdp.main.audience_rules
+    | where not backfill
+    concat {
+      from cdp.main.audience_rules as r
+      | join cdp.main.audience_rebuilt as b on r.audience = b.audience
+      | where backfill
+      | select r.audience, r.grp, r.cond, r.kind, r.negate, r.attribute, r.value, r.event_source,
+          r.event_type, r.window_sec, r.min_count, r.ref, r.key_type, r.after_attribute
+    }
   stage scope = from cdp.main.audience_scope
+    | where not backfill
+    concat {
+      from cdp.main.profiles
+      | where backfill
+      | select profile_id
+    }
   stage scoped_profiles = from cdp.main.profiles as p
     | join scope as s on p.profile_id = s.profile_id
     | select p.profile_id, p.lifecycle_stage, p.country, p.email_opt_in, p.push_opt_in,

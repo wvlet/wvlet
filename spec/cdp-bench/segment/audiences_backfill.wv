@@ -1,0 +1,57 @@
+-- L1's backfill of the audiences a rule change rebuilds (audience_rebuilt: the epoch's added and
+-- edited audiences and those referencing them). After the scoped evaluation, the driver runs
+-- cdp_audiences_backfill_stash, cdp_audiences_evaluate with backfill = true, the seed, the levels,
+-- and cdp_audiences_backfill_finish, so cdp_audiences_incremental sees the scoped members of the
+-- other audiences and the rebuilt audiences' members over every profile in audience_evaluated.
+
+-- Keep the scoped evaluation aside: the backfill's evaluation replaces audience_evaluated
+flow cdp_audiences_backfill_stash = {
+  stage publish = from cdp.main.audience_evaluated save to cdp.main.audience_scoped_evaluated
+}
+
+-- Before the backfill's levels: every audience that isn't rebuilt is resolved, and the ones a
+-- rebuilt audience references get their members of this epoch (the prior members outside the
+-- scope and the scope's evaluated ones), so the levels evaluate only the rebuilt audiences
+flow cdp_audiences_backfill_seed(epoch: int) = {
+  stage rebuilt = from cdp.main.audience_rebuilt as b
+    | where b.epoch = epoch
+    | select b.audience
+  stage referenced = from cdp.main.audience_rules as r
+    | join rebuilt as b on r.audience = b.audience
+    | left join rebuilt as x on r.ref = x.audience
+    | where r.kind = 'audience' and x.audience is null
+    | select distinct r.ref as audience
+  stage scope = from cdp.main.audience_scope
+  stage kept = from cdp.main.audience_members as p
+    | join referenced as a on p.audience = a.audience
+    | left join scope as s on p.profile_id = s.profile_id
+    | where s.profile_id is null
+    | select p.audience, p.profile_id
+  stage scoped = from cdp.main.audience_scoped_evaluated as m
+    | join referenced as a on m.audience = a.audience
+    | select m.audience, m.profile_id
+  stage members = merge kept, scoped
+  stage settled = from cdp_audience_names as n
+    | left join rebuilt as b on n.audience = b.audience
+    | where b.audience is null
+    | select n.audience, -1 as level
+  stage publish_members = from members save to cdp.main.audience_evaluated
+  stage publish_resolved = from settled save to cdp.main.audience_resolved
+}
+
+-- After the backfill's levels: the scoped members of the audiences that weren't rebuilt and the
+-- rebuilt audiences' members over every profile
+flow cdp_audiences_backfill_finish(epoch: int) = {
+  stage rebuilt = from cdp.main.audience_rebuilt as b
+    | where b.epoch = epoch
+    | select b.audience
+  stage scoped = from cdp.main.audience_scoped_evaluated as m
+    | left join rebuilt as b on m.audience = b.audience
+    | where b.audience is null
+    | select m.audience, m.profile_id
+  stage backfilled = from cdp.main.audience_evaluated as m
+    | join rebuilt as b on m.audience = b.audience
+    | select m.audience, m.profile_id
+  stage members = merge scoped, backfilled
+  stage publish = from members save to cdp.main.audience_evaluated
+}

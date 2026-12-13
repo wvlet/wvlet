@@ -43,6 +43,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import scala.collection.mutable.ListBuffer
 import scala.jdk.CollectionConverters.*
+import scala.util.hashing.MurmurHash3
 
 /**
   * One epoch of the clock: arrivals in (prevCutoff, cutoff] are sealed as epoch `epoch`. Times are
@@ -70,7 +71,9 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * the time-window semantics of `B`'s segment queries (see [[CdpSegmentQueries]]).
   * `segmentComplexity` bounds the groups and conditions of curated audiences (see
   * [[CdpSegmentComplexity]]). `segmentProbe` runs each of `B`'s segment count queries alone after
-  * every epoch, outside the measured steps. Every value is recorded with the run's metrics.
+  * every epoch, outside the measured steps. `ruleChurn` adds, edits, and retires audiences during
+  * the run ([[CdpRuleStream]]), unless `ruleStream` gives the changes to replay. Every value is
+  * recorded with the run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -97,7 +100,9 @@ case class CdpRun(
     fixpointPasses: Int = CdpRun.defaultFixpointPasses,
     segmentWindow: String = "cutoff",
     segmentComplexity: CdpSegmentComplexity = CdpSegmentComplexity.simple,
-    segmentProbe: Boolean = false
+    segmentProbe: Boolean = false,
+    ruleChurn: CdpRuleChurn = CdpRuleChurn.none,
+    ruleStream: Option[Seq[CdpRuleChange]] = None
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -120,6 +125,9 @@ case class CdpRun(
   def withSegmentWindow(m: String): CdpRun                   = copy(segmentWindow = m)
   def withSegmentComplexity(c: CdpSegmentComplexity): CdpRun = copy(segmentComplexity = c)
   def withSegmentProbe(probe: Boolean): CdpRun               = copy(segmentProbe = probe)
+  def withRuleChurn(c: CdpRuleChurn): CdpRun                 = copy(ruleChurn = c)
+  def withRuleStream(changes: Seq[CdpRuleChange]): CdpRun    = copy(ruleStream = Some(changes))
+  def noRuleStream(): CdpRun                                 = copy(ruleStream = None)
   def withKeyPriority(keys: Seq[String]): CdpRun             =
     // Extraction joins every identifier to its key's priority, so a missing key type would drop
     // its identifiers from the graph
@@ -279,6 +287,9 @@ end CdpFlowCall
   * @param statsLoop
   *   insert statistics count each segment's query in turn with the same-period dedupe
   *   ([[CdpInsertStatistics]]) in place of one pass over the members (`cdp_insert_statistics`)
+  * @param backfill
+  *   the flows that evaluate the audiences a rule change rebuilds over every profile, run in an
+  *   epoch that rebuilds any; strategies that evaluate every profile need none
   */
 case class CdpStrategy(
     name: String,
@@ -295,11 +306,20 @@ case class CdpStrategy(
     journeyTick: Boolean = false,
     journeyScoped: Boolean = false,
     converges: Boolean = true,
-    statsLoop: Boolean = false
+    statsLoop: Boolean = false,
+    backfill: Seq[CdpFlowCall] = Nil
 ):
-  /** The flows of every epoch's prep, in order: the shared erasure, then the applications */
-  def prepFlows: Seq[CdpFlowCall] =
-    CdpStrategy.erasure +: (events ++ identity ++ profiles ++ attributes ++ window ++ audiences)
+  /**
+    * The flows of every epoch's prep, in order: the shared erasure, then the applications. With
+    * `rebuild`, the [[backfill]] flows run before the last audiences flow
+    */
+  def prepFlows(rebuild: Boolean = false): Seq[CdpFlowCall] =
+    val audienceFlows =
+      if rebuild && backfill.nonEmpty then
+        audiences.init ++ backfill :+ audiences.last
+      else
+        audiences
+    CdpStrategy.erasure +: (events ++ identity ++ profiles ++ attributes ++ window ++ audienceFlows)
 
 object CdpStrategy:
   private def call(name: String, params: String*): CdpFlowCall = CdpFlowCall(name, params)
@@ -315,7 +335,11 @@ object CdpStrategy:
 
   /** Records the epoch's erasures; every strategy runs it first */
   val erasure: CdpFlowCall = call("cdp_erasure", "prev_cutoff", "cutoff")
-  private val evaluate     = call("cdp_audiences_evaluate", "cutoff")
+  private val evaluate     = CdpFlowCall(
+    "cdp_audiences_evaluate",
+    Seq("cutoff", "backfill"),
+    args = Map("backfill" -> false)
+  )
 
   /**
     * Audience levels 0 to `segment_ref_depth`, each evaluating the audiences whose references the
@@ -334,6 +358,19 @@ object CdpStrategy:
     audit = Some(
       "from cdp.main.audience_levels\n  order by level desc\n  limit 1\n  where pending > 0\n  test _.size should be 0"
     )
+  )
+
+  /**
+    * `L1`'s backfill of the audiences a rule change rebuilds: keep the scoped evaluation aside,
+    * evaluate the rebuilt audiences over every profile level by level, from the members of this
+    * epoch of the audiences they reference, then merge both for `cdp_audiences_incremental`
+    */
+  private val backfill = Seq(
+    call("cdp_audiences_backfill_stash"),
+    evaluate.copy(args = Map("backfill" -> true)),
+    call("cdp_audiences_backfill_seed", "epoch"),
+    levels,
+    call("cdp_audiences_backfill_finish", "epoch")
   )
 
   /**
@@ -472,7 +509,8 @@ object CdpStrategy:
       levels,
       call("cdp_audiences_incremental", "epoch")
     ),
-    lazyStats = false
+    lazyStats = false,
+    backfill = backfill
   )
 
   /** L1 with a maintained cart window: carts upsert, expired keys are retracted */
@@ -598,6 +636,27 @@ case class CdpFlowMetric(
 )
 
 case class CdpStageMetric(name: String, state: String, ms: Option[Long], rows: Option[Long])
+
+/**
+  * One epoch's rule changes in one strategy: the net adds, edits, and retires, the audiences added
+  * and retired inside the epoch (never built), the live stream audiences after it, the audiences
+  * rebuilt over every profile, the `rules` step's time, `L1`'s backfill flows' time (0 in other
+  * strategies), and the epoch's prep and statistics times, in milliseconds
+  */
+case class CdpRuleChurnRow(
+    strategy: String,
+    epoch: Int,
+    adds: Int,
+    edits: Int,
+    retires: Int,
+    unbuilt: Int,
+    live: Int,
+    rebuilt: Int,
+    rulesMs: Long,
+    backfillMs: Long,
+    prepMs: Long,
+    statisticsMs: Long
+)
 
 /**
   * The size of an arm after an epoch: arrivals sealed in the epoch, events accepted (the delta),
@@ -1013,6 +1072,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         )
     CdpSegmentQueries.validateMode(run.segmentWindow)
     run.segmentComplexity.validate()
+    run.ruleChurn.validate()
     val clockFile = Paths.get(s"${dbPath}-clock.csv").toAbsolutePath
     Files.writeString(
       clockFile,
@@ -1057,16 +1117,49 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  ${CdpAudienceRules.saveStatement(audienceRules).replace("\n", "\n  ")}
         |  ${CdpComputedAttributes.saveStatement(run.computedAttributes).replace("\n", "\n  ")}
         |  ${CdpJourneyDefs.saveStatement(run.journeys).replace("\n", "\n  ")}
+        |  from [[0, '', '']] as t(epoch, audience, change)
+        |  where false
+        |  save to cdp.main.audience_rule_changes
+        |  from [[0, '']] as t(epoch, audience)
+        |  where false
+        |  save to cdp.main.audience_rebuilt
         |  ${calls(CdpFlowCall("cdp_init") +: strategy.initFlows, initEpoch)}
         |}""".stripMargin)
+    lazy val candidates = audienceCandidates()
     if curate then
       audienceRules = CdpAudienceRules.curated(
         run.audiences,
         run.windowSec,
-        audienceCandidates(),
+        candidates,
         run.segmentComplexity
       )
       execute(CdpAudienceRules.saveStatement(audienceRules))
+    ruleStream = run
+      .ruleStream
+      .getOrElse(
+        CdpRuleStream.generate(
+          run.ruleChurn,
+          run.segmentComplexity,
+          if run.ruleChurn.isNone then
+            Nil
+          else
+            candidates
+          ,
+          audienceRules,
+          initEpoch.cutoff,
+          run.clock.lastOption.fold(initEpoch.cutoff)(_.cutoff),
+          MurmurHash3.stringHash(run.fixtureId),
+          CdpComputedAttributes.names(run.computedAttributes).toSet
+        )
+      )
+    // Changes before the first build are part of the initial rules: no job, no change recorded
+    val firstCutoff = run.clock.headOption.fold(initEpoch.cutoff)(_.cutoff)
+    val early       = ruleStream.filter(_.timeSec <= firstCutoff)
+    if early.nonEmpty then
+      audienceRules = CdpRuleStream.applyChanges(audienceRules, early).rules
+      validateRules(audienceRules)
+      execute(CdpAudienceRules.saveStatement(audienceRules))
+    initialRules = audienceRules
     recordMaintenance(
       0,
       "init",
@@ -1076,8 +1169,149 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
 
   end init
 
-  /** The rules of the run's audiences, set by [[init]] */
+  /** The rules of the run's audiences, set by [[init]] and changed by [[applyRuleChanges]] */
   var audienceRules: Seq[CdpAudienceRule] = Nil
+
+  /** The run's rule-change stream, set by [[init]] */
+  var ruleStream: Seq[CdpRuleChange] = Nil
+
+  /** The rule changes each epoch applied, net, by epoch */
+  val ruleEpochs: collection.mutable.LinkedHashMap[Int, CdpRuleEpoch] =
+    collection.mutable.LinkedHashMap.empty
+
+  /**
+    * The epochs' rule changes and their costs, one row per epoch after the first (see
+    * [[CdpRuleChurnRow]])
+    */
+  def ruleChurnRows: Seq[CdpRuleChurnRow] =
+    def ms(e: Int, name: String): Long =
+      metrics
+        .filter(m => m.epoch == e && m.step == name)
+        .map(m => (m.compileMs + m.executeMs).toLong)
+        .sum
+    run
+      .clock
+      .drop(1)
+      .filter(e => metrics.exists(m => m.epoch == e.epoch && m.step == "prep"))
+      .map { e =>
+        val r        = ruleEpochs.get(e.epoch)
+        val flows    = flowMetrics.filter(f => f.epoch == e.epoch && f.step == "prep").map(_.flow)
+        val from     = flows.indexOf("cdp_audiences_backfill_stash")
+        val to       = flows.indexOf("cdp_audiences_backfill_finish")
+        val backfill =
+          if from >= 0 && to >= from then
+            flowMetrics
+              .filter(f => f.epoch == e.epoch && f.step == "prep")
+              .slice(from, to + 1)
+              .map(_.runMs.max(0L))
+              .sum
+          else
+            0L
+        def count(c: String): Int = r.fold(0)(_.changes.count(_._2 == c))
+        val live = ruleEpochs.filter(_._1 <= e.epoch).lastOption.fold(initialRules)(_._2.rules)
+        CdpRuleChurnRow(
+          strategy.name,
+          e.epoch,
+          count("add"),
+          count("edit"),
+          count("retire"),
+          r.fold(0)(_.unbuilt.size),
+          CdpAudienceRules.names(live).count(_.startsWith(CdpRuleStream.prefix)),
+          r.fold(0)(_.rebuilt.size),
+          ms(e.epoch, "rules"),
+          backfill,
+          ms(e.epoch, "prep"),
+          ms(e.epoch, "statistics")
+        )
+      }
+
+  end ruleChurnRows
+
+  /** The rules after [[init]], before the first epoch's changes */
+  var initialRules: Seq[CdpAudienceRule] = Nil
+
+  /** The audiences each build's statistics counted, by epoch */
+  private val builtAudiences = collection.mutable.Map.empty[Int, Seq[String]]
+
+  private def validateRules(rules: Seq[CdpAudienceRule]): Unit = CdpAudienceRules.validate(
+    rules,
+    CdpComputedAttributes.names(run.computedAttributes).toSet,
+    run.segmentComplexity.refDepth
+  )
+
+  /**
+    * Before epoch `e`'s prep, apply the stream's changes in (prevCutoff, cutoff] in a `rules` step:
+    * save the rules, append the net changes to `audience_rule_changes`, save the audiences `L1`
+    * rebuilds to `audience_rebuilt`, and run the rule-change statistics job of each edited audience
+    * for the last build's run. Its time counts toward the epoch on the replay clock. Returns the
+    * epoch's net changes; an epoch without changes runs no step
+    */
+  def applyRuleChanges(e: CdpEpoch): CdpRuleEpoch =
+    // Changes up to the first cutoff are part of the initial rules (see [[init]])
+    val first = run.clock.head.cutoff
+    val rows  = ruleStream.filter(c =>
+      c.timeSec > e.prevCutoff && c.timeSec <= e.cutoff && c.timeSec > first
+    )
+    if rows.isEmpty then
+      return CdpRuleEpoch(audienceRules, Nil, Nil, Nil)
+    // A replayed or retried epoch doesn't apply its changes again; prep refuses the replay
+    ruleEpochs.get(e.epoch) match
+      case Some(done) =>
+        return done
+      case None =>
+    val applied = CdpRuleStream.applyChanges(audienceRules, rows)
+    validateRules(applied.rules)
+    if applied.changes.isEmpty then
+      ruleEpochs(e.epoch) = applied
+      return applied
+    val cutoff = run
+      .clock
+      .find(_.epoch == lastJourneyEpoch)
+      .map(_.cutoff)
+      .getOrElse(initEpoch.cutoff)
+    val jobs = applied
+      .edited
+      .filter(_ => lastJourneyEpoch > 0)
+      .map { a =>
+        val at = rows.filter(_.audience == a).map(_.timeSec).max
+        CdpInsertStatistics.ruleChangeStatement(
+          a,
+          applied.rules,
+          lastJourneyEpoch,
+          cutoff,
+          at,
+          run.segmentWindow,
+          append = strategy.statsLoop
+        )
+      }
+    val changes = applied
+      .changes
+      .map((a, c) => s"[${e.epoch}, '${a}', '${c}']")
+      .mkString(
+        s"from [",
+        ", ",
+        "] as t(epoch, audience, change)\nappend to cdp.main.audience_rule_changes"
+      )
+    val rebuilt =
+      Option.when(applied.rebuilt.nonEmpty)(
+        applied
+          .rebuilt
+          .map(a => s"[${e.epoch}, '${a}']")
+          .mkString(s"from [", ", ", "] as t(epoch, audience)\nsave to cdp.main.audience_rebuilt")
+      )
+    audienceRules = applied.rules
+    step(e.epoch, "rules")(
+      (Seq(CdpAudienceRules.saveStatement(applied.rules), changes) ++ rebuilt ++ jobs).mkString(
+        "transaction {\n",
+        "\n",
+        "\n}"
+      )
+    )
+    lastCommitSec = math.max(e.cutoff.toDouble, lastCommitSec) + metrics.last.durationSec
+    ruleEpochs(e.epoch) = applied
+    applied
+
+  end applyRuleChanges
 
   /** Candidate conditions for generated audiences, counted over the snapshot at the origin */
   def audienceCandidates(): Seq[CdpAudienceCandidate] = rows(
@@ -1112,12 +1346,13 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     * changes. A replayed epoch is refused by the batch-progress check, so its writes are discarded
     */
   def prep(e: CdpEpoch, extraAudit: String = ""): Long =
+    val rebuild = applyRuleChanges(e).rebuilt.nonEmpty
     step(e.epoch, "prep")(s"""transaction {
         |  from cdp.main.batch_progress
         |  where epoch = ${e.epoch} and phase = 'prepared'
         |  test _.size should be 0
         |
-        |  ${calls(strategy.prepFlows, e)}
+        |  ${calls(strategy.prepFlows(rebuild), e)}
         |  ${flowSucceeds(progress(e, "prepared"))}
         |
         |  from cdp.main.events
@@ -1283,6 +1518,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     * version
     */
   def statistics(e: CdpEpoch): Unit =
+    builtAudiences(e.epoch) = CdpAudienceRules.names(audienceRules)
     val insert =
       if strategy.statsLoop then
         val counted = rows(CdpInsertStatistics.countedQuery(e.cutoff)).map(_.head.toString).toSet
@@ -1379,11 +1615,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   def changeRules(rules: Seq[CdpAudienceRule], at: Long): Unit =
     if lastJourneyEpoch == 0 then
       throw StatusCode.UNEXPECTED_STATE.newException("a rule change needs a build before it")
-    CdpAudienceRules.validate(
-      rules,
-      CdpComputedAttributes.names(run.computedAttributes).toSet,
-      run.segmentComplexity.refDepth
-    )
+    validateRules(rules)
     val changed = CdpAudienceRules
       .names(rules)
       .filter(a => rules.filter(_.audience == a) != audienceRules.filter(_.audience == a))
@@ -1411,15 +1643,16 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   end changeRules
 
   /**
-    * The statistics audit after the builds so far: each run's segments whose number of statistics
-    * isn't one, as (epoch, segment, rows)
+    * The statistics audit after the builds so far: each run's segments, those live in its build,
+    * whose number of statistics isn't one, as (epoch, segment, rows)
     */
   def auditStatistics(): Seq[(Int, String, Long)] =
     if lastJourneyEpoch == 0 then
       Nil
     else
-      rows(CdpInsertStatistics.auditQuery(lastJourneyEpoch, CdpAudienceRules.names(audienceRules)))
-        .map(r => (r(0).toString.toInt, r(1).toString, r(2).toString.toLong))
+      rows(CdpInsertStatistics.auditQuery(builtAudiences.toSeq.sortBy(_._1))).map(r =>
+        (r(0).toString.toInt, r(1).toString, r(2).toString.toLong)
+      )
 
   // The journey flows of epoch `e`: the definition-driven tick, or the hand-written journeys
   private def journeyCalls(e: CdpEpoch): String =
@@ -1941,8 +2174,9 @@ object CdpBenchArm:
     * flow stage's time and rows in `flows.tsv`, the arms' sizes per epoch in `state.tsv`, freshness
     * per strategy, epoch, and stage in `freshness.tsv` and pooled over the run in
     * `freshness_summary.tsv`, per-table maintenance in `maintenance.tsv`, and the shape of each of
-    * `audienceRules`' audiences in `segment_shapes.tsv`, and `B`'s compile cost per epoch and
-    * segment in `segment_cost.tsv`
+    * `audienceRules`' audiences in `segment_shapes.tsv`, `B`'s compile cost per epoch and segment
+    * in `segment_cost.tsv`, and with a rule-change stream, the stream in `rule_stream.tsv` and each
+    * epoch's changes and their costs in `rule_churn.tsv`
     */
   def writeMetrics(
       runId: String,
@@ -1955,7 +2189,9 @@ object CdpBenchArm:
       freshness: Seq[CdpFreshness] = Nil,
       maintenance: Seq[CdpMaintenance] = Nil,
       audienceRules: Seq[CdpAudienceRule] = Nil,
-      segmentCosts: Seq[CdpSegmentCost] = Nil
+      segmentCosts: Seq[CdpSegmentCost] = Nil,
+      ruleChurn: Seq[CdpRuleChurnRow] = Nil,
+      ruleStream: Seq[CdpRuleChange] = Nil
   ): Path =
     def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
@@ -1981,20 +2217,27 @@ object CdpBenchArm:
         "target_lag_sec" -> run.targetLagSec,
         "audiences"      ->
           run.audienceRules.map(CdpAudienceRules.names(_).size).getOrElse(run.audiences),
-        "merge_policy"       -> run.mergePolicy,
-        "activity_cap"       -> run.activityCap,
-        "segment_window"     -> run.segmentWindow,
-        "segment_complexity" -> run.segmentComplexity.name,
-        "segment_conditions" -> run.segmentComplexity.conditions,
-        "segment_groups"     -> run.segmentComplexity.groups,
-        "segment_any_source" -> run.segmentComplexity.anySource,
-        "segment_ref_depth"  -> run.segmentComplexity.refDepth,
-        "segment_probe"      -> run.segmentProbe,
-        "retention_versions" -> run.retentionVersions.fold("default")(_.toString),
-        "reference"          -> CdpStrategy.reference.name,
-        "strategies"         -> strategies.map(_.name).mkString(","),
-        "journeys"           -> run.journeys.map(_.journey).mkString(","),
-        "sim_cadences"       -> run.simCadences.mkString(",")
+        "merge_policy"          -> run.mergePolicy,
+        "activity_cap"          -> run.activityCap,
+        "segment_window"        -> run.segmentWindow,
+        "segment_complexity"    -> run.segmentComplexity.name,
+        "segment_conditions"    -> run.segmentComplexity.conditions,
+        "segment_groups"        -> run.segmentComplexity.groups,
+        "segment_any_source"    -> run.segmentComplexity.anySource,
+        "segment_ref_depth"     -> run.segmentComplexity.refDepth,
+        "segment_probe"         -> run.segmentProbe,
+        "rule_churn"            -> run.ruleStream.fold(run.ruleChurn.name)(_ => "replay"),
+        "rule_adds_per_day"     -> run.ruleChurn.addsPerDay,
+        "rule_short_share"      -> run.ruleChurn.shortShare,
+        "rule_short_median_sec" -> run.ruleChurn.shortMedianSec,
+        "rule_long_median_sec"  -> run.ruleChurn.longMedianSec,
+        "rule_edits_per_day"    -> run.ruleChurn.editsPerDay,
+        "rule_max_live"         -> run.ruleChurn.maxLive,
+        "retention_versions"    -> run.retentionVersions.fold("default")(_.toString),
+        "reference"             -> CdpStrategy.reference.name,
+        "strategies"            -> strategies.map(_.name).mkString(","),
+        "journeys"              -> run.journeys.map(_.journey).mkString(","),
+        "sim_cadences"          -> run.simCadences.mkString(",")
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>
@@ -2036,6 +2279,32 @@ object CdpBenchArm:
             s"${x.audience}\t${x.groups}\t${x.conditions}\t${x.references}\t${x.anySource}\t${x
                 .queryChars}"
           )
+      )
+    if ruleStream.nonEmpty then
+      CdpRuleStream.write(p.resolveSibling("rule_stream.tsv"), ruleStream)
+    if ruleChurn.nonEmpty then
+      write(
+        "rule_churn.tsv",
+        Seq(
+          "strategy\tepoch\tadds\tedits\tretires\tunbuilt\tlive\trebuilt",
+          "rules_ms\tbackfill_ms\tprep_ms\tstatistics_ms"
+        ).mkString("\t"),
+        ruleChurn.map(r =>
+          Seq(
+            r.strategy,
+            r.epoch,
+            r.adds,
+            r.edits,
+            r.retires,
+            r.unbuilt,
+            r.live,
+            r.rebuilt,
+            r.rulesMs,
+            r.backfillMs,
+            r.prepMs,
+            r.statisticsMs
+          ).mkString("\t")
+        )
       )
     if segmentCosts.nonEmpty then
       write(
@@ -2164,8 +2433,10 @@ object CdpBenchArm:
     arms.flatMap(_.stateMetrics),
     arms.flatMap(_.freshness),
     arms.flatMap(_.maintenance),
-    arms.headOption.map(_.audienceRules).getOrElse(Nil),
-    arms.flatMap(_.segmentCosts)
+    arms.headOption.map(_.initialRules).getOrElse(Nil),
+    arms.flatMap(_.segmentCosts),
+    arms.flatMap(_.ruleChurnRows).filter(_ => arms.exists(_.ruleStream.nonEmpty)),
+    arms.headOption.map(_.ruleStream).getOrElse(Nil)
   )
 
   private def mb(bytes: Long): String = f"${bytes / 1048576.0}%.1f"

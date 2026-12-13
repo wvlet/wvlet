@@ -1,0 +1,10 @@
+time_sec	audience	change	grp	cond	kind	negate	attribute	value	event_source	event_type	window_sec	min_count	ref	key_type	after_attribute
+1772444400	a0001	add	1	1	attribute	false	country	JP			0	0			
+1772446200	a0001	edit	1	1	attribute	false	country	DE			0	0			
+1772446500	a0003	add	1	1	audience	false					0	0	a0001		
+1772446500	a0003	add	1	2	attribute	false	email_opt_in	true			0	0			
+1772447700	a0002	add	1	1	attribute	false	lifecycle_stage	active			0	0			
+1772448600	a0002	retire													
+1772449800	a0001	edit	1	1	attribute	false	country	US			0	0			
+1772451600	a0003	retire													
+1772451900	a0001	retire													
