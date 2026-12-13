@@ -19,6 +19,7 @@ import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.runtime.Stats
 import wvlet.uni.test.UniTest
 
 /** [[LocalCluster]]: which stages stay in this process, and runs that lose a worker */
@@ -197,6 +198,58 @@ class LocalClusterTest extends UniTest:
       cluster.stats.queryRetries.get() shouldBe 1L
     finally
       cluster.close()
+  }
+
+  test("should lease held probes and their builds first, the largest probe's first") {
+    // Each join's probe (partsupp, then lineitem) waits for a Bloom filter of its part build
+    val sql =
+      """select a.n, b.n from
+        |(select count(*) as n from partsupp join part on ps_partkey = p_partkey
+        |  where p_name like 'forest%') a
+        |cross join
+        |(select count(*) as n from lineitem join part on l_partkey = p_partkey
+        |  where p_name like 'forest%') b""".stripMargin
+    def run(o: OptimizerOptions): (Seq[String], Seq[Int], ClusterPlan) =
+      val e       = engine(o.withDisabled(Optimization.DistributedAdaptiveBroadcast))
+      val cluster = LocalCluster(
+        e,
+        ClusterOptions().withWorkers(1).withSlots(1).withBroadcastRows(0).withBroadcastBytes(0)
+      )
+      try
+        val started = java.util.concurrent.ConcurrentLinkedQueue[Int]()
+        cluster.setOnTaskStart((stage, _, _, _) => started.add(stage))
+        withSql(sql) { q =>
+          val r = e
+            .withAccelerator(ClusterAccelerator(cluster))
+            .execute(GenSQL.expand(q, summon[Context]))
+            .toExternalRows()
+            .map(_.mkString("|"))
+          (
+            r,
+            started.toArray.toSeq.map(_.asInstanceOf[Int]).distinct,
+            cluster.prepare(e.runtimePlan(GenSQL.expand(q, summon[Context])))
+          )
+        }
+      finally
+        cluster.close()
+    val (expected, _, _) = run(
+      OptimizerOptions().withDisabled(Optimization.DistributedBloomJoinFilters)
+    )
+    val (got, order, plan) = run(OptimizerOptions())
+    got shouldBe expected
+    val held = JoinFilters
+      .candidates(plan.stages, Double.MaxValue)
+      .map(_.head)
+      .filter(JoinFilters.worthWaiting(plan.stages, _, JoinFilters.LargeBloomProbeRatio))
+      .sortBy(f => -Stats.rows(plan.stages.stages(f.probe).plan))
+    debug(plan.explain)
+    // Without distributed_build_first_leases, lineitem's build is deferred behind the partsupp probe
+    held.size shouldBe 2
+    val builds = held.map(f => order.indexOf(f.build))
+    builds shouldBe builds.sorted
+    val probes = held.map(f => order.indexOf(f.probe))
+    probes shouldBe probes.sorted
+    builds.head < probes.head shouldBe true
   }
 
 end LocalClusterTest

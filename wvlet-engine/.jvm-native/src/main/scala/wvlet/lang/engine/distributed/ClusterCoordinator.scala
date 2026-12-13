@@ -20,6 +20,7 @@ import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.lang.engine.runtime.Stats
 import wvlet.lang.engine.vector.*
 import wvlet.uni.log.LogSupport
 
@@ -436,6 +437,10 @@ class ClusterCoordinator(
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedStageOrderLeases)
 
+  private val buildFirstLeases =
+    stageOrderLeases &&
+      engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedBuildFirstLeases)
+
   private val bloomMaxWords =
     if engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedLargeJoinBlooms)
     then
@@ -660,22 +665,48 @@ class ClusterCoordinator(
   /**
     * The queued task to lease next: the first, or with `distributed_stage_order_leases` the first
     * of the lowest stage of the first query's run, as producers are numbered before their
-    * consumers. A lost worker's task queued again goes first either way
+    * consumers. With `distributed_build_first_leases`, the run's probes held for a join filter and
+    * their builds go before its other stages, those of the largest probe first, once no stage they
+    * read has a queued task. A lost worker's task queued again goes first either way
     */
   private def next(pick: Pending => Boolean): Int =
     val first = queue.indexWhere(pick)
     if !stageOrderLeases || first < 0 || queue(first).retry then
       first
     else
-      val run  = queue(first).run
-      var best = first
-      var i    = first + 1
+      val run    = queue(first).run
+      val ranks  = mutable.Map.empty[Int, Double]
+      val queued =
+        if buildFirstLeases then
+          queue.iterator.filter(_.run eq run).map(_.stage).toSet
+        else
+          Set.empty[Int]
+      def rank(stage: Int): Double =
+        if buildFirstLeases then
+          ranks.getOrElseUpdate(
+            stage,
+            if run.stages.stages(stage).inputs.exists(i => queued(i.stage)) then
+              0.0
+            else
+              run.leaseRank(stage)
+          )
+        else
+          0.0
+      var best     = first
+      var bestRank = rank(queue(first).stage)
+      var i        = first + 1
       while i < queue.size do
         val p = queue(i)
-        if (p.run eq run) && p.stage < queue(best).stage && pick(p) then
-          best = i
+        if (p.run eq run) && pick(p) then
+          val r = rank(p.stage)
+          if r > bestRank || r == bestRank && p.stage < queue(best).stage then
+            best = i
+            bestRank = r
         i += 1
       best
+    end if
+
+  end next
 
   def locate(task: ProducerTask, avoid: Int, waitMillis: Long): ProducerLocation = lock
     .synchronized {
@@ -879,7 +910,10 @@ class ClusterCoordinator(
     private val queued           = mutable.Set.empty[Int]
     // Probe stages waiting for their build's keys, and the builds' key columns
     private val pendingFilters = mutable.LinkedHashMap.empty[Int, IndexedSeq[StageJoinFilter]]
-    private val keyColumns     = mutable.Map.empty[Int, IndexedSeq[Int]]
+
+    // The estimated rows of each probe stage held for a join filter, as planned
+    private val filteredProbeRows = mutable.Map.empty[Int, Double]
+    private val keyColumns        = mutable.Map.empty[Int, IndexedSeq[Int]]
     // The words of the Bloom filter each build stage's tasks report its keys in
     private val bloomWords = mutable.Map.empty[Int, Int]
 
@@ -951,6 +985,7 @@ class ClusterCoordinator(
           .foreach { fs =>
             val f = fs.head
             pendingFilters(f.probe) = fs
+            filteredProbeRows(f.probe) = Stats.rows(stages.stages(f.probe).plan)
             keyColumns(f.build) =
               (keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)).distinct
             if bloomJoinFilters then
@@ -980,9 +1015,28 @@ class ClusterCoordinator(
     // the probe is, so that the probe doesn't wait for slots it would have had without its filter
     private def deferred(stage: Int): Boolean =
       bloomJoinFilters &&
+        !(buildFirstLeases && heldProbeRows(stage) > 0) &&
         pendingFilters.exists { (probe, fs) =>
           probe < stage && fs.head.build != stage && stages.stages(fs.head.build).inputs.isEmpty
         }
+
+    // The estimated rows of the largest probe stage held for build stage `stage`'s join filter, or
+    // 0 when no probe waits for it
+    private def heldProbeRows(stage: Int): Double =
+      pendingFilters
+        .valuesIterator
+        .filter(_.head.build == stage)
+        .map(fs => filteredProbeRows(fs.head.probe))
+        .foldLeft(0.0)(math.max)
+
+    /**
+      * How early `distributed_build_first_leases` leases `stage`: the estimated rows of the probe
+      * it is, or is the build of, when that probe was held for a join filter; 0 for other stages
+      */
+    def leaseRank(stage: Int): Double = math.max(
+      heldProbeRows(stage),
+      filteredProbeRows.getOrElse(stage, 0.0)
+    )
 
     // The probe and join stages of the pending broadcast candidates. Computed from the current
     // plan, as an earlier switch may have merged a candidate's join stage into another

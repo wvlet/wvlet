@@ -1910,6 +1910,14 @@ enum Optimization(val name: String):
     */
   case DistributedSharedSubplans extends Optimization("distributed_shared_subplans")
 
+  /**
+    * With `distributed_stage_order_leases`, a distributed query's coordinator leases probe stages
+    * held for a join filter and their builds before its other stages, those of the largest probe
+    * first, and never defers the builds, so that the largest probe starts as soon as its filter is
+    * known (TPC-H q20's part build waited behind partsupp, holding the lineitem scan)
+    */
+  case DistributedBuildFirstLeases extends Optimization("distributed_build_first_leases")
+
 end Optimization
 
 object Optimization:

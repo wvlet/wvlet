@@ -278,7 +278,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_stage_order_leases",
         "distributed_worker_shared_blooms",
         "distributed_scalar_subquery_joins",
-        "distributed_shared_subplans"
+        "distributed_shared_subplans",
+        "distributed_build_first_leases"
       )
   }
 
