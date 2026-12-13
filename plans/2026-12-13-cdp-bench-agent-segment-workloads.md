@@ -25,7 +25,7 @@ Lane: Standard (new benchmark semantics and an `L1` change). Three PRs after thi
 
 A run input that the driver generates at init and saves as `rule_stream.tsv` in the run folder: one row per change, `(time_sec, audience, change, rules)`, where `change` is `add`, `edit`, or `retire`, and `rules` is the audience's new rule rows (empty for `retire`). `--rule-stream <file>` replays a saved stream instead of generating one.
 
-- Times are times on the run's clock, not epoch numbers, so the interval sweep replays the same changes at every interval. The first change comes after the first build (`changeRules` needs one).
+- Times are times on the run's clock, not epoch numbers, so the interval sweep replays the same changes at every interval. Rows at or before the first epoch's cutoff (which depends on the interval) fold into the run's initial rules at init: they run no rule-change job and record no change, so a stream replays at any interval.
 - The stream is seeded by the run's seed and its own stream name, and generated from the snapshot's candidate counts, the same input as curation. It doesn't read any arm's state, so every strategy applies the same stream. Agents are modelled open-loop: probe answers don't feed back into the stream (see Assumptions).
 - Generated audiences are named `a0001`, `a0002`, …, never reused. A re-added segment is a new name. The base audiences and the curated `g…` audiences of the run's rule set are never edited or retired: the journeys and the oracle depend on the base ones, and the curated ones are the run's steady load.
 - Adds: a Poisson process at `rule_adds_per_day`. Each new audience is curated like a `g…` audience, at the run's segment-complexity preset: a share target drawn log-uniform over about 0.1%–30%, then groups and conditions filled greedily toward it from the attribute and event candidates. Under a preset with references, a new audience may reference live audiences, within `segment_ref_depth` and without cycles.
@@ -48,8 +48,8 @@ A run input that the driver generates at init and saves as `rule_stream.tsv` in 
 
 At the start of epoch `b`, before its prep, a `rules` step applies the stream rows with `prev_cutoff < time_sec <= cutoff`, in time order, in one transaction:
 
-- It saves the resulting rules to `audience_rules`, runs the existing rule-change statistics job for each audience whose rules differ from those of the last build, and appends the epoch's net changes to `audience_rule_changes(epoch, audience, change)`. Changes inside one epoch collapse: an add and a retire of the same audience leave nothing (the audience is counted as `unbuilt` in the report), several edits leave one `edit`, and an add followed by edits leaves one `add`.
-- The step has its own row in `metrics.tsv` and counts toward the epoch on the replay clock, like the `statistics` step.
+- It saves the resulting rules to `audience_rules`, runs the existing rule-change statistics job for each edited audience (not for added or retired ones, see Statistics below), and appends the epoch's net changes to `audience_rule_changes(epoch, audience, change)`. Changes inside one epoch collapse: an add and a retire of the same audience leave nothing (the audience is counted as `unbuilt` in the report), several edits leave one `edit`, and an add followed by edits leaves one `add`.
+- The step is recorded under epoch `b` as step `rules`, with its own row in `metrics.tsv`, and counts toward epoch `b` on the replay clock, like the `statistics` step. It shares the save and the statistics job with `changeRules`, which records its step under the last build's epoch as `rule_change` and stays as it is for the existing test.
 - Every strategy runs the same step, so `audience_rules` and `audience_rule_changes` are equal across arms and compared with `L0` like the other outputs.
 
 What each strategy does in the next prep:
@@ -58,10 +58,11 @@ What each strategy does in the next prep:
 - `B`: nothing new. It compiles the current rules every run.
 - `L1` (and every strategy that uses its audience flows):
   - The rebuilt audiences are the epoch's added and edited audiences, closed over references: an audience that references a rebuilt one, directly or through a chain, is rebuilt too.
-  - A new flow, `cdp_audiences_backfill`, evaluates the rebuilt audiences over every profile at the epoch's cutoff: the same match and level stages as `cdp_audiences_evaluate`, with the scope replaced by all profiles and the rules filtered to the rebuilt audiences. This is `L1`'s setup cost for a segment, recorded as its own flow in `flows.tsv`.
-  - `cdp_audiences_incremental` then takes the rebuilt audiences' members from the backfill and diffs them against all their prior members, takes the other audiences as today (the scope's evaluated members, the rest kept), and for a retired audience records every prior member as exited and keeps none.
+  - The scoped evaluation runs first, as today, but over the rules without the rebuilt audiences (a rebuilt audience is never evaluated twice).
+  - Then a new flow, `cdp_audiences_backfill`, evaluates the rebuilt audiences over every profile at the epoch's cutoff with the same match and level stages, into its own tables (`audience_backfill_matches`, `audience_backfilled`), so it never overwrites the scoped `audience_evaluated` or `audience_resolved`. A rebuilt audience that references an audience that isn't rebuilt reads that audience's membership of this epoch: its prior members outside the scope merged with the scope's evaluated ones, which seed the backfill's first level as resolved. This is `L1`'s setup cost for a segment, recorded as its own flow in `flows.tsv`.
+  - `cdp_audiences_incremental` then partitions by audience. Rebuilt audiences: members from the backfill, diffed against all their prior members. Retired audiences: no members kept, every prior member exited. Every other audience: as today (the scope's evaluated members, the rest kept, the diff over the scope). The scoped `evaluated`, `prior_scoped`, and `kept` stages exclude the rebuilt and retired audiences, so no member gets two change rows and the audit of at most one change per audience and profile holds.
   - Its scope's window edges already read the current rules, so an edited window is covered from the next epoch on.
-  - Statistics need no change: `cdp_audience_names` reads the current rules, so a retired audience gets no statistics row from its retirement on, and a new one gets one from its first build.
+  - Statistics: `cdp_audience_names` reads the current rules, so a retired audience gets no statistics row from its retirement on, and a new one gets one from its first build. The rule-change job runs only for edits: for an add it would write a row for the last build's run, before the audience existed. `auditStatistics` checks each audience over the runs it was live (from `audience_rule_changes`) instead of every run with the current names, so an added audience isn't reported missing for earlier runs and a retired one is still audited for the runs it was live.
 - An epoch with no rule changes runs exactly the flows it runs today, so runs without churn keep their plans and times.
 
 Correctness:
@@ -132,6 +133,7 @@ Each PR updates `spec/cdp-bench/README.md` (run parameters, audience rules, poli
 Open questions, recorded instead of blocking:
 
 - Membership changes for rule changes follow `L0`'s plain diff: a new audience's members all enter in its first build, an edit records who moved, and a retired audience's members all exit. A downstream consumer that must not react to a new segment's initial population would need a `cause` column; not added.
+- Adding a segment between builds runs no statistics job; its first statistic comes from its first build. Production may count a new segment at once; that count would belong to no build of this benchmark.
 - Agents are open-loop: probes are timed and checked but never change the stream.
 - Only generated stream audiences change; base and curated audiences are fixed for the run.
 - The preset rates and lifetimes are guesses until production or agent traces are available; `rule_stream.tsv` records the realized stream, so runs stay comparable when the presets change.
