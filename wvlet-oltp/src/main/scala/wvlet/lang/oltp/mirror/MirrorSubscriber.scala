@@ -30,6 +30,7 @@ import wvlet.lang.oltp.TxnRecord
 import wvlet.uni.log.LogSupport
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Mirrors tables of an OLTP store into an L-Store database in batches
@@ -125,7 +126,6 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
             store.pin(pinName, v)
             attempt = 0
             done = v >= to
-            compactIfDue()
           case None =>
             attempt += 1
             if attempt > config.maxRetries then
@@ -137,6 +137,9 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                 )
       end if
     end while
+    // Once per call, so a catch-up of several cuts compacts once
+    if result.isDefined then
+      compactIfDue()
     result
 
   end cutAt
@@ -291,7 +294,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                   try
                     Some(warehouse.rewriteFiles(t.name, RewriteOptions().withDeleteCoverage(0.0)))
                   catch
-                    case e: WvletLangException =>
+                    case NonFatal(e) =>
                       warn(s"The compaction of mirrored table ${t.name} failed: ${e.getMessage}")
                       None
                 }

@@ -1029,7 +1029,7 @@ class LogWarehouse(
             .foreach { group =>
               merged += group.size
               rewritten ++= group.map(_._1)
-              dated ++= stageRewrite(tx, t, view, id, row, schema, group, cols)
+              dated ++= stageRewrite(tx, t, view, id, row, schema, group, deletes, cols)
             }
           val retired = FileRewrite.appliedDeletes(
             live,
@@ -1046,10 +1046,10 @@ class LogWarehouse(
   end rewriteFiles
 
   /**
-    * Stages the compaction of `group`, read at `view` with its delete files: `AddFiles` of the rows
-    * they leave plus `RewriteFiles`, dated from the newest of the group's dates and the seqs of the
-    * delete files that apply to it (`Mirror.compactSince`), or a `RewriteFiles` alone when they
-    * hide every row. Returns the merged file's date
+    * Stages the compaction of `group`, read at `view` with its delete files `deletes`: `AddFiles`
+    * of the rows they leave plus `RewriteFiles`, dated from the newest of the group's dates and the
+    * seqs of the delete files that apply to it (`Mirror.compactSince`), or a `RewriteFiles` alone
+    * when they hide every row. Returns the merged file's date
     */
   private def stageRewrite(
       tx: StagedChanges,
@@ -1059,6 +1059,7 @@ class LogWarehouse(
       row: TableRow,
       schema: Schema,
       group: Seq[(FileId, PartitionRow)],
+      deletes: Seq[(FileId, PartitionRow)],
       sortBy: Seq[Int]
   ): Option[Long] =
     val source = tableAt(view, id, row, only = Some(group))
@@ -1066,11 +1067,7 @@ class LogWarehouse(
     val all   = Batch.concat(schema, source.scan(ScanSpec()).filter(_.size > 0).toSeq)
     val added = tx.operations.size
     val since =
-      view
-        .deleteFiles(id)
-        .filter((d, _) => group.exists((f, p) => p.sinceOf(f) < d.seq))
-        .map(_._1.seq)
-        .maxOption
+      deletes.filter((d, _) => group.exists((f, p) => p.sinceOf(f) < d.seq)).map(_._1.seq).maxOption
     val files = writeFile(tx, t, schema, Seq(all), FileRewrite.ordered(all, sortBy))
     if files.isEmpty then
       tx.stage(Seq(RewriteFiles(t, group.map(_._1), -1)))
@@ -1119,7 +1116,7 @@ class LogWarehouse(
         // Staging checks the operations against the latest version, which may have moved past base
         try
           if group.nonEmpty then
-            stageRewrite(tx, t, at, id, row, schema, group, Nil)
+            stageRewrite(tx, t, at, id, row, schema, group, at.deleteFiles(id), Nil)
           if retire.nonEmpty then
             tx.stage(Seq(RewriteFiles(t, retire, -1)))
         catch
