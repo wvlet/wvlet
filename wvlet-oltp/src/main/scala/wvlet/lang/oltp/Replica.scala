@@ -96,6 +96,8 @@ class Replica private[oltp] (store: OltpStore)
         catch
           case e: Throwable =>
             error("The replica stopped following the store", e)
+            store.unsubscribe(listener)
+            queue.clear()
             failure = Some(e)
             running = false
             progress.synchronized(progress.notifyAll())
@@ -115,8 +117,11 @@ class Replica private[oltp] (store: OltpStore)
         progress.wait(TimeUnit.NANOSECONDS.toMillis(remaining).max(1))
         remaining = deadline - System.nanoTime()
     }
-    failure.foreach(e => throw StatusCode.INTERNAL_ERROR.newException("The replica failed", e))
-    applied >= version
+    if applied >= version then
+      true
+    else
+      failure.foreach(e => throw StatusCode.INTERNAL_ERROR.newException("The replica failed", e))
+      false
 
   /** Starts a transaction reading the replica's latest version */
   def begin(iso: Isolation = config.isolation): Transaction = Transaction(

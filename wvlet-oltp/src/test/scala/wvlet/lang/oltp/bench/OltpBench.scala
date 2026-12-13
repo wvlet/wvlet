@@ -113,8 +113,8 @@ object OltpBench extends LogSupport:
       val o     = options
       val lines =
         Seq(
-          s"target=${o.target} workload=${o.workload} iso=${o.isolation} clients=${o
-              .clients} seconds=${o.seconds}",
+          s"target=${o.target} workload=${o.workload} iso=${o.isolation} replica=${o
+              .replica} clients=${o.clients} seconds=${o.seconds}",
           f"commits=${commits} commits/s=${commitsPerSecond}%.0f retries=${retries}"
         ) ++
           (kinds ++ replicaLag).map(k =>
