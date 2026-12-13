@@ -14,9 +14,9 @@
 ## Design
 
 - Lane: Express. A bug fix with a clear diagnosis and no always-gate area.
-- A relative glob resolves against the base folder when its fixed folder part (the segments before the first `*` or `?`) exists there. Otherwise it stays as written, so a glob relative to the current folder still works when `-w` isn't given.
+- A relative glob resolves against the base folder when its fixed folder part (the segments before the first `*`, `[`, or `{`, the glob characters the engine already recognizes for remote files) exists there. Otherwise it stays as written, so a glob relative to the current folder still works when `-w` isn't given.
 - When the folder exists in both places, the working folder wins, as in the compiler. Plain files and folders keep today's order.
-- A local glob that matches no Parquet file fails with `FILE_NOT_FOUND` naming the path as written.
+- A local glob that matches no Parquet file fails with `FILE_NOT_FOUND` naming the path it looked for.
 - Tests: an engine test with a base folder that isn't the current folder, reading a glob, plus the no-match error.
 
 ## Alternatives and Why Not?

@@ -249,7 +249,7 @@ object RemoteFiles:
     else
       RemoteAccess.check(path)
 
-  private[catalog] def isGlob(path: String): Boolean = path.exists(c =>
+  private[engine] def isGlob(path: String): Boolean = path.exists(c =>
     c == '*' || c == '{' || c == '['
   )
 
