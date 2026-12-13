@@ -94,7 +94,7 @@ class PlainSql(table: (String, String) => String):
                 )
                 .mkString(", ")}"
         having
-          .filterNot(h => KnownDifferences.printsHavingAsFilter(keys, h))
+          .filterNot(h => KnownDifferences.printsHavingAsFilter(h))
           .foreach { h =>
             // HAVING repeats the expressions behind the output names
             val ks = keys.toMap
@@ -106,7 +106,7 @@ class PlainSql(table: (String, String) => String):
           }
       case _ =>
     q.body match
-      case Body.Aggregate(keys, _, Some(h)) if KnownDifferences.printsHavingAsFilter(keys, h) =>
+      case Body.Aggregate(_, _, Some(h)) if KnownDifferences.printsHavingAsFilter(h) =>
         val grouped = query(q.copy(body = q.body.withoutHaving, order = Nil, limit = None))
         (s"select * from (${grouped}) as h where ${expr(h)}" +: sorted(q)).mkString(" ")
       case _ =>

@@ -487,7 +487,13 @@ trait PlannerSubqueries:
       plan: Relation => P,
       filtered: Filter => P
   ): (P, String) =
-    val outerSchema                = b.op(outer).schema
+    val outerSchema = b.op(outer).schema
+    if isGroupedBody(sub) then
+      // Its value is per group, and a HAVING condition isn't a WHERE: a decorrelation would
+      // aggregate the groups instead of their rows
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException("Unsupported correlated scalar subquery with GROUP BY or HAVING")
     val (inner, correlated, items) = planCorrelated(sub, plan, filtered)
     val innerSchema                = b.op(inner).schema
     val (pairs, rest)              = correlationKeys(correlated, innerSchema, outerSchema)
@@ -644,14 +650,7 @@ trait PlannerSubqueries:
       outer: Schema,
       inner: Schema
   ): Boolean =
-    val grouped =
-      stripWrappers(sub) match
-        case p: Project =>
-          isGrouped(p.child)
-        case d: Distinct =>
-          isGrouped(d.child.child)
-        case _ =>
-          false
+    val grouped = isGroupedBody(sub)
     // `unnest(array_agg(c))` returns no rows over no rows
     val aggregates = items.exists(its =>
       its.exists(Binder.containsAggregate) && its.forall(i => unnestArg(i).isEmpty)
@@ -673,6 +672,16 @@ trait PlannerSubqueries:
       true
 
   end alwaysExists
+
+  /** Whether the select of a subquery reads a GROUP BY (or a HAVING, which is one without keys) */
+  private def isGroupedBody(sub: Relation): Boolean =
+    stripWrappers(sub) match
+      case p: Project =>
+        isGrouped(p.child)
+      case d: Distinct =>
+        isGrouped(d.child.child)
+      case _ =>
+        false
 
   private def isGrouped(r: Relation): Boolean =
     stripWrappers(r) match

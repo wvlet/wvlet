@@ -371,20 +371,11 @@ GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	16	rows d
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	25	the engine accepts what must fail	17f5d42b0aa4	1
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	30	the engine accepts what must fail	2b16154f9425	1
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	5	rows differ	b2570e8aeffb	1
-GROUP BY: a column beside aggregates is accepted	aggregate/having/having_without_groupby.test	23	the engine accepts what must fail	17a799ac3e82	1
-GROUP BY: a column beside aggregates is accepted	aggregate/having/test_scalar_having.test	45	the engine accepts what must fail	83e927039f36	1
-GROUP BY: a column beside aggregates is accepted	binder/test_having_alias.test	75	the engine accepts what must fail	f9e2fb3c0d76	1
-GROUP BY: a column beside aggregates is accepted	binder/test_having_alias.test	81	the engine accepts what must fail	7729247e649d	1
 GROUP BY: a column beside aggregates is accepted	error/aggregate_order_by.test	8	the engine accepts what must fail	341a2b6e260b	1
 GROUP BY: a column beside aggregates is accepted	error/mix_aggregate_and_non_aggregate.test	8	the engine accepts what must fail	300d7e3b8eb4	1
 GROUP BY: a column beside aggregates is accepted	subquery/scalar/test_grouped_correlated_subquery.test	68	the engine accepts what must fail	6980b4dcd9be	1
 GROUPING and GROUPING SETS over expressions	sql_export/result_modifiers.test	126	rows differ	380adc1fba51	1
 GROUPING and GROUPING SETS over expressions	sql_export/result_modifiers.test	143	rows differ	4eb227e2842a	1
-HAVING without GROUP BY, and HAVING over an alias	aggregate/having/having_without_groupby.test	4	rows differ	67ebcd725cb9	1
-HAVING without GROUP BY, and HAVING over an alias	binder/test_having_alias.test	48	rows differ	b01a0f4ef1a4	1
-HAVING without GROUP BY, and HAVING over an alias	binder/test_having_alias.test	57	rows differ	ebc3d4c8adf1	1
-HAVING without GROUP BY, and HAVING over an alias	join/full_outer/test_zero_column_materialized_join.test	73	rows differ	60a0b62ef9ff	2
-HAVING without GROUP BY, and HAVING over an alias	sql_export/zero_column_relations.test	124	rows differ	8f3c09e25dfd	4
 IN over a correlated subquery gives other rows	subquery/any_all/test_correlated_mark_row_identity.test	106	rows differ	4ea73c98b0d2	1
 IN over a correlated subquery gives other rows	subquery/any_all/test_correlated_mark_row_identity.test	40	rows differ	e87fb1bb04fa	8
 IN over a correlated subquery gives other rows	subquery/any_all/test_correlated_mark_row_identity.test	45	rows differ	1103e713b063	8

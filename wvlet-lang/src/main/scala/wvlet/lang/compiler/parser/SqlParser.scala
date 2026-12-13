@@ -1955,8 +1955,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     t.token match
       case SqlToken.HAVING =>
         consume(SqlToken.HAVING)
-        val cond = booleanExpression()
-        Filter(input, cond, spanFrom(t))
+        val cond    = booleanExpression()
+        val grouped =
+          input match
+            case g: GroupBy =>
+              g
+            case other =>
+              // HAVING without GROUP BY filters the single group of all rows
+              GroupBy(other, Nil, spanFrom(t))
+        Filter(grouped, cond, spanFrom(t))
       case _ =>
         input
 
