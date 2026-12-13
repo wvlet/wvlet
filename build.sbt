@@ -109,6 +109,7 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
   lstore.jvm,
   oltp.jvm,
   oltpMirror.jvm,
+  oltpPg.jvm,
   httpServer,
   server,
   lang.jvm,
@@ -145,6 +146,7 @@ lazy val nativeProjects: Seq[ProjectReference] = Seq(
   lstore.native,
   oltp.native,
   oltpMirror.native,
+  oltpPg.native,
   client.native,
   lang.native,
   engine.native,
@@ -266,6 +268,19 @@ lazy val oltpMirror = crossProject(JVMPlatform, NativePlatform)
   .jvmSettings(Test / fork := true)
   .nativeSettings(uniNativeCurlLinking)
   .dependsOn(oltp % "compile->compile;test->test", engine)
+
+// The PostgreSQL wire front end of the OLTP engine (plans/2026-12-13-oltp-m7-pgwire.md). Separate
+// from wvlet-oltp, which must not depend on wvlet-lang; it uses only wvlet-lang's SqlParser
+lazy val oltpPg = crossProject(JVMPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("wvlet-oltp-pg"))
+  .settings(buildSettings, skipPublish, jvmNativeSharedSources, name := "wvlet-oltp-pg")
+  .jvmSettings(
+    Test / fork                            := true,
+    libraryDependencies += "org.postgresql" % "postgresql" % "42.7.15" % Test
+  )
+  .nativeSettings(uniNativeCurlLinking)
+  .dependsOn(oltp, lang)
 
 /**
   * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js

@@ -1397,6 +1397,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.DEALLOCATE =>
         deallocateStatement()
       case SqlToken.UPDATE =>
+        consume(SqlToken.UPDATE)
         val target = qualifiedName()
         consume(SqlToken.SET)
 
@@ -4542,6 +4543,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     // Special handling for timestamp types that may have "with time zone" or "without time zone"
     if name.name.toLowerCase == "timestamp" then
       parseTimestampType()
+    else if name.name.equalsIgnoreCase("double") && isWord(scanner.lookAhead(), "precision") then
+      consume(scanner.lookAhead().token)
+      DataType.parseSqlType("double", Nil)
     else
       scanner.lookAhead().token match
         case SqlToken.L_PAREN if integerTypeParams.contains(name.name.toLowerCase) =>
@@ -4564,6 +4568,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           DataType.parseSqlType(name.name, tpeParams)
         case _ =>
           DataType.parse(name.name)
+
+  end baseTypeName
 
   def parseTimestampType(): DataType =
     // Check for optional precision parameter like timestamp(3)
