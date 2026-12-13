@@ -162,6 +162,13 @@ object GpuExprs:
         // only over constants whose exact result fits (e.g. `1 + 10` in TPC-H q19)
         a.left.ptype.isIntegral && a.right.ptype.isIntegral && {
           a.op match
+            // INTEGER MIN // -1 fails on the CPU but wraps in cudf
+            case ArithOp.IntDiv if a.ptype == PType.Int32 =>
+              a.right match
+                case Const(v: Number, _) =>
+                  v.longValue() != -1 && nonZeroConst(a.right)
+                case _ =>
+                  false
             case ArithOp.Div =>
               true
             // `//` and `%` by zero fail on the CPU: offload them only by a nonzero constant

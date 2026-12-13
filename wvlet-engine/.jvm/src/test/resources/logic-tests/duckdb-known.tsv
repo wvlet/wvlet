@@ -1172,7 +1172,6 @@ integer arithmetic does not overflow	function/numeric/test_unary.test	54	the eng
 integer arithmetic does not overflow	function/numeric/test_unary.test	58	the engine accepts what must fail	b224e06678f9	1
 integer arithmetic does not overflow	function/numeric/test_unary.test	62	the engine accepts what must fail	2579a5d0e153	1
 integer arithmetic does not overflow	function/operator/test_division_overflow.test	14	the engine accepts what must fail	779b10743eb3	1
-integer arithmetic does not overflow	function/operator/test_division_overflow.test	23	the engine accepts what must fail	ccaaa7223617	1
 integer arithmetic does not overflow	function/operator/test_division_overflow.test	32	the engine accepts what must fail	15930bcef4b9	1
 integer arithmetic does not overflow	function/operator/test_division_overflow.test	5	the engine accepts what must fail	9da07d72e8bd	1
 integer arithmetic does not overflow	function/string/test_substring.test	259	the engine accepts what must fail	a21fc3d65baf	1
@@ -1187,17 +1186,11 @@ integer arithmetic does not overflow	overflow/double_float_overflow.test	38	rows
 integer arithmetic does not overflow	overflow/double_float_overflow.test	43	rows differ	152f84c06514	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	10	the engine accepts what must fail	c2ce368f12d6	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	104	the engine accepts what must fail	16b1308f7d40	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	113	the engine accepts what must fail	253ba83be9b5	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	121	the engine accepts what must fail	cdff4abc4007	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	148	the engine accepts what must fail	b7acebaed23f	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	168	the engine accepts what must fail	03e9aaf3e885	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	179	the engine accepts what must fail	22c3b2b11ffe	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	188	the engine accepts what must fail	ca22bef1bcd6	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	199	the engine accepts what must fail	fe0b05fbf44a	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	27	the engine accepts what must fail	87f449eb1e57	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	35	the engine accepts what must fail	e436b0e3b0f7	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	44	the engine accepts what must fail	bec62a545b58	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	52	the engine accepts what must fail	ed9bafb45b5b	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	96	the engine accepts what must fail	ad6dd88c4961	1
 integer arithmetic does not overflow	overflow/table_overflow.test	109	the engine accepts what must fail	ec5d7d5ee9d5	1
 integer arithmetic does not overflow	overflow/table_overflow.test	119	the engine accepts what must fail	58b409a8c691	1
@@ -1278,7 +1271,6 @@ lists: printing, contains, position, concat and order	function/list/lambdas/lamb
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	d8a809148546	1
 lists: printing, contains, position, concat and order	types/list/list_concat_null.test	58	rows differ	20c0adc6518c	1
 lists: printing, contains, position, concat and order	types/list/list_concat_null.test	63	rows differ	9cee2bdb3933	1
-lists: printing, contains, position, concat and order	types/map/map_const_and_col_combination.test	62	rows differ	87398a7bd950	1
 lists: printing, contains, position, concat and order	types/nested/array/array_invalid.test	29	the engine accepts what must fail	37596a841aeb	1
 lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	99	the engine accepts what must fail	fa1f346dd3d2	1
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	177	rows differ	22d407a58f78	1
