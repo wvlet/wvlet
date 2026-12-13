@@ -56,6 +56,23 @@ class IndexedTableTest extends UniTest:
     store.close()
   }
 
+  test("should write rows of a table without indexes blindly") {
+    val plain = IndexedTable(Bytes("t/plain/"), Nil)
+    val store = OltpStore.inMemory()
+    val t1    = store.begin()
+    val t2    = store.begin()
+    plain.upsert(t2, Bytes("k"), Bytes("from t2"))
+    t2.commit()
+    // t1 read nothing, so t2's commit of the same row doesn't conflict with it
+    plain.upsert(t1, Bytes("k"), Bytes("from t1"))
+    plain.delete(t1, Bytes("other"))
+    t1.commit()
+    val t3 = store.begin()
+    plain.get(t3, Bytes("k")).map(_.utf8) shouldBe Some("from t1")
+    t3.rollback()
+    store.close()
+  }
+
   test("should refuse overlapping prefixes") {
     intercept[IllegalArgumentException] {
       IndexedTable(Bytes("t/"), Seq(SecondaryIndex(Bytes("t/x"), identity)))

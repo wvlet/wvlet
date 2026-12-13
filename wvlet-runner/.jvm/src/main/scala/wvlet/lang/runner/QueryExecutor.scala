@@ -46,6 +46,10 @@ import wvlet.lang.runner.connector.SourceTableStaging
 import wvlet.lang.runner.connector.KeyAccess
 import wvlet.lang.runner.connector.KeyFilters
 import wvlet.lang.runner.connector.SharedKeyedTransaction
+import wvlet.lang.runner.connector.KeyedWrites
+import wvlet.lang.connector.KeyedTable
+import wvlet.lang.connector.KeyedTableStore
+import wvlet.lang.connector.KeyedTransaction
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.RemoteFragmentSource
 import wvlet.lang.runner.connector.RemoteEstimate
@@ -266,7 +270,10 @@ class QueryExecutor(
         store
           .table(table)
           .map { t =>
-            val txn    = keyedTxns.getOrElseUpdate(src, SharedKeyedTransaction(store))
+            val txn = keyedTxns.getOrElseUpdate(
+              src,
+              SharedKeyedTransaction(store, keyedWriteTxns.get(src))
+            )
             val access = filters
               .get((src, table))
               .filter(_ => scans((src, table)) == 1)
@@ -419,14 +426,21 @@ class QueryExecutor(
         case e: SQLException =>
           throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
 
-  override protected def executeTransaction(
-      block: TransactionBlock
-  )(body: () => Boolean)(using context: Context): Unit =
-    activeEngineSession match
-      case Some(session) =>
-        session.transaction(block.rollback)(body())
-      case None =>
-        super.executeTransaction(block)(body)
+  override protected def executeTransaction(block: TransactionBlock)(body: () => Boolean)(using
+      context: Context
+  ): Unit =
+    val saved = inTransactionBlock
+    inTransactionBlock = true
+    try
+      activeEngineSession match
+        case Some(session) =>
+          session.transaction(block.rollback)(body())
+        case None =>
+          super.executeTransaction(block)(body)
+    finally inTransactionBlock = saved
+
+  // True while a `transaction { … }` block runs its statements
+  private var inTransactionBlock = false
 
   override protected def executeFlow(flow: FlowDef)(using context: Context): QueryResult =
     scala
@@ -455,6 +469,13 @@ class QueryExecutor(
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${UrlRedaction.redact(save.pp)}")
     workEnv.trace(s"Executing save: ${UrlRedaction.redact(save.pp)}")
+    keyedTargetOf(save) match
+      case Some((connector, store, table)) =>
+        executeKeyedSave(save, connector, store, table)
+      case None =>
+        executeSaveOnActive(save)
+
+  private def executeSaveOnActive(save: Save)(using context: Context): QueryResult =
     (save, activeEngineSession) match
       case (_, Some(session)) =>
         session.save(save)
@@ -466,6 +487,112 @@ class QueryExecutor(
         val statements = GenSQL.generateSaveSQL(save, context)
         runStatements(statements)
         QueryResult.empty
+
+  // The transactions of keyed-table stores (by connector) that the running write statement reads
+  // and writes in: its scans of those stores are staged in them, so they read the version it
+  // commits at, and its own writes
+  private var keyedWriteTxns: Map[String, KeyedTransaction] = Map.empty
+
+  /** The connector, store, and table of a save whose target is a table of a keyed-table store */
+  private def keyedTargetOf(save: Save): Option[(String, KeyedTableStore, KeyedTable)] =
+    save.target match
+      case q: QualifiedName if q.nameParts.size == 2 || q.nameParts.size == 3 =>
+        val parts = q.nameParts
+        connectorConfig(parts.head)
+          .filterNot(c => isEngineConnector(c) || WvletEngineSession.isInProcess(c))
+          .flatMap(c => getConnector(c).keyedTables)
+          .map { store =>
+            val table = store
+              .table(parts.last)
+              .getOrElse(
+                throw StatusCode
+                  .TABLE_NOT_FOUND
+                  .newException(s"Table ${q.fullName} not found in connector ${parts.head}")
+              )
+            (parts.head, store, table)
+          }
+      case _ =>
+        None
+
+  /**
+    * `append`, `update`, or `delete` on a table of a keyed-table store (an OLTP connector), as one
+    * transaction of the store whichever engine is active. The engine computes the rows to write,
+    * reading the store in the same transaction; a conflict with a concurrent commit fails the
+    * statement with `COMMIT_CONFLICT`, and nothing is written
+    */
+  private def executeKeyedSave(
+      save: Save,
+      connector: String,
+      store: KeyedTableStore,
+      table: KeyedTable
+  )(using context: Context): QueryResult =
+    // A block would re-run on an L-Store conflict or roll back, but this write commits on its own
+    if inTransactionBlock then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"Writing ${connector}.${table.name}, a table of an OLTP connector, inside a " +
+            "transaction block is not supported yet: run the statement outside the block",
+          context.sourceLocationAt(save.span)
+        )
+    val txn   = store.begin()
+    val saved = keyedWriteTxns
+    keyedWriteTxns = saved + (connector -> txn)
+    try
+      val n =
+        save match
+          case a: AppendTo =>
+            val (names, rows) = engineRowsOf(a.child)
+            KeyedWrites.append(
+              txn,
+              table,
+              names,
+              rows,
+              a.columns.map(_.leafName),
+              a.keyColumns.map(_.leafName)
+            )
+          case u: UpdateColumns =>
+            val set = u
+              .assignments
+              .zipWithIndex
+              .map((a, i) => SingleColumn(NameExpr.fromString(s"__wv_set_${i}"), a.expr, a.span))
+            val (names, rows) = engineRowsOf(AddColumnsToRelation(u.child, set, u.span))
+            KeyedWrites.update(txn, table, names, rows, u.assignments.map(_.target.leafName))
+          case d: Delete =>
+            val (names, rows) = engineRowsOf(d.child)
+            KeyedWrites.delete(txn, table, names, rows)
+          case other =>
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"${other.nodeName} is not supported on ${connector}.${table.name}, a table of " +
+                  s"an OLTP connector: use append, append … on ${table
+                      .key
+                      .mkString(", ")}, update, or delete",
+                context.sourceLocationAt(other.span)
+              )
+      val version = txn.commit()
+      workEnv.info(s"Wrote ${n} rows to ${connector}.${table.name} at version ${version}")
+      QueryResult.empty
+    finally
+      keyedWriteTxns = saved
+      txn.rollback()
+    end try
+
+  end executeKeyedSave
+
+  /** The column names and all rows of `input`, computed on the in-process engine */
+  private def engineRowsOf(input: Relation)(using Context): (Seq[String], Seq[IndexedSeq[Any]]) =
+    withRegisteredParts(input, shipper = None) { (plan, _) =>
+      onSite(FederationSplit.engine) {
+        val (staged, tables) = stageSourceTables(plan)
+        try
+          val result = engineSession.head(staged.asInstanceOf[Relation], Int.MaxValue)
+          (result.schema.names, result.toExternalRows())
+        finally
+          tables.foreach(t => Try(engineSession.dropTemporary(t)))
+      }
+    }
 
   /**
     * `save to '<local file>'` on engines that can't write local files (e.g. Trino, Snowflake):

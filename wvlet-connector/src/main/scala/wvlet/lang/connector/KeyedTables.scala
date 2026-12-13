@@ -78,6 +78,9 @@ trait KeyedTransaction extends AutoCloseable:
   /** The rows within `bounds`, in key order */
   def scan(table: String, bounds: KeyBounds = KeyBounds.all): Iterator[Array[Any]]
 
+  /** The row with key `key`, given in key order, if any. Records a read of that key only */
+  def get(table: String, key: Seq[Any]): Option[Array[Any]]
+
   /** The rows whose indexed `column` equals `value` */
   def lookup(table: String, column: String, value: Any): Iterator[Array[Any]]
 

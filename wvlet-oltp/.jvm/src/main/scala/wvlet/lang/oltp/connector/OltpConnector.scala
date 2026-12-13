@@ -217,14 +217,25 @@ class OltpConnector(
       t.table.upsert(tx, t.keyOfRow(values), t.encodeRow(values))
     }
 
+    override def get(table: String, key: Seq[Any]): Option[Array[Any]] = OltpConnector.checked {
+      val t  = pgTable(table)
+      val pk = keyOf(t, key)
+      t.table.get(tx, pk).map(t.decodeRow(pk, _))
+    }
+
     override def delete(table: String, key: Seq[Any]): Unit = OltpConnector.checked {
       val t = pgTable(table)
+      t.table.delete(tx, keyOf(t, key))
+    }
+
+    private def keyOf(t: PgTable, key: Seq[Any]) =
       if key.size != t.keyTypes.size then
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException(s"${table} has ${t.keyTypes.size} key columns, but the key has ${key.size}")
-      t.table.delete(tx, t.encodeKey(t.keyTypes.zip(key).map((tpe, v) => tpe.coerce(v))))
-    }
+          .newException(
+            s"${t.name} has ${t.keyTypes.size} key columns, but the key has ${key.size}"
+          )
+      t.encodeKey(t.keyTypes.zip(key).map((tpe, v) => tpe.coerce(v)))
 
     override def commit(): Long = tx.commit()
 

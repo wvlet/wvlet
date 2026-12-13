@@ -75,7 +75,8 @@ end SecondaryIndex
   * Rows keyed by primary key under `prefix`, with secondary indexes written in the same write set
   * as each row change, as `formal/WvletFormal/Oltp/Index.lean` models: a change reads the row,
   * removes the old row's index entries, and writes the row and its new entries. A transaction thus
-  * reads only row keys, and the index holds an entry exactly for each row at every version.
+  * reads only row keys, and the index holds an entry exactly for each row at every version. A table
+  * without indexes writes blindly: its changes read nothing.
   */
 case class IndexedTable(prefix: Bytes, indexes: Seq[SecondaryIndex]):
   require(
@@ -102,9 +103,9 @@ case class IndexedTable(prefix: Bytes, indexes: Seq[SecondaryIndex]):
     unindex(t, pk)
     t.delete(rowKey(pk))
 
-  private def unindex(t: Transaction, pk: Bytes): Unit = get(t, pk).foreach { old =>
-    indexes.foreach(ix => t.delete(ix.entryKey(ix.extract(old), pk)))
-  }
+  private def unindex(t: Transaction, pk: Bytes): Unit =
+    if indexes.nonEmpty then
+      get(t, pk).foreach(old => indexes.foreach(ix => t.delete(ix.entryKey(ix.extract(old), pk))))
 
   /** Every row as (primary key, row), in key order */
   def rows(t: Transaction): IndexedSeq[(Bytes, Bytes)] = t

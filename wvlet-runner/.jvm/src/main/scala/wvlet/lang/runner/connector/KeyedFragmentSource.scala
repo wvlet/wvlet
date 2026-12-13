@@ -155,11 +155,12 @@ end KeyFilters
 
 /**
   * One transaction of a keyed-table store shared by the scans of one statement, so that they read
-  * the same version. The last scan to close it rolls it back: reads commit nothing
+  * the same version. The last scan to close it rolls it back: reads commit nothing. With `outer`,
+  * the scans read in that transaction (a write statement's), which its owner commits
   */
-class SharedKeyedTransaction(store: KeyedTableStore):
+class SharedKeyedTransaction(store: KeyedTableStore, outer: Option[KeyedTransaction] = None):
   private var users                         = 0
-  private var txn: Option[KeyedTransaction] = None
+  private var txn: Option[KeyedTransaction] = outer
 
   def acquire(): Unit = synchronized(users += 1)
 
@@ -175,7 +176,7 @@ class SharedKeyedTransaction(store: KeyedTableStore):
 
   def release(): Unit = synchronized {
     users -= 1
-    if users <= 0 then
+    if users <= 0 && outer.isEmpty then
       txn.foreach(_.rollback())
       txn = None
   }
