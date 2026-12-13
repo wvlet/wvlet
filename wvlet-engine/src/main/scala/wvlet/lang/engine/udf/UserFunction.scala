@@ -117,7 +117,8 @@ object UserFunction:
 
   /**
     * A scalar function over one row at a time. Arguments are engine values (Vec.get), NULL as
-    * `null`; the result is converted to the return type, and `null` is NULL
+    * `null`; the result is converted to the return type, and `null` is NULL. A date result may also
+    * be a java.time.LocalDate, and a timestamp a java.time.LocalDateTime (UTC)
     */
   def scalarRows(
       name: String,
@@ -195,6 +196,11 @@ object UserFunction:
 
   end tableRows
 
+  /**
+    * Start declaring a function for Java and other hosts with lambdas: see [[UserFunctionBuilder]]
+    */
+  def define(name: String): UserFunctionBuilder = UserFunctionBuilder(name)
+
   private def javaParams(names: Array[String], types: Array[String]): Seq[(String, String)] =
     if names.length != types.length then
       throw StatusCode
@@ -254,7 +260,19 @@ object UserFunction:
     */
   private def resultOf(name: String, v: Any, t: PType): Any =
     try
-      ValueOps.cast(v, PType.AnyT, t)
+      (t, v) match
+        case (PType.Date, d: Int) =>
+          d
+        case (PType.Date, d: java.time.LocalDate) =>
+          Math.toIntExact(d.toEpochDay)
+        case (PType.Timestamp, us: Long) =>
+          us
+        case (PType.Timestamp, d: java.time.LocalDateTime) =>
+          UserFunctionBuilder.micros(d)
+        case (PType.Timestamp, d: java.time.LocalDate) =>
+          UserFunctionBuilder.micros(d.atStartOfDay())
+        case _ =>
+          ValueOps.cast(v, PType.AnyT, t)
     catch
       case e: WvletLangException =>
         throw StatusCode

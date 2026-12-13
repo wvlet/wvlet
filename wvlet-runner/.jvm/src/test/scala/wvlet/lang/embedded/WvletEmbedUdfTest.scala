@@ -267,7 +267,51 @@ class WvletEmbedUdfTest extends UniTest:
   }
 
   test("should register a function from Java") {
-    WvletEmbedJavaUdfUsage.plusOne() shouldBe 3L
+    WvletEmbedJavaUdfUsage.plusOne() shouldBe 2L
+  }
+
+  test("should pass dates to Java lambdas as LocalDate") {
+    WvletEmbedJavaUdfUsage.nextDay() shouldBe "2027-01-01"
+  }
+
+  test("should convert timestamps for builder functions") {
+    withEngine { engine =>
+      engine.registerFunction(
+        UserFunction
+          .define("next_hour")
+          .param("t", "timestamp")
+          .scalar[java.time.LocalDateTime, java.time.LocalDateTime]("timestamp", t => t.plusHours(1))
+      )
+      val r = engine.query("select next_hour('2026-12-13 23:30:00'::timestamp) as t")
+      r.get(0, 0).toString shouldContain "2026-12-14"
+    }
+  }
+
+  test("should reject a lambda whose arity differs from the parameters") {
+    val e = intercept[WvletLangException] {
+      UserFunction
+        .define("f")
+        .params("a: long, b: long")
+        .scalar[java.lang.Long, java.lang.Long]("long", a => a)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "1 arguments for 2 parameters"
+  }
+
+  test("should fail with UDF_ERROR when a lambda takes another argument class") {
+    withEngine { engine =>
+      engine.registerFunction(
+        UserFunction
+          .define("wrong_class")
+          .param("x", "long")
+          .scalar[String, String]("string", s => s.toUpperCase)
+      )
+      val e = intercept[WvletLangException] {
+        engine.query("select wrong_class(1) as y")
+      }
+      e.statusCode shouldBe StatusCode.UDF_ERROR
+      e.getMessage shouldContain "wrong_class"
+    }
   }
 
 end WvletEmbedUdfTest

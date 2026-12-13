@@ -13,6 +13,8 @@
  */
 package wvlet.lang.embedded;
 
+import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import wvlet.lang.engine.udf.UserFunction;
 
@@ -21,29 +23,42 @@ public class WvletEmbedJavaUdfUsage {
   public static long plusOne() {
     try (WvletEmbed engine = WvletEmbed.open()) {
       engine.registerFunction(
-          UserFunction.scalarRows(
-              "plus_one",
-              new String[] {"x"},
-              new String[] {"long"},
-              "long",
-              true,
-              args -> args[0] == null ? null : (Long) args[0] + 1));
+          UserFunction.define("plus_one")
+              .param("x", "long")
+              .deterministic()
+              .scalar("long", (Long x) -> x == null ? null : x + 1));
       engine.registerFunction(
-          UserFunction.tableRows(
-              "repeat_text",
-              new String[] {"s", "n"},
-              new String[] {"string", "long"},
-              new String[] {"copy"},
-              new String[] {"string"},
-              false,
-              args -> List.of(new Object[] {args[0]}, new Object[] {args[0]})));
+          UserFunction.define("tokens")
+              .params("text: string")
+              .table(
+                  "token: string, pos: int",
+                  (String text) -> {
+                    List<Object[]> rows = new ArrayList<>();
+                    String[] tokens = text.split(" ");
+                    for (int i = 0; i < tokens.length; i++) {
+                      rows.add(new Object[] {tokens[i], i});
+                    }
+                    return rows;
+                  }));
       WvletEmbedResult result =
           engine.query(
-              "from [[2, 'a']] as t(x, s) apply repeat_text(s, x) select plus_one(x) as y");
+              "from [[1, 'a b']] as t(id, text) apply tokens(text) select plus_one(id), token");
       if (result.rowCount() != 2) {
         throw new IllegalStateException("expected 2 rows: " + result.rowCount());
       }
       return (Long) result.get(0, 0);
+    }
+  }
+
+  /** Dates cross as java.time.LocalDate, and two arguments as a two-argument lambda */
+  public static String nextDay() {
+    try (WvletEmbed engine = WvletEmbed.open()) {
+      engine.registerFunction(
+          UserFunction.define("add_days")
+              .params("d: date, n: int")
+              .scalar("date", (LocalDate d, Integer n) -> d.plusDays(n)));
+      WvletEmbedResult result = engine.query("select add_days('2026-12-31'::date, 1) as d");
+      return String.valueOf(result.get(0, 0));
     }
   }
 }

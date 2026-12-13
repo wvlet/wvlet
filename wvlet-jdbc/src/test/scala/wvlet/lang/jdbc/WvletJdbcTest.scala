@@ -436,4 +436,22 @@ class WvletJdbcTest extends UniTest:
     intercept[SQLException](withConnection("stream_results" -> "yes")(_ => ()))
   }
 
+  test("should call a function registered through the connection") {
+    WvletJdbcUdfUsage.shout() shouldBe "HELLO!"
+  }
+
+  test("should report invalid function registrations as SQLExceptions") {
+    withConnection() { conn =>
+      val w = conn.unwrap(classOf[WvletConnection])
+      intercept[SQLException] {
+        w.registerFunction(
+          wvlet.lang.engine.udf.UserFunction
+            .define("bad name")
+            .scalar[String]("string", () => "x")
+        )
+      }
+      w.functionNames.isEmpty shouldBe true
+    }
+  }
+
 end WvletJdbcTest
