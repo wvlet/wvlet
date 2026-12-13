@@ -234,6 +234,29 @@ object PType:
     * Comparisons keep [[common]], which compares the values exactly
     */
   def commonValue(a: PType, b: PType): PType =
+    (a, b) match
+      // DuckDB reads the boolean as 0 or 1 beside an integer, and rejects it beside a fraction
+      case (Bool, y) if y.isIntegral =>
+        y
+      case (x, Bool) if x.isIntegral =>
+        x
+      case _ =>
+        commonDecimalValue(a, b)
+
+  /**
+    * The type of a column of a set operation (UNION, INTERSECT, EXCEPT): [[commonValue]], except
+    * that a boolean beside any number is read as 0 or 1 of the number's type, as in DuckDB
+    */
+  def setOperationValue(a: PType, b: PType): PType =
+    (a, b) match
+      case (Bool, y) if y.isNumeric =>
+        y
+      case (x, Bool) if x.isNumeric =>
+        x
+      case _ =>
+        commonValue(a, b)
+
+  private def commonDecimalValue(a: PType, b: PType): PType =
     common(a, b) match
       case d: Decimal =>
         def digits(t: PType): (Int, Int) =

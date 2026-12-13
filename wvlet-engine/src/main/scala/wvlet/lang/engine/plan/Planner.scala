@@ -726,7 +726,7 @@ class Planner(
               else
                 PType.Null
             )
-            .reduce(PType.commonValue)
+            .reduce(PType.setOperationValue)
           Field(first(i).name, t)
         }
     )
