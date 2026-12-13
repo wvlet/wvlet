@@ -137,6 +137,8 @@ def arithValue (op : ArithOp) : Operand → Operand → Operand
 def arith (op : ArithOp) (l r : Operand) : Operand :=
   if l.isError || r.isError then ty error
   else if l.isDeferred || r.isDeferred then ty noType
+  -- A date or a timestamp takes an interval or days, never a string to concatenate
+  else if op = .add && (l.isInstant && r = ty string || l = ty string && r.isInstant) then ty error
   else (temporal op l r).getD (arithValue op l r)
 
 /-- `TyperRules.equalityType`: `=` and `!=` accept any operands. -/
@@ -187,7 +189,12 @@ theorem temporal_comm (op : ArithOp) (l r : Operand) (h : op ≠ .subtract) (h' 
 
 theorem arith_comm (op : ArithOp) (l r : Operand) (h : op ≠ .subtract) (h' : op ≠ .divide) :
     arith op l r = arith op r l := by
-  simp [arith, Bool.or_comm, arithValue_comm, temporal_comm op l r h h']
+  have hs : (l.isInstant && decide (r = ty string) || decide (l = ty string) && r.isInstant) =
+      (r.isInstant && decide (l = ty string) || decide (r = ty string) && l.isInstant) := by
+    cases l.isInstant <;> cases r.isInstant <;> cases decide (l = ty string) <;>
+      cases decide (r = ty string) <;> rfl
+  simp only [arith, hs, Bool.or_comm l.isError, Bool.or_comm l.isDeferred, arithValue_comm,
+    temporal_comm op l r h h']
 
 theorem equality_comm (l r : Operand) : equality l r = equality r l := rfl
 
@@ -300,7 +307,9 @@ theorem arith_noType_iff (op : ArithOp) (l r : Operand) :
         exact ⟨he.1, he.2, hd⟩
       · rename_i hd
         simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hd
-        exact absurd h (arithResult_ne_noType op l r hd.1)
+        split at h
+        · simp at h
+        · exact absurd h (arithResult_ne_noType op l r hd.1)
   · rintro ⟨h1, h2, h3⟩
     rcases h3 with h | h <;> simp [arith, h1, h2, h]
 

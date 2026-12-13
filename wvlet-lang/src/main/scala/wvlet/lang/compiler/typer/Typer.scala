@@ -41,6 +41,7 @@ import wvlet.lang.compiler.analyzer.TypeClasses
 import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
+import wvlet.lang.model.expr.BinaryExprType
 import wvlet.lang.model.expr.ConditionalExpression
 import wvlet.lang.model.expr.ContextInputRef
 import wvlet.lang.model.expr.DotRef
@@ -195,6 +196,17 @@ object Typer extends Phase("typer") with LogSupport:
           false
       }
 
+  private def isStringAddedToInstant(op: ArithmeticBinaryExpr): Boolean =
+    def isInstant(t: DataType): Boolean =
+      t match
+        case DataType.DateType | DataType.TimestampType(DataType.TimestampField.TIMESTAMP, _, _) =>
+          true
+        case _ =>
+          false
+    val (l, r) = (op.left.dataType, op.right.dataType)
+    op.exprType == BinaryExprType.Add &&
+    (isInstant(l) && r == DataType.StringType || l == DataType.StringType && isInstant(r))
+
   private def unknownMember(d: DotRef, grouped: Boolean)(using ctx: Context): Nothing =
     val name = d.name.leafName
     val hint =
@@ -257,6 +269,16 @@ object Typer extends Phase("typer") with LogSupport:
             !calls.containsKey(d) && !isAlias(d.qualifier) &&
             !hasFunctionFor(d.name.leafName, d.qualifier.tpe) =>
         unknownMember(d, grouped)
+      case op: ArithmeticBinaryExpr
+          if op.tpe.isInstanceOf[Type.ErrorType] && !ctx.compilationUnit.isSQL &&
+            isStringAddedToInstant(op) =>
+        throw StatusCode
+          .TYPE_ERROR
+          .newException(
+            s"${op.left.dataType} + ${op.right.dataType} is not supported: add a duration " +
+              s"(1.days or '1 day':duration), or convert to a string first (d::string + 'x')",
+            ctx.sourceLocationAt(op.span)
+          )
       case op: ArithmeticBinaryExpr if op.tpe.isInstanceOf[Type.ErrorType] && isErrorOrigin(op) =>
         if isConcreteScalar(op.left.dataType) && isConcreteScalar(op.right.dataType) then
           ctx.addTyperError(TypeMismatch(op.left.dataType, op.right.dataType, op))
