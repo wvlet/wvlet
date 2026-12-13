@@ -486,10 +486,10 @@ LIKE and regular expressions	function/string/test_like_escape.test	152	the engin
 LIKE and regular expressions	function/string/test_like_escape.test	18	the engine accepts what must fail	289a516d4369	1
 LIKE and regular expressions	function/string/test_like_escape.test	22	the engine accepts what must fail	87a4c6fc3239	1
 LIKE and regular expressions	peg_parser/fuzzer/new_parser_failure_0076.test	75	the engine accepts what must fail	49efe6cdb608	1
-NATURAL or USING merges the wrong columns	catalog/case_insensitive_using.test	71	rows differ	e308272c5a0c	1
-NATURAL or USING merges the wrong columns	join/inner/test_using_chain.test	25	rows differ	900c8bc157f5	1
-NATURAL or USING merges the wrong columns	join/inner/test_using_chain.test	68	rows differ	38fc02e79f27	1
-NATURAL or USING merges the wrong columns	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
+DuckDB departs from standard SQL	catalog/case_insensitive_using.test	71	rows differ	e308272c5a0c	1
+DuckDB departs from standard SQL	join/inner/test_using_chain.test	25	rows differ	900c8bc157f5	1
+DuckDB departs from standard SQL	join/inner/test_using_chain.test	68	rows differ	38fc02e79f27	1
+DuckDB departs from standard SQL	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
 NaN, -0.0 and infinity	aggregate/aggregates/test_skewness.test	116	rows differ	d839f4467074	1
 NaN, -0.0 and infinity	order/order_by_negative_zero.test	28	rows differ	71b287a007ef	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
