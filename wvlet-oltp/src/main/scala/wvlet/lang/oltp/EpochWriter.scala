@@ -155,7 +155,8 @@ class EpochWriter(val epoch: Long, val nodes: IndexedSeq[LogNodeClient]):
   /** Records node `i`'s answer `d` to a delivery of this epoch, and returns it */
   def recordDelivery(i: Int, d: Delivery): Delivery =
     d match
-      case Delivery.Taken(len) =>
+      case _ if !nodes.indices.contains(i) =>
+      case Delivery.Taken(len)             =>
         synchronized {
           took(i) = took(i).max(len)
         }

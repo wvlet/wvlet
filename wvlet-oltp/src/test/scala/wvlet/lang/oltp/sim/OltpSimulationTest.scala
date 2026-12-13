@@ -24,7 +24,7 @@ class OltpSimulationTest extends UniTest:
     .env
     .get(OltpSim.seedsEnv)
     .map(parseSeeds)
-    .getOrElse((0L until 40L) ++ OltpSimulationTest.regressions)
+    .getOrElse(((0L until 40L) ++ OltpSimulationTest.regressions).distinct)
 
   private def parseSeeds(s: String): Seq[Long] = s
     .split(",")
@@ -74,4 +74,4 @@ object OltpSimulationTest:
     * Seeds that found bugs, kept in every run: 1 (a log node lost its unsynced first log folder),
     * 122 (overlapping archive segments), 208 (a truncate mixed two epochs' logs on a node)
     */
-  val regressions: Seq[Long] = Seq(122L, 208L)
+  val regressions: Seq[Long] = Seq(1L, 122L, 208L)

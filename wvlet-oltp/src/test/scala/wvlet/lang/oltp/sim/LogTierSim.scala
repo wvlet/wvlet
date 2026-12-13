@@ -25,6 +25,8 @@ import scala.collection.mutable
   *
   * @param dropRate
   *   the chance a message is lost
+  * @param maxDelayMicros
+  *   the longest a message takes to arrive
   * @param crashRate
   *   the chance a file change crashes its node
   * @param keepUnsynced
@@ -35,6 +37,8 @@ import scala.collection.mutable
   *   the mean time between new writers, in microseconds
   * @param partitionEvery
   *   the mean time between partitions, in microseconds
+  * @param zombieRate
+  *   the chance that a replaced writer keeps running, unaware that it was replaced
   */
 case class LogFaults(
     dropRate: Double,
@@ -228,7 +232,13 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   end onSeal
 
-  private def onDeliver(i: Int, w: SimWriter, start: Long, records: IndexedSeq[TxnRecord]): Unit =
+  private def onDeliver(
+      i: Int,
+      w: SimWriter,
+      start: Long,
+      records: IndexedSeq[TxnRecord],
+      sentAt: Long
+  ): Unit =
     val nd   = nodes(i)
     val e    = w.epoch
     val n    = start + records.size
@@ -252,8 +262,10 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
               s"Node ${i} answered ${other} to epoch ${e} at ${n}; the model takes it"
             )
         nd.node.foreach(nd.checkState(_, s"after a delivery of epoch ${e}"))
-        net.send(nd.name, w.name, s"delivered ${e} to ${i}: ${d}")(w.onDelivery(i, n, d))
+        net.send(nd.name, w.name, s"delivered ${e} to ${i}: ${d}")(w.onDelivery(i, d, sentAt))
       }
+
+  end onDeliver
 
   private def onTruncate(i: Int, v: Long): Unit =
     val nd = nodes(i)
@@ -296,10 +308,7 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
       loop.note(s"${name} stops")
       phase = Phase.Stopped
 
-    def start(): Unit =
-      if phase == Phase.Sealing then
-        sendSeals()
-      tick()
+    def start(): Unit = tick()
 
     private def sendSeals(): Unit =
       val replied = writer.sealedNodes
@@ -368,16 +377,19 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
             writer
               .deliveryFor(i, n)
               .foreach { (start, records) =>
-                inflight(i) = loop.now
+                val sentAt = loop.now
+                inflight(i) = sentAt
                 net.send(name, nd.name, s"deliver ${epoch} ${start}+${records.size}")(
-                  onDeliver(i, this, start, records)
+                  onDeliver(i, this, start, records, sentAt)
                 )
               }
         }
 
-    def onDelivery(i: Int, n: Long, d: Delivery): Unit =
+    def onDelivery(i: Int, d: Delivery, sentAt: Long): Unit =
       if phase != Phase.Stopped then
-        inflight(i) = -1
+        // A late answer to a timed-out request leaves the newer request in flight
+        if inflight(i) == sentAt then
+          inflight(i) = -1
         writer.recordDelivery(i, d)
         d match
           case Delivery.Fenced(p) =>
