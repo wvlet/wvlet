@@ -157,7 +157,21 @@ trait PlannerAggregations:
       keyExprs.map(_._2),
       groupingId = Option.when(groupingSets.isDefined)(baseKeyExprs.size),
       // Only SQL's HAVING without GROUP BY groups by no keys
-      strict = groupBy.exists(_.groupingKeys.isEmpty)
+      strict = groupBy.exists(_.groupingKeys.isEmpty),
+      keySources =
+        if groupingSets.isDefined then
+          // An ordinal key (`1`) names a select item, not the literal
+          keyDefs
+            .map { k =>
+              k.child match
+                case _: LongLiteral if items.isDefined =>
+                  ""
+                case other =>
+                  SourceKey.of(other)
+            }
+            .toIndexedSeq
+        else
+          IndexedSeq.empty
     )
     val aggBinder                    = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx))
     val selectItems: List[Attribute] = items.getOrElse {

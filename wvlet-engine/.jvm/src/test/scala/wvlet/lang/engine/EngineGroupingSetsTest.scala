@@ -17,6 +17,8 @@ import wvlet.lang.compiler.*
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.model.plan.Relation
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.generated.DifferentialRunner
+import wvlet.lang.engine.generated.KnownDifferences
 import wvlet.uni.test.UniTest
 
 /** ROLLUP / CUBE / grouping() queries on the engine must return the same rows as DuckDB */
@@ -36,9 +38,12 @@ class EngineGroupingSetsTest extends UniTest:
     OptimizerOptions().withValidatePlans(true).withDisabled(Optimization.ChainGroupingSets)
   )
 
+  private val runner = DifferentialRunner()
+
   override def afterAll: Unit =
     conformance.close()
     unchained.close()
+    runner.close()
 
   private val expectedQueries = Map("rollup.wv" -> 8, "chained.wv" -> 6)
 
@@ -89,6 +94,24 @@ class EngineGroupingSetsTest extends UniTest:
       )
     if !r.matched || r.message.startsWith("skipped") then
       fail(r.message)
+  }
+
+  test("keep keys apart that bind to the same expression, as DuckDB does") {
+    Seq(
+      "select x, x::integer, grouping(x, x::integer), count(*) " +
+        "from (values (1, 10), (1, 20), (null, 5), (2, null), (2, null)) t(x, y) " +
+        "group by grouping sets ((x), (x::integer), (), (x))",
+      "select grouping(1 + 1, 2 + 0), count(*) from (values (1), (2)) t(x) " +
+        "group by grouping sets ((1 + 1), (2 + 0), ())",
+      "select 1, x, grouping(x), count(*) from (values (1), (2)) t(x) " +
+        "group by grouping sets ((1), (x), ())",
+      "select t.x, x, grouping(t.x, x), count(*) from (values (1), (2)) t(x) group by rollup (x)"
+    ).foreach { q =>
+      val (duckdb, engine) = runner.results(
+        KnownDifferences.Entry("", "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      engine shouldBe duckdb
+    }
   }
 
 end EngineGroupingSetsTest

@@ -81,7 +81,10 @@ class AggContext(
     val keys: IndexedSeq[VExpr],
     val groupingId: Option[Int] = None,
     // Reject a column outside aggregates, as SQL does, instead of taking an arbitrary value
-    val strict: Boolean = false
+    val strict: Boolean = false,
+    // The text of each key (SourceKey), with grouping sets, whose keys stay apart when they bind
+    // to the same expression (x and x::INTEGER)
+    val keySources: IndexedSeq[String] = IndexedSeq.empty
 ):
   val calls = mutable.ArrayBuffer.empty[AggCall]
 
@@ -111,7 +114,7 @@ class AggContext(
   def keyRef(i: Int): VExpr = ColRef(i, keys(i).ptype, keyNames(i))
 
   /** A context with the same keys and rules and no calls yet */
-  def fresh: AggContext = AggContext(input, keyNames, keys, groupingId, strict)
+  def fresh: AggContext = AggContext(input, keyNames, keys, groupingId, strict, keySources)
 
   def outputSchema: Schema = Schema(
     keys.indices.map(i => Field(keyNames(i), keys(i).ptype)) ++
@@ -635,14 +638,20 @@ class Binder(
       case i: Identifier if subst.contains(i.leafName) =>
         bindInAgg(subst(i.leafName), a)
       case _ =>
-        // A grouping key, referenced by name or by the same expression
-        val byName: Option[Int] =
+        // A grouping key, referenced by its text, by name, or by the same expression
+        val bySource =
+          if a.keySources.isEmpty then
+            None
+          else
+            Option(a.keySources.indexOf(SourceKey.of(e))).filter(_ >= 0)
+        val byName: Option[Int] = bySource.orElse {
           e match
             case i: Identifier =>
               val n = a.keyNames.indexWhere(_.equalsIgnoreCase(i.leafName))
               Option.when(n >= 0)(n).filter(k => keyNameIsUnambiguous(a, k, i.leafName))
             case _ =>
               None
+        }
         byName match
           case Some(k) =>
             a.keyRef(k)
