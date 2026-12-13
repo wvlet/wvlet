@@ -415,4 +415,20 @@ class EngineFlowExecutorTest extends UniTest:
     }.getMessage shouldContain "iv_src is a view model, which the wvlet engine inlines"
   }
 
+  test("reject a read of an inlined view by its relation name") {
+    val dir = project(
+      "models.wv" -> """model rv_src with { materialized: 'view', alias: 'rv_src' } = {
+          |  from [[1]] as t(id)
+          |}
+          |
+          |model rv_read with { materialized: 'table', alias: 'rv_read' } = {
+          |  from main.rv_src
+          |}
+          |""".stripMargin
+    )
+    intercept[WvletLangException] {
+      buildOn(Profile.defaultWvletProfile, dir)
+    }.getMessage shouldContain "Read it as `from rv_src`"
+  }
+
 end EngineFlowExecutorTest
