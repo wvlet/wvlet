@@ -160,15 +160,12 @@ class GeneratedQueryTest extends UniTest:
   }
 
   private def damagedOutcome(seed: Long, sql: String): DamagedOutcome =
-    if DamagedSql.hangs(sql) then
-      DamagedOutcome.KnownHang
-    else
-      try
-        runner.compareDamaged(sql)
-      catch
-        case e: IllegalStateException =>
-          // The thread may spin forever, so the other seeds can't run beside it
-          fail(s"seed ${seed}: ${e.getMessage}\n${sql}")
+    try
+      runner.compareDamaged(sql)
+    catch
+      case e: IllegalStateException =>
+        // The thread may spin forever, so the other seeds can't run beside it
+        fail(s"seed ${seed}: ${e.getMessage}\n${sql}")
 
   test("notice a parser that drops the words at the end") {
     // The undamaged text stands for what such a parser runs

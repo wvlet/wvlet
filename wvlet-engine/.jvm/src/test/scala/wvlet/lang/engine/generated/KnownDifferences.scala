@@ -256,14 +256,6 @@ object KnownDifferences:
       engine = "integer, integer: (1, 2)"
     ),
     Entry(
-      "a SELECT as an argument without parentheses",
-      "2026-11-29-wvlet-correctness-select-as-argument",
-      Sql,
-      """select coalesce(a, select 1) as x from (values (1), (2)) as t(a)""",
-      duckdb = "error: Parser Error: syntax error at or near \"select\"",
-      engine = "integer: (1) (2)"
-    ),
-    Entry(
       "a keyword as an alias",
       "2026-11-29-wvlet-correctness-keyword-as-alias",
       Sql,

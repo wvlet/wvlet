@@ -137,4 +137,79 @@ class SqlParserDuckDBTest extends UniTest:
     rejected(s"select distinct ${ab}", "SELECT clause without selection list")
   }
 
+  test("should reject chained comparisons") {
+    val msg = "Chained comparisons are not supported"
+    rejected("select 1 = 1 = 1 as x", msg)
+    rejected("select 1 < 2 < 3 as x", msg)
+    rejected("select 1 = 1 < true as x", msg)
+    rejected("select 1 is null = false = true as x", msg)
+    rejected("select 1 is null is distinct from false is distinct from true as x", msg)
+    rejected("select 1 = (select 1) = true as x", msg)
+    sameAsDuckDB("select (1 = 1) = true as x, 1 = 1 is null as y, 1 is null = false as z")
+    sameAsDuckDB("select 1 in (1) = true as x, 1 between 0 and 2 = true as y")
+    sameAsDuckDB("select 1 = 1 is distinct from false as x, 1 is not null is not null as y")
+  }
+
+  test("should reject a SELECT as an argument without parentheses") {
+    rejected(s"select coalesce(a, select 1) as x ${ab}", "A subquery needs parentheses")
+    rejected(s"select sum(select 1) as x ${ab}", "A subquery needs parentheses")
+    rejected("select 1 + select 1 as x", "A subquery needs parentheses")
+    sameAsDuckDB(s"select coalesce(a, (select 1)) as x ${ab}")
+  }
+
+  test("should reject an ORDER BY key that is a constant other than a position") {
+    val msg = "ORDER BY non-integer literal has no effect"
+    rejected(s"select a ${ab} order by 'x', a", msg)
+    rejected(s"select a ${ab} order by null, a", msg)
+    rejected(s"select a ${ab} order by true, a", msg)
+    rejected(s"select a ${ab} order by 1.5", msg)
+    rejected(s"select a ${ab} union select a ${ab} order by false", msg)
+    rejected(s"select string_agg(cast(a as varchar), ',' order by 'x') as s ${ab}", msg)
+    rejected(s"select a ${ab} order by 0", "ORDER term out of range")
+    rejected(s"select a ${ab} order by -1", "ORDER term out of range")
+    rejected("select 42 order by -9223372036854775808", "ORDER term out of range")
+    rejected(s"select a ${ab} order by 2", "ORDER term out of range")
+    rejected(s"select * ${ab} order by 2", "ORDER term out of range")
+    sameAsDuckDB(s"select string_agg(cast(a as varchar), ',' order by 1) as s ${ab}")
+    sameAsDuckDB(s"select a ${ab} order by 1 nulls first limit 2")
+    sameAsDuckDB(s"select a, count(a) over (order by 'x') as s ${ab}")
+    sameAsDuckDB(s"select a ${ab} order by a + 0, 1")
+  }
+
+  test("should read ARRAY with a query") {
+    run("select array(select 1) as x")._2 shouldContain "([1])"
+  }
+
+  test("should reject a join without ON or USING") {
+    val t = "with t(a) as (values (1)), u(b) as (values (2)) "
+    for kind <- Seq("join", "inner join", "left join", "right join", "full join") do
+      rejected(s"${t}select * from t ${kind} u", "JOIN needs ON or USING")
+    sameAsDuckDB(s"${t}select * from t cross join u")
+    sameAsDuckDB(s"${t}select * from t left join u on true")
+  }
+
+  test("should reject a type whose parentheses don't close, without hanging") {
+    rejected("select cast(a as varchar ( as c2 from (values (1)) as t(a)", "SYNTAX_ERROR")
+    rejected("select cast(a as row ( as c2 from (values (1)) as t(a)", "don't close")
+    rejected("select cast(null as decimal(9 and 2)) as x", "SYNTAX_ERROR")
+    rejected("select cast(null as decimal((, 10))) as x", "SYNTAX_ERROR")
+    rejected("select cast(null as decimal(, 10)) as x", "SYNTAX_ERROR")
+    sameAsDuckDB("select cast(1.5 as decimal(9, 2)) as x, cast('ab' as varchar(10)) as y")
+  }
+
+  test("should reject other syntax errors of DuckDB's corpus") {
+    rejected("select 1.5.abs() as x", "SYNTAX_ERROR")
+    rejected("select 1e5.abs() as x", "SYNTAX_ERROR")
+    rejected("select 1 between 0 and 2 in (true) as x", "SYNTAX_ERROR")
+    rejected(s"select a ${ab} where a between 0 and 2 not in (1) ", "SYNTAX_ERROR")
+    rejected(s"select a ${ab} where a between 0 and 2 like 'x' ", "SYNTAX_ERROR")
+    rejected("select 1.abs() as x", "SYNTAX_ERROR")
+    sameAsDuckDB("select (1.5).abs() as x, (-2).abs() as y, 'abc'.upper() as z")
+    sameAsDuckDB("select 1 between 0 and 2 = true as x")
+    rejected(
+      "with t(a) as (values (1)) select * from t left join t a0 left join t a1 on true",
+      "SYNTAX_ERROR"
+    )
+  }
+
 end SqlParserDuckDBTest

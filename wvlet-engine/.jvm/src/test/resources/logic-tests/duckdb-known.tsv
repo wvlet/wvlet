@@ -496,15 +496,6 @@ NATURAL or USING merges the wrong columns	join/pushdown/pushdown_generated_colum
 NaN, -0.0 and infinity	aggregate/aggregates/test_skewness.test	116	rows differ	d839f4467074	1
 NaN, -0.0 and infinity	order/order_by_negative_zero.test	28	rows differ	71b287a007ef	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
-ORDER BY a literal is accepted	order/order_overflow.test	5	the engine accepts what must fail	5f7925fdc85b	1
-ORDER BY a literal is accepted	order/test_order_by.test	181	the engine accepts what must fail	c9b05730aef4	1
-ORDER BY a literal is accepted	order/test_order_by_exceptions.test	19	the engine accepts what must fail	3d726981dd37	1
-ORDER BY a literal is accepted	order/test_order_by_non_ordinal_literal.test	23	the engine accepts what must fail	8ffb5e2ccb83	1
-ORDER BY a literal is accepted	order/test_order_by_non_ordinal_literal.test	28	the engine accepts what must fail	1afce04b921d	1
-ORDER BY a literal is accepted	order/test_order_by_non_ordinal_literal.test	33	the engine accepts what must fail	326ce85a943a	1
-ORDER BY a literal is accepted	order/test_order_by_non_ordinal_literal.test	56	the engine accepts what must fail	ffb4dbb338c4	1
-ORDER BY a literal is accepted	order/test_order_by_non_ordinal_literal.test	61	the engine accepts what must fail	2cc7dff70f96	1
-ORDER BY a literal is accepted	order/test_order_by_non_ordinal_literal.test	66	the engine accepts what must fail	9c52ab287ca4	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/first_last_alloc_reuse.test	56	rows differ	bb988dd2da81	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/test_first_last_any_ordered.test	11	rows differ	8bf610e3349a	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/test_first_last_any_ordered.test	31	rows differ	bdd008c864f7	1
@@ -1471,11 +1462,6 @@ casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugei
 casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	10	the engine accepts what must fail	1735b0e5fd39	1
 casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	20	rows differ	16d82985981b	1
 casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	25	rows differ	43b54589eff6	1
-chained comparisons are accepted	function/operator/test_comparison.test	18	the engine accepts what must fail	f072cb813ae6	1
-chained comparisons are accepted	function/operator/test_comparison.test	23	the engine accepts what must fail	cf22b9075cea	1
-chained comparisons are accepted	function/operator/test_comparison.test	28	the engine accepts what must fail	76a9a889a97a	1
-chained comparisons are accepted	peg_parser/transformer/is_predicate_operators.test	85	the engine accepts what must fail	a3b24a669995	1
-chained comparisons are accepted	peg_parser/transformer/is_predicate_operators.test	90	the engine accepts what must fail	7d46be4db56b	1
 collations are ignored	collate/collate_struct_minmax.test	26	rows differ	95e9c699cfac	1
 collations are ignored	collate/collate_struct_minmax.test	31	rows differ	a5a8ee88caac	1
 collations are ignored	collate/collate_struct_minmax.test	36	rows differ	5d9c123d8961	1
@@ -2065,13 +2051,8 @@ structs and maps: printing, order and access	types/union/struct_to_union_try_cas
 syntax errors are accepted	aggregate/aggregate_state_export/to_aggregate_state_errors.test	118	the engine accepts what must fail	d274f16ea4ec	1
 syntax errors are accepted	function/generic/hash_func.test	9	the engine accepts what must fail	1e371e095ce0	1
 syntax errors are accepted	parser/custom_prefix_operator.test	114	the engine accepts what must fail	a0b1b6051509	1
-syntax errors are accepted	parser/nested_join_backtracking.test	16	the engine accepts what must fail	dd131e5e5afa	1
-syntax errors are accepted	parser/nested_join_backtracking.test	21	the engine accepts what must fail	a999ae316103	1
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	175	the engine accepts what must fail	50cb8e4236e5	1
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	180	the engine accepts what must fail	54fb2c90ad0d	1
-syntax errors are accepted	parser/reject_accidental_expression_syntax.test	83	the engine accepts what must fail	fd62aa328ad1	1
-syntax errors are accepted	parser/reject_accidental_expression_syntax.test	88	the engine accepts what must fail	48b121e2cab8	1
-syntax errors are accepted	peg_parser/fuzzer/new_parser_failure_0076.test	65	the engine accepts what must fail	a6c19720c6ed	1
 syntax errors are accepted	types/struct/empty_struct.test	35	the engine accepts what must fail	14ded1e36226	1
 text positions: negative, past the end, code points, graphemes	function/generic/constant_argument_errors.test	47	same values, other class	3e7b12f7afc8	1
 text positions: negative, past the end, code points, graphemes	function/list/list_position.test	124	rows differ	3548d6031300	1
