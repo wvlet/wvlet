@@ -1302,12 +1302,14 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       .toSeq
       .sortBy((s, ps) => (ps.head.timeSec, s))
       .foreach { (session, ps) =>
-        val branch = s"probe_${e.epoch}_${session}"
-        if onBranch then
-          timed(session, 0, CdpProbe(0, session, "branch", "", "create"))(
-            s"use cdp\ncreate branch ${branch}\nuse branch ${branch}"
-          )
+        val branch  = s"probe_${e.epoch}_${session}"
+        var created = false
         try
+          if onBranch then
+            created = true
+            timed(session, 0, CdpProbe(0, session, "branch", "", "create"))(
+              s"use cdp\ncreate branch ${branch}\nuse branch ${branch}"
+            )
           val scratch = onBranch && ps.exists(CdpProbeStream.readsDraft)
           if scratch then
             timed(session, 0, ps.head.copy(kind = "scratch", detail = ""))(
@@ -1320,9 +1322,9 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
               )
             )
         finally
-          if onBranch then
+          if created then
             timed(session, ps.size + 1, CdpProbe(0, session, "branch", "", "drop"))(
-              s"use branch main\ndrop branch ${branch}\nuse database wvlet"
+              s"use cdp\nuse branch main\ndrop branch ${branch}\nuse database wvlet"
             )
       }
     val rows = out.result()

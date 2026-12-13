@@ -392,7 +392,7 @@ Agents explore the data before they define a segment. With `--probes` (off by de
 - Probes read only the base tables (`profiles`, the behaviors, and the reference tables), through the same query generator as `B`'s segment queries, so they don't depend on the strategy.
 - `--probe-target main` (default) runs probes on `main` at the version the epoch committed. `--probe-target branch` runs each session on a branch of its own (`probe_<epoch>_<session>`): it saves the draft's members to a scratch table `probe_draft` that the session's `overlap` and `whatif` probes read, then drops the branch.
 - Probes don't count toward the replay clock or any step's time.
-- Every arm's probes must return the same rows as the reference's (compared by a digest of the sorted rows); a mismatch fails the run. In tests, the first probe of each kind after every epoch also runs on DuckDB over the oracle's tables.
+- Every converging arm's probes must return the same rows as the reference's (compared by a digest of the sorted rows); a mismatch fails the run. `B`'s probes are timed but not checked, as its outputs aren't. In tests, the first probe of each kind after every epoch also runs on DuckDB over the oracle's tables.
 - `probes.tsv`, per strategy and probe: the epoch, session, index in the session, kind, target, audience, detail, rows returned, and compile and execute times. A branch session's rows add `branch` (create and drop) and `scratch` rows at indexes 0 and after its last probe.
 
 ## Computed attributes

@@ -192,7 +192,11 @@ object CdpBenchSweep:
             arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
             e
           )
-          CdpProbeCheck.assertAgree(ref, arms.tail, e.epoch)
+          CdpProbeCheck.assertAgree(
+            ref,
+            arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
+            e.epoch
+          )
           arms.foreach(_.recordState(e))
           if e.epoch % 50 == 0 then
             log(s"${label(interval)}: epoch ${e.epoch} of ${run.epochs}")
