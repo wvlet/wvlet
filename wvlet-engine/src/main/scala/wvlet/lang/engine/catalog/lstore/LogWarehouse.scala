@@ -177,11 +177,18 @@ class LogWarehouse(
               v
             case _ =>
               catalog.at(synchronized(staged).fold(pinned)(_.base))
-        listed
-          .tables
+        mainTables(listed)
           .find(_._2.name.equalsIgnoreCase(name))
           .flatMap((_, row) => view.tableNamed(row.name))
       }
+
+  private def mainTables(view: CatalogView): Iterator[(LogId, TableRow)] = view
+    .tables
+    .filter(_._2.schema.isEmpty)
+
+  /** Table `id` as of `view`, under engine table key `key`, whatever its schema */
+  private[lstore] def tableOf(view: CatalogView, id: LogId, key: String): Option[WarehouseTable] =
+    view.table(id).map(row => tableAt(view, id, row, Some(key)))
 
   private def require(view: CatalogReader, key: String): (LogId, TableRow) = lookup(view, key)
     .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}"))
@@ -266,7 +273,7 @@ class LogWarehouse(
 
   override def tables: Seq[WarehouseTable] =
     val view = catalog.at(synchronized(pinned))
-    view.tables.map((id, row) => tableAt(view, id, row)).toSeq
+    mainTables(view).map((id, row) => tableAt(view, id, row)).toSeq
 
   override def exists(key: String): Boolean = lookup(current, key).isDefined
 
@@ -845,7 +852,11 @@ class LogWarehouse(
     */
   def rewriteAllFiles(options: RewriteOptions = RewriteOptions()): FileRewriteResult =
     FileRewriteResult(
-      catalog.latest.tables.map(_._2.name).toSeq.sorted.map(n => rewriteFiles(keyOf(n), options))
+      mainTables(catalog.latest)
+        .map(_._2.name)
+        .toSeq
+        .sorted
+        .map(n => rewriteFiles(keyOf(n), options))
     )
 
   /**
@@ -1353,16 +1364,15 @@ class LogWarehouse(
       val before  = catalog.at(pinned)
       val now     = catalog.at(head)
       val changed =
-        now
-          .tables
+        mainTables(now)
           .filter((id, row) =>
             touched.contains(row.name.toLowerCase) ||
               now.change(id).exists(_.lastChangeSeq > pinned)
           )
           .map((id, row) => tableAt(now, id, row))
           .toSeq
-      val names   = now.tables.map(_._2.name.toLowerCase).toSet
-      val dropped = (before.tables.map(_._2.name.toLowerCase).toSet ++ touched)
+      val names   = mainTables(now).map(_._2.name.toLowerCase).toSet
+      val dropped = (mainTables(before).map(_._2.name.toLowerCase).toSet ++ touched)
         .filterNot(names.contains)
         .map(keyOf)
         .toSeq

@@ -257,7 +257,11 @@ object LogSystemTables:
     val floor  = record.floorOf(c.retentionKey)
     val drops  = CatalogExpiry.dropped(c, head)
     val latest =
-      drops.groupBy(_.row.name.toLowerCase).values.map(_.maxBy(d => (d.seq, d.id)).id).toSet
+      drops
+        .groupBy(d => (d.row.schema, d.row.name.toLowerCase))
+        .values
+        .map(_.maxBy(d => (d.seq, d.id)).id)
+        .toSet
     val times = CatalogExpiry.timesOf(c, head).toMap
     drops
       .filter(d => floor.of(d.id) < d.seq)
@@ -279,6 +283,8 @@ object LogSystemTables:
           until * 1000L
         )
       }
+
+  end droppedRows
 
   private def rowsOf(view: CatalogReader, id: LogId): Long = view.files(id).map(_._2.file.rows).sum
 

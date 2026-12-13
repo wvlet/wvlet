@@ -126,12 +126,33 @@ object CatalogSegments:
       case _ =>
         bad("partition set", v)
 
-  private val names = Codec[String, LogId](
+  // A name of `main` is its string, as before schemas; a name of schema `s` is `[s, name]`
+  private val names = Codec[(Option[LogId], String), LogId](
     _.names,
-    StringValue(_),
-    str,
+    {
+      case (None, n) =>
+        StringValue(n)
+      case (Some(s), n) =>
+        ArrayValue(Seq(CatalogCodec.id(s), StringValue(n)))
+    },
+    {
+      case StringValue(n) =>
+        (None, n)
+      case v =>
+        fields(v, 2, "name key") match
+          case Seq(s, n) =>
+            (Some(CatalogCodec.toId(s)), str(n))
+    },
     CatalogCodec.id,
     CatalogCodec.toId
+  )
+
+  private val schemas = Codec[LogId, String](
+    _.schemas,
+    CatalogCodec.id,
+    CatalogCodec.toId,
+    StringValue(_),
+    str
   )
 
   private val tables = Codec[LogId, TableRow](
@@ -150,11 +171,17 @@ object CatalogSegments:
           ArrayValue(
             t.properties.toSeq.sorted.map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))
           )
-        )
+        ) ++ t.schema.map(CatalogCodec.id)
       ),
     v =>
-      fields(v, 7, "table") match
-        case Seq(n, sv, nc, parent, fork, depth, ArrayValue(props)) =>
+      val fs =
+        v match
+          case ArrayValue(xs) if xs.size == 8 =>
+            xs
+          case _ =>
+            fields(v, 7, "table")
+      fs match
+        case Seq(n, sv, nc, parent, fork, depth, ArrayValue(props), schema*) =>
           TableRow(
             str(n),
             long(sv).toInt,
@@ -168,7 +195,8 @@ object CatalogSegments:
                   case Seq(k, x) =>
                     str(k) -> str(x)
               )
-              .toMap
+              .toMap,
+            schema.headOption.map(CatalogCodec.toId)
           )
   )
 
@@ -297,7 +325,8 @@ object CatalogSegments:
     "changes"        -> changes,
     "snapshots"      -> snapshots,
     "commits"        -> commits,
-    "horizon"        -> horizons
+    "horizon"        -> horizons,
+    "schemas"        -> schemas
   )
 
   // The relations of the `relations` segment; `files` segments hold the per-table ones
@@ -309,7 +338,8 @@ object CatalogSegments:
     "set_tombstones",
     "changes",
     "snapshots",
-    "horizon"
+    "horizon",
+    "schemas"
   )
 
   // ---- Versions as of a seq ----
@@ -413,10 +443,13 @@ object CatalogSegments:
     val shared_ = write(
       database,
       seq,
-      shared.map(n =>
-        val codec = codecOf(n).asInstanceOf[Codec[Any, Any]]
-        n -> entries(codec, codec.relation(relations).entries, seq, pruning.keep)
-      )
+      shared
+        .map(n =>
+          val codec = codecOf(n).asInstanceOf[Codec[Any, Any]]
+          n -> entries(codec, codec.relation(relations).entries, seq, pruning.keep)
+        )
+        // Builds before schemas don't know the relation: leave it out while it has no rows
+        .filter((n, es) => n != "schemas" || es.nonEmpty)
     )
     val prevFull = prev
       .flatMap(r => r.full.map(r.seq -> _))

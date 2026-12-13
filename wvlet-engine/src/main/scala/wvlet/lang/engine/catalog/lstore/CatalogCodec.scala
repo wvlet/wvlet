@@ -42,6 +42,9 @@ object CatalogCodec:
     val RestoreTable       = 12
     val RewriteFiles       = 13
     val SetHorizon         = 14
+    val CreateSchema       = 15
+    val DropSchema         = 16
+    val RenameSchema       = 17
 
   private object CondTag:
     val NoFileChangeSince   = 1
@@ -56,8 +59,13 @@ object CatalogCodec:
         Some(LogFeature.RewriteFiles)
       case OpTag.SetHorizon =>
         Some(LogFeature.LogTruncation)
+      case OpTag.CreateSchema | OpTag.DropSchema | OpTag.RenameSchema =>
+        Some(LogFeature.Schemas)
       case _ =>
         None
+
+  private def withSchema(fields: Seq[LogValue], schema: Option[LogId]): Seq[LogValue] =
+    fields ++ schema.map(id)
 
   /**
     * The format features a transaction needs: `column_ids` when it changes a table's schema without
@@ -96,20 +104,23 @@ object CatalogCodec:
 
   def encode(op: CatalogOp): LogOperation =
     op match
-      case CreateTable(name, columns) =>
+      case CreateTable(name, columns, schema) =>
         LogOperation(
           OpTag.CreateTable,
-          Seq(
-            StringValue(name),
-            ArrayValue(
-              columns.map(c => ArrayValue(Seq(StringValue(c.name), StringValue(c.dataType))))
-            )
+          withSchema(
+            Seq(
+              StringValue(name),
+              ArrayValue(
+                columns.map(c => ArrayValue(Seq(StringValue(c.name), StringValue(c.dataType))))
+              )
+            ),
+            schema
           )
         )
       case DropTable(t) =>
         LogOperation(OpTag.DropTable, Seq(id(t)))
-      case RenameTable(t, name) =>
-        LogOperation(OpTag.RenameTable, Seq(id(t), StringValue(name)))
+      case RenameTable(t, name, schema) =>
+        LogOperation(OpTag.RenameTable, withSchema(Seq(id(t), StringValue(name)), schema))
       case SetSchema(t, baseVersion, columns) =>
         LogOperation(
           OpTag.SetSchema,
@@ -161,10 +172,22 @@ object CatalogCodec:
           OpTag.CreateSnapshot,
           Seq(StringValue(name), t.map(id).getOrElse(NullValue), LongValue(seq))
         )
-      case CloneTable(name, parent, forkSeq) =>
-        LogOperation(OpTag.CloneTable, Seq(StringValue(name), id(parent), LongValue(forkSeq)))
-      case RestoreTable(t, name, seq) =>
-        LogOperation(OpTag.RestoreTable, Seq(id(t), StringValue(name), LongValue(seq)))
+      case CloneTable(name, parent, forkSeq, schema) =>
+        LogOperation(
+          OpTag.CloneTable,
+          withSchema(Seq(StringValue(name), id(parent), LongValue(forkSeq)), schema)
+        )
+      case RestoreTable(t, name, seq, schema) =>
+        LogOperation(
+          OpTag.RestoreTable,
+          withSchema(Seq(id(t), StringValue(name), LongValue(seq)), schema)
+        )
+      case CreateSchema(name) =>
+        LogOperation(OpTag.CreateSchema, Seq(StringValue(name)))
+      case DropSchema(schema) =>
+        LogOperation(OpTag.DropSchema, Seq(id(schema)))
+      case RenameSchema(schema, name) =>
+        LogOperation(OpTag.RenameSchema, Seq(id(schema), StringValue(name)))
       case SetHorizon(h) =>
         LogOperation(OpTag.SetHorizon, Seq(LongValue(h)))
       case SetProperties(t, props) =>
@@ -184,7 +207,8 @@ object CatalogCodec:
   def decode(op: LogOperation): CatalogOp =
     def bad = unsupported(s"catalog operation ${op}")
     (op.tag, op.fields) match
-      case (OpTag.CreateTable, Seq(StringValue(name), ArrayValue(cols))) =>
+      case (OpTag.CreateTable, Seq(StringValue(name), ArrayValue(cols), schema*))
+          if schema.size <= 1 =>
         CreateTable(
           name,
           cols.map {
@@ -192,12 +216,13 @@ object CatalogCodec:
               ColumnDef(n, t)
             case _ =>
               bad
-          }
+          },
+          toSchema(schema)
         )
       case (OpTag.DropTable, Seq(t)) =>
         DropTable(toId(t))
-      case (OpTag.RenameTable, Seq(t, StringValue(name))) =>
-        RenameTable(toId(t), name)
+      case (OpTag.RenameTable, Seq(t, StringValue(name), schema*)) if schema.size <= 1 =>
+        RenameTable(toId(t), name, toSchema(schema))
       case (OpTag.SetSchema, Seq(t, LongValue(base), ArrayValue(cols))) =>
         SetSchema(
           toId(t),
@@ -256,10 +281,18 @@ object CatalogCodec:
           ,
           seq
         )
-      case (OpTag.CloneTable, Seq(StringValue(name), parent, LongValue(forkSeq))) =>
-        CloneTable(name, toId(parent), forkSeq)
-      case (OpTag.RestoreTable, Seq(t, StringValue(name), LongValue(seq))) =>
-        RestoreTable(toId(t), name, seq)
+      case (OpTag.CloneTable, Seq(StringValue(name), parent, LongValue(forkSeq), schema*))
+          if schema.size <= 1 =>
+        CloneTable(name, toId(parent), forkSeq, toSchema(schema))
+      case (OpTag.RestoreTable, Seq(t, StringValue(name), LongValue(seq), schema*))
+          if schema.size <= 1 =>
+        RestoreTable(toId(t), name, seq, toSchema(schema))
+      case (OpTag.CreateSchema, Seq(StringValue(name))) =>
+        CreateSchema(name)
+      case (OpTag.DropSchema, Seq(s)) =>
+        DropSchema(toId(s))
+      case (OpTag.RenameSchema, Seq(s, StringValue(name))) =>
+        RenameSchema(toId(s), name)
       case (OpTag.SetHorizon, Seq(LongValue(h))) =>
         SetHorizon(h)
       case (OpTag.SetProperties, Seq(t, ArrayValue(props))) =>
@@ -318,6 +351,11 @@ object CatalogCodec:
   private[lstore] def id(i: LogId): LogValue = ArrayValue(
     Seq(LongValue(i.seq), LongValue(i.tx), LongValue(i.ord))
   )
+
+  private def toSchema(fields: Seq[LogValue]): Option[LogId] = fields
+    .headOption
+    .filter(_ != NullValue)
+    .map(toId)
 
   private[lstore] def toId(v: LogValue): LogId =
     v match

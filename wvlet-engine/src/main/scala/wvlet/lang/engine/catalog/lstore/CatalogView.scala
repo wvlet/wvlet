@@ -63,7 +63,7 @@ enum FileHold:
   * `system.*` relations. `setSource` reads partition sets for reads that list files
   */
 class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.none):
-  val names         = LogRelation[String, LogId]("names")
+  val names         = LogRelation[(Option[LogId], String), LogId]("names")
   val tables        = LogRelation[LogId, TableRow]("system.tables")
   val columns       = LogRelation[(LogId, Int, Int), ColumnRow]("system.columns")
   val partitions    = LogRelation[(LogId, FileId), PartitionRow]("system.partitions")
@@ -75,6 +75,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   val changes       = LogRelation[LogId, TableChange]("changes")
   val snapshots     = LogRelation[String, SnapshotRow]("system.snapshots")
   val commits       = LogRelation[String, CommitRow]("system.commits")
+  val schemas       = LogRelation[LogId, String]("system.schemas")
   // The log's horizon (`SetHorizon`), under the one key `CatalogRelations.horizonKey`
   val horizons = LogRelation[String, Long]("horizon")
 
@@ -136,8 +137,21 @@ object CatalogRelations:
   * what a clone inherits from its parent at `forkSeq`
   */
 trait CatalogReader:
-  def tableId(name: String): Option[LogId]
+  /** The table named `name` in `schema` (`None`: the implicit `main`) */
+  def tableId(schema: Option[LogId], name: String): Option[LogId]
   def table(id: LogId): Option[TableRow]
+
+  /** The table named `name` in the implicit `main` schema */
+  def tableId(name: String): Option[LogId] = tableId(None, name)
+
+  /** The name of visible schema `id` */
+  def schemaName(id: LogId): Option[String]
+
+  /** Every visible schema, by id */
+  def schemaRows: Seq[(LogId, String)]
+
+  /** Whether a visible table is in schema `id` */
+  def hasTables(id: LogId): Boolean
 
   /** The columns of the table's own schema `version`, by column id */
   def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)]
@@ -219,10 +233,11 @@ trait CatalogReader:
   /** The catalog at an earlier, committed seq */
   def past(seq: Long): CatalogView
 
-  /** The table named `name` with its id */
-  def tableNamed(name: String): Option[(LogId, TableRow)] = tableId(name).flatMap(id =>
-    table(id).map(id -> _)
-  )
+  /** The table named `name` of `schema` (`None`: `main`) with its id */
+  def tableNamed(name: String, schema: Option[LogId] = None): Option[(LogId, TableRow)] = tableId(
+    schema,
+    name
+  ).flatMap(id => table(id).map(id -> _))
 
   /** Columns of schema `version`, from the parent when a clone has no rows of its own for it */
   def columns(id: LogId, version: Int): Seq[(Int, ColumnRow)] =
@@ -231,7 +246,7 @@ trait CatalogReader:
       own
     else
       table(id) match
-        case Some(TableRow(_, _, _, Some(parent), Some(forkSeq), _, _)) =>
+        case Some(TableRow(_, _, _, Some(parent), Some(forkSeq), _, _, _)) =>
           past(forkSeq).columns(parent, version)
         case _ =>
           Seq.empty
@@ -244,7 +259,7 @@ trait CatalogReader:
   // A clone's parent and the catalog at its fork version
   private def parentOf(id: LogId): Option[(LogId, CatalogReader)] =
     table(id) match
-      case Some(TableRow(_, _, _, Some(parent), Some(forkSeq), _, _)) =>
+      case Some(TableRow(_, _, _, Some(parent), Some(forkSeq), _, _, _)) =>
         Some(parent -> past(forkSeq))
       case _ =>
         None
@@ -363,8 +378,16 @@ private class RootRows(reader: CatalogReader, id: LogId, predicate: Seq[ColumnRa
   * not be ahead of the catalog's applied seq.
   */
 class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogReader:
-  override def tableId(name: String): Option[LogId] = relations.names.at(seq).lookup(name)
-  override def table(id: LogId): Option[TableRow]   = relations.tables.at(seq).lookup(id)
+  override def tableId(schema: Option[LogId], name: String): Option[LogId] = relations
+    .names
+    .at(seq)
+    .lookup((schema, name))
+
+  override def table(id: LogId): Option[TableRow] = relations.tables.at(seq).lookup(id)
+
+  override def schemaName(id: LogId): Option[String] = relations.schemas.at(seq).lookup(id)
+  override def schemaRows: Seq[(LogId, String)]      = relations.schemas.at(seq).scan().toSeq
+  override def hasTables(id: LogId): Boolean         = tables.exists(_._2.schema.contains(id))
 
   override def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)] =
     relations

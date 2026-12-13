@@ -226,7 +226,7 @@ object LogCatalogModelTest:
   ):
     def inherited(id: LogId, history: Vector[NState]): Map[FileId, PartitionRow] =
       tables(id) match
-        case TableRow(_, _, _, Some(p), Some(fork), _, _) =>
+        case TableRow(_, _, _, Some(p), Some(fork), _, _, _) =>
           history(fork.toInt).liveFiles(p, history).filterNot((f, _) => tombs((id, f)))
         case _ =>
           Map.empty
@@ -240,7 +240,7 @@ object LogCatalogModelTest:
           cs
         case None =>
           tables(id) match
-            case TableRow(_, _, _, Some(p), Some(fork), _, _) =>
+            case TableRow(_, _, _, Some(p), Some(fork), _, _, _) =>
               history(fork.toInt).schemaOf(p, version, history)
             case _ =>
               Seq.empty
@@ -282,7 +282,10 @@ object LogCatalogModelTest:
         case _: SetHorizon =>
           // Horizons are checked by CatalogTruncationTest and LogCatalogConformanceTest
           throw IllegalStateException("This model doesn't generate SetHorizon")
-        case CreateTable(name, cols) =>
+        case _: CreateSchema | _: DropSchema | _: RenameSchema =>
+          // Schemas are checked by LogCatalogConformanceTest against the Lean model
+          throw IllegalStateException("This model doesn't generate schema operations")
+        case CreateTable(name, cols, _) =>
           Option.when(nameFree(name) && cols.map(_.name).distinct.size == cols.size) {
             val id = LogId(seq, tx, ord)
             copy(
@@ -294,7 +297,7 @@ object LogCatalogModelTest:
           }
         case DropTable(t) =>
           live(t).map((id, _) => copy(tables = tables - id))
-        case RenameTable(t, name) =>
+        case RenameTable(t, name, _) =>
           live(t)
             .filter(_ => nameFree(name))
             .map((id, row) => copy(tables = tables + (id -> row.copy(name = name))))
@@ -365,7 +368,7 @@ object LogCatalogModelTest:
             name.nonEmpty && !snapshots.contains(name) && at >= 0 && at < seq &&
               t.forall(i => !i.isRelative && history(at.toInt).tables.contains(i))
           Option.when(ok)(copy(snapshots = snapshots + (name -> SnapshotRow(t, at))))
-        case CloneTable(name, parent, fork) =>
+        case CloneTable(name, parent, fork, _) =>
           val p =
             Option
               .when(!parent.isRelative && fork >= 1 && fork < seq)(
@@ -400,7 +403,7 @@ object LogCatalogModelTest:
           live(t).map((id, row) =>
             copy(tables = tables + (id -> row.copy(properties = row.properties ++ props)))
           )
-        case RestoreTable(t, name, at) =>
+        case RestoreTable(t, name, at, _) =>
           for
             id <- res(t)
             p  <- Option.when(at >= 1 && at < seq)(history(at.toInt).tables.get(id)).flatten

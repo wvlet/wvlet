@@ -73,8 +73,13 @@ class StagedChanges private (
     else
       ref
 
-  /** The table named `name` in the overlay, as a reference for staged operations */
-  def tableRef(name: String): Option[LogId] = overlayState.tableId(name).map(ref)
+  /**
+    * The table named `name` of `schema` (a reference; `None`: `main`) in the overlay, as a
+    * reference for staged operations
+    */
+  def tableRef(name: String, schema: Option[LogId] = None): Option[LogId] = overlayState
+    .tableId(schema.map(overlayId), name)
+    .map(ref)
 
   /**
     * Validates `newOps` against the overlay and stages them with their conditions, then persists
@@ -102,12 +107,12 @@ class StagedChanges private (
 
   private def refs(op: CatalogOp): CatalogOp =
     op match
-      case CreateTable(_, _) =>
-        op
+      case CreateTable(name, cols, schema) =>
+        CreateTable(name, cols, schema.map(ref))
       case DropTable(t) =>
         DropTable(ref(t))
-      case RenameTable(t, name) =>
-        RenameTable(ref(t), name)
+      case RenameTable(t, name, schema) =>
+        RenameTable(ref(t), name, schema.map(ref))
       case SetSchema(t, v, cols) =>
         SetSchema(ref(t), v, cols)
       case AddFiles(t, v, files) =>
@@ -120,16 +125,20 @@ class StagedChanges private (
         RetireAll(ref(t))
       case CreateSnapshot(name, t, seq) =>
         CreateSnapshot(name, t.map(ref), seq)
-      case CloneTable(name, parent, forkSeq) =>
-        CloneTable(name, ref(parent), forkSeq)
+      case CloneTable(name, parent, forkSeq, schema) =>
+        CloneTable(name, ref(parent), forkSeq, schema.map(ref))
       case SetProperties(t, props) =>
         SetProperties(ref(t), props)
-      case RestoreTable(t, name, seq) =>
-        RestoreTable(ref(t), name, seq)
+      case RestoreTable(t, name, seq, schema) =>
+        RestoreTable(ref(t), name, seq, schema.map(ref))
       case RewriteFiles(t, files, added) =>
         RewriteFiles(ref(t), files.map(ref), added)
-      case SetHorizon(_) =>
+      case SetHorizon(_) | CreateSchema(_) =>
         op
+      case DropSchema(s) =>
+        DropSchema(ref(s))
+      case RenameSchema(s, name) =>
+        RenameSchema(ref(s), name)
 
   /**
     * The folder name of table `t` (a reference) under `data/` and `partition_sets/`, which a

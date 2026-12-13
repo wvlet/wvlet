@@ -26,8 +26,9 @@ import wvlet.lang.lstore.LogValue.*
 
 /** A catalog state that operations write: the relations at a seq, or a commit's overlay */
 private[lstore] trait CatalogStore extends CatalogReader:
-  def setName(name: String, id: Option[LogId]): Unit
+  def setName(key: (Option[LogId], String), id: Option[LogId]): Unit
   def setTable(id: LogId, row: Option[TableRow]): Unit
+  def setSchema(id: LogId, name: Option[String]): Unit
   def setColumns(id: LogId, version: Int, columns: Seq[(Int, ColumnRow)]): Unit
   def setChange(id: LogId, change: TableChange): Unit
   def setFile(id: LogId, file: FileId, row: Option[PartitionRow]): Unit
@@ -42,12 +43,19 @@ private[lstore] trait CatalogStore extends CatalogReader:
 private class RelationStore(relations: CatalogRelations, seq: Long)
     extends CatalogView(relations, seq)
     with CatalogStore:
-  override def setName(name: String, id: Option[LogId]): Unit =
+  override def setName(key: (Option[LogId], String), id: Option[LogId]): Unit =
     id match
       case Some(i) =>
-        relations.names.upsert(name, i, seq)
+        relations.names.upsert(key, i, seq)
       case None =>
-        relations.names.remove(name, seq)
+        relations.names.remove(key, seq)
+
+  override def setSchema(id: LogId, name: Option[String]): Unit =
+    name match
+      case Some(n) =>
+        relations.schemas.upsert(id, n, seq)
+      case None =>
+        relations.schemas.remove(id, seq)
 
   override def setTable(id: LogId, row: Option[TableRow]): Unit =
     row match
@@ -106,8 +114,9 @@ end RelationStore
   * transactions accepted before, kept as small immutable deltas so that a trial is cheap to fork
   */
 private class Overlay(base: CatalogView) extends CatalogStore:
-  private var names     = Map.empty[String, Option[LogId]]
+  private var names     = Map.empty[(Option[LogId], String), Option[LogId]]
   private var tables    = Map.empty[LogId, Option[TableRow]]
+  private var schemas   = Map.empty[LogId, Option[String]]
   private var columns   = Map.empty[(LogId, Int), Seq[(Int, ColumnRow)]]
   private var changes   = Map.empty[LogId, TableChange]
   private var files     = Map.empty[LogId, Map[FileId, Option[PartitionRow]]]
@@ -122,6 +131,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     val o = Overlay(base)
     o.names = names
     o.tables = tables
+    o.schemas = schemas
     o.columns = columns
     o.changes = changes
     o.files = files
@@ -133,8 +143,24 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     o.horizon_ = horizon_
     o
 
-  override def tableId(name: String): Option[LogId] = names.getOrElse(name, base.tableId(name))
-  override def table(id: LogId): Option[TableRow]   = tables.getOrElse(id, base.table(id))
+  override def tableId(schema: Option[LogId], name: String): Option[LogId] = names.getOrElse(
+    (schema, name),
+    base.tableId(schema, name)
+  )
+
+  override def table(id: LogId): Option[TableRow] = tables.getOrElse(id, base.table(id))
+
+  override def schemaName(id: LogId): Option[String] = schemas.getOrElse(id, base.schemaName(id))
+
+  override def schemaRows: Seq[(LogId, String)] =
+    base.schemaRows.filterNot((id, _) => schemas.contains(id)) ++
+      schemas.collect { case (id, Some(n)) =>
+        id -> n
+      }
+
+  override def hasTables(id: LogId): Boolean =
+    tables.exists((_, row) => row.exists(_.schema.contains(id))) ||
+      base.tables.exists((t, row) => row.schema.contains(id) && !tables.contains(t))
 
   override def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)] = columns.getOrElse(
     (id, version),
@@ -194,7 +220,8 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   override def setHorizon(h: Long): Unit    = horizon_ = Some(h)
   override def past(seq: Long): CatalogView = base.past(seq)
 
-  override def setName(name: String, id: Option[LogId]): Unit    = names += name     -> id
+  override def setName(key: (Option[LogId], String), id: Option[LogId]): Unit = names += key -> id
+  override def setSchema(id: LogId, name: Option[String]): Unit  = schemas += id     -> name
   override def setTable(id: LogId, row: Option[TableRow]): Unit  = tables += id      -> row
   override def setChange(id: LogId, change: TableChange): Unit   = changes += id     -> change
   override def addTombstone(id: LogId, file: FileId): Unit       = tombs += ((id, file))
@@ -490,11 +517,36 @@ object CatalogSemantics:
       s"seq ${at} is below the log's horizon ${store.horizon}"
     )
 
-    def free(name: String): Either[String, Unit] =
+    def free(schema: Option[LogId], name: String): Either[String, Unit] =
       if name.isEmpty then
         Left("the name is empty")
       else
-        store.tableId(name).map(id => s"table ${id} has the name '${name}'").toLeft(())
+        store.tableId(schema, name).map(id => s"table ${id} has the name '${name}'").toLeft(())
+
+    def schemaOf(schema: Option[LogId]): Either[String, Option[LogId]] =
+      schema match
+        case None =>
+          Right(None)
+        case Some(s) =>
+          resolve(s).flatMap(id =>
+            store.schemaName(id).map(_ => Some(id)).toRight(s"schema ${id} doesn't exist")
+          )
+
+    def schemaFree(name: String): Either[String, Unit] =
+      if CatalogSemantics.reservedSchemaName(name) then
+        Left(s"the schema name '${name}' is reserved")
+      else
+        store
+          .schemaRows
+          .collectFirst {
+            case (id, n) if CatalogSemantics.foldCase(n) == CatalogSemantics.foldCase(name) =>
+              s"schema ${id} has the name '${n}'"
+          }
+          .toLeft(())
+
+    def liveSchema(s: LogId): Either[String, LogId] = resolve(s).flatMap(id =>
+      store.schemaName(id).map(_ => id).toRight(s"schema ${id} doesn't exist")
+    )
 
     def touch(id: LogId, files: Boolean): Unit =
       val last = store.change(id).map(_.lastFileChangeSeq).getOrElse(seq)
@@ -511,14 +563,15 @@ object CatalogSemantics:
 
     val result: Either[String, Unit] =
       op match
-        case CreateTable(name, cols) =>
+        case CreateTable(name, cols, schema) =>
           for
-            _ <- free(name)
-            _ <- distinctNames(cols.map(_.name))
+            sch <- schemaOf(schema)
+            _   <- free(sch, name)
+            _   <- distinctNames(cols.map(_.name))
           yield
             val id = LogId(seq, tx, ord)
-            store.setName(name, Some(id))
-            store.setTable(id, Some(TableRow(name, 1, cols.size)))
+            store.setName((sch, name), Some(id))
+            store.setTable(id, Some(TableRow(name, 1, cols.size, schema = sch)))
             store.setColumns(
               id,
               1,
@@ -528,17 +581,18 @@ object CatalogSemantics:
         case DropTable(t) =>
           live(t).map { (id, row) =>
             store.setTable(id, None)
-            store.setName(row.name, None)
+            store.setName((row.schema, row.name), None)
             touch(id, files = false)
           }
-        case RenameTable(t, name) =>
+        case RenameTable(t, name, schema) =>
           for
             (id, row) <- live(t)
-            _         <- free(name)
+            sch       <- schemaOf(schema)
+            _         <- free(sch, name)
           yield
-            store.setName(row.name, None)
-            store.setName(name, Some(id))
-            store.setTable(id, Some(row.copy(name = name)))
+            store.setName((row.schema, row.name), None)
+            store.setName((sch, name), Some(id))
+            store.setTable(id, Some(row.copy(name = name, schema = sch)))
             touch(id, files = false)
         case SetSchema(t, baseVersion, cols) =>
           for
@@ -676,12 +730,13 @@ object CatalogSemantics:
                 case _ =>
                   Right(())
           yield store.setSnapshot(name, SnapshotRow(t, at))
-        case CloneTable(name, parent, forkSeq) =>
+        case CloneTable(name, parent, forkSeq, schema) =>
           for
-            _ <- free(name)
-            _ <- Either.cond(forkSeq >= 1 && forkSeq < seq, (), s"seq ${forkSeq} isn't committed")
-            _ <- readable(forkSeq)
-            p <- Option
+            sch <- schemaOf(schema)
+            _   <- free(sch, name)
+            _   <- Either.cond(forkSeq >= 1 && forkSeq < seq, (), s"seq ${forkSeq} isn't committed")
+            _   <- readable(forkSeq)
+            p   <- Option
               .when(!parent.isRelative)(store.past(forkSeq).table(parent))
               .flatten
               .toRight(s"table ${parent} doesn't exist at seq ${forkSeq}")
@@ -692,7 +747,7 @@ object CatalogSemantics:
             )
           yield
             val id = LogId(seq, tx, ord)
-            store.setName(name, Some(id))
+            store.setName((sch, name), Some(id))
             store.setTable(
               id,
               Some(
@@ -703,7 +758,8 @@ object CatalogSemantics:
                   Some(parent),
                   Some(forkSeq),
                   p.depth + 1,
-                  p.properties
+                  p.properties,
+                  sch
                 )
               )
             )
@@ -714,12 +770,13 @@ object CatalogSemantics:
             store.setTable(id, Some(row.copy(properties = row.properties ++ props)))
             touch(id, files = false)
           }
-        case RestoreTable(t, name, at) =>
+        case RestoreTable(t, name, at, schema) =>
           for
-            id <- resolve(t)
-            _  <- Either.cond(at >= 1 && at < seq, (), s"seq ${at} isn't committed")
-            _  <- readable(at)
-            p  <- store.past(at).table(id).toRight(s"table ${id} doesn't exist at seq ${at}")
+            id  <- resolve(t)
+            sch <- schemaOf(schema)
+            _   <- Either.cond(at >= 1 && at < seq, (), s"seq ${at} isn't committed")
+            _   <- readable(at)
+            p   <- store.past(at).table(id).toRight(s"table ${id} doesn't exist at seq ${at}")
             cur = store.table(id)
             _ <-
               if cur.isDefined then
@@ -727,10 +784,10 @@ object CatalogSemantics:
               else
                 store.change(id).fold(Right(()))(c => readable(c.lastChangeSeq - 1))
             _ <-
-              if cur.exists(_.name == name) then
+              if cur.exists(c => c.name == name && c.schema == sch) then
                 Right(())
               else
-                free(name)
+                free(sch, name)
             // A dropped table's last row is the one before its drop, the table's last change
             last <- cur
               .orElse(store.change(id).flatMap(c => store.past(c.lastChangeSeq - 1).table(id)))
@@ -743,13 +800,14 @@ object CatalogSemantics:
               else
                 store.setColumns(id, last.schemaVersion + 1, store.past(at).schema(id))
                 last.schemaVersion + 1
-            cur.foreach(c => store.setName(c.name, None))
-            store.setName(name, Some(id))
+            cur.foreach(c => store.setName((c.schema, c.name), None))
+            store.setName((sch, name), Some(id))
             store.setTable(
               id,
               Some(
                 p.copy(
                   name = name,
+                  schema = sch,
                   schemaVersion = version,
                   nextColumnId = p.nextColumnId.max(last.nextColumnId)
                 )
@@ -765,9 +823,37 @@ object CatalogSemantics:
             )
             _ <- Either.cond(h < seq, (), s"seq ${h} isn't committed")
           yield store.setHorizon(h)
+        case CreateSchema(name) =>
+          schemaFree(name).map(_ => store.setSchema(LogId(seq, tx, ord), Some(name)))
+        case DropSchema(s) =>
+          for
+            id <- liveSchema(s)
+            _  <- Either.cond(!store.hasTables(id), (), s"schema ${id} has tables")
+          yield store.setSchema(id, None)
+        case RenameSchema(s, name) =>
+          for
+            id <- liveSchema(s)
+            _  <- schemaFree(name)
+          yield store.setSchema(id, Some(name))
     result.left.toOption
 
   end applyOp
+
+  /**
+    * Schema names a database can't create: empty, `$`-prefixed, or, ignoring ASCII case, `main`
+    * (the implicit schema), `system`, or `information_schema`
+    */
+  def reservedSchemaName(name: String): Boolean =
+    name.isEmpty || name.startsWith("$") ||
+      Set("main", "system", "information_schema").contains(foldCase(name))
+
+  /** ASCII lower case: schema names compare the same on every platform and in any locale */
+  def foldCase(name: String): String = name.map(c =>
+    if c >= 'A' && c <= 'Z' then
+      (c + 32).toChar
+    else
+      c
+  )
 
   private def distinctNames(names: Seq[String]): Either[String, Unit] = names
     .diff(names.distinct)

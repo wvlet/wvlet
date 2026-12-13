@@ -61,13 +61,20 @@ import scala.util.Using
 
 /** A catalog operation of the Lean model */
 enum LogOp:
-  case Create(name: String)
+  case Create(schema: Option[LogId], name: String)
   case Drop(table: LogId)
-  case Rename(table: LogId, name: String)
+  case Rename(table: LogId, schema: Option[LogId], name: String)
   case Append(table: LogId)
+  case CreateSchema(name: String)
+  case DropSchema(schema: LogId)
+  case RenameSchema(schema: LogId, name: String)
 
-/** The tables and files a read at one seq sees, as the model lists them */
-case class CatalogRead(tables: Seq[(LogId, String)], files: Seq[(LogId, LogId)])
+/** The tables (with their schema), files, and schemas a read at one seq sees, as the model lists */
+case class CatalogRead(
+    tables: Seq[(LogId, Option[LogId], String)],
+    files: Seq[(LogId, LogId)],
+    schemas: Seq[(LogId, String)]
+)
 
 /**
   * Replays the traces of the Lean model of the L-Store catalog (formal/, exported by `lake exe
@@ -78,9 +85,10 @@ case class CatalogRead(tables: Seq[(LogId, String)], files: Seq[(LogId, LogId)])
   * follower replaying the records reads the same.
   *
   * The model's operations map to [[LogCatalog]]'s: an append adds one file, whose id `(seq, tx, op,
-  * 0)` is the model's `(seq, tx, op)`. The model gives a batch whose transactions all fail a seq
-  * with an empty record; the catalog writes no batch then, so each batch here ends with an empty
-  * transaction, which is always accepted and comes after the others.
+  * 0)` is the model's `(seq, tx, op)`, and a table's schema `null` is the implicit `main`. The
+  * model gives a batch whose transactions all fail a seq with an empty record; the catalog writes
+  * no batch then, so each batch here ends with an empty transaction, which is always accepted and
+  * comes after the others.
   *
   * The `pruning` cases replay the model's file pruning (`Pruning.mayMatch`, proved never to drop a
   * file holding a matching row) against [[CatalogSemantics.mayMatch]].
@@ -163,19 +171,39 @@ class LogCatalogConformanceTest extends UniTest:
     val m = obj(v)
     str(m("op")) match
       case "create" =>
-        LogOp.Create(str(m("name")))
+        LogOp.Create(schema(m("schema")), str(m("name")))
       case "drop" =>
         LogOp.Drop(id(m("table")))
       case "rename" =>
-        LogOp.Rename(id(m("table")), str(m("name")))
+        LogOp.Rename(id(m("table")), schema(m("schema")), str(m("name")))
       case "append" =>
         LogOp.Append(id(m("table")))
+      case "createSchema" =>
+        LogOp.CreateSchema(str(m("name")))
+      case "dropSchema" =>
+        LogOp.DropSchema(id(m("schema")))
+      case "renameSchema" =>
+        LogOp.RenameSchema(id(m("schema")), str(m("name")))
       case other =>
         fail(s"Unknown operation: ${other}")
+
+  private def schema(v: JSONValue): Option[LogId] =
+    v match
+      case JSONNull() =>
+        None
+      case other =>
+        Some(id(other))
 
   private def expectedRead(v: JSONValue): (Long, CatalogRead) =
     val m      = obj(v)
     val tables = arr(m("tables")).map { t =>
+      arr(t) match
+        case List(i, s, n) =>
+          (id(i), schema(s), str(n))
+        case other =>
+          fail(s"Expected [id, schema, name]: ${other}")
+    }
+    val schemas = arr(m("schemas")).map { t =>
       arr(t) match
         case List(i, n) =>
           (id(i), str(n))
@@ -189,40 +217,49 @@ class LogCatalogConformanceTest extends UniTest:
         case other =>
           fail(s"Expected [id, table]: ${other}")
     }
-    (num(m("seq")), CatalogRead(tables, files))
+    (num(m("seq")), CatalogRead(tables, files, schemas))
 
   // The model lists rows in the order they were added; a catalog may list them in any order
   private def sorted(r: CatalogRead): CatalogRead = CatalogRead(
     r.tables.sortBy(_._1),
-    r.files.sortBy(_._1)
+    r.files.sortBy(_._1),
+    r.schemas.sortBy(_._1)
   )
 
   test("the fixture covers the scenarios") {
     (cases.size > 200) shouldBe true
     cases.map(c => str(c("name"))) shouldContain "recreate a dropped name"
+    cases.map(c => str(c("name"))) shouldContain "a schema with a table can't be dropped"
   }
 
   private def toCatalogOp(op: LogOp): CatalogOp =
     op match
-      case LogOp.Create(name) =>
-        CatalogOp.CreateTable(name, Seq(ColumnDef("id", "long")))
+      case LogOp.Create(s, name) =>
+        CatalogOp.CreateTable(name, Seq(ColumnDef("id", "long")), s)
       case LogOp.Drop(t) =>
         CatalogOp.DropTable(t)
-      case LogOp.Rename(t, name) =>
-        CatalogOp.RenameTable(t, name)
+      case LogOp.Rename(t, s, name) =>
+        CatalogOp.RenameTable(t, name, s)
       case LogOp.Append(t) =>
         CatalogOp.AddFiles(t, 1, Seq(DataFile("data/f.parquet", 1, 1)))
+      case LogOp.CreateSchema(name) =>
+        CatalogOp.CreateSchema(name)
+      case LogOp.DropSchema(s) =>
+        CatalogOp.DropSchema(s)
+      case LogOp.RenameSchema(s, name) =>
+        CatalogOp.RenameSchema(s, name)
 
   private def read(catalog: LogCatalog, seq: Long): CatalogRead =
     val view = catalog.at(seq)
     CatalogRead(
-      view.tables.map((id, row) => id -> row.name).toSeq,
+      view.tables.map((id, row) => (id, row.schema, row.name)).toSeq,
       view
         .partitions
         .map { case ((t, f), _) =>
           LogId(f.seq, f.tx, f.op) -> t
         }
-        .toSeq
+        .toSeq,
+      view.schemaRows
     )
 
   test("should commit and read every traced case as the model does") {

@@ -103,10 +103,12 @@ case class ColumnRange(columnId: Int, lo: LogValue, hi: LogValue)
 
 /** A catalog operation: a change to the catalog's relations, validated at commit */
 enum CatalogOp:
-  /** A new table named `name`, with schema version 1 */
-  case CreateTable(name: String, columns: Seq[ColumnDef])
+  /** A new table named `name` in `schema` (`None`: the implicit `main`), with schema version 1 */
+  case CreateTable(name: String, columns: Seq[ColumnDef], schema: Option[LogId] = None)
   case DropTable(table: LogId)
-  case RenameTable(table: LogId, name: String)
+
+  /** Names the table `name` in `schema`, which may move it to another schema */
+  case RenameTable(table: LogId, name: String, schema: Option[LogId] = None)
 
   /**
     * A new schema version, when the table is still at `baseVersion`. Kept columns keep their id and
@@ -136,17 +138,26 @@ enum CatalogOp:
     * A new table `name` whose files are the parent's at `forkSeq`. Later changes to either are not
     * visible in the other
     */
-  case CloneTable(name: String, parent: LogId, forkSeq: Long)
+  case CloneTable(name: String, parent: LogId, forkSeq: Long, schema: Option[LogId] = None)
 
   /** Sets the table's properties named in `properties`, keeping the others */
   case SetProperties(table: LogId, properties: Map[String, String])
 
   /**
-    * Makes table `table` (dropped, or live) table `name` again, with its row and schema as of
-    * `seq`. Its files stay as they are: a restore that changes them retires and re-adds them in the
-    * same transaction
+    * Makes table `table` (dropped, or live) table `name` of `schema` again, with its row and schema
+    * as of `seq`. Its files stay as they are: a restore that changes them retires and re-adds them
+    * in the same transaction
     */
-  case RestoreTable(table: LogId, name: String, seq: Long)
+  case RestoreTable(table: LogId, name: String, seq: Long, schema: Option[LogId] = None)
+
+  /** A new schema named `name`: a group of tables, identified by this operation's id */
+  case CreateSchema(name: String)
+
+  /** Drops a schema that has no table */
+  case DropSchema(schema: LogId)
+
+  /** Renames a schema; its tables stay in it */
+  case RenameSchema(schema: LogId, name: String)
 
   /**
     * Retires live files of the table, its own or inherited, as `RetireFiles` does, and states that
@@ -192,6 +203,12 @@ enum CatalogOp:
         "rewrite_files"
       case _: SetHorizon =>
         "horizon"
+      case _: CreateSchema =>
+        "create_schema"
+      case _: DropSchema =>
+        "drop_schema"
+      case _: RenameSchema =>
+        "rename_schema"
 
 end CatalogOp
 
@@ -218,7 +235,8 @@ case class TableRow(
     parent: Option[LogId] = None,
     forkSeq: Option[Long] = None,
     depth: Int = 0,
-    properties: Map[String, String] = Map.empty
+    properties: Map[String, String] = Map.empty,
+    schema: Option[LogId] = None
 )
 
 /** A row of `system.columns` */

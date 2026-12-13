@@ -52,7 +52,7 @@ object CatalogStateHash:
                 )
             ),
             ArrayValue(view.files(id).map((f, p) => file(f, p)))
-          )
+          ) ++ t.schema.map(CatalogCodec.id)
         )
       }
     val snapshots = view
@@ -68,9 +68,15 @@ object CatalogStateHash:
           )
         )
       )
-    hex(
-      fnv1a(LogBatchCodec.encodeValue(ArrayValue(Seq(ArrayValue(tables), ArrayValue(snapshots)))))
-    )
+    // Schemas, by id, only when any exists, so a database without them keeps its hash
+    val schemas = view
+      .schemaRows
+      .sortBy(_._1)
+      .map((id, name) => ArrayValue(Seq(CatalogCodec.id(id), StringValue(name))))
+    val state =
+      Seq(ArrayValue(tables), ArrayValue(snapshots)) ++
+        Option.when(schemas.nonEmpty)(ArrayValue(schemas))
+    hex(fnv1a(LogBatchCodec.encodeValue(ArrayValue(state))))
 
   end of
 
