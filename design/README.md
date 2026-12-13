@@ -19,6 +19,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | [Server](server.md) | Query lifecycle, sessions, and the planned query manager |
 | [Connectors](connectors.md) | Connector modules, registration, test dependencies |
 | [Distributed execution](distributed.md) | Plan fragments, exchange pages and the pull protocol, durability levels, task commit, leases, re-planning |
+| [OLTP engine](oltp.md) | The log-as-database store: commit path, epochs, replicas, the L-Store mirror, the PostgreSQL front end, the simulator |
 | [Incremental models](incremental.md) | Build actions of `incremental` models, their refresh state in table properties, what can't be skipped |
 | [dbt import](dbt-import.md) | `wvlet import dbt`: the Jinja subset, the TODO and report contract, config precedence, the jaffle_shop gate |
 | [Federation](federation.md) | Where a statement spanning connectors runs, the cut into remote parts, the remote-row limit, correctness rules |
