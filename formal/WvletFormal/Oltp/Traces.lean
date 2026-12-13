@@ -19,6 +19,14 @@ and log entries are natural numbers.
   rows `[k, v]` after it (`mirror_at_cursor`). The cases are hand-written (a retry, a stale
   subscriber, a cut at the cursor, updates and deletes in one batch, re-seeds) and every two-batch
   sequence over a five-version log.
+- `mirrorFiles`: the same log mirrored as data files and delete files (`Mirror.lstep`):
+  merge-on-read and copy-on-write cuts, re-seeds, compactions from a base (the state after that
+  many attempts) of the files with the given ids, retired delete files by seq, and cuts read
+  through the change feed (`feed`: the log after `lo`, then an archive of the first `archive`
+  versions). For each, whether it lands, and the cursor, the sorted rows a reader sees
+  (`lmirror_at_cursor`), the files `[id, since]`, and the delete files `[seq, keys]` after it.
+  The cases are hand-written, every compaction of the files after one to three cuts, and a cut
+  from every combination of pinned log and archive.
 - `epochs`: runs of the epoch model over 3 nodes with majority quorums (`Epoch.step`): whether
   each step applies, the log each recovery starts from, and each node's promise, epoch, and log
   and each writer's log at the end.
@@ -272,6 +280,99 @@ def mirrorGenerated : List (String × List (Writes Nat Nat) × List (Bool × Nat
       let t2 := j + 1
       (s!"batch 0..{t1}, then {f2}..{t2}", mirrorLog, [(true, 0, t1), (true, f2, t2)])
 
+/-! ### Mirror over files: merge-on-read cuts, compactions, and the archive -/
+
+/-- A trace step of the mirror over files; `compact` names its base as the state after that many
+attempts, and picks files by id; `retire` picks delete files by seq. -/
+inductive FTrace where
+  | mor (f t : Nat)
+  | cow (f t : Nat)
+  | reseed (t : Nat)
+  | compact (base : Nat) (ids : List Nat)
+  | retire (seqs : List Nat)
+  | feed (lo arch f t : Nat)
+
+def jftrace : FTrace → String
+  | .mor f t => jobj [("mor", jnats [f, t])]
+  | .cow f t => jobj [("cow", jnats [f, t])]
+  | .reseed t => jobj [("reseed", toString t)]
+  | .compact b ids => jobj [("compact", jobj [("base", toString b), ("files", jnats ids)])]
+  | .retire seqs => jobj [("retire", jnats seqs)]
+  | .feed lo a f t => jobj [("feed", jobj [("lo", toString lo), ("archive", toString a),
+      ("from", toString f), ("to", toString t)])]
+
+open Wvlet.Oltp.Mirror in
+def jlayers (L : Layers Nat Nat) : List (String × String) :=
+  [("rows", jrows (view L)),
+    ("files", jarr (L.files.map fun f => jnats [f.id, f.since])),
+    ("deletes", jarr (L.dels.map fun d => jarr [toString d.seq, jnats (sortNats d.keys)]))]
+
+open Wvlet.Oltp.Mirror in
+def filesJson (name : String) (log : List (Writes Nat Nat)) (steps : List FTrace) : String :=
+  let keys := sortNats (log.flatMap fun ws => ws.map (·.1))
+  let snapshot := fun t => keys.filterMap fun k => (stateAt log t k).map (k, ·)
+  let toAttempt := fun (hist : List (LMirror Nat Nat)) (s : FTrace) => match s with
+    | .mor f t => LAttempt.mor f t
+    | .cow f t => .cow f t
+    | .reseed t => .reseed t (snapshot t)
+    | .compact b ids => .compact ((hist.getD b LMirror.init).layers) (fun f => ids.contains f.id)
+    | .retire seqs => .retire (fun d => seqs.contains d.seq)
+    | .feed lo a f t => .feed (log.take a) lo f t
+  let (results, _) := steps.foldl (fun (acc : List String × List (LMirror Nat Nat)) s =>
+    let m := acc.2.getLast?.getD LMirror.init
+    let (applied, m') := match lstep log m (toAttempt acc.2 s) with
+      | some m' => (true, m')
+      | none => (false, m)
+    (acc.1 ++ [jobj ([("applied", toString applied), ("cursor", toString m'.cursor)] ++
+      jlayers m'.layers)], acc.2 ++ [m'])) ([], [LMirror.init])
+  jobj [("name", jstr name),
+    ("log", jarr (log.map fun ws => jarr (ws.map fun w => jarr [toString w.1, jopt w.2]))),
+    ("attempts", jarr (steps.map jftrace)), ("results", jarr results)]
+
+def filesScenarios : List (String × List (Writes Nat Nat) × List FTrace) :=
+  [("merge-on-read cuts in order", mirrorLog, [.mor 0 2, .mor 2 4, .mor 4 5]),
+    ("a retried merge-on-read cut is rejected", mirrorLog,
+      [.mor 0 2, .mor 0 2, .mor 2 3, .mor 2 3]),
+    ("a merge-on-read cut from an older cursor", mirrorLog, [.mor 0 3, .mor 0 2, .mor 1 4]),
+    ("a key written and deleted in one cut", [[(1, some 1)], [(2, some 2), (2, none)],
+      [(1, none), (1, some 3)], [(1, none)]], [.mor 0 1, .mor 1 3, .mor 3 4]),
+    ("copy-on-write and merge-on-read cuts mixed", mirrorLog, [.mor 0 2, .cow 2 3, .mor 3 5]),
+    ("a re-seed replaces every file", mirrorLog, [.mor 0 2, .reseed 3, .mor 3 5]),
+    ("a compaction folds the deletes in, then they retire", mirrorLog,
+      [.mor 0 2, .mor 2 4, .compact 2 [1, 2], .retire [1, 2]]),
+    ("a compaction from an older base after a cut", mirrorLog,
+      [.mor 0 2, .mor 2 3, .mor 3 5, .compact 2 [1, 2]]),
+    ("a retried compaction is rejected", mirrorLog,
+      [.mor 0 2, .mor 2 4, .compact 2 [1, 2], .compact 2 [1, 2]]),
+    ("a compaction of the oldest file dates it at the deletes it applied", mirrorLog,
+      [.mor 0 2, .mor 2 3, .mor 3 5, .compact 3 [1], .retire [2, 3], .retire [2]]),
+    ("a delete file a live file is dated before can't retire", mirrorLog,
+      [.mor 0 2, .mor 2 4, .retire [2]]),
+    ("a compaction whose source another compaction retired is rejected", mirrorLog,
+      [.mor 0 2, .mor 2 4, .compact 2 [1, 2], .compact 2 [2]]),
+    ("a cut read from the log after its pin", mirrorLog, [.feed 0 0 0 2, .feed 2 0 2 5]),
+    ("a cut read from the archive and then the log", mirrorLog, [.mor 0 1, .feed 3 4 1 5]),
+    ("a cut read only from the archive", mirrorLog, [.mor 0 1, .feed 5 5 1 4]),
+    ("an expired feed, then a re-seed", mirrorLog, [.mor 0 1, .feed 3 2 1 5, .reseed 5]),
+    ("a catch-up from the archive in steps", mirrorLog,
+      [.feed 4 5 0 2, .feed 4 5 2 4, .feed 4 5 4 5]),
+    ("a retried cut from the archive is rejected", mirrorLog,
+      [.feed 4 5 0 3, .feed 4 5 0 3, .feed 4 5 3 5])]
+
+/-- Every compaction of a nonempty set of the files live after one, two, or three cuts, committed
+after the third cut, then the retirement of every delete file. -/
+def filesGenerated : List (String × List (Writes Nat Nat) × List FTrace) :=
+  let subsets : List Nat → List (List Nat) := fun l =>
+    l.foldr (fun x acc => acc ++ acc.map (x :: ·)) [[]]
+  ((List.range 3).flatMap fun i =>
+    let base := i + 1
+    ((subsets ((List.range base).map (· + 1))).filter (· ≠ [])).map fun ids =>
+      (s!"compaction of files {ids} from base {base}", mirrorLog,
+        [.mor 0 2, .mor 2 4, .mor 4 5, .compact base ids, .retire [1, 2, 3]])) ++
+  ((List.range 6).flatMap fun lo => (List.range 6).map fun a =>
+    (s!"a cut from 1 to 5 with the log after {lo} and an archive of {a}", mirrorLog,
+      [.mor 0 1, .feed lo a 1 5, .reseed 5]))
+
 /-! ### Epochs -/
 
 open Wvlet.Oltp.Epoch in
@@ -410,6 +511,7 @@ def fixture : String :=
   let index := (indexScenarios ++ indexGenerated).map fun (n, ts) => indexJson n ts
   let epochs := epochScenarios.map fun (n, acts) => epochJson n acts
   let mirror := (mirrorScenarios ++ mirrorGenerated).map fun (n, log, as) => mirrorJson n log as
+  let mirrorFiles := (filesScenarios ++ filesGenerated).map fun (n, log, st) => filesJson n log st
   let replicas := (replicaScenarios ++ replicaGenerated).map fun (n, f, h, st) =>
     replicaJson n replicaLog f h st
   "{\n" ++
@@ -418,6 +520,7 @@ def fixture : String :=
   "  \"index\": [\n" ++ ",\n".intercalate (index.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"epochs\": [\n" ++ ",\n".intercalate (epochs.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"mirrorFiles\": [\n" ++ ",\n".intercalate (mirrorFiles.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"replicas\": [\n" ++ ",\n".intercalate (replicas.map ("    " ++ ·)) ++ "\n  ]\n" ++
   "}\n"
 
