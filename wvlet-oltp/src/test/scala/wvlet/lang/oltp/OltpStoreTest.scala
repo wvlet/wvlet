@@ -221,4 +221,28 @@ class OltpStoreTest extends UniTest:
 
   end for
 
+  test("should reject read versions from before a restart") {
+    val dir   = OltpTestDirs.newDir("restart-rv")
+    val store = OltpStore.open(dir)
+    (1 to 3).foreach { i =>
+      val t = store.begin()
+      t.put(k("a"), k(s"${i}"))
+      t.commit()
+    }
+    store.close()
+    val reopened = OltpStore.open(dir)
+    val old      = reopened.beginAt(1)
+    old.get(k("a"))
+    old.put(k("b"), k("x"))
+    val e = intercept[WvletLangException] {
+      old.commit()
+    }
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    val t = reopened.begin()
+    t.get(k("a"))
+    t.put(k("b"), k("y"))
+    t.commit() shouldBe 4L
+    reopened.close()
+  }
+
 end OltpStoreTest

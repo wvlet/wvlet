@@ -21,7 +21,8 @@ enum Isolation:
   * writes, so any split decides as one resolver would.
   *
   * With `window`, the resolvers keep writes of the last `window` versions and reject a read version
-  * older than that.
+  * older than that. They also reject read versions before their first check, such as those before a
+  * restart, whose writes they never saw.
   */
 class Resolver(splits: IndexedSeq[Bytes], window: Option[Long]) extends CommitCheck:
   require(splits == splits.sorted && splits.distinct == splits, s"splits must increase: ${splits}")
@@ -32,14 +33,22 @@ class Resolver(splits: IndexedSeq[Bytes], window: Option[Long]) extends CommitCh
 
   private val parts = ranges.map(KeyRangeResolver(_))
 
+  // The resolvers know the writes after this version only: the one before the first check, which
+  // is after a restart's replay
+  private var floor = -1L
+
   /** The number of key-range resolvers */
   def size: Int = parts.size
 
   override def check(req: CommitRequest, version: Long): Option[String] =
     val n  = version - 1
     val rv = req.readVersion
+    if floor < 0 then
+      floor = n
     if rv > n then
       Some(s"Read version ${rv} is after the latest version ${n}")
+    else if rv < floor then
+      Some(s"Read version ${rv} is before version ${floor}, where the resolvers started")
     else if window.exists(w => n > rv + w) then
       Some(s"Read version ${rv} is older than the ${window.get} versions the resolvers keep")
     else
@@ -65,7 +74,7 @@ end Resolver
 object Resolver:
   /** Resolvers over even splits of the first key byte */
   def evenSplits(count: Int, window: Option[Long]): Resolver =
-    require(count >= 1, s"resolver count must be positive: ${count}")
+    require(count >= 1 && count <= 256, s"resolver count must be in 1 to 256: ${count}")
     val splits = (1 until count).map(i => Bytes(Array[Byte]((i * 256 / count).toByte)))
     Resolver(splits, window)
 
