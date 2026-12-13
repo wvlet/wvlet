@@ -129,7 +129,6 @@ class LogWarehouse(
   /** The catalog version that reads of this statement see */
   def pinnedSeq: Long = synchronized(pinned)
 
-  // Whether tables of the catalog's schemas other than `main` show, keyed by their schema
   private val withSchemas = nestedSchemas && !schemaKeys
 
   /** The engine table key of catalog table `name` of schema `schema` (None: `main`) */
@@ -143,7 +142,6 @@ class LogWarehouse(
       case None =>
         name
 
-  // The engine table key of a table row of `view`
   private def keyOf(view: CatalogReader, row: TableRow): String = keyOf(
     row.name,
     row.schema.flatMap(view.schemaName)
@@ -195,7 +193,6 @@ class LogWarehouse(
     val (s, n) = partsOf(key)
     keyOf(n, s).toLowerCase
 
-  // The id of schema `name` in `view` (None: the default schema); Left when it doesn't exist
   private def schemaIn(view: CatalogReader, name: Option[String]): Option[Option[LogId]] =
     name match
       case None =>
@@ -209,7 +206,6 @@ class LogWarehouse(
               Some(id)
           }
 
-  // The schema of table key `key` in `view`, which must exist
   private def requireSchema(view: CatalogReader, key: String): Option[LogId] =
     val s = partsOf(key)._1
     schemaIn(view, s).getOrElse(
@@ -222,7 +218,6 @@ class LogWarehouse(
       view
         .tableNamed(name, schema)
         .orElse {
-          // Names match case-insensitively
           rowsOf(view).collectFirst {
             case (id, row) if row.schema == schema && row.name.equalsIgnoreCase(name) =>
               (id, row)
@@ -230,7 +225,6 @@ class LogWarehouse(
         }
     }
 
-  // Every visible table of `view`, a version or the staged changes
   private def rowsOf(view: CatalogReader): Seq[(LogId, TableRow)] =
     view match
       case v: CatalogView =>
@@ -240,7 +234,6 @@ class LogWarehouse(
       case _ =>
         Nil
 
-  // The tables this warehouse shows
   private def visibleTables(view: CatalogView): Iterator[(LogId, TableRow)] = view
     .tables
     .filter(withSchemas || _._2.schema.isEmpty)
@@ -392,7 +385,6 @@ class LogWarehouse(
     (before ++ after).foreach(touch)
     (before, after)
 
-  // The id of schema `name` (not the default one) in `view`, and the keys of its tables
   private def schemaTables(view: CatalogReader, name: String): (LogId, Seq[String]) =
     if name.equalsIgnoreCase(defaultSchema) then
       throw StatusCode
@@ -609,7 +601,6 @@ class LogWarehouse(
           (id, s, drop.getOrElse(head))
         case None =>
           val schema = partsOf(key)._1.map(CatalogSemantics.foldCase)
-          // The schema the table was in when it was dropped
           def wasIn(d: CatalogExpiry.Dropped): Boolean =
             d.row.schema.map(id => c.at(d.seq - 1).schemaName(id).map(CatalogSemantics.foldCase)) ==
               schema.map(Some(_))

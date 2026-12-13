@@ -2848,7 +2848,6 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           if !d.ifExists then
             throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${prefix}${name}")
         else
-          // The schema and its tables drop in one commit
           schemaWriter(w, s"${prefix}${name}").dropSchema(name, d.cascade).foreach(unregisterTable)
       case r: RenameDatabase =>
         renameSchema(r)
@@ -2939,14 +2938,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case _ =>
         None
 
-  // Database `w`, which a schema change stages into inside a transaction block
   private def schemaWriter(w: LogWarehouse, schema: String): LogWarehouse =
     if inTransaction then
       staging(w, s"schema ${schema}")
     else
       w
 
-  // Removes the registration of a table that a schema change dropped
   private def unregisterTable(key: String): Unit =
     engine.catalog.drop(key)
     writer.forgetSpec(key)
