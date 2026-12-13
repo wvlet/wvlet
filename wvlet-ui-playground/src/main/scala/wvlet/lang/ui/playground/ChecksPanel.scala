@@ -14,6 +14,7 @@
 package wvlet.lang.ui.playground
 
 import wvlet.uni.dom.RxElement
+import wvlet.uni.ui.LineMarker
 import wvlet.uni.dom.all.{*, given}
 
 /**
