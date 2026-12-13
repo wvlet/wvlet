@@ -54,7 +54,7 @@ class EngineFnRefRebindTest extends UniTest:
     }
 
   // Lambdas over constant lists fold at plan time, so the spec queries reach none: a constant list
-  // with a column's initial value keeps a bound lambda, and a column's list binds on first use.
+  // with a column's initial value keeps a bound lambda, and a list of unknown elements binds on first use.
   // DuckDB rejects the arrow lambdas its SQL would have, so each query gives its value per key
   private val lambdaQueries: Seq[(String, Long => Long)] = Seq(
     "list_reduce([1, 2, 3], lambda a, b: a + b, n)" -> (6 + _),
@@ -66,7 +66,9 @@ class EngineFnRefRebindTest extends UniTest:
       else
         0
     },
-    "list_reduce(zip_with([n], [n], lambda x, y: x * y), lambda a, b: a + b, 0)" -> (n => n * n)
+    "list_reduce(zip_with([n], [n], lambda x, y: x * y), lambda a, b: a + b, 0)" -> (n => n * n),
+    // list_value's elements aren't typed at plan time: the lambda binds on first use
+    "list_reduce(list_value(n, 1), lambda a, b: a + b, 0)" -> (_ + 1)
   )
 
   test("should make lambdas over lists again") {

@@ -99,6 +99,20 @@ case class RowFn(
 end RowFn
 
 object RowFn:
+
+  /**
+    * Whether `e` calls a volatile function or a user-defined function anywhere: such an expression
+    * must not be shared, moved, or replayed
+    */
+  def callsVolatile(e: VExpr): Boolean =
+    e match
+      case r: RowFn if r.isVolatile =>
+        true
+      case _: wvlet.lang.engine.udf.UserFunctionExpr =>
+        true
+      case other =>
+        other.children.exists(callsVolatile)
+
   // The fields of a RowFn without its ref, hashed as the case class hashed them
   private case class Fields(
       name: String,

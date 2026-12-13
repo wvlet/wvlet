@@ -368,7 +368,21 @@ object Binder:
   /** The element type of lists produced by a constant expression, or Any */
   def listElementType(e: VExpr): PType =
     e match
-      // A list that a volatile lambda makes isn't evaluated: one draw may be all NULL
+      // A list of values that aren't constant, or a function keeping its lists' elements, isn't
+      // evaluated: one draw may be all NULL
+      case RowFn("list" | "array", args, _, _, _, _) if !e.isConstant =>
+        commonElementType(args.map(_.ptype))
+      case RowFn(
+            "list_sort" | "list_reverse_sort" | "list_reverse" | "list_distinct" | "list_slice",
+            args,
+            _,
+            _,
+            _,
+            _
+          ) if !e.isConstant && args.nonEmpty =>
+        listElementType(args.head)
+      case RowFn("list_concat", args, _, _, _, _) if !e.isConstant =>
+        commonElementType(args.map(listElementType))
       case RowFn(_, _, _, k: KeyedFn, _, _) if !e.isConstant =>
         k.elementType
       case _ if !e.isConstant && !e.isInstanceOf[Const] =>
@@ -379,6 +393,18 @@ object Binder:
             elementTypeOf(s)
           case _ =>
             PType.AnyT
+
+  /** The common type of element types: Any when one is unknown or the kinds are mixed */
+  private def commonElementType(ts: Seq[PType]): PType =
+    ts.filter(_ != PType.Null).distinct match
+      case Seq() =>
+        PType.AnyT
+      case Seq(t) =>
+        t
+      case many if many.forall(_.isNumeric) =>
+        many.reduce(PType.common)
+      case _ =>
+        PType.AnyT
 
   /** The common type of list element values: Int32 for an empty list, Any for mixed kinds */
   def elementTypeOf(s: Seq[?]): PType =
@@ -391,6 +417,8 @@ object Binder:
             PType.Int64
           case _: Double =>
             PType.Float64
+          case d: java.math.BigDecimal =>
+            PType.decimalOf(d)
           case _: String =>
             PType.Str
           case _: Boolean =>
@@ -408,6 +436,8 @@ object Binder:
         many.reduce(PType.common)
       case _ =>
         PType.AnyT
+
+  end elementTypeOf
 
   /** True when the expression has an aggregate call outside subqueries and window functions */
   def containsAggregate(e: Expression): Boolean =
