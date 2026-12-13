@@ -110,7 +110,8 @@ object AccessCheck extends Phase("access-check"):
     */
   def assertScansChecked(relation: Relation)(using ctx: Context): Unit =
     val g = ctx.global
-    if g.isAccessControlled then
+    // Hand-built plans may expand in Context.NoContext, which has no global context
+    if g != null && g.isAccessControlled then
       def verify(name: TableName, span: Span): Unit =
         if !g.isCheckedTable(name) then
           val obj = qualify(name)
