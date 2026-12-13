@@ -274,18 +274,12 @@ lazy val oltpMirror = crossProject(JVMPlatform, NativePlatform)
 lazy val oltpPg = crossProject(JVMPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("wvlet-oltp-pg"))
-  .settings(
-    buildSettings,
-    skipPublish,
-    name        := "wvlet-oltp-pg",
-    description := "PostgreSQL wire front end of the OLTP engine"
-  )
+  .settings(buildSettings, skipPublish, jvmNativeSharedSources, name := "wvlet-oltp-pg")
   .jvmSettings(
-    jvmNativeSharedSources,
     Test / fork                            := true,
     libraryDependencies += "org.postgresql" % "postgresql" % "42.7.15" % Test
   )
-  .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
+  .nativeSettings(uniNativeCurlLinking)
   .dependsOn(oltp, lang)
 
 /**
