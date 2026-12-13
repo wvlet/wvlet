@@ -1592,8 +1592,6 @@ functions without such arguments are accepted	function/list/lambdas/arrow/transf
 functions without such arguments are accepted	function/list/lambdas/transform.test	128	the engine accepts what must fail	2e88699612ca	1
 functions without such arguments are accepted	function/list/list_distinct.test	48	the engine accepts what must fail	bb6e1a51ca8a	1
 functions without such arguments are accepted	function/numeric/test_type_resolution.test	210	the engine accepts what must fail	3fa920705c11	1
-functions without such arguments are accepted	function/numeric/test_unary.test	67	the engine accepts what must fail	93657f4fd0a1	1
-functions without such arguments are accepted	function/numeric/test_unary.test	82	the engine accepts what must fail	ef5dfadbc76e	1
 functions without such arguments are accepted	function/string/test_contains.test	135	the engine accepts what must fail	308421e33275	1
 functions without such arguments are accepted	parser/function_chaining.test	17	the engine accepts what must fail	43a2a1e045e7	1
 functions without such arguments are accepted	peg_parser/fuzzer/new_parser_failure_0076.test	60	the engine accepts what must fail	4f1c65362dce	1
