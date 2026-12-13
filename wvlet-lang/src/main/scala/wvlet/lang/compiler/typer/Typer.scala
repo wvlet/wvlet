@@ -929,8 +929,9 @@ object Typer extends Phase("typer") with LogSupport:
     * unless it aggregates an output column of `agg`
     */
   private def typeChildExpressions(rel: Relation)(using ctx: Context): Unit =
-    rel match
-      case Sort(agg: Agg, items, _) if agg.inputRelationType.isInstanceOf[AggregationType] =>
+    (rel, rel.children.headOption) match
+      case (s: Sort, Some(agg: Agg)) if agg.inputRelationType.isInstanceOf[AggregationType] =>
+        val items = s.orderBy
         // Grouping keys are columns of both the output and the rows
         val outputs = agg.aggExprs.map(_.nameExpr.leafName.toLowerCase).toSet
         def aggregatesRows(e: Expression): Boolean =
