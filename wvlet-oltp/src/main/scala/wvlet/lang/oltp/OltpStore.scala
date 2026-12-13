@@ -39,7 +39,8 @@ class OltpStore(
     val config: OltpConfig,
     log: CommitLog,
     lsm: LsmStore,
-    check: Option[CommitCheck] = None
+    check: Option[CommitCheck] = None,
+    pins: LogPins = LogPins.inMemory()
 ) extends TransactionSource
     with AutoCloseable
     with LogSupport:
@@ -98,6 +99,71 @@ class OltpStore(
 
   /** The newest committed version, which new transactions read at */
   def currentVersion: Long = applied
+
+  /**
+    * The committed transactions with versions after `from` up to `to`, in order: the change feed a
+    * subscriber applies. Fails with `VERSION_EXPIRED` when the log no longer holds version
+    * `from + 1`, which a [[pin]] at `from` prevents.
+    */
+  def changes(from: Long, to: Long): IndexedSeq[TxnRecord] =
+    if from < 0 || to < from || to > applied then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"No changes from ${from} to ${to} (the latest version is ${applied})")
+    if from == to then
+      IndexedSeq.empty
+    else
+      def expired = StatusCode
+        .VERSION_EXPIRED
+        .newException(s"The log no longer holds version ${from + 1}")
+      val records =
+        try
+          log.readFrom(from + 1).takeWhile(_.version <= to).toIndexedSeq
+        catch
+          case e: java.io.IOException =>
+            throw StatusCode
+              .VERSION_EXPIRED
+              .newException(s"The log no longer holds version ${from + 1}", e)
+      if records.headOption.forall(_.version != from + 1) || records.size != to - from then
+        throw expired
+      records
+
+  /**
+    * Pins `version` under `name`: the log keeps every record after it until the pin moves or is
+    * dropped. A store with a folder keeps its pins across restarts.
+    */
+  def pin(name: String, version: Long): Unit =
+    pins.set(name, version)
+    scheduleTruncation()
+
+  /** Drops pin `name`, so the log may drop the records it kept */
+  def dropPin(name: String): Unit =
+    pins.drop(name)
+    scheduleTruncation()
+
+  // A closed store truncates nothing more; the pins are saved either way
+  private def scheduleTruncation(): Unit =
+    if running.get() then
+      try
+        background.execute(() => truncateLog())
+      catch
+        case _: java.util.concurrent.RejectedExecutionException =>
+          ()
+
+  /** Every pin and its version */
+  def pinned: Map[String, Long] = pins.all
+
+  // The log keeps the records a sorted run doesn't hold yet, and those after the lowest pin
+  private def truncationPoint(v: Long): Long = pins.lowest.fold(v)(p => v.min(p + 1))
+
+  private def truncateLog(): Unit =
+    try
+      val v = truncationPoint(lsm.flushedVersion + 1)
+      if v > 1 then
+        log.truncateBefore(v)
+    catch
+      case e: Throwable =>
+        error("Log truncation failed", e)
 
   /** Starts a transaction reading the latest committed snapshot */
   def begin(iso: Isolation = config.isolation): Transaction = Transaction(
@@ -252,7 +318,7 @@ class OltpStore(
     try
       var flushed = lsm.flushOldest()
       while flushed.nonEmpty do
-        log.truncateBefore(flushed.get + 1)
+        log.truncateBefore(truncationPoint(flushed.get + 1))
         flushed = lsm.flushOldest()
       if lsm.current.runs.size > config.maxRuns then
         val minVersion = snapshots.oldest(applied)
@@ -289,8 +355,8 @@ object OltpStore:
     OltpStore(config, MemoryCommitLog(), LsmStore.inMemory(), check)
 
   /**
-    * The store in folder `dir`: segment log files under `log/` and sorted runs under `runs/`.
-    * Opening replays the log after the newest flushed version.
+    * The store in folder `dir`: segment log files under `log/`, sorted runs under `runs/`, and the
+    * log's pins in `pins`. Opening replays the log after the newest flushed version.
     */
   def open(
       dir: IOPath,
@@ -300,7 +366,8 @@ object OltpStore:
     config,
     SegmentCommitLog(dir.resolve("log")),
     LsmStore.open(dir.resolve("runs")),
-    check
+    check,
+    LogPins.open(dir.resolve("pins"))
   )
 
 end OltpStore

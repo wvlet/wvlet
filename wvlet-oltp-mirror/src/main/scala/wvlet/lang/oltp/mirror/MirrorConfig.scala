@@ -1,0 +1,93 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp.mirror
+
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.oltp.Bytes
+
+/**
+  * An OLTP table mirrored into L-Store: the rows under key `prefix`, as L-Store table `name`.
+  *
+  * @param name
+  *   the L-Store table
+  * @param prefix
+  *   the OLTP key prefix of the table's rows; a row's key is the prefix plus its primary key
+  * @param schema
+  *   the L-Store table's columns
+  * @param keyColumn
+  *   the column that holds the primary key, which keyed rewrites match rows by
+  * @param decodeKey
+  *   the key column's value of a primary key
+  * @param decodeRow
+  *   the row's values in schema order, from its primary key and its OLTP value
+  */
+case class MirrorTable(
+    name: String,
+    prefix: Bytes,
+    schema: Schema,
+    keyColumn: String,
+    decodeKey: Bytes => Any,
+    decodeRow: (Bytes, Bytes) => IndexedSeq[Any]
+):
+  /** The key column's index in [[schema]] */
+  val keyIndex: Int =
+    val i = schema.fields.indexWhere(_.name.equalsIgnoreCase(keyColumn))
+    require(i >= 0, s"Key column ${keyColumn} is not a column of ${name}")
+    i
+
+  /** Whether OLTP key `key` is a row of this table */
+  def holds(key: Bytes): Boolean = key.startsWith(prefix)
+
+  /** The primary key of OLTP key `key`, a row of this table */
+  def primaryKey(key: Bytes): Bytes = key.slice(prefix.length, key.length)
+
+  def withName(n: String): MirrorTable                                 = copy(name = n)
+  def withPrefix(p: Bytes): MirrorTable                                = copy(prefix = p)
+  def withSchema(s: Schema): MirrorTable                               = copy(schema = s)
+  def withKeyColumn(c: String): MirrorTable                            = copy(keyColumn = c)
+  def withDecodeKey(f: Bytes => Any): MirrorTable                      = copy(decodeKey = f)
+  def withDecodeRow(f: (Bytes, Bytes) => IndexedSeq[Any]): MirrorTable = copy(decodeRow = f)
+
+/**
+  * Settings of a [[MirrorSubscriber]].
+  *
+  * @param sourceId
+  *   the OLTP source's id (`[A-Za-z0-9_.-]+`), recorded as `oltp:<id>` in each commit's `reads`
+  * @param tables
+  *   the mirrored tables; their key prefixes must not overlap
+  * @param author
+  *   the author of the L-Store commits
+  * @param maxRetries
+  *   how many times a cut is built again after a conflict before it fails
+  */
+case class MirrorConfig(
+    sourceId: String,
+    tables: Seq[MirrorTable],
+    author: String = "oltp-mirror",
+    maxRetries: Int = 8
+):
+  require(
+    sourceId.nonEmpty && sourceId.forall(c => c.isLetterOrDigit && c < 128 || "_.-".contains(c)),
+    s"Invalid OLTP source id: ${sourceId}"
+  )
+
+  require(
+    tables.forall(a => tables.forall(b => (a eq b) || !a.prefix.startsWith(b.prefix))),
+    "Mirrored tables' key prefixes overlap"
+  )
+
+  def withSourceId(id: String): MirrorConfig        = copy(sourceId = id)
+  def withTables(t: Seq[MirrorTable]): MirrorConfig = copy(tables = t)
+  def withAuthor(a: String): MirrorConfig           = copy(author = a)
+  def withMaxRetries(n: Int): MirrorConfig          = copy(maxRetries = n)

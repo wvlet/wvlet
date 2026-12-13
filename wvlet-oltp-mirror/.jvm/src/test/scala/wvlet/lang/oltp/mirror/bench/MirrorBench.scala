@@ -1,0 +1,217 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp.mirror.bench
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.vector.Field
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.OltpConfig
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.mirror.MirrorConfig
+import wvlet.lang.oltp.mirror.MirrorSubscriber
+import wvlet.lang.oltp.mirror.MirrorTable
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.log.LogSupport
+
+import java.util.concurrent.ConcurrentSkipListMap
+import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import scala.collection.mutable.ArrayBuffer
+
+/**
+  * The batch subscription benchmark (plans/2026-12-13-oltp-m3-lstore-mirror.md): `clients` threads
+  * update random rows of a `records`-row table in an OLTP store (YCSB-A's update half), while one
+  * subscriber cuts every `cutMillis` into an L-Store database on local disk. Reports the OLTP
+  * commit rate, the cuts' time and versions, L-Store commits per cut, and the lag of each OLTP
+  * commit: the time from its commit until a cut makes it visible in L-Store.
+  *
+  * `./sbt "oltpMirrorJVM/Test/runMain wvlet.lang.oltp.mirror.bench.MirrorBench --clients=16"`
+  */
+object MirrorBench extends LogSupport:
+  case class Options(
+      clients: Int = 16,
+      seconds: Int = 30,
+      records: Int = 100000,
+      cutMillis: Int = 1000,
+      dir: Option[String] = None
+  )
+
+  def parse(args: Seq[String]): Options =
+    args.foldLeft(Options()) { (o, arg) =>
+      arg.stripPrefix("--").split("=", 2) match
+        case Array("clients", v) =>
+          o.copy(clients = v.toInt)
+        case Array("seconds", v) =>
+          o.copy(seconds = v.toInt)
+        case Array("records", v) =>
+          o.copy(records = v.toInt)
+        case Array("cut-millis", v) =>
+          o.copy(cutMillis = v.toInt)
+        case Array("dir", v) =>
+          o.copy(dir = Some(v))
+        case _ =>
+          throw IllegalArgumentException(s"Unknown option: ${arg}")
+    }
+
+  case class Result(
+      options: Options,
+      commits: Long,
+      commitsPerSecond: Double,
+      cuts: Int,
+      lstoreCommitsPerCut: Double,
+      versionsPerCut: Double,
+      cutMillisP50: Long,
+      cutMillisP99: Long,
+      lagMillisP50: Long,
+      lagMillisP99: Long,
+      lagMillisMax: Long
+  ):
+    def report: String =
+      val o = options
+      Seq(
+        s"clients=${o.clients} seconds=${o.seconds} records=${o.records} cut-millis=${o.cutMillis}",
+        f"oltp commits=${commits} commits/s=${commitsPerSecond}%.0f",
+        f"cuts=${cuts} lstore-commits/cut=${lstoreCommitsPerCut}%.2f " +
+          f"versions/cut=${versionsPerCut}%.0f",
+        s"  cut: p50=${cutMillisP50}ms p99=${cutMillisP99}ms",
+        s"  lag: p50=${lagMillisP50}ms p99=${lagMillisP99}ms max=${lagMillisMax}ms"
+      ).mkString("\n")
+
+  private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
+  private val prefix = Bytes("user/")
+
+  val table: MirrorTable = MirrorTable(
+    "usertable",
+    prefix,
+    schema,
+    "k",
+    pk => Bytes.readLong(pk, 0),
+    (pk, v) => IndexedSeq(Bytes.readLong(pk, 0), Bytes.readLong(v, 0))
+  )
+
+  private def percentile(sorted: IndexedSeq[Long], p: Double): Long =
+    if sorted.isEmpty then
+      0L
+    else
+      sorted(((sorted.size - 1) * p).round.toInt)
+
+  def run(o: Options): Result =
+    val root = o
+      .dir
+      .getOrElse {
+        val base = IOPath.of("target", "oltp-mirror-bench")
+        FileSystem.createDirectoryIfNotExists(base)
+        FileSystem.createTempDirectory("lstore", Some(base)).toString
+      }
+    val store = OltpStore.inMemory(OltpConfig())
+    val w     = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val sub   = MirrorSubscriber(store, w, MirrorConfig("bench", Seq(table)))
+    try
+      // Load, then the first cut seeds the mirror
+      (0 until o.records)
+        .grouped(1000)
+        .foreach { ks =>
+          val tx = store.begin()
+          ks.foreach(k => tx.put(prefix ++ Bytes.ofLong(k), Bytes.ofLong(0)))
+          tx.commit()
+        }
+      sub.cut()
+
+      // Commit time of each version
+      val committedAt = ConcurrentSkipListMap[Long, Long]()
+      val running     = AtomicBoolean(true)
+      val commits     = AtomicLong(0)
+      val start       = System.nanoTime()
+      val writers     = (0 until o.clients).map { _ =>
+        val t = Thread(() =>
+          val rnd = ThreadLocalRandom.current()
+          while running.get() do
+            val k  = rnd.nextLong(o.records)
+            val tx = store.begin()
+            tx.put(prefix ++ Bytes.ofLong(k), Bytes.ofLong(rnd.nextLong()))
+            try
+              val v = tx.commit()
+              committedAt.put(v, System.nanoTime())
+              commits.incrementAndGet()
+            catch
+              case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+                ()
+        )
+        t.setDaemon(true)
+        t.start()
+        t
+      }
+
+      val cutMillis = ArrayBuffer.empty[Long]
+      val versions  = ArrayBuffer.empty[Long]
+      val lstore    = ArrayBuffer.empty[Long]
+      val lags      = ArrayBuffer.empty[Long]
+      var cursor    = sub.version.getOrElse(0L)
+      val end       = start + o.seconds * 1000000000L
+      while System.nanoTime() < end do
+        Thread.sleep(o.cutMillis)
+        val head = w.catalog.head
+        val t0   = System.nanoTime()
+        sub
+          .cut()
+          .foreach { v =>
+            val t1 = System.nanoTime()
+            cutMillis += (t1 - t0) / 1000000
+            versions += v - cursor
+            lstore += w.catalog.head - head
+            committedAt.headMap(v, true).values().forEach(c => lags += (t1 - c) / 1000000)
+            committedAt.headMap(v, true).clear()
+            cursor = v
+          }
+      running.set(false)
+      writers.foreach(_.join())
+      val elapsed = (System.nanoTime() - start) / 1e9
+      val cs      = cutMillis.toIndexedSeq.sorted
+      val ls      = lags.toIndexedSeq.sorted
+      Result(
+        o,
+        commits.get(),
+        commits.get() / elapsed,
+        cs.size,
+        if lstore.isEmpty then
+          0.0
+        else
+          lstore.sum.toDouble / lstore.size
+        ,
+        if versions.isEmpty then
+          0.0
+        else
+          versions.sum.toDouble / versions.size
+        ,
+        percentile(cs, 0.5),
+        percentile(cs, 0.99),
+        percentile(ls, 0.5),
+        percentile(ls, 0.99),
+        ls.lastOption.getOrElse(0L)
+      )
+    finally
+      store.close()
+    end try
+
+  end run
+
+  def main(args: Array[String]): Unit = println(run(parse(args.toSeq)).report)
+
+end MirrorBench

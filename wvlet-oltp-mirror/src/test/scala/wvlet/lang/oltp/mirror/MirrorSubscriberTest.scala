@@ -1,0 +1,198 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp.mirror
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.OltpMirror
+import wvlet.lang.engine.incremental.ZSet
+import wvlet.lang.oltp.LsmStore
+import wvlet.lang.oltp.OltpConfig
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.OltpTestDirs
+import wvlet.lang.oltp.SegmentCommitLog
+import wvlet.uni.test.UniTest
+
+class MirrorSubscriberTest extends UniTest:
+  import MirrorFixture.*
+
+  test("should seed every table at the first cut, then apply each cut as one commit") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("cuts")
+    val sub   = MirrorSubscriber(store, w, config)
+    try
+      commit(store, Seq(1L -> Some(10L), 2L -> Some(20L)))
+      commit(store, Seq(3L -> Some(30L)))
+      sub.cut() shouldBe Some(2L)
+      rows(w) shouldBe storeRows(store, 2)
+      sub.version shouldBe Some(2L)
+
+      // Updates, deletes, and a key written twice, over three transactions
+      commit(store, Seq(1L -> Some(11L), 2L -> None))
+      commit(store, Seq(4L -> Some(40L), 4L -> None, 5L -> Some(50L)))
+      commit(store, Seq(2L -> Some(21L), 3L -> None))
+      val head = w.catalog.head
+      sub.cut() shouldBe Some(5L)
+      w.catalog.head shouldBe head + 1
+      rows(w) shouldBe Seq(1L -> 11L, 2L -> 21L, 5L -> 50L)
+      rows(w) shouldBe storeRows(store, 5)
+      store.pinned shouldBe Map(sub.pinName -> 5L)
+
+      // Nothing new: no commit
+      sub.cut() shouldBe None
+      w.catalog.head shouldBe head + 1
+      // A transaction that writes no mirrored key still moves the mirror's version
+      commit(store, Nil)
+      sub.cut() shouldBe Some(6L)
+      rows(w) shouldBe storeRows(store, 6)
+    finally
+      store.close()
+  }
+
+  test("should record the source's version in the commit and on every table") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("props")
+    val sub   = MirrorSubscriber(store, w, config)
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      sub.cut()
+      Seq("even", "odd").foreach { t =>
+        OltpMirror.mirrorOf(w.catalog.latest.tableNamed(t).get._2.properties) shouldBe
+          Some("src" -> Some(1L))
+      }
+      w.catalog.protocol.writerFeatures shouldContain "oltp_mirror"
+    finally
+      store.close()
+  }
+
+  test("should resume from the mirror's version after a restart, without re-seeding") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("resume")
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      MirrorSubscriber(store, w, config).cut() shouldBe Some(1L)
+      commit(store, Seq(1L -> Some(11L), 2L -> Some(20L)))
+      val again = MirrorSubscriber(store, w, config)
+      again.resume() shouldBe Some(1L)
+      again.cut() shouldBe Some(2L)
+      rows(w) shouldBe storeRows(store, 2)
+    finally
+      store.close()
+  }
+
+  test("should reject a retried or stale batch and leave the mirror as it is") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("retry")
+    val sub   = MirrorSubscriber(store, w, config)
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      commit(store, Seq(2L -> Some(20L)))
+      sub.cut() shouldBe Some(2L)
+      sub.applyBatch(1, 2) shouldBe false
+      sub.applyBatch(0, 1) shouldBe false
+      rows(w) shouldBe storeRows(store, 2)
+      // A cut built from an older version still lands exactly at its cut
+      commit(store, Seq(1L -> None))
+      sub.applyBatch(0, 3) shouldBe true
+      rows(w) shouldBe storeRows(store, 3)
+    finally
+      store.close()
+  }
+
+  test("should seed a table added to the mirror in the same commit as the next cut") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("add-table")
+    try
+      commit(store, Seq(1L -> Some(10L), 2L -> Some(20L)))
+      MirrorSubscriber(store, w, config.withTables(Seq(odd))).cut() shouldBe Some(1L)
+      rows(w) shouldBe Seq(1L -> 10L)
+      commit(store, Seq(3L -> Some(30L)))
+      val head = w.catalog.head
+      MirrorSubscriber(store, w, config).cut() shouldBe Some(2L)
+      w.catalog.head shouldBe head + 1
+      rows(w) shouldBe storeRows(store, 2)
+    finally
+      store.close()
+  }
+
+  test(
+    "should seed a table that exists but isn't mirrored yet, and leave newer tables as they are"
+  ) {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("unmirrored")
+    try
+      commit(store, Seq(1L -> Some(10L), 2L -> Some(20L)))
+      MirrorSubscriber(store, w, config.withTables(Seq(odd))).cut() shouldBe Some(1L)
+      w.replace("even", schema, Seq(ZSet.batchOf(schema, Seq(IndexedSeq(8L, 80L)))), Map.empty)
+      commit(store, Seq(4L -> Some(40L)))
+      val sub = MirrorSubscriber(store, w, config)
+      sub.cut() shouldBe Some(2L)
+      rows(w) shouldBe storeRows(store, 2)
+      // A cut of odd alone moves it to 4; the next full cut rewrites only even
+      commit(store, Seq(3L -> Some(30L)))
+      commit(store, Seq(6L -> Some(60L)))
+      MirrorSubscriber(store, w, config.withTables(Seq(odd))).cut() shouldBe Some(4L)
+      sub.cut() shouldBe Some(4L)
+      rows(w) shouldBe storeRows(store, 4)
+    finally
+      store.close()
+  }
+
+  test("should refuse a table another source mirrors") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("other-source")
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      MirrorSubscriber(store, w, config.withSourceId("other")).cut()
+      intercept[WvletLangException](MirrorSubscriber(store, w, config).cut()).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+    finally
+      store.close()
+  }
+
+  test("should re-seed when the log no longer holds the changes after the mirror's version") {
+    val dir = OltpTestDirs.newDir("mirror-reseed")
+    // One log segment per append, so flushes truncate the log at once
+    val store = OltpStore(
+      OltpConfig().withMemtableBytes(1),
+      SegmentCommitLog(dir.resolve("log"), segmentBytes = 1),
+      LsmStore.open(dir.resolve("runs"))
+    )
+    val w   = newWarehouse("reseed")
+    val sub = MirrorSubscriber(store, w, config)
+    try
+      commit(store, Seq(1L -> Some(10L)))
+      sub.cut() shouldBe Some(1L)
+      store.dropPin(sub.pinName)
+      (2L to 20L).foreach(k => commit(store, Seq(k -> Some(k * 10))))
+      // Flushes truncate the log behind them without the pin
+      var tries = 0
+      while !expired(store, 1) && tries < 200 do
+        Thread.sleep(20)
+        tries += 1
+      sub.cut() shouldBe Some(20L)
+      rows(w) shouldBe storeRows(store, 20)
+    finally
+      store.close()
+  }
+
+  private def expired(store: OltpStore, from: Long): Boolean =
+    try
+      store.changes(from, store.currentVersion)
+      false
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+        true
+
+end MirrorSubscriberTest

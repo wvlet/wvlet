@@ -1,0 +1,267 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp.mirror
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.OltpMirror
+import wvlet.lang.engine.incremental.ZSet
+import wvlet.lang.engine.plan.ScanFilters
+import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.Isolation
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.TxnRecord
+import wvlet.uni.log.LogSupport
+
+import scala.collection.mutable
+
+/**
+  * Mirrors tables of an OLTP store into an L-Store database in batches
+  * (plans/2026-12-13-oltp-m3-lstore-mirror.md). Each [[cut]] applies the whole transactions after
+  * the mirror's version up to the store's latest version V as one L-Store commit: a keyed rewrite
+  * of every table the batch changed, `wvlet.oltp.version` = V on every mirrored table, and
+  * `oltp:<source id>` = V in the commit's `reads`, under L-Store's `oltp_mirror` commit rule. The
+  * mirror's version is the store's pin `mirror:<source id>`, so the log keeps the changes the next
+  * cut reads.
+  *
+  * Only one subscriber of a source should run, but a second one, or a retry after an unknown commit
+  * result, can't break the mirror: the commit rule rejects a cut at or below the mirror's version,
+  * and a cut built from an older version is still exact (`WvletFormal/Oltp/Mirror.lean`).
+  */
+class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: MirrorConfig)
+    extends LogSupport:
+  /** The store's pin that keeps the log after the mirror's version */
+  val pinName: String = s"mirror:${config.sourceId}"
+
+  private val readsKey = OltpMirror.readsKey(config.sourceId)
+
+  /**
+    * The OLTP version the mirror holds: the `wvlet.oltp.version` of its tables, or None while a
+    * table isn't in L-Store yet
+    */
+  def version: Option[Long] =
+    val vs = config.tables.map(t => versionOf(t))
+    if vs.forall(_.isDefined) then
+      vs.flatten.minOption
+    else
+      None
+
+  private def versionOf(t: MirrorTable): Option[Long] =
+    warehouse
+      .catalog
+      .latest
+      .tableNamed(t.name)
+      .flatMap((_, row) => OltpMirror.mirrorOf(row.properties))
+      .collect {
+        case (source, v) if source == config.sourceId =>
+          v
+      }
+      .flatten
+
+  /** Re-pins the log at the mirror's version, as after a restart of the store */
+  def resume(): Option[Long] =
+    val v = version
+    v.foreach(store.pin(pinName, _))
+    v
+
+  /**
+    * Applies the store's changes up to its latest version in one L-Store commit and moves the pin.
+    * Returns the version committed, or None when the mirror is already there.
+    */
+  def cut(): Option[Long] = cutAt(store.currentVersion)
+
+  /** Applies the store's changes up to committed version `to` in one L-Store commit */
+  def cutAt(to: Long): Option[Long] =
+    var attempt = 0
+    var result  = Option.empty[Long]
+    var done    = false
+    while !done do
+      refresh()
+      config.tables.foreach(checkSource)
+      val tables = config.tables.map(t => t -> versionOf(t))
+      val from   = tables.flatMap(_._2).minOption
+      if tables.forall(_._2.exists(_ >= to)) then
+        // A try whose result was unknown may have landed
+        if attempt > 0 then
+          result = Some(to)
+        done = true
+      else
+        val landed =
+          if from.isEmpty then
+            reseed(to)
+          else
+            try
+              applyBatch(from.get, to)
+            catch
+              case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
+                warn(s"The log no longer holds the changes after ${from.get}: re-seeding at ${to}")
+                reseed(to)
+        if landed then
+          result = Some(to)
+          done = true
+        else
+          attempt += 1
+          if attempt > config.maxRetries then
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(
+                s"The mirror of OLTP source ${config.sourceId} could not commit version ${to} " +
+                  s"after ${attempt} tries"
+              )
+    end while
+    result.foreach(store.pin(pinName, _))
+    result
+
+  end cutAt
+
+  /**
+    * Commits the changes after `from` up to `to` as one batch: a keyed rewrite of the tables the
+    * changes touch, and a snapshot at `to` of mirrored tables L-Store doesn't have yet. Returns
+    * whether the commit landed; L-Store rejects it when the mirror is at `to` or past it.
+    */
+  private[mirror] def applyBatch(from: Long, to: Long): Boolean =
+    // A mirror read at `from` is already past a cut below it, and a mirror whose every table is at
+    // `to` or past it has nothing to commit
+    to >= from && !config.tables.forall(versionOf(_).exists(_ >= to)) && {
+      val changes = netChanges(store.changes(from, to))
+      commit(to) {
+        config
+          .tables
+          .foreach { t =>
+            versionOf(t) match
+              case Some(v) if v >= to =>
+              // Already past this cut, as after a cut of fewer tables
+              case Some(_) =>
+                changes.get(t.name).foreach(rewrite(t, _))
+                warehouse.setProperties(t.name, properties(to))
+              case None =>
+                seed(t, to)
+          }
+      }
+    }
+
+  /** Commits every mirrored table as the store's snapshot at `to`; whether it landed */
+  private[mirror] def reseed(to: Long): Boolean = commit(to)(config.tables.foreach(seed(_, to)))
+
+  private def refresh(): Unit = warehouse.refresh()
+
+  // A table another source mirrors would reject every cut
+  private def checkSource(t: MirrorTable): Unit = warehouse
+    .catalog
+    .latest
+    .tableNamed(t.name)
+    .flatMap((_, row) => OltpMirror.mirrorOf(row.properties))
+    .filter(_._1 != config.sourceId)
+    .foreach { (source, _) =>
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Table ${t.name} is mirrored from OLTP source ${source}, not ${config.sourceId}"
+        )
+    }
+
+  private def properties(version: Long): Map[String, String] = Map(
+    OltpMirror.sourceProperty  -> config.sourceId,
+    OltpMirror.versionProperty -> version.toString
+  )
+
+  // Runs `body` in one transaction block that records the version, and commits it
+  private def commit(to: Long)(body: => Unit): Boolean =
+    warehouse.beginTransaction()
+    try
+      body
+      warehouse.recordReads(Map(readsKey -> to))
+    catch
+      case e: Throwable =>
+        try
+          warehouse.endTransaction(publish = false)
+        catch
+          case d: Throwable =>
+            e.addSuppressed(d)
+        throw e
+    try
+      warehouse.endTransaction(publish = true)
+      true
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+        debug(s"The cut at ${to} of ${config.sourceId} did not commit: ${e.getMessage}")
+        false
+      case e: WvletLangException if e.statusCode == StatusCode.UNEXPECTED_STATE =>
+        // The commit may have landed; the caller re-reads the mirror's version
+        warn(s"The cut at ${to} of ${config.sourceId} has an unknown result: ${e.getMessage}")
+        false
+
+  // The last write of each key, per table
+  private def netChanges(
+      records: IndexedSeq[TxnRecord]
+  ): Map[String, mutable.LinkedHashMap[Bytes, Option[Bytes]]] =
+    val out = mutable.LinkedHashMap.empty[String, mutable.LinkedHashMap[Bytes, Option[Bytes]]]
+    records.foreach { r =>
+      r.writes
+        .foreach { w =>
+          config
+            .tables
+            .find(_.holds(w.key))
+            .foreach { t =>
+              out.getOrElseUpdate(t.name, mutable.LinkedHashMap.empty)(t.primaryKey(w.key)) =
+                w.value
+            }
+        }
+    }
+    out.toMap
+
+  // Replaces the table with the store's rows at `to`
+  private def seed(t: MirrorTable, to: Long): Unit =
+    val tx   = store.beginAt(to, Isolation.SI)
+    val rows =
+      try tx.scanPrefix(t.prefix).map((k, v) => t.decodeRow(t.primaryKey(k), v))
+      finally tx.rollback()
+    warehouse.replace(t.name, t.schema, batches(t, rows), properties(to))
+
+  // A copy-on-write keyed rewrite: the files that hold a changed key are rewritten without the
+  // key's old row, and the changed keys that still exist are added
+  private def rewrite(t: MirrorTable, changes: mutable.LinkedHashMap[Bytes, Option[Bytes]]): Unit =
+    val changed        = changes.map((pk, v) => t.decodeKey(pk) -> v.map(t.decodeRow(pk, _))).toMap
+    val upserts        = changed.values.flatten.toIndexedSeq
+    val key            = t.schema(t.keyIndex)
+    val filter         = ScanFilters.valuesFilter(key.name, key.ptype, changed.keys)
+    val (parts, close) = warehouse.parts(t.name, t.schema, filter)
+    try
+      val touched = parts.flatMap { part =>
+        val rows = ZSet.rowsOf(part.scan(ScanSpec()).toSeq).toIndexedSeq
+        val kept = rows.filterNot(r => changed.contains(r(t.keyIndex)))
+        Option.when(kept.size < rows.size)(part.filePath -> kept)
+      }
+      if touched.nonEmpty then
+        warehouse.replaceFiles(
+          t.name,
+          t.schema,
+          touched.map(_._1),
+          batches(t, touched.flatMap(_._2) ++ upserts),
+          filter
+        )
+      else if upserts.nonEmpty then
+        warehouse.append(t.name, t.schema, batches(t, upserts))
+    finally
+      close()
+
+  private def batches(t: MirrorTable, rows: Seq[ZSet.Row]): Seq[wvlet.lang.engine.vector.Batch] =
+    if rows.isEmpty then
+      Nil
+    else
+      Seq(ZSet.batchOf(t.schema, rows))
+
+end MirrorSubscriber
