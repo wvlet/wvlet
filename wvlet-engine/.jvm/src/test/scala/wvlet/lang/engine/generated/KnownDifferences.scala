@@ -232,22 +232,6 @@ object KnownDifferences:
       engine = "decimal: (0.0000000001)"
     ),
     Entry(
-      "a cast to an unknown type",
-      "2026-11-29-wvlet-correctness-unknown-type-accepted",
-      Sql,
-      """select cast('1' as intege) as x""",
-      duckdb = "error: Catalog Error: Type with name intege does not exist!",
-      engine = "untyped: (1)"
-    ),
-    Entry(
-      "a literal of an unknown type",
-      "2026-11-29-wvlet-correctness-unknown-type-accepted",
-      Sql,
-      """select dat '1970-01-01' as x""",
-      duckdb = "error: Catalog Error: Type with name dat does not exist!",
-      engine = "untyped: (1970-01-01)"
-    ),
-    Entry(
       "a column beside an aggregate without GROUP BY",
       "2026-11-29-wvlet-correctness-column-beside-aggregate",
       Sql,
