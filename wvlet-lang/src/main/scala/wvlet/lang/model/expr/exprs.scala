@@ -938,6 +938,8 @@ case class IntervalLiteral(
 
   override def sqlExpr: String = s"interval ${stringValue}"
 
+  override protected def structuralType: DataType = DataType.DurationType
+
 /**
   * Duration unit for task-oriented flow syntax (e.g., 5m, 30s, 2h, 1d, 100ms)
   */

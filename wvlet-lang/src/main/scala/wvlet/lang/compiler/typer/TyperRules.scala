@@ -247,8 +247,8 @@ object TyperRules:
     * The result type of an arithmetic binary expression `leftTpe op rightTpe`. The stages run in a
     * fixed order so that no later rule can hide an earlier one: operand errors propagate, then an
     * operand that is not typed yet defers the result, and only then do the value rules apply. The
-    * Lean model proves that the result does not depend on operand order and that numeric arithmetic
-    * types as [[TypeInference.unify]]
+    * Lean model proves that the result does not depend on operand order, except for subtraction and
+    * division, and that numeric arithmetic types as [[TypeInference.unify]]
     */
   def arithmeticType(op: BinaryExprType, leftTpe: Type, rightTpe: Type): Type =
     (op, leftTpe, rightTpe) match
@@ -261,6 +261,11 @@ object TyperRules:
       // symbol rather than a value type) - defer
       case _ if isDeferredOperand(leftTpe) || isDeferredOperand(rightTpe) =>
         NoType
+      case (_, l, r) =>
+        temporalType(op, l, r).getOrElse(otherArithmeticType(op, l, r))
+
+  private def otherArithmeticType(op: BinaryExprType, leftTpe: Type, rightTpe: Type): Type =
+    (op, leftTpe, rightTpe) match
       // Numeric arithmetic promotes to the wider type; NULL takes the other operand's type
       case (_, l, r) if isNumericOrNull(l) && isNumericOrNull(r) =>
         TypeInference.unify(l, r)
@@ -278,6 +283,60 @@ object TyperRules:
       // Type error between two resolved, incompatible operand types
       case _ =>
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
+
+  private def isInstant(t: Type): Boolean =
+    t match
+      case DateType | TimestampType(TimestampField.TIMESTAMP, _, _) =>
+        true
+      case _ =>
+        false
+
+  private def isTemporal(t: Type): Boolean = isInstant(t) || t == DurationType
+
+  private def isDays(t: Type): Boolean = t == IntType || t == LongType
+
+  private val plainTimestamp: Type = TimestampType(TimestampField.TIMESTAMP, withTimeZone = false)
+
+  /**
+    * Date arithmetic: days added to a date, the days between two dates, the duration between two
+    * points in time, durations added to them, and durations scaled by a number. NULL takes the
+    * other operand's type
+    */
+  private def temporalType(op: BinaryExprType, l: Type, r: Type): Option[Type] =
+    val add                        = op == BinaryExprType.Add
+    val sub                        = op == BinaryExprType.Subtract
+    def isNumber(t: Type): Boolean =
+      t.isInstanceOf[DecimalType] || isNumericOrNull(t) && t != NullType
+    if op == BinaryExprType.Multiply &&
+      (l == DurationType && isNumber(r) || isNumber(l) && r == DurationType)
+    then
+      Some(DurationType)
+    else if op == BinaryExprType.Divide && l == DurationType && isNumber(r) then
+      Some(DurationType)
+    else if !add && !sub then
+      None
+    else if l == NullType && isTemporal(r) then
+      Some(r)
+    else if r == NullType && isTemporal(l) then
+      Some(l)
+    else if l == DateType && isDays(r) || add && isDays(l) && r == DateType then
+      Some(DateType)
+    else if sub && l == DateType && r == DateType then
+      Some(LongType)
+    else if sub && isInstant(l) && isInstant(r) then
+      Some(DurationType)
+    else if isInstant(l) && r == DurationType || add && l == DurationType && isInstant(r) then
+      Seq(l, r)
+        .collectFirst { case t: TimestampType =>
+          t
+        }
+        .orElse(Some(plainTimestamp))
+    else if l == DurationType && r == DurationType then
+      Some(DurationType)
+    else
+      None
+
+  end temporalType
 
   /**
     * The largest decimal precision of the supported engines
@@ -340,6 +399,11 @@ object TyperRules:
         BooleanType
       // String comparisons
       case (StringType, StringType) =>
+        BooleanType
+      // Dates and timestamps compare with each other and with strings, which hold dates
+      case (l, r) if isInstant(l) && (isInstant(r) || r == StringType) =>
+        BooleanType
+      case (StringType, r) if isInstant(r) =>
         BooleanType
       // Same types (for custom types that support ordering)
       case (l, r) if l == r && l != BooleanType =>

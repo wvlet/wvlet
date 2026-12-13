@@ -150,14 +150,16 @@ object Typer extends Phase("typer") with LogSupport:
     * Returns true for a concrete scalar SQL type. Type-mismatch diagnostics only fire when both
     * operands are concrete scalars: aggregation contexts type their columns as virtual arrays by
     * design, and unbound generic parameters can slip through isResolved, so anything beyond plain
-    * scalars would produce false diagnostics. Dates and timestamps are left out too: the operator
-    * rules have no type for valid SQL such as `date + 5`, `ts1 - ts2`, or `date > '2024-01-01'`
+    * scalars would produce false diagnostics
     */
   private def isConcreteScalar(t: DataType): Boolean =
     t match
       case DataType.IntType | DataType.LongType | DataType.FloatType | DataType.DoubleType |
-          DataType.StringType | DataType.BooleanType | DataType.NullType | DataType.JsonType =>
+          DataType.StringType | DataType.BooleanType | DataType.NullType | DataType.JsonType |
+          DataType.DateType =>
         true
+      case t: DataType.TimestampType =>
+        t.field == DataType.TimestampField.TIMESTAMP
       case d: DataType.DecimalType =>
         d.isResolved
       case _ =>
