@@ -134,4 +134,22 @@ class EngineAccessControlTest extends UniTest:
     run(alice, "show tables").flatten shouldContain "acl_orders"
   }
 
+  test("should grant and revoke with statements, never sent to the engine") {
+    val e = intercept[WvletLangException](run(alice, "grant read on table acl_secrets to user bob"))
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    intercept[WvletLangException](run(bob, "from acl_secrets")).statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+
+    run(Principal.admin, "grant read on table acl_secrets to user bob")
+    run(bob, "from acl_secrets select id") shouldBe Seq(Seq(1))
+    run(Principal.admin, "show grants on table acl_secrets") shouldBe
+      Seq(Seq("read", "table", s"${catalog}.main.acl_secrets", "user", "bob"))
+    run(bob, "show grants").map(_.head) shouldContain "read"
+
+    run(Principal.admin, "revoke read on table acl_secrets from user bob")
+    intercept[WvletLangException](run(bob, "from acl_secrets")).statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    run(Principal.admin, "show grants on table acl_secrets") shouldBe Nil
+  }
+
 end EngineAccessControlTest

@@ -450,6 +450,25 @@ native), not in the browser playground, in local folders or under `s3://`, `gs:/
 Azure use default credentials; `wvlet catalog <command> s3://… --profile <aws-profile>` takes the
 same profiles). Guide: https://wvlet.org/wvlet/docs/engines/wvlet-engine-lstore
 
+## Access control (server with --access-policy)
+
+```wvlet
+grant read, append on schema sales.analytics to group analysts
+revoke read on table sales.analytics.daily from user 'alice@example.com'
+show grants on catalog sales
+show grants to group analysts
+```
+
+Privileges: `usage`, `read`, `append`, `write`, `create`, `ownership` (`all privileges`); SQL's
+`select` and `insert` mean `read` and `append`. Objects: `catalog` (or `database`), `schema`,
+`table`, `connection`; unqualified names use the current catalog and schema. Grantees: `user`,
+`group`, `org`; quote names that aren't identifiers. `grant` and `revoke` need `ownership` on the
+object or an admin and change the policy file, never the backend. `show grants on <object>` needs
+`ownership`, `show grants to <grantee>` membership, and bare `show grants` lists your own. Without
+a policy they fail with `NOT_IMPLEMENTED`, except SQL `show grants [on [table] t]`, which passes
+through to Trino. SQL: `GRANT SELECT ON t TO alice` (object kind defaults to `table`, grantee to
+`user`).
+
 ## Reserved keywords
 
 These words cannot be bare column or table names. Quote them with back quotes

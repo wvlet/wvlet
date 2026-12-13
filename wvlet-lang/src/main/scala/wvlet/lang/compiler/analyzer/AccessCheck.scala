@@ -13,6 +13,9 @@
  */
 package wvlet.lang.compiler.analyzer
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Grant
+import wvlet.lang.access.Grantee
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.Span
@@ -24,6 +27,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
 import wvlet.lang.model.DataType
+import wvlet.lang.model.RelationType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -60,7 +64,15 @@ object AccessCheck extends Phase("access-check"):
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     val g = context.global
-    if !g.isAccessControlled || unit.isPreset then
+    if unit.isPreset then
+      unit
+    else if !g.isAccessControlled then
+      // Wvlet's grants live in the access policy; without one there is nothing to change or list
+      unit
+        .resolvedPlan
+        .traverse { case _: PrivilegeCommand | _: ShowGrants =>
+          throw AccessControl.noPolicyError
+        }
       unit
     else
       given Context = context
@@ -77,9 +89,12 @@ object AccessCheck extends Phase("access-check"):
         .find(hasRawSQL)
         .foreach(p => checker.requireConnection(None, p.span))
       checker.checkStatements(unit.resolvedPlan)
+      unit.resolvedPlan = rewriteGrants(unit.resolvedPlan)
       if !g.isAdmin then
         unit.resolvedPlan = rewriteShows(unit.resolvedPlan)
       unit
+
+  end run
 
   // Whether the plan, in any expression, has a `sql"..."` interpolation (not a stdlib call, since
   // this runs on the plan as parsed)
@@ -142,6 +157,66 @@ object AccessCheck extends Phase("access-check"):
       ctx.sourceLocationAt(span)
     )
 
+  /**
+    * The table a write target names, and the catalog it is in. A first part naming a profile
+    * connector or an imported database selects its catalog, as in table references
+    */
+  private def targetTable(q: NameExpr)(using ctx: Context): (Option[Catalog], SecurableObject) =
+    val parts                           = q.fullName.split("\\.").toList
+    def inDefault(s: String, t: String) =
+      (Some(ctx.catalog), SecurableObject.table(ctx.catalog.catalogName, s, t))
+    parts match
+      case first :: rest if rest.nonEmpty && ctx.connectorCatalog(first).isDefined =>
+        val entry = ctx.connectorCatalog(first).get
+        rest match
+          case t :: Nil =>
+            (
+              Some(entry.catalog),
+              SecurableObject.table(entry.catalog.catalogName, entry.defaultSchema, t)
+            )
+          case s :: t :: Nil =>
+            (Some(entry.catalog), SecurableObject.table(entry.catalog.catalogName, s, t))
+          case c :: s :: t :: Nil =>
+            (entry.catalogFor(c), SecurableObject.table(c, s, t))
+          case _ =>
+            inDefault(ctx.defaultSchema, q.fullName)
+      case c :: s :: t :: Nil =>
+        val cat = Option.when(c.equalsIgnoreCase(ctx.catalog.catalogName))(ctx.catalog)
+        (cat, SecurableObject.table(c, s, t))
+      case s :: t :: Nil =>
+        inDefault(s, t)
+      case _ =>
+        inDefault(ctx.defaultSchema, q.fullName)
+
+  private def schemaOf(q: NameExpr)(using ctx: Context): SecurableObject =
+    q.fullName.split("\\.").toList match
+      case c :: s :: Nil =>
+        SecurableObject.schema(c, s)
+      case _ =>
+        SecurableObject.schema(ctx.catalog.catalogName, q.fullName)
+
+  /**
+    * The object a `grant`, `revoke`, or `show grants` names, qualified with the context's catalog
+    * and schema like the names in queries
+    */
+  def securableObject(kind: String, name: NameExpr)(using ctx: Context): SecurableObject =
+    val parts            = name.nameParts.size
+    def invalid: Nothing =
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Invalid ${kind} name: ${name.fullName}", ctx.sourceLocationAt(name.span))
+    kind match
+      case "catalog" if parts == 1 =>
+        SecurableObject.catalog(name.fullName)
+      case "schema" if parts <= 2 =>
+        schemaOf(name)
+      case "table" if parts <= 3 =>
+        targetTable(name)._2
+      case "connection" if parts == 1 =>
+        SecurableObject.connection(name.fullName)
+      case _ =>
+        invalid
+
   private class Checker(using ctx: Context):
     private val g         = ctx.global
     private val principal = g.principal
@@ -197,9 +272,13 @@ object AccessCheck extends Phase("access-check"):
         case other =>
           visit(other)
 
-    private def withLenient(body: => Unit): Unit =
+    private def withLenient(body: => Unit): Unit = withMode(true)(body)
+
+    private def strict(body: => Unit): Unit = withMode(false)(body)
+
+    private def withMode(isLenient: Boolean)(body: => Unit): Unit =
       val prev = lenient
-      lenient = true
+      lenient = isLenient
       try body
       finally lenient = prev
 
@@ -267,6 +346,9 @@ object AccessCheck extends Phase("access-check"):
         case s: Show =>
           checkShow(s)
           false
+        case s: ShowGrants =>
+          checkShowGrants(s)
+          false
         case _: PrepareStatement | _: ExecuteStatement | _: DeallocateStatement =>
           true
         case _ =>
@@ -290,10 +372,24 @@ object AccessCheck extends Phase("access-check"):
                 )
           case _ =>
       s.showType match
-        case ShowType.grants | ShowType.roleGrants | ShowType.currentRoles =>
+        case ShowType.grants if s.inExpr.nonEmpty =>
+          strict(require(securableObject("table", s.inExpr), Privilege.ownership, s.span))
+        case ShowType.roleGrants | ShowType.currentRoles =>
           // The backend's own grants are not Wvlet's, and may name hidden objects
           requireAdmin(s"show ${s.showType}", s.span)
         case _ =>
+
+    // Grants on an object are listed to its owners; grants to a grantee, to its members.
+    // Strict even in definitions, since rewriteGrants lists them wherever they appear
+    private def checkShowGrants(s: ShowGrants): Unit = strict {
+      s.objectKind match
+        case Some(kind) =>
+          require(securableObject(kind, s.objectName), Privilege.ownership, s.span)
+        case None =>
+          s.grantee
+            .filterNot(ac.granteesOf(principal).contains)
+            .foreach(gr => requireAdmin(s"show grants to ${gr}", s.span))
+    }
 
     private def requireVisibleTable(name: NameExpr, span: Span): Unit =
       if name.nameParts.size > 3 then
@@ -402,44 +498,6 @@ object AccessCheck extends Phase("access-check"):
         case q: QualifiedName =>
           require(targetTable(q)._2, privilege, span)
 
-    /**
-      * The table a write target names, and the catalog it is in. A first part naming a profile
-      * connector or an imported database selects its catalog, as in table references
-      */
-    private def targetTable(q: NameExpr): (Option[Catalog], SecurableObject) =
-      val parts                           = q.fullName.split("\\.").toList
-      def inDefault(s: String, t: String) =
-        (Some(ctx.catalog), SecurableObject.table(ctx.catalog.catalogName, s, t))
-      parts match
-        case first :: rest if rest.nonEmpty && ctx.connectorCatalog(first).isDefined =>
-          val entry = ctx.connectorCatalog(first).get
-          rest match
-            case t :: Nil =>
-              (
-                Some(entry.catalog),
-                SecurableObject.table(entry.catalog.catalogName, entry.defaultSchema, t)
-              )
-            case s :: t :: Nil =>
-              (Some(entry.catalog), SecurableObject.table(entry.catalog.catalogName, s, t))
-            case c :: s :: t :: Nil =>
-              (entry.catalogFor(c), SecurableObject.table(c, s, t))
-            case _ =>
-              inDefault(ctx.defaultSchema, q.fullName)
-        case c :: s :: t :: Nil =>
-          val cat = Option.when(c.equalsIgnoreCase(ctx.catalog.catalogName))(ctx.catalog)
-          (cat, SecurableObject.table(c, s, t))
-        case s :: t :: Nil =>
-          inDefault(s, t)
-        case _ =>
-          inDefault(ctx.defaultSchema, q.fullName)
-
-    private def schemaOf(q: NameExpr): SecurableObject =
-      q.fullName.split("\\.").toList match
-        case c :: s :: Nil =>
-          SecurableObject.schema(c, s)
-        case _ =>
-          SecurableObject.schema(ctx.catalog.catalogName, q.fullName)
-
     private def checkDDL(d: DDL): Unit =
       d match
         case c: CreateTable =>
@@ -517,6 +575,8 @@ object AccessCheck extends Phase("access-check"):
             }
         case e: ExecuteExpr =>
           requireConnection(None, e.span)
+        case p: PrivilegeCommand =>
+          require(securableObject(p.objectKind, p.objectName), Privilege.ownership, p.span)
         case _ =>
 
   end Checker
@@ -544,6 +604,63 @@ object AccessCheck extends Phase("access-check"):
         case s: Show if s.showType == ShowType.catalogs || s.showType == ShowType.databases =>
           listing(s, visibleCatalogs.map(c => List(c)))
       }
+
+  /**
+    * Qualify the object of `grant` and `revoke`, and list `show grants` from the access policy, so
+    * they run the same on every backend and never reach one
+    */
+  private def rewriteGrants(plan: LogicalPlan)(using ctx: Context): LogicalPlan =
+    var hasGrants = false
+    plan.traverse {
+      case _: PrivilegeCommand | _: ShowGrants =>
+        hasGrants = true
+      case s: Show if s.showType == ShowType.grants =>
+        hasGrants = true
+    }
+    if !hasGrants then
+      plan
+    else
+      plan.transformUp {
+        case p: GrantPrivileges =>
+          p.copy(target = Some(securableObject(p.objectKind, p.objectName)))
+        case p: RevokePrivileges =>
+          p.copy(target = Some(securableObject(p.objectKind, p.objectName)))
+        case s: ShowGrants =>
+          grantRows(grantsOf(s.objectKind, s.objectName, s.grantee), s.span)
+        case s: Show if s.showType == ShowType.grants =>
+          val kind = Option.when(s.inExpr.nonEmpty)("table")
+          grantRows(grantsOf(kind, s.inExpr, None), s.span)
+      }
+
+  private def grantsOf(kind: Option[String], name: NameExpr, grantee: Option[Grantee])(using
+      ctx: Context
+  ): Seq[Grant] =
+    val g  = ctx.global
+    val ac = g.accessControl
+    (kind, grantee) match
+      case (Some(k), _) =>
+        ac.listGrants(Some(securableObject(k, name)))
+      case (None, Some(gr)) =>
+        ac.listGrantsTo(gr)
+      case (None, None) if g.isAdmin =>
+        ac.listGrants()
+      case (None, None) =>
+        val mine = ac.granteesOf(g.principal)
+        ac.listGrants().filter(gr => mine.contains(gr.grantee))
+
+  private def grantRows(grants: Seq[Grant], span: Span): Relation = stringRows(
+    ShowGrants.schema,
+    grants.map { gr =>
+      List(
+        gr.privilege.toString,
+        gr.obj.kind,
+        gr.obj.fullName,
+        gr.grantee.kind,
+        gr.grantee.granteeName
+      )
+    },
+    span
+  )
 
   private def catalogNamed(name: Option[String])(using ctx: Context): Option[Catalog] =
     name match
@@ -604,17 +721,21 @@ object AccessCheck extends Phase("access-check"):
           rows.filter(r => regex.matches(r.last))
         case _ =>
           rows
-    val values = kept.map { r =>
-      ArrayConstructor(r.map(v => StringLiteral.fromString(v, s.span)), s.span)
+    stringRows(schema, kept, s.span)
+
+  // A relation of string rows; an empty one keeps the schema
+  private def stringRows(schema: RelationType, rows: Seq[List[String]], span: Span): Relation =
+    val values = rows.map { r =>
+      ArrayConstructor(r.map(v => StringLiteral.fromString(v, span)), span)
     }
     if values.isEmpty then
       val nulls = ArrayConstructor(
-        schema.fields.map(_ => StringLiteral.fromString("", s.span)).toList,
-        s.span
+        schema.fields.map(_ => StringLiteral.fromString("", span)).toList,
+        span
       )
-      Limit(Values(List(nulls), schema, s.span), LongLiteral(0, "0", s.span), s.span)
+      Limit(Values(List(nulls), schema, span), LongLiteral(0, "0", span), span)
     else
-      Values(values.toList, schema, s.span)
+      Values(values.toList, schema, span)
 
   private def likeToRegex(pattern: String): scala.util.matching.Regex =
     val sb = StringBuilder()

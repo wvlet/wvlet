@@ -183,6 +183,25 @@ enum Grantee:
   case Group(name: String)
   case Org(name: String)
 
+  /** `user`, `group`, or `org` */
+  def kind: String =
+    this match
+      case _: User =>
+        "user"
+      case _: Group =>
+        "group"
+      case _: Org =>
+        "org"
+
+  def granteeName: String =
+    this match
+      case User(n) =>
+        n
+      case Group(n) =>
+        n
+      case Org(n) =>
+        n
+
   override def toString: String =
     this match
       case User(n) =>
@@ -191,6 +210,8 @@ enum Grantee:
         s"group ${n}"
       case Org(n) =>
         s"org ${n}"
+
+end Grantee
 
 object Grantee:
   /** Parse `user <name>`, `group <name>`, or `org <name>` */

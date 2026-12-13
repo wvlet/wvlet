@@ -14,6 +14,7 @@
 package wvlet.lang.access
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 
 /**
   * Decides what a principal may do, and stores the grants it decides from. The compiler asks it
@@ -49,6 +50,11 @@ trait AccessControl:
         check(principal, o, Privilege.usage)
     }
 
+  /** The user, groups, and org whose grants apply to the principal */
+  def granteesOf(principal: Principal): Set[Grantee] =
+    Set[Grantee](Grantee.User(principal.user)) ++ principal.groups.map(Grantee.Group(_)) ++
+      principal.org.map(Grantee.Org(_))
+
   /** The grants on the given object (not its containers), or all grants when None */
   def listGrants(obj: Option[SecurableObject] = None): Seq[Grant]
 
@@ -57,6 +63,11 @@ trait AccessControl:
 
   def grant(g: Grant): Unit
   def revoke(g: Grant): Unit
+
+  /** Grant several privileges in one change of the stored policy */
+  def grantAll(gs: Seq[Grant]): Unit = gs.foreach(grant)
+
+  def revokeAll(gs: Seq[Grant]): Unit = gs.foreach(revoke)
 
 end AccessControl
 
@@ -68,13 +79,13 @@ object AccessControl:
       true
 
     override def listGrants(obj: Option[SecurableObject]): Seq[Grant] = Nil
-    override def grant(g: Grant): Unit                                = unsupported
-    override def revoke(g: Grant): Unit                               = unsupported
+    override def grant(g: Grant): Unit                                = throw noPolicyError
+    override def revoke(g: Grant): Unit                               = throw noPolicyError
 
-    private def unsupported: Nothing =
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException("No access policy is configured; start the server with --access-policy")
+  /** The error of `grant`, `revoke`, and `show grants` when no access policy is configured */
+  def noPolicyError: WvletLangException = StatusCode
+    .NOT_IMPLEMENTED
+    .newException("No access policy is configured; start the server with --access-policy")
 
 /**
   * Grants with their admins and group memberships, evaluated in memory. No deny rules, so a check
@@ -136,6 +147,8 @@ class InMemoryAccessControl(initial: AccessPolicy) extends AccessControl:
   def currentPolicy: AccessPolicy = policy
 
   override def isAdmin(principal: Principal): Boolean = policy.isAdmin(principal)
+
+  override def granteesOf(principal: Principal): Set[Grantee] = policy.granteesOf(principal)
 
   override def check(principal: Principal, obj: SecurableObject, privilege: Privilege): Boolean =
     policy.check(principal, obj, privilege)

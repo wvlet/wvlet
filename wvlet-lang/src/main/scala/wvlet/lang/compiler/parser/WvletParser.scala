@@ -14,6 +14,8 @@
 package wvlet.lang.compiler.parser
 
 import wvlet.uni.util.SourceCode
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.Privilege
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span.NoSpan
@@ -1136,6 +1138,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         extendDef()
       case WvletToken.IDENTIFIER if t.str == "reshape" =>
         reshapeStatement()
+      case WvletToken.IDENTIFIER if t.str == "grant" || t.str == "revoke" =>
+        privilegeStatement()
       case WvletToken.IDENTIFIER
           if t.str == "restore" && scanner.peekAhead(2).lift(1).exists(n => n.str == "table") =>
         restoreStatement()
@@ -1825,11 +1829,95 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
   end tablePin
 
+  /**
+    * `grant <privileges> on <kind> <name> to (user|group|org) <name>`, or `revoke ... from ...`.
+    * `grant` and `revoke` are soft keywords at the head of a statement
+    */
+  def privilegeStatement(): PrivilegeCommand = node {
+    val t                             = consume(WvletToken.IDENTIFIER)
+    val isGrant                       = t.str == "grant"
+    def privileges(): List[Privilege] =
+      val w = consumeToken()
+      val p =
+        if w.str.equalsIgnoreCase("all") then
+          if scanner.lookAhead().str.equalsIgnoreCase("privileges") then
+            consumeToken()
+          Privilege.ownership
+        else
+          PrivilegeSyntax.privilege(w.str, w.sourceLocation)
+      if scanner.lookAhead().token == WvletToken.COMMA then
+        consume(WvletToken.COMMA)
+        p :: privileges()
+      else
+        List(p)
+    val privs = privileges()
+    consumeWord("on")
+    val (kind, name) = securableName()
+    consumeWord(
+      if isGrant then
+        "to"
+      else
+        "from"
+    )
+    val grantee = granteeName()
+    if isGrant then
+      GrantPrivileges(privs, kind, name, grantee, spanFrom(t))
+    else
+      RevokePrivileges(privs, kind, name, grantee, spanFrom(t))
+  }
+
+  private def consumeWord(word: String): TokenData[WvletToken] =
+    val t = consumeToken()
+    if !t.str.equalsIgnoreCase(word) then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(s"Expected '${word}', but found '${t.str}'", t.sourceLocation)
+    t
+
+  // <kind> <name>, e.g. schema sales.analytics
+  private def securableName(): (String, QualifiedName) =
+    val k = consumeToken()
+    if !PrivilegeSyntax.isObjectKind(k.str) then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(
+          s"Expected catalog, database, schema, table, or connection, but found '${k.str}'",
+          k.sourceLocation
+        )
+    (PrivilegeSyntax.objectKind(k.str), qualifiedId())
+
+  // (user|group|org) <name>, where a name like an email address can be quoted
+  private def granteeName(): Grantee =
+    val k = consumeToken()
+    if !PrivilegeSyntax.isGranteeKind(k.str) then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(s"Expected user, group, or org, but found '${k.str}'", k.sourceLocation)
+    val name =
+      if scanner.lookAhead().token.isStringLiteral then
+        stringLiteral().unquotedValue
+      else
+        identifierSingle().leafName
+    PrivilegeSyntax.grantee(k.str, name)
+
   def showExpr(): LogicalPlan = node {
     val t    = consume(WvletToken.SHOW)
     val name = identifier()
     try
       ShowType.valueOf(name.leafName) match
+        case ShowType.grants =>
+          val s =
+            scanner.lookAhead().token match
+              case WvletToken.ON =>
+                consume(WvletToken.ON)
+                val (kind, obj) = securableName()
+                ShowGrants(Some(kind), obj, None, spanFrom(t))
+              case WvletToken.TO =>
+                consume(WvletToken.TO)
+                ShowGrants(None, NameExpr.EmptyName, Some(granteeName()), spanFrom(t))
+              case _ =>
+                ShowGrants(None, NameExpr.EmptyName, None, spanFrom(t))
+          Query(queryBlock(s), spanFrom(t))
         case ShowType.models | ShowType.tables | ShowType.schemas | ShowType.databases | ShowType
               .columns | ShowType.versions =>
           val inExpr: NameExpr =
@@ -1851,9 +1939,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           val q = queryBlock(s)
           Query(q, spanFrom(t))
         case ShowType.catalogs | ShowType.functions | ShowType.createTable | ShowType.createSchema |
-            ShowType.createMaterializedView | ShowType.createFunction | ShowType.grants | ShowType
-              .stats | ShowType.branches | ShowType.currentRoles | ShowType.roleGrants | ShowType
-              .session =>
+            ShowType.createMaterializedView | ShowType.createFunction | ShowType.stats | ShowType
+              .branches | ShowType.currentRoles | ShowType.roleGrants | ShowType.session =>
           val s = Show(ShowType.valueOf(name.leafName), NameExpr.EmptyName, None, spanFrom(t))
           val q = queryBlock(s)
           Query(q, spanFrom(t))

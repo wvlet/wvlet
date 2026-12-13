@@ -117,6 +117,23 @@ wvlet server --access-policy access.json
 - Raw SQL (`sql"…"`) and table functions need `usage` on the connection, since Wvlet can't check what the SQL reads. Local file paths need an admin.
 - The server reads the file when it starts and fails to start if the file is missing or invalid. Edits are picked up on the next query; an invalid edit is logged and the last valid policy stays in effect.
 
+Grant and revoke with statements instead of editing the file. They change the policy file, not the backend's own grants, and apply to the next query:
+
+```wvlet
+grant read, append on schema sales.analytics to group analysts
+revoke write on table sales.analytics.daily from user 'alice@example.com'
+-- The grants on an object, the grants to a grantee, or your own grants
+show grants on catalog sales
+show grants to group analysts
+show grants
+```
+
+- Objects are `catalog` (or `database`), `schema`, `table`, and `connection`. Unqualified names use the current catalog and schema. Grantees are `user`, `group`, and `org`; quote names such as email addresses.
+- `grant`, `revoke`, and `show grants on` need `ownership` on the object, or an admin. `show grants to` a group or org needs membership in it.
+- SQL files take `GRANT SELECT ON orders TO alice` too: the object kind defaults to `table` and the grantee to `user`.
+- Writing grants rewrites the file, so its comments are dropped.
+- Without `--access-policy`, these statements fail with `NOT_IMPLEMENTED`. In SQL, `show grants` and `show grants on [table] t` then pass through to Trino and list Trino's grants.
+
 :::caution
 Until per-user sign-in is available, everyone with the server's bearer token runs as an admin, so the grants don't restrict them yet.
 :::

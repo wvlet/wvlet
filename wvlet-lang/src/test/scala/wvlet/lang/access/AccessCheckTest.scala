@@ -25,12 +25,13 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.model.DataType
+import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 class AccessCheckTest extends UniTest:
 
-  private def newCatalog(name: String): InMemoryCatalog =
-    val c = InMemoryCatalog(name, Nil, DBType.DuckDB)
+  private def newCatalog(name: String, dbType: DBType = DBType.DuckDB): InMemoryCatalog =
+    val c = InMemoryCatalog(name, Nil, dbType)
     for (schema, tables) <- Seq("analytics" -> Seq("daily", "weekly"), "raw" -> Seq("events")) do
       c.createSchema(Catalog.TableSchema(Some(name), schema), Catalog.CreateMode.FAIL_IF_EXISTS)
       tables.foreach { t =>
@@ -233,6 +234,89 @@ class AccessCheckTest extends UniTest:
     // usage on a catalog shows the catalog, not the schemas in it
     policy.check(alice, SecurableObject.schema("sales", "raw"), Privilege.usage) shouldBe false
     policy.check(alice, SecurableObject.schema("sales", "analytics"), Privilege.usage) shouldBe true
+  }
+
+  // The compiled plan of a statement, or the compile error
+  private def planOf(compiler: Compiler, text: String, isSQL: Boolean = false): LogicalPlan =
+    val unit =
+      if isSQL then
+        CompilationUnit.fromSqlString(text)
+      else
+        CompilationUnit.fromWvletString(text)
+    val result = compiler.compileSingleUnit(unit)
+    if result.hasFailures then
+      throw result.failureException
+    unit.resolvedPlan
+
+  private def privilegeCommand(plan: LogicalPlan): PrivilegeCommand =
+    var found: Option[PrivilegeCommand] = None
+    plan.traverse { case p: PrivilegeCommand =>
+      found = Some(p)
+    }
+    found.get
+
+  test("should need ownership or admin to grant") {
+    val e = intercept[WvletLangException](
+      planOf(newCompiler(alice), "grant read on table daily to user bob")
+    )
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    e.getMessage shouldContain "ownership"
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("ownership on schema sales.analytics to user alice"))
+    // The object is qualified with the default catalog and schema, as names in queries are
+    privilegeCommand(planOf(newCompiler(alice, ac), "grant read on table daily to user bob"))
+      .target shouldBe Some(SecurableObject.table("sales", "analytics", "daily"))
+    privilegeCommand(
+      planOf(newCompiler(Principal.admin), "revoke usage on schema raw from group ops")
+    ).target shouldBe Some(SecurableObject.schema("sales", "raw"))
+  }
+
+  test("should fail grant statements clearly without a policy") {
+    val plain = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
+    plain.setDefaultCatalog(newCatalog("sales"))
+    plain.setDefaultSchema("analytics")
+    Seq("grant read on table daily to user bob", "show grants to user bob").foreach { q =>
+      val e = intercept[WvletLangException](planOf(plain, q))
+      e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+      e.getMessage shouldContain "access policy"
+    }
+  }
+
+  test("should pass SHOW GRANTS ON a table through to Trino without a policy") {
+    val trino = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.Trino))
+    trino.setDefaultCatalog(newCatalog("sales", DBType.Trino))
+    trino.setDefaultSchema("analytics")
+    sqlOf(trino, "show grants on table daily", isSQL = true) shouldContain "show grants on daily"
+  }
+
+  test("should list grants on an object to its owners") {
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("ownership on schema sales.analytics to user alice"))
+    val rows = sqlOf(newCompiler(alice, ac), "show grants on schema analytics")
+    rows shouldContain "analysts"
+    rows shouldContain "carol"
+    rows shouldNotContain "sales.raw"
+    failure(newCompiler(bob), "show grants on schema analytics").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    // SQL's SHOW GRANTS ON TABLE lists the policy's grants under a policy
+    val table = sqlOf(newCompiler(Principal.admin), "show grants on table daily", isSQL = true)
+    table shouldContain "ops"
+  }
+
+  test("should type show grants with the columns of the policy's grants") {
+    sqlOf(newCompiler(alice), "show grants | where grantee_name = 'analysts'") shouldContain
+      "sales.analytics"
+  }
+
+  test("should list grants to a grantee to its members") {
+    sqlOf(newCompiler(alice), "show grants to group analysts") shouldContain "sales.analytics"
+    failure(newCompiler(alice), "show grants to group ops").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    sqlOf(newCompiler(Principal.admin), "show grants to group ops") shouldContain "sales.raw"
+    // With no target: the grants the principal holds
+    val mine = sqlOf(newCompiler(bob), "show grants")
+    mine shouldContain "sales.raw"
+    mine shouldNotContain "analysts"
   }
 
   test("should parse database as an alias of catalog") {
