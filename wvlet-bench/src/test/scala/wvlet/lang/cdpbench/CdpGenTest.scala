@@ -454,6 +454,109 @@ class CdpGenTest extends UniTest:
 
   end checkComplexity
 
+  test("generate the same rule-change stream for the same seed, each change valid") {
+    val dir = tmpDir("rule-stream")
+    CdpDataset.write(ciParams, dir)
+    val run   = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L).withAudiences(24)
+    val runId = s"rule-stream-${System.nanoTime()}"
+    val arm   = CdpBenchArm(CdpStrategy.L0, newDbPath(runId, CdpStrategy.L0.name), run)
+    try
+      arm.init()
+      val candidates = arm.audienceCandidates()
+      val start      = run.clock.head.prevCutoff
+      val end        = run.clock.last.cutoff
+      def stream(churn: CdpRuleChurn, endSec: Long = end): Seq[CdpRuleChange] = CdpRuleStream
+        .generate(
+          churn,
+          CdpSegmentComplexity.medium,
+          candidates,
+          arm.audienceRules,
+          start,
+          endSec,
+          42,
+          CdpComputedAttributes.names(run.computedAttributes).toSet
+        )
+      val agent = stream(CdpRuleChurn.agent)
+      agent shouldBe stream(CdpRuleChurn.agent)
+      stream(CdpRuleChurn.none) shouldBe Nil
+      // A shorter horizon gives a prefix of the adds
+      val half = start + (end - start) / 2
+      stream(CdpRuleChurn.agent, half)
+        .filter(_.change == "add")
+        .map(c => (c.timeSec, c.rules)) shouldBe
+        agent.filter(c => c.change == "add" && c.timeSec < half).map(c => (c.timeSec, c.rules))
+      Seq("add", "edit", "retire").foreach(c => agent.exists(_.change == c) shouldBe true)
+      // Applied in order, every prefix of the stream gives valid rules
+      agent.foldLeft(arm.audienceRules) { (rules, c) =>
+        val next = CdpRuleStream.applyChanges(rules, Seq(c)).rules
+        CdpAudienceRules.validate(
+          next,
+          CdpComputedAttributes.names(run.computedAttributes).toSet,
+          CdpSegmentComplexity.medium.refDepth
+        )
+        next
+      }
+      // Many audiences live less than a day
+      val added   = agent.filter(_.change == "add").map(c => c.audience -> c.timeSec).toMap
+      val retired = agent.filter(_.change == "retire").map(c => c.audience -> c.timeSec)
+      (retired.count((a, t) => t - added(a) < 86400) > added.size / 4) shouldBe true
+    finally
+      arm.close()
+    end try
+  }
+
+  test("apply an agent-style rule-change stream in every strategy, as B and DuckDB evaluate it") {
+    requireFullTests(ignore)
+    val dir = tmpDir("rule-churn")
+    CdpDataset.write(ciParams, dir)
+    val churn = CdpRuleChurn.of("agent", addsPerDay = Some(6), maxLive = Some(12))
+    val run   = generatedRun(dir, 12 * 3600L, 12 * 3600L, 12 * 3600L)
+      .withAudiences(24)
+      .withSegmentComplexity(CdpSegmentComplexity.medium)
+      .withRuleChurn(churn)
+    val runId    = s"rule-churn-${System.nanoTime()}"
+    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val ref      = arms.head
+    val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
+    val oracle   = CdpOracle(run)
+    try
+      (arms :+ baseline).foreach(_.init())
+      (arms :+ baseline).foreach(_.ruleStream shouldBe ref.ruleStream)
+      (ref.ruleStream.size > 10) shouldBe true
+      val segments = Seq.newBuilder[CdpSegmentWindowRow]
+      run
+        .clock
+        .foreach { e =>
+          (arms :+ baseline).foreach { a =>
+            a.offer(e)
+            a.prep(e)
+            a.journey(e)
+          }
+          val refOutputs = CdpChecks.assertAgree(ref, arms.tail, e)
+          CdpChecks.assertPrepAgree(ref, baseline, e)
+          oracle.epoch(e)
+          CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
+          segments ++= CdpSegmentCheck.agree(baseline, oracle, e)
+          (arms :+ baseline).foreach(_.audienceRules shouldBe ref.audienceRules)
+        }
+      // Stream audiences were built, checked, and rebuilt by L1's backfill
+      val checked = segments.result().map(_.audience).distinct
+      (checked.count(_.startsWith(CdpRuleStream.prefix)) > 3) shouldBe true
+      val l1 = arms.find(_.strategy == CdpStrategy.L1).get
+      (l1.ruleChurnRows.count(_.rebuilt > 0) > 2) shouldBe true
+      ref.auditStatistics() shouldBe Nil
+      val path = writeMetrics(runId, run, arms :+ baseline, Nil)
+      Files.readAllLines(path.resolveSibling("rule_churn.tsv")).size shouldBe
+        1 +
+        (run.epochs - 1) *
+        (arms.size + 1)
+      info(s"cdp-bench rule churn: ${path.resolveSibling("rule_churn.tsv")}")
+    finally
+      (arms :+ baseline).foreach(_.close())
+      oracle.close()
+    end try
+  }
+
   test("sweep audience counts and complexities into a segment scaling report") {
     requireFullTests(ignore)
     val dir = tmpDir("segment-sweep")

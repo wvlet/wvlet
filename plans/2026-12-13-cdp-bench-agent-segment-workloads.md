@@ -143,4 +143,9 @@ Open questions, recorded instead of blocking:
 
 ## Status
 
-- Plan (this note).
+- Plan merged (#3074).
+- PR 1 (rule stream and its application): `CdpRuleStream` (generation, net changes per epoch, the rebuilt closure, TSV), `CdpRuleChurn` presets and overrides in `run.tsv` and the sweep, the `rules` step with `audience_rule_changes` and `audience_rebuilt`, `L1`'s backfill flows (`audiences_backfill.wv`) and retirement in `cdp_audiences_incremental`, the statistics audit over each audience's live runs, `rule_stream.tsv` and `rule_churn.tsv`. Deviations:
+  - An edit makes one random change (a `min_count`, an attribute value, a condition added or removed), not a change toward a redrawn share target; sizes still drift as an agent's tuning would, and the generated shares are approximate anyway.
+  - `L1`'s scoped pass still evaluates the rebuilt audiences over the scope, and the backfill replaces those members. Filtering them out of the scoped pass would change `cdp_audiences_evaluate` for every epoch; the wasted work is the scope's share of a few audiences.
+  - Tiny: the tiny scope covers every profile in every epoch, so it can't show a stale member. Its stream test checks the stream's members against the reference's own profiles (country and opt-in), the unbuilt audience, the rebuilt closure, retirement exits, and the statistics audit, with `L1` and `B` equal to `L0`; no `tiny/expected/rule_stream_*.csv`. The backfill's correctness is checked on the CI dataset (`agent` with 6 adds per day and at most 12 live, at `medium`, every strategy, `B`, the oracle, and DuckDB), where `L1`'s scope is partial.
+  - `audience_rule_changes` is compared across arms in the tiny test, not in `CdpChecks.outputs`, because the oracle has no such table.

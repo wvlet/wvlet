@@ -196,9 +196,16 @@ class CdpBenchTest extends UniTest:
     try
       val ref = arms.head
       arms.head.strategy shouldBe CdpStrategy.reference
-      (arms :+ baseline :+ l1Tick).foreach(_.init())
+      (
+        arms :+ baseline :+ l1Tick
+      ).foreach(_.init())
       // Cadence 1 simulates the live tick on branches, which checks the simulation is the tick
-      val sim             = CdpJourneySim(baseline, (1 +: run.simCadences).distinct)
+      val sim = CdpJourneySim(
+        baseline,
+        (
+          1 +: run.simCadences
+        ).distinct
+      )
       val liveTicks       = Seq.newBuilder[CdpJourneySimRow]
       val findings        = Seq.newBuilder[CdpJourneyFinding]
       val scopes          = Seq.newBuilder[(Long, Long, Long)]
@@ -266,9 +273,9 @@ class CdpBenchTest extends UniTest:
         // Every strategy's insert statistics are the reference's checked statistics, B's count
         // loop included
         val wantStatistics = statisticsOf(ref.stats(e))
-        (arms :+ baseline :+ l1Tick).foreach(a =>
-          insertStatistics(a, e.epoch) shouldBe wantStatistics
-        )
+        (
+          arms :+ baseline :+ l1Tick
+        ).foreach(a => insertStatistics(a, e.epoch) shouldBe wantStatistics)
         CdpJourneyTick.positions(baseline) shouldBe expectedTick(e.epoch)
         // The incremental tick evaluates only its scope and keeps B's tick exactly
         assertPrepAgree(ref, l1Tick, e)
@@ -377,7 +384,9 @@ class CdpBenchTest extends UniTest:
       val path = writeMetrics(runId, run, arms :+ baseline :+ l1Tick, scores.result())
       info(s"cdp-bench step metrics: ${path}")
     finally
-      (arms :+ baseline :+ l1Tick).foreach(_.close())
+      (
+        arms :+ baseline :+ l1Tick
+      ).foreach(_.close())
       oracle.close()
     end try
 
@@ -399,8 +408,12 @@ class CdpBenchTest extends UniTest:
         .grouped(2)
         .foreach { g =>
           val (prep, journey) = (g(0), g(1))
-          (prep.startSec >= prep.cutoff) shouldBe true
-          (journey.commitSec >= prep.commitSec && prep.commitSec >= prep.startSec) shouldBe true
+          (
+            prep.startSec >= prep.cutoff
+          ) shouldBe true
+          (
+            journey.commitSec >= prep.commitSec && prep.commitSec >= prep.startSec
+          ) shouldBe true
           // Every strategy accepts the same events in every epoch
           journey.pipelineLag.size shouldBe prep.pipelineLag.size
           (prep.pipelineLag.forall(_ >= 0)) shouldBe true
@@ -443,14 +456,21 @@ class CdpBenchTest extends UniTest:
     // Epoch 3 seals nothing
     rec(inc, 3, "events").refreshAction shouldBe "no_data"
     rec(ref, 3, "events").refreshAction shouldBe "full"
-    (rec(inc, 3, "events").stateBytes > 0) shouldBe true
-    (rec(inc, 6, "events").versions > 1) shouldBe true
+    (
+      rec(inc, 3, "events").stateBytes > 0
+    ) shouldBe true
+    (
+      rec(inc, 6, "events").versions > 1
+    ) shouldBe true
 
   end checkMaintenance
 
   test("replay clock, percentiles, and file diffs") {
     CdpPercentile.of(IndexedSeq.empty, 0.5) shouldBe None
-    val v = (1 to 100).map(_.toDouble)
+    val v =
+      (
+        1 to 100
+      ).map(_.toDouble)
     CdpPercentile.levels.map((_, q) => CdpPercentile.of(v, q)) shouldBe
       Seq(Some(50.0), Some(95.0), Some(99.0))
     CdpPercentile.of(IndexedSeq(7.0), 0.99) shouldBe Some(7.0)
@@ -531,7 +551,12 @@ class CdpBenchTest extends UniTest:
     md shouldContain "| geo mean |"
     // Rows read back from sweep.tsv as written
     val tsv = Files.createTempFile("sweep", ".tsv")
-    Files.writeString(tsv, (CdpSweepRow.header +: rows.map(_.toTsv)).mkString("", "\n", "\n"))
+    Files.writeString(
+      tsv,
+      (
+        CdpSweepRow.header +: rows.map(_.toTsv)
+      ).mkString("", "\n", "\n")
+    )
     CdpSweepRow.read(tsv).map(r => (r.fixtureId, r.intervalSec, r.strategy, r.application)) shouldBe
       rows.map(r => (r.fixtureId, r.intervalSec, r.strategy, r.application))
   }
@@ -1087,10 +1112,26 @@ class CdpBenchTest extends UniTest:
   test("curate generated audiences whose estimated sizes spread over 0.1%-30%") {
     // Candidates of a population of 100,000 keys: event counts at every 1% step of share, and a few
     // attribute values
-    val events = (1 to 60).map(i =>
-      CdpAudienceCandidate("events", "", "", "web", "page_view", 0, i, (60 - i + 1) * 1000L)
-    ) ++
-      (1 to 20).map(i => CdpAudienceCandidate("events", "", "", "orders", "", 604800, i, 2000L / i))
+    val events =
+      (
+        1 to 60
+      ).map(i =>
+        CdpAudienceCandidate(
+          "events",
+          "",
+          "",
+          "web",
+          "page_view",
+          0,
+          i,
+          (
+            60 - i + 1
+          ) * 1000L
+        )
+      ) ++
+        (
+          1 to 20
+        ).map(i => CdpAudienceCandidate("events", "", "", "orders", "", 604800, i, 2000L / i))
     val attrs = Seq(
       CdpAudienceCandidate("attribute", "country", "US", "", "", 0, 0, 40000),
       CdpAudienceCandidate("attribute", "country", "JP", "", "", 0, 0, 5000),
@@ -1126,13 +1167,29 @@ class CdpBenchTest extends UniTest:
   }
 
   test("curate wider audiences under the medium and complex segment complexities") {
-    val events = (1 to 60).map(i =>
-      CdpAudienceCandidate("events", "", "", "web", "page_view", 0, i, (60 - i + 1) * 1000L)
-    ) ++
-      (1 to 20).map(i =>
-        CdpAudienceCandidate("events", "", "", "orders", "", 604800, i, 2000L / i)
+    val events =
+      (
+        1 to 60
+      ).map(i =>
+        CdpAudienceCandidate(
+          "events",
+          "",
+          "",
+          "web",
+          "page_view",
+          0,
+          i,
+          (
+            60 - i + 1
+          ) * 1000L
+        )
       ) ++
-      (1 to 30).map(i => CdpAudienceCandidate("events", "", "", "", "", 0, i, 90000L / i))
+        (
+          1 to 20
+        ).map(i => CdpAudienceCandidate("events", "", "", "orders", "", 604800, i, 2000L / i)) ++
+        (
+          1 to 30
+        ).map(i => CdpAudienceCandidate("events", "", "", "", "", 0, i, 90000L / i))
     val attrs = Seq(
       CdpAudienceCandidate("attribute", "country", "US", "", "", 0, 0, 40000),
       CdpAudienceCandidate("attribute", "country", "JP", "", "", 0, 0, 5000),
@@ -1175,15 +1232,21 @@ class CdpBenchTest extends UniTest:
           .values
           .map(_.map(_.cond).distinct.size)
           .max
-      (widest > 2 && widest <= c.conditions) shouldBe true
+      (
+        widest > 2 && widest <= c.conditions
+      ) shouldBe true
       shapes.map(_.groups).max shouldBe c.groups
-      (shapes.map(_.references).sum > 0) shouldBe true
+      (
+        shapes.map(_.references).sum > 0
+      ) shouldBe true
       // Chains of references reach the preset's depth and no further
       CdpAudienceRules.refDepths(rules).values.max shouldBe c.refDepth
       // About the preset's share of events conditions has no source
       val generated = rules.filter(r => r.audience.startsWith("g") && r.kind == "events")
       val anyShare  = generated.count(_.eventSource.isEmpty).toDouble / generated.size
-      (math.abs(anyShare - c.anySource) < 0.15) shouldBe true
+      (
+        math.abs(anyShare - c.anySource) < 0.15
+      ) shouldBe true
       rules.exists(r => r.audience.startsWith("g") && r.negate) shouldBe true
     }
   }
@@ -1255,7 +1318,9 @@ class CdpBenchTest extends UniTest:
               |select epoch, pass, updated_count
               |order by epoch, pass""".stripMargin))
           passes(ref) shouldBe
-            (1 to 6).flatMap { epoch =>
+            (
+              1 to 6
+            ).flatMap { epoch =>
               if epoch == 5 then
                 Seq(Seq("5", "1", "1"), Seq("5", "2", "1"), Seq("5", "3", "0"))
               else
@@ -1271,7 +1336,16 @@ class CdpBenchTest extends UniTest:
               |select epoch, since_sec >= 0 as incremental, source_rows
               |order by epoch""".stripMargin))
           marks(b3).map(_.take(2)) shouldBe
-            (1 to 6).map(epoch => Seq(epoch.toString, (epoch != 1).toString))
+            (
+              1 to 6
+            ).map(epoch =>
+              Seq(
+                epoch.toString,
+                (
+                  epoch != 1
+                ).toString
+              )
+            )
           marks(ref).map(_(1)).distinct shouldBe Seq("false")
           marks(b3)
             .zip(marks(ref))
@@ -1380,6 +1454,134 @@ class CdpBenchTest extends UniTest:
     bChange.map(_.take(2)) shouldBe Seq(Seq("1", "purchased"))
   }
 
+  test("read the tiny rule stream and net its changes per epoch") {
+    val stream = CdpRuleStream.read(Paths.get(tinyRun.dataDir, "rule_stream.tsv"))
+    stream.map(c => (c.audience, c.change)) shouldBe
+      Seq(
+        "a0001" -> "add",
+        "a0001" -> "edit",
+        "a0003" -> "add",
+        "a0002" -> "add",
+        "a0002" -> "retire",
+        "a0001" -> "edit",
+        "a0003" -> "retire",
+        "a0001" -> "retire"
+      )
+    val path = Paths.get("target", "cdp-bench", newRunId("rule-stream"), "rule_stream.tsv")
+    CdpRuleStream.write(path, stream)
+    CdpRuleStream.read(path) shouldBe stream
+    val base = CdpAudienceRules.base(tinyRun.windowSec)
+    def at(e: CdpEpoch, rules: Seq[CdpAudienceRule]): CdpRuleEpoch = CdpRuleStream.applyChanges(
+      rules,
+      stream.filter(c => c.timeSec > e.prevCutoff && c.timeSec <= e.cutoff)
+    )
+    val epochs =
+      clock.scanLeft(CdpRuleEpoch(base, Nil, Nil, Nil))((prev, e) => at(e, prev.rules)).tail
+    epochs.map(_.changes) shouldBe
+      Seq(
+        Nil,
+        Seq("a0001" -> "add"),
+        Seq("a0001" -> "edit", "a0003" -> "add"),
+        Nil,
+        Seq("a0001" -> "edit"),
+        Seq("a0001" -> "retire", "a0003" -> "retire")
+      )
+    epochs(3).unbuilt shouldBe Seq("a0002")
+    // An edit rebuilds the audiences referencing the edited one
+    epochs(4).rebuilt shouldBe Seq("a0001", "a0003")
+    epochs(5).rebuilt shouldBe Nil
+    epochs.last.rules shouldBe base
+  }
+
+  test("apply a rule-change stream: backfill new and edited audiences, retire, skip unbuilt ones") {
+    requireFullTests(ignore)
+    val stream = CdpRuleStream.read(Paths.get(tinyRun.dataDir, "rule_stream.tsv"))
+    val run    = tinyRun.withRuleStream(stream)
+    val runId  = newRunId("tiny-rule-stream")
+    val arms   = Seq(CdpStrategy.L0, CdpStrategy.L1, CdpStrategy.B).map(s =>
+      CdpBenchArm(s, newDbPath(runId, s.name), run)
+    )
+    val Seq(ref, l1, baseline)                                 = arms
+    def members(a: CdpBenchArm, audience: String): Seq[String] = audienceMembers(a)
+      .filter(_.head == audience)
+      .map(_(1))
+    def changes(a: CdpBenchArm, e: Int, audience: String): Seq[(String, String)] = audienceChanges(
+      a
+    ).filter(r => r.head == e.toString && r(1) == audience).map(r => (r(2), r(3)))
+    // The profiles of the reference with a country (and email opt-in), read from its profiles
+    def withCountry(country: String, optIn: Boolean = false): Seq[String] = profiles(ref)
+      .filter(p => p(3) == country && (!optIn || p(5) == "true"))
+      .map(_.head)
+    try
+      arms.foreach(_.init())
+      arms.foreach(_.audienceRules shouldBe CdpAudienceRules.base(tinyRun.windowSec))
+      clock.foreach { e =>
+        arms.foreach { a =>
+          a.offer(e)
+          a.prep(e)
+          a.journey(e)
+        }
+        assertAgree(ref, Seq(l1), e)
+        assertPrepAgree(ref, baseline, e)
+        arms
+          .tail
+          .foreach(a =>
+            a.rows("from cdp.main.audience_rule_changes\norder by epoch, audience") shouldBe
+              ref.rows("from cdp.main.audience_rule_changes\norder by epoch, audience")
+          )
+        e.epoch match
+          case 2 =>
+            members(ref, "a0001") shouldBe withCountry("JP")
+            (members(ref, "a0001").nonEmpty) shouldBe true
+            changes(ref, 2, "a0001").map(_._2).distinct shouldBe Seq("entered")
+          case 3 =>
+            members(ref, "a0001") shouldBe withCountry("DE")
+            members(ref, "a0003") shouldBe withCountry("DE", optIn = true)
+            changes(ref, 3, "a0001").filter(_._2 == "exited").map(_._1) shouldBe withCountry("JP")
+          case 4 =>
+            // Added and retired inside the epoch: never built
+            ref.ruleEpochs(4).unbuilt shouldBe Seq("a0002")
+            members(ref, "a0002") shouldBe Nil
+            audienceChanges(ref).exists(_(1) == "a0002") shouldBe false
+          case 5 =>
+            ref.ruleEpochs(5).rebuilt shouldBe Seq("a0001", "a0003")
+            members(ref, "a0001") shouldBe withCountry("US")
+            members(ref, "a0003") shouldBe withCountry("US", optIn = true)
+            // L1 ran its backfill only in the epochs that rebuilt audiences
+            l1.flowMetrics
+              .filter(f => f.epoch == 5 && f.flow == "cdp_audiences_backfill_finish")
+              .size shouldBe 1
+          case 6 =>
+            members(ref, "a0001") shouldBe Nil
+            members(ref, "a0003") shouldBe Nil
+            changes(ref, 6, "a0001").map(_._2).distinct shouldBe Seq("exited")
+          case _ =>
+        end match
+      }
+      l1.flowMetrics.filter(_.flow == "cdp_audiences_backfill_finish").map(_.epoch) shouldBe Seq(
+        2,
+        3,
+        5
+      )
+      // Statistics count each audience in the runs it was live: L0 has no finding; B appends the
+      // rule-change job's counts of each edit to the run before it
+      ref.auditStatistics() shouldBe Nil
+      baseline.auditStatistics() shouldBe Seq((2, "a0001", 2L), (4, "a0001", 2L))
+      text(
+        ref.rows("from cdp.main.segment_statistics\nwhere segment = 'a0002'\nselect epoch")
+      ) shouldBe Nil
+      val path  = writeMetrics(runId, run, arms, Nil)
+      val churn = Files.readAllLines(path.resolveSibling("rule_churn.tsv")).asScala.toSeq
+      churn.size shouldBe 1 + 5 * arms.size
+      Files.exists(path.resolveSibling("rule_stream.tsv")) shouldBe true
+      // Only L1 spends time on a backfill, in the epochs that rebuilt audiences
+      l1.ruleChurnRows.filter(_.backfillMs > 0).map(_.epoch) shouldBe Seq(2, 3, 5)
+      ref.ruleChurnRows.forall(_.backfillMs == 0) shouldBe true
+    finally
+      arms.foreach(_.close())
+    end try
+  }
+
   test("refuse a replayed epoch without publishing anything") {
     withArm(newRunId("replay")) { inc =>
       inc.init()
@@ -1426,9 +1628,9 @@ class CdpBenchTest extends UniTest:
       inc.journey(e4) shouldBe vPrep + 1
       // c003's reminder of epoch 3 is still there: its erasure comes in epoch 6
       intents(inc) shouldBe
-        (Seq("3", "c003", "reminder") +: readCsv("tiny/expected/intents.csv")._2).filter(
-          _.head.toInt <= 4
-        )
+        (
+          Seq("3", "c003", "reminder") +: readCsv("tiny/expected/intents.csv")._2
+        ).filter(_.head.toInt <= 4)
       recoveryIntents(inc) shouldBe
         readCsv("tiny/expected/recovery_intents.csv")._2.filter(_.head.toInt <= 4)
       Seq(intents(inc), recoveryIntents(inc)).foreach { rows =>
@@ -1551,12 +1753,16 @@ class CdpBenchTest extends UniTest:
       // moves every row of the earlier run
       val stageA = Seq("stage:a", "step:hold", "step:hop")
       CdpJourneyTick.history(b).map(r => (r(0), r(2), r(3), r(4))) shouldBe (
-        ("milestone:a" +: stageA).map(n => ("4", "c001", "jump", n)) ++
+        (
+          "milestone:a" +: stageA
+        ).map(n => ("4", "c001", "jump", n)) ++
           Seq("c002", "c004", "c006").flatMap(c => stageA.map(n => ("4", c, "jump", n))) ++
           Seq("journey", "stage:b", "step:fin", "step:ping").map(n =>
             ("6", "c004", "reentry", n)
           ) ++
-          ("milestone:a" +: stageA).map(n => ("6", "c005", "jump", n))
+          (
+            "milestone:a" +: stageA
+          ).map(n => ("6", "c005", "jump", n))
       )
     }
   }

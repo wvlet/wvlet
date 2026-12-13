@@ -110,14 +110,14 @@ object CdpInsertStatistics:
          |save to cdp.main.segment_statistics""".stripMargin
 
   /**
-    * The audit: every run up to `lastEpoch` and audience of `audiences` whose number of segment
-    * statistics isn't one, as (epoch, segment, rows)
+    * The audit: every run and segment of `runs` (each run's epoch and the segments live in it)
+    * whose number of segment statistics isn't one, as (epoch, segment, rows)
     */
-  def auditQuery(lastEpoch: Int, audiences: Seq[String]): String =
-    val runs  = (1 to lastEpoch).map(e => s"[${e}]").mkString("[", ", ", "]")
-    val names = audiences.map(a => s"['${a}']").mkString("[", ", ", "]")
-    s"""from ${runs} as r(epoch)
-       |cross join ${names} as a(segment)
+  def auditQuery(runs: Seq[(Int, Seq[String])]): String =
+    val pairs = runs
+      .flatMap((e, names) => names.map(a => s"[${e}, '${a}']"))
+      .mkString("[", ", ", "]")
+    s"""from ${pairs} as r(epoch, segment)
        |left join {
        |  from cdp.main.segment_statistics
        |  select epoch as stat_epoch, segment as stat_segment, size

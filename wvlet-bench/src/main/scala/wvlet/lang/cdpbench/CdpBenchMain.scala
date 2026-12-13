@@ -188,7 +188,31 @@ class CdpBenchMain:
       )
       retentionVersions: Option[Int] = None,
       @option(prefix = "--keep", description = "Keep each interval's databases")
-      keep: Boolean = false
+      keep: Boolean = false,
+      @option(
+        prefix = "--rule-churn",
+        description = "Segment rule churn preset: none (default), steady, agent"
+      )
+      ruleChurn: String = CdpRuleChurn.none.name,
+      @option(prefix = "--rule-adds-per-day", description = "Audiences the stream adds per day")
+      ruleAddsPerDay: Option[Double] = None,
+      @option(
+        prefix = "--rule-edits-per-day",
+        description = "Edits per live stream audience per day"
+      )
+      ruleEditsPerDay: Option[Double] = None,
+      @option(
+        prefix = "--rule-short-share",
+        description = "Share of short-lived stream audiences, 0 to 1"
+      )
+      ruleShortShare: Option[Double] = None,
+      @option(prefix = "--rule-max-live", description = "Most live stream audiences")
+      ruleMaxLive: Option[Int] = None,
+      @option(
+        prefix = "--rule-stream",
+        description = "Replay a rule_stream.tsv instead of generating one"
+      )
+      ruleStream: Option[String] = None
   ): Unit =
     requireSpecDir()
     val opts = CdpSweepOptions(
@@ -216,7 +240,15 @@ class CdpBenchMain:
         ),
       segmentProbe = segmentProbe,
       retentionVersions = retentionVersions,
-      keep = keep
+      keep = keep,
+      ruleChurn = CdpRuleChurn.of(
+        ruleChurn,
+        ruleAddsPerDay,
+        ruleEditsPerDay,
+        ruleShortShare,
+        ruleMaxLive
+      ),
+      ruleStream = ruleStream.map(f => CdpRuleStream.read(Paths.get(f)))
     )
     val params  = dataset.params
     val dataDir = CdpBenchGenerate.ensureDataset(params, dataset.root, log)

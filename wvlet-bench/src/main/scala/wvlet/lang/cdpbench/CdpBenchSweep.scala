@@ -36,7 +36,8 @@ case class CdpSweepCell(
   * [[CdpBenchSweep.defaultHorizonSec]], the strategies (the reference `L0` always runs; `B` only
   * when named), the numbers of audiences and the complexities of curated ones (crossed with the
   * intervals), whether `B` probes each segment's count query, a retention of that many versions and
-  * no days (so automatic expiry runs during the sweep), and whether to keep each cell's databases
+  * no days (so automatic expiry runs during the sweep), whether to keep each cell's databases, and
+  * the rule churn, or a rule-change stream to replay, of every cell
   */
 case class CdpSweepOptions(
     intervals: Seq[Long] = CdpBenchSweep.defaultIntervals,
@@ -46,7 +47,9 @@ case class CdpSweepOptions(
     segmentComplexities: Seq[CdpSegmentComplexity] = Seq(CdpSegmentComplexity.simple),
     segmentProbe: Boolean = false,
     retentionVersions: Option[Int] = None,
-    keep: Boolean = false
+    keep: Boolean = false,
+    ruleChurn: CdpRuleChurn = CdpRuleChurn.none,
+    ruleStream: Option[Seq[CdpRuleChange]] = None
 )
 
 /**
@@ -156,7 +159,9 @@ object CdpBenchSweep:
       .withAudiences(audiences)
       .withSegmentComplexity(complexity)
       .withSegmentProbe(opts.segmentProbe)
-    val run = opts.retentionVersions.fold(sized)(n => sized.withRetentionVersions(n))
+      .withRuleChurn(opts.ruleChurn)
+    val streamed = opts.ruleStream.fold(sized)(sized.withRuleStream)
+    val run      = opts.retentionVersions.fold(streamed)(n => streamed.withRetentionVersions(n))
     require(
       run.epochs > 0,
       s"horizon ${label(horizon)} is shorter than interval ${label(interval)}"
