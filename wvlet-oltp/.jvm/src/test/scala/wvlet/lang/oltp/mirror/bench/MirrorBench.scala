@@ -42,7 +42,7 @@ import scala.collection.mutable.ArrayBuffer
   * commit rate, the cuts' time and versions, L-Store commits per cut, and the lag of each OLTP
   * commit: the time from its commit until a cut makes it visible in L-Store.
   *
-  * `./sbt "oltpMirrorJVM/Test/runMain wvlet.lang.oltp.mirror.bench.MirrorBench --clients=16"`
+  * `./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.mirror.bench.MirrorBench --clients=16"`
   */
 object MirrorBench extends LogSupport:
   case class Options(

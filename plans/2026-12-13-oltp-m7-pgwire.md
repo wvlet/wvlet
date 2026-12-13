@@ -27,7 +27,7 @@ Lane: Standard, already approved. The user allowed auto-merge and new sessions f
 
 ### Module and transport
 
-- New module `wvlet-oltp-pg` (package `wvlet.lang.oltp.pg`), JVM and Native, depending on `wvlet-oltp` and `wvlet-lang` (for `SqlParser` only), not on the engine.
+- New module `wvlet-oltp-pg` (package `wvlet.lang.oltp.pg`), JVM and Native, depending on `wvlet-oltp` and `wvlet-lang` (for `SqlParser` only), not on the engine. (2026-12-13: folded into `wvlet-oltp`, which now depends on the engine.)
 - The protocol codec (message framing, startup, simple and extended query messages) is shared code over byte arrays.
 - The socket listener sits behind a small trait. Its `java.net` implementation goes in `.jvm-native` (`jvmNativeSharedSources`) if a Native test shows that blocking socket reads don't stall Scala Native's GC; otherwise in `.jvm`, with a posix one in `.native`. The PR notes the uni gap: a public TCP listener in uni would replace it.
 - Startup replies AuthenticationOk, the ParameterStatus values drivers check (`server_version`, `client_encoding=UTF8`, `standard_conforming_strings=on`, `DateStyle`, `integer_datetimes`, `TimeZone`), BackendKeyData, and ReadyForQuery. An empty query gets EmptyQueryResponse, which pools' validity checks send.

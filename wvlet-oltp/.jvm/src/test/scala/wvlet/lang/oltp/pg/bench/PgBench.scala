@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
   * percentiles. For example:
   *
   * {{{
-  * ./sbt "oltpPgJVM/Test/runMain wvlet.lang.oltp.pg.bench.PgBench --target=oltp-memory --workload=select --clients=16"
+  * ./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.pg.bench.PgBench --target=oltp-memory --workload=select --clients=16"
   * }}}
   *
   * Options (`--name=value`):

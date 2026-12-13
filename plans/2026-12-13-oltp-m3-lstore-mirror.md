@@ -36,7 +36,7 @@ Lane: Standard. The user already approved the direction (survey note "Revised di
 
 ### Decisions
 
-- **Module.** A new cross-built module, `wvlet-oltp-mirror` (JVM and Native, like `wvlet-oltp`). It depends on `wvlet-oltp` and `wvlet-engine`. `wvlet-oltp` keeps depending only on uni, so it can still move out later. The module's tests also depend on `wvlet-oltp`'s tests, so they read the same `oltp-traces.json` fixture.
+- **Module.** A new cross-built module, `wvlet-oltp-mirror` (JVM and Native, like `wvlet-oltp`). It depends on `wvlet-oltp` and `wvlet-engine`. `wvlet-oltp` keeps depending only on uni, so it can still move out later. The module's tests also depend on `wvlet-oltp`'s tests, so they read the same `oltp-traces.json` fixture. (2026-12-13: folded into `wvlet-oltp` as package `wvlet.lang.oltp.mirror`.)
 - **One commit per cut.** A batch takes the log records from mirror version + 1 to V and groups the writes by table. Within each table, the last write per key wins, which gives the net upserts and deletes. Every table's keyed rewrite (`replaceFiles` on the files whose key range may hold a changed key, otherwise `append`) and the version properties are staged in one transaction block. So one L-Store seq holds whole OLTP transactions up to V for all tables.
 - **One cursor for all tables.** Every batch sets `wvlet.oltp.version` = V on every mirrored table of the source. A table added to the config later is created and seeded from the OLTP snapshot at the cut, in the same commit as the cut. On the first start, every table is created and seeded that way. So there is never a commit that creates tables without a cut.
 - **The commit rule on `reads` (new writer feature `oltp_mirror`).** This is the plan's "V in `reads` makes retries idempotent":

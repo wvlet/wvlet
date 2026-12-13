@@ -31,7 +31,7 @@ Lane: Standard, already approved. The user set this direction on 2026-12-12 and 
 
 ### OLTP engine
 
-- **Module and package.** `wvlet-oltp`, package `wvlet.lang.oltp`, a cross-built project like `wvlet-lstore`. It depends only on uni (through `api`, as `wvlet-lstore` does), not on wvlet-lang or the engine, so it could move to uni later.
+- **Module and package.** `wvlet-oltp`, package `wvlet.lang.oltp`, a cross-built project like `wvlet-lstore`. It depends only on uni (through `api`, as `wvlet-lstore` does), not on wvlet-lang or the engine, so it could move to uni later. (2026-12-13: the M3 mirror and the M7 PostgreSQL front end were folded into this module, which now depends on the engine; the engine must not depend on it.)
 - **Transactions.**
   - A transaction gets a read version and reads a snapshot at that version from a replica or a storage server.
   - It buffers its writes, and on commit it sends its read set (key ranges), its write set (keys with new values, or deletes), and its isolation level.

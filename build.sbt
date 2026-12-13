@@ -108,8 +108,6 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
   api.jvm,
   lstore.jvm,
   oltp.jvm,
-  oltpMirror.jvm,
-  oltpPg.jvm,
   httpServer,
   server,
   lang.jvm,
@@ -145,8 +143,6 @@ lazy val nativeProjects: Seq[ProjectReference] = Seq(
   api.native,
   lstore.native,
   oltp.native,
-  oltpMirror.native,
-  oltpPg.native,
   client.native,
   lang.native,
   engine.native,
@@ -237,50 +233,27 @@ lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(api)
 
-// OLTP engine (plans/2026-12-12-oltp-engine.md): a log-as-database key-value store. Like L-Store,
-// it must not depend on wvlet-lang. File access goes through uni so it builds on Scala Native;
-// no Scala.js, which has no threads for the sequencer
+// OLTP engine (plans/2026-12-12-oltp-engine.md): a log-as-database key-value store, its batch
+// subscription into L-Store (wvlet.lang.oltp.mirror), and its PostgreSQL wire front end
+// (wvlet.lang.oltp.pg). File access goes through uni so it builds on Scala Native; no Scala.js,
+// which has no threads for the sequencer. The engine must not depend on it
 lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("wvlet-oltp"))
-  .settings(buildSettings, skipPublish, name := "wvlet-oltp", description := "OLTP engine")
-  .jvmSettings(
-    Test / fork := true,
-    // The Postgres baseline of the benchmark harness in .jvm/src/test
-    libraryDependencies += "org.postgresql" % "postgresql" % "42.7.15" % Test
-  )
-  .nativeSettings(uniNativeCurlLinking)
-  // Tests use L-Store's MemoryObjectStore and its fault hooks
-  .dependsOn(api, lstore % Test)
-
-// The batch subscription of OLTP tables into L-Store (plans/2026-12-13-oltp-m3-lstore-mirror.md).
-// Separate from wvlet-oltp, which must not depend on the engine. Its tests read wvlet-oltp's
-// conformance fixture
-lazy val oltpMirror = crossProject(JVMPlatform, NativePlatform)
-  .crossType(CrossType.Pure)
-  .in(file("wvlet-oltp-mirror"))
   .settings(
     buildSettings,
     skipPublish,
-    name        := "wvlet-oltp-mirror",
-    description := "Batch subscription of OLTP tables into L-Store"
+    jvmNativeSharedSources,
+    name        := "wvlet-oltp",
+    description := "OLTP engine"
   )
-  .jvmSettings(Test / fork := true)
-  .nativeSettings(uniNativeCurlLinking)
-  .dependsOn(oltp % "compile->compile;test->test", engine)
-
-// The PostgreSQL wire front end of the OLTP engine (plans/2026-12-13-oltp-m7-pgwire.md). Separate
-// from wvlet-oltp, which must not depend on wvlet-lang; it uses only wvlet-lang's SqlParser
-lazy val oltpPg = crossProject(JVMPlatform, NativePlatform)
-  .crossType(CrossType.Pure)
-  .in(file("wvlet-oltp-pg"))
-  .settings(buildSettings, skipPublish, jvmNativeSharedSources, name := "wvlet-oltp-pg")
   .jvmSettings(
-    Test / fork                            := true,
+    Test / fork := true,
+    // The Postgres baselines of the benchmarks and the JDBC tests in .jvm/src/test
     libraryDependencies += "org.postgresql" % "postgresql" % "42.7.15" % Test
   )
   .nativeSettings(uniNativeCurlLinking)
-  .dependsOn(oltp, lang)
+  .dependsOn(api, engine)
 
 /**
   * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js
