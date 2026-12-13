@@ -85,6 +85,17 @@ class GroupedRowMethodTest extends UniTest:
     grouped("geometric_mean(n.abs)", DBType.Trino) shouldContain "geometric_mean(abs(n))"
   }
 
+  test("order the groups by an aggregation of their rows after agg") {
+    sql("group by k\nagg n.max as a\norder by n.sum") shouldContain "order by sum(n)"
+    sql("group by k\nagg n.max as a\norder by n.abs.sum desc") shouldContain
+      "order by sum(abs(n)) desc"
+    sql("group by k\nagg n.max as a\norder by s.upper.max, a") shouldContain
+      "order by max(upper(s)), a"
+    // An output column of agg wins
+    sql("group by k\nagg n.sum as n\norder by n") shouldContain "order by n"
+    sql("group by k\nagg n.max as a\norder by a desc") shouldContain "order by a desc"
+  }
+
   test("resolve methods in a selection or a filter of groups") {
     sql("group by k\nselect k, n.abs.sum as a") shouldContain "sum(abs(n)) as a"
     sql("group by k\nwhere n.abs.sum > 5\nagg _.count as c") shouldContain "sum(abs(n)) > 5"

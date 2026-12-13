@@ -1436,21 +1436,28 @@ class RuntimeBinder(planner: Planner):
     if outKeys.forall(_.isRight) then
       RuntimePlan.Sort(in, outKeys.map(k => orderKey(k.toOption.get, in)).toIndexedSeq, limit)
     else
-      s.child match
-        case p: Project =>
-          // ORDER BY an expression outside the select list (an input column, or an aggregate
-          // over a grouping): evaluate it as a hidden select item
-          val hidden = orderBy
-            .zip(outKeys)
-            .collect { case (k, Left(_)) =>
-              k -> planner.hiddenName("sort")
-            }
-          val proj = bind(
-            p.copy(selectItems =
-              p.selectItems ++
-                hidden.map((k, name) => SingleColumn(NameExpr.fromString(name), k.sortKey, NoSpan))
-            )
-          )
+      // ORDER BY an expression outside the select list (an input column, or an aggregate
+      // over a grouping): evaluate it as a hidden select item
+      val hidden = orderBy
+        .zip(outKeys)
+        .collect { case (k, Left(_)) =>
+          k -> planner.hiddenName("sort")
+        }
+      def hiddenItems: List[Attribute] = hidden.map((k, name) =>
+        SingleColumn(NameExpr.fromString(name), k.sortKey, NoSpan)
+      )
+      val extended: Option[Relation] =
+        s.child match
+          case p: Project =>
+            Some(p.copy(selectItems = p.selectItems ++ hiddenItems))
+          // Flow `group by k | agg ... | order by n.sum` orders the groups by an aggregate
+          case a: Agg =>
+            Some(a.copy(aggExprs = a.aggExprs ++ hiddenItems))
+          case _ =>
+            None
+      extended match
+        case Some(child) =>
+          val proj       = bind(child)
           val out        = proj.output
           val hiddenRefs =
             hidden
@@ -1479,6 +1486,7 @@ class RuntimeBinder(planner: Planner):
               e
             }
             .get
+      end match
     end if
 
   end sort
