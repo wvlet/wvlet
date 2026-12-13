@@ -215,14 +215,25 @@ class WvletEngine(
     q.getOrElse(throw StatusCode.SYNTAX_ERROR.newException(s"No query found in: ${text}"))
 
   private def resolvePath(path: String): String =
-    if path.startsWith("/") || path.contains("://") || SourceIO.existsFile(path) then
+    val inBase = s"${baseDir.stripSuffix("/")}/${path}"
+    if path.startsWith("/") || path.contains("://") then
       path
-    else
-      val p = s"${baseDir.stripSuffix("/")}/${path}"
-      if SourceIO.existsFile(p) then
-        p
+    else if isGlob(path) then
+      // A glob never exists as a path: look for its folder, preferring the working folder as the
+      // compiler does
+      val folder = path.split('/').takeWhile(s => !isGlob(s)).mkString("/")
+      if SourceIO.isDirectory(s"${baseDir.stripSuffix("/")}/${folder}") then
+        inBase
       else
         path
+    else if SourceIO.existsFile(path) then
+      path
+    else if SourceIO.existsFile(inBase) then
+      inBase
+    else
+      path
+
+  private def isGlob(path: String): Boolean = path.exists(c => c == '*' || c == '?')
 
   /** Build the physical plan of a relation (model references must already be expanded) */
   def physicalPlan(r: Relation)(using ctx: Context): Operator = newPlanner.plan(lowerShow(r))

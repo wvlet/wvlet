@@ -1984,6 +1984,9 @@ object ParquetSource:
     catch
       case e: ParquetException if isIcebergPath(path) =>
         throw unreadableTable(path, e)
+      case e: ParquetException
+          if Option(e.getMessage).exists(_.startsWith("No Parquet files found")) =>
+        throw StatusCode.FILE_NOT_FOUND.newException(e.getMessage, e)
 
   private[catalog] def isIcebergPath(path: String): Boolean =
     path.endsWith(".metadata.json") || IcebergWriter.isTable(path)
