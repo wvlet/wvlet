@@ -26,9 +26,11 @@ import wvlet.lang.engine.vector.VecBuilder
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 
-/** How a scan of a keyed table finds its rows: a key range, or an index lookup */
+/** How a scan of a keyed table finds its rows: a key range, point gets, or an index lookup */
 enum KeyAccess:
   case Range(bounds: KeyBounds)
+  // Whole keys, each in key order
+  case Keys(keys: Seq[Seq[Any]])
   case Index(column: String, value: Any)
 
 object KeyAccess:
@@ -40,11 +42,79 @@ object KeyAccess:
   * read are always a superset of the filter's; the engine still applies the whole filter
   */
 object KeyFilters:
+  // Point gets beyond this many keys read a key range or the table instead
+  val maxPointKeys = 1000
+
   /**
-    * The access a filter implies: a key range when it fixes a leading key column, else an index
-    * lookup when it fixes an indexed column, else the whole table
+    * The access a filter implies: point gets when it fixes every key column, some with `in`, else a
+    * key range when it fixes a leading key column, else an index lookup when it fixes an indexed
+    * column, else the whole table
     */
-  def accessOf(cond: Expression, table: KeyedTable): KeyAccess =
+  def accessOf(cond: Expression, table: KeyedTable): KeyAccess = keysOf(cond, table)
+    .map(KeyAccess.Keys(_))
+    .getOrElse(rangeOrIndexOf(cond, table))
+
+  /**
+    * The whole keys a filter fixes when it has `in` on a key column and an equality or `in` on
+    * every other one: the combinations of their values, at most [[maxPointKeys]]
+    */
+  def keysOf(cond: Expression, table: KeyedTable): Option[Seq[Seq[Any]]] =
+    val types                         = table.columns.map((n, t) => n.toLowerCase -> t).toMap
+    val terms                         = conjuncts(cond)
+    def isKey(e: Expression): Boolean = columnOf(e).exists(c =>
+      table.key.exists(_.equalsIgnoreCase(c))
+    )
+    // The values a conjunct fixes `column` to, when every one is a literal of its type
+    def valuesOf(column: String): Option[Seq[Any]] =
+      val tpe = types.get(column.toLowerCase)
+      terms
+        .iterator
+        .flatMap {
+          case In(c, list, _) if columnOf(c).exists(_.equalsIgnoreCase(column)) =>
+            val values = list.flatMap(e => tpe.flatMap(literalOf(e, _)))
+            // -0.0 and 0.0 are one key to the engine
+            Option.when(values.size == list.size)(
+              values.distinctBy {
+                case d: Double =>
+                  d + 0.0
+                case v =>
+                  v
+              }
+            )
+          case other =>
+            term(other).collectFirst {
+              case (c, "=", e)
+                  if c.equalsIgnoreCase(column) && tpe.exists(literalOf(e, _).isDefined) =>
+                Seq(literalOf(e, tpe.get).get)
+            }
+        }
+        .nextOption()
+    if !terms.exists {
+        case In(c, _, _) =>
+          isKey(c)
+        case _ =>
+          false
+      }
+    then
+      None
+    else
+      table
+        .key
+        .foldLeft(Option(Seq(Seq.empty[Any]))) { (acc, k) =>
+          for
+            keys   <- acc
+            values <- valuesOf(k)
+            if keys.size.toLong * values.size <= maxPointKeys
+          yield
+            for
+              key <- keys
+              v   <- values
+            yield key :+ v
+        }
+
+  end keysOf
+
+  private def rangeOrIndexOf(cond: Expression, table: KeyedTable): KeyAccess =
     val bounds = boundsOf(cond, table)
     if !bounds.isAll then
       KeyAccess.Range(bounds)
@@ -219,6 +289,8 @@ class KeyedFragmentSource(
     access match
       case KeyAccess.Range(b) =>
         txn.read(_.scan(table.name, b).toIndexedSeq)
+      case KeyAccess.Keys(keys) =>
+        txn.read(t => keys.flatMap(t.get(table.name, _)).toIndexedSeq)
       case KeyAccess.Index(column, value) =>
         txn.read(_.lookup(table.name, column, value).toIndexedSeq)
 

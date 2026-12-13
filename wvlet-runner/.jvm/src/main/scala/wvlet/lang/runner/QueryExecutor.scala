@@ -576,24 +576,50 @@ class QueryExecutor(
   // commits at, and its own writes
   private var keyedWriteTxns: Map[String, KeyedTransaction] = Map.empty
 
+  private def keyedStoreOf(connector: String): Option[KeyedTableStore] = connectorConfig(connector)
+    .filterNot(c => isEngineConnector(c) || WvletEngineSession.isInProcess(c))
+    .flatMap(c => getConnector(c).keyedTables)
+
+  /**
+    * Whether `statement` is a query or a write whose every table is a table of a keyed-table store,
+    * and that reads nothing else but inline rows. Those stores fix their tables' schemas, so its
+    * plan stays valid while the process runs
+    */
+  def touchesOnlyKeyedTables(statement: LogicalPlan): Boolean =
+    var only = statement.isInstanceOf[Query] || statement.isInstanceOf[Save]
+    def keyedTable(source: String, table: String): Boolean = keyedStoreOf(source).exists(
+      _.table(table).isDefined
+    )
+    statement.traverse {
+      case s: Save =>
+        only &&= scala.util.Try(keyedTargetOf(s)).toOption.flatten.isDefined
+      case t @ TableScan(_, _, _, _, source, _) =>
+        only &&= source.exists(keyedTable(_, t.name.name))
+      case _: Values                         =>
+      case r: Relation if r.children.isEmpty =>
+        only = false
+    }
+    statement.traverseExpressions {
+      case e if e.productIterator.exists(_.isInstanceOf[LogicalPlan]) =>
+        only = false
+    }
+    only
+
   /** The connector, store, and table of a save whose target is a table of a keyed-table store */
   private def keyedTargetOf(save: Save): Option[(String, KeyedTableStore, KeyedTable)] =
     save.target match
       case q: QualifiedName if q.nameParts.size == 2 || q.nameParts.size == 3 =>
         val parts = q.nameParts
-        connectorConfig(parts.head)
-          .filterNot(c => isEngineConnector(c) || WvletEngineSession.isInProcess(c))
-          .flatMap(c => getConnector(c).keyedTables)
-          .map { store =>
-            val table = store
-              .table(parts.last)
-              .getOrElse(
-                throw StatusCode
-                  .TABLE_NOT_FOUND
-                  .newException(s"Table ${q.fullName} not found in connector ${parts.head}")
-              )
-            (parts.head, store, table)
-          }
+        keyedStoreOf(parts.head).map { store =>
+          val table = store
+            .table(parts.last)
+            .getOrElse(
+              throw StatusCode
+                .TABLE_NOT_FOUND
+                .newException(s"Table ${q.fullName} not found in connector ${parts.head}")
+            )
+          (parts.head, store, table)
+        }
       case _ =>
         None
 

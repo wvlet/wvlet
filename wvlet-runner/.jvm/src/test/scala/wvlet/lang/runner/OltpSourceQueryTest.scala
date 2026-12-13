@@ -189,6 +189,38 @@ class OltpSourceQueryTest extends UniTest:
       KeyAccess.Range(KeyBounds(Nil, Some(KeyBound(0L, false)), None))
     access("name = 'carol'") shouldBe KeyAccess.Index("name", "carol")
     access("name > 'carol'") shouldBe KeyAccess.all
+    // `in` on the key, with every key column fixed, becomes point gets
+    access("id in (3, 1, 3)") shouldBe KeyAccess.Keys(Seq(Seq(3L), Seq(1L)))
+    access("id in (1, 2) and name = 'bob'") shouldBe KeyAccess.Keys(Seq(Seq(1L), Seq(2L)))
+    // A value of another type, or more keys than point gets read, doesn't
+    access("id in (1, 2.5)") shouldBe KeyAccess.all
+    access(s"id in (${(1 to KeyFilters.maxPointKeys + 1).mkString(", ")})") shouldBe KeyAccess.all
+    def keysOf(cond: String): Option[Seq[Seq[Any]]] =
+      val unit = CompilationUnit.fromWvletString(s"from app.stock where ${cond}")
+      compiler.compileSingleUnit(unit)
+      var k: Option[Seq[Seq[Any]]] = None
+      unit
+        .resolvedPlan
+        .traverse { case f: wvlet.lang.model.plan.Filter =>
+          k = KeyFilters.keysOf(f.filterExpr, stock)
+        }
+      k
+    keysOf("w_id in (1, 2) and item in ('a', 'b')") shouldBe
+      Some(Seq(Seq(1, "a"), Seq(1, "b"), Seq(2, "a"), Seq(2, "b")))
+    keysOf("w_id = 1 and item in ('a', 'b')") shouldBe Some(Seq(Seq(1, "a"), Seq(1, "b")))
+    // A key column left open reads a range instead
+    keysOf("item in ('a', 'b')") shouldBe None
+    keysOf("w_id = 1 and item = 'a'") shouldBe None
+  }
+
+  test("should read the keys an in list names") {
+    rows("from app.accounts where id in (4, 2, 9) select name order by name") shouldBe
+      Seq("bob", "dave")
+    rows(
+      "from app.stock where w_id in (1, 2) and item in ('a', 'b') select qty order by qty"
+    ) shouldBe Seq("10", "12", "20")
+    // The engine still applies the whole filter
+    rows("from app.accounts where id in (1, 2) and balance > 150 select name") shouldBe Seq("bob")
   }
 
   test("should read text keys outside the byte order of a range") {

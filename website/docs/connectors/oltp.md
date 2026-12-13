@@ -65,7 +65,7 @@ Only one process can open a store folder at a time. A second `wvlet` process on 
 
 A filter on the primary key reads only the matching rows:
 
-- `where id = 42` reads one row.
+- `where id = 42` reads one row, and `where id in (1, 2, 3)` reads each listed row. For a key of several columns, every key column needs an equality or an `in` list.
 - `where id between 10 and 20`, `>`, and `<` read a key range.
 - For a key of several columns, equalities on the leading columns read a range: `from app.stock where w_id = 1`.
 - An equality on an indexed column reads through the index: `from app.accounts where name = 'alice'`.
@@ -80,6 +80,17 @@ agg stock.qty.sum as qty
 ```
 
 A range on a `text` key column narrows the read only by equality. The query still returns the right rows; it reads more of them.
+
+## Repeated statements
+
+A process that runs the same statement many times with different values, such as a server or a benchmark driver, compiles it only once. Statements that differ only in their numbers or quoted strings, written the same way otherwise, reuse the compiled plan with the new values:
+
+```wvlet
+from app.accounts where id = 42
+from app.accounts where id = 43
+```
+
+The second statement skips parsing and type checking. This applies to queries and writes that use only OLTP tables and inline rows, run without an access policy. A value of another length (`id = 420`) compiles once more and is then reused as well.
 
 ## Write rows
 
