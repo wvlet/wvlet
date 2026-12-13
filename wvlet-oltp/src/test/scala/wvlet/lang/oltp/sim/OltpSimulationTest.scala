@@ -71,7 +71,9 @@ end OltpSimulationTest
 
 object OltpSimulationTest:
   /**
-    * Seeds that found bugs, kept in every run: 1 (a log node lost its unsynced first log folder),
-    * 122 (overlapping archive segments), 208 (a truncate mixed two epochs' logs on a node)
+    * Seeds that found bugs, kept in every run: 1 (a log node lost its unsynced first log folder)
+    * and 78 (overlapping archive segments). The truncate that mixed two epochs' logs has a unit
+    * test in `ReplicatedCommitLogTest`: its seed stopped reproducing it once the simulator's
+    * schedule changed.
     */
-  val regressions: Seq[Long] = Seq(1L, 122L, 208L)
+  val regressions: Seq[Long] = Seq(1L, 78L)
