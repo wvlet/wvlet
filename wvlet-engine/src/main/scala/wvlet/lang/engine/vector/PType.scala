@@ -48,6 +48,9 @@ sealed trait PType:
   /** TIMESTAMP or TIMESTAMP WITH TIME ZONE: both hold microseconds since the epoch */
   def isTimestamp: Boolean = this == PType.Timestamp || this == PType.TimestampTz
 
+  /** Lists, maps, structs, and values of type any, which hold Scala collections at run time */
+  def isNested: Boolean = this == PType.AnyT || this.isInstanceOf[PType.ListT]
+
   /** The wvlet DataType used for describing the result schema */
   def toDataType: DataType =
     this match
@@ -73,6 +76,8 @@ sealed trait PType:
         PType.IntervalDataType
       case PType.Null =>
         DataType.NullType
+      case PType.ListT(e) =>
+        DataType.ArrayType(e.toDataType)
       case PType.AnyT =>
         DataType.AnyType
 
@@ -116,6 +121,10 @@ object PType:
 
   case class Decimal(precision: Int, scale: Int) extends PType:
     def name: String = s"decimal(${precision},${scale})"
+
+  /** A list of values of type `element`. Its values are Seqs whose elements have that type */
+  case class ListT(element: PType) extends PType:
+    def name: String = s"${element.name}[]"
 
   val MaxDecimalPrecision = 38
 
@@ -175,6 +184,8 @@ object PType:
         fromDataType(n.dataType)
       case DataType.DurationType =>
         IntervalT
+      case a: DataType.ArrayType =>
+        ListT(fromDataType(a.elemType))
       case _ =>
         AnyT
 
@@ -225,6 +236,9 @@ object PType:
         Bool
       case (Str, IntervalT) | (IntervalT, Str) =>
         IntervalT
+      // Lists of numbers widen as their elements do. An empty list's element is Null
+      case (ListT(x), ListT(y)) if x == Null || y == Null || x.isNumeric && y.isNumeric =>
+        ListT(common(x, y))
       case _ =>
         AnyT
 

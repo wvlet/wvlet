@@ -40,6 +40,17 @@ class UnnestOp(
 
   private val elementTypes = schema.types.takeRight(lists.size)
 
+  // A typed list holds its elements in their type: a date as its day number
+  private val fromTypes = lists
+    .map(_.ptype)
+    .zip(elementTypes)
+    .map {
+      case (PType.ListT(e), t) if e == t =>
+        t
+      case _ =>
+        PType.AnyT
+    }
+
   def next(): Batch =
     var out: Batch = null
     while out == null do
@@ -86,7 +97,7 @@ class UnnestOp(
         while k < ls.size do
           val l = ls(k)
           if j < l.size && l(j) != null then
-            builders(k).add(ValueOps.cast(l(j), PType.AnyT, elementTypes(k)))
+            builders(k).add(ValueOps.cast(l(j), fromTypes(k), elementTypes(k)))
           else
             builders(k).addNull()
           k += 1

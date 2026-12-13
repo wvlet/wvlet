@@ -551,6 +551,31 @@ object EngineConformance:
           Tagged("timestamptz", ValueOps.formatTimestampTz(v.asInstanceOf[Long]))
         case PType.IntervalT =>
           Tagged("interval", v.toString)
+        case l: PType.ListT =>
+          // Dates and timestamps in a typed list as the classes DuckDB's driver gives them
+          def element(x: Any, e: PType): Any =
+            (e, x) match
+              case (PType.Date, d: Int) =>
+                java.time.LocalDate.ofEpochDay(d.toLong)
+              case (PType.Timestamp, t: Long) =>
+                java
+                  .sql
+                  .Timestamp
+                  .valueOf(
+                    java
+                      .time
+                      .LocalDateTime
+                      .ofEpochSecond(
+                        Math.floorDiv(t, 1000000L),
+                        (Math.floorMod(t, 1000000L) * 1000).toInt,
+                        java.time.ZoneOffset.UTC
+                      )
+                  )
+              case (PType.ListT(inner), xs: Seq[?]) =>
+                xs.map(element(_, inner))
+              case _ =>
+                x
+          Tagged("nested", nested(element(v, l)))
         case PType.AnyT =>
           v match
             // Dynamically typed values (e.g., unnested list elements)

@@ -144,7 +144,7 @@ object JsonRows:
             r.getOrElse(f.name, null) match
               case null =>
                 b.addNull()
-              case v: String if f.ptype != PType.Str && f.ptype != PType.AnyT =>
+              case v: String if f.ptype != PType.Str && !f.ptype.isNested =>
                 b.add(ValueOps.cast(v, PType.Str, f.ptype))
               case v if f.ptype == PType.Str && !v.isInstanceOf[String] =>
                 b.add(TypeInference.jsonText(v))

@@ -80,12 +80,8 @@ class EngineSubscriptConformanceTest extends UniTest:
     )
   }
 
-  test("a cast of a list column of unknown element type to text fails") {
-    val q      = "select l::varchar[] as x from (values ([date '2024-01-01'])) as t(l)"
-    val (_, e) = runner.results(
-      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
-    )
-    e shouldContain "unknown element type"
+  test("a cast of a list column of dates to text reads the dates") {
+    check("select l::varchar[] as x from (values ([date '2024-01-01'])) as t(l)")
   }
 
   test("list_position of NULL finds the first NULL") {

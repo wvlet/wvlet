@@ -279,8 +279,8 @@ private[expr] object OptionalArguments:
   /** array_length(list, dimension), of which DuckDB implements dimension 1 */
   def arrayLength(x: VExpr, dimension: VExpr): VExpr =
     x.ptype match
-      case PType.AnyT | PType.Null =>
-      case other                   =>
+      case PType.AnyT | PType.Null | _: PType.ListT =>
+      case other                                    =>
         invalid(s"array_length with a dimension needs a list, but got ${other.name}")
     RowFn(
       "array_length",

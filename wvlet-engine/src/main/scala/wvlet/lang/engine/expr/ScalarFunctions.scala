@@ -130,7 +130,7 @@ object ScalarFunctions:
       case Const(v, _) =>
         isList(v)
       case _ =>
-        e.ptype == PType.AnyT
+        e.ptype.isNested
 
   private def isList(v: Any): Boolean =
     v match
@@ -147,6 +147,25 @@ object ScalarFunctions:
         xs.toSeq
       case other =>
         Seq(other)
+
+  /**
+    * A list of the values, typed by their common type as DuckDB's list constructor: `[1, 2.5]` is a
+    * list of decimals. Values of mixed kinds, such as structs beside numbers, make an untyped list
+    */
+  def typedList(name: String, vs: Seq[VExpr]): VExpr =
+    val element = vs.map(_.ptype).foldLeft(PType.Null: PType)(PType.commonValue)
+    if element == PType.AnyT then
+      RowFns(name, vs, PType.AnyT, nullSafe = true)("to_list")
+    else
+      val typed = vs.map {
+        case v if v.ptype == element =>
+          v
+        case Const(v, from) =>
+          Const(ValueOps.cast(v, from, element), element)
+        case v =>
+          CastExpr(v, element)
+      }
+      RowFns(name, typed, PType.ListT(element), nullSafe = true)("to_list")
 
   private def str(e: VExpr): VExpr =
     if e.ptype == PType.Str then
@@ -635,7 +654,7 @@ object ScalarFunctions:
     // ---- strings ----
     reg("length", "char_length", "character_length", "len")(exactly(1)) { args =>
       args.head.ptype match
-        case PType.AnyT =>
+        case PType.AnyT | _: PType.ListT =>
           fn("length", args, PType.Int64) { a =>
             a(0) match
               case s: Seq[?] =>
@@ -712,12 +731,19 @@ object ScalarFunctions:
       if args.exists(maybeList) then
         // Lists concatenate as lists, as list_concat
         val values = args.map(a =>
-          if a.ptype == PType.AnyT then
+          if a.ptype.isNested then
             a
           else
             str(a)
         )
-        nullSafeFn("concat", values, PType.AnyT) { a =>
+        // Lists of one element type concatenate to a list of it
+        val listType =
+          args.map(_.ptype).filter(_ != PType.Null).distinct match
+            case Seq(l: PType.ListT) =>
+              l
+            case _ =>
+              PType.AnyT
+        nullSafeFn("concat", values, listType) { a =>
           val present = a.iterator.filter(_ != null).toSeq
           if present.nonEmpty && present.forall(isList) then
             present.flatMap(listOf)
@@ -744,7 +770,7 @@ object ScalarFunctions:
           args
             .tail
             .map(a =>
-              if a.ptype == PType.AnyT then
+              if a.ptype.isNested then
                 a
               else
                 str(a)
@@ -845,7 +871,7 @@ object ScalarFunctions:
       )
     }
     reg("contains")(exactly(2)) { args =>
-      if args.head.ptype == PType.AnyT then
+      if args.head.ptype.isNested then
         // contains(list, x)
         nullSafeFn("contains", args, PType.Bool) { a =>
           a(0) match
@@ -872,7 +898,7 @@ object ScalarFunctions:
     reg("repeat")(exactly(2)) { args =>
       if maybeList(args(0)) then
         // A list repeats its elements: repeat([1, 2], 2) is [1, 2, 1, 2]
-        fn("repeat", Seq(args(0), toLong(args(1))), PType.AnyT) { a =>
+        fn("repeat", Seq(args(0), toLong(args(1))), args(0).ptype) { a =>
           val n = math.max(0L, a(1).asInstanceOf[Long]).toInt
           if isList(a(0)) then
             val xs = listOf(a(0))
@@ -1600,7 +1626,7 @@ object ScalarFunctions:
 
     // ---- lists ----
     reg("list_value", "array_value", "list_pack")(atLeast(0)) { args =>
-      nullSafeFn("list_value", args, PType.AnyT)(a => a.toSeq)
+      typedList("list_value", args)
     }
     def length(args: Seq[VExpr]): VExpr =
       fn("array_length", args, PType.Int64) { a =>

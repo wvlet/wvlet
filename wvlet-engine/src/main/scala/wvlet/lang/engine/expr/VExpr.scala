@@ -59,7 +59,7 @@ object VExpr:
 
   /** A constant of type `t` as signature text */
   def valueSig(v: Any, t: PType): String =
-    if t == PType.AnyT then
+    if t.isNested then
       ValueText.typed(v)
     else
       valueSig(v)
@@ -101,7 +101,7 @@ case class Const(value: Any, ptype: PType) extends VExpr:
       case c: Const =>
         (c eq this) ||
         c.ptype == ptype && (
-          if ptype == PType.AnyT then
+          if ptype.isNested then
             c.text == text
           else if ptype == PType.Float64 then
             // By bits: 0.0 and -0.0 are equal, but not the same constant
@@ -113,7 +113,7 @@ case class Const(value: Any, ptype: PType) extends VExpr:
         false
 
   override def hashCode: Int =
-    if ptype == PType.AnyT then
+    if ptype.isNested then
       text.hashCode
     else
       31 * value.## + ptype.hashCode

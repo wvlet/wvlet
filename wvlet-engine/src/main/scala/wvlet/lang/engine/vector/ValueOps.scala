@@ -194,6 +194,29 @@ object ValueOps:
   /** A list as DuckDB prints it: `[1, NULL, 'a,b', c]` */
   def listText(xs: Seq[?]): String = xs.map(elementText).mkString("[", ", ", "]")
 
+  /** A list of elements of type `e` as DuckDB prints it: dates as dates, not days */
+  private def typedListText(v: Any, e: PType): String =
+    v match
+      case xs: Seq[?] =>
+        xs.map {
+            case null =>
+              "NULL"
+            case s: String =>
+              nestedString(s)
+            case x =>
+              if isTemporalOf(x, e) then
+                nestedString(toStr(x, e))
+              else if e.isInstanceOf[PType.ListT] then
+                toStr(x, e)
+              else
+                untypedText(x)
+          }
+          .mkString("[", ", ", "]")
+      case xs: Array[?] =>
+        typedListText(xs.toSeq, e)
+      case other =>
+        toStr(other)
+
   private def elementText(v: Any): String =
     v match
       case null =>
@@ -239,6 +262,8 @@ object ValueOps:
         formatTimestamp(v.asInstanceOf[Long])
       case PType.TimestampTz =>
         formatTimestampTz(v.asInstanceOf[Long])
+      case PType.ListT(e) =>
+        typedListText(v, e)
       case _ =>
         toStr(v)
 
@@ -269,6 +294,18 @@ object ValueOps:
       v
     else
       to match
+        case PType.ListT(e) =>
+          val f =
+            from match
+              case PType.ListT(x) =>
+                x
+              case _ =>
+                PType.AnyT
+          v match
+            case xs: Seq[?] if f != PType.AnyT =>
+              xs.map(cast(_, f, e))
+            case _ =>
+              v
         case PType.Bool =>
           toBoolean(v)
         case PType.Int32 =>
@@ -688,8 +725,34 @@ object ValueOps:
           v.asInstanceOf[JBigDecimal].toPlainString
         case PType.IntervalT =>
           v.toString
+        case PType.ListT(e) =>
+          v match
+            case xs: Seq[?] =>
+              xs.map(externalElement(_, e))
+            case xs: Array[?] =>
+              xs.toSeq.map(externalElement(_, e))
+            case other =>
+              externalNested(other)
         case _ =>
           externalNested(v)
+
+  /** Whether `x` is the day or microsecond number of a date or timestamp element */
+  private def isTemporalOf(x: Any, e: PType): Boolean =
+    (e, x) match
+      case (PType.Date, _: Int) =>
+        true
+      case (PType.Timestamp | PType.TimestampTz, _: Long) =>
+        true
+      case _ =>
+        false
+
+  private def externalElement(x: Any, e: PType): Any =
+    if x == null then
+      null
+    else if isTemporalOf(x, e) || e.isInstanceOf[PType.ListT] then
+      toExternal(x, e)
+    else
+      externalNested(x)
 
   private def externalNested(v: Any): Any =
     v match

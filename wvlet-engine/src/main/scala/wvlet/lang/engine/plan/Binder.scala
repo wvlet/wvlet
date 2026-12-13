@@ -406,6 +406,8 @@ object Binder:
   /** The element type of lists produced by a constant expression, or Any */
   def listElementType(e: VExpr): PType =
     e match
+      case _ if e.ptype.isInstanceOf[PType.ListT] && e.ptype != PType.ListT(PType.Null) =>
+        e.ptype.asInstanceOf[PType.ListT].element
       // A list of values that aren't constant, or a function keeping its lists' elements, isn't
       // evaluated: one draw may be all NULL
       case RowFn("list" | "array", args, _, _, _, _) if !e.isConstant =>
@@ -906,8 +908,19 @@ class Binder(
           common(xs.map(literalType(_, depth - 1)))
         case None =>
           PType.AnyT
-    val from =
+    def innermost(t: PType, n: Int): PType =
+      (t, n) match
+        case (_, 0) =>
+          t
+        case (PType.ListT(e), _) =>
+          innermost(e, n - 1)
+        case _ =>
+          PType.AnyT
+    val typed = innermost(child.ptype, levels.size)
+    val from  =
       child match
+        case _ if typed != PType.AnyT && typed != PType.Null =>
+          typed
         case _: Const =>
           literalType(c.expr, levels.size)
         case RowFn("list" | "array", args, _, _, _, _) if levels.size == 1 =>
@@ -916,7 +929,12 @@ class Binder(
           Binder.listElementType(child)
         case _ =>
           PType.AnyT
-    RowFns("list_cast", Seq(child), PType.AnyT)(
+    val listType =
+      if target == PType.AnyT then
+        PType.AnyT
+      else
+        levels.foldLeft(target)((t, _) => PType.ListT(t))
+    RowFns("list_cast", Seq(child), listType)(
       "list_cast",
       levels.map(_.toLong),
       from,
@@ -1000,7 +1018,11 @@ class Binder(
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(s"The number ${d.value} has more than 38 digits")
-        Const(v, PType.decimal(math.max(v.precision(), v.scale()), v.scale()))
+        PType.decimalOf(v) match
+          case PType.Float64 =>
+            Const(v.doubleValue, PType.Float64)
+          case t =>
+            Const(v, t)
       case s: StringLiteral =>
         Const(s.unquotedValue, PType.Str)
       case s: StringPart =>
@@ -1030,7 +1052,7 @@ class Binder(
           case _ if c.castType == DataType.JsonType && child.ptype == PType.Str =>
             RowFns("json_cast", Seq(child), PType.Str)("json_cast", c.tryCast)
           // A list, struct, or map cast to JSON is its JSON text, as to_json
-          case _ if c.castType == DataType.JsonType && child.ptype == PType.AnyT =>
+          case _ if c.castType == DataType.JsonType && child.ptype.isNested =>
             RowFns("nested_json", Seq(child), PType.Str)("nested_json")
           case _ if range.nonEmpty =>
             val r = range.get
@@ -1187,18 +1209,25 @@ class Binder(
       case f: FunctionApply =>
         bindFunction(f)
       case a: ArrayConstructor =>
-        val vs = a.values.map(bind)
-        RowFns("array", vs, PType.AnyT, nullSafe = true)("to_list")
+        ScalarFunctions.typedList("array", a.values.map(bind))
       case l: ListExpr =>
-        val vs = l.exprs.map(bind)
-        RowFns("list", vs, PType.AnyT, nullSafe = true)("to_list")
+        ScalarFunctions.typedList("list", l.exprs.map(bind))
       case a: ArrayAccess =>
         val arr = bind(a.arrayExpr)
         val idx = bind(a.index)
         if arr.ptype == PType.Str then
           RowFns("string_at", Seq(arr, castTo(idx, PType.Int64)), PType.Str)("string_at")
         else
-          RowFns("array_access", Seq(arr, idx), PType.AnyT)("element_at")
+          val element =
+            arr.ptype match
+              // A NULL index reads nothing, as DuckDB's NULL-typed result
+              case _: PType.ListT if idx.ptype == PType.Null =>
+                PType.Null
+              case PType.ListT(e) if e != PType.Null =>
+                e
+              case _ =>
+                PType.AnyT
+          RowFns("array_access", Seq(arr, idx), element)("element_at")
       case s: StructValue =>
         val names = s.fields.map(_.name)
         val vs    = s.fields.map(f => bind(f.value))
@@ -1359,7 +1388,7 @@ class Binder(
   private def structField(e: VExpr, name: String): VExpr =
     def fail(typeName: String) = throw RowFns.fieldError(name, typeName)
     e.ptype match
-      case PType.AnyT | PType.Null =>
+      case PType.AnyT | PType.Null | _: PType.ListT =>
         RowFns(s"field_${name}", Seq(e), PType.AnyT)("struct_field", name)
       case t =>
         fail(t.toDataType.typeName.name)
@@ -1396,9 +1425,9 @@ class Binder(
       if v.ptype == PType.Null || bound.ptype == PType.Null then
         None
       else
-        Some(PType.compared(v.ptype, bound.ptype)).filter(_ != PType.AnyT)
+        Some(PType.compared(v.ptype, bound.ptype)).filter(!_.isNested)
     (typeOf(l), typeOf(h)) match
-      case (Some(lt), Some(ht)) if v.ptype != PType.AnyT =>
+      case (Some(lt), Some(ht)) if !v.ptype.isNested =>
         BetweenExpr(v, comparedIn(l, lt), comparedIn(h, ht), lt, ht, negate)
       case _ =>
         val inside = AndExpr(compareBound(CmpOp.Ge, v, l), compareBound(CmpOp.Le, v, h))
@@ -1418,7 +1447,7 @@ class Binder(
       return Const(null, PType.Bool)
     val t =
       (l.ptype, r.ptype) match
-        case (PType.AnyT, _) | (_, PType.AnyT) =>
+        case (a, b) if a.isNested || b.isNested =>
           PType.AnyT
         case (a, b) =>
           PType.compared(a, b)

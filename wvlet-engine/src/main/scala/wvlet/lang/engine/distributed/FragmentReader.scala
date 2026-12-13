@@ -86,6 +86,8 @@ private[distributed] class FragmentReader(
     int() match
       case T.TDecimal =>
         PType.Decimal(int(), int())
+      case T.TList =>
+        PType.ListT(ptype())
       case i if i >= 0 && i < T.simpleTypes.size =>
         T.simpleTypes(i)
       case tag =>

@@ -827,7 +827,10 @@ class SltRunner(
           for
             (t, i) <- rows.types.zipWithIndex
             if t.isDefined || rows.rows.exists(_(i) != null)
-            if !(dialect.fileIsDuckDBs && t.isEmpty && DuckDBDialect.isNested(duckdb.types(i)))
+            if !(
+              dialect.fileIsDuckDBs && t.forall(_.endsWith("[]")) &&
+                DuckDBDialect.isNested(duckdb.types(i))
+            )
             if DifferentialRunner
               .typesDiffer(Rows(Seq(duckdb.types(i)), Nil), Rows(Seq(t), Nil))
               .isDefined

@@ -35,7 +35,7 @@ private[engine] object SpilledGroupFilter:
 
   private def scalar(t: PType): Boolean =
     t match
-      case PType.AnyT | PType.Null =>
+      case PType.AnyT | PType.Null | _: PType.ListT =>
         false
       case _ =>
         true
