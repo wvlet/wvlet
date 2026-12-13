@@ -53,6 +53,10 @@ class DateStringOperandTest extends UniTest:
       e.getMessage shouldContain "d::string + 'x'"
   }
 
+  test("leave an error inside the operand to --strict, not blame the string added to it") {
+    sql(dates + "select (s::date + s::date) + 'x' as v") shouldContain "'x'"
+  }
+
   test("accept a duration, days, or a date converted to a string") {
     sql(dates + "select s::date + 1 as v") shouldContain "+ 1"
     sql(dates + "select s::date + '1 day':duration as v") shouldContain "interval"

@@ -196,6 +196,10 @@ object Typer extends Phase("typer") with LogSupport:
           false
       }
 
+  // `(d + d) + 'x'`: a parenthesized operand doesn't carry its error
+  private def hasError(e: Expression): Boolean =
+    e.tpe.isInstanceOf[Type.ErrorType] || e.children.exists(hasError)
+
   private def isStringAddedToInstant(op: ArithmeticBinaryExpr): Boolean =
     def isInstant(t: DataType): Boolean =
       t match
@@ -270,8 +274,8 @@ object Typer extends Phase("typer") with LogSupport:
             !hasFunctionFor(d.name.leafName, d.qualifier.tpe) =>
         unknownMember(d, grouped)
       case op: ArithmeticBinaryExpr
-          if op.tpe.isInstanceOf[Type.ErrorType] && !ctx.compilationUnit.isSQL &&
-            isStringAddedToInstant(op) =>
+          if op.tpe.isInstanceOf[Type.ErrorType] && !op.children.exists(hasError) &&
+            !ctx.compilationUnit.isSQL && isStringAddedToInstant(op) =>
         throw StatusCode
           .TYPE_ERROR
           .newException(
