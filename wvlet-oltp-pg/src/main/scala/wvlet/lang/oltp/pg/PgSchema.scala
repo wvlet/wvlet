@@ -43,13 +43,36 @@ object PgSchema:
               table.toLowerCase,
               throw PgError(SqlState.UndefinedTable, s"relation \"${table}\" does not exist")
             )
-            tables(table.toLowerCase) = t.withIndexes(t.indexes :+ column)
+            if !t.columns.exists(_.name.equalsIgnoreCase(column)) then
+              throw PgError(
+                SqlState.UndefinedColumn,
+                s"column \"${column}\" does not exist in table \"${table}\""
+              )
+            if column.equalsIgnoreCase(t.primaryKey) then
+              throw PgError(
+                SqlState.FeatureNotSupported,
+                s"column \"${column}\" is the primary key of \"${table}\", which needs no index"
+              )
+            if !t.indexes.exists(_.equalsIgnoreCase(column)) then
+              tables(table.toLowerCase) = t.withIndexes(t.indexes :+ column)
       }
     tables.values.toSeq
 
+  end parse
+
   private def error(msg: String) = PgError(SqlState.SyntaxError, msg)
 
-  /** Words (lower-cased unless double-quoted), numbers, and the punctuation ( ) , */
+  private val unsupportedConstraints = Set(
+    "default",
+    "unique",
+    "references",
+    "check",
+    "generated",
+    "constraint",
+    "collate"
+  )
+
+  /** Words (lower-cased unless double-quoted), numbers, and the punctuation ( ) , . */
   private def tokens(s: String): IndexedSeq[String] =
     val out = IndexedSeq.newBuilder[String]
     var i   = 0
@@ -60,23 +83,48 @@ object PgSchema:
       else if c == '-' && s.startsWith("--", i) then
         while i < s.length && s(i) != '\n' do
           i += 1
+      else if c == '/' && s.startsWith("/*", i) then
+        val end = s.indexOf("*/", i + 2)
+        if end < 0 then
+          throw error("unterminated /* comment")
+        i = end + 2
       else if c == '(' || c == ')' || c == ',' then
         out += c.toString
         i += 1
       else if c == '"' then
-        val end = s.indexOf('"', i + 1)
-        if end < 0 then
-          throw error("unterminated quoted identifier")
-        out += "\"" + s.substring(i + 1, end)
-        i = end + 1
-      else if c.isLetterOrDigit || c == '_' || c == '.' then
+        val name = StringBuilder()
+        var j    = i + 1
+        var open = true
+        while open do
+          if j >= s.length then
+            throw error("unterminated quoted identifier")
+          if s(j) == '"' then
+            if s.startsWith("\"\"", j) then
+              name += '"'
+              j += 2
+            else
+              open = false
+              j += 1
+          else
+            name += s(j)
+            j += 1
+        out += "\"" + name.result()
+        i = j
+      else if c == '.' then
+        out += "."
+        i += 1
+      else if c.isLetterOrDigit || c == '_' then
         val start = i
-        while i < s.length && (s(i).isLetterOrDigit || s(i) == '_' || s(i) == '.') do
+        while i < s.length && (s(i).isLetterOrDigit || s(i) == '_') do
           i += 1
         out += s.substring(start, i).toLowerCase
       else
         throw error(s"syntax error at or near \"${c}\"")
+      end if
+    end while
     out.result()
+
+  end tokens
 
   private class Parser(ts: IndexedSeq[String]):
     private var pos = 0
@@ -99,6 +147,19 @@ object PgSchema:
         true
       else
         false
+
+    /** A name, optionally qualified by the `public` schema */
+    private def qualifiedName(): String =
+      val n = name()
+      if accept(".") then
+        if n != "public" then
+          throw PgError(
+            SqlState.FeatureNotSupported,
+            s"schema \"${n}\" is not supported; tables live in the public schema"
+          )
+        name()
+      else
+        n
 
     private def name(): String =
       val t = next()
@@ -134,17 +195,20 @@ object PgSchema:
       r
 
     private def index(): (String, String) =
+      if accept("if") then
+        expect("not")
+        expect("exists")
       if peek != "on" then
         name()
       expect("on")
-      val table = name()
+      val table = qualifiedName()
       (table, parenthesizedName())
 
     private def table(): PgTable =
       if accept("if") then
         expect("not")
         expect("exists")
-      val tableName = name()
+      val tableName = qualifiedName()
       val columns   = Seq.newBuilder[PgColumn]
       val keys      = Seq.newBuilder[String]
       expect("(")
@@ -157,6 +221,11 @@ object PgSchema:
           val col   = name()
           val words = Seq.newBuilder[String]
           while !Set(",", ")", "primary", "not", "null", "").contains(peek) do
+            if unsupportedConstraints.contains(peek) then
+              throw PgError(
+                SqlState.FeatureNotSupported,
+                s"${peek} in column definitions is not supported"
+              )
             if accept("(") then
               // A length or precision, as in varchar(20)
               while next() != ")" do

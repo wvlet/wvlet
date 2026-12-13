@@ -16,9 +16,10 @@ class PgSchemaTest extends UniTest:
         |  rate double precision,
         |  filler varchar(84)
         |);
-        |create table "Flags" (on_ boolean, id int8, primary key (id));
+        |create table "Fl""ags" (on_ boolean, id int8, primary key (id));
         |create index accounts_bid on pgbench_accounts (bid);
-        |create index on Flags (on_);
+        |create index if not exists on pgbench_accounts (bid);
+        |create index on "Fl""ags" (on_);
         |""".stripMargin)
     tables shouldBe
       Seq(
@@ -35,7 +36,7 @@ class PgSchemaTest extends UniTest:
           Seq("bid")
         ),
         PgTable(
-          "Flags",
+          "Fl\"ags",
           Seq(PgColumn("on_", PgType.Bool), PgColumn("id", PgType.Int8)),
           "id",
           Seq("on_")
@@ -51,6 +52,13 @@ class PgSchemaTest extends UniTest:
     state("create unique index on t (a)") shouldBe SqlState.FeatureNotSupported
     state("create view v as select 1") shouldBe SqlState.FeatureNotSupported
     state("create index on t (a)") shouldBe SqlState.UndefinedTable
+    state("create table t (id int primary key); create index on t (b)") shouldBe
+      SqlState.UndefinedColumn
+    state("create table t (id int primary key); create index on t (id)") shouldBe
+      SqlState.FeatureNotSupported
+    state("create table t (id int primary key, b int default 0)") shouldBe
+      SqlState.FeatureNotSupported
+    state("create table other.t (id int primary key)") shouldBe SqlState.FeatureNotSupported
     state("create table t (id int primary key, b int primary key)") shouldBe SqlState.SyntaxError
     state("create table t (id int primary key); create table T (id int primary key)") shouldBe
       SqlState.SyntaxError

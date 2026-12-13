@@ -201,8 +201,9 @@ object PgBench:
       val failure   = java.util.concurrent.atomic.AtomicReference[Throwable]()
       (0 until o.clients).foreach { i =>
         val th = Thread(() =>
-          val c = t.connect(o)
+          var c: Connection = null
           try
+            c = t.connect(o)
             val select = c.prepareStatement("select abalance from pgbench_accounts where aid = ?")
             val update = c.prepareStatement(
               "update pgbench_accounts set abalance = abalance + ? where aid = ?"
@@ -249,7 +250,8 @@ object PgBench:
               failure.compareAndSet(null, e)
               ()
           finally
-            c.close()
+            if c != null then
+              c.close()
             done.countDown()
           end try
         )
