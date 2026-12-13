@@ -41,3 +41,4 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | Columns of `NATURAL` and `USING` joins | 1 | The join columns come first, once, as the standard and Trino order them |
 | `sum(bigint)` past 64 bits | 4 | An overflow error; DuckDB returns a 128-bit value |
 | `ulid_string()` | 7 | A new value per row and per lambda element |
+| An error in a row that CASE, AND, OR, COALESCE, or if() excludes | 1 | Doesn't fail the query: a guarded part counts only the rows that reach it. AND / OR in a projection don't fail either, where DuckDB evaluates both sides |

@@ -34,8 +34,8 @@ import scala.util.control.NonFatal
   *   - The largest repeated subexpression is shared first; its own repeated parts are shared again,
   *     in an earlier projection.
   *   - A subexpression is shared only when at least one occurrence is evaluated for every row (not
-  *     only in a later CASE branch or COALESCE argument), so that sharing never evaluates what the
-  *     expressions would have skipped.
+  *     only in a later CASE branch or COALESCE argument, or, when it can fail, in the right side of
+  *     an AND / OR), so that sharing never evaluates what the expressions would have skipped.
   *   - Volatile functions (`random()`) are never shared. Expressions are matched with `==`, not by
   *     [[VExpr.sig]]: a closure equals itself only.
   */
@@ -99,8 +99,10 @@ object CommonSubexpressions:
     // The structural hash of the expression visit returned last (with hashedKeys)
     var hash = 0
 
-    // The size of e, or -1 when e (or a part of it) can't be shared
-    def visit(e: VExpr, conditional: Boolean): Int =
+    // The size of e, or -1 when e (or a part of it) can't be shared. Under the right side of an
+    // AND / OR (`guarded`), which runs only where the left doesn't decide ([[Guarded]]), a part
+    // that can fail counts as conditional
+    def visit(e: VExpr, conditional: Boolean, guarded: Boolean = false): Int =
       e match
         case _: ColRef | _: Const | _: SharedRef | _: Materialized =>
           if hashedKeys then
@@ -108,23 +110,30 @@ object CommonSubexpressions:
           1
         case f: RowFn if !PushDownFilters.isDeterministic(f) =>
           // Still look inside: deterministic arguments may repeat elsewhere
-          f.args.foreach(visit(_, conditional))
+          f.args.foreach(visit(_, conditional, guarded))
           -1
         case u: UserFunctionExpr if !u.fn.deterministic =>
-          u.args.foreach(visit(_, conditional))
+          u.args.foreach(visit(_, conditional, guarded))
           -1
         case _ if e.children.isEmpty =>
           -1
         case _ =>
           val kids         = e.children
           val conditionals = conditionalChildren(e)
-          var size         = 1
-          var shareable    = true
-          var h            = e.getClass.hashCode
+          // The child that runs only where the left side doesn't decide
+          val right =
+            e match
+              case _: AndExpr | _: OrExpr =>
+                1
+              case _ =>
+                -1
+          var size      = 1
+          var shareable = true
+          var h         = e.getClass.hashCode
           kids
-            .zip(conditionals)
-            .foreach { (c, cc) =>
-              val s = visit(c, conditional || cc)
+            .indices
+            .foreach { i =>
+              val s = visit(kids(i), conditional || conditionals(i), guarded || i == right)
               if s < 0 then
                 shareable = false
               else
@@ -139,7 +148,7 @@ object CommonSubexpressions:
                 e
             val c = counts.getOrElseUpdate(key, Array(0, 0, size))
             c(0) += 1
-            if !conditional then
+            if !conditional && !(guarded && !Selection.isSafe(e)) then
               c(1) += 1
             hash = h
             size

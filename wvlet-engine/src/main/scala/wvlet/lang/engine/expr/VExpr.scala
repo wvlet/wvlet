@@ -250,14 +250,20 @@ case class AndExpr(left: VExpr, right: VExpr) extends VExpr:
   def ptype: PType                  = PType.Bool
   def sig: String                   = s"(${left.sig} and ${right.sig})"
   def id: ExprId                    = ExprId.of("and", ptype, EmptyTuple, Seq(left, right))
-  def eval(b: Batch): Vec           = Kernels.and(left.eval(b), right.eval(b))
+  // The right side matters only where the left isn't FALSE
+  def eval(b: Batch): Vec =
+    val l = Kernels.asBool(left.eval(b))
+    Kernels.and(l, Guarded(b, PType.Bool, Guarded.isNot(l, false))(right.eval))
 
 case class OrExpr(left: VExpr, right: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
   def sig: String                   = s"(${left.sig} or ${right.sig})"
   def id: ExprId                    = ExprId.of("or", ptype, EmptyTuple, Seq(left, right))
-  def eval(b: Batch): Vec           = Kernels.or(left.eval(b), right.eval(b))
+  // The right side matters only where the left isn't TRUE
+  def eval(b: Batch): Vec =
+    val l = Kernels.asBool(left.eval(b))
+    Kernels.or(l, Guarded(b, PType.Bool, Guarded.isNot(l, true))(right.eval))
 
 case class NotExpr(child: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
@@ -486,7 +492,14 @@ case class CaseWhen(
     var pending = n
     var k       = 0
     while k < m && pending > 0 do
-      val c  = Kernels.asBool(whens(k)._1.eval(b))
+      // A later condition matters only on the rows no earlier one took
+      val cond = whens(k)._1
+      val c    = Kernels.asBool(
+        if k == 0 then
+          cond.eval(b)
+        else
+          Guarded(b, PType.Bool, Guarded.rowsOf(chosen, m))(cond.eval)
+      )
       val cv = c.values
       val cn = c.nulls
       var i  = 0
@@ -503,10 +516,10 @@ case class CaseWhen(
     k = 0
     while k < m do
       if picked(k) then
-        srcs(k) = CaseWhen.evalBranch(whens(k)._2, b, ptype)
+        srcs(k) = CaseWhen.evalGuarded(whens(k)._2, b, ptype, chosen, k)
       k += 1
     if picked(m) then
-      elseExpr.foreach(e => srcs(m) = CaseWhen.evalBranch(e, b, ptype))
+      elseExpr.foreach(e => srcs(m) = CaseWhen.evalGuarded(e, b, ptype, chosen, m))
     CaseWhen.fill(ptype, n, chosen, srcs, picked)
 
   end evalBranches
@@ -630,7 +643,8 @@ object CaseWhen:
             chosen(j) = 1
           j += 1
         fill(ptype, n, chosen, Array(v, null), Array(true, true))
-      evalBranch(value, b, ptype) match
+      // The value matters only on the rows that take it
+      Guarded(b, ptype, nulls.map(!_))(evalBranch(value, _, ptype)) match
         case null =>
           Vec.nullVec(ptype, n)
         case v if taken == n =>
@@ -662,6 +676,10 @@ object CaseWhen:
     end if
 
   end masked
+
+  /** A branch's values over the rows that take it (`chosen(i) == k`) ([[Guarded]]) */
+  private def evalGuarded(e: VExpr, b: Batch, ptype: PType, chosen: Array[Int], k: Int): Vec =
+    Guarded(b, ptype, Guarded.rowsOf(chosen, k))(evalBranch(e, _, ptype))
 
   /** A branch's values cast to ptype, or null for a NULL literal (which yields NULL rows) */
   private[expr] def evalBranch(e: VExpr, b: Batch, ptype: PType): Vec =
@@ -851,7 +869,13 @@ case class Coalesce(args: Seq[VExpr], ptype: PType) extends VExpr:
     var k       = 0
     // Later arguments are evaluated only while some rows are still NULL
     while k < m && pending > 0 do
-      val v  = Kernels.castTo(inputs(k).eval(b), ptype)
+      // A later argument matters only on the rows still NULL
+      val arg = inputs(k)
+      val v   =
+        if k == 0 then
+          Kernels.castTo(arg.eval(b), ptype)
+        else
+          Guarded(b, ptype, Guarded.rowsOf(chosen, m))(x => Kernels.castTo(arg.eval(x), ptype))
       val ns = v.nulls
       srcs(k) = v
       var i = 0

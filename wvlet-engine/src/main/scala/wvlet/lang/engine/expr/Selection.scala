@@ -319,8 +319,9 @@ object Selection:
       if n == 0 then
         sel
       else if n > b.size * denseShare(c) then
-        // Most rows are still selected: evaluate over the whole batch and keep the selected ones
-        val mask  = Kernels.trueMask(e.eval(b))
+        // Most rows are still selected: evaluate over the whole batch and keep the selected ones.
+        // Only the selected rows matter when the rest fail ([[Guarded]])
+        val mask  = Kernels.trueMask(Guarded(b, PType.Bool, selected(sel, b.size))(e.eval))
         var count = 0
         var i     = 0
         while i < n do
@@ -334,6 +335,14 @@ object Selection:
         keep(sel, count, mask(_))
 
   end leaf
+
+  private def selected(sel: Array[Int], size: Int): Array[Boolean] =
+    val m = new Array[Boolean](size)
+    var i = 0
+    while i < sel.length do
+      m(sel(i)) = true
+      i += 1
+    m
 
   private def dictLeaf(e: PerDictEntry, c: Int, b: Batch, sel: Array[Int]): Array[Int] =
     if sel != null && sel.length == 0 then
