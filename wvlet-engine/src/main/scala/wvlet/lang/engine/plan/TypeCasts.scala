@@ -79,6 +79,26 @@ private[engine] object TypeCasts:
   /** The range of the integer type `name`, as [[IntegerRange.name]] names it */
   def rangeNamed(name: String): IntegerRange = ranges(name)
 
+  /** The sizes of the list levels of a list type, outermost first, -1 for a list of any size */
+  def listLevels(t: DataType): List[Int] =
+    t match
+      case DataType.ArrayType(e) =>
+        -1 :: listLevels(e)
+      case DataType.FixedSizeArrayType(e, n) =>
+        n :: listLevels(e)
+      case _ =>
+        Nil
+
+  /** The element type inside all list levels of `t` */
+  def listElement(t: DataType): DataType =
+    t match
+      case DataType.ArrayType(e) =>
+        listElement(e)
+      case DataType.FixedSizeArrayType(e, _) =>
+        listElement(e)
+      case other =>
+        other
+
   def integerRange(t: DataType): Option[IntegerRange] =
     t match
       case DataType.ByteType =>

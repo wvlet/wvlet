@@ -774,10 +774,20 @@ object ScalarFunctions:
     reg("contains")(exactly(2)) { args =>
       if args.head.ptype == PType.AnyT then
         // contains(list, x)
-        fn("contains", args, PType.Bool) { a =>
+        nullSafeFn("contains", args, PType.Bool) { a =>
           a(0) match
+            case null =>
+              null
+            // A NULL needle is NULL, except in an empty list, as in list_contains
+            case s: Seq[?] if a(1) == null =>
+              if s.isEmpty then
+                false
+              else
+                null
             case s: Seq[?] =>
               s.exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
+            case _ if a(1) == null =>
+              null
             case other =>
               ValueOps.toStr(other).contains(ValueOps.toStr(a(1)))
         }
@@ -1525,10 +1535,19 @@ object ScalarFunctions:
         OptionalArguments.arrayLength(args(0), args(1))
     }
     reg("list_contains", "array_contains", "list_has", "array_has")(exactly(2)) { args =>
-      fn("list_contains", args, PType.Bool) { a =>
-        CollectionArguments
-          .list("list_contains", args.head, a(0))
-          .exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
+      // A NULL needle is NULL, except in an empty list, which contains nothing
+      nullSafeFn("list_contains", args, PType.Bool) { a =>
+        if a(0) == null then
+          null
+        else
+          val xs = CollectionArguments.list("list_contains", args.head, a(0))
+          if a(1) == null then
+            if xs.isEmpty then
+              false
+            else
+              null
+          else
+            xs.exists(x => x != null && ValueOps.compare(x, a(1)) == 0)
       }
     }
     reg("list_extract", "array_extract", "list_element")(exactly(2)) { args =>
@@ -1561,15 +1580,21 @@ object ScalarFunctions:
     }
 
     reg("list_position", "array_position", "list_indexof", "array_indexof")(exactly(2)) { args =>
-      // 1-origin position of the first match, or NULL when absent
-      fn("list_position", args, PType.Int64) { a =>
-        val i = CollectionArguments
-          .list("list_position", args.head, a(0))
-          .indexWhere(x => x != null && ValueOps.compare(x, a(1)) == 0)
-        if i < 0 then
+      // 1-origin position of the first match, or NULL when absent; a NULL needle finds a NULL
+      nullSafeFn("list_position", args, PType.Int64) { a =>
+        if a(0) == null then
           null
         else
-          i + 1L
+          val xs = CollectionArguments.list("list_position", args.head, a(0))
+          val i  =
+            if a(1) == null then
+              xs.indexWhere(_ == null)
+            else
+              xs.indexWhere(x => x != null && ValueOps.compare(x, a(1)) == 0)
+          if i < 0 then
+            null
+          else
+            i + 1L
       }
     }
 
@@ -1660,9 +1685,20 @@ object ScalarFunctions:
       )
     }
     reg("map_contains", "map_contains_key")(exactly(2)) { args =>
-      fn("map_contains", args, PType.Bool)(a =>
-        CollectionArguments.map("map_contains", args.head, a(0)).contains(a(1))
-      )
+      // As list_contains: a NULL key is NULL, except in an empty map
+      nullSafeFn("map_contains", args, PType.Bool) { a =>
+        if a(0) == null then
+          null
+        else
+          val m = CollectionArguments.map("map_contains", args.head, a(0))
+          if a(1) == null then
+            if m.isEmpty then
+              false
+            else
+              null
+          else
+            m.contains(a(1))
+      }
     }
     reg("map_extract_value", "element_at")(exactly(2)) { args =>
       fn("map_extract_value", args, PType.AnyT) { a =>

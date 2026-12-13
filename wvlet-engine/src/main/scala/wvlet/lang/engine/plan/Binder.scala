@@ -836,6 +836,70 @@ class Binder(
     else
       castTo(e, t)
 
+  /**
+    * A cast to a list type (`INT[]`, `VARCHAR[3]`, `INT[][]`) casts each element, and checks the A
+    * cast to a fixed-size ARRAY type or of text to a list isn't supported yet, and fails
+    */
+  private def listCast(c: Cast): VExpr =
+    val levels = TypeCasts.listLevels(c.castType)
+    if levels.exists(_ >= 0) then
+      // DuckDB's ARRAY type keeps its size through functions, which lists don't
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"The wvlet engine does not support fixed-size ARRAY types yet: ${c.castType}. " +
+            "Use a list type, such as INTEGER[]"
+        )
+    val elem = TypeCasts.listElement(c.castType)
+    TypeCasts.checkSupported(elem, planner.otherEngineHint)
+    val range  = TypeCasts.integerRange(elem)
+    val target = range.map(_.ptype).getOrElse(PType.fromDataType(elem))
+    val child  = bind(c.expr)
+    // The type of the elements as bound, as a DATE element is held as an Int
+    def common(ts: Seq[PType]): PType =
+      ts.filter(_ != PType.Null).distinct match
+        case Seq(t) =>
+          t
+        case _ =>
+          PType.AnyT
+    // A list literal folds to a constant of raw values: read its innermost elements' types
+    def literalType(e: Expression, depth: Int): PType =
+      val elems =
+        e match
+          case l: ListExpr =>
+            Some(l.exprs)
+          case a: ArrayConstructor =>
+            Some(a.values)
+          case _ =>
+            None
+      elems match
+        case Some(xs) if depth == 1 =>
+          common(xs.map(bind(_).ptype))
+        case Some(xs) =>
+          common(xs.map(literalType(_, depth - 1)))
+        case None =>
+          PType.AnyT
+    val from =
+      child match
+        case _: Const =>
+          literalType(c.expr, levels.size)
+        case RowFn("list" | "array", args, _, _, _, _) if levels.size == 1 =>
+          common(args.map(_.ptype))
+        case _ if levels.size == 1 =>
+          Binder.listElementType(child)
+        case _ =>
+          PType.AnyT
+    RowFns("list_cast", Seq(child), PType.AnyT)(
+      "list_cast",
+      levels.map(_.toLong),
+      from,
+      target,
+      range.map(_.name).getOrElse(""),
+      c.tryCast
+    )
+
+  end listCast
+
   private def castTo(e: VExpr, t: PType): VExpr =
     if e.ptype == t then
       e
@@ -924,6 +988,8 @@ class Binder(
         Const(intervalOf(i), PType.IntervalT)
       case j: JsonLiteral =>
         Const(j.value, PType.Str)
+      case c: Cast if TypeCasts.listLevels(c.castType).nonEmpty =>
+        listCast(c)
       case c: Cast =>
         val child = bind(c.expr)
         val range = TypeCasts.integerRange(c.castType)
@@ -1085,7 +1151,10 @@ class Binder(
       case a: ArrayAccess =>
         val arr = bind(a.arrayExpr)
         val idx = bind(a.index)
-        RowFns("array_access", Seq(arr, idx), PType.AnyT)("element_at")
+        if arr.ptype == PType.Str then
+          RowFns("string_at", Seq(arr, castTo(idx, PType.Int64)), PType.Str)("string_at")
+        else
+          RowFns("array_access", Seq(arr, idx), PType.AnyT)("element_at")
       case s: StructValue =>
         val names = s.fields.map(_.name)
         val vs    = s.fields.map(f => bind(f.value))
