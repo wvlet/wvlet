@@ -91,6 +91,8 @@ class GroupedRowMethodTest extends UniTest:
       "order by sum(abs(n)) desc"
     sql("group by k\nagg n.max as a\norder by s.upper.max, a") shouldContain
       "order by max(upper(s)), a"
+    sql("group by k\nagg n.max as a\norder by n.abs.sum + 1") shouldContain
+      "order by sum(abs(n)) + 1"
     // An output column of agg wins
     sql("group by k\nagg n.sum as n\norder by n") shouldContain "order by n"
     sql("group by k\nagg n.max as a\norder by a desc") shouldContain "order by a desc"

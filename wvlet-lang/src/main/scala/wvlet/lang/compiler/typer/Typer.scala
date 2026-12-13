@@ -931,20 +931,18 @@ object Typer extends Phase("typer") with LogSupport:
   private def typeChildExpressions(rel: Relation)(using ctx: Context): Unit =
     rel match
       case Sort(agg: Agg, items, _) if agg.inputRelationType.isInstanceOf[AggregationType] =>
-        val outputs = agg.selectItems.map(_.nameExpr.leafName.toLowerCase).toSet
-        def rootName(e: Expression): Option[String] =
-          e match
-            case i: Identifier =>
-              Some(i.leafName.toLowerCase)
-            case d: DotRef =>
-              rootName(d.qualifier)
-            case f: FunctionApply =>
-              rootName(f.base)
-            case _ =>
-              None
-        def aggregatesRows(e: Expression): Boolean = AggregationFunctions
-          .operandsOf(e)
-          .exists(_.forall(o => rootName(o).forall(n => !outputs.contains(n))))
+        // Grouping keys are columns of both the output and the rows
+        val outputs = agg.aggExprs.map(_.nameExpr.leafName.toLowerCase).toSet
+        def aggregatesRows(e: Expression): Boolean =
+          var aggregates  = false
+          var namesOutput = false
+          e.traverseExpressions {
+            case x if AggregationFunctions.operandsOf(x).isDefined =>
+              aggregates = true
+            case i: Identifier if outputs.contains(i.leafName.toLowerCase) =>
+              namesOutput = true
+          }
+          aggregates && !namesOutput
         items.foreach { item =>
           if aggregatesRows(item.sortKey) then
             typeExpression(item)(using ctx.withInputType(agg.inputRelationType))
