@@ -763,6 +763,13 @@ object FunctionInliner extends ContextLogSupport:
         // rules assign the return type declared by the def to the FunctionApply node
         f
       case m: MethodSymbolInfo =>
+        if f.filter.isDefined then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"FILTER is not supported in the function ${m.name.name}",
+              SourceLocator.locationOf(f)
+            )
         val functionArgTypes = m.ft.args
         val paramNames       = functionArgTypes.map(_.name)
         val varArgs          =
