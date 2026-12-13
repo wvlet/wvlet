@@ -212,8 +212,16 @@ class CdpBenchMain:
         prefix = "--rule-stream",
         description = "Replay a rule_stream.tsv instead of generating one"
       )
-      ruleStream: Option[String] = None
+      ruleStream: Option[String] = None,
+      @option(
+        prefix = "--probes",
+        description = "Run agents' exploratory probe queries after each epoch"
+      )
+      probes: Boolean = false,
+      @option(prefix = "--probe-target", description = "Where probes run: main (default), branch")
+      probeTarget: String = "main"
   ): Unit =
+    CdpProbeStream.validateTarget(probeTarget)
     requireSpecDir()
     val opts = CdpSweepOptions(
       intervals =
@@ -248,7 +256,9 @@ class CdpBenchMain:
         ruleShortShare,
         ruleMaxLive
       ),
-      ruleStream = ruleStream.map(f => CdpRuleStream.read(Paths.get(f)))
+      ruleStream = ruleStream.map(f => CdpRuleStream.read(Paths.get(f))),
+      probes = probes,
+      probeTarget = probeTarget
     )
     val params  = dataset.params
     val dataDir = CdpBenchGenerate.ensureDataset(params, dataset.root, log)
