@@ -169,7 +169,7 @@ class CoalesceCastTest extends UniTest:
     val x = LongVec(dec2, Array(100L, 250L, 0L, 300L), nulls(false, false, true, false))
     val y = LongVec(dec2, Array(300L, 50L, 100L, 0L), null)
     val q = Kernels.arith(ArithOp.Div, x, y, PType.Float64)
-    rows(q) shouldBe Seq(1.0 / 3.0, 5.0, null, null)
+    rows(q) shouldBe Seq(1.0 / 3.0, 5.0, null, Double.PositiveInfinity)
     // Above 2^53 the unscaled values go through BigDecimal
     val large = LongVec(dec2, Array(Long.MaxValue), null)
     val one   = LongVec(dec2, Array(100L), null)

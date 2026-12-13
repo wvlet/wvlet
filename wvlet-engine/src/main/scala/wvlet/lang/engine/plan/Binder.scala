@@ -1349,6 +1349,14 @@ class Binder(
       case List(s: SubQueryExpression) =>
         // x [NOT] IN (subquery) outside a filter conjunct: the subquery's values, not a scalar
         planner.bindInSubquery(this, a, s.query, negate)
+      case Nil =>
+        // `x IN ()` is NULL for a NULL x, as in DuckDB; InList gives false for an empty subquery
+        val target = bind(a)
+        CaseWhen(
+          Seq(IsNullExpr(target, negate = false) -> Const(null, PType.Bool)),
+          Some(Const(negate, PType.Bool)),
+          PType.Bool
+        )
       case _ =>
         bindInItems(bind(a), items, negate)
 

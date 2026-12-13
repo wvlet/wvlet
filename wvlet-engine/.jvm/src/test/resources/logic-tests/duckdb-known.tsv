@@ -491,7 +491,6 @@ DuckDB departs from standard SQL	join/inner/test_using_chain.test	25	rows differ
 DuckDB departs from standard SQL	join/inner/test_using_chain.test	68	rows differ	38fc02e79f27	1
 DuckDB departs from standard SQL	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
 NaN, -0.0 and infinity	aggregate/aggregates/test_skewness.test	116	rows differ	d839f4467074	1
-NaN, -0.0 and infinity	order/order_by_negative_zero.test	28	rows differ	71b287a007ef	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/first_last_alloc_reuse.test	56	rows differ	bb988dd2da81	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/test_first_last_any_ordered.test	11	rows differ	8bf610e3349a	1
@@ -655,7 +654,6 @@ UBIGINT is read as a signed number	types/decimal/decimal_promotion.test	55	the e
 UBIGINT is read as a signed number	types/decimal/test_decimal.test	65	the engine accepts what must fail	4d816a913782	1
 UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	362	the engine accepts what must fail	1c63add4b704	1
 UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	424	rows differ	949fa95af574	1
-UBIGINT is read as a signed number	types/float/ieee_floating_points.test	24	rows differ	92e216ba75b6	1
 UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	57	rows differ	5ef40b362a93	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	7	rows differ	c7109ef7455c	1
@@ -1593,10 +1591,6 @@ decimal types, rounding and precision	types/decimal/test_decimal.test	189	the en
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 decimal types, rounding and precision	types/decimal/test_decimal_4106.test	19	same values, other class	2b790c14b2a5	1
 decimal types, rounding and precision	types/type_constructor_error_location.test	6	the engine accepts what must fail	555d6228ca59	1
-division by zero is NULL	aggregate/aggregates/test_stddev.test	164	rows differ	adbb9f8566d4	1
-division by zero is NULL	aggregate/aggregates/test_stddev.test	169	rows differ	acc25393da92	1
-division by zero is NULL	aggregate/aggregates/test_stddev.test	174	rows differ	6e6147ffa48e	1
-division by zero is NULL	aggregate/aggregates/test_stddev.test	179	rows differ	bb6c210a648f	1
 division by zero is NULL	error/test_try_in_clause.test	93	the engine accepts what must fail	8a20367e5a96	1
 division by zero is NULL	function/generic/constant_argument_errors.test	24	the engine accepts what must fail	1c10b9bd3565	1
 division by zero is NULL	function/generic/constant_argument_errors.test	24	the engine accepts what must fail	58b41222ca55	1
@@ -1663,7 +1657,6 @@ division by zero is NULL	function/operator/test_division_by_zero.test	64	the eng
 division by zero is NULL	optimizer/expression/test_nop_arithmetic.test	81	the engine accepts what must fail	7d0a439db5f5	1
 division by zero is NULL	optimizer/modulo_zonemap_pruning.test	110	the engine accepts what must fail	ebe0fcc98598	1
 division by zero is NULL	overflow/test_numeric_overflow.test	80	rows differ	747a36ca5975	1
-division by zero is NULL	types/float/ieee_floating_points.test	14	rows differ	3b214d1f39c6	1
 division by zero is NULL	types/hugeint/test_hugeint_arithmetic.test	162	the engine accepts what must fail	dd8fa7b2b2f7	1
 division by zero is NULL	types/hugeint/test_hugeint_arithmetic.test	196	the engine accepts what must fail	5d79c341f7de	1
 division by zero is NULL	types/unsigned/test_unsigned_arithmetic.test	108	the engine accepts what must fail	c0fe7a4d61db	1

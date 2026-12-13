@@ -797,18 +797,19 @@ object GpuExprs:
                 binary(l, r, BinaryOp.SUB, out, rows)
               case ArithOp.Mul =>
                 binary(l, r, BinaryOp.MUL, out, rows)
+              // A double divided by zero is an infinity or NaN, as on the CPU
+              case ArithOp.Div if floating =>
+                binary(l, r, BinaryOp.TRUE_DIV, out, rows)
               case op =>
                 val bop =
                   op match
-                    case ArithOp.Div if floating =>
-                      BinaryOp.TRUE_DIV
                     case ArithOp.IntDiv if floating =>
                       BinaryOp.FLOOR_DIV
                     case ArithOp.Mod =>
                       BinaryOp.MOD
                     case _ =>
                       BinaryOp.DIV
-                // x / 0 is NULL, as on the CPU
+                // x // 0 and x % 0 are NULL, as on the CPU
                 withOperand(binary(l, r, bop, out, rows)) { q =>
                   val zero  = LitOperand(scalarOf(0, a.ptype).get)
                   val equal =

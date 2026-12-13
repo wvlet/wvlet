@@ -1339,10 +1339,16 @@ object Kernels:
             while i < n do
               o(i) = a(i) * b(i)
               i += 1
-          case ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod =>
-            // Decided once: comparing enum cases calls equals, which costs a call per row
-            val div    = op == ArithOp.Div
-            val intDiv = op == ArithOp.IntDiv
+          // Division by zero gives an infinity or NaN, as in DuckDB
+          case ArithOp.Div =>
+            while i < n do
+              o(i) = a(i) / b(i)
+              i += 1
+          case ArithOp.Mod =>
+            while i < n do
+              o(i) = a(i) % b(i)
+              i += 1
+          case ArithOp.IntDiv =>
             while i < n do
               if b(i) == 0.0 then
                 if resultNulls eq nulls then
@@ -1352,12 +1358,8 @@ object Kernels:
                     else
                       nulls.clone()
                 resultNulls(i) = true
-              else if div then
-                o(i) = a(i) / b(i)
-              else if intDiv then
-                o(i) = math.floor(a(i) / b(i))
               else
-                o(i) = a(i) % b(i)
+                o(i) = math.floor(a(i) / b(i))
               i += 1
         end match
         DoubleVec(o, resultNulls)
