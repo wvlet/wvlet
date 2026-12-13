@@ -259,4 +259,30 @@ class ReplicatedCommitLogTest extends UniTest:
     archive.claim(16, "again") shouldBe false
   }
 
+  test("should not truncate a node that holds another epoch's records below the cut") {
+    val c                                                      = Cluster()
+    def records(tag: String, vs: Range): IndexedSeq[TxnRecord] = vs.map(v =>
+      TxnRecord(v.toLong, IndexedSeq(Write(Bytes(s"${tag}${v}"), Some(Bytes(tag)))))
+    )
+    val a = c.openLog("a")
+    // Only node 2 takes epoch 1's records, which are never acknowledged
+    c.nodes(0).kill()
+    c.nodes(1).kill()
+    statusOf(a.append(records("a", 1 to 5))) shouldBe StatusCode.INTERNAL_ERROR
+    a.close()
+    c.nodes(2).node.get.length shouldBe 5L
+    c.nodes(0).restart()
+    c.nodes(1).restart()
+    c.nodes(2).kill()
+    val b = c.openLog("b")
+    b.append(records("b", 1 to 5))
+    c.nodes(2).restart()
+    b.truncateBefore(4)
+    b.close()
+    // Epoch 2's archive holds b1 to b3; node 2 keeps its own versions 1 to 5
+    c.nodes(2).node.get.readFrom(1).map(_.writes.head.key.utf8) shouldBe (1 to 5).map(i => s"a${i}")
+    c.nodes(0).node.get.readFrom(1).map(_.version) shouldBe (4L to 5L)
+    c.close()
+  }
+
 end ReplicatedCommitLogTest

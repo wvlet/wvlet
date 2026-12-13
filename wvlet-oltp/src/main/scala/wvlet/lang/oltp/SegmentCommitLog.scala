@@ -15,6 +15,7 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.WriteMode
 import wvlet.uni.io.WriteOptions
@@ -29,13 +30,17 @@ import java.nio.ByteBuffer
   * On open, a torn tail of the last segment (a record cut or damaged by a crash before its sync) is
   * cut off by rewriting the segment's valid prefix; its transactions were never acknowledged.
   * Damage in an earlier segment is an error.
+  *
+  * @param fs
+  *   where the segment files are; a simulation passes a faulty one
   */
-class SegmentCommitLog(val dir: IOPath, segmentBytes: Long = 64L << 20)
-    extends CommitLog
+class SegmentCommitLog(
+    val dir: IOPath,
+    segmentBytes: Long = 64L << 20,
+    fs: FileSystemBase = FileSystem
+) extends CommitLog
     with LogSupport:
   import SegmentCommitLog.*
-
-  private val fs = FileSystem
 
   // First version and path of each segment, in order
   private var segments: Vector[(Long, IOPath)] = Vector.empty
@@ -46,10 +51,10 @@ class SegmentCommitLog(val dir: IOPath, segmentBytes: Long = 64L << 20)
   open()
 
   private def open(): Unit =
-    fs.createDirectoryIfNotExists(dir)
+    createDirectoryDurably(fs, dir)
     // A crash during a torn-tail repair can leave its temporary copy
     fs.list(dir).filter(_.fileName.endsWith(".tmp")).foreach(fs.deleteIfExists)
-    segments = listSegments(dir)
+    segments = listSegments(fs, dir)
     segments
       .zipWithIndex
       .foreach { case ((first, path), i) =>
@@ -135,9 +140,19 @@ object SegmentCommitLog:
   private val createDurably = WriteOptions.default.withMode(WriteMode.CreateNew).withSync(true)
   private val appendDurably = WriteOptions.default.withMode(WriteMode.Append).withSync(true)
 
+  /**
+    * Creates `dir` and its missing parents, syncing each one's parent, so their names survive a
+    * crash: files synced into a folder whose name was lost are lost with it
+    */
+  private[oltp] def createDirectoryDurably(fs: FileSystemBase, dir: IOPath): Unit =
+    if !fs.exists(dir) then
+      dir.parent.foreach(createDirectoryDurably(fs, _))
+      fs.createDirectory(dir)
+      dir.parent.foreach(fs.syncDirectory)
+
   private def segmentName(firstVersion: Long): String = f"${firstVersion}%020d${suffix}"
 
-  private def listSegments(dir: IOPath): Vector[(Long, IOPath)] = FileSystem
+  private def listSegments(fs: FileSystemBase, dir: IOPath): Vector[(Long, IOPath)] = fs
     .list(dir)
     .filter(_.fileName.endsWith(suffix))
     .map(p => p.fileName.stripSuffix(suffix).toLong -> p)

@@ -66,23 +66,39 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri):
 
   /**
     * Archives `records`, which follow version `after`, as one segment. Returns the last version the
-    * archive holds from `after + 1` on: the records' last one, or the end of a segment another
-    * writer archived there first, which may be shorter or longer.
+    * archive holds from `after + 1` on: the records' last one, the end of a segment another writer
+    * archived there first, which may be shorter or longer, or the archive's end when it already
+    * holds versions past `after`.
     */
   def write(after: Long, records: IndexedSeq[TxnRecord]): Long =
     require(records.nonEmpty && records.head.version == after + 1)
-    val uri = segmentUri(after + 1)
-    if store.putIfAbsent(uri, TxnRecordCodec.encode(records)).isDefined then
-      records.last.version
+    // A writer that recovered from a node that missed a truncate starts behind the archive; a
+    // segment from there would overlap the archived ones
+    val end = lastVersion
+    if end > after then
+      end
     else
-      decodeAll(store.get(uri), uri).last.version
+      val uri = segmentUri(after + 1)
+      if store.putIfAbsent(uri, TxnRecordCodec.encode(records)).isDefined then
+        records.last.version
+      else
+        decodeAll(store.get(uri), uri).last.version
+
+  /** The last archived version, or 0 when the archive is empty */
+  def lastVersion: Long = segmentFirsts
+    .lastOption
+    .map(v => decodeAll(store.get(segmentUri(v)), segmentUri(v)).last.version)
+    .getOrElse(0L)
+
+  private def segmentFirsts: Seq[Long] =
+    store.list(root.resolve("segments/")).flatMap(i => numberOf(i.uri)).sorted
 
   /** The archived records from `from` through `until`, in order */
   def read(from: Long, until: Long): IndexedSeq[TxnRecord] =
     if from > until then
       IndexedSeq.empty
     else
-      val firsts = store.list(root.resolve("segments/")).flatMap(i => numberOf(i.uri)).sorted
+      val firsts = segmentFirsts
       // The segment holding `from` starts at or before it
       val start = firsts.lastIndexWhere(_ <= from).max(0)
       val out   = IndexedSeq.newBuilder[TxnRecord]

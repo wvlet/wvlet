@@ -15,6 +15,7 @@ package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.WriteMode
 import wvlet.uni.io.WriteOptions
@@ -67,9 +68,16 @@ trait LogNodeClient:
   * A delivery of its own epoch that continues its log appends the missing records. Any other newer
   * delivery replaces the log: the node writes a new folder, syncs it, switches the meta file, and
   * deletes the old folder, so a crash in between leaves the old log.
+  *
+  * @param fs
+  *   where the node's files are; a simulation passes a faulty one
   */
-class LogNode(val id: Int, val dir: IOPath, segmentBytes: Long = 64L << 20)
-    extends LogNodeClient
+class LogNode(
+    val id: Int,
+    val dir: IOPath,
+    segmentBytes: Long = 64L << 20,
+    fs: FileSystemBase = FileSystem
+) extends LogNodeClient
     with AutoCloseable
     with LogSupport:
   import LogNode.*
@@ -80,15 +88,14 @@ class LogNode(val id: Int, val dir: IOPath, segmentBytes: Long = 64L << 20)
   open()
 
   private def open(): Unit =
-    FileSystem.createDirectoryIfNotExists(dir)
-    meta = readMeta(dir).getOrElse(Meta(0, 0, 0, 0))
+    SegmentCommitLog.createDirectoryDurably(fs, dir)
+    meta = readMeta(fs, dir).getOrElse(Meta(0, 0, 0, 0))
     val current = logDirName(meta)
     // Folders of a replacement that crashed before switching, or of a log replaced since
-    FileSystem
-      .list(dir)
+    fs.list(dir)
       .filter(p => p.fileName.startsWith("log-") && p.fileName != current)
-      .foreach(FileSystem.deleteRecursively)
-    log = SegmentCommitLog(dir / current, segmentBytes)
+      .foreach(fs.deleteRecursively)
+    log = SegmentCommitLog(dir / current, segmentBytes, fs)
 
   /** The epoch this node promised; it rejects every epoch below it */
   def promised: Long = synchronized(meta.promised)
@@ -135,16 +142,16 @@ class LogNode(val id: Int, val dir: IOPath, segmentBytes: Long = 64L << 20)
   private def replace(e: Long, start: Long, records: IndexedSeq[TxnRecord]): Unit =
     val next = Meta(e, e, start, meta.generation + 1)
     val path = dir / logDirName(next)
-    FileSystem.deleteRecursively(path)
-    val fresh = SegmentCommitLog(path, segmentBytes)
+    fs.deleteRecursively(path)
+    val fresh = SegmentCommitLog(path, segmentBytes, fs)
     fresh.append(records)
-    FileSystem.syncDirectory(dir)
+    fs.syncDirectory(dir)
     val old    = log
     val oldDir = dir / logDirName(meta)
     writeMeta(next)
     log = fresh
     old.close()
-    FileSystem.deleteRecursively(oldDir)
+    fs.deleteRecursively(oldDir)
 
   override def truncateBefore(version: Long): Unit = synchronized {
     val v = version.min(lengthOf + 1)
@@ -155,13 +162,13 @@ class LogNode(val id: Int, val dir: IOPath, segmentBytes: Long = 64L << 20)
 
   private def writeMeta(m: Meta): Unit =
     val tmp = dir / (metaFile + ".tmp")
-    FileSystem.writeString(
+    fs.writeString(
       tmp,
       s"${m.promised} ${m.epoch} ${m.start} ${m.generation}\n",
       WriteOptions().withMode(WriteMode.Create).withSync(true)
     )
-    FileSystem.atomicReplace(tmp, dir / metaFile)
-    FileSystem.syncDirectory(dir)
+    fs.atomicReplace(tmp, dir / metaFile)
+    fs.syncDirectory(dir)
     meta = m
 
   override def close(): Unit = synchronized(log.close())
@@ -179,10 +186,10 @@ object LogNode:
 
   private def logDirName(m: Meta): String = f"log-${m.generation}%020d"
 
-  private def readMeta(dir: IOPath): Option[Meta] =
+  private def readMeta(fs: FileSystemBase, dir: IOPath): Option[Meta] =
     val p = dir / metaFile
-    Option.when(FileSystem.exists(p)) {
-      FileSystem.readString(p).trim.split(" ") match
+    Option.when(fs.exists(p)) {
+      fs.readString(p).trim.split(" ") match
         case Array(a, b, c, d) =>
           Meta(a.toLong, b.toLong, c.toLong, d.toLong)
         case _ =>
