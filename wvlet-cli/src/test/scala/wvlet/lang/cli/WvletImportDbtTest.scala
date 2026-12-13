@@ -73,6 +73,14 @@ class WvletImportDbtTest extends UniTest:
     }
   }
 
+  test("should build the converted models on the wvlet engine, inlining the staging views") {
+    val out = captureStdout {
+      WvletMain.main(Array("build", "-w", outDir))
+    }
+    out shouldContain "inlined into the models that read them"
+    out shouldContain "stg_orders"
+  }
+
   test("should build the converted models on DuckDB") {
     WvletMain.main(Array("build", "-w", outDir, "-t", "duckdb"))
   }

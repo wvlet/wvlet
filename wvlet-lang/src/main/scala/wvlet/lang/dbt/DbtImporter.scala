@@ -1070,7 +1070,7 @@ object DbtImporter extends LogSupport:
         b ++=
           s"- Resolve the TODOs, for example with an AI agent: `wvlet skill show ${skillGuide}` prints the guide for rewriting each TODO in Wvlet and checking the result. Each TODO file names the model definition to write and the relations it reads.\n"
       b ++=
-        "- Build the models: `wvlet build -w <this folder>`. The wvlet engine can't build `view` models yet, so a project with views builds with `-t duckdb` or a DuckDB profile.\n"
+        "- Build the models: `wvlet build -w <this folder>`. The wvlet engine has no views, so it inlines `view` models into the models that read them; `-t duckdb` creates real views.\n"
       b ++=
         "- Run the data tests of a model: `wvlet run -w <this folder> -f tests/<model>.wv`. Like any `wvlet run`, the tests read models from their sources, not the built tables.\n"
       b.result()

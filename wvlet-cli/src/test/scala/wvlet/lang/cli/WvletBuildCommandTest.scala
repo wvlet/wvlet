@@ -31,7 +31,10 @@ class WvletBuildCommandTest extends UniTest:
     WvletMain.main(s"build --dry-run -w ${projectDir}")
   }
 
-  // The project has a view model, which needs a SQL engine
+  test("build on the wvlet engine, inlining the view model") {
+    WvletMain.main(s"build -w ${projectDir}")
+  }
+
   test("build all materialized models on DuckDB with -t duckdb") {
     WvletMain.main(s"build -t duckdb -w ${projectDir}")
   }

@@ -33,6 +33,7 @@ import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.pipeline.ModelBuildPlanner
 import wvlet.lang.compiler.pipeline.ModelKeys
+import wvlet.lang.compiler.pipeline.ModelOrder
 import wvlet.lang.compiler.pipeline.ModelGraph
 import wvlet.lang.model.plan.FlowDef
 import wvlet.lang.model.plan.ModelDef
@@ -250,13 +251,33 @@ object ModelBuildPlan:
       throw StatusCode.MODEL_NOT_FOUND.newException(s"No model is defined in ${workFolder}")
     val unit           = allModels.head._1
     given ctx: Context = compileResult.context.withCompilationUnit(unit).newContext(Symbol.NoSymbol)
-    val graph          = ModelBuildPlanner.graph(allModels.map(_._2))
+    // The wvlet engine has no views, so its builds inline view models into their readers
+    val graph = ModelBuildPlanner.graph(allModels.map(_._2), inlineViews = dbType == DBType.Wvlet)
     if graph.models.isEmpty then
+      val views =
+        if graph.inlinedViews.isEmpty then
+          ""
+        else
+          s" The wvlet engine has no views, so the view models ${graph
+              .inlinedViews
+              .mkString(
+                ", "
+              )} are inlined into the models that read them; build views with -t duckdb or another connector."
       throw StatusCode
         .MODEL_NOT_FOUND
         .newException(
-          "No materialized model is found. Add a config like `model m with { materialized: 'table' } = { ... }`"
+          s"No materialized model is found. Add a config like `model m with { materialized: 'table' } = { ... }`.${views}"
         )
+    ModelOrder
+      .parseSelectors(selectors)
+      .find(s => graph.inlinedViews.contains(s.name))
+      .foreach { s =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"${s.name} is a view model, which the wvlet engine inlines into the models that read it. Select those models, or build views with -t duckdb or another connector"
+          )
+      }
     val selected = graph.buildOrder(graph.select(selectors))
     ModelBuildPlan(unit, compileResult, graph, selected, ModelBuildPlanner.toFlow(graph, selected))
 
