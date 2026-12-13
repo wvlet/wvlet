@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.exec.RemoteCall
@@ -2350,6 +2351,23 @@ class EngineCatalog:
   def get(name: String): TableSource = find(name).getOrElse {
     throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${name}")
   }
+
+  // User-defined functions that the host registered on this session, by name
+  private val functions = mutable.LinkedHashMap.empty[String, UserFunction]
+
+  /** Register a user-defined function, replacing one of the same name */
+  def registerFunction(f: UserFunction): Unit = functions.synchronized {
+    functions(f.name) = f
+  }
+
+  /** Remove a user-defined function */
+  def dropFunction(name: String): Unit = functions.synchronized(functions.remove(name))
+
+  /** The user-defined function `name`, if registered */
+  def findFunction(name: String): Option[UserFunction] = functions.synchronized(functions.get(name))
+
+  /** The registered user-defined functions, in registration order */
+  def userFunctions: Seq[UserFunction] = functions.synchronized(functions.values.toSeq)
 
 end EngineCatalog
 

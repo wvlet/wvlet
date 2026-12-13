@@ -25,13 +25,33 @@ import wvlet.lang.model.expr.NameExpr.requiresQuotation
 import wvlet.lang.model.plan.*
 
 /**
-  * Native expression for running code implemented in Scala
-  * @param name
-  * @param nodeLocation
+  * The body of a `def … = native` definition: a function evaluated by the compiler (e.g.
+  * `ulid_string`), a function of the target database, or, with `hostFunction`, a user-defined
+  * function that a host application registered on its session
   */
-case class NativeExpression(name: String, retType: Option[DataType], span: Span)
-    extends LeafExpression:
+case class NativeExpression(
+    name: String,
+    retType: Option[DataType],
+    span: Span,
+    hostFunction: Boolean = false
+) extends LeafExpression:
   override protected def structuralType: DataType = retType.getOrElse(DataType.UnknownType)
+
+/**
+  * A call of a user-defined scalar function that a host application registered. It runs only on
+  * the Wvlet engine, and optimizers treat it as opaque: it is never folded or moved
+  *
+  * @param name
+  *   the function's name
+  * @param args
+  *   the arguments, in the order of the function's parameters
+  * @param returnType
+  *   the declared return type
+  */
+case class UserFunctionCall(name: String, args: List[Expression], returnType: DataType, span: Span)
+    extends Expression:
+  override def children: Seq[Expression]          = args
+  override protected def structuralType: DataType = returnType
 
 /**
   */

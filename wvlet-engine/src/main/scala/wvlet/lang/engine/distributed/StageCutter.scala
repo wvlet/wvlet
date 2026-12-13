@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.udf.UserFunctionExpr
 import wvlet.lang.api.StatusCode
 
 import wvlet.lang.engine.catalog.BucketedSource
@@ -397,6 +398,8 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
         allInOne(c)
       case r: Reach =>
         allInOne(r)
+      case t: TableFunction =>
+        allInOne(t)
 
   private def cutJoin(j: Join): (RuntimePlan, Dist) =
     val (l, ld)       = cutNode(j.left)
@@ -1181,6 +1184,8 @@ object StageCutter:
   private def volatile(e: VExpr): Boolean =
     e match
       case r: RowFn if r.isVolatile =>
+        true
+      case _: UserFunctionExpr =>
         true
       case other =>
         other.children.exists(volatile)

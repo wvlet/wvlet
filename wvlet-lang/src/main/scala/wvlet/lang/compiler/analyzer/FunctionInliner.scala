@@ -29,6 +29,8 @@ import wvlet.lang.compiler.TypeName
 import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.compiler.ContextUtil.*
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
@@ -419,6 +421,80 @@ object FunctionInliner extends ContextLogSupport:
       case _ =>
         false
 
+  /** True when the method declares a user-defined function that a host application registered */
+  private def isHostFunction(m: MethodSymbolInfo): Boolean =
+    m.body match
+      case Some(n: NativeExpression) =>
+        n.hostFunction
+      case _ =>
+        false
+
+  /** The columns of a table function, whose declared return type is a row type */
+  private def tableColumns(m: MethodSymbolInfo): Option[List[DataType.NamedType]] =
+    m.ft.returnType match
+      case s: DataType.SchemaType =>
+        Some(s.columnTypes)
+      case _ =>
+        None
+
+  /**
+    * Check that a user-defined function may run here: on the Wvlet engine, in a process whose
+    * [[UdfPolicy]] allows user code
+    */
+  private def checkHostFunction(name: String, at: Expression)(using context: Context): Unit =
+    UdfPolicy.checkEnabled(name)
+    if context.dbType != DBType.Wvlet then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"User-defined function ${name} runs only on the Wvlet engine, not on ${context.dbType}",
+          SourceLocator.locationOf(at)
+        )
+
+  /** The arguments of a call of a user-defined function, in the order of its parameters */
+  private def hostFunctionArgs(
+      name: String,
+      m: MethodSymbolInfo,
+      args: List[FunctionArg],
+      at: Expression
+  )(using context: Context): List[Expression] =
+    val params = m.ft.args.map(_.name).toList
+    val bound  = bindArgs(args, params).toMap
+    params.map { p =>
+      bound.get(p) match
+        case Some(List(arg)) =>
+          arg.value
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Missing argument for parameter '${p}' of ${name}",
+              SourceLocator.locationOf(at)
+            )
+    }
+
+  /** A call of a user-defined scalar function */
+  private def hostFunctionCall(f: FunctionApply, m: MethodSymbolInfo)(using
+      context: Context
+  ): Expression =
+    val name = m.name.name
+    checkHostFunction(name, f)
+    if tableColumns(m).isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${name} is a table function, which returns rows: call it with `apply ${name}(...)`",
+          SourceLocator.locationOf(f)
+        )
+    if f.window.isDefined || f.filter.isDefined then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"User-defined function ${name} takes no window or filter",
+          SourceLocator.locationOf(f)
+        )
+    UserFunctionCall(name, hostFunctionArgs(name, m, f.args, f), m.ft.returnType, f.span)
+
   /**
     * Find a native (compile-time evaluated) function body for the given unresolved identifier name,
     * e.g. ulid_string
@@ -637,6 +713,8 @@ object FunctionInliner extends ContextLogSupport:
       activeFunctions: List[Symbol] = Nil
   )(using context: Context): Expression =
     m0 match
+      case m: MethodSymbolInfo if isHostFunction(m) =>
+        hostFunctionCall(f, m)
       case m: MethodSymbolInfo if isEngineNative(m) =>
         // Keep the call as written so it compiles to a plain SQL function call; the typing
         // rules assign the return type declared by the def to the FunctionApply node
@@ -739,13 +817,15 @@ object FunctionInliner extends ContextLogSupport:
                 resolvePartialQuery(np, sym :: activeQueries)
               }
               .asInstanceOf[Relation]
-          case _ =>
-            throw StatusCode
-              .PARTIAL_QUERY_NOT_FOUND
-              .newException(
-                s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
-                SourceLocator.locationOf(p)
-              )
+          case si =>
+            tableFunction(p, si).getOrElse {
+              throw StatusCode
+                .PARTIAL_QUERY_NOT_FOUND
+                .newException(
+                  s"'${partialQueryName}' is not a partial query definition${aliasHint(p)}",
+                  SourceLocator.locationOf(p)
+                )
+            }
       case None if BuiltinPartialQueries.names.contains(partialQueryName.name) =>
         val d = BuiltinPartialQueries.find(partialQueryName.name).get
         if d.params.length != p.args.length then
@@ -794,6 +874,42 @@ object FunctionInliner extends ContextLogSupport:
           )
     end match
   end resolvePartialQuery
+
+  /**
+    * `apply f(args)` of a function returning a row type, as a [[UserTableFunctionApply]]; None when
+    * `si` declares no such function
+    */
+  private def tableFunction(p: PartialQueryApply, si: SymbolInfo)(using
+      context: Context
+  ): Option[Relation] =
+    val args = p
+      .args
+      .map {
+        case a: FunctionArg =>
+          a
+        case e =>
+          FunctionArg(None, e, span = e.span)
+      }
+    selectMethodVariant(List(si), args, context).flatMap { m =>
+      tableColumns(m).map { columns =>
+        val name = m.name.name
+        if !isHostFunction(m) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"Only a table function that a host application registered can be applied: ${name}",
+              SourceLocator.locationOf(p)
+            )
+        checkHostFunction(name, p.partialQueryRef)
+        UserTableFunctionApply(
+          p.child,
+          name,
+          hostFunctionArgs(name, m, args, p.partialQueryRef),
+          columns,
+          p.span
+        )
+      }
+    }
 
   /**
     * `reachable(src, dst)` or `reachable(src, dst, max_depth = n)` as a [[Reachable]] relation,

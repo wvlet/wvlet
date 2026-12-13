@@ -23,6 +23,9 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.WvletEngineFunctionNames
+import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.api.Span
@@ -129,6 +132,42 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
 
   /** Names of the tables saved by queries */
   def tableNames: Seq[String] = synchronized(session.tableNames)
+
+  // The declarations of the user-defined functions registered on this engine, by name
+  private val functions = mutable.LinkedHashMap.empty[String, CompilationUnit]
+
+  /**
+    * Register a user-defined function, so that later queries call it: a scalar function as
+    * `f(args)`, a table function as `apply f(args)`. A function of the same name is replaced. It
+    * runs in this process, on the engine's threads, once per batch of rows.
+    *
+    * @throws WvletLangException
+    *   PERMISSION_DENIED when user-defined functions are disabled in this process
+    *   ([[wvlet.lang.compiler.udf.UdfPolicy]]), INVALID_ARGUMENT for an invalid name or type, or a
+    *   name of a built-in function
+    */
+  def registerFunction(f: UserFunction): Unit = synchronized {
+    checkOpen()
+    UdfPolicy.checkEnabled(f.name)
+    UserFunction.validate(f)
+    if WvletEngineFunctionNames.names.contains(f.name.toLowerCase) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Function ${f.name} is a built-in function: register it under another name")
+    functions.remove(f.name).foreach(compiler.releaseUnit)
+    functions(f.name) = CompilationUnit.ofHostFunctions(f.declaration)
+    session.engine.catalog.registerFunction(f)
+  }
+
+  /** Remove a user-defined function registered with [[registerFunction]]; nothing if none */
+  def unregisterFunction(name: String): Unit = synchronized {
+    checkOpen()
+    functions.remove(name).foreach(compiler.releaseUnit)
+    session.engine.catalog.dropFunction(name)
+  }
+
+  /** Names of the registered user-defined functions */
+  def functionNames: Seq[String] = synchronized(functions.keys.toSeq)
 
   /**
     * Compile and run Wvlet statements. Statements run in order (`save to`, `create table`, and
@@ -288,7 +327,10 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     // Released before compiling, so the new definitions take effect within this call too
     replaced.foreach((_, u) => compiler.releaseUnit(u))
     try
-      val compileResult = compiler.compileMultipleUnits(definitions.values.toList, unit)
+      val compileResult = compiler.compileMultipleUnits(
+        functions.values.toList ++ definitions.values.toList,
+        unit
+      )
       // A broken earlier definition fails only the queries that use it
       compileResult.reportErrorsInContextUnit
       val ctx = compileResult

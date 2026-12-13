@@ -523,6 +523,8 @@ object VExprs:
         x.copy(args = x.args.map(f))
       case x: LikeExpr =>
         x.copy(child = f(x.child))
+      case x: wvlet.lang.engine.udf.UserFunctionExpr =>
+        x.copy(args = x.args.map(f))
       case other =>
         throw IllegalStateException(s"Unsupported expression for column remapping: ${other}")
     end match

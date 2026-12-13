@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.udf.UserFunctionExpr
 import wvlet.lang.engine.exec.AggCall
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.ProjectOp
@@ -108,6 +109,9 @@ object CommonSubexpressions:
         case f: RowFn if !PushDownFilters.isDeterministic(f) =>
           // Still look inside: deterministic arguments may repeat elsewhere
           f.args.foreach(visit(_, conditional))
+          -1
+        case u: UserFunctionExpr if !u.fn.deterministic =>
+          u.args.foreach(visit(_, conditional))
           -1
         case _ if e.children.isEmpty =>
           -1

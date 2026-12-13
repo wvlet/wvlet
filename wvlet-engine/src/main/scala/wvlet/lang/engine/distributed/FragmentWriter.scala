@@ -351,6 +351,13 @@ private[distributed] class FragmentWriter(
         int(T.CTERef)
         local("shared CTE", cte)
         columns(cols)
+      case P.TableFunction(_, fn, _, _) =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"User-defined table function ${fn.name} runs only in the process that registered it, " +
+              "not on distributed workers"
+          )
     end match
 
   end plan

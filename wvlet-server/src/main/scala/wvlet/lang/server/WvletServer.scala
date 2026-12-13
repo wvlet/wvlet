@@ -2,6 +2,7 @@ package wvlet.lang.server
 
 import wvlet.lang.api.{StatusCode, UrlRedaction}
 import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
+import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
 import wvlet.lang.api.v1.task.TaskApi
@@ -341,6 +342,8 @@ object WvletServer extends LogSupport:
     // Before anything can run a query or open a connector's tables. A server's queries come from
     // others, so this is never undone for the life of the process
     RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
+    // Queries of others run no user code
+    UdfPolicy.restrictProcess(UdfPolicy.server)
     JdbcDriver.setAutoInstall(config.allowDriverInstall)
     // A server would hold a GPU memory pool for its life: offload only with a connector's `gpu: true`
     Accelerators.setEnabledByDefault(false)

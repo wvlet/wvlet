@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.udf.UserFunctionExpr
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.CastExpr
@@ -329,7 +330,7 @@ object PushDownFilters extends Pass:
           filter(withChild(u, push(child, in)), out)
         case Scan(_, _, _, _) | Values(_, _) | CTERef(_, _) | Sort(_, _, _) | Limit(_, _, _) |
             Aggregate(_, _, _, _) | Sample(_, _) | Components(_, _, _, _, _, _) |
-            Reach(_, _, _, _, _, _, _) =>
+            Reach(_, _, _, _, _, _, _) | TableFunction(_, _, _, _) =>
           filter(p.withChildren(p.children.map(push(_, Nil))), conds)
 
     /**
@@ -773,6 +774,9 @@ object PushDownFilters extends Pass:
   private[engine] def isDeterministic(e: VExpr): Boolean =
     e match
       case f: RowFn if f.isVolatile =>
+        false
+      case _: UserFunctionExpr =>
+        // Opaque: never moved, even when declared deterministic
         false
       case other =>
         other.children.forall(isDeterministic)

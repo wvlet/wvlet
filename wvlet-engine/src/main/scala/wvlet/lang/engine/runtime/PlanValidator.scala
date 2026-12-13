@@ -112,6 +112,10 @@ object PlanValidator:
           if columns.size != lists.size then
             b += s"Unnest has ${columns.size} columns for ${lists.size} lists"
           checkExprs(b, "Unnest", lists, child.output)
+        case TableFunction(child, fn, args, columns) =>
+          if columns.size != fn.columns.size then
+            b += s"TableFunction ${fn.name} has ${columns.size} columns for ${fn.columns.size}"
+          checkExprs(b, "TableFunction", args, child.output)
         case CTERef(cte, columns) =>
           // A reader bound before long keys were added for joins reads the columns before them
           val body = cte.body.output
