@@ -11,6 +11,8 @@ returns SQL's rows (`notIn`, `Algebra/Bag.lean`) under three-valued logic.
   correlation and `x = y or x is null or y is null` (`correlated`).
 - Elsewhere (a select item, under OR or NOT, or with `Decorrelate` off), the subquery's values
   become an `InList` set: the non-NULL values and whether one was NULL (`inList`).
+- A correlated IN or NOT IN as a value (`Planner.rewriteSubqueries`) becomes a CASE over three
+  correlated EXISTS flags: a match, a NULL value, and any row for a NULL target (`inMark`).
 
 Throughout, the target `t` reads only left columns (`L`) and the subquery's value is a column `c`
 off them.
@@ -228,5 +230,96 @@ theorem inList_sound (v : Value) (vs : List Value) : inList v vs = inTri v vs :=
         · exact absurd h (hnt y hy)
         · rfl
         · exact absurd (eqTri_eq_unknown.mp h) (by simp [hv, hyn])
+
+/-! ### A correlated IN as a value -/
+
+/-- SQL's value of `t IN (subquery)` for left row `x`, the subquery being `c` of the right rows the
+correlation matches. -/
+def inCorrelated (L : List Col) (corr : Cond) (t : Term) (c : Col) (x : Row) (rs : Rel) : Tri :=
+  inTri (t.eval x) ((rs.filter fun y => corr.holds (Row.merge L x y)).map (· c))
+
+/-- Whether a right row matches `x` by the correlation and `p` (a correlated EXISTS flag). -/
+def flag (L : List Col) (corr p : Cond) (x : Row) (rs : Rel) : Bool :=
+  rs.any fun y => (Cond.and corr p).holds (Row.merge L x y)
+
+/-- The value `Planner.rewriteSubqueries` gives a correlated `t IN (subquery)`: TRUE when a value
+equals the target, else unknown when a value is NULL or the target is NULL over some row, else
+FALSE. -/
+def inMark (L : List Col) (corr : Cond) (t : Term) (c : Col) (x : Row) (rs : Rel) : Tri :=
+  if flag L corr (keyEq t c) x rs then .true
+  else if flag L corr (.isNull (.col c)) x rs then .unknown
+  else if t.eval x = .null ∧ (rs.any fun y => corr.holds (Row.merge L x y)) then .unknown
+  else .false
+
+private theorem tri_unknown {a : Tri} (h1 : a ≠ .true) (h2 : a ≠ .false) : a = .unknown := by
+  cases a <;> simp_all
+
+/-- The CASE of the three flags is SQL's correlated IN (NOT IN is its `Tri.not`). -/
+theorem inMark_sound (L : List Col) (corr : Cond) (t : Term) (c : Col)
+    (ht : ∀ c' ∈ t.reads, c' ∈ L) (hc : c ∉ L) (x : Row) (rs : Rel) :
+    inMark L corr t c x rs = inCorrelated L corr t c x rs := by
+  unfold inMark inCorrelated flag
+  simp only [Cond.holds_and, keyEq_holds ht hc]
+  by_cases hm : rs.any (fun y => corr.holds (Row.merge L x y) && (eqTri (t.eval x) (y c) == .true))
+  · simp only [hm, ite_true]
+    obtain ⟨y, hy, hyc⟩ := List.any_eq_true.mp hm
+    simp only [Bool.and_eq_true, beq_iff_eq] at hyc
+    symm
+    apply (inTri_eq_true _ _).mpr
+    exact ⟨y c, List.mem_map.mpr ⟨y, List.mem_filter.mpr ⟨hy, hyc.1⟩, rfl⟩, hyc.2⟩
+  · simp only [hm, Bool.false_eq_true, ite_false]
+    have hnt : inTri (t.eval x) ((rs.filter fun y => corr.holds (Row.merge L x y)).map (· c))
+        ≠ .true := fun h => by
+      obtain ⟨_, hv, he⟩ := (inTri_eq_true _ _).mp h
+      obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hv
+      obtain ⟨hy, hcorr⟩ := List.mem_filter.mp hy
+      exact hm (List.any_eq_true.mpr ⟨y, hy, by simp [hcorr, he]⟩)
+    by_cases hn : rs.any (fun y => (corr.holds (Row.merge L x y) &&
+        (Cond.isNull (.col c)).holds (Row.merge L x y)))
+    · simp only [hn, ite_true]
+      obtain ⟨y, hy, hyc⟩ := List.any_eq_true.mp hn
+      simp only [Bool.and_eq_true] at hyc
+      have hyn : y c = .null := by
+        have := hyc.2
+        simp only [Cond.holds, Cond.eval, value_merge hc] at this
+        by_cases hne : y c = .null
+        · exact hne
+        · simp [hne] at this
+      symm
+      apply tri_unknown hnt
+      intro h
+      have := (inTri_eq_false _ _).mp h (y c)
+        (List.mem_map.mpr ⟨y, List.mem_filter.mpr ⟨hy, hyc.1⟩, rfl⟩)
+      rw [hyn] at this
+      cases h' : t.eval x <;> simp_all [eqTri]
+    · simp only [hn, Bool.false_eq_true, ite_false]
+      by_cases hx : t.eval x = .null ∧ (rs.any fun y => corr.holds (Row.merge L x y))
+      · rw [ite_eq_left hx]
+        obtain ⟨hxn, hany⟩ := hx
+        obtain ⟨y, hy, hcorr⟩ := List.any_eq_true.mp hany
+        symm
+        apply tri_unknown hnt
+        intro h
+        have := (inTri_eq_false _ _).mp h (y c)
+          (List.mem_map.mpr ⟨y, List.mem_filter.mpr ⟨hy, hcorr⟩, rfl⟩)
+        rw [hxn] at this
+        simp [eqTri] at this
+      · rw [ite_eq_right hx]
+        symm
+        apply (inTri_eq_false _ _).mpr
+        intro v hv
+        obtain ⟨y, hy, rfl⟩ := List.mem_map.mp hv
+        obtain ⟨hy, hcorr⟩ := List.mem_filter.mp hy
+        have hyn : y c ≠ .null := fun h => hn (List.any_eq_true.mpr ⟨y, hy, by
+          rw [Bool.and_eq_true]
+          exact ⟨hcorr, by simp [Cond.holds, Cond.eval, value_merge hc, h]⟩⟩)
+        have hxn : t.eval x ≠ .null := fun h =>
+          hx ⟨h, List.any_eq_true.mpr ⟨y, hy, hcorr⟩⟩
+        have hne : eqTri (t.eval x) (y c) ≠ .true := fun h =>
+          hm (List.any_eq_true.mpr ⟨y, hy, by simp [hcorr, h]⟩)
+        cases h : eqTri (t.eval x) (y c)
+        · exact absurd h hne
+        · rfl
+        · exact absurd (eqTri_eq_unknown.mp h) (by simp [hxn, hyn])
 
 end Wvlet.NotIn
