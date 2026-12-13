@@ -445,6 +445,29 @@ body {
     --uni-code-function: var(--uni-code-keyword);
 }
 
+/* Editors sit flat on the page, as code blocks without a frame */
+.pg-editor .uni-code-editor {
+    --uni-code-padding: 4px;
+    border: none;
+    border-radius: 0;
+    background: var(--pg-editor-bg);
+}
+
+:root[data-theme="light"],
+:root:not([data-theme]) {
+    --pg-editor-bg: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+        --pg-editor-bg: #202124;
+    }
+}
+
+:root[data-theme="dark"] {
+    --pg-editor-bg: #202124;
+}
+
 /* Gutter markers of test and debug lines in the editor: a glyph instead of uni's dot */
 .uni-code-marker--passed,
 .uni-code-marker--failed,
