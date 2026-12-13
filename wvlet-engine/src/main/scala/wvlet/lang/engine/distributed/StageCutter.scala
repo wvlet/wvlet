@@ -13,7 +13,6 @@
  */
 package wvlet.lang.engine.distributed
 
-import wvlet.lang.engine.udf.UserFunctionExpr
 import wvlet.lang.api.StatusCode
 
 import wvlet.lang.engine.catalog.BucketedSource
@@ -1181,13 +1180,6 @@ object StageCutter:
           false
     nodeOk && p.children.forall(replayable)
 
-  private def volatile(e: VExpr): Boolean =
-    e match
-      case r: RowFn if r.isVolatile =>
-        true
-      case _: UserFunctionExpr =>
-        true
-      case other =>
-        other.children.exists(volatile)
+  private def volatile(e: VExpr): Boolean = RowFn.callsVolatile(e)
 
 end StageCutter

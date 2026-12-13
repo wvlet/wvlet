@@ -124,6 +124,18 @@ object PType:
     math.max(0, scale)
   )
 
+  /**
+    * The type of the decimal value `d`: the decimal of its digits, or Float64 past 38 digits (an
+    * exponent literal such as 1e308)
+    */
+  def decimalOf(d: java.math.BigDecimal): PType =
+    val scale = math.max(0, d.scale)
+    val ints  = math.max(d.precision - d.scale, 0)
+    if ints + scale > MaxDecimalPrecision then
+      Float64
+    else
+      decimal(math.max(ints + scale, 1), scale)
+
   /** The type of unsigned 64-bit integers (UBIGINT) */
   val UInt64: Decimal = Decimal(20, 0)
 
