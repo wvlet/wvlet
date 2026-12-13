@@ -103,7 +103,7 @@ object OltpMirror:
   // The table an operation changes, except the ones a mirror allows from anyone
   private def writtenTable(op: CatalogOp): Option[LogId] =
     op match
-      case RenameTable(t, _) =>
+      case RenameTable(t, _, _) =>
         Some(t)
       case SetSchema(t, _, _) =>
         Some(t)
@@ -117,10 +117,10 @@ object OltpMirror:
         Some(t)
       case SetProperties(t, _) =>
         Some(t)
-      case RestoreTable(t, _, _) =>
+      case RestoreTable(t, _, _, _) =>
         Some(t)
       case _: CreateTable | _: DropTable | _: CreateSnapshot | _: CloneTable | _: RewriteFiles |
-          _: SetHorizon =>
+          _: SetHorizon | _: CreateSchema | _: DropSchema | _: RenameSchema =>
         None
 
 end OltpMirror

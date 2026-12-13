@@ -1,23 +1,23 @@
-branch main head 30
-  version 1 hash 3e3e927ad4c295a3
+branch main head 32
+  version 1 hash 1db35951b0488e6f
     events id:long, name:string, score:double, flag:boolean
       [1, alpha, 1.5, true]
       [2, beta, -2.25, false]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
-  version 2 hash f7db24afc18f6627
+  version 2 hash 16e057df23dce198
     events id:long, name:string, score:double, flag:boolean
       [1, alpha, 1.5, true]
       [2, beta, -2.25, false]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
       [4, null, null, null]
       [5, , 3.5, false]
-  version 3 hash 1549f9ddf21b03fb
+  version 3 hash e787b5f4796d94ed
     events id:long, name:string, score:double, flag:boolean
       [1, alpha, 1.5, true]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
       [4, null, null, null]
       [5, , 3.5, false]
-  version 4 hash 7e924884d1b2e8c2
+  version 4 hash 18256cb42a6a78dc
     events id:long, name:string, score:double, flag:boolean
       [1, alpha, 1.5, true]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
@@ -26,7 +26,7 @@ branch main head 30
     typed n:int, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 5 hash ebc383e036a75faa
+  version 5 hash 58954d65154a411f
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -35,7 +35,7 @@ branch main head 30
     typed n:int, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 6 hash 04ed04b3616648e3
+  version 6 hash da90a016fc027173
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -44,7 +44,7 @@ branch main head 30
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 7 hash 2249f0078a661378
+  version 7 hash 0323bf0f37620e6c
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -59,7 +59,7 @@ branch main head 30
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 8 hash dfe9ced9c93b94ee
+  version 8 hash 65cc40c7a8fa7877
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -77,7 +77,7 @@ branch main head 30
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 9 hash 003b7b2fd4fabcd0
+  version 9 hash 95273c2064c7af29
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -95,7 +95,7 @@ branch main head 30
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 10 hash e224630468c68ad5
+  version 10 hash a74df821d08cd76a
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -115,7 +115,7 @@ branch main head 30
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 11 hash ee3730714ba4ae5a
+  version 11 hash 5d10ed1493fe99df
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -135,7 +135,7 @@ branch main head 30
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 12 hash 003b7b2fd4fabcd0
+  version 12 hash 95273c2064c7af29
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -153,7 +153,7 @@ branch main head 30
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
       [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
-  version 13 hash 27dc7de629a93a5f
+  version 13 hash 327d49fea0427982
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -170,7 +170,7 @@ branch main head 30
       [8, m8]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 14 hash d22145c2a5695563
+  version 14 hash be69fc4916a8cf74
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -188,7 +188,7 @@ branch main head 30
       [8, m8]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 15 hash 517d2ab15cc7c750
+  version 15 hash 928e8efe4a97df13
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -208,7 +208,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 16 hash 188319af0ab0d6ed
+  version 16 hash dab72fa6264d3e28
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
@@ -227,7 +227,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 17 hash 87b2b07cccc4ec20
+  version 17 hash 6fbd29e94fbb6649
     events id:long, name:string, points:double, flag:boolean, memo:string, rank:int
       [1, alpha, 1.5, true, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null, null]
@@ -246,7 +246,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 18 hash 5ad099ce5d338719
+  version 18 hash 565d9545908743c8
     events id:long, name:string, points:double, flag:boolean, memo:string, rank:int
       [1, alpha, 1.5, true, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null, null]
@@ -266,7 +266,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 19 hash c3cca0d95cb31fa6
+  version 19 hash ef3d043d4f5fe43f
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -286,28 +286,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 20 hash 733a1f27f3b63586
-    events id:long, name:string, points:double, memo:string, rank:long
-      [1, alpha, 1.5, null, null]
-      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
-      [4, null, null, null, null]
-      [5, , 3.5, null, null]
-      [7, ranked, 7.5, m, 3]
-      [8, widened, 8.5, last, 4]
-    logs seq:long, msg:string
-      [1, m1]
-      [2, m2]
-      [3, m3]
-      [4, m4]
-      [5, m5]
-      [6, m6]
-      [7, m7]
-      [8, m8]
-    tmp_restored id:long
-      [7]
-    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
-      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 21 hash 4eecd6e489089ba1
+  version 20 hash cee6a15f7e2e5333
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -328,7 +307,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 22 hash 0d2c335282235870
+  version 21 hash 1677e614c9aae53e
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -336,7 +315,6 @@ branch main head 30
       [5, , 3.5, null, null]
       [7, ranked, 7.5, m, 3]
       [8, widened, 8.5, last, 4]
-      [9, rewritten, 9.5, after, 5]
     logs seq:long, msg:string
       [1, m1]
       [2, m2]
@@ -350,7 +328,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 23 hash f2f4840bdc99801f
+  version 22 hash 5dfb644c3d05094d
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -372,7 +350,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 24 hash 2041a3527977275d
+  version 23 hash 8a1f3b78ea8d460d
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -390,13 +368,91 @@ branch main head 30
       [6, m6]
       [7, m7]
       [8, m8]
+    oltp_items k:long, v:long
+      [1, 10]
+      [2, 20]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 24 hash 70c0d17c6c591916
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 25 hash 2ba1389d2133106d
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 26 hash 2511f396ef6d82ff
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
     orders id:long, name:string, score:double, flag:boolean
       [10, order, 10.5, true]
     tmp_restored id:long
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 25 hash aa5c4a331d5749d8
+  version 27 hash cd0e0ad0822c05ec
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -414,13 +470,16 @@ branch main head 30
       [6, m6]
       [7, m7]
       [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
     sales.orders id:long, name:string, score:double, flag:boolean
       [10, order, 10.5, true]
     tmp_restored id:long
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 26 hash 8a6a0668917c3350
+  version 28 hash 20193b062407059c
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -438,6 +497,9 @@ branch main head 30
       [6, m6]
       [7, m7]
       [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
     orders id:long, name:string, score:double, flag:boolean
       [11, main order, 11.5, false]
     sales.orders id:long, name:string, score:double, flag:boolean
@@ -446,7 +508,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 27 hash d157ddff9004c62d
+  version 29 hash 2df023ee16ad7797
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -464,13 +526,16 @@ branch main head 30
       [6, m6]
       [7, m7]
       [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
     orders id:long, name:string, score:double, flag:boolean
       [11, main order, 11.5, false]
     tmp_restored id:long
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 28 hash 4de410a8c2c9f6b3
+  version 30 hash 7062a23f7994ee39
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -488,6 +553,9 @@ branch main head 30
       [6, m6]
       [7, m7]
       [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
     orders id:long, name:string, score:double, flag:boolean
       [11, main order, 11.5, false]
     orders_restored id:long, name:string, score:double, flag:boolean
@@ -496,7 +564,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 29 hash 7381901a659a6b6b
+  version 31 hash 98175f5a7061061b
     events id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -514,6 +582,9 @@ branch main head 30
       [6, m6]
       [7, m7]
       [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
     orders id:long, name:string, score:double, flag:boolean
       [11, main order, 11.5, false]
     orders_restored id:long, name:string, score:double, flag:boolean
@@ -522,7 +593,7 @@ branch main head 30
       [7]
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
-  version 30 hash e78277bc1323f4dd
+  version 32 hash 59b7a9db9e5c40d8
     crm.events_copy id:long, name:string, points:double, memo:string, rank:long
       [1, alpha, 1.5, null, null]
       [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
@@ -548,6 +619,9 @@ branch main head 30
       [6, m6]
       [7, m7]
       [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
     orders id:long, name:string, score:double, flag:boolean
       [11, main order, 11.5, false]
     orders_restored id:long, name:string, score:double, flag:boolean
@@ -557,23 +631,23 @@ branch main head 30
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
 branch dev head 17
-  version 1 hash 3e3e927ad4c295a3
-  version 2 hash f7db24afc18f6627
-  version 3 hash 1549f9ddf21b03fb
-  version 4 hash 7e924884d1b2e8c2
-  version 5 hash ebc383e036a75faa
-  version 6 hash 04ed04b3616648e3
-  version 7 hash 2249f0078a661378
-  version 8 hash dfe9ced9c93b94ee
-  version 9 hash 003b7b2fd4fabcd0
-  version 10 hash e224630468c68ad5
-  version 11 hash ee3730714ba4ae5a
-  version 12 hash 003b7b2fd4fabcd0
-  version 13 hash 27dc7de629a93a5f
-  version 14 hash d22145c2a5695563
-  version 15 hash aab6249442a1316f
-  version 16 hash 8d30fb6645d0e1b6
-  version 17 hash 424ef26222079f28
+  version 1 hash 1db35951b0488e6f
+  version 2 hash 16e057df23dce198
+  version 3 hash e787b5f4796d94ed
+  version 4 hash 18256cb42a6a78dc
+  version 5 hash 58954d65154a411f
+  version 6 hash da90a016fc027173
+  version 7 hash 0323bf0f37620e6c
+  version 8 hash 65cc40c7a8fa7877
+  version 9 hash 95273c2064c7af29
+  version 10 hash a74df821d08cd76a
+  version 11 hash 5d10ed1493fe99df
+  version 12 hash 95273c2064c7af29
+  version 13 hash 327d49fea0427982
+  version 14 hash be69fc4916a8cf74
+  version 15 hash 47149a1c1d9c1557
+  version 16 hash 176859cc3f2f6962
+  version 17 hash afba006cfd772c1c
     events id:long, name:string, points:double, flag:boolean, note:string
       [1, alpha, 1.5, true, null]
       [100, dev, 0.5, false, branch]
@@ -595,7 +669,7 @@ branch dev head 17
     typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
       [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
 retention 7 days, 1 versions
-root 21 hash 4eecd6e489089ba1 full retired_files=11
+root 21 hash 1677e614c9aae53e full retired_files=11
 export main events table 1.0.0 version 22 follow true files 2 missing 0 indexed true
 export dev only_dev table 16.0.0 version 16 follow true files 1 missing 0 indexed true
-check records 33 data_files 19 partition_sets 2 issues 0
+check records 35 data_files 21 partition_sets 2 issues 0
