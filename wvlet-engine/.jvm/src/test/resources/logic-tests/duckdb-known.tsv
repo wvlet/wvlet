@@ -521,18 +521,12 @@ ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregat
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	parser/parser_rewrites_method_chain.test	282	rows differ	2c298f6ab29a	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	sql_export/sql_export_quantiles.test	10	rows differ	2b78a99957bf	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	sql_export/sql_export_quantiles.test	5	rows differ	e5620892b736	1
-POSITIONAL JOIN is read as another join	join/positional/test_positional_join.test	59	rows differ	a4082df006e0	1
-POSITIONAL JOIN is read as another join	join/positional/test_positional_join.test	65	rows differ	069f8e3bac49	1
 RANGE between current row or 0 PRECEDING misses peers	sql_export/range_frames.test	15	rows differ	b4577266d884	1
 RANGE between current row or 0 PRECEDING misses peers	window/test_boundary_expr.test	121	rows differ	24cacda3a6e8	1
 RANGE between current row or 0 PRECEDING misses peers	window/test_streaming_window.test	399	rows differ	d71850cb2133	1
 SELECT without a list is accepted	peg_parser/peg_syntax_error.test	87	the engine accepts what must fail	d20390a4e7f7	1
 SELECT without a list is accepted	projection/test_scalar_projection.test	46	the engine accepts what must fail	0fadac4bbee5	1
 SELECT without a list is accepted	projection/test_scalar_projection.test	51	the engine accepts what must fail	16210098ff29	1
-SEMI and ANTI JOIN are read as other joins	join/semianti/antijoin.test	82	rows differ	0e65f244de3b	1
-SEMI and ANTI JOIN are read as other joins	join/semianti/semijoin.test	82	rows differ	b6a22b8c60e1	1
-SEMI and ANTI JOIN are read as other joins	sql_export/sql_export_join_scopes.test	36	rows differ	030c40861eaf	1
-SEMI and ANTI JOIN are read as other joins	sql_export/sql_export_join_scopes.test	41	rows differ	df63db63c17c	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/common_operator_coverage.test	14	rows differ	82385d3d1dec	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/common_operator_coverage.test	24	rows differ	1df7343696e5	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	e24e7975572f	1
