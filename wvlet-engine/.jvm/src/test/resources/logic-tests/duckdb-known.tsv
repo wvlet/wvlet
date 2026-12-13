@@ -21,16 +21,9 @@ BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	38	
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	5	rows differ	0c52dfcdbed7	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	56	rows differ	fb7a280ec167	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	67	rows differ	f189d1007728	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	82	rows differ	f2adb2e726a1	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_non_finite.test	30	rows differ	f381218101e8	1
 BIGNUM is an unknown type	types/bignum/test_bignum_implicit_cast.test	39	rows differ	7bdf05454052	1
 BIGNUM is an unknown type	types/bignum/test_bignum_large_varchar.test	21	same values, other class	23c038c4d228	1
-BIGNUM is an unknown type	types/bignum/test_bignum_to_integer_range.test	42	the engine accepts what must fail	4be27d7fa9f3	1
-BIGNUM is an unknown type	types/bignum/test_bignum_to_integer_range.test	63	the engine accepts what must fail	d1d83ca84379	1
-BIGNUM is an unknown type	types/bignum/test_bignum_to_integral_cast.test	42	the engine accepts what must fail	ebf6799fba1b	1
-BIGNUM is an unknown type	types/bignum/test_bignum_to_integral_cast.test	5	same values, other class	a843166d9332	1
-BIGNUM is an unknown type	types/bignum/test_bignum_to_integral_cast.test	63	the engine accepts what must fail	d05ad72d5beb	1
-BIGNUM is an unknown type	types/bignum/test_bignum_to_integral_cast.test	85	rows differ	082b6ba3fa1a	1
 BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	13	rows differ	dbd9f648fa79	1
 BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	23	rows differ	39b1a83f6827	1
 BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	28	rows differ	d3097e81975e	1
@@ -63,7 +56,6 @@ BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	48	sa
 BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	53	same values, other class	f5fbcbc2c9e5	1
 BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	58	same values, other class	f94aee6a55e3	1
 BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	63	same values, other class	f4b0ddc15917	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	7	same values, other class	e80a0494d52f	1
 BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	10	rows differ	15570536e848	1
 BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	103	the engine accepts what must fail	4b426eb25af3	1
 BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	108	rows differ	cffdb71a28b8	1
@@ -101,7 +93,7 @@ BIT is an unknown type	cast/test_bit_cast.test	112	rows differ	2edc228a3960	1
 BIT is an unknown type	cast/test_bit_cast.test	117	rows differ	1800a4d9b0af	1
 BIT is an unknown type	cast/test_bit_cast.test	122	rows differ	9322ffafa328	1
 BIT is an unknown type	cast/test_bit_cast.test	127	rows differ	b953950b8b10	1
-BIT is an unknown type	cast/test_bit_cast.test	132	rows differ	9fbc17673b1f	1
+BIT is an unknown type	cast/test_bit_cast.test	132	rows differ	8e2af70b340a	1
 BIT is an unknown type	cast/test_bit_cast.test	137	rows differ	ea88e74a1303	1
 BIT is an unknown type	cast/test_bit_cast.test	142	rows differ	a388bc2f71a5	1
 BIT is an unknown type	cast/test_bit_cast.test	149	rows differ	e3bfc1063708	1
@@ -125,7 +117,6 @@ BIT is an unknown type	cast/test_bit_cast.test	359	rows differ	5f73163b11dc	1
 BIT is an unknown type	cast/test_bit_cast.test	364	rows differ	20272fc23feb	1
 BIT is an unknown type	cast/test_bit_cast.test	369	rows differ	5df7b28d3f9b	1
 BIT is an unknown type	cast/test_bit_cast.test	374	rows differ	3b405d844d21	1
-BIT is an unknown type	cast/test_bit_cast.test	379	rows differ	eacc61b2a390	1
 BIT is an unknown type	cast/test_bit_cast.test	408	rows differ	286f5a593bf2	1
 BIT is an unknown type	cast/test_bit_cast.test	413	rows differ	9aaf237a4a3b	1
 BIT is an unknown type	cast/test_bit_cast.test	421	rows differ	d4744e227f14	1
@@ -134,13 +125,13 @@ BIT is an unknown type	cast/try_cast_blob_to_bit.test	21	rows differ	f6c6c8342c2
 BIT is an unknown type	cast/try_cast_blob_to_bit.test	28	rows differ	2b0726bedb85	1
 BIT is an unknown type	cast/try_cast_blob_to_bit.test	34	the engine accepts what must fail	f70eb195fea6	1
 BIT is an unknown type	cast/try_cast_blob_to_bit.test	5	rows differ	6e62c8fa872d	1
-BIT is an unknown type	json/issues/issue16968.test	17	rows differ	1391ad6d9fbd	1
+BIT is an unknown type	json/issues/issue16968.test	17	rows differ	a558e73fd57b	1
 BIT is an unknown type	json/test_json_cast.test	7	the engine accepts what must fail	4e26c646e76f	1
 BIT is an unknown type	sql_export/rewritten_functions.test	107	same values, other class	02c3bd7e874f	1
 BIT is an unknown type	types/bit/bit_try_cast.test	102	rows differ	85424f4a7a3e	1
 BIT is an unknown type	types/bit/bit_try_cast.test	107	rows differ	63821bc411e8	1
 BIT is an unknown type	types/bit/bit_try_cast.test	11	rows differ	a3160f0bd0d1	1
-BIT is an unknown type	types/bit/bit_try_cast.test	112	rows differ	12727bb4c91b	1
+BIT is an unknown type	types/bit/bit_try_cast.test	112	rows differ	23ccc59d94e0	1
 BIT is an unknown type	types/bit/bit_try_cast.test	117	rows differ	3962fde6549f	1
 BIT is an unknown type	types/bit/bit_try_cast.test	122	rows differ	148770760438	1
 BIT is an unknown type	types/bit/bit_try_cast.test	16	rows differ	ee4d94debff6	1
@@ -170,7 +161,7 @@ BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	16	rows differ	3f37
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	26	rows differ	d3cea2a9858c	1
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	49	rows differ	033235e6dab3	1
 BLOB is kept as text	copy/parquet/union_by_name_varchar_blob.test	59	rows differ	f494ecf16db1	1
-BLOB is kept as text	filter/test_dynamic_filter_nullable.test	13	rows differ	4fedc0e0bb9a	1
+BLOB is kept as text	filter/test_dynamic_filter_nullable.test	13	rows differ	d621ed869693	1
 BLOB is kept as text	function/blob/base64.test	77	rows differ	d2e9a1c5565b	1
 BLOB is kept as text	function/blob/base64.test	84	the engine accepts what must fail	0741f8826cc7	1
 BLOB is kept as text	function/blob/encode.test	16	rows differ	22c943e91848	1
@@ -238,43 +229,11 @@ BLOB is kept as text	types/blob/test_blob_try_cast.test	59	the engine accepts wh
 BLOB is kept as text	types/blob/test_blob_try_cast.test	6	rows differ	720a0198b17d	1
 BLOB is kept as text	types/blob/test_blob_try_cast.test	63	the engine accepts what must fail	46efb6c1500a	1
 BLOB is kept as text	types/blob/test_blob_try_cast.test	67	same values, other class	3ae3af5e13e4	1
-BLOB is kept as text	types/interval/interval_try_cast.test	79	rows differ	e0dd765e3214	1
 BLOB is kept as text	types/map/map_cast.test	46	rows differ	73c3f72b6d56	1
 BLOB is kept as text	types/nested/map/map_from_entries/data_types.test	157	rows differ	230c7e14e793	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_add.test	12	rows differ	025479c6d8a2	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	11	rows differ	a21fa099ffdb	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	16	rows differ	3f6b2173019c	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/test_date_trunc.test	85	rows differ	b2d63925d76d	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	102	rows differ	816463e39d7e	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	107	rows differ	4e77e57dad43	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	112	rows differ	834521e65be4	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	117	rows differ	feac398ba68b	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	12	rows differ	4bb775639bb9	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	122	rows differ	1a9c74b531a4	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	127	rows differ	71145e14b552	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	132	rows differ	0ae5ced45823	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	137	rows differ	737363a09854	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	142	rows differ	65937fa5f47d	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	147	rows differ	65734d1aba7c	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	152	rows differ	a6bb056a53ed	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	17	rows differ	824a1dcbe15e	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	22	rows differ	a6a71a5c960c	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	27	rows differ	84a251957edf	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	32	rows differ	bc0e4629c492	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	37	rows differ	e31b76746509	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	42	rows differ	a7f43503d3c7	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	47	rows differ	1b6d451e8233	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	52	rows differ	e59c47d9c866	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	57	rows differ	29a314f5bd59	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	6	rows differ	c0552a729047	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	62	rows differ	bdbe9f310dc5	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	67	rows differ	0b346f995686	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	72	rows differ	c0bd778201d5	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	77	rows differ	645dea34e536	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	82	rows differ	b673c05d86e0	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	87	rows differ	255484fe69a8	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	92	rows differ	d971c88ee5f7	1
-DATE plus INTERVAL and date_trunc of DATE give DATE	types/interval/test_interval_addition.test	97	rows differ	d1bcaff7c4a4	1
 ENUM is an unknown type	types/enum/standalone_enum.test	18	the engine accepts what must fail	2872548a2e90	1
 ENUM is an unknown type	types/enum/standalone_enum.test	23	the engine accepts what must fail	30fe4c0bcb71	1
 ENUM is an unknown type	types/enum/standalone_enum.test	28	the engine accepts what must fail	f12646b176ca	1
@@ -292,12 +251,11 @@ FLOAT is computed as DOUBLE	types/decimal/cast_from_decimal.test	86	rows differ	
 FLOAT is computed as DOUBLE	types/decimal/cast_to_decimal.test	261	rows differ	687547dc6f5d	1
 FLOAT is computed as DOUBLE	types/decimal/test_empty_dec.test	17	same values, other class	f2ac4770fecd	1
 FLOAT is computed as DOUBLE	types/nested/map/map_from_entries/data_types.test	217	rows differ	c431152e03dd	1
-FLOAT is computed as DOUBLE	types/numeric/test_empty_numeric.test	17	same values, other class	0b3e8908d843	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	24	rows differ	b60ad811b12e	1
-GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	49	rows differ	e7a336387e74	1
+GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	49	rows differ	b7f334081e4d	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	75	the engine accepts what must fail	37ca0bdb89f0	1
 GEOMETRY is an unknown type	json/scalar/test_json_geometry_crs.test	22	rows differ	4c4c4746f16e	1
-GEOMETRY is an unknown type	json/scalar/test_json_geometry_crs.test	7	rows differ	ca1a91d29236	1
+GEOMETRY is an unknown type	json/scalar/test_json_geometry_crs.test	7	rows differ	b49d6070bc87	1
 GEOMETRY is an unknown type	sql_export/geometry_values.test	57	rows differ	ebf190c88c4d	2
 GEOMETRY is an unknown type	types/geo/geometry.test	120	the engine accepts what must fail	11b823140509	1
 GEOMETRY is an unknown type	types/geo/geometry.test	127	rows differ	feba650dcd5c	1
@@ -340,7 +298,7 @@ JSON functions and casts	json/scalar/json_nested_casts.test	163	rows differ	e1d5
 JSON functions and casts	json/scalar/json_nested_casts.test	169	rows differ	a81610925036	1
 JSON functions and casts	json/scalar/json_nested_casts.test	59	rows differ	51ddd969186a	1
 JSON functions and casts	json/scalar/json_nested_casts.test	71	rows differ	c9276c9a0ae8	1
-JSON functions and casts	json/scalar/json_nested_casts.test	93	rows differ	c4b0a3864f02	1
+JSON functions and casts	json/scalar/json_nested_casts.test	93	rows differ	0e439e54fc12	1
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	12	rows differ	78501c06ad4b	1
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	17	rows differ	f3fe668886c8	1
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	47	rows differ	1143e8f79d35	1
@@ -350,13 +308,6 @@ JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	65	the engine
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	7	the engine accepts what must fail	4520ec89a0a5	1
 JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b7e6b7d3	1
 JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52	rows differ	a26f40823ece	1
-JSON functions and casts	json/scalar/test_json_extract.test	101	rows differ	b8d006e4e854	1
-JSON functions and casts	json/scalar/test_json_extract.test	106	rows differ	94cd767e19e1	1
-JSON functions and casts	json/scalar/test_json_extract.test	111	rows differ	142ba6a33162	1
-JSON functions and casts	json/scalar/test_json_extract.test	299	rows differ	7285ca1538fa	1
-JSON functions and casts	json/scalar/test_json_extract.test	374	rows differ	4a6c3f50c131	1
-JSON functions and casts	json/scalar/test_json_extract.test	84	rows differ	30a685002320	1
-JSON functions and casts	json/scalar/test_json_path.test	8	rows differ	bcf81a9cf9ee	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
 JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
@@ -558,9 +509,6 @@ TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.test	29	rows differ	ce69d9b9a328	1
 TIMETZ, TIME_NS and TIME values are kept as text	upsert/upsert_conflict_key_type.test	301	rows differ	c94e625a1de6	1
 UBIGINT is read as a signed number	cast/double_float_cast.test	19	rows differ	fc23fe3897e0	1
-UBIGINT is read as a signed number	cast/test_string_binary_cast.test	148	rows differ	98cec0f51139	1
-UBIGINT is read as a signed number	cast/test_string_binary_cast.test	148	rows differ	d8248181e060	1
-UBIGINT is read as a signed number	cast/test_string_cast.test	96	rows differ	4051fbac25f8	1
 UBIGINT is read as a signed number	function/numeric/test_round_integers.test	73	the engine accepts what must fail	5c278d40393a	1
 UBIGINT is read as a signed number	overflow/integer_overflow.test	159	the engine accepts what must fail	29f9c2f7e508	1
 UBIGINT is read as a signed number	overflow/integer_overflow.test	18	the engine accepts what must fail	a364758c5ae9	1
@@ -584,7 +532,6 @@ UBIGINT is read as a signed number	types/decimal/test_decimal.test	65	the engine
 UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	362	the engine accepts what must fail	1c63add4b704	1
 UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	424	rows differ	949fa95af574	1
 UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
-UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	57	rows differ	5ef40b362a93	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	7	rows differ	c7109ef7455c	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	186	the engine accepts what must fail	65f8ad453849	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	190	the engine accepts what must fail	91824af6bf14	1
@@ -594,13 +541,7 @@ UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	202	rows 
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	209	rows differ	20dc4508ac6e	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	216	rows differ	0bfee220ecf2	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	223	rows differ	ce03f3f54e39	1
-UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	142	the engine accepts what must fail	3c2d67aae320	1
-UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	539b0c01d709	1
-UBIGINT is read as a signed number	types/uhugeint/test_uhugeint_conversion.test	29	the engine accepts what must fail	85dd07b474a9	1
-UBIGINT is read as a signed number	types/uhugeint/test_uhugeint_conversion.test	40	the engine accepts what must fail	ab12bdc5b4c1	1
-UBIGINT is read as a signed number	types/uhugeint/test_uhugeint_conversion.test	58	the engine accepts what must fail	ab12bdc5b4c1	1
-UBIGINT is read as a signed number	types/uhugeint/uhugeint_try_cast.test	15	the engine accepts what must fail	b8f58d011233	1
-UBIGINT is read as a signed number	types/uhugeint/uhugeint_try_cast.test	30	rows differ	6eb6cdc2d72a	1
+UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
 UBIGINT is read as a signed number	types/unsigned/test_unsigned_arithmetic.test	62	the engine accepts what must fail	b24d07302daf	1
 UBIGINT is read as a signed number	types/unsigned/test_unsigned_arithmetic.test	67	the engine accepts what must fail	22b49a285922	1
 UUID is kept as text	cast/cast_error_logical_types.test	5	the engine accepts what must fail	53940f7b0bbe	1
@@ -614,13 +555,8 @@ UUID is kept as text	types/uuid/test_uuid_cast.test	47	rows differ	52b4dcbb972b	
 UUID is kept as text	types/uuid/test_uuid_cast.test	53	rows differ	d490300cab37	1
 UUID is kept as text	types/uuid/test_uuid_cast.test	59	rows differ	3dae981c1ed9	1
 UUID is kept as text	types/uuid/test_uuid_cast.test	6	same values, other class	dec0e763809e	1
-UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	10	rows differ	83e097d2f5b2	1
-UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	16	rows differ	6010429cd288	1
-UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	22	same values, other class	3ccd4a2d77a7	1
-UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	28	same values, other class	8d99033d2f5b	1
-UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	40	rows differ	484394168437	1
-UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	57	same values, other class	5e5a60cd374b	1
-UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	63	same values, other class	095b45605a14	1
+UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	16	rows differ	5068ee2ed98c	1
+UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	57	rows differ	1138a644d89a	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	73	the engine accepts what must fail	d2dd3bd99019	1
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	13	rows differ	df41a629c08b	1
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	18	rows differ	6f7b98880b8b	1
@@ -652,15 +588,15 @@ VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	76	same
 VARIANT is an unknown type	types/variant/json_cast.test	100	same values, other class	a674b3849b78	1
 VARIANT is an unknown type	types/variant/json_cast.test	105	same values, other class	da79ab47a02e	1
 VARIANT is an unknown type	types/variant/json_cast.test	142	rows differ	84f23720306c	1
-VARIANT is an unknown type	types/variant/json_cast.test	149	rows differ	331b6c9d11c0	1
+VARIANT is an unknown type	types/variant/json_cast.test	149	rows differ	85949e22896b	1
 VARIANT is an unknown type	types/variant/json_cast.test	19	rows differ	b159a3faac1d	1
 VARIANT is an unknown type	types/variant/json_cast.test	70	same values, other class	0f5b9c82ecbc	1
-VARIANT is an unknown type	types/variant/json_cast.test	80	rows differ	404fe5eb399b	1
+VARIANT is an unknown type	types/variant/json_cast.test	80	rows differ	761f29c9dd5a	1
 VARIANT is an unknown type	types/variant/json_cast.test	9	rows differ	99453f41feca	1
 VARIANT is an unknown type	types/variant/map_extract_variant_values.test	13	rows differ	4f9af6d048b1	1
 VARIANT is an unknown type	types/variant/try_cast_from_variant.test	9	rows differ	1c3ddc144848	1
-VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	18	rows differ	76b0845c9495	1
-VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	31	rows differ	6bdf24925724	1
+VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	18	rows differ	8c17327eee11	1
+VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	31	rows differ	9cd86e20e2e8	1
 VARIANT is an unknown type	types/variant/variant_cast_type_null.test	109	the engine accepts what must fail	a49d3d267c1f	1
 VARIANT is an unknown type	types/variant/variant_cast_type_null.test	138	same values, other class	72d60841b3f0	1
 VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	14	rows differ	d9fd4fe3bec4	1
@@ -676,63 +612,7 @@ VARIANT is an unknown type	types/variant/variant_to_map_cast.test	50	rows differ
 VARIANT is an unknown type	types/variant/variant_to_map_cast.test	67	the engine accepts what must fail	f8e6517324c4	1
 VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	9c7389fe4d49	1
 a cast of text to INTERVAL keeps the text	function/generic/hash_func.test	19	rows differ	6deb99494466	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_colon_time_overflow.test	7	the engine accepts what must fail	8e2c053b2738	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	204	rows differ	c15970f48225	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	210	rows differ	9b2e6be91121	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	216	rows differ	e55f2c6bcff9	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	222	rows differ	614986cc607c	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	228	the engine accepts what must fail	de8a1e708f35	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	361	rows differ	39f72a0aa9d5	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	366	rows differ	cf65239fbf79	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	371	rows differ	30e52917a12b	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	376	rows differ	0706f3d80fd5	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	381	rows differ	575a1fae2b89	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	386	rows differ	be3b06441a30	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	391	rows differ	d1182a7efecc	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	396	rows differ	4bec7e4f128b	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	401	rows differ	2323cf547111	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	406	rows differ	b06b2ba37694	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	411	rows differ	40c3a0a9917e	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	416	rows differ	7d7faad18eec	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	421	rows differ	c6d3c274bddf	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	426	rows differ	98cc8947c928	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	431	rows differ	5e0f4e8f9203	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	436	rows differ	e83170837c33	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	441	rows differ	54d6d7ab98f4	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	446	rows differ	e2ecdf8e463c	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	451	rows differ	55048d4aa071	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	456	rows differ	b89694772821	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	461	rows differ	307f7b0f15b2	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	466	rows differ	6bc2fe9c1b34	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	471	rows differ	3ce3e9102463	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	476	rows differ	dce33a5e5f81	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	481	rows differ	f8351b10bcd4	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_constants.test	486	rows differ	69bf9b4d911f	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_ten_digit_hours.test	20	the engine accepts what must fail	df8caf0c8ed1	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_ten_digit_hours.test	25	the engine accepts what must fail	fae4994b2153	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_ten_digit_hours.test	40	the engine accepts what must fail	3fe4ce86ae14	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	10	the engine accepts what must fail	4840e2dfc2fc	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	102	rows differ	63c475fbdb5f	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	110	the engine accepts what must fail	486393770045	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	15	rows differ	e0e6e739fb54	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	20	the engine accepts what must fail	756b4b5d2295	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	25	the engine accepts what must fail	ee8998b4ad0c	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	30	the engine accepts what must fail	8f2e73d5a5bc	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	40	rows differ	e260357f510b	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	45	rows differ	8c1d992aca42	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	5	the engine accepts what must fail	6e33dca1de32	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	50	rows differ	27e1e8980b99	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	55	rows differ	5d6c94f8177c	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	60	rows differ	c511ec73a634	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	70	rows differ	7bb49c91405f	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	85	rows differ	8f64f561d131	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	93	rows differ	e20946dbc44a	1
-a cast of text to INTERVAL keeps the text	types/interval/test_interval.test	118	rows differ	712e9cb2a92e	1
-a cast of text to INTERVAL keeps the text	types/interval/test_interval.test	124	rows differ	605126b072a8	1
-a cast of text to INTERVAL keeps the text	types/interval/test_interval.test	130	rows differ	b14140e70978	1
-a cast of text to INTERVAL keeps the text	types/interval/test_interval.test	136	the engine accepts what must fail	2e56a5067b1c	1
-a cast of text to INTERVAL keeps the text	types/interval/test_interval.test	141	the engine accepts what must fail	3e717e074a4b	1
-a cast of text to INTERVAL keeps the text	types/interval/test_interval.test	88	the engine accepts what must fail	93557a62cdfc	1
+a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	50	rows differ	07186394d23b	1
 a cast to a narrow DECIMAL is not checked	cast/cast_error_location.test	24	the engine accepts what must fail	94b214a9e342	1
 a cast to a narrow DECIMAL is not checked	cast/cast_error_location.test	30	the engine accepts what must fail	ac61982a0b9e	1
 a cast to a narrow DECIMAL is not checked	cast/decimal_cast.test	30	the engine accepts what must fail	ec3f9ee39817	1
@@ -950,7 +830,6 @@ a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast
 a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	201	the engine accepts what must fail	f3a8f97cde5b	1
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
-a keyword as a bare alias is accepted	parser/bare_column_alias.test	130	the engine accepts what must fail	37fbb8f335eb	1
 a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	176	rows differ	f3df54bb7689	1
 a list, struct or map cast to text prints as Scala does	copy/parquet/parquet_shredding_unsupported_types.test	41	rows differ	73ef0c87183b	1
 a list, struct or map cast to text prints as Scala does	json/test_json_empty_object.test	42	rows differ	5215efb7f192	1
@@ -1047,32 +926,6 @@ casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	36	th
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	41	rows differ	d14261d0e7f7	1
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	5	rows differ	35d9403969a4	1
 casts of text to wide and unsigned integers keep the text	cast/cast_error_location.test	77	the engine accepts what must fail	3f7030132ffe	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	106	rows differ	ab737edbab61	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	106	rows differ	b528da3a1e7c	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	124	rows differ	5aca930df062	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	124	rows differ	915a98271a4c	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	129	rows differ	6d0a5b1d9d65	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	129	rows differ	a0a5c567498c	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_cast.test	129	the engine accepts what must fail	01bfd74b3fab	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_cast.test	133	the engine accepts what must fail	af908e299c69	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_cast.test	137	the engine accepts what must fail	78a51fa8b536	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_cast.test	141	the engine accepts what must fail	6d1c911d3490	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_cast.test	167	rows differ	c5162517af80	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_cast.test	172	rows differ	fc31f7bf32d0	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_cast.test	177	rows differ	4bf0863dc709	1
-casts of text to wide and unsigned integers keep the text	cast/test_string_cast.test	182	rows differ	6cca8d5c5cef	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	35	the engine accepts what must fail	5186beaab713	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	53	the engine accepts what must fail	5186beaab713	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	64	rows differ	960b376a63a8	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	78	the engine accepts what must fail	1b7e779d4761	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_conversion.test	82	rows differ	ffd29b7cf0c6	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_exponent.test	10	rows differ	4da241740ed6	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_exponent.test	26	the engine accepts what must fail	d3e36cc62a66	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_exponent.test	31	the engine accepts what must fail	416ec2476230	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_exponent.test	36	rows differ	5906f996efa3	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_exponent.test	41	the engine accepts what must fail	865034a551d9	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/test_uhugeint_exponent.test	5	rows differ	a6d56bb550af	1
-casts of text to wide and unsigned integers keep the text	types/uhugeint/uhugeint_try_cast.test	5	the engine accepts what must fail	3ce9fc1e903d	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_strptime.test	139	rows differ	d3608355bd32	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_try_strptime.test	139	rows differ	7ecdd5ddef63	1
@@ -1089,11 +942,6 @@ casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestam
 casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	48	the engine accepts what must fail	7c45fe9715d5	1
 casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	6	the engine accepts what must fail	37908effb56c	1
 casts to narrow and unsigned integers are not checked	cast/double_float_cast.test	5	the engine accepts what must fail	0544a0cff88a	1
-casts to narrow and unsigned integers are not checked	cast/string_to_integer_decimal_cast.test	105	rows differ	2022b458a3d1	1
-casts to narrow and unsigned integers are not checked	cast/string_to_integer_decimal_cast.test	13	rows differ	8a8cbbcd6ece	1
-casts to narrow and unsigned integers are not checked	cast/string_to_integer_decimal_cast.test	18	rows differ	14a5386a6b46	1
-casts to narrow and unsigned integers are not checked	cast/string_to_integer_decimal_cast.test	23	rows differ	ad9c65eeaabf	1
-casts to narrow and unsigned integers are not checked	cast/string_to_integer_decimal_cast.test	8	rows differ	f6fd4d288f4f	1
 casts to narrow and unsigned integers are not checked	cast/string_to_integer_exponent_cast.test	259	the engine accepts what must fail	343c13258243	1
 casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	113	the engine accepts what must fail	977309c3596f	1
 casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	119	rows differ	ec11aafb6e7c	1
@@ -1123,49 +971,20 @@ casts to narrow and unsigned integers are not checked	optimizer/expression/test_
 casts to narrow and unsigned integers are not checked	optimizer/pushdown_extract_reapplied.test	64	the engine accepts what must fail	2b2829061874	1
 casts to narrow and unsigned integers are not checked	optimizer/secure_view_pushdown.test	154	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	overflow/test_numeric_overflow.test	11	the engine accepts what must fail	f1fe84437966	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	100	rows differ	5529e7b5f762	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	105	the engine accepts what must fail	701db8852a63	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	110	the engine accepts what must fail	498aae2ca665	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	115	same values, other class	9649befcfa0e	1
 casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	161	rows differ	19179d7b6773	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	71	rows differ	3243b12eeef2	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	78	rows differ	6d2f4eba73a8	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	84	the engine accepts what must fail	c7338e2fdbb0	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	89	rows differ	b61f4f06b9eb	1
-casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	95	rows differ	25ea138c982d	1
 casts to narrow and unsigned integers are not checked	types/list/mix_numeric_types.test	20	rows differ	731cbb97fdb5	1
 casts to narrow and unsigned integers are not checked	types/list/mix_numeric_types.test	25	rows differ	5b4e6cbfb989	1
 casts to narrow and unsigned integers are not checked	types/list/mix_numeric_types.test	51	rows differ	041872d9d787	1
 casts to narrow and unsigned integers are not checked	types/map/map_cast.test	16	rows differ	5cdd2d903cf7	1
 casts to narrow and unsigned integers are not checked	types/map/map_cast.test	21	rows differ	a929fc75d9b4	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	10	rows differ	863addf61459	1
 casts to narrow and unsigned integers are not checked	types/numeric/float_precision.test	47	the engine accepts what must fail	7ab3a9df6dd0	1
 casts to narrow and unsigned integers are not checked	types/numeric/float_precision.test	52	the engine accepts what must fail	f387759a74a7	1
 casts to narrow and unsigned integers are not checked	types/numeric/hugeint_try_cast.test	154	rows differ	6e4db71a3ddd	1
 casts to narrow and unsigned integers are not checked	types/struct/struct_cast.test	102	rows differ	2fc5336f3153	1
 casts to narrow and unsigned integers are not checked	types/struct/struct_cast.test	81	rows differ	2d34f524d2af	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_arithmetic.test	140	same values, other class	a0f4d26a6c10	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	12	rows differ	fedbe142cd54	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	17	same values, other class	f94b14c2cd55	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	170	the engine accepts what must fail	763c489f73ac	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	175	the engine accepts what must fail	ff9df29f21ee	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	23	same values, other class	52e5d0cb5b23	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	47	same values, other class	e90bc8d87ea2	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	6	same values, other class	52fb4868f355	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	90	same values, other class	db4ef673b890	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_conversion.test	96	the engine accepts what must fail	2c9e5a12213b	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_exponent.test	15	same values, other class	6eca9bf090e2	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_exponent.test	20	same values, other class	88d46d2e65e2	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_functions.test	34	same values, other class	a599aef8bbe3	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_functions.test	39	same values, other class	edb05b01a30a	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_functions.test	6	same values, other class	3828b78eb67a	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	10	the engine accepts what must fail	1735b0e5fd39	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	20	rows differ	16d82985981b	1
-casts to narrow and unsigned integers are not checked	types/uhugeint/uhugeint_try_cast.test	25	rows differ	43b54589eff6	1
 collations are ignored	collate/collate_struct_minmax.test	26	rows differ	95e9c699cfac	1
 collations are ignored	collate/collate_struct_minmax.test	31	rows differ	a5a8ee88caac	1
 collations are ignored	collate/collate_struct_minmax.test	36	rows differ	5d9c123d8961	1
-collations are ignored	collate/test_collate_null_constant.test	138	rows differ	70b4bddd6882	1
 column types of nested elements	binder/test_implicit_struct_pack.test	72	same values, other class	0a093c7ff91d	1
 column types of nested elements	function/array/array_list_functions.test	81	same values, other class	2e42cb8914ea	1
 column types of nested elements	function/list/lambdas/arrow/expression_iterator_cases_deprecated.test	65	same values, other class	68f06a5d3d31	1
@@ -1299,13 +1118,13 @@ dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	f922e70f3fd7	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	fa0ad6d0ccf4	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	79	the engine accepts what must fail	39aa62d82818	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	126	rows differ	c013c43297b8	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	140	rows differ	365ea74b505a	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	154	rows differ	ea48814206ee	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	209	the engine accepts what must fail	ea08cda552d7	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	70	rows differ	0c44755614cf	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	84	rows differ	b6c81669691a	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	98	rows differ	9805e2e9c8d0	1
+dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	126	rows differ	e977233c4e2f	1
+dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	140	rows differ	719b78a65f67	1
+dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	154	rows differ	71a9a4f6d47d	1
+dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	209	the engine accepts what must fail	d8b82e3066fa	1
+dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	70	rows differ	cd24b43ac810	1
+dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	84	rows differ	08093d1ba411	1
+dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	98	rows differ	168c511d3d7c	1
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
@@ -1516,17 +1335,6 @@ integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.tes
 integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	56	the engine accepts what must fail	720cc4daad64	1
 integer arithmetic does not overflow	types/unsigned/test_unsigned_conversion.test	149	the engine accepts what must fail	d8fa1a13a972	1
 intervals: equal intervals compare by parts	optimizer/constant_function_zonemap_pruning.test	143	rows differ	0051ce9e516a	1
-intervals: equal intervals compare by parts	types/interval/test_interval_comparison.test	11	rows differ	7c9020f7de39	1
-intervals: equal intervals compare by parts	types/interval/test_interval_comparison.test	31	rows differ	746e3a1515b9	1
-intervals: equal intervals compare by parts	types/interval/test_interval_comparison.test	6	rows differ	57b95f1e68d1	1
-intervals: equal intervals compare by parts	types/interval/test_interval_no_normalize_dedup.test	14	rows differ	3c4003b7e663	1
-intervals: equal intervals compare by parts	types/interval/test_interval_no_normalize_dedup.test	19	rows differ	84857526e067	1
-intervals: equal intervals compare by parts	types/interval/test_interval_no_normalize_dedup.test	25	rows differ	2010a02116f7	1
-intervals: equal intervals compare by parts	types/interval/test_interval_no_normalize_dedup.test	30	rows differ	0befddf10872	1
-intervals: equal intervals compare by parts	types/interval/test_interval_no_normalize_dedup.test	36	rows differ	511306edb16d	1
-intervals: equal intervals compare by parts	types/interval/test_interval_no_normalize_dedup.test	42	rows differ	b12b0c175614	1
-intervals: equal intervals compare by parts	types/interval/test_interval_no_normalize_dedup.test	48	rows differ	0073e44bdc1d	1
-intervals: equal intervals compare by parts	types/interval/test_interval_no_normalize_dedup.test	66	rows differ	5f055de4d407	1
 intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	19	rows differ	723988da9ec1	1
 intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	28	rows differ	219eeb65a5b8	1
 intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	36	rows differ	9d4c649cf106	1
@@ -1553,16 +1361,16 @@ intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	29	row
 intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	14	the engine accepts what must fail	7aa6785eca36	1
 intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	19	the engine accepts what must fail	013e5e30faa4	1
 intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	36	the engine accepts what must fail	2e2298eb96d6	1
-intervals: months, days and fractions	types/interval/interval_constants.test	252	rows differ	12e357da5955	1
-intervals: months, days and fractions	types/interval/interval_constants.test	257	rows differ	b36cc63e0afe	1
-intervals: months, days and fractions	types/interval/interval_constants.test	262	rows differ	4b663e806a99	1
-intervals: months, days and fractions	types/interval/interval_constants.test	267	rows differ	76e7a7227b10	1
-intervals: months, days and fractions	types/interval/interval_constants.test	277	rows differ	6f56950f73ef	1
-intervals: months, days and fractions	types/interval/interval_constants.test	312	rows differ	880256b5c9b7	1
-intervals: months, days and fractions	types/interval/interval_constants.test	317	rows differ	c39b7c6ba59c	1
-intervals: months, days and fractions	types/interval/interval_constants.test	322	rows differ	ad8c5c65faad	1
-intervals: months, days and fractions	types/interval/interval_constants.test	327	rows differ	071544b97386	1
-intervals: months, days and fractions	types/interval/interval_constants.test	337	rows differ	e0cdee97b787	1
+intervals: months, days and fractions	types/interval/interval_constants.test	252	rows differ	b4782bd6b345	1
+intervals: months, days and fractions	types/interval/interval_constants.test	257	rows differ	44ab905132bf	1
+intervals: months, days and fractions	types/interval/interval_constants.test	262	rows differ	2c3e2dfca2a6	1
+intervals: months, days and fractions	types/interval/interval_constants.test	267	rows differ	a6dc3ffb8b00	1
+intervals: months, days and fractions	types/interval/interval_constants.test	277	rows differ	eb7b664756c8	1
+intervals: months, days and fractions	types/interval/interval_constants.test	312	rows differ	2bb7d4e3ef00	1
+intervals: months, days and fractions	types/interval/interval_constants.test	317	rows differ	4d59d7e79dc3	1
+intervals: months, days and fractions	types/interval/interval_constants.test	322	rows differ	a36d60316ec4	1
+intervals: months, days and fractions	types/interval/interval_constants.test	327	rows differ	8ff3c4bc0ccd	1
+intervals: months, days and fractions	types/interval/interval_constants.test	337	rows differ	cd4e08e15b29	1
 intervals: months, days and fractions	window/test_window_interval.test	17	rows differ	77f86d7cbc2b	1
 intervals: months, days and fractions	window/test_window_interval.test	25	rows differ	d15dc8dede33	1
 intervals: months, days and fractions	window/test_window_interval.test	9	rows differ	3c2e9cd8d3cb	1
@@ -1583,18 +1391,10 @@ lists: printing, contains, position, concat and order	types/nested/map/map_from_
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	297	rows differ	551d7cd732df	1
 lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	13	rows differ	6a0cb1798b38	1
 lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	40	the engine accepts what must fail	3ad25096d063	1
-min and max ignore or misplace NaN; comparisons of negated NaN	optimizer/rewrite_nan_null.test	36	rows differ	b5fc7c77c4d3	3
-min and max ignore or misplace NaN; comparisons of negated NaN	optimizer/rewrite_nan_null.test	56	rows differ	6560c25dd7ea	3
-min and max ignore or misplace NaN; comparisons of negated NaN	optimizer/rewrite_nan_null.test	72	rows differ	4ff2ee25ddb8	3
 min and max ignore or misplace NaN; comparisons of negated NaN	types/float/nan_aggregate.test	48	rows differ	db6c36c65ad8	1
-min, max and ORDER BY compare structs and lists as text	alter/alter_type/test_alter_type.test	62	rows differ	cd9e246c0bbd	1
-min, max and ORDER BY compare structs and lists as text	function/list/aggregates/minmax_nested.test	135	rows differ	600f96cb0bbc	1
-min, max and ORDER BY compare structs and lists as text	function/list/aggregates/minmax_nested.test	27	rows differ	2a7f65aa154c	1
-min, max and ORDER BY compare structs and lists as text	function/list/aggregates/minmax_nested.test	81	rows differ	91a6ca63d343	1
-min, max and ORDER BY compare structs and lists as text	topn/test_top_n_structs.test	19	rows differ	1f5873b2a453	2
-min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	10	rows differ	59173f94c8eb	8
+min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	10	rows differ	59173f94c8eb	1
 min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	rows differ	091db2201fad	1
-min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	rows differ	147644900002	1
+min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	same values, other class	0b50561f9658	1
 other	cast/double_to_varchar_shortest.test	39	rows differ	9d430041f5b5	1
 other	cast/double_to_varchar_shortest.test	70	rows differ	ca56eba3ef4a	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
@@ -1627,7 +1427,7 @@ strftime and strptime specifiers	function/timestamp/test_try_strptime.test	236	t
 strftime and strptime specifiers	function/timestamp/test_try_strptime.test	322	rows differ	ce69b14dbcb8	1
 strftime and strptime specifiers	function/timestamp/test_try_strptime.test	337	rows differ	211414196654	1
 strftime and strptime specifiers	function/timestamp/test_try_strptime.test	352	rows differ	6903d67e866e	1
-string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	9c8d847507d4	1
+string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	bb767443e963	1
 structs and maps: printing, order and access	cast/struct_from_string_duplicate_keys.test	27	rows differ	8513a88e2132	1
 structs and maps: printing, order and access	function/struct/struct_extract_null_struct.test	26	the engine accepts what must fail	92f12340087c	1
 structs and maps: printing, order and access	projection/select_struct_star.test	15	rows differ	b56084513fb3	1
@@ -1727,10 +1527,10 @@ typeof prints other names	sql_export/call_values.test	102	rows differ	f34fe36b7f
 typeof prints other names	sql_export/call_values.test	125	rows differ	1e3c7e3b35b6	2
 typeof prints other names	sql_export/call_values.test	148	rows differ	cbca4160b0d6	2
 typeof prints other names	sql_export/call_values.test	171	rows differ	6573f74a5144	2
-typeof prints other names	sql_export/constant_values.test	5	rows differ	f552bef636e1	1
+typeof prints other names	sql_export/constant_values.test	5	rows differ	b78a07d5ecfc	1
 typeof prints other names	sql_export/function_result_types.test	21	rows differ	420ae7363fec	1
 typeof prints other names	sql_export/icu_datepart_roundtrip.test	65	rows differ	7d79c48c6284	1
-typeof prints other names	sql_export/json_ordering.test	13	rows differ	3606b390e153	1
+typeof prints other names	sql_export/json_ordering.test	13	rows differ	2255f3cc4b01	1
 typeof prints other names	sql_export/statement_verification.test	103	rows differ	f8b058fffe56	1
 typeof prints other names	types/decimal/decimal_aggregates.test	5	rows differ	1858995ef85c	1
 typeof prints other names	types/decimal/decimal_arithmetic.test	128	rows differ	4ee2061afa5d	1
@@ -1790,7 +1590,6 @@ typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	37	ro
 typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	10	rows differ	8a9071b2b029	1
 typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	20	rows differ	39aeea56ecea	1
 typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	40	rows differ	776cf9eff408	1
-typeof prints other names	types/timestamp/timestamp_ns_interval_add.test	12	rows differ	f933000cb9c2	1
 typeof prints other names	types/timestamp/timestamptz_ns_timestamptz_comparison.test	49	rows differ	50d35acf8f5c	1
 typeof prints other names	types/type_constructors.test	38	rows differ	710fae238185	1
 typeof prints other names	types/type_constructors.test	73	rows differ	65cf0044855e	1
@@ -1803,10 +1602,5 @@ types of columns	types/hugeint/test_hugeint_conversion.test	204	same values, oth
 types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, other class	de3b15e04e03	1
 window functions	window/test_empty_frames.test	131	rows differ	ffab31407c91	1
 window functions	window/test_empty_frames.test	99	rows differ	e2ebd281ad6b	1
-window functions	window/test_ignore_nulls.test	304	rows differ	7defb1f6deb9	1
-window functions	window/test_no_default_window_spec.test	87	rows differ	1de2be02fc04	1
-window functions	window/test_streaming_nthvalue.test	51	rows differ	5cbbff805da0	1
-window functions	window/test_streaming_window.test	460	rows differ	d789b749c4b5	1
-window functions	window/test_streaming_window.test	471	rows differ	e56808593c25	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_aggregate_types_scalar.test	114	same values, other class	988311b3e585	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg.test	127	same values, other class	8f685cb200cb	1
