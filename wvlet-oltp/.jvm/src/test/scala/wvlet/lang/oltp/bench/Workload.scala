@@ -39,12 +39,12 @@ object Workload:
       }
 
 /**
-  * YCSB workload A: 50% reads and 50% updates of one record, keys drawn from a scrambled zipfian
-  * distribution (theta 0.99), as the YCSB core workload does
+  * A YCSB core workload: reads (a `readFraction` of transactions) and updates of one record, keys
+  * drawn from a scrambled zipfian distribution (theta 0.99). Workload A reads half the time, B 95%.
   */
-class YcsbA(records: Int, valueBytes: Int = 1000) extends Workload:
-  override def name: String = "ycsb-a"
-  private val zipf          = ZipfianGenerator(records)
+class Ycsb(val name: String, readFraction: Double, records: Int, valueBytes: Int = 1000)
+    extends Workload:
+  private val zipf = ZipfianGenerator(records)
 
   private def key(i: Long): Bytes = Bytes("user") ++ Bytes.ofLong(i)
 
@@ -59,13 +59,19 @@ class YcsbA(records: Int, valueBytes: Int = 1000) extends Workload:
 
   override def runOne(target: KvTarget, client: Int, rnd: ThreadLocalRandom): String =
     val k = key(zipf.nextScrambled(rnd))
-    if rnd.nextBoolean() then
+    if rnd.nextDouble() < readFraction then
       target.transact(_.get(k))
       "read"
     else
       val v = value(rnd)
       target.transact(_.put(k, v))
       "update"
+
+end Ycsb
+
+object Ycsb:
+  def a(records: Int): Ycsb = Ycsb("ycsb-a", 0.5, records)
+  def b(records: Int): Ycsb = Ycsb("ycsb-b", 0.95, records)
 
 /**
   * The zipfian generator of YCSB (Gray et al., "Quickly generating billion-record synthetic

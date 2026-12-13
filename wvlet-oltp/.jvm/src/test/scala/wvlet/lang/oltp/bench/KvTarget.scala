@@ -178,16 +178,28 @@ end OltpTarget
 
 /**
   * Postgres holding the same keys and values in one table `kv(k bytea primary key, v bytea)`, at
-  * REPEATABLE READ (snapshot isolation), with one connection per client thread
+  * REPEATABLE READ (snapshot isolation, for SI) or SERIALIZABLE (for SSI), with one connection per
+  * client thread
   */
-class PostgresTarget(url: String, user: String, password: String) extends KvTarget:
+class PostgresTarget(
+    url: String,
+    user: String,
+    password: String,
+    isolation: Isolation = Isolation.SI
+) extends KvTarget:
   override def name: String = "postgres"
 
   private val all   = mutable.ArrayBuffer.empty[Connection]
   private val local = ThreadLocal.withInitial[Connection] { () =>
     val c = DriverManager.getConnection(url, user, password)
     c.setAutoCommit(false)
-    c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ)
+    c.setTransactionIsolation(
+      isolation match
+        case Isolation.SI =>
+          Connection.TRANSACTION_REPEATABLE_READ
+        case Isolation.SSI =>
+          Connection.TRANSACTION_SERIALIZABLE
+    )
     all.synchronized(all += c)
     c
   }

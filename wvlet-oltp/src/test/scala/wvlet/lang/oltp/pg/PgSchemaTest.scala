@@ -1,5 +1,6 @@
 package wvlet.lang.oltp.pg
 
+import wvlet.lang.oltp.Isolation
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -84,6 +85,8 @@ class PgSchemaTest extends UniTest:
         fail(s"Unexpected auth ${other}")
     intercept[IllegalArgumentException](PgServerMain.config(o, _ => None))
     intercept[IllegalArgumentException](PgServerMain.parse(Seq("--nope=1")))
+    o.isolation shouldBe Isolation.SI
+    PgServerMain.parse(Seq("--iso=ssi")).isolation shouldBe Isolation.SSI
   }
 
 end PgSchemaTest
