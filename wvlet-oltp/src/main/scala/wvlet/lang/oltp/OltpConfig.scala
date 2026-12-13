@@ -29,6 +29,8 @@ package wvlet.lang.oltp
   * @param resolverWindow
   *   the number of recent versions the resolvers keep writes for; a transaction reading at an older
   *   version is rejected
+  * @param tailRecords
+  *   the number of recent committed records kept in memory for client replicas following the tail
   */
 case class OltpConfig(
     memtableBytes: Long = 64L << 20,
@@ -36,7 +38,8 @@ case class OltpConfig(
     maxGroupSize: Int = 1024,
     isolation: Isolation = Isolation.SSI,
     resolvers: Int = 1,
-    resolverWindow: Long = 1000000L
+    resolverWindow: Long = 1000000L,
+    tailRecords: Int = 100000
 ):
   def withIsolation(iso: Isolation): OltpConfig = copy(isolation = iso)
   def withResolvers(n: Int): OltpConfig         = copy(resolvers = n)
@@ -44,3 +47,4 @@ case class OltpConfig(
   def withMemtableBytes(n: Long): OltpConfig    = copy(memtableBytes = n)
   def withMaxRuns(n: Int): OltpConfig           = copy(maxRuns = n)
   def withMaxGroupSize(n: Int): OltpConfig      = copy(maxGroupSize = n)
+  def withTailRecords(n: Int): OltpConfig       = copy(tailRecords = n)

@@ -25,8 +25,9 @@ import java.util.concurrent.TimeUnit
   * Transactions begun on it read locally and commit through the store's sequencer; a commit returns
   * once the replica has applied it, so the client reads its own writes.
   *
-  * In this single-process prototype the replica receives committed groups in memory; following a
-  * replicated log and fetching sorted files lazily come with M4 and M5.
+  * It receives committed groups in memory and copies the whole snapshot, which suits a benchmark in
+  * one process. A replica in another process is a [[ReplicaClient]]: it starts from a published
+  * checkpoint, fetches blocks lazily, and follows the tail over HTTP.
   */
 class Replica private[oltp] (store: OltpStore)
     extends TransactionSource
