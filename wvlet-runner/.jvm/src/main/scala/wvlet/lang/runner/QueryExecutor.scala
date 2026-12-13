@@ -426,14 +426,21 @@ class QueryExecutor(
         case e: SQLException =>
           throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
 
-  override protected def executeTransaction(
-      block: TransactionBlock
-  )(body: () => Boolean)(using context: Context): Unit =
-    activeEngineSession match
-      case Some(session) =>
-        session.transaction(block.rollback)(body())
-      case None =>
-        super.executeTransaction(block)(body)
+  override protected def executeTransaction(block: TransactionBlock)(body: () => Boolean)(using
+      context: Context
+  ): Unit =
+    val saved = inTransactionBlock
+    inTransactionBlock = true
+    try
+      activeEngineSession match
+        case Some(session) =>
+          session.transaction(block.rollback)(body())
+        case None =>
+          super.executeTransaction(block)(body)
+    finally inTransactionBlock = saved
+
+  // True while a `transaction { … }` block runs its statements
+  private var inTransactionBlock = false
 
   override protected def executeFlow(flow: FlowDef)(using context: Context): QueryResult =
     scala
@@ -519,6 +526,15 @@ class QueryExecutor(
       store: KeyedTableStore,
       table: KeyedTable
   )(using context: Context): QueryResult =
+    // A block would re-run on an L-Store conflict or roll back, but this write commits on its own
+    if inTransactionBlock then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"Writing ${connector}.${table.name}, a table of an OLTP connector, inside a " +
+            "transaction block is not supported yet: run the statement outside the block",
+          context.sourceLocationAt(save.span)
+        )
     val txn   = store.begin()
     val saved = keyedWriteTxns
     keyedWriteTxns = saved + (connector -> txn)

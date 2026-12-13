@@ -158,6 +158,12 @@ class OltpWriteQueryTest extends UniTest:
     run("from app.kv where k >= 40 and k < 50 select k, v") shouldBe Seq("41\tforty")
     run("append to app.kv on k { from [[42, 'other']] as t(k, v) }")
     error("from app.kv where k = 41 update k = 42").getMessage shouldContain "Duplicate key (42)"
+    // Rows shifting keys among themselves don't collide, whatever order they're written in
+    run("from app.kv where k >= 41 and k < 50 update k = k + 1")
+    run("from app.kv where k >= 40 and k < 50 select k, v order by k") shouldBe
+      Seq("42\tforty", "43\tother")
+    error("from app.kv where k >= 42 and k < 50 update k = 1").getMessage shouldContain
+      "Duplicate key (1)"
   }
 
   test("should delete rows by key and by any filter") {
@@ -181,6 +187,12 @@ class OltpWriteQueryTest extends UniTest:
       Seq("1\ta\t11", "1\tb\t3")
     error("append to app.stock on w_id { from [[1, 'a', 1]] as t(w_id, item, qty) }")
       .getMessage shouldContain "must name its primary key: w_id, item"
+  }
+
+  test("should reject OLTP writes inside a transaction block for now") {
+    val e = error("transaction {\n  append to app.kv on k { from [[80, 'x']] as t(k, v) }\n}")
+    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    run("from app.kv where k = 80 select v") shouldBe Nil
   }
 
   test("should reject a save that replaces an OLTP table") {

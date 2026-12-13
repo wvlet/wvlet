@@ -132,17 +132,24 @@ object KeyedWrites:
     }
     val keyIdx = table.key.map(indexOf(target, _))
     val first  = names.size - assigned.size
-    rows.foreach { r =>
+    // (old key, new row) of each row
+    val changes = rows.map { r =>
       val row = Array.tabulate[Any](target.size)(i => r(oldOf(i)))
       val old = keyIdx.map(row(_))
       setIdx.zipWithIndex.foreach((i, j) => row(i) = r(first + j))
-      val key = keyIdx.map(row(_))
-      if key != old then
-        if txn.get(table.name, key).isDefined then
-          throw duplicateKey(table, key)
-        txn.delete(table.name, old)
-      txn.put(table.name, row)
+      (old, row)
     }
+    // Rows moving to a new key leave their old keys first, so rows can shift keys among
+    // themselves (k = k + 1) in any order
+    val moved = changes.filter((old, row) => keyIdx.map(row(_)) != old)
+    moved.foreach((old, _) => txn.delete(table.name, old))
+    val taken = scala.collection.mutable.Set.empty[Seq[Any]]
+    moved.foreach { (_, row) =>
+      val key = keyIdx.map(row(_))
+      if !taken.add(key) || txn.get(table.name, key).isDefined then
+        throw duplicateKey(table, key)
+    }
+    changes.foreach((_, row) => txn.put(table.name, row))
     rows.size
 
   end update
@@ -154,7 +161,8 @@ object KeyedWrites:
       names: Seq[String],
       rows: Seq[IndexedSeq[Any]]
   ): Int =
-    val keyOf = table.key.map(k => columnsOf(table, names)(indexOf(table.columns.map(_._1), k)))
+    val oldOf = columnsOf(table, names)
+    val keyOf = table.key.map(k => oldOf(indexOf(table.columns.map(_._1), k)))
     rows.foreach(r => txn.delete(table.name, keyOf.map(r(_))))
     rows.size
 
