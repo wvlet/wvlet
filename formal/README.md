@@ -64,6 +64,13 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   buckets nobody has read keeps every bucket with one consumer. Not modeled: write-behind that
   lags the ack (the persist-before-release rule is assumed), several consumers of one bucket, hot
   bucket splits by producer task, leases, re-splits, and coordinator recovery.
+- The OLTP engine (the plan `plans/2026-12-12-oltp-engine.md`, code to come in `wvlet-oltp`):
+  commit-time conflict checks by a sequencer and key-range resolvers keep the history serializable
+  in commit order under SSI, and first-committer-wins under SI; splitting keys among resolvers and
+  keeping only a window of writes decide the same; a replica's versioned store read at a version
+  equals the log prefix up to it; index entries match the table at every version; and recovery
+  epochs over quorums of log nodes never lose an acknowledged prefix, while a sealed node fences
+  older writers.
 
 Lean cannot verify Scala directly: a proof covers the code only as far as the replayed
 fixtures agree with it.
@@ -93,6 +100,7 @@ lake exe log-catalog-traces # regenerate the L-Store catalog conformance fixture
 lake exe federation-pushdown-traces # regenerate the federated pushdown conformance fixture
 lake exe exchange-traces    # regenerate the exchange protocol conformance fixture
 lake exe incremental-traces # regenerate the incremental model (Z-set) conformance fixture
+lake exe oltp-traces        # regenerate the OLTP conformance fixture
 ```
 
 ## Layout
@@ -181,6 +189,11 @@ lake exe incremental-traces # regenerate the incremental model (Z-set) conforman
 | `WvletFormal/Incremental/Keyed.lean` | `keyedApply` (deletes by key, inserts by row; fails on a repeated or missing delete key, a repeated insert key, or an insert key the table keeps), `keyedChange` | `keyed_correct`: applying the keyed change of a key-unique result to its old rows gives the new rows; `keyed_stale`: rows that differ from the old result outside the key are kept as stored; `keyed_unique`: a keyed apply keeps a table unique by key. Gap: a full build's key uniqueness is not checked |
 | `WvletFormal/Incremental/Window.lean` | `windowChange` (the rows entering a time window inserted, the rows leaving it deleted), `bindZ` | `window_change`: the new window's rows are the old window's rows plus its change; `window_correct`: moving the window of a filter read as a source changes any join query by its delta over the window's change, with every other source unchanged; `window_terms`: that delta as the delta plan's terms. Gap: the binding of context functions to the build's time and the old-time literals are not modeled |
 | `WvletFormal/Incremental/Traces.lean`, `IncrementalTraces.lean` | — | exports the incremental model conformance fixture |
+| `WvletFormal/Oltp/Commit.lean` | `State`, `Writes`, `apply`; `stateAt` (the log prefix 1..v); `Txn` (isolation, read version, read set, writes computed from what it read); `checkSet` (reads under SSI, writes under SI); `conflict`, `accept` (with a window of kept versions), `submit`, `runHist`; `serialLog`; `restrict`, `resolversConflict` | `history_checked`: every committed transaction's check set is untouched between its read version and its own; `si_first_committer_wins`; `ssi_reads_unchanged`; `serial_of_covered` / `ssi_serializable`: when each check covers its reads (always under SSI, under SI when a transaction writes what it reads), the log equals running the committed transactions one at a time; `invariant_every_version`; `resolvers_decide_same`: any split of the keys among resolvers decides as one; `window_decides_same` |
+| `WvletFormal/Oltp/Replica.lean` | `Ver` (key, version, value), `buildFrom`, `replica` (versions 1..a applied), `readAt` (the last entry of a key at or below v), `gc` (drop entries shadowed at or below a horizon) | `replica_reads_prefix`: a read at v ≤ a equals `stateAt` v; `read_per_key`: a read depends only on its key's entries in order; `gc_keeps_reads`: GC under horizon h keeps every read at v ≥ h |
+| `WvletFormal/Oltp/Index.lean` | `Key` (`row pk`, `ix v pk`), `RowOp` (`upsert`, `delete`), `opWrites` (the row and its index entries in one write set), `rowTxn`, `IndexInv` | `rowTxn_covered`: a row transaction writes every row it reads; `index_consistent`: at every version an index entry exists exactly when its row has that value, under SI, SSI, or a mix; `index_sub_table` |
+| `WvletFormal/Oltp/Epoch.lean` | `Quorums` (intersecting), `majority n`; `Node` (promise, epoch, log, ghost accepted logs), `Sys` (writer logs and bases per epoch, ghost seal replies and acknowledgements); `step` over `start`, `sealNode`, `recover`, `append`, `deliver`, `ack`; `Inv` | `run_inv`: every run keeps `Inv`; `acked_in_later`: a prefix acknowledged in epoch e is a prefix of every later epoch's log; `sealed_rejects`: a node sealed by epoch x takes no log of an earlier epoch |
+| `WvletFormal/Oltp/Traces.lean`, `OltpTraces.lean` | — | exports the OLTP conformance fixture |
 
 ## Keeping the model and the code in sync
 
@@ -387,13 +400,22 @@ behavior as traces:
   window cases (a filter on a source, on one side of a join, over a join, and in a `union all`,
   each with the window shrinking, growing, and unmoved) run `ContextWindow.terms` on the engine at
   the new time over the sources' old versions.
+- `lake exe oltp-traces` writes `wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/oltp-traces.json`
+  (format: `plans/2026-12-12-oltp-engine.md`, "Conformance traces"): 157 commit cases (write
+  skew, lost update, blind writes, phantoms, a read version in the future or outside the window,
+  deletes, a key written twice, and every pair of six transaction shapes under SI and SSI,
+  concurrent and sequential) with each transaction's outcome and the state at every version; 108
+  index cases with the rows and index entries at every version; and 9 epoch runs over 3 nodes with
+  majority quorums, with each step's outcome, each recovery's log, and the final nodes and writer
+  logs. The `wvlet-oltp` conformance test (M1) replays the commit cases with 1, 2, and 3
+  resolvers and reads every version on a replica; the log tier (M4) replays the epoch runs.
 - The `Formal` workflow checks the proofs and fails when a committed fixture is stale.
 
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
 typing rule in `TyperRules`, the build
 ordering in `ModelOrder`, a folding rule in `SQLBlock.accepts`, a rule in `RewriteExpr`, a name-lookup rule, where `PushDownFilters` moves a conjunct over a join, how the engine binds NOT IN, how
 `FactorOr` factors an `or` (or a `sig` it compares conjuncts by), how the engine decorrelates
-EXISTS, IN, and scalar subqueries, how a federated statement is split, the exchange protocol, or the delta rules of incremental models, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
+EXISTS, IN, and scalar subqueries, how a federated statement is split, the exchange protocol, the delta rules of incremental models, or the OLTP engine's commit checks, replica reads, index maintenance, or recovery epochs, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
 conformance test passes.
 
 ## Known gaps of the typer model
@@ -574,3 +596,12 @@ The model proves today's behavior. These are left for follow-ups:
 - A conjunct that reads both inputs of an inner join stays above, and LEFT joins stay LEFT: the engine's `PushDownFilters` (its own model) handles both after the cut.
 - Local files staying on DuckDB in a DuckDB-only statement is not modeled; every file is on the engine.
 - Semi and anti joins are `exists`/`in` subqueries in the runner's plans: a conjunct next to one already filters its left input, and a conjunct holding a subquery stays where it is. Asof joins take no conjuncts.
+
+## Known gaps of the OLTP model
+
+- Each committed transaction takes its own version; a group commit is consecutive versions in one append, and a transaction with no writes takes a version too (the fixture has none: the engine may answer read-only transactions without the sequencer).
+- Resolvers record only committed writes. A FoundationDB-style resolver that records the writes of every transaction it accepted, even one another resolver rejected, only rejects more; that is not modeled.
+- The check and the log append are one step; a crash between them is the epoch model's, whose entries are opaque and not tied to commit versions.
+- A delivery replaces the node's log with a prefix of the writer's log; incremental appends and truncating a node's tail from an older epoch are the implementation's.
+- The LSM's merge of sorted runs is covered only by `read_per_key` (a merge must keep each key's entries in order); duplicate writes of a key in one version must keep their order too.
+- One non-unique index per table; unique indexes and their constraint checks are not modeled.
