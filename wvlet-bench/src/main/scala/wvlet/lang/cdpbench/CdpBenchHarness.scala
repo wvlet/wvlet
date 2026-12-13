@@ -361,10 +361,6 @@ object CdpStrategy:
   )
 
   /**
-    * Unification passes up to the run value `cap`, or `incrementalCap` after an incremental
-    * extraction
-    */
-  /**
     * `L1`'s backfill of the audiences a rule change rebuilds: keep the scoped evaluation aside,
     * evaluate the rebuilt audiences over every profile level by level, from the members of this
     * epoch of the audiences they reference, then merge both for `cdp_audiences_incremental`
@@ -377,6 +373,10 @@ object CdpStrategy:
     call("cdp_audiences_backfill_finish", "epoch")
   )
 
+  /**
+    * Unification passes up to the run value `cap`, or `incrementalCap` after an incremental
+    * extraction
+    */
   private def passes(cap: String, incrementalCap: Option[String] = None): CdpFlowCall = CdpFlowCall(
     "cdp_unify_pass",
     Seq("epoch", "pass"),
@@ -1254,10 +1254,15 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     )
     if rows.isEmpty then
       return CdpRuleEpoch(audienceRules, Nil, Nil, Nil)
+    // A replayed or retried epoch doesn't apply its changes again; prep refuses the replay
+    ruleEpochs.get(e.epoch) match
+      case Some(done) =>
+        return done
+      case None =>
     val applied = CdpRuleStream.applyChanges(audienceRules, rows)
     validateRules(applied.rules)
-    ruleEpochs(e.epoch) = applied
     if applied.changes.isEmpty then
+      ruleEpochs(e.epoch) = applied
       return applied
     val cutoff = run
       .clock
@@ -1303,6 +1308,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       )
     )
     lastCommitSec = math.max(e.cutoff.toDouble, lastCommitSec) + metrics.last.durationSec
+    ruleEpochs(e.epoch) = applied
     applied
 
   end applyRuleChanges

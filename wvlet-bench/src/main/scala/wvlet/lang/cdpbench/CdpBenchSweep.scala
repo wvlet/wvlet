@@ -435,7 +435,8 @@ object CdpBenchSweep:
           if e == 0 then
             step("init", 0)
           else
-            step("prep", e) + step("journey", e) + step("statistics", e) + step("stats", e)
+            step("rules", e) + step("prep", e) + step("journey", e) + step("statistics", e) +
+              step("stats", e)
         )
     )
     (apps ++ totals).toMap

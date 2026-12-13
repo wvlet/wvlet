@@ -65,7 +65,8 @@ object CdpRuleChurn:
   private val hour = 3600L
   private val day  = 86400L
 
-  val none: CdpRuleChurn   = CdpRuleChurn("none", 0, 0, 12 * hour, 30 * day, 0, 0)
+  // A cap, so overriding only the add rate of `none` gives a stream
+  val none: CdpRuleChurn   = CdpRuleChurn("none", 0, 0, 12 * hour, 30 * day, 0, 300)
   val steady: CdpRuleChurn = CdpRuleChurn("steady", 2, 0.2, 12 * hour, 30 * day, 0.1, 100)
   val agent: CdpRuleChurn  = CdpRuleChurn("agent", 24, 0.6, 4 * hour, 7 * day, 1, 300)
 
