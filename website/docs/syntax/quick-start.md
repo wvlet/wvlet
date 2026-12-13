@@ -221,7 +221,7 @@ You can also define reusable data models and functions that accept parameters. W
 
 ## Next Steps
 
-- [Query Syntax](./index.md) lists all relational operators.
+- [Query Syntax](./query-syntax.md) lists all relational operators.
 - [Save Tables in a Database](../usage/databases.md) keeps results as versioned tables in a folder, with the `wvlet` CLI.
 - [Tables and Files](../engines/wvlet-engine-tables.md) shows how to query your own Parquet, CSV, JSON, and Iceberg files, save results, and keep tables across sessions.
 - [DuckDB](../engines/duckdb.md), [Trino](../engines/trino.md), and [Snowflake](../engines/snowflake.md) show how to run the same queries on a SQL engine.
