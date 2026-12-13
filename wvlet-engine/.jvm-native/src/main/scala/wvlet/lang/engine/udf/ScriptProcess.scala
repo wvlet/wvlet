@@ -192,29 +192,68 @@ private[udf] object ScriptProcess extends LogSupport:
           throw StatusCode
             .FILE_NOT_FOUND
             .newException(s"Script ${path} of function ${name} is not found")
-    val dirs = policy
-      .allowedDirs
-      .flatMap { d =>
-        try
-          Some(Paths.get(d).toAbsolutePath.toRealPath())
-        catch
-          case NonFatal(_) =>
-            None
+    val dir = allowedDirs(policy)
+      .find(d => real.startsWith(d) && real != d)
+      .getOrElse {
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException(
+            s"Script ${real} of function ${name} is not in a folder allowed with " +
+              s"--allow-udf-dir (${policy.allowedDirs.mkString(", ")})"
+          )
       }
-    if !dirs.exists(d => real.startsWith(d) && real != d) then
-      throw StatusCode
-        .PERMISSION_DENIED
-        .newException(
-          s"Script ${real} of function ${name} is not in a folder allowed with --allow-udf-dir " +
-            s"(${policy.allowedDirs.mkString(", ")})"
-        )
     if !Files.isRegularFile(real) || !Files.isExecutable(real) then
       throw StatusCode
         .PERMISSION_DENIED
         .newException(s"Script ${real} of function ${name} is not an executable file (chmod +x)")
+    if policy.readOnlyScripts then
+      // The script and each folder down to it: a writable folder lets a file be replaced
+      Iterator
+        .iterate(real)(_.getParent)
+        .takeWhile(p => p != null && p.startsWith(dir))
+        .find(Files.isWritable(_))
+        .foreach { w =>
+          throw StatusCode
+            .PERMISSION_DENIED
+            .newException(
+              s"Script ${real} of function ${name} is not run: ${w} is writable by this " +
+                "server's user, so a query could change it. Make it read-only for this user"
+            )
+        }
     Launch(name, real.toString, real)
 
   end resolve
+
+  // The real paths of the allowed folders that exist
+  private def allowedDirs(policy: UdfPolicy): Seq[Path] = policy
+    .allowedDirs
+    .flatMap { d =>
+      try
+        Some(Paths.get(d).toAbsolutePath.toRealPath())
+      catch
+        case NonFatal(_) =>
+          None
+    }
+
+  /** See [[ScriptFunctionsCompat.checkSaveTarget]] */
+  def checkSaveTarget(path: String, policy: UdfPolicy): Unit =
+    if policy.allowedDirs.nonEmpty then
+      val abs = Paths.get(path).toAbsolutePath.normalize()
+      // The nearest folder that exists, after symlinks, with the rest of the path below it
+      val existing = Iterator
+        .iterate(abs)(_.getParent)
+        .takeWhile(_ != null)
+        .find(p => Files.exists(p))
+      val real = existing
+        .map(e => e.toRealPath().resolve(e.relativize(abs)).normalize())
+        .getOrElse(abs)
+      if allowedDirs(policy).exists(d => real.startsWith(d)) then
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException(
+            s"Can't write ${path}: it is in a folder that script functions run from " +
+              "(--allow-udf-dir)"
+          )
 
   // Processes not stopped yet, stopped at exit too, as a host may exit without ending a statement
   private val running = java.util.concurrent.ConcurrentHashMap.newKeySet[ScriptProcess]()
@@ -226,7 +265,8 @@ private[udf] object ScriptProcess extends LogSupport:
   /** Variables every script sees; others only through `udf.env` */
   private val baseEnv = Map("PATH" -> "/usr/local/bin:/usr/bin:/bin", "LANG" -> "C.UTF-8")
 
-  def start(l: Launch, policy: UdfPolicy): ScriptProcess =
+  /** Start the script of `l`, for the query `label` names (such as a server's query id), if any */
+  def start(l: Launch, policy: UdfPolicy, label: Option[String] = None): ScriptProcess =
     val sha     = Encoding.sha256(Files.readAllBytes(l.path))
     val workDir = Files.createTempDirectory("wvlet-udf-")
     try
@@ -236,7 +276,8 @@ private[udf] object ScriptProcess extends LogSupport:
       env.clear()
       baseEnv.foreach((k, v) => env.put(k, v))
       policy.env.foreach(k => sys.env.get(k).foreach(v => env.put(k, v)))
-      info(s"Starting script function ${l.name}: ${l.key} (sha256 ${sha})")
+      val forQuery = label.map(q => s" for ${q}").getOrElse("")
+      info(s"Starting script function ${l.name}${forQuery}: ${l.key} (sha256 ${sha})")
       hook
       val p = ScriptProcess(l.key, l.name, pb.start(), workDir, policy)
       running.add(p)

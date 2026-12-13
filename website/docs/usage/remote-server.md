@@ -89,6 +89,14 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 - Query strings and user info of URLs are hidden in the query list, errors, and event logs.
 - This covers file paths in Wvlet queries and what the wvlet engine reads. A DuckDB or Trino connector opens what its own table functions and raw SQL name: restrict it in that engine.
 
+## Script functions
+
+A server runs no user-defined function by default. `--allow-udf-dir <dir>` lets queries run the [script functions](../syntax/user-defined-functions.md#script-functions) in a folder that the server's user can't write; `--udf-env` and `--udf-launcher` work as in the CLI. See [Script functions in wvlet server](../syntax/udf-security.md#script-functions-in-wvlet-server).
+
+```bash
+wvlet server --allow-udf-dir /opt/wvlet/udf
+```
+
 ## Access control
 
 `--access-policy <file>` checks every query against the grants in an access policy file: who may see and read which catalogs, schemas, and tables, and who may send raw SQL to a connection.

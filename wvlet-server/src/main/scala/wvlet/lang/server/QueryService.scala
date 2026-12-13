@@ -20,6 +20,7 @@ import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QueryStatus.QUEUED
 import wvlet.lang.api.v1.query.QuerySummary
 import wvlet.lang.engine.exec.MemoryPool
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
@@ -484,7 +485,10 @@ class QueryService(
     val runner      = sessions.runnerFor(request.sessionId, request.profile)
     val queryResult = runner.synchronized {
       // The recorder collects the SQL, engine plans, and memory of the query's statements
-      runner.runStatement(request)(using s.recorder)
+      // Script functions started by the query log its id
+      QueryToken.scoped(s"query ${queryId}") { _ =>
+        runner.runStatement(request)(using s.recorder)
+      }
     }
     if queryResult.isSuccess then
       val preview = queryResult.toPrettyBox()

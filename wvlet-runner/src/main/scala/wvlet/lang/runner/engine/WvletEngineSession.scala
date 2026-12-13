@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner.engine
 
+import wvlet.lang.engine.exec.QueryToken
+
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
@@ -1818,6 +1820,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   /** Stop the processes of script functions, which a statement starts as it calls them */
   def stopScriptFunctions(): Unit = engine.catalog.scriptFunctions.close()
+
+  /** Stop the processes of script functions that the statement `scope` started */
+  def stopScriptFunctions(scope: QueryToken): Unit = engine.catalog.scriptFunctions.close(scope)
 
   /** Names of the registered tables */
   def tableNames: Seq[String] = engine.catalog.tableNames

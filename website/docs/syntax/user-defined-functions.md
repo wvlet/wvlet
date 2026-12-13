@@ -128,7 +128,7 @@ Script functions always exchange JSON lines; per row, they are the slowest kind.
 | Python SDK, C API | Yes | No |
 | JVM, JDBC | Yes | Off unless the application allows folders ([UDF security](udf-security.md#defaults)) |
 | `wvlet` CLI (JVM and native) | No | Yes, with `--allow-udf-dir` |
-| `wvlet server` | No | No |
+| `wvlet server` | No | Off unless started with `--allow-udf-dir` ([UDF security](udf-security.md#script-functions-in-wvlet-server)) |
 | npm CLI, TypeScript SDK, Playground | No | No |
 
 See [UDF security](udf-security.md) for what user code can reach and how to restrict it.

@@ -28,17 +28,23 @@ import scala.collection.mutable
 trait ScriptFunctionsCompatImpl extends ScriptFunctionsCompat:
   def newScriptFunctions(): ScriptFunctions = ScriptProcessPool()
 
+  def checkSaveTarget(path: String): Unit = ScriptProcess.checkSaveTarget(path, UdfPolicy.current)
+
 /**
-  * The processes of a session's script functions. A caller takes an idle process of the script, or
-  * starts one, for one batch, and gives it back after. At most `maxProcesses` of the policy run at
-  * once: a caller over the limit stops an idle process of another script, or waits for one
+  * The processes of a session's script functions. A caller takes an idle process of the script in
+  * its scope (the statement its query runs in, [[QueryToken.scoped]]), or starts one, for one
+  * batch, and gives it back after. At most `maxProcesses` of the policy run at once in the session:
+  * a caller over the limit stops an idle process of another script or scope, or waits for one
   */
 private[udf] class ScriptProcessPool extends ScriptFunctions with LogSupport:
   private val lock    = ReentrantLock()
   private val changed = lock.newCondition()
-  private val idle    = mutable.LinkedHashMap.empty[String, List[ScriptProcess]]
-  private val busy    = mutable.Set.empty[ScriptProcess]
+  private val idle    = mutable.LinkedHashMap.empty[Key, List[ScriptProcess]]
+  private val busy    = mutable.Map.empty[ScriptProcess, Key]
   private var live    = 0
+
+  // Processes of one script in one scope (null: queries run outside any scope)
+  private case class Key(scope: QueryToken, path: String)
 
   override def function(
       name: String,
@@ -97,29 +103,32 @@ private[udf] class ScriptProcessPool extends ScriptFunctions with LogSupport:
       args: IndexedSeq[Vec],
       rows: Int
   ): IndexedSeq[String] =
-    val input = (0 until rows).map(i => ScriptRows.inputLine(params, args, i))
-    val p     = acquire(name, path)
-    var ok    = false
+    val input    = (0 until rows).map(i => ScriptRows.inputLine(params, args, i))
+    val (p, key) = acquire(name, path)
+    var ok       = false
     try
       val out = p.call(input)
       ok = true
       out
     finally
-      release(p, ok)
+      release(p, key, ok)
 
-  private def acquire(name: String, path: String): ScriptProcess =
+  private def acquire(name: String, path: String): (ScriptProcess, Key) =
     val policy = UdfPolicy.current
     UdfPolicy.checkScriptsAllowed(name)
     val launch = ScriptProcess.resolve(name, path, policy)
+    val token  = QueryToken.current
+    val scope  = Option(token).map(_.scope).orNull
+    val key    = Key(scope, launch.key)
     var found  = Option.empty[ScriptProcess]
     var start  = false
     while found.isEmpty && !start do
       lock.lock()
       try
-        idle.getOrElse(launch.key, Nil) match
+        idle.getOrElse(key, Nil) match
           case p :: rest =>
-            idle(launch.key) = rest
-            busy += p
+            idle(key) = rest
+            busy(p) = key
             found = Some(p)
           case Nil if live < policy.maxProcesses =>
             live += 1
@@ -137,11 +146,12 @@ private[udf] class ScriptProcessPool extends ScriptFunctions with LogSupport:
       if found.isEmpty && !start then
         QueryToken.check()
     end while
-    found.getOrElse {
+    val p = found.getOrElse {
       try
-        val p = ScriptProcess.start(launch, policy)
+        val label = Option(token).flatMap(_.scopeLabel)
+        val p     = ScriptProcess.start(launch, policy, label)
         lock.lock()
-        try busy += p
+        try busy(p) = key
         finally lock.unlock()
         p
       catch
@@ -154,16 +164,17 @@ private[udf] class ScriptProcessPool extends ScriptFunctions with LogSupport:
             lock.unlock()
           throw e
     }
+    (p, key)
 
   end acquire
 
   // A process that failed or was interrupted mid-batch may be out of step with its input: stop it
-  private def release(p: ScriptProcess, ok: Boolean): Unit =
+  private def release(p: ScriptProcess, key: Key, ok: Boolean): Unit =
     lock.lock()
     try
-      if busy.remove(p) then
+      if busy.remove(p).isDefined then
         if ok && p.isAlive then
-          idle(p.key) = p :: idle.getOrElse(p.key, Nil)
+          idle(key) = p :: idle.getOrElse(key, Nil)
         else
           live -= 1
           p.kill()
@@ -171,18 +182,24 @@ private[udf] class ScriptProcessPool extends ScriptFunctions with LogSupport:
     finally
       lock.unlock()
 
-  override def close(): Unit =
+  override def close(): Unit = stop(_ => true)
+
+  override def close(scope: QueryToken): Unit = stop(_.scope eq scope)
+
+  private def stop(matches: Key => Boolean): Unit =
     lock.lock()
-    val all =
+    val stopped =
       try
-        val ps = idle.values.flatten.toList ++ busy.toList
-        idle.clear()
-        busy.clear()
-        live = 0
+        val idles = idle.filter((k, _) => matches(k)).toList
+        idles.foreach((k, _) => idle.remove(k))
+        val busies = busy.filter((_, k) => matches(k)).keys.toList
+        busy --= busies
+        val ps = idles.flatMap(_._2) ++ busies
+        live -= ps.size
         changed.signalAll()
         ps
       finally
         lock.unlock()
-    all.foreach(_.kill())
+    stopped.foreach(_.kill())
 
 end ScriptProcessPool

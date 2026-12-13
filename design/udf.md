@@ -1,6 +1,6 @@
 # User-defined functions
 
-This page owns user code inside a query: functions a host application registers on an engine session (phase 2 of [the plan](../plans/2026-12-12-user-defined-functions.md)), script functions the CLI runs (`= native '<path>'`, phase 3), functions that C and Python hosts compute through libwvlet (phase 4), Java and JDBC registration and the Arrow C Data Interface (phase 5), and the policy that allows them.
+This page owns user code inside a query: functions a host application registers on an engine session (phase 2 of [the plan](../plans/2026-12-12-user-defined-functions.md)), script functions the CLI and server run (`= native '<path>'`, phase 3), functions that C and Python hosts compute through libwvlet (phase 4), Java and JDBC registration and the Arrow C Data Interface (phase 5), and the policy that allows them.
 
 ## Declaration and compile time
 
@@ -23,9 +23,9 @@ This page owns user code inside a query: functions a host application registers 
 
 - `ScriptFunctions` (engine, shared) builds a script function's `UserFunction`; `ScriptProcessPool` and `ScriptProcess` (`.jvm-native`) run it, and Scala.js fails with NOT_IMPLEMENTED.
 - Protocol (JSON Lines, `ScriptRows`): one JSON object per input row keyed by parameter name; the script answers one line per input line, in order: a JSON value (scalar) or a JSON array of row objects (table). NaN and infinities are strings; dates and timestamps are the engine's text form. A writer thread feeds stdin while the caller reads stdout, so a batch can't deadlock on full pipes.
-- Before a start: the real path (after symlinks) must be under an `allowedDirs` folder and be an executable file. The process is `execve` of the script (after `launcher`, if set), never a shell, in a fresh temp folder, with an empty environment plus a fixed `PATH`, `LANG`, and the `env` names. Each start is logged with the real path and SHA-256.
-- Processes are reused across the batches of a statement, at most `maxProcesses` per session at once (a caller over it stops an idle process of another script, or waits). A batch past `timeoutMillis` or `maxOutputBytes`, an exit, a bad line, or a cancel kills the process (descendants too on the JVM; Scala Native kills the script only) and fails with `UDF_ERROR`, naming the script's last stderr line.
-- The runner stops a session's processes when a statement calling a UDF ends (`QueryExecutor.executeQuery`, `WvletEngineSession.stopScriptFunctions`), and a shutdown hook stops any left.
+- Before a start: the real path (after symlinks) must be under an `allowedDirs` folder and be an executable file; with `readOnlyScripts` (the server), neither the script nor any folder from the allowed folder down to it may be writable by the process's user (`Files.isWritable`), which stops planting by every writer, raw SQL included. The process is `execve` of the script (after `launcher`, if set), never a shell, in a fresh temp folder, with an empty environment plus a fixed `PATH`, `LANG`, and the `env` names. Each start is logged with the real path, SHA-256, and the label of its scope (`for query <id>` in the server).
+- Processes belong to a scope: the innermost `QueryToken.scoped` of the calling query (`QueryToken.scope`), whose engine queries are its children; `QueryExecutor` runs each statement calling a UDF (query or save) in one, and the server's `QueryService` wraps each query in one labeled with its id. They are reused across the batches of a scope, at most `maxProcesses` per pool at once (one pool per engine session; the server's sessions share one, so the limit is server-wide) (a caller over it stops an idle process of another script, or waits). A batch past `timeoutMillis` or `maxOutputBytes`, an exit, a bad line, or a cancel kills the process (descendants too on the JVM; Scala Native kills the script only) and fails with `UDF_ERROR`, naming the script's last stderr line.
+- The runner stops a scope's processes when its statement ends (`QueryExecutor.withScriptScope`, `ScriptFunctions.close(scope)`), leaving other statements' processes, such as other server queries', running; a cancel fails the running batch, which kills its process, and the scope's end kills the rest. `close()` stops every process, and a shutdown hook stops any left.
 
 ## C API and Python
 
@@ -37,10 +37,11 @@ This page owns user code inside a query: functions a host application registers 
 
 ## Policy
 
-- `UdfPolicy` (wvlet-lang) is process-wide, like `RemoteAccess`: `udf.enabled` is on by default (CLI and bindings) and `WvletServer.design` restricts it to off before any service starts. `restrictProcess` only makes it stricter, and after it `configureProcess` fails; nothing loosens it.
-- Script knobs: `allowedDirs` (default none: no script runs), `env`, `launcher`, `timeoutMillis` (60 s per batch), `maxOutputBytes` (64 MiB per batch), `maxProcesses` (8). The CLI sets them once at startup from `--allow-udf-dir`, `--udf-env`, `--udf-launcher` (`WvletUdfOption`, on `run`, `repl`, `build`, and `wv`).
+- `UdfPolicy` (wvlet-lang) is process-wide, like `RemoteAccess`: `udf.enabled` is on by default (CLI and bindings). `WvletServer.design` locks it before any service starts with `lockProcess(UdfPolicy.serverWith(...))`: off without `--allow-udf-dir`; with it, on (the server has no API to register host functions, so this allows only scripts) with `readOnlyScripts`. `lockProcess` sets the policy on its first call and only restricts after; `restrictProcess` only makes it stricter, and after either `configureProcess` fails; nothing loosens it.
+- Script knobs: `allowedDirs` (default none: no script runs), `env`, `launcher`, `timeoutMillis` (60 s per batch), `maxOutputBytes` (64 MiB per batch), `maxProcesses` (8). The CLI sets them once at startup from `--allow-udf-dir`, `--udf-env`, `--udf-launcher` (`WvletUdfOption`, on `run`, `repl`, `build`, and `wv`), and `wvlet server` from options of the same names (`WvletServerConfig.udfPolicy`).
 - It is checked when a function is registered, when a call compiles (`checkScriptsAllowed` names `--allow-udf-dir`), when a query binds it, and before a script starts, all with `PERMISSION_DENIED`.
-- Not yet: script functions in the server (with the rule that queries can't write under an allowed folder), `udf.*` profile keys, and the `env(key)` function.
+- No statement writes a local file under an allowed folder: `QueryExecutor.executeSave` calls `ScriptFunctions.checkSaveTarget` (the target's nearest existing folder after symlinks), in the CLI and the server, with `PERMISSION_DENIED`.
+- Not yet: `udf.*` profile keys and the `env(key)` function.
 
 ## Federation
 
@@ -52,7 +53,8 @@ This page owns user code inside a query: functions a host application registers 
 - `./sbt "runnerJVM/testOnly *WvletEmbedUdfTest"`: scalar and table functions, batching, opacity (a filter stays above a join; constant arguments aren't folded), `UDF_ERROR`, registration checks, the policy, and the Java builder (`WvletEmbedJavaUdfUsage`, mirrored in `website/docs/bindings/jvm.md`).
 - `./sbt "jdbc/testOnly *WvletJdbcTest"`: registration through a JDBC connection (`WvletJdbcUdfUsage`, mirrored in `website/docs/bindings/jdbc.md`).
 - `./sbt "langJVM/testOnly *HostFunctionCompileTest"`: row return types, the host marker, script paths, and the SQL generation error on DuckDB and Trino.
-- `./sbt "runnerJVM/testOnly *ScriptUdfTest"`: scalar and table scripts, placement with DuckDB active, the environment, allowed folders with a symlink, and `UDF_ERROR` on a bad line, an exit, and a timeout.
+- `./sbt "runnerJVM/testOnly *ScriptUdfTest"`: scalar and table scripts, placement with DuckDB active, the environment, allowed folders with a symlink, saves under an allowed folder, and `UDF_ERROR` on a bad line, an exit, and a timeout.
+- `./sbt "server/testOnly *ServerScriptUdfTest"`: the server's policy (off without the flag, locked), a read-only script running, a writable script refused, saves under an allowed folder refused, one query's end leaving another query's scripts running, and a cancel stopping a query's script. Tests needing a read-only file skip when run as root.
 - `./sbt "runnerJVM/testOnly *JsonUserFunctionTest"`: the JSON batch format, answer conversion, and `UDF_ERROR` for a failed or malformed answer.
 - `make -C wvc-lib c-udf python` (after `./sbt wvcLib/nativeLink`; `native.yml` runs both on pull requests that touch wvc or wvc-lib): C callbacks, JSON and Arrow, over many batches on engine threads, a host keeping a moved batch, and the Python SDK's tests with `WVLET_REQUIRE_UDF` set, so they can't skip; `kind="arrow"` tests run over both transports.
 - A change to which nodes may run in a remote part updates `Cut.lean` first: `cd formal && lake build --wfail`, `lake exe federation-pushdown-traces`, then `./sbt "runnerJVM/testOnly *FederationPushdownConformanceTest"`.
