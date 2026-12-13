@@ -52,7 +52,8 @@ object LogGoldenDatabases:
     "format-1-retired-files-truncated",
     "format-1-retention-hint-truncated",
     "oltp-mirror-1",
-    "schemas-1"
+    "schemas-1",
+    "delete-files-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -98,7 +99,10 @@ object LogGoldenDatabases:
     * append after it. Data files carry each column as Parquet `field_id` column id + 1 (reader
     * feature `field_id_base`). Then schemas (reader feature `schemas`): a table moved into a schema
     * and its name reused in `main`, a restore of a dropped schema table into `main`, a schema
-    * renamed and an empty one dropped, a clone into a schema, and a schema of branch dev's own
+    * renamed and an empty one dropped, a clone into a schema, and a schema of branch dev's own.
+    * Then delete files (reader feature `delete_files`): keyed upserts that write a delete file and
+    * a data file each, a compaction by delete coverage that applies them and retires a fully
+    * applied one, and upserts before and after a full root that holds the live delete files
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -367,6 +371,24 @@ object LogGoldenDatabases:
     )
     committed(c.onBranch("dev"), Seq(CatalogOp.CreateSchema("dev_only")))
     w.refresh()
+
+    // Delete files (reader feature `delete_files`)
+    val kv     = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
+    val kvKeys = Schema(IndexedSeq(Field("k", PType.Int64)))
+    def upsert(deleted: Seq[Long], rows: Seq[Seq[Any]]): Unit =
+      w.upsertByKey("kv", kv, Seq("k"), batch(kvKeys, deleted.map(Seq(_))), batch(kv, rows))
+      w.refresh()
+    w.replace("kv", kv, batch(kv, Seq(Seq(1L, 10L), Seq(2L, 20L), Seq(3L, 30L))))
+    w.refresh()
+    upsert(Seq(1L, 3L), Seq(Seq(1L, 11L)))
+    upsert(Seq(2L), Seq(Seq(2L, 21L), Seq(4L, 40L)))
+    // Rewrites only the first file: the first delete file is then fully applied and retires, and
+    // the second stays, since the first upsert's file is dated before it
+    w.rewriteFiles("kv", RewriteOptions().withDeleteCoverage(0.1))
+    w.refresh()
+    upsert(Seq(4L), Nil)
+    c.compact(stateHash = true)
+    upsert(Seq(1L), Seq(Seq(1L, 12L)))
 
   end write
 

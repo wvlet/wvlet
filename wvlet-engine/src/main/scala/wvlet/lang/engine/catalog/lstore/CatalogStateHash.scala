@@ -19,9 +19,11 @@ import wvlet.lang.lstore.LogValue.*
 
 /**
   * A hash of what reads see at one version of a catalog: every table with its schema and
-  * properties, every live file with its entry and statistics, and the snapshots. It is the same on
-  * the JVM, Node.js, and Native for the same log, and the same with or without a root, since a root
-  * never changes a read. 64-bit FNV-1a over a canonical MessagePack encoding, as 16 hex digits
+  * properties, every live file with its entry and statistics, and the snapshots. A table with
+  * delete files adds them with their key columns, and the seq each data file's rows date from. It
+  * is the same on the JVM, Node.js, and Native for the same log, and the same with or without a
+  * root, since a root never changes a read. 64-bit FNV-1a over a canonical MessagePack encoding, as
+  * 16 hex digits
   */
 object CatalogStateHash:
   def of(view: CatalogView): String =
@@ -30,6 +32,8 @@ object CatalogStateHash:
       .toSeq
       .sortBy((id, _) => (id.seq, id.tx, id.ord))
       .map { (id, t) =>
+        val files   = view.files(id)
+        val deletes = view.deleteFiles(id)
         ArrayValue(
           Seq(
             CatalogCodec.id(id),
@@ -51,8 +55,22 @@ object CatalogStateHash:
                   ArrayValue(Seq(LongValue(c), StringValue(col.name), StringValue(col.dataType)))
                 )
             ),
-            ArrayValue(view.files(id).map((f, p) => file(f, p)))
-          ) ++ t.schema.map(CatalogCodec.id)
+            ArrayValue(files.map((f, p) => file(f, p)))
+          ) ++ (
+            if deletes.isEmpty then
+              t.schema.map(CatalogCodec.id).toSeq
+            else
+              // With delete files, the seq each data file's rows date from changes the rows
+              Seq(
+                t.schema.map(CatalogCodec.id).getOrElse(NullValue),
+                ArrayValue(
+                  deletes.map((f, p) =>
+                    ArrayValue(Seq(file(f, p), ArrayValue(p.keys.map(k => LongValue(k)))))
+                  )
+                ),
+                ArrayValue(files.map((f, p) => LongValue(p.sinceOf(f))))
+              )
+          )
         )
       }
     val snapshots = view

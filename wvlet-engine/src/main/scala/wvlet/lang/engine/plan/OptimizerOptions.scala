@@ -781,6 +781,13 @@ enum Optimization(val name: String):
   case LogMetadataSchemaChanges extends Optimization("log_metadata_schema_changes")
 
   /**
+    * A scan of an L-Store table with delete files applies to each data file only the delete files
+    * whose key column statistics overlap the file's (`DeleteFiles.lean`, `prune_sound`). Off, every
+    * delete file dated after a data file's rows applies to it, which returns the same rows
+    */
+  case LStoreDeletePruning extends Optimization("lstore_delete_pruning")
+
+  /**
     * The conjuncts of a filter directly over a single-file Parquet scan that uni's row filter
     * evaluates exactly move into the scan ([[wvlet.lang.engine.catalog.ScanSpec.rowFilter]]), most
     * selective first: uni decodes their columns first and the other columns only for the matching

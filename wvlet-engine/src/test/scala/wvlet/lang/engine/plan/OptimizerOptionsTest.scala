@@ -137,6 +137,7 @@ class OptimizerOptionsTest extends UniTest:
         "log_file_rewrite",
         "log_iceberg_export_refresh",
         "log_metadata_schema_changes",
+        "lstore_delete_pruning",
         "scan_row_filters",
         "selective_scan_row_filters",
         "sparse_key_pass_rates",

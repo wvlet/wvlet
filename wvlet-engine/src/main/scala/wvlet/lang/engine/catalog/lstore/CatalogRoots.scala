@@ -403,7 +403,7 @@ object CatalogRoots extends LogSupport:
         .entriesFrom((t, FileId.after(prevSeq)))
         .takeWhile(_._1._1 == t)
         .collect {
-          case ((_, f), vs) if f.seq <= seq && vs.nonEmpty =>
+          case ((_, f), vs) if f.seq <= seq && vs.nonEmpty && !vs.head.row.isDelete =>
             f -> vs.head.row
         }
         .toSeq

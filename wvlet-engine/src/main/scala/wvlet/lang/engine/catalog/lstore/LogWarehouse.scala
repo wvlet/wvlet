@@ -31,7 +31,10 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.incremental.FileDiff
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.TablePin
+import wvlet.uni.log.LogSupport
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
 import wvlet.uni.json.JSON
@@ -117,7 +120,8 @@ class LogWarehouse(
     val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes,
     val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes,
     val expiryFiles: Long = LogWarehouse.DefaultExpiryFiles
-) extends Warehouse:
+) extends Warehouse
+    with LogSupport:
   private var onBranch: LogCatalog = opened
 
   /** The catalog of the branch this warehouse reads and writes */
@@ -277,10 +281,21 @@ class LogWarehouse(
           Nil
     def withPaths(fs: Seq[(FileId, PartitionRow)]): IndexedSeq[DataFile] =
       fs.map((_, p) => p.file.copy(path = absolute(p.file.path))).toIndexedSeq
-    val rows  = only.getOrElse(view.files(id))
-    val files = withPaths(rows)
+    val rows    = only.getOrElse(view.files(id))
+    val files   = withPaths(rows)
+    val deletes = deletesOf(view, id, name)
     if files.isEmpty then
       EmptyLogTable(name, location(id), schema, keys, row.properties)
+    else if deletes.isDefined then
+      val parts = partsOf(view, id, name, rows)
+      DeletedLogTable(
+        name,
+        location(id),
+        schema,
+        keys,
+        row.properties,
+        rows.zip(parts).map((fp, part) => DeletedLogPart(part, deletes.get(fp))).toIndexedSeq
+      )
     else
       val columns = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
       LogTable(
@@ -461,7 +476,7 @@ class LogWarehouse(
     * added files as table `addedAs`, and the table at version `from` as table `oldAs`. A
     * compaction's rewritten files are both retired and added, so their unchanged rows cancel. Left
     * gives why the diff can't follow the table: it was replaced by another table of the same name,
-    * its schema changed, or version `from` has expired
+    * its schema changed, either version has delete files, or version `from` has expired
     */
   def fileChanges(
       key: String,
@@ -480,6 +495,9 @@ class LogWarehouse(
           case Some((oldId, oldRow)) if oldId == id =>
             if oldRow.schemaVersion != row.schemaVersion then
               Left(s"the schema of ${key} changed")
+            else if now.deleteFiles(id).nonEmpty || old.deleteFiles(id).nonEmpty then
+              // A retired file's rows aren't the rows it removes when delete files hid some
+              Left(s"${key} has delete files")
             else
               try
                 CatalogExpiry.checkRetained(catalog, Some(id), from, nameOf(key))
@@ -505,6 +523,7 @@ class LogWarehouse(
                   Left(s"version ${from} of ${key} has expired")
           case _ =>
             Left(s"${key} was replaced")
+        end match
     end match
 
   end fileChanges
@@ -652,13 +671,19 @@ class LogWarehouse(
         val in   = requireSchema(view, target).map(tx.ref)
         val t    = tx.ref(id)
         val want = c.at(at).files(id)
-        val now  =
+        if c.at(at).deleteFiles(id).nonEmpty then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"${name} has delete files at version ${at}, which restore table can't restore yet"
+            )
+        val (now, deletes) =
           if view.table(id).isDefined then
-            view.files(id)
+            (view.files(id), view.deleteFiles(id))
           else
-            c.at(last).files(id)
+            (c.at(last).files(id), c.at(last).deleteFiles(id))
         tx.stage(Seq(RestoreTable(t, nameOf(target), at, in)))
-        if want.map(_._1) != now.map(_._1) then
+        if want.map(_._1) != now.map(_._1) || deletes.nonEmpty then
           tx.stage(Seq(RetireAll(t)))
           want
             .groupBy(_._2.schemaVersion)
@@ -952,8 +977,11 @@ class LogWarehouse(
     val stored    = row.properties.get(RewriteOptions.SortByProperty).map(FileRewrite.parseSortBy)
     val sortBy    = options.sortBy.orElse(stored).getOrElse(Nil)
     val newSortBy = options.sortBy.filter(s => !stored.contains(s))
-    val groups    = FileRewrite.groups(before, options)
-    var merged    = 0
+    val deletes   = latest.deleteFiles(id)
+    val groups    = FileRewrite.groups(before, options, deletes)
+    // Delete files every data file is dated after already: retired without a rewrite
+    val applied = FileRewrite.appliedDeletes(before, deletes, Set.empty, Nil)
+    var merged  = 0
     def summary(view: CatalogReader, version: Option[Long]): TableRewrite =
       val after = view.files(id)
       TableRewrite(
@@ -965,7 +993,7 @@ class LogWarehouse(
         after.map(_._2.file.bytes).sum,
         merged
       )
-    if groups.isEmpty && newSortBy.isEmpty then
+    if groups.isEmpty && newSortBy.isEmpty && applied.isEmpty then
       summary(latest, None)
     else
       val view =
@@ -991,23 +1019,49 @@ class LogWarehouse(
             tx.stage(Seq(SetProperties(t, Map(RewriteOptions.SortByProperty -> s.mkString(",")))))
           )
           // Every group read at the transaction's base: files never change once written
-          val listed = view.files(id).map(_._1).toSet
+          val live      = view.files(id)
+          val listed    = live.map(_._1).toSet
+          val deletes   = view.deleteFiles(id)
+          val rewritten = Set.newBuilder[FileId]
+          val dated     = Seq.newBuilder[Long]
           groups
             .filter(_.forall(f => listed.contains(f._1)))
             .foreach { group =>
+              // The group's rows without those its delete files hide
               val source = tableAt(view, id, row, only = Some(group))
               // The scanned batches go once concatenated; sorted chunks are gathered as written
               val all   = Batch.concat(schema, source.scan(ScanSpec()).filter(_.size > 0).toSeq)
               val added = tx.operations.size
               merged += group.size
+              rewritten ++= group.map(_._1)
+              // The newest seq of the delete files applied to the group, which the merged file's
+              // rows date from when newer than every source's (`Mirror.compactSince`)
+              val since =
+                deletes
+                  .filter((d, _) => group.exists((f, p) => p.sinceOf(f) < d.seq))
+                  .map(_._1.seq)
+                  .maxOption
               val files = writeFile(tx, t, schema, Seq(all), FileRewrite.ordered(all, cols))
-              tx.stage(
-                Seq(
-                  filesOp(tx, t, row.schemaVersion, files),
-                  RewriteFiles(t, group.map(_._1), added)
+              if files.isEmpty then
+                // Delete files hide every row of the group
+                tx.stage(Seq(RewriteFiles(t, group.map(_._1), -1)))
+              else
+                dated += (group.map((f, p) => p.sinceOf(f)) ++ since).max
+                tx.stage(
+                  Seq(
+                    filesOp(tx, t, row.schemaVersion, files),
+                    RewriteFiles(t, group.map(_._1), added, since)
+                  )
                 )
-              )
             }
+          val retired = FileRewrite.appliedDeletes(
+            live,
+            deletes,
+            rewritten.result(),
+            dated.result()
+          )
+          if retired.nonEmpty then
+            tx.stage(Seq(RewriteFiles(t, retired.map(_._1), -1)))
         }
       summary(view, Some(view.seq))
     end if
@@ -1122,6 +1176,13 @@ class LogWarehouse(
     val c       = catalog
     val view    = c.at(version.getOrElse(c.head))
     val (id, _) = require(view, key)
+    if view.deleteFiles(id).nonEmpty then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"${key} has delete files at version ${view.seq}, which an Iceberg export can't hold " +
+            "yet: compact it with rewrite_files first"
+        )
     IcebergExport.write(c, root, id, version.map(_ => view.seq))
 
   /**
@@ -1147,10 +1208,18 @@ class LogWarehouse(
       lookup(view, key)
         .toSeq
         .flatMap { (id, _) =>
-          IcebergExport
+          val exports = IcebergExport
             .ofTable(c.database, IcebergExport.scopeOf(c), id.toString)
             .filter(e => e.follow && e.version < view.seq)
-            .map(e => IcebergExport.write(c, root, id, into = Some(e.name)))
+          if exports.nonEmpty && view.deleteFiles(id).nonEmpty then
+            // A write never fails for its export: the export stays at its version
+            warn(
+              s"Not refreshing the Iceberg export of ${key}: it has delete files at version " +
+                s"${view.seq}, which an Iceberg export can't hold yet"
+            )
+            Nil
+          else
+            exports.map(e => IcebergExport.write(c, root, id, into = Some(e.name)))
         }
 
   /**
@@ -1355,6 +1424,49 @@ class LogWarehouse(
         tx.append(filesOp(tx, t, row.schemaVersion, files))
     }
 
+  /**
+    * Writes rows by key without reading the table's files (a merge-on-read upsert), in one commit:
+    * a delete file of `deleted`, batches of the key columns `keyColumns` whose older rows go, then
+    * a data file of `rows`. The delete file hides only rows dated before this commit, so `rows`
+    * stay visible. The database gets the reader feature `delete_files`
+    */
+  def upsertByKey(
+      key: String,
+      schema: Schema,
+      keyColumns: Seq[String],
+      deleted: Seq[Batch],
+      rows: Seq[Batch]
+  ): WarehouseTable =
+    val keySchema = Schema(
+      keyColumns
+        .map(c =>
+          schema
+            .fields
+            .find(_.name.equalsIgnoreCase(c))
+            .getOrElse(throw StatusCode.COLUMN_NOT_FOUND.newException(s"Key column ${c} not found"))
+        )
+        .toIndexedSeq
+    )
+    committed(key) { (tx, view) =>
+      val (id, row) = require(view, key)
+      val t         = tx.ref(id)
+      val ids       = columnIds(view.schema(id), keySchema).map(
+        _.getOrElse(
+          throw StatusCode
+            .COLUMN_NOT_FOUND
+            .newException(s"A key column of ${keyColumns.mkString(", ")} is not in ${key}")
+        )
+      )
+      writeFiles(tx, t, keySchema, deleted).foreach(f =>
+        tx.append(AddDeletes(t, row.schemaVersion, ids, f))
+      )
+      val files = writeFiles(tx, t, schema, rows)
+      if files.nonEmpty then
+        tx.append(filesOp(tx, t, row.schemaVersion, files))
+    }
+
+  end upsertByKey
+
   override def replaceFiles(
       key: String,
       schema: Schema,
@@ -1421,9 +1533,23 @@ class LogWarehouse(
     val (id, _)   = require(view, key)
     val predicate = filter.toSeq.flatMap(ColumnStatistics.ranges(_, columnOf(view, id)))
     val files     = view.files(id, predicate)
+    val parts     = partsOf(view, id, key, files)
+    deletesOf(view, id, key) match
+      case None =>
+        (parts, () => ())
+      case Some(applied) =>
+        (files.zip(parts).map((fp, part) => DeletedLogPart(part, applied(fp))), () => ())
+
+  // One part per data file of `files`, read with the table's columns
+  private def partsOf(
+      view: CatalogReader,
+      id: LogId,
+      key: String,
+      files: Seq[(FileId, PartitionRow)]
+  ): Seq[WarehousePart] =
     val older     = olderColumns(view, id, files)
     lazy val cols = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
-    val parts     = files.map { (_, p) =>
+    files.map { (_, p) =>
       val path = absolute(p.file.path)
       older.get(path) match
         case Some(o) =>
@@ -1431,7 +1557,74 @@ class LogWarehouse(
         case None =>
           LogPart(key, path)
     }
-    (parts, () => ())
+
+  private val deleteKeys = DeleteKeyCache()
+
+  /**
+    * For a table with delete files, the deletes that apply to each data file, read on first use;
+    * None for a table without delete files
+    */
+  private def deletesOf(
+      view: CatalogReader,
+      id: LogId,
+      table: String
+  ): Option[((FileId, PartitionRow)) => () => AppliedDeletes] =
+    val deletes = view.deleteFiles(id)
+    Option.when(deletes.nonEmpty) {
+      val pruning   = OptimizerOptions.fromSystem().isEnabled(Optimization.LStoreDeletePruning)
+      lazy val cols = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
+      (fp: (FileId, PartitionRow)) =>
+        val ds = LogDeletes.applying(fp._1, fp._2, deletes, pruning)
+        () =>
+          AppliedDeletes(
+            ds.groupBy(_._2.keys)
+              .toSeq
+              .sortBy(_._1.mkString(","))
+              .map { (ids, group) =>
+                val keyCols = LogDeletes.keyNames(cols, ids, table)
+                keyCols.map(_.name) ->
+                  group.map { (_, dp) =>
+                    // The key columns as the delete file holds them, so widened ones are cast
+                    val written = view
+                      .columns(id, dp.schemaVersion)
+                      .collect {
+                        case (i, c) if ids.contains(i) =>
+                          LogColumn(i, c.name, c.dataType)
+                      }
+                    deleteKeysOf(id, dp.file, keyCols, written)
+                  }
+              }
+          )
+    }
+
+  end deletesOf
+
+  // The keys of a delete file, read by column id with the key columns' current types
+  private def deleteKeysOf(
+      id: LogId,
+      file: DataFile,
+      keyCols: Seq[LogColumn],
+      written: Seq[LogColumn]
+  ): DeleteKeys =
+    val path = absolute(file.path)
+    deleteKeys.keysOf(
+      s"${path}:${keyCols.map(_.dataType).mkString(",")}", {
+        val f = file.copy(path = path)
+        val t = LogTable(
+          path,
+          location(id),
+          IndexedSeq(f),
+          keyCols,
+          Nil,
+          Map.empty,
+          olderColumns = Map(path -> written)
+        )
+        LogDeletes.keysOf(
+          keyCols.map(_.name),
+          t.scan(ScanSpec(columns = Some(keyCols.map(_.name))))
+        )
+      }
+    )
 
   /**
     * Applies schema changes. Without `rewriteFiles`, a table with files commits only the new schema

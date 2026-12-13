@@ -279,6 +279,9 @@ object LogCatalogModelTest:
         case _: RewriteFiles =>
           // Rewrites are checked by LogCatalogConformanceTest against the Lean model
           throw IllegalStateException("This model doesn't generate RewriteFiles")
+        case _: AddDeletes =>
+          // Delete files are checked by LogCatalogConformanceTest against the Lean model
+          throw IllegalStateException("This model doesn't generate AddDeletes")
         case _: SetHorizon =>
           // Horizons are checked by CatalogTruncationTest and LogCatalogConformanceTest
           throw IllegalStateException("This model doesn't generate SetHorizon")

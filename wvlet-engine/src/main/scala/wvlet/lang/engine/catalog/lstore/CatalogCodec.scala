@@ -45,6 +45,7 @@ object CatalogCodec:
     val CreateSchema       = 15
     val DropSchema         = 16
     val RenameSchema       = 17
+    val AddDeletes         = 18
 
   private object CondTag:
     val NoFileChangeSince   = 1
@@ -55,8 +56,12 @@ object CatalogCodec:
     op.tag match
       case OpTag.RestoreTable =>
         Some(LogFeature.RestoreTable)
+      case OpTag.RewriteFiles if op.fields.size > 3 =>
+        Some(LogFeature.DeleteFiles)
       case OpTag.RewriteFiles =>
         Some(LogFeature.RewriteFiles)
+      case OpTag.AddDeletes =>
+        Some(LogFeature.DeleteFiles)
       case OpTag.SetHorizon =>
         Some(LogFeature.LogTruncation)
       case OpTag.CreateSchema | OpTag.DropSchema | OpTag.RenameSchema =>
@@ -90,9 +95,33 @@ object CatalogCodec:
     else
       Set.empty
 
-  /** Whether `op` adds data files: `AddFiles` or `AttachPartitionSet` */
+  /** Whether `op` adds data or delete files: `AddFiles`, `AttachPartitionSet`, or `AddDeletes` */
   def addsFiles(op: LogOperation): Boolean =
-    op.tag == OpTag.AddFiles || op.tag == OpTag.AttachPartitionSet
+    op.tag == OpTag.AddFiles || op.tag == OpTag.AttachPartitionSet || op.tag == OpTag.AddDeletes
+
+  /** The tables `tx` adds delete files to */
+  def deleteTables(tx: LogTransaction): Set[LogId] =
+    tx.operations
+      .filter(_.tag == OpTag.AddDeletes)
+      .map(decode)
+      .collect {
+        case AddDeletes(t, _, _, _) if !t.isRelative =>
+          t
+      }
+      .toSet
+
+  /** The tables `tx` adds data files to */
+  def dataTables(tx: LogTransaction): Set[LogId] =
+    tx.operations
+      .filter(o => o.tag == OpTag.AddFiles || o.tag == OpTag.AttachPartitionSet)
+      .map(decode)
+      .collect {
+        case AddFiles(t, _, _) if !t.isRelative =>
+          t
+        case AttachPartitionSet(t, _, _) if !t.isRelative =>
+          t
+      }
+      .toSet
 
   /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
   def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles
@@ -160,10 +189,20 @@ object CatalogCodec:
         )
       case RetireFiles(t, files) =>
         LogOperation(OpTag.RetireFiles, Seq(id(t), ArrayValue(files.map(fileId))))
-      case RewriteFiles(t, files, added) =>
+      case RewriteFiles(t, files, added, since) =>
         LogOperation(
           OpTag.RewriteFiles,
-          Seq(id(t), ArrayValue(files.map(fileId)), LongValue(added))
+          Seq(id(t), ArrayValue(files.map(fileId)), LongValue(added)) ++ since.map(LongValue(_))
+        )
+      case AddDeletes(t, schemaVersion, keys, file) =>
+        LogOperation(
+          OpTag.AddDeletes,
+          Seq(
+            id(t),
+            LongValue(schemaVersion),
+            ArrayValue(keys.map(k => LongValue(k))),
+            dataFile(file)
+          )
         )
       case RetireAll(t) =>
         LogOperation(OpTag.RetireAll, Seq(id(t)))
@@ -268,6 +307,18 @@ object CatalogCodec:
         RetireFiles(toId(t), files.map(toFileId))
       case (OpTag.RewriteFiles, Seq(t, ArrayValue(files), LongValue(added))) =>
         RewriteFiles(toId(t), files.map(toFileId), added.toInt)
+      case (OpTag.RewriteFiles, Seq(t, ArrayValue(files), LongValue(added), LongValue(since))) =>
+        RewriteFiles(toId(t), files.map(toFileId), added.toInt, Some(since))
+      case (OpTag.AddDeletes, Seq(t, LongValue(v), ArrayValue(keys), file))
+          if keys.forall(_.isInstanceOf[LongValue]) =>
+        AddDeletes(
+          toId(t),
+          v.toInt,
+          keys.collect { case LongValue(k) =>
+            k.toInt
+          },
+          toDataFile(file)
+        )
       case (OpTag.RetireAll, Seq(t)) =>
         RetireAll(toId(t))
       case (OpTag.CreateSnapshot, Seq(StringValue(name), t, LongValue(seq))) =>

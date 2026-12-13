@@ -375,6 +375,8 @@ object LogSystemTables:
         "rename"
       case _ if rewriteOnly(ops) =>
         "rewrite"
+      case _ if ops("add_deletes") =>
+        "update"
       case _ if ops("retire_all") =>
         "replace"
       case _ if ops("retire_files") =>
@@ -399,6 +401,8 @@ object LogSystemTables:
         "create"
       case Some(old) if old.schemaVersion != row.schemaVersion =>
         "alter"
+      case Some(_) if ops("add_deletes") && !ops("retire_all") =>
+        "update"
       case Some(old) =>
         val prev = before.files(id).map(_._1).toSet
         if prev == next then

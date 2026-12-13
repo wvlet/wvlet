@@ -1006,4 +1006,186 @@ class LogCatalogConformanceTest extends UniTest:
     end for
   }
 
+  test("should commit and read delete files as the delete-file model does") {
+    import wvlet.lang.engine.catalog.lstore.CatalogCondition
+    import wvlet.lang.engine.catalog.lstore.LogDeletes
+    import wvlet.lang.engine.catalog.lstore.PartitionRow
+    val runs = section("deleteRuns")
+    runs.size > 50 shouldBe true
+    runs.foreach { run =>
+      val name    = str(run("name"))
+      val storage = MemoryLogStorage()
+      val catalog = LogCatalog.create(storage)
+      catalog.commit(
+        Seq(CatalogOp.CreateTable("t", Seq(ColumnDef("k", "long"), ColumnDef("v", "long"))))
+      ) shouldBe CommitResult.Committed(1)
+      val table = LogId(1, 0, 0)
+      // The model names a data file and a delete file by the seq that added it
+      val dataIds = scala.collection.mutable.Map.empty[Long, FileId]
+      val delIds  = scala.collection.mutable.Map.empty[Long, FileId]
+      val rowsOf  = scala.collection.mutable.Map.empty[String, Seq[(Long, Long)]]
+      val keysOf  = scala.collection.mutable.Map.empty[String, Set[Long]]
+      def pairs(v: JSONValue): Seq[(Long, Long)] = arr(v).map(r =>
+        arr(r).map(num) match
+          case List(k, x) =>
+            (k, x)
+          case other =>
+            fail(s"Not a row: ${other}")
+      )
+      def stats(col: Int, vs: Seq[Long]): Seq[ColumnStats] =
+        if vs.isEmpty then
+          Nil
+        else
+          Seq(ColumnStats(col, LogValue.LongValue(vs.min), LogValue.LongValue(vs.max), 0))
+      def dataFile(seq: Long, rows: Seq[(Long, Long)]): DataFile =
+        val path = s"data/${seq}.parquet"
+        rowsOf(path) = rows
+        DataFile(path, rows.size, 1, stats(0, rows.map(_._1)) ++ stats(1, rows.map(_._2)))
+      def deleteFile(seq: Long, keys: Seq[Long]): DataFile =
+        val path = s"data/${seq}-deletes.parquet"
+        keysOf(path) = keys.toSet
+        DataFile(path, keys.size, 1, stats(0, keys))
+      def ids(v: JSONValue): Seq[Long] = arr(v).map(num)
+      // The visible rows, by the delete files that apply to each data file
+      def visible(c: LogCatalog, seq: Long, pruning: Boolean): Seq[(Long, Long)] =
+        val view    = c.at(seq)
+        val deletes = view.deleteFiles(table)
+        view
+          .files(table)
+          .flatMap { (f, p) =>
+            val applied = LogDeletes
+              .applying(f, p, deletes, pruning)
+              .flatMap(d => keysOf(d._2.file.path))
+            rowsOf(p.file.path).filterNot(r => applied.contains(r._1))
+          }
+          .sorted
+      val steps = arr(run("ops"))
+        .map(obj)
+        .zip(arr(run("steps")).map(obj))
+        .map { (op, step) =>
+          val seq             = catalog.head + 1
+          val tx              = catalog.begin()
+          val (ops, conds, _) =
+            str(op("op")) match
+              case "append" =>
+                (Seq(CatalogOp.AddFiles(table, 1, Seq(dataFile(seq, pairs(op("rows")))))), Nil, 0)
+              case "cut" =>
+                val keys = arr(op("keys")).map(num)
+                val rows = pairs(op("rows"))
+                val del  =
+                  Option.when(keys.nonEmpty)(
+                    CatalogOp.AddDeletes(table, 1, Seq(0), deleteFile(seq, keys))
+                  )
+                val add =
+                  Option.when(rows.nonEmpty)(CatalogOp.AddFiles(table, 1, Seq(dataFile(seq, rows))))
+                (del.toSeq ++ add, Nil, del.size)
+              case "compact" =>
+                val rm = ids(op("rm"))
+                (
+                  Seq(
+                    CatalogOp.AddFiles(table, 1, Seq(dataFile(seq, pairs(op("rows"))))),
+                    CatalogOp.RewriteFiles(
+                      table,
+                      ids(op("ids")).map(i => dataIds.getOrElse(i, FileId(i, 0, 9, 0))),
+                      0,
+                      Some(num(op("since")))
+                    )
+                  ) ++
+                    Option.when(rm.nonEmpty)(
+                      CatalogOp.RewriteFiles(
+                        table,
+                        rm.map(i => delIds.getOrElse(i, FileId(i, 0, 9, 0))),
+                        -1
+                      )
+                    ),
+                  Nil,
+                  0
+                )
+              case "retire" =>
+                (
+                  Seq(
+                    CatalogOp.RewriteFiles(
+                      table,
+                      ids(op("rm")).map(i => delIds.getOrElse(i, FileId(i, 0, 9, 0))),
+                      -1
+                    )
+                  ),
+                  Nil,
+                  -1
+                )
+              case "delete" =>
+                val rows  = pairs(op("rows"))
+                val range = ColumnRange(
+                  0,
+                  LogValue.LongValue(num(op("lo"))),
+                  LogValue.LongValue(num(op("hi")))
+                )
+                (
+                  Seq(
+                    CatalogOp.RetireFiles(
+                      table,
+                      ids(op("ids")).map(i => dataIds.getOrElse(i, FileId(i, 0, 9, 0)))
+                    )
+                  ) ++
+                    Option.when(rows.nonEmpty)(
+                      CatalogOp.AddFiles(table, 1, Seq(dataFile(seq, rows)))
+                    ),
+                  Seq(CatalogCondition.NoMatchingFileSince(table, num(op("base")), Seq(range))),
+                  1
+                )
+              case _ =>
+                (
+                  Seq(CatalogOp.AddFiles(table, 1, Seq(dataFile(seq, pairs(op("rows")))))),
+                  Seq(CatalogCondition.NoFileChangeSince(table, num(op("base")))),
+                  0
+                )
+          val staged =
+            try
+              tx.stage(ops, conds)
+              true
+            catch
+              case e: wvlet.lang.api.WvletLangException
+                  if e.statusCode == wvlet.lang.api.StatusCode.INVALID_ARGUMENT =>
+                false
+          val accepted =
+            staged && (
+              tx.commit() match
+                case CommitResult.Committed(s) =>
+                  s shouldBe seq
+                  true
+                case _ =>
+                  false
+            )
+          if !accepted then
+            tx.discard()
+            catalog.commit(Seq.empty) shouldBe CommitResult.Committed(seq)
+          else
+            ops
+              .zipWithIndex
+              .foreach {
+                case (_: CatalogOp.AddDeletes, i) =>
+                  delIds(seq) = FileId(seq, 0, i, 0)
+                case (_: CatalogOp.AddFiles, i) =>
+                  dataIds(seq) = FileId(seq, 0, i, 0)
+                case _ =>
+              }
+          (accepted, step, seq)
+        }
+      val follower = LogCatalog.open(storage)
+      steps.foreach { (accepted, step, seq) =>
+        // The run's name and seq say where a difference is
+        (name, seq, accepted) shouldBe (name, seq, bool(step("accepted")))
+        for c <- Seq(catalog, follower) do
+          val view = c.at(seq)
+          (name, seq, view.files(table).map(_._1.seq).sorted) shouldBe
+            (name, seq, ids(step("files")).sorted)
+          (name, seq, view.deleteFiles(table).map(_._1.seq).sorted) shouldBe
+            (name, seq, ids(step("dels")).sorted)
+          for pruning <- Seq(true, false) do
+            (name, seq, pruning, visible(c, seq, pruning)) shouldBe
+              (name, seq, pruning, pairs(step("rows")))
+      }
+    }
+  }
+
 end LogCatalogConformanceTest

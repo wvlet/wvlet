@@ -70,6 +70,12 @@ object LogFeature:
     */
   val OltpMirror: LogFeature = LogFeature("oltp_mirror", reader = false)
 
+  /**
+    * Equality delete files: the `AddDeletes` operation (tag 18), whose files hide rows of older
+    * data files, and the `since` field of `RewriteFiles` (`design/lstore-format.md`, Delete files)
+    */
+  val DeleteFiles: LogFeature = LogFeature("delete_files", reader = true)
+
   def isValidName(name: String): Boolean =
     name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
 
@@ -208,7 +214,8 @@ object LogProtocol:
       LogFeature.RewriteFiles,
       LogFeature.LogTruncation,
       LogFeature.OltpMirror,
-      LogFeature.Schemas
+      LogFeature.Schemas,
+      LogFeature.DeleteFiles
     ),
     requiredBy =
       tx =>

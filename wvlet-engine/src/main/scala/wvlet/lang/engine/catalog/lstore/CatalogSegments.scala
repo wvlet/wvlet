@@ -223,17 +223,43 @@ object CatalogSegments:
         case Seq(t, f) =>
           (CatalogCodec.toId(t), CatalogCodec.toFileId(f))
     ,
-    // The root's partition sets hold the statistics
+    // The root's partition sets hold the statistics of data files; a delete file keeps its own
+    // and its key column ids (reader feature `delete_files`)
     p =>
-      ArrayValue(
-        Seq(CatalogCodec.dataFile(p.file.copy(stats = Nil)), LongValue(p.schemaVersion)) ++
-          p.since.map(LongValue(_))
-      ),
+      if p.isDelete then
+        ArrayValue(
+          Seq(
+            CatalogCodec.dataFile(p.file),
+            LongValue(p.schemaVersion),
+            p.since.map(LongValue(_)).getOrElse(NullValue),
+            ArrayValue(p.keys.map(k => LongValue(k)))
+          )
+        )
+      else
+        ArrayValue(
+          Seq(CatalogCodec.dataFile(p.file.copy(stats = Nil)), LongValue(p.schemaVersion)) ++
+            p.since.map(LongValue(_))
+        )
+    ,
     v =>
-      val (xs, since) = sinceFields(v, "file")
-      xs match
-        case Seq(f, sv) =>
-          PartitionRow(CatalogCodec.toDataFile(f), long(sv).toInt, since)
+      v match
+        case ArrayValue(Seq(f, sv, since, ArrayValue(keys))) =>
+          PartitionRow(
+            CatalogCodec.toDataFile(f),
+            long(sv).toInt,
+            since match
+              case NullValue =>
+                None
+              case other =>
+                Some(long(other))
+            ,
+            keys.map(k => long(k).toInt)
+          )
+        case _ =>
+          val (xs, since) = sinceFields(v, "file")
+          xs match
+            case Seq(f, sv) =>
+              PartitionRow(CatalogCodec.toDataFile(f), long(sv).toInt, since)
   )
 
   private val partitionSets = Codec[(LogId, LogId), PartitionSetRow](

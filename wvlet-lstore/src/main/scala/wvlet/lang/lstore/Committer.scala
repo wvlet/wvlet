@@ -55,6 +55,12 @@ trait CommitRules:
     */
   def validate(baseSeq: Long, earlier: Seq[LogTransaction], tx: LogTransaction): Option[String]
 
+  /**
+    * Whether `tx` must wait for the next batch, after `earlier`, the transactions ahead of it in
+    * this one: it may commit, but not at the same seq as them
+    */
+  def defers(earlier: Seq[LogTransaction], tx: LogTransaction): Boolean = false
+
 /**
   * Commits transactions to a log with group commit: transactions submitted while a batch is being
   * written wait and go out together in the next one. The caller that finds no batch in flight
@@ -203,14 +209,18 @@ class Committer(
             contendedAt = System.nanoTime()
           known = base
         var accepted = Vector.empty[Pending]
+        var deferred = Vector.empty[Pending]
         var txs      = Vector.empty[LogTransaction]
         live.foreach { p =>
-          rules.validate(base, txs, p.tx) match
-            case None =>
-              accepted :+= p
-              txs :+= p.tx
-            case Some(reason) =>
-              p.complete(CommitResult.Conflict(reason))
+          if rules.defers(txs, p.tx) then
+            deferred :+= p
+          else
+            rules.validate(base, txs, p.tx) match
+              case None =>
+                accepted :+= p
+                txs :+= p.tx
+              case Some(reason) =>
+                p.complete(CommitResult.Conflict(reason))
         }
         live = accepted
         if live.nonEmpty then
@@ -223,13 +233,14 @@ class Committer(
               follower.state.applyNext(batch, seq)
               known = seq
               live.foreach(_.complete(CommitResult.Committed(seq)))
-              live = Seq.empty
+              live = deferred
             case PutOutcome.Lost =>
               races += 1
               contendedAt = System.nanoTime()
+              live = group.filter(p => live.contains(p) || deferred.contains(p))
             case PutOutcome.Unresolved =>
               live.foreach(p => p.complete(CommitResult.Unknown(p.tx.txId)))
-              live = Seq.empty
+              live = deferred
       end if
     end while
 

@@ -52,6 +52,7 @@ import WvletFormal.LogCatalog.Roots
 import WvletFormal.LogCatalog.Expiry
 import WvletFormal.LogCatalog.Schema
 import WvletFormal.LogCatalog.Rewrite
+import WvletFormal.LogCatalog.DeleteFiles
 import WvletFormal.LogCatalog.Horizon
 
 namespace Wvlet.LogCatalog.Traces
@@ -480,6 +481,101 @@ def rewriteGenerated : List (String × List ROp) :=
     [(s!"generated rewrite {i}, then delete {j}", base ++ [.rewrite srcs fs, d]),
       (s!"generated delete {j}, then rewrite {i}", base ++ [d, .rewrite srcs fs])]
 
+/-! ### Delete-file runs -/
+
+open Wvlet.Oltp.Mirror in
+/-- The rows `[[k, v], ...]` in key, then value order. -/
+def jrows (rs : List (Int × Int)) : String :=
+  jarr ((rs.mergeSort fun a b => decide (a.1 < b.1) || (decide (a.1 = b.1) && decide (a.2 ≤ b.2))).map
+    fun r => jarr [toString r.1, toString r.2])
+
+def jnats (ns : List Nat) : String := jarr (ns.map toString)
+
+open Wvlet.Oltp.Mirror in
+/-- An operation of a delete-file run, with what the writer computes at its base. -/
+def jdop (hist : List DeleteFiles.State) (q : Nat) : DeleteFiles.Op → String
+  | .append rows => jobj [("op", jstr "append"), ("rows", jrows rows)]
+  | .cut keys rows =>
+    jobj [("op", jstr "cut"), ("keys", jarr (keys.map toString)), ("rows", jrows rows)]
+  | .compact b ids rm =>
+    let bL := (DeleteFiles.stateAt hist b).L
+    let pick := DeleteFiles.pickIds ids
+    jobj [("op", jstr "compact"), ("base", toString b), ("ids", jnats ids), ("rm", jnats rm),
+      ("since", toString (compactSince bL pick)),
+      ("rows", jrows ((sources bL pick).flatMap (visible bL.dels))), ("seq", toString q)]
+  | .retire rm => jobj [("op", jstr "retire"), ("rm", jnats rm)]
+  | .delete b lo hi ids =>
+    jobj [("op", jstr "delete"), ("base", toString b), ("lo", toString lo), ("hi", toString hi),
+      ("ids", jnats ids),
+      ("rows", jrows (DeleteFiles.keptRows (DeleteFiles.stateAt hist b).L lo hi ids))]
+  | .guarded b rows => jobj [("op", jstr "guarded"), ("base", toString b), ("rows", jrows rows)]
+
+open Wvlet.Oltp.Mirror in
+def deleteSteps (hist : List DeleteFiles.State) (s : DeleteFiles.State) (q : Nat) :
+    List DeleteFiles.Op → List (String × String)
+  | [] => []
+  | op :: ops =>
+    let (ok, s') := DeleteFiles.step hist s q op
+    (jdop hist q op,
+      jobj [("accepted", toString ok), ("files", jnats (s'.L.files.map (·.id))),
+        ("dels", jnats (s'.L.dels.map (·.seq))), ("rows", jrows (view s'.L))]) ::
+      deleteSteps (hist ++ [s']) s' (q + 1) ops
+
+def deleteCaseJson (name : String) (ops : List DeleteFiles.Op) : String :=
+  let steps := deleteSteps [DeleteFiles.State.init] DeleteFiles.State.init 2 ops
+  jobj [("name", jstr name), ("ops", jarr (steps.map (·.1))), ("steps", jarr (steps.map (·.2)))]
+
+open DeleteFiles.Op in
+def deleteScenarios : List (String × List DeleteFiles.Op) :=
+  [("a cut hides older rows, not its own",
+      [append [(1, 10), (2, 20)], cut [1] [(1, 11)]]),
+    ("a key cut twice shows the last cut's row",
+      [append [(1, 10), (2, 20)], cut [2] [(2, 21)], cut [2] [(2, 22)]]),
+    ("a cut that only deletes",
+      [append [(1, 10), (2, 20)], cut [1, 3] []]),
+    ("a compaction applies the deletes and retires them",
+      [append [(1, 10), (2, 20)], cut [1] [(1, 11)], compact 3 [2] [3]]),
+    ("a compaction of every file retires every delete",
+      [append [(1, 10), (2, 20)], cut [1] [(1, 11)], cut [2] [(2, 21)], compact 4 [2, 3, 4] [3, 4]]),
+    ("a retire of a delete that still hides a row is rejected",
+      [append [(1, 10), (2, 20)], cut [1] [(1, 11)], retire [3]]),
+    ("a retire after a compaction applied the delete is accepted",
+      [append [(1, 10), (2, 20)], cut [1] [(1, 11)], compact 3 [2] [], retire [3]]),
+    ("a compaction keeps a delete committed after its base",
+      [append [(1, 10), (2, 20)], cut [1] [(1, 11)], cut [2] [], compact 3 [2] [3]]),
+    ("a compaction that retires a delete it didn't apply is rejected",
+      [append [(1, 10), (2, 20)], cut [1] [(1, 11)], cut [2] [], compact 3 [2] [4]]),
+    ("a compaction of a retired file is rejected",
+      [append [(1, 10)], append [(2, 20)], compact 3 [2] [], compact 3 [2, 3] []]),
+    ("a cut after a compaction hides the compacted row",
+      [append [(1, 10), (2, 20)], cut [1] [(1, 11)], compact 3 [2, 3] [3], cut [2] [(2, 22)]]),
+    ("a copy-on-write delete after a cut of a key in its range is rejected",
+      [append [(1, 10), (5, 50)], cut [5] [], delete 2 4 6 [2]]),
+    ("a copy-on-write delete after a cut of a key it keeps is rejected",
+      [append [(1, 10), (5, 50)], cut [1] [], delete 2 5 5 [2]]),
+    ("a copy-on-write delete after a cut of other files' keys is accepted",
+      [append [(1, 10), (5, 50)], append [(8, 80)], cut [8] [], delete 3 5 5 [2]]),
+    ("a copy-on-write delete after a compaction of other files at its base is accepted",
+      [append [(1, 10)], append [(5, 50)], compact 3 [2] [], delete 3 5 5 [3]]),
+    ("a copy-on-write delete sees the deletes at its base",
+      [append [(1, 10), (5, 50)], cut [1] [], delete 3 5 5 [2]]),
+    ("a cut is a file change",
+      [append [(1, 10)], cut [1] [], guarded 2 [(3, 30)]]),
+    ("a retire of a delete is a file change",
+      [append [(1, 10)], cut [1] [], compact 3 [2] [], retire [3], guarded 4 [(3, 30)]]),
+    ("a write after the last file change is accepted",
+      [append [(1, 10)], cut [1] [(1, 11)], guarded 3 [(3, 30)]])]
+
+open DeleteFiles.Op in
+/-- From a base of an append and a cut, every pair of a compaction, a retire, and a cut. -/
+def deleteGenerated : List (String × List DeleteFiles.Op) :=
+  let base := [append [(1, 10), (2, 20), (3, 30)], cut [2] [(2, 21)]]
+  let alphabet : List DeleteFiles.Op :=
+    [compact 3 [2] [3], compact 3 [2] [], compact 3 [2, 3] [3], retire [3], cut [3] [],
+      cut [1] [(1, 11)], delete 3 1 1 [2]]
+  alphabet.zipIdx.flatMap fun (a, i) => alphabet.zipIdx.map fun (b, j) =>
+    (s!"generated {i}, then {j}", base ++ [a, b])
+
 /-- Horizons, pinned versions, and past reads of the horizon commit rule (`Horizon.pastOk`). -/
 def horizonCases : List (Nat × List Nat × Nat) :=
   (List.range 6).flatMap fun h => [[], [1], [2, 4]].flatMap fun pins =>
@@ -509,6 +605,9 @@ def fixture : String :=
   "  \"rewriteRuns\": [\n" ++
     ",\n".intercalate ((rewriteScenarios ++ rewriteGenerated).map fun (n, ops) =>
       "    " ++ rewriteCaseJson n ops) ++ "\n  ],\n" ++
+  "  \"deleteRuns\": [\n" ++
+    ",\n".intercalate ((deleteScenarios ++ deleteGenerated).map fun (n, ops) =>
+      "    " ++ deleteCaseJson n ops) ++ "\n  ],\n" ++
   "  \"horizon\": [\n" ++
     ",\n".intercalate (horizonCases.map fun c => "    " ++ horizonJson c) ++ "\n  ]\n" ++
   "}\n"

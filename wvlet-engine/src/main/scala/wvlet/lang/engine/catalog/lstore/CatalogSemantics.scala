@@ -308,7 +308,7 @@ object CatalogSemantics:
       tx.conditions
         .map(CatalogCodec.decode)
         .iterator
-        .flatMap(check(store, _))
+        .flatMap(check(store, _, tx))
         .nextOption()
         .orElse(
           Option
@@ -316,7 +316,7 @@ object CatalogSemantics:
             .flatMap(OltpMirror.check(store, _))
         )
 
-  private def check(store: CatalogReader, c: CatalogCondition): Option[String] =
+  private def check(store: CatalogReader, c: CatalogCondition, tx: LogTransaction): Option[String] =
     c match
       case NoFileChangeSince(t, base) =>
         lost(store, t).orElse(
@@ -330,12 +330,16 @@ object CatalogSemantics:
             // A file whose rows date from `base` or before holds only rows of files live at
             // `base`, which the delete read; if one matched, the delete retires its file and
             // fails on liveness (`WvletFormal/LogCatalog/Rewrite.lean`, `delete_after_rewrites`)
-            store
+            val (deletes, added) = store
               .ownFiles(t, FileId.after(base))
+              .toSeq
+              .partition(_._2.isDelete)
+            added
               .find((f, p) => !p.since.exists(_ <= base) && fileMayMatch(store, t, f, p, predicate))
               .map((f, _) =>
                 s"file ${f} added to table ${t} at seq ${f.seq}, after its base ${base}, may match"
               )
+              .orElse(deleteMayHide(store, t, base, deletes, predicate, tx))
               .orElse(
                 // A partition set is checked by its merged statistics, without reading it
                 store
@@ -350,6 +354,48 @@ object CatalogSemantics:
               )
           }
         )
+
+  /**
+    * Why a delete file added after `base` conflicts with a transaction that read at `base`: its
+    * keys may match `predicate`, or may hide a row of a data file the transaction retires, whose
+    * kept rows it writes again dated after the delete (`DeleteFiles.lean`, `cond_dels` and
+    * `cond_kept`)
+    */
+  private def deleteMayHide(
+      store: CatalogReader,
+      t: LogId,
+      base: Long,
+      deletes: Seq[(FileId, PartitionRow)],
+      predicate: Seq[ColumnRange],
+      tx: LogTransaction
+  ): Option[String] =
+    lazy val retired =
+      val ids =
+        tx.operations
+          .map(CatalogCodec.decode)
+          .collect { case RetireFiles(`t`, fs) =>
+            fs
+          }
+          .flatten
+          .toSet
+      if ids.isEmpty then
+        Seq.empty
+      else
+        store.files(t).filter((f, _) => ids.contains(f)).map(_._2.file)
+    deletes
+      .find((_, d) => mayMatch(d.file, predicate) || retired.exists(mayHide(d, _)))
+      .map((f, _) =>
+        s"delete file ${f} added to table ${t} at seq ${f.seq}, after its base ${base}, may " +
+          "match"
+      )
+
+  /** Whether delete file `d` may hide a row of data file `f`, by their key column statistics */
+  def mayHide(d: PartitionRow, f: DataFile): Boolean = mayMatch(
+    d.file,
+    d.keys
+      .flatMap(k => f.stats.find(_.columnId == k))
+      .map(s => ColumnRange(s.columnId, s.min, s.max))
+  )
 
   /**
     * Whether a file may match: by its own statistics, or for one a root covers, by the merged
@@ -519,6 +565,19 @@ object CatalogSemantics:
       .orElse(store.ownSets(id, f.opId).nextOption().filter(_._1 == f.opId).flatMap(_._2.since))
       .getOrElse(f.seq)
 
+    // Retired delete files must hide nothing a live data file holds: every one is dated from them
+    // or later (`Mirror.lean`, `appliedB` and `retire_view`)
+    def stillHiding(id: LogId, deletes: Seq[FileId]): Either[String, Unit] =
+      if deletes.isEmpty then
+        Right(())
+      else
+        val newest = deletes.maxBy(_.seq)
+        store
+          .files(id)
+          .find((f, p) => p.sinceOf(f) < newest.seq)
+          .map((f, _) => s"delete file ${newest} still applies to file ${f}")
+          .toLeft(())
+
     // The horizon commit rule (`WvletFormal/LogCatalog/Horizon.lean`, `pastOk`)
     def readable(at: Long): Either[String, Unit] = Either.cond(
       store.readable(at),
@@ -685,13 +744,22 @@ object CatalogSemantics:
             touch(id, files = true)
         case RetireFiles(t, fileIds) =>
           live(t).flatMap((id, _) => retire(id, fileIds).map(_ => touch(id, files = true)))
-        case RewriteFiles(t, fileIds, added) =>
+        case RewriteFiles(t, fileIds, added, applied) =>
           for
             (id, _) <- live(t)
-            _       <- Either.cond(
-              added >= 0 && added < ord,
+            deletes = store.deleteFiles(id).map(_._1).toSet
+            // Without added files, the retired data files hold no row their delete files leave
+            _ <- Either.cond(
+              if added == -1 then
+                applied.isEmpty
+              else
+                added >= 0 && added < ord
+              ,
               (),
-              s"operation ${added} is not before operation ${ord}"
+              if added == -1 then
+                "a rewrite without added files dates no rows"
+              else
+                s"operation ${added} is not before operation ${ord}"
             )
             _ <- Either.cond(fileIds.nonEmpty, (), "a rewrite retires at least one file")
             _ <- Either.cond(
@@ -699,10 +767,18 @@ object CatalogSemantics:
               (),
               "a rewrite retires only files of earlier commits"
             )
-            addedId       = LogId(seq, tx, added)
-            (files, sets) = addedItems(id, addedId)
             _ <- Either.cond(
-              files.nonEmpty || sets.nonEmpty,
+              applied.forall(s => s >= 0 && s < seq),
+              (),
+              s"a rewrite at seq ${seq} can't date its rows from seq ${applied.getOrElse(0L)}"
+            )
+            (files, sets) =
+              if added == -1 then
+                (Seq.empty, Seq.empty)
+              else
+                addedItems(id, LogId(seq, tx, added))
+            _ <- Either.cond(
+              added == -1 || files.nonEmpty || sets.nonEmpty,
               (),
               s"operation ${added} added no files to table ${id}"
             )
@@ -711,11 +787,52 @@ object CatalogSemantics:
               (),
               s"the files of operation ${added} are already a rewrite's"
             )
-            since = fileIds.map(sinceOf(id, _)).maxOption.getOrElse(0L)
+            since = (fileIds.filterNot(deletes.contains).map(sinceOf(id, _)) ++ applied)
+              .maxOption
+              .getOrElse(0L)
             _ <- retire(id, fileIds)
+            _ =
+              files.foreach((f, p) => store.setFile(id, f, Some(p.copy(since = Some(since)))))
+              sets.foreach((p, e) =>
+                store.setPartitionSet(id, p, Some(e.copy(since = Some(since))))
+              )
+            _ <- stillHiding(id, fileIds.filter(deletes.contains))
+          yield touch(id, files = true)
+        case AddDeletes(t, version, keys, file) =>
+          for
+            (id, row) <- live(t)
+            _         <- Either.cond(
+              version >= 1 && version <= row.schemaVersion,
+              (),
+              s"table ${id} has no schema version ${version}"
+            )
+            _ <- Either.cond(
+              keys.nonEmpty && keys.distinct.size == keys.size,
+              (),
+              "a delete file needs distinct key columns"
+            )
+            _ <-
+              val columns = store.columns(id, version).map(_._1).toSet
+              keys
+                .find(k => !columns.contains(k))
+                .map(k => s"column ${k} isn't in schema version ${version}")
+                .toLeft(())
+            _ <- checkFilePath(file.path).toLeft(())
+            _ <- Either.cond(file.rows >= 0 && file.bytes >= 0, (), "a file has a negative size")
+            // Files added at this seq date their rows from it, so a delete file at the same seq
+            // can't hide them: no transaction of the batch adds data files before it
+            _ <- Either.cond(
+              !store.ownFiles(id, FileId(seq, 0, 0, 0)).exists(!_._2.isDelete) &&
+                store.ownSets(id, LogId(seq, 0, 0)).isEmpty,
+              (),
+              s"data files of table ${id} are added at seq ${seq} before its delete file"
+            )
           yield
-            files.foreach((f, p) => store.setFile(id, f, Some(p.copy(since = Some(since)))))
-            sets.foreach((p, e) => store.setPartitionSet(id, p, Some(e.copy(since = Some(since)))))
+            store.setFile(
+              id,
+              FileId(seq, tx, ord, 0),
+              Some(PartitionRow(file, version, keys = keys))
+            )
             touch(id, files = true)
         case RetireAll(t) =>
           live(t).map { (id, _) =>
@@ -931,7 +1048,7 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
           allOf(t)
         case RetireFiles(t, fs) if !t.isRelative =>
           (retiredFileBytes(before, t, fs), fs.size.toLong)
-        case RewriteFiles(t, fs, _) if !t.isRelative =>
+        case RewriteFiles(t, fs, _, _) if !t.isRelative =>
           (retiredFileBytes(before, t, fs), fs.size.toLong)
         case _ =>
           (0L, 0L)
@@ -994,6 +1111,17 @@ private[lstore] class CatalogRules(
       case e: Exception =>
         Some(s"invalid transaction ${tx.txId}: ${e.getMessage}")
   }
+
+  /**
+    * A transaction that adds delete files to a table waits for the next batch when an earlier one
+    * of this batch adds data files to it: files of one seq date their rows from it, so the delete
+    * files couldn't hide them
+    */
+  override def defers(earlier: Seq[LogTransaction], tx: LogTransaction): Boolean =
+    earlier.nonEmpty && {
+      val deletes = CatalogCodec.deleteTables(tx)
+      deletes.nonEmpty && earlier.exists(e => CatalogCodec.dataTables(e).exists(deletes.contains))
+    }
 
   private def remember(base: Long, txs: Vector[LogTransaction], o: Overlay): Unit =
     cachedBase = base

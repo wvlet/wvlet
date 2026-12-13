@@ -123,7 +123,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     adopted = Some(r)
     tailBytes = (tailBytes - covered).max(0L)
     partitions.replaceRows((k, p) =>
-      Option.when(r.covers(k._2) && p.file.stats.nonEmpty)(p.withoutStats)
+      Option.when(r.covers(k._2) && p.file.stats.nonEmpty && !p.isDelete)(p.withoutStats)
     )
 
 end CatalogRelations
@@ -298,7 +298,10 @@ trait CatalogReader:
           rr.byPointer.getOrElse(ptr, Nil).filter(_._1.n < e.set.count)
         else
           setSource.rows(e, predicate).map((n, p) => FileId(ptr.seq, ptr.tx, ptr.ord, n) -> p)
-      rows.filterNot((f, _) => tombstoned(id, f))
+      // A set a `RewriteFiles` added dates its files' rows, which delete files compare against
+      rows
+        .filterNot((f, _) => tombstoned(id, f))
+        .map((f, p) => f -> e.since.fold(p)(s => p.copy(since = Some(s))))
     }
 
   /**
@@ -311,7 +314,7 @@ trait CatalogReader:
     if table(id).isEmpty then
       Seq.empty
     else
-      val rows = ownFiles(id).toSeq
+      val rows = ownFiles(id).filterNot(_._2.isDelete).toSeq
       // Read the root after the rows: a row without statistics implies its root is adopted
       val rr      = RootRows(this, id, predicate)
       val inlined = withStats(rows, predicate, rr)
@@ -322,6 +325,19 @@ trait CatalogReader:
         else
           (inlined ++ held).sortBy(_._1)
       inheritedFiles(id, predicate) ++ own
+
+  /**
+    * The table's live delete files, inherited ones first, then its own in id order. Their rows keep
+    * their statistics: a root never holds them
+    */
+  def deleteFiles(id: LogId): Seq[(FileId, PartitionRow)] =
+    if table(id).isEmpty then
+      Seq.empty
+    else
+      val inherited = parentOf(id)
+        .map((parent, view) => view.deleteFiles(parent).filterNot((f, _) => tombstoned(id, f)))
+        .getOrElse(Seq.empty)
+      inherited ++ ownFiles(id).filter(_._2.isDelete)
 
   /** How file `f` is live in the table, read from the catalog only; None when it isn't live */
   def liveFile(id: LogId, f: FileId): Option[FileHold] =

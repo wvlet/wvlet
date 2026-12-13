@@ -131,8 +131,10 @@ class StagedChanges private (
         SetProperties(ref(t), props)
       case RestoreTable(t, name, seq, schema) =>
         RestoreTable(ref(t), name, seq, schema.map(ref))
-      case RewriteFiles(t, files, added) =>
-        RewriteFiles(ref(t), files.map(ref), added)
+      case RewriteFiles(t, files, added, since) =>
+        RewriteFiles(ref(t), files.map(ref), added, since)
+      case AddDeletes(t, v, keys, file) =>
+        AddDeletes(ref(t), v, keys, file)
       case SetHorizon(_) | CreateSchema(_) =>
         op
       case DropSchema(s) =>

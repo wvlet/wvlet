@@ -304,6 +304,8 @@ object LogCatalogCheck:
               CatalogCodec.decode(op) match
                 case AddFiles(_, _, fs) =>
                   fs.foreach(f => files(f.path) = f)
+                case CatalogOp.AddDeletes(_, _, _, f) =>
+                  files(f.path) = f
                 case AttachPartitionSet(_, version, s) =>
                   sets(s.path) = (s, version)
                 case _ =>
