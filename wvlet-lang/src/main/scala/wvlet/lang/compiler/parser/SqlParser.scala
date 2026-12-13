@@ -1592,7 +1592,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.SELECT =>
         consume(SqlToken.SELECT)
         val isDistinct = consumeIfExist(SqlToken.DISTINCT)
-        val items      = selectItems()
+        // ALL is the default set quantifier, unless it is a column: `select all from t`
+        if !isDistinct && scanner.lookAhead().token == SqlToken.ALL then
+          val next     = scanner.peekTokens(2).last
+          val isColumn =
+            next.isQueryDelimiter ||
+              Set(SqlToken.FROM, SqlToken.COMMA, SqlToken.AS, SqlToken.DOT, SqlToken.L_BRACKET)
+                .contains(next)
+          if !isColumn then
+            consume(SqlToken.ALL)
+        val items = selectItems()
         if items.isEmpty then
           unexpected(scanner.lookAhead(), "SELECT clause without selection list")
         var r = fromClause()
@@ -2502,6 +2511,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               consume(SqlToken.IN)
               val values = inExprList()
               valueExpressionRest(NotIn(expr, values, spanFrom(t)))
+            case SqlToken.BETWEEN =>
+              consume(SqlToken.BETWEEN)
+              val start = additiveExpression()
+              consume(SqlToken.AND)
+              val end = additiveExpression()
+              valueExpressionRest(NotBetween(expr, start, end, spanFrom(t)), Chained.Between)
             case _ =>
               unexpected(t2)
         case SqlToken.BETWEEN =>
