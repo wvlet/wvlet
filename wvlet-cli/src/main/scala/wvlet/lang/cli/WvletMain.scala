@@ -29,6 +29,7 @@ object WvletMain:
       "catalog",
       "Import database table schemas as Wvlet type definitions, or compact L-Store databases"
     )
+    .addModule[WvletImportCommand]("import", "Convert a dbt project into Wvlet models")
 
   private def wrap(body: => Unit): Unit =
     try

@@ -1,0 +1,13 @@
+payment_id,order_id,payment_method,amount
+1,1,credit_card,10.00
+2,2,credit_card,20.00
+3,3,coupon,1.00
+4,4,coupon,25.00
+5,5,bank_transfer,17.00
+6,6,credit_card,6.00
+7,7,credit_card,16.00
+8,8,credit_card,23.00
+9,9,gift_card,23.00
+10,9,bank_transfer,0.00
+11,10,bank_transfer,26.00
+12,3,credit_card,8.00
