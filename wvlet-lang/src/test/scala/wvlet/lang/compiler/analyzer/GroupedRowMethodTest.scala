@@ -77,6 +77,10 @@ class GroupedRowMethodTest extends UniTest:
     grouped("sum(n.abs)") shouldContain "sum(abs(n))"
     grouped("array_agg(s.upper)") shouldContain "array_agg(upper(s))"
     grouped("any_value(s.upper)") shouldContain "any_value(upper(s))"
+    grouped("arg_max(n.abs, n.abs)") shouldContain "arg_max(abs(n), abs(n))"
+    grouped("entropy(n.abs)") shouldContain "entropy(abs(n))"
+    grouped("mad(n.abs)") shouldContain "mad(abs(n))"
+    grouped("geometric_mean(n.abs)", DBType.Trino) shouldContain "geometric_mean(abs(n))"
   }
 
   test("resolve methods in a selection or a filter of groups") {

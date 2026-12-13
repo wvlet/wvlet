@@ -285,7 +285,7 @@ object KeyedDelta:
         callTemplate
           .findFirstMatchIn(open)
           .map(_.group(1).toLowerCase)
-          .filter(n => AggregationFunctions.aggregates(n) || AggregationFunctions.statistics(n))
+          .filter(AggregationFunctions.isAggregateCall)
       case _ =>
         None
 

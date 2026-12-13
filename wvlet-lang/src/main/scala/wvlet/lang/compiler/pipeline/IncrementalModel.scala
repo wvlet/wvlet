@@ -586,7 +586,7 @@ object IncrementalDelta:
   // Windows and aggregates in the SQL body of an inlined function
   private val windowSql    = "(?i)\\bover\\s*\\(".r
   private val aggregateSql =
-    val names = (AggregationFunctions.aggregates ++ AggregationFunctions.statistics).toList.sorted
+    val names = AggregationFunctions.callNames.toList.sorted
     s"(?i)\\b(${names.mkString("|")})\\s*\\(".r
 
   private def operatorName(r: Relation): String =
