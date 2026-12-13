@@ -27,7 +27,7 @@ def score(text: str) -> float:
 
 with wvlet.connect() as conn:
     conn.create_function("score", score)
-    conn.query("from [['good'], ['very good']] as t(text) select text, score(text)")
+    conn.query("from [['good'], ['very good']] as t(text) select text, score(text) as score")
 ```
 
 Each binding page shows its registration API:
@@ -47,7 +47,7 @@ A script function is an executable file (with a shebang line) that the JVM or na
 def score(text: string): double = native 'udf/score.py'
 
 from reviews
-select text, score(text)
+select text, score(text) as score
 ```
 
 The script reads one JSON object per input row on stdin, keyed by parameter name, and writes one line per input line on stdout, in order:
