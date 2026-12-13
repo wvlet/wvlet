@@ -405,6 +405,9 @@ object EngineConformance:
     // Intervals compare by DuckDB's text, which the engine's intervals print alike
     else if rs.getMetaData.getColumnTypeName(i) == "INTERVAL" then
       Option(rs.getString(i)).map(Tagged("interval", _)).orNull
+    // The engine has no JSON type: its JSON values are text
+    else if rs.getMetaData.getColumnTypeName(i) == "JSON" then
+      rs.getString(i)
     else
       normalizeJdbc(rs.getObject(i))
 
