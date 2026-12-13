@@ -162,9 +162,22 @@ enum CatalogOp:
   /**
     * Retires live files of the table, its own or inherited, as `RetireFiles` does, and states that
     * the files that operation `added` of the same transaction (an earlier `AddFiles` or
-    * `AttachPartitionSet` of the table) adds hold exactly their rows: a data compaction
+    * `AttachPartitionSet` of the table) adds hold exactly their rows after the table's delete files
+    * at the writer's base: a data compaction. `since` is the newest seq of the delete files it
+    * applied, so the added files date their rows from it when it is newer than every source's.
+    * `files` may name delete files, which retire when no live data file is dated before them after
+    * the commit. With `added` -1 it adds no file: its delete files hide every row of the data files
+    * it retires
     */
-  case RewriteFiles(table: LogId, files: Seq[FileId], added: Int)
+  case RewriteFiles(table: LogId, files: Seq[FileId], added: Int, since: Option[Long] = None)
+
+  /**
+    * An equality delete file of the table, written with schema version `schemaVersion`: a Parquet
+    * file of the key columns `keys` (column ids). It hides every row of a data file dated before
+    * this commit (its `since`, else the seq that added it) whose key columns equal one of its
+    * rows; a null key matches nothing. A transaction lists it before its `AddFiles` of the table
+    */
+  case AddDeletes(table: LogId, schemaVersion: Int, keys: Seq[Int], file: DataFile)
 
   /**
     * Moves the log's horizon to `horizon`: no read of a version below it may start, unless the
@@ -209,6 +222,8 @@ enum CatalogOp:
         "drop_schema"
       case _: RenameSchema =>
         "rename_schema"
+      case _: AddDeletes =>
+        "add_deletes"
 
 end CatalogOp
 
@@ -246,11 +261,22 @@ case class ColumnRow(name: String, dataType: String)
   * A row of `system.partitions`. `since`, for a file that a `RewriteFiles` added, is the newest seq
   * its rows date from (a rewritten source's own `since`, else the seq that added the source);
   * commit validation uses it, full roots' segments keep it, and the log and the state hash never
-  * hold it
+  * hold it. `keys`, non-empty for a delete file, are the column ids of its key columns
   */
-case class PartitionRow(file: DataFile, schemaVersion: Int, since: Option[Long] = None):
+case class PartitionRow(
+    file: DataFile,
+    schemaVersion: Int,
+    since: Option[Long] = None,
+    keys: Seq[Int] = Seq.empty
+):
   /** The row with its file's statistics left to a root */
   def withoutStats: PartitionRow = copy(file = file.copy(stats = Seq.empty))
+
+  /** Whether the file is a delete file (`AddDeletes`) of the key columns `keys` */
+  def isDelete: Boolean = keys.nonEmpty
+
+  /** The seq the rows of data file `f` (this row's id) date from */
+  def sinceOf(f: FileId): Long = since.getOrElse(f.seq)
 
 /**
   * A row of `system.partition_sets`: a pointer to a partition set of the table, with `since` as in

@@ -52,7 +52,7 @@ object OltpMirror:
     // Adds of a data compaction: the ordinals a RewriteFiles names
     val compactionAdds =
       ops
-        .collect { case RewriteFiles(_, _, added) =>
+        .collect { case RewriteFiles(_, _, added, _) =>
           added
         }
         .toSet
@@ -108,6 +108,8 @@ object OltpMirror:
       case SetSchema(t, _, _) =>
         Some(t)
       case AddFiles(t, _, _) =>
+        Some(t)
+      case AddDeletes(t, _, _, _) =>
         Some(t)
       case AttachPartitionSet(t, _, _) =>
         Some(t)

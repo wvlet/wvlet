@@ -514,6 +514,7 @@ object CatalogExpiry:
   ): Unit =
     if view.table(id).isDefined then
       view.files(id).foreach((_, p) => out += p.file.path)
+      view.deleteFiles(id).foreach((_, p) => out += p.file.path)
       view.liveItems(id)._2.foreach(p => setPaths.get(p).foreach(out += _))
 
   /**
