@@ -125,7 +125,8 @@ Script functions always exchange JSON lines; per row, they are the slowest kind.
 
 | Runs on | Host functions | Script functions |
 | --- | --- | --- |
-| Python SDK, C API, JVM, JDBC | Yes | No |
+| Python SDK, C API | Yes | No |
+| JVM, JDBC | Yes | Off unless the application allows folders ([UDF security](udf-security.md#defaults)) |
 | `wvlet` CLI (JVM and native) | No | Yes, with `--allow-udf-dir` |
 | `wvlet server` | No | No |
 | npm CLI, TypeScript SDK, Playground | No | No |

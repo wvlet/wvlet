@@ -10,7 +10,8 @@ A [user-defined function](user-defined-functions.md) is code that runs with your
 
 | Where | Host functions | Script functions |
 | --- | --- | --- |
-| Language bindings (Python, C, JVM, JDBC) | On: your application registers them | Off |
+| Python SDK, C API | On: your application registers them | Not available |
+| JVM, JDBC | On: your application registers them | Off until the application allows folders ([below](#set-the-policy-in-a-jvm-application)) |
 | `wvlet` CLI (`run`, `repl`, `build`) | None to register | Off until `--allow-udf-dir` |
 | `wvlet server` | Off, and can't be turned on | Off, and can't be turned on |
 
@@ -31,7 +32,7 @@ wvlet run -f report.wv --allow-udf-dir udf --allow-udf-dir /opt/shared/udf
 - Allow only folders whose files you control. Anyone who can write a file into an allowed folder can run code as you the next time a query calls it.
 
 :::warning
-Wvlet does not stop a query from writing into an allowed folder (for example with `save to 'udf/x.py'`). Don't allow a folder that queries you didn't write could write to, such as the working folder itself.
+Wvlet does not stop a query from writing files into an allowed folder (for example with `save to 'udf/out.csv'`). Allow only folders that hold scripts alone, never the working folder itself or a folder that queries write results to.
 :::
 
 ## Environment variables
@@ -82,13 +83,19 @@ Starting script function score: /home/me/project/udf/score.py (sha256 3f2a...)
 
 Compare the hash with the file you reviewed to confirm what ran.
 
-## Turn off UDFs in an application
+## Set the policy in a JVM application
 
-An application that runs queries it didn't write, such as a JVM service that embeds the engine, can turn off every user-defined function for its process before running any:
+A JVM or JDBC application sets the policy for its whole process once, before running queries. To allow script functions from a folder it controls:
 
 ```scala
 import wvlet.lang.compiler.udf.UdfPolicy
 
+UdfPolicy.configureProcess(UdfPolicy.default.withAllowedDirs(Seq("/opt/app/udf")).withEnv(Seq("MODEL_DIR")))
+```
+
+An application that runs queries it didn't write can turn off every user-defined function instead, as `wvlet server` does:
+
+```scala
 UdfPolicy.restrictProcess(UdfPolicy.server)
 ```
 
