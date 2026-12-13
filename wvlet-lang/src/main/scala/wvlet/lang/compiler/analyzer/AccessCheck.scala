@@ -1,0 +1,631 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.analyzer
+
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.Span
+import wvlet.lang.api.StatusCode
+import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.Phase
+import wvlet.lang.model.DataType
+import wvlet.lang.model.expr.*
+import wvlet.lang.model.plan.*
+
+/**
+  * Checks every (object, privilege) a statement touches against the principal's grants, after name
+  * resolution and before code generation, so every backend gets the same check. It runs only when
+  * an access policy is configured (see [[wvlet.lang.access.AccessControl.allowAll]]).
+  *
+  *   - Statements that run (queries, saves, DDL, commands) are checked strictly: the first denial
+  *     fails the statement with PERMISSION_DENIED.
+  *   - Definitions (models, flows, functions) are checked when a statement uses them, with the
+  *     caller's grants: a model reference checks the model's body.
+  *   - Tables the check allowed are recorded, and [[assertScansChecked]] verifies that every scan
+  *     reaching a backend was among them.
+  */
+object AccessCheck extends Phase("access-check"):
+
+  override protected def init(units: List[CompilationUnit], context: Context): Unit =
+    val g = context.global
+    if g.isAccessControlled then
+      g.accessControl.refresh()
+      g.clearCheckedTables()
+      units
+        .filterNot(_.isPreset)
+        .foreach { u =>
+          val names = List.newBuilder[String]
+          u.unresolvedPlan
+            .traverse { case m: ModelDef =>
+              if hasRawSQL(m) then
+                names += m.name.name
+            }
+          g.setModelsWithRawSQL(u, names.result().toSet)
+        }
+
+  override def run(unit: CompilationUnit, context: Context): CompilationUnit =
+    val g = context.global
+    if !g.isAccessControlled || unit.isPreset then
+      unit
+    else
+      given Context = context
+      val checker   = Checker()
+      // `sql"..."` written outside model bodies reaches the connection directly
+      val statements =
+        unit.unresolvedPlan match
+          case p: PackageDef =>
+            p.statements
+          case other =>
+            List(other)
+      statements
+        .filterNot(_.isInstanceOf[ModelDef])
+        .find(hasRawSQL)
+        .foreach(p => checker.requireConnection(None, p.span))
+      checker.checkStatements(unit.resolvedPlan)
+      if !g.isAdmin then
+        unit.resolvedPlan = rewriteShows(unit.resolvedPlan)
+      unit
+
+  // Whether the plan, in any expression, has a `sql"..."` interpolation (not a stdlib call, since
+  // this runs on the plan as parsed)
+  private def hasRawSQL(p: LogicalPlan): Boolean =
+    var found = false
+    p.traverseExpressions {
+      case s: InterpolatedString if s.prefix.leafName == "sql" =>
+        found = true
+    }
+    found
+
+  /** The table a resolved scan reads, qualified with the context's catalog and schema */
+  def qualify(name: TableName)(using ctx: Context): SecurableObject =
+    val parts = name.qName
+    parts match
+      case c :: s :: t :: Nil =>
+        SecurableObject.table(c, s, t)
+      case s :: t :: Nil =>
+        SecurableObject.table(ctx.catalog.catalogName, s, t)
+      case _ =>
+        SecurableObject.table(ctx.catalog.catalogName, ctx.defaultSchema, name.name)
+
+  /**
+    * Verify that every table scan in a relation about to run (after model expansion and the
+    * federation split) was checked. A scan the check never saw is denied when the principal lacks
+    * `read`, and is an internal error otherwise: the check missed a path. For admins, who pass
+    * every check, a miss is only logged
+    */
+  def assertScansChecked(relation: Relation)(using ctx: Context): Unit =
+    val g = ctx.global
+    // Hand-built plans may expand in Context.NoContext, which has no global context
+    if g != null && g.isAccessControlled then
+      def verify(name: TableName, span: Span): Unit =
+        if !g.isCheckedTable(name) then
+          val obj = qualify(name)
+          if !g.accessControl.check(g.principal, obj, Privilege.read) then
+            throw denied(obj, Privilege.read, span)
+          else if g.isAdmin then
+            warn(s"The access check did not see the scan of ${obj}")
+          else
+            throw StatusCode
+              .INTERNAL_ERROR
+              .newException(
+                s"The access check did not see the scan of ${obj}",
+                ctx.sourceLocationAt(span)
+              )
+      relation.traverse {
+        case s: TableScan =>
+          verify(s.name, s.span)
+        case r: TableRef if r.name.nameParts.size <= 3 =>
+          verify(TableName.parse(r.name.fullName), r.span)
+      }
+
+  private def denied(obj: SecurableObject, privilege: Privilege, span: Span)(using
+      ctx: Context
+  ): Throwable = StatusCode
+    .PERMISSION_DENIED
+    .newException(
+      s"${ctx.global.principal} has no ${privilege} privilege on ${obj}",
+      ctx.sourceLocationAt(span)
+    )
+
+  private class Checker(using ctx: Context):
+    private val g         = ctx.global
+    private val principal = g.principal
+    private val ac        = g.accessControl
+    // Models being expanded on the current path, to stop at a recursive reference
+    private var modelPath = List.empty[String]
+    private var lenient   = false
+
+    private def require(obj: SecurableObject, privilege: Privilege, span: Span): Boolean =
+      if ac.check(principal, obj, privilege) then
+        true
+      else if lenient then
+        false
+      else
+        throw denied(obj, privilege, span)
+
+    private def requireAdmin(what: String, span: Span): Unit =
+      if !g.isAdmin && !lenient then
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException(s"${principal} may not ${what}", ctx.sourceLocationAt(span))
+
+    def requireConnection(connector: Option[String], span: Span): Unit =
+      val name = connector.getOrElse(g.defaultConnectionName.getOrElse(ctx.catalog.catalogName))
+      require(SecurableObject.connection(name), Privilege.usage, span)
+
+    private def readTable(s: TableScan): Unit = readObject(qualify(s.name), s.name, s.span)
+
+    // Hidden objects are not found, so that names don't leak; visible ones need `read`
+    private def readObject(obj: SecurableObject, name: TableName, span: Span): Unit =
+      if !ac.isVisible(principal, obj) then
+        if !lenient then
+          throw StatusCode
+            .TABLE_NOT_FOUND
+            .newException(s"Table ${name.fullName} is not found", ctx.sourceLocationAt(span))
+      else if require(obj, Privilege.read, span) then
+        g.addCheckedTable(name)
+
+    private def readRef(r: TableRef): Unit =
+      if r.name.nameParts.size > 3 then
+        requireAdmin(s"read ${r.name.fullName}", r.span)
+      else
+        readObject(targetTable(r.name)._2, TableName.parse(r.name.fullName), r.span)
+
+    /** Check the statements of a unit: definitions leniently, the rest strictly */
+    def checkStatements(plan: LogicalPlan): Unit =
+      plan match
+        case p: PackageDef =>
+          p.statements.foreach(checkStatements)
+        case _: ModelDef | _: FlowDef | _: TopLevelFunctionDef | _: TypeDef | _: Import |
+            _: TypeAlias | _: PartialQueryDef | _: ExtendDef =>
+          withLenient(visit(plan))
+        case other =>
+          visit(other)
+
+    private def withLenient(body: => Unit): Unit =
+      val prev = lenient
+      lenient = true
+      try body
+      finally lenient = prev
+
+    private def visit(plan: LogicalPlan): Unit =
+      if checkNode(plan) then
+        plan.traverseChildrenOnce { case c: LogicalPlan =>
+          visit(c)
+        }
+
+    // Check one node; returns whether to descend into its children
+    private def checkNode(p: LogicalPlan): Boolean =
+      p match
+        case s: TableScan =>
+          readTable(s)
+          false
+        case m: ModelScan =>
+          checkModel(m)
+          true
+        case r: TableRef =>
+          // A name the catalogs don't know is sent to the backend as written, so it is checked
+          // like a table: hidden when its schema isn't visible, and read otherwise
+          readRef(r)
+          false
+        case f: FileScan =>
+          checkPath(f.path.unquotedValue, f.span)
+          false
+        case f: FileRef =>
+          checkPath(f.path.unquotedValue, f.span)
+          false
+        case r: RawSQL =>
+          requireConnection(r.connector, r.span)
+          true
+        case t: TableFunctionCall =>
+          requireConnection(None, t.span)
+          true
+        case c: CallTool =>
+          c.qualifier match
+            case Some(q) =>
+              require(SecurableObject.connection(q.fullName), Privilege.usage, c.span)
+            case None =>
+              requireAdmin(s"call ${c.toolName.fullName}", c.span)
+          true
+        case d: Describe =>
+          d.child match
+            case _: TableScan =>
+              // Resolving the name already required `usage`; describing reads no rows
+              false
+            case _ =>
+              true
+        case s: Save =>
+          checkSave(s)
+          true
+        case u: UpdateRows =>
+          writeTarget(u.target, Privilege.write, u.span)
+          true
+        case t: Truncate =>
+          writeTarget(t.target, Privilege.write, t.span)
+          false
+        case d: DDL =>
+          checkDDL(d)
+          false
+        case c: Command =>
+          checkCommand(c)
+          true
+        case s: Show =>
+          checkShow(s)
+          false
+        case _: PrepareStatement | _: ExecuteStatement | _: DeallocateStatement =>
+          true
+        case _ =>
+          true
+
+    // `show` of one table or schema answers from the backend's metadata, so a hidden one must be
+    // reported as not found before the name gets there
+    private def checkShow(s: Show): Unit =
+      if s.inExpr.nonEmpty then
+        s.showType match
+          case ShowType.columns | ShowType.createTable | ShowType.createView | ShowType
+                .createMaterializedView | ShowType.stats | ShowType.versions | ShowType.branches =>
+            requireVisibleTable(s.inExpr, s.span)
+          case ShowType.createSchema =>
+            if !ac.isVisible(principal, schemaOf(s.inExpr)) && !lenient then
+              throw StatusCode
+                .SCHEMA_NOT_FOUND
+                .newException(
+                  s"Schema ${s.inExpr.fullName} is not found",
+                  ctx.sourceLocationAt(s.span)
+                )
+          case _ =>
+      s.showType match
+        case ShowType.grants | ShowType.roleGrants | ShowType.currentRoles =>
+          // The backend's own grants are not Wvlet's, and may name hidden objects
+          requireAdmin(s"show ${s.showType}", s.span)
+        case _ =>
+
+    private def requireVisibleTable(name: NameExpr, span: Span): Unit =
+      if name.nameParts.size > 3 then
+        requireAdmin(s"use ${name.fullName}", span)
+      else if !ac.isVisible(principal, targetTable(name)._2) && !lenient then
+        throw StatusCode
+          .TABLE_NOT_FOUND
+          .newException(s"Table ${name.fullName} is not found", ctx.sourceLocationAt(span))
+
+    private def checkModel(m: ModelScan): Unit =
+      val key = m.name.fullName
+      if !modelPath.contains(key) then
+        if g.hasModelWithRawSQL(m.name.name) then
+          requireConnection(m.connector, m.span)
+        ctx
+          .findSymbolByName(Name.termName(m.name.name))
+          .foreach { sym =>
+            // Force a pending lazy completion so that the tree is the typed definition
+            sym.symbolInfo
+            sym.tree match
+              case md: ModelDef =>
+                val bodyCtx = m
+                  .connector
+                  .orElse(md.connector.map(_.fullName))
+                  .flatMap(ctx.connectorCatalog)
+                  .map(ctx.withPinnedCatalog)
+                  .getOrElse(ctx)
+                Checker(using bodyCtx).inherit(this, key).visit(md.child)
+              case _ =>
+          }
+
+    private def inherit(parent: Checker, model: String): Checker =
+      lenient = parent.lenient
+      modelPath = model :: parent.modelPath
+      this
+
+    private def checkPath(path: String, span: Span): Unit =
+      if !isRemotePath(path) then
+        requireAdmin(s"read local file ${path}", span)
+
+    private def isRemotePath(path: String): Boolean =
+      val p = path.toLowerCase
+      Seq("s3://", "s3a://", "gs://", "gcs://", "az://", "abfss://", "http://", "https://").exists(
+        p.startsWith
+      )
+
+    private def checkSave(s: Save): Unit =
+      s match
+        case s: SaveTo =>
+          saveTarget(s.target, Privilege.write, s.span)
+        case a: AppendTo =>
+          saveTarget(a.target, Privilege.append, a.span)
+        case i: InsertInto =>
+          saveTarget(i.target, Privilege.append, i.span)
+        case i: Insert =>
+          writeTarget(i.target, Privilege.append, i.span)
+        case c: CreateTableAs =>
+          val replace = c.createMode == CreateMode.Replace
+          saveTarget(
+            c.target,
+            if replace then
+              Privilege.ownership
+            else
+              Privilege.write
+            ,
+            c.span
+          )
+        case c: CreateView =>
+          saveTarget(
+            c.target,
+            if c.replace then
+              Privilege.ownership
+            else
+              Privilege.write
+            ,
+            c.span
+          )
+        case other =>
+          // delete, update, upsert, merge, insert overwrite
+          writeTarget(other.target, Privilege.write, other.span)
+
+    // A save to an existing table needs `privilege` on it; to a new one, `create` on its schema
+    private def saveTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
+      target match
+        case l: StringLiteral =>
+          checkPath(l.unquotedValue, span)
+        case q: QualifiedName if q.nameParts.size > 3 =>
+          requireAdmin(s"write ${q.fullName}", span)
+        case q: QualifiedName =>
+          val (cat, obj) = targetTable(q)
+          obj match
+            case t @ SecurableObject.Table(c, s, name) =>
+              // A table in a catalog the compiler can't look into may exist: check it as existing
+              if cat.forall(_.findTable(s, name).isDefined) then
+                require(t, privilege, span)
+              else
+                require(SecurableObject.schema(c, s), Privilege.create, span)
+            case _ =>
+
+    private def writeTarget(target: TableOrFileName, privilege: Privilege, span: Span): Unit =
+      target match
+        case l: StringLiteral =>
+          checkPath(l.unquotedValue, span)
+        case q: QualifiedName if q.nameParts.size > 3 =>
+          requireAdmin(s"write ${q.fullName}", span)
+        case q: QualifiedName =>
+          require(targetTable(q)._2, privilege, span)
+
+    /**
+      * The table a write target names, and the catalog it is in. A first part naming a profile
+      * connector or an imported database selects its catalog, as in table references
+      */
+    private def targetTable(q: NameExpr): (Option[Catalog], SecurableObject) =
+      val parts                           = q.fullName.split("\\.").toList
+      def inDefault(s: String, t: String) =
+        (Some(ctx.catalog), SecurableObject.table(ctx.catalog.catalogName, s, t))
+      parts match
+        case first :: rest if rest.nonEmpty && ctx.connectorCatalog(first).isDefined =>
+          val entry = ctx.connectorCatalog(first).get
+          rest match
+            case t :: Nil =>
+              (
+                Some(entry.catalog),
+                SecurableObject.table(entry.catalog.catalogName, entry.defaultSchema, t)
+              )
+            case s :: t :: Nil =>
+              (Some(entry.catalog), SecurableObject.table(entry.catalog.catalogName, s, t))
+            case c :: s :: t :: Nil =>
+              (entry.catalogFor(c), SecurableObject.table(c, s, t))
+            case _ =>
+              inDefault(ctx.defaultSchema, q.fullName)
+        case c :: s :: t :: Nil =>
+          val cat = Option.when(c.equalsIgnoreCase(ctx.catalog.catalogName))(ctx.catalog)
+          (cat, SecurableObject.table(c, s, t))
+        case s :: t :: Nil =>
+          inDefault(s, t)
+        case _ =>
+          inDefault(ctx.defaultSchema, q.fullName)
+
+    private def schemaOf(q: NameExpr): SecurableObject =
+      q.fullName.split("\\.").toList match
+        case c :: s :: Nil =>
+          SecurableObject.schema(c, s)
+        case _ =>
+          SecurableObject.schema(ctx.catalog.catalogName, q.fullName)
+
+    private def checkDDL(d: DDL): Unit =
+      d match
+        case c: CreateTable =>
+          val (cat, t) = targetTable(c.table)
+          t match
+            case SecurableObject.Table(cn, s, name) =>
+              if c.replace && cat.forall(_.findTable(s, name).isDefined) then
+                require(t, Privilege.ownership, c.span)
+              else
+                require(SecurableObject.schema(cn, s), Privilege.create, c.span)
+            case _ =>
+        case d: DropTable =>
+          require(targetTable(d.table)._2, Privilege.ownership, d.span)
+        case d: DropView =>
+          require(targetTable(d.viewName)._2, Privilege.ownership, d.span)
+        case a: AlterTable =>
+          require(targetTable(a.table)._2, Privilege.ownership, a.span)
+        case r: RestoreTable =>
+          require(targetTable(r.table)._2, Privilege.ownership, r.span)
+        case c: CloneTable =>
+          require(targetTable(c.source)._2, Privilege.read, c.span)
+          targetTable(c.table)._2 match
+            case SecurableObject.Table(cn, s, _) =>
+              require(SecurableObject.schema(cn, s), Privilege.create, c.span)
+            case _ =>
+        case c: CreateSchema =>
+          val obj = schemaOf(c.schema)
+          obj match
+            case SecurableObject.Schema(cn, _) =>
+              require(SecurableObject.catalog(cn), Privilege.create, c.span)
+            case _ =>
+        case d: DropSchema =>
+          require(schemaOf(d.schema), Privilege.ownership, d.span)
+        case u: UseBranch =>
+          require(SecurableObject.catalog(ctx.catalog.catalogName), Privilege.usage, u.span)
+        case _: TableDef | _: AlterVariable =>
+        case other                          =>
+          // Databases, snapshots, and branches change a whole catalog or attach new ones
+          requireAdmin(s"run ${other.nodeName}", other.span)
+
+    private def checkCommand(c: Command): Unit =
+      c match
+        case u: UseSchema =>
+          // Resolving a hidden schema fails as not found when the statement runs; this check
+          // makes `use` of a visible schema without usage fail here too
+          val obj = schemaOf(u.schema)
+          if !ac.isVisible(principal, obj) && !lenient then
+            throw StatusCode
+              .SCHEMA_NOT_FOUND
+              .newException(
+                s"Schema ${u.schema.fullName} is not found",
+                ctx.sourceLocationAt(u.span)
+              )
+        case u: UseDatabase =>
+          val obj = SecurableObject.catalog(u.name.fullName)
+          if !ac.isVisible(principal, obj) && !lenient then
+            throw StatusCode
+              .CATALOG_NOT_FOUND
+              .newException(
+                s"Catalog ${u.name.fullName} is not found",
+                ctx.sourceLocationAt(u.span)
+              )
+        case u: UseConnector =>
+          ctx
+            .connectorCatalog(u.connector.fullName)
+            .foreach { entry =>
+              val obj = SecurableObject.catalog(entry.catalog.catalogName)
+              if !ac.isVisible(principal, obj) && !lenient then
+                throw StatusCode
+                  .CATALOG_NOT_FOUND
+                  .newException(
+                    s"Connector ${u.connector.fullName} is not found",
+                    ctx.sourceLocationAt(u.span)
+                  )
+            }
+        case e: ExecuteExpr =>
+          requireConnection(None, e.span)
+        case _ =>
+
+  end Checker
+
+  /**
+    * List what a non-admin may see for `show catalogs`, `show schemas`, and `show tables`, from the
+    * access-filtered catalogs, so the listing hides the same objects on every backend
+    */
+  private def rewriteShows(plan: LogicalPlan)(using ctx: Context): LogicalPlan =
+    var hasShow = false
+    plan.traverse {
+      case s: Show
+          if s.showType == ShowType.tables || s.showType == ShowType.schemas ||
+            s.showType == ShowType.catalogs || s.showType == ShowType.databases =>
+        hasShow = true
+    }
+    if !hasShow then
+      plan
+    else
+      plan.transformUp {
+        case s: Show if s.showType == ShowType.tables =>
+          listing(s, visibleTables(s).map(t => List(t)))
+        case s: Show if s.showType == ShowType.schemas =>
+          listing(s, visibleSchemas(s))
+        case s: Show if s.showType == ShowType.catalogs || s.showType == ShowType.databases =>
+          listing(s, visibleCatalogs.map(c => List(c)))
+      }
+
+  private def catalogNamed(name: Option[String])(using ctx: Context): Option[Catalog] =
+    name match
+      case None =>
+        Some(ctx.catalog)
+      case Some(n) if n.equalsIgnoreCase(ctx.catalog.catalogName) =>
+        Some(ctx.catalog)
+      case Some(n) =>
+        ctx.connectorCatalog(n).map(_.catalog)
+
+  private def visibleTables(s: Show)(using ctx: Context): Seq[String] =
+    val (catalog, schema) =
+      (
+        if s.inExpr.nonEmpty then
+          s.inExpr.nameParts
+        else
+          Nil
+      ) match
+        case Nil =>
+          (catalogNamed(None), ctx.defaultSchema)
+        case sc :: Nil =>
+          (catalogNamed(None), sc)
+        case c :: sc :: _ =>
+          (catalogNamed(Some(c)), sc)
+    catalog.toSeq.flatMap(_.listTableNames(schema)).sorted
+
+  private def visibleSchemas(s: Show)(using ctx: Context): Seq[List[String]] =
+    val catalog =
+      (
+        if s.inExpr.nonEmpty then
+          s.inExpr.nameParts
+        else
+          Nil
+      ) match
+        case Nil =>
+          catalogNamed(None)
+        case c :: _ =>
+          catalogNamed(Some(c))
+    catalog
+      .toSeq
+      .flatMap(c => c.listSchemaNames.map(sc => List(c.catalogName, sc)))
+      .sortBy(_.mkString("."))
+
+  private def visibleCatalogs(using ctx: Context): Seq[String] =
+    val g     = ctx.global
+    val names =
+      (ctx.catalog.catalogName +: g.connectorCatalogs.values.map(_.catalog.catalogName).toSeq)
+        .distinct
+    names.filter(c => g.accessControl.isVisible(g.principal, SecurableObject.catalog(c))).sorted
+
+  // A relation of the given string rows with the columns `show` returns, filtered by its pattern
+  private def listing(s: Show, rows: Seq[List[String]]): Relation =
+    val schema = s.relationType
+    val kept   =
+      s.likePattern match
+        case Some(p: StringLiteral) =>
+          val regex = likeToRegex(p.unquotedValue)
+          rows.filter(r => regex.matches(r.last))
+        case _ =>
+          rows
+    val values = kept.map { r =>
+      ArrayConstructor(r.map(v => StringLiteral.fromString(v, s.span)), s.span)
+    }
+    if values.isEmpty then
+      val nulls = ArrayConstructor(
+        schema.fields.map(_ => StringLiteral.fromString("", s.span)).toList,
+        s.span
+      )
+      Limit(Values(List(nulls), schema, s.span), LongLiteral(0, "0", s.span), s.span)
+    else
+      Values(values.toList, schema, s.span)
+
+  private def likeToRegex(pattern: String): scala.util.matching.Regex =
+    val sb = StringBuilder()
+    pattern.foreach {
+      case '%' =>
+        sb.append(".*")
+      case '_' =>
+        sb.append('.')
+      case c =>
+        sb.append(java.util.regex.Pattern.quote(c.toString))
+    }
+    sb.toString.r
+
+end AccessCheck

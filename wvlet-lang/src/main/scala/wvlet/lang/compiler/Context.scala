@@ -13,10 +13,14 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.AccessFilteredCatalog
+import wvlet.lang.access.Principal
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.InMemoryCatalog
 import wvlet.lang.compiler.analyzer.DataFilePath
 import wvlet.lang.compiler.analyzer.FileSchemaCache
@@ -110,6 +114,94 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   val fileSchemaCache = FileSchemaCache()
 
   var workEnv: WorkEnv = compilerOptions.workEnv
+
+  // The identity statements run as and the policy deciding what it may do. The default policy
+  // allows everything, and the compiler then skips access checks altogether
+  private var accessPrincipal: Principal  = Principal.admin
+  private var accessPolicy: AccessControl = AccessControl.allowAll
+
+  def principal: Principal         = accessPrincipal
+  def accessControl: AccessControl = accessPolicy
+
+  /** Whether a policy other than allow-all is configured, so statements are checked */
+  def isAccessControlled: Boolean = !accessPolicy.isAllowAll
+  def isAdmin: Boolean            = accessPolicy.isAdmin(accessPrincipal)
+
+  def setAccessControl(principal: Principal, accessControl: AccessControl): Unit =
+    accessPrincipal = principal
+    accessPolicy = accessControl
+    filteredCatalogs.synchronized(filteredCatalogs.clear())
+    checkedTables.synchronized(checkedTables.clear())
+
+  /**
+    * The connection that raw SQL (`sql"..."`) and backend table functions reach, for the access
+    * check; the context catalog's name when not set
+    */
+  var defaultConnectionName: Option[String] = None
+
+  // Tables the access check allowed reading, for the scan assertion before execution
+  private val checkedTables = scala.collection.mutable.Set.empty[TableName]
+
+  /** Forget the checked tables: each compile checks again, as grants may have changed */
+  def clearCheckedTables(): Unit = checkedTables.synchronized(checkedTables.clear())
+
+  // Models whose body, as written, has a `sql"..."` interpolation, by the unit defining them
+  private val rawSQLModels = ConcurrentHashMap[SourceFile, Set[String]]()
+
+  def setModelsWithRawSQL(unit: CompilationUnit, models: Set[String]): Unit = rawSQLModels.put(
+    unit.sourceFile,
+    models
+  )
+
+  def hasModelWithRawSQL(name: String): Boolean = rawSQLModels
+    .values
+    .asScala
+    .exists(_.contains(name))
+
+  def addCheckedTable(name: TableName): Unit   = checkedTables.synchronized(checkedTables += name)
+  def isCheckedTable(name: TableName): Boolean = checkedTables.synchronized(
+    checkedTables.contains(name)
+  )
+
+  // Access-filtered views of catalogs and connector entries, by the identity of the original
+  private val filteredCatalogs = java.util.IdentityHashMap[AnyRef, AnyRef]()
+
+  /** The catalog as the principal sees it: schemas and tables without `usage` are absent */
+  def visibleCatalog(catalog: Catalog): Catalog =
+    if !isAccessControlled then
+      catalog
+    else
+      catalog match
+        case f: AccessFilteredCatalog =>
+          f
+        case _ =>
+          filteredCatalogs.synchronized {
+            filteredCatalogs.get(catalog) match
+              case f: Catalog =>
+                f
+              case _ =>
+                val f = AccessFilteredCatalog(catalog, accessPrincipal, accessPolicy)
+                filteredCatalogs.put(catalog, f)
+                f
+          }
+
+  /** A connector entry whose catalogs are filtered like [[visibleCatalog]] */
+  def visibleEntry(entry: ConnectorCatalogEntry): ConnectorCatalogEntry =
+    if !isAccessControlled then
+      entry
+    else
+      filteredCatalogs.synchronized {
+        filteredCatalogs.get(entry) match
+          case e: ConnectorCatalogEntry =>
+            e
+          case _ =>
+            val e = entry.copy(
+              catalog = visibleCatalog(entry.catalog),
+              catalogProvider = entry.catalogProvider.map(f => (n: String) => visibleCatalog(f(n)))
+            )
+            filteredCatalogs.put(entry, e)
+            e
+      }
 
   def init(using rootContext: Context): Unit =
     this.rootContext = rootContext
@@ -219,7 +311,9 @@ case class Context(
     .sourceLocationAt(span.start)
 
   // Get the context catalog (the active engine's catalog)
-  def catalog: Catalog = pinnedCatalog.map(_.catalog).getOrElse(global.defaultCatalog)
+  def catalog: Catalog = global.visibleCatalog(
+    pinnedCatalog.map(_.catalog).getOrElse(global.defaultCatalog)
+  )
 
   // A pinned body keeps its connector's dialect when the statement around it is recompiled
   def dbType: DBType = pinnedCatalog
@@ -241,6 +335,7 @@ case class Context(
     .orElse(
       global.connectorCatalogs.get(connectorName.toLowerCase).filter(_.site == CatalogSite.Engine)
     )
+    .map(global.visibleEntry)
 
   /** Whether `name` is a database imported on the in-process wvlet engine */
   def isEngineDatabase(name: String): Boolean = connectorCatalog(name).exists(

@@ -13,9 +13,12 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.EmptyTypeResolver
 import wvlet.lang.compiler.analyzer.EngineFunctionValidator
 import wvlet.lang.compiler.analyzer.ModelDependencyAnalyzer
@@ -61,6 +64,7 @@ object Compiler extends LogSupport:
     SymbolLabeler, // Assign unique Symbol to each LogicalPlan and Expression nodes, a and assign a lazy DataType
     RemoveUnusedQueries(), // Exclude unused compilation units (e.g., out of scope queries) from the following phases
     Typer,                   // Assign a concrete DataType to each LogicalPlan and Expression nodes
+    AccessCheck,             // Check the principal's grants on what each statement touches
     EngineFunctionValidator, // Reject calls the target engine does not bind (wvlet engine only)
     SQLValidator(),          // Validate SQL-specific patterns and emit warnings
     ModelDependencyAnalyzer()
@@ -150,7 +154,19 @@ class Compiler(
   def compilationUnitsInSourcePaths = presetLibraries ++ localCompilationUnits
 
   def setDefaultCatalog(catalog: Catalog): Unit = globalContext.defaultCatalog = catalog
-  def setDefaultSchema(schema: String): Unit    = globalContext.defaultSchema = schema
+
+  /**
+    * Run statements as `principal` under `accessControl`: objects it lacks `usage` on are not
+    * found, and statements touching objects it lacks a privilege on fail with PERMISSION_DENIED
+    */
+  def setAccessControl(principal: Principal, accessControl: AccessControl): Unit = globalContext
+    .setAccessControl(principal, accessControl)
+
+  /** The connection raw SQL reaches, named in access checks for `usage` on a connection */
+  def setDefaultConnectionName(name: String): Unit =
+    globalContext.defaultConnectionName = Some(name)
+
+  def setDefaultSchema(schema: String): Unit = globalContext.defaultSchema = schema
 
   /**
     * Release a transient compilation unit (e.g. an in-memory LSP document snapshot) from this

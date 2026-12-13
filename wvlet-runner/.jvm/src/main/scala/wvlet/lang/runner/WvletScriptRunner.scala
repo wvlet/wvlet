@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
@@ -43,8 +45,16 @@ case class WvletScriptRunnerConfig(
     // Pre-compile the source folders in the background at startup. Disable for runners created
     // on demand (per-session runners on the server): the background compilation would race the
     // very statement that triggered the runner's creation within one compiler
-    precompileSourcePaths: Boolean = true
-)
+    precompileSourcePaths: Boolean = true,
+    // Who statements run as, and the policy deciding what they may touch. The default policy
+    // allows everything, and nothing is checked
+    principal: Principal = Principal.admin,
+    accessControl: AccessControl = AccessControl.allowAll
+):
+  def withPrincipal(principal: Principal): WvletScriptRunnerConfig = copy(principal = principal)
+  def withAccessControl(accessControl: AccessControl): WvletScriptRunnerConfig = copy(
+    accessControl = accessControl
+  )
 
 class WvletScriptRunner(
     workEnv: WorkEnv,
@@ -101,6 +111,10 @@ class WvletScriptRunner(
       .foreach { schema =>
         c.setDefaultSchema(schema)
       }
+
+    c.setAccessControl(config.principal, config.accessControl)
+    // Raw SQL reaches the default engine's connection
+    c.setDefaultConnectionName(defaultEngine.name)
 
     // Register every profile connector by name for `from <connector>.<table>` and
     // `use <connector>` (#1861 Phase 2); LazyCatalog defers connections to first use

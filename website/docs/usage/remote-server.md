@@ -89,6 +89,38 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 - Query strings and user info of URLs are hidden in the query list, errors, and event logs.
 - This covers file paths in Wvlet queries and what the wvlet engine reads. A DuckDB or Trino connector opens what its own table functions and raw SQL name: restrict it in that engine.
 
+## Access control
+
+`--access-policy <file>` checks every query against the grants in an access policy file: who may see and read which catalogs, schemas, and tables, and who may send raw SQL to a connection.
+
+```jsonc title='access.json'
+{
+  // Server admins pass every check
+  "admins": ["admin@example.com"],
+  "groups": { "analysts": ["alice@example.com", "bob@example.com"] },
+  "grants": [
+    { "privilege": "usage", "on": "catalog sales", "to": "org acme" },
+    { "privilege": "read", "on": "schema sales.analytics", "to": "group analysts" },
+    { "privilege": "write", "on": "table sales.analytics.daily", "to": "user alice@example.com" },
+    { "privilege": "usage", "on": "connection duckdb", "to": "user etl-bot" }
+  ]
+}
+```
+
+```bash
+wvlet server --access-policy access.json
+```
+
+- Privileges: `usage` shows a catalog, schema, or connection; `read` reads rows; `append` adds rows; `write` also updates, deletes, and replaces them; `create` makes schemas and tables under a catalog or schema; `ownership` allows everything, including drops. `select` and `insert` are accepted as `read` and `append`, and `database` as `catalog`.
+- A grant on a catalog or schema covers what is inside it, including tables created later. `usage` is the exception: it shows only the object it is granted on, so a user can see a catalog and only some of its schemas. Any other privilege on an object also shows that object.
+- Catalogs and schemas a user can't see are absent: `show` statements skip them, and a query that names them fails with "not found". A visible table without `read` fails with `PERMISSION_DENIED`.
+- Raw SQL (`sql"…"`) and table functions need `usage` on the connection, since Wvlet can't check what the SQL reads. Local file paths need an admin.
+- The server reads the file when it starts and fails to start if the file is missing or invalid. Edits are picked up on the next query; an invalid edit is logged and the last valid policy stays in effect.
+
+:::caution
+Until per-user sign-in is available, everyone with the server's bearer token runs as an admin, so the grants don't restrict them yet.
+:::
+
 ## Monitoring API
 
 The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendApi/<method>` with a JSON `{"request": {...}}` body) reports what it runs; the [web UI](./ui.md) polls it about once a second:
