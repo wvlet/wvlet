@@ -138,8 +138,11 @@ class WvletGeneratorTest extends UniTest:
         "select cast(cast(s as varchar) as date) from t"   -> "s::string::date",
         "select a from t where s not rlike 'x' is null"    ->
           "where (not regexp_matches(s, 'x')) is null",
-        "select a from t where s not rlike 'x'" -> "where not regexp_matches(s, 'x')",
-        "select a from t where a = b"           -> "where a = b"
+        "select a from t where s not rlike 'x'"               -> "where not regexp_matches(s, 'x')",
+        "select a from t where a not between 1 and 2 is null" ->
+          "where (not (a between 1 and 2)) is null",
+        "select a from t where not a not between 1 and 2" -> "where not (not (a between 1 and 2))",
+        "select a from t where a = b"                     -> "where a = b"
       )
     do
       val c = converted(sql)

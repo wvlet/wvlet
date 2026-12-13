@@ -1116,7 +1116,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def operand(e: Expression)(using sc: SyntaxContext): Doc =
     e match
       // `not regexp_matches(...)` would negate the comparison it is an operand of
-      case _: CaseExpr | _: IfExpr | _: NotRLike =>
+      case _: CaseExpr | _: IfExpr | _: NotRLike | _: NotBetween =>
         paren(expr(e))
       case _ =>
         expr(e)
