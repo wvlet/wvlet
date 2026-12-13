@@ -42,7 +42,11 @@ object OltpMirror:
     .get(sourceProperty)
     .map(_ -> properties.get(versionProperty).flatMap(_.toLongOption))
 
-  /** Why `tx` can't commit on `store`, the state just before it */
+  /**
+    * Why `tx` can't commit on `store`, the state just before it. A transaction that changes a
+    * mirrored table must record the table's source with a version above the table's, and set the
+    * table's version to it.
+    */
   def check(store: CatalogReader, tx: LogTransaction): Option[String] =
     val ops = tx.operations.map(CatalogCodec.decode)
     // Adds of a data compaction: the ordinals a RewriteFiles names
@@ -52,6 +56,14 @@ object OltpMirror:
           added
         }
         .toSet
+    // The version each table's properties are set to in this transaction
+    val setVersions =
+      ops
+        .collect {
+          case SetProperties(t, props) if props.contains(versionProperty) =>
+            t -> props(versionProperty)
+        }
+        .toMap
     ops
       .zipWithIndex
       .iterator
@@ -59,7 +71,7 @@ object OltpMirror:
         writtenTable(op).filterNot(_ => compactionAdds.contains(i)).filterNot(_.isRelative)
       }
       .distinct
-      .flatMap(t => store.table(t).map(t -> _))
+      .flatMap(t => lastRow(store, t).map(t -> _))
       .flatMap { (t, row) =>
         mirrorOf(row.properties).flatMap { (source, version) =>
           tx.reads.get(readsKey(source)) match
@@ -73,6 +85,8 @@ object OltpMirror:
                 s"table ${row.name} is at version ${version.get} of OLTP source ${source}, not " +
                   s"below ${v}"
               )
+            case Some(v) if !setVersions.get(t).contains(v.toString) =>
+              Some(s"the commit doesn't set table ${row.name} to version ${v} of ${source}")
             case _ =>
               None
         }
@@ -80,6 +94,11 @@ object OltpMirror:
       .nextOption()
 
   end check
+
+  // The table's row, or for a dropped table its last row before the drop
+  private def lastRow(store: CatalogReader, t: LogId): Option[TableRow] = store
+    .table(t)
+    .orElse(store.change(t).flatMap(c => store.past(c.lastChangeSeq - 1).table(t)))
 
   // The table an operation changes, except the ones a mirror allows from anyone
   private def writtenTable(op: CatalogOp): Option[LogId] =

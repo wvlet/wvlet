@@ -103,6 +103,24 @@ class LogOltpMirrorTest extends UniTest:
     kvs(w.table("m")) shouldBe Seq(1L -> 10L)
   }
 
+  test("should reject a batch that doesn't set the mirror's version") {
+    val w = warehouse()
+    batch(w, 1, 1L -> 10L)
+    w.beginTransaction()
+    w.append("m", schema, rows(2L -> 20L))
+    w.recordReads(Map(OltpMirror.readsKey("src") -> 2L))
+    conflict(w.endTransaction(publish = true)) shouldContain "doesn't set table m to version 2"
+  }
+
+  test("should reject a restore of a dropped mirror by anyone but its subscriber") {
+    val w = warehouse()
+    batch(w, 1, 1L -> 10L)
+    batch(w, 2, 1L -> 11L)
+    w.drop("m")
+    w.refresh()
+    conflict(w.restoreTable("m", Some(2L), None)) shouldContain "only its subscriber writes it"
+  }
+
   test("should let anyone compact or drop a mirror") {
     val w = warehouse()
     batch(w, 1, 1L -> 10L)

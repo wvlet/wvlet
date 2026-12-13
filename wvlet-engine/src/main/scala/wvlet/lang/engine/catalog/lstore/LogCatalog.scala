@@ -105,7 +105,11 @@ class LogCatalog private (
   private val committer = Committer(
     storage,
     follower,
-    CatalogRules(relations, writable),
+    CatalogRules(
+      relations,
+      writable,
+      () => synchronized(checked).lists(Set(LogFeature.OltpMirror))
+    ),
     committerId,
     maxBatch = maxBatch,
     backoff = backoff
