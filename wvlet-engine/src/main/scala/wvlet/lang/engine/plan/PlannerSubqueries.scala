@@ -132,6 +132,10 @@ trait PlannerSubqueries:
           val (joined, column) = decorrelateScalar(b, p, s.query, plan, filtered)
           p = joined
           UnquotedIdentifier(column, NoSpan)
+        case s: SubQueryExpression if joinsScalarSubquery(s.query) =>
+          val (joined, column) = joinScalar(b, p, s.query, plan)
+          p = joined
+          UnquotedIdentifier(column, NoSpan)
         case ex: Exists if isCorrelated(subqueryRelation(ex.child), b.op(p).schema) =>
           // EXISTS under OR / NOT / CASE: a match flag column
           val (joined, column) = decorrelateExists(b, p, subqueryRelation(ex.child), plan, filtered)
@@ -146,6 +150,54 @@ trait PlannerSubqueries:
     (p, rewritten)
 
   end rewriteSubqueries
+
+  /**
+    * Whether to join scalar subquery `sub` to its one-row result instead of computing it now: with
+    * an accelerator that [[PlanAccelerator.joinsScalarSubqueries]] and
+    * `distributed_scalar_subquery_joins`, an uncorrelated global aggregate not computed yet
+    */
+  private[engine] def joinsScalarSubquery(sub: Relation): Boolean =
+    !noScalarJoins && accelerator.exists(_.joinsScalarSubqueries) &&
+      enabled(Optimization.GpuOffload) && enabled(Optimization.DistributedScalarSubqueryJoins) &&
+      !scalarResults.containsKey(sub) && (
+        sub match
+          case p: Project =>
+            p.selectItems.size == 1 && Binder.containsAggregate(p.selectItems.head) &&
+            !callsVolatile(p.selectItems.head) && !isGrouped(p.child) &&
+            joinsOrAggregates(p.child) && !isCorrelated(sub, Schema.empty)
+          case _ =>
+            false
+      )
+
+  // A subquery over a plain filtered scan stays a constant, which may prune the scan it compares
+  private def joinsOrAggregates(r: LogicalPlan): Boolean =
+    r match
+      case _: Join | _: GroupBy | _: Agg =>
+        true
+      case other =>
+        other.children.exists(joinsOrAggregates)
+
+  /**
+    * `outer` left-joined (on no keys) to the one row of global aggregate `sub`, and the name of the
+    * column holding its value
+    */
+  private def joinScalar[P](
+      b: JoinPlanBuilder[P] & AggPlanBuilder[P],
+      outer: P,
+      sub: Relation,
+      plan: Relation => P
+  ): (P, String) =
+    scalarJoins = true
+    val inner = plan(sub)
+    val field = b.op(inner).schema(0)
+    requireOneColumn(b.op(inner).schema.size)
+    val name  = hiddenName("sq")
+    val named = b.project(
+      inner,
+      IndexedSeq(ColRef(0, field.ptype, field.name)),
+      Schema(IndexedSeq(Field(name, field.ptype)))
+    )
+    (b.join(outer, named, JoinKind.Left, IndexedSeq.empty, IndexedSeq.empty, None, false), name)
 
   /** Whether a subquery references columns of the enclosing schema */
   private[plan] def isCorrelated(sub: Relation, outer: Schema): Boolean =

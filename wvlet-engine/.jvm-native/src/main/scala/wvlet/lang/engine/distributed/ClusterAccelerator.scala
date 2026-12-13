@@ -68,6 +68,8 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
 
   override def recomputesSharedCTEs: Boolean = true
 
+  override def joinsScalarSubqueries: Boolean = true
+
   override def offers(root: RuntimePlan): Boolean = decision(root).forall(
     _.mode != ExecutionMode.Local
   )

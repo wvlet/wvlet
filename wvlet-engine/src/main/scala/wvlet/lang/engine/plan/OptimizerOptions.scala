@@ -1896,6 +1896,20 @@ enum Optimization(val name: String):
     */
   case DistributedWorkerSharedBlooms extends Optimization("distributed_worker_shared_blooms")
 
+  /**
+    * With an accelerator that runs a query on a cluster, an uncorrelated scalar subquery over a
+    * global aggregate (TPC-H q15's `max(total_revenue)`) joins its one-row result instead of being
+    * computed on the coordinator at plan time, before the cluster starts
+    */
+  case DistributedScalarSubqueryJoins extends Optimization("distributed_scalar_subquery_joins")
+
+  /**
+    * With `distributed_shared_stages`, equal subplans of a distributed query that do more than read
+    * scans are computed once as a shared stage that each reads: TPC-H q15 aggregates the same
+    * quarter of lineitem for its join and for its scalar subquery
+    */
+  case DistributedSharedSubplans extends Optimization("distributed_shared_subplans")
+
 end Optimization
 
 object Optimization:
