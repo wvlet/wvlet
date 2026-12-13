@@ -1116,7 +1116,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def operand(e: Expression)(using sc: SyntaxContext): Doc =
     e match
       // `not regexp_matches(...)` would negate the comparison it is an operand of
-      case _: CaseExpr | _: IfExpr | _: NotRLike =>
+      case _: CaseExpr | _: IfExpr | _: NotRLike | _: NotBetween =>
         paren(expr(e))
       case _ =>
         expr(e)
@@ -1601,7 +1601,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case b: Between =>
           wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))
         case b: NotBetween =>
-          wl(operand(b.e), "not between", operand(b.a), "and", operand(b.b))
+          // Wvlet has no `not between`
+          wl("not", paren(wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))))
         case c: Cast if c.tryCast =>
           sqlTemplate("try_cast(", hole(c.child), s" as ${sqlTypeName(c.castType)})")
         case c: Cast =>
