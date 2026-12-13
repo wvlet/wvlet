@@ -122,12 +122,15 @@ def temporal (op : ArithOp) (l r : Operand) : Option Operand :=
   else if l = duration && r = duration then some duration
   else none
 
+/-- A decimal with a number: FLOAT stays FLOAT (32-bit, as in DuckDB), others are the decimal. -/
+def decimalWith (p s : Nat) (b : Ty) : Operand := if b = .float then ty .float else decimal p s
+
 /-- Arithmetic over operands that are neither errors nor deferred. -/
 def arithValue (op : ArithOp) : Operand → Operand → Operand
   | ty a, ty b => if numOrNull a && numOrNull b then ty (unify a b) else concatOrError op (ty a) (ty b)
   | decimal p s, decimal q t => decimalLub p s q t
-  | decimal p s, ty b => if numOrNull b then decimal p s else concatOrError op (decimal p s) (ty b)
-  | ty a, decimal p s => if numOrNull a then decimal p s else concatOrError op (ty a) (decimal p s)
+  | decimal p s, ty b => if numOrNull b then decimalWith p s b else concatOrError op (decimal p s) (ty b)
+  | ty a, decimal p s => if numOrNull a then decimalWith p s a else concatOrError op (ty a) (decimal p s)
   | l, r => concatOrError op l r
 
 /-- `TyperRules.arithmeticType`. -/
@@ -264,6 +267,7 @@ theorem arithValue_ne_noType (op : ArithOp) (l r : Operand) (hl : l.isDeferred =
     | exact concatOrError_ne_noType _ _ _
     | (intro h
        exact unify_ne_noType a b (by rintro rfl; simp [isDeferred] at hl) (Operand.ty.inj h))
+    | (simp only [decimalWith]; split <;> simp)
     | simp
 
 theorem temporal_ne_noType (op : ArithOp) (l r t : Operand) (h : temporal op l r = some t) :
@@ -330,9 +334,9 @@ theorem arith_decimal (op : ArithOp) (p s q t : Nat) :
     rw [Nat.min_eq_right h]
     omega
 
-/-- A decimal and a number or NULL type as the decimal. -/
+/-- A decimal and a number or NULL type as the decimal, except FLOAT, which stays FLOAT. -/
 theorem arith_decimal_numeric (op : ArithOp) (p s : Nat) (b : Ty) (hb : numOrNull b = true) :
-    arith op (decimal p s) (ty b) = decimal p s := by
+    arith op (decimal p s) (ty b) = decimalWith p s b := by
   cases b <;> simp_all [arith, arithValue, temporal, isTemporal, isInstant, isNumber, isDays, numOrNull, isError,
     isDeferred, isNumeric, numRank]
 

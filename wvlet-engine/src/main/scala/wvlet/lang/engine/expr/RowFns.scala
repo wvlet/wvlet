@@ -241,7 +241,26 @@ object RowFns:
     },
     "concat_strings" -> (p => concatStrings(seq[PType](p(0)).toArray)),
     "to_list"        -> (_ => x => x.toList),
-    "nested_json"    -> (
+    // A FLOAT (REAL) value: the double rounded to 32 bits, as stored in double vectors
+    "float32" -> (
+      _ =>
+        x =>
+          val d = x(0).asInstanceOf[Number].doubleValue
+          val f = d.toFloat
+          // Past the FLOAT range fails, as in DuckDB; infinities and NaN stay
+          if f.isInfinite && !d.isInfinite then
+            throw ArithmeticException(s"${d} is out of the range of FLOAT")
+          f.toDouble
+    ),
+    // The text of a FLOAT: the shortest digits of the 32-bit value, as DuckDB prints it
+    "float32_text" -> (
+      _ =>
+        x =>
+          ValueOps.toStr(
+            java.lang.Double.parseDouble(x(0).asInstanceOf[Number].doubleValue.toFloat.toString)
+          )
+    ),
+    "nested_json" -> (
       _ =>
         x =>
           x(0) match

@@ -697,7 +697,7 @@ case class ArithmeticBinaryExpr(
           case DataType.DoubleType =>
             DataType.DoubleType
           case DataType.DecimalType(_, _) =>
-            right.dataType
+            DataType.FloatType
           case _ =>
             DataType.UnknownType
       case DataType.DoubleType =>
