@@ -212,4 +212,20 @@ class SqlParserDuckDBTest extends UniTest:
     )
   }
 
+  test("should reject a reserved word as a table alias") {
+    for w <- Seq("from", "where", "select", "on", "and", "order", "union", "using") do
+      rejected(s"select a from (values (1), (2)) as ${w}", "reserved word")
+    sameAsDuckDB("""select "from".a from (values (1), (2)) as "from"(a) order by 1""")
+    sameAsDuckDB("select date.a from (values (1), (2)) as date(a) order by 1")
+    sameAsDuckDB("select 1 as from")
+  }
+
+  test("should read (*) as *") {
+    sameAsDuckDB("select (*) from (values (1, 2), (3, 4)) as t(a, b) order by 1")
+    sameAsDuckDB("select count((*)) as n from (values (1), (2)) as t(a)")
+    rejected("select (*) + 1 as n from (values (1), (2)) as t(a)", "list of columns")
+    rejected("select abs(*) as n from (values (1), (2)) as t(a)", "*")
+    sameAsDuckDB("""select "*" from (select 1 as "*") as t""")
+  }
+
 end SqlParserDuckDBTest
