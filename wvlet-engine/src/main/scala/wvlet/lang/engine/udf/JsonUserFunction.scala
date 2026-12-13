@@ -148,15 +148,7 @@ object JsonUserFunction:
     val values = arrayOf(name, parse(name, json), "a JSON array of values")
     if values.size != rows then
       throw error(name, s"${values.size} values for ${rows} rows")
-    val out = VecBuilder(t, rows)
-    values.foreach { v =>
-      val x = ScriptRows.value(name, v, t, kind)
-      if x == null then
-        out.addNull()
-      else
-        out.add(x)
-    }
-    out.result()
+    vecOf(name, values, t)
 
   /** The rows of a table function's answer for a batch of `rows` input rows */
   def tableResult(
@@ -193,19 +185,22 @@ object JsonUserFunction:
             name,
             s"${values.size} values in column ${columns(j).name} for ${inputRows.length} rows"
           )
-        val out = VecBuilder(t, values.size)
-        values.foreach { v =>
-          val x = ScriptRows.value(name, v, t, kind)
-          if x == null then
-            out.addNull()
-          else
-            out.add(x)
-        }
-        out.result()
+        vecOf(name, values, t)
       }
     UserTableFunction.Rows(inputRows, vecs)
 
   end tableResult
+
+  private def vecOf(name: String, values: IndexedSeq[JSONValue], t: PType): Vec =
+    val out = VecBuilder(t, values.size)
+    values.foreach { v =>
+      val x = ScriptRows.value(name, v, t, kind)
+      if x == null then
+        out.addNull()
+      else
+        out.add(x)
+    }
+    out.result()
 
   private def parse(name: String, json: String): JSONValue =
     try

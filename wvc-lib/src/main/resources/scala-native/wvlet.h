@@ -52,7 +52,8 @@ WVLET_API char *wvlet_engine_query_json(int64_t engine, const char *query);
  *     one array per declared column
  * or calls wvlet_function_set_error, which fails the query with UDF_ERROR.
  * Values are encoded as in query results; NaN and infinities are the strings
- * "NaN", "Infinity", and "-Infinity". A callback must not call this library. */
+ * "NaN", "Infinity", and "-Infinity". A callback must not use the engine that
+ * calls it, whose query is still running; other engines are fine. */
 typedef struct wvlet_function_call wvlet_function_call;
 typedef void (*wvlet_function_callback)(void *user_data, const char *batch_json,
                                         wvlet_function_call *call);

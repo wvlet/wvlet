@@ -64,9 +64,9 @@ _ArgSpec = Union[str, type, Sequence[Union[str, type, Tuple[str, Union[str, type
 _state = threading.local()
 
 
-def in_function() -> bool:
-    """Whether the current thread is running a user-defined function for the engine."""
-    return getattr(_state, "active", False)
+def in_function(engine: int) -> bool:
+    """Whether the current thread runs a user-defined function for the engine handle `engine`."""
+    return getattr(_state, "engine", None) == engine
 
 
 def udf(returns: Union[str, type, None] = None, args: _ArgSpec = None, *,
@@ -145,11 +145,12 @@ def _columns(spec: Any, what: str) -> List[Tuple[str, str]]:
     return columns
 
 
-def _signature(fn: Callable, skip_self: bool) -> List[inspect.Parameter]:
+def _signature(fn: Callable, skip_self: bool) -> Optional[List[inspect.Parameter]]:
+    """The positional parameters of `fn`, or None when its signature can't be read."""
     try:
         sig = inspect.signature(fn, eval_str=True)
     except (TypeError, ValueError, NameError):
-        return []
+        return None
     params = [p for p in sig.parameters.values()
               if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
     return params[1:] if skip_self else params
@@ -158,6 +159,8 @@ def _signature(fn: Callable, skip_self: bool) -> List[inspect.Parameter]:
 def _params(args: _ArgSpec, fn: Callable, skip_self: bool, what: str) -> List[Tuple[str, str]]:
     params = _signature(fn, skip_self)
     if args is None:
+        if params is None:
+            raise TypeError(f"{what}: can't read the signature; give args=[...]")
         missing = [p.name for p in params if p.annotation is inspect.Parameter.empty]
         if missing:
             raise TypeError(f"{what}: give args=[...] or annotate the parameters {', '.join(missing)}")
@@ -170,7 +173,7 @@ def _params(args: _ArgSpec, fn: Callable, skip_self: bool, what: str) -> List[Tu
         elif isinstance(item, str) and ":" in item:
             name, _, t = item.partition(":")
         else:
-            name, t = (params[i].name if i < len(params) else f"arg{i}"), item
+            name, t = (params[i].name if params and i < len(params) else f"arg{i}"), item
         result.append((str(name).strip(), _type_name(t, what)))
     return result
 
@@ -290,10 +293,10 @@ def table_compute(target: Any, types: Sequence[str],
     return compute
 
 
-def callback(lib: ctypes.CDLL, compute: Callable[[Dict[str, Any]], bytes]):
-    """A C callback running `compute` on the engine's threads; ctypes takes the GIL for it."""
+def callback(lib: ctypes.CDLL, engine: int, compute: Callable[[Dict[str, Any]], bytes]):
+    """A C callback running `compute` for `engine` on its threads; ctypes takes the GIL for it."""
     def call(_user_data, batch_json, call_ptr):
-        _state.active = True
+        _state.engine = engine
         try:
             answer = compute(json.loads(batch_json))
             lib.wvlet_function_set_result(call_ptr, answer)
@@ -301,7 +304,7 @@ def callback(lib: ctypes.CDLL, compute: Callable[[Dict[str, Any]], bytes]):
             message = traceback.format_exception_only(type(e), e)[-1].strip()
             lib.wvlet_function_set_error(call_ptr, message.encode("utf-8", "replace"))
         finally:
-            _state.active = False
+            _state.engine = None
     return FUNCTION_CALLBACK(call)
 
 

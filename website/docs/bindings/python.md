@@ -61,7 +61,7 @@ conn.query("from [[1, 'a b']] as t(id, text) | apply tokens(text) | select id, t
 - A table function's rows are tuples, dicts keyed by column name, or single values for one column. Each batch gets a new instance of the class.
 - `@wvlet.udf(...)` and `@wvlet.udtf(...)` keep the declaration with the code. Pass `deterministic=True` when the same arguments always give the same result.
 - An exception fails the query with `UDF_ERROR`, naming the function and the exception. Registering a name again replaces the function, and `drop_function(name)` removes it.
-- The engine calls functions from its own threads, once per batch of rows. Each call takes the GIL, so Python code runs one batch at a time; a function must not run queries on its connection.
+- The engine calls functions from its own threads, once per batch of rows. Each call takes the GIL, so Python code runs one batch at a time; a function can't use the connection that calls it, though other connections work.
 
 ## Installation
 

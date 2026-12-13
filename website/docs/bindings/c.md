@@ -105,7 +105,7 @@ wvlet_free_string(r);
 
 - A table function declares `"columns"` instead of `"returns"` and answers `{"inputRows":[0,0,2],"columns":[[...],...]}`, where output row `i` belongs to input row `inputRows[i]`. Queries call it with `apply f(args)`.
 - Values are encoded as in query results; NaN and infinities are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
-- The callback and `user_data` must stay valid until `wvlet_engine_drop_function` or `wvlet_engine_close`, and a callback must not call the library. `wvlet.h` has the details.
+- The callback and `user_data` must stay valid until `wvlet_engine_drop_function` or `wvlet_engine_close`, and a callback must not use the engine that calls it (other engines are fine). `wvlet.h` has the details.
 
 ## C++
 

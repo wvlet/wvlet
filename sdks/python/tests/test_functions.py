@@ -166,7 +166,16 @@ def test_function_cannot_query_its_connection(conn):
                          returns="long")
     with pytest.raises(QueryError) as e:
         conn.query(f"{ROWS} select nested(id)")
-    assert "can't run queries" in e.value.message
+    assert "can't use the connection" in e.value.message
+    conn.create_function("drops", lambda x: conn.drop_function("f") or 0, args=["long"],
+                         returns="long")
+    with pytest.raises(QueryError):
+        conn.query(f"{ROWS} select drops(id)")
+    # Another connection is fine
+    with connect() as other:
+        conn.create_function("other", lambda x: other.query("select 7").rows[0][0],
+                             args=["long"], returns="long")
+        assert conn.query("select other(1)").rows == [(7,)]
 
 
 def test_replace_and_drop(conn):

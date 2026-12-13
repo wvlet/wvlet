@@ -25,6 +25,7 @@ Run Wvlet queries in-process on the Wvlet engine.
     [(25,)]
 """
 
+import contextlib
 import json
 import os
 import threading
@@ -120,11 +121,7 @@ class Connection:
         QueryError
             If the query fails to compile or run.
         """
-        if _udf.in_function():
-            raise RuntimeError("A user-defined function can't run queries")
-        with self._lock:
-            if self.closed:
-                raise ValueError("The connection is closed")
+        with self._locked():
             response = take_string(self._lib.wvlet_engine_query_json(self._handle, query.encode("utf-8")))
         result = _check(response).get("result") or {}
         columns = [(c["name"], c["type"]) for c in result.get("columns", [])]
@@ -193,9 +190,7 @@ class Connection:
 
     def drop_function(self, name: str) -> None:
         """Removes a function registered on this connection. Unknown names are ignored."""
-        with self._lock:
-            if self.closed:
-                raise ValueError("The connection is closed")
+        with self._locked():
             self._lib.wvlet_engine_drop_function(self._handle, name.encode("utf-8"))
             self._functions.pop(name, None)
 
@@ -203,17 +198,27 @@ class Connection:
         if not hasattr(self._lib, "wvlet_engine_create_function"):
             raise NotImplementedError("This wvlet native library has no user-defined functions; "
                                       "install a newer wvlet")
-        callback = _udf.callback(self._lib, compute)
-        with self._lock:
-            if self.closed:
-                raise ValueError("The connection is closed")
+        callback = _udf.callback(self._lib, self._handle, compute)
+        with self._locked():
             response = take_string(self._lib.wvlet_engine_create_function(
                 self._handle, json.dumps(spec).encode("utf-8"), callback, None))
             _check(response)
             self._functions[spec["name"]] = callback
 
+    @contextlib.contextmanager
+    def _locked(self):
+        # A function runs while a query holds the lock, so waiting for it would hang
+        if _udf.in_function(self._handle):
+            raise RuntimeError("A user-defined function can't use the connection that calls it")
+        with self._lock:
+            if self.closed:
+                raise ValueError("The connection is closed")
+            yield
+
     def close(self) -> None:
         """Closes the session. Closing twice does nothing."""
+        if _udf.in_function(self._handle):
+            raise RuntimeError("A user-defined function can't use the connection that calls it")
         with self._lock:
             self._finalizer()
 
