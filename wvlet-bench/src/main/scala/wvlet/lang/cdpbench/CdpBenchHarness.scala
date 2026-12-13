@@ -614,7 +614,24 @@ case class CdpStateMetric(
     warehouseBytes: Long,
     dbVersion: Long,
     dbFiles: Long,
-    unify: CdpUnifyEpoch = CdpUnifyEpoch()
+    unify: CdpUnifyEpoch = CdpUnifyEpoch(),
+    reference: CdpReferenceEpoch = CdpReferenceEpoch()
+)
+
+/**
+  * The reference changes of one epoch and the audience scope they caused: products, campaigns, and
+  * orders with a catalog, metadata, order-line, or status row sealed in the epoch (the same in
+  * every strategy); the profiles the audience step evaluated, those with an event accepted in the
+  * epoch, and, for `L1`, the profiles a reference change put in scope and those only it did
+  */
+case class CdpReferenceEpoch(
+    products: Long = 0,
+    campaigns: Long = 0,
+    orders: Long = 0,
+    scopeProfiles: Long = 0,
+    eventProfiles: Long = 0,
+    referenceProfiles: Long = 0,
+    referenceAdded: Long = 0
 )
 
 /**
@@ -871,10 +888,40 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       warehouseBytes = folderBytes(warehouseDir),
       dbVersion = head,
       dbFiles = folderFiles(dbDir),
-      unify = unifyEpoch(e)
+      unify = unifyEpoch(e),
+      reference = referenceEpoch(e)
     )
     stateMetrics += m
     m
+
+  /** The reference changes sealed in epoch `e` and the audience scope they caused */
+  def referenceEpoch(e: CdpEpoch): CdpReferenceEpoch =
+    def count(q: String): Long = rows(s"${q}\nagg _.count as n").head.head.toString.toLong
+    def sealedKeys(table: String, key: String): String =
+      s"""from cdp.main.${table}
+        |where arrival_sec > ${e.prevCutoff} and arrival_sec <= ${e.cutoff}
+        |select ${key}""".stripMargin
+    CdpReferenceEpoch(
+      products = count(
+        s"${sealedKeys("product_landing", "product_id")}\nselect distinct product_id"
+      ),
+      campaigns = count(
+        s"${sealedKeys("campaign_landing", "campaign_id")}\nselect distinct campaign_id"
+      ),
+      orders = count(s"""${sealedKeys("order_line_landing", "order_id")}
+        |concat {
+        |  ${sealedKeys("order_update_landing", "order_id")}
+        |}
+        |select distinct order_id""".stripMargin),
+      scopeProfiles = count("from cdp.main.audience_scope"),
+      eventProfiles = count("""from cdp.main.batch_accepted
+        |where customer_id is not null or anonymous_id is not null
+        |select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as key_node
+        |join cdp.main.identity_map as m on key_node = m.node
+        |select distinct m.component_id""".stripMargin),
+      referenceProfiles = count("from cdp.main.reference_scope"),
+      referenceAdded = count("from cdp.main.reference_scope\nwhere added")
+    )
 
   // Each identifier's canonical and persistent id after the previous recorded epoch
   private var lastIds: Map[(String, String), (String, String)] = Map.empty
@@ -2026,15 +2073,19 @@ object CdpBenchArm:
           "strategy\tepoch\tarrivals\taccepted\tevents\tdb_bytes\twarehouse_bytes\tdb_version\t" +
             "db_files\tunify_vertices\tunify_edges\tunify_components\tunify_max_component\t" +
             "unify_p99_component\tunify_passes\tunify_incremental\tunify_source_rows\t" +
-            "canonical_changed\tpersistent_changed\t" + "unify_ms\tprep_ms"
+            "canonical_changed\tpersistent_changed\t" + "unify_ms\tprep_ms\tref_products\t" +
+            "ref_campaigns\tref_orders\tscope_profiles\tevent_profiles\treference_profiles\t" +
+            "reference_added"
         ) +:
           states.map { m =>
             val u = m.unify
+            val r = m.reference
             s"${m.strategy}\t${m.epoch}\t${m.arrivals}\t${m.accepted}\t${m.events}\t${m
                 .dbBytes}\t${m.warehouseBytes}\t${m.dbVersion}\t${m.dbFiles}\t${u.vertices}\t${u
                 .edges}\t${u.components}\t${u.maxComponent}\t${u.p99Component}\t${u.passes}\t${u
                 .incremental}\t${u.sourceRows}\t${u.canonicalChanged}\t${u.persistentChanged}\t${u
-                .unifyMs}\t${u.prepMs}"
+                .unifyMs}\t${u.prepMs}\t${r.products}\t${r.campaigns}\t${r.orders}\t${r
+                .scopeProfiles}\t${r.eventProfiles}\t${r.referenceProfiles}\t${r.referenceAdded}"
           }
       ).mkString("", "\n", "\n")
     )
