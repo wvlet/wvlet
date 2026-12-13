@@ -123,6 +123,14 @@ object ScalarFunctions:
   /** Every name in the scalar registry, lowercase */
   def names: Set[String] = registry.keySet
 
+  /** Whether the argument may be a list: untyped, and not a constant of another kind (a BLOB) */
+  private def maybeList(e: VExpr): Boolean =
+    e match
+      case Const(v, _) =>
+        isList(v)
+      case _ =>
+        e.ptype == PType.AnyT
+
   private def isList(v: Any): Boolean =
     v match
       case _: Seq[?] | _: Array[?] =>
@@ -700,7 +708,7 @@ object ScalarFunctions:
       }
     }
     reg("concat")(atLeast(1)) { args =>
-      if args.exists(_.ptype == PType.AnyT) then
+      if args.exists(maybeList) then
         // Lists concatenate as lists, as list_concat
         val values = args.map(a =>
           if a.ptype == PType.AnyT then
@@ -861,7 +869,7 @@ object ScalarFunctions:
         )
     }
     reg("repeat")(exactly(2)) { args =>
-      if args(0).ptype == PType.AnyT then
+      if maybeList(args(0)) then
         // A list repeats its elements: repeat([1, 2], 2) is [1, 2, 1, 2]
         fn("repeat", Seq(args(0), toLong(args(1))), PType.AnyT) { a =>
           val n = math.max(0L, a(1).asInstanceOf[Long]).toInt

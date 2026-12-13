@@ -197,9 +197,7 @@ BLOB is kept as text	index/art/scan/test_art_null_bytes.test	62	rows differ	3f5d
 BLOB is kept as text	index/art/scan/test_art_null_bytes.test	72	rows differ	d2f6420b57c8	1
 BLOB is kept as text	index/art/scan/test_art_null_bytes.test	79	rows differ	c35ea988e36c	1
 BLOB is kept as text	json/scalar/test_json_extract.test	121	same values, other class	598776d59365	1
-BLOB is kept as text	json/scalar/test_json_extract.test	146	rows differ	7a46d497908a	1
 BLOB is kept as text	json/scalar/test_json_extract.test	151	same values, other class	66e3a7787dfe	1
-BLOB is kept as text	json/scalar/test_json_value.test	85	rows differ	92266c3a01ee	1
 BLOB is kept as text	json/scalar/test_json_value.test	90	same values, other class	ad481b5e56ff	1
 BLOB is kept as text	json/test_json_cast.test	143	same values, other class	a5639d5e4a92	1
 BLOB is kept as text	parser/hex_string_literal.test	10	rows differ	9caa28f11d87	1
@@ -355,15 +353,12 @@ JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52
 JSON functions and casts	json/scalar/test_json_extract.test	101	rows differ	b8d006e4e854	1
 JSON functions and casts	json/scalar/test_json_extract.test	106	rows differ	94cd767e19e1	1
 JSON functions and casts	json/scalar/test_json_extract.test	111	rows differ	142ba6a33162	1
-JSON functions and casts	json/scalar/test_json_extract.test	135	rows differ	bd14ec550e2c	1
-JSON functions and casts	json/scalar/test_json_extract.test	140	rows differ	e6fc27ce14f0	1
 JSON functions and casts	json/scalar/test_json_extract.test	299	rows differ	7285ca1538fa	1
 JSON functions and casts	json/scalar/test_json_extract.test	374	rows differ	4a6c3f50c131	1
 JSON functions and casts	json/scalar/test_json_extract.test	84	rows differ	30a685002320	1
 JSON functions and casts	json/scalar/test_json_path.test	8	rows differ	bcf81a9cf9ee	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
-JSON functions and casts	json/scalar/test_json_value.test	80	rows differ	99ade7945ed7	1
 JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
 JSON functions and casts	json/test_json_cast.test	205	rows differ	91f1c11f2a39	1
 JSON functions and casts	json/test_json_cast.test	240	same values, other class	c005acf26d32	1
@@ -373,6 +368,8 @@ JSON functions and casts	json/test_json_cast.test	78	same values, other class	04
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
 JSON is kept as text	json/scalar/json_nested_casts.test	99	same values, other class	3d9f9a0a7529	1
+JSON is kept as text	json/scalar/json_nested_casts.test	115	same values, other class	cb45c1c6483d	1
+JSON is kept as text	json/scalar/json_nested_casts.test	125	same values, other class	e60b0f37e70e	1
 JSON is kept as text	json/scalar/json_nested_casts.test	221	same values, other class	67256e2dd4d6	1
 JSON is kept as text	json/scalar/test_json_create.test	8	same values, other class	b3b296060f26	1
 JSON is kept as text	json/scalar/test_json_extract.test	116	same values, other class	237202bb5847	1
@@ -411,7 +408,9 @@ JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	19	same values,
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	24	same values, other class	658992b47e02	1
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	8	same values, other class	6f97ad1c43f9	1
 JSON is kept as text	json/test_json_cast.test	256	rows differ	33e7a68bcacd	1
+JSON is kept as text	optimizer/remove_unused_columns_nested_struct_cast.test	20	same values, other class	409463da3ceb	1
 JSON is kept as text	sql_export/json_ordering.test	26	same values, other class	f73cd70be16d	1
+JSON is kept as text	types/variant/json_cast.test	113	same values, other class	aacddb45a5c0	1
 LIKE and regular expressions	error/test_try_constant_regex.test	54	the engine accepts what must fail	cb00ff999fcf	1
 LIKE and regular expressions	function/string/regex_extract.test	157	the engine accepts what must fail	5bd4dc1ddaa1	1
 LIKE and regular expressions	function/string/regex_extract.test	85	the engine accepts what must fail	c5d26c2b0475	1
@@ -953,23 +952,15 @@ a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	th
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 a keyword as a bare alias is accepted	parser/bare_column_alias.test	130	the engine accepts what must fail	37fbb8f335eb	1
 a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	176	rows differ	f3df54bb7689	1
-a list, struct or map cast to text prints as Scala does	cast/nested_union_variant_to_varchar_quoting.test	26	rows differ	00a53b01492a	1
-a list, struct or map cast to text prints as Scala does	cast/nested_union_variant_to_varchar_quoting.test	5	rows differ	1f1fe63c0af0	1
 a list, struct or map cast to text prints as Scala does	copy/parquet/parquet_shredding_unsupported_types.test	41	rows differ	73ef0c87183b	1
 a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	115	rows differ	4a30cc1a8c9b	1
 a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	125	rows differ	4087dca5ae15	1
-a list, struct or map cast to text prints as Scala does	json/test_json_cast.test	220	rows differ	64ed9b95da68	1
 a list, struct or map cast to text prints as Scala does	json/test_json_empty_object.test	42	rows differ	5215efb7f192	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	10	rows differ	d04acd873ce4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	15	rows differ	3d95711dbda4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	20	rows differ	4cb6ff450d50	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	28	rows differ	7fb776b0a285	1
-a list, struct or map cast to text prints as Scala does	types/list/list_to_varchar_cast.test	5	rows differ	a6da2abd1b81	1
-a list, struct or map cast to text prints as Scala does	types/nested/array/array_cast.test	8	rows differ	5d2a3074efdb	1
-a list, struct or map cast to text prints as Scala does	types/nested/list/array.test	92	rows differ	30b458ffd132	1
 a list, struct or map cast to text prints as Scala does	types/variant/json_cast.test	113	rows differ	4b2acebe479a	1
-a list, struct or map cast to text prints as Scala does	types/variant/list_to_variant_null_after_value.test	31	rows differ	1cfc55602f7a	1
-a list, struct or map cast to text prints as Scala does	types/variant/variant_to_json_null.test	55	rows differ	27f60d07768f	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	100	rows differ	76a1f782021a	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	105	rows differ	78ff02143485	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	115	rows differ	9c851caa75cd	1
@@ -1054,6 +1045,7 @@ casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_dupli
 casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	15	rows differ	3f8c2874d1c9	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	21	rows differ	0d04e660296d	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	5	the engine accepts what must fail	8ca526764d86	1
+casts of text to STRUCT, MAP or LIST keep the text	json/test_json_cast.test	220	rows differ	2c125b9b3f2e	1
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	26	the engine accepts what must fail	595aceb26496	1
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	36	the engine accepts what must fail	f19c4ee214c0	1
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	41	rows differ	d14261d0e7f7	1
@@ -1297,29 +1289,7 @@ column types of nested elements	types/struct/struct_projection_pushdown_in_stora
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	19	same values, other class	6beab0d21491	1
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	25	same values, other class	9ad3b542fc62	1
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	31	same values, other class	4312ab97bd28	1
-concat, concat_ws and repeat print a list as Scala does	function/list/list_concat.test	272	the engine accepts what must fail	f08a98db4714	1
-concat, concat_ws and repeat print a list as Scala does	function/list/repeat_list.test	14	rows differ	ee81d450608e	1
-concat, concat_ws and repeat print a list as Scala does	function/list/repeat_list.test	19	rows differ	cfe921cff1ae	1
-concat, concat_ws and repeat print a list as Scala does	function/list/repeat_list.test	24	rows differ	190cd3be9714	1
-concat, concat_ws and repeat print a list as Scala does	function/list/repeat_list.test	29	rows differ	06d033e243f8	1
-concat, concat_ws and repeat print a list as Scala does	function/list/repeat_list.test	34	rows differ	3ba1c0ee57ae	1
-concat, concat_ws and repeat print a list as Scala does	function/list/repeat_list.test	39	rows differ	c2a4ca799dfa	1
-concat, concat_ws and repeat print a list as Scala does	function/list/repeat_list.test	4	rows differ	db244011835f	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	160	rows differ	697562a56484	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	167	rows differ	2f3e044f0b05	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	174	rows differ	ebef3b74097f	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	181	rows differ	17717dce0338	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	188	rows differ	0b6f288f6626	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	195	rows differ	17d20c42ae70	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	202	rows differ	bfcaf65f673e	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	209	rows differ	5b6372cf7c26	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	216	rows differ	9258f3d0631b	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	223	the engine accepts what must fail	fc0f1b3bb1df	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	237	rows differ	ec6445c73859	1
-concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	242	rows differ	82af9b7c5461	1
 concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	70	the engine accepts what must fail	447f817f14bd	1
-concat, concat_ws and repeat print a list as Scala does	types/list/list_concat_null.test	21	rows differ	af1770d91534	1
-concat, concat_ws and repeat print a list as Scala does	types/list/list_concat_null.test	26	rows differ	7e828b4d3a25	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	2e790206b045	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	ba7d33db15db	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	2e188511d2fa	1
