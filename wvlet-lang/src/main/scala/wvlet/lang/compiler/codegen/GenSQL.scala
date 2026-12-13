@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.analyzer.AccessCheck
 import wvlet.lang.compiler.analyzer.StructFields
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.BuildInfo
@@ -713,7 +714,11 @@ object GenSQL extends Phase("generate-sql"):
     * @param ctx
     * @return
     */
-  def expand(relation: Relation, ctx: Context): Relation = expandRelation(relation)(using ctx)
+  def expand(relation: Relation, ctx: Context): Relation =
+    val expanded = expandRelation(relation)(using ctx)
+    // Every scan that reaches a backend must have passed the access check
+    AccessCheck.assertScansChecked(expanded)(using ctx)
+    expanded
 
   /**
     * Expand model references in the given relation. The chain of enclosing contexts

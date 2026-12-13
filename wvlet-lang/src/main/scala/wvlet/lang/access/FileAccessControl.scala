@@ -1,0 +1,142 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.access
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.WriteMode
+import wvlet.uni.json.JSON
+import wvlet.uni.log.LogSupport
+import wvlet.uni.weaver.Weaver
+
+import scala.util.control.NonFatal
+
+/** One grant in an access policy file, in the words of the `grant` statement */
+case class GrantEntry(privilege: String, on: String, to: String):
+  def toGrant: Grant = Grant(
+    Privilege.parse(privilege),
+    SecurableObject.parse(on),
+    Grantee.parse(to)
+  )
+
+/** The JSON shape of an access policy file */
+case class AccessPolicyFile(
+    admins: Seq[String] = Nil,
+    groups: Map[String, Seq[String]] = Map.empty,
+    grants: Seq[GrantEntry] = Nil
+):
+  def toPolicy: AccessPolicy = AccessPolicy(
+    admins = admins.toSet,
+    groups = groups.map((g, members) => g -> members.toSet),
+    grants = grants.map(_.toGrant)
+  )
+
+object AccessPolicyFile:
+  /** Parse a policy file (JSONC: comments and trailing commas are allowed) */
+  def parse(text: String): AccessPolicy = Weaver
+    .of[AccessPolicyFile]
+    .fromJSONValue(JSON.parse(text))
+    .toPolicy
+
+  /** Render a policy as JSON, one grant per line, so diffs of the file stay readable */
+  def render(policy: AccessPolicy): String =
+    def q(s: String): String = JSON.JSONString(s).toJSON
+    val admins               = policy.admins.toSeq.sorted.map(q).mkString(", ")
+    val groups               = policy
+      .groups
+      .toSeq
+      .sortBy(_._1)
+      .map((g, ms) => s"    ${q(g)}: [${ms.toSeq.sorted.map(q).mkString(", ")}]")
+      .mkString(",\n")
+    val grants = policy
+      .grants
+      .map { g =>
+        s"""    {"privilege": ${q(g.privilege.toString)}, "on": ${q(g.obj.toString)}, "to": ${q(
+            g.grantee.toString
+          )}}"""
+      }
+      .mkString(",\n")
+    s"""{
+       |  "admins": [${admins}],
+       |  "groups": {${if groups.isEmpty then "" else s"\n${groups}\n  "}},
+       |  "grants": [${if grants.isEmpty then "" else s"\n${grants}\n  "}]
+       |}
+       |""".stripMargin
+
+end AccessPolicyFile
+
+/**
+  * An [[AccessControl]] backed by an access policy file (`access.json`). It fails closed: a file
+  * that is missing or unparsable when it is opened is an error. [[refresh]] reloads the file when it
+  * changed, keeping the last good policy if the new content is invalid. `grant` and `revoke` re-read
+  * the file and write it back, so hand edits made in between are kept, but comments are not
+  */
+class FileAccessControl(val path: String) extends AccessControl with LogSupport:
+  private val ioPath = IOPath.parse(path)
+
+  @volatile
+  private var loaded: (AccessPolicy, Option[java.time.Instant]) = load()
+
+  def policy: AccessPolicy = loaded._1
+
+  private def modifiedAt: Option[java.time.Instant] = FileSystem.info(ioPath).lastModified
+
+  private def load(): (AccessPolicy, Option[java.time.Instant]) =
+    if !FileSystem.exists(ioPath) then
+      throw StatusCode.FILE_NOT_FOUND.newException(s"Access policy file not found: ${path}")
+    val mtime = modifiedAt
+    try
+      (AccessPolicyFile.parse(FileSystem.readString(ioPath)), mtime)
+    catch
+      case e: WvletLangException =>
+        throw e
+      case NonFatal(e) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Invalid access policy file ${path}: ${e.getMessage}", e)
+
+  override def refresh(): Unit =
+    try
+      if !FileSystem.exists(ioPath) || modifiedAt != loaded._2 then
+        loaded = load()
+    catch
+      case NonFatal(e) =>
+        error(s"Keeping the last loaded access policy: ${e.getMessage}")
+
+  override def isAdmin(principal: Principal): Boolean = policy.isAdmin(principal)
+
+  override def check(principal: Principal, obj: SecurableObject, privilege: Privilege): Boolean =
+    policy.check(principal, obj, privilege)
+
+  override def listGrants(obj: Option[SecurableObject]): Seq[Grant] =
+    obj match
+      case Some(o) =>
+        policy.grants.filter(_.obj == o)
+      case None =>
+        policy.grants
+
+  override def grant(g: Grant): Unit  = update(_.withGrant(g))
+  override def revoke(g: Grant): Unit = update(_.withoutGrant(g))
+
+  private def update(f: AccessPolicy => AccessPolicy): Unit = synchronized {
+    // Start from the file as it is now, so a hand edit since the last load isn't overwritten
+    val current = load()._1
+    val updated = f(current)
+    FileSystem.writeString(ioPath, AccessPolicyFile.render(updated), WriteMode.Create)
+    loaded = (updated, modifiedAt)
+  }
+
+end FileAccessControl
