@@ -180,6 +180,14 @@ class WvletEmbedUdfTest extends UniTest:
       }
       e2.statusCode shouldBe StatusCode.UDF_ERROR
       e2.getMessage shouldContain "out of order"
+      engine.registerFunction(
+        UserFunction.scalarRows("wrong_value", Seq("x" -> "long"), "long")(_ => "abc")
+      )
+      val e3 = intercept[WvletLangException] {
+        engine.query(s"${rows} select wrong_value(id)")
+      }
+      e3.statusCode shouldBe StatusCode.UDF_ERROR
+      e3.getMessage shouldContain "wrong_value"
     }
   }
 
@@ -229,6 +237,10 @@ class WvletEmbedUdfTest extends UniTest:
         engine.registerFunction(UserFunction.scalarRows("f; drop", Nil, "string")(_ => ""))
       }
       badName.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      val keyword = intercept[WvletLangException] {
+        engine.registerFunction(UserFunction.scalarRows("f", Seq("from" -> "long"), "long")(_(0)))
+      }
+      keyword.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     }
   }
 

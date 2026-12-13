@@ -109,7 +109,7 @@ class UserTableFunctionOp(
   private def expand(in: Batch): Batch =
     val vs   = UserFunctionCalls.argsOf(args, in)
     val rows = UserFunctionCalls.guarded(fn.name)(fn.eval(vs, in.size))
-    if rows == null then
+    if rows == null || rows.inputRows == null || rows.columns == null then
       UserFunctionCalls.fail(fn.name, "returned no rows")
     if rows.columns.size != types.size then
       UserFunctionCalls.fail(

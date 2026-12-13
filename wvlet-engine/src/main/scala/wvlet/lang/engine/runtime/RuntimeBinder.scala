@@ -526,7 +526,7 @@ class RuntimeBinder(planner: Planner):
 
   private def filterInPlace(f: Filter): RuntimePlan =
     f.child match
-      case _: Join if planner.splitConjuncts(f.filterExpr).exists(UdfCalls.in) =>
+      case _: Join if UdfCalls.in(f.filterExpr) =>
         // Calls of user-defined functions are opaque: their conditions filter the join's rows,
         // and only the others take part in the join's order and pushdown
         val (opaque, rest) = planner.splitConjuncts(f.filterExpr).partition(UdfCalls.in)

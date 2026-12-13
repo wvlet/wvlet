@@ -14,6 +14,8 @@
 package wvlet.lang.engine.udf
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.DataType
 
@@ -132,7 +134,7 @@ object UserFunction:
         if v == null then
           out.addNull()
         else
-          out.add(ValueOps.cast(v, PType.AnyT, t))
+          out.add(resultOf(name, v, t))
         i += 1
       out.result()
     }
@@ -184,7 +186,7 @@ object UserFunction:
             if v == null then
               out(j).addNull()
             else
-              out(j).add(ValueOps.cast(v, PType.AnyT, types(j)))
+              out(j).add(resultOf(name, v, types(j)))
             j += 1
         }
         i += 1
@@ -258,11 +260,20 @@ object UserFunction:
     * @throws wvlet.lang.api.WvletLangException
     *   INVALID_ARGUMENT
     */
+  private def resultOf(name: String, v: Any, t: PType): Any =
+    try
+      ValueOps.cast(v, PType.AnyT, t)
+    catch
+      case e: WvletLangException =>
+        throw StatusCode
+          .UDF_ERROR
+          .newException(s"User-defined function ${name} returned ${v}: ${e.getMessage}", e)
+
   def validate(f: UserFunction): Unit =
     def invalid(msg: String): Nothing =
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid function ${f.name}: ${msg}")
     def checkName(kind: String, n: String): Unit =
-      if !namePattern.matches(n) then
+      if !namePattern.matches(n) || WvletToken.keywords.exists(_.str == n.toLowerCase) then
         invalid(s"${kind} name '${n}' is not a plain identifier")
     def checkType(t: String): Unit =
       if !typeNames.contains(t) then
