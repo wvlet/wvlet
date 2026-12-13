@@ -37,6 +37,9 @@ final class Bytes private (private val data: Array[Byte]) extends Ordered[Bytes]
     System.arraycopy(other.data, 0, a, data.length, other.data.length)
     new Bytes(a)
 
+  /** The bytes from `from` (inclusive) to `until` (exclusive) */
+  def slice(from: Int, until: Int): Bytes = new Bytes(Arrays.copyOfRange(data, from, until))
+
   /** The text when this is UTF-8 */
   def utf8: String = String(data, StandardCharsets.UTF_8)
 

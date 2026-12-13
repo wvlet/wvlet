@@ -18,13 +18,23 @@ import wvlet.lang.api.StatusCode
 import scala.collection.mutable
 import scala.jdk.CollectionConverters.*
 
+/** Where a [[Transaction]] reads its snapshot and sends its commit: the store or a replica */
+private[oltp] trait TransactionSource:
+  def get(key: Bytes, v: Long): Option[Bytes]
+  def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)]
+  private[oltp] def commit(req: CommitRequest): Long
+  private[oltp] def closeSnapshot(v: Long): Unit
+
 /**
   * A transaction reading the snapshot at `readVersion`. Writes are buffered and visible to its own
   * reads; reads from the snapshot are recorded for the commit-time check. Not thread-safe: one
   * client uses it.
   */
-class Transaction private[oltp] (store: OltpStore, val readVersion: Long, val iso: Isolation)
-    extends AutoCloseable:
+class Transaction private[oltp] (
+    store: TransactionSource,
+    val readVersion: Long,
+    val iso: Isolation
+) extends AutoCloseable:
   private val buffer     = java.util.TreeMap[Bytes, Option[Bytes]]()
   private val pointReads = mutable.ArrayBuffer.empty[Bytes]
   private val rangeReads = mutable.ArrayBuffer.empty[KeyRange]

@@ -35,6 +35,7 @@ class OltpBenchTest extends UniTest:
     debug(r.report)
     (r.commits > 0L) shouldBe true
     r.kinds.map(_.kind) shouldBe Seq("read", "update")
+    r.replicaLag.map(_.kind) shouldBe Some("replica-lag")
   }
 
   test("should run TPC-C NewOrder and Payment on the disk store") {
