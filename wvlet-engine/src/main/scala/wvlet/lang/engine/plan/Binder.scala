@@ -929,6 +929,10 @@ class Binder(
         val range = TypeCasts.integerRange(c.castType)
         TypeCasts.checkSupported(c.castType, planner.otherEngineHint)
         val t = range.map(_.ptype).getOrElse(PType.fromDataType(c.castType))
+        if t == PType.Null && child.ptype != PType.Null then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"A value of type ${child.ptype.name} can't be cast to the NULL type")
         child match
           case _ if range.nonEmpty =>
             val r = range.get
