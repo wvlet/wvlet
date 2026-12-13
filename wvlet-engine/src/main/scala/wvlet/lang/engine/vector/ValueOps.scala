@@ -88,9 +88,35 @@ object ValueOps:
               toLong(JBigDecimal(t))
             catch
               case _: NumberFormatException =>
-                throw castError(s, "long")
+                radixInteger(s) match
+                  case Some(n) if n.bitLength() < 64 =>
+                    n.longValue()
+                  case _ =>
+                    throw castError(s, "long")
       case other =>
         throw castError(other, "long")
+
+  private val radixPattern = "(?i)0([xb])([0-9a-f]+(?:_[0-9a-f]+)*)".r
+
+  /**
+    * The integer of a hexadecimal (0x) or binary (0b) text, with `_` between digits, which DuckDB
+    * reads in casts of text to integer types
+    */
+  def radixInteger(text: String): Option[java.math.BigInteger] =
+    text match
+      case radixPattern(kind, digits) =>
+        val radix =
+          if kind.equalsIgnoreCase("x") then
+            16
+          else
+            2
+        try
+          Some(java.math.BigInteger(digits.replace("_", ""), radix))
+        catch
+          case _: NumberFormatException =>
+            None
+      case _ =>
+        None
 
   def toDouble(v: Any): Double =
     v match

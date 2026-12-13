@@ -329,7 +329,6 @@ FLOAT is computed as DOUBLE	types/decimal/cast_to_decimal.test	261	rows differ	6
 FLOAT is computed as DOUBLE	types/decimal/test_empty_dec.test	17	same values, other class	f2ac4770fecd	1
 FLOAT is computed as DOUBLE	types/nested/map/map_from_entries/data_types.test	217	rows differ	c431152e03dd	1
 FLOAT is computed as DOUBLE	types/numeric/test_empty_numeric.test	17	same values, other class	0b3e8908d843	1
-FLOAT is computed as DOUBLE	types/test_null_type.test	18	the engine accepts what must fail	4f0edd2a0f89	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	24	rows differ	b60ad811b12e	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	49	rows differ	e7a336387e74	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	75	the engine accepts what must fail	37ca0bdb89f0	1
@@ -423,7 +422,6 @@ JSON functions and casts	json/scalar/test_json_value.test	50	rows differ	725f654
 JSON functions and casts	json/scalar/test_json_value.test	55	rows differ	713642f0adf2	1
 JSON functions and casts	json/scalar/test_json_value.test	80	rows differ	99ade7945ed7	1
 JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
-JSON functions and casts	json/test_json_cast.test	190	same values, other class	2bdf0516e988	1
 JSON functions and casts	json/test_json_cast.test	205	rows differ	91f1c11f2a39	1
 JSON functions and casts	json/test_json_cast.test	240	same values, other class	c005acf26d32	1
 JSON functions and casts	json/test_json_cast.test	63	same values, other class	24ce15e67964	1
@@ -1200,16 +1198,6 @@ casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	36	th
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	41	rows differ	d14261d0e7f7	1
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	5	rows differ	35d9403969a4	1
 casts of text to wide and unsigned integers keep the text	cast/cast_error_location.test	77	the engine accepts what must fail	3f7030132ffe	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	14	rows differ	c60b0bca474d	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	173	rows differ	c40df80c61e4	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	19	rows differ	bdc44787b1fb	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	24	rows differ	75fa536492dc	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	31	rows differ	8c66a541e48a	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	36	rows differ	bcc3203c026d	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	41	rows differ	61c6257002dd	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	46	rows differ	6765c27c00db	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	53	the engine accepts what must fail	e82d33d33c58	1
-casts of text to wide and unsigned integers keep the text	cast/string_to_integer_exponent_cast.test	9	rows differ	4a1f92940be9	1
 casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	106	rows differ	ab737edbab61	1
 casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	106	rows differ	b528da3a1e7c	1
 casts of text to wide and unsigned integers keep the text	cast/test_string_binary_cast.test	124	rows differ	5aca930df062	1
@@ -1278,8 +1266,6 @@ casts to narrow and unsigned integers are not checked	function/numeric/test_modu
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	69	the engine accepts what must fail	b860fa3cf19e	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	77	the engine accepts what must fail	6b1827e9cec1	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	81	the engine accepts what must fail	b094473daa82	1
-casts to narrow and unsigned integers are not checked	function/numeric/test_trunc.test	71	same values, other class	ada13b90cd54	1
-casts to narrow and unsigned integers are not checked	function/numeric/test_trunc.test	76	same values, other class	7ab29d920c3b	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	105	the engine accepts what must fail	c7c5aa4ff1d2	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	140	the engine accepts what must fail	017f03ee03fc	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	35	the engine accepts what must fail	5154ad24b48d	1
@@ -1619,18 +1605,6 @@ functions without such arguments are accepted	parser/function_chaining.test	17	t
 functions without such arguments are accepted	peg_parser/fuzzer/new_parser_failure_0076.test	60	the engine accepts what must fail	4f1c65362dce	1
 functions without such arguments are accepted	types/nested/list/array.test	44	the engine accepts what must fail	358849294439	1
 functions without such arguments are accepted	types/nested/list/test_list_extract.test	10	the engine accepts what must fail	a612f9a6d870	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	140193dcce3e	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	3a9996b9ce14	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	41d4f9a5e97e	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	5aa5ddfdf745	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	5bd2557819e6	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	6b21d32c24b3	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	7c664fca5f69	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	7f08361f7384	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	a6cca0faeaf5	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	bb8cad196af7	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	cda4ea4fe31e	1
-functions without such arguments are accepted	types/test_null_type.test	18	the engine accepts what must fail	e350470a8fb4	1
 hash() returns other values	function/generic/hash_func.test	19	rows differ	0bddb647477f	1
 hash() returns other values	function/generic/hash_func.test	19	rows differ	1066932972f8	1
 hash() returns other values	function/generic/hash_func.test	19	rows differ	3d2743c70c59	1

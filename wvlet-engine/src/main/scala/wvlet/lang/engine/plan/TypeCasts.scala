@@ -25,7 +25,13 @@ import java.math.BigDecimal as JBigDecimal
 /** Casts to the SQL types that the engine holds in a wider physical type */
 private[engine] object TypeCasts:
   /** An integer type with fewer values than the physical type holding them */
-  final case class IntegerRange(name: String, min: JBigDecimal, max: JBigDecimal, ptype: PType):
+  final case class IntegerRange(
+      name: String,
+      min: JBigDecimal,
+      max: JBigDecimal,
+      ptype: PType,
+      limit: String = ""
+  ):
     /** The non-NULL value `v` of type `from`; a value out of the range is NULL for a try_cast */
     def cast(v: Any, from: PType, tryCast: Boolean): Any =
       try
@@ -34,7 +40,11 @@ private[engine] object TypeCasts:
             case _: PType.Decimal
                 if !from.isIntegral && from != PType.Bool && from != PType.Float64 =>
               // Numbers past 64 bits
-              ValueOps.cast(v, from, wide).asInstanceOf[JBigDecimal]
+              try
+                ValueOps.cast(v, from, wide).asInstanceOf[JBigDecimal]
+              catch
+                case e: WvletLangException if from == PType.Str =>
+                  ValueOps.radixInteger(v.toString).map(JBigDecimal(_)).getOrElse(throw e)
             case _: PType.Decimal if from == PType.Float64 =>
               wholeNumber(v.asInstanceOf[Double])
             case _ =>
@@ -43,7 +53,9 @@ private[engine] object TypeCasts:
         if d.compareTo(min) < 0 || d.compareTo(max) > 0 then
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(s"${d.toPlainString} is out of the range of ${name}: ${min} to ${max}")
+            .newException(
+              s"${d.toPlainString} is out of the range of ${name}: ${min} to ${max}${limit}"
+            )
         ptype match
           case PType.Int32 =>
             d.intValueExact()
@@ -54,6 +66,8 @@ private[engine] object TypeCasts:
       catch
         case _: WvletLangException | _: ArithmeticException | _: NumberFormatException if tryCast =>
           null
+
+  end IntegerRange
 
   private def wholeNumber(d: Double): JBigDecimal =
     if d.isNaN || d.isInfinite then
@@ -66,7 +80,7 @@ private[engine] object TypeCasts:
   private def range(name: String, min: String, max: String, t: PType) =
     name -> IntegerRange(name, JBigDecimal(min), JBigDecimal(max), t)
 
-  private val ranges: Map[String, IntegerRange] = Map(
+  private val canonicalRanges: Map[String, IntegerRange] = Map(
     range("tinyint", "-128", "127", PType.Int32),
     range("smallint", "-32768", "32767", PType.Int32),
     range("utinyint", "0", "255", PType.Int32),
@@ -75,6 +89,45 @@ private[engine] object TypeCasts:
     // The type of hash(x)
     range("ubigint", "0", "18446744073709551615", PType.decimal(20, 0))
   )
+
+  private val digits38 = "9" * 38
+
+  /** 128-bit integer types: UHUGEINT held as a decimal of up to 38 digits */
+  private val int128Ranges: Map[String, IntegerRange] =
+    val limit = " (128-bit integers past 38 digits aren't supported by the wvlet engine yet)"
+    Map(
+      "uhugeint" ->
+        IntegerRange(
+          "uhugeint",
+          JBigDecimal.ZERO,
+          JBigDecimal(digits38),
+          PType.decimal(38, 0),
+          limit
+        ),
+      // INT128 is HUGEINT, which the compiler types as BIGINT
+      "int128" ->
+        IntegerRange(
+          "int128",
+          JBigDecimal.valueOf(Long.MinValue),
+          JBigDecimal.valueOf(Long.MaxValue),
+          PType.Int64,
+          " (held in 64 bits as HUGEINT is on the wvlet engine)"
+        )
+    )
+
+  /** DuckDB's other names of the unsigned types */
+  private val rangeAliases: Map[String, String] = Map(
+    "uint8"   -> "utinyint",
+    "uint16"  -> "usmallint",
+    "uint32"  -> "uinteger",
+    "uint64"  -> "ubigint",
+    "uint128" -> "uhugeint"
+  )
+
+  private val canonical = canonicalRanges ++ int128Ranges
+
+  private val ranges: Map[String, IntegerRange] =
+    canonical ++ rangeAliases.map((alias, name) => alias -> canonical(name))
 
   /** The range of the integer type `name`, as [[IntegerRange.name]] names it */
   def rangeNamed(name: String): IntegerRange = ranges(name)
@@ -167,9 +220,6 @@ private[engine] object TypeCasts:
       "enum",
       "union",
       "list",
-      "int128",
-      "uint128",
-      "uhugeint",
       "timestamp_s",
       "timestamp_ms",
       "timestamp_ns",
@@ -181,10 +231,6 @@ private[engine] object TypeCasts:
       "type",
       "dec",
       "timestamptz_ns",
-      "uint8",
-      "uint16",
-      "uint32",
-      "uint64",
       "nvarchar",
       "guid"
     ) ++ ranges.keySet
