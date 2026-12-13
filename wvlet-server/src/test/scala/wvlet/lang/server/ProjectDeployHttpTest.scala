@@ -77,6 +77,29 @@ class ProjectDeployHttpTest extends WvletDITest:
       .length shouldBe 3 + 100 * 1024
   }
 
+  test("start a run of a deployed project's flow") {
+    val root = Files.createTempDirectory("wvlet-deploy-run").toString
+    write(root, "wvlet.json", """{ "name": "run_etl" }""")
+    write(root, "daily.wv", "val t(a) = [[1]]\nflow daily = {\n  stage s = from t\n}\n")
+    withClient { client =>
+      client.deploy(WvletProject.of(root))
+      val started = client.startRun("run_etl", "daily")
+      started.accepted shouldBe true
+      started.message shouldContain "run_etl revision 1: daily run"
+      // The in-process engine runs it, with the project's own L-Store
+      val api      = dep[wvlet.lang.api.v1.flow.FlowApi]
+      val deadline = System.currentTimeMillis() + 60000
+      def state    = api
+        .listRuns(wvlet.lang.api.v1.flow.FlowApi.FlowRunListRequest(project = Some("run_etl")))
+        .find(_.runId == started.runId)
+        .map(_.state)
+      while !state.exists(_ != "running") && System.currentTimeMillis() < deadline do
+        Thread.sleep(50)
+      state shouldBe Some("success")
+      intercept[Exception](client.startRun("run_etl", "nightly")).getMessage shouldContain "nightly"
+    }
+  }
+
   test("reject deploys without the bearer token") {
     val client = ProjectClient(s"http://localhost:${dep[HttpServer].localPort}", None)
     try

@@ -60,7 +60,9 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
         |  cancel_requested integer not null default 0,
         |  lease_expires_at bigint,
         |  args             text,
-        |  run_time         bigint
+        |  run_time         bigint,
+        |  project          text,
+        |  revision         integer
         |)""".stripMargin)
     stmt.execute("""create table if not exists stages(
         |  run_id        text not null,
@@ -77,16 +79,26 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
         |  row_count     bigint,
         |  primary key(run_id, ordinal)
         |)""".stripMargin)
-    // Migrate stage tables created before the stage-timing columns were introduced. Looked up
-    // first: even a no-op `alter table` needs the table's owner and locks out other processes
-    val existingStageColumns =
+    // Migrate tables created before later columns were introduced. Looked up first: even a
+    // no-op `alter table` needs the table's owner and locks out other processes
+    def columnsOf(table: String): Set[String] =
       Using.resource(
-        stmt.executeQuery(
-          "select column_name from information_schema.columns where table_schema = current_schema() and table_name = 'stages'"
+        conn.prepareStatement(
+          "select column_name from information_schema.columns where table_schema = current_schema() and table_name = ?"
         )
-      ) { rs =>
-        Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1).toLowerCase).toSet
+      ) { ps =>
+        ps.setString(1, table)
+        Using.resource(ps.executeQuery()) { rs =>
+          Iterator.continually(rs).takeWhile(_.next()).map(_.getString(1).toLowerCase).toSet
+        }
       }
+    val existingRunColumns = columnsOf("runs")
+    List("project" -> "text", "revision" -> "integer")
+      .filterNot((column, _) => existingRunColumns.contains(column))
+      .foreach { (column, sqlType) =>
+        stmt.execute(s"alter table runs add column if not exists ${column} ${sqlType}")
+      }
+    val existingStageColumns = columnsOf("stages")
     SQLiteFlowRunStore
       .optionalStageColumns
       .filterNot(existingStageColumns.contains)
@@ -99,8 +111,8 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
     inTransaction {
       Using.resource(
         conn.prepareStatement(
-          """insert into runs(run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time)
-            |values(?, ?, ?, ?, ?, ?, ?, ?)
+          """insert into runs(run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision)
+            |values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             |on conflict(run_id) do update set
             |  flow_name = excluded.flow_name,
             |  state = excluded.state,
@@ -108,7 +120,9 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
             |  finished_at = excluded.finished_at,
             |  lease_expires_at = excluded.lease_expires_at,
             |  args = excluded.args,
-            |  run_time = excluded.run_time""".stripMargin
+            |  run_time = excluded.run_time,
+            |  project = excluded.project,
+            |  revision = excluded.revision""".stripMargin
         )
       ) { ps =>
         bindRunColumns(ps, record)
@@ -155,6 +169,14 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
         ps.setLong(8, t)
       case None =>
         ps.setNull(8, java.sql.Types.BIGINT)
+    ps.setString(9, record.project.orNull)
+    record.revision match
+      case Some(r) =>
+        ps.setInt(10, r)
+      case None =>
+        ps.setNull(10, java.sql.Types.INTEGER)
+
+  end bindRunColumns
 
   private def saveStages(record: FlowRunRecord): Unit =
     Using.resource(conn.prepareStatement("delete from stages where run_id = ?")) { ps =>
@@ -210,24 +232,25 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
     // liveness lease has expired belong to dead processes and do not occupy a slot
     inTransaction {
       Using.resource(conn.prepareStatement("select pg_advisory_xact_lock(hashtext(?))")) { ps =>
-        ps.setString(1, record.flowName)
+        ps.setString(1, FlowRunRecord.slotKey(record))
         ps.execute()
       }
       val claimed =
         Using.resource(
           conn.prepareStatement(
-            """insert into runs(run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time)
-              |select ?, ?, ?, ?, ?, ?, ?, ?
+            """insert into runs(run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision)
+              |select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
               |where (select count(*) from runs
-              |       where flow_name = ? and state = ?
+              |       where flow_name = ? and coalesce(project, '') = ? and state = ?
               |         and (lease_expires_at is null or lease_expires_at >= ?)) < ?""".stripMargin
           )
         ) { ps =>
           bindRunColumns(ps, record)
-          ps.setString(9, record.flowName)
-          ps.setString(10, FlowRunRecord.STATE_RUNNING)
-          ps.setLong(11, System.currentTimeMillis())
-          ps.setInt(12, concurrencyLimit)
+          ps.setString(11, record.flowName)
+          ps.setString(12, record.project.getOrElse(""))
+          ps.setString(13, FlowRunRecord.STATE_RUNNING)
+          ps.setLong(14, System.currentTimeMillis())
+          ps.setInt(15, concurrencyLimit)
           ps.executeUpdate() == 1
         }
       if claimed then
@@ -299,7 +322,7 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
     val runs =
       Using.resource(
         conn.prepareStatement(
-          s"select run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time from runs ${clause}"
+          s"select run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision from runs ${clause}"
         )
       ) { ps =>
         bind(ps)
@@ -317,6 +340,8 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
             val leaseOpt      = nullableLong(6)
             val argsOpt       = Option(rs.getString(7))
             val runTimeOpt    = nullableLong(8)
+            val projectOpt    = Option(rs.getString(9))
+            val revisionOpt   = nullableLong(10).map(_.toInt)
             b +=
               FlowRunRecord(
                 runId = rs.getString(1),
@@ -326,7 +351,9 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
                 finishedAtMillis = finishedAtOpt,
                 leaseExpiresAtMillis = leaseOpt,
                 args = argsOpt.map(json => argsWeaver.fromJson(json).args).getOrElse(Map.empty),
-                runTimeMillis = runTimeOpt
+                runTimeMillis = runTimeOpt,
+                project = projectOpt,
+                revision = revisionOpt
               )
           b.result()
         }

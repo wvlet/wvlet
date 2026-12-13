@@ -14,6 +14,7 @@
 package wvlet.lang.ui.server
 
 import wvlet.lang.api.v1.flow.FlowApi.FlowGraph
+import wvlet.lang.api.v1.flow.FlowApi.FlowGraphRequest
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunListRequest
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunRequest
 import wvlet.lang.api.v1.flow.FlowApi.FlowRunSummary
@@ -115,7 +116,7 @@ class LiveData(val conn: ServerConnection):
   def reloadGraph(): Unit = conn
     .rpc
     .FlowApi
-    .getFlowGraph
+    .getFlowGraph(FlowGraphRequest())
     .map(g => graph := Some(g))
     .recover { case e: Throwable =>
       graph := Some(FlowGraph(Nil, List(conn.errorMessage(e))))

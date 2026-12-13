@@ -367,6 +367,16 @@ object WvletServer extends LogSupport:
     else
       profile
 
+  /** Deployed projects: their revisions, and the runs and schedules of their flows */
+  private def projectDesign(projectsDir: String): Design = Design
+    .newSilentDesign
+    .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
+    .bindProvider[ProjectAuthorizer, ProjectStore] { (authorizer: ProjectAuthorizer) =>
+      ProjectStore(projectsDir, authorizer)
+    }
+    .bindImpl[ProjectApi, ProjectApiImpl]
+    .bindSingleton[ProjectFlowRuns]
+
   def design(config: WvletServerConfig): Design =
     // Before anything can run a query or open a connector's tables. A server's queries come from
     // others, so this is never undone for the life of the process
@@ -448,11 +458,7 @@ object WvletServer extends LogSupport:
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
       .bindImpl[TaskApi, TaskApiImpl]
-      .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
-      .bindProvider[ProjectAuthorizer, ProjectStore] { (authorizer: ProjectAuthorizer) =>
-        ProjectStore(resolvedConf.resolvedProjectsDir, authorizer)
-      }
-      .bindImpl[ProjectApi, ProjectApiImpl]
+      .add(projectDesign(resolvedConf.resolvedProjectsDir))
       // Durable by default: queued and in-flight attempts survive a server restart
       .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
         val queue = TaskQueue(ItemStores.forWorkEnv(workEnv))
@@ -470,8 +476,10 @@ object WvletServer extends LogSupport:
         val flowApi     = session.build[FlowApi]
         val taskApi     = session.build[TaskApi]
         val projectApi  = session.build[ProjectApi]
-        val staticApi   = session.build[StaticContentApi]
-        val rpc         = MultiRpcHandler(
+        // Schedules the flows of deployed projects for the life of the server
+        session.build[ProjectFlowRuns].start()
+        val staticApi = session.build[StaticContentApi]
+        val rpc       = MultiRpcHandler(
           Seq(
             RPCRouter.of[FrontendApi](frontendApi),
             RPCRouter.of[FileApi](fileApi),

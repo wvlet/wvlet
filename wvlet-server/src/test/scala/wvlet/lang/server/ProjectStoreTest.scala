@@ -34,24 +34,7 @@ class ProjectStoreTest extends UniTest:
       files: Map[String, String],
       commit: Option[String] = None,
       activate: Boolean = true
-  ): ProjectRevisionInfo =
-    val bytes   = files.view.mapValues(_.getBytes("UTF-8")).toMap
-    val started = store.startDeploy(
-      DeployStartRequest(
-        manifest = manifestText,
-        files = bytes.map((p, b) => DeployFile(p, b.length.toLong, Encoding.sha256(b))).toList,
-        gitCommit = commit,
-        deployer = Some("ci")
-      )
-    )
-    bytes.foreach { (p, b) =>
-      b.grouped(MaxChunkBytes)
-        .foldLeft(0L) { (offset, chunk) =>
-          store.uploadChunk(DeployChunkRequest(started.deployId, p, offset, Base64.encode(chunk)))
-          offset + chunk.length
-        }
-    }
-    store.finishDeploy(DeployFinishRequest(started.deployId, activate))
+  ): ProjectRevisionInfo = ProjectTestDeploy.deploy(store, manifestText, files, commit, activate)
 
   private def statusOf(body: => Any): ServiceStatus = intercept[ServiceException](body).status
 

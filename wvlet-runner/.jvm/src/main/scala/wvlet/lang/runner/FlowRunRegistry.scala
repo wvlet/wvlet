@@ -82,6 +82,11 @@ case class StageRunRecord(
   *   The logical run time of the run (epoch millis): the schedule fire time for scheduler-triggered
   *   and backfill runs, the wall clock at start otherwise. Absent in records written by older
   *   versions
+  * @param project
+  *   The deployed project whose flow ran, for runs a server started from a project revision. None
+  *   for runs of a work folder (`wvlet flow run`, the server's own `-w` folder) and older records
+  * @param revision
+  *   The project revision the run compiled, so resuming it reruns the same code
   */
 case class FlowRunRecord(
     runId: String,
@@ -92,7 +97,9 @@ case class FlowRunRecord(
     stages: List[StageRunRecord] = Nil,
     leaseExpiresAtMillis: Option[Long] = None,
     args: Map[String, String] = Map.empty,
-    runTimeMillis: Option[Long] = None
+    runTimeMillis: Option[Long] = None,
+    project: Option[String] = None,
+    revision: Option[Int] = None
 ):
   def isTerminal: Boolean = state != FlowRunRecord.STATE_RUNNING
 
@@ -126,6 +133,16 @@ object FlowRunRecord:
   val STATE_CANCELLED = "cancelled"
   // The flow was not started because its cross-flow dependency was not satisfied
   val STATE_SKIPPED = "skipped"
+
+  /**
+    * The key of a flow's run slots: runs of the same flow in the same project share them, while
+    * another project's flow of the same name runs independently
+    */
+  def slotKey(record: FlowRunRecord): String = slotKey(record.flowName, record.project)
+
+  def slotKey(flowName: String, project: Option[String]): String = project
+    .map(p => s"${p}.${flowName}")
+    .getOrElse(flowName)
 
   /** Derive the flow-level state from its stage states */
   def flowStateOf(stageStates: Iterable[StageState]): String =
@@ -196,7 +213,8 @@ class FlowRunRegistry(registryDir: Path) extends FlowRunStore with LogSupport:
     synchronized {
       val now     = System.currentTimeMillis()
       val running = list().count(r =>
-        r.flowName == record.flowName && !r.isTerminal && !r.isStaleAt(now)
+        r.flowName == record.flowName && r.project == record.project && !r.isTerminal &&
+          !r.isStaleAt(now)
       )
       if running < concurrencyLimit then
         save(record)

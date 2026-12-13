@@ -167,6 +167,55 @@ class PostgresFlowRunStoreTest extends UniTest:
     }
   }
 
+  test("record projects and revisions, with slots per project") {
+    withStore { store =>
+      store.save(record("w1", "daily", FlowRunRecord.STATE_SUCCESS, 100L))
+      store.save(
+        record("p1", "daily", FlowRunRecord.STATE_FAILED, 200L).copy(
+          project = Some("sales"),
+          revision = Some(2)
+        )
+      )
+      store.get("p1").map(r => (r.project, r.revision)) shouldBe Some((Some("sales"), Some(2)))
+      store.latestRunOf("daily").map(_.runId) shouldBe Some("w1")
+      store.latestRunOf("daily", Some("sales")).map(_.runId) shouldBe Some("p1")
+      val running = record("r1", "daily", FlowRunRecord.STATE_RUNNING, 300L)
+      store.claimRunSlot(running, concurrencyLimit = 1) shouldBe true
+      store.claimRunSlot(running.copy(runId = "r2", project = Some("sales")), 1) shouldBe true
+      store.claimRunSlot(running.copy(runId = "r3", project = Some("sales")), 1) shouldBe false
+    }
+  }
+
+  test("add the project columns to a runs table created before them") {
+    embedded match
+      case None =>
+        ignore("Embedded PostgreSQL is not available in this environment")
+      case Some(pg) =>
+        val url = pg.getJdbcUrl("postgres", "postgres")
+        withStore(_.save(record("old1", "daily", FlowRunRecord.STATE_SUCCESS, 100L)))
+        // Back to the runs table of older versions
+        val conn = java.sql.DriverManager.getConnection(url, "postgres", "")
+        try
+          val stmt = conn.createStatement()
+          stmt.execute("alter table runs drop column project, drop column revision")
+          stmt.close()
+        finally
+          conn.close()
+        val store = PostgresFlowRunStore(url, "postgres", "")
+        try
+          store.get("old1").map(r => (r.project, r.revision)) shouldBe Some((None, None))
+          store.save(
+            record("new1", "daily", FlowRunRecord.STATE_SUCCESS, 200L).copy(
+              project = Some("sales"),
+              revision = Some(1)
+            )
+          )
+          store.get("new1").map(r => (r.project, r.revision)) shouldBe
+            Some((Some("sales"), Some(1)))
+        finally
+          store.close()
+  }
+
   test("serialize concurrent slot claims from separate connections") {
     withStore { store =>
       newStore() match

@@ -38,13 +38,18 @@ trait FlowRunStore extends AutoCloseable:
   /** List all recorded runs, most recent first */
   def list(): List[FlowRunRecord]
 
-  /** The most recent run of the given flow, if any */
-  def latestRunOf(flowName: String): Option[FlowRunRecord] = list().find(_.flowName == flowName)
+  /**
+    * The most recent run of the given flow, if any. Only runs of the same project count: None means
+    * runs of a work folder rather than of a deployed project
+    */
+  def latestRunOf(flowName: String, project: Option[String] = None): Option[FlowRunRecord] = list()
+    .find(r => r.flowName == flowName && r.project == project)
 
   /**
     * Atomically save the given (running) record if fewer than `concurrencyLimit` runs of the same
-    * flow are currently in the running state. Returns true when the slot was claimed and the record
-    * was saved. Schedulers use this to enforce flow-level `concurrency:` limits
+    * flow of the same project are currently in the running state. Returns true when the slot was
+    * claimed and the record was saved. Schedulers use this to enforce flow-level `concurrency:`
+    * limits
     */
   def claimRunSlot(record: FlowRunRecord, concurrencyLimit: Int): Boolean
 
@@ -94,8 +99,22 @@ object FlowRunStore:
   )
 
   /** Create a run store of the given type (file, sqlite, or postgres) under the work environment */
-  def ofType(storeType: String, workEnv: WorkEnv): FlowRunStore =
-    val dir = Path.of(workEnv.targetFolder, "flow-runs")
+  def ofType(storeType: String, workEnv: WorkEnv): FlowRunStore = ofType(
+    storeType,
+    Path.of(workEnv.targetFolder, "flow-runs")
+  )
+
+  /**
+    * The run store in the given folder, of the type WVLET_FLOW_STORE selects. A Postgres store is
+    * one shared database wherever it is opened
+    */
+  def inFolder(dir: Path): FlowRunStore = ofType(
+    sys.env.getOrElse(STORE_TYPE_ENV, STORE_TYPE_FILE),
+    dir
+  )
+
+  /** Create a run store of the given type (file, sqlite, or postgres) in the given folder */
+  def ofType(storeType: String, dir: Path): FlowRunStore =
     storeType match
       case STORE_TYPE_FILE =>
         FlowRunRegistry(dir)

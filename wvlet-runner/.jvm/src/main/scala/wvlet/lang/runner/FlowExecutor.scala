@@ -161,6 +161,11 @@ trait FlowStageRunner:
   *   Task queue dispatching activity types without a local executor to remote workers
   * @param itemStore
   *   Store of activity items; defaults to the task queue's store, else an in-memory store
+  * @param project
+  *   The deployed project the flow was compiled from: recorded on every run, and cross-flow
+  *   dependencies and run slots count only that project's runs
+  * @param revision
+  *   The project revision the flow was compiled from, recorded on every run
   */
 class FlowExecutor(
     connector: Connector,
@@ -178,7 +183,9 @@ class FlowExecutor(
     defaultEngineName: String = "default",
     activityExecutors: List[ActivityExecutor] = Nil,
     taskQueue: Option[TaskQueue] = None,
-    itemStore: Option[ItemStore] = None
+    itemStore: Option[ItemStore] = None,
+    project: Option[String] = None,
+    revision: Option[Int] = None
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -288,7 +295,7 @@ class FlowExecutor(
             // observed as failed, so dependent flows are not blocked by a phantom run forever
             val now                                         = System.currentTimeMillis()
             def latestStateOf(name: String): Option[String] = reg
-              .latestRunOf(name)
+              .latestRunOf(name, project)
               .map(_.effectiveStateAt(now))
             dep match
               case DependsOnFlow(flowName, _) =>
@@ -321,7 +328,8 @@ class FlowExecutor(
       flow: FlowDef,
       resumeFrom: Option[FlowRunRecord] = None,
       args: List[FunctionArg] = Nil,
-      runTime: Option[ZonedDateTime] = None
+      runTime: Option[ZonedDateTime] = None,
+      runId: Option[String] = None
   )(using ctx: Context): FlowExecutionResult =
     val zoneId        = FlowScheduleConfig.fromFlow(flow).zoneId
     val effectiveArgs =
@@ -345,7 +353,8 @@ class FlowExecutor(
       resumeFrom,
       jumpDepth = 0,
       runArgs = FlowExecutor.renderBindings(paramBindings),
-      runTimeMillis = resolvedRunTime.toInstant.toEpochMilli
+      runTimeMillis = resolvedRunTime.toInstant.toEpochMilli,
+      newRunId = runId
     )
 
   end execute
@@ -365,9 +374,10 @@ class FlowExecutor(
       resumeFrom: Option[FlowRunRecord],
       jumpDepth: Int,
       runArgs: Map[String, String],
-      runTimeMillis: Long
+      runTimeMillis: Long,
+      newRunId: Option[String] = None
   )(using ctx: Context): FlowExecutionResult =
-    val runId     = resumeFrom.map(_.runId).getOrElse(ULID.newULIDString)
+    val runId     = resumeFrom.map(_.runId).orElse(newRunId).getOrElse(ULID.newULIDString)
     val startedAt = System.currentTimeMillis()
     workEnv.info(s"Executing flow ${flow.name.name} (run: ${runId})")
 
@@ -390,7 +400,9 @@ class FlowExecutor(
             Some(System.currentTimeMillis()),
             skipped.stageResults.map(r => StageRunRecord(r.name, r.state.stateName, r.attempts)),
             args = runArgs,
-            runTimeMillis = Some(runTimeMillis)
+            runTimeMillis = Some(runTimeMillis),
+            project = project,
+            revision = revision
           )
         )
       }
@@ -819,7 +831,9 @@ class FlowExecutor(
             Some(System.currentTimeMillis() + config.leaseTimeoutMillis)
         ,
         args = runArgs,
-        runTimeMillis = Some(runTimeMillis)
+        runTimeMillis = Some(runTimeMillis),
+        project = project,
+        revision = revision
       )
     end currentRecord
 

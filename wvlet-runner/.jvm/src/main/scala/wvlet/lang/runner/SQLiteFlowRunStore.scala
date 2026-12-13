@@ -54,17 +54,24 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
         |  cancel_requested integer not null default 0,
         |  lease_expires_at integer,
         |  args             text,
-        |  run_time         integer
+        |  run_time         integer,
+        |  project          text,
+        |  revision         integer
         |)""".stripMargin)
     // Migrate databases created before these columns were introduced
     val existingColumns =
       Using.resource(stmt.executeQuery("pragma table_info(runs)")) { rs =>
         Iterator.continually(rs).takeWhile(_.next()).map(_.getString("name").toLowerCase).toSet
       }
-    List("lease_expires_at" -> "integer", "args" -> "text", "run_time" -> "integer").foreach {
-      (column, sqlType) =>
-        if !existingColumns.contains(column) then
-          stmt.execute(s"alter table runs add column ${column} ${sqlType}")
+    List(
+      "lease_expires_at" -> "integer",
+      "args"             -> "text",
+      "run_time"         -> "integer",
+      "project"          -> "text",
+      "revision"         -> "integer"
+    ).foreach { (column, sqlType) =>
+      if !existingColumns.contains(column) then
+        stmt.execute(s"alter table runs add column ${column} ${sqlType}")
     }
     stmt.execute("""create table if not exists stages(
         |  run_id        text not null,
@@ -99,8 +106,8 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
     try
       Using.resource(
         conn.prepareStatement(
-          """insert into runs(run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time)
-            |values(?, ?, ?, ?, ?, ?, ?, ?)
+          """insert into runs(run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision)
+            |values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             |on conflict(run_id) do update set
             |  flow_name = excluded.flow_name,
             |  state = excluded.state,
@@ -108,7 +115,9 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
             |  finished_at = excluded.finished_at,
             |  lease_expires_at = excluded.lease_expires_at,
             |  args = excluded.args,
-            |  run_time = excluded.run_time""".stripMargin
+            |  run_time = excluded.run_time,
+            |  project = excluded.project,
+            |  revision = excluded.revision""".stripMargin
         )
       ) { ps =>
         bindRunColumns(ps, record)
@@ -148,6 +157,14 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
         ps.setLong(8, t)
       case None =>
         ps.setNull(8, java.sql.Types.BIGINT)
+    ps.setString(9, record.project.orNull)
+    record.revision match
+      case Some(r) =>
+        ps.setInt(10, r)
+      case None =>
+        ps.setNull(10, java.sql.Types.INTEGER)
+
+  end bindRunColumns
 
   private def saveStages(record: FlowRunRecord): Unit =
     Using.resource(conn.prepareStatement("delete from stages where run_id = ?")) { ps =>
@@ -203,18 +220,19 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
     val claimed =
       Using.resource(
         conn.prepareStatement(
-          """insert into runs(run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time)
-            |select ?, ?, ?, ?, ?, ?, ?, ?
+          """insert into runs(run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision)
+            |select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
             |where (select count(*) from runs
-            |       where flow_name = ? and state = ?
+            |       where flow_name = ? and coalesce(project, '') = ? and state = ?
             |         and (lease_expires_at is null or lease_expires_at >= ?)) < ?""".stripMargin
         )
       ) { ps =>
         bindRunColumns(ps, record)
-        ps.setString(9, record.flowName)
-        ps.setString(10, FlowRunRecord.STATE_RUNNING)
-        ps.setLong(11, System.currentTimeMillis())
-        ps.setInt(12, concurrencyLimit)
+        ps.setString(11, record.flowName)
+        ps.setString(12, record.project.getOrElse(""))
+        ps.setString(13, FlowRunRecord.STATE_RUNNING)
+        ps.setLong(14, System.currentTimeMillis())
+        ps.setInt(15, concurrencyLimit)
         ps.executeUpdate() == 1
       }
     if claimed then
@@ -285,7 +303,7 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
     val runs =
       Using.resource(
         conn.prepareStatement(
-          s"select run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time from runs ${clause}"
+          s"select run_id, flow_name, state, started_at, finished_at, lease_expires_at, args, run_time, project, revision from runs ${clause}"
         )
       ) { ps =>
         bind(ps)
@@ -303,6 +321,8 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
             val leaseOpt      = nullableLong(6)
             val argsOpt       = Option(rs.getString(7))
             val runTimeOpt    = nullableLong(8)
+            val projectOpt    = Option(rs.getString(9))
+            val revisionOpt   = nullableLong(10).map(_.toInt)
             b +=
               FlowRunRecord(
                 runId = rs.getString(1),
@@ -312,7 +332,9 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
                 finishedAtMillis = finishedAtOpt,
                 leaseExpiresAtMillis = leaseOpt,
                 args = argsOpt.map(json => argsWeaver.fromJson(json).args).getOrElse(Map.empty),
-                runTimeMillis = runTimeOpt
+                runTimeMillis = runTimeOpt,
+                project = projectOpt,
+                revision = revisionOpt
               )
           b.result()
         }
