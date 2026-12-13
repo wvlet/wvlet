@@ -2826,13 +2826,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               .SCHEMA_ALREADY_EXISTS
               .newException(s"Schema ${prefix}${name} already exists")
         else
-          if prefix.isEmpty && attached.contains(name.toLowerCase) then
-            throw StatusCode
-              .INVALID_ARGUMENT
-              .newException(
-                s"Schema ${name} would hide database ${name}: name tables of the database " +
-                  s"${name}.<table>, or pick another schema name"
-              )
+          checkNotAlias(name)
           schemaWriter(w, s"${prefix}${name}").createSchema(name)
         catalog.createSchema(
           Catalog.TableSchema(Some(catalogName), s"${prefix}${name}"),
@@ -2938,6 +2932,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case _ =>
         None
 
+  // A schema named as an imported database would make `<name>.<table>` ambiguous
+  private def checkNotAlias(name: String): Unit =
+    if attached.contains(name.toLowerCase) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Schema ${name} would hide database ${name}: name tables of the database " +
+            s"${name}.<table>, or pick another schema name"
+        )
+
   private def schemaWriter(w: LogWarehouse, schema: String): LogWarehouse =
     if inTransaction then
       staging(w, s"schema ${schema}")
@@ -2978,6 +2982,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                 s"rename it to a schema name, as in rename schema ${prefix}${name} to <name>",
               r.sourceLocation
             )
+    checkNotAlias(to)
     val (before, after) = schemaWriter(w, s"${prefix}${name}").renameSchema(name, to)
     catalog.createSchema(
       Catalog.TableSchema(Some(catalogName), s"${prefix}${to}"),

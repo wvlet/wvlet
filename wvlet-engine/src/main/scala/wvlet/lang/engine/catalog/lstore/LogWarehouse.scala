@@ -333,15 +333,19 @@ class LogWarehouse(
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"Cannot create schema ${name} in the L-Store database at ${root}")
-      if CatalogSemantics.reservedSchemaName(name) then
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Schema name ${name} is reserved in an L-Store database: pick another name"
-          )
+      checkSchemaName(name)
       commit(s"schema ${name}") { (tx, _) =>
         tx.stage(Seq(CreateSchema(name)))
       }
+
+  // A dot would split the schema's table keys
+  private def checkSchemaName(name: String): Unit =
+    if CatalogSemantics.reservedSchemaName(name) || name.equalsIgnoreCase(defaultSchema) ||
+      name.contains('.')
+    then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Schema name ${name} is reserved in an L-Store database: pick another name")
 
   override def dropSchema(name: String): Unit = dropSchema(name, cascade = false)
 
@@ -374,10 +378,7 @@ class LogWarehouse(
     val (id, before) = schemaTables(current, from)
     if hasSchema(to) then
       throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${to} already exists")
-    if CatalogSemantics.reservedSchemaName(to) || to.equalsIgnoreCase(defaultSchema) then
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"Schema name ${to} is reserved in an L-Store database: pick another name")
+    checkSchemaName(to)
     commit(s"schema ${from}") { (tx, _) =>
       tx.stage(Seq(RenameSchema(tx.ref(id), to)))
     }
@@ -1119,7 +1120,7 @@ class LogWarehouse(
   /** Removes the Iceberg export of table `key` on this branch; false when it has none */
   def dropIcebergExport(key: String): Boolean =
     val c = catalog
-    IcebergExport.drop(c.database, IcebergExport.scopeOf(c), nameOf(key))
+    partsOf(key)._1.isEmpty && IcebergExport.drop(c.database, IcebergExport.scopeOf(c), nameOf(key))
 
   /**
     * Re-exports table `key` at the latest version into each of its Iceberg exports on this branch

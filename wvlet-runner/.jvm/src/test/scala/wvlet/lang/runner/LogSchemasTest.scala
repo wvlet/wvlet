@@ -89,6 +89,10 @@ class LogSchemasTest extends UniTest:
       statusOf(e.query("drop schema prod.missing")) shouldBe StatusCode.SCHEMA_NOT_FOUND
       e.query("drop schema prod.missing if exists")
       statusOf(e.query("drop schema prod.main")) shouldBe StatusCode.NOT_IMPLEMENTED
+      // A schema named as an imported database would hide it after use prod
+      e.query(s"create database '${newWarehouse()}' as dev")
+      statusOf(e.query("create schema prod.dev")) shouldBe StatusCode.INVALID_ARGUMENT
+      statusOf(e.query("rename schema prod.sales to dev")) shouldBe StatusCode.INVALID_ARGUMENT
     }
   }
 
@@ -223,6 +227,8 @@ class LogSchemasTest extends UniTest:
     val one  = Seq(Batch(Array(Vec.fromValues(PType.Int64, Seq(1L))), 1))
     w.createSchema("s")
     w.schemas shouldBe Seq("main", "s")
+    intercept[WvletLangException](w.createSchema("a.b")).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
     w.replace("s.t", col, one)
     w.replace("t", col, one)
     w.tables.map(_.name).sorted shouldBe Seq("s.t", "t")

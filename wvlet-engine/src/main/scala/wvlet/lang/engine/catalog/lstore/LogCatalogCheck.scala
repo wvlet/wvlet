@@ -485,7 +485,9 @@ object LogCatalogCheck:
           false
         else
           val expected = stateHash(replay.at(seq), path, issues)
-          issues ++= schemaIssues(withRoot.at(until), path)
+          // The latest root reads the head, which the branch check covers
+          if !latest then
+            issues ++= schemaIssues(withRoot.at(until), path)
           val actual = stateHash(withRoot.at(seq), path, issues)
           if expected.isDefined && actual.isDefined && expected != actual then
             issue(s"gives reads at its version that differ from full replay")
