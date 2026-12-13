@@ -41,6 +41,7 @@ class EngineBooleanNumberTypesTest extends UniTest:
       "select true as x union select 1",
       "select x from (select true as x union all select 10::bigint) order by x",
       "select x from (select true as x union all select 1.5) order by x",
+      "select x from (select true as x union all select 0.5) order by x",
       "select x from (select 2.5::double as x union all select false) order by x",
       "select x from (select 1 as x intersect select true)",
       "select x from (select true as x except select 1)",

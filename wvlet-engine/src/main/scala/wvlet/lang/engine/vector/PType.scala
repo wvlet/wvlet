@@ -229,7 +229,7 @@ object PType:
         AnyT
 
   /**
-    * The type of a column holding values of both types (CASE, COALESCE, UNION, ...): [[common]],
+    * The type of a column holding values of both types (CASE, COALESCE, VALUES, ...): [[common]],
     * except that a decimal past 38 digits keeps its integer digits and loses scale, as in DuckDB.
     * Comparisons keep [[common]], which compares the values exactly
     */
@@ -249,6 +249,11 @@ object PType:
     */
   def setOperationValue(a: PType, b: PType): PType =
     (a, b) match
+      // The boolean needs a digit for 1: decimal(1,1) beside it is decimal(2,1)
+      case (Bool, d: Decimal) =>
+        decimalUnion(d, Decimal(1, 0))
+      case (d: Decimal, Bool) =>
+        decimalUnion(d, Decimal(1, 0))
       case (Bool, y) if y.isNumeric =>
         y
       case (x, Bool) if x.isNumeric =>
