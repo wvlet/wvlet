@@ -65,6 +65,7 @@ usage: server
  --low-memory-killer-delay:[LOWMEMORYKILLERDELAY]  How long wvlet-engine queries may stay over the memory pool size before the largest one fails (e.g. 10s, or off). default: 5s
  --allow-remote:[ALLOWREMOTE]  Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none
  --allow-driver-install  Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off
+ --access-policy:[ACCESSPOLICY]  Check each query against the grants in this access policy file (access.json). default: none, every query may touch everything
 ```
 
 `wvlet ui` was removed; use `wvlet server --open`.

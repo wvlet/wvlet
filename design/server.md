@@ -26,7 +26,7 @@
 - `FrontendApi.listQueries` / `getQueryDetail` read the kept queries only (same retention as `getQueryInfo`); there is no history from the event logs. The page token is the admission number of the page's last query, not an id: ids can tie within a second.
 - Per-query SQL, engine plans, and memory come from the `QueryRecorder` the service passes to `runStatement` as its `QueryProgressMonitor`: connectors call `newQuery(sql)`, and `WvletEngine.execute` calls `engineQueryStarted(plan, memoryContext)` on the query's worker thread. It keeps at most 100 SQL statements and plans, and only the memory contexts still holding memory (statements run in order, so earlier ones fold into the peak).
 - `getClusterInfo` reads the memory pool (including `MemoryPool.killedQueries`) and `TaskRunner.load` (busy threads and waiting tasks of the engine task pools against `parallelism`, not the coordinator pools; snapshots, not synchronized). Neither changes plans, so neither has an `Optimization` toggle.
-- Any token holder sees every session's queries; per-user access control is a follow-up.
+- Any token holder sees every session's queries. Grants are checked in the compiler ([access control](access-control.md)), but every session runs as the admin principal until per-user identity lands.
 
 ## Limits
 

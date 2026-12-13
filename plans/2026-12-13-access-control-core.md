@@ -30,6 +30,8 @@ User flow (operator of a hosted server):
 
 Decisions:
 
+- **`usage` covers only its object; other privileges cover what is inside and imply `usage`.** Otherwise `usage` on a catalog would show all its schemas, and the plan's example (`usage on catalog sales to org`, `read on schema sales.analytics to group analysts`) could not show a catalog with only some of its schemas.
+- **Unresolved names are checked too:** a name the catalogs don't know is sent to the backend as written, so hiding it in the catalog alone would not stop the read.
 - **Admins run the same checks and always pass**, so the phase and the catalog wrapping are exercised in the all-granted run; admins also see unfiltered `show` output.
 - **Types in `wvlet-lang`** (`wvlet.lang.access`), so the compiler on every platform can check: `Principal(user, groups, org, isAdmin)`, `SecurableObject` (catalog, schema, table, connection, org), `Privilege` (`usage`, `read`, `append`, `write`, `create`, `ownership`), and `AccessControl` (check, visible, grant, revoke, list grants). Implications (`ownership` ⊇ all, `write` ⊇ `append`) and hierarchy (catalog grant covers schemas and tables) live in one place.
 - **`AccessControl.allowAll` is the default**; when it is active the compiler skips the new phase and catalog wrapping entirely, which is what keeps plans identical.
