@@ -98,13 +98,16 @@ class FileAccessControl(val path: String) extends AccessControl with LogSupport:
   private val ioPath = IOPath.parse(path)
 
   @volatile
-  private var loaded: (AccessPolicy, Option[java.time.Instant]) = load()
+  private var loaded: (AccessPolicy, (Option[java.time.Instant], Long)) = load()
 
   def policy: AccessPolicy = loaded._1
 
-  private def modifiedAt: Option[java.time.Instant] = FileSystem.info(ioPath).lastModified
+  // The modification time and size: either changes on an edit, also within one mtime tick
+  private def modifiedAt: (Option[java.time.Instant], Long) =
+    val info = FileSystem.info(ioPath)
+    (info.lastModified, info.size)
 
-  private def load(): (AccessPolicy, Option[java.time.Instant]) =
+  private def load(): (AccessPolicy, (Option[java.time.Instant], Long)) =
     if !FileSystem.exists(ioPath) then
       throw StatusCode.FILE_NOT_FOUND.newException(s"Access policy file not found: ${path}")
     val mtime = modifiedAt

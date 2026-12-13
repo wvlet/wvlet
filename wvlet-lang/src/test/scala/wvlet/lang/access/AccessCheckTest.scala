@@ -81,8 +81,12 @@ class AccessCheckTest extends UniTest:
     c
 
   // The SQL of the query, or the compile error
-  private def sqlOf(compiler: Compiler, wv: String): String =
-    val unit   = CompilationUnit.fromWvletString(wv)
+  private def sqlOf(compiler: Compiler, wv: String, isSQL: Boolean = false): String =
+    val unit =
+      if isSQL then
+        CompilationUnit.fromSqlString(wv)
+      else
+        CompilationUnit.fromWvletString(wv)
     val result = compiler.compileSingleUnit(unit)
     if result.hasFailures then
       throw result.failureException
@@ -178,6 +182,22 @@ class AccessCheckTest extends UniTest:
     val schemas = sqlOf(newCompiler(alice), "show schemas")
     schemas shouldContain "analytics"
     schemas shouldNotContain "raw"
+  }
+
+  test("should report show of a hidden table as not found") {
+    def sqlFailure(sql: String) = intercept[WvletLangException](
+      sqlOf(newCompiler(alice), sql, isSQL = true)
+    )
+    sqlFailure("show columns from raw.events").statusCode shouldBe StatusCode.TABLE_NOT_FOUND
+  }
+
+  test("should check a save into an unknown catalog as a write to an existing table") {
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("usage on catalog other to user alice"))
+    ac.grant(grantOf("usage on schema other.s to user alice"))
+    ac.grant(grantOf("create on schema other.s to user alice"))
+    failure(newCompiler(alice, ac), "from daily save to other.s.t").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
   }
 
   test("should compile the same SQL for an admin as without a policy") {

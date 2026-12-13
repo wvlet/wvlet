@@ -41,21 +41,21 @@ import wvlet.lang.model.plan.*
   */
 object AccessCheck extends Phase("access-check"):
 
-  // Models whose body, as written, contains a `sql"..."` interpolation, by model name
-  private val modelsWithRawSQL = scala.collection.mutable.Set.empty[String]
-
   override protected def init(units: List[CompilationUnit], context: Context): Unit =
     val g = context.global
     if g.isAccessControlled then
       g.accessControl.refresh()
+      g.clearCheckedTables()
       units
         .filterNot(_.isPreset)
         .foreach { u =>
+          val names = List.newBuilder[String]
           u.unresolvedPlan
             .traverse { case m: ModelDef =>
               if hasRawSQL(m) then
-                modelsWithRawSQL.synchronized(modelsWithRawSQL += m.name.name)
+                names += m.name.name
             }
+          g.setModelsWithRawSQL(u, names.result().toSet)
         }
 
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
@@ -264,15 +264,49 @@ object AccessCheck extends Phase("access-check"):
         case c: Command =>
           checkCommand(c)
           true
+        case s: Show =>
+          checkShow(s)
+          false
         case _: PrepareStatement | _: ExecuteStatement | _: DeallocateStatement =>
           true
         case _ =>
           true
 
+    // `show` of one table or schema answers from the backend's metadata, so a hidden one must be
+    // reported as not found before the name gets there
+    private def checkShow(s: Show): Unit =
+      if s.inExpr.nonEmpty then
+        s.showType match
+          case ShowType.columns | ShowType.createTable | ShowType.createView | ShowType
+                .createMaterializedView | ShowType.stats | ShowType.versions | ShowType.branches =>
+            requireVisibleTable(s.inExpr, s.span)
+          case ShowType.createSchema =>
+            if !ac.isVisible(principal, schemaOf(s.inExpr)) && !lenient then
+              throw StatusCode
+                .SCHEMA_NOT_FOUND
+                .newException(
+                  s"Schema ${s.inExpr.fullName} is not found",
+                  ctx.sourceLocationAt(s.span)
+                )
+          case _ =>
+      s.showType match
+        case ShowType.grants | ShowType.roleGrants | ShowType.currentRoles =>
+          // The backend's own grants are not Wvlet's, and may name hidden objects
+          requireAdmin(s"show ${s.showType}", s.span)
+        case _ =>
+
+    private def requireVisibleTable(name: NameExpr, span: Span): Unit =
+      if name.nameParts.size > 3 then
+        requireAdmin(s"use ${name.fullName}", span)
+      else if !ac.isVisible(principal, targetTable(name)._2) && !lenient then
+        throw StatusCode
+          .TABLE_NOT_FOUND
+          .newException(s"Table ${name.fullName} is not found", ctx.sourceLocationAt(span))
+
     private def checkModel(m: ModelScan): Unit =
       val key = m.name.fullName
       if !modelPath.contains(key) then
-        if modelsWithRawSQL.synchronized(modelsWithRawSQL.contains(m.name.name)) then
+        if g.hasModelWithRawSQL(m.name.name) then
           requireConnection(m.connector, m.span)
         ctx
           .findSymbolByName(Name.termName(m.name.name))
@@ -346,11 +380,14 @@ object AccessCheck extends Phase("access-check"):
       target match
         case l: StringLiteral =>
           checkPath(l.unquotedValue, span)
+        case q: QualifiedName if q.nameParts.size > 3 =>
+          requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
           val (cat, obj) = targetTable(q)
           obj match
             case t @ SecurableObject.Table(c, s, name) =>
-              if cat.exists(_.findTable(s, name).isDefined) then
+              // A table in a catalog the compiler can't look into may exist: check it as existing
+              if cat.forall(_.findTable(s, name).isDefined) then
                 require(t, privilege, span)
               else
                 require(SecurableObject.schema(c, s), Privilege.create, span)
@@ -360,6 +397,8 @@ object AccessCheck extends Phase("access-check"):
       target match
         case l: StringLiteral =>
           checkPath(l.unquotedValue, span)
+        case q: QualifiedName if q.nameParts.size > 3 =>
+          requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
           require(targetTable(q)._2, privilege, span)
 
@@ -407,7 +446,7 @@ object AccessCheck extends Phase("access-check"):
           val (cat, t) = targetTable(c.table)
           t match
             case SecurableObject.Table(cn, s, name) =>
-              if c.replace && cat.exists(_.findTable(s, name).isDefined) then
+              if c.replace && cat.forall(_.findTable(s, name).isDefined) then
                 require(t, Privilege.ownership, c.span)
               else
                 require(SecurableObject.schema(cn, s), Privilege.create, c.span)

@@ -142,6 +142,22 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // Tables the access check allowed reading, for the scan assertion before execution
   private val checkedTables = scala.collection.mutable.Set.empty[TableName]
 
+  /** Forget the checked tables: each compile checks again, as grants may have changed */
+  def clearCheckedTables(): Unit = checkedTables.synchronized(checkedTables.clear())
+
+  // Models whose body, as written, has a `sql"..."` interpolation, by the unit defining them
+  private val rawSQLModels = ConcurrentHashMap[SourceFile, Set[String]]()
+
+  def setModelsWithRawSQL(unit: CompilationUnit, models: Set[String]): Unit = rawSQLModels.put(
+    unit.sourceFile,
+    models
+  )
+
+  def hasModelWithRawSQL(name: String): Boolean = rawSQLModels
+    .values
+    .asScala
+    .exists(_.contains(name))
+
   def addCheckedTable(name: TableName): Unit   = checkedTables.synchronized(checkedTables += name)
   def isCheckedTable(name: TableName): Boolean = checkedTables.synchronized(
     checkedTables.contains(name)
