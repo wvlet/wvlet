@@ -66,6 +66,32 @@ class ParquetFooterCacheTest extends UniTest:
     second.file.numRows shouldBe 25L
   }
 
+  test("should count the column chunks of kept footers and evict the least recent over a limit") {
+    ParquetFooterCache.clear()
+    val path = copy(nation, "chunks.parquet")
+    val f    = open(path).file
+    ParquetFooterCache.keptChunks shouldBe f.rowGroups.map(_.columns.size.toLong).sum
+    ParquetFooterCache.clear()
+    def entry(chunks: Long) = ParquetFooterCache.Entry(1L, 1L, f.metadata, chunks)
+    ParquetFooterCache.keep("a", entry(3), maxChunks = 5)
+    ParquetFooterCache.keep("b", entry(3), maxChunks = 5)
+    ParquetFooterCache.contains("a") shouldBe false
+    ParquetFooterCache.contains("b") shouldBe true
+    ParquetFooterCache.keptChunks shouldBe 3L
+    // A footer over the limit alone is still kept
+    ParquetFooterCache.keep("c", entry(9), maxChunks = 5)
+    ParquetFooterCache.contains("c") shouldBe true
+    ParquetFooterCache.keptChunks shouldBe 9L
+    ParquetFooterCache.clear()
+  }
+
+  test("should bound by files alone without parquet_footer_cache_chunks") {
+    ParquetFooterCache.limits(byChunks = true) shouldBe
+      (ParquetFooterCache.MaxEntries, ParquetFooterCache.MaxChunks)
+    ParquetFooterCache.limits(byChunks = false) shouldBe
+      (ParquetFooterCache.MaxEntriesWithoutChunks, Long.MaxValue)
+  }
+
   test("should parse again when the file size changes") {
     val path = copy(nation, "size.parquet")
     open(path).hit shouldBe false

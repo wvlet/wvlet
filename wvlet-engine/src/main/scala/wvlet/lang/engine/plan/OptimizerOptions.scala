@@ -98,6 +98,15 @@ enum Optimization(val name: String):
   case ParallelFolderFooters extends Optimization("parallel_folder_footers")
 
   /**
+    * Bound [[wvlet.lang.engine.catalog.ParquetFooterCache]] by the column chunks its footers
+    * describe (up to 8192 files) instead of by 256 files, so that a table of more files, such as
+    * TPC-H SF1000's 500-file tables, keeps its footers across scans and queries. The cache is
+    * shared by the process, so the `wvlet.engine.optimizer.disabled` system property (or
+    * environment variable) of the process turns this off, not a query's options
+    */
+  case ParquetFooterCacheChunks extends Optimization("parquet_footer_cache_chunks")
+
+  /**
     * Planning remembers whether a subquery is correlated (`planning_memo`), as it plans the
     * subquery to see whether a column is missing. The binder's missing-column signal, which these
     * checks and `bindsIn` catch, carries no stack trace. Small TPC-DS queries with a correlated
