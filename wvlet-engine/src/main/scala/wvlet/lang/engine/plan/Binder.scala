@@ -1232,8 +1232,10 @@ class Binder(
         Const(currentMicros(), PType.Timestamp)
       case a: AtTimeZone =>
         atTimeZone(bind(a.expr), bind(a.timezone))
+      case n: NativeExpression if n.name == "ulid_string" =>
+        RowFn(n.name, Nil, PType.Str, _ => NativeFunction.ulid_string, nullSafe = true)
       case n: NativeExpression if NativeFunction.isImplemented(n.name) =>
-        // Functions evaluated inside the compiler (e.g., ulid_string)
+        // Functions evaluated inside the compiler
         NativeFunction.callByName(n.name) match
           case s: String =>
             Const(s, PType.Str)

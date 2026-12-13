@@ -162,7 +162,8 @@ class EngineVolatileLambdaTest extends UniTest:
     val rows = wv(
       "from nation group by a = list_transform([1], x -> ulid_string) select a, c = _.count"
     )
-    rows.map(_(1)) shouldBe Seq(25L)
+    // Each row draws its own ULID, so each row is a group of its own
+    rows.map(_(1)) shouldBe Seq.fill(25)(1L)
   }
 
   for (name, list) <- Seq(

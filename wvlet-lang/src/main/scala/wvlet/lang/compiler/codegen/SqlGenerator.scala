@@ -2231,6 +2231,37 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     else
       withSortedWindows(s, keys, dbType)
 
+  /**
+    * A new ULID for every row and every lambda element: 10 Crockford base32 characters of the
+    * query's Unix time in milliseconds, then 16 random ones
+    */
+  private def ulidSql(n: NativeExpression): String =
+    def drawn(millis: String, div: String): String =
+      // Lower case, as the engine writes ULIDs
+      val alphabet                    = "'0123456789abcdefghjkmnpqrstvwxyz'"
+      def char(index: String): String = s"substr(${alphabet}, ${index} + 1, 1)"
+      val time                        = (9 to 0 by -1).map { k =>
+        char(s"cast((${millis} ${div} ${BigInt(32).pow(k)}) % 32 as integer)")
+      }
+      val random = (1 to 16).map(_ => char("cast(floor(random() * 32) as integer)"))
+      (time ++ random).mkString("(", " || ", ")")
+
+    dbType match
+      case DBType.Wvlet | DBType.InMemory =>
+        // The Wvlet engine has the function
+        "ulid_string()"
+      case DBType.DuckDB =>
+        drawn("epoch_ms(current_timestamp)", "//")
+      case DBType.Trino =>
+        drawn("cast(floor(to_unixtime(current_timestamp) * 1000) as bigint)", "/")
+      case other =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"ulid_string has no per-row form on ${other}",
+            ctx.sourceLocationAt(n.span)
+          )
+
   private def sortOp(s: Sort, block: SQLBlock): FoldOp =
     // Only DuckDB keeps the order of a subquery. Elsewhere a nested ORDER BY would give the windows
     // no order either, and lose the order of the result
@@ -3114,6 +3145,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case a: AtTimeZone =>
         operand(a.expr, SqlPrecedence.Atom) + ws + text("AT") + ws + text("TIME") + ws +
           text("ZONE") + ws + expr(a.timezone)
+      case n: NativeExpression if n.name == "ulid_string" =>
+        text(ulidSql(n))
       case n: NativeExpression =>
         expr(ExpressionEvaluator.eval(n))
       case u: UserFunctionCall =>

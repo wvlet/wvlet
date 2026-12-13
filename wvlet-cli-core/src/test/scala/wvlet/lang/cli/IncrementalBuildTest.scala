@@ -171,6 +171,16 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     actionOf(build(dir), "inc_now") shouldBe Some("full (calls random())")
   }
 
+  test("rebuild a model calling ulid_string, which draws per row") {
+    val dir = project("""model inc_ulid with { materialized: 'incremental' } = {
+        |  from [[1]] as t(id)
+        |  select id, ulid_string as u
+        |}
+        |""".stripMargin)
+    build(dir)
+    actionOf(build(dir), "inc_ulid").getOrElse("") shouldContain "ulid_string"
+  }
+
   test("rebuild an incremental model fully on in-memory tables, which have no change feed") {
     val dir     = project(models)
     val profile = Profile(

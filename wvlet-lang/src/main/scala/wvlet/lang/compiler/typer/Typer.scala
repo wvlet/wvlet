@@ -32,6 +32,7 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.analyzer.AggregationResolver
 import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.compiler.analyzer.RelationRefResolver
@@ -47,6 +48,7 @@ import wvlet.lang.model.expr.FunctionApply
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.LambdaExpr
+import wvlet.lang.model.expr.NativeExpression
 import wvlet.lang.model.expr.SingleColumn
 import wvlet.lang.model.expr.Window
 import wvlet.lang.model.expr.InRelation
@@ -370,18 +372,31 @@ object Typer extends Phase("typer") with LogSupport:
         // A case-class copy does not carry over the mutable symbol/comment fields
         typed.copyMetadataFrom(t)
         typed
-      // Handle ValDef - resolve native function references in the bound expression so it can be
-      // evaluated once at execution time (e.g. val id = ulid_string)
+      // Handle ValDef - evaluate native function references in the bound expression once, since a
+      // val names one value (e.g. val id = ulid_string)
       case v: ValDef =>
-        val newExpr = v
-          .expr
-          .transformUpExpression {
-            case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
-              FunctionInliner
-                .findNativeFunction(ctx, id.fullName)
-                .orElse(FunctionInliner.inlineBareFunction(id)(using ctx))
-                .getOrElse(id)
-          }
+        // A lambda draws again for every element of its list
+        def evalNatives(e: Expression): Expression =
+          e match
+            case l: LambdaExpr =>
+              l
+            case n: NativeExpression =>
+              ExpressionEvaluator.eval(n)(using ctx)
+            case other =>
+              other.mapChildExpressions(evalNatives)
+        val newExpr = evalNatives(
+          v.expr
+            .transformUpExpression {
+              case id: Identifier if id.unresolved && id.nonEmpty && !hasResolvedType(id) =>
+                FunctionInliner
+                  .findNativeFunction(ctx, id.fullName)
+                  .orElse(FunctionInliner.inlineBareFunction(id)(using ctx))
+                  .getOrElse(id)
+              // ulid_string()
+              case f: FunctionApply if f.args.isEmpty && f.base.isInstanceOf[NativeExpression] =>
+                f.base
+            }
+        )
         val typedValDef =
           if newExpr eq v.expr then
             v
