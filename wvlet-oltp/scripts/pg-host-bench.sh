@@ -17,7 +17,8 @@ cd "$(dirname "$0")/../.."
 : "${PG_HOME:?root of the unpacked postgresql-16 packages}"
 PG_BIN="${PG_HOME}/usr/lib/postgresql/16/bin"
 export LD_LIBRARY_PATH="$(dirname "$(find "${PG_HOME}/usr/lib" -name 'libpq.so.5' | head -1)")${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-JAVA="${JAVA_HOME:+${JAVA_HOME}/bin/}java"
+if [[ -n "${JAVA_HOME:-}" ]]; then export PATH="${JAVA_HOME}/bin:${PATH}"; fi
+JAVA=java
 lock="${HOME}/wvlet-bench.lock"
 out="${PWD}/target/oltp-host-bench"
 work="${out}/work"
@@ -63,8 +64,6 @@ build() {
   tr ':' '\n' < "${out}/classpath" | while read -r f; do test -e "${f}" || { echo "missing ${f}" >&2; exit 1; }; done
 }
 
-java_run() { "${JAVA}" ${JVM_OPTS} -cp "$(cat "${out}/classpath")" "$@"; }
-
 bench() { # main class and options; one locked JVM per run
   log "run $*"
   flock "${lock}" "${JAVA}" ${JVM_OPTS} -cp "$(cat "${out}/classpath")" "$@" ${EXTRA_ARGS} 2>&1 \
@@ -77,7 +76,7 @@ pg_start() {
   printf '%s\n' "${PG_SETTINGS[@]}" >> "${work}/pgdata/postgresql.conf"
   "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -l "${work}/pg.log" -w start > /dev/null
   "${PG_BIN}/psql" -h 127.0.0.1 -p "${PG_PORT}" -U postgres -Atc \
-    "select version()" -c "select name || '=' || setting || coalesce(unit, '') from pg_settings
+    "select version()" -c "select name || '=' || current_setting(name) from pg_settings
       where source not in ('default', 'override') order by name" > "${out}/settings.log"
 }
 
@@ -121,7 +120,8 @@ server_start() { # a durable OLTP front end in its own JVM, on an empty store
   printf '%s\n' "create table pgbench_accounts (aid bigint primary key, bid integer," \
     "abalance integer, filler text);" > "${work}/pgbench.sql"
   rm -rf "${work}/oltp-store"
-  java_run wvlet.lang.oltp.pg.PgServerMain --schema="${work}/pgbench.sql" \
+  # Run java directly (not in a function) so that $! is the server's JVM
+  "${JAVA}" ${JVM_OPTS} -cp "$(cat "${out}/classpath")" wvlet.lang.oltp.pg.PgServerMain --schema="${work}/pgbench.sql" \
     --dir="${work}/oltp-store" --port="${OLTP_PORT}" --iso="${iso}" > "${work}/server.log" 2>&1 &
   server_pid=$!
   for _ in $(seq 1 120); do
