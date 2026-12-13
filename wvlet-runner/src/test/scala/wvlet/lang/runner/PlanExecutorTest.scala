@@ -104,6 +104,25 @@ class PlanExecutorTest extends UniTest:
     failing.hasError shouldBe true
   }
 
+  test("keep one ulid_string for a val, and draw one per element of a lambda") {
+    skipIfNoDuckDB()
+    val result = run("""val id = ulid_string()
+                       |
+                       |select s"${id}" as l1, s"${id}" as l2
+                       |where l1 = l2
+                       |test _.size should be 1
+                       |
+                       |val ids = list_transform([1, 2, 3], y -> ulid_string)
+                       |
+                       |select ids[1] as first_id, ids[2] as second_id
+                       |where first_id != second_id
+                       |test _.size should be 1""".stripMargin)
+    collect(result) { case t: TestSuccess =>
+      t
+    }.size shouldBe 2
+    result.hasError shouldBe false
+  }
+
   test("run multi-statement scripts in order") {
     skipIfNoDuckDB()
     val result = run("""select 10 as x;
