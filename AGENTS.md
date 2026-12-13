@@ -35,6 +35,7 @@
 - Avoid returning `Try[A]`; it forces monadic-style callers.
 - Configuration case classes have `withXXX(...)` for every field and `noXXX()` for optional ones, e.g. `withTimeout(t)` sets `Some(t)` and `noTimeout()` sets `None`.
 - Errors: throw `WvletLangException` with a `StatusCode`; add a code to `StatusCode` when none fits.
+- Library modules do file and object-store I/O through uni (`FileSystem`, `IOPath`, `ObjectStore`), not `java.nio.file` or `java.io` file streams, so they keep building on Scala.js and Native; add missing primitives to uni. See [platforms](design/platforms.md).
 - Platform-specific code goes in `.jvm/`, `.js/`, or `.native/src/main/scala` behind an `XXXCompat` trait; Scala.js code must not use Java-only libraries. See [platforms](design/platforms.md).
 
 ## Tests
