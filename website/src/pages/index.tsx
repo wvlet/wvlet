@@ -398,21 +398,22 @@ const engineCards: EngineCard[] = [
   },
 ];
 
-const embedSnippet = `import duckdb
-from wvlet import compile
+const embedSnippet = `import wvlet
 
-sql = compile("""
-from 'sales.parquet'
-group by region
-agg amount.sum as total
-""", target="duckdb")
-
-duckdb.connect().execute(sql).fetchdf()`;
+with wvlet.connect() as conn:
+    r = conn.query("""
+    from 'sales.parquet'
+    group by region
+    agg amount.sum as total
+    """)
+    print(r.to_dicts())`;
 
 const bindings = [
   {name: 'Python', detail: 'pip install wvlet'},
-  {name: 'TypeScript / JavaScript', detail: 'npm install wvlet'},
-  {name: 'C API', detail: 'libwvlet native library'},
+  {name: 'Java / Scala', detail: 'WvletEmbed.open(dir)'},
+  {name: 'JDBC', detail: 'jdbc:wvlet:/path/to/data'},
+  {name: 'C / C++ / Rust', detail: 'libwvlet + wvlet.h'},
+  {name: 'TypeScript (to SQL)', detail: 'npm install @wvlet/wvlet'},
 ];
 
 /** One query language, a choice of engines to run it on. */
@@ -464,9 +465,9 @@ function EnginesSection(): React.ReactNode {
           <p className={styles.kicker}>Embedded</p>
           <h3>Call Wvlet from your own code</h3>
           <p>
-            Wvlet is also a library. Compile queries inside your application with the Python and
-            TypeScript SDKs, or call the C-compatible native library from other languages, then run
-            the SQL on the engine your app already uses.
+            Wvlet is also a library. Run queries on the Wvlet engine inside your Python, JVM, or
+            native application, like DuckDB or SQLite, with no server to start. JDBC tools such as
+            DBeaver connect the same way, and the SDKs also compile queries to SQL for other engines.
           </p>
           <ul className={styles.bindings}>
             {bindings.map((b) => (
