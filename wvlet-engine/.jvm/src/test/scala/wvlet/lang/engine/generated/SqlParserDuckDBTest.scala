@@ -81,4 +81,25 @@ class SqlParserDuckDBTest extends UniTest:
     rejected(s"${lr}select count(*) from l semi join r", "needs ON or USING")
   }
 
+  test("should read IGNORE NULLS inside a call's parentheses") {
+    val t = "from (values (1, null), (2, 3), (3, null)) as t(i, a)"
+    sameAsDuckDB(s"select i, first_value(a ignore nulls) over (order by i) as x ${t}")
+    sameAsDuckDB(s"select i, last_value(a ignore nulls) over (order by i) as x ${t}")
+    sameAsDuckDB(s"select i, nth_value(a, 1 ignore nulls) over (order by i) as x ${t}")
+    sameAsDuckDB(s"select i, first_value(a respect nulls) over (order by i) as x ${t}")
+  }
+
+  test("should reject IGNORE NULLS where it can't be read") {
+    val t = "from (values (1, null), (2, 3)) as t(i, a)"
+    rejected(s"select count(a ignore nulls) over () as x ${t}", "IGNORE NULLS")
+    rejected(s"select first_value(a ignore nulls) as x ${t}", "needs an OVER clause")
+    rejected(s"select first_value(a ignore nulls) ignore nulls over () as x ${t}", "given twice")
+    rejected(s"select a ignore nulls as x ${t}", "IGNORE")
+    // DuckDB rejects FILTER on a window function too; the OVER after FILTER is read
+    rejected(
+      s"select first_value(a ignore nulls) filter (where i > 1) over (order by i) as x ${t}",
+      "FILTER"
+    )
+  }
+
 end SqlParserDuckDBTest

@@ -2946,7 +2946,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   case _ =>
                     false
               val parsedArgs = functionArgs()
-              val args       =
+              // DuckDB style: first_value(x IGNORE NULLS) OVER (...)
+              val nullTreatmentToken = scanner.lookAhead()
+              val innerNullTreatment = parseNullTreatment()
+              val args               =
                 if isListAgg then
                   val withOverflow = listAggOverflow(parsedArgs)
                   consume(SqlToken.R_PAREN)
@@ -2955,8 +2958,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   consume(SqlToken.R_PAREN)
                   parsedArgs
 
-              // Check for IGNORE/RESPECT NULLS clause (Trino style)
-              val nullTreatment = parseNullTreatment()
+              // Trino style: first_value(x) IGNORE NULLS OVER (...)
+              val outer         = scanner.lookAhead()
+              val nullTreatment =
+                parseNullTreatment() match
+                  case Some(_) if innerNullTreatment.isDefined =>
+                    unexpected(outer, "IGNORE or RESPECT NULLS is given twice")
+                  case other =>
+                    other.orElse(innerNullTreatment)
 
               // Global function call
               val w = window()
@@ -2974,11 +2983,18 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
               val f = FunctionApply(functionName, args, w, filter, None, spanFrom(t))
 
-              // If we have both nullTreatment and window, create WindowApply with nullTreatment
               val result =
-                (nullTreatment, w) match
+                // An OVER after FILTER, as in f(x IGNORE NULLS) FILTER (WHERE ...) OVER (...)
+                (nullTreatment, w.orElse(nullTreatment.flatMap(_ => window()))) match
                   case (Some(nt), Some(window)) =>
                     WindowApply(f.copy(window = None), window, Some(nt), spanFrom(t))
+                  case (Some(_), None) =>
+                    val at =
+                      if innerNullTreatment.isDefined then
+                        nullTreatmentToken
+                      else
+                        outer
+                    unexpected(at, "IGNORE or RESPECT NULLS needs an OVER clause")
                   case _ =>
                     f
 
@@ -3009,15 +3025,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               WindowApply(expr, w, None, spanFrom(t))
             case _ =>
               expr
-        case SqlToken.IGNORE | SqlToken.RESPECT =>
-          // Handle Trino-style IGNORE/RESPECT NULLS OVER (...)
+        case SqlToken.IGNORE | SqlToken.RESPECT
+            if scanner.peekTokens(3) == List(t.token, SqlToken.NULLS, SqlToken.OVER) =>
+          // Trino style IGNORE/RESPECT NULLS OVER (...). Without OVER, as inside a call's
+          // parentheses, the caller reads the words
           val nullTreatment = parseNullTreatment().get
-
-          window() match
-            case Some(w) =>
-              WindowApply(expr, w, Some(nullTreatment), spanFrom(t))
-            case _ =>
-              expr
+          WindowApply(expr, window().get, Some(nullTreatment), spanFrom(t))
         case SqlToken.DOUBLE_COLON =>
           consume(SqlToken.DOUBLE_COLON)
           val tpe = typeName()

@@ -355,10 +355,10 @@ class PlainSql(table: (String, String) => String):
             args.map(at(_, OrP)).mkString(", ")
         val nulls =
           if ignore then
-            KnownDifferences.IgnoreNulls
+            " ignore nulls"
           else
             ""
-        (s"${f}(${a})${nulls} over (${List(p, o, fr).flatten.mkString(" ")})", PrimaryP)
+        (s"${f}(${a}${nulls}) over (${List(p, o, fr).flatten.mkString(" ")})", PrimaryP)
       case E.Cast(x, to) =>
         (s"cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
     end match
