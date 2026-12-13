@@ -24,12 +24,12 @@ import java.time.LocalDate
 
 /**
   * The catalog's own relations, queryable as `system.<name>` (`prod.system.<name>` for an attached
-  * database): `tables`, `columns`, `partitions`, `partition_sets`, `snapshots`, and `commits`, read
-  * at one catalog version, and the views `partition_stats` and `partition_set_stats` of the column
-  * statistics of each data file and each partition set. `partitions` lists every data file, inline
-  * or in a partition set. `roots` lists the partition sets of the catalog's latest root, which
-  * holds the statistics of compacted files and changes no other relation. `dropped_tables` lists
-  * the dropped tables `restore table` can still restore
+  * database): `tables`, `schemas`, `columns`, `partitions`, `partition_sets`, `snapshots`, and
+  * `commits`, read at one catalog version, and the views `partition_stats` and
+  * `partition_set_stats` of the column statistics of each data file and each partition set.
+  * `partitions` lists every data file, inline or in a partition set. `roots` lists the partition
+  * sets of the catalog's latest root, which holds the statistics of compacted files and changes no
+  * other relation. `dropped_tables` lists the dropped tables `restore table` can still restore
   */
 object LogSystemTables:
   private def schemaOf(columns: (String, PType)*): Schema = Schema(
@@ -42,12 +42,14 @@ object LogSystemTables:
       schemaOf(
         "table_id"       -> PType.Str,
         "name"           -> PType.Str,
+        "schema"         -> PType.Str,
         "schema_version" -> PType.Int64,
         "parent_id"      -> PType.Str,
         "fork_version"   -> PType.Int64,
         "version"        -> PType.Int64,
         "row_count"      -> PType.Int64
       ),
+    "schemas" -> schemaOf("schema_id" -> PType.Str, "name" -> PType.Str),
     "columns" ->
       schemaOf(
         "table_id"       -> PType.Str,
@@ -110,6 +112,7 @@ object LogSystemTables:
     "dropped_tables" ->
       schemaOf(
         "name"             -> PType.Str,
+        "schema"           -> PType.Str,
         "table_id"         -> PType.Str,
         "dropped_version"  -> PType.Int64,
         "dropped_at"       -> PType.TimestampTz,
@@ -128,14 +131,16 @@ object LogSystemTables:
 
   /**
     * Relation `name` of `view`, named `as`; None for an unknown relation. `roots` lists `root`, the
-    * latest root of the catalog `view` reads, and `dropped_tables` the rows of `dropped`
+    * latest root of the catalog `view` reads, and `dropped_tables` the rows of `dropped`. The
+    * implicit schema `main` shows as `defaultSchema`, with no id
     */
   def table(
       name: String,
       view: CatalogView,
       as: String,
       root: Option[CatalogRoot] = None,
-      dropped: => Seq[Seq[Any]] = Nil
+      dropped: => Seq[Seq[Any]] = Nil,
+      defaultSchema: String = "main"
   ): Option[MemTable] = schemas
     .get(name.toLowerCase)
     .map { schema =>
@@ -148,6 +153,7 @@ object LogSystemTables:
                 Seq(
                   id.toString,
                   t.name,
+                  t.schema.flatMap(view.schemaName).getOrElse(defaultSchema),
                   t.schemaVersion.toLong,
                   t.parent.map(_.toString).orNull,
                   t.forkSeq.getOrElse(null),
@@ -156,6 +162,9 @@ object LogSystemTables:
                 )
               }
               .toSeq
+          case "schemas" =>
+            Seq(null, defaultSchema) +:
+              view.schemaRows.sortBy((id, _) => id).map((id, n) => Seq(id.toString, n))
           case "columns" =>
             view
               .allColumns
@@ -251,7 +260,7 @@ object LogSystemTables:
     * delete the table's files: its drop's `dropped_days` when it is the latest drop of its name, or
     * the regular window of the version before the drop, whichever is later
     */
-  def droppedRows(c: LogCatalog, head: Long): Seq[Seq[Any]] =
+  def droppedRows(c: LogCatalog, head: Long, defaultSchema: String = "main"): Seq[Seq[Any]] =
     val record = c.retention
     val policy = record.policy
     val floor  = record.floorOf(c.retentionKey)
@@ -274,12 +283,14 @@ object LogSystemTables:
             regular.max(d.timeMillis + policy.droppedWindowMillis)
           else
             regular
+        val before = c.at(d.seq - 1)
         Seq(
           d.row.name,
+          d.row.schema.flatMap(before.schemaName).getOrElse(defaultSchema),
           d.id.toString,
           d.seq,
           d.timeMillis * 1000L,
-          rowsOf(c.at(d.seq - 1), d.id),
+          rowsOf(before, d.id),
           until * 1000L
         )
       }

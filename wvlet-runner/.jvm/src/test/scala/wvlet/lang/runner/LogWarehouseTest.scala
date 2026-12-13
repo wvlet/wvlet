@@ -95,13 +95,36 @@ class LogWarehouseTest extends WarehouseCases("lstore"):
     ids(first, "t") shouldBe Seq(9L)
   }
 
-  test("keep every table in the default schema") {
+  test("keep schemas in the connector's database") {
     val w = newWarehouse()
-    val e = intercept[WvletLangException] {
-      run(w, "create schema sales")
-    }
-    e.getMessage shouldContain "no schemas"
     run(w, "from [[1]] as t(id)\nsave to main.k\nfrom k\ntest _.rows should be [[1]]")
+    run(
+      w,
+      """create schema sales
+        |from [[2]] as t(id)
+        |save to sales.k
+        |rename schema sales to crm
+        |""".stripMargin
+    )
+    run(
+      w,
+      """from crm.k
+        |test _.rows should be [[2]]
+        |from k
+        |test _.rows should be [[1]]
+        |show schemas
+        |where name != 'system'
+        |test _.rows should be [['wvlet', 'crm'], ['wvlet', 'main']]
+        |from system.schemas
+        |select name
+        |test _.rows should be [['main'], ['crm']]
+        |""".stripMargin
+    )
+    val wh = LogWarehouse(w)
+    wh.schemas shouldBe Seq("main", "crm")
+    wh.tables.map(_.name).sorted shouldBe Seq("crm.k", "k")
+    run(w, "drop schema crm with cascade: true")
+    LogWarehouse(w).schemas shouldBe Seq("main")
   }
 
   test("refuse a connector with both a warehouse and an lstore folder") {

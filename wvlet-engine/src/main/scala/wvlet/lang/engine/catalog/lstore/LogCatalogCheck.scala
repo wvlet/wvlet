@@ -372,6 +372,7 @@ object LogCatalogCheck:
           case Some(c) =>
             val head = c.head
             val hash = stateHash(c.at(head), s"branch ${branch}", issues)
+            issues ++= schemaIssues(c.at(head), s"branch ${branch}")
             val from = c.root.filter(_ => start > 1).fold(0L)(_.seq)
             // Files that deleted batches named: every version the replay holds
             if start > 1 then
@@ -484,7 +485,8 @@ object LogCatalogCheck:
           false
         else
           val expected = stateHash(replay.at(seq), path, issues)
-          val actual   = stateHash(withRoot.at(seq), path, issues)
+          issues ++= schemaIssues(withRoot.at(until), path)
+          val actual = stateHash(withRoot.at(seq), path, issues)
           if expected.isDefined && actual.isDefined && expected != actual then
             issue(s"gives reads at its version that differ from full replay")
           // A full root replaces replay up to its seq, so the commits and changes that commit
@@ -518,6 +520,60 @@ object LogCatalogCheck:
     end try
 
   end checkRoot
+
+  /**
+    * The schema rules `view` breaks: a table in a schema that doesn't exist, a table name taken
+    * twice in one schema, and a schema name that is reserved or taken twice ignoring ASCII case
+    */
+  def schemaIssues(view: CatalogView, what: String): Seq[CheckIssue] =
+    try
+      val schemas                               = view.schemaRows
+      val live                                  = schemas.map(_._1).toSet
+      val tables                                = view.tables.toSeq
+      def schemaLabel(s: Option[LogId]): String = s.fold("main")(id => s"schema ${id}")
+      val missing                               = tables.collect {
+        case (id, row) if row.schema.exists(s => !live.contains(s)) =>
+          CheckIssue(
+            "schema",
+            what,
+            s"table ${id} (${row.name}) is in ${schemaLabel(row.schema)}, which doesn't exist"
+          )
+      }
+      val takenTwice =
+        tables
+          .groupBy((_, row) => (row.schema, row.name))
+          .collect {
+            case ((schema, name), ts) if ts.size > 1 =>
+              CheckIssue(
+                "schema",
+                what,
+                s"tables ${ts.map(_._1).sorted.mkString(", ")} share the name '${name}' in " +
+                  schemaLabel(schema)
+              )
+          }
+          .toSeq
+      val reserved = schemas.collect {
+        case (id, n) if CatalogSemantics.reservedSchemaName(n) =>
+          CheckIssue("schema", what, s"schema ${id} has the reserved name '${n}'")
+      }
+      val sameName =
+        schemas
+          .groupBy((_, n) => CatalogSemantics.foldCase(n))
+          .collect {
+            case (n, ss) if ss.size > 1 =>
+              CheckIssue(
+                "schema",
+                what,
+                s"schemas ${ss.map(_._1).sorted.mkString(", ")} share the name '${n}'"
+              )
+          }
+          .toSeq
+      missing ++ takenTwice ++ reserved ++ sameName
+    catch
+      case NonFatal(e) =>
+        Seq(
+          CheckIssue("state", what, s"can't list schemas at version ${view.seq}: ${e.getMessage}")
+        )
 
   private def stateHash(
       view: CatalogView,
