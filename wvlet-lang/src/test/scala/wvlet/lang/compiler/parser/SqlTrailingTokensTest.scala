@@ -25,6 +25,36 @@ class SqlTrailingTokensTest extends UniTest:
       "QUALIFY is not supported"
   }
 
+  test("should reject a CTE name defined twice in one WITH") {
+    syntaxError("with cte1 as (select 42), cte1 as (select 42) select * from cte1") shouldContain
+      "Duplicate CTE name cte1"
+    syntaxError("with src as (select 'a' as k), SRC as (select 'b' as k) select * from src")
+    parse("with a as (select 1 as x), b as (select x from a) select * from b")
+    parse("with a as (select 1 as x) select * from (with a as (select 2 as x) select x from a) s")
+  }
+
+  test("should reject a window frame that ends before it starts") {
+    def frame(f: String): String = s"select sum(a) over (order by a ${f}) from t"
+    Seq(
+      "rows between current row and 1 preceding",
+      "range between 1 following and current row",
+      "rows between 1 following and 1 preceding",
+      "range between unbounded following and unbounded preceding",
+      "range between unbounded preceding and unbounded preceding",
+      "rows 1 following",
+      "range between -1 preceding and current row",
+      "range between current row and -1 following"
+    ).foreach(f => syntaxError(frame(f)))
+    Seq(
+      "rows between 2 preceding and 1 preceding",
+      "rows between 1 following and 2 following",
+      "range between unbounded preceding and current row",
+      "rows between current row and unbounded following",
+      "rows 1 preceding",
+      "rows unbounded preceding"
+    ).foreach(f => parse(frame(f)))
+  }
+
   test("should reject tokens after a complete statement") {
     syntaxError("select 1) ")
     syntaxError("select id from t limit 1 2")

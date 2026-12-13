@@ -1018,9 +1018,6 @@ a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast
 a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	170	the engine accepts what must fail	7d225a18e4e7	1
 a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	186	the engine accepts what must fail	6c0766bb8f8a	1
 a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	201	the engine accepts what must fail	f3a8f97cde5b	1
-a duplicate CTE name is accepted	cte/test_cte.test	43	the engine accepts what must fail	bf63b50a8e45	1
-a duplicate CTE name is accepted	cte/test_cte_in_cte.test	32	the engine accepts what must fail	bf63b50a8e45	1
-a duplicate CTE name is accepted	pivot/pivot_in_cte.test	43	the engine accepts what must fail	966080f8ab91	1
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 a keyword as a bare alias is accepted	parser/bare_column_alias.test	115	the engine accepts what must fail	df82a6818d7e	1
@@ -2114,24 +2111,6 @@ types of columns	sql_export/pushed_column_paths.test	10	same values, other class
 types of columns	types/date/date_implicit_cast.test	13	same values, other class	65f16248387d	1
 types of columns	types/hugeint/test_hugeint_conversion.test	204	same values, other class	de3b15e04e03	1
 types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, other class	de3b15e04e03	1
-window frames that can end before they start are accepted	sql_export/range_frames.test	199	the engine accepts what must fail	c5d1ed7e5595	1
-window frames that can end before they start are accepted	sql_export/range_frames.test	204	the engine accepts what must fail	f1d50a34135f	1
-window frames that can end before they start are accepted	window/test_invalid_window.test	16	the engine accepts what must fail	a5045ab33f29	1
-window frames that can end before they start are accepted	window/test_invalid_window.test	20	the engine accepts what must fail	f17634d11108	1
-window frames that can end before they start are accepted	window/test_invalid_window.test	26	the engine accepts what must fail	74ca1a467744	1
-window frames that can end before they start are accepted	window/test_invalid_window.test	26	the engine accepts what must fail	c763df6d6ff7	1
-window frames that can end before they start are accepted	window/test_invalid_window.test	32	the engine accepts what must fail	429b0eba52b6	1
-window frames that can end before they start are accepted	window/test_invalid_window.test	32	the engine accepts what must fail	6399ba6e4447	1
-window frames that can end before they start are accepted	window/test_invalid_window.test	38	the engine accepts what must fail	ad8e169fb99b	1
-window frames that can end before they start are accepted	window/test_invalid_window.test	38	the engine accepts what must fail	e705a1d80610	1
-window frames that can end before they start are accepted	window/test_negative_range.test	12	the engine accepts what must fail	fbec855a85cf	1
-window frames that can end before they start are accepted	window/test_negative_range.test	18	the engine accepts what must fail	7b77c422a308	1
-window frames that can end before they start are accepted	window/test_negative_range.test	24	the engine accepts what must fail	0b72935ff6d1	1
-window frames that can end before they start are accepted	window/test_negative_range.test	30	the engine accepts what must fail	8e829b7d24a1	1
-window frames that can end before they start are accepted	window/test_negative_range.test	37	the engine accepts what must fail	79db0aa184bb	1
-window frames that can end before they start are accepted	window/test_negative_range.test	43	the engine accepts what must fail	deb7d2ff2dde	1
-window frames that can end before they start are accepted	window/test_negative_range.test	49	the engine accepts what must fail	60623c4f359a	1
-window frames that can end before they start are accepted	window/test_negative_range.test	55	the engine accepts what must fail	010a2fcf4657	1
 window functions	window/test_empty_frames.test	131	rows differ	ffab31407c91	1
 window functions	window/test_empty_frames.test	99	rows differ	e2ebd281ad6b	1
 window functions	window/test_ignore_nulls.test	304	rows differ	7defb1f6deb9	1
