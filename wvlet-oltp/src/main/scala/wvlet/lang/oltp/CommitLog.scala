@@ -26,6 +26,11 @@ trait CommitLog extends AutoCloseable:
   /** The records with a version of at least `version`, in order */
   def readFrom(version: Long): Iterator[TxnRecord]
 
+  /** The records with a version from `version` through `until`, in order */
+  def readFrom(version: Long, until: Long): Iterator[TxnRecord] = readFrom(version).takeWhile(
+    _.version <= until
+  )
+
   /** The version of the last record, or 0 when the log is empty */
   def lastVersion: Long
 
