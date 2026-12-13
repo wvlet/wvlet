@@ -38,6 +38,14 @@ class OltpBenchTest extends UniTest:
     r.replicaLag.map(_.kind) shouldBe Some("replica-lag")
   }
 
+  test("should run YCSB-B, mostly reads") {
+    val r = OltpBench.run(tiny("ycsb-b"))
+    debug(r.report)
+    r.kinds.map(_.kind) shouldBe Seq("read", "update")
+    val reads = r.kinds.find(_.kind == "read").get.count
+    (reads > r.commits / 2) shouldBe true
+  }
+
   test("should run TPC-C NewOrder and Payment on the disk store") {
     val o = tiny("tpcc").copy(
       target = "oltp-disk",

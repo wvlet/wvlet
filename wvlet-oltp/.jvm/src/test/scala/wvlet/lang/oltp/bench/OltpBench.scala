@@ -35,11 +35,11 @@ import scala.collection.mutable
   * }}}
   *
   * Options (`--name=value`): target (oltp-memory, oltp-disk, oltp-replicated,
-  * oltp-replicated-local, postgres), workload (ycsb-a, tpcc), clients, seconds, warmup (seconds),
-  * records (YCSB), warehouses (TPC-C), iso (si or ssi; Postgres runs at REPEATABLE READ, which is
-  * SI), resolvers, replica (true: transactions read on a client replica, and its lag is sampled),
-  * dir (oltp-disk, oltp-replicated), and for Postgres url, user, password (or OLTP_BENCH_PG_URL,
-  * OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
+  * oltp-replicated-local, postgres), workload (ycsb-a, ycsb-b, tpcc), clients, seconds, warmup
+  * (seconds), records (YCSB), warehouses (TPC-C), iso (si or ssi; Postgres runs si at REPEATABLE
+  * READ and ssi at SERIALIZABLE), resolvers, replica (true: transactions read on a client replica,
+  * and its lag is sampled), dir (oltp-disk, oltp-replicated), and for Postgres url, user, password
+  * (or OLTP_BENCH_PG_URL, OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
   */
 object OltpBench extends LogSupport:
   case class Options(
@@ -152,7 +152,8 @@ object OltpBench extends LogSupport:
         val pg = PostgresTarget(
           o.pgUrl.getOrElse(throw IllegalArgumentException("Set --url or OLTP_BENCH_PG_URL")),
           o.pgUser,
-          o.pgPassword
+          o.pgPassword,
+          o.isolation
         )
         pg.reset()
         pg
@@ -162,7 +163,9 @@ object OltpBench extends LogSupport:
   def newWorkload(o: Options): Workload =
     o.workload match
       case "ycsb-a" =>
-        YcsbA(o.records)
+        Ycsb.a(o.records)
+      case "ycsb-b" =>
+        Ycsb.b(o.records)
       case "tpcc" =>
         TpccLite(o.warehouses, o.customersPerDistrict, o.items)
       case other =>

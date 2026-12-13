@@ -1,6 +1,10 @@
 package wvlet.lang.oltp.pg.bench
 
+import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
+import wvlet.lang.oltp.bench.PostgresTarget
+import wvlet.lang.oltp.bench.Ycsb
+import wvlet.lang.oltp.bench.ZipfianGenerator
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.pg.PgSchema
 import wvlet.lang.oltp.pg.PgServer
@@ -27,13 +31,21 @@ import java.util.concurrent.atomic.AtomicBoolean
   *
   * Options (`--name=value`):
   *   - target: oltp-memory or oltp-disk (an in-process front end on a store in memory or in `dir`),
-  *     or postgres (`url`, or OLTP_BENCH_PG_URL, with `user` and `password`)
-  *   - workload: select (pgbench -S: one point select by key, in autocommit) or update (one
-  *     transaction that adds to an account's `abalance` and reads it back)
+  *     remote (an OLTP front end already serving `pgbench_accounts` at `url`, such as
+  *     `PgServerMain` in another process, on an empty store), or postgres (`url`, or
+  *     OLTP_BENCH_PG_URL, with `user` and `password`)
+  *   - workload: select (pgbench -S: one point select by key, in autocommit), update (one
+  *     transaction that adds to an account's `abalance` and reads it back), or ycsb-a / ycsb-b
+  *     (autocommit point selects, 50% or 95%, and single-row updates of keys drawn from YCSB's
+  *     scrambled zipfian distribution)
+  *   - iso: si (REPEATABLE READ, the default) or ssi (SERIALIZABLE), the isolation Postgres runs
+  *     at; the OLTP store's isolation is its own setting (`PgServerMain --iso`)
   *   - scale (100,000 accounts each), clients, seconds, warmup (seconds)
   *   - mode: the driver's query mode, extended (the default) or simple
   *
-  * Postgres runs at REPEATABLE READ, which is snapshot isolation like the OLTP store's SI.
+  * REPEATABLE READ in Postgres is snapshot isolation like the OLTP store's SI, and SERIALIZABLE is
+  * serializable snapshot isolation like its SSI. A transaction that fails with 40001 or 40P01 is
+  * retried and counted in `retries`.
   */
 object PgBench:
   case class Options(
@@ -44,6 +56,7 @@ object PgBench:
       seconds: Int = 30,
       warmup: Int = 5,
       mode: String = "extended",
+      isolation: Isolation = Isolation.SI,
       dir: Option[String] = None,
       pgUrl: Option[String] = sys.env.get("OLTP_BENCH_PG_URL"),
       pgUser: String = sys.env.getOrElse("OLTP_BENCH_PG_USER", "postgres"),
@@ -68,6 +81,8 @@ object PgBench:
           o.copy(warmup = v.toInt)
         case Array("mode", v) =>
           o.copy(mode = v)
+        case Array("iso", v) =>
+          o.copy(isolation = Isolation.valueOf(v.toUpperCase))
         case Array("dir", v) =>
           o.copy(dir = Some(v))
         case Array("url", v) =>
@@ -112,7 +127,7 @@ object PgBench:
           server.close()
           store.close()
       )
-    val config = OltpConfig()
+    val config = OltpConfig().withIsolation(o.isolation)
     o.target match
       case "oltp-memory" =>
         oltp(OltpStore.inMemory(config))
@@ -120,6 +135,13 @@ object PgBench:
         val base = IOPath.parse(o.dir.getOrElse("target/pgbench"))
         FileSystem.createDirectoryIfNotExists(base)
         oltp(OltpStore.open(FileSystem.createTempDirectory("store", Some(base)), config))
+      case "remote" =>
+        Target(
+          o.pgUrl.getOrElse(throw IllegalArgumentException("--url of the OLTP front end")),
+          o.pgUser,
+          o.pgPassword,
+          () => ()
+        )
       case "postgres" =>
         val t = Target(
           o.pgUrl.getOrElse(throw IllegalArgumentException("--url or OLTP_BENCH_PG_URL")),
@@ -137,6 +159,7 @@ object PgBench:
         t
       case other =>
         throw IllegalArgumentException(s"Unknown target: ${other}")
+    end match
 
   end newTarget
 
@@ -183,9 +206,13 @@ object PgBench:
         i += 1
       (i - 1).max(0)
 
+  private def retryable(e: SQLException): Boolean =
+    e.getSQLState == "40001" || e.getSQLState == "40P01"
+
   case class Result(o: Options, txns: Long, tps: Double, p50: Long, p99: Long, retries: Long):
     def report: String =
-      f"target=${o.target} workload=${o.workload} mode=${o.mode} scale=${o.scale} " +
+      f"target=${o.target} workload=${o.workload} iso=${o.isolation} mode=${o.mode} " +
+        f"scale=${o.scale} " +
         f"clients=${o.clients} seconds=${o.seconds}: tps=${tps}%.0f p50=${p50}us p99=${p99}us " +
         f"retries=${retries} txns=${txns}"
 
@@ -199,6 +226,7 @@ object PgBench:
       val hists     = Array.fill(o.clients)(Histogram())
       val retries   = new Array[Long](o.clients)
       val failure   = java.util.concurrent.atomic.AtomicReference[Throwable]()
+      val zipf      = Option.when(o.workload.startsWith("ycsb"))(ZipfianGenerator(o.accounts))
       (0 until o.clients).foreach { i =>
         val th = Thread(() =>
           var c: Connection = null
@@ -208,19 +236,44 @@ object PgBench:
             val update = c.prepareStatement(
               "update pgbench_accounts set abalance = abalance + ? where aid = ?"
             )
+            val set = c.prepareStatement("update pgbench_accounts set abalance = ? where aid = ?")
+            if o.target == "postgres" then
+              c.setTransactionIsolation(PostgresTarget.jdbcLevel(o.isolation))
             if o.workload == "update" then
               c.setAutoCommit(false)
-              c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ)
-            val rnd = ThreadLocalRandom.current()
+            val rnd                          = ThreadLocalRandom.current()
+            def pointSelect(aid: Long): Unit =
+              select.setLong(1, aid)
+              val rs = select.executeQuery()
+              rs.next()
+              rs.close()
+            // Retries a statement in autocommit that failed to serialize
+            def retrying(body: => Unit): Unit =
+              var done = false
+              while !done do
+                try
+                  body
+                  done = true
+                catch
+                  case e: SQLException if retryable(e) =>
+                    if measuring.get() then
+                      retries(i) += 1
             while !stop.get() do
-              val aid   = rnd.nextLong(1, o.accounts + 1L)
+              val aid   = zipf.fold(rnd.nextLong(1, o.accounts + 1L))(_.nextScrambled(rnd) + 1)
               val start = System.nanoTime()
               o.workload match
+                case "ycsb-a" | "ycsb-b" =>
+                  if rnd.nextDouble() < Ycsb.readFractions(o.workload) then
+                    retrying(pointSelect(aid))
+                  else
+                    val v = rnd.nextInt()
+                    retrying {
+                      set.setInt(1, v)
+                      set.setLong(2, aid)
+                      set.executeUpdate()
+                    }
                 case "select" =>
-                  select.setLong(1, aid)
-                  val rs = select.executeQuery()
-                  rs.next()
-                  rs.close()
+                  retrying(pointSelect(aid))
                 case "update" =>
                   val delta     = rnd.nextInt(-5000, 5001)
                   var committed = false
@@ -236,12 +289,13 @@ object PgBench:
                       c.commit()
                       committed = true
                     catch
-                      case e: SQLException if e.getSQLState == "40001" =>
+                      case e: SQLException if retryable(e) =>
                         c.rollback()
                         if measuring.get() then
                           retries(i) += 1
                 case other =>
                   throw IllegalArgumentException(s"Unknown workload: ${other}")
+              end match
               if measuring.get() then
                 hists(i).add((System.nanoTime() - start) / 1000)
             end while

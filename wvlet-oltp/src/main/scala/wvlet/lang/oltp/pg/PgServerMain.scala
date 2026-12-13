@@ -13,6 +13,8 @@
  */
 package wvlet.lang.oltp.pg
 
+import wvlet.lang.oltp.Isolation
+import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -22,12 +24,13 @@ import wvlet.uni.io.IOPath
   *
   * {{{
   * PgServerMain --schema=tables.sql [--dir=store] [--host=127.0.0.1] [--port=5433]
-  *              [--auth=trust|cleartext|md5 --user=name]
+  *              [--auth=trust|cleartext|md5 --user=name] [--iso=si|ssi]
   * }}}
   *
   * `--schema` names a file of `create table` and `create index` statements (see [[PgSchema]]).
   * Without `--dir` the store stays in memory. With cleartext or md5 auth, `--user` may log in with
-  * the password in the `WVLET_PG_PASSWORD` environment variable.
+  * the password in the `WVLET_PG_PASSWORD` environment variable. `--iso` picks the store's
+  * isolation: snapshot isolation (the default) or serializable snapshot isolation.
   */
 object PgServerMain:
   case class Options(
@@ -36,7 +39,8 @@ object PgServerMain:
       host: String = "127.0.0.1",
       port: Int = 5433,
       auth: String = "trust",
-      user: Option[String] = None
+      user: Option[String] = None,
+      isolation: Isolation = Isolation.SI
   )
 
   def parse(args: Seq[String]): Options =
@@ -54,6 +58,8 @@ object PgServerMain:
           o.copy(auth = v)
         case Array("user", v) =>
           o.copy(user = Some(v))
+        case Array("iso", v) =>
+          o.copy(isolation = Isolation.valueOf(v.toUpperCase))
         case _ =>
           throw IllegalArgumentException(s"Unknown option: ${arg}")
     }
@@ -87,11 +93,12 @@ object PgServerMain:
   def main(args: Array[String]): Unit =
     val o      = parse(args.toSeq)
     val conf   = config(o, sys.env.get)
-    val store  = o.dir.fold(OltpStore.inMemory())(d => OltpStore.open(IOPath.parse(d)))
+    val sc     = OltpConfig().withIsolation(o.isolation)
+    val store  = o.dir.fold(OltpStore.inMemory(sc))(d => OltpStore.open(IOPath.parse(d), sc))
     val server = PgServer.start(store, conf)
     println(
       s"Serving ${conf.tables.map(_.name).mkString(", ")} on ${o.host}:${server.port} " +
-        s"(${o.dir.fold("in memory")(d => s"store ${d}")}, auth ${o.auth})"
+        s"(${o.dir.fold("in memory")(d => s"store ${d}")}, auth ${o.auth}, ${o.isolation})"
     )
     // The acceptor is a daemon thread: keep the process alive until it is killed
     Thread.sleep(Long.MaxValue)
