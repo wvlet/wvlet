@@ -2,7 +2,7 @@
 
 Wvlet has a standard library of functions that you call with dot syntax on column values, such as `name.upper` or `price.round(2)`. They run on the [Wvlet engine](../engines/wvlet-engine.md#functions). When you compile a query for a database such as DuckDB, Trino, Hive, Snowflake, or BigQuery, Wvlet writes each function in that database's SQL, so the same query runs on each of them.
 
-This page is a guided tour of the most common functions. For the complete listing generated from the library sources, see the [Standard Library Reference](stdlib-reference.md).
+This page is a guided tour of the most common functions. For the complete listing generated from the library sources, see the [Standard Library Reference](stdlib-reference.md). To try functions as you read, open the [function list in the playground](pathname:///playground/#functions): it lists every function by category with a search box, and runs each example in your browser so you can edit it.
 
 ```wvlet run
 from orders

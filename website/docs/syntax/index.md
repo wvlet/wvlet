@@ -33,6 +33,7 @@ Use this page to find the syntax for a task. If you are new to Wvlet, start with
 
 - [Standard Library Functions](./stdlib.md): a tour of the functions you call on values, such as `name.upper` or `price.round(2)`.
 - [Standard Library Reference](./stdlib-reference.md): every function, generated from the library sources.
+- [Functions in the playground](pathname:///playground/#functions): browse and search every function by category, and run and edit each example in your browser.
 
 ## Tables and pipelines
 
