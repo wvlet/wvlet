@@ -49,14 +49,47 @@ class SegmentCommitLogTest extends UniTest:
     SegmentCommitLog(dir).readFrom(6).map(_.version).toList shouldBe (6L to 10L).toList
   }
 
+  // Writes `bytes` at `pos` of `seg` without changing anything else
+  private def overwrite(seg: wvlet.uni.io.IOPath, pos: Int, bytes: Array[Byte]): Unit =
+    val content = FileSystem.readBytes(seg)
+    System.arraycopy(bytes, 0, content, pos, bytes.length)
+    FileSystem.writeBytes(seg, content)
+
+  test("should write into a zero-filled region and reopen at the end of the records") {
+    val dir = OltpTestDirs.newDir("zeros")
+    val log = SegmentCommitLog(dir, preallocateBytes = 4096)
+    log.append((1L to 3L).map(record))
+    log.close()
+    val seg  = log.segmentPaths.last
+    val used = TxnRecordCodec.encode((1L to 3L).map(record)).length
+    (FileSystem.readBytes(seg).length >= used + 4096) shouldBe true
+    val reopened = SegmentCommitLog(dir, preallocateBytes = 4096)
+    reopened.lastVersion shouldBe 3L
+    reopened.append(IndexedSeq(record(4)))
+    reopened.close()
+    FileSystem.readBytes(seg).length shouldBe used + 4096
+    SegmentCommitLog(dir).readFrom(1).map(_.version).toList shouldBe (1L to 4L).toList
+  }
+
+  test("should zero-fill past a group larger than one step") {
+    val dir = OltpTestDirs.newDir("big")
+    val log = SegmentCommitLog(dir, preallocateBytes = 64)
+    log.append((1L to 20L).map(record))
+    log.append(IndexedSeq(record(21)))
+    log.close()
+    SegmentCommitLog(dir, preallocateBytes = 64).readFrom(1).map(_.version).toList shouldBe
+      (1L to 21L).toList
+  }
+
   test("should cut a torn tail on open") {
     val dir = OltpTestDirs.newDir("torn")
     val log = SegmentCommitLog(dir)
     log.append((1L to 2L).map(record))
     log.close()
     val seg   = log.segmentPaths.last
+    val end   = TxnRecordCodec.encode((1L to 2L).map(record)).length
     val third = TxnRecordCodec.encode(Seq(record(3)))
-    FileSystem.appendBytes(seg, third.take(third.length - 5))
+    overwrite(seg, end, third.take(third.length - 5))
     val reopened = SegmentCommitLog(dir)
     reopened.lastVersion shouldBe 2L
     reopened.append(IndexedSeq(record(3)))
@@ -64,12 +97,46 @@ class SegmentCommitLogTest extends UniTest:
     SegmentCommitLog(dir).readFrom(1).map(_.version).toList shouldBe List(1L, 2L, 3L)
   }
 
-  test("should refuse to open a segment damaged before its last record") {
-    val dir = OltpTestDirs.newDir("damaged")
+  test("should cut a torn group whose later record reached the disk") {
+    val dir = OltpTestDirs.newDir("torn-later")
     val log = SegmentCommitLog(dir)
-    log.append((1L to 3L).map(record))
+    log.append((1L to 2L).map(record))
     log.close()
     val seg   = log.segmentPaths.last
+    val end   = TxnRecordCodec.encode((1L to 2L).map(record)).length
+    val group = TxnRecordCodec.encode((3L to 4L).map(record))
+    val first = TxnRecordCodec.encode(Seq(record(3))).length
+    // The page holding version 3 was lost; version 4 after it was saved
+    overwrite(seg, end + first, group.drop(first))
+    val reopened = SegmentCommitLog(dir)
+    reopened.lastVersion shouldBe 2L
+    reopened.append(IndexedSeq(record(3)))
+    reopened.close()
+    SegmentCommitLog(dir).readFrom(1).map(_.version).toList shouldBe List(1L, 2L, 3L)
+  }
+
+  test("should accept zeros after a rolled segment's records but nothing else") {
+    val dir = OltpTestDirs.newDir("rolled")
+    val log = SegmentCommitLog(dir, segmentBytes = 300)
+    (1L to 6L).foreach(v => log.append(IndexedSeq(record(v))))
+    log.close()
+    (log.segmentPaths.size > 1) shouldBe true
+    val first = log.segmentPaths.head
+    FileSystem.appendBytes(first, new Array[Byte](100))
+    SegmentCommitLog(dir).readFrom(1).map(_.version).toList shouldBe (1L to 6L).toList
+    FileSystem.appendBytes(first, Array[Byte](1))
+    intercept[wvlet.lang.api.WvletLangException] {
+      SegmentCommitLog(dir)
+    }
+  }
+
+  test("should refuse to open a log whose earlier segment is damaged") {
+    val dir = OltpTestDirs.newDir("damaged")
+    val log = SegmentCommitLog(dir, segmentBytes = 300)
+    (1L to 6L).foreach(v => log.append(IndexedSeq(record(v))))
+    log.close()
+    (log.segmentPaths.size > 1) shouldBe true
+    val seg   = log.segmentPaths.head
     val bytes = FileSystem.readBytes(seg)
     // A byte in the first record's body
     bytes(20) = (bytes(20) ^ 1).toByte

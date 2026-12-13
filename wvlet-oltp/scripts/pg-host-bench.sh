@@ -74,7 +74,8 @@ pg_start() {
   rm -rf "${work}/pgdata"
   "${PG_BIN}/initdb" -D "${work}/pgdata" -U postgres --auth=trust -E UTF8 > "${work}/initdb.log"
   printf '%s\n' "${PG_SETTINGS[@]}" >> "${work}/pgdata/postgresql.conf"
-  "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -l "${work}/pg.log" -w start > /dev/null
+  "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -l "${work}/pg.log" -w start > /dev/null \
+    || { tail -20 "${work}/pg.log" >&2; exit 1; }
   "${PG_BIN}/psql" -h 127.0.0.1 -p "${PG_PORT}" -U postgres -Atc \
     "select version()" -c "select name || '=' || current_setting(name) from pg_settings
       where source not in ('default', 'override') order by name" > "${out}/settings.log"
@@ -85,6 +86,8 @@ pg_stop() {
     "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -w stop > /dev/null 2>&1 || true
     rm -rf "${work}/pgdata"
   fi
+  # Postgres logs every serialization failure: ~1 GB per matrix
+  rm -f "${work}/pg.log"
 }
 
 server_pid=""
