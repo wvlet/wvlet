@@ -19,7 +19,8 @@ open Wvlet.Typer.Ty
 
 /--
 Operand and result types. `ty t` is a type of the coercion model; there `other n` stands for the
-types no operator rule mentions (short, date, varchar, ...). `decimal p s` is a decimal with
+types no operator rule mentions (short, json, varchar, ...). `date`, `timestamp`, and `duration`
+are the types of date arithmetic (a duration is an interval). `decimal p s` is a decimal with
 known precision and scale, `decimalUnresolved` one whose precision or scale is an unbound type
 parameter, `unresolved` any other data type that is not resolved yet (an unknown column, an
 unbound generic type), and `fnRef` a reference to a function definition (a `FunctionType`, not a
@@ -27,6 +28,9 @@ value type).
 -/
 inductive Operand where
   | ty (t : Ty)
+  | date
+  | timestamp
+  | duration
   | decimal (p s : Nat)
   | decimalUnresolved
   | unresolved
@@ -54,6 +58,16 @@ def isDeferred : Operand → Bool
   | ty noType | decimalUnresolved | unresolved | fnRef => true
   | _ => false
 
+/-- A point in time. -/
+def isInstant : Operand → Bool
+  | date | timestamp => true
+  | _ => false
+
+/-- Types of date arithmetic. -/
+def isTemporal : Operand → Bool
+  | date | timestamp | duration => true
+  | _ => false
+
 /-- Operands an ordering comparison accepts as numbers. -/
 def isOrderedNumeric : Operand → Bool
   | ty t => t.isNumeric
@@ -78,6 +92,36 @@ def decimalLub (p s q t : Nat) : Operand :=
 def concatOrError (op : ArithOp) (l r : Operand) : Operand :=
   if op = .add && (l = ty string || r = ty string) then ty string else ty error
 
+/-- Numbers, by which a duration is multiplied or divided. -/
+def isNumber : Operand → Bool
+  | ty t => t.isNumeric
+  | decimal _ _ => true
+  | _ => false
+
+/-- Integers, the days added to or subtracted from a date. -/
+def isDays (t : Operand) : Bool := t = ty int || t = ty long
+
+/--
+Date arithmetic, before the numeric rules: days added to a date, the days between two dates, the
+duration between two points in time, durations added to them, and durations scaled by a number.
+NULL takes the other operand's type, as in numeric arithmetic. `none` leaves the operands to the
+other rules.
+-/
+def temporal (op : ArithOp) (l r : Operand) : Option Operand :=
+  if op = .multiply && (l = duration && isNumber r || isNumber l && r = duration) then some duration
+  else if op = .divide && l = duration && isNumber r then some duration
+  else if op ≠ .add && op ≠ .subtract then none
+  else if l = ty null && r.isTemporal then some r
+  else if r = ty null && l.isTemporal then some l
+  else if l = date && isDays r then some date
+  else if op = .add && isDays l && r = date then some date
+  else if op = .subtract && l = date && r = date then some (ty long)
+  else if op = .subtract && l.isInstant && r.isInstant then some duration
+  else if l.isInstant && r = duration then some timestamp
+  else if op = .add && l = duration && r.isInstant then some timestamp
+  else if l = duration && r = duration then some duration
+  else none
+
 /-- Arithmetic over operands that are neither errors nor deferred. -/
 def arithValue (op : ArithOp) : Operand → Operand → Operand
   | ty a, ty b => if numOrNull a && numOrNull b then ty (unify a b) else concatOrError op (ty a) (ty b)
@@ -90,7 +134,7 @@ def arithValue (op : ArithOp) : Operand → Operand → Operand
 def arith (op : ArithOp) (l r : Operand) : Operand :=
   if l.isError || r.isError then ty error
   else if l.isDeferred || r.isDeferred then ty noType
-  else arithValue op l r
+  else (temporal op l r).getD (arithValue op l r)
 
 /-- `TyperRules.equalityType`: `=` and `!=` accept any operands. -/
 def equality (_ _ : Operand) : Operand := ty boolean
@@ -98,7 +142,8 @@ def equality (_ _ : Operand) : Operand := ty boolean
 /-- Operand pairs an ordering comparison accepts. -/
 def comparable (l r : Operand) : Bool :=
   (l.isOrderedNumeric && r.isOrderedNumeric) || (l = ty string && r = ty string) ||
-    (l = r && l ≠ ty boolean)
+    (l = r && l ≠ ty boolean) || (l.isInstant && r.isInstant) ||
+    (l.isInstant && r = ty string) || (l = ty string && r.isInstant)
 
 /-- `TyperRules.comparisonType`, for each of `<`, `<=`, `>`, `>=`. -/
 def compare (l r : Operand) : Operand :=
@@ -130,8 +175,16 @@ theorem arithValue_comm (op : ArithOp) (l r : Operand) :
   cases l <;> cases r <;> simp [arithValue, decimalLub_comm, unify_comm, Bool.and_comm] <;>
     (try split) <;> simp_all [concatOrError_comm]
 
-theorem arith_comm (op : ArithOp) (l r : Operand) : arith op l r = arith op r l := by
-  simp [arith, Bool.or_comm, arithValue_comm]
+/-- The order of the operands matters only for a subtraction and a division (`d - 5`, `i / 2`). -/
+theorem temporal_comm (op : ArithOp) (l r : Operand) (h : op ≠ .subtract) (h' : op ≠ .divide) :
+    temporal op l r = temporal op r l := by
+  rcases l with a | _ | _ | _ | _ | _ | _ | _ <;> (try cases a) <;>
+    rcases r with b | _ | _ | _ | _ | _ | _ | _ <;> (try cases b) <;>
+    cases op <;> simp_all [temporal, isDays, isInstant, isTemporal, isNumber, isNumeric, numRank]
+
+theorem arith_comm (op : ArithOp) (l r : Operand) (h : op ≠ .subtract) (h' : op ≠ .divide) :
+    arith op l r = arith op r l := by
+  simp [arith, Bool.or_comm, arithValue_comm, temporal_comm op l r h h']
 
 theorem equality_comm (l r : Operand) : equality l r = equality r l := rfl
 
@@ -140,7 +193,9 @@ theorem comparable_comm (l r : Operand) : comparable l r = comparable r l := by
   by_cases h : l = r
   · subst h; rfl
   · have h' : r ≠ l := fun e => h e.symm
-    simp [h, h', Bool.and_comm]
+    simp only [h, h', Bool.and_comm, decide_false, Bool.false_and, Bool.or_false]
+    cases l.isOrderedNumeric <;> cases r.isOrderedNumeric <;> cases l.isInstant <;>
+      cases r.isInstant <;> cases decide (l = ty string) <;> cases decide (r = ty string) <;> rfl
 
 theorem compare_comm (l r : Operand) : compare l r = compare r l := by
   unfold compare
@@ -157,8 +212,8 @@ theorem logical_comm (l r : Operand) : logical l r = logical r l := by
 /-- On numeric and NULL operands, every arithmetic operator types as `unify`. -/
 theorem arith_numeric (op : ArithOp) (a b : Ty) (ha : numOrNull a = true)
     (hb : numOrNull b = true) : arith op (ty a) (ty b) = ty (unify a b) := by
-  cases a <;> cases b <;> simp_all [arith, arithValue, numOrNull, isError, isDeferred, isNumeric,
-    numRank]
+  cases a <;> cases b <;> simp_all [arith, arithValue, temporal, isTemporal, isInstant, isNumber, numOrNull, isError,
+    isDeferred, isNumeric, numRank]
 
 /-- Hence the arithmetic result is the least upper bound of the operands in the widening order. -/
 theorem arith_numeric_isLub (op : ArithOp) (a b : Ty) (ha : numOrNull a = true)
@@ -166,7 +221,7 @@ theorem arith_numeric_isLub (op : ArithOp) (a b : Ty) (ha : numOrNull a = true)
   ⟨unify a b, arith_numeric op a b ha hb, unify_isLub a b⟩
 
 theorem isError_of_isDeferred (l : Operand) (h : l.isDeferred = true) : l.isError = false := by
-  rcases l with t | _ | _ | _ | _ <;> (try cases t) <;> simp_all [isDeferred, isError]
+  rcases l with t | _ | _ | _ | _ | _ | _ | _ <;> (try cases t) <;> simp_all [isDeferred, isError]
 
 /-! ## Errors propagate -/
 
@@ -174,7 +229,7 @@ theorem arith_error_left (op : ArithOp) (r : Operand) : arith op (ty error) r = 
   simp [arith, isError]
 
 theorem arith_error_right (op : ArithOp) (l : Operand) : arith op l (ty error) = ty error := by
-  rw [arith_comm]; exact arith_error_left op l
+  simp [arith, isError]
 
 theorem compare_error_left (r : Operand) : compare (ty error) r = ty error := by
   simp [compare, isError]
@@ -203,13 +258,26 @@ theorem concatOrError_ne_noType (op : ArithOp) (l r : Operand) :
 
 theorem arithValue_ne_noType (op : ArithOp) (l r : Operand) (hl : l.isDeferred = false) :
     arithValue op l r ≠ ty noType := by
-  rcases l with a | _ | _ | _ | _ <;> rcases r with b | _ | _ | _ | _ <;>
+  rcases l with a | _ | _ | _ | _ | _ | _ | _ <;> rcases r with b | _ | _ | _ | _ | _ | _ | _ <;>
     simp only [arithValue, decimalLub] <;> (try split) <;>
     first
     | exact concatOrError_ne_noType _ _ _
     | (intro h
        exact unify_ne_noType a b (by rintro rfl; simp [isDeferred] at hl) (Operand.ty.inj h))
     | simp
+
+theorem temporal_ne_noType (op : ArithOp) (l r t : Operand) (h : temporal op l r = some t) :
+    t ≠ ty noType := by
+  rcases l with a | _ | _ | _ | _ | _ | _ | _ <;> (try cases a) <;>
+    rcases r with b | _ | _ | _ | _ | _ | _ | _ <;> (try cases b) <;>
+    cases op <;> simp_all [temporal, isDays, isInstant, isTemporal, isNumber, isNumeric, numRank] <;>
+    (try subst_vars) <;> (try simp)
+
+theorem arithResult_ne_noType (op : ArithOp) (l r : Operand) (hl : l.isDeferred = false) :
+    (temporal op l r).getD (arithValue op l r) ≠ ty noType := by
+  cases ht : temporal op l r with
+  | none => exact arithValue_ne_noType op l r hl
+  | some t => exact temporal_ne_noType op l r t ht
 
 /-- Conversely, arithmetic is untyped only while an operand is. -/
 theorem arith_noType_iff (op : ArithOp) (l r : Operand) :
@@ -228,7 +296,7 @@ theorem arith_noType_iff (op : ArithOp) (l r : Operand) :
         exact ⟨he.1, he.2, hd⟩
       · rename_i hd
         simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hd
-        exact absurd h (arithValue_ne_noType op l r hd.1)
+        exact absurd h (arithResult_ne_noType op l r hd.1)
   · rintro ⟨h1, h2, h3⟩
     rcases h3 with h | h <;> simp [arith, h1, h2, h]
 
@@ -254,7 +322,7 @@ theorem arith_decimal (op : ArithOp) (p s q t : Nat) :
     ∃ P S, arith op (decimal p s) (decimal q t) = decimal P S ∧ s ≤ S ∧ t ≤ S ∧ P ≤ maxPrecision ∧
       (max (p - s) (q - t) + max s t ≤ maxPrecision → p - s ≤ P - S ∧ q - t ≤ P - S) := by
   refine ⟨min maxPrecision (max (p - s) (q - t) + max s t), max s t, ?_, ?_, ?_, ?_, ?_⟩
-  · simp [arith, arithValue, decimalLub, isError, isDeferred]
+  · simp [arith, arithValue, temporal, isTemporal, isInstant, isNumber, decimalLub, isError, isDeferred]
   · exact Nat.le_max_left s t
   · exact Nat.le_max_right s t
   · exact Nat.min_le_left _ _
@@ -265,6 +333,7 @@ theorem arith_decimal (op : ArithOp) (p s q t : Nat) :
 /-- A decimal and a number or NULL type as the decimal. -/
 theorem arith_decimal_numeric (op : ArithOp) (p s : Nat) (b : Ty) (hb : numOrNull b = true) :
     arith op (decimal p s) (ty b) = decimal p s := by
-  cases b <;> simp_all [arith, arithValue, numOrNull, isError, isDeferred, isNumeric, numRank]
+  cases b <;> simp_all [arith, arithValue, temporal, isTemporal, isInstant, isNumber, isDays, numOrNull, isError,
+    isDeferred, isNumeric, numRank]
 
 end Wvlet.Typer.Operators
