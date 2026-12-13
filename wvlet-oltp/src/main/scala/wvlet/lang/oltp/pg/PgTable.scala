@@ -26,17 +26,20 @@ case class PgColumn(name: String, tpe: PgType):
   def withType(t: PgType): PgColumn = copy(tpe = t)
 
 /**
-  * A table served over the wire: rows keyed by the `primaryKey` column, with a secondary index on
-  * each column in `indexes`. Names match case-insensitively, as unquoted SQL names do.
+  * A table served over the wire: rows keyed by the `primaryKey` columns, in that order, with a
+  * secondary index on each column in `indexes`. Names match case-insensitively, as unquoted SQL
+  * names do.
   *
   * A row is stored under key `0x01 ++ escape(lower-case name) ++ key(primary key)` and an index
   * entry under `0x02 ++ escape(table) ++ escape(column)`, so tables served this way must not share
-  * the store with other keys that start with 0x01 or 0x02.
+  * the store with other keys that start with 0x01 or 0x02. A key of several columns escapes every
+  * column but the last ([[PgCodec.compositeKey]]), so keys sort by column and a leading part of the
+  * key is a prefix of every key it starts.
   */
 case class PgTable(
     name: String,
     columns: Seq[PgColumn],
-    primaryKey: String,
+    primaryKey: Seq[String],
     indexes: Seq[String] = Nil
 ):
   private def find(c: String): Int = columns.indexWhere(_.name.equalsIgnoreCase(c))
@@ -47,22 +50,40 @@ case class PgTable(
     s"Table ${name} has duplicate column names"
   )
 
-  require(find(primaryKey) >= 0, s"Primary key ${primaryKey} is not a column of ${name}")
+  require(primaryKey.nonEmpty, s"Table ${name} has no primary key")
   require(
-    indexes.forall(c => find(c) >= 0 && !c.equalsIgnoreCase(primaryKey)),
-    s"Indexes of ${name} must name columns other than the primary key: ${indexes.mkString(", ")}"
+    primaryKey.forall(find(_) >= 0),
+    s"Primary key (${primaryKey.mkString(", ")}) names a column that ${name} doesn't have"
   )
 
-  def withName(n: String): PgTable           = copy(name = n)
-  def withColumns(c: Seq[PgColumn]): PgTable = copy(columns = c)
-  def withPrimaryKey(c: String): PgTable     = copy(primaryKey = c)
-  def withIndexes(c: Seq[String]): PgTable   = copy(indexes = c)
-  def noIndexes(): PgTable                   = copy(indexes = Nil)
+  require(
+    primaryKey.map(_.toLowerCase).distinct.size == primaryKey.size,
+    s"Primary key (${primaryKey.mkString(", ")}) of ${name} repeats a column"
+  )
+
+  require(
+    indexes.forall(c => find(c) >= 0 && !primaryKey.exists(_.equalsIgnoreCase(c))),
+    s"Indexes of ${name} must name columns outside the primary key: ${indexes.mkString(", ")}"
+  )
+
+  def withName(n: String): PgTable            = copy(name = n)
+  def withColumns(c: Seq[PgColumn]): PgTable  = copy(columns = c)
+  def withPrimaryKey(c: Seq[String]): PgTable = copy(primaryKey = c)
+  def withIndexes(c: Seq[String]): PgTable    = copy(indexes = c)
+  def noIndexes(): PgTable                    = copy(indexes = Nil)
 
   /** The position of column `c`, if it is one */
   def columnIndex(c: String): Option[Int] = Some(find(c)).filter(_ >= 0)
 
-  private[pg] val keyIndex: Int = find(primaryKey)
+  /** The positions of the primary key columns, in key order */
+  private[pg] val keyIndexes: IndexedSeq[Int] = primaryKey.map(find).toIndexedSeq
+
+  private val isKey: Array[Boolean] = Array.tabulate(columns.size)(keyIndexes.contains)
+
+  /** Whether column `i` is part of the primary key */
+  private[pg] def isKeyColumn(i: Int): Boolean = isKey(i)
+
+  private val keyTypes: IndexedSeq[PgType] = keyIndexes.map(columns(_).tpe)
 
   /** Column positions with a secondary index, and the index of each */
   private[pg] val indexOf: Map[Int, SecondaryIndex] =
@@ -83,26 +104,29 @@ case class PgTable(
     indexOf.values.toSeq
   )
 
-  /** The primary key of a non-null key value */
-  private[pg] def encodeKey(v: Any): Bytes = PgCodec.key(columns(keyIndex).tpe, v)
+  /** The primary key of non-null key values, given in key order */
+  private[pg] def encodeKey(values: Seq[Any]): Bytes = PgCodec.compositeKey(keyTypes, values)
+
+  /** The primary key of a row given in column order, whose key columns are not null */
+  private[pg] def keyOfRow(row: Array[Any]): Bytes = encodeKey(keyIndexes.map(row(_)))
 
   /** A row's values in column order, from its primary key and its stored value */
   private[pg] def decodeRow(pk: Bytes, row: Bytes): Array[Any] =
     val out = new Array[Any](columns.size)
-    out(keyIndex) = PgCodec.decodeKey(columns(keyIndex).tpe, pk)
-    PgCodec.decodeValues(row, columns, keyIndex, out)
+    PgCodec.decodeCompositeKey(keyTypes, pk).zip(keyIndexes).foreach((v, i) => out(i) = v)
+    PgCodec.decodeValues(row, columns, isKey, out)
     out
 
   private def decodeColumn(row: Bytes, i: Int): Any =
     val out = new Array[Any](columns.size)
-    PgCodec.decodeValues(row, columns, keyIndex, out)
+    PgCodec.decodeValues(row, columns, isKey, out)
     out(i)
 
-  /** The stored value of a row: every column but the primary key */
+  /** The stored value of a row: every column outside the primary key */
   private[pg] def encodeRow(values: Array[Any]): Bytes = PgCodec.encodeValues(
     values,
     columns,
-    keyIndex
+    isKey
   )
 
 end PgTable
@@ -139,6 +163,51 @@ private[pg] object PgCodec:
       case PgType.Text =>
         Bytes(v.asInstanceOf[String])
 
+  /**
+    * The key of several non-null values: every value but the last escaped as
+    * [[SecondaryIndex.escape]] does, so the encodings of variable-length values can't run into each
+    * other, keys sort by their first value, then the next, and the key of leading values is a
+    * prefix of every key they start. A key of one value is its [[key]] encoding.
+    */
+  def compositeKey(types: IndexedSeq[PgType], values: Seq[Any]): Bytes =
+    val n = types.size
+    if n == 1 then
+      key(types(0), values.head)
+    else
+      var out = Bytes.empty
+      var i   = 0
+      values
+        .iterator
+        .foreach { v =>
+          val k = key(types(i), v)
+          out =
+            out ++ (
+              if i < n - 1 then
+                SecondaryIndex.escape(k)
+              else
+                k
+            )
+          i += 1
+        }
+      out
+
+  /** The values of a key that [[compositeKey]] encoded, in key order */
+  def decodeCompositeKey(types: IndexedSeq[PgType], b: Bytes): IndexedSeq[Any] =
+    if types.size == 1 then
+      IndexedSeq(decodeKey(types(0), b))
+    else
+      var pos = 0
+      types
+        .indices
+        .map { i =>
+          if i < types.size - 1 then
+            val (k, end) = SecondaryIndex.unescape(b, pos)
+            pos = end
+            decodeKey(types(i), k)
+          else
+            decodeKey(types(i), b.slice(pos, b.length))
+        }
+
   def decodeKey(tpe: PgType, b: Bytes): Any =
     tpe match
       case PgType.Int8 =>
@@ -168,7 +237,7 @@ private[pg] object PgCodec:
     else
       Bytes(Array[Byte](1)) ++ key(tpe, v)
 
-  def encodeValues(values: Array[Any], columns: Seq[PgColumn], keyIndex: Int): Bytes =
+  def encodeValues(values: Array[Any], columns: Seq[PgColumn], isKey: Array[Boolean]): Bytes =
     val out = ByteArrayOutputStream(32)
     out.write(RowFormat)
     def long(n: Long): Unit =
@@ -178,7 +247,7 @@ private[pg] object PgCodec:
         i -= 8
     var i = 0
     while i < columns.size do
-      if i != keyIndex then
+      if !isKey(i) then
         val v = values(i)
         if v == null then
           out.write(0)
@@ -212,7 +281,12 @@ private[pg] object PgCodec:
 
   end encodeValues
 
-  def decodeValues(row: Bytes, columns: Seq[PgColumn], keyIndex: Int, out: Array[Any]): Unit =
+  def decodeValues(
+      row: Bytes,
+      columns: Seq[PgColumn],
+      isKey: Array[Boolean],
+      out: Array[Any]
+  ): Unit =
     val a = row.unsafeArray
     if a.isEmpty || a(0) != RowFormat then
       throw PgError(SqlState.InternalError, s"Unknown row format in ${row}")
@@ -227,7 +301,7 @@ private[pg] object PgCodec:
       n
     var i = 0
     while i < columns.size do
-      if i != keyIndex then
+      if !isKey(i) then
         val present = a(pos) != 0
         pos += 1
         out(i) =

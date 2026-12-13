@@ -23,8 +23,9 @@ import scala.collection.mutable
   * create index on accounts (email);
   * }}}
   *
-  * A table needs one primary-key column, given inline or as `primary key (col)`. `not null` and
-  * `null` are accepted and ignored. An index covers one column.
+  * A table needs a primary key: one column marked inline, or `primary key (col, ...)` over one or
+  * more columns. `not null` and `null` are accepted and ignored. An index covers one column outside
+  * the primary key.
   */
 object PgSchema:
   def parse(ddl: String): Seq[PgTable] =
@@ -48,10 +49,10 @@ object PgSchema:
                 SqlState.UndefinedColumn,
                 s"column \"${column}\" does not exist in table \"${table}\""
               )
-            if column.equalsIgnoreCase(t.primaryKey) then
+            if t.primaryKey.exists(_.equalsIgnoreCase(column)) then
               throw PgError(
                 SqlState.FeatureNotSupported,
-                s"column \"${column}\" is the primary key of \"${table}\", which needs no index"
+                s"column \"${column}\" is in the primary key of \"${table}\", which can't be indexed"
               )
             if !t.indexes.exists(_.equalsIgnoreCase(column)) then
               tables(table.toLowerCase) = t.withIndexes(t.indexes :+ column)
@@ -171,12 +172,20 @@ object PgSchema:
         throw error(s"syntax error at or near \"${t}\": expected a name")
 
     private def parenthesizedName(): String =
+      parenthesizedNames() match
+        case Seq(n) =>
+          n
+        case _ =>
+          throw PgError(SqlState.FeatureNotSupported, "indexes over several columns")
+
+    private def parenthesizedNames(): Seq[String] =
       expect("(")
-      val n = name()
-      if peek == "," then
-        throw PgError(SqlState.FeatureNotSupported, "keys and indexes over several columns")
+      val names = Seq.newBuilder[String]
+      names += name()
+      while accept(",") do
+        names += name()
       expect(")")
-      n
+      names.result()
 
     def statement(): PgTable | (String, String) =
       expect("create")
@@ -210,13 +219,13 @@ object PgSchema:
         expect("exists")
       val tableName = qualifiedName()
       val columns   = Seq.newBuilder[PgColumn]
-      val keys      = Seq.newBuilder[String]
+      val keys      = Seq.newBuilder[Seq[String]]
       expect("(")
       var more = true
       while more do
         if accept("primary") then
           expect("key")
-          keys += parenthesizedName()
+          keys += parenthesizedNames()
         else
           val col   = name()
           val words = Seq.newBuilder[String]
@@ -247,7 +256,7 @@ object PgSchema:
           while attrs do
             if accept("primary") then
               expect("key")
-              keys += col
+              keys += Seq(col)
             else if accept("not") then
               expect("null")
             else if !accept("null") then
@@ -259,7 +268,20 @@ object PgSchema:
       expect(")")
       keys.result() match
         case Seq(k) =>
-          PgTable(tableName, columns.result(), k)
+          val cols = columns.result()
+          k.find(c => !cols.exists(_.name.equalsIgnoreCase(c)))
+            .foreach { c =>
+              throw PgError(
+                SqlState.UndefinedColumn,
+                s"column \"${c}\" named in key does not exist"
+              )
+            }
+          if k.map(_.toLowerCase).distinct.size != k.size then
+            throw PgError(
+              SqlState.DuplicateColumn,
+              s"column appears twice in primary key of \"${tableName}\""
+            )
+          PgTable(tableName, cols, k)
         case Nil =>
           throw PgError(SqlState.FeatureNotSupported, s"table ${tableName} needs a primary key")
         case _ =>

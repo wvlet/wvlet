@@ -45,7 +45,8 @@ flowchart LR
 
 `PgServer` serves tables declared with `CREATE TABLE` DDL (`PgSchema`) to Postgres drivers and psql over the simple and extended query protocols; `PgServerMain` runs it on a store folder or in memory.
 
-- Scope: point and secondary-index lookups (`SELECT ... WHERE <key or indexed column> = value`), `INSERT`, `UPDATE` and `DELETE` by primary key, `BEGIN`/`COMMIT`/`ROLLBACK`, `SET`, and `SHOW`. Each table needs a single-column primary key. It is not a SQL engine; analytical queries go to the mirror.
+- Scope: point and secondary-index lookups (`SELECT ... WHERE` an equality on every primary key column, or on one indexed column), `INSERT`, `UPDATE` and `DELETE` by primary key, `BEGIN`/`COMMIT`/`ROLLBACK`, `SET`, and `SHOW`. It is not a SQL engine; analytical queries go to the mirror.
+- A primary key may span several columns, and indexes cover one column outside it. A key of several columns escapes every column's encoding but the last (`PgCodec.compositeKey`), so keys can't collide and a leading part of the key is a byte prefix of the keys it starts; a range scan on that prefix depends on it. Single-column keys keep their plain encoding, so existing stores read the same.
 - Sessions map onto OLTP transactions: outside `BEGIN`, the statements of one query message share an implicit transaction; inside, they share one until `COMMIT` or `ROLLBACK`.
 - SQLSTATE contracts (`PgError`): a commit conflict or an expired read version is 40001, so clients retry as they would under SERIALIZABLE; valid SQL outside the subset (a statement, type, or setting) is 0A000, with the supported subset in the message. Drivers and clients depend on these codes.
 - The listener uses `java.net` sockets behind `PgListener` ([platforms](platforms.md)).

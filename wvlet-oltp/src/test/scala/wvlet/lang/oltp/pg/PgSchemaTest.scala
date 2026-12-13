@@ -32,14 +32,33 @@ class PgSchemaTest extends UniTest:
             PgColumn("rate", PgType.Float8),
             PgColumn("filler", PgType.Text)
           ),
-          "aid",
+          Seq("aid"),
           Seq("bid")
         ),
         PgTable(
           "Fl\"ags",
           Seq(PgColumn("on_", PgType.Bool), PgColumn("id", PgType.Int8)),
-          "id",
+          Seq("id"),
           Seq("on_")
+        )
+      )
+  }
+
+  test("should read a primary key over several columns") {
+    PgSchema.parse(
+      "create table stock (w_id int, i_id bigint, qty int, primary key (w_id, i_id)); " +
+        "create index on stock (qty)"
+    ) shouldBe
+      Seq(
+        PgTable(
+          "stock",
+          Seq(
+            PgColumn("w_id", PgType.Int4),
+            PgColumn("i_id", PgType.Int8),
+            PgColumn("qty", PgType.Int4)
+          ),
+          Seq("w_id", "i_id"),
+          Seq("qty")
         )
       )
   }
@@ -48,7 +67,13 @@ class PgSchemaTest extends UniTest:
     state("create table t (id bigint)") shouldBe SqlState.FeatureNotSupported
     state("create table t (id bigint primary key, at timestamp)") shouldBe
       SqlState.FeatureNotSupported
-    state("create table t (a int, b int, primary key (a, b))") shouldBe SqlState.FeatureNotSupported
+    state("create table t (a int, b int, primary key (a, c))") shouldBe SqlState.UndefinedColumn
+    state("create table t (a int, b int, primary key (a, A))") shouldBe SqlState.DuplicateColumn
+    state(
+      "create table t (a int, b int, c int, primary key (a, b)); create index on t (b)"
+    ) shouldBe SqlState.FeatureNotSupported
+    state("create table t (a int primary key, b int); create index on t (a, b)") shouldBe
+      SqlState.FeatureNotSupported
     state("create unique index on t (a)") shouldBe SqlState.FeatureNotSupported
     state("create view v as select 1") shouldBe SqlState.FeatureNotSupported
     state("create index on t (a)") shouldBe SqlState.UndefinedTable

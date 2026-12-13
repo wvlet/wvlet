@@ -36,14 +36,17 @@ private[pg] object PgExecutor:
             Array.tabulate[Any](exprs.length) { i =>
               table.columns(i).tpe.coerce(exprs(i).eval(null, params))
             }
-          val key = values(table.keyIndex)
-          if key == null then
-            throw PgError(
-              SqlState.NotNullViolation,
-              s"null value in column \"${table.primaryKey}\" of relation \"${table
-                  .name}\" violates not-null constraint"
-            )
-          val pk = table.encodeKey(key)
+          table
+            .keyIndexes
+            .find(values(_) == null)
+            .foreach { i =>
+              throw PgError(
+                SqlState.NotNullViolation,
+                s"null value in column \"${table.columns(i).name}\" of relation \"${table
+                    .name}\" violates not-null constraint"
+              )
+            }
+          val pk = table.keyOfRow(values)
           if table.table.get(tx, pk).isDefined then
             throw PgError(
               SqlState.UniqueViolation,
@@ -87,10 +90,18 @@ private[pg] object PgExecutor:
 
   end run
 
-  /** The encoded primary key that `e` names, or None for NULL, which matches no row */
-  private def keyOf(table: PgTable, e: PgExpr, params: IndexedSeq[Any]): Option[Bytes] = Option(
-    table.columns(table.keyIndex).tpe.coerce(e.eval(null, params))
-  ).map(table.encodeKey)
+  /**
+    * The encoded primary key that `es` name in key order, or None when one is NULL, which matches
+    * no row
+    */
+  private def keyOf(table: PgTable, es: Seq[PgExpr], params: IndexedSeq[Any]): Option[Bytes] =
+    val values = es
+      .zip(table.keyIndexes)
+      .map((e, i) => table.columns(i).tpe.coerce(e.eval(null, params)))
+    if values.contains(null) then
+      None
+    else
+      Some(table.encodeKey(values))
 
   private def select(s: PgStatement.Select, t: => Transaction, params: IndexedSeq[Any]): PgResult =
     val fields = s.items.map((name, tpe, _) => PgField(name, tpe))
@@ -109,8 +120,8 @@ private[pg] object PgExecutor:
               else
                 tx.scanPrefix(prefix, limit)
                   .map((k, v) => table.decodeRow(k.slice(prefix.length, k.length), v))
-            case PgWhere.Key(e) =>
-              keyOf(table, e, params)
+            case PgWhere.Key(es) =>
+              keyOf(table, es, params)
                 .flatMap(pk => table.table.get(tx, pk).map(table.decodeRow(pk, _)))
                 .toSeq
             case PgWhere.Index(col, e) =>

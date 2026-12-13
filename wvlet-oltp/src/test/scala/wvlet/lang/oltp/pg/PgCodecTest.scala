@@ -14,7 +14,7 @@ class PgCodecTest extends UniTest:
       PgColumn("score", PgType.Float8),
       PgColumn("active", PgType.Bool)
     ),
-    primaryKey = "id",
+    primaryKey = Seq("id"),
     indexes = Seq("email")
   )
 
@@ -34,7 +34,7 @@ class PgCodecTest extends UniTest:
   test("should round-trip rows with NULLs") {
     val row     = Array[Any](7L, "a@x", null, 1.5, true)
     val encoded = accounts.encodeRow(row)
-    accounts.decodeRow(accounts.encodeKey(7L), encoded).toSeq shouldBe row.toSeq
+    accounts.decodeRow(accounts.encodeKey(Seq(7L)), encoded).toSeq shouldBe row.toSeq
   }
 
   test("should print values as PostgreSQL does") {
@@ -73,22 +73,64 @@ class PgCodecTest extends UniTest:
       val t = store.begin()
       accounts
         .table
-        .upsert(t, accounts.encodeKey(1L), accounts.encodeRow(Array(1L, "a", 1, 0.0, true)))
+        .upsert(t, accounts.encodeKey(Seq(1L)), accounts.encodeRow(Array(1L, "a", 1, 0.0, true)))
       accounts
         .table
-        .upsert(t, accounts.encodeKey(2L), accounts.encodeRow(Array(2L, "b", 1, 0.0, true)))
+        .upsert(t, accounts.encodeKey(Seq(2L)), accounts.encodeRow(Array(2L, "b", 1, 0.0, true)))
       accounts
         .table
-        .upsert(t, accounts.encodeKey(1L), accounts.encodeRow(Array(1L, "b", 1, 0.0, true)))
+        .upsert(t, accounts.encodeKey(Seq(1L)), accounts.encodeRow(Array(1L, "b", 1, 0.0, true)))
       t.commit()
       val r  = store.begin()
       val ix = accounts.indexOf(1)
       ix.lookup(r, PgCodec.indexValue(PgType.Text, "a")) shouldBe Seq.empty
       ix.lookup(r, PgCodec.indexValue(PgType.Text, "b")) shouldBe
-        Seq(accounts.encodeKey(1L), accounts.encodeKey(2L))
+        Seq(accounts.encodeKey(Seq(1L)), accounts.encodeKey(Seq(2L)))
       r.rollback()
     finally
       store.close()
+  }
+
+  test(
+    "should keep keys of several columns distinct, ordered, and prefixed by their leading part"
+  ) {
+    val types = IndexedSeq(PgType.Text, PgType.Text, PgType.Int8)
+    val keys  = Seq(
+      Seq("", "", 0L),
+      Seq("", "a", 0L),
+      Seq("a", "", -1L),
+      Seq("a", "", 1L),
+      Seq("a", "bc", 0L),
+      Seq("a\u0000", "", 0L),
+      Seq("ab", "c", 0L),
+      Seq("b", "", 0L)
+    )
+    val encoded = keys.map(PgCodec.compositeKey(types, _))
+    encoded.distinct.size shouldBe keys.size
+    encoded shouldBe encoded.sorted
+    keys.zip(encoded).foreach((k, b) => PgCodec.decodeCompositeKey(types, b) shouldBe k)
+    val prefix = PgCodec
+      .compositeKey(IndexedSeq(PgType.Text, PgType.Text), Seq("a", ""))
+      .slice(0, 4)
+    encoded.filter(_.startsWith(prefix)).size shouldBe 2
+  }
+
+  test("should store and read rows keyed by several columns") {
+    val stock = PgTable(
+      "stock",
+      Seq(
+        PgColumn("qty", PgType.Int4),
+        PgColumn("w_id", PgType.Int4),
+        PgColumn("i_id", PgType.Int8),
+        PgColumn("note", PgType.Text)
+      ),
+      primaryKey = Seq("w_id", "i_id"),
+      indexes = Seq("note")
+    )
+    val row = Array[Any](5, 2, 7L, "x")
+    val pk  = stock.keyOfRow(row)
+    pk shouldBe stock.encodeKey(Seq[Any](2, 7L))
+    stock.decodeRow(pk, stock.encodeRow(row)).toSeq shouldBe row.toSeq
   }
 
 end PgCodecTest

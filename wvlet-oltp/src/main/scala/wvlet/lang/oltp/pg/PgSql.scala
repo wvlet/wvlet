@@ -120,7 +120,9 @@ end PgExpr
 /** How a SELECT finds its rows */
 private[pg] enum PgWhere:
   case All
-  case Key(value: PgExpr)
+
+  /** Equalities on every primary key column, in key order */
+  case Key(values: Seq[PgExpr])
   case Index(column: Int, value: PgExpr)
 
 /** A statement of the supported subset */
@@ -145,8 +147,8 @@ private[pg] enum PgStatement:
   )
 
   case Insert(table: PgTable, rows: Seq[Array[PgExpr]])
-  case Update(table: PgTable, sets: Seq[(Int, PgExpr)], key: PgExpr)
-  case Delete(table: PgTable, key: PgExpr)
+  case Update(table: PgTable, sets: Seq[(Int, PgExpr)], key: Seq[PgExpr])
+  case Delete(table: PgTable, key: Seq[PgExpr])
 
   /**
     * The type each of the first `n` parameters takes from where it is used: the column it is
@@ -175,14 +177,16 @@ private[pg] enum PgStatement:
           visit(c, Some(t), cols)
         case _ =>
           ()
-    def key(t: PgTable): Option[PgType] = Some(t.columns(t.keyIndex).tpe)
+    def visitKey(t: PgTable, es: Seq[PgExpr]): Unit = es
+      .zip(t.keyIndexes)
+      .foreach((e, i) => visit(e, Some(t.columns(i).tpe), t.columns))
     this match
       case Select(table, items, where, _) =>
         val cols = table.fold(Seq.empty[PgColumn])(_.columns)
         items.foreach(i => visit(i._3, None, cols))
         (table, where) match
-          case (Some(t), PgWhere.Key(e)) =>
-            visit(e, key(t), cols)
+          case (Some(t), PgWhere.Key(es)) =>
+            visitKey(t, es)
           case (Some(t), PgWhere.Index(c, e)) =>
             visit(e, Some(t.columns(c).tpe), cols)
           case _ =>
@@ -191,9 +195,9 @@ private[pg] enum PgStatement:
         rows.foreach(_.zipWithIndex.foreach((e, i) => visit(e, Some(t.columns(i).tpe), t.columns)))
       case Update(t, sets, k) =>
         sets.foreach((i, e) => visit(e, Some(t.columns(i).tpe), t.columns))
-        visit(k, key(t), t.columns)
+        visitKey(t, k)
       case Delete(t, k) =>
-        visit(k, key(t), t.columns)
+        visitKey(t, k)
       case _ =>
         ()
     out.toIndexedSeq
@@ -207,8 +211,8 @@ private[pg] enum PgStatement:
       case Select(_, items, where, _) =>
         val w =
           where match
-            case PgWhere.Key(e) =>
-              e.maxParam
+            case PgWhere.Key(es) =>
+              max(es)
             case PgWhere.Index(_, e) =>
               e.maxParam
             case PgWhere.All =>
@@ -217,9 +221,9 @@ private[pg] enum PgStatement:
       case Insert(_, rows) =>
         max(rows.flatten)
       case Update(_, sets, key) =>
-        max(sets.map(_._2)).max(key.maxParam)
+        max(sets.map(_._2)).max(max(key))
       case Delete(_, key) =>
-        key.maxParam
+        max(key)
       case _ =>
         0
 
@@ -239,9 +243,10 @@ case class PgCatalog(tables: Seq[PgTable]):
 /** Turns SQL text into [[PgStatement]]s */
 private[pg] object PgSql:
   private val supported =
-    "Supported statements: SELECT ... FROM t [WHERE <primary key or indexed column> = value] " +
-      "[LIMIT n]; INSERT INTO t [(columns)] VALUES ...; UPDATE t SET ... WHERE <primary key> = " +
-      "value; DELETE FROM t WHERE <primary key> = value; BEGIN, COMMIT, ROLLBACK, SET, SHOW"
+    "Supported statements: SELECT ... FROM t [WHERE <primary key> | <indexed column> = value] " +
+      "[LIMIT n]; INSERT INTO t [(columns)] VALUES ...; UPDATE t SET ... WHERE <primary key>; " +
+      "DELETE FROM t WHERE <primary key>; BEGIN, COMMIT, ROLLBACK, SET, SHOW, where " +
+      "<primary key> is key_column = value for each primary key column, joined by AND"
 
   private def unsupported(what: String): PgError = PgError(
     SqlState.FeatureNotSupported,
@@ -392,7 +397,7 @@ private[pg] object PgSql:
             .assignments
             .map { a =>
               val i = column(t, a.target.leafName)
-              if i == t.keyIndex then
+              if t.isKeyColumn(i) then
                 throw unsupported("Updating the primary key")
               i -> expr(a.expr, Some(t))
             }
@@ -427,12 +432,17 @@ private[pg] object PgSql:
         )
       }
 
-    private def keyOf(t: PgTable, cond: Option[Expression], stmt: String): PgExpr =
+    private def keyOf(t: PgTable, cond: Option[Expression], stmt: String): Seq[PgExpr] =
       where(t, cond) match
-        case PgWhere.Key(e) =>
-          e
+        case PgWhere.Key(es) =>
+          es
         case _ =>
-          throw unsupported(s"${stmt} without WHERE ${t.primaryKey} = value")
+          throw unsupported(s"${stmt} without WHERE ${keyCondition(t)}")
+
+    private def keyCondition(t: PgTable): String = t
+      .primaryKey
+      .map(c => s"${c} = value")
+      .mkString(" AND ")
 
     private def unwrap(e: Expression): Expression =
       e match
@@ -442,33 +452,45 @@ private[pg] object PgSql:
           other
 
     private def where(t: PgTable, cond: Option[Expression]): PgWhere =
-      cond.map(unwrap) match
+      def conjuncts(e: Expression): List[Expression] =
+        unwrap(e) match
+          case And(l, r, _) =>
+            conjuncts(l) ++ conjuncts(r)
+          case other =>
+            List(other)
+      // (column, value) of `column = value` or `value = column`
+      def equality(e: Expression): Option[(Int, PgExpr)] =
+        def side(c: Expression, v: Expression): Option[(Int, PgExpr)] =
+          unwrap(c) match
+            case id: Identifier if !id.isInstanceOf[Wildcard] =>
+              Some(column(t, id.unquotedValue) -> expr(v, None))
+            case _ =>
+              None
+        e match
+          case Eq(l, r, _) =>
+            side(l, r).orElse(side(r, l))
+          case _ =>
+            None
+      def notServed = unsupported(
+        s"WHERE other than equalities on the primary key (${t.primaryKey.mkString(", ")}) " +
+          "or on one indexed column"
+      )
+      cond match
         case None =>
           PgWhere.All
-        case Some(Eq(l, r, _)) =>
-          def lookup(c: Expression, v: Expression): Option[PgWhere] =
-            unwrap(c) match
-              case id: Identifier if !id.isInstanceOf[Wildcard] =>
-                val i = column(t, id.unquotedValue)
-                val e = expr(v, None)
-                if i == t.keyIndex then
-                  Some(PgWhere.Key(e))
-                else if t.indexOf.contains(i) then
-                  Some(PgWhere.Index(i, e))
-                else
-                  None
-              case _ =>
-                None
-          lookup(l, r)
-            .orElse(lookup(r, l))
-            .getOrElse(
-              throw unsupported(
-                s"WHERE on a column other than the primary key (${t
-                    .primaryKey}) or an indexed column"
-              )
-            )
-        case Some(_) =>
-          throw unsupported("This WHERE condition")
+        case Some(c) =>
+          val eqs = conjuncts(c).map(e => equality(e).getOrElse(throw notServed))
+          eqs match
+            case List((i, e)) if !t.isKeyColumn(i) && t.indexOf.contains(i) =>
+              PgWhere.Index(i, e)
+            case _ =>
+              val byColumn = eqs.toMap
+              if byColumn.size == eqs.size && byColumn.keySet == t.keyIndexes.toSet then
+                PgWhere.Key(t.keyIndexes.map(byColumn))
+              else
+                throw notServed
+
+    end where
 
     private def select(body: Relation): PgStatement =
       val (rel, limit) =
