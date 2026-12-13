@@ -504,7 +504,18 @@ class RuntimeBinder(planner: Planner):
           values(v, a.columnNames)
         case other =>
           bind(other)
-    val names  = a.columnNames.map(_.map(_.name.name))
+    val names = a.columnNames.map(_.map(_.name.name))
+    val width = child.output.size
+    // DuckDB ignores the extra names of a CTE, but not of a table alias
+    val isCte = planner.cteDef(a.alias.leafName).exists(_ eq a)
+    names.foreach { n =>
+      if n.size > width && !isCte then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Table ${a.alias.leafName} has ${width} columns, but ${n.size} column names are given"
+          )
+    }
     val fields = child
       .output
       .zipWithIndex
@@ -518,6 +529,8 @@ class RuntimeBinder(planner: Planner):
         RuntimePlan.CTERef(cte, fields.map(newColumn))
       case _ =>
         renamed(child, fields.map(newColumn))
+
+  end aliased
 
   private def filter(f: Filter): RuntimePlan =
     planner.sharedScanOf(f) match

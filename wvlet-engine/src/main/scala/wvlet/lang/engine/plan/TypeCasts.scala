@@ -114,6 +114,13 @@ private[engine] object TypeCasts:
       otherEngineHint: String => String,
       literal: Boolean = false
   ): Unit =
+    val name                                 = t.typeName.name.toLowerCase
+    def invalidParams(what: String): Nothing =
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Type ${name.toUpperCase} ${what}")
+    if name == "map" && t.typeParams.size != 2 then
+      invalidParams("requires a key and a value type: MAP(K, V)")
+    if Set("varchar", "char", "character", "string").contains(name) && t.typeParams.size > 1 then
+      invalidParams("takes at most one parameter, its length")
     t match
       case ts: DataType.TimestampType if ts.field == TimestampField.TIME =>
         notSupported("TIME", otherEngineHint)
@@ -136,6 +143,8 @@ private[engine] object TypeCasts:
             case p: DataType =>
               checkSupported(p, otherEngineHint)
           }
+
+  end checkSupported
 
   private def isTypeName(name: String): Boolean =
     (DataType.isKnownTypeName(name) && !trinoTypeNames.contains(name)) ||

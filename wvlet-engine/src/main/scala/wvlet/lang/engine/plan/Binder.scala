@@ -538,6 +538,10 @@ object Binder:
           true
         case _ =>
           false
+    if f.args.exists(a => isStar(a) && a.isDistinct) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${functionName(f)}(DISTINCT *) is not supported; list the columns")
     if f.args.exists(isStar) && (f.args.size > 1 || functionName(f) != "count") then
       throw StatusCode
         .INVALID_ARGUMENT
