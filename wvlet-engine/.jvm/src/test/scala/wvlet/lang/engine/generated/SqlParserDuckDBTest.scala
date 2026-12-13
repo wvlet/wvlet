@@ -248,4 +248,20 @@ class SqlParserDuckDBTest extends UniTest:
     )
   }
 
+  test("should read escape strings E'...' as DuckDB does") {
+    sameAsDuckDB("""select e'a\nb' = concat(chr(97), chr(10), chr(98)) as x""")
+    sameAsDuckDB("""select E'a\'b''c' as x""")
+    sameAsDuckDB("""select e'\\' as x, length(e'\\\\') as n""")
+    sameAsDuckDB("""select e'\x41\101\1012' as x, e'\x' as y, e'\q' as z""")
+    sameAsDuckDB("""select e'\t\r\b\f' = concat(chr(9), chr(13), chr(8), chr(12)) as x""")
+    sameAsDuckDB("""select e'\303\251\xc3\xa9é😀' as x""")
+    sameAsDuckDB("""select length(e'a\033') as n""")
+    sameAsDuckDB("""select e'\x４１' as x""")
+    sameAsDuckDB("""select 'a\nb' as x, e as y from (values (1)) as t(e)""")
+    rejected("""select e'\000' as x""", "Null character")
+    rejected("""select e'\400' as x""", "Null character")
+    rejected("""select e'\xFF' as x""", "Invalid UTF-8")
+    rejected("""select e'abc""", "unterminated string literal")
+  }
+
 end SqlParserDuckDBTest

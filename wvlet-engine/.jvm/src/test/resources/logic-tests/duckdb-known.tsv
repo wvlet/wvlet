@@ -1896,26 +1896,7 @@ strftime and strptime specifiers	function/timestamp/test_try_strptime.test	352	r
 string escapes E'...' are not read	function/list/list_value_arrays.test	10	rows differ	6f19baf784a9	1
 string escapes E'...' are not read	function/list/list_value_arrays.test	54	rows differ	f757ec24d39f	1
 string escapes E'...' are not read	function/list/list_value_arrays.test	59	rows differ	2a16ea765eec	1
-string escapes E'...' are not read	function/string/regex_replace.test	149	rows differ	261c2e0a0c4c	1
-string escapes E'...' are not read	function/string/regex_replace.test	186	rows differ	513e2d7a7b67	1
-string escapes E'...' are not read	function/string/regex_replace.test	224	the engine accepts what must fail	d2efc7d8796a	1
-string escapes E'...' are not read	function/string/regex_replace.test	230	the engine accepts what must fail	004f50fb4aab	1
-string escapes E'...' are not read	function/string/regex_search.test	31	rows differ	f21ca50720ef	1
 string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	9c8d847507d4	1
-string escapes E'...' are not read	peg_parser/escape_string.test	20	rows differ	623f4df8b305	1
-string escapes E'...' are not read	peg_parser/escape_string.test	25	rows differ	1e0597a3fc50	1
-string escapes E'...' are not read	peg_parser/escape_string.test	30	rows differ	75b2ffc2b6e7	1
-string escapes E'...' are not read	peg_parser/escape_string.test	35	rows differ	d53182328997	1
-string escapes E'...' are not read	peg_parser/escape_string.test	40	the engine accepts what must fail	f9338762d6d4	1
-string escapes E'...' are not read	peg_parser/escape_string.test	45	rows differ	2e4b2da3ca48	1
-string escapes E'...' are not read	peg_parser/escape_string.test	50	rows differ	5e502b730ae1	1
-string escapes E'...' are not read	peg_parser/escape_string.test	55	rows differ	2c833fe50ed0	1
-string escapes E'...' are not read	peg_parser/escape_string.test	60	rows differ	a57492fdd625	1
-string escapes E'...' are not read	peg_parser/escape_string.test	65	rows differ	829eaf0e6e8b	1
-string escapes E'...' are not read	peg_parser/escape_string.test	70	rows differ	15a53b5e3eaf	1
-string escapes E'...' are not read	peg_parser/escape_string.test	75	rows differ	6274d3521553	1
-string escapes E'...' are not read	peg_parser/escape_string.test	80	the engine accepts what must fail	250480e3845c	1
-string escapes E'...' are not read	peg_parser/escape_string.test	85	the engine accepts what must fail	ffe5a55b28ed	1
 structs and maps: printing, order and access	cast/struct_from_string_duplicate_keys.test	27	rows differ	8513a88e2132	1
 structs and maps: printing, order and access	function/struct/struct_extract_null_struct.test	26	the engine accepts what must fail	92f12340087c	1
 structs and maps: printing, order and access	projection/select_struct_star.test	15	rows differ	b56084513fb3	1

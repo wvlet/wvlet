@@ -8,6 +8,8 @@ import wvlet.lang.compiler.SourceFile
 import wvlet.lang.compiler.parser.Tokens.*
 
 import scala.annotation.switch
+import java.nio.charset.StandardCharsets
+import wvlet.lang.api.StatusCode
 
 class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig())
     extends ScannerBase[SqlToken](sourceFile, config):
@@ -63,6 +65,9 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
     (ch: @switch) match
       case ' ' | '\t' | CR | LF | FF =>
         getWhiteSpaces()
+      case 'E' | 'e' if lookAheadChar() == '\'' =>
+        nextChar()
+        getEscapeString()
       case 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H' | 'I' | 'J' | 'K' | 'L' | 'M' | 'N' | 'O' |
           'P' | 'Q' | 'R' | 'S' | 'T' | 'U' | 'V' | 'W' | 'X' | 'Y' | 'Z' | '_' | 'a' | 'b' | 'c' |
           'd' | 'e' | 'f' | 'g' | 'h' | 'i' | 'j' | 'k' | 'l' | 'm' | 'n' | 'o' | 'p' | 'q' | 'r' |
@@ -97,5 +102,102 @@ class SqlScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig()
     end match
 
   end fetchToken
+
+  /**
+    * An escape string `E'...'` as DuckDB and PostgreSQL read it: backslash escapes `\n`, `\t`,
+    * `\b`, `\f`, `\r`, octal (`\101`) and hex (`\x41`) bytes, and any other escaped character as
+    * itself. The bytes must be UTF-8 without a NUL
+    */
+  private def getEscapeString(): Unit =
+    val bytes              = scala.collection.mutable.ArrayBuffer.empty[Byte]
+    val chars              = StringBuilder()
+    def flushChars(): Unit =
+      bytes ++= chars.toString.getBytes(StandardCharsets.UTF_8)
+      chars.clear()
+    def addByte(b: Int): Unit =
+      flushChars()
+      bytes += b.toByte
+    def addChar(c: Char): Unit                                      = chars += c
+    def digits(isDigit: Char => Boolean, max: Int, radix: Int): Int =
+      var n     = 0
+      var value = 0
+      while n < max && isDigit(ch) do
+        value = value * radix + Character.digit(ch, radix)
+        nextChar()
+        n += 1
+      if n == 0 then
+        -1
+      else
+        value
+    def fail(msg: String): Nothing =
+      throw StatusCode.SYNTAX_ERROR.newException(msg, sourceFile.sourceLocationAt(offset))
+
+    consume('\'')
+    var done = false
+    while !done do
+      ch match
+        case '\'' =>
+          nextChar()
+          if ch == '\'' then
+            addChar('\'')
+            nextChar()
+          else
+            done = true
+        case '\\' =>
+          nextChar()
+          ch match
+            case SU if isAtEnd =>
+              fail("unterminated string literal")
+            case 'b' =>
+              addByte(8)
+              nextChar()
+            case 'f' =>
+              addByte(12)
+              nextChar()
+            case 'n' =>
+              addByte(10)
+              nextChar()
+            case 'r' =>
+              addByte(13)
+              nextChar()
+            case 't' =>
+              addByte(9)
+              nextChar()
+            case 'x' =>
+              nextChar()
+              val v = digits(
+                c =>
+                  (c >= '0' && c <= '9') ||
+                    (c >= 'a' && c <= 'f') ||
+                    (c >= 'A' && c <= 'F'),
+                2,
+                16
+              )
+              if v < 0 then
+                addChar('x')
+              else
+                addByte(v)
+            case c if c >= '0' && c <= '7' =>
+              addByte(digits(c => c >= '0' && c <= '7', 3, 8))
+            case c =>
+              addChar(c)
+              nextChar()
+          end match
+        case SU if isAtEnd =>
+          fail("unterminated string literal")
+        case c =>
+          addChar(c)
+          nextChar()
+    end while
+    flushChars()
+    if bytes.contains(0.toByte) then
+      fail("Null character not permitted in escape string literal")
+    val text = String(bytes.toArray, StandardCharsets.UTF_8)
+    if !java.util.Arrays.equals(text.getBytes(StandardCharsets.UTF_8), bytes.toArray) then
+      fail("Invalid UTF-8 in escape string literal")
+    current.token = SqlToken.SINGLE_QUOTE_STRING
+    current.str = text
+
+  end getEscapeString
 
 end SqlScanner
