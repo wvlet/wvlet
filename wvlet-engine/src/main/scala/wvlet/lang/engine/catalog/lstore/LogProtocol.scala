@@ -58,8 +58,16 @@ object LogFeature:
     */
   val LogTruncation: LogFeature = LogFeature("log_truncation", reader = true)
 
+  /**
+    * The commit rule of tables mirrored from an OLTP source ([[OltpMirror]]): only commits that
+    * record the source's version in `reads` write them, and a mirror's version never moves back
+    */
+  val OltpMirror: LogFeature = LogFeature("oltp_mirror", reader = false)
+
   def isValidName(name: String): Boolean =
     name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
+
+end LogFeature
 
 /**
   * The protocol of a database, in `catalog.json` (`design/lstore-format.md`). `revision` counts the
@@ -192,12 +200,14 @@ object LogProtocol:
       LogFeature.ColumnIds,
       LogFeature.FieldIdBase,
       LogFeature.RewriteFiles,
-      LogFeature.LogTruncation
+      LogFeature.LogTruncation,
+      LogFeature.OltpMirror
     ),
     requiredBy =
       tx =>
         tx.operations.flatMap(CatalogCodec.featureOf).toSet ++ CatalogCodec.requiredFeatures(tx) ++
-          Set(LogFeature.FieldIdBase).filter(_ => tx.operations.exists(CatalogCodec.addsFiles))
+          Set(LogFeature.FieldIdBase).filter(_ => tx.operations.exists(CatalogCodec.addsFiles)) ++
+          Set(LogFeature.OltpMirror).filter(_ => OltpMirror.recordsSource(tx))
   )
 
   /**

@@ -14,12 +14,18 @@ and log entries are natural numbers.
   sequential, after a transaction that writes keys 0 and 1.
 - `index`: transactions of row operations (`Index.rowTxn`) with, at every version, the rows
   `[pk, c, payload]` and the index entries `[c, pk]` (`index_consistent`).
+- `mirror`: a log of write sets, each committed as one transaction, and the batches and re-seeds
+  a subscriber attempts (`Mirror.step`): whether each lands, and the mirror's cursor and sorted
+  rows `[k, v]` after it (`mirror_at_cursor`). The cases are hand-written (a retry, a stale
+  subscriber, a cut at the cursor, updates and deletes in one batch, re-seeds) and every two-batch
+  sequence over a five-version log.
 - `epochs`: runs of the epoch model over 3 nodes with majority quorums (`Epoch.step`): whether
   each step applies, the log each recovery starts from, and each node's promise, epoch, and log
   and each writer's log at the end.
 -/
 import WvletFormal.Oltp.Commit
 import WvletFormal.Oltp.Replica
+import WvletFormal.Oltp.Mirror
 import WvletFormal.Oltp.Index
 import WvletFormal.Oltp.Epoch
 
@@ -202,6 +208,63 @@ def indexGenerated : List (String × List TRowTx) :=
       let isoName := match iso with | .si => "si" | .ssi => "ssi"
       (s!"{isoName}: {a.1} at 1, then {b.1} at {rv2}", [rowSetup, ⟨iso, 1, a.2⟩, ⟨iso, rv2, b.2⟩])
 
+/-! ### Mirror -/
+
+open Wvlet.Oltp.Mirror in
+def jattempt : Attempt Nat Nat → String
+  | .batch f t => jobj [("batch", jnats [f, t])]
+  | .reseed t _ => jobj [("reseed", toString t)]
+
+/-- A re-seed at t carries the snapshot at t. -/
+def jrows (rows : List (Nat × Nat)) : String :=
+  jarr ((rows.mergeSort (fun a b => a.1 ≤ b.1)).map fun r => jnats [r.1, r.2])
+
+open Wvlet.Oltp.Mirror in
+def mirrorJson (name : String) (log : List (Writes Nat Nat))
+    (attempts : List (Bool × Nat × Nat)) : String :=
+  let keys := sortNats (log.flatMap fun ws => ws.map (·.1))
+  let snapshot := fun t => keys.filterMap fun k => (stateAt log t k).map (k, ·)
+  let acts : List (Attempt Nat Nat) := attempts.map fun (b, f, t) =>
+    if b then .batch f t else .reseed t (snapshot t)
+  let (results, _) := acts.foldl (fun (acc : List String × Mirror Nat Nat) a =>
+    let (applied, m) := match step log acc.2 a with
+      | some m' => (true, m')
+      | none => (false, acc.2)
+    (acc.1 ++ [jobj [("applied", toString applied), ("cursor", toString m.cursor),
+      ("rows", jrows m.rows)]], m)) ([], Mirror.init)
+  jobj [("name", jstr name),
+    ("log", jarr (log.map fun ws => jarr (ws.map fun w => jarr [toString w.1, jopt w.2]))),
+    ("attempts", jarr (acts.map jattempt)), ("results", jarr results)]
+
+/-- Versions 1..5 over keys 1..4: inserts, updates, and deletes. -/
+def mirrorLog : List (Writes Nat Nat) :=
+  [[(1, some 10), (2, some 20)], [(1, some 11), (3, some 30)], [(2, none), (4, some 40)],
+    [(3, some 31), (3, none), (1, some 12)], [(2, some 21), (4, none)]]
+
+def mirrorScenarios : List (String × List (Writes Nat Nat) × List (Bool × Nat × Nat)) :=
+  [("batches in order", mirrorLog, [(true, 0, 2), (true, 2, 4), (true, 4, 5)]),
+    ("one batch of every version", mirrorLog, [(true, 0, 5)]),
+    ("a retry of a landed batch is rejected", mirrorLog,
+      [(true, 0, 2), (true, 0, 2), (true, 2, 3), (true, 2, 3)]),
+    ("a stale subscriber can't move the mirror back", mirrorLog,
+      [(true, 0, 3), (true, 0, 2), (true, 0, 3), (true, 0, 4)]),
+    ("a batch from an older cursor still lands at its cut", mirrorLog,
+      [(true, 0, 2), (true, 0, 4), (true, 1, 5)]),
+    ("a cut at the cursor is rejected", mirrorLog, [(true, 0, 3), (true, 3, 3)]),
+    ("a re-seed, then batches", mirrorLog,
+      [(false, 0, 2), (true, 2, 4), (false, 0, 3), (false, 0, 5)]),
+    ("a key written and deleted in one batch", [[(1, some 1)], [(2, some 2), (2, none)],
+      [(1, none), (1, some 3)], [(1, none)]], [(true, 0, 1), (true, 1, 3), (true, 3, 4)]),
+    ("transactions that write nothing", [[], [(1, some 1)], []],
+      [(true, 0, 1), (true, 1, 3)])]
+
+def mirrorGenerated : List (String × List (Writes Nat Nat) × List (Bool × Nat × Nat)) :=
+  (List.range 5).flatMap fun i =>
+    let t1 := i + 1
+    (List.range (t1 + 1)).flatMap fun f2 => (List.range 5).map fun j =>
+      let t2 := j + 1
+      (s!"batch 0..{t1}, then {f2}..{t2}", mirrorLog, [(true, 0, t1), (true, f2, t2)])
+
 /-! ### Epochs -/
 
 open Wvlet.Oltp.Epoch in
@@ -268,11 +331,13 @@ def fixture : String :=
   let commits := (commitScenarios ++ commitGenerated).map fun (n, w, ts) => commitJson n w ts
   let index := (indexScenarios ++ indexGenerated).map fun (n, ts) => indexJson n ts
   let epochs := epochScenarios.map fun (n, acts) => epochJson n acts
+  let mirror := (mirrorScenarios ++ mirrorGenerated).map fun (n, log, as) => mirrorJson n log as
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe oltp-traces (do not edit by hand)\",\n" ++
   "  \"commits\": [\n" ++ ",\n".intercalate (commits.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"index\": [\n" ++ ",\n".intercalate (index.map ("    " ++ ·)) ++ "\n  ],\n" ++
-  "  \"epochs\": [\n" ++ ",\n".intercalate (epochs.map ("    " ++ ·)) ++ "\n  ]\n" ++
+  "  \"epochs\": [\n" ++ ",\n".intercalate (epochs.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.Oltp.Traces

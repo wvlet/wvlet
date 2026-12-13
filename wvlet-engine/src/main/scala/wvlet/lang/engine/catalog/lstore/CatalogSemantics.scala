@@ -261,11 +261,24 @@ object CatalogSemantics:
     .nextOption()
 
   /** Why a condition of `tx` fails on `store`, the state just before the transaction */
-  def checkConditions(store: CatalogReader, tx: LogTransaction): Option[String] =
+  def checkConditions(
+      store: CatalogReader,
+      tx: LogTransaction,
+      mirrors: Boolean = true
+  ): Option[String] =
     if store.committed(tx.txId) then
       Some(s"transaction ${tx.txId} is already committed")
     else
-      tx.conditions.map(CatalogCodec.decode).iterator.flatMap(check(store, _)).nextOption()
+      tx.conditions
+        .map(CatalogCodec.decode)
+        .iterator
+        .flatMap(check(store, _))
+        .nextOption()
+        .orElse(
+          Option
+            .when(mirrors || OltpMirror.recordsSource(tx))(tx)
+            .flatMap(OltpMirror.check(store, _))
+        )
 
   private def check(store: CatalogReader, c: CatalogCondition): Option[String] =
     c match
@@ -856,7 +869,10 @@ private[lstore] object CatalogApplier:
   */
 private[lstore] class CatalogRules(
     relations: CatalogRelations,
-    writable: LogTransaction => Option[String] = _ => None
+    writable: LogTransaction => Option[String] = _ => None,
+    // Whether the database lists `oltp_mirror`, so it may have mirrored tables; read after
+    // `writable`, which refreshes the protocol when a commit under a newer one landed
+    mirrors: () => Boolean = () => true
 ) extends CommitRules:
   private var cachedBase = -1L
   private var cachedTxs  = Vector.empty[LogTransaction]
@@ -870,7 +886,7 @@ private[lstore] class CatalogRules(
     // A failure to re-apply an accepted transaction is a broken invariant: it stops the committer
     val overlay = overlayFor(baseSeq, earlier)
     try
-      writable(tx).orElse(CatalogSemantics.checkConditions(overlay, tx)) match
+      writable(tx).orElse(CatalogSemantics.checkConditions(overlay, tx, mirrors())) match
         case Some(reason) =>
           Some(reason)
         case None =>

@@ -49,7 +49,8 @@ object LogGoldenDatabases:
     "iceberg-export-1",
     "iceberg-export-2",
     "format-1-retired-files-truncated",
-    "format-1-retention-hint-truncated"
+    "format-1-retention-hint-truncated",
+    "oltp-mirror-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -320,6 +321,23 @@ object LogGoldenDatabases:
     w.dropIcebergExport("only_dev")
     w.exportIceberg("only_dev")
     w.useBranch(LogBranches.Main)
+
+    // A table mirrored from OLTP source `golden` (writer feature `oltp_mirror`): each batch is one
+    // commit that records the source's version in `reads` and sets it on the table
+    val items = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
+    def mirrorBatch(version: Long, rows: Seq[Seq[Any]]): Unit =
+      w.beginTransaction()
+      w.replace(
+        "oltp_items",
+        items,
+        batch(items, rows),
+        Map(OltpMirror.sourceProperty -> "golden", OltpMirror.versionProperty -> version.toString)
+      )
+      w.recordReads(Map(OltpMirror.readsKey("golden") -> version))
+      w.endTransaction(publish = true)
+      w.refresh()
+    mirrorBatch(3, Seq(Seq(1L, 10L), Seq(2L, 20L)))
+    mirrorBatch(5, Seq(Seq(1L, 11L), Seq(3L, 30L)))
 
   end write
 

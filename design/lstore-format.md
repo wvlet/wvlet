@@ -26,6 +26,7 @@ The normative spec of an L-Store database on disk: every file, its encoding, wha
 | `iceberg-export-2` | `iceberg-export-1`'s writes by a build that changes an index through revision claims, then the branch's export dropped and exported again |
 | `format-1-retired-files-truncated` | `iceberg-export-1`'s writes and expiry, by a build that records `retired_files` in the retention record and in full roots' state |
 | `format-1-retention-hint-truncated` | the same writes and expiry by a build that puts retention record 1 at creation and keeps `retention-latest`: readers find the latest record without listing `retention/` |
+| `oltp-mirror-1` | the same writes, then a table mirrored from an OLTP source, created and changed by two commits that record `oltp:<id>` in `reads`: writer feature `oltp_mirror` |
 
 ## Layout
 
@@ -83,6 +84,7 @@ On an object store (`ObjectLogStorage`: S3, GCS, Azure, or an S3-compatible serv
 | `rewrite_files` | reader | operation tag 13, `RewriteFiles`; the first commit with one adds the feature |
 | `log_truncation` | reader | operation tag 14, `SetHorizon`; the log may start at a seq above 1 (see Log truncation); the first commit with one adds the feature |
 | `field_id_base` | reader | data files whose footer key `wvlet.lstore.field_id_base` is `1` number their fields from 1 (see Data files); every transaction that adds files adds the feature, since builds before it read a field id as the column id |
+| `oltp_mirror` | writer | the commit rule of tables mirrored from an OLTP source (see Mirrored tables); the first commit whose `reads` has an `oltp:` key adds the feature |
 | `column_ids` | reader | a table's live files may hold the columns of older schema versions, which readers map by column id (see Data files); a transaction with a `SetSchema` of a table and no `RetireAll` of it after it adds the feature |
 
 ## Batches (`log/<seq>`)
@@ -141,6 +143,16 @@ A table id is `[seq, tx, ord]`: the version, transaction index in the batch, and
 - Commits are serial: version `seq` is the one batch put at `log/<seq>`, and each transaction is validated against the state at `seq - 1` plus the transactions before it in the batch. A read at a version sees exactly the batches up to it (snapshot isolation).
 - Writers declare what they read through conditions, so write skew between tables is possible: two transactions that each read one table and write another both commit.
 - What conflicts: appends (`AddFiles`) never conflict unless the table or schema version is gone. `save to` (`RetireAll` + `AddFiles` under `NoFileChangeSince`) conflicts with any file change after its base. A copy-on-write delete or keyed append (`RetireFiles` + `AddFiles` under `NoMatchingFileSince`) conflicts with a later file that may hold a matching row, or a retire of a file it read. A data compaction (`AddFiles` + `RewriteFiles`, no condition) never conflicts with appends, and with a delete only when both retire the same file: the files it adds hold rows of files live at the delete's base, which the delete read (`WvletFormal/LogCatalog/Rewrite.lean`). `SetSchema` conflicts with any other schema change. Name changes conflict on names. A conflict is `COMMIT_CONFLICT`; the writer may re-run on the new version.
+
+## Mirrored tables
+
+An OLTP store (`wvlet-oltp`) publishes tables into L-Store through a subscriber, which applies whole OLTP transactions up to a cut version V in one commit ([plans/2026-12-13-oltp-m3-lstore-mirror.md](../plans/2026-12-13-oltp-m3-lstore-mirror.md)). Under writer feature `oltp_mirror`:
+
+- A mirrored table has the property `wvlet.oltp.source`, the source's id, and `wvlet.oltp.version`, the OLTP version its rows hold (a decimal integer). Every commit of a source sets the version of all its tables, so they share one version.
+- A commit that writes the tables of source `<id>` records `"oltp:<id>": V` in its `reads`.
+- Commit validation rejects a transaction when a table it changes has, as of the version before it (for a dropped table, its last row before the drop), `wvlet.oltp.source` = `<id>` and the transaction records no `oltp:<id>`, records a V at or below the table's `wvlet.oltp.version`, or doesn't set the table's `wvlet.oltp.version` to V. So a retry of a commit that landed, or a commit built from an older version of the mirror, is rejected, and nobody else writes a mirror. The check reads only the tables the transaction changes, and builds skip it while the database doesn't list `oltp_mirror` and the transaction records no `oltp:` key.
+- Changing means `RenameTable`, `SetSchema`, `AddFiles`, `AttachPartitionSet`, `RetireFiles`, `RetireAll`, `SetProperties`, or `RestoreTable` of the table. A `DropTable`, a `RewriteFiles`, and the adds a `RewriteFiles` names (a data compaction, which keeps the rows) are allowed from any writer. Operations on a table created in the same transaction aren't checked.
+- Readers treat mirrored tables as any other table. `WvletFormal/Oltp/Mirror.lean` proves that under this rule the rows of a mirror at its version equal the OLTP snapshot at that version.
 
 ## Types
 

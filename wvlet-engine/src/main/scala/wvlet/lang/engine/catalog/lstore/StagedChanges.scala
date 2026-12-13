@@ -44,6 +44,7 @@ class StagedChanges private (
   private var overlayState       = Overlay(catalog.at(base))
   private var ops                = Vector.empty[CatalogOp]
   private var conditions         = Vector.empty[CatalogCondition]
+  private var recorded           = Map.empty[String, Long]
   private var closed             = false
   private def provisionalSeq     = base + 1
   private def stagingPath        = StagedChanges.stagingPath(txId)
@@ -214,7 +215,16 @@ class StagedChanges private (
   def toTransaction: LogTransaction = transactionOf(ops, conditions)
 
   private def transactionOf(o: Seq[CatalogOp], c: Seq[CatalogCondition]): LogTransaction = catalog
-    .transaction(o, c, author, txId)
+    .transaction(o, c, author, txId, recorded)
+
+  /** The `reads` entries the transaction records, such as an OLTP source's version */
+  def reads: Map[String, Long] = recorded
+
+  /** Records `entries` in the transaction's `reads`, replacing earlier values of their keys */
+  def recordReads(entries: Map[String, Long]): Unit =
+    checkOpen()
+    recorded = recorded ++ entries
+    persist(ops, conditions)
 
   /**
     * Commits the changeset at one version. A lost race is retried by the committer; a real conflict
@@ -333,6 +343,7 @@ object StagedChanges:
         )
     val tx = batch.transactions.head
     val s  = StagedChanges(catalog, txId, batch.batchId, batch.timeMillis, tx.author)
+    s.recorded = tx.reads
     s.restore(tx.operations.map(CatalogCodec.decode), tx.conditions.map(CatalogCodec.decode))
     s
 
