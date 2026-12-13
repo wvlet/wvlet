@@ -29,7 +29,6 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicReference
 import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
@@ -78,7 +77,9 @@ private[udf] final class ScriptProcess private (
 
   /** The output lines for `input`, one per input line */
   def call(input: IndexedSeq[String]): IndexedSeq[String] =
-    val writeError = AtomicReference[Throwable]()
+    // Lines past the last batch's answers would be read as this batch's
+    if !lines.isEmpty then
+      throw failure("wrote more lines than the rows it read")
     // Written from another thread, so that a script answering while it reads can't fill both pipes
     daemon(s"wvlet-udf-${name}-in") {
       try
@@ -87,8 +88,8 @@ private[udf] final class ScriptProcess private (
         stdin.write(b.toString.getBytes(StandardCharsets.UTF_8))
         stdin.flush()
       catch
-        case NonFatal(e) =>
-          writeError.set(e)
+        // The script stopped reading: the read below reports how it ended
+        case NonFatal(_) =>
     }
     val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(policy.timeoutMillis)
     val out      = IndexedSeq.newBuilder[String]
@@ -191,7 +192,15 @@ private[udf] object ScriptProcess extends LogSupport:
           throw StatusCode
             .FILE_NOT_FOUND
             .newException(s"Script ${path} of function ${name} is not found")
-    val dirs = policy.allowedDirs.map(d => Paths.get(d))
+    val dirs = policy
+      .allowedDirs
+      .flatMap { d =>
+        try
+          Some(Paths.get(d).toAbsolutePath.toRealPath())
+        catch
+          case NonFatal(_) =>
+            None
+      }
     if !dirs.exists(d => real.startsWith(d) && real != d) then
       throw StatusCode
         .PERMISSION_DENIED
@@ -204,6 +213,8 @@ private[udf] object ScriptProcess extends LogSupport:
         .PERMISSION_DENIED
         .newException(s"Script ${real} of function ${name} is not an executable file (chmod +x)")
     Launch(name, real.toString, real)
+
+  end resolve
 
   // Processes not stopped yet, stopped at exit too, as a host may exit without ending a statement
   private val running = java.util.concurrent.ConcurrentHashMap.newKeySet[ScriptProcess]()

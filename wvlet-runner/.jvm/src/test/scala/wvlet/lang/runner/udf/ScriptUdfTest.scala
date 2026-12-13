@@ -185,6 +185,13 @@ class ScriptUdfTest extends UniTest:
     }
   }
 
+  test("should take an allowed folder relative to the current folder") {
+    val relative = Paths.get("").toAbsolutePath.relativize(udf).toString
+    withPolicy(UdfPolicy.default.withAllowedDirs(Seq(relative))) {
+      lines(run(s"${texts} select id, text_len(text) as n order by id"))(1) shouldBe "1\t3"
+    }
+  }
+
   test("should refuse a script whose real path is outside the allowed folders") {
     val e = failure(s"${texts} select via_link(text)")
     e.statusCode shouldBe StatusCode.PERMISSION_DENIED

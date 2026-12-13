@@ -23,8 +23,8 @@ import wvlet.lang.api.StatusCode
   *   the master switch for every user-defined function, host-registered ones included: on for the
   *   command line and the language bindings, off for a server
   * @param allowedDirs
-  *   folders, as absolute real paths, that script functions (`= native '<path>'`) must be in; none
-  *   allows no script
+  *   folders that script functions (`= native '<path>'`) must be in, after symlinks; relative ones
+  *   are relative to the current folder. None allows no script
   * @param env
   *   names of environment variables passed to scripts, which otherwise see only a fixed PATH and
   *   LANG
@@ -154,7 +154,7 @@ object UdfPolicy:
       at: SourceLocation = SourceLocation.NoSourceLocation
   ): Unit =
     checkEnabled(functionName)
-    if processPolicy.allowedDirs.isEmpty then
+    if !processPolicy.scriptsAllowed then
       throw StatusCode
         .PERMISSION_DENIED
         .newException(
