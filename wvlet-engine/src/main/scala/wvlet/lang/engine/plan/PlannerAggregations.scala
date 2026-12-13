@@ -614,13 +614,7 @@ trait PlannerAggregations:
     val numKeys        = aggCtx.keys.size
     // Whether the value of a subquery over the aggregation's input totals over its groups
     def totalsOverGroups(item: Attribute): Boolean =
-      val ctx = AggContext(
-        aggCtx.input,
-        aggCtx.keyNames,
-        aggCtx.keys,
-        aggCtx.groupingId,
-        aggCtx.strict
-      )
+      val ctx = aggCtx.fresh
       try
         val value = Binder(this, BindScope(ctx.outputSchema), Some(ctx)).bind(item)
         val refs  = mutable.BitSet.empty

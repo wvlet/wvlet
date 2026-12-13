@@ -109,6 +109,9 @@ class AggContext(
 
   def keyRef(i: Int): VExpr = ColRef(i, keys(i).ptype, keyNames(i))
 
+  /** A context with the same keys and rules and no calls yet */
+  def fresh: AggContext = AggContext(input, keyNames, keys, groupingId, strict)
+
   def outputSchema: Schema = Schema(
     keys.indices.map(i => Field(keyNames(i), keys(i).ptype)) ++
       calls.map(c => Field(c.sig, c.ptype))
