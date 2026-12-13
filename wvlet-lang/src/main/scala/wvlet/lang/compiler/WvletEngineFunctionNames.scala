@@ -288,6 +288,7 @@ object WvletEngineFunctionNames:
     "to_days",
     "to_decades",
     "to_hours",
+    "to_json",
     "to_microseconds",
     "to_millennia",
     "to_milliseconds",

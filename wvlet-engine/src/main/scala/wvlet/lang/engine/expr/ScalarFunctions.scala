@@ -1723,6 +1723,10 @@ object ScalarFunctions:
             wvlet.uni.json.JSON.format(other)
       }
     }
+    reg("to_json")(exactly(1)) { args =>
+      val t = args.head.ptype
+      fn("to_json", args, PType.Str)(a => JsonText.of(a(0), t))
+    }
     reg("json_extract", "json_extract_path")(exactly(2)) { args =>
       fn("json_extract", args.map(str), PType.Str) { a =>
         JsonPath
@@ -1826,7 +1830,7 @@ object JsonPath:
   def extract(json: String, path: String): Option[JSONValue] =
     val doc =
       try
-        JSON.parse(json)
+        JSON.parseAny(json)
       catch
         case _: Exception =>
           throw StatusCode.INVALID_ARGUMENT.newException(s"Malformed JSON: ${json}")
