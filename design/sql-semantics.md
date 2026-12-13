@@ -37,3 +37,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | Parquet UINT64 | 5 | `decimal(20,0)` |
 | `TIMESTAMP '...'` without an offset | 1 | TIMESTAMP, not TIMESTAMPTZ |
 | Flow `x.count` | 7 | Counts the non-NULL values of `x`, as `count(x)` |
+| An unqualified column that more than one input has | 1, 4, 7 | An error in SQL and in flow; in flow, join keys equated by ON or USING read as one column |
+| Columns of `NATURAL` and `USING` joins | 1 | The join columns come first, once, as the standard and Trino order them |
+| `sum(bigint)` past 64 bits | 4 | An overflow error; DuckDB returns a 128-bit value |
+| `ulid_string()` | 7 | A new value per row and per lambda element |
