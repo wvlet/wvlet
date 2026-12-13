@@ -1363,10 +1363,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                   .newException(s"Argument version of export_iceberg must be a version: ${v}", loc)
               )
           )
-        List(db, name, "ok", w.exportIceberg(w.keyOf(args("table")), version).toJSON)
+        List(db, name, "ok", w.exportIceberg(w.keyOfArg(args("table")), version).toJSON)
       case "drop_iceberg_export" =>
         val table   = tableArgs(c, Set.empty)("table")
-        val dropped = w.dropIcebergExport(w.keyOf(table))
+        val dropped = w.dropIcebergExport(w.keyOfArg(table))
         List(
           db,
           name,

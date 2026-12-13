@@ -142,6 +142,14 @@ class LogWarehouse(
       case None =>
         name
 
+  /** The table key of a call's table argument: `<table>`, or `<schema>.<table>` */
+  def keyOfArg(name: String): String =
+    name.split("\\.", 2) match
+      case Array(s, t) =>
+        keyOf(t, Some(s))
+      case _ =>
+        keyOf(name)
+
   private def keyOf(view: CatalogReader, row: TableRow): String = keyOf(
     row.name,
     row.schema.flatMap(view.schemaName)
@@ -1098,8 +1106,8 @@ class LogWarehouse(
 
   /**
     * Writes a read-only Iceberg view of table `key` at `version` (the latest when None, and then
-    * refreshed after writes with the `log_iceberg_export_refresh` toggle) under `iceberg/<table>/`
-    * (`call export_iceberg()`)
+    * refreshed after writes with the `log_iceberg_export_refresh` toggle) under `iceberg/<table>/`,
+    * or `iceberg/<schema>.<table>/` outside `main` (`call export_iceberg()`)
     */
   def exportIceberg(key: String, version: Option[Long] = None): IcebergExportResult =
     if inTransaction then
@@ -1108,19 +1116,20 @@ class LogWarehouse(
         .newException(
           "export_iceberg can't run inside a transaction block: call it after the block"
         )
-    val c      = catalog
-    val view   = c.at(version.getOrElse(c.head))
-    val (_, r) = require(view, key)
-    if r.schema.nonEmpty then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(s"export_iceberg supports only tables of schema ${defaultSchema}: ${key}")
-    IcebergExport.write(c, root, r.name, version.map(_ => view.seq))
+    val c       = catalog
+    val view    = c.at(version.getOrElse(c.head))
+    val (id, _) = require(view, key)
+    IcebergExport.write(c, root, id, version.map(_ => view.seq))
 
-  /** Removes the Iceberg export of table `key` on this branch; false when it has none */
+  /**
+    * Removes the Iceberg export in the folder of table `key`'s name on this branch; false when it
+    * has none
+    */
   def dropIcebergExport(key: String): Boolean =
-    val c = catalog
-    partsOf(key)._1.isEmpty && IcebergExport.drop(c.database, IcebergExport.scopeOf(c), nameOf(key))
+    val c      = catalog
+    val (s, n) = partsOf(key)
+    val folder = s.fold(n)(s => s"${s}.${n}")
+    IcebergExport.drop(c.database, IcebergExport.scopeOf(c), folder)
 
   /**
     * Re-exports table `key` at the latest version into each of its Iceberg exports on this branch
@@ -1135,12 +1144,11 @@ class LogWarehouse(
       val view = c.latest
       lookup(view, key)
         .toSeq
-        .filter(_._2.schema.isEmpty)
-        .flatMap { (id, r) =>
+        .flatMap { (id, _) =>
           IcebergExport
             .ofTable(c.database, IcebergExport.scopeOf(c), id.toString)
             .filter(e => e.follow && e.version < view.seq)
-            .map(e => IcebergExport.write(c, root, r.name, into = Some(e.name)))
+            .map(e => IcebergExport.write(c, root, id, into = Some(e.name)))
         }
 
   /**

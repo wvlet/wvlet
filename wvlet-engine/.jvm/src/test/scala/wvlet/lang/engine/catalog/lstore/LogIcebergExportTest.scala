@@ -144,9 +144,10 @@ class LogIcebergExportTest extends UniTest:
     w.refresh()
     w.exportIceberg("t")
     val ws = (0 until 4).map(_ => new LogWarehouse(root, LogWarehouse.open(root)))
+    val id = w.catalog.latest.tableId("t").get
     // Each export claims the next revision of exports/<table id>.json, so none is lost
     LogCatalog.parallelCalls(ws.size)(i =>
-      IcebergExport.write(ws(i).catalog, root, "t", into = Some(s"t${i}"))
+      IcebergExport.write(ws(i).catalog, root, id, into = Some(s"t${i}"))
     )
     val storage = w.catalog.database
     val table   = w.catalog.latest.tableId("t").get.toString
