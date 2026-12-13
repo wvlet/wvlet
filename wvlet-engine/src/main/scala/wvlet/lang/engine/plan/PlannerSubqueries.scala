@@ -478,7 +478,8 @@ trait PlannerSubqueries:
     * An outer row without a group gets the subquery's value over no rows: NULL for most aggregates,
     * but 0 for `count`. When that value is not NULL, it is projected for the rows whose (never NULL
     * when matched) joined key is NULL. A select item without an aggregate call (`42`, `coalesce(c,
-    * 0)`) has no row to evaluate on there, so its value is the left join's NULL
+    * 0)`) has no row to evaluate on there, so its value is the left join's NULL; a matched outer
+    * row whose group has several rows fails, as in SQL
     */
   private[plan] def decorrelateScalar[P](
       b: JoinPlanBuilder[P] & AggPlanBuilder[P],
@@ -519,16 +520,38 @@ trait PlannerSubqueries:
       .getOrElse {
         throw StatusCode.NOT_IMPLEMENTED.newException("A scalar subquery needs a select item")
       }
-    val value     = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx)).bind(item)
+    val value = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx)).bind(item)
+    // An item without an aggregate call reads the group's only row, and SQL fails for an outer
+    // row whose group has several: the groups' row counts are checked above the join. Not for
+    // `select distinct`, whose rows are the group's distinct values
+    val distinct =
+      stripWrappers(sub) match
+        case _: Distinct =>
+          true
+        case _ =>
+          false
+    val rowCount =
+      Option.unless(aggCtx.callsAggregate || distinct)(
+        aggCtx.addCall(
+          AggCall(
+            "count_star",
+            Nil,
+            distinct = false,
+            filter = None,
+            Aggregates.resultType("count_star", Nil)
+          )
+        )
+      )
     val calls     = aggCtx.calls.toIndexedSeq
     val agg       = b.aggregate(inner, innerKeys, calls, aggCtx.outputSchema)
     val valueName = hiddenName("sq")
     val proj      = b.project(
       agg,
-      innerKeys.indices.map(i => aggCtx.keyRef(i)).toIndexedSeq :+ value,
+      innerKeys.indices.map(i => aggCtx.keyRef(i)).toIndexedSeq ++ (value +: rowCount.toSeq),
       Schema(
-        keyNames.indices.map(i => Field(keyNames(i), innerKeys(i).ptype)).toIndexedSeq :+
-          Field(valueName, value.ptype)
+        keyNames.indices.map(i => Field(keyNames(i), innerKeys(i).ptype)).toIndexedSeq ++ (
+          Field(valueName, value.ptype) +: rowCount.map(n => Field(hiddenName("n"), n.ptype)).toSeq
+        )
       )
     )
     val outerKeys = pairs.map(p => ob.bind(p._2)).toIndexedSeq
@@ -551,13 +574,20 @@ trait PlannerSubqueries:
         )
       else
         None
-    empty match
-      case None =>
+    val valueIdx = outerSchema.size + innerKeys.size
+    (empty, rowCount) match
+      case (None, Some(_)) =>
+        val js      = b.op(joined).schema
+        val v       = ColRef(valueIdx, js(valueIdx).ptype, js(valueIdx).name)
+        val n       = ColRef(valueIdx + 1, js(valueIdx + 1).ptype, js(valueIdx + 1).name)
+        val checked = RowFns("single_row", Seq(n, v), v.ptype, nullSafe = true)("single_row")
+        val exprs   = (0 until valueIdx).map(i => ColRef(i, js(i).ptype, js(i).name)) :+ checked
+        (b.project(joined, exprs, Schema(js.fields.take(valueIdx + 1))), valueName)
+      case (None, None) =>
         (joined, valueName)
-      case Some(empty) =>
+      case (Some(empty), _) =>
         val js        = b.op(joined).schema
         val keyIdx    = outerSchema.size
-        val valueIdx  = keyIdx + innerKeys.size
         val unmatched = IsNullExpr(
           ColRef(keyIdx, js(keyIdx).ptype, js(keyIdx).name),
           negate = false
@@ -776,7 +806,7 @@ trait PlannerSubqueries:
     requireOneColumn(op.schema.size)
     val b = Operator.materialize(op)
     if b.size > 1 then
-      throw StatusCode.INVALID_ARGUMENT.newException("A scalar subquery returned more than one row")
+      throw RowFns.severalRows()
     val t = op.schema.fields.headOption.map(_.ptype).getOrElse(PType.Null)
     val v =
       if b.size == 0 || b.numColumns == 0 then
