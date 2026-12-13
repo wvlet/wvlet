@@ -714,7 +714,7 @@ class Planner(
               else
                 PType.Null
             )
-            .reduce(PType.common)
+            .reduce(PType.commonValue)
           Field(first(i).name, t)
         }
     )
@@ -875,7 +875,7 @@ class Planner(
         .getOrElse(s"col${i}")
     }
     val types = (0 until width).map { i =>
-      val t = rows.map(_(i).ptype).reduceOption(PType.common).getOrElse(PType.Null)
+      val t = rows.map(_(i).ptype).reduceOption(PType.commonValue).getOrElse(PType.Null)
       if t == PType.Null then
         PType.Int32
       else
@@ -1057,7 +1057,7 @@ class Planner(
         i
       }
     val others    = schema.fields.indices.filterNot(targets.contains)
-    val valueType = targets.map(schema(_).ptype).reduce(PType.common)
+    val valueType = targets.map(schema(_).ptype).reduce(PType.commonValue)
     val outSchema = Schema(
       others.map(schema(_)).map(_.noQualifier) ++
         IndexedSeq(

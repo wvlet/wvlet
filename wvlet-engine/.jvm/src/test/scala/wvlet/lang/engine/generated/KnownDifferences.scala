@@ -131,30 +131,6 @@ object KnownDifferences:
       engine = "error: A number is out of the range of its type"
     ),
     Entry(
-      "SUM of dates",
-      "2026-11-29-wvlet-correctness-sum-of-dates",
-      Sql,
-      """select sum(a) as x from (values (date '2024-02-29')) as t(a)""",
-      duckdb = "error: Binder Error: No function matches the given name and argumen",
-      engine = "double: (19782.0)"
-    ),
-    Entry(
-      "AVG of timestamps",
-      "2026-11-29-wvlet-correctness-avg-of-timestamps",
-      Sql,
-      """select avg(a) as x from (values (cast('2024-02-29 12:00:00' as timestamp))) as t(a)""",
-      duckdb = "timestamp: (2024-02-29 12:00:00)",
-      engine = "double: (1.709208E15)"
-    ),
-    Entry(
-      "decimal of two scales in CASE",
-      "2026-11-29-wvlet-correctness-decimal-common-type",
-      Sql,
-      """select case when a = 1 then b else c end as x from (values (1, cast('0.0000000001' as decimal(38,10)), cast('1.00' as decimal(38,2)))) as t(a, b, c)""",
-      duckdb = "decimal: (0)",
-      engine = "decimal: (0.0000000001)"
-    ),
-    Entry(
       "a column beside an aggregate without GROUP BY",
       "2026-11-29-wvlet-correctness-column-beside-aggregate",
       Sql,

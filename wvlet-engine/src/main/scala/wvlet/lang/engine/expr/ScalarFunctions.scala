@@ -181,7 +181,7 @@ object ScalarFunctions:
 
   private def commonType(args: Seq[VExpr]): PType = args
     .map(_.ptype)
-    .reduceOption(PType.common)
+    .reduceOption(PType.commonValue)
     .getOrElse(PType.Null)
 
   /** `begin + len`, saturating at Long.MaxValue for a region running past every string */
@@ -1209,7 +1209,8 @@ object ScalarFunctions:
       )
     }
     reg("mod")(exactly(2)) { args =>
-      val t = commonType(args)
+      // As `%`: the operands aren't cast, so the scale must not shrink as in commonValue
+      val t = args.map(_.ptype).reduce(PType.common)
       Arith(
         ArithOp.Mod,
         args(0),
@@ -1284,7 +1285,7 @@ object ScalarFunctions:
       }
     }
     reg("if", "iff")(exactly(3)) { args =>
-      val t = PType.common(args(1).ptype, args(2).ptype)
+      val t = PType.commonValue(args(1).ptype, args(2).ptype)
       CaseWhen(Seq(args(0) -> args(1)), Some(args(2)), t)
     }
     reg("typeof")(exactly(1)) { args =>
