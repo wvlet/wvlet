@@ -41,7 +41,8 @@
 | `wvlet catalog <command> s3://… --profile <aws-profile>` | Run an L-Store `catalog` command on an `s3://` database with an AWS profile, as `with profile:` does in a query |
 | `wvlet flow run <flow>` | Run a `flow` pipeline |
 | `wvlet deploy --server <url> [-m note] [--no-activate]` | Upload the project (`wvlet.json` with a `name`, plus `.wv`/`.sql` outside `spec/`, `target/`, hidden folders) to a wvlet server as the next revision and activate it; token from `WVLET_SERVER_TOKEN` (or `-p` with a wvlet-server profile); records `--commit` (default `GITHUB_SHA` / `git rev-parse HEAD`) and `--deployer` |
-| `wvlet project list`, `wvlet project revisions`, `wvlet project rollback <n>` | List deployed projects and revisions (`*` = active); make revision `n` active; `--project <name>` defaults to `wvlet.json`'s |
+| `wvlet project list`, `wvlet project revisions`, `wvlet project rollback <n>` | List deployed projects and revisions (`*` = active); make revision `n` active (the server's schedules switch to it); `--project <name>` defaults to `wvlet.json`'s |
+| `wvlet project run <flow>` | Start a run of a flow (name or `"F(x = 'a')"`) of the project's active revision on the server; prints the run id. The server also runs `schedule:` flows of active revisions; each run records project and revision |
 | `wvlet flow session list`, `wvlet flow session show <run_id>` | List recorded flow runs; show each stage's state, attempts, duration, and row count. A missing value was not recorded: it is unknown, not 0 |
 | `wvlet cluster worker --coordinator http://<host>:<port> [--slots n] [--advertise host] [--spool-dir d]` | JVM CLI: join a distributed engine cluster as a worker process; token in `WVLET_CLUSTER_TOKEN` or on stdin with `--token-from-stdin` (exits when stdin closes) |
 | `wvlet skill [file]`, `wvlet skill files` | Print this skill (or a reference) as shipped with the installed version |
