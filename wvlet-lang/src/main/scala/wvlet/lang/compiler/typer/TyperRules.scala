@@ -261,6 +261,11 @@ object TyperRules:
       // symbol rather than a value type) - defer
       case _ if isDeferredOperand(leftTpe) || isDeferredOperand(rightTpe) =>
         NoType
+      // A date or a timestamp takes an interval or days, never a string to concatenate
+      case (BinaryExprType.Add, l, StringType) if isInstant(l) =>
+        ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
+      case (BinaryExprType.Add, StringType, r) if isInstant(r) =>
+        ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
       case (_, l, r) =>
         temporalType(op, l, r).getOrElse(otherArithmeticType(op, l, r))
 
