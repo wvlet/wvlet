@@ -39,6 +39,7 @@ import java.nio.file.Path
 import java.time.ZonedDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import scala.util.control.NonFatal
 
 /**
@@ -66,7 +67,11 @@ class ProjectFlowRuns(
   /** The run store of project runs, for listing and controlling them */
   lazy val store: FlowRunStore = FlowRunStore.inFolder(runsFolder)
 
-  private case class Scheduled(compiled: Option[CompiledRevision], scheduler: FlowScheduler)
+  // A fire reads the revision without the map's lock, so a reload swaps it before the schedules
+  private case class Scheduled(
+      compiled: AtomicReference[Option[CompiledRevision]],
+      scheduler: FlowScheduler
+  )
 
   private val schedules = ConcurrentHashMap[String, Scheduled]()
 
@@ -224,11 +229,12 @@ class ProjectFlowRuns(
       (_, prev) =>
         Option(prev) match
           case Some(s) =>
+            s.compiled.set(compiled)
             s.scheduler.reload(flows)
-            s.copy(compiled = compiled)
+            s
           case None =>
             Scheduled(
-              compiled,
+              AtomicReference(compiled),
               FlowScheduler(flows, (flow, fireTime) => fire(project, flow.name.name, fireTime))
             )
     )
@@ -258,7 +264,7 @@ class ProjectFlowRuns(
     }
 
   private def fire(project: String, flowName: String, fireTime: ZonedDateTime): Unit =
-    Option(schedules.get(project)).flatMap(_.compiled) match
+    Option(schedules.get(project)).flatMap(_.compiled.get()) match
       case Some(c) =>
         authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
         launch(c, flowName, Nil, run = FlowRunOptions().withRunTime(fireTime))

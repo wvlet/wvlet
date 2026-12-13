@@ -20,6 +20,7 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowRunLauncher
 import wvlet.lang.runner.FlowRunOptions
+import wvlet.lang.runner.PostgresFlowRunStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
@@ -50,7 +51,13 @@ class FlowApiImpl(
 
   private lazy val store: FlowRunStore = FlowRunStore.forWorkEnv(workEnv)
 
-  private def stores: List[FlowRunStore] = List(store, projectRuns.store)
+  // One Postgres database holds both, so it is read once
+  private lazy val stores: List[FlowRunStore] =
+    store match
+      case _: PostgresFlowRunStore =>
+        List(store)
+      case _ =>
+        List(store, projectRuns.store)
 
   override def close(): Unit = store.close()
 
@@ -151,36 +158,7 @@ class FlowApiImpl(
                 .revision} in the background"
         )
       case _ =>
-        // Compile synchronously so unknown flows and compile errors surface to the caller;
-        // the run itself executes in the background (an RPC must not block for a whole flow)
-        val loaded =
-          try
-            val l = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
-            l.find(r.flowName)
-            l
-          catch
-            case e: WvletLangException =>
-              throw ServiceStatus.INVALID_REQUEST_U1.newException(e.getMessage, e)
-        threadManager.runBackgroundTask { () =>
-          try
-            // A dedicated store instance: the background run outlives this RPC call and must
-            // not race the session-scoped store's lifecycle
-            Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { runStore =>
-              FlowRunLauncher.execute(
-                loaded,
-                r.flowName,
-                profile,
-                workEnv,
-                runStore,
-                resumeFrom = Some(r),
-                // Activity stages dispatch to the workers polling this server
-                taskQueue = Some(taskQueue)
-              )
-            }
-          catch
-            case e: Throwable =>
-              warn(s"Resumed run ${r.runId} of flow '${r.flowName}' failed: ${e.getMessage}")
-        }
+        launchWorkFolderRun(r.flowName, r.runId, resumeFrom = Some(r))
         FlowRunActionResult(
           runId = r.runId,
           accepted = true,
@@ -200,34 +178,9 @@ class FlowApiImpl(
           message = s"Started ${c.project} revision ${c.revision}: ${flowName} run ${runId}"
         )
       case None =>
-        val (flowName, args, loaded) =
-          try
-            val (name, args) = FlowRunLauncher.parseFlowCall(request.flow)
-            val l            = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
-            l.find(name)
-            (name, args, l)
-          catch
-            case e: WvletLangException =>
-              throw ServiceStatus.INVALID_REQUEST_U1.newException(e.getMessage, e)
-        val runId = ULID.newULIDString
-        threadManager.runBackgroundTask { () =>
-          try
-            Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { runStore =>
-              FlowRunLauncher.execute(
-                loaded,
-                flowName,
-                profile,
-                workEnv,
-                runStore,
-                args = args,
-                taskQueue = Some(taskQueue),
-                run = FlowRunOptions().withRunId(runId)
-              )
-            }
-          catch
-            case e: Throwable =>
-              warn(s"Run ${runId} of flow '${flowName}' failed: ${e.getMessage}")
-        }
+        val (flowName, args) = invalidRequestOnError(FlowRunLauncher.parseFlowCall(request.flow))
+        val runId            = ULID.newULIDString
+        launchWorkFolderRun(flowName, runId, args = args, run = FlowRunOptions().withRunId(runId))
         FlowRunActionResult(
           runId = runId,
           accepted = true,
@@ -245,6 +198,54 @@ class FlowApiImpl(
     catch
       case e: WvletLangException =>
         FlowGraph(Nil, List(e.getMessage), project = request.project)
+
+  /**
+    * Run a flow of the work folder in the background. It compiles first, so unknown flows and
+    * compile errors fail the call instead of the run (an RPC must not block for a whole flow)
+    */
+  private def launchWorkFolderRun(
+      flowName: String,
+      runId: String,
+      resumeFrom: Option[FlowRunRecord] = None,
+      args: List[wvlet.lang.model.expr.FunctionArg] = Nil,
+      run: FlowRunOptions = FlowRunOptions()
+  ): Unit =
+    val loaded = invalidRequestOnError {
+      val l = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
+      l.find(flowName)
+      l
+    }
+    threadManager.runBackgroundTask { () =>
+      try
+        // A dedicated store instance: the background run outlives this RPC call and must
+        // not race the session-scoped store's lifecycle
+        Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { runStore =>
+          FlowRunLauncher.execute(
+            loaded,
+            flowName,
+            profile,
+            workEnv,
+            runStore,
+            resumeFrom = resumeFrom,
+            args = args,
+            // Activity stages dispatch to the workers polling this server
+            taskQueue = Some(taskQueue),
+            run = run
+          )
+        }
+      catch
+        case e: Throwable =>
+          warn(s"Run ${runId} of flow '${flowName}' failed: ${e.getMessage}")
+    }
+
+  end launchWorkFolderRun
+
+  private def invalidRequestOnError[A](body: => A): A =
+    try
+      body
+    catch
+      case e: WvletLangException =>
+        throw ServiceStatus.INVALID_REQUEST_U1.newException(e.getMessage, e)
 
   private def find(runId: String): Option[(FlowRunRecord, FlowRunStore)] = stores
     .iterator
