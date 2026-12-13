@@ -109,7 +109,6 @@ BIT is an unknown type	cast/test_bit_cast.test	159	rows differ	68f07291d26d	1
 BIT is an unknown type	cast/test_bit_cast.test	208	rows differ	d8efb4b9ca01	1
 BIT is an unknown type	cast/test_bit_cast.test	213	same values, other class	7ffbaff6567f	1
 BIT is an unknown type	cast/test_bit_cast.test	218	same values, other class	e3e9e58e4096	1
-BIT is an unknown type	cast/test_bit_cast.test	23	rows differ	dc1e0dfca486	1
 BIT is an unknown type	cast/test_bit_cast.test	230	rows differ	51c6bd4e2eaf	1
 BIT is an unknown type	cast/test_bit_cast.test	235	the engine accepts what must fail	f70eb195fea6	1
 BIT is an unknown type	cast/test_bit_cast.test	242	rows differ	b068631678e9	1
@@ -120,7 +119,6 @@ BIT is an unknown type	cast/test_bit_cast.test	264	rows differ	f0cbe99a7268	1
 BIT is an unknown type	cast/test_bit_cast.test	269	rows differ	948e2f0d49d0	1
 BIT is an unknown type	cast/test_bit_cast.test	274	rows differ	a6533c5c73c1	1
 BIT is an unknown type	cast/test_bit_cast.test	279	rows differ	9be7df629f4a	1
-BIT is an unknown type	cast/test_bit_cast.test	28	rows differ	26ff65b41074	1
 BIT is an unknown type	cast/test_bit_cast.test	284	rows differ	033417bf5ea3	1
 BIT is an unknown type	cast/test_bit_cast.test	289	rows differ	4c01a93b9123	1
 BIT is an unknown type	cast/test_bit_cast.test	359	rows differ	5f73163b11dc	1
@@ -172,7 +170,6 @@ BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	16	rows differ	3f37
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	26	rows differ	d3cea2a9858c	1
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	49	rows differ	033235e6dab3	1
 BLOB is kept as text	copy/parquet/union_by_name_varchar_blob.test	59	rows differ	f494ecf16db1	1
-BLOB is kept as text	error/missing_type.test	5	the engine accepts what must fail	38cf016a0eec	1
 BLOB is kept as text	filter/test_dynamic_filter_nullable.test	13	rows differ	4fedc0e0bb9a	1
 BLOB is kept as text	function/blob/base64.test	77	rows differ	d2e9a1c5565b	1
 BLOB is kept as text	function/blob/base64.test	84	the engine accepts what must fail	0741f8826cc7	1
@@ -332,7 +329,6 @@ FLOAT is computed as DOUBLE	types/decimal/cast_from_decimal.test	86	rows differ	
 FLOAT is computed as DOUBLE	types/decimal/cast_to_decimal.test	261	rows differ	687547dc6f5d	1
 FLOAT is computed as DOUBLE	types/decimal/test_empty_dec.test	17	same values, other class	f2ac4770fecd	1
 FLOAT is computed as DOUBLE	types/nested/map/map_from_entries/data_types.test	217	rows differ	c431152e03dd	1
-FLOAT is computed as DOUBLE	types/numeric/bool_casts.test	18	rows differ	e28a5ab8b48d	1
 FLOAT is computed as DOUBLE	types/numeric/test_empty_numeric.test	17	same values, other class	0b3e8908d843	1
 FLOAT is computed as DOUBLE	types/test_null_type.test	18	the engine accepts what must fail	4f0edd2a0f89	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	24	rows differ	b60ad811b12e	1
@@ -653,7 +649,6 @@ UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	424	rows 
 UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	57	rows differ	5ef40b362a93	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	7	rows differ	c7109ef7455c	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	123	rows differ	231709e9f345	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	186	the engine accepts what must fail	65f8ad453849	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	190	the engine accepts what must fail	91824af6bf14	1
 UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	194	the engine accepts what must fail	233cdb69f343	1
@@ -707,7 +702,6 @@ VARIANT is an unknown type	function/variant/variant_extract.test	70	rows differ	
 VARIANT is an unknown type	function/variant/variant_extract.test	75	same values, other class	d6e920a99365	1
 VARIANT is an unknown type	function/variant/variant_extract.test	80	the engine accepts what must fail	9f8ce1a57af3	1
 VARIANT is an unknown type	json/test_json_cast.test	250	same values, other class	2c7fcf3ef9d1	1
-VARIANT is an unknown type	sql_export/parquet_variant_type.test	73	the engine accepts what must fail	dd86d47a359d	1
 VARIANT is an unknown type	storage/types/variant/index_fetch.test	10	same values, other class	f3326a053d63	1
 VARIANT is an unknown type	storage/types/variant/update.test	13	same values, other class	ea71fc86708f	1
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	10	same values, other class	22286eaa7818	1
@@ -718,7 +712,6 @@ VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	197	sam
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	206	same values, other class	069895dba472	1
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	215	same values, other class	9ed91c280a73	1
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	22	same values, other class	2928014d67d0	1
-VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	28	same values, other class	5daa10faaab8	1
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	76	same values, other class	aed7ac7ddcd7	1
 VARIANT is an unknown type	types/variant/json_cast.test	100	same values, other class	a674b3849b78	1
 VARIANT is an unknown type	types/variant/json_cast.test	105	same values, other class	da79ab47a02e	1
@@ -964,11 +957,11 @@ a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	187
 a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	194	rows differ	4d8be49182a5	1
 a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	201	rows differ	3fbbbeea23a2	1
 a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	208	rows differ	40097461916d	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	0016e1c64ad4	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	09d2fa1b0c8b	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	8dbe1afb692b	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	948e8aa1aa45	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	9732885520b6	1
+a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	2b17a254ea89	1
+a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	2b6fe1c817bf	1
+a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	4c874eb6def8	1
+a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	a8e1b3fc6cb4	1
+a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	f35f3be95fa5	1
 a cast to a narrow DECIMAL is not checked	types/numeric/float_precision.test	68	the engine accepts what must fail	8700e3771a72	1
 a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	162	the engine accepts what must fail	7bb67a521744	1
 a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	166	the engine accepts what must fail	60f7a67d0bde	1
@@ -1167,8 +1160,6 @@ avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infi
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	43	rows differ	4ee9a336e261	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	48	same values, other class	4200762bfade	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	c8449464ffbe	1
-booleans compared with numbers	copy/parquet/parquet_1588.test	22	rows differ	c7e1b45f73e7	1
-booleans compared with numbers	types/numeric/bool_casts.test	18	rows differ	48eaad012baf	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_escapes.test	160	rows differ	54c784cc0bbd	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	10	rows differ	2dba84935daa	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	15	rows differ	400f6f5bc653	1
@@ -1349,27 +1340,10 @@ casts to narrow and unsigned integers are not checked	types/list/mix_numeric_typ
 casts to narrow and unsigned integers are not checked	types/list/mix_numeric_types.test	51	rows differ	041872d9d787	1
 casts to narrow and unsigned integers are not checked	types/map/map_cast.test	16	rows differ	5cdd2d903cf7	1
 casts to narrow and unsigned integers are not checked	types/map/map_cast.test	21	rows differ	a929fc75d9b4	1
-casts to narrow and unsigned integers are not checked	types/numeric/bigint_try_cast.test	129	rows differ	1745883d7ae9	1
 casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	10	rows differ	863addf61459	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	304af507f32c	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	4bee493df468	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	53fe87f06dc0	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	75c8f3f3cf73	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	8b5aa46a1e92	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	c424288076da	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	d73cfc7c01a2	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	ded5bb08bf86	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	rows differ	ea6b612abe86	1
-casts to narrow and unsigned integers are not checked	types/numeric/bool_casts.test	18	same values, other class	c46d044a4ffd	1
 casts to narrow and unsigned integers are not checked	types/numeric/float_precision.test	47	the engine accepts what must fail	7ab3a9df6dd0	1
 casts to narrow and unsigned integers are not checked	types/numeric/float_precision.test	52	the engine accepts what must fail	f387759a74a7	1
 casts to narrow and unsigned integers are not checked	types/numeric/hugeint_try_cast.test	154	rows differ	6e4db71a3ddd	1
-casts to narrow and unsigned integers are not checked	types/numeric/integer_try_cast.test	127	rows differ	6c63bb54e490	1
-casts to narrow and unsigned integers are not checked	types/numeric/smallint_try_cast.test	125	rows differ	38e59b3ae59a	1
-casts to narrow and unsigned integers are not checked	types/numeric/ubigint_try_cast.test	101	rows differ	ce64850ff352	1
-casts to narrow and unsigned integers are not checked	types/numeric/uinteger_try_cast.test	93	rows differ	ab5a61b8dd1d	1
-casts to narrow and unsigned integers are not checked	types/numeric/usmallint_try_cast.test	85	rows differ	d5fcef39c812	1
-casts to narrow and unsigned integers are not checked	types/numeric/utinyint_try_cast.test	76	rows differ	16d39290f02b	1
 casts to narrow and unsigned integers are not checked	types/struct/struct_cast.test	102	rows differ	2fc5336f3153	1
 casts to narrow and unsigned integers are not checked	types/struct/struct_cast.test	81	rows differ	2d34f524d2af	1
 casts to narrow and unsigned integers are not checked	types/uhugeint/test_uhugeint_arithmetic.test	140	same values, other class	a0f4d26a6c10	1
@@ -1718,8 +1692,6 @@ hash() returns other values	function/generic/hash_func.test	242	rows differ	6983
 hash() returns other values	function/generic/hash_func.test	41	rows differ	695bda2a510e	1
 hash() returns other values	function/generic/hash_func.test	62	rows differ	3a3421270f06	1
 hash() returns other values	function/generic/hash_func.test	73	rows differ	c017dcd5b326	1
-hash() returns other values	function/generic/hash_func.test	9	the engine accepts what must fail	4fdda898f42d	1
-hash() returns other values	function/generic/hash_func.test	9	the engine accepts what must fail	b8054e60c616	1
 hash() returns other values	function/generic/hash_func.test	95	rows differ	0d0966d4a9ac	1
 hash() returns other values	sql_export/call_values.test	181	rows differ	73b10ebd4a9e	1
 information_schema lists nothing	table_function/information_schema.test	14	rows differ	ce89876feae7	1
@@ -1960,7 +1932,6 @@ structs and maps: printing, order and access	types/union/struct_to_union_try_cas
 structs and maps: printing, order and access	types/union/struct_to_union_try_cast.test	58	rows differ	70c66a95b3a9	1
 syntax errors are accepted	aggregate/aggregate_state_export/to_aggregate_state_errors.test	118	the engine accepts what must fail	d274f16ea4ec	1
 syntax errors are accepted	function/generic/hash_func.test	9	the engine accepts what must fail	1e371e095ce0	1
-syntax errors are accepted	parser/custom_prefix_operator.test	114	the engine accepts what must fail	a0b1b6051509	1
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	175	the engine accepts what must fail	50cb8e4236e5	1
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	180	the engine accepts what must fail	54fb2c90ad0d	1
 syntax errors are accepted	types/struct/empty_struct.test	35	the engine accepts what must fail	14ded1e36226	1

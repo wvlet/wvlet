@@ -89,13 +89,85 @@ private[engine] object TypeCasts:
         ranges.get(other.typeName.name.toLowerCase)
 
   /** Report the types whose casts would keep a value of another type */
-  def checkSupported(t: DataType, otherEngineHint: String => String): Unit =
+  def checkSupported(
+      t: DataType,
+      otherEngineHint: String => String,
+      literal: Boolean = false
+  ): Unit =
     t match
       case ts: DataType.TimestampType if ts.field == TimestampField.TIME =>
         notSupported("TIME", otherEngineHint)
       case other if other.typeName.name.equalsIgnoreCase("time") =>
         notSupported("TIME", otherEngineHint)
+      // One letter before a string is a prefix such as E'...', B'...', or X'...'
+      case g: DataType.GenericType
+          if !(literal && g.typeName.name.length == 1) &&
+            !isTypeName(g.typeName.name.toLowerCase) =>
+        // Kept untyped, the value would keep its own type
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Type with name ${g.typeName.name} does not exist")
       case _ =>
+        // Element, key, value, and field types: `intege[]`, `struct(a intege)`
+        t.typeParams
+          .foreach {
+            case n: DataType.NamedType =>
+              checkSupported(n.dataType, otherEngineHint)
+            case p: DataType =>
+              checkSupported(p, otherEngineHint)
+          }
+
+  private def isTypeName(name: String): Boolean =
+    (DataType.isKnownTypeName(name) && !trinoTypeNames.contains(name)) ||
+      otherTypeNames.contains(name)
+
+  /** Names the compiler knows from Trino, which DuckDB doesn't */
+  private val trinoTypeNames: Set[String] = Set(
+    "bingtile",
+    "ipaddress",
+    "jsonpath",
+    "joniregexp",
+    "tdigest",
+    "qdigest",
+    "hyperloglog",
+    "p4hyperloglog",
+    "function",
+    "record"
+  )
+
+  /** DuckDB's other type names, which the engine doesn't support yet but must not call unknown */
+  private val otherTypeNames: Set[String] =
+    Set(
+      "blob",
+      "bytea",
+      "bit",
+      "bitstring",
+      "bignum",
+      "varint",
+      "enum",
+      "union",
+      "list",
+      "int128",
+      "uint128",
+      "uhugeint",
+      "timestamp_s",
+      "timestamp_ms",
+      "timestamp_ns",
+      "timestamp_us",
+      "timetz",
+      "time_ns",
+      "variant",
+      "tuple",
+      "type",
+      "dec",
+      "timestamptz_ns",
+      "uint8",
+      "uint16",
+      "uint32",
+      "uint64",
+      "nvarchar",
+      "guid"
+    ) ++ ranges.keySet
 
   private def notSupported(name: String, otherEngineHint: String => String): Nothing =
     throw StatusCode

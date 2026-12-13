@@ -807,7 +807,7 @@ class Binder(
       case s: StringPart =>
         Const(s.value, PType.Str)
       case g: GenericLiteral =>
-        TypeCasts.checkSupported(g.literalType, planner.otherEngineHint)
+        TypeCasts.checkSupported(g.literalType, planner.otherEngineHint, literal = true)
         val t = PType.fromDataType(g.literalType)
         Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
       case t: TimestampLiteral =>

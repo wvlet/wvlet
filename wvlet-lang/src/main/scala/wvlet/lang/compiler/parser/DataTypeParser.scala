@@ -81,7 +81,25 @@ object DataTypeParser extends LogSupport:
   )
 
   /** SQL type names that Wvlet spells differently */
-  private val sqlTypeAliases: Map[String, DataType] = Map("interval" -> DataType.DurationType)
+  private val sqlTypeAliases: Map[String, DataType] = Map(
+    "interval" -> DataType.DurationType,
+    // Other names of DuckDB and PostgreSQL for the same types
+    "float4"   -> DataType.RealType,
+    "float8"   -> DataType.DoubleType,
+    "int1"     -> DataType.ByteType,
+    "int2"     -> DataType.ShortType,
+    "int4"     -> DataType.IntType,
+    "int8"     -> DataType.LongType,
+    "signed"   -> DataType.IntType,
+    "integral" -> DataType.IntType,
+    "int16"    -> DataType.ShortType,
+    "oid"      -> DataType.LongType,
+    "bool"     -> DataType.BooleanType,
+    "logical"  -> DataType.BooleanType,
+    "text"     -> DataType.StringType,
+    "bpchar"   -> DataType.StringType,
+    "datetime" -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = false)
+  )
 
   private def isSqlTypeAlias(name: String): Boolean = sqlTypeAliases.contains(name)
 
