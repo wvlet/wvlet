@@ -196,13 +196,13 @@ object SegmentCommitLog:
   /** A segment file, its first version, and the end of its records */
   private case class Segment(first: Long, path: IOPath, end: Long)
 
-  private val zeros = new Array[Byte](64 << 10)
+  private val zeroBuffer = new Array[Byte](64 << 10)
 
   private def writeZeros(h: FileHandle, from: Long, until: Long): Unit =
     var pos = from
     while pos < until do
-      val n = (until - pos).min(zeros.length.toLong).toInt
-      h.write(pos, zeros, 0, n)
+      val n = (until - pos).min(zeroBuffer.length.toLong).toInt
+      h.write(pos, zeroBuffer, 0, n)
       pos += n
 
   /** The position after the last non-zero byte */

@@ -174,13 +174,7 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       (0 until size by pageSize).foreach { start =>
         val end = (start + pageSize).min(size)
         if rng.nextBoolean() then
-          (start until end).foreach { i =>
-            out(i) =
-              if i < f.data.length then
-                f.data(i)
-              else
-                0
-          }
+          System.arraycopy(f.data, start, out, start, end - start)
       }
       out
 
