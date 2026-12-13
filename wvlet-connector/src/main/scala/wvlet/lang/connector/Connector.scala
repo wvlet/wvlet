@@ -41,6 +41,9 @@ trait Connector extends AutoCloseable:
   /** SQL-plan execution capability; only engines carry a DBType/SQL dialect */
   def engine: Option[SqlEngine] = None
 
+  /** Tables stored by key and read and written in transactions (an OLTP store) */
+  def keyedTables: Option[KeyedTableStore] = None
+
   /** MCP-compatible callable methods provided by this connector */
   def tools: Seq[ToolSpec] = Nil
 

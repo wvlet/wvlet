@@ -3,7 +3,7 @@
 `wvlet-oltp` (JVM and Native) is a log-as-database transactional key-value store: the commit log is the database, and the LSM, replicas, and mirrors are views of a prefix of it. It owns the commit path, reads at a version, client replicas, the batch mirror of its tables into L-Store (`wvlet.lang.oltp.mirror`), and a PostgreSQL wire front end (`wvlet.lang.oltp.pg`). The [system map](../ARCHITECTURE.md) places the module; the [OLTP plan](../plans/2026-12-12-oltp-engine.md) and its milestone plans hold the reasons and measurements.
 
 - L-Store stays the catalog and the analytical store. OLTP doesn't write L-Store tables row by row; L-Store takes OLTP changes in batches through the mirror.
-- `wvlet-oltp` depends on `wvlet-engine` (for the mirror's `LogWarehouse`), so the engine must never depend on `wvlet-oltp`. Engine access to OLTP tables, when added, goes through a connector registered with `ConnectorFactoryProvider` ([connectors](connectors.md)); today the engine reads OLTP data through the mirror.
+- `wvlet-oltp` depends on `wvlet-engine` (for the mirror's `LogWarehouse`), so the engine must never depend on `wvlet-oltp`. Wvlet queries reach OLTP tables through the `oltp` connector (`wvlet-oltp/.jvm`, registered with `ConnectorFactoryProvider`), which the runner sees only as `wvlet-connector`'s `KeyedTableStore`; see [Language path](#language-path).
 
 ## Commit path
 
@@ -50,6 +50,13 @@ flowchart LR
 - Sessions map onto OLTP transactions: outside `BEGIN`, the statements of one query message share an implicit transaction; inside, they share one until `COMMIT` or `ROLLBACK`.
 - SQLSTATE contracts (`PgError`): a commit conflict or an expired read version is 40001, so clients retry as they would under SERIALIZABLE; valid SQL outside the subset (a statement, type, or setting) is 0A000, with the supported subset in the message. Drivers and clients depend on these codes.
 - The listener uses `java.net` sockets behind `PgListener` ([platforms](platforms.md)).
+
+## Language path
+
+`OltpConnector` (`type: oltp`) opens a store in this process from `schema` (a file of `create table`/`create index` statements, as `PgServerMain` takes) or `ddl`, and `path` (the folder; in memory without it). The plan is [plans/2026-12-13-oltp-language-path.md](../plans/2026-12-13-oltp-language-path.md).
+
+- One process opens a folder: the connector holds `LOCK` in it and fails fast otherwise. `PgServerMain` doesn't take that lock yet, so don't run it on a folder a Wvlet process has open.
+- A query reads OLTP tables on the wvlet engine as staged source tables. All scans of one store in a statement share one transaction, so they read one version. A filter right above a scan of a table the statement reads once narrows it (`KeyFilters`): equalities on the leading key columns and a range on the next, or an equality on an indexed column. Only literals of the column's own type narrow it, and the engine still applies the whole filter, so the rows read are a superset of the answer; keep it that way.
 
 ## Gates
 

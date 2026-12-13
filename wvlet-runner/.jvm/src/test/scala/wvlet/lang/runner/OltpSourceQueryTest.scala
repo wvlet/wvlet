@@ -1,0 +1,208 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner
+
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.LazyCatalog
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.connector.KeyBound
+import wvlet.lang.connector.KeyBounds
+import wvlet.lang.connector.KeyedTable
+import wvlet.lang.model.DataType
+import wvlet.lang.runner.connector.ConnectorCatalogs
+import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.connector.KeyAccess
+import wvlet.lang.runner.connector.KeyFilters
+import wvlet.lang.runner.engine.WvletEngineConnector
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.test.UniTest
+
+/** Wvlet queries reading the tables of an `oltp` connector on the wvlet engine */
+class OltpSourceQueryTest extends UniTest:
+  private val workEnv = WorkEnv()
+  private val engine  = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
+  private val app     = ConnectorConfig(
+    name = "app",
+    `type` = "oltp",
+    properties = Map(
+      "ddl" -> """create table accounts (id bigint primary key, name text, balance bigint);
+          |create index on accounts (name);
+          |create table stock (w_id int, item text, qty int, primary key (w_id, item));
+          |""".stripMargin
+    )
+  )
+
+  private val profile  = Profile(name = "dev", connectors = Seq(engine, app))
+  private val provider = ConnectorProvider(workEnv)
+  private val executor = QueryExecutor(provider, profile, workEnv)
+  private val compiler = Compiler(
+    CompilerOptions(sourceFolders = List("."), workEnv = workEnv, catalog = Some("memory"))
+  )
+
+  profile
+    .connectors
+    .foreach { c =>
+      val catalogName = c.catalog.getOrElse(c.name)
+      compiler.addConnectorCatalog(
+        c.name,
+        LazyCatalog(
+          catalogName,
+          c.dbType,
+          () => ConnectorCatalogs.catalogOf(provider.getConnector(c), c, catalogName, "main")
+        ),
+        "main"
+      )
+    }
+
+  compiler.setDefaultCatalog(
+    ConnectorCatalogs.catalogOf(provider.getConnector(engine), engine, "wvlet", "main")
+  )
+
+  compiler.setDefaultSchema("main")
+
+  private val store = provider.getConnector(app).keyedTables.get
+
+  locally {
+    val t = store.begin()
+    Seq((1L, "alice", 100L), (2L, "bob", 200L), (3L, "carol", 300L), (4L, "dave", 400L)).foreach {
+      (id, n, b) =>
+        t.put("accounts", Array(id, n, b))
+    }
+    Seq((1, "a", 10), (1, "ab", 11), (1, "b", 12), (2, "a", 20)).foreach { (w, i, q) =>
+      t.put("stock", Array(w, i, q))
+    }
+    t.commit()
+  }
+
+  override def afterAll: Unit =
+    executor.close()
+    provider.close()
+
+  private def run(statement: String): String =
+    val unit   = CompilationUnit.fromWvletString(statement)
+    val result = compiler.compileSingleUnit(unit)
+    executor.executeSingle(unit, result.context).toTSV
+
+  private def rows(statement: String): Seq[String] = run(statement).linesIterator.drop(1).toSeq
+
+  test("should look up a row by its primary key") {
+    rows("from app.accounts where id = 2 select name, balance") shouldBe Seq("bob\t200")
+  }
+
+  test("should read a key range and an index") {
+    rows("from app.accounts where id between 2 and 3 select name order by name") shouldBe
+      Seq("bob", "carol")
+    rows("from app.accounts where id > 3 select name") shouldBe Seq("dave")
+    rows("from app.accounts where name = 'carol' select id") shouldBe Seq("3")
+  }
+
+  test("should read a prefix of a key of several columns") {
+    rows("from app.stock where w_id = 1 and item >= 'ab' select item order by item") shouldBe
+      Seq("ab", "b")
+    rows("from app.stock where w_id = 2 and item = 'a' select qty") shouldBe Seq("20")
+    rows("from app.stock where w_id > 1 select item") shouldBe Seq("a")
+    rows("from app.stock where w_id <= 1 select count(*) as n") shouldBe Seq("3")
+    rows("from app.stock where w_id < 1 select count(*) as n") shouldBe Seq("0")
+    rows("from app.stock where w_id = 1 and item > 'a' and item < 'b' select item") shouldBe
+      Seq("ab")
+  }
+
+  test("should aggregate and join OLTP tables on the engine") {
+    rows("from app.accounts select sum(balance) as total") shouldBe Seq("1000")
+    rows("""from app.stock
+        |join app.accounts on stock.w_id = accounts.id
+        |group by accounts.name
+        |select accounts.name, sum(stock.qty) as qty
+        |order by accounts.name""".stripMargin) shouldBe Seq("alice\t33", "bob\t20")
+  }
+
+  test("should drop staged OLTP tables after the query") {
+    rows("from app.accounts where id = 1 select name") shouldBe Seq("alice")
+    provider.getConnector(engine) match
+      case w: WvletEngineConnector =>
+        w.session.tableNames.filter(_.startsWith("__wv_src_")) shouldBe Nil
+      case other =>
+        fail(s"Unexpected engine connector: ${other}")
+  }
+
+  test("should derive key bounds only from literals of the key's type") {
+    val stock = KeyedTable(
+      "stock",
+      Seq("w_id" -> DataType.IntType, "item" -> DataType.StringType, "qty" -> DataType.IntType),
+      Seq("w_id", "item")
+    )
+    def bounds(cond: String): KeyBounds =
+      val unit = CompilationUnit.fromWvletString(s"from app.stock where ${cond}")
+      var b    = KeyBounds.all
+      compiler.compileSingleUnit(unit)
+      unit
+        .resolvedPlan
+        .traverse { case f: wvlet.lang.model.plan.Filter =>
+          b = KeyFilters.boundsOf(f.filterExpr, stock)
+        }
+      b
+    bounds("w_id = 1 and item = 'x'") shouldBe KeyBounds(Seq(1, "x"))
+    bounds("1 = w_id and item < 'x'") shouldBe
+      KeyBounds(Seq(1), None, Some(KeyBound("x", inclusive = false)))
+    bounds("w_id = 1 and item between 'a' and 'c'") shouldBe
+      KeyBounds(Seq(1), Some(KeyBound("a", true)), Some(KeyBound("c", true)))
+    // A key column after a gap, or a literal of another type, doesn't narrow the scan
+    bounds("item = 'x'") shouldBe KeyBounds.all
+    bounds("w_id = 1.5") shouldBe KeyBounds.all
+    bounds("w_id = 1 or w_id = 2") shouldBe KeyBounds.all
+    val accounts = KeyedTable(
+      "accounts",
+      Seq("id" -> DataType.LongType, "name" -> DataType.StringType),
+      Seq("id"),
+      Seq("name")
+    )
+    def access(cond: String): KeyAccess =
+      val unit = CompilationUnit.fromWvletString(s"from app.accounts where ${cond}")
+      compiler.compileSingleUnit(unit)
+      var a = KeyAccess.all
+      unit
+        .resolvedPlan
+        .traverse { case f: wvlet.lang.model.plan.Filter =>
+          a = KeyFilters.accessOf(f.filterExpr, accounts)
+        }
+      a
+    access("name = 'carol' and id > 0") shouldBe
+      KeyAccess.Range(KeyBounds(Nil, Some(KeyBound(0L, false)), None))
+    access("name = 'carol'") shouldBe KeyAccess.Index("name", "carol")
+    access("name > 'carol'") shouldBe KeyAccess.all
+  }
+
+  test("should open a store folder in one process at a time") {
+    val base = IOPath.of("target", "oltp-connector-test")
+    FileSystem.createDirectoryIfNotExists(base)
+    val dir    = FileSystem.createTempDirectory("store", Some(base))
+    val config = app.copy(name = "app2", properties = app.properties + ("path" -> dir.path))
+    val p1     = ConnectorProvider(workEnv)
+    val p2     = ConnectorProvider(workEnv)
+    try
+      p1.getConnector(config).keyedTables.isDefined shouldBe true
+      intercept[WvletLangException](p2.getConnector(config)).getMessage shouldContain
+        "open in another process"
+    finally
+      p1.close()
+      p2.close()
+  }
+
+end OltpSourceQueryTest

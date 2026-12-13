@@ -85,6 +85,8 @@ object RemoteFragmentSource:
             TrinoFragmentSource(name, db.name, sql, sc, declared, stringColumns = strings)
           case None =>
             JdbcFragmentSource(name, db.name, sql, db, declared, stringColumns = strings)
+      case other if other.keyedTables.isDefined =>
+        ofKeyedTable(other, name, qualifiedName.last, schemaFields, None, KeyAccess.all)
       case other =>
         other.catalog match
           case Some(catalog) =>
@@ -97,6 +99,49 @@ object RemoteFragmentSource:
               )
 
   end ofTable
+
+  /**
+    * A source reading the rows of a keyed table that `access` finds, in `txn` when given (shared by
+    * the scans of one statement), else in a transaction of its own
+    */
+  def ofKeyedTable(
+      source: Connector,
+      name: String,
+      table: String,
+      schemaFields: Seq[NamedType],
+      txn: Option[SharedKeyedTransaction],
+      access: KeyAccess
+  ): KeyedFragmentSource =
+    val store = source
+      .keyedTables
+      .getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Connector '${source.name}' has no keyed tables")
+      )
+    val t = store
+      .table(table)
+      .getOrElse(
+        throw StatusCode
+          .TABLE_NOT_FOUND
+          .newException(s"Table '${table}' is not found in ${source.name}")
+      )
+    val declared =
+      Option.when(schemaFields.nonEmpty)(
+        Schema(
+          schemaFields.map(f => Field(f.name.name, StringRows.ptypeOf(f.dataType))).toIndexedSeq
+        )
+      )
+    KeyedFragmentSource(
+      name,
+      source.name,
+      t,
+      txn.getOrElse(SharedKeyedTransaction(store)),
+      access,
+      declared
+    )
+
+  end ofKeyedTable
 
   /**
     * A source reading the rows of `sql` from a SQL connector, typed by `schemaFields`. Rows count
