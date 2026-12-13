@@ -91,14 +91,6 @@ object KnownDifferences:
 
   val all: List[Entry] = List(
     Entry(
-      "modulo by zero",
-      "2026-11-29-wvlet-correctness-division-by-zero",
-      Sql,
-      """select 1 % a as x from (values (0)) as t(a)""",
-      duckdb = "error: Invalid Input Error: Division by zero in expression",
-      engine = "integer: (NULL)"
-    ),
-    Entry(
       "integer addition past 32 bits",
       "2026-11-29-wvlet-correctness-int32-overflow",
       Sql,

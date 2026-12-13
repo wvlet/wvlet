@@ -133,6 +133,13 @@ object GpuExprs:
       case _ =>
         None
 
+  private def nonZeroConst(e: VExpr): Boolean =
+    e match
+      case Const(v: Number, _) =>
+        v.doubleValue != 0
+      case _ =>
+        false
+
   private def arithSupported(a: Arith): Boolean =
     a.ptype match
       case PType.Decimal(_, s) =>
@@ -148,14 +155,18 @@ object GpuExprs:
           case _ =>
             false
       case PType.Float64 =>
-        a.left.ptype.isNumeric && a.right.ptype.isNumeric && a.op != ArithOp.Mod
+        a.left.ptype.isNumeric && a.right.ptype.isNumeric && a.op != ArithOp.Mod &&
+        (a.op != ArithOp.IntDiv || nonZeroConst(a.right))
       case PType.Int32 | PType.Int64 =>
         // + - * overflow raises an error on the CPU (Math.addExact) but wraps in cudf: offload them
         // only over constants whose exact result fits (e.g. `1 + 10` in TPC-H q19)
         a.left.ptype.isIntegral && a.right.ptype.isIntegral && {
           a.op match
-            case ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod =>
+            case ArithOp.Div =>
               true
+            // `//` and `%` by zero fail on the CPU: offload them only by a nonzero constant
+            case ArithOp.IntDiv | ArithOp.Mod =>
+              nonZeroConst(a.right)
             case op =>
               (a.left, a.right) match
                 case (Const(x: Number, _), Const(y: Number, _)) =>
@@ -809,7 +820,7 @@ object GpuExprs:
                       BinaryOp.MOD
                     case _ =>
                       BinaryOp.DIV
-                // x // 0 and x % 0 are NULL, as on the CPU
+                // x / 0 of integers is NULL, as on the CPU; `//` and `%` come only with nonzero constants
                 withOperand(binary(l, r, bop, out, rows)) { q =>
                   val zero  = LitOperand(scalarOf(0, a.ptype).get)
                   val equal =

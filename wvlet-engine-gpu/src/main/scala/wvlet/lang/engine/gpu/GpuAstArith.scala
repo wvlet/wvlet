@@ -34,7 +34,7 @@ import scala.collection.mutable.ArrayBuffer
   * bounds narrow it to DECIMAL64, and each side keeps its own scale, as in the per-operator path.
   * cudf's AST applies the same scale rules as its binary operators (a product's scale is the sum of
   * the sides' scales; a sum aligns to the larger scale), so results are identical. Division stays
-  * per operator, as integer and decimal division by zero is NULL on the CPU. A child that doesn't
+  * per operator, as division by zero differs by type and operator on the CPU. A child that doesn't
   * fuse (a CASE, a cast that changes the scale, a DECIMAL128 node) is evaluated per operator first
   * and read by the kernel as one more input column.
   */

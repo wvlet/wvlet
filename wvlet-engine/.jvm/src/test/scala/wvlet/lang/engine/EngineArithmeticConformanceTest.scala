@@ -45,6 +45,34 @@ class EngineArithmeticConformanceTest extends UniTest:
     )
   }
 
+  test("// and % by zero fail for integers, decimals, and doubles") {
+    Seq(
+      "select 1 % a as x from (values (0)) as t(a)",
+      "select 1 // a as x from (values (0)) as t(a)",
+      "select cast(1 as bigint) % a as x from (values (cast(0 as bigint))) as t(a)",
+      "select 1.5 % a as x from (values (0.0)) as t(a)",
+      "select 1.5 // a as x from (values (0.0)) as t(a)",
+      "select cast(1 as decimal(20,0)) % a as x from (values (cast(0 as decimal(20,0)))) as t(a)",
+      "select cast(1.5 as double) // a as x from (values (cast(0 as double))) as t(a)",
+      "select mod(7, a) as x from (values (0)) as t(a)"
+    ).foreach { q =>
+      val (d, e) = runner.results(
+        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      d shouldContain "Division by zero"
+      e shouldContain "Division by zero"
+    }
+  }
+
+  test("// and % by zero in rows a guard excludes, or by NULL, don't fail") {
+    check(
+      "select case when b <> 0 then a % b end as x, case when b <> 0 then a // b else -1 end as y from (values (7, 0), (7, 2)) as t(a, b)",
+      "select a % b as x from (values (7, 0), (7, 2)) as t(a, b) where b <> 0",
+      "select coalesce(case when b = 0 then -1 end, a % b) as x from (values (7, 0), (7, 2)) as t(a, b)",
+      "select a % b as x, a // b as y from (values (7, cast(null as int))) as t(a, b)"
+    )
+  }
+
   test("AVG over no values stays NULL") {
     check(
       "select avg(a) as x from (values (cast(null as int))) t(a)",
