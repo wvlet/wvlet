@@ -102,4 +102,39 @@ class SqlParserDuckDBTest extends UniTest:
     )
   }
 
+  private val ab = "from (values (1), (2), (null)) as t(a)"
+
+  test("should reject IN lists without a comma or with an empty item") {
+    rejected(s"select a ${ab} where a in (1 2)", "SYNTAX_ERROR")
+    rejected(s"select a ${ab} where a in (1, , 2)", "SYNTAX_ERROR")
+    rejected(s"select a ${ab} where a not in (1 2)", "SYNTAX_ERROR")
+    rejected(s"select a ${ab} where a in (1, 2,,)", "SYNTAX_ERROR")
+    sameAsDuckDB(s"select a ${ab} where a in (1, 2,)")
+    sameAsDuckDB("select cast([1, 2,][2] as integer) as x")
+    sameAsDuckDB(s"select a ${ab} where a in (1, 2)")
+    sameAsDuckDB(s"select a ${ab} where a in ()")
+    sameAsDuckDB(s"select a ${ab} where a in (select 1 union all select 2)")
+    sameAsDuckDB("select cast([1, 2][2] as integer) as x")
+  }
+
+  test("should reject IS with a value other than NULL, TRUE, FALSE, UNKNOWN, or DISTINCT FROM") {
+    rejected(s"select a ${ab} where a is not a", "SYNTAX_ERROR")
+    rejected(s"select a ${ab} where a is 1", "SYNTAX_ERROR")
+    sameAsDuckDB(s"select a, a is null as n, a is not distinct from 1 as d ${ab}")
+    sameAsDuckDB(s"select a, a = 1 is unknown as u, a = 1 is not unknown as k ${ab}")
+    sameAsDuckDB(s"select a, a = 1 is true as t, a = 1 is not false as f ${ab}")
+  }
+
+  test("should reject NULLS without FIRST or LAST") {
+    rejected(s"select a ${ab} order by a nulls limit 1", "Expected FIRST or LAST after NULLS")
+    rejected(s"select a ${ab} order by a desc nulls", "Expected FIRST or LAST after NULLS")
+    sameAsDuckDB(s"select a ${ab} order by a nulls first limit 1")
+    sameAsDuckDB(s"select a ${ab} order by a desc nulls last limit 1")
+  }
+
+  test("should reject a SELECT without items") {
+    rejected(s"select ${ab}", "SELECT clause without selection list")
+    rejected(s"select distinct ${ab}", "SELECT clause without selection list")
+  }
+
 end SqlParserDuckDBTest

@@ -1581,7 +1581,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         consume(SqlToken.SELECT)
         val isDistinct = consumeIfExist(SqlToken.DISTINCT)
         val items      = selectItems()
-        var r          = fromClause()
+        if items.isEmpty then
+          unexpected(scanner.lookAhead(), "SELECT clause without selection list")
+        var r = fromClause()
         r = whereClause(r)
         val g = groupBy(r)
         r = having(g)
@@ -2340,9 +2342,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                 case SqlToken.TRUE | SqlToken.FALSE =>
                   // Unlike !=, never NULL
                   valueExpressionRest(DistinctFrom(expr, literal(), spanFrom(t)))
+                case SqlToken.UNKNOWN =>
+                  consume(SqlToken.UNKNOWN)
+                  valueExpressionRest(IsNotNull(expr, spanFrom(t)))
                 case _ =>
-                  val right = additiveExpression()
-                  valueExpressionRest(NotEq(expr, right, spanFrom(t)))
+                  unexpected(scanner.lookAhead())
             case SqlToken.NULL =>
               consume(SqlToken.NULL)
               valueExpressionRest(IsNull(expr, spanFrom(t)))
@@ -2354,9 +2358,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             case SqlToken.TRUE | SqlToken.FALSE =>
               // Unlike =, never NULL
               valueExpressionRest(NotDistinctFrom(expr, literal(), spanFrom(t)))
+            case SqlToken.UNKNOWN =>
+              consume(SqlToken.UNKNOWN)
+              valueExpressionRest(IsNull(expr, spanFrom(t)))
             case _ =>
-              val right = additiveExpression()
-              valueExpressionRest(Eq(expr, right, spanFrom(t)))
+              unexpected(scanner.lookAhead())
           end match
         case SqlToken.LT =>
           consume(SqlToken.LT)
@@ -2491,22 +2497,22 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         primaryExpression()
 
   def inExprList(): List[Expression] =
-    @tailrec
-    def rest(acc: List[Expression]): List[Expression] =
-      val t = scanner.lookAhead()
-      t.token match
-        case SqlToken.R_PAREN =>
-          consume(SqlToken.R_PAREN)
-          acc.reverse
-        case SqlToken.COMMA =>
-          consume(SqlToken.COMMA)
-          rest(acc)
-        case _ =>
-          val e = setOperationRest(valueExpression())
-          rest(e :: acc)
-
     consume(SqlToken.L_PAREN)
-    rest(Nil)
+    val items = commaSeparated(SqlToken.R_PAREN)(setOperationRest(valueExpression()))
+    consume(SqlToken.R_PAREN)
+    items
+
+  /**
+    * Items separated by single commas, up to `end` (not consumed), with an optional trailing comma
+    * as in DuckDB: `(1 2)` and `(1, , 2)` are syntax errors, not lists of two
+    */
+  private def commaSeparated[A](end: SqlToken)(item: => A): List[A] =
+    val items = List.newBuilder[A]
+    var more  = scanner.lookAhead().token != end
+    while more do
+      items += item
+      more = consumeIfExist(SqlToken.COMMA) && scanner.lookAhead().token != end
+    items.result()
 
   /** Continues `(q1)` of `(q1) UNION (q2)` as the first operand of a set operation */
   private def setOperationRest(e: Expression): Expression =
@@ -3601,7 +3607,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               consume(SqlToken.LAST)
               Some(NullOrdering.NullIsLast)
             case _ =>
-              None
+              unexpected(scanner.lookAhead(), "Expected FIRST or LAST after NULLS")
         case _ =>
           None
 
