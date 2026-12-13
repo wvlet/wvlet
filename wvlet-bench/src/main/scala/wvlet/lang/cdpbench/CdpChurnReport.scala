@@ -181,10 +181,12 @@ object CdpChurnReport:
     val bCost = b.filter(_.builtEpochs > 0).map(l => l.audience -> l.costMs).toMap
     strategy
       .filter(l => l.builtEpochs > 0 && bCost.contains(l.audience))
-      .sortBy(l => (-l.lifetimeSec, l.audience))
-      .takeWhile(l => l.costMs < bCost(l.audience))
+      .groupBy(_.lifetimeSec)
+      .toSeq
+      .sortBy(-_._1)
+      .takeWhile((_, ls) => ls.forall(l => l.costMs < bCost(l.audience)))
       .lastOption
-      .map(_.lifetimeSec)
+      .map(_._1)
 
   /** The rows of one sweep cell, one per strategy */
   def cells(fixtureId: String, cell: CdpSweepCell): Seq[CdpChurnCell] =

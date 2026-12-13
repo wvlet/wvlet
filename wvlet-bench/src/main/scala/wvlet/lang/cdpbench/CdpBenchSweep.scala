@@ -90,7 +90,10 @@ object CdpBenchSweep:
         r <- opts.ruleChurns
         p <- opts.probes
       yield (n, c, r, p)
-    val segment = grid.size > 1
+    val segment = opts.audiences.size > 1 || opts.segmentComplexities.size > 1
+    // With churn or probe axes, only churn cells are reported: the other reports key cells by
+    // interval, audiences, and complexity
+    val churnAxes = opts.ruleChurns.size > 1 || opts.probes.size > 1
     // A churn report when any cell has a rule stream or probes
     val churn =
       opts.ruleStream.nonEmpty || opts.ruleChurns.exists(!_.isNone) || opts.probes.contains(true)
@@ -110,20 +113,23 @@ object CdpBenchSweep:
         )
       ).flatten.mkString("-")
       val name =
-        if segment then
+        if grid.size > 1 then
           s"${label(interval)}/${axes}"
         else
           label(interval)
       val cell = runCell(sweepId, name, dataDir, interval, horizon, n, c, r, p, opts, log)
       cells += cell
-      if churn then
-        val churnPath = CdpChurnReport.write(
-          Paths.get("target", "cdp-bench", sweepId),
-          cells.result().flatMap(CdpChurnReport.cells(params.fixtureId, _))
+      val churnPath =
+        Option.when(churn)(
+          CdpChurnReport.write(
+            Paths.get("target", "cdp-bench", sweepId),
+            cells.result().flatMap(CdpChurnReport.cells(params.fixtureId, _))
+          )
         )
-        log(s"cdp-bench churn cells: ${churnPath}")
       path =
-        if segment then
+        if churnAxes then
+          churnPath.get
+        else if segment then
           CdpSegmentScaling.write(
             Paths.get("target", "cdp-bench", sweepId),
             cells.result().flatMap(CdpSegmentScaling.rows(params.fixtureId, _))

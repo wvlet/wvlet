@@ -1279,10 +1279,10 @@ class CdpBenchArm(
     * Run the probes agents issue after epoch `e` commits, up to the next cutoff, on
     * `run.probeTarget`: on `main`, at the version the epoch committed; on `branch`, each session on
     * a branch of its own, with its draft's members saved there as a scratch table its probes read;
-    * `concurrent`, on a second session over a snapshot branch of the committed version, while the
-    * caller goes on to the next epoch's prep. Probes don't advance the replay clock. Returns the
-    * rows of the probes that finished: the epoch's, or for `concurrent` the previous epoch's (see
-    * [[finishProbes]])
+    * `concurrent`, on a second session over a snapshot branch of the committed version, started
+    * when the arm's next prep starts and awaited when it ends, so only this arm's prep carries the
+    * load. Probes don't advance the replay clock. Returns the epoch's rows; for `concurrent`, the
+    * rows of probes that finished (they finish with the next prep or [[finishProbes]])
     */
   def probe(e: CdpEpoch): Seq[CdpProbeRow] =
     val due =
@@ -1297,10 +1297,7 @@ class CdpBenchArm(
       if due.nonEmpty then
         val snapshot = s"probe_snapshot_${e.epoch}"
         execute(s"use cdp\ncreate branch ${snapshot}\nuse database wvlet")
-        val session = probeSession
-        pendingProbes = Some(
-          (snapshot, probeThread.submit(() => session.runProbes(e, due, Some(snapshot))))
-        )
+        queuedProbes = Some((snapshot, e, due))
       done
     else
       val rows = runProbes(e, due, None)
@@ -1309,11 +1306,21 @@ class CdpBenchArm(
 
   end probe
 
+  // Start the queued concurrent probes on the second session
+  private def startProbes(): Unit = queuedProbes.foreach { (snapshot, e, due) =>
+    queuedProbes = None
+    val session = probeSession
+    pendingProbes = Some(
+      (snapshot, probeThread.submit(() => session.runProbes(e, due, Some(snapshot))))
+    )
+  }
+
   /**
-    * Wait for the concurrent probes in flight, drop their snapshot branch, and return their rows;
-    * rethrows a probe's failure
+    * Wait for the concurrent probes in flight (starting queued ones no prep started), drop their
+    * snapshot branch, and return their rows; rethrows a probe's failure
     */
   def finishProbes(): Seq[CdpProbeRow] =
+    startProbes()
     pendingProbes match
       case None =>
         Nil
@@ -1333,9 +1340,14 @@ class CdpBenchArm(
   // A second session over the arm's database, with a work folder of its own, for concurrent probes
   private var probeSessionOpened             = false
   private lazy val probeSession: CdpBenchArm =
-    probeSessionOpened = true
     val session = CdpBenchArm(strategy, dbPath, run, workName = "probe-work")
-    session.execute(s"import database '${dbDir}' as cdp")
+    try
+      session.execute(s"import database '${dbDir}' as cdp")
+    catch
+      case e: Throwable =>
+        session.close()
+        throw e
+    probeSessionOpened = true
     session
 
   private lazy val probeThread = java
@@ -1349,6 +1361,8 @@ class CdpBenchArm(
     }
 
   private var pendingProbes: Option[(String, java.util.concurrent.Future[Seq[CdpProbeRow]])] = None
+
+  private var queuedProbes: Option[(String, CdpEpoch, Seq[CdpProbe])] = None
 
   // The probe sessions of `due`, on the session's branch `snapshot` when given
   private def runProbes(
@@ -1531,6 +1545,12 @@ class CdpBenchArm(
     * changes. A replayed epoch is refused by the batch-progress check, so its writes are discarded
     */
   def prep(e: CdpEpoch, extraAudit: String = ""): Long =
+    // The previous epoch's concurrent probes run while this prep does
+    startProbes()
+    try prepStep(e, extraAudit)
+    finally finishProbes()
+
+  private def prepStep(e: CdpEpoch, extraAudit: String): Long =
     val rebuild = applyRuleChanges(e).rebuilt.nonEmpty
     step(e.epoch, "prep")(s"""transaction {
         |  from cdp.main.batch_progress
@@ -1600,7 +1620,7 @@ class CdpBenchArm(
     recordMaintenance(e.epoch, "prep", prepTables, refreshAction)
     head
 
-  end prep
+  end prepStep
 
   private def initEpoch: CdpEpoch =
     val origin = run.origin.toEpochSecond(ZoneOffset.UTC)
@@ -2052,14 +2072,18 @@ class CdpBenchArm(
     )
 
   override def close(): Unit =
-    if pendingProbes.nonEmpty then
-      scala.util.Try(finishProbes())
-    if probeSessionOpened then
-      probeThread.shutdownNow()
-      probeSession.close()
-    executor.close()
-    provider.close()
-    runStore.close()
+    try
+      // Queued probes never started: drop their snapshot with the arm
+      queuedProbes = None
+      if pendingProbes.nonEmpty then
+        scala.util.Try(finishProbes())
+      if probeSessionOpened then
+        probeThread.shutdownNow()
+        probeSession.close()
+    finally
+      executor.close()
+      provider.close()
+      runStore.close()
 
 end CdpBenchArm
 
