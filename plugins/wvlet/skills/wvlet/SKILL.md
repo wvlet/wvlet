@@ -82,7 +82,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `count` | `from orders count` |
 | `order by`, `limit` | `order by total desc, id limit 10` |
 | `dedup`, `sample` | `dedup`, `sample 1000`, `sample 10%`, `sample rendezvous (10%) by user_id` |
-| `apply` a fragment or operator | `apply is_adult`, `apply in_segment('HOUSEHOLD')`, `apply reachable(manager, employee)` |
+| `apply` a fragment, operator, or registered table function | `apply is_adult`, `apply in_segment('HOUSEHOLD')`, `apply reachable(manager, employee)` |
 | `connected_components` (ID unification) | `from links apply connected_components(email, device)` gives `(node, component)` |
 | `reachable` (hierarchies, lineage) | `from org apply reachable(manager, employee) where origin = 'ann'` gives `(origin, node, depth)`; `max_depth = n` limits the steps |
 | `interval_depth`, `interval_merge` | `from jobs apply interval_depth(started_at, ended_at)` gives `(at, depth)`; `interval_merge` gives `(start_at, end_at, intervals)` |
