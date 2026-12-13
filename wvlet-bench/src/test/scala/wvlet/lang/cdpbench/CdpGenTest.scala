@@ -533,6 +533,7 @@ class CdpGenTest extends UniTest:
           arms.foreach(a => scores += a.identityScore(e.epoch))
           val u = ref.unifyEpoch(e)
           churn += ((e.epoch, u.canonicalChanged, u.persistentChanged))
+          arms.foreach(_.recordState(e))
         }
       // The run saw the stream's duplicates, late events, journey transitions, and identity links
       val last  = run.clock.last
@@ -562,6 +563,16 @@ class CdpGenTest extends UniTest:
         .maintenance
         .filter(m => m.table == "events" && m.refreshAction == "incremental")
         .forall(m => m.rowsCarried == 0 && m.rowsInserted == m.rowsTotal) shouldBe true
+      // A recategorization puts in L1's scope the profiles that touched the product, beyond those
+      // with events in the epoch; the reference change counts are the same in every strategy
+      val references = arms.map(a => a.strategy -> a.stateMetrics.map(_.reference)).toMap
+      references.values.map(_.map(r => (r.products, r.campaigns, r.orders))).toSet.size shouldBe 1
+      val l1References = references(CdpStrategy.L1).tail
+      info(s"cdp-bench L1 reference scope per epoch: ${l1References.mkString(" ")}")
+      l1References.exists(r =>
+        r.products > 0 && r.referenceAdded > 0 && r.scopeProfiles > r.eventProfiles
+      ) shouldBe true
+      references(CdpStrategy.L0).forall(_.referenceProfiles == 0) shouldBe true
       // Entries agree by construction; B issued actions and reached outcomes
       val found = findings.result()
       found.filter(f => f.metric == "entries" && f.differs) shouldBe Nil

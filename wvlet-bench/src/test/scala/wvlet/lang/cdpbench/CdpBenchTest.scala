@@ -110,11 +110,12 @@ class CdpBenchTest extends UniTest:
   // Profiles in L1's scope only through a reference change, with no event, window edge, or
   // identity change of their own: c002's return (epoch 4), c001's cancellation (epoch 5), and the
   // recategorization of a product of c002's order lines that none of its events has (epoch 5), and
-  // the late metadata of the promo campaign c006 clicked (epoch 6)
+  // the late metadata of the promo campaign c006 clicked and the late, older catalog row of the same
+  // product, which doesn't win but still lists it (epoch 6)
   private val expectedReferenceScope: Map[Int, Seq[String]] = Map(
     4 -> Seq("c:c002"),
     5 -> Seq("c:c001", "c:c002"),
-    6 -> Seq("c:c006")
+    6 -> Seq("c:c002", "c:c006")
   )
 
   // Expected components as (component, sorted nodes)
@@ -243,6 +244,20 @@ class CdpBenchTest extends UniTest:
               expectedReferenceChanges.getOrElse(e.epoch, Nil)
             val scope = text(l1.rows("from cdp.main.audience_scope\nselect profile_id")).flatten
             expectedReferenceScope.getOrElse(e.epoch, Nil).foreach(p => scope shouldContain p)
+            // state.tsv's reference columns: the sealed keys L1 recorded, and the profiles they
+            // put in scope
+            val r     = l1.referenceEpoch(e)
+            val kinds = expectedReferenceChanges.getOrElse(e.epoch, Nil).groupBy(_.head)
+            def n(kind: String): Long = kinds.get(kind).fold(0L)(_.size.toLong)
+            (r.products, r.campaigns, r.orders) shouldBe (n("product"), n("campaign"), n("order"))
+            r.scopeProfiles shouldBe scope.size.toLong
+            text(l1.rows("""from cdp.main.reference_scope
+                |where added
+                |select profile_id
+                |order by profile_id""".stripMargin)).flatten shouldBe
+              expectedReferenceScope.getOrElse(e.epoch, Nil)
+            r.referenceAdded shouldBe expectedReferenceScope.getOrElse(e.epoch, Nil).size
+            (r.referenceAdded <= r.referenceProfiles) shouldBe true
           }
         // B's prep outputs agree: its segment queries follow the policy's window; its journey tick
         // matches the hand-derived state, and its differences from the reference's journeys are

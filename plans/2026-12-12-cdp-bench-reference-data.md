@@ -98,4 +98,4 @@ Open questions, recorded instead of blocking:
 
 ## Status
 
-- PR 1 (dataset) merged (#3045). PR 2 (order lines and status) merged (#3054). PR 3 (catalog) merged (#3060). PR 4 (campaigns) in review (#3062).
+- PR 1 (dataset) merged (#3045). PR 2 (order lines and status) merged (#3054). PR 3 (catalog) merged (#3060). PR 4 (campaigns) merged (#3062). PR 5 (report) adds the reference-change columns in `state.tsv` and the CI dataset's scope check; its 24h sf0.1 sweep on a Spark is deferred to the measurement phase (no Spark runs while the scenarios change).

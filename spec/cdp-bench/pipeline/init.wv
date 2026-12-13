@@ -64,6 +64,8 @@ flow cdp_init = {
     | where false
   stage empty_reference_changes = from [[0, '', '']] as t(epoch, kind, key)
     | where false
+  stage empty_reference_scope = from [['', false]] as t(profile_id, added)
+    | where false
   stage empty_state = from [['', '', 0, 0, 0, 0]]
       as t(customer_id, state, entered_sec, wait_until_sec, exited_sec, goal_sec)
     | where false
@@ -123,6 +125,7 @@ flow cdp_init = {
   stage save_erasures = from empty_erasures save to cdp.main.erasures
   stage save_reference_changes = from empty_reference_changes
     save to cdp.main.reference_changes
+  stage save_reference_scope = from empty_reference_scope save to cdp.main.reference_scope
   stage save_batch_erasures = from empty_erasures save to cdp.main.batch_erasures
   stage save_state = from empty_state save to cdp.main.journey_state
   stage save_recovery = from empty_recovery save to cdp.main.recovery_state
