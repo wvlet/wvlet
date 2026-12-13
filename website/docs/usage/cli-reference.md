@@ -262,12 +262,12 @@ wvlet build [options]
 
 | Option | Description |
 |--------|-------------|
-| `-w <folder>` | Project folder with .wv files (default: current folder) |
+| `-w <folder>` | Project folder with .wv files (default: the nearest folder at or above the current folder that holds a [`wvlet.json`](../syntax/model-pipelines.md#projects), else the current folder) |
 | `-s, --select <selectors>` | Models to build, comma-separated: `m`, `m+` (with downstream), `+m` (with upstream) |
 | `--dry-run` | Print the build order and SQL without running anything |
 | `-p, --profile <name>` | Profile to use |
 | `-t, --target <engine>` | Engine to use without a profile: `wvlet` (default), `duckdb`, ... |
-| `--catalog <name>`, `--schema <name>` | Context catalog and schema |
+| `--catalog <name>`, `--schema <name>` | Context catalog and schema; override `target` of `wvlet.json` |
 | `--run-store <type>` | *JVM CLI.* Store of run records: `file` (default), `sqlite`, or `postgres` |
 
 **Examples:**

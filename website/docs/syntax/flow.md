@@ -763,6 +763,8 @@ wvlet flow session list -w ./pipelines
 wvlet flow session show <run_id> -w ./pipelines
 ```
 
+Without `-w`, `wvlet flow` commands use the nearest folder at or above the current folder that holds a `wvlet.json`, and the manifest's `target` sets the default catalog and schema of flow saves; see [Projects](model-pipelines.md#projects).
+
 `wvlet flow session show` prints one line per stage with its state, attempts, duration, and row count:
 
 ```

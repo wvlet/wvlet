@@ -20,6 +20,7 @@ import wvlet.uni.control.Control
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.flow.StageState
 import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CompileResult
 import wvlet.lang.compiler.Compiler
@@ -80,12 +81,18 @@ case class WvletFlowOption(
     * without storage persist their tables in the work folder's `target/lstore/<schema>`
     */
   def resolveProfile: Profile = ModelBuildPlan.resolveProfile(
-    workFolder,
+    root,
     profile,
     targetDBType,
-    catalog,
-    schema
+    catalog.orElse(project.targetCatalog),
+    schema.orElse(project.targetSchema)
   )
+
+  /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */
+  lazy val project: WvletProject = WvletProject.discover(workFolder)
+
+  /** The project's root, the work folder of flow runs */
+  def root: String = project.root
 
 end WvletFlowOption
 
@@ -135,9 +142,9 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       resumeFrom: Option[FlowRunRecord],
       args: List[FunctionArg] = Nil
   ): Unit =
-    val workEnv = WorkEnv(flowOption.workFolder, opts.logLevel)
+    val workEnv = WorkEnv(flowOption.root, opts.logLevel)
     val profile = flowOption.resolveProfile
-    val loaded  = FlowRunLauncher.loadFlows(flowOption.workFolder, workEnv, Some(profile))
+    val loaded  = FlowRunLauncher.loadFlows(flowOption.root, workEnv, Some(profile))
     // System.exit is deferred until the resource block releases the run store
     var failed = false
     withRunStores(flowOption, workEnv) { (store, itemStore) =>
@@ -379,7 +386,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       )
       stale: Boolean = false
   ): Unit =
-    val workEnv = WorkEnv(flowOption.workFolder, opts.logLevel)
+    val workEnv = WorkEnv(flowOption.root, opts.logLevel)
 
     def fmtTime(millis: Long): String        = java.time.Instant.ofEpochMilli(millis).toString
     def fmtElapsed(r: FlowRunRecord): String = r
@@ -749,10 +756,10 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
   ): Unit =
     val reloader = Thread(
       () =>
-        var snapshot = sourceSnapshot(flowOption.workFolder)
+        var snapshot = sourceSnapshot(flowOption.root)
         while true do
           Thread.sleep(reloadIntervalSeconds * 1000L)
-          val latest = sourceSnapshot(flowOption.workFolder)
+          val latest = sourceSnapshot(flowOption.root)
           if latest != snapshot then
             snapshot = latest
             try
@@ -798,9 +805,9 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       flowOption: WvletFlowOption,
       toRun: Boolean = false
   ): (List[(CompilationUnit, FlowDef)], CompileResult, WorkEnv) =
-    val workEnv = WorkEnv(flowOption.workFolder, opts.logLevel)
+    val workEnv = WorkEnv(flowOption.root, opts.logLevel)
     val loaded  = FlowRunLauncher.loadFlows(
-      flowOption.workFolder,
+      flowOption.root,
       workEnv,
       // Listing and showing flows needs no valid profile
       Option.when(toRun)(flowOption.resolveProfile)

@@ -125,11 +125,11 @@ trait WvletCliCommands extends LogSupport:
   def build(opt: WvletBuildOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
     udf.configure()
     checkBuildOptions(opt)
-    val workEnv = WorkEnv(opt.workFolder, logLevel = buildLogLevel)
+    val workEnv = WorkEnv(opt.root, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
     // Compile for the profile's engine, so the generated DDL (e.g. create or replace) fits it
     val plan = ModelBuildPlan.plan(
-      opt.workFolder,
+      opt.root,
       workEnv,
       opt.selectors,
       profile.defaultEngine.dbType,

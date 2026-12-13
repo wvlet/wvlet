@@ -63,6 +63,11 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.
+- `wvlet.json` (JSONC) marks a project root: `{"name": "finance_etl", "target": {"catalog":
+  "prod", "schema": "finance"}}` (all keys optional; `runAs` is for servers). Without `-w`,
+  `wvlet build` and `wvlet flow` use the nearest folder at or above the current one holding it.
+  `target` is the default catalog/schema to write into (not the engine of `-t`); `--catalog` /
+  `--schema` override it. `wvlet run`, `compile`, and the REPL ignore it.
 - `wvlet import dbt <dbt project> -o <folder>` converts a dbt project: one `model` per dbt model
   with its materialization, `ref()` and `source()` as names, `is_incremental()` blocks removed,
   and `schema.yml` tests as `test _.size should be 0` queries. Rewrite the `TODO(dbt)` items

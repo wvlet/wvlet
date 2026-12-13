@@ -133,6 +133,19 @@ class SharedBuildTest extends UniTest:
     IO.isDirectory(IO.path(WorkEnv(dir).lstoreFolder, "dev-1")) shouldBe true
   }
 
+  test("build into the schema of wvlet.json's target, unless --schema overrides it") {
+    val dir = project(twoTables)
+    IO.writeString(IO.path(dir, "wvlet.json"), """{"name": "p", "target": {"schema": "finance"}}""")
+    WvletBuildOption(workFolder = dir).resolveProfile.defaultEngine.schema shouldBe Some("finance")
+    WvletBuildOption(workFolder = dir)
+      .withSchema("dev")
+      .resolveProfile
+      .defaultEngine
+      .schema shouldBe Some("dev")
+    cli.build(WvletBuildOption(workFolder = dir))
+    IO.isDirectory(IO.path(WorkEnv(dir).lstoreFolder, "finance")) shouldBe true
+  }
+
   test("build on a wvlet connector that sets its own lstore") {
     val dir     = project(twoTables)
     val lstore  = s"${dir}/my-lstore"
