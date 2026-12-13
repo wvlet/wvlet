@@ -486,8 +486,9 @@ class QueryService(
     val queryResult = runner.synchronized {
       // The recorder collects the SQL, engine plans, and memory of the query's statements
       // Script functions started by the query log its id
-      QueryToken.scoped(s"query ${queryId}") { _ =>
-        runner.runStatement(request)(using s.recorder)
+      QueryToken.scoped(s"query ${queryId}") { scope =>
+        try runner.runStatement(request)(using s.recorder)
+        finally runner.stopScriptFunctions(scope)
       }
     }
     if queryResult.isSuccess then

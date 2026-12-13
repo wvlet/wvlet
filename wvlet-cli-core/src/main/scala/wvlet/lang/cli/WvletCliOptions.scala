@@ -95,7 +95,7 @@ case class WvletUdfOption(
     .default
     .withAllowedDirs(allowUdfDirs)
     .withEnv(udfEnv)
-    .withLauncher(udfLauncher.toSeq.flatMap(_.trim.split("\\s+")).filter(_.nonEmpty))
+    .withLauncher(UdfPolicy.launcherWords(udfLauncher))
 
   /** Set the process's policy of user-defined functions, when any of these options is given */
   def configure(): Unit =

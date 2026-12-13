@@ -106,6 +106,12 @@ object UdfPolicy:
     else
       UdfPolicy(allowedDirs = allowedDirs, env = env, launcher = launcher, readOnlyScripts = true)
 
+  /** The words of a `--udf-launcher` command, split at spaces */
+  def launcherWords(command: Option[String]): Seq[String] = command
+    .toSeq
+    .flatMap(_.trim.split("\\s+"))
+    .filter(_.nonEmpty)
+
   /** Wvlet type names that user-defined functions take and return */
   val typeNames: Seq[String] = Seq(
     "boolean",

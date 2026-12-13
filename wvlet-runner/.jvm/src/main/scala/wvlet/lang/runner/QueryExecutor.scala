@@ -433,7 +433,9 @@ class QueryExecutor(
     save match
       case h: HasTableOrFileName if h.isForFile =>
         val path = context.dataFilePath(h.targetName)
-        if !path.contains("://") then
+        if path.startsWith("file:") then
+          ScriptFunctions.checkSaveTarget(java.net.URI(path).getPath)
+        else if !path.contains("://") then
           ScriptFunctions.checkSaveTarget(path)
       case _ =>
 
@@ -1507,8 +1509,11 @@ class QueryExecutor(
         finally stopScriptFunctions(scope)
       }
 
-  // Script functions run on the active engine, or on the profile's engine when placed there
-  private def stopScriptFunctions(scope: QueryToken): Unit =
+  /**
+    * Stop the script function processes that statements of `scope` started, such as a server's
+    * query whose statements ran script functions outside a statement scope (DDL, flows)
+    */
+  def stopScriptFunctions(scope: QueryToken): Unit =
     try
       activeEngineSession.foreach(_.stopScriptFunctions(scope))
       engineSession.stopScriptFunctions(scope)

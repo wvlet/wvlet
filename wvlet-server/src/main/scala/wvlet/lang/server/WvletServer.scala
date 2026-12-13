@@ -166,7 +166,7 @@ case class WvletServerConfig(
   def udfPolicy: UdfPolicy = UdfPolicy.serverWith(
     allowUdfDirs,
     env = udfEnv,
-    launcher = udfLauncher.toSeq.flatMap(_.trim.split("\\s+")).filter(_.nonEmpty)
+    launcher = UdfPolicy.launcherWords(udfLauncher)
   )
 
   /** The folder of the daily query event logs (`query-events-yyyy-MM-dd.jsonl`) */

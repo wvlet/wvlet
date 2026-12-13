@@ -238,15 +238,7 @@ private[udf] object ScriptProcess extends LogSupport:
   /** See [[ScriptFunctionsCompat.checkSaveTarget]] */
   def checkSaveTarget(path: String, policy: UdfPolicy): Unit =
     if policy.allowedDirs.nonEmpty then
-      val abs = Paths.get(path).toAbsolutePath.normalize()
-      // The nearest folder that exists, after symlinks, with the rest of the path below it
-      val existing = Iterator
-        .iterate(abs)(_.getParent)
-        .takeWhile(_ != null)
-        .find(p => Files.exists(p))
-      val real = existing
-        .map(e => e.toRealPath().resolve(e.relativize(abs)).normalize())
-        .getOrElse(abs)
+      val real = writtenPath(Paths.get(path).toAbsolutePath, 0)
       if allowedDirs(policy).exists(d => real.startsWith(d)) then
         throw StatusCode
           .PERMISSION_DENIED
@@ -254,6 +246,24 @@ private[udf] object ScriptProcess extends LogSupport:
             s"Can't write ${path}: it is in a folder that script functions run from " +
               "(--allow-udf-dir)"
           )
+
+  // The file a write to `p` reaches: its nearest existing part after symlinks (before `..`
+  // collapses, as the OS reads it), then the rest; a dangling link is followed to its target
+  private def writtenPath(p: Path, depth: Int): Path =
+    val parts    = (0 until p.getNameCount).map(i => p.getName(i))
+    val prefixes = parts.indices.reverse.map(i => p.getRoot.resolve(p.subpath(0, i + 1)))
+    prefixes.find(Files.exists(_, java.nio.file.LinkOption.NOFOLLOW_LINKS)) match
+      case None =>
+        p.normalize()
+      case Some(e) =>
+        val rest = e.relativize(p)
+        if Files.exists(e) then
+          e.toRealPath().resolve(rest).normalize()
+        else if depth < 40 then
+          // A link whose target doesn't exist yet: the write creates the target
+          writtenPath(e.getParent.resolve(Files.readSymbolicLink(e)).resolve(rest), depth + 1)
+        else
+          p.normalize()
 
   // Processes not stopped yet, stopped at exit too, as a host may exit without ending a statement
   private val running = java.util.concurrent.ConcurrentHashMap.newKeySet[ScriptProcess]()
