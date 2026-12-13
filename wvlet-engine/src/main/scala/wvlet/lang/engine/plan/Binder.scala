@@ -50,18 +50,35 @@ case class BindScope(schema: Schema, offset: Int = 0, parent: Option[BindScope] 
     nameOk && qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q)))
 
   /**
-    * Whether `name` matches visible columns of more than one input (told apart by their qualifiers)
-    * in the nearest scope that has it, which SQL rejects as ambiguous. Names match ignoring case,
-    * as in SQL; one input's duplicate names are not ambiguous
+    * The inputs (their qualifiers) whose columns `name` matches in the nearest scope that has it,
+    * when there is more than one, which is ambiguous; empty otherwise. Names match ignoring case,
+    * as in SQL; one input's duplicate names are not ambiguous, nor columns that `equated` says a
+    * join condition made equal (by a qualifier of each)
     */
-  def isAmbiguous(qualifier: Option[String], name: String): Boolean =
+  def ambiguousInputs(
+      qualifier: Option[String],
+      name: String,
+      equated: (String, String) => Boolean = (_, _) => false
+  ): Seq[Set[String]] =
     val found = schema
       .fields
       .filter(f => !f.name.startsWith("__wv_") && matches(f, qualifier, name, exact = false))
     if found.nonEmpty then
-      found.map(_.qualifiers.map(_.toLowerCase).toSet).distinct.size > 1
+      val inputs = found.map(_.qualifiers.map(_.toLowerCase).toSet).distinct
+      def linked(a: Set[String], b: Set[String]): Boolean = a.exists(x => b.exists(equated(x, _)))
+      // The inputs reachable from the first through equated columns read as one column
+      var one  = Set(inputs.head)
+      var more = true
+      while more do
+        val next = inputs.filter(g => !one.contains(g) && one.exists(linked(_, g)))
+        one ++= next
+        more = next.nonEmpty
+      if one.size == inputs.size then
+        Nil
+      else
+        inputs
     else
-      parent.exists(_.isAmbiguous(qualifier, name))
+      parent.map(_.ambiguousInputs(qualifier, name, equated)).getOrElse(Nil)
 
   def find(qualifier: Option[String], name: String): Option[(Int, Field)] =
     def matches(f: Field, exact: Boolean): Boolean = this.matches(f, qualifier, name, exact)
@@ -818,12 +835,9 @@ class Binder(
         .newException("* is a list of columns, not a value: it can't be used in an expression")
     scope.find(qualifier, name) match
       case Some((idx, f)) =>
-        if planner.sqlNames && scope.isAmbiguous(qualifier, name) then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"Ambiguous column reference: ${qualifier.map(q => s"${q}.").getOrElse("")}${name}"
-            )
+        val inputs = scope.ambiguousInputs(qualifier, name, planner.equatedKeys(name))
+        if inputs.nonEmpty then
+          throw StatusCode.INVALID_ARGUMENT.newException(ambiguous(qualifier, name, inputs))
         ColRef(idx, f.ptype, f.name)
       case None =>
         throw ColumnNotFound(
@@ -832,6 +846,15 @@ class Binder(
               .getOrElse("")}${name} (available: ${scope.schema.names.mkString(", ")})",
           stackTrace = !planner.enabled(Optimization.PlanningMemo)
         )
+
+  private def ambiguous(qualifier: Option[String], name: String, inputs: Seq[Set[String]]): String =
+    val ref  = s"${qualifier.map(q => s"${q}.").getOrElse("")}${name}"
+    val hint =
+      if qualifier.isEmpty && inputs.forall(_.nonEmpty) then
+        s". Qualify it: ${inputs.map(q => s"${q.min}.${name}").mkString(" or ")}"
+      else
+        ". Give the inputs different names"
+    s"Ambiguous column reference: ${ref}${hint}"
 
   // `e` in the type PType.compared gave: a boolean beside a number is an integer first
   private def comparedIn(e: VExpr, t: PType): VExpr =

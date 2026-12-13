@@ -67,12 +67,32 @@ class EngineAmbiguousColumnTest extends UniTest:
     )
   }
 
-  test("should keep reading the first match of an ambiguous name in flow") {
-    val (_, engine) = results(
-      "from [[1, 2]] as t(a, b) join [[3]] as u(a) on true select a",
-      Language.Flow
-    )
-    engine shouldContain "(1)"
+  private def flow(query: String): String = results(query, Language.Flow)._2
+
+  test("should reject a column name that two inputs have in flow, suggesting qualified names") {
+    flow("from [[1, 2]] as t(a, b) join [[3]] as u(a) on true select a") shouldContain
+      "Ambiguous column reference: a. Qualify it: t.a or u.a"
+    flow("from [[1, 2]] as t(a, b) join [[3]] as u(a) on t.b = u.a select a") shouldContain
+      "Ambiguous column reference"
+    flow("from [[1, 2]] as t(a, b) right join [[1]] as u(a) on t.a = u.a select a") shouldContain
+      "Ambiguous column reference"
+    flow("from [[1, 2]] as t(a, b) join [[3]] as u(a) on true select t.a, u.a") shouldContain
+      "(1, 3)"
+    flow(
+      "from [[1, 2]] as t(a, b) join [[3]] as u(a) on true select t.a, u.a where u.a = 3"
+    ) shouldContain "(1, 3)"
+  }
+
+  test("should read a key of an inner or left join's equality in flow as one column") {
+    flow("from [[1, 2]] as t(a, b) join [[1]] as u(a) on t.a = u.a select a, b") shouldContain
+      "(1, 2)"
+    flow(
+      "from [[1, 2], [5, 6]] as t(a, b) left join [[1]] as u(a) on t.a = u.a and b > 0 " +
+        "select a order by a"
+    ) shouldContain "(1) (5)"
+    flow(
+      "from [[1, 2]] as t(a, b) join [[1]] as u(a) on t.a = u.a where a = 1 select b"
+    ) shouldContain "(2)"
   }
 
 end EngineAmbiguousColumnTest

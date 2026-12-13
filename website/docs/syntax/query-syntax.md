@@ -1518,6 +1518,10 @@ select emp.name as employee, mgr.name as manager;
 └────────────────────┘
 ```
 
+#### Column Names Both Inputs Have
+
+When both inputs of a join have a column of the same name, qualify it with the input's name (`emp.name`, `mgr.name`). Reading the name alone is an error, as it could mean either column. On the Wvlet engine, one exception applies: a key that the `on` condition of a `join`, `left join`, or `asof join` makes equal, such as `id` after `on a.id = b.id`, reads as one column with the left input's value.
+
 :::tip
 Unlike SQL where you write `SELECT ... FROM table1 JOIN table2`, Wvlet's flow-style syntax starts with `from` and then adds `join` as a subsequent operation. This makes it easier to build queries incrementally and matches the logical flow of data processing.
 :::

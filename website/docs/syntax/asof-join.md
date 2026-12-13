@@ -20,8 +20,8 @@ from holding
 asof join stock
   on stock.symbol = holding.symbol
   and stock.date <= holding.date
-add stock.price * holding.shares as holding_value
-select symbol, date, shares, price, holding_value
+select holding.symbol, holding.date, holding.shares, stock.price
+add price * shares as holding_value
 ```
 
 For each holding date, the query picks the latest stock price on or before that date and computes `holding_value`.

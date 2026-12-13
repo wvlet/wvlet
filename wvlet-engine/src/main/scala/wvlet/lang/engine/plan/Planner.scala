@@ -124,8 +124,8 @@ class Planner(
   private[engine] def isHidden(f: Field): Boolean = f.name.startsWith("__wv_")
 
   /**
-    * Whether the query is SQL, whose unqualified names must not match columns of two inputs. Flow
-    * queries keep reading the first match
+    * Whether the query is SQL, whose rules on names (in select lists, ORDER BY, and GROUP BY) are
+    * stricter than flow's
     */
   private[engine] lazy val sqlNames: Boolean =
     try
@@ -133,6 +133,58 @@ class Planner(
     catch
       case NonFatal(_) =>
         false
+
+  // Flow's join keys that read as one column: (lowercase name, qualifier, qualifier) of `a.k = b.k`
+  // in the ON condition of an inner or left join (ASOF too), whose left key always has the value
+  private val joinKeyPairs = mutable.HashSet.empty[(String, String, String)]
+
+  /**
+    * Whether a flow join condition made columns `name` of the inputs with these qualifiers equal,
+    * so that reading `name` is not ambiguous
+    */
+  private[engine] def equatedKeys(name: String): (String, String) => Boolean =
+    if joinKeyPairs.isEmpty then
+      (_, _) => false
+    else
+      val n = name.toLowerCase
+      (a, b) => joinKeyPairs.contains((n, a, b)) || joinKeyPairs.contains((n, b, a))
+
+  private def collectJoinKeys(r: Relation): Unit =
+    def key(e: Expression): Option[(String, String)] =
+      e match
+        case DotRef(q: Identifier, n, _, _) =>
+          Some((n.leafName.toLowerCase, q.leafName.toLowerCase))
+        case _ =>
+          None
+    r.traverse {
+      case j: Join
+          if (
+            j.joinType match
+              case JoinType.InnerJoin | JoinType.ImplicitJoin | JoinType.LeftOuterJoin =>
+                true
+              case _ =>
+                false
+          ) =>
+        val cond =
+          j.cond match
+            case JoinOn(e, _) =>
+              conjuncts(e)
+            case JoinOnEq(keys, _) =>
+              conjuncts(Expression.concatWithEq(keys))
+            case _ =>
+              Nil
+        cond.foreach {
+          case Eq(l, r, _) =>
+            (key(l), key(r)) match
+              case (Some((n, a)), Some((m, b))) if n == m && a != b =>
+                joinKeyPairs += ((n, a, b))
+              case _ =>
+            end match
+          case _ =>
+        }
+    }
+
+  end collectJoinKeys
 
   // Named relations of WITH clauses
   private val cteDefs = mutable.HashMap.empty[String, AliasedRelation]
@@ -189,6 +241,8 @@ class Planner(
           SharedScans.rewrite(this, deduped)
         else
           deduped
+      if planDepth == 1 && !sqlNames then
+        collectJoinKeys(r)
       if enabled(Optimization.PrefetchScalarSubqueries) then
         prefetchScalarSubqueries(r)
       if planDepth == 1 then
@@ -621,7 +675,10 @@ class Planner(
   private[engine] def planRelation(r: Relation): Operator = lower(runtimePlan(r))
 
   /** The optimized runtime plan of a relation */
-  def runtimePlan(r: Relation): RuntimePlan = optimizeRuntime(runtimeBinder.bind(r))
+  def runtimePlan(r: Relation): RuntimePlan =
+    if !sqlNames then
+      collectJoinKeys(r)
+    optimizeRuntime(runtimeBinder.bind(r))
 
   /** Run the logical passes over a bound runtime plan (and validate it, with `validatePlans`) */
   private[engine] def optimizeRuntime(p: RuntimePlan): RuntimePlan =
