@@ -1027,6 +1027,8 @@ class Binder(
             .INVALID_ARGUMENT
             .newException(s"A value of type ${child.ptype.name} can't be cast to the NULL type")
         child match
+          case _ if c.castType == DataType.JsonType && child.ptype == PType.Str =>
+            RowFns("json_cast", Seq(child), PType.Str)("json_cast", c.tryCast)
           case _ if range.nonEmpty =>
             val r = range.get
             // The whole cast is one call, so that nothing unwraps it without its range check

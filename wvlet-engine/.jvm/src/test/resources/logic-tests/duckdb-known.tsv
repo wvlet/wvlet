@@ -340,13 +340,9 @@ JSON functions and casts	json/scalar/json_nested_casts.test	146	the engine accep
 JSON functions and casts	json/scalar/json_nested_casts.test	152	rows differ	9bf30abf849e	1
 JSON functions and casts	json/scalar/json_nested_casts.test	163	rows differ	e1d59155b834	1
 JSON functions and casts	json/scalar/json_nested_casts.test	169	rows differ	a81610925036	1
-JSON functions and casts	json/scalar/json_nested_casts.test	399	the engine accepts what must fail	56429f09a4db	1
-JSON functions and casts	json/scalar/json_nested_casts.test	404	the engine accepts what must fail	9065a3c957e2	1
-JSON functions and casts	json/scalar/json_nested_casts.test	410	the engine accepts what must fail	80e587e78449	1
 JSON functions and casts	json/scalar/json_nested_casts.test	59	rows differ	51ddd969186a	1
 JSON functions and casts	json/scalar/json_nested_casts.test	71	rows differ	c9276c9a0ae8	1
 JSON functions and casts	json/scalar/json_nested_casts.test	93	rows differ	c4b0a3864f02	1
-JSON functions and casts	json/scalar/json_nested_casts.test	99	rows differ	038ae02c0f5d	1
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	12	rows differ	78501c06ad4b	1
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	17	rows differ	f3fe668886c8	1
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	47	rows differ	1143e8f79d35	1
@@ -355,7 +351,6 @@ JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	58	rows diffe
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	65	the engine accepts what must fail	3bf7820f113f	1
 JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	7	the engine accepts what must fail	4520ec89a0a5	1
 JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b7e6b7d3	1
-JSON functions and casts	json/scalar/test_json_create.test	8	rows differ	52f1cb02c7da	1
 JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52	rows differ	a26f40823ece	1
 JSON functions and casts	json/scalar/test_json_extract.test	101	rows differ	b8d006e4e854	1
 JSON functions and casts	json/scalar/test_json_extract.test	106	rows differ	94cd767e19e1	1
@@ -365,27 +360,9 @@ JSON functions and casts	json/scalar/test_json_extract.test	140	rows differ	e6fc
 JSON functions and casts	json/scalar/test_json_extract.test	299	rows differ	7285ca1538fa	1
 JSON functions and casts	json/scalar/test_json_extract.test	374	rows differ	4a6c3f50c131	1
 JSON functions and casts	json/scalar/test_json_extract.test	84	rows differ	30a685002320	1
-JSON functions and casts	json/scalar/test_json_extract.test	89	rows differ	6266d458e32b	1
-JSON functions and casts	json/scalar/test_json_path.test	129	the engine accepts what must fail	7a514f60dcb6	1
-JSON functions and casts	json/scalar/test_json_path.test	151	rows differ	70da66da2490	1
-JSON functions and casts	json/scalar/test_json_path.test	173	rows differ	617f35c95599	1
-JSON functions and casts	json/scalar/test_json_path.test	178	rows differ	4696cafa4d8e	1
-JSON functions and casts	json/scalar/test_json_path.test	200	the engine accepts what must fail	ad847b69c2b1	1
-JSON functions and casts	json/scalar/test_json_path.test	208	the engine accepts what must fail	13c4d4efeccd	1
-JSON functions and casts	json/scalar/test_json_path.test	236	rows differ	d4f7cbe65b28	1
-JSON functions and casts	json/scalar/test_json_path.test	242	rows differ	ef3b9b9803f2	1
-JSON functions and casts	json/scalar/test_json_path.test	248	rows differ	ced25a90b002	1
-JSON functions and casts	json/scalar/test_json_path.test	253	rows differ	8aee2c52d930	1
 JSON functions and casts	json/scalar/test_json_path.test	8	rows differ	bcf81a9cf9ee	1
-JSON functions and casts	json/scalar/test_json_path_quoted_keys.test	13	rows differ	e773fbd767f7	1
-JSON functions and casts	json/scalar/test_json_path_quoted_keys.test	29	rows differ	8454c8055ba9	1
-JSON functions and casts	json/scalar/test_json_value.test	182	rows differ	baa58f4d31ac	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
-JSON functions and casts	json/scalar/test_json_value.test	38	rows differ	b3db58817eef	1
-JSON functions and casts	json/scalar/test_json_value.test	45	rows differ	439933305d9c	1
-JSON functions and casts	json/scalar/test_json_value.test	50	rows differ	725f654964bb	1
-JSON functions and casts	json/scalar/test_json_value.test	55	rows differ	713642f0adf2	1
 JSON functions and casts	json/scalar/test_json_value.test	80	rows differ	99ade7945ed7	1
 JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
 JSON functions and casts	json/test_json_cast.test	205	rows differ	91f1c11f2a39	1
@@ -395,7 +372,9 @@ JSON functions and casts	json/test_json_cast.test	68	same values, other class	9b
 JSON functions and casts	json/test_json_cast.test	78	same values, other class	04a3390f1dd8	1
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
+JSON is kept as text	json/scalar/json_nested_casts.test	99	same values, other class	3d9f9a0a7529	1
 JSON is kept as text	json/scalar/json_nested_casts.test	221	same values, other class	67256e2dd4d6	1
+JSON is kept as text	json/scalar/test_json_create.test	8	same values, other class	b3b296060f26	1
 JSON is kept as text	json/scalar/test_json_extract.test	116	same values, other class	237202bb5847	1
 JSON is kept as text	json/scalar/test_json_extract.test	14	same values, other class	5501589881d0	1
 JSON is kept as text	json/scalar/test_json_extract.test	19	same values, other class	b1e2f8fd27e0	1
@@ -407,6 +386,13 @@ JSON is kept as text	json/scalar/test_json_extract.test	29	same values, other cl
 JSON is kept as text	json/scalar/test_json_extract.test	34	same values, other class	88222576955d	1
 JSON is kept as text	json/scalar/test_json_extract.test	39	same values, other class	e4f6150d5ef0	1
 JSON is kept as text	json/scalar/test_json_extract.test	64	same values, other class	89a36542f7c3	1
+JSON is kept as text	json/scalar/test_json_extract.test	84	same values, other class	d279ea258a73	1
+JSON is kept as text	json/scalar/test_json_extract.test	101	same values, other class	14b7f638977d	1
+JSON is kept as text	json/scalar/test_json_extract.test	106	same values, other class	c1ffd83c0948	1
+JSON is kept as text	json/scalar/test_json_extract.test	111	same values, other class	ac5bebaeab23	1
+JSON is kept as text	json/scalar/test_json_extract.test	299	same values, other class	ee6282e93471	1
+JSON is kept as text	json/scalar/test_json_extract.test	374	same values, other class	8b18d944e35c	1
+JSON is kept as text	json/scalar/test_json_path.test	8	same values, other class	4f4fed04bd78	1
 JSON is kept as text	json/scalar/test_json_path.test	13	same values, other class	4b29cc87ed98	1
 JSON is kept as text	json/scalar/test_json_path.test	18	same values, other class	9023fff486bd	1
 JSON is kept as text	json/scalar/test_json_path.test	23	same values, other class	8722873743e2	1

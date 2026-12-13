@@ -373,7 +373,7 @@ Read values from JSON text and convert values to JSON.
 | Function | Description | Example | Result |
 |----------|-------------|---------|--------|
 | `any.to_json: json` | Engines: duckdb, trino. |  |  |
-| `string.json_extract(path: string): json` | Extract the JSON value at the JSONPath expression (e.g. '$.store.book') Engines: string: duckdb, trino, hive, snowflake, bigquery. | `from [['{"a": {"b": 1}}']] as t(j) select j.json_extract('$.a')`<br/>`from [['{"a": [1, 2]}']] as t(j) select j.json_extract('$.a').json_extract('$[1]')` | `'{ "b": 1 }'`<br/>`'2'` |
+| `string.json_extract(path: string): json` | Extract the JSON value at the JSONPath expression (e.g. '$.store.book') Engines: string: duckdb, trino, hive, snowflake, bigquery. | `from [['{"a": {"b": 1}}']] as t(j) select j.json_extract('$.a')`<br/>`from [['{"a": [1, 2]}']] as t(j) select j.json_extract('$.a').json_extract('$[1]')` | `'{"b":1}'`<br/>`'2'` |
 | `string.json_extract_string(path: string): string` | Extract the value at the JSONPath expression as a plain string Engines: string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino. | `'{"name": "Ada", "age": 36}'.json_extract_string('$.name')`<br/>`from [['{"a": {"b": "x"}}']] as t(j) select j.json_extract('$.a').json_extract_string('$.b')` | `'Ada'`<br/>`'x'` |
 
 ## Hashing, Encoding, and IDs {#encoding}
