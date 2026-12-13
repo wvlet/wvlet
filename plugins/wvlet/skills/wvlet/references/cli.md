@@ -50,7 +50,9 @@
 `run`, `repl`, and `build` take `--allow-udf-dir <dir>` (repeatable) to run script functions (`def f(x: string): long = native 'udf/f.py'`) found there, `--udf-env <NAME>` to pass an environment variable to them, and `--udf-launcher "<command>"` to run them under a sandbox command.
 
 `compile`, `to_wvlet`, `run`, and `repl` share `-p, --profile <name>`, `-t <engine>`,
-`-w <folder>` (working folder), `--catalog`, and `--schema`; `-l debug` gives debug logs. A bare
+`-w <folder>` (working folder), `--catalog`, and `--schema`; `-l debug` gives debug logs. `build`
+and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see models.md), whose
+`target` sets their default catalog and schema. A bare
 `wvlet` opens the REPL only on a terminal; otherwise it prints the version.
 
 ## Engines

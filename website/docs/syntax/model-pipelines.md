@@ -200,7 +200,7 @@ directly or through ephemeral models. `wvlet build` reports such a cycle as a pa
 `Cyclic model dependency: a -> b -> a`) and builds nothing, even when the selection avoids the
 cycle.
 
-`wvlet build` takes `-w <folder>`, `-t <engine>`, `-p, --profile`, `--catalog`, `--schema`, `--full-refresh`, and, on the JVM CLI, `--run-store`, as [`wvlet flow`](flow.md#wvlet-flow-cli) does. Builds run on the
+`wvlet build` finds its project folder as [Projects](#projects) describes, and takes `-w <folder>`, `-t <engine>`, `-p, --profile`, `--catalog`, `--schema`, `--full-refresh`, and, on the JVM CLI, `--run-store`, as [`wvlet flow`](flow.md#wvlet-flow-cli) does. Builds run on the
 in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tables persist in
 [L-Store databases](../engines/wvlet-engine-tables.md#lstore-databases) in the project's
 `target/lstore` folder, one per schema: `target/lstore/main` for the default schema, and
@@ -241,6 +241,30 @@ The built tables are read by later builds. To query them with `wvlet run` or the
 
 To recover from a failure, fix the model and run `wvlet build` again, or rerun only the failed part
 with a selector such as `wvlet build -s failed_model+`.
+
+## Projects and `wvlet.json` {#projects}
+
+A `wvlet.json` file marks the root of a project and sets where its models and flows write. It is JSONC: comments and trailing commas are allowed.
+
+```jsonc
+{
+  "name": "finance_etl",
+  // The default catalog and schema of wvlet build and wvlet flow
+  "target": { "catalog": "prod", "schema": "finance" }
+}
+```
+
+| Key | Description |
+|-----|-------------|
+| `name` | The project name: a letter or `_`, then letters, digits, and `_`. Optional for local use |
+| `target.catalog`, `target.schema` | The catalog and schema that models and flows write into by default, like dbt's target schema. Both are optional |
+| `runAs` | The principal a server runs the project's flows as. Unused by the CLI |
+
+- `wvlet build` and `wvlet flow` find the project from any subfolder: without `-w` (or with `-w .`), they use the nearest folder at or above the current folder that holds a `wvlet.json`, and put `target/` there. `-w <folder>` names the project folder directly.
+- `target` is not the engine that `-t, --target` picks. It changes the default catalog and schema of the profile: `--catalog` and `--schema` override it, and a model's own `schema:` config still applies to that model. On the wvlet engine, `"schema": "finance"` builds the default schema's models into `target/lstore/finance`.
+- Without a `wvlet.json`, the folder is a project without a name, and the commands work as they did before.
+- `wvlet run`, `wvlet compile`, and the REPL don't read `wvlet.json`; they use `-w`, by default the current folder.
+- Unknown keys print a warning, so older `wvlet` releases can read manifests that use newer keys. Malformed JSON or an invalid `name` is an `INVALID_ARGUMENT` error that names the file.
 
 ## Migrating from dbt
 

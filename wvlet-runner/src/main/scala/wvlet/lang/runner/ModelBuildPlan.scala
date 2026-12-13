@@ -23,6 +23,7 @@ import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.WvletProject
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.pipeline.BuildModel
 import wvlet.lang.compiler.pipeline.IncrementalBuild
@@ -307,6 +308,24 @@ object ModelBuildPlan:
         case None =>
           Profile.getProfile(profile, catalog, schema, default = Profile.defaultWvletProfile)
     withBuildStorage(resolved, workFolder)
+
+  /**
+    * [[resolveProfile]] in a project: its root is the work folder, and `catalog` and `schema` win
+    * over the `target` of its `wvlet.json`
+    */
+  def resolveProfile(
+      project: WvletProject,
+      profile: Option[String],
+      targetDBType: Option[String],
+      catalog: Option[String],
+      schema: Option[String]
+  ): Profile = resolveProfile(
+    project.root,
+    profile,
+    targetDBType,
+    catalog.orElse(project.targetCatalog),
+    schema.orElse(project.targetSchema)
+  )
 
   /**
     * Give the profile's in-process `wvlet` connectors that set no storage the work folder's L-Store

@@ -5,6 +5,7 @@ import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.option
@@ -339,12 +340,19 @@ case class WvletBuildOption(
   def withRunStore(storeType: String): WvletBuildOption       = copy(runStore = Some(storeType))
   def noRunStore(): WvletBuildOption                          = copy(runStore = None)
 
+  /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */
+  lazy val project: WvletProject = WvletProject.discover(workFolder)
+
+  /** The project's root, the work folder of the build */
+  def root: String = project.root
+
   /**
     * The profile of the build: `-p`, `-t`, or the in-process wvlet engine, whose tables persist in
-    * the work folder's L-Store databases `target/lstore/<schema>`
+    * the work folder's L-Store databases `target/lstore/<schema>`. `--catalog` and `--schema` win
+    * over the `target` of `wvlet.json`
     */
   def resolveProfile: Profile = ModelBuildPlan.resolveProfile(
-    workFolder,
+    project,
     profile,
     targetDBType,
     catalog,
