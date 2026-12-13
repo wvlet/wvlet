@@ -410,6 +410,7 @@ JSON is kept as text	json/scalar/test_json_path.test	98	same values, other class
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	19	same values, other class	375fe35a8a25	1
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	24	same values, other class	658992b47e02	1
 JSON is kept as text	json/scalar/test_json_path_quoted_keys.test	8	same values, other class	6f97ad1c43f9	1
+JSON is kept as text	json/test_json_cast.test	256	rows differ	33e7a68bcacd	1
 JSON is kept as text	sql_export/json_ordering.test	26	same values, other class	f73cd70be16d	1
 LIKE and regular expressions	error/test_try_constant_regex.test	54	the engine accepts what must fail	cb00ff999fcf	1
 LIKE and regular expressions	function/string/regex_extract.test	157	the engine accepts what must fail	5bd4dc1ddaa1	1
@@ -958,7 +959,6 @@ a list, struct or map cast to text prints as Scala does	copy/parquet/parquet_shr
 a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	115	rows differ	4a30cc1a8c9b	1
 a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	125	rows differ	4087dca5ae15	1
 a list, struct or map cast to text prints as Scala does	json/test_json_cast.test	220	rows differ	64ed9b95da68	1
-a list, struct or map cast to text prints as Scala does	json/test_json_cast.test	256	rows differ	c22faf75fe59	1
 a list, struct or map cast to text prints as Scala does	json/test_json_empty_object.test	42	rows differ	5215efb7f192	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	10	rows differ	d04acd873ce4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	15	rows differ	3d95711dbda4	1
@@ -967,12 +967,9 @@ a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_
 a list, struct or map cast to text prints as Scala does	types/list/list_to_varchar_cast.test	5	rows differ	a6da2abd1b81	1
 a list, struct or map cast to text prints as Scala does	types/nested/array/array_cast.test	8	rows differ	5d2a3074efdb	1
 a list, struct or map cast to text prints as Scala does	types/nested/list/array.test	92	rows differ	30b458ffd132	1
-a list, struct or map cast to text prints as Scala does	types/nested/list/test_scalar_list.test	10	rows differ	c476fed81a2d	1
-a list, struct or map cast to text prints as Scala does	types/nested/list/test_scalar_list.test	15	rows differ	8939e1ef1681	1
 a list, struct or map cast to text prints as Scala does	types/variant/json_cast.test	113	rows differ	4b2acebe479a	1
 a list, struct or map cast to text prints as Scala does	types/variant/list_to_variant_null_after_value.test	31	rows differ	1cfc55602f7a	1
 a list, struct or map cast to text prints as Scala does	types/variant/variant_to_json_null.test	55	rows differ	27f60d07768f	1
-a list, struct or map cast to text prints as Scala does	variant/variant_comparator.test	69	rows differ	239ea11f454d	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	100	rows differ	76a1f782021a	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	105	rows differ	78ff02143485	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	115	rows differ	9c851caa75cd	1

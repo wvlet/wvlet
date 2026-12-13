@@ -123,6 +123,22 @@ object ScalarFunctions:
   /** Every name in the scalar registry, lowercase */
   def names: Set[String] = registry.keySet
 
+  private def isList(v: Any): Boolean =
+    v match
+      case _: Seq[?] | _: Array[?] =>
+        true
+      case _ =>
+        false
+
+  private def listOf(v: Any): Seq[Any] =
+    v match
+      case xs: Seq[?] =>
+        xs
+      case xs: Array[?] =>
+        xs.toSeq
+      case other =>
+        Seq(other)
+
   private def str(e: VExpr): VExpr =
     if e.ptype == PType.Str then
       e
@@ -684,20 +700,62 @@ object ScalarFunctions:
       }
     }
     reg("concat")(atLeast(1)) { args =>
-      // DuckDB's concat skips NULL arguments
-      nullSafeFn("concat", args.map(str), PType.Str)(a =>
-        a.iterator.filter(_ != null).map(_.toString).mkString
-      )
+      if args.exists(_.ptype == PType.AnyT) then
+        // Lists concatenate as lists, as list_concat
+        nullSafeFn("concat", args, PType.AnyT) { a =>
+          val present = a.iterator.filter(_ != null).toSeq
+          if present.nonEmpty && present.forall(isList) then
+            present.flatMap(listOf)
+          else if present.exists(isList) then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException("concat: Cannot concatenate a list and a value of another type")
+          else
+            present.map(ValueOps.toStr).mkString
+        }
+      else
+        // DuckDB's concat skips NULL arguments
+        nullSafeFn("concat", args.map(str), PType.Str)(a =>
+          a.iterator.filter(_ != null).map(_.toString).mkString
+        )
     }
     reg("||", "__wv_concat")(atLeast(1)) { args =>
       fn("||", args.map(str), PType.Str)(a => a.mkString)
     }
     reg("concat_ws")(atLeast(1)) { args =>
-      nullSafeFn("concat_ws", args.map(str), PType.Str) { a =>
+      // A list argument adds its elements, skipping NULLs, as in DuckDB
+      val values =
+        str(args.head) +:
+          args
+            .tail
+            .map(a =>
+              if a.ptype == PType.AnyT then
+                a
+              else
+                str(a)
+            )
+      nullSafeFn("concat_ws", values, PType.Str) { a =>
         if a(0) == null then
           null
         else
-          a.iterator.drop(1).filter(_ != null).map(_.toString).mkString(a(0).toString)
+          a.iterator
+            .drop(1)
+            .flatMap {
+              case xs if isList(xs) =>
+                listOf(xs).map {
+                  case e if isList(e) =>
+                    throw StatusCode
+                      .INVALID_ARGUMENT
+                      .newException("concat_ws() does not support nested lists")
+                  case e =>
+                    e
+                }
+              case x =>
+                Seq(x)
+            }
+            .filter(_ != null)
+            .map(ValueOps.toStr)
+            .mkString(a(0).toString)
       }
     }
     // A NULL format or argument gives NULL, as in DuckDB. Numbers keep their type for %d and %f
@@ -797,9 +855,20 @@ object ScalarFunctions:
         )
     }
     reg("repeat")(exactly(2)) { args =>
-      fn("repeat", Seq(str(args(0)), toLong(args(1))), PType.Str)(a =>
-        a(0).asInstanceOf[String] * a(1).asInstanceOf[Long].toInt
-      )
+      if args(0).ptype == PType.AnyT then
+        // A list repeats its elements: repeat([1, 2], 2) is [1, 2, 1, 2]
+        fn("repeat", Seq(args(0), toLong(args(1))), PType.AnyT) { a =>
+          val n = math.max(0L, a(1).asInstanceOf[Long]).toInt
+          if isList(a(0)) then
+            val xs = listOf(a(0))
+            Seq.fill(n)(xs).flatten
+          else
+            ValueOps.toStr(a(0)) * n
+        }
+      else
+        fn("repeat", Seq(str(args(0)), toLong(args(1))), PType.Str)(a =>
+          a(0).asInstanceOf[String] * a(1).asInstanceOf[Long].toInt
+        )
     }
     // As DuckDB, a NULL separator leaves the string whole
     reg("split", "string_split", "str_split")(exactly(2)) { args =>

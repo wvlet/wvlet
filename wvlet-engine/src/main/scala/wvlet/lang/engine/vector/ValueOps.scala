@@ -184,8 +184,37 @@ object ValueOps:
         formatDouble(d)
       case b: JBigDecimal =>
         b.toPlainString
+      case xs: Seq[?] =>
+        listText(xs)
+      case xs: Array[?] =>
+        listText(xs.toSeq)
       case other =>
         other.toString
+
+  /** A list as DuckDB prints it: `[1, NULL, 'a,b', c]` */
+  def listText(xs: Seq[?]): String = xs.map(elementText).mkString("[", ", ", "]")
+
+  private def elementText(v: Any): String =
+    v match
+      case null =>
+        "NULL"
+      // Before Double: on Scala.js an integer also matches Double
+      case i: Int =>
+        i.toString
+      case s: String =>
+        nestedString(s)
+      case other =>
+        toStr(other)
+
+  /** A string in a list, quoted as DuckDB does only when it would read as something else */
+  private def nestedString(s: String): String =
+    val needsQuotes =
+      s.isEmpty || s.head.isWhitespace || s.last.isWhitespace || s.equalsIgnoreCase("null") ||
+        s.exists(c => ",[]{}()'\":=\\".indexOf(c) >= 0)
+    if needsQuotes then
+      s"'${s.replace("\\", "\\\\").replace("'", "\\'")}'"
+    else
+      s
 
   /**
     * Format a value of a known engine type as a string. Use this over [[toStr]] when the type is
