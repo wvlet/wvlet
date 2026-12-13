@@ -99,17 +99,19 @@ Each milestone is a PR chain with its own work item. Benchmarks are recorded wit
 
 `cd formal && lake exe oltp-traces` writes `wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/oltp-traces.json`. The M1 conformance test replays it, and the Formal workflow fails when it is stale. Keys, values, and versions are natural numbers.
 
-- `commits`: cases that submit transactions in order to a store at version 0.
-  - Each transaction gives `iso` (`"si"` or `"ssi"`), `readVersion`, `reads` (ranges `[lo, hi]` holding the keys k with lo ≤ k < hi; a point read is `[k, k + 1]`), and `writes` (`[k, v]`, or `[k, null]` for a delete).
-  - A case may give `window`, the number of recent versions the resolvers keep.
+Every case has a `name`. Rejected transactions take no version, so versions stay dense.
+
+- `commits`: cases that submit transactions in order to an empty store.
+  - `txns`: each gives `iso` (`"si"` or `"ssi"`), `readVersion`, `reads` (ranges `[lo, hi]` holding the keys k with lo ≤ k < hi; a point read is `[k, k + 1]`), and `writes` (`[k, v]`, or `[k, null]` for a delete, applied in order).
+  - `window`: `null`, or the number of recent versions the resolvers keep. A transaction whose read version is below the latest version minus the window is rejected, and so is one whose read version is past the latest version.
   - Expected: `results`, one `{"accepted": bool, "version": n or null}` per transaction, and `states`, the sorted `[k, v]` pairs of a read at every version from 0 to the last.
   - The test runs each case with 1, 2, and 3 resolvers, and reads every version on the replica too.
-- `index`: cases whose transactions are row operations on one table with one index, under the case's `iso`.
-  - Each operation is `{"upsert": [pk, col, payload]}` or `{"delete": pk}`, with the transaction's `readVersion`.
-  - Expected: `results`, plus `table` (`[pk, col, payload]`) and `index` (`[col, pk]`) at every version.
-- `epochs`: cases of steps over 3 log nodes and majority quorums.
-  - The steps are `{"start": e}`, `{"seal": [e, node]}`, `{"recover": [e, [node, …]]}`, `{"append": [e, [entry, …]]}`, `{"deliver": [e, node, length]}`, and `{"ack": [e, length, [node, …]]}`.
-  - Expected: whether each step applies, the log each recovery starts from, and each node's epoch and log at the end.
+- `index`: cases whose transactions are row operations on one table with one index on its column `col`.
+  - `txns`: each gives `iso`, `readVersion`, and `ops`, each `{"upsert": [pk, col, payload]}` or `{"delete": pk}`, applied in order. A transaction reads the rows it changes and writes each row with its index entries.
+  - Expected: `results` as above, and `versions`, one `{"table": [[pk, col, payload], …], "index": [[col, pk], …]}` per version from 0, sorted.
+- `epochs`: runs over 3 log nodes (0, 1, 2) with majority quorums. Epoch 0 is the first writer and starts with the empty log; nodes start at epoch 0 with the empty log.
+  - `steps`: `{"start": e}` (take epoch e by CAS; it must be the next one), `{"seal": [e, node]}`, `{"recover": [e, [node, …]]}` (start epoch e from the most up-to-date seal reply of those nodes), `{"append": [e, [entry, …]]}`, `{"deliver": [e, node, length]}` (send the first `length` entries of epoch e's log), and `{"ack": [e, length, [node, …]]}`. Entries are numbers.
+  - Expected: `results`, one `{"applied": bool}` per step, with `"log"` for an applied recovery; `nodes`, each node's `promised`, `epoch`, and `log` at the end; and `logs`, `[e, log]` for every epoch's writer that has a log.
 
 ## Alternatives and Why Not?
 

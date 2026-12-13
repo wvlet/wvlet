@@ -38,6 +38,7 @@ on:
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
+      - 'wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/**'
   push:
     branches:
       - main
@@ -56,6 +57,7 @@ on:
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
+      - 'wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/**'
   workflow_dispatch:
 
 jobs:
@@ -186,3 +188,8 @@ jobs:
           lake exe incremental-traces
           git diff --exit-code -- ../wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/ \
             || (echo "::error::The incremental model conformance fixture is stale. Run 'cd formal && lake exe incremental-traces' and commit the result." && exit 1)
+      - name: Check OLTP conformance fixture freshness
+        run: |
+          lake exe oltp-traces
+          git diff --exit-code -- ../wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/ \
+            || (echo "::error::The OLTP conformance fixture is stale. Run 'cd formal && lake exe oltp-traces' and commit the result." && exit 1)

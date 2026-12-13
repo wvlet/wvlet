@@ -87,3 +87,8 @@ import WvletFormal.Incremental.Aggregate
 import WvletFormal.Incremental.Keyed
 import WvletFormal.Incremental.Window
 import WvletFormal.Incremental.Traces
+import WvletFormal.Oltp.Commit
+import WvletFormal.Oltp.Replica
+import WvletFormal.Oltp.Index
+import WvletFormal.Oltp.Epoch
+import WvletFormal.Oltp.Traces
