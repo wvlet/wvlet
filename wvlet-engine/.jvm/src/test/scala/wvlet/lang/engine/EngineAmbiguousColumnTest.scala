@@ -78,6 +78,9 @@ class EngineAmbiguousColumnTest extends UniTest:
       "Ambiguous column reference"
     flow("from [[1, 2]] as t(a, b) join [[3]] as u(a) on true select t.a, u.a") shouldContain
       "(1, 3)"
+    flow(
+      "from [[1, 2]] as t(a, b) join [[3]] as u(a) on true select t.a, u.a where u.a = 3"
+    ) shouldContain "(1, 3)"
   }
 
   test("should read a key of an inner or left join's equality in flow as one column") {

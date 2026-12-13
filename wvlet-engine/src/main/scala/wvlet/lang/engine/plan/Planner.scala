@@ -675,7 +675,10 @@ class Planner(
   private[engine] def planRelation(r: Relation): Operator = lower(runtimePlan(r))
 
   /** The optimized runtime plan of a relation */
-  def runtimePlan(r: Relation): RuntimePlan = optimizeRuntime(runtimeBinder.bind(r))
+  def runtimePlan(r: Relation): RuntimePlan =
+    if !sqlNames then
+      collectJoinKeys(r)
+    optimizeRuntime(runtimeBinder.bind(r))
 
   /** Run the logical passes over a bound runtime plan (and validate it, with `validatePlans`) */
   private[engine] def optimizeRuntime(p: RuntimePlan): RuntimePlan =
@@ -1273,12 +1276,12 @@ class Planner(
   end bindItems
 
   /**
-    * A select list is one input of the query that reads it: its outputs of the same name share
-    * their qualifiers, so that reading the name is not ambiguous
+    * In SQL, a select list is one input of the query that reads it: its outputs of the same name
+    * share their qualifiers, so that reading the name is not ambiguous
     */
   private def oneInput(fields: IndexedSeq[Field]): IndexedSeq[Field] =
     val groups = fields.groupBy(_.name.toLowerCase)
-    if groups.size == fields.size then
+    if !sqlNames || groups.size == fields.size then
       fields
     else
       fields.map { f =>
