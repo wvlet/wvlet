@@ -32,7 +32,7 @@ import scala.util.Try
   * stops the store.
   *
   * [[truncateBefore]] archives the acknowledged records below the cut as one segment and lets the
-  * nodes drop them; [[readFrom]] reads the archive first.
+  * nodes that took this log through the cut drop them; [[readFrom]] reads the archive first.
   *
   * @param timeoutMillis
   *   how long an append or the open waits for a majority
@@ -159,8 +159,11 @@ class ReplicatedCommitLog private (
         // A later epoch archived past this log; this writer is fenced
         done = true
     val through = writer.archived
+    // A node that holds no log of this epoch up to the cut may hold an older epoch's records there,
+    // which can differ from the archive's
     nodes
       .indices
+      .filter(i => writer.tookBy(i) >= through)
       .foreach { i =>
         senders(i).execute { () =>
           try
