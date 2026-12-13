@@ -1579,11 +1579,6 @@ division by zero is NULL	window/test_streaming_nthvalue.test	105	the engine acce
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 errors of functions are not raised	cast/try_cast_union_impossible.test	30	the engine accepts what must fail	5f81f0c16d7c	1
 errors of functions are not raised	function/generic/test_least_greatest.test	111	the engine accepts what must fail	4bb348eb1af3	1
-errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	0b68004848a2	1
-errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	4e4096832ed9	1
-errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	95a28a0e9d22	1
-errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	a59d9d2e9fb5	1
-errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	bdad4a792ffd	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
 functions without such arguments are accepted	function/list/lambdas/arrow/transform_deprecated.test	126	the engine accepts what must fail	5bf096d5e000	1
 functions without such arguments are accepted	function/list/lambdas/transform.test	128	the engine accepts what must fail	2e88699612ca	1
