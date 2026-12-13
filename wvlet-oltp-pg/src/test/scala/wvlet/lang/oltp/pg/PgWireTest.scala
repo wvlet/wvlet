@@ -44,6 +44,45 @@ class RawPgClient(port: Int) extends AutoCloseable:
 
   def password(p: String): Unit = send('p', p.getBytes(UTF_8) :+ 0.toByte)
 
+  private def cstr(s: String): Array[Byte] = s.getBytes(UTF_8) :+ 0.toByte
+  private def int16(n: Int): Array[Byte]   = Array((n >>> 8).toByte, n.toByte)
+  private def int32(n: Int): Array[Byte]   = Array(
+    (n >>> 24).toByte,
+    (n >>> 16).toByte,
+    (n >>> 8).toByte,
+    n.toByte
+  )
+
+  def parse(name: String, sql: String, oids: Seq[Int] = Nil): Unit = send(
+    'P',
+    cstr(name) ++ cstr(sql) ++ int16(oids.size) ++ oids.flatMap(int32)
+  )
+
+  /** Binds values (null for NULL) with one format code per value, and the result formats */
+  def bind(
+      portal: String,
+      statement: String,
+      values: Seq[Array[Byte]],
+      paramFormats: Seq[Int] = Nil,
+      resultFormats: Seq[Int] = Nil
+  ): Unit = send(
+    'B',
+    cstr(portal) ++ cstr(statement) ++ int16(paramFormats.size) ++ paramFormats.flatMap(int16) ++
+      int16(values.size) ++
+      values.flatMap(v =>
+        if v == null then
+          int32(-1)
+        else
+          int32(v.length) ++ v
+      ) ++ int16(resultFormats.size) ++ resultFormats.flatMap(int16)
+  )
+
+  def describe(kind: Char, name: String): Unit        = send('D', Array(kind.toByte) ++ cstr(name))
+  def execute(portal: String, maxRows: Int = 0): Unit = send('E', cstr(portal) ++ int32(maxRows))
+  def sync(): Seq[(Char, Array[Byte])]                =
+    send('S', Array.emptyByteArray)
+    untilReady()
+
   def readMessage(): (Char, Array[Byte]) =
     val tag = in.readByte().toChar
     val len = in.readInt()
@@ -218,19 +257,91 @@ class PgWireTest extends UniTest:
     }
   }
 
-  test("should answer the extended protocol with 0A000 until it is supported") {
+  private def text(s: String): Array[Byte] = s.getBytes(UTF_8)
+
+  private def long8(n: Long): Array[Byte] = Array.tabulate(8)(i => (n >>> (56 - 8 * i)).toByte)
+
+  test("should run statements through the extended protocol") {
     withServer() { server =>
       val c = connect(server)
       try
-        c.send('P', Array[Byte](0) ++ "select 1".getBytes(UTF_8) ++ Array[Byte](0, 0, 0))
-        c.send('S', Array.emptyByteArray)
-        val msgs = c.untilReady()
-        errors(msgs) shouldBe Seq("0A000")
+        c.parse("ins", "insert into items values ($1, $2, $3)")
+        c.describe('S', "ins")
+        c.bind("", "ins", Seq(text("1"), text("a"), text("5")))
+        c.execute("")
+        c.bind("", "ins", Seq(text("2"), null, text("6")))
+        c.execute("")
+        val msgs = c.sync()
+        msgs.map(_._1) shouldBe Seq('1', 't', 'n', '2', 'C', '2', 'C', 'Z')
+        msgs.collect { case ('t', b) =>
+          val p = PgBuffer(b)
+          Seq.fill(p.int16())(p.int32())
+        } shouldBe Seq(Seq(20, 25, 23))
+        tags(msgs) shouldBe Seq("INSERT 0 1", "INSERT 0 1")
+        status(msgs) shouldBe 'I'
+
+        // A binary bigint parameter, and binary results
+        c.parse("", "select qty, name from items where id = $1", Seq(20))
+        c.bind("", "", Seq(long8(1)), paramFormats = Seq(1), resultFormats = Seq(1))
+        c.describe('P', "")
+        c.execute("")
+        val sel = c.sync()
+        sel.map(_._1) shouldBe Seq('1', '2', 'T', 'D', 'C', 'Z')
+        val row = sel.collect { case ('D', b) =>
+          val p = PgBuffer(b)
+          Seq.fill(p.int16())(p.bytes(p.int32()).toSeq)
+        }
+        row shouldBe Seq(Seq(Seq[Byte](0, 0, 0, 5), "a".getBytes(UTF_8).toSeq))
+        tags(sel) shouldBe Seq("SELECT 1")
+
+        // A NULL key matches no row
+        c.parse("", "select * from items where id = $1")
+        c.bind("", "", Seq(null))
+        c.execute("")
+        rows(c.sync()) shouldBe Nil
+      finally
+        c.close()
+      end try
+    }
+  }
+
+  test("should fetch rows in batches from a suspended portal") {
+    withServer() { server =>
+      val c = connect(server)
+      try
+        c.query("insert into items values (1, 'a', 1), (2, 'b', 2), (3, 'c', 3)")
+        status(c.query("begin")) shouldBe 'T'
+        c.parse("", "select id from items")
+        c.bind("p1", "", Nil)
+        c.execute("p1", 2)
+        c.execute("p1", 2)
+        val msgs = c.sync()
+        rows(msgs) shouldBe Seq(Seq("1"), Seq("2"), Seq("3"))
+        msgs.map(_._1).filter(t => t == 's' || t == 'C') shouldBe Seq('s', 'C')
+        tags(msgs) shouldBe Seq("SELECT 1")
+        status(msgs) shouldBe 'T'
+        status(c.query("commit")) shouldBe 'I'
+      finally
+        c.close()
+    }
+  }
+
+  test("should skip to Sync after an extended-protocol error") {
+    withServer() { server =>
+      val c = connect(server)
+      try
+        c.parse("", "select * from missing")
+        c.bind("", "", Nil)
+        c.execute("")
+        val msgs = c.sync()
+        msgs.map(_._1) shouldBe Seq('E', 'Z')
+        errors(msgs) shouldBe Seq("42P01")
+        c.parse("", "select 1; select 2")
+        errors(c.sync()) shouldBe Seq("42601")
+        c.bind("", "nope", Nil)
+        errors(c.sync()) shouldBe Seq("26000")
+        c.sync().map(_._1) shouldBe Seq('Z')
         rows(c.query("select 1")) shouldBe Seq(Seq("1"))
-        // A lone Sync is answered at once
-        c.send('S', Array.emptyByteArray)
-        errors(c.untilReady()) shouldBe Seq("0A000")
-        rows(c.query("select 2")) shouldBe Seq(Seq("2"))
       finally
         c.close()
     }

@@ -70,7 +70,7 @@ Lane: Standard, already approved. The user allowed auto-merge and new sessions f
 
 1. Module, codec, startup and auth, table encoding, simple query protocol, transactions, and errors. Tests drive the JDBC driver in simple-query mode and psql when it is installed.
 2. Extended protocol (Parse, Bind, Describe, Execute, Sync, Close) with parameter inference and binary formats. Tests drive the JDBC driver in its default mode, including server-prepared statements and a 40001 retry loop.
-3. A pgbench-style benchmark (point select and `abalance` update) over the wire against Postgres, run on the DGX Sparks under `flock ~/wvlet-bench.lock`, with results in the PR.
+3. A `PgServerMain` launcher (a store folder or memory, tables and auth from a config file) and a pgbench-style benchmark (point select and `abalance` update) over the wire against Postgres, run on the DGX Sparks under `flock ~/wvlet-bench.lock`, with results in the PR.
 
 ## Alternatives and Why Not?
 

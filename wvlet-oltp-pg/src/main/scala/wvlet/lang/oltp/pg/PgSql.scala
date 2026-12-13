@@ -148,6 +148,58 @@ private[pg] enum PgStatement:
   case Update(table: PgTable, sets: Seq[(Int, PgExpr)], key: PgExpr)
   case Delete(table: PgTable, key: PgExpr)
 
+  /**
+    * The type each of the first `n` parameters takes from where it is used: the column it is
+    * compared with or assigned to, or the column on the other side of an arithmetic operator
+    */
+  def paramTypes(n: Int): IndexedSeq[Option[PgType]] =
+    val out = Array.fill[Option[PgType]](n)(None)
+    def visit(e: PgExpr, target: Option[PgType], cols: Seq[PgColumn]): Unit =
+      e match
+        case PgExpr.Param(i) =>
+          if i < n && out(i).isEmpty then
+            out(i) = target
+        case PgExpr.Arith(_, l, r) =>
+          def colType(x: PgExpr) =
+            x match
+              case PgExpr.Col(c) =>
+                Some(cols(c).tpe)
+              case _ =>
+                None
+          val t = colType(l).orElse(colType(r)).orElse(target)
+          visit(l, t, cols)
+          visit(r, t, cols)
+        case PgExpr.Neg(c) =>
+          visit(c, target, cols)
+        case PgExpr.CastTo(c, t) =>
+          visit(c, Some(t), cols)
+        case _ =>
+          ()
+    def key(t: PgTable): Option[PgType] = Some(t.columns(t.keyIndex).tpe)
+    this match
+      case Select(table, items, where, _) =>
+        val cols = table.fold(Seq.empty[PgColumn])(_.columns)
+        items.foreach(i => visit(i._3, None, cols))
+        (table, where) match
+          case (Some(t), PgWhere.Key(e)) =>
+            visit(e, key(t), cols)
+          case (Some(t), PgWhere.Index(c, e)) =>
+            visit(e, Some(t.columns(c).tpe), cols)
+          case _ =>
+            ()
+      case Insert(t, rows) =>
+        rows.foreach(_.zipWithIndex.foreach((e, i) => visit(e, Some(t.columns(i).tpe), t.columns)))
+      case Update(t, sets, k) =>
+        sets.foreach((i, e) => visit(e, Some(t.columns(i).tpe), t.columns))
+        visit(k, key(t), t.columns)
+      case Delete(t, k) =>
+        visit(k, key(t), t.columns)
+      case _ =>
+        ()
+    out.toIndexedSeq
+
+  end paramTypes
+
   /** The number of parameters the statement takes */
   def paramCount: Int =
     def max(es: Iterable[PgExpr]): Int = es.foldLeft(0)((m, e) => m.max(e.maxParam))
