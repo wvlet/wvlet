@@ -132,8 +132,24 @@ object RowFns:
     else
       f
 
+  /**
+    * The value of a correlated scalar subquery without an aggregate call (args: the row count of
+    * the outer row's group, NULL when unmatched, and the value), which SQL rejects for several rows
+    */
+  private val singleRow: Array[Any] => Any =
+    x =>
+      if x(0) != null && ValueOps.toLong(x(0)) > 1 then
+        throw severalRows()
+      x(1)
+
+  /** The error of a scalar subquery that returns several rows */
+  def severalRows(): Exception = StatusCode
+    .INVALID_ARGUMENT
+    .newException("A scalar subquery returned more than one row")
+
   private val entries: Map[String, Entry] = Map(
-    "grouping" -> { p =>
+    "single_row" -> (_ => singleRow),
+    "grouping"   -> { p =>
       val bits = seq[Int](p(0))
       KeyedFn(bits*) { v =>
         val mask = v(0).asInstanceOf[Long]
