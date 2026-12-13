@@ -1089,6 +1089,16 @@ class LogWarehouse(
   }
 
   /**
+    * Records `entries` in the `reads` of the open transaction block, such as `oltp:<id>` with the
+    * OLTP version a mirror's batch applies ([[OltpMirror]])
+    */
+  def recordReads(entries: Map[String, Long]): Unit =
+    val open = synchronized(staged).getOrElse(
+      throw StatusCode.UNEXPECTED_STATE.newException("No transaction block is open")
+    )
+    open.recordReads(entries)
+
+  /**
     * Ends the transaction block: commits the staged changes at one version when `publish`, or
     * discards them. Returns the committed version, or None when there was nothing to commit. A
     * conflict discards the changes and throws `COMMIT_CONFLICT`. The next [[refresh]] re-registers

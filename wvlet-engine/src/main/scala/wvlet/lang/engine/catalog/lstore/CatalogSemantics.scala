@@ -265,7 +265,12 @@ object CatalogSemantics:
     if store.committed(tx.txId) then
       Some(s"transaction ${tx.txId} is already committed")
     else
-      tx.conditions.map(CatalogCodec.decode).iterator.flatMap(check(store, _)).nextOption()
+      tx.conditions
+        .map(CatalogCodec.decode)
+        .iterator
+        .flatMap(check(store, _))
+        .nextOption()
+        .orElse(OltpMirror.check(store, tx))
 
   private def check(store: CatalogReader, c: CatalogCondition): Option[String] =
     c match

@@ -163,11 +163,12 @@ class LogCatalog private (
       ops: Seq[CatalogOp],
       conditions: Seq[CatalogCondition] = Seq.empty,
       author: String = "wvlet",
-      txId: String = ULID.newULIDString
+      txId: String = ULID.newULIDString,
+      reads: Map[String, Long] = Map.empty
   ): LogTransaction = LogTransaction(
     txId,
     author,
-    Map.empty,
+    reads,
     conditions.map(CatalogCodec.encode),
     ops.map(CatalogCodec.encode)
   )
