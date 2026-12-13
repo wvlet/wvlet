@@ -16,6 +16,9 @@ package wvlet.lang.oltp.bench
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.oltp.*
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.io.FileSystem
 
 import wvlet.uni.io.IOPath
 import java.sql.Connection
@@ -122,6 +125,56 @@ object OltpTarget:
     OltpStore.open(dir, config),
     replica
   )
+
+  /**
+    * The store on a log replicated on 3 [[LogNode]]s in folders `node-0..2` under a new folder in
+    * `parent`, with sorted runs under `runs/`. With `overHttp`, each node runs behind a
+    * [[LogNodeServer]] on localhost. The archive and epoch claims stay in memory, so each run
+    * starts afresh.
+    */
+  def replicated(
+      parent: IOPath,
+      config: OltpConfig,
+      overHttp: Boolean,
+      replica: Boolean = false
+  ): OltpTarget =
+    FileSystem.createDirectoryIfNotExists(parent)
+    val dir     = FileSystem.createTempDirectory("replicated", Some(parent))
+    val nodes   = (0 until 3).map(i => LogNode(i, dir / s"node-${i}"))
+    val servers =
+      if overHttp then
+        nodes.map(n => LogNodeServer.start(n))
+      else
+        IndexedSeq.empty
+    val remotes = servers
+      .zipWithIndex
+      .map((sv, i) => RemoteLogNode(i, s"http://127.0.0.1:${sv.localPort}"))
+    val clients: IndexedSeq[LogNodeClient] =
+      if overHttp then
+        remotes
+      else
+        nodes
+    val log = ReplicatedCommitLog.open(
+      clients,
+      LogArchive(MemoryObjectStore(), ObjectUri("bench", "oltp")),
+      "bench"
+    )
+    val lsm  = LsmStore.open(dir / "runs")
+    val name =
+      if overHttp then
+        "oltp-replicated"
+      else
+        "oltp-replicated-local"
+    new OltpTarget(name, OltpStore(config, log, lsm), replica):
+      override def close(): Unit =
+        super.close()
+        remotes.foreach(_.close())
+        servers.foreach(_.stop())
+        nodes.foreach(_.close())
+
+  end replicated
+
+end OltpTarget
 
 /**
   * Postgres holding the same keys and values in one table `kv(k bytea primary key, v bytea)`, at
