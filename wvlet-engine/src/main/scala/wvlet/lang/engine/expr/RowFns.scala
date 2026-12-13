@@ -255,8 +255,9 @@ object RowFns:
     },
     "like" -> { p =>
       val negate = bool(p(0))
-      KeyedFn(negate) { a =>
-        LikeMatcher.compile(ValueOps.toStr(a(1)), false, None)(ValueOps.toStr(a(0))) != negate
+      val escape = str(p(1)).headOption
+      KeyedFn((negate, escape)) { a =>
+        LikeMatcher.compile(ValueOps.toStr(a(1)), false, escape)(ValueOps.toStr(a(0))) != negate
       }
     },
     "date_sub" -> { p =>

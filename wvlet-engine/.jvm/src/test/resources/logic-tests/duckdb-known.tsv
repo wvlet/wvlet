@@ -479,15 +479,12 @@ LIKE and regular expressions	error/test_try_constant_regex.test	54	the engine ac
 LIKE and regular expressions	function/string/regex_extract.test	157	the engine accepts what must fail	5bd4dc1ddaa1	1
 LIKE and regular expressions	function/string/regex_extract.test	85	the engine accepts what must fail	c5d26c2b0475	1
 LIKE and regular expressions	function/string/regex_extract_all.test	539	the engine accepts what must fail	6fa37d32b3b7	1
-LIKE and regular expressions	function/string/test_like_escape.test	110	rows differ	1cd8daa27b19	1
 LIKE and regular expressions	function/string/test_like_escape.test	130	the engine accepts what must fail	40ca3763db73	1
 LIKE and regular expressions	function/string/test_like_escape.test	135	the engine accepts what must fail	c845ff93f316	1
 LIKE and regular expressions	function/string/test_like_escape.test	147	the engine accepts what must fail	5e4c3a114468	1
 LIKE and regular expressions	function/string/test_like_escape.test	152	the engine accepts what must fail	60e7fc49d1bc	1
 LIKE and regular expressions	function/string/test_like_escape.test	18	the engine accepts what must fail	289a516d4369	1
 LIKE and regular expressions	function/string/test_like_escape.test	22	the engine accepts what must fail	87a4c6fc3239	1
-LIKE and regular expressions	function/string/test_like_escape.test	63	the engine accepts what must fail	d36dc26a7738	1
-LIKE and regular expressions	function/string/test_like_escape.test	67	the engine accepts what must fail	6a76124ee175	1
 LIKE and regular expressions	peg_parser/fuzzer/new_parser_failure_0076.test	75	the engine accepts what must fail	49efe6cdb608	1
 NATURAL or USING merges the wrong columns	catalog/case_insensitive_using.test	71	rows differ	e308272c5a0c	1
 NATURAL or USING merges the wrong columns	join/inner/test_using_chain.test	25	rows differ	900c8bc157f5	1
@@ -1186,8 +1183,6 @@ avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infi
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	48	same values, other class	4200762bfade	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	c8449464ffbe	1
 booleans compared with numbers	copy/parquet/parquet_1588.test	22	rows differ	c7e1b45f73e7	1
-booleans compared with numbers	function/generic/test_boolean_test.test	20	rows differ	3adfc8f4066a	1
-booleans compared with numbers	function/generic/test_boolean_test.test	45	rows differ	c38f0b70fc43	1
 booleans compared with numbers	types/numeric/bool_casts.test	18	rows differ	48eaad012baf	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_escapes.test	160	rows differ	54c784cc0bbd	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	10	rows differ	2dba84935daa	1
@@ -1306,73 +1301,12 @@ casts of text to wide and unsigned integers keep the text	types/uhugeint/uhugein
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_strptime.test	139	rows differ	d3608355bd32	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_try_strptime.test	139	rows differ	7ecdd5ddef63	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	122	the engine accepts what must fail	799f5d36cdfe	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	126	the engine accepts what must fail	20358c8b7f93	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	130	the engine accepts what must fail	17cae79c6bc3	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	150	the engine accepts what must fail	5071e7c3d39d	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	154	the engine accepts what must fail	d7c5f25eb934	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	158	the engine accepts what must fail	c44db40814fa	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	162	the engine accepts what must fail	1a73fe56bd5e	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	21	the engine accepts what must fail	33c625abc9ad	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	25	the engine accepts what must fail	771bb50febc6	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	29	the engine accepts what must fail	3833f6b114e9	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	43	the engine accepts what must fail	04671f39b90f	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	53	the engine accepts what must fail	bbacc99207d2	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	57	the engine accepts what must fail	7bfbe12ec77b	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_limits.test	61	the engine accepts what must fail	27b0fc1db12c	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	136	the engine accepts what must fail	f84e4b118e2c	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	144	the engine accepts what must fail	7d8b75bfe1c3	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	152	the engine accepts what must fail	99dbde346342	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	160	the engine accepts what must fail	99b390532868	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	168	the engine accepts what must fail	85b3bf1b6cfa	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	176	the engine accepts what must fail	c81dd2ab5a00	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	184	the engine accepts what must fail	8b9f17edf4ed	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	192	the engine accepts what must fail	021f30961d4d	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	200	the engine accepts what must fail	1b00d1694f19	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	208	the engine accepts what must fail	d28fd4b55b7e	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	216	the engine accepts what must fail	d9e26d13bdd8	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	224	the engine accepts what must fail	bf17fc18e48b	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	233	the engine accepts what must fail	22b5841bcd2e	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	241	the engine accepts what must fail	60ee9b5059a6	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	249	the engine accepts what must fail	0855738b47af	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	257	the engine accepts what must fail	def8ccf70c45	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	265	the engine accepts what must fail	851e3e86b1e7	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	273	the engine accepts what must fail	f508a6240199	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	281	the engine accepts what must fail	8f957c98f3cc	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	289	the engine accepts what must fail	41bcbf18110f	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	297	the engine accepts what must fail	8017ba914a3f	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	305	the engine accepts what must fail	7297c1602d76	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	313	the engine accepts what must fail	63267c5540ce	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	321	the engine accepts what must fail	95fc112a9086	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	328	the engine accepts what must fail	4dad0781c971	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	451	the engine accepts what must fail	df6ea40457a6	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	456	the engine accepts what must fail	8c8e6df30407	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	461	the engine accepts what must fail	690496f15da4	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	466	the engine accepts what must fail	1fcba7390445	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	471	the engine accepts what must fail	e2afe6d37654	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	82	the engine accepts what must fail	5746e44ac756	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	87	the engine accepts what must fail	df51d054ac6f	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_parsing.test	97	rows differ	30e46cafc755	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	105	rows differ	5667efaba31a	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	110	rows differ	c607c4912fc7	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	115	rows differ	8876ab3583ab	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	120	rows differ	162e9e8539ff	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	125	rows differ	ec0bca2578e9	1
+dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	120	rows differ	187e77e614dc	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	130	rows differ	a2abaf0af46c	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	135	rows differ	72e40dcced02	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	140	rows differ	c792994afcd8	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	151	rows differ	05c0680232ec	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	41	rows differ	fd1a6061c23d	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	46	rows differ	a49d437d6190	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	56	rows differ	2aefc4d0d28a	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	62	rows differ	6f4afe8dcfd5	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	73	rows differ	d59c489d86f5	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	84	rows differ	1cb1a1fcd14a	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	89	rows differ	82cce276cbe8	1
+dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	56	rows differ	4df71258ccb3	1
+dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	rows differ	c0c04402420d	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	94	rows differ	c8807da567b1	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	99	rows differ	11480564d269	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/test_bc_dates.test	44	the engine accepts what must fail	7710fa51424b	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/test_date.test	96	the engine accepts what must fail	0bd7aa038138	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	af9106dd31f3	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	73	the engine accepts what must fail	467350a3478f	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_offset_boundaries.test	5	rows differ	6906a209f6b9	1
@@ -1642,16 +1576,8 @@ dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	209	t
 dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	70	rows differ	0c44755614cf	1
 dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	84	rows differ	b6c81669691a	1
 dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	98	rows differ	9805e2e9c8d0	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	117	rows differ	e0eda17d923f	1
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	145	rows differ	575fccb2c67e	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	16	rows differ	1bc54f4714fb	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	213	rows differ	7e8c224902a4	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	34	rows differ	a1b2351ce502	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	39	the engine accepts what must fail	53ef3b05ccb4	1
-dates and timestamps: limits, infinity and BC	types/date/date_limits.test	48	rows differ	b0f52c951c1e	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
-dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	53	rows differ	62bc16871273	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	114	rows differ	c26832f642a4	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	172	rows differ	7fb22c14bcce	1
@@ -1663,12 +1589,7 @@ dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	281	rows differ	01a2300596e8	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	289	rows differ	e4b49b3f9e57	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	41	rows differ	b0ee50637457	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	46	rows differ	25b17accd3d8	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	51	rows differ	d1d2fb7c3c2e	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	61	rows differ	23f0e2ab2d12	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	87	rows differ	42d3e9e563f2	1
-dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	92	rows differ	475388600c2d	1
 decimal types, rounding and precision	aggregate/aggregates/test_median.test	62	rows differ	d18ea51c590d	1
 decimal types, rounding and precision	cast/boolean_to_decimal_cast.test	35	rows differ	06600fa2f916	1
 decimal types, rounding and precision	function/generic/hash_func.test	19	rows differ	cd5c5a69fc53	1
@@ -2091,13 +2012,6 @@ text positions: negative, past the end, code points, graphemes	function/string/t
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	64	rows differ	e54849787193	1
-text positions: negative, past the end, code points, graphemes	function/string/test_pad.test	102	the engine accepts what must fail	90b10b28099e	1
-text positions: negative, past the end, code points, graphemes	function/string/test_pad.test	136	rows differ	c607361db3eb	1
-text positions: negative, past the end, code points, graphemes	function/string/test_pad.test	141	rows differ	6794602a133c	1
-text positions: negative, past the end, code points, graphemes	function/string/test_pad.test	82	the engine accepts what must fail	e29e0e1dd5e1	1
-text positions: negative, past the end, code points, graphemes	function/string/test_split_part.test	27	rows differ	dfc0ab889bcd	1
-text positions: negative, past the end, code points, graphemes	function/string/test_split_part.test	32	rows differ	fc1a354e65c9	1
-text positions: negative, past the end, code points, graphemes	function/string/test_string_split.test	11	rows differ	4d4211e3cb19	1
 text positions: negative, past the end, code points, graphemes	join/hash_join/hash_join_dict_surviving.test	302	same values, other class	c434d43a94c3	1
 text positions: negative, past the end, code points, graphemes	optimizer/test_no_pushdown_cast_into_cte.test	51	rows differ	7ab14bd366aa	1
 text positions: negative, past the end, code points, graphemes	subquery/scalar/correlated_scope_resolution.test	180	same values, other class	1e981aee250b	1
