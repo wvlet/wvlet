@@ -1,6 +1,7 @@
 package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.DBType
+import wvlet.lang.access.Grantee
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.Span
 import wvlet.lang.compiler.Context
@@ -748,11 +749,19 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             applyHead(c.child) + ws + text(ConnectedComponents.name) +
               paren(cl(expr(c.src), expr(c.dst)))
           }
+      case s: Show if s.showType == ShowType.grants && !s.inExpr.isEmpty =>
+        code(s)(wl("show", "grants", "on", "table", expr(s.inExpr)))
+      case s: ShowGrants =>
+        code(s) {
+          (s.objectKind, s.grantee) match
+            case (Some(kind), _) =>
+              wl("show", "grants", "on", kind, expr(s.objectName))
+            case (None, Some(g)) =>
+              wl("show", "grants", "to", grantee(g))
+            case _ =>
+              wl("show", "grants")
+        }
       case s: Show =>
-        if s.showType == ShowType.grants && !s.inExpr.isEmpty then
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException("SHOW GRANTS ON an object can't be converted to Wvlet")
         val show =
           code(s) {
             wl("show", s.showType.toString, s.inExpr.map(x => wl("in", expr(x))))
@@ -1064,9 +1073,37 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           group(wl("use", "connector", expr(u.connector)))
         case e: ExplainPlan =>
           group(wl("explain", render(e.child)))
+        case p: PrivilegeCommand =>
+          val (verb, prep) =
+            p match
+              case _: GrantPrivileges =>
+                ("grant", "to")
+              case _: RevokePrivileges =>
+                ("revoke", "from")
+          group(
+            wl(
+              verb,
+              cl(p.privileges.map(_.toString)*),
+              "on",
+              p.objectKind,
+              expr(p.objectName),
+              prep,
+              grantee(p.grantee)
+            )
+          )
         case other =>
           unsupportedNode(s"statement ${other.nodeName}", other.span)
     }
+
+  // user alice, or user 'alice@example.com' for a name that isn't an identifier
+  private def grantee(g: Grantee): Doc =
+    val name   = g.granteeName
+    val quoted =
+      if name.matches("[A-Za-z_][A-Za-z0-9_]*") then
+        name
+      else
+        s"'${name.replace("'", "\\'")}'"
+    wl(g.kind, quoted)
 
   /**
     * Print an expression appearing as an operand of a larger expression. Wvlet's `case` and `if`

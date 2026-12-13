@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Grant
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.QuerySelection
@@ -77,6 +79,29 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     * wvlet engine, an imported database, a profile connector, or else a schema. A shorthand naming
     * more than one of the first three is an error listing the explicit forms
     */
+  /**
+    * Change the access policy for `grant` or `revoke`. The access check qualified the object and
+    * required `ownership` on it, so this changes exactly what it checked
+    */
+  protected def executePrivilegeCommand(p: PrivilegeCommand)(using context: Context): QueryResult =
+    val g   = context.global
+    val obj = p
+      .target
+      .getOrElse {
+        if !g.isAccessControlled then
+          throw AccessControl.noPolicyError
+        throw StatusCode
+          .INTERNAL_ERROR
+          .newException(s"The access check did not qualify ${p.objectKind} ${p.objectName}")
+      }
+    val grants = p.privileges.map(Grant(_, obj, p.grantee))
+    p match
+      case _: GrantPrivileges =>
+        grants.foreach(g.accessControl.grant)
+      case _: RevokePrivileges =>
+        grants.foreach(g.accessControl.revoke)
+    QueryResult.empty
+
   protected def executeUseSchema(u: UseSchema)(using context: Context): QueryResult =
     val fullName  = u.schema.fullName
     val parts     = fullName.split("\\.").toList
@@ -672,6 +697,8 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         executeUseDatabase(u)
       case u: UseDevice =>
         executeUseDevice(u)
+      case p: PrivilegeCommand =>
+        executePrivilegeCommand(p)
       case d: DescribeInput =>
         // For now, just return empty result since DESCRIBE INPUT is mainly for parsing validation
         // In a full implementation, this would query the prepared statement input metadata

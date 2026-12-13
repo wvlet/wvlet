@@ -131,6 +131,8 @@ class FileAccessControl(val path: String) extends AccessControl with LogSupport:
 
   override def isAdmin(principal: Principal): Boolean = policy.isAdmin(principal)
 
+  override def granteesOf(principal: Principal): Set[Grantee] = policy.granteesOf(principal)
+
   override def check(principal: Principal, obj: SecurableObject, privilege: Privilege): Boolean =
     policy.check(principal, obj, privilege)
 

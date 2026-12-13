@@ -14,6 +14,7 @@
 package wvlet.lang.model.plan
 
 import wvlet.uni.util.ULID
+import wvlet.lang.access.Grantee
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
@@ -1478,10 +1479,57 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("create_statement"), DataType.StringType)
           )
         )
+      case ShowType.createTable =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("create_table"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("create_statement"), DataType.StringType)
+          )
+        )
+      case ShowType.grants =>
+        // The columns of Trino's SHOW GRANTS, which this passes through to without a policy
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("table_grant"),
+          columnTypes = List(
+            "grantor",
+            "grantor_type",
+            "grantee",
+            "grantee_type",
+            "table_catalog",
+            "table_schema",
+            "table_name",
+            "privilege_type",
+            "is_grantable",
+            "with_hierarchy"
+          ).map(c => NamedType(Name.termName(c), DataType.StringType))
+        )
       case other =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unexpected show type: ${other}")
 
 end Show
+
+/**
+  * `show grants on <kind> <name>` or `show grants to (user|group|org) <name>`: the grants of the
+  * access policy, listed by the access check. With neither, the grants the principal holds
+  */
+case class ShowGrants(
+    objectKind: Option[String],
+    objectName: NameExpr,
+    grantee: Option[Grantee],
+    span: Span
+) extends Relation
+    with LeafPlan:
+  override def relationType: RelationType = ShowGrants.schema
+
+object ShowGrants:
+  val schema: SchemaType = SchemaType(
+    parent = None,
+    typeName = Name.typeName("grant"),
+    columnTypes = List("privilege", "object_type", "object_name", "grantee_type", "grantee_name")
+      .map(c => NamedType(Name.termName(c), DataType.StringType))
+  )
 
 trait RelationInspector extends QueryStatement
 

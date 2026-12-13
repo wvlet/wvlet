@@ -3,6 +3,8 @@ package wvlet.lang.compiler.parser
 import scala.annotation.tailrec
 import scala.collection.mutable.ListBuffer
 import wvlet.uni.util.SourceCode
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.Privilege
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.parser.SqlToken.EOF
@@ -326,12 +328,85 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         show()
       case SqlToken.USE =>
         use()
+      case _ if isWord(t, "grant") || isWord(t, "revoke") =>
+        privilegeStatement()
       case _ =>
         unexpected(t)
 
     end match
 
   end statement
+
+  /**
+    * `GRANT <privileges> ON [<kind>] <name> TO [user|group|org] <name>`, or `REVOKE ... FROM ...`.
+    * The object kind defaults to `table` and the grantee kind to `user`, as in Trino
+    */
+  def privilegeStatement(): PrivilegeCommand =
+    val t                             = consumeToken()
+    val isGrant                       = t.str.equalsIgnoreCase("grant")
+    def privileges(): List[Privilege] =
+      val w = consumeToken()
+      val p =
+        if w.str.equalsIgnoreCase("all") then
+          consumeWordIf("privileges")
+          Privilege.ownership
+        else
+          PrivilegeSyntax.privilege(w.str, w.sourceLocation(using compilationUnit))
+      if consumeIfExist(SqlToken.COMMA) then
+        p :: privileges()
+      else
+        List(p)
+    val privs = privileges()
+    consume(SqlToken.ON)
+    val (kind, name) = securableName()
+    consume(
+      if isGrant then
+        SqlToken.TO
+      else
+        SqlToken.FROM
+    )
+    val grantee = granteeName()
+    if isGrant then
+      GrantPrivileges(privs, kind, name, grantee, spanFrom(t))
+    else
+      RevokePrivileges(privs, kind, name, grantee, spanFrom(t))
+
+  end privilegeStatement
+
+  // [<kind>] <name>: a kind word followed by a name, or a table name
+  private def securableName(): (String, QualifiedName) =
+    val k = scanner.lookAhead()
+    if PrivilegeSyntax.isObjectKind(k.str) && !nextIsNameEnd(1) then
+      consumeToken()
+      (PrivilegeSyntax.objectKind(k.str), qualifiedName())
+    else
+      ("table", qualifiedName())
+
+  // Whether the token after the next `n` ends a name, so the next token is a name, not a kind
+  private def nextIsNameEnd(n: Int): Boolean =
+    scanner.peekTokens(n + 1).last match
+      case SqlToken.DOT | SqlToken.TO | SqlToken.FROM | SqlToken.EOF | SqlToken.SEMICOLON =>
+        true
+      case _ =>
+        false
+
+  // [user|group|org] <name>, where a name like an email address can be quoted
+  private def granteeName(): Grantee =
+    val k    = scanner.lookAhead()
+    val kind =
+      if PrivilegeSyntax.isGranteeKind(k.str) && !nextIsNameEnd(1) then
+        consumeToken()
+        k.str
+      else
+        "user"
+    val n    = scanner.lookAhead()
+    val name =
+      if n.token.isStringLiteral then
+        consumeToken()
+        n.str
+      else
+        identifier().leafName
+    PrivilegeSyntax.grantee(kind, name)
 
   def alterStatement(): LogicalPlan =
     val t                    = scanner.lookAhead()
@@ -2160,7 +2235,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end values
 
-  def show(): Show =
+  def show(): Relation =
     def inExpr(): QualifiedName =
       scanner.lookAhead().token match
         case SqlToken.IN | SqlToken.FROM =>
@@ -2217,13 +2292,20 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         Show(ShowType.functions, EmptyName, likePattern(), spanFrom(t))
       case SqlToken.GRANTS =>
         consume(SqlToken.GRANTS)
-        val onExpr =
-          if consumeIfExist(SqlToken.ON) then
-            consumeIfExist(SqlToken.TABLE)
-            qualifiedName()
+        if consumeIfExist(SqlToken.ON) then
+          val k = scanner.lookAhead()
+          if k.token != SqlToken.TABLE && PrivilegeSyntax.isObjectKind(k.str) && !nextIsNameEnd(1)
+          then
+            consumeToken()
+            ShowGrants(Some(PrivilegeSyntax.objectKind(k.str)), qualifiedName(), None, spanFrom(t))
           else
-            EmptyName
-        Show(ShowType.grants, onExpr, None, spanFrom(t))
+            // Passed through to Trino without an access policy
+            consumeIfExist(SqlToken.TABLE)
+            Show(ShowType.grants, qualifiedName(), None, spanFrom(t))
+        else if consumeIfExist(SqlToken.TO) then
+          ShowGrants(None, EmptyName, Some(granteeName()), spanFrom(t))
+        else
+          Show(ShowType.grants, EmptyName, None, spanFrom(t))
       case SqlToken.STATS =>
         consume(SqlToken.STATS)
         consume(SqlToken.FOR)
