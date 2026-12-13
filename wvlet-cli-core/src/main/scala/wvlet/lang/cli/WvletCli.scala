@@ -129,6 +129,10 @@ object WvletCli:
     .of[WvletCli]
     .addModule[WvletCatalogCoreCommand]("catalog", "Compact L-Store databases")
     .addModule[WvletImportCommand]("import", "Convert a dbt project into Wvlet models")
+    .addModule[WvletProjectCommand](
+      "project",
+      "List deployed projects and their revisions, or roll back"
+    )
 
   /** Commands that only the JVM CLI (`WvletMain`) has */
   val jvmOnlyCommands: Set[String] = Set("server", "flow")

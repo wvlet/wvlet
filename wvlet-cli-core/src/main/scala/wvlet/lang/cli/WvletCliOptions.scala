@@ -363,3 +363,92 @@ case class WvletBuildOption(
   def selectors: List[String] = select.toList
 
 end WvletBuildOption
+
+/**
+  * The wvlet server of `wvlet deploy` and `wvlet project`: `--server <url>` with the token from
+  * `WVLET_SERVER_TOKEN`, else the profile's wvlet-server connector (host, port, and `token`, as
+  * `wvlet run -t wvlet` reads them). Tokens never come from flags
+  */
+case class WvletProjectServerOption(
+    @option(prefix = "-w", description = "Project folder (default: the nearest wvlet.json upward)")
+    workFolder: String = ".",
+    @option(
+      prefix = "--server",
+      description = "URL of the wvlet server, e.g. http://localhost:9090"
+    )
+    server: Option[String] = None,
+    @option(
+      prefix = "-p,--profile",
+      description = "Profile whose wvlet-server connector to use, when --server is not given"
+    )
+    profile: Option[String] = None
+):
+  def withWorkFolder(folder: String): WvletProjectServerOption = copy(workFolder = folder)
+  def withServer(url: String): WvletProjectServerOption        = copy(server = Some(url))
+  def noServer(): WvletProjectServerOption                     = copy(server = None)
+  def withProfile(profile: String): WvletProjectServerOption   = copy(profile = Some(profile))
+  def noProfile(): WvletProjectServerOption                    = copy(profile = None)
+
+  /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */
+  lazy val project: WvletProject = WvletProject.discover(workFolder)
+
+  /** The server's URL and bearer token */
+  def endpoint: (String, Option[String]) =
+    server match
+      case Some(url) =>
+        (url.stripSuffix("/"), sys.env.get(WvletProjectServerOption.TokenEnv).filter(_.nonEmpty))
+      case None =>
+        val engine =
+          Profile.getProfile(profile, default = Profile.defaultGenericProfile).defaultEngine
+        if !(engine.`type`.equalsIgnoreCase("wvlet") && engine.host.isDefined) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              "Give the wvlet server with --server <url>, or -p with a profile whose connector " +
+                "is a wvlet server (type wvlet, with a host)"
+            )
+        (WvletCliCommands.serverBaseUri(engine), engine.properties.get("token").map(_.toString))
+
+  /** The project to act on: `explicit` (`--project`), else the `name` of `wvlet.json` */
+  def projectName(explicit: Option[String]): String = explicit
+    .orElse(project.name)
+    .getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"No project name: add a ${WvletProject
+              .ManifestFileName} with a name, or pass --project <name>"
+        )
+    )
+
+end WvletProjectServerOption
+
+object WvletProjectServerOption:
+  /** The environment variable holding the server's bearer token with `--server` */
+  val TokenEnv: String = "WVLET_SERVER_TOKEN"
+
+/** What `wvlet deploy` records with the revision */
+case class WvletDeployOption(
+    @option(
+      prefix = "--commit",
+      description =
+        "Git commit to record (default: GITHUB_SHA, CI_COMMIT_SHA, or git rev-parse HEAD)"
+    )
+    commit: Option[String] = None,
+    @option(
+      prefix = "--deployer",
+      description = "Deployer to record (default: GITHUB_ACTOR, GITLAB_USER_LOGIN, or USER)"
+    )
+    deployer: Option[String] = None,
+    @option(prefix = "-m,--message", description = "A note to keep with the revision")
+    message: Option[String] = None,
+    @option(prefix = "--no-activate", description = "Store the revision without making it active")
+    noActivate: Boolean = false
+):
+  def withCommit(commit: String): WvletDeployOption     = copy(commit = Some(commit))
+  def noCommit(): WvletDeployOption                     = copy(commit = None)
+  def withDeployer(deployer: String): WvletDeployOption = copy(deployer = Some(deployer))
+  def noDeployer(): WvletDeployOption                   = copy(deployer = None)
+  def withMessage(message: String): WvletDeployOption   = copy(message = Some(message))
+  def noMessage(): WvletDeployOption                    = copy(message = None)
+  def withNoActivate(b: Boolean): WvletDeployOption     = copy(noActivate = b)

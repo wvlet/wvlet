@@ -5,6 +5,7 @@ import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
+import wvlet.lang.api.v1.project.ProjectApi
 import wvlet.lang.api.v1.task.TaskApi
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.OS
@@ -117,7 +118,13 @@ case class WvletServerConfig(
       description =
         "Check each query against the grants in this access policy file (access.json). default: none, every query may touch everything"
     )
-    accessPolicy: Option[String] = None
+    accessPolicy: Option[String] = None,
+    @option(
+      prefix = "--projects-dir",
+      description =
+        "Folder of deployed project revisions (durable server state). default: <work>/.wvlet/projects"
+    )
+    projectsDir: Option[String] = None
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -149,6 +156,12 @@ case class WvletServerConfig(
   def loadAccessControl(): AccessControl = accessPolicy
     .map(AccessControlRegistry.load)
     .getOrElse(AccessControl.allowAll)
+
+  /** The folder of the projects deployed with `wvlet deploy` */
+  def resolvedProjectsDir: String = projectsDir.getOrElse(
+    // Not under targetFolder: without .wv files it is a cache folder, and target/ is disposable
+    s"${workDir.stripSuffix("/")}/.wvlet/projects"
+  )
 
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
@@ -435,6 +448,12 @@ object WvletServer extends LogSupport:
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
       .bindImpl[TaskApi, TaskApiImpl]
+      // The permission-control core replaces the allow-all authorizer
+      .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
+      .bindProvider[ProjectAuthorizer, ProjectStore] { (authorizer: ProjectAuthorizer) =>
+        ProjectStore(resolvedConf.resolvedProjectsDir, authorizer)
+      }
+      .bindImpl[ProjectApi, ProjectApiImpl]
       // Durable by default: queued and in-flight attempts survive a server restart
       .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
         val queue = TaskQueue(ItemStores.forWorkEnv(workEnv))
@@ -451,13 +470,15 @@ object WvletServer extends LogSupport:
         val fileApi     = session.build[FileApi]
         val flowApi     = session.build[FlowApi]
         val taskApi     = session.build[TaskApi]
+        val projectApi  = session.build[ProjectApi]
         val staticApi   = session.build[StaticContentApi]
         val rpc         = MultiRpcHandler(
           Seq(
             RPCRouter.of[FrontendApi](frontendApi),
             RPCRouter.of[FileApi](fileApi),
             RPCRouter.of[FlowApi](flowApi),
-            RPCRouter.of[TaskApi](taskApi)
+            RPCRouter.of[TaskApi](taskApi),
+            RPCRouter.of[ProjectApi](projectApi)
           )
         )
         val guardedRpc = resolvedConf

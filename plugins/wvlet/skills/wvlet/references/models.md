@@ -67,7 +67,8 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   "prod", "schema": "finance"}}` (all keys optional; `runAs` is for servers). Without `-w`,
   `wvlet build` and `wvlet flow` use the nearest folder at or above the current one holding it.
   `target` is the default catalog/schema to write into (not the engine of `-t`); `--catalog` /
-  `--schema` override it. `wvlet run`, `compile`, and the REPL ignore it.
+  `--schema` override it. `wvlet run`, `compile`, and the REPL ignore it. `wvlet deploy` uploads
+  a named project to a wvlet server as a revision (see cli.md).
 - `wvlet import dbt <dbt project> -o <folder>` converts a dbt project: one `model` per dbt model
   with its materialization, `ref()` and `source()` as names, `is_incremental()` blocks removed,
   and `schema.yml` tests as `test _.size should be 0` queries. Rewrite the `TODO(dbt)` items
