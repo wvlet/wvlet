@@ -39,6 +39,47 @@ WVLET_API int64_t wvlet_engine_open(const char *config_json);
  * to later calls, and a later definition of a name replaces the earlier one. */
 WVLET_API char *wvlet_engine_query_json(int64_t engine, const char *query);
 
+/* User-defined functions: the host computes them for queries of one engine.
+ *
+ * The engine calls a function's callback once per batch of rows, from its own
+ * threads, possibly several at once. batch_json holds one array of values per
+ * parameter and is valid only during the call:
+ *   {"size":3,"columns":[["a","b",null],[1,2,3]]}
+ * The callback answers with wvlet_function_set_result before it returns:
+ *   - a scalar function: a JSON array of one value per row, e.g. [0.5,1.5,null]
+ *   - a table function: {"inputRows":[0,0,2],"columns":[["x","y","z"],[1,2,1]]},
+ *     where output row i belongs to input row inputRows[i] (ascending), with
+ *     one array per declared column
+ * or calls wvlet_function_set_error, which fails the query with UDF_ERROR.
+ * Values are encoded as in query results; NaN and infinities are the strings
+ * "NaN", "Infinity", and "-Infinity". A callback must not call this library. */
+typedef struct wvlet_function_call wvlet_function_call;
+typedef void (*wvlet_function_callback)(void *user_data, const char *batch_json,
+                                        wvlet_function_call *call);
+
+/* Register a function, replacing one of the same name. spec_json declares it:
+ *   {"name":"score","params":[{"name":"text","type":"string"}],"returns":"double"}
+ * or, for a table function that queries call with `apply f(args)`, "columns"
+ * instead of "returns":
+ *   {"name":"tokens","params":[{"name":"text","type":"string"}],
+ *    "columns":[{"name":"token","type":"string"},{"name":"pos","type":"int"}]}
+ * Types: boolean, int, long, double, string, date, timestamp. Add
+ * "deterministic":true when equal arguments always give equal results.
+ * callback and user_data must stay valid until the function is dropped or the
+ * engine is closed. Returns {"success":true} or an error response. */
+WVLET_API char *wvlet_engine_create_function(int64_t engine, const char *spec_json,
+                                             wvlet_function_callback callback,
+                                             void *user_data);
+
+/* Remove a function. Returns 0, or -1 for an unknown or closed handle. */
+WVLET_API int wvlet_engine_drop_function(int64_t engine, const char *name);
+
+/* Answer a callback's batch; the library copies json. */
+WVLET_API void wvlet_function_set_result(wvlet_function_call *call, const char *json);
+
+/* Fail a callback's batch with a message; the library copies it. */
+WVLET_API void wvlet_function_set_error(wvlet_function_call *call, const char *message);
+
 /* Close an engine. Returns 0, or -1 for an unknown or closed handle. */
 WVLET_API int wvlet_engine_close(int64_t engine);
 

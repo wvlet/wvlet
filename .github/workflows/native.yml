@@ -62,6 +62,7 @@ jobs:
               - '.github/workflows/native.yml'
               - 'wvc/**'
               - 'wvc-lib/**'
+              - 'sdks/python/**'
               - 'project/**'
               - '**.sbt'
               - 'flake.nix'
@@ -176,6 +177,12 @@ jobs:
         run: |
           echo "Testing native library..."
           $RUN make test
+        working-directory: wvc-lib
+      # The quick Python job (python-test.yml) uses main's library; this one tests the SDK,
+      # user-defined functions included, against the library this run built
+      - name: Test the Python SDK against this library
+        if: ${{ matrix.nix }}
+        run: nix develop .#python --command make python
         working-directory: wvc-lib
       - name: Package libwvlet
         if: ${{ needs.changes.outputs.full == 'true' }}

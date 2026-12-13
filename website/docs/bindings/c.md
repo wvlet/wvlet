@@ -85,6 +85,28 @@ cc -I libwvlet/include app.c -L libwvlet/lib -lwvlet -o app
 LD_LIBRARY_PATH=libwvlet/lib ./app    # DYLD_LIBRARY_PATH on macOS
 ```
 
+## User-defined functions
+
+`wvlet_engine_create_function` registers a function that your code computes, declared by a JSON spec. The engine calls the callback once per batch of rows, possibly from several of its threads at once, with one JSON array of values per parameter; the callback answers with `wvlet_function_set_result` or fails the query with `wvlet_function_set_error`:
+
+```c
+// {"size":2,"columns":[[1,2]]} -> [2,3]
+static void plus_one(void *user_data, const char *batch, wvlet_function_call *call) {
+  char out[256];
+  // ... parse batch, compute one value per row ...
+  wvlet_function_set_result(call, out);
+}
+
+char *r = wvlet_engine_create_function(engine,
+    "{\"name\":\"plus_one\",\"params\":[{\"name\":\"x\",\"type\":\"long\"}],\"returns\":\"long\"}",
+    plus_one, NULL);
+wvlet_free_string(r);
+```
+
+- A table function declares `"columns"` instead of `"returns"` and answers `{"inputRows":[0,0,2],"columns":[[...],...]}`, where output row `i` belongs to input row `inputRows[i]`. Queries call it with `apply f(args)`.
+- Values are encoded as in query results; NaN and infinities are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
+- The callback and `user_data` must stay valid until `wvlet_engine_drop_function` or `wvlet_engine_close`, and a callback must not call the library. `wvlet.h` has the details.
+
 ## C++
 
 ```cpp

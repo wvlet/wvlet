@@ -64,7 +64,8 @@ object ScriptRows:
       }
     JSONObject(fields).toJSON
 
-  private def toJSON(v: Any, t: PType): JSONValue =
+  /** The JSON value of an engine value of type `t` */
+  private[udf] def toJSON(v: Any, t: PType): JSONValue =
     (v, t) match
       case (null, _) =>
         JSONNull()
@@ -127,7 +128,13 @@ object ScriptRows:
       case e: Exception =>
         throw error(name, s"a line that is not JSON: ${abbreviate(line)}")
 
-  private def value(name: String, v: JSONValue, t: PType): Any =
+  /** The engine value of type `t` that function `name` returned as `v` */
+  private[udf] def value(
+      name: String,
+      v: JSONValue,
+      t: PType,
+      kind: String = "Script function"
+  ): Any =
     val raw: Any =
       v match
         case _: JSONNull =>
@@ -141,7 +148,11 @@ object ScriptRows:
         case s: JSONString =>
           s.v
         case other =>
-          throw error(name, s"${other.toJSON}, which is not a ${t.toString.toLowerCase} value")
+          throw error(
+            name,
+            s"${other.toJSON}, which is not a ${t.toString.toLowerCase} value",
+            kind
+          )
     if raw == null then
       null
     else
@@ -153,7 +164,9 @@ object ScriptRows:
             ValueOps.cast(other, PType.AnyT, t)
       catch
         case e: WvletLangException =>
-          throw error(name, s"${v.toJSON}: ${e.getMessage}")
+          throw error(name, s"${v.toJSON}: ${e.getMessage}", kind)
+
+  end value
 
   private def abbreviate(s: String): String =
     if s.length > 200 then
@@ -161,8 +174,10 @@ object ScriptRows:
     else
       s
 
-  private def error(name: String, what: String): WvletLangException = StatusCode
-    .UDF_ERROR
-    .newException(s"Script function ${name} returned ${what}")
+  private def error(
+      name: String,
+      what: String,
+      kind: String = "Script function"
+  ): WvletLangException = StatusCode.UDF_ERROR.newException(s"${kind} ${name} returned ${what}")
 
 end ScriptRows
