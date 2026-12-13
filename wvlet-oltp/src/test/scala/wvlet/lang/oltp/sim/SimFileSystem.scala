@@ -40,8 +40,8 @@ class SimCrash(msg: String) extends RuntimeException(msg)
   * An in-memory file system that loses what a power loss would. A file's bytes become durable when
   * written with `sync`, and a directory's entries (names of files and folders, creates, renames,
   * deletes) when the directory is synced. [[crash]] keeps the durable state, plus, at random, some
-  * of what was not synced: a torn prefix of unsynced bytes, and unsynced entry changes, each on its
-  * own.
+  * of what was not synced: a torn prefix of unsynced appends, any subset of the pages that unsynced
+  * writes inside the file changed, and unsynced entry changes, each on its own.
   *
   * While [[armed]], each change may crash the caller with [[SimCrash]]: before it, after it, or in
   * the middle of a write, which then lands as unsynced bytes. Only the calls the OLTP log tier uses
@@ -164,8 +164,25 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       // A truncate lands whole
       f.data
     else
-      // A rewrite: a torn prefix of the new content
-      f.data.take(rng.nextInt(f.data.length + 1))
+      // Writes inside the file: the size lands or not, and each changed page on its own, in any order
+      val size =
+        if f.data.length > f.synced.length then
+          f.synced.length + rng.nextInt(f.data.length - f.synced.length + 1)
+        else
+          f.data.length
+      val out = java.util.Arrays.copyOf(f.synced, size)
+      (0 until size by pageSize).foreach { start =>
+        val end = (start + pageSize).min(size)
+        if rng.nextBoolean() then
+          (start until end).foreach { i =>
+            out(i) =
+              if i < f.data.length then
+                f.data(i)
+              else
+                0
+          }
+      }
+      out
 
   override def currentDirectory: IOPath = IOPath.parse("/")
   override def homeDirectory: IOPath    = IOPath.parse("/")
@@ -300,7 +317,10 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
           throw SimCrash(s"crash before writing ${path}")
         case Some(CrashAt.Middle) =>
           // Part of the write reached the device, unsynced
-          f.data = next.take((position.toInt + rng.nextInt(length + 1)).max(f.data.length))
+          val k       = rng.nextInt(length + 1)
+          val partial = java.util.Arrays.copyOf(f.data, f.data.length.max(position.toInt + k))
+          System.arraycopy(data, offset, partial, position.toInt, k)
+          f.data = partial
           throw SimCrash(s"crash while writing ${path}")
         case Some(CrashAt.After) =>
           f.data = next
@@ -454,6 +474,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
 end SimFileSystem
 
 object SimFileSystem:
+  // Small, so a crash can keep part of one record and lose the rest
+  private val pageSize = 16
+
   private enum CrashAt:
     case Before,
       Middle,

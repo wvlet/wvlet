@@ -85,6 +85,8 @@ pg_stop() {
     "${PG_BIN}/pg_ctl" -D "${work}/pgdata" -w stop > /dev/null 2>&1 || true
     rm -rf "${work}/pgdata"
   fi
+  # Postgres logs every serialization failure: ~1 GB per matrix
+  rm -f "${work}/pg.log"
 }
 
 server_pid=""

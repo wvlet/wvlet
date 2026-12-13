@@ -13,6 +13,7 @@
  */
 package wvlet.lang.oltp
 
+import wvlet.lang.oltp.sim.SimCrash
 import wvlet.lang.oltp.sim.SimFileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -45,6 +46,41 @@ class LogDurabilityTest extends UniTest:
     SegmentCommitLog(dir, fs = fs).append(records(1 to 5))
     fs.crash()
     SegmentCommitLog(dir, fs = fs).lastVersion shouldBe 5L
+  }
+
+  test("should keep every acknowledged group of a segment log through crashes in any write") {
+    (0 until 300).foreach { seed =>
+      val rng                      = Random(seed)
+      val fs                       = SimFileSystem(rng, crashRate = 0.05, keepUnsynced = 0.5)
+      val dir                      = IOPath.parse("/store/log")
+      def open(): SegmentCommitLog = SegmentCommitLog(
+        dir,
+        segmentBytes = 512,
+        fs = fs,
+        preallocateBytes = 64
+      )
+      var acked = 0L
+      // Several runs, each ending in a power loss
+      (0 until 3).foreach { _ =>
+        val log = open()
+        (log.lastVersion >= acked) shouldBe true
+        log.readFrom(1).map(_.version).toList shouldBe (1L to log.lastVersion).toList
+        acked = log.lastVersion
+        fs.armed = true
+        try
+          while true do
+            val from = log.lastVersion + 1
+            log.append(records(from.toInt until from.toInt + 1 + rng.nextInt(4)))
+            acked = log.lastVersion
+        catch
+          case _: SimCrash =>
+        fs.armed = false
+        fs.crash()
+      }
+      val log = open()
+      (log.lastVersion >= acked) shouldBe true
+      log.readFrom(1).toList shouldBe records(1 to log.lastVersion.toInt).toList
+    }
   }
 
 end LogDurabilityTest

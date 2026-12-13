@@ -22,15 +22,19 @@ import wvlet.uni.io.OpenMode
 import wvlet.uni.io.OpenOptions
 import wvlet.uni.log.LogSupport
 
-import java.nio.ByteBuffer
-
 /**
   * A [[CommitLog]] in local segment files named by their first version. The last segment stays
-  * open; an append writes one group of records to it and syncs its data once. A segment rolls over
-  * once it passes `segmentBytes`.
+  * open; an append writes one group of records at the end of its records and syncs its data once. A
+  * segment rolls over once it passes `segmentBytes`.
   *
-  * On open, a torn tail of the last segment (a record cut or damaged by a crash before its sync) is
-  * truncated; its transactions were never acknowledged. Damage in an earlier segment is an error.
+  * Appends write into a zero-filled region ahead of the records, so the sync flushes data without
+  * also committing a new file size. When a group passes that region, the same append zero-fills the
+  * next `preallocateBytes` (capped at `segmentBytes`). Zero bytes never decode as a record, so the
+  * records of a segment end at the first position that doesn't decode.
+  *
+  * On open, everything from the first invalid record of the last segment on is a torn tail of the
+  * one unsynced group (a crash can save any of its pages): it was never acknowledged, so it is
+  * zeroed. An earlier segment must hold only zeros after its records; anything else is an error.
   *
   * @param fs
   *   where the segment files are; a simulation passes a faulty one
@@ -38,16 +42,17 @@ import java.nio.ByteBuffer
 class SegmentCommitLog(
     val dir: IOPath,
     segmentBytes: Long = 64L << 20,
-    fs: FileSystemBase = FileSystem
+    fs: FileSystemBase = FileSystem,
+    preallocateBytes: Long = 4L << 20
 ) extends CommitLog
     with LogSupport:
   import SegmentCommitLog.*
 
-  // First version and path of each segment, in order
-  private var segments: Vector[(Long, IOPath)] = Vector.empty
-  private var last                             = 0L
-  // Bytes in the last segment, or -1 when the next append starts a new one
-  private var lastSize = -1L
+  // Each segment in order; the last one's end moves with appends
+  private var segments: Vector[Segment] = Vector.empty
+  private var last                      = 0L
+  // The end of the zero-filled region of the last segment
+  private var zeroEnd = 0L
   // The last segment, open for appends; null when there is none
   private var handle: FileHandle = null
 
@@ -55,33 +60,32 @@ class SegmentCommitLog(
 
   private def open(): Unit =
     createDirectoryDurably(fs, dir)
-    segments = listSegments(fs, dir)
-    segments
+    val found = listSegments(fs, dir)
+    segments = found
       .zipWithIndex
-      .foreach { case ((first, path), i) =>
+      .map { case ((first, path), i) =>
         val bytes   = fs.readBytes(path)
-        val (rs, n) = decodePrefix(bytes)
-        if n < bytes.length then
-          if i < segments.size - 1 then
+        val (rs, n) = decodePrefix(bytes, bytes.length)
+        val tail    = endOfData(bytes)
+        if n < tail then
+          if i < found.size - 1 then
             throw StatusCode
               .CORRUPTED_LOG_RECORD
               .newException(s"${path} is damaged at byte ${n} but is not the last segment")
-          if !isTornTail(bytes, n) then
-            throw StatusCode
-              .CORRUPTED_LOG_RECORD
-              .newException(s"${path} is damaged at byte ${n}, before the end of its records")
-          warn(s"Cut a torn tail of ${bytes.length - n} bytes from ${path}")
+          warn(s"Cut a torn tail of ${tail - n} bytes from ${path}")
         last = rs.lastOption.map(_.version).getOrElse(first - 1)
         if rs.nonEmpty && rs.head.version != first then
           throw StatusCode
             .CORRUPTED_LOG_RECORD
             .newException(s"${path} starts at version ${rs.head.version}")
-        if i == segments.size - 1 then
+        if i == found.size - 1 then
           handle = fs.openFile(path, OpenOptions.default)
-          if n < bytes.length then
-            handle.truncate(n)
+          if n < tail then
+            // Zeroed rather than truncated, so the zero-filled region stays
+            writeZeros(handle, n, tail)
             handle.datasync()
-          lastSize = n
+          zeroEnd = bytes.length
+        Segment(first, path, n)
       }
 
   end open
@@ -89,37 +93,59 @@ class SegmentCommitLog(
   override def append(records: IndexedSeq[TxnRecord]): Unit = synchronized {
     if records.nonEmpty then
       val bytes = TxnRecordCodec.encode(records)
-      if lastSize < 0 || lastSize >= segmentBytes then
-        val path = dir / segmentName(records.head.version)
-        val next = fs.openFile(path, OpenOptions.default.withMode(OpenMode.CreateNew))
-        try
-          next.append(bytes)
-          next.datasync()
-          // Makes the new segment's name durable
-          fs.syncDirectory(dir)
-        catch
-          case e: Throwable =>
-            next.close()
-            throw e
+      if segments.isEmpty || handle == null || segments.last.end >= segmentBytes then
+        val path  = dir / segmentName(records.head.version)
+        val next  = fs.openFile(path, OpenOptions.default.withMode(OpenMode.CreateNew))
+        val zeros =
+          try
+            val z = writeGroup(next, 0, 0, bytes)
+            next.datasync()
+            // Makes the new segment's name durable
+            fs.syncDirectory(dir)
+            z
+          catch
+            case e: Throwable =>
+              next.close()
+              throw e
         closeHandle()
         handle = next
-        segments = segments :+ (records.head.version -> path)
-        lastSize = bytes.length
+        zeroEnd = zeros
+        segments = segments :+ Segment(records.head.version, path, bytes.length)
       else
-        handle.append(bytes)
+        val seg   = segments.last
+        val zeros = writeGroup(handle, seg.end, zeroEnd, bytes)
         handle.datasync()
-        lastSize += bytes.length
+        zeroEnd = zeros
+        segments = segments.updated(segments.size - 1, seg.copy(end = seg.end + bytes.length))
       last = records.last.version
   }
 
+  /**
+    * Writes `bytes` at `pos` and, when they pass the zero-filled region ending at `zeros`, extends
+    * the region by a step past them, to be synced with them
+    *
+    * @return
+    *   the new end of the zero-filled region
+    */
+  private def writeGroup(h: FileHandle, pos: Long, zeros: Long, bytes: Array[Byte]): Long =
+    val end = pos + bytes.length
+    h.write(pos, bytes)
+    if end <= zeros then
+      zeros
+    else
+      val target = end.max((end + preallocateBytes).min(segmentBytes))
+      writeZeros(h, end, target)
+      target
+
   override def readFrom(version: Long): Iterator[TxnRecord] = synchronized {
     val segs = segments
-    val from = segs.lastIndexWhere(_._1 <= version).max(0)
+    val from = segs.lastIndexWhere(_.first <= version).max(0)
     segs
       .drop(from)
       .iterator
-      .flatMap { case (_, p) =>
-        decodePrefix(fs.readBytes(p))._1
+      .flatMap { s =>
+        val bytes = readPrefix(s)
+        decodePrefix(bytes, bytes.length)._1
       }
       .filter(_.version >= version)
   }
@@ -131,16 +157,29 @@ class SegmentCommitLog(
     val (drop, keep) = segments
       .zipWithIndex
       .partition { case (_, i) =>
-        i < segments.size - 1 && segments(i + 1)._1 <= version
+        i < segments.size - 1 && segments(i + 1).first <= version
       }
-    drop.foreach { case ((_, p), _) =>
-      fs.deleteIfExists(p)
+    drop.foreach { case (s, _) =>
+      fs.deleteIfExists(s.path)
     }
     segments = keep.map(_._1)
   }
 
   /** The segment files, oldest first */
-  def segmentPaths: Seq[IOPath] = synchronized(segments.map(_._2))
+  def segmentPaths: Seq[IOPath] = synchronized(segments.map(_.path))
+
+  /** The bytes of a segment's records, without the zero-filled region after them */
+  private def readPrefix(s: Segment): Array[Byte] =
+    if s.end == 0 then
+      Array.emptyByteArray
+    else
+      val h = fs.openFile(s.path, OpenOptions.default.withMode(OpenMode.Read))
+      try
+        val buf = new Array[Byte](s.end.toInt)
+        h.readFully(0, buf, 0, buf.length)
+        buf
+      finally
+        h.close()
 
   private def closeHandle(): Unit =
     if handle != null then
@@ -153,6 +192,25 @@ end SegmentCommitLog
 
 object SegmentCommitLog:
   private val suffix = ".log"
+
+  /** A segment file, its first version, and the end of its records */
+  private case class Segment(first: Long, path: IOPath, end: Long)
+
+  private val zeros = new Array[Byte](64 << 10)
+
+  private def writeZeros(h: FileHandle, from: Long, until: Long): Unit =
+    var pos = from
+    while pos < until do
+      val n = (until - pos).min(zeros.length.toLong).toInt
+      h.write(pos, zeros, 0, n)
+      pos += n
+
+  /** The position after the last non-zero byte */
+  private def endOfData(bytes: Array[Byte]): Int =
+    var i = bytes.length
+    while i > 0 && bytes(i - 1) == 0 do
+      i -= 1
+    i
 
   /**
     * Creates `dir` and its missing parents, and syncs the parent of each, so their names survive a
@@ -174,30 +232,18 @@ object SegmentCommitLog:
     .toVector
     .sortBy(_._1)
 
-  /** The whole records at the start of `bytes`, and the number of bytes they take */
-  private def decodePrefix(bytes: Array[Byte]): (IndexedSeq[TxnRecord], Int) =
+  /** The whole records at the start of `bytes(0 until limit)`, and the number of bytes they take */
+  private def decodePrefix(bytes: Array[Byte], limit: Int): (IndexedSeq[TxnRecord], Int) =
     val out = IndexedSeq.newBuilder[TxnRecord]
     var pos = 0
     var end = false
-    while !end && pos < bytes.length do
-      TxnRecordCodec.decode(bytes, pos, bytes.length) match
+    while !end && pos < limit do
+      TxnRecordCodec.decode(bytes, pos, limit) match
         case TxnRecordCodec.Decoded.Record(r, size) =>
           out += r
           pos += size
         case _ =>
           end = true
     (out.result(), pos)
-
-  /**
-    * Whether the bytes from `n` on are a record cut or damaged by a crash: an append writes one
-    * group at the end, so a damaged record followed by more bytes means later records were synced
-    */
-  private def isTornTail(bytes: Array[Byte], n: Int): Boolean =
-    TxnRecordCodec.decode(bytes, n, bytes.length) match
-      case TxnRecordCodec.Decoded.Corrupt(_) =>
-        val bodyLen = ByteBuffer.wrap(bytes, n, 4).getInt()
-        bodyLen < 12 || n.toLong + TxnRecordCodec.headerSize + bodyLen >= bytes.length
-      case _ =>
-        true
 
 end SegmentCommitLog
