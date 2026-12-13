@@ -62,8 +62,8 @@ trait UdfTableBatchFunction:
   * Row functions get one argument per parameter, typed by the parameter's type: Boolean, Integer
   * (int), Long (long), Double, String, java.time.LocalDate (date), and java.time.LocalDateTime
   * (timestamp, UTC), and `null` for NULL. They return a value of the result type (those classes, or
-  * another value that converts to it) or `null`. A table function returns the rows of one input row,
-  * each an array of one value per column.
+  * another value that converts to it) or `null`. A table function returns the rows of one input
+  * row, each an array of one value per column.
   */
 case class UserFunctionBuilder(
     name: String,
@@ -71,12 +71,14 @@ case class UserFunctionBuilder(
     isDeterministic: Boolean = false
 ):
   /** Add a parameter of a Wvlet type (`boolean`, `int`, `long`, `double`, `string`, ...) */
-  def param(paramName: String, typeName: String): UserFunctionBuilder =
-    copy(params = params :+ UserFunctionParam(paramName, typeName))
+  def param(paramName: String, typeName: String): UserFunctionBuilder = copy(params =
+    params :+ UserFunctionParam(paramName, typeName)
+  )
 
   /** Add parameters given as `"name: type, ..."` */
-  def params(spec: String): UserFunctionBuilder =
-    copy(params = params ++ UserFunctionBuilder.parse(spec))
+  def params(spec: String): UserFunctionBuilder = copy(params =
+    params ++ UserFunctionBuilder.parse(spec)
+  )
 
   /** Declare that equal arguments always give equal results */
   def deterministic(): UserFunctionBuilder = copy(isDeterministic = true)
@@ -93,9 +95,7 @@ case class UserFunctionBuilder(
           s"Invalid function ${name}: a function of ${n} arguments for ${params.size} parameters"
         )
 
-  private def rowFunction(n: Int, returnType: String)(
-      f: Array[AnyRef] => Any
-  ): UserScalarFunction =
+  private def rowFunction(n: Int, returnType: String)(f: Array[AnyRef] => Any): UserScalarFunction =
     checkArity(n)
     val toJava = params.map(p => UserFunctionBuilder.toJava(p.ptype)).toArray
     UserFunction.scalarRows(name, pairs(params), returnType, isDeterministic) { args =>
@@ -173,8 +173,10 @@ case class UserFunctionBuilder(
   end tableFunction
 
   /** A table function of no arguments; `columns` is `"name: type, ..."` */
-  def table(columns: String, f: UdfFunction0[java.lang.Iterable[Array[AnyRef]]]): UserTableFunction =
-    tableFunction(0, columns)(_ => f.apply())
+  def table(
+      columns: String,
+      f: UdfFunction0[java.lang.Iterable[Array[AnyRef]]]
+  ): UserTableFunction = tableFunction(0, columns)(_ => f.apply())
 
   /** A table function of one argument */
   def table[A](

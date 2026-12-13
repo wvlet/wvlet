@@ -107,6 +107,12 @@ wvlet_free_string(r);
 - Values are encoded as in query results; NaN and infinities are the strings `"NaN"`, `"Infinity"`, and `"-Infinity"`.
 - The callback and `user_data` must stay valid until `wvlet_engine_drop_function` or `wvlet_engine_close`, and a callback must not use the engine that calls it (other engines are fine). `wvlet.h` has the details.
 
+For vectorized code, `wvlet_engine_create_arrow_function` takes the same spec and a callback over the [Arrow C Data Interface](https://arrow.apache.org/docs/format/CDataInterface.html) instead of JSON:
+
+- The batch is a struct array with one child per parameter: `boolean` is format `b`, `int` `i`, `long` `l`, `double` `g`, `string` `u`, `date` `tdD`, and `timestamp` `tsu:`.
+- The callback moves its answer into the output structs: one array of the return type for a scalar function, or for a table function a struct array whose first child holds the input row of each output row (int32 or int64, ascending), then one child per column. An answer of another format fails the query with `UDF_ERROR`.
+- The callback may keep the batch (move it into its own arrays, as Arrow libraries' import does); the engine releases what it leaves, and releases the answer after reading it.
+
 ## C++
 
 ```cpp

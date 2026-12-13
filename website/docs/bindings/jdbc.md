@@ -65,6 +65,22 @@ try (Connection conn = DriverManager.getConnection("jdbc:wvlet:data?init=setup.w
 }
 ```
 
+Register your own Java code as a function on a connection, and its statements call it like a built-in function. Reach the driver's connection with `unwrap`; the function is built as for [Java / Scala](jvm.md#user-defined-functions):
+
+```java
+conn.unwrap(WvletConnection.class)
+    .registerFunction(
+        UserFunction.define("shout")
+            .param("s", "string")
+            .scalar("string", (String s) -> s == null ? null : s.toUpperCase() + "!"));
+try (Statement stmt = conn.createStatement();
+     ResultSet rs = stmt.executeQuery("select shout('hello') as s")) {
+  // ...
+}
+```
+
+`unregisterFunction(name)` removes a function; functions of one connection aren't visible to another.
+
 With Maven or sbt, depend on `org.wvlet.lang:wvlet-jdbc_3` from `https://repo.wvlet.org/maven2` instead of the single jar. To call the engine from Scala or Java without JDBC, see [Java / Scala](jvm.md).
 
 ## Types

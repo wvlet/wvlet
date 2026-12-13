@@ -280,7 +280,10 @@ class WvletEmbedUdfTest extends UniTest:
         UserFunction
           .define("next_hour")
           .param("t", "timestamp")
-          .scalar[java.time.LocalDateTime, java.time.LocalDateTime]("timestamp", t => t.plusHours(1))
+          .scalar[java.time.LocalDateTime, java.time.LocalDateTime](
+            "timestamp",
+            t => t.plusHours(1)
+          )
       )
       val r = engine.query("select next_hour('2026-12-13 23:30:00'::timestamp) as t")
       r.get(0, 0).toString shouldContain "2026-12-14"

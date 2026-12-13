@@ -57,7 +57,8 @@ conn.query("from [[1, 'a b']] as t(id, text) | apply tokens(text) | select id, t
 
 - Types come from the annotations (`str`, `int`, `float`, `bool`, `datetime.date`, `datetime.datetime`) or from `args=` and `returns=`, such as `args=["string"], returns="double"` or `args="text: string"`. Wvlet types are `boolean`, `int`, `long`, `double`, `string`, `date`, and `timestamp`.
 - Arguments arrive as Python values, `None` for NULL; dates and timestamps are `datetime` objects.
-- `kind="arrow"` calls the function once per batch with a `pyarrow` array per argument, and takes an array back (`pip install pyarrow`).
+- `kind="arrow"` calls the function once per batch with a `pyarrow` array per argument, and takes an array (or a list) back (`pip install pyarrow`). Batches cross through the Arrow C Data Interface without building Python objects, so vectorized functions such as `pyarrow.compute` kernels run far faster than per-row functions.
+- A table function with `kind="arrow"` takes the batch's arrays and returns a `pyarrow` Table, RecordBatch, or dict of columns: an `_input` column with the input row (0-based, ascending) of each output row, then the declared columns.
 - A table function's rows are tuples, dicts keyed by column name, or single values for one column. Each batch gets a new instance of the class.
 - `@wvlet.udf(...)` and `@wvlet.udtf(...)` keep the declaration with the code. Pass `deterministic=True` when the same arguments always give the same result.
 - An exception fails the query with `UDF_ERROR`, naming the function and the exception. Registering a name again replaces the function, and `drop_function(name)` removes it.

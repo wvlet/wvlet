@@ -445,9 +445,7 @@ class WvletJdbcTest extends UniTest:
       val w = conn.unwrap(classOf[WvletConnection])
       intercept[SQLException] {
         w.registerFunction(
-          wvlet.lang.engine.udf.UserFunction
-            .define("bad name")
-            .scalar[String]("string", () => "x")
+          wvlet.lang.engine.udf.UserFunction.define("bad name").scalar[String]("string", () => "x")
         )
       }
       w.functionNames.isEmpty shouldBe true

@@ -108,6 +108,27 @@ object WvcEngineLib extends LogSupport:
     """{"success":true}"""
   }
 
+  /**
+    * Register a user-defined function that the host computes with `callback` (a
+    * `wvlet_arrow_function_callback`) over Arrow C Data Interface batches ([[WvcArrow]]), declared
+    * by a [[JsonUserFunction]] spec. Returns `{"success":true}` or an error JSON
+    */
+  @exported("wvlet_internal_engine_create_arrow_function")
+  def engineCreateArrowFunction(
+      handle: Long,
+      spec: CString,
+      callback: Ptr[Byte],
+      userData: Ptr[Byte]
+  ): CString = respond {
+    val engine = engineOf(handle)
+    if spec == null || callback == null then
+      throw StatusCode.INVALID_ARGUMENT.newException("A function needs a spec and a callback")
+    engine.registerFunction(
+      WvcArrow.function(fromCString(spec, StandardCharsets.UTF_8), callback, userData)
+    )
+    """{"success":true}"""
+  }
+
   /** Remove a user-defined function. Returns 0, or -1 for an unknown or closed handle */
   @exported("wvlet_internal_engine_drop_function")
   def engineDropFunction(handle: Long, name: CString): Int =
