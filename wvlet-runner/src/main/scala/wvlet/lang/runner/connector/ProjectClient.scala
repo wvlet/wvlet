@@ -14,6 +14,8 @@
 package wvlet.lang.runner.connector
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.flow.FlowApi.FlowRunActionResult
+import wvlet.lang.api.v1.flow.FlowApi.FlowStartRequest
 import wvlet.lang.api.v1.project.ProjectApi
 import wvlet.lang.api.v1.project.ProjectApi.*
 import wvlet.lang.compiler.SourceIO
@@ -109,6 +111,14 @@ class ProjectClient(baseUri: String, token: Option[String] = None)
   def activate(project: String, revision: Int): ProjectRevisionInfo = rpc
     .ProjectApi
     .activateRevision(ActivateRevisionRequest(project, revision))
+
+  /**
+    * Start a run of a flow (a name or a flow call like `F(segment = 'a')`) of the project's active
+    * revision on the server
+    */
+  def startRun(project: String, flow: String): FlowRunActionResult = rpc
+    .FlowApi
+    .startRun(FlowStartRequest(flow, Some(project)))
 
 end ProjectClient
 

@@ -24,14 +24,15 @@ import wvlet.lang.engine.vector.ValueOps
 
 /**
   * The `wvlet project` group, shared by the JVM, npm, and Native CLIs: lists the projects deployed
-  * to a wvlet server and their revisions, and rolls a project back to an older revision
+  * to a wvlet server and their revisions, rolls a project back to an older revision, and starts
+  * runs of its flows
   */
 class WvletProjectCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Show the usage of project commands", isDefault = true)
   def help: Unit = println(
     "Usage: wvlet project list | revisions [--project name] | rollback <revision> [--project name]" +
-      " (with --server <url> or -p <profile>)"
+      " | run <flow> [--project name] (with --server <url> or -p <profile>)"
   )
 
   @command(description = "List the projects deployed to the server")
@@ -69,6 +70,18 @@ class WvletProjectCommand(opts: WvletCliGlobalOption):
     WvletProjectCommand.withClient(server) { client =>
       val r = client.activate(server.projectName(project), revision)
       println(s"Activated ${r.project} revision ${r.revision}")
+    }
+
+  @command(description = "Start a run of a flow of the project's active revision on the server")
+  def run(
+      server: WvletProjectServerOption,
+      @argument(description = "Flow to run: a name or a flow call like \"F(segment = 'a')\"")
+      flow: String,
+      @option(prefix = "--project", description = "Project name (default: the name in wvlet.json)")
+      project: Option[String] = None
+  ): Unit =
+    WvletProjectCommand.withClient(server) { client =>
+      println(client.startRun(server.projectName(project), flow).message)
     }
 
 end WvletProjectCommand

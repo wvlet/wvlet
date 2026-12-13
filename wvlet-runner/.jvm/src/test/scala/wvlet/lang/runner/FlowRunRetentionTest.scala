@@ -63,6 +63,21 @@ class FlowRunRetentionTest extends UniTest:
     tableExists(tables(1)) shouldBe false
   }
 
+  test("leave runs of deployed projects to the server") {
+    val store = newStore()
+    (1 to 3).foreach { i =>
+      store.save(
+        terminalRun(s"projrun${i}", "F", startedAt = i * 1000L, finishedAt = i * 1000L).copy(
+          project = Some("sales"),
+          revision = Some(1)
+        )
+      )
+    }
+    val summary = FlowRunRetention.sweep(store, connector, keepRunsOf = _ => Some(1))
+    summary.deletedRuns shouldBe 0
+    store.list().size shouldBe 3
+  }
+
   test("delete terminal runs older than the ttl but never the latest") {
     val store = newStore()
     store.save(terminalRun("ttlrun1", "F", startedAt = 1000L, finishedAt = 1000L))

@@ -285,6 +285,8 @@ class FlowRunStoreTest extends UniTest:
     old.stages.head.startedAtMillis shouldBe None
     old.stages.head.finishedAtMillis shouldBe None
     old.stages.head.rows shouldBe None
+    old.project shouldBe None
+    old.revision shouldBe None
   }
 
   test("migrate a SQLite stages table created before the sensor-liveness and timing columns") {
@@ -383,6 +385,8 @@ class FlowRunStoreTest extends UniTest:
       val old = store.get("old1").getOrElse(fail("old1 not found after migration"))
       old.args shouldBe Map.empty
       old.runTimeMillis shouldBe None
+      old.project shouldBe None
+      old.revision shouldBe None
       // New records persist the added columns
       store.save(
         record("new1", "FlowA", FlowRunRecord.STATE_SUCCESS, 200L).copy(
@@ -394,6 +398,47 @@ class FlowRunStoreTest extends UniTest:
       store.get("new1").get.runTimeMillis shouldBe Some(999L)
     finally
       store.close()
+  }
+
+  test("record the project and revision of a run, and find latest runs per project") {
+    withStores { (kind, store) =>
+      store.save(record("w1", "daily", FlowRunRecord.STATE_FAILED, 100L))
+      store.save(
+        record("p1", "daily", FlowRunRecord.STATE_SUCCESS, 200L).copy(
+          project = Some("sales"),
+          revision = Some(3)
+        )
+      )
+      store.save(
+        record("q1", "daily", FlowRunRecord.STATE_CANCELLED, 300L).copy(
+          project = Some("ops"),
+          revision = Some(1)
+        )
+      )
+      val p1 = store.get("p1").get
+      p1.project shouldBe Some("sales")
+      p1.revision shouldBe Some(3)
+      store.get("w1").get.project shouldBe None
+      store.latestRunOf("daily").map(_.runId) shouldBe Some("w1")
+      store.latestRunOf("daily", Some("sales")).map(_.runId) shouldBe Some("p1")
+      store.latestRunOf("daily", Some("ops")).map(_.runId) shouldBe Some("q1")
+      store.latestRunOf("daily", Some("other")) shouldBe None
+    }
+  }
+
+  test("claim run slots per project") {
+    withStores { (kind, store) =>
+      val running = record("w1", "daily", FlowRunRecord.STATE_RUNNING, 100L)
+      store.claimRunSlot(running, concurrencyLimit = 1) shouldBe true
+      // Another project's flow of the same name has its own slots
+      val sales = record("p1", "daily", FlowRunRecord.STATE_RUNNING, 200L).copy(project =
+        Some("sales")
+      )
+      store.claimRunSlot(sales, concurrencyLimit = 1) shouldBe true
+      store.claimRunSlot(sales.copy(runId = "p2"), concurrencyLimit = 1) shouldBe false
+      store.claimRunSlot(running.copy(runId = "w2"), concurrencyLimit = 1) shouldBe false
+      store.get("p1").get.project shouldBe Some("sales")
+    }
   }
 
   test("share state between store instances on the same path") {

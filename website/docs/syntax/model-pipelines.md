@@ -276,6 +276,8 @@ wvlet deploy --server http://localhost:9090 -m "Add daily revenue"
 # Deployed finance_etl revision 7 (commit 1a2b3c4d5e6f): 12 files, active
 
 wvlet project revisions --server http://localhost:9090
+wvlet project run daily --server http://localhost:9090
+# Started finance_etl revision 7: daily run 01JF...
 wvlet project rollback 6 --server http://localhost:9090
 ```
 
@@ -285,7 +287,15 @@ wvlet project rollback 6 --server http://localhost:9090
 - Revisions are numbered from 1 per project and never change. A deploy makes its revision active unless `--no-activate` is given; `wvlet project rollback <n>` makes revision `n` active. A later deploy gets the next number.
 - The server does not compile a revision. Run `wvlet compile` or `wvlet build --dry-run` in CI before deploying.
 - The server answers only `localhost` today, so run `wvlet deploy` on the server host or through a tunnel that keeps the `Host: localhost` header.
-- Deployed flows don't run from their revision yet; a later release runs and schedules them on the server.
+
+The server runs a project's flows from its active revision:
+
+- Flows with a `schedule:` run on the server from the moment their revision becomes active. A deploy or `wvlet project rollback` switches the schedules to the new active revision at once. If the active revision doesn't compile, the project's flows are not scheduled until a revision that compiles becomes active.
+- `wvlet project run <flow>` starts one run of a flow of the active revision. Pass arguments as a flow call: `wvlet project run "daily(segment = 'a')"`. The command returns once the run has started; follow it in the server's web UI.
+- Each run records its project and revision. Resuming a failed run reruns the revision it ran, even after a newer deploy or a rollback.
+- Runs write into the `target` catalog and schema of the revision's `wvlet.json`, which win over the server's `--catalog` and `--schema`. Tables of the in-process wvlet engine without their own storage go to an L-Store database of the project under the server's `--projects-dir`, so projects don't share tables by accident.
+- Flows run as the server for now; `runAs` is recorded but not applied until the server authenticates users.
+- The server doesn't apply `keep_runs:` to project runs yet, and runs of different projects don't satisfy each other's `depends on`.
 
 ## Migrating from dbt
 

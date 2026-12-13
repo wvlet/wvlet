@@ -103,9 +103,11 @@ class FlowApiImplTest extends WvletDITest:
       .bindInstance[WorkEnv](WorkEnv(workDir))
       .bindInstance[Profile](Profile.defaultDuckDBProfile)
       .bindInstance[TaskQueue](TaskQueue(InMemoryItemStore()))
+      .bindInstance[ProjectStore](ProjectStore(s"${workDir}/.wvlet/projects"))
+      .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
 
   test("return the stage graph of the work folder's flows") {
-    val graph = dep[FlowApi].getFlowGraph
+    val graph = dep[FlowApi].getFlowGraph(FlowApi.FlowGraphRequest())
     graph.errors shouldBe Nil
     val flow = graph.flows.find(_.name == "orders_flow").get
     flow.file shouldContain "orders.wv"

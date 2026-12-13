@@ -110,30 +110,8 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       @argument(description = "Flow to run: a name or a flow call like \"F(segment = 'a')\"")
       name: String
   ): Unit =
-    val (flowName, args) = parseFlowCall(name)
+    val (flowName, args) = FlowRunLauncher.parseFlowCall(name)
     executeFlow(flowOption, flowName, resumeFrom = None, args = args)
-
-  /**
-    * Parse the flow argument of `wvlet flow run` as a flow-call expression (`F` or `F(segment =
-    * 'a')`) with the regular wvlet parser, so the CLI and the `run flow` statement share one syntax
-    */
-  private def parseFlowCall(input: String): (String, List[FunctionArg]) =
-    val unit = CompilationUnit.fromWvletString(s"run flow ${input}")
-    val plan = ParserPhase.parseOnly(unit)
-    var parsed: Option[(String, List[FunctionArg])] = None
-    plan.traverse { case q: Query =>
-      q.child match
-        case r: RunFlow =>
-          parsed = Some((r.flowName.fullName, r.args))
-        case _ =>
-    }
-    parsed.getOrElse(
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          s"Invalid flow reference '${input}': expected a flow name or a flow call like \"F(param = 'value')\""
-        )
-    )
 
   /** Compile the flows in the working folder and execute the given flow */
   private def executeFlow(
@@ -213,7 +191,7 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
       )
       to: Option[String] = None
   ): Unit =
-    val (flowName, args) = parseFlowCall(name)
+    val (flowName, args) = FlowRunLauncher.parseFlowCall(name)
     withFlows(flowOption) { (flows, compileResult, workEnv) =>
       val (unit, flow) = findFlow(flows, flowName)
       val schedule     = FlowScheduleConfig.fromFlow(flow)
@@ -515,15 +493,24 @@ class WvletFlowCommand(opts: WvletCliGlobalOption) extends LogSupport:
                   s"Run ${id} was skipped (its dependency was not satisfied). Use wvlet flow run ${r
                       .flowName} to start a new run"
                 )
+            case _ if r.project.isDefined =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Run ${id} ran project ${r.project.get} on a wvlet server; resume it there"
+                )
             case _ =>
               executeFlow(flowOption, r.flowName, resumeFrom = Some(r))
         case "clean" =>
           // Remove terminal run records and drop their run-scoped tables. Running flows are kept
           // unless --stale is given, which also removes runs whose liveness lease expired
           // (their process died mid-run and left the record in the running state)
-          val now         = System.currentTimeMillis()
-          val cleanedRuns = registry.list().filter(r => r.isTerminal || (stale && r.isStaleAt(now)))
-          val profile     = flowOption.resolveProfile
+          val now = System.currentTimeMillis()
+          // Runs of deployed projects belong to the server that started them
+          val cleanedRuns = registry
+            .list()
+            .filter(r => r.project.isEmpty && (r.isTerminal || (stale && r.isStaleAt(now))))
+          val profile = flowOption.resolveProfile
           Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
             val connector = dbConnectorProvider.getConnector(profile.defaultEngine)
             cleanedRuns.foreach { r =>

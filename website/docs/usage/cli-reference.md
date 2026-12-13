@@ -292,13 +292,14 @@ wvlet deploy --server <url> [options]
 
 ### `wvlet project`
 
-List the projects deployed to a wvlet server and their revisions, and roll back. Each takes `--server <url>` or `-p <profile>` like `wvlet deploy`, and `--project <name>` (default: the `name` in `wvlet.json`).
+List the projects deployed to a wvlet server and their revisions, roll back, and start runs of their flows. Each takes `--server <url>` or `-p <profile>` like `wvlet deploy`, and `--project <name>` (default: the `name` in `wvlet.json`).
 
 | Command | Description |
 |---------|-------------|
 | `wvlet project list` | Deployed projects with their active and latest revisions |
 | `wvlet project revisions` | The project's revisions, newest first: number (`*` marks the active one), time, commit, deployer, `runAs`, files, message |
-| `wvlet project rollback <revision>` | Make an older (or any stored) revision active |
+| `wvlet project rollback <revision>` | Make an older (or any stored) revision active; the server's schedules switch to it |
+| `wvlet project run <flow>` | Start a run of a flow of the active revision on the server and print its run id; `<flow>` is a name or a flow call like `"daily(segment = 'a')"` |
 
 ### `wvlet import dbt`
 
@@ -337,7 +338,7 @@ wvlet server [options]
 | `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: nothing remote). See [Remote files](./remote-server.md#remote-files) |
 | `--access-policy <file>` | Check queries against the grants in this access policy file (default: none). See [Access control](./remote-server.md#access-control) |
 | `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
-| `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
+| `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
 
 **Examples:**
 

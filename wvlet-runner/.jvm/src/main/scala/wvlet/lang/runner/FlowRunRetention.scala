@@ -31,6 +31,8 @@ import scala.util.control.NonFatal
   *      N most recent terminal runs are kept) and/or an age TTL — dropping their run-scoped tables.
   *      The most recent terminal run of each flow is always kept, because cross-flow dependencies
   *      (`depends on X`, `if X.failed`) read it through `latestRunOf`.
+  *
+  * Only runs of work folders are swept; runs of deployed projects are left to the server.
   */
 object FlowRunRetention extends LogSupport:
 
@@ -53,7 +55,7 @@ object FlowRunRetention extends LogSupport:
       ttlMillis: Option[Long] = None,
       nowMillis: Long = System.currentTimeMillis()
   ): SweepSummary =
-    val all = store.list()
+    val all = store.list().filter(_.project.isEmpty)
 
     val finalized =
       all

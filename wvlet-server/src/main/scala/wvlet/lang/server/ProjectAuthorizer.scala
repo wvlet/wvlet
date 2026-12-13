@@ -30,6 +30,9 @@ enum ProjectAction:
   /** List projects or revisions */
   case Read
 
+  /** Start, resume, or cancel a run of the project's flows, by a caller or a schedule */
+  case Trigger
+
 /**
   * One authorization question of a project call
   *
@@ -47,7 +50,8 @@ case class ProjectAccess(
 
 /**
   * The call point of project grants: every [[ProjectApiImpl]] call asks it before reading or
-  * storing anything. An implementation throws a PERMISSION_DENIED `ServiceException` to deny
+  * storing anything, and every run of a project's flow asks for [[ProjectAction.Trigger]]. An
+  * implementation throws a PERMISSION_DENIED `ServiceException` to deny
   */
 trait ProjectAuthorizer:
   def authorize(access: ProjectAccess): Unit

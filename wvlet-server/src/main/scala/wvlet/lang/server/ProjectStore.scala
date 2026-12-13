@@ -29,6 +29,7 @@ import wvlet.uni.util.ULID
 import wvlet.uni.weaver.Weaver
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * A stored revision's `revision.json`
@@ -106,6 +107,17 @@ class ProjectStore(
     def stagingDir: IOPath = IOPath.of(dir, StagingFolder, id)
 
   private val openDeploys = mutable.Map.empty[String, OpenDeploy]
+
+  @volatile
+  private var activationListeners: List[String => Unit] = Nil
+
+  /**
+    * Call `listener` with the project's name whenever a revision of it becomes active (a deploy or
+    * a rollback). It runs inside the store's lock, so it must hand off any slow work
+    */
+  def onActivate(listener: String => Unit): Unit = synchronized {
+    activationListeners = activationListeners :+ listener
+  }
 
   // Staged files of deploys from before a restart can never be finished
   FileSystem.deleteRecursively(IOPath.of(dir, StagingFolder))
@@ -282,6 +294,11 @@ class ProjectStore(
     toInfo(stored, activeRevision(project))
   }
 
+  /** Every project with an active revision, by name */
+  def activeProjects: List[(String, Int)] = synchronized {
+    projectNames.flatMap(p => activeRevision(p).map(a => p -> a.revision))
+  }
+
   /** The active revision of a project, if any */
   def activeRevision(project: String): Option[ActiveRevision] =
     val path = activePath(project)
@@ -331,6 +348,13 @@ class ProjectStore(
     )
     FileSystem.atomicReplace(tmp, activePath(project))
     info(s"Activated ${project} revision ${revision}")
+    activationListeners.foreach { listener =>
+      try
+        listener(project)
+      catch
+        case NonFatal(e) =>
+          warn(s"Activation listener of ${project} failed: ${e.getMessage}")
+    }
 
   private def projectNames: List[String] =
     if FileSystem.isDirectory(dir) then

@@ -27,7 +27,10 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.model.expr.FunctionArg
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.model.plan.FlowDef
+import wvlet.lang.model.plan.Query
+import wvlet.lang.model.plan.RunFlow
 import wvlet.lang.connector.Connector
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineConnector
@@ -35,6 +38,7 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.control.Control
 import wvlet.uni.log.LogSupport
 
+import java.time.ZonedDateTime
 import scala.collection.mutable
 
 /**
@@ -58,6 +62,28 @@ object FlowRunLauncher extends LogSupport:
                 .mkString(", ")}"
           )
       )
+
+  /**
+    * Parse a flow reference (`F` or `F(segment = 'a')`) with the regular wvlet parser, so the CLI,
+    * the server, and the `run flow` statement share one syntax
+    */
+  def parseFlowCall(input: String): (String, List[FunctionArg]) =
+    val unit = CompilationUnit.fromWvletString(s"run flow ${input}")
+    val plan = ParserPhase.parseOnly(unit)
+    var parsed: Option[(String, List[FunctionArg])] = None
+    plan.traverse { case q: Query =>
+      q.child match
+        case r: RunFlow =>
+          parsed = Some((r.flowName.fullName, r.args))
+        case _ =>
+    }
+    parsed.getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Invalid flow reference '${input}': expected a flow name or a flow call like \"F(param = 'value')\""
+        )
+    )
 
   /**
     * Compile all .wv files in the work folder and collect flow definitions. With the `profile` that
@@ -99,10 +125,11 @@ object FlowRunLauncher extends LogSupport:
       resumeFrom: Option[FlowRunRecord] = None,
       args: List[FunctionArg] = Nil,
       taskQueue: Option[TaskQueue] = None,
-      itemStore: Option[ItemStore] = None
+      itemStore: Option[ItemStore] = None,
+      run: FlowRunOptions = FlowRunOptions()
   ): FlowExecutionResult =
     val (unit, flow) = loaded.find(flowName)
-    executeFlowDef(
+    runFlowDef(
       flow,
       unit,
       loaded.compileResult,
@@ -112,8 +139,9 @@ object FlowRunLauncher extends LogSupport:
       resumeFrom,
       args,
       taskQueue,
-      itemStore
-    )
+      itemStore,
+      run = run
+    )._1
 
   end execute
 
@@ -166,7 +194,8 @@ object FlowRunLauncher extends LogSupport:
       taskQueue: Option[TaskQueue] = None,
       itemStore: Option[ItemStore] = None,
       oneTransaction: Boolean = false,
-      incremental: IncrementalBuild = IncrementalBuild.empty
+      incremental: IncrementalBuild = IncrementalBuild.empty,
+      run: FlowRunOptions = FlowRunOptions()
   ): (FlowExecutionResult, Map[String, RefreshAction]) =
     Control.withResource(ConnectorProvider(workEnv)) { dbConnectorProvider =>
       // With oneTransaction, the wvlet engine sessions the stages use stage their L-Store writes
@@ -211,11 +240,13 @@ object FlowRunLauncher extends LogSupport:
               .connectors
               .map(c => ConnectorActivationSink(c.name, () => dbConnectorProvider.getConnector(c))),
         taskQueue = taskQueue,
-        itemStore = itemStore
+        itemStore = itemStore,
+        project = run.project,
+        revision = run.revision
       )
       val result =
         try
-          executor.execute(flow, resumeFrom, args)
+          executor.execute(flow, resumeFrom, args, runTime = run.runTime, runId = run.runId)
         catch
           case e: Throwable =>
             WvletEngineSession.finishBuilds(sessions.toSeq, publish = false)
@@ -229,3 +260,30 @@ object FlowRunLauncher extends LogSupport:
   end runFlowDef
 
 end FlowRunLauncher
+
+/**
+  * How one flow run is started
+  *
+  * @param runTime
+  *   The logical run time (`run_time`), e.g. a schedule's fire time; default: now
+  * @param runId
+  *   The id of a new run, chosen by the caller to report it before the run starts
+  * @param project
+  *   The deployed project the flow was compiled from
+  * @param revision
+  *   The project revision the flow was compiled from
+  */
+case class FlowRunOptions(
+    runTime: Option[ZonedDateTime] = None,
+    runId: Option[String] = None,
+    project: Option[String] = None,
+    revision: Option[Int] = None
+):
+  def withRunTime(t: ZonedDateTime): FlowRunOptions = copy(runTime = Some(t))
+  def noRunTime(): FlowRunOptions                   = copy(runTime = None)
+  def withRunId(id: String): FlowRunOptions         = copy(runId = Some(id))
+  def noRunId(): FlowRunOptions                     = copy(runId = None)
+  def withProject(name: String): FlowRunOptions     = copy(project = Some(name))
+  def noProject(): FlowRunOptions                   = copy(project = None)
+  def withRevision(n: Int): FlowRunOptions          = copy(revision = Some(n))
+  def noRevision(): FlowRunOptions                  = copy(revision = None)
