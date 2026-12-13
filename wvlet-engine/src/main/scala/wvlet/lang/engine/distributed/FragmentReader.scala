@@ -280,7 +280,7 @@ private[distributed] class FragmentReader(
         val t = ptype()
         Const(value(), t)
       case T.CastExpr =>
-        CastExpr(expr(), ptype(), bool())
+        CastExpr(expr(), ptype(), bool(), bool())
       case T.Arith =>
         Arith(ArithOp.fromOrdinal(int()), expr(), expr(), ptype())
       case T.Negate =>

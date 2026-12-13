@@ -667,7 +667,11 @@ object Aggregates:
         if !seen(g) then
           b.addNull()
         else if big(g) != null then
-          b.addBig(big(g).add(JBigDecimal.valueOf(sums(g), ptype.scale)))
+          val x = big(g).add(JBigDecimal.valueOf(sums(g), ptype.scale))
+          // A sum past the 38 digits of its type fails, as in DuckDB
+          if Kernels.decimalOutOfRange(x, ptype) then
+            throw ArithmeticException("Overflow in SUM of DECIMAL")
+          b.addBig(x)
         else
           b.addUnscaled(sums(g))
         g += 1

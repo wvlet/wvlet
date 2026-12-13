@@ -1080,13 +1080,14 @@ class Binder(
                     f
               case _ =>
                 f
-          case Const(v, from) if !c.tryCast =>
+          // A constant that doesn't fit a DECIMAL fails only when a row evaluates the cast
+          case Const(v, from) if !c.tryCast && fitsCast(v, from, t) =>
             Const(ValueOps.cast(v, from, t), t)
           case _ =>
             if child.ptype == t then
               child
             else
-              CastExpr(child, t, c.tryCast)
+              CastExpr(child, t, c.tryCast, checked = mayNarrow(child.ptype, t))
         end match
       case a: ArithmeticBinaryExpr =>
         bindArith(a.exprType, bind(a.left), bind(a.right))
@@ -1582,6 +1583,49 @@ class Binder(
     val t = intervalBaseType(base.ptype)
     val b = castTo(base, t)
     RowFns("add_interval", Seq(b, interval), t)("add_dynamic_interval", negate)
+
+  /** Whether a value of type `from` may not fit the precision of `to`, a DECIMAL */
+  private def mayNarrow(from: PType, to: PType): Boolean =
+    to match
+      case d: PType.Decimal =>
+        val digits =
+          from match
+            case PType.Bool =>
+              1
+            case PType.Int32 =>
+              10
+            case PType.Int64 =>
+              19
+            case PType.Decimal(p, s) =>
+              p - s
+            case _ =>
+              Int.MaxValue
+        // Rounding to fewer fraction digits may carry into one more integer digit
+        val carry =
+          from match
+            case PType.Decimal(_, s) if s > d.scale =>
+              1
+            case _ =>
+              0
+        digits + carry > d.precision - d.scale
+      case _ =>
+        false
+
+  /** Whether an explicit cast of the constant `v` fits `t`: within a DECIMAL's precision */
+  private def fitsCast(v: Any, from: PType, t: PType): Boolean =
+    t match
+      case d: PType.Decimal if v != null =>
+        try
+          ValueOps.cast(v, from, t) match
+            case x: java.math.BigDecimal =>
+              !Kernels.decimalOutOfRange(x, d)
+            case _ =>
+              true
+        catch
+          case scala.util.control.NonFatal(_) =>
+            true
+      case _ =>
+        true
 
   private def decimalOf(t: PType): PType.Decimal =
     t match

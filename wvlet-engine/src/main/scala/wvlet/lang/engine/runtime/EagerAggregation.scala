@@ -215,18 +215,27 @@ object EagerAggregation extends Pass:
     * constants, `+`, `-`, `*`, negation, division by a nonzero constant, and casts that widen a
     * number
     */
+  private def mayOverflow(t: PType): Boolean =
+    t match
+      case PType.Int32 =>
+        true
+      case PType.Decimal(p, _) =>
+        p >= 38
+      case _ =>
+        false
+
   private def safe(e: VExpr): Boolean =
     e match
       case _: ColRef | _: Const =>
         true
       case Negate(child) =>
         safe(child)
-      // INTEGER arithmetic fails past 32 bits
-      case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, t) if t != PType.Int32 =>
+      // INTEGER arithmetic fails past 32 bits, and decimals past 38 digits
+      case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, t) if !mayOverflow(t) =>
         safe(l) && safe(r)
       case Arith(ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod, l, Const(v: Number, _), _) =>
         v.doubleValue != 0 && safe(l)
-      case CastExpr(child, to, tryCast) =>
+      case CastExpr(child, to, tryCast, _) =>
         val widens =
           (child.ptype, to) match
             case (PType.Int32 | PType.Int64 | _: PType.Decimal, PType.Float64) =>
