@@ -10,7 +10,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | [Engine optimizer](engine-optimizer.md) | Binding and expression identity, what a rewrite must preserve, estimates, shared CTE planning |
 | [Engine memory and spilling](engine-memory.md) | What operators count, release, and spill; cancellation and failure of a query's tasks |
 | [Stdlib](stdlib.md) | Standard functions, per-engine catalogs, freshness gates |
-| [Testing](testing.md) | Spec-driven tests, typer coverage ratchet, npm DuckDB pins, test-run pitfalls |
+| [Testing](testing.md) | Spec-driven tests, typer coverage ratchet, DuckDB in CI, test-run pitfalls |
 | [Platforms](platforms.md) | JVM / Scala.js / Scala Native code split, native builds, libduckdb loading |
 | [Embedding](embedding.md) | The in-process `WvletEmbed` API and the result contract of the language bindings |
 | [User-defined functions](udf.md) | Host-registered functions: declaration, opacity in the optimizer, `UdfPolicy`, `UDF_ERROR` |

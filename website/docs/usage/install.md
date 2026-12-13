@@ -64,6 +64,7 @@ npm install -g @wvlet/cli
 It runs the same command lines on the in-process [Wvlet engine](../engines/wvlet-engine.md): the [REPL](repl.md), `run`, `compile`, and `build` (one model at a time). `flow`, `catalog`, `server`, and the JDBC connectors need the Homebrew or release-package `wvlet`. It runs on macOS, Linux, and Windows on x64 and arm64; `pnpm add -g` and `bun add -g` work too.
 
 - **Updates**: once a day it checks for a new release in the background and prints a one-line notice; `wvlet upgrade` reinstalls with the package manager you used. Set `WVLET_NO_UPDATE_CHECK=1` to turn the check off.
+- **DuckDB**: the npm `wvlet` bundles no DuckDB. For `-t duckdb`, install DuckDB's shared library (`brew install duckdb`, or `libduckdb` from a [DuckDB release](https://github.com/duckdb/duckdb/releases)), or set `WVLET_LIBDUCKDB` to the absolute path of `libduckdb.dylib`, `libduckdb.so`, or `duckdb.dll`. Without it, a DuckDB query fails with these steps.
 - **With Homebrew too**: the first `wvlet` on your `PATH` is the one that runs; check with `which wvlet`.
 - **Troubleshooting**: a warning that npm skipped `koffi`'s install script is harmless.
 
