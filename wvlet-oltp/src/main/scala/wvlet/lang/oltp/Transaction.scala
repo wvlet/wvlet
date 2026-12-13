@@ -23,7 +23,8 @@ import scala.jdk.CollectionConverters.*
   * reads; reads from the snapshot are recorded for the commit-time check. Not thread-safe: one
   * client uses it.
   */
-class Transaction private[oltp] (store: OltpStore, val readVersion: Long) extends AutoCloseable:
+class Transaction private[oltp] (store: OltpStore, val readVersion: Long, val iso: Isolation)
+    extends AutoCloseable:
   private val buffer     = java.util.TreeMap[Bytes, Option[Bytes]]()
   private val pointReads = mutable.ArrayBuffer.empty[Bytes]
   private val rangeReads = mutable.ArrayBuffer.empty[KeyRange]
@@ -125,7 +126,7 @@ class Transaction private[oltp] (store: OltpStore, val readVersion: Long) extend
         val writes =
           buffer.entrySet().iterator().asScala.map(e => Write(e.getKey, e.getValue)).toIndexedSeq
         store.commit(
-          CommitRequest(readVersion, pointReads.toIndexedSeq, rangeReads.toIndexedSeq, writes)
+          CommitRequest(iso, readVersion, pointReads.toIndexedSeq, rangeReads.toIndexedSeq, writes)
         )
     finally finish()
 

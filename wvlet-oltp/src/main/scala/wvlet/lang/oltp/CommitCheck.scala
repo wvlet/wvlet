@@ -18,10 +18,11 @@ case class KeyRange(from: Bytes, until: Option[Bytes]):
   def contains(key: Bytes): Boolean = key >= from && until.forall(key < _)
 
 /**
-  * What a transaction asks to commit: the version it read at, what it read (keys and ranges), and
-  * its writes
+  * What a transaction asks to commit: its isolation level, the version it read at, what it read
+  * (keys and ranges), and its writes
   */
 case class CommitRequest(
+    iso: Isolation,
     readVersion: Long,
     pointReads: IndexedSeq[Bytes],
     rangeReads: IndexedSeq[KeyRange],
@@ -37,8 +38,5 @@ trait CommitCheck:
   def check(req: CommitRequest, version: Long): Option[String]
 
 object CommitCheck:
-  /**
-    * Accepts every request, so concurrent writers of a key get last-writer-wins. A placeholder
-    * until the resolver lands with its Lean model (plans/2026-12-12-oltp-m1-prototype.md).
-    */
+  /** Accepts every request, so concurrent writers of a key get last-writer-wins */
   val acceptAll: CommitCheck = (_, _) => None

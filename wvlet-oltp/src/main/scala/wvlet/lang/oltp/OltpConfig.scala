@@ -22,8 +22,25 @@ package wvlet.lang.oltp
   *   the number of sorted runs above which they are compacted into one
   * @param maxGroupSize
   *   the most transactions the sequencer puts in one log append
+  * @param isolation
+  *   the isolation level of transactions that don't choose one
+  * @param resolvers
+  *   the number of key-range resolvers, splitting the first key byte evenly
+  * @param resolverWindow
+  *   the number of recent versions the resolvers keep writes for; a transaction reading at an older
+  *   version is rejected
   */
-case class OltpConfig(memtableBytes: Long = 64L << 20, maxRuns: Int = 8, maxGroupSize: Int = 1024):
-  def withMemtableBytes(n: Long): OltpConfig = copy(memtableBytes = n)
-  def withMaxRuns(n: Int): OltpConfig        = copy(maxRuns = n)
-  def withMaxGroupSize(n: Int): OltpConfig   = copy(maxGroupSize = n)
+case class OltpConfig(
+    memtableBytes: Long = 64L << 20,
+    maxRuns: Int = 8,
+    maxGroupSize: Int = 1024,
+    isolation: Isolation = Isolation.SSI,
+    resolvers: Int = 1,
+    resolverWindow: Long = 1000000L
+):
+  def withIsolation(iso: Isolation): OltpConfig = copy(isolation = iso)
+  def withResolvers(n: Int): OltpConfig         = copy(resolvers = n)
+  def withResolverWindow(n: Long): OltpConfig   = copy(resolverWindow = n)
+  def withMemtableBytes(n: Long): OltpConfig    = copy(memtableBytes = n)
+  def withMaxRuns(n: Int): OltpConfig           = copy(maxRuns = n)
+  def withMaxGroupSize(n: Int): OltpConfig      = copy(maxGroupSize = n)

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.oltp.bench
 
+import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpTestDirs
 import wvlet.uni.test.UniTest
@@ -54,6 +55,17 @@ class OltpBenchTest extends UniTest:
     workload.checkConsistency(target) shouldBe true
     target.close()
   }
+
+  for iso <- Isolation.values do
+    test(s"should keep TPC-C consistent with concurrent clients under ${iso}") {
+      val target   = OltpTarget.inMemory(OltpConfig().withIsolation(iso))
+      val workload = TpccLite(warehouses = 1, customersPerDistrict = 30, items = 200)
+      workload.load(target)
+      val r = OltpBench.run(tiny("tpcc").copy(clients = 8), target, workload)
+      debug(r.report)
+      workload.checkConsistency(target) shouldBe true
+      target.close()
+    }
 
   test("should run against Postgres when OLTP_BENCH_PG_URL is set") {
     if sys.env.get("OLTP_BENCH_PG_URL").isEmpty then

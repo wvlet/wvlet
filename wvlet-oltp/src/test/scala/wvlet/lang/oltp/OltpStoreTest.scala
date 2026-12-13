@@ -83,7 +83,7 @@ class OltpStoreTest extends UniTest:
           Some("rejected")
         else
           None
-    val store = OltpStore.inMemory(check = check)
+    val store = OltpStore.inMemory(check = Some(check))
     val t1    = store.begin()
     t1.get(k("a"))
     t1.scan(k("m"), Some(k("n")))
@@ -164,7 +164,7 @@ class OltpStoreTest extends UniTest:
   }
 
   test("should stop taking commits when the commit check throws") {
-    val store = OltpStore.inMemory(check = (_, _) => throw IllegalStateException("boom"))
+    val store = OltpStore.inMemory(check = Some((_, _) => throw IllegalStateException("boom")))
     val t     = store.begin()
     t.put(k("a"), k("1"))
     intercept[IllegalStateException] {
@@ -185,6 +185,64 @@ class OltpStoreTest extends UniTest:
     t.scan(k("b"), Some(k("a"))) shouldBe IndexedSeq.empty
     t.rollback()
     store.close()
+  }
+
+  for iso <- Isolation.values do
+    test(s"should not lose concurrent increments under ${iso}") {
+      val store   = OltpStore.inMemory(OltpConfig().withIsolation(iso))
+      val clients = 8
+      val each    = 50
+      val retries = java.util.concurrent.atomic.AtomicLong(0)
+      val pool    = Executors.newFixedThreadPool(clients)
+      (0 until clients).foreach { _ =>
+        pool.execute { () =>
+          (0 until each).foreach { _ =>
+            var done = false
+            while !done do
+              val t = store.begin()
+              val n = t.get(k("counter")).map(Bytes.readLong(_, 0)).getOrElse(0L)
+              t.put(k("counter"), Bytes.ofLong(n + 1))
+              try
+                t.commit()
+                done = true
+              catch
+                case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+                  retries.incrementAndGet()
+          }
+        }
+      }
+      pool.shutdown()
+      pool.awaitTermination(1, TimeUnit.MINUTES) shouldBe true
+      store.get(k("counter"), store.currentVersion).map(Bytes.readLong(_, 0)) shouldBe
+        Some((clients * each).toLong)
+      store.stats.aborts shouldBe retries.get()
+      store.close()
+    }
+
+  end for
+
+  test("should reject read versions from before a restart") {
+    val dir   = OltpTestDirs.newDir("restart-rv")
+    val store = OltpStore.open(dir)
+    (1 to 3).foreach { i =>
+      val t = store.begin()
+      t.put(k("a"), k(s"${i}"))
+      t.commit()
+    }
+    store.close()
+    val reopened = OltpStore.open(dir)
+    val old      = reopened.beginAt(1)
+    old.get(k("a"))
+    old.put(k("b"), k("x"))
+    val e = intercept[WvletLangException] {
+      old.commit()
+    }
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    val t = reopened.begin()
+    t.get(k("a"))
+    t.put(k("b"), k("y"))
+    t.commit() shouldBe 4L
+    reopened.close()
   }
 
 end OltpStoreTest
