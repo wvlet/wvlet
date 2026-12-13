@@ -1328,7 +1328,10 @@ object Aggregates:
     * fewer than 4 (kurtosis) or 3 (skewness) values, or when all values are equal
     */
   final class PowerSums(isKurtosis: Boolean) extends Accumulator:
-    private var n: Array[Long]            = new Array[Long](0)
+    private var n: Array[Long] = new Array[Long](0)
+    // Each group's first value, subtracted before summing powers: the moments don't change, and
+    // nearly equal values keep their precision (1000000, 1000000, 1000000.001)
+    private var shift: Array[Double]      = new Array[Double](0)
     private var s1: Array[Double]         = new Array[Double](0)
     private var s2: Array[Double]         = new Array[Double](0)
     private var s3: Array[Double]         = new Array[Double](0)
@@ -1336,6 +1339,7 @@ object Aggregates:
     def ptype: PType                      = PType.Float64
     protected def grow(newCap: Int): Unit =
       n = java.util.Arrays.copyOf(n, newCap)
+      shift = java.util.Arrays.copyOf(shift, newCap)
       s1 = java.util.Arrays.copyOf(s1, newCap)
       s2 = java.util.Arrays.copyOf(s2, newCap)
       s3 = java.util.Arrays.copyOf(s3, newCap)
@@ -1349,8 +1353,10 @@ object Aggregates:
       var i = 0
       while i < size do
         if !v.isNull(i) then
-          val g  = groups(i)
-          val x  = a(i)
+          val g = groups(i)
+          if n(g) == 0 then
+            shift(g) = a(i)
+          val x  = a(i) - shift(g)
           val x2 = x * x
           n(g) += 1
           s1(g) += x
