@@ -236,7 +236,6 @@ case class TableRow(
     forkSeq: Option[Long] = None,
     depth: Int = 0,
     properties: Map[String, String] = Map.empty,
-    // `None`: the implicit `main` schema
     schema: Option[LogId] = None
 )
 

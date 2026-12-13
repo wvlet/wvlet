@@ -174,7 +174,6 @@ object CatalogSegments:
         ) ++ t.schema.map(CatalogCodec.id)
       ),
     v =>
-      // A table outside `main` has its schema id as an 8th field
       val fs =
         v match
           case ArrayValue(xs) if xs.size == 8 =>

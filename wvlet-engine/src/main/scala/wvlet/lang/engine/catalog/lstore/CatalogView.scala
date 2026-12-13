@@ -63,7 +63,6 @@ enum FileHold:
   * `system.*` relations. `setSource` reads partition sets for reads that list files
   */
 class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.none):
-  // Keyed by (schema, name); `None` is the implicit `main` schema
   val names         = LogRelation[(Option[LogId], String), LogId]("names")
   val tables        = LogRelation[LogId, TableRow]("system.tables")
   val columns       = LogRelation[(LogId, Int, Int), ColumnRow]("system.columns")

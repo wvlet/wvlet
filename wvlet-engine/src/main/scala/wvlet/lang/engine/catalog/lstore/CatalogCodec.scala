@@ -61,26 +61,9 @@ object CatalogCodec:
         Some(LogFeature.LogTruncation)
       case OpTag.CreateSchema | OpTag.DropSchema | OpTag.RenameSchema =>
         Some(LogFeature.Schemas)
-      case OpTag.CreateTable | OpTag.RenameTable | OpTag.CloneTable | OpTag.RestoreTable =>
-        // A table outside `main` carries a schema id as its trailing field
-        Option.when(schemaOf(decode(op)).isDefined)(LogFeature.Schemas)
       case _ =>
         None
 
-  private def schemaOf(op: CatalogOp): Option[LogId] =
-    op match
-      case o: CreateTable =>
-        o.schema
-      case o: RenameTable =>
-        o.schema
-      case o: CloneTable =>
-        o.schema
-      case o: RestoreTable =>
-        o.schema
-      case _ =>
-        None
-
-  // The fields of an operation with an optional trailing schema id, left out for `main`
   private def withSchema(fields: Seq[LogValue], schema: Option[LogId]): Seq[LogValue] =
     fields ++ schema.map(id)
 
@@ -369,7 +352,6 @@ object CatalogCodec:
     Seq(LongValue(i.seq), LongValue(i.tx), LongValue(i.ord))
   )
 
-  // An optional trailing schema id: absent or nil is `main`
   private def toSchema(fields: Seq[LogValue]): Option[LogId] = fields
     .headOption
     .filter(_ != NullValue)

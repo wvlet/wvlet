@@ -182,7 +182,6 @@ class LogWarehouse(
           .flatMap((_, row) => view.tableNamed(row.name))
       }
 
-  // The tables of the implicit `main` schema, the ones table keys name
   private def mainTables(view: CatalogView): Iterator[(LogId, TableRow)] = view
     .tables
     .filter(_._2.schema.isEmpty)

@@ -43,6 +43,14 @@ class LogCatalogSchemasTest extends UniTest:
     LogCatalog.open(c.database).protocol.readerFeatures shouldContain "schemas"
   }
 
+  test("should compare schema names ignoring ASCII case only") {
+    val c = LogCatalog.create(MemoryLogStorage())
+    committed(c.commit(Seq(CreateSchema("Sales"), CreateSchema("É"))))
+    c.commit(Seq(CreateSchema("SALES"))).isInstanceOf[CommitResult.Conflict] shouldBe true
+    c.commit(Seq(CreateSchema("MAIN"))).isInstanceOf[CommitResult.Conflict] shouldBe true
+    committed(c.commit(Seq(CreateSchema("é"))))
+  }
+
   test("should keep the hash of a database without schemas") {
     val c = LogCatalog.create(MemoryLogStorage())
     committed(c.commit(Seq(CreateTable("t", cols))))
@@ -59,10 +67,7 @@ class LogCatalogSchemasTest extends UniTest:
       3
     val withNil = LogOperation(1, Seq(StringValue("t"), ArrayValue(Nil), NullValue))
     CatalogCodec.decode(withNil) shouldBe CreateTable("t", Nil, None)
-    CatalogCodec.featureOf(withNil) shouldBe None
-    CatalogCodec.featureOf(
-      CatalogCodec.encode(CreateTable("t", cols, Some(LogId(2, 0, 0))))
-    ) shouldBe Some(LogFeature.Schemas)
+    CatalogCodec.featureOf(CatalogCodec.encode(CreateSchema("s"))) shouldBe Some(LogFeature.Schemas)
   }
 
   test("should stage tables of a schema the changeset creates") {

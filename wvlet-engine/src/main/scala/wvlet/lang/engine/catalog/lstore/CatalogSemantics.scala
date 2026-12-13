@@ -523,7 +523,6 @@ object CatalogSemantics:
       else
         store.tableId(schema, name).map(id => s"table ${id} has the name '${name}'").toLeft(())
 
-    // A table's schema: `main` (None), or a visible schema
     def schemaOf(schema: Option[LogId]): Either[String, Option[LogId]] =
       schema match
         case None =>
@@ -533,7 +532,6 @@ object CatalogSemantics:
             store.schemaName(id).map(_ => Some(id)).toRight(s"schema ${id} doesn't exist")
           )
 
-    // A schema name no visible schema has, ignoring case, and not reserved
     def schemaFree(name: String): Either[String, Unit] =
       if CatalogSemantics.reservedSchemaName(name) then
         Left(s"the schema name '${name}' is reserved")
@@ -541,7 +539,7 @@ object CatalogSemantics:
         store
           .schemaRows
           .collectFirst {
-            case (id, n) if n.equalsIgnoreCase(name) =>
+            case (id, n) if CatalogSemantics.foldCase(n) == CatalogSemantics.foldCase(name) =>
               s"schema ${id} has the name '${n}'"
           }
           .toLeft(())
@@ -842,12 +840,20 @@ object CatalogSemantics:
   end applyOp
 
   /**
-    * Schema names a database can't create: empty, `$`-prefixed, or, ignoring case, `main` (the
-    * implicit schema), `system`, or `information_schema`
+    * Schema names a database can't create: empty, `$`-prefixed, or, ignoring ASCII case, `main`
+    * (the implicit schema), `system`, or `information_schema`
     */
   def reservedSchemaName(name: String): Boolean =
     name.isEmpty || name.startsWith("$") ||
-      Set("main", "system", "information_schema").contains(name.toLowerCase)
+      Set("main", "system", "information_schema").contains(foldCase(name))
+
+  /** ASCII lower case: schema names compare the same on every platform and in any locale */
+  def foldCase(name: String): String = name.map(c =>
+    if c >= 'A' && c <= 'Z' then
+      (c + 32).toChar
+    else
+      c
+  )
 
   private def distinctNames(names: Seq[String]): Either[String, Unit] = names
     .diff(names.distinct)
