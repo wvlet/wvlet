@@ -256,7 +256,7 @@ with a selector such as `wvlet build -s failed_model+`.
 | Snapshots (SCD2) | Planned |
 | Singular data tests | [`test` assertions](test-syntax.md) |
 | Generic tests (unique, not_null, relationships) | Column constraints on `table` declarations. Running them as data tests is planned |
-| Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](index.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
+| Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](query-syntax.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
 | `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
 | `var()`, `env_var()` | Flow parameters. Model variables are planned |
 | Pre- and post-hooks | `execute` statements in flows. Model hooks are planned |

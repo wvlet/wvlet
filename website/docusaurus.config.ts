@@ -234,7 +234,7 @@ const config: Config = {
         {
           href: '/docs/syntax/',
           position: 'left',
-          label: 'Query Syntax',
+          label: 'Syntax',
         },
         {
           to: '/docs/for-ai-agents',

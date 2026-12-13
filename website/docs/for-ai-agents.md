@@ -128,7 +128,7 @@ Expressions:
 - Ids: `uuid`, `uuidv7` (time-ordered), and `nanoid` / `nanoid(10)` give a new string per row; `id.to_base62` shortens a `uuid` to 22 characters and `s.from_base62` restores it; `s.to_uuid` makes a `uuid` from a string. NanoId and Base62 run on the wvlet engine only.
 - Comments: `-- line comment`. `---` starts a Markdown doc comment block.
 
-See the [Query Syntax reference](./syntax/index.md) for every operator.
+See the [Query Syntax reference](./syntax/query-syntax.md) for every operator.
 
 ## SQL to Wvlet mapping
 

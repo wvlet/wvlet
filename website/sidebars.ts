@@ -28,6 +28,7 @@ const sidebars: SidebarsConfig = {
       label: 'Language',
       link: {type: 'doc', id: 'syntax/index'},
       items: [
+        'syntax/query-syntax',
         'syntax/window',
         'syntax/asof-join',
         'syntax/unnest',

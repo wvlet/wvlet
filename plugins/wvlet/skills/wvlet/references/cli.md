@@ -142,4 +142,4 @@ connector of the profile. A stage body may end with `save to <table>` or `append
 
 - All docs as plain text: https://wvlet.org/wvlet/llms-full.txt (index: `llms.txt`)
 - Agent guide: https://wvlet.org/wvlet/docs/for-ai-agents
-- Syntax reference: https://wvlet.org/wvlet/docs/syntax/
+- Syntax reference: https://wvlet.org/wvlet/docs/syntax/query-syntax
