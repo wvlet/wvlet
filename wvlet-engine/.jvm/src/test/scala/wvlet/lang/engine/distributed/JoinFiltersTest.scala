@@ -229,6 +229,12 @@ class JoinFiltersTest extends UniTest:
       val few = (s: Int) => Option.when(plan.stages(f.build).inputs.exists(_.stage == s))(1.0)
       JoinFilters.boundRows(plan, f.build, few) shouldBe 1.0
       JoinFilters.worthWaiting(plan, f, JoinFilters.LargeBloomProbeRatio, few) shouldBe true
+      JoinFilters.worthWaiting(
+        plan,
+        f,
+        JoinFilters.LargeBloomProbeRatio,
+        s => Option.when(s != f.build)(0.0)
+      ) shouldBe true
     }
   }
 

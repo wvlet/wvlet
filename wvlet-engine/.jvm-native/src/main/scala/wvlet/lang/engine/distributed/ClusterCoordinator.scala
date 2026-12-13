@@ -995,7 +995,15 @@ class ClusterCoordinator(
                   JoinFilters.worthWaiting(stages, f, bloomProbeRatio) ||
                     havingBuildFilters && JoinFilters.havingBuild(stages, f)
                 )
-            if firm || provisionalFilters && stages.stages(f.build).inputs.nonEmpty then
+            if firm ||
+              provisionalFilters && stages.stages(f.build).inputs.nonEmpty &&
+              JoinFilters.worthWaiting(
+                stages,
+                f,
+                bloomProbeRatio,
+                s => Option.when(s != f.build)(0.0)
+              )
+            then
               if !firm then
                 provisional += f.probe
               hold(fs)
