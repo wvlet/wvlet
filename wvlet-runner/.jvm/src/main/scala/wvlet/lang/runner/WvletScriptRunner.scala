@@ -231,8 +231,9 @@ class WvletScriptRunner(
       c
     }
     .filter { c =>
-      // An edited source file may change what the statement's names mean
-      val stale = c.sources.exists(_.needsRecompile)
+      // An edited source file may change what the statement's names mean. A compile reloads an
+      // edited unit, so compare modification times instead of asking the unit
+      val stale = c.sources.exists((u, at) => u.sourceFile.lastUpdatedAt != at)
       if stale then
         planCache.clear()
       !stale
@@ -304,7 +305,12 @@ class WvletScriptRunner(
             )
           }
       if exact then
-        StatementPlanCache.Cached(plan, shape.slots, rootContext, compiler.localCompilationUnits)
+        StatementPlanCache.Cached(
+          plan,
+          shape.slots,
+          rootContext,
+          compiler.localCompilationUnits.map(u => u -> u.sourceFile.lastUpdatedAt)
+        )
       else
         StatementPlanCache.Uncacheable
     catch
@@ -338,6 +344,8 @@ class WvletScriptRunner(
 
       rootContext match
         case Right(root) =>
+          // The probe compiles another unit, and a cached plan compiles none
+          root.global.setContextUnit(newUnit)
           val ctx = root
             .global
             .getContextOf(newUnit)

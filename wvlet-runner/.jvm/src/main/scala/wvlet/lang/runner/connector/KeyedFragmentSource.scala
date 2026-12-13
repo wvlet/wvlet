@@ -72,7 +72,15 @@ object KeyFilters:
         .flatMap {
           case In(c, list, _) if columnOf(c).exists(_.equalsIgnoreCase(column)) =>
             val values = list.flatMap(e => tpe.flatMap(literalOf(e, _)))
-            Option.when(values.size == list.size)(values.distinct)
+            // -0.0 and 0.0 are one key to the engine
+            Option.when(values.size == list.size)(
+              values.distinctBy {
+                case d: Double =>
+                  d + 0.0
+                case v =>
+                  v
+              }
+            )
           case other =>
             term(other).collectFirst {
               case (c, "=", e)

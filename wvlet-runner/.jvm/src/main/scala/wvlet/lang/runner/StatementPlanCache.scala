@@ -201,7 +201,8 @@ object StatementPlanCache:
       plan: LogicalPlan,
       slots: IndexedSeq[StatementSlot],
       context: Context,
-      sources: List[CompilationUnit]
+      // Source-folder units with their modification times when the plan was compiled
+      sources: List[(CompilationUnit, Long)]
   ) extends Entry
 
   /**
