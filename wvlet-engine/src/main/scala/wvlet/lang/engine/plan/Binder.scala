@@ -1599,6 +1599,9 @@ class Binder(
       op match
         case ArithOp.Div =>
           PType.Float64
+        // INTEGER with INTEGER stays INTEGER and fails past 32 bits, as in DuckDB
+        case _ if a == PType.Int32 && b == PType.Int32 =>
+          PType.Int32
         case _ =>
           PType.Int64
     else

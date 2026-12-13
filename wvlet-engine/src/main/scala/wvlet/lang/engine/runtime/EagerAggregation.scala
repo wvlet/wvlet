@@ -221,7 +221,8 @@ object EagerAggregation extends Pass:
         true
       case Negate(child) =>
         safe(child)
-      case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, _) =>
+      // INTEGER arithmetic fails past 32 bits
+      case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, t) if t != PType.Int32 =>
         safe(l) && safe(r)
       case Arith(ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod, l, Const(v: Number, _), _) =>
         v.doubleValue != 0 && safe(l)

@@ -73,6 +73,29 @@ class EngineArithmeticConformanceTest extends UniTest:
     )
   }
 
+  test("INTEGER arithmetic stays INTEGER and fails past 32 bits") {
+    Seq(
+      "select a + 1 as x from (values (2147483647)) as t(a)",
+      "select a * 2 as x from (values (2147483647)) as t(a)",
+      "select a - 2 as x from (values (-2147483647)) as t(a)",
+      "select sum(a + a) as x from (values (2000000000)) as t(a)"
+    ).foreach { q =>
+      val (d, e) = runner.results(
+        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      d shouldContain "Overflow"
+      e shouldContain "out of the range"
+    }
+    check(
+      "select a + 1 as x, typeof(a + 1) = 'INTEGER' or typeof(a + 1) = 'int' as y from (values (5)) as t(a)",
+      "select a + b as x from (values (2147483647, cast(1 as bigint))) as t(a, b)",
+      "select case when a < 2147483647 then a + 1 end as x from (values (2147483647), (5)) as t(a)",
+      "select a * b as x from (values (46340, 46340), (cast(null as int), 2)) as t(a, b)",
+      // A row the join drops doesn't fail, even when an aggregate could run before the join
+      "select cast(sum(a.x * a.y) as bigint) as s from (values (1, 2, 3), (2, 100000, 100000)) as a(k, x, y) join (values (1)) as b(k) on a.k = b.k"
+    )
+  }
+
   test("AVG over no values stays NULL") {
     check(
       "select avg(a) as x from (values (cast(null as int))) t(a)",

@@ -43,3 +43,4 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | `ulid_string()` | 7 | A new value per row and per lambda element |
 | An error in a row that CASE, AND, OR, COALESCE, or if() excludes | 1 | Doesn't fail the query: a guarded part counts only the rows that reach it. AND / OR in a projection don't fail either, where DuckDB evaluates both sides |
 | `x // 0` and `x % 0` of integers and decimals, and `x // 0.0` of doubles | 1 | An error, as in DuckDB, PostgreSQL, and Trino; `/` of doubles gives an infinity or NaN |
+| INTEGER `+ - * // %` INTEGER | 1 | INTEGER, failing past 32 bits; with a BIGINT operand, BIGINT |

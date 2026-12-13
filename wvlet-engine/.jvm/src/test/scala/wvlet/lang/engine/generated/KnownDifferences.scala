@@ -91,14 +91,6 @@ object KnownDifferences:
 
   val all: List[Entry] = List(
     Entry(
-      "integer addition past 32 bits",
-      "2026-11-29-wvlet-correctness-int32-overflow",
-      Sql,
-      """select a + 1 as x from (values (2147483647)) as t(a)""",
-      duckdb = "error: Out of Range Error: Overflow in addition of INT32",
-      engine = "integer: (2147483648)"
-    ),
-    Entry(
       "decimal past 38 digits",
       "2026-11-29-wvlet-correctness-decimal-past-38-digits",
       Sql,

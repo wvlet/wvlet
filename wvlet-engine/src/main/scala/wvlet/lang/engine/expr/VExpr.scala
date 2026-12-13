@@ -1303,6 +1303,19 @@ object Kernels:
   private def divisionByZero(): Nothing =
     throw StatusCode.INVALID_ARGUMENT.newException("Division by zero")
 
+  /** 64-bit results as INTEGER values: an overflow error for one past 32 bits (not NULL) */
+  private def toInts(o: Array[Long], nulls: Array[Boolean]): Array[Int] =
+    val n   = o.length
+    val out = new Array[Int](n)
+    var i   = 0
+    while i < n do
+      val v = o(i)
+      if v != v.toInt && (nulls == null || !nulls(i)) then
+        throw ArithmeticException("integer overflow")
+      out(i) = v.toInt
+      i += 1
+    out
+
   def arith(op: ArithOp, l: Vec, r: Vec, out: PType): Vec =
     val n     = l.size
     val nulls = orNulls(l.nulls, r.nulls, n)
@@ -1349,7 +1362,7 @@ object Kernels:
               i += 1
         end match
         if out == PType.Int32 then
-          IntVec(PType.Int32, o.map(_.toInt), resultNulls)
+          IntVec(PType.Int32, toInts(o, resultNulls), resultNulls)
         else
           LongVec(PType.Int64, o, resultNulls)
       case PType.Float64 =>
