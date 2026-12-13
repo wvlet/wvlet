@@ -848,14 +848,15 @@ class QueryExecutor(
       case r: Relation if FederationSplit.readsConnector(r) =>
         sites += leafSite(r)
     }
+    // Only the engine's process holds user-defined functions, also for a statement reading only
+    // files or values
+    if UdfCalls.inPlan(plan) then
+      sites += FederationSplit.engine
     // A statement reading only files keeps today's choice of engine (see executeQueryPlan)
     if sites.isEmpty then
       Placement.Active
     else
       if files && !sites.forall(readsLocalFiles) then
-        sites += FederationSplit.engine
-      // Only the engine's process holds user-defined functions
-      if UdfCalls.inPlan(plan) then
         sites += FederationSplit.engine
       sites.toList match
         case s :: Nil if s == activeSite =>
@@ -1478,6 +1479,15 @@ class QueryExecutor(
       part(RemotePart(p.site, GenSQL.generateFragmentSQL(p.body, config.dbType)), p)
     }
 
+  // Script functions run on the active engine, or on the profile's engine when placed there
+  private def stopScriptFunctions(): Unit =
+    try
+      activeEngineSession.foreach(_.stopScriptFunctions())
+      engineSession.stopScriptFunctions()
+    catch
+      case scala.util.control.NonFatal(e) =>
+        debug(s"Failed to stop script functions: ${e.getMessage}")
+
   private def engineSession: WvletEngineSession =
     dbConnectorProvider.getConnector(engineConfig) match
       case w: WvletEngineConnector =>
@@ -1725,8 +1735,12 @@ class QueryExecutor(
     val mark = copies.size
     if mark == 0 then
       lastCopyTables = Nil
-    try executeQueryOnSites(plan0)
-    finally dropCopies(mark)
+    try
+      executeQueryOnSites(plan0)
+    finally
+      dropCopies(mark)
+      if UdfCalls.inPlan(plan0) then
+        stopScriptFunctions()
 
   private def executeQueryOnSites(plan0: LogicalPlan)(using context: Context): QueryResult =
     remoteQueries.clear()

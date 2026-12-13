@@ -15,6 +15,8 @@ package wvlet.lang.engine.plan
 
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.engine.udf.UserFunctionParam
+import wvlet.lang.model.expr.UdfScript
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
@@ -75,21 +77,31 @@ class Planner(
   private[engine] def enabled(o: Optimization): Boolean = options.isEnabled(o)
 
   /**
-    * The user-defined function `name` registered on this session
+    * The user-defined function `name`: the one registered on this session, or, for a script
+    * function, one running `script` that returns `returnType`, or `columns` for a table function
     *
     * @throws wvlet.lang.api.WvletLangException
     *   PERMISSION_DENIED when this process runs no user-defined function, FUNCTION_NOT_FOUND when
     *   none of that name is registered
     */
-  private[engine] def userFunction(name: String): UserFunction =
+  private[engine] def userFunction(
+      name: String,
+      script: Option[UdfScript] = None,
+      returnType: String = "",
+      columns: Seq[UserFunctionParam] = Nil
+  ): UserFunction =
     UdfPolicy.checkEnabled(name)
-    catalog
-      .findFunction(name)
-      .getOrElse {
-        throw StatusCode
-          .FUNCTION_NOT_FOUND
-          .newException(s"User-defined function ${name} is not registered on this session")
-      }
+    script match
+      case Some(s) =>
+        catalog.scriptFunctions.function(name, s, returnType, columns)
+      case None =>
+        catalog
+          .findFunction(name)
+          .getOrElse {
+            throw StatusCode
+              .FUNCTION_NOT_FOUND
+              .newException(s"User-defined function ${name} is not registered on this session")
+          }
 
   /**
     * The memory budget of the query this planner plans, current while it builds operators so that

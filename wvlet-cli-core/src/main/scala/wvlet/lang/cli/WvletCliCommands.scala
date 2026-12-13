@@ -116,10 +116,14 @@ trait WvletCliCommands extends LogSupport:
   ): Unit = handleCommand(installComponent(name, classifier))
 
   @command(description = "Start the interactive REPL (wv is an alias)")
-  def repl(opt: WvletREPLOption): Unit = handleCommand(startREPL(opt))
+  def repl(opt: WvletREPLOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
+    udf.configure()
+    startREPL(opt)
+  }
 
   @command(description = "Build materialized models in dependency order")
-  def build(opt: WvletBuildOption): Unit = handleCommand {
+  def build(opt: WvletBuildOption, udf: WvletUdfOption = WvletUdfOption()): Unit = handleCommand {
+    udf.configure()
     checkBuildOptions(opt)
     val workEnv = WorkEnv(opt.workFolder, logLevel = buildLogLevel)
     val profile = opt.resolveProfile
@@ -164,7 +168,16 @@ trait WvletCliCommands extends LogSupport:
   @command(description =
     "Run a query on the in-process wvlet engine (default), DuckDB, Trino, or a remote wvlet server"
   )
-  def run(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit = handleCommand {
+  def run(
+      opt: WvletCliCompileOption,
+      runOpt: WvletCliRunOption,
+      udf: WvletUdfOption = WvletUdfOption()
+  ): Unit = handleCommand {
+    udf.configure()
+    runQuery(opt, runOpt)
+  }
+
+  private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
     val result = execute(opt, runOpt)
     val output =
       runOpt.format.toLowerCase match
@@ -198,7 +211,8 @@ trait WvletCliCommands extends LogSupport:
         case e =>
           throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage, e)
       }
-  }
+
+  end runQuery
 
   /**
     * Run a query: on a remote wvlet server when the effective engine is `wvlet` with a host, and

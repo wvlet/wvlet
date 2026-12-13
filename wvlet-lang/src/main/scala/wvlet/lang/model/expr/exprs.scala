@@ -26,16 +26,35 @@ import wvlet.lang.model.plan.*
 
 /**
   * The body of a `def … = native` definition: a function evaluated by the compiler (e.g.
-  * `ulid_string`), a function of the target database, or, with `hostFunction`, a user-defined
-  * function that a host application registered on its session
+  * `ulid_string`), a function of the target database, or a user-defined function: one that a host
+  * application registered on its session (`hostFunction`), or an executable script (`= native
+  * '<path>'`, `script`)
+  *
+  * @param script
+  *   the script's path, resolved against the folder of the file declaring it
   */
 case class NativeExpression(
     name: String,
     retType: Option[DataType],
     span: Span,
-    hostFunction: Boolean = false
+    hostFunction: Boolean = false,
+    script: Option[String] = None
 ) extends LeafExpression:
   override protected def structuralType: DataType = retType.getOrElse(DataType.UnknownType)
+
+  /** Whether this is the body of a user-defined function, run only on the Wvlet engine */
+  def isUserFunction: Boolean = hostFunction || script.isDefined
+
+/**
+  * The executable script a user-defined function runs, declared with `def f(...): T = native
+  * '<path>'`
+  *
+  * @param path
+  *   the script's path, absolute or relative to the working folder
+  * @param params
+  *   the function's parameters, in order: the keys of the rows the script reads
+  */
+case class UdfScript(path: String, params: List[NamedType])
 
 /**
   * A call of a user-defined scalar function that a host application registered. It runs only on the
@@ -47,9 +66,16 @@ case class NativeExpression(
   *   the arguments, in the order of the function's parameters
   * @param returnType
   *   the declared return type
+  * @param script
+  *   the script running the function, or None for a function the host registered
   */
-case class UserFunctionCall(name: String, args: List[Expression], returnType: DataType, span: Span)
-    extends Expression:
+case class UserFunctionCall(
+    name: String,
+    args: List[Expression],
+    returnType: DataType,
+    span: Span,
+    script: Option[UdfScript] = None
+) extends Expression:
   override def children: Seq[Expression]          = args
   override protected def structuralType: DataType = returnType
 

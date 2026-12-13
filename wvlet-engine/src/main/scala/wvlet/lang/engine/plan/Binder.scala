@@ -1029,7 +1029,7 @@ class Binder(
 
   /** A call of a user-defined scalar function, with its arguments cast to the parameter types */
   private def bindUserFunction(u: UserFunctionCall): VExpr =
-    planner.userFunction(u.name) match
+    planner.userFunction(u.name, u.script, u.returnType.typeName.name) match
       case f: UserScalarFunction =>
         if f.params.size != u.args.size then
           error(s"${u.name} takes ${f.params.size} arguments, but ${u.args.size} were given", u)

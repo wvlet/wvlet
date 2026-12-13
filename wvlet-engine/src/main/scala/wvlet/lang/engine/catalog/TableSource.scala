@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.udf.ScriptFunctions
 import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
@@ -2396,6 +2397,12 @@ class EngineCatalog:
 
   /** The registered user-defined functions, in registration order */
   def userFunctions: Seq[UserFunction] = functions.synchronized(functions.values.toSeq)
+
+  /**
+    * The script functions (`= native '<path>'`) of this session, whose processes the host stops
+    * with `scriptFunctions.close()` when a statement ends
+    */
+  lazy val scriptFunctions: ScriptFunctions = ScriptFunctions.newScriptFunctions()
 
 end EngineCatalog
 

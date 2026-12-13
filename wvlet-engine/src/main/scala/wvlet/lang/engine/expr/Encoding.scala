@@ -181,8 +181,11 @@ object Encoding:
   )
 
   /** Lowercase hex SHA-256 digest of the string's UTF-8 bytes */
-  def sha256(s: String): String =
-    val buf = pad(s.getBytes(StandardCharsets.UTF_8))
+  def sha256(s: String): String = sha256(s.getBytes(StandardCharsets.UTF_8))
+
+  /** Lowercase hex SHA-256 digest of `bytes` */
+  def sha256(bytes: Array[Byte]): String =
+    val buf = pad(bytes)
     val h   = Array(
       0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
     )

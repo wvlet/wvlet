@@ -421,13 +421,55 @@ object FunctionInliner extends ContextLogSupport:
       case _ =>
         false
 
-  /** True when the method declares a user-defined function that a host application registered */
+  /**
+    * True when the method declares a user-defined function: one that a host application registered,
+    * or a script
+    */
   private def isHostFunction(m: MethodSymbolInfo): Boolean =
     m.body match
       case Some(n: NativeExpression) =>
-        n.hostFunction
+        n.isUserFunction
       case _ =>
         false
+
+  /**
+    * The script running a user-defined function declared with `= native '<path>'`, checked against
+    * the process's [[UdfPolicy]]
+    */
+  private def scriptOf(name: String, m: MethodSymbolInfo, at: Expression)(using
+      context: Context
+  ): Option[UdfScript] =
+    m.body match
+      case Some(n: NativeExpression) if n.script.isDefined =>
+        UdfPolicy.checkScriptsAllowed(name, SourceLocator.locationOf(at))
+        val types =
+          m.ft.args.map(_.dataType) ++ (
+            m.ft.returnType match
+              case s: DataType.SchemaType =>
+                s.columnTypes.map(_.dataType)
+              case t =>
+                List(t)
+          )
+        types
+          .find(t => !UdfPolicy.typeNames.contains(t.typeName.name))
+          .foreach { t =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Script function ${name} can't take or return ${t.typeName}; use one of ${UdfPolicy
+                    .typeNames
+                    .mkString(", ")}",
+                SourceLocator.locationOf(at)
+              )
+          }
+        Some(
+          UdfScript(
+            context.dataFilePath(n.script.get),
+            m.ft.args.map(a => DataType.NamedType(a.name, a.dataType)).toList
+          )
+        )
+      case _ =>
+        None
 
   /** The columns of a table function, whose declared return type is a row type */
   private def tableColumns(m: MethodSymbolInfo): Option[List[DataType.NamedType]] =
@@ -442,14 +484,9 @@ object FunctionInliner extends ContextLogSupport:
     * [[UdfPolicy]] allows user code
     */
   private def checkHostFunction(name: String, at: Expression)(using context: Context): Unit =
+    // A call compiled for another dialect stays a call: the runner places its statement on the
+    // engine, and SqlGenerator refuses it for any other target
     UdfPolicy.checkEnabled(name)
-    if context.dbType != DBType.Wvlet then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"User-defined function ${name} runs only on the Wvlet engine, not on ${context.dbType}",
-          SourceLocator.locationOf(at)
-        )
 
   /** The arguments of a call of a user-defined function, in the order of its parameters */
   private def hostFunctionArgs(
@@ -493,7 +530,13 @@ object FunctionInliner extends ContextLogSupport:
           s"User-defined function ${name} takes no window or filter",
           SourceLocator.locationOf(f)
         )
-    UserFunctionCall(name, hostFunctionArgs(name, m, f.args, f), m.ft.returnType, f.span)
+    UserFunctionCall(
+      name,
+      hostFunctionArgs(name, m, f.args, f),
+      m.ft.returnType,
+      f.span,
+      scriptOf(name, m, f)
+    )
 
   /**
     * Find a native (compile-time evaluated) function body for the given unresolved identifier name,
@@ -897,7 +940,8 @@ object FunctionInliner extends ContextLogSupport:
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(
-              s"Only a table function that a host application registered can be applied: ${name}",
+              s"Only a user-defined table function (registered by a host application, or a " +
+                s"script) can be applied: ${name}",
               SourceLocator.locationOf(p)
             )
         checkHostFunction(name, p.partialQueryRef)
@@ -906,7 +950,8 @@ object FunctionInliner extends ContextLogSupport:
           name,
           hostFunctionArgs(name, m, args, p.partialQueryRef),
           columns,
-          p.span
+          p.span,
+          scriptOf(name, m, p.partialQueryRef)
         )
       }
     }

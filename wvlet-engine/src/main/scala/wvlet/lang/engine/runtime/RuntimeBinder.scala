@@ -14,6 +14,7 @@
 package wvlet.lang.engine.runtime
 
 import wvlet.lang.compiler.udf.UdfCalls
+import wvlet.lang.engine.udf.UserFunctionParam
 import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.api.TracedError
 import wvlet.lang.compiler.SourceLocator
@@ -247,7 +248,8 @@ class RuntimeBinder(planner: Planner):
 
   /** A user-defined table function over `t`'s input, with its arguments cast to its parameters */
   private def tableFunction(t: UserTableFunctionApply): RuntimePlan =
-    planner.userFunction(t.name) match
+    val columns = t.columns.map(c => UserFunctionParam(c.name.name, c.dataType.typeName.name))
+    planner.userFunction(t.name, t.script, columns = columns) match
       case f: UserTableFunction =>
         if f.params.size != t.args.size then
           throw StatusCode
@@ -268,8 +270,8 @@ class RuntimeBinder(planner: Planner):
                   BExpr.of(CastExpr(e, p.ptype), in.output)
             }
             .toIndexedSeq
-        val columns = f.columns.map(c => newColumn(Field(c.name, c.ptype))).toIndexedSeq
-        RuntimePlan.TableFunction(in, f, args, columns)
+        val outputs = f.columns.map(c => newColumn(Field(c.name, c.ptype))).toIndexedSeq
+        RuntimePlan.TableFunction(in, f, args, outputs)
       case _ =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"${t.name} is not a table function")
 

@@ -1,5 +1,6 @@
 package wvlet.lang.cli
 
+import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
@@ -61,6 +62,46 @@ case class WvletCliGlobalOption(
   }
 
 end WvletCliGlobalOption
+
+/**
+  * Options of script functions (`def f(...): T = native '<path>'`), for the commands that run
+  * queries. Scripts run only from folders given with `--allow-udf-dir`
+  */
+case class WvletUdfOption(
+    @option(
+      prefix = "--allow-udf-dir",
+      description = "Run script functions (= native '<path>') found in this folder (repeatable)"
+    )
+    allowUdfDirs: List[String] = List.empty,
+    @option(
+      prefix = "--udf-env",
+      description = "Pass this environment variable to script functions (repeatable)"
+    )
+    udfEnv: List[String] = List.empty,
+    @option(
+      prefix = "--udf-launcher",
+      description = "Run script functions under this command, e.g. an OS sandbox (split at spaces)"
+    )
+    udfLauncher: Option[String] = None
+):
+  def withAllowUdfDirs(dirs: List[String]): WvletUdfOption = copy(allowUdfDirs = dirs)
+  def withUdfEnv(names: List[String]): WvletUdfOption      = copy(udfEnv = names)
+  def withUdfLauncher(command: String): WvletUdfOption     = copy(udfLauncher = Some(command))
+  def noUdfLauncher(): WvletUdfOption                      = copy(udfLauncher = None)
+
+  /** The process's policy of user-defined functions with these options */
+  def policy: UdfPolicy = UdfPolicy
+    .default
+    .withAllowedDirs(allowUdfDirs)
+    .withEnv(udfEnv)
+    .withLauncher(udfLauncher.toSeq.flatMap(_.trim.split("\\s+")).filter(_.nonEmpty))
+
+  /** Set the process's policy of user-defined functions, when any of these options is given */
+  def configure(): Unit =
+    if allowUdfDirs.nonEmpty || udfEnv.nonEmpty || udfLauncher.isDefined then
+      UdfPolicy.configureProcess(policy)
+
+end WvletUdfOption
 
 /**
   * Input and profile options shared by `compile`, `to_wvlet`, and `run`.
