@@ -200,14 +200,23 @@ private[native] object WvcArrow:
     t match
       case PType.Bool =>
         val bits = calloc[Byte]((rows + 7) / 8)
-        var i    = 0
-        while i < rows do
-          if !v.isNull(i) && v.get(i).asInstanceOf[Boolean] then
-            bits(i >> 3) = (bits(i >> 3) | (1 << (i & 7))).toByte
-          i += 1
         buffers(1) = bits
+        v match
+          case bv: BoolVec =>
+            var i = 0
+            while i < rows do
+              if bv.values(i) then
+                bits(i >> 3) = (bits(i >> 3) | (1 << (i & 7))).toByte
+              i += 1
+          case _ =>
+            var i = 0
+            while i < rows do
+              if !v.isNull(i) && v.get(i).asInstanceOf[Boolean] then
+                bits(i >> 3) = (bits(i >> 3) | (1 << (i & 7))).toByte
+              i += 1
       case PType.Int32 | PType.Date =>
         val data = malloc(rows * 4L)
+        buffers(1) = data
         v match
           case iv: IntVec if rows > 0 =>
             string.memcpy(data, iv.values.at(0).asInstanceOf[Ptr[Byte]], (rows * 4L).toCSize)
@@ -221,9 +230,9 @@ private[native] object WvcArrow:
                 else
                   v.get(i).asInstanceOf[Int]
               i += 1
-        buffers(1) = data
       case PType.Int64 | PType.Timestamp =>
         val data = malloc(rows * 8L)
+        buffers(1) = data
         v match
           case lv: LongVec if rows > 0 =>
             string.memcpy(data, lv.values.at(0).asInstanceOf[Ptr[Byte]], (rows * 8L).toCSize)
@@ -237,9 +246,9 @@ private[native] object WvcArrow:
                 else
                   v.get(i).asInstanceOf[Long]
               i += 1
-        buffers(1) = data
       case PType.Float64 =>
         val data = malloc(rows * 8L)
+        buffers(1) = data
         v match
           case dv: DoubleVec if rows > 0 =>
             string.memcpy(data, dv.values.at(0).asInstanceOf[Ptr[Byte]], (rows * 8L).toCSize)
@@ -253,11 +262,8 @@ private[native] object WvcArrow:
                 else
                   v.get(i).asInstanceOf[Double]
               i += 1
-        buffers(1) = data
       case PType.Str =>
-        val (offsets, data) = exportStrings(v, rows)
-        buffers(1) = offsets.asInstanceOf[Ptr[Byte]]
-        buffers(2) = data
+        exportStrings(v, rows, buffers)
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"No Arrow format for ${other.name}")
     end match
@@ -268,9 +274,10 @@ private[native] object WvcArrow:
     * The offsets and UTF-8 data of a string column. Rows held as bytes are copied as they are;
     * Strings are encoded here, as the charset encoder allocates per row
     */
-  private def exportStrings(v: Vec, rows: Int): (Ptr[Int], Ptr[Byte]) =
+  private def exportStrings(v: Vec, rows: Int, buffers: Ptr[Ptr[Byte]]): Unit =
     val offsets = malloc((rows + 1) * 4L).asInstanceOf[Ptr[Int]]
-    val hb      =
+    buffers(1) = offsets.asInstanceOf[Ptr[Byte]]
+    val hb =
       v match
         case sv: StrVec =>
           sv.bytesView
@@ -286,7 +293,8 @@ private[native] object WvcArrow:
         i += 1
       checkSize(total)
       val data = malloc(total)
-      var off  = 0
+      buffers(2) = data
+      var off = 0
       i = 0
       while i < rows do
         offsets(i) = off
@@ -299,7 +307,6 @@ private[native] object WvcArrow:
             off += len
         i += 1
       offsets(rows) = off
-      (offsets, data)
     else
       val strs  = new Array[String](rows)
       var total = 0L
@@ -312,7 +319,8 @@ private[native] object WvcArrow:
         i += 1
       checkSize(total)
       val data = malloc(total)
-      var off  = 0
+      buffers(2) = data
+      var off = 0
       i = 0
       while i < rows do
         offsets(i) = off
@@ -321,7 +329,6 @@ private[native] object WvcArrow:
           off = writeUtf8(s, data, off)
         i += 1
       offsets(rows) = off
-      (offsets, data)
     end if
 
   end exportStrings
@@ -419,7 +426,8 @@ private[native] object WvcArrow:
     if schema._7 != null then
       throw error(name, s"dictionary-encoded ${what}; decode them first")
     val offset = parentOffset + array._3
-    if array._1 < offset - parentOffset + length then
+    // A child's length counts its parent's offset, not its own
+    if array._1 < parentOffset + length then
       throw error(name, s"${array._1} ${what} for ${length} rows")
     val buffers  = array._6
     val validity = buffers(0)
@@ -549,9 +557,12 @@ private[native] object WvcArrow:
             lv.values(i)
           case _ =>
             -1L
-      if r < 0 || r >= rows then
-        throw error(name, s"input row ${r}, outside the ${rows} rows of the batch")
-      inputRows(i) = r.toInt
+      // UserFunctionCalls checks the range and order
+      inputRows(i) =
+        if r < 0 || r > Int.MaxValue then
+          -1
+        else
+          r.toInt
       i += 1
     val vecs = columns
       .indices

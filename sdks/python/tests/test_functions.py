@@ -165,6 +165,18 @@ def test_arrow_function_types(conn, arrow_transport):
     assert "2026-12-13" in str(r.rows[0][5]) and "10:20:30.123456" in str(r.rows[0][5])
 
 
+def test_arrow_function_answering_a_slice(conn, arrow_transport):
+    import pyarrow as pa
+
+    # A slice has a nonzero offset into its buffers
+    conn.create_function("shifted", lambda x: pa.array([None] + x.to_pylist() + [None]).slice(1, len(x)),
+                         args=["long"], returns="long", kind="arrow")
+    conn.create_function("shifted_s", lambda s: pa.array(["z"] + s.to_pylist()).slice(1),
+                         args=["string"], returns="string", kind="arrow")
+    r = conn.query(f"{ROWS} select shifted(id), shifted_s(text)")
+    assert r.rows == [(1, "a b"), (2, "c"), (3, None)]
+
+
 def test_arrow_function_errors(conn, arrow_transport):
     def boom(x):
         raise ValueError("arrow boom")
