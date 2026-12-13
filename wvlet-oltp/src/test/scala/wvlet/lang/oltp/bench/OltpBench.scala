@@ -13,6 +13,7 @@
  */
 package wvlet.lang.oltp.bench
 
+import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
 import wvlet.uni.log.LogSupport
 
@@ -32,8 +33,9 @@ import scala.collection.mutable
   * }}}
   *
   * Options (`--name=value`): target (oltp-memory, oltp-disk, postgres), workload (ycsb-a, tpcc),
-  * clients, seconds, warmup (seconds), records (YCSB), warehouses (TPC-C), dir (oltp-disk), and for
-  * Postgres url, user, password (or OLTP_BENCH_PG_URL, OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
+  * clients, seconds, warmup (seconds), records (YCSB), warehouses (TPC-C), iso (si or ssi; Postgres
+  * runs at REPEATABLE READ, which is SI), resolvers, dir (oltp-disk), and for Postgres url, user,
+  * password (or OLTP_BENCH_PG_URL, OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
   */
 object OltpBench extends LogSupport:
   case class Options(
@@ -46,6 +48,8 @@ object OltpBench extends LogSupport:
       warehouses: Int = 4,
       customersPerDistrict: Int = 3000,
       items: Int = 100000,
+      isolation: Isolation = Isolation.SI,
+      resolvers: Int = 1,
       dir: Option[String] = None,
       pgUrl: Option[String] = sys.env.get("OLTP_BENCH_PG_URL"),
       pgUser: String = sys.env.getOrElse("OLTP_BENCH_PG_USER", "postgres"),
@@ -73,6 +77,10 @@ object OltpBench extends LogSupport:
           o.copy(customersPerDistrict = v.toInt)
         case Array("items", v) =>
           o.copy(items = v.toInt)
+        case Array("iso", v) =>
+          o.copy(isolation = Isolation.valueOf(v.toUpperCase))
+        case Array("resolvers", v) =>
+          o.copy(resolvers = v.toInt)
         case Array("dir", v) =>
           o.copy(dir = Some(v))
         case Array("url", v) =>
@@ -100,7 +108,8 @@ object OltpBench extends LogSupport:
       val o     = options
       val lines =
         Seq(
-          s"target=${o.target} workload=${o.workload} clients=${o.clients} seconds=${o.seconds}",
+          s"target=${o.target} workload=${o.workload} iso=${o.isolation} clients=${o
+              .clients} seconds=${o.seconds}",
           f"commits=${commits} commits/s=${commitsPerSecond}%.0f retries=${retries}"
         ) ++
           kinds.map(k => s"  ${k.kind}: n=${k.count} p50=${k.p50Micros}us p99=${k.p99Micros}us") ++
@@ -111,13 +120,17 @@ object OltpBench extends LogSupport:
     val result = run(parse(args.toSeq))
     println(result.report)
 
+  private def storeConfig(o: Options): OltpConfig = OltpConfig()
+    .withIsolation(o.isolation)
+    .withResolvers(o.resolvers)
+
   def newTarget(o: Options): KvTarget =
     o.target match
       case "oltp-memory" =>
-        OltpTarget.inMemory(OltpConfig())
+        OltpTarget.inMemory(storeConfig(o))
       case "oltp-disk" =>
         val dir = o.dir.map(Path.of(_)).getOrElse(Files.createTempDirectory("oltp-bench"))
-        OltpTarget.onDisk(dir, OltpConfig())
+        OltpTarget.onDisk(dir, storeConfig(o))
       case "postgres" =>
         val pg = PostgresTarget(
           o.pgUrl.getOrElse(throw IllegalArgumentException("Set --url or OLTP_BENCH_PG_URL")),

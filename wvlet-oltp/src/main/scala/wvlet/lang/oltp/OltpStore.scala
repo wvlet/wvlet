@@ -29,16 +29,17 @@ import scala.collection.mutable
 
 /**
   * A single-process log-as-database key-value store. Transactions read a snapshot at a version
-  * without locks. At commit, one sequencer thread checks them in order ([[CommitCheck]]), gives the
-  * accepted ones consecutive versions, appends them to the [[CommitLog]] as one group with one
-  * sync, applies them to the LSM, and then acknowledges them. A background thread flushes memtables
-  * into sorted runs, truncates the log behind them, and compacts the runs.
+  * without locks. At commit, one sequencer thread checks them in order (by default with a
+  * [[Resolver]] built from the config), gives the accepted ones consecutive versions, appends them
+  * to the [[CommitLog]] as one group with one sync, applies them to the LSM, and then acknowledges
+  * them. A background thread flushes memtables into sorted runs, truncates the log behind them, and
+  * compacts the runs.
   */
 class OltpStore(
     val config: OltpConfig,
     log: CommitLog,
     lsm: LsmStore,
-    check: CommitCheck = CommitCheck.acceptAll
+    check: Option[CommitCheck] = None
 ) extends AutoCloseable
     with LogSupport:
   import OltpStore.*
@@ -47,13 +48,19 @@ class OltpStore(
   @volatile
   private var applied: Long = 0L
 
+  private val commitCheck: CommitCheck = check.getOrElse(
+    Resolver.evenSplits(config.resolvers, Some(config.resolverWindow))
+  )
+
   // Compaction dropped versions shadowed at or below this, so reads below it may be wrong
   @volatile
   private var horizon: Long = 0L
 
   private val snapshots = SnapshotTracker()
-  private val queue     = LinkedBlockingQueue[Pending]()
-  private val running   = AtomicBoolean(true)
+  // Put on the queue by close() so the sequencer sees the stop without waiting for its poll
+  private val wakeUp  = Pending(null, CompletableFuture[Long]())
+  private val queue   = LinkedBlockingQueue[Pending]()
+  private val running = AtomicBoolean(true)
   @volatile
   private var failure: Option[Throwable] = None
 
@@ -90,7 +97,22 @@ class OltpStore(
   def currentVersion: Long = applied
 
   /** Starts a transaction reading the latest committed snapshot */
-  def begin(): Transaction = Transaction(this, snapshots.open(applied))
+  def begin(iso: Isolation = config.isolation): Transaction = Transaction(
+    this,
+    snapshots.open(applied),
+    iso
+  )
+
+  /** Starts a transaction reading the snapshot at committed version `v` */
+  def beginAt(v: Long, iso: Isolation = config.isolation): Transaction =
+    val rv = snapshots.open(v)
+    try
+      checkReadable(rv)
+      Transaction(this, rv, iso)
+    catch
+      case e: Throwable =>
+        snapshots.close(rv)
+        throw e
 
   /** The value of `key` at version `v`, which must be committed */
   def get(key: Bytes, v: Long): Option[Bytes] =
@@ -137,7 +159,7 @@ class OltpStore(
     val group = mutable.ArrayBuffer.empty[Pending]
     while running.get() || !queue.isEmpty do
       val first = queue.poll(50, TimeUnit.MILLISECONDS)
-      if first != null then
+      if first != null && !(first eq wakeUp) then
         group += first
         try
           drainInto(group)
@@ -151,7 +173,8 @@ class OltpStore(
   private def drainInto(group: mutable.ArrayBuffer[Pending]): Unit =
     var next = queue.poll()
     while next != null && group.size < config.maxGroupSize do
-      group += next
+      if !(next eq wakeUp) then
+        group += next
       if group.size < config.maxGroupSize then
         next = queue.poll()
       else
@@ -165,7 +188,7 @@ class OltpStore(
       val accepted = mutable.ArrayBuffer.empty[(Pending, TxnRecord)]
       var version  = applied
       group.foreach { p =>
-        check.check(p.req, version + 1) match
+        commitCheck.check(p.req, version + 1) match
           case None =>
             version += 1
             accepted += p -> TxnRecord(version, p.req.writes)
@@ -214,6 +237,7 @@ class OltpStore(
 
   override def close(): Unit =
     if running.compareAndSet(true, false) then
+      queue.put(wakeUp)
       sequencer.join()
       queue.forEach(
         _.result
@@ -233,10 +257,8 @@ object OltpStore:
     def runs: Int = lsm.runs.size
 
   /** A store whose log and runs stay in memory */
-  def inMemory(
-      config: OltpConfig = OltpConfig(),
-      check: CommitCheck = CommitCheck.acceptAll
-  ): OltpStore = OltpStore(config, MemoryCommitLog(), LsmStore.inMemory(), check)
+  def inMemory(config: OltpConfig = OltpConfig(), check: Option[CommitCheck] = None): OltpStore =
+    OltpStore(config, MemoryCommitLog(), LsmStore.inMemory(), check)
 
   /**
     * The store in folder `dir`: segment log files under `log/` and sorted runs under `runs/`.
@@ -245,7 +267,7 @@ object OltpStore:
   def open(
       dir: Path,
       config: OltpConfig = OltpConfig(),
-      check: CommitCheck = CommitCheck.acceptAll
+      check: Option[CommitCheck] = None
   ): OltpStore = OltpStore(
     config,
     SegmentCommitLog(dir.resolve("log")),
