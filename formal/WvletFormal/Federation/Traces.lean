@@ -124,7 +124,7 @@ def jlabel : Label → String
   | .mixed => jstr "mixed"
 
 /-- The fixture's sites: every condition is portable everywhere. -/
-def sites : Sites := ⟨active, fun _ _ => true⟩
+def sites : Sites := { active, portable := fun _ _ => true }
 
 def jrows (cols : List Col) (rows : Rel) : String :=
   jarr (rows.map fun x => jarr (cols.map fun i => jvalue (x i)))
