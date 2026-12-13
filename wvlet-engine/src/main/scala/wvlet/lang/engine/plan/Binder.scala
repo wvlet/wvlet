@@ -1054,7 +1054,15 @@ class Binder(
               case _ =>
                 Negate(child)
           case _ =>
-            child
+            child.ptype match
+              case t @ (
+                    PType.Str | PType.Bool | PType.Date | PType.Timestamp | PType.TimestampTz
+                  ) =>
+                throw StatusCode
+                  .INVALID_ARGUMENT
+                  .newException(s"Unary + is not defined for a value of type ${t.name}")
+              case _ =>
+                child
       case n: Not =>
         NotExpr(bind(n.child))
       case a: And =>
