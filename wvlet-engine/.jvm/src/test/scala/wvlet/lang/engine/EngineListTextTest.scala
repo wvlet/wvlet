@@ -65,7 +65,8 @@ class EngineListTextTest extends UniTest:
       "select repeat([[1]], 2) as x",
       "select repeat([], 10) as x",
       "select repeat([1], 0) as x",
-      "select repeat([1], -1) as x"
+      "select repeat([1], -1) as x",
+      "select concat(l[1], date '2024-01-01', 1) as x from (select ['x'] as l)"
     )
     check(
       "select concat_ws(',', ['a', 'b', 'c']) as x",

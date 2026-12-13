@@ -702,7 +702,13 @@ object ScalarFunctions:
     reg("concat")(atLeast(1)) { args =>
       if args.exists(_.ptype == PType.AnyT) then
         // Lists concatenate as lists, as list_concat
-        nullSafeFn("concat", args, PType.AnyT) { a =>
+        val values = args.map(a =>
+          if a.ptype == PType.AnyT then
+            a
+          else
+            str(a)
+        )
+        nullSafeFn("concat", values, PType.AnyT) { a =>
           val present = a.iterator.filter(_ != null).toSeq
           if present.nonEmpty && present.forall(isList) then
             present.flatMap(listOf)
@@ -711,7 +717,7 @@ object ScalarFunctions:
               .INVALID_ARGUMENT
               .newException("concat: Cannot concatenate a list and a value of another type")
           else
-            present.map(ValueOps.toStr).mkString
+            present.map(ValueOps.untypedText).mkString
         }
       else
         // DuckDB's concat skips NULL arguments
@@ -754,7 +760,7 @@ object ScalarFunctions:
                 Seq(x)
             }
             .filter(_ != null)
-            .map(ValueOps.toStr)
+            .map(ValueOps.untypedText)
             .mkString(a(0).toString)
       }
     }
@@ -863,7 +869,7 @@ object ScalarFunctions:
             val xs = listOf(a(0))
             Seq.fill(n)(xs).flatten
           else
-            ValueOps.toStr(a(0)) * n
+            ValueOps.untypedText(a(0)) * n
         }
       else
         fn("repeat", Seq(str(args(0)), toLong(args(1))), PType.Str)(a =>

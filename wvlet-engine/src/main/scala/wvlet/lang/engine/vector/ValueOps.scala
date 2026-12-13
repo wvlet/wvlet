@@ -198,11 +198,17 @@ object ValueOps:
     v match
       case null =>
         "NULL"
+      case s: String =>
+        nestedString(s)
+      case other =>
+        untypedText(other)
+
+  /** A value of no static type as text, such as a list element */
+  def untypedText(v: Any): String =
+    v match
       // Before Double: on Scala.js an integer also matches Double
       case i: Int =>
         i.toString
-      case s: String =>
-        nestedString(s)
       case other =>
         toStr(other)
 
