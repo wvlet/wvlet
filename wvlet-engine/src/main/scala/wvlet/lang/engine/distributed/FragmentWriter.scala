@@ -375,11 +375,12 @@ private[distributed] class FragmentWriter(
         int(T.Const)
         ptype(t)
         value(v)
-      case CastExpr(child, t, tryCast) =>
+      case CastExpr(child, t, tryCast, checked) =>
         int(T.CastExpr)
         expr(child)
         ptype(t)
         bool(tryCast)
+        bool(checked)
       case Arith(op, l, r, t) =>
         int(T.Arith)
         int(op.ordinal)

@@ -517,30 +517,11 @@ UBIGINT is read as a signed number	overflow/integer_overflow.test	87	the engine 
 UBIGINT is read as a signed number	overflow/table_overflow.test	38	the engine accepts what must fail	6f1351ac4db9	1
 UBIGINT is read as a signed number	overflow/table_overflow.test	50	the engine accepts what must fail	5b4c33d8fe32	1
 UBIGINT is read as a signed number	overflow/table_overflow.test	56	the engine accepts what must fail	9e5542a50d6b	1
-UBIGINT is read as a signed number	types/decimal/cast_to_decimal.test	101	the engine accepts what must fail	f675c7dfd39f	1
-UBIGINT is read as a signed number	types/decimal/cast_to_decimal.test	153	the engine accepts what must fail	ba20a346af17	1
-UBIGINT is read as a signed number	types/decimal/cast_to_decimal.test	200	the engine accepts what must fail	6fefc9ee751e	1
-UBIGINT is read as a signed number	types/decimal/cast_to_decimal.test	282	the engine accepts what must fail	6acb4f72d16e	1
-UBIGINT is read as a signed number	types/decimal/cast_to_decimal.test	359	the engine accepts what must fail	153e93605636	1
-UBIGINT is read as a signed number	types/decimal/decimal_exception.test	36	the engine accepts what must fail	28132260b148	1
-UBIGINT is read as a signed number	types/decimal/decimal_exception.test	41	the engine accepts what must fail	2e3ff1b69b66	1
-UBIGINT is read as a signed number	types/decimal/decimal_exception.test	52	the engine accepts what must fail	8b754bf6ca8d	1
-UBIGINT is read as a signed number	types/decimal/decimal_exception.test	63	the engine accepts what must fail	7e8ed90d0385	1
-UBIGINT is read as a signed number	types/decimal/decimal_overflow.test	47	the engine accepts what must fail	d6cb5a174226	1
 UBIGINT is read as a signed number	types/decimal/decimal_promotion.test	55	the engine accepts what must fail	a882ba0f1c8f	1
-UBIGINT is read as a signed number	types/decimal/test_decimal.test	65	the engine accepts what must fail	4d816a913782	1
 UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	362	the engine accepts what must fail	1c63add4b704	1
 UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	424	rows differ	949fa95af574	1
 UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	7	rows differ	c7109ef7455c	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	186	the engine accepts what must fail	65f8ad453849	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	190	the engine accepts what must fail	91824af6bf14	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	194	the engine accepts what must fail	233cdb69f343	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	198	the engine accepts what must fail	adb19885b959	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	202	rows differ	0479b3cee098	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	209	rows differ	20dc4508ac6e	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	216	rows differ	0bfee220ecf2	1
-UBIGINT is read as a signed number	types/numeric/tinyint_try_cast.test	223	rows differ	ce03f3f54e39	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
 UBIGINT is read as a signed number	types/unsigned/test_unsigned_arithmetic.test	62	the engine accepts what must fail	b24d07302daf	1
 UBIGINT is read as a signed number	types/unsigned/test_unsigned_arithmetic.test	67	the engine accepts what must fail	22b49a285922	1
@@ -610,221 +591,18 @@ VARIANT is an unknown type	types/variant/variant_to_map_cast.test	67	the engine 
 VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	9c7389fe4d49	1
 a cast of text to INTERVAL keeps the text	function/generic/hash_func.test	19	rows differ	6deb99494466	1
 a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	50	rows differ	07186394d23b	1
-a cast to a narrow DECIMAL is not checked	cast/cast_error_location.test	24	the engine accepts what must fail	94b214a9e342	1
-a cast to a narrow DECIMAL is not checked	cast/cast_error_location.test	30	the engine accepts what must fail	ac61982a0b9e	1
-a cast to a narrow DECIMAL is not checked	cast/decimal_cast.test	30	the engine accepts what must fail	ec3f9ee39817	1
-a cast to a narrow DECIMAL is not checked	cast/decimal_cast.test	35	the engine accepts what must fail	91043b4b00bd	1
 a cast to a narrow DECIMAL is not checked	function/generic/test_resolve_types.test	27	the engine accepts what must fail	ed9630a34ec9	1
 a cast to a narrow DECIMAL is not checked	function/generic/test_resolve_types.test	6	the engine accepts what must fail	86aed260d6ec	1
 a cast to a narrow DECIMAL is not checked	function/list/lambdas/reduce_initial.test	499	the engine accepts what must fail	588ec28f6f20	1
 a cast to a narrow DECIMAL is not checked	function/list/list_contains.test	118	the engine accepts what must fail	f9a2f678f148	1
 a cast to a narrow DECIMAL is not checked	function/list/list_position.test	169	the engine accepts what must fail	9d8f15d6a2a9	1
 a cast to a narrow DECIMAL is not checked	function/numeric/test_round_even.test	120	the engine accepts what must fail	65d26b908dd4	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	106	the engine accepts what must fail	71b17c53ce69	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	111	the engine accepts what must fail	ae6296ec69c0	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	116	the engine accepts what must fail	e23664e7fa44	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	121	the engine accepts what must fail	cc823c96022a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	143	the engine accepts what must fail	b096b04c08dd	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	148	the engine accepts what must fail	e6029699656d	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	158	the engine accepts what must fail	ecc3a10dc22d	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	163	the engine accepts what must fail	7eebd1f99544	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	168	the engine accepts what must fail	557d91ad09b1	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	17	the engine accepts what must fail	651a4ec91a1a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	173	the engine accepts what must fail	1a2fd40e3cfe	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	190	the engine accepts what must fail	f4531c3d4d48	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	195	the engine accepts what must fail	f73969339226	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	205	the engine accepts what must fail	9dc2cf110689	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	210	the engine accepts what must fail	a79a2f69ca92	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	215	the engine accepts what must fail	00299f789d42	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	22	the engine accepts what must fail	142111bdd5b0	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	220	the engine accepts what must fail	77db5e123ce1	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	27	the engine accepts what must fail	31c4e49dcef3	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	272	the engine accepts what must fail	b782134ea81f	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	277	the engine accepts what must fail	cdfae24a83c8	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	287	the engine accepts what must fail	113eb7137ee5	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	292	the engine accepts what must fail	2252f57dc5f1	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	297	the engine accepts what must fail	6544203ef8b7	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	302	the engine accepts what must fail	7f326d77e1eb	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	307	the engine accepts what must fail	981c78ed6235	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	312	the engine accepts what must fail	80a3fb2bba1e	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	317	the engine accepts what must fail	3b5f9b74cfaa	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	32	the engine accepts what must fail	e41b0f4c9945	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	322	the engine accepts what must fail	1072be34fe1e	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	327	the engine accepts what must fail	1faed4323a26	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	349	the engine accepts what must fail	c2bccf392b67	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	354	the engine accepts what must fail	b7205beb0205	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	364	the engine accepts what must fail	3ec7761467ea	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	369	the engine accepts what must fail	45d3c6fc542e	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	37	the engine accepts what must fail	ee888993af27	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	374	the engine accepts what must fail	f22149f12b3e	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	379	the engine accepts what must fail	441c59d10e23	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	384	the engine accepts what must fail	cd3d4c95742a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	389	the engine accepts what must fail	c7f31362fc66	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	394	the engine accepts what must fail	ad8d833f2d36	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	399	the engine accepts what must fail	a12b167c6054	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	404	the engine accepts what must fail	e679c30ed490	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	54	the engine accepts what must fail	6e768ce77482	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	59	the engine accepts what must fail	42ba606059ff	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	64	the engine accepts what must fail	09f150c128da	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	69	the engine accepts what must fail	4d08a272a3e7	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	74	the engine accepts what must fail	ba2694ce3b5d	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	91	the engine accepts what must fail	0b2c6f7f6ea2	1
-a cast to a narrow DECIMAL is not checked	types/decimal/cast_to_decimal.test	96	the engine accepts what must fail	e19251f01082	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_arithmetic.test	58	the engine accepts what must fail	a3c10cc2ad8f	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	102	the engine accepts what must fail	f5b641756c21	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	107	the engine accepts what must fail	4df3b76c25af	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	112	the engine accepts what must fail	b9747f965895	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	28	the engine accepts what must fail	ba1c6ee11507	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	33	the engine accepts what must fail	a9292a938af9	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	38	the engine accepts what must fail	32183433190c	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	43	the engine accepts what must fail	c3e00896db23	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	49	the engine accepts what must fail	6cdd91b58c0d	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	54	the engine accepts what must fail	ab2f21f759be	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	59	the engine accepts what must fail	978bb1376bf6	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	64	the engine accepts what must fail	c2b8e36b4ed4	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_decimal_overflow_cast.test	97	the engine accepts what must fail	22019200144a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exception.test	10	the engine accepts what must fail	65af8f8e1eac	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exception.test	15	the engine accepts what must fail	ef937b8d47ff	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exception.test	20	the engine accepts what must fail	cd4f62252b70	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exception.test	30	the engine accepts what must fail	b869d6a9ae9b	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exception.test	5	the engine accepts what must fail	db3ad0cb6832	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exception.test	58	the engine accepts what must fail	d00f2c71a4e3	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	233	the engine accepts what must fail	fa2f6174f02a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	238	the engine accepts what must fail	74f296909d56	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	243	the engine accepts what must fail	546531370bb9	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	248	the engine accepts what must fail	9be852c5dc76	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	253	the engine accepts what must fail	3e08af11d92a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	258	rows differ	7d4708f0401a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	56	the engine accepts what must fail	b8ee8a7ab76d	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	61	the engine accepts what must fail	fe8204f305ac	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	66	the engine accepts what must fail	de06573f3458	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	71	the engine accepts what must fail	c7905102e009	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_exponent.test	77	the engine accepts what must fail	9de21ebc7f92	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	11	the engine accepts what must fail	885a6950114b	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	32	the engine accepts what must fail	b4935c86cdb3	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	37	the engine accepts what must fail	10c8f5b4d307	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	42	the engine accepts what must fail	1ce26dc812c6	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	54	the engine accepts what must fail	0ccc00d91c5f	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	59	the engine accepts what must fail	9fdda9fb8939	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	65	the engine accepts what must fail	75c79b282867	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	71	the engine accepts what must fail	5aedb7c90245	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow_table.test	39	the engine accepts what must fail	d01479528c1d	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_promotion.test	50	the engine accepts what must fail	7084e6c5d4be	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_promotion.test	60	the engine accepts what must fail	224b66233ef7	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	102	the engine accepts what must fail	889eb25eda40	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	107	the engine accepts what must fail	1c3b3a298091	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	11	the engine accepts what must fail	68109ca7db31	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	112	the engine accepts what must fail	fd7ee95549af	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	117	rows differ	48c2b34ee6f2	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	122	rows differ	b31b0ecaede2	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	127	rows differ	739497f9447f	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	132	rows differ	5240fc724ad1	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	137	rows differ	f813c77022d6	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	142	rows differ	8c123e6364c1	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	148	the engine accepts what must fail	29c72a4f9dba	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	152	the engine accepts what must fail	e15ee40ff00f	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	156	the engine accepts what must fail	b51577952bdf	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	16	the engine accepts what must fail	2fd92150a96d	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	160	the engine accepts what must fail	1d427a9a45c5	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	164	the engine accepts what must fail	ef232256ad2a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	168	rows differ	f5da15a49ee7	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	173	rows differ	e8ff08d58a8a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	178	rows differ	658194ab63b3	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	183	rows differ	3b4b6441c2f4	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	188	rows differ	e49f744a17c7	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	194	the engine accepts what must fail	0b2b9faf6ee2	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	198	the engine accepts what must fail	34351b8a947a	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	202	the engine accepts what must fail	6e800277238d	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	206	the engine accepts what must fail	47fb144a16ee	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	21	the engine accepts what must fail	e0e655af0ebd	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	210	rows differ	bbe2f78415f0	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	215	rows differ	b769a1708624	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	220	rows differ	cff4a27818d6	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	225	rows differ	7818ec2ddfa9	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	26	the engine accepts what must fail	b20410596a5c	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	31	the engine accepts what must fail	79ea993a6b44	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	36	the engine accepts what must fail	1c3b3a298091	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	41	the engine accepts what must fail	cd7b0101e634	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	46	rows differ	8abee39de5f7	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	51	rows differ	0adb117dd50b	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	56	rows differ	21153913b361	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	6	the engine accepts what must fail	5b75957f00a4	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	61	rows differ	457ed048b20b	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	66	rows differ	8e45e3e25641	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	71	rows differ	2952dc51ae50	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	76	rows differ	f813c77022d6	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	81	rows differ	02991057dee3	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	87	the engine accepts what must fail	d9c67687a827	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	92	the engine accepts what must fail	faba586b2c6b	1
-a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	97	the engine accepts what must fail	5aca4a73e2d5	1
-a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal.test	36	the engine accepts what must fail	9b00e85b39fd	1
-a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal.test	60	the engine accepts what must fail	4b2e3686865c	1
-a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal_from_string.test	49	the engine accepts what must fail	db3ad0cb6832	1
 a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal_ops.test	357	the engine accepts what must fail	c5bd5072eb13	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	164	the engine accepts what must fail	8a6c1a96bd80	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	168	the engine accepts what must fail	6177bee75fa8	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	172	the engine accepts what must fail	3a8cf292e45d	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	183	the engine accepts what must fail	75ca47bfd418	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	187	rows differ	a587cb1049bc	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	194	rows differ	4d8be49182a5	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	201	rows differ	3fbbbeea23a2	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	208	rows differ	40097461916d	1
 a cast to a narrow DECIMAL is not checked	types/numeric/float_precision.test	68	the engine accepts what must fail	8700e3771a72	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	162	the engine accepts what must fail	7bb67a521744	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	166	the engine accepts what must fail	60f7a67d0bde	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	184	the engine accepts what must fail	7bb67a521744	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	188	the engine accepts what must fail	60f7a67d0bde	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	192	the engine accepts what must fail	3549fc034194	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	196	the engine accepts what must fail	abaee9b9709d	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	200	rows differ	8e4ee5d9a443	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	207	rows differ	6a3b5f3f808d	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	214	rows differ	2e49dfd42edf	1
-a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	221	rows differ	12548081e3ca	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	160	the engine accepts what must fail	45f29b353f74	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	185	the engine accepts what must fail	45f29b353f74	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	189	the engine accepts what must fail	663c14fae7a0	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	193	the engine accepts what must fail	d1859b05c488	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	197	the engine accepts what must fail	0fe99aa90885	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	201	rows differ	8301973b237b	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	208	rows differ	d7e313ffd51b	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	215	rows differ	32355fed9b46	1
-a cast to a narrow DECIMAL is not checked	types/numeric/smallint_try_cast.test	222	rows differ	d67ae29ae609	1
-a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	135	the engine accepts what must fail	5d5fd389469d	1
-a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	139	the engine accepts what must fail	241ca763fd13	1
-a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	143	the engine accepts what must fail	c52d1a373006	1
-a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	153	the engine accepts what must fail	29f587afef84	1
-a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	157	rows differ	371adfdeb3fd	1
-a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	163	rows differ	2558e993b5c9	1
-a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	169	rows differ	fa7e8010a03d	1
-a cast to a narrow DECIMAL is not checked	types/numeric/ubigint_try_cast.test	175	rows differ	2b226e8d6360	1
-a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	127	the engine accepts what must fail	cc6a788d861f	1
-a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	131	the engine accepts what must fail	befcf07845f1	1
-a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	147	the engine accepts what must fail	71692ee46894	1
-a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	151	the engine accepts what must fail	41b7ccee8984	1
-a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	155	rows differ	4f7b22f0db67	1
-a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	161	rows differ	0611777cad12	1
-a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	167	rows differ	46b920fa6261	1
-a cast to a narrow DECIMAL is not checked	types/numeric/uinteger_try_cast.test	173	rows differ	bc83e1a8e181	1
-a cast to a narrow DECIMAL is not checked	types/numeric/usmallint_try_cast.test	119	the engine accepts what must fail	7115b68afb1c	1
-a cast to a narrow DECIMAL is not checked	types/numeric/usmallint_try_cast.test	141	the engine accepts what must fail	877ff59875e5	1
-a cast to a narrow DECIMAL is not checked	types/numeric/usmallint_try_cast.test	145	the engine accepts what must fail	f33a1418b6ef	1
-a cast to a narrow DECIMAL is not checked	types/numeric/usmallint_try_cast.test	149	the engine accepts what must fail	1ca59f8dcd83	1
-a cast to a narrow DECIMAL is not checked	types/numeric/usmallint_try_cast.test	153	rows differ	acb670c44ce0	1
-a cast to a narrow DECIMAL is not checked	types/numeric/usmallint_try_cast.test	159	rows differ	42ab348556d1	1
-a cast to a narrow DECIMAL is not checked	types/numeric/usmallint_try_cast.test	165	rows differ	360c69a97b96	1
-a cast to a narrow DECIMAL is not checked	types/numeric/usmallint_try_cast.test	171	rows differ	c7d5c3308dfe	1
-a cast to a narrow DECIMAL is not checked	types/numeric/utinyint_try_cast.test	134	the engine accepts what must fail	54b7025f3410	1
-a cast to a narrow DECIMAL is not checked	types/numeric/utinyint_try_cast.test	138	the engine accepts what must fail	12d7803efd07	1
-a cast to a narrow DECIMAL is not checked	types/numeric/utinyint_try_cast.test	142	the engine accepts what must fail	e838b2c2d404	1
-a cast to a narrow DECIMAL is not checked	types/numeric/utinyint_try_cast.test	146	the engine accepts what must fail	398872aa7a1a	1
-a cast to a narrow DECIMAL is not checked	types/numeric/utinyint_try_cast.test	150	rows differ	303033c29936	1
-a cast to a narrow DECIMAL is not checked	types/numeric/utinyint_try_cast.test	156	rows differ	28f0f4e9a306	1
-a cast to a narrow DECIMAL is not checked	types/numeric/utinyint_try_cast.test	162	rows differ	7d650e6a433e	1
-a cast to a narrow DECIMAL is not checked	types/numeric/utinyint_try_cast.test	168	rows differ	adae61bb31e2	1
-a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	155	the engine accepts what must fail	3648226720e3	1
-a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	170	the engine accepts what must fail	7d225a18e4e7	1
-a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	186	the engine accepts what must fail	6c0766bb8f8a	1
-a cast to a narrow DECIMAL is not checked	types/unsigned/test_unsigned_auto_cast.test	201	the engine accepts what must fail	f3a8f97cde5b	1
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	176	rows differ	f3df54bb7689	1
@@ -1163,10 +941,6 @@ hash() returns other values	sql_export/call_values.test	181	rows differ	73b10ebd
 information_schema lists nothing	table_function/information_schema.test	14	rows differ	ce89876feae7	1
 integer arithmetic does not overflow	aggregate/aggregates/test_kurtosis.test	30	the engine accepts what must fail	52a3139eb9a0	1
 integer arithmetic does not overflow	aggregate/aggregates/test_skewness.test	37	the engine accepts what must fail	fb8b92886c60	1
-integer arithmetic does not overflow	aggregate/aggregates/test_sum_decimal_overflow.test	10	the engine accepts what must fail	0542603ec0fb	1
-integer arithmetic does not overflow	aggregate/aggregates/test_sum_decimal_overflow.test	15	the engine accepts what must fail	17d859f57cba	1
-integer arithmetic does not overflow	aggregate/aggregates/test_sum_decimal_overflow.test	20	the engine accepts what must fail	5d34bca81333	1
-integer arithmetic does not overflow	aggregate/aggregates/test_sum_decimal_overflow.test	25	the engine accepts what must fail	221c30366fc0	1
 integer arithmetic does not overflow	function/numeric/test_unary.test	50	the engine accepts what must fail	999184fec6fc	1
 integer arithmetic does not overflow	function/numeric/test_unary.test	54	the engine accepts what must fail	b1162c6cf763	1
 integer arithmetic does not overflow	function/numeric/test_unary.test	58	the engine accepts what must fail	b224e06678f9	1
@@ -1215,8 +989,6 @@ integer arithmetic does not overflow	overflow/test_overflow.test	81	the engine a
 integer arithmetic does not overflow	overflow/test_overflow.test	86	the engine accepts what must fail	26214c1b3152	1
 integer arithmetic does not overflow	overflow/test_overflow.test	92	the engine accepts what must fail	572af899caa7	1
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
-integer arithmetic does not overflow	types/hugeint/test_hugeint_arithmetic.test	398	the engine accepts what must fail	ef78dc8fa56a	1
-integer arithmetic does not overflow	types/hugeint/test_hugeint_arithmetic.test	413	the engine accepts what must fail	114df4a654d0	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	4f940f4a5e58	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	199	the engine accepts what must fail	5a04d318486f	1
 integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	20	the engine accepts what must fail	d4be2458ea25	1

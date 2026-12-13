@@ -99,7 +99,9 @@ case class Const(value: Any, ptype: PType) extends VExpr:
   override def equals(o: Any): Boolean =
     o match
       case c: Const =>
-        (c eq this) ||
+        (
+          c eq this
+        ) ||
         c.ptype == ptype && (
           if ptype.isNested then
             c.text == text
@@ -120,7 +122,12 @@ case class Const(value: Any, ptype: PType) extends VExpr:
 
 end Const
 
-case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false) extends VExpr:
+/**
+  * A cast to `ptype`. `checked` marks an explicit CAST, whose value must fit a DECIMAL's precision
+  * ([[Kernels.cast]]); the binder's implicit casts to a common type are unchecked
+  */
+case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false, checked: Boolean = false)
+    extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def sig: String                   =
     val name =
@@ -128,16 +135,21 @@ case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false) extend
         "try_cast"
       else
         "cast"
-    s"${name}(${child.sig} as ${ptype})"
+    val prefix =
+      if checked then
+        "checked_"
+      else
+        ""
+    s"${prefix}${name}(${child.sig} as ${ptype})"
 
-  def id: ExprId = ExprId.of("cast", ptype, tryCast, Seq(child))
+  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked), Seq(child))
 
   def eval(b: Batch): Vec =
     val v = child.eval(b)
     if v.ptype == ptype then
       v
     else
-      Kernels.cast(v, ptype, tryCast)
+      Kernels.cast(v, ptype, tryCast, checked)
 
 enum ArithOp(val symbol: String):
   case Add    extends ArithOp("+")
@@ -1170,7 +1182,18 @@ object Kernels:
     else
       cast(v, to, tryCast = false)
 
-  def cast(v: Vec, to: PType, tryCast: Boolean): Vec =
+  /**
+    * `v` as type `to`. With `checked` (an explicit CAST), a value that doesn't fit a DECIMAL's
+    * precision fails, or is NULL with `tryCast`, as in DuckDB; implicit casts to a common type
+    * always fit
+    */
+  def cast(v: Vec, to: PType, tryCast: Boolean, checked: Boolean = false): Vec =
+    // Unscaled values of `d` as a vector, or the row-wise cast when some don't fit (checked)
+    def unscaled(d: PType.Decimal, u: Array[Long]): Vec =
+      if !checked || fitsPrecision(u, v.nulls, d.precision) then
+        LongVec(d, u, v.nulls)
+      else
+        genericCast(v, to, tryCast, checked)
     (v, to) match
       // Every value of an untyped NULL vector is NULL
       case _ if v.ptype == PType.Null =>
@@ -1178,9 +1201,9 @@ object Kernels:
       case (l: LongVec, d: PType.Decimal) if l.ptype.isDecimal && decimalScale(l) > d.scale =>
         val u = scaleDown(l.values, decimalScale(l) - d.scale)
         if u != null then
-          LongVec(d, u, l.nulls)
+          unscaled(d, u)
         else
-          genericCast(v, to, tryCast)
+          genericCast(v, to, tryCast, checked)
       case (l: LongVec, PType.Float64) if l.ptype.isDecimal =>
         val o = decimalToDoubles(l.values, decimalScale(l))
         if o != null then
@@ -1195,11 +1218,47 @@ object Kernels:
       case (_, d: PType.Decimal) if v.ptype.isIntegral || v.ptype.isDecimal =>
         val u = asUnscaled(v, d.scale)
         if u != null then
-          LongVec(d, u, v.nulls)
+          unscaled(d, u)
         else
-          genericCast(v, to, tryCast)
+          genericCast(v, to, tryCast, checked)
       case _ =>
-        genericCast(v, to, tryCast)
+        genericCast(v, to, tryCast, checked)
+
+  end cast
+
+  /** Whether every non-NULL unscaled value has at most `precision` digits */
+  private def fitsPrecision(u: Array[Long], nulls: Array[Boolean], precision: Int): Boolean =
+    if precision >= 19 then
+      true
+    else
+      val limit = Pow10(precision)
+      var i     = 0
+      while i < u.length do
+        val x = u(i)
+        if (
+            x >= limit || x <= -limit
+          ) && (nulls == null || !nulls(i))
+        then
+          return false
+        i += 1
+      true
+
+  /** A decimal value past the precision of `d` (after rounding to its scale) */
+  private[engine] def decimalOutOfRange(x: JBigDecimal, d: PType.Decimal): Boolean =
+    x.precision() - x.scale() > d.precision - d.scale
+
+  private val Int128Max = java.math.BigInteger.ONE.shiftLeft(127)
+
+  /**
+    * A result of decimal arithmetic or SUM past its type. DECIMAL(38, 0) also holds integers past
+    * BIGINT, which DuckDB types HUGEINT: those fail past 128 bits instead
+    */
+  private[engine] def arithOutOfRange(x: JBigDecimal, d: PType.Decimal): Boolean =
+    if d.precision == 38 && d.scale == 0 then
+      val v = x.toBigInteger
+      v.compareTo(Int128Max) >= 0 || v.compareTo(Int128Max.negate()) < 0
+    else
+      decimalOutOfRange(x, d)
 
   private def decimalScale(v: Vec): Int =
     v.ptype match
@@ -1258,8 +1317,19 @@ object Kernels:
         k += 1
       o
 
-  private def genericCast(v: Vec, to: PType, tryCast: Boolean): Vec =
-    val b = VecBuilder(to, v.size)
+  private def genericCast(v: Vec, to: PType, tryCast: Boolean, checked: Boolean = false): Vec =
+    val b                = VecBuilder(to, v.size)
+    def one(x: Any): Any =
+      val y = ValueOps.cast(x, v.ptype, to)
+      to match
+        case d: PType.Decimal if checked && decimalOutOfRange(y.asInstanceOf[JBigDecimal], d) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Could not cast value ${ValueOps.toStr(x)} to decimal(${d.precision},${d.scale})"
+            )
+        case _ =>
+          y
     var i = 0
     while i < v.size do
       val x = v.get(i)
@@ -1267,12 +1337,12 @@ object Kernels:
         b.addNull()
       else if tryCast then
         try
-          b.add(ValueOps.cast(x, v.ptype, to))
+          b.add(one(x))
         catch
           case _: Exception =>
             b.addNull()
       else
-        b.add(ValueOps.cast(x, v.ptype, to))
+        b.add(one(x))
       i += 1
     b.result()
 
@@ -1438,7 +1508,12 @@ object Kernels:
                 val y = b(i)
                 val z = x + y
                 // Overflow iff both operands have the same sign and the result's sign differs
-                if ((x ^ z) & (y ^ z)) < 0 then
+                if (
+                    (
+                      x ^ z
+                    ) & (y ^ z)
+                  ) < 0
+                then
                   ok = false
                 o(i) = z
                 i += 1
@@ -1447,7 +1522,12 @@ object Kernels:
                 val x = a(i)
                 val y = b(i)
                 val z = x - y
-                if ((x ^ y) & (x ^ z)) < 0 then
+                if (
+                    (
+                      x ^ y
+                    ) & (x ^ z)
+                  ) < 0
+                then
                   ok = false
                 o(i) = z
                 i += 1
@@ -1488,7 +1568,10 @@ object Kernels:
       var resultNulls = nulls
       var i           = 0
       while i < n do
-        if (nulls == null || !nulls(i)) && a(i) != null && b(i) != null then
+        if (
+            nulls == null || !nulls(i)
+          ) && a(i) != null && b(i) != null
+        then
           val x              = a(i)
           val y              = b(i)
           val z: JBigDecimal =
@@ -1521,7 +1604,10 @@ object Kernels:
                   nulls.clone()
             resultNulls(i) = true
           else
-            o(i) = ValueOps.rescale(z, out.scale)
+            val r = ValueOps.rescale(z, out.scale)
+            if arithOutOfRange(r, out) then
+              throw ArithmeticException(s"Overflow in ${op.symbol} of DECIMAL")
+            o(i) = r
         end if
         i += 1
       end while
@@ -1615,7 +1701,10 @@ object Kernels:
           var i  = 0
           while i < n do
             // NULL slots may hold null strings
-            o(i) = (nulls != null && nulls(i)) || (x(i).equals(y) == eq)
+            o(i) =
+              (
+                nulls != null && nulls(i)
+              ) || (x(i).equals(y) == eq)
             i += 1
         else if nulls == null then
           cmpLoop(op, n, o, i => x(i).compareTo(y))
@@ -1765,7 +1854,10 @@ object Kernels:
           val aFalse = !av(i) & !aN
           val bFalse = !bv(i) & !bN
           o(i) = av(i) & !aN & bv(i) & !bN
-          val isNull = !(aFalse | bFalse) & (aN | bN)
+          val isNull =
+            !(
+              aFalse | bFalse
+            ) & (aN | bN)
           nulls(i) = isNull
           any = any | isNull
           i += 1
@@ -1773,7 +1865,10 @@ object Kernels:
         while i < n do
           val aN = an(i)
           val bN = bn(i)
-          val t  = (av(i) & !aN) | (bv(i) & !bN)
+          val t  =
+            (
+              av(i) & !aN
+            ) | (bv(i) & !bN)
           o(i) = t
           val isNull = !t & (aN | bN)
           nulls(i) = isNull

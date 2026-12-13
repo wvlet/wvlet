@@ -44,3 +44,4 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | An error in a row that CASE, AND, OR, COALESCE, or if() excludes | 1 | Doesn't fail the query: a guarded part counts only the rows that reach it. AND / OR in a projection don't fail either, where DuckDB evaluates both sides |
 | `x // 0` and `x % 0` of integers and decimals, and `x // 0.0` of doubles | 1 | An error, as in DuckDB, PostgreSQL, and Trino; `/` of doubles gives an infinity or NaN |
 | INTEGER `+ - * // %` INTEGER | 1 | INTEGER, failing past 32 bits; with a BIGINT operand, BIGINT |
+| A DECIMAL value past its type: arithmetic or SUM past 38 digits, an explicit CAST to a narrower DECIMAL | 1 | An error, as in DuckDB; TRY_CAST gives NULL. DECIMAL(38, 0) arithmetic, which also holds integers past BIGINT, fails past 128 bits as HUGEINT |

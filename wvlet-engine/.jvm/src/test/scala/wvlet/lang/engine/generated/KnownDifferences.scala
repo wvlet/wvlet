@@ -91,22 +91,6 @@ object KnownDifferences:
 
   val all: List[Entry] = List(
     Entry(
-      "decimal past 38 digits",
-      "2026-11-29-wvlet-correctness-decimal-past-38-digits",
-      Sql,
-      """select a + 1 as x from (values (cast('9999999999999999999999999999.9999999999' as decimal(38,10)))) as t(a)""",
-      duckdb = "error: Out of Range Error: Overflow in addition of DECIMAL",
-      engine = "decimal: (10000000000000000000000000000.9999999999)"
-    ),
-    Entry(
-      "cast to a decimal that is too small",
-      "2026-11-29-wvlet-correctness-cast-to-narrow-decimal",
-      Sql,
-      """select cast(a as decimal(10,2)) as x from (values (cast('9007199254740993' as bigint))) as t(a)""",
-      duckdb = "error: Conversion Error: Could not cast value 9007199254740993 to D",
-      engine = "decimal: (9007199254740993)"
-    ),
-    Entry(
       "SUM of bigint past 64 bits",
       "2026-11-29-wvlet-correctness-sum-bigint-past-64-bits",
       Sql,
