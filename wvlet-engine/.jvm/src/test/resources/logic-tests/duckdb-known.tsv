@@ -1116,7 +1116,6 @@ aggregates: first, last, any_value, quantile and others	aggregate/aggregates/tes
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	83	rows differ	a00d34bf6ef1	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	93	rows differ	6a5beae8acdd	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	98	rows differ	09e10eb96848	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_median.test	79	rows differ	37403b6d769c	1
 aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
 an ambiguous column is accepted	projection/select_struct_star.test	42	the engine accepts what must fail	e02a4b27f876	1
@@ -1591,9 +1590,7 @@ errors of functions are not raised	window/test_window_filter.test	110	the engine
 errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	95a28a0e9d22	1
 errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	a59d9d2e9fb5	1
 errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	bdad4a792ffd	1
-functions without such arguments are accepted	aggregate/aggregates/test_aggregate_types.test	171	the engine accepts what must fail	0be4d32a3715	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
-functions without such arguments are accepted	binder/test_null_type_propagation.test	67	the engine accepts what must fail	0693e403b7d6	1
 functions without such arguments are accepted	function/list/lambdas/arrow/transform_deprecated.test	126	the engine accepts what must fail	5bf096d5e000	1
 functions without such arguments are accepted	function/list/lambdas/transform.test	128	the engine accepts what must fail	2e88699612ca	1
 functions without such arguments are accepted	function/list/list_distinct.test	48	the engine accepts what must fail	bb6e1a51ca8a	1
@@ -1830,7 +1827,6 @@ syntax errors are accepted	parser/parser_rewrites_method_chain.test	175	the engi
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	180	the engine accepts what must fail	54fb2c90ad0d	1
 syntax errors are accepted	types/struct/empty_struct.test	35	the engine accepts what must fail	14ded1e36226	1
 text positions: negative, past the end, code points, graphemes	function/generic/constant_argument_errors.test	47	same values, other class	3e7b12f7afc8	1
-text positions: negative, past the end, code points, graphemes	function/list/list_reverse.test	131	the engine accepts what must fail	5261ddbcf093	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
@@ -1998,7 +1994,6 @@ types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, o
 window functions	window/test_empty_frames.test	131	rows differ	ffab31407c91	1
 window functions	window/test_empty_frames.test	99	rows differ	e2ebd281ad6b	1
 window functions	window/test_ignore_nulls.test	304	rows differ	7defb1f6deb9	1
-window functions	window/test_lead_lag.test	107	rows differ	03e09a646102	1
 window functions	window/test_no_default_window_spec.test	87	rows differ	1de2be02fc04	1
 window functions	window/test_streaming_nthvalue.test	51	rows differ	5cbbff805da0	1
 window functions	window/test_streaming_window.test	460	rows differ	d789b749c4b5	1
