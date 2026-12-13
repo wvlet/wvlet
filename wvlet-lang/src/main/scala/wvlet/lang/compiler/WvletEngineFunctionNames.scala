@@ -306,6 +306,7 @@ object WvletEngineFunctionNames:
     "try_strptime",
     "typeof",
     "ucase",
+    "ulid_string",
     "unhex",
     "unnest",
     "upper",
