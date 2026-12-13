@@ -1,0 +1,99 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp.pg
+
+import wvlet.lang.oltp.OltpStore
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+
+/**
+  * Serves an OLTP store to PostgreSQL clients:
+  *
+  * {{{
+  * PgServerMain --schema=tables.sql [--dir=store] [--host=127.0.0.1] [--port=5433]
+  *              [--auth=trust|cleartext|md5 --user=name]
+  * }}}
+  *
+  * `--schema` names a file of `create table` and `create index` statements (see [[PgSchema]]).
+  * Without `--dir` the store stays in memory. With cleartext or md5 auth, `--user` may log in with
+  * the password in the `WVLET_PG_PASSWORD` environment variable.
+  */
+object PgServerMain:
+  case class Options(
+      schema: Option[String] = None,
+      dir: Option[String] = None,
+      host: String = "127.0.0.1",
+      port: Int = 5433,
+      auth: String = "trust",
+      user: Option[String] = None
+  )
+
+  def parse(args: Seq[String]): Options =
+    args.foldLeft(Options()) { (o, arg) =>
+      arg.stripPrefix("--").split("=", 2) match
+        case Array("schema", v) =>
+          o.copy(schema = Some(v))
+        case Array("dir", v) =>
+          o.copy(dir = Some(v))
+        case Array("host", v) =>
+          o.copy(host = v)
+        case Array("port", v) =>
+          o.copy(port = v.toInt)
+        case Array("auth", v) =>
+          o.copy(auth = v)
+        case Array("user", v) =>
+          o.copy(user = Some(v))
+        case _ =>
+          throw IllegalArgumentException(s"Unknown option: ${arg}")
+    }
+
+  /** The server config for `o`, given a lookup of environment variables */
+  def config(o: Options, env: String => Option[String]): PgServerConfig =
+    val schema = o
+      .schema
+      .getOrElse(throw IllegalArgumentException("--schema=<file of create table statements>"))
+    val tables = PgSchema.parse(FileSystem.readString(IOPath.parse(schema)))
+    def passwords: String => Option[String] =
+      val user = o
+        .user
+        .getOrElse(throw IllegalArgumentException(s"--auth=${o.auth} needs --user=<name>"))
+      val password = env("WVLET_PG_PASSWORD").getOrElse(
+        throw IllegalArgumentException(s"--auth=${o.auth} needs WVLET_PG_PASSWORD")
+      )
+      u => Option.when(u == user)(password)
+    val auth =
+      o.auth match
+        case "trust" =>
+          PgAuth.Trust
+        case "cleartext" =>
+          PgAuth.Cleartext(passwords)
+        case "md5" =>
+          PgAuth.Md5(passwords)
+        case other =>
+          throw IllegalArgumentException(s"Unknown --auth=${other}: use trust, cleartext, or md5")
+    PgServerConfig().withHost(o.host).withPort(o.port).withTables(tables).withAuth(auth)
+
+  def main(args: Array[String]): Unit =
+    val o      = parse(args.toSeq)
+    val conf   = config(o, sys.env.get)
+    val store  = o.dir.fold(OltpStore.inMemory())(d => OltpStore.open(IOPath.parse(d)))
+    val server = PgServer.start(store, conf)
+    println(
+      s"Serving ${conf.tables.map(_.name).mkString(", ")} on ${o.host}:${server.port} " +
+        s"(${o.dir.fold("in memory")(d => s"store ${d}")}, auth ${o.auth})"
+    )
+    // The acceptor is a daemon thread: keep the process alive until it is killed
+    Thread.sleep(Long.MaxValue)
+
+end PgServerMain
