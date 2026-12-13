@@ -233,6 +233,11 @@ object Aggregates:
       case "avg" | "mean" | "stddev" | "stddev_samp" | "stddev_pop" | "variance" | "var_samp" |
           "var_pop" | "quantile_cont" | "median" =>
         argTypes.headOption match
+          // A median of values without a midpoint is the lower middle value, as quantile_disc
+          case Some(t @ (PType.Bool | PType.Str)) if name.toLowerCase == "median" =>
+            t
+          case Some(PType.Bool) =>
+            throw noMatch(name, PType.Bool)
           case Some(PType.Date) | Some(PType.Timestamp) | Some(PType.TimestampTz)
               if name.toLowerCase == "median" =>
             argTypes.head
@@ -255,7 +260,11 @@ object Aggregates:
       case "max_by" | "min_by" | "arg_max" | "arg_min" =>
         argTypes.headOption.getOrElse(PType.Null)
       case "bool_and" | "bool_or" | "every" =>
-        PType.Bool
+        argTypes.headOption match
+          case Some(t) if t != PType.Bool && t != PType.Null =>
+            throw noMatch(name, t)
+          case _ =>
+            PType.Bool
       case "corr" | "covar_pop" | "covar_samp" | "regr_slope" | "regr_intercept" | "regr_r2" |
           "kurtosis" | "skewness" =>
         PType.Float64
@@ -341,7 +350,7 @@ object Aggregates:
       case "var_pop" =>
         Moments(Moments.VarPop)
       case "median" =>
-        Quantile(out, Some(0.5), continuous = true)
+        Quantile(out, Some(0.5), continuous = out != PType.Bool && out != PType.Str)
       case "quantile_cont" =>
         Quantile(out, None, continuous = true)
       case "quantile_disc" | "quantile" | "approx_quantile" =>
