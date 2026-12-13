@@ -16,10 +16,11 @@ package wvlet.lang.oltp
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.WriteOptions
+
 import java.nio.charset.StandardCharsets
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.atomic.AtomicReference
 import scala.collection.mutable
 
@@ -45,7 +46,7 @@ case class LsmState(
   *
   * One thread applies records; one other thread freezes, flushes, and compacts.
   */
-class LsmStore private (dir: Option[Path], initial: LsmState) extends LogSupport:
+class LsmStore private (dir: Option[IOPath], initial: LsmState) extends LogSupport:
   private val state = AtomicReference(initial)
 
   def current: LsmState = state.get()
@@ -121,7 +122,7 @@ class LsmStore private (dir: Option[Path], initial: LsmState) extends LogSupport
         s.copy(runs = s.runs.take(s.runs.size - runs.size) :+ run)
       }
       writeManifest(next)
-      runs.flatMap(_.file).foreach(Files.deleteIfExists)
+      runs.flatMap(_.file).foreach(FileSystem.deleteIfExists)
 
   private def update(f: LsmState => LsmState): LsmState =
     var done: Option[LsmState] = None
@@ -135,18 +136,24 @@ class LsmStore private (dir: Option[Path], initial: LsmState) extends LogSupport
   private def writeRun(run: SortedRun): SortedRun =
     dir match
       case Some(d) =>
-        SortedRun.write(run, d.resolve(s"run-${ULID.newULIDString}.sst"))
+        SortedRun.write(run, d / s"run-${ULID.newULIDString}.sst")
       case None =>
         run
 
   private def writeManifest(s: LsmState): Unit = dir.foreach { d =>
-    val text = (s.flushedVersion.toString +: s.runs.flatMap(_.file).map(_.getFileName.toString))
-      .mkString("", "\n", "\n")
-    val tmp = d.resolve(LsmStore.manifestName + ".tmp")
-    Files.write(tmp, text.getBytes(StandardCharsets.UTF_8))
-    SortedRun.fsync(tmp)
-    Files.move(tmp, d.resolve(LsmStore.manifestName), StandardCopyOption.ATOMIC_MOVE)
-    SegmentCommitLog.syncDir(d)
+    val text = (s.flushedVersion.toString +: s.runs.flatMap(_.file).map(_.fileName)).mkString(
+      "",
+      "\n",
+      "\n"
+    )
+    val tmp = d / (LsmStore.manifestName + ".tmp")
+    FileSystem.writeBytes(
+      tmp,
+      text.getBytes(StandardCharsets.UTF_8),
+      WriteOptions.default.withSync(true)
+    )
+    FileSystem.atomicReplace(tmp, d / LsmStore.manifestName)
+    FileSystem.syncDirectory(d)
   }
 
 end LsmStore
@@ -161,24 +168,24 @@ object LsmStore:
     * The LSM in `dir`, with the runs its manifest lists. Run files the manifest does not list (left
     * by a crash during a flush or a compaction) are deleted.
     */
-  def open(dir: Path): LsmStore =
-    Files.createDirectories(dir)
-    val manifest         = dir.resolve(manifestName)
+  def open(dir: IOPath): LsmStore =
+    val fs = FileSystem
+    fs.createDirectoryIfNotExists(dir)
+    val manifest         = dir / manifestName
     val (flushed, names) =
-      if Files.exists(manifest) then
-        val lines = Files.readAllLines(manifest, StandardCharsets.UTF_8)
-        (lines.get(0).trim.toLong, (1 until lines.size).map(lines.get(_).trim).filter(_.nonEmpty))
+      if fs.exists(manifest) then
+        val lines = fs.readString(manifest).split("\n").map(_.trim).filter(_.nonEmpty)
+        (lines.head.toLong, lines.tail.toIndexedSeq)
       else
         (0L, IndexedSeq.empty)
     val listed = names.toSet
-    val s      = Files.list(dir)
-    try s.forEach { p =>
-        val name = p.getFileName.toString
+    fs.list(dir)
+      .foreach { p =>
+        val name = p.fileName
         if (name.endsWith(".sst") || name.endsWith(".tmp")) && !listed.contains(name) then
-          Files.deleteIfExists(p)
+          fs.deleteIfExists(p)
       }
-    finally s.close()
-    val runs = names.map(n => SortedRun.read(dir.resolve(n))).toVector
+    val runs = names.map(n => SortedRun.read(dir / n)).toVector
     LsmStore(Some(dir), LsmState(Memtable(), Vector.empty, runs, flushed))
 
   /**

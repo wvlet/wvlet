@@ -17,7 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.oltp.*
 
-import java.nio.file.Path
+import wvlet.uni.io.IOPath
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
@@ -117,7 +117,7 @@ object OltpTarget:
     replica
   )
 
-  def onDisk(dir: Path, config: OltpConfig, replica: Boolean = false): OltpTarget = OltpTarget(
+  def onDisk(dir: IOPath, config: OltpConfig, replica: Boolean = false): OltpTarget = OltpTarget(
     "oltp-disk",
     OltpStore.open(dir, config),
     replica

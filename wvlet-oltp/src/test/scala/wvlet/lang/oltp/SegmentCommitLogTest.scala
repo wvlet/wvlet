@@ -15,8 +15,7 @@ package wvlet.lang.oltp
 
 import wvlet.uni.test.UniTest
 
-import java.nio.file.Files
-import java.nio.file.StandardOpenOption
+import wvlet.uni.io.FileSystem
 
 class SegmentCommitLogTest extends UniTest:
   private def record(v: Long): TxnRecord = TxnRecord(
@@ -57,7 +56,7 @@ class SegmentCommitLogTest extends UniTest:
     log.close()
     val seg   = log.segmentPaths.last
     val third = TxnRecordCodec.encode(Seq(record(3)))
-    Files.write(seg, third.take(third.length - 5), StandardOpenOption.APPEND)
+    FileSystem.appendBytes(seg, third.take(third.length - 5))
     val reopened = SegmentCommitLog(dir)
     reopened.lastVersion shouldBe 2L
     reopened.append(IndexedSeq(record(3)))
@@ -71,10 +70,10 @@ class SegmentCommitLogTest extends UniTest:
     log.append((1L to 3L).map(record))
     log.close()
     val seg   = log.segmentPaths.last
-    val bytes = Files.readAllBytes(seg)
+    val bytes = FileSystem.readBytes(seg)
     // A byte in the first record's body
     bytes(20) = (bytes(20) ^ 1).toByte
-    Files.write(seg, bytes)
+    FileSystem.writeBytes(seg, bytes)
     intercept[wvlet.lang.api.WvletLangException] {
       SegmentCommitLog(dir)
     }

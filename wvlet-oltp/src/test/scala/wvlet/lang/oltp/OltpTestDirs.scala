@@ -13,12 +13,12 @@
  */
 package wvlet.lang.oltp
 
-import java.nio.file.Files
-import java.nio.file.Path
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 
 /** Fresh folders under target/ for tests */
 object OltpTestDirs:
-  def newDir(prefix: String): Path =
-    val base = Path.of("target", "oltp-test")
-    Files.createDirectories(base)
-    Files.createTempDirectory(base, prefix)
+  def newDir(prefix: String): IOPath =
+    val base = IOPath.of("target", "oltp-test")
+    FileSystem.createDirectoryIfNotExists(base)
+    FileSystem.createTempDirectory(prefix, Some(base))
