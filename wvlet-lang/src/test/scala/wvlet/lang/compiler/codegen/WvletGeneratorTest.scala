@@ -112,10 +112,19 @@ class WvletGeneratorTest extends UniTest:
       print(printed).replace("`", "") shouldBe printed.replace("`", "")
       printed.linesIterator.map(_.trim).mkString(" ").replaceAll(" +", " ").replace("`", "")
     for (sql, expected) <- Seq(
-        "select a = b from t"                                              -> "select (a = b)",
-        "select a = b as c from t"                                         -> "select (a = b) as c",
-        "select a = null from t"                                           -> "select (a = (null))",
-        "select count(*) from t group by a = b"                            -> "group by (a = b)",
+        "select a = b from t"                                    -> "select (a = b)",
+        "select a = b as c from t"                               -> "select (a = b) as c",
+        "select a = null from t"                                 -> "select (a = (null))",
+        "select count(*) from t group by a = b"                  -> "group by (a = b)",
+        "select count(*) from t group by case when p then 1 end" -> "group by (case when p then 1)",
+        "select count(*) from t group by case when p then 1 end, b" ->
+          "group by (case when p then 1), b",
+        "select count(*) from t group by not a"           -> "group by (not a)",
+        "select count(*) from t group by s not rlike 'x'" ->
+          "group by (not regexp_matches(s, 'x'))",
+        "select count(*) from t group by if(p, 1, 2)"        -> "group by if(p, 1, 2)",
+        "select case when p then 1 end, b from t"            -> "select case when p then 1, b",
+        "select a from t order by case when p then 1 end, b" -> "order by (case when p then 1), b",
         "select case when p then case when q then 1 end else 2 end from t" ->
           "case when p then (case when q then 1) else 2",
         "select case case a when 1 then 2 end when 2 then 3 end from t" ->
@@ -134,6 +143,7 @@ class WvletGeneratorTest extends UniTest:
       val c = converted(sql)
       if !c.contains(expected) then
         fail(s"${sql}: ${c}")
+    end for
   }
 
   test("should convert SQL that Wvlet has no form of to templates") {
