@@ -155,9 +155,8 @@ object AggregationResolver extends ContextLogSupport:
           None
         case DataType.IntType | DataType.LongType if fractionalAggregations.contains(m.name.name) =>
           Some(DataType.DoubleType)
-        case DataType.BooleanType | DataType.DateType | _: DataType.TimestampType =>
-          // The operator rules have no date or timestamp difference, so typing the operands of
-          // ts.max - ts.min would report a type mismatch
+        case DataType.BooleanType =>
+          // The sum of booleans is a number
           None
         case t =>
           Some(t)
