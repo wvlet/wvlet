@@ -191,7 +191,7 @@ class CdpBenchMain:
       keep: Boolean = false,
       @option(
         prefix = "--rule-churn",
-        description = "Segment rule churn preset: none (default), steady, agent"
+        description = "Segment rule churn presets: none (default), steady, agent, or a list"
       )
       ruleChurn: String = CdpRuleChurn.none.name,
       @option(prefix = "--rule-adds-per-day", description = "Audiences the stream adds per day")
@@ -215,10 +215,14 @@ class CdpBenchMain:
       ruleStream: Option[String] = None,
       @option(
         prefix = "--probes",
-        description = "Run agents' exploratory probe queries after each epoch"
+        description =
+          "Run agents' exploratory probe queries after each epoch: off (default), on, or off,on"
       )
-      probes: Boolean = false,
-      @option(prefix = "--probe-target", description = "Where probes run: main (default), branch")
+      probes: String = "off",
+      @option(
+        prefix = "--probe-target",
+        description = "Where probes run: main (default), branch, concurrent"
+      )
       probeTarget: String = "main"
   ): Unit =
     CdpProbeStream.validateTarget(probeTarget)
@@ -249,15 +253,22 @@ class CdpBenchMain:
       segmentProbe = segmentProbe,
       retentionVersions = retentionVersions,
       keep = keep,
-      ruleChurn = CdpRuleChurn.of(
-        ruleChurn,
-        ruleAddsPerDay,
-        ruleEditsPerDay,
-        ruleShortShare,
-        ruleMaxLive
-      ),
+      ruleChurns = CdpBenchMain
+        .list(ruleChurn)
+        .map(CdpRuleChurn.of(_, ruleAddsPerDay, ruleEditsPerDay, ruleShortShare, ruleMaxLive)),
       ruleStream = ruleStream.map(f => CdpRuleStream.read(Paths.get(f))),
-      probes = probes,
+      probes = CdpBenchMain
+        .list(probes)
+        .map {
+          case "on" =>
+            true
+          case "off" =>
+            false
+          case other =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"--probes takes on, off, or off,on, not ${other}")
+        },
       probeTarget = probeTarget
     )
     val params  = dataset.params

@@ -65,8 +65,11 @@ case class CdpProbeRow(
   * plans/2026-12-13-cdp-bench-agent-segment-workloads.md
   */
 object CdpProbeStream:
-  /** Where probes run: `main` (the committed version) or `branch` (a branch per session) */
-  val targets: Seq[String] = Seq("main", "branch")
+  /**
+    * Where probes run: `main` (the committed version), `branch` (a branch per session), or
+    * `concurrent` (a second session over a snapshot of the committed version, during the next prep)
+    */
+  val targets: Seq[String] = Seq("main", "branch", "concurrent")
 
   /** Refuse an unknown target */
   def validateTarget(target: String): Unit =
