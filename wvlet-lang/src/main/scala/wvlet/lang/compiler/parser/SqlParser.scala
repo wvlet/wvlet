@@ -3331,6 +3331,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               val subQuery = query()
               consume(SqlToken.R_PAREN)
               SubQueryExpression(subQuery, spanFrom(t))
+            case SqlToken.STAR if scanner.peekTokens(2).last == SqlToken.R_PAREN =>
+              // DuckDB reads `(*)` as `*`
+              consume(SqlToken.STAR)
+              consume(SqlToken.R_PAREN)
+              Wildcard(spanFrom(t))
             case SqlToken.R_PAREN =>
               // Empty parameter list for lambda: () -> expression
               consume(SqlToken.R_PAREN)
@@ -4137,7 +4142,47 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     r
   end relationPrimary
 
+  /** Words that DuckDB and Trino both reserve, which can't name a table unless quoted */
+  private val reservedTableAliases: Set[SqlToken] = Set(
+    SqlToken.AND,
+    SqlToken.AS,
+    SqlToken.CASE,
+    SqlToken.CAST,
+    SqlToken.CONSTRAINT,
+    SqlToken.CREATE,
+    SqlToken.DESCRIBE,
+    SqlToken.DISTINCT,
+    SqlToken.ELSE,
+    SqlToken.END,
+    SqlToken.EXCEPT,
+    SqlToken.FALSE,
+    SqlToken.FOR,
+    SqlToken.FROM,
+    SqlToken.GROUP,
+    SqlToken.HAVING,
+    SqlToken.IN,
+    SqlToken.INTERSECT,
+    SqlToken.INTO,
+    SqlToken.NOT,
+    SqlToken.NULL,
+    SqlToken.ON,
+    SqlToken.OR,
+    SqlToken.ORDER,
+    SqlToken.SELECT,
+    SqlToken.TABLE,
+    SqlToken.THEN,
+    SqlToken.TRUE,
+    SqlToken.UNION,
+    SqlToken.USING,
+    SqlToken.WHEN,
+    SqlToken.WHERE,
+    SqlToken.WITH
+  )
+
   def tableAlias(input: Relation): AliasedRelation =
+    val t = scanner.lookAhead()
+    if reservedTableAliases.contains(t.token) then
+      unexpected(t, s"${t.str} is a reserved word; quote it to use it as a table alias")
     val alias                            = identifier()
     val columns: Option[List[NamedType]] =
       scanner.lookAhead().token match

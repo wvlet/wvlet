@@ -706,6 +706,10 @@ class Binder(
   // --- plain expressions ------------------------------------------------------------------
 
   private def column(qualifier: Option[String], name: String, e: Expression): VExpr =
+    if e.isInstanceOf[Wildcard] then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException("* is a list of columns, not a value: it can't be used in an expression")
     scope.find(qualifier, name) match
       case Some((idx, f)) =>
         ColRef(idx, f.ptype, f.name)

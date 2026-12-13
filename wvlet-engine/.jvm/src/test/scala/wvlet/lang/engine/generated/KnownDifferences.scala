@@ -206,14 +206,6 @@ object KnownDifferences:
       engine = "integer, integer: (1, 2)"
     ),
     Entry(
-      "a keyword as an alias",
-      "2026-11-29-wvlet-correctness-keyword-as-alias",
-      Sql,
-      """select a from (values (1), (2)) as from """,
-      duckdb = "error: Parser Error: syntax error at or near \"from\"",
-      engine = "error: Column not found: a"
-    ),
-    Entry(
       "LEFT as a function",
       "2026-11-29-wvlet-correctness-left-and-right-functions",
       Sql,
