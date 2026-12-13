@@ -88,4 +88,48 @@ class EngineSqlBinderTest extends UniTest:
     }
   }
 
+  test("should reject an unknown column in the select list of a correlated EXISTS") {
+    bothReject(
+      "with s as (select 1 as c) select a from (values (1)) as t(a) where exists (select b from s where s.c = t.a)"
+    )
+    bothReject(
+      "with s as (select 1 as c) select a from (values (1)) as t(a) where not exists (select b from s where s.c = t.a)"
+    )
+    bothReject(
+      "with s as (select 1 as c) select a, exists (select b from s where s.c = t.a) from (values (1)) as t(a)"
+    )
+  }
+
+  test("should reject an aggregate of outer columns only in a correlated EXISTS") {
+    bothReject(
+      "select l.a from (values (1),(2)) as l(a) where exists (select max(l.a) from (values (1,10)) as r(b,c) where r.b = l.a)"
+    )
+    bothReject(
+      "select l.a, exists (select max(l.a) from (values (1,10)) as r(b,c) where r.b = l.a) as e from (values (1),(2)) as l(a)"
+    )
+  }
+
+  test("should accept the select lists of correlated EXISTS that SQL accepts") {
+    val l = "(values (1),(2)) as l(a)"
+    val r = "(values (1,10)) as r(b,c)"
+    sameRows(s"select l.a from ${l} where exists (select * from ${r} where r.b = l.a)", "(1)")
+    sameRows(s"select l.a from ${l} where exists (select r.* from ${r} where r.b = l.a)", "(1)")
+    sameRows(
+      s"select l.a from ${l} where exists (select count(*) from ${r} where r.b = l.a)",
+      "(1) (2)"
+    )
+    sameRows(
+      s"select l.a from ${l} where exists (select max(r.c + l.a) from ${r} where r.b = l.a)",
+      "(1) (2)"
+    )
+    sameRows(
+      s"select l.a from ${l} where exists (select l.a, r.c, 1 from ${r} where r.b = l.a)",
+      "(1)"
+    )
+    sameRows(
+      s"select l.a from ${l} where exists (select b, count(c) from ${r} group by b having b = l.a)",
+      "(1)"
+    )
+  }
+
 end EngineSqlBinderTest
