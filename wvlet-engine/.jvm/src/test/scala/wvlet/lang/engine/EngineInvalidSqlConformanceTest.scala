@@ -57,12 +57,20 @@ class EngineInvalidSqlConformanceTest extends UniTest:
     )
   }
 
-  test("MAP without its types and VARCHAR with two parameters fail") {
+  test(
+    "MAP without its types, VARCHAR(a, b), DECIMAL scale past its precision, and INTEGER(n) fail"
+  ) {
     check(
       "select NULL::MAP as x",
       "select MAP 'a' as x",
       "select NULL::VARCHAR(10, 20) as x",
-      "select NULL::VARCHAR(10) as x"
+      "select NULL::VARCHAR(10) as x",
+      "select NULL::DECIMAL(3, 4) as x",
+      "select '0.1'::DECIMAL(3, 4) as x",
+      "select NULL::DECIMAL(38, 38) as x",
+      "select '1'::INTEGER(1000) as x",
+      "select '1'::BIGINT(3) as x",
+      "select '1'::integer as x"
     )
   }
 

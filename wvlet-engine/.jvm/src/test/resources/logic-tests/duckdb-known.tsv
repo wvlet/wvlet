@@ -1518,11 +1518,8 @@ decimal types, rounding and precision	types/decimal/decimal_automatic_cast.test	
 decimal types, rounding and precision	types/decimal/decimal_automatic_cast.test	15	rows differ	f0514a4e7417	1
 decimal types, rounding and precision	types/decimal/decimal_automatic_cast.test	5	same values, other class	73cc272400fe	1
 decimal types, rounding and precision	types/decimal/large_decimal_constants.test	5	rows differ	449f803a04c3	1
-decimal types, rounding and precision	types/decimal/test_decimal.test	135	the engine accepts what must fail	55e6fd5a0e63	1
-decimal types, rounding and precision	types/decimal/test_decimal.test	163	the engine accepts what must fail	fd35144d8302	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 decimal types, rounding and precision	types/decimal/test_decimal_4106.test	19	same values, other class	2b790c14b2a5	1
-decimal types, rounding and precision	types/type_constructor_error_location.test	6	the engine accepts what must fail	555d6228ca59	1
 division by zero is NULL	error/test_try_in_clause.test	93	the engine accepts what must fail	8a20367e5a96	1
 division by zero is NULL	function/generic/constant_argument_errors.test	24	the engine accepts what must fail	1c10b9bd3565	1
 division by zero is NULL	function/generic/constant_argument_errors.test	24	the engine accepts what must fail	58b41222ca55	1

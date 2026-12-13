@@ -108,6 +108,22 @@ private[engine] object TypeCasts:
       case other =>
         ranges.get(other.typeName.name.toLowerCase)
 
+  private val integerNames: Set[String] = Set(
+    "tinyint",
+    "smallint",
+    "integer",
+    "int",
+    "bigint",
+    "hugeint",
+    "int2",
+    "int4",
+    "int8",
+    "utinyint",
+    "usmallint",
+    "uinteger",
+    "ubigint"
+  )
+
   /** Report the types whose casts would keep a value of another type */
   def checkSupported(
       t: DataType,
@@ -121,6 +137,13 @@ private[engine] object TypeCasts:
       invalidParams("requires a key and a value type: MAP(K, V)")
     if Set("varchar", "char", "character", "string").contains(name) && t.typeParams.size > 1 then
       invalidParams("takes at most one parameter, its length")
+    if integerNames.contains(name) && t.typeParams.nonEmpty then
+      invalidParams("takes no parameters")
+    t match
+      case DataType.DecimalType(DataType.IntConstant(p), DataType.IntConstant(s)) if s > p =>
+        invalidParams(s"(${p}, ${s}) has a scale greater than its precision")
+      case _ =>
+        ()
     t match
       case ts: DataType.TimestampType if ts.field == TimestampField.TIME =>
         notSupported("TIME", otherEngineHint)
