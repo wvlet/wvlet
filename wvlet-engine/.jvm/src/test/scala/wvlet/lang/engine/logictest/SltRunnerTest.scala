@@ -450,7 +450,7 @@ class SltRunnerTest extends UniTest:
     query(interval, "1 day", identity) shouldBe "compared"
     query(interval, "1 day", _.replace("'1'", "'2'")) shouldBe "rows differ"
     query("SELECT [1, 2]", "[1, 2]", _.replace("2", "3")) shouldBe "rows differ"
-    query("SELECT [1, 2]", "[1, 2]", _.replace("2", "'2'")) shouldBe "rows differ"
+    query("SELECT [1, 2]", "[1, 2]", _.replace("2", "2.5")) shouldBe "rows differ"
     query("SELECT [1, 2]", "[1, 2]", identity) shouldBe "compared"
   }
 

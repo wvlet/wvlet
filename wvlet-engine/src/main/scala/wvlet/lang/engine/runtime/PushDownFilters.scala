@@ -601,7 +601,7 @@ object PushDownFilters extends Pass:
   /** Whether a join key of type t can carry conjuncts: equal keys are equal values under `=` */
   private def carriesKey(t: PType): Boolean =
     t match
-      case PType.Float64 | PType.AnyT | PType.Null =>
+      case PType.Float64 | PType.AnyT | PType.Null | _: PType.ListT =>
         false
       case _ =>
         true

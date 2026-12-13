@@ -49,7 +49,7 @@ object StringRows:
       case other =>
         PType.fromDataType(other) match
           // Files don't hold intervals yet
-          case PType.AnyT | PType.Null | PType.IntervalT =>
+          case PType.AnyT | PType.Null | PType.IntervalT | _: PType.ListT =>
             PType.Str
           case p =>
             p

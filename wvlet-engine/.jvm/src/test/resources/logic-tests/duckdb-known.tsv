@@ -567,7 +567,7 @@ VARIANT is an unknown type	cast/string_to_struct_variant_child.test	58	rows diff
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	8	rows differ	1c1c286e87bf	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	136	rows differ	a034401397b7	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	161	rows differ	fc1616ce28ee	1
-VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	181	rows differ	49e52f6d80c8	1
+VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	181	rows differ	b10cdada0724	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	215	same values, other class	a16c5dc73cef	1
 VARIANT is an unknown type	function/variant/variant_extract.test	54	rows differ	1195fecd91ef	1
 VARIANT is an unknown type	function/variant/variant_extract.test	70	rows differ	1195fecd91ef	1
@@ -1381,10 +1381,8 @@ lists: printing, contains, position, concat and order	function/list/lambdas/lamb
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	d8a809148546	1
 lists: printing, contains, position, concat and order	types/list/list_concat_null.test	58	rows differ	20c0adc6518c	1
 lists: printing, contains, position, concat and order	types/list/list_concat_null.test	63	rows differ	9cee2bdb3933	1
-lists: printing, contains, position, concat and order	types/map/map_const_and_col_combination.test	62	rows differ	2a1ac38ddd49	1
+lists: printing, contains, position, concat and order	types/map/map_const_and_col_combination.test	62	rows differ	87398a7bd950	1
 lists: printing, contains, position, concat and order	types/nested/array/array_invalid.test	29	the engine accepts what must fail	37596a841aeb	1
-lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	115	rows differ	737877a305b4	1
-lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	27	rows differ	abfd69b9b427	1
 lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	99	the engine accepts what must fail	fa1f346dd3d2	1
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	177	rows differ	22d407a58f78	1
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	257	rows differ	4e4d56cfee8a	1

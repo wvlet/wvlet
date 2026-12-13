@@ -46,7 +46,7 @@ object SpillBlocks:
   private final val TAny           = 11
 
   /** Whether operators spill batches of `schema` ([[encode]] takes any schema) */
-  def spillable(schema: Schema): Boolean = schema.types.forall(_ != PType.AnyT)
+  def spillable(schema: Schema): Boolean = schema.types.forall(!_.isNested)
 
   /**
     * The bytes of `b`'s rows (its deferred columns gathered). With `latin1Strings`, a column's
@@ -58,7 +58,7 @@ object SpillBlocks:
     // Bytes made before the block: the Latin-1 bytes of a column's strings, the values of an any
     // column, or null
     val pre = cols.map {
-      case o: ObjVec if o.ptype == PType.AnyT =>
+      case o: ObjVec if o.ptype.isNested =>
         SpillValues.encode(o.size, o.get)
       case v =>
         if latin1Strings then
@@ -190,7 +190,7 @@ object SpillBlocks:
           0L
         case o: ObjVec if o.ptype == PType.IntervalT =>
           17L * n
-        case o: ObjVec if o.ptype == PType.AnyT =>
+        case o: ObjVec if o.ptype.isNested =>
           4L + pre.length
         case o: ObjVec =>
           var total = 0L
@@ -257,7 +257,7 @@ object SpillBlocks:
           TNull
         case o: ObjVec if o.ptype == PType.IntervalT =>
           TInterval
-        case o: ObjVec if o.ptype == PType.AnyT =>
+        case o: ObjVec if o.ptype.isNested =>
           TAny
         case _: ObjVec =>
           TBigDec
@@ -305,7 +305,7 @@ object SpillBlocks:
       case s: StrVec =>
         putStrings(buf, s.values, s.size, pre)
       case o: ObjVec if o.ptype == PType.Null =>
-      case o: ObjVec if o.ptype == PType.AnyT =>
+      case o: ObjVec if o.ptype.isNested      =>
         buf.putInt(pre.length)
         buf.put(pre)
       case o: ObjVec if o.ptype == PType.IntervalT =>

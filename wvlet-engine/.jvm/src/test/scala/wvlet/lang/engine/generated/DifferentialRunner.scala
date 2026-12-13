@@ -576,6 +576,12 @@ object DifferentialRunner:
     .take(2000)
 
   private def duckdbClass(name: String): Option[String] =
+    if name.endsWith("[]") then
+      duckdbClass(name.stripSuffix("[]")).map(e => s"${e}[]")
+    else
+      scalarClass(name)
+
+  private def scalarClass(name: String): Option[String] =
     name.takeWhile(_ != '(').toUpperCase match
       case "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" =>
         Some("integer")
@@ -598,6 +604,8 @@ object DifferentialRunner:
         Some("double")
       case PType.Decimal(_, _) =>
         Some("decimal")
+      case PType.ListT(e) =>
+        engineClass(e).map(c => s"${c}[]")
       case PType.Null | PType.AnyT =>
         None
       case other =>

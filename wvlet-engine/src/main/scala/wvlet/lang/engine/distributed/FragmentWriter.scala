@@ -74,6 +74,9 @@ private[distributed] class FragmentWriter(
         int(T.TDecimal)
         int(p)
         int(s)
+      case PType.ListT(e) =>
+        int(T.TList)
+        ptype(e)
       case other =>
         val i = T.simpleTypes.indexOf(other)
         if i < 0 then

@@ -722,7 +722,7 @@ class LogWarehouse(
 
   private def columnDefs(schema: Schema): Seq[ColumnDef] = schema
     .fields
-    .map(f => ColumnDef(f.name, f.ptype.name))
+    .map(f => ColumnDef(f.name, LogWarehouse.catalogName(f.ptype)))
 
   /**
     * Writes the rows as one data file of the table `t` (a reference of `tx`), or none without rows.
@@ -823,15 +823,18 @@ class LogWarehouse(
       current.size == schema.size &&
         current
           .zip(schema.fields)
-          .forall((c, f) => c._2.name == f.name && c._2.dataType == f.ptype.name)
+          .forall((c, f) =>
+            c._2.name == f.name && c._2.dataType == LogWarehouse.catalogName(f.ptype)
+          )
     Option.when(!same) {
       schema
         .fields
         .map { f =>
           val kept = current.find((i, c) =>
-            c.name.equalsIgnoreCase(f.name) && CatalogSemantics.widens(c.dataType, f.ptype.name)
+            c.name.equalsIgnoreCase(f.name) &&
+              CatalogSemantics.widens(c.dataType, LogWarehouse.catalogName(f.ptype))
           )
-          SchemaColumn(kept.map(_._1), f.name, f.ptype.name)
+          SchemaColumn(kept.map(_._1), f.name, LogWarehouse.catalogName(f.ptype))
         }
     }
 
@@ -1458,7 +1461,7 @@ class LogWarehouse(
         var newTyped = false
         columnChanges.foreach {
           case TableAlteration.AddColumn(f) =>
-            cols :+= SchemaColumn(None, f.name, f.ptype.name)
+            cols :+= SchemaColumn(None, f.name, LogWarehouse.catalogName(f.ptype))
           case TableAlteration.DropColumn(n) =>
             cols = cols.filterNot(_.name.equalsIgnoreCase(n))
           case TableAlteration.RenameColumn(from, to) =>
@@ -1472,11 +1475,11 @@ class LogWarehouse(
             cols = cols.map(c =>
               if !c.name.equalsIgnoreCase(n) then
                 c
-              else if CatalogSemantics.widens(c.dataType, ptype.name) then
-                c.copy(dataType = ptype.name)
+              else if CatalogSemantics.widens(c.dataType, LogWarehouse.catalogName(ptype)) then
+                c.copy(dataType = LogWarehouse.catalogName(ptype))
               else
                 newTyped = true
-                SchemaColumn(None, c.name, ptype.name)
+                SchemaColumn(None, c.name, LogWarehouse.catalogName(ptype))
             )
           case TableAlteration.SetProperty(_, _) =>
         }
@@ -1720,6 +1723,14 @@ object LogWarehouse:
     LogCatalog.create(storage)
 
   private val DecimalType = """decimal\((\d+),(\d+)\)""".r
+
+  /** A column type as the catalog stores it. Lists are stored as `any`, as before their type */
+  def catalogName(t: PType): String =
+    t match
+      case _: PType.ListT =>
+        PType.AnyT.name
+      case _ =>
+        t.name
 
   /** The engine type of a catalog column type, as [[PType.name]] writes it */
   def ptypeOf(dataType: String): PType =

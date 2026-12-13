@@ -668,12 +668,18 @@ object DataFileWriter extends LogSupport:
       case d: JBigDecimal =>
         sb.append(d.toPlainString)
       case s: Seq[?] =>
+        val element =
+          ptype match
+            case PType.ListT(e) =>
+              e
+            case _ =>
+              PType.AnyT
         sb.append('[')
         s.zipWithIndex
           .foreach { (x, i) =>
             if i > 0 then
               sb.append(',')
-            appendJson(sb, x, PType.AnyT)
+            appendJson(sb, x, element)
           }
         sb.append(']')
       case m: Map[?, ?] =>
