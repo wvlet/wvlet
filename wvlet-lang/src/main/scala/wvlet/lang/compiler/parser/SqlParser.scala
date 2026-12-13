@@ -4547,7 +4547,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   private def baseTypeName(): DataType =
     val id   = identifier()
-    val name = id.toTermName
+    val name =
+      if Set("character", "char").contains(id.toTermName.name.toLowerCase) &&
+        isWord(scanner.lookAhead(), "varying")
+      then
+        // `character varying(n)` is varchar(n)
+        consume(scanner.lookAhead().token)
+        Name.termName("varchar")
+      else
+        id.toTermName
 
     // Special handling for timestamp types that may have "with time zone" or "without time zone"
     if name.name.toLowerCase == "timestamp" then

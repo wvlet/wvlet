@@ -98,6 +98,7 @@ class SqlParserDuckDBTest extends UniTest:
     rejected("select 1 glob", "can't be a column alias without AS")
     sameAsDuckDB(s"""select a as month, b as filter, a "over", b `without`, a type ${t}""")
     sameAsDuckDB("select date '2020-01-01' + interval 1 month as d")
+    sameAsDuckDB("select 'a'::character varying as v, cast('b' as char varying(3)) as w")
   }
 
   test("should read IGNORE NULLS inside a call's parentheses") {
