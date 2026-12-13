@@ -27,6 +27,8 @@ object JsonText:
         appendString(sb, ValueOps.toStr(v, ptype))
       case PType.Int32 | PType.Int64 =>
         sb.append(ValueOps.toStr(v, ptype))
+      case PType.Float64 =>
+        appendDouble(sb, v.asInstanceOf[Double])
       case _ =>
         append(sb, v)
     sb.toString
@@ -39,8 +41,15 @@ object JsonText:
         sb.append(b)
       case s: String =>
         appendString(sb, s)
+      // Before Double: on Scala.js an Int is a JS number that also matches Double
+      case i: Int =>
+        sb.append(i)
+      case l: Long =>
+        sb.append(l)
       case d: Double =>
-        sb.append(ValueOps.formatDouble(d))
+        appendDouble(sb, d)
+      case b: java.math.BigDecimal =>
+        sb.append(b.toPlainString)
       case s: Seq[?] =>
         sb.append('[')
         var first = true
@@ -64,7 +73,45 @@ object JsonText:
         }
         sb.append('}')
       case other =>
-        sb.append(ValueOps.toStr(other))
+        appendString(sb, other.toString)
+
+  /**
+    * The shortest digits that read back as `d`, in fixed notation for decimal exponents from -6 to
+    * 20 and in exponent notation otherwise, as yyjson (DuckDB's JSON writer) prints them
+    */
+  private def appendDouble(sb: StringBuilder, d: Double): Unit =
+    if d.isNaN then
+      sb.append("NaN")
+    else if d.isInfinite then
+      sb.append(
+        if d > 0 then
+          "Infinity"
+        else
+          "-Infinity"
+      )
+    else if d == 0 then
+      sb.append(
+        if 1 / d < 0 then
+          "-0.0"
+        else
+          "0.0"
+      )
+    else
+      val bd     = java.math.BigDecimal(java.lang.Double.toString(d)).stripTrailingZeros
+      val digits = bd.unscaledValue.abs.toString
+      val exp    = digits.length - 1 - bd.scale
+      if exp > -7 && exp < 21 then
+        val plain = bd.toPlainString
+        sb.append(plain)
+        if !plain.contains('.') then
+          sb.append(".0")
+      else
+        if bd.signum < 0 then
+          sb.append('-')
+        sb.append(digits.head)
+        if digits.length > 1 then
+          sb.append('.').append(digits.tail)
+        sb.append('e').append(exp)
 
   private def appendString(sb: StringBuilder, s: String): Unit =
     sb.append('"')

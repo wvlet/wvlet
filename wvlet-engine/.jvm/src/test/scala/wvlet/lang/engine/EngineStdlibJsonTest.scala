@@ -57,6 +57,15 @@ class EngineStdlibJsonTest extends UniTest:
     )
   }
 
+  test("to_json writes doubles in DuckDB's fixed and exponent notations") {
+    check(
+      "select 1e20.to_double.to_json as a, 1e21.to_double.to_json as b, " +
+        "1e-6.to_double.to_json as c, 1.5e-7.to_double.to_json as d, " +
+        "1.25e22.to_double.to_json as e, (-2.5e-9).to_double.to_json as f, " +
+        "123.456.to_double.to_json as g, 0.1.to_double.to_json as h, [1e21.to_double].to_json as i"
+    )
+  }
+
   test("json_extract reads a to_json value as DuckDB") {
     check(
       "select [10, 20].to_json.json_extract('$[1]') as a, " +
