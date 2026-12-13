@@ -82,16 +82,10 @@ object DamagedSql:
   def knownShape(sql: String, damaged: String, duckdb: String): Option[String] =
     // Only a shape the damage made: the undamaged text can look like it
     val spaced = word.findAllIn(sql).mkString(" ")
-    shapes
-      .collectFirst {
-        case (name, regex) if regex.findAllIn(damaged).size > regex.findAllIn(spaced).size =>
-          name
-      }
-      .orElse(
-        Option.when(duckdb.contains("must appear in the GROUP BY clause"))(
-          "a column beside an aggregate"
-        )
-      )
+    shapes.collectFirst {
+      case (name, regex) if regex.findAllIn(damaged).size > regex.findAllIn(spaced).size =>
+        name
+    }
 
   private val shapes = List(
     "an unknown type" ->
