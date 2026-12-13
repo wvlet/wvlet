@@ -476,7 +476,6 @@ object WvletServer extends LogSupport:
         val flowApi     = session.build[FlowApi]
         val taskApi     = session.build[TaskApi]
         val projectApi  = session.build[ProjectApi]
-        // Schedules the flows of deployed projects for the life of the server
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
         val rpc       = MultiRpcHandler(

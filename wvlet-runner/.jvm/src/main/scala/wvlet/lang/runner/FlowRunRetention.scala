@@ -55,7 +55,6 @@ object FlowRunRetention extends LogSupport:
       ttlMillis: Option[Long] = None,
       nowMillis: Long = System.currentTimeMillis()
   ): SweepSummary =
-    // Runs of deployed projects are the server's to sweep
     val all = store.list().filter(_.project.isEmpty)
 
     val finalized =
