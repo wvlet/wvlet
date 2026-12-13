@@ -40,15 +40,17 @@ object BlockRun:
   case class BlockRef(offset: Long, length: Int, crc: Int, firstKey: Bytes)
 
   /** The index of a run: its blocks and its last key */
-  case class Index(blocks: IndexedSeq[BlockRef], lastKey: Bytes, maxVersion: Long):
-    def firstKey: Option[Bytes] = blocks.headOption.map(_.firstKey)
+  case class Index(blocks: IndexedSeq[BlockRef], lastKey: Bytes, maxVersion: Long)
+
+  /** An encoded run and its first and last keys (empty for a run without entries) */
+  case class Encoded(bytes: Array[Byte], firstKey: Bytes, lastKey: Bytes)
 
   /** Encodes `entries`, in (key, newest version first) order, into blocks of about `blockBytes` */
   def encode(
       entries: Iterator[Versioned],
       maxVersion: Long,
       blockBytes: Int = defaultBlockBytes
-  ): Array[Byte] =
+  ): Encoded =
     val out    = java.io.ByteArrayOutputStream()
     val refs   = IndexedSeq.newBuilder[BlockRef]
     val block  = java.io.ByteArrayOutputStream()
@@ -82,13 +84,14 @@ object BlockRun:
       last = e.key
     }
     flush()
-    val index = encodeIndex(refs.result(), last)
-    val crc   = CRC32.compute(index, 0, index.length)
+    val blocks = refs.result()
+    val index  = encodeIndex(blocks, last)
+    val crc    = CRC32.compute(index, 0, index.length)
     out.write(index)
     val footer = ByteBuffer.allocate(footerBytes)
     footer.putLong(offset).putInt(index.length).putInt(crc).putLong(maxVersion).putInt(magic)
     out.write(footer.array())
-    out.toByteArray
+    Encoded(out.toByteArray, blocks.headOption.map(_.firstKey).getOrElse(Bytes.empty), last)
 
   end encode
 

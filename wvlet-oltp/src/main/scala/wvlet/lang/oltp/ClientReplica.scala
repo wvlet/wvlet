@@ -26,7 +26,8 @@ import java.util.concurrent.TimeUnit
   *   - [[offer]] applies a tail batch's versions after the applied one, and rejects a batch that
   *     skips versions.
   *   - [[switchTo]] moves to a newer checkpoint and keeps the tail above it, so the memtable stays
-  *     small. It waits while a transaction reads below the new horizon.
+  *     small. It returns false, so the caller retries later, while a transaction reads below the
+  *     new horizon.
   *   - [[begin]] with a session token waits until the replica applied it, so a client reads its own
   *     commits (`read_your_writes`).
   *
@@ -45,6 +46,8 @@ class ClientReplica(
 ) extends TransactionSource:
   import ClientReplica.*
 
+  require(start.horizon <= start.version, s"Checkpoint ${start.version} has a later horizon")
+
   private val snapshots = SnapshotTracker()
   private val progress  = Object()
 
@@ -53,12 +56,23 @@ class ClientReplica(
     start.version,
     start.horizon,
     start.version,
-    runsOf(start),
+    runsOf(start, Vector.empty),
     Memtable()
   )
 
-  private def runsOf(c: Checkpoint): Vector[VersionedSource] =
-    c.runs.map(r => RemoteRun(r, checkpoints.store, checkpoints.runUri(r.name), cache)).toVector
+  /** The runs of `c`, reusing the loaded index of a run `current` already reads */
+  private def runsOf(c: Checkpoint, current: Vector[VersionedSource]): Vector[VersionedSource] =
+    val known =
+      current
+        .collect { case r: RemoteRun =>
+          r.ref.name -> r
+        }
+        .toMap
+    c.runs
+      .map(r =>
+        known.getOrElse(r.name, RemoteRun(r, checkpoints.store, checkpoints.runUri(r.name), cache))
+      )
+      .toVector
 
   /** The newest version the replica applied */
   def appliedVersion: Long = view.applied
@@ -103,11 +117,12 @@ class ClientReplica(
 
   /**
     * Moves to checkpoint `c` and keeps the tail above its version. Returns false, changing nothing,
-    * when `c` is older than the current checkpoint or an open transaction reads below its horizon.
+    * when `c` is older than the current checkpoint, its horizon is above its version, or an open
+    * transaction reads below its horizon.
     */
   def switchTo(c: Checkpoint): Boolean = synchronized {
     val v = view
-    if c.version < v.checkpoint then
+    if c.version < v.checkpoint || c.horizon > c.version then
       false
     else
       // Under the tracker's lock, so no transaction opens below the new horizon meanwhile
@@ -121,7 +136,7 @@ class ClientReplica(
             .filter(_.version > c.version)
             .foreach(e => tail.put(e.key, e.version, e.value))
           progress.synchronized {
-            view = View(c.version, c.horizon, v.applied.max(c.version), runsOf(c), tail)
+            view = View(c.version, c.horizon, v.applied.max(c.version), runsOf(c, v.runs), tail)
             progress.notifyAll()
           }
           true
@@ -169,23 +184,12 @@ class ClientReplica(
   override def get(key: Bytes, v: Long): Option[Bytes] =
     val s = view
     checkReadable(s, v)
-    val it                       = s.sources.iterator
-    var found: Option[Versioned] = None
-    while found.isEmpty && it.hasNext do
-      found = it.next().get(key, v)
-    found.flatMap(_.value)
+    LsmStore.getFrom(s.sources, key, v)
 
   override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
     val s = view
     checkReadable(s, v)
-    if range.until.exists(_ <= range.from) then
-      Iterator.empty
-    else
-      LsmStore
-        .mergeNewest(s.sources.map(_.scan(range.from, range.until, v)))
-        .collect { case Versioned(k, _, Some(value)) =>
-          k -> value
-        }
+    LsmStore.scanFrom(s.sources, range.from, range.until, v)
 
   private def checkReadable(s: View, v: Long): Unit =
     if v < s.horizon then

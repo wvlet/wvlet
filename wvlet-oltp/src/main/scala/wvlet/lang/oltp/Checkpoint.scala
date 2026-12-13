@@ -57,21 +57,11 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
       maxVersion: Long,
       blockBytes: Int = BlockRun.defaultBlockBytes
   ): RunRef =
-    val bytes = BlockRun.encode(entries, maxVersion, blockBytes)
-    val name  = s"${ULID.newULIDString}.run"
-    if store.putIfAbsent(runUri(name), bytes).isEmpty then
+    val run  = BlockRun.encode(entries, maxVersion, blockBytes)
+    val name = s"${ULID.newULIDString}.run"
+    if store.putIfAbsent(runUri(name), run.bytes).isEmpty then
       throw StatusCode.UNEXPECTED_STATE.newException(s"Published run ${name} already exists")
-    val (offset, length, crc, _) = BlockRun.decodeFooter(
-      name,
-      bytes.takeRight(BlockRun.footerBytes)
-    )
-    val index = BlockRun.decodeIndex(
-      name,
-      bytes.slice(offset.toInt, offset.toInt + length),
-      crc,
-      maxVersion
-    )
-    RunRef(name, bytes.length, maxVersion, index.firstKey.getOrElse(Bytes.empty), index.lastKey)
+    RunRef(name, run.bytes.length, maxVersion, run.firstKey, run.lastKey)
 
   /**
     * Publishes `c`. Returns false when a checkpoint at its version exists already, which holds the

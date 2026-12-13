@@ -110,7 +110,7 @@ class RemoteRun(val ref: RunRef, store: ObjectStore, uri: ObjectUri, cache: Bloc
     lo - 1
 
   override def get(key: Bytes, v: Long): Option[Versioned] =
-    if index.blocks.isEmpty || key < ref.firstKey || key > ref.lastKey then
+    if key < ref.firstKey || key > ref.lastKey || index.blocks.isEmpty then
       None
     else
       val i = blockOf(key)
