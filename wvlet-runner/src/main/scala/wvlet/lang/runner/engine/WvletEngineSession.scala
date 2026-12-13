@@ -587,6 +587,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private var inTransaction                       = false
   private var transactionDb: Option[LogWarehouse] = None
 
+  /** The L-Store database (alias, else folder) the running transaction block has written to */
+  def writesDatabase: Option[String] = transactionDb.map(w => w.alias.getOrElse(w.root))
+
   private def logWarehouses: Seq[LogWarehouse] =
     warehouse
       .toSeq

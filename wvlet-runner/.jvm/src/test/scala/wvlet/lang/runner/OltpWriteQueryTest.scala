@@ -45,7 +45,14 @@ class OltpWriteQueryTest extends UniTest:
     )
   )
 
-  private val profile  = Profile(name = "dev", connectors = Seq(engine, app))
+  // A second OLTP store, for blocks writing two stores
+  private val other = ConnectorConfig(
+    name = "other",
+    `type` = "oltp",
+    properties = Map("ddl" -> "create table kv (k bigint primary key, v text);")
+  )
+
+  private val profile  = Profile(name = "dev", connectors = Seq(engine, app, other))
   private val provider = ConnectorProvider(workEnv)
   private val executor = QueryExecutor(provider, profile, workEnv)
   private val compiler = Compiler(
@@ -92,7 +99,8 @@ class OltpWriteQueryTest extends UniTest:
           flatten(p.result)
         case other =>
           Seq(other)
-    val all = flatten(executor.executeSingle(unit, result.context))
+    // A debug run evaluates `test` lines, as `wvlet run` does
+    val all = flatten(executor.executeSingle(unit, result.context.withDebugRun(true)))
     all.flatMap(_.getError).headOption.foreach(throw _)
     all.lastOption.map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList).getOrElse(Nil)
 
@@ -189,10 +197,61 @@ class OltpWriteQueryTest extends UniTest:
       .getMessage shouldContain "must name its primary key: w_id, item"
   }
 
-  test("should reject OLTP writes inside a transaction block for now") {
-    val e = error("transaction {\n  append to app.kv on k { from [[80, 'x']] as t(k, v) }\n}")
-    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
-    run("from app.kv where k = 80 select v") shouldBe Nil
+  test("should read a transaction block's own writes and commit them at its end") {
+    run("""transaction {
+        |  append to app.kv on k { from [[80, 'a'], [81, 'b']] as t(k, v) }
+        |  from app.kv where k = 80 update v = 'c'
+        |  from app.kv where k = 81 delete
+        |  from app.kv where k between 80 and 81 select k, v
+        |  test _.size should be 1
+        |  append to app.kv { from app.kv where k = 80 select k + 2 as k, v }
+        |}""".stripMargin)
+    run("from app.kv where k between 80 and 82 select k, v order by k") shouldBe
+      Seq("80\tc", "82\tc")
+  }
+
+  test("should discard a transaction block's writes on a failed test or an error") {
+    error("""transaction {
+        |  append to app.kv on k { from [[83, 'a']] as t(k, v) }
+        |  from app.kv where k = 83
+        |  test _.size should be 0
+        |}""".stripMargin).statusCode shouldBe StatusCode.TEST_FAILED
+    error("""transaction {
+        |  append to app.kv on k { from [[84, 'a']] as t(k, v) }
+        |  append to app.kv { from [[84, 'b']] as t(k, v) }
+        |}""".stripMargin).getMessage shouldContain "Duplicate key (84)"
+    run("from app.kv where k between 83 and 84 select k") shouldBe Nil
+  }
+
+  test("should fail a transaction block that writes two stores before committing") {
+    val e = error("""transaction {
+        |  append to app.kv on k { from [[85, 'a']] as t(k, v) }
+        |  append to other.kv on k { from [[85, 'a']] as t(k, v) }
+        |}""".stripMargin)
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    e.getMessage shouldContain "OLTP connector app and OLTP connector other"
+    run("from app.kv where k = 85 select k") shouldBe Nil
+    val dir = wvlet.uni.io.IOPath.of("target", "oltp-write-test")
+    wvlet.uni.io.FileSystem.createDirectoryIfNotExists(dir)
+    val db = wvlet.uni.io.FileSystem.createTempDirectory("lstore", Some(dir)).path
+    run(s"create database '${db}/prod' as prod")
+    Seq(
+      """transaction {
+        |  from [[1]] as t(x) save to prod.t
+        |  append to app.kv on k { from [[86, 'a']] as t(k, v) }
+        |}""",
+      """transaction {
+        |  append to app.kv on k { from [[86, 'a']] as t(k, v) }
+        |  from [[1]] as t(x) save to prod.t
+        |}"""
+    ).foreach { block =>
+      error(block.stripMargin).getMessage shouldContain "OLTP connector app and L-Store database"
+    }
+    run("from app.kv where k = 86 select k") shouldBe Nil
+    // Reading another store in a block that writes one is fine
+    run("""transaction {
+        |  from other.kv select k + 87 as k, 'x' as v append to app.kv on k
+        |}""".stripMargin)
   }
 
   test("should reject a save that replaces an OLTP table") {

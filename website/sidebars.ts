@@ -81,6 +81,7 @@ const sidebars: SidebarsConfig = {
         'engines/duckdb',
         'engines/trino',
         'engines/snowflake',
+        'connectors/oltp',
         'usage/connectors',
         'usage/federated-queries',
         'usage/federated-queries-reference',

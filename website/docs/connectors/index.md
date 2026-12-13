@@ -12,6 +12,7 @@ Wvlet queries run on the in-process [Wvlet engine](../engines/wvlet-engine.md) b
 | [DuckDB](../engines/duckdb.md) | You need `sql"..."` or `execute` statements, `.duckdb` files, DuckDB extensions, or table functions such as `read_csv(...)` | `-t duckdb`, or a profile with `"type": "duckdb"` |
 | [Trino](../engines/trino.md) | Your tables live in a Trino cluster | A Trino profile: `--profile <name>` |
 | [Snowflake](../engines/snowflake.md) | Your tables live in Snowflake | A Snowflake profile: `--profile <name>` |
+| [OLTP tables](./oltp.md) | An application reads and writes rows by key, in transactions, next to its analytics | A profile connector with `"type": "oltp"` |
 
 The JVM `wvlet` downloads the DuckDB and Snowflake drivers the first time a query uses them. See [Adding DuckDB or Snowflake](../usage/install.md#adding-duckdb-or-snowflake).
 

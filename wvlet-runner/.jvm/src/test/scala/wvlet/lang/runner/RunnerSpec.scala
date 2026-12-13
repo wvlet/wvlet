@@ -74,6 +74,32 @@ trait RunnerSpec(
     )
   )
 
+  // Type the tables of the profile's other connectors (e.g. an `oltp` store) by connector name
+  profile
+    .connectors
+    .filterNot(_ eq engine)
+    .foreach { c =>
+      val catalogName = c.catalog.getOrElse(c.name)
+      compiler.addConnectorCatalog(
+        c.name,
+        wvlet
+          .lang
+          .catalog
+          .LazyCatalog(
+            catalogName,
+            c.dbType,
+            () =>
+              ConnectorCatalogs.catalogOf(
+                dbConnectorProvider.getConnector(c),
+                c,
+                catalogName,
+                "main"
+              )
+          ),
+        "main"
+      )
+    }
+
   // Compile all files in the source paths first
   for unit <- compiler.localCompilationUnits do
     test(unit.sourceFile.relativeFilePath.replaceAll("/", ":"), tags*) {
