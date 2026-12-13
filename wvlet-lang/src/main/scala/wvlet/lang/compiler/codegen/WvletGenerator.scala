@@ -1289,7 +1289,13 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     code(e) {
       e match
         case g: UnresolvedGroupingKey =>
-          notAssignment(g.child)
+          val key = notAssignment(g.child)
+          // The list of grouping keys ends at a keyword, such as `case`, `not`, or `null`
+          val firstWord = formatter.render(0, key).takeWhile(c => c.isLetterOrDigit || c == '_')
+          if WvletToken.keywords.exists(_.str == firstWord) then
+            paren(key)
+          else
+            key
         case trim: FunctionApply if sqlTrim(trim) ne trim =>
           expr(sqlTrim(trim))
         case f: FunctionApply =>
