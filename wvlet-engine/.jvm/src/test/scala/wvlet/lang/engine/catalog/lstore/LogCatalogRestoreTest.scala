@@ -81,8 +81,8 @@ class LogCatalogRestoreTest extends UniTest:
     expire(w)
     dataFiles(w) shouldBe 2
     val dropped = droppedTables(w)
-    dropped.map(_.take(3)) shouldBe Seq(Seq("t", id.toString, w.catalog.head))
-    dropped.head(4) shouldBe 3L
+    dropped.map(_.take(4)) shouldBe Seq(Seq("t", "main", id.toString, w.catalog.head))
+    dropped.head(5) shouldBe 3L
 
     w.catalog.protocol.readerFeatures shouldBe Seq("field_id_base")
     val restored = restore(w, "t", None, None)

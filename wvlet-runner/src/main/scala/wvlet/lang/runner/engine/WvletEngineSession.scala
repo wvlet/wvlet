@@ -257,7 +257,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           schemaName,
           s3Settings,
           expiryBytes,
-          expiryFiles
+          expiryFiles,
+          nestedSchemas = false
         )
         openCatalogs(w.catalog.id) = w.catalog
         Some(w)
@@ -875,8 +876,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           Some(currentDb.fold((catalogName, schemaName))(db => (db, "main")))
         case a :: Nil if attached.contains(a.toLowerCase) =>
           Some((a.toLowerCase, "main"))
-        case sc :: Nil if sc.equalsIgnoreCase("main") && currentDb.nonEmpty =>
-          Some((currentDb.get, "main"))
+        case sc :: Nil if currentDb.exists(db => attached.get(db).exists(_.hasSchema(sc))) =>
+          Some((currentDb.get, sc))
         case sc :: Nil if sc.equalsIgnoreCase(SystemSchema) =>
           Some(("", SystemSchema))
         case sc :: Nil =>
@@ -1001,8 +1002,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           val own = connectorSchemas ++ logOf("t").map(_ => SystemSchema)
           val all =
             own.distinct.map(s => Seq(catalogName, s)) ++
-              attached.keys.toSeq.sorted.flatMap(a => Seq(Seq(a, "main"), Seq(a, SystemSchema))) ++
-              benchmark
+              attached
+                .toSeq
+                .sortBy(_._1)
+                .flatMap((a, w) => (w.schemas :+ SystemSchema).map(s => Seq(a, s))) ++ benchmark
           (
             str("catalog", "name"),
             all.filter(r => (c.isEmpty || r.head.equalsIgnoreCase(c)) && matches(r(1)))
@@ -2720,8 +2723,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       // Names without a catalog part resolve in the current database (`use <alias>`)
       case (t :: Nil, Some(db)) if parts.size == 1 && !synchronized(temporaries(t.toLowerCase)) =>
         s"${db}.main.${t}"
-      case (s :: t :: Nil, Some(db)) if parts.size == 2 && s.equalsIgnoreCase("main") =>
-        s"${db}.main.${t}"
+      case (s :: t :: Nil, Some(db))
+          if parts.size == 2 && (
+            s.equalsIgnoreCase("main") ||
+              attached.get(db).exists(w => !s.equalsIgnoreCase(SystemSchema) && w.hasSchema(s))
+          ) =>
+        s"${db}.${s}.${t}"
       // An imported database has only schema `main`, so `<alias>.t` is `<alias>.main.t`
       case (a :: t :: Nil, _) if parts.size == 2 && attached.contains(a.toLowerCase) =>
         s"${a}.main.${t}"
@@ -2809,6 +2816,35 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         writer.dropTable(tableKey(d.table.fullName), ifExists = d.ifExists)
       case t: Truncate if t.isForTable =>
         registerSchema(writer.truncate(tableKey(t.targetName)))
+      case c: CreateSchema
+          if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty &&
+            logSchema(c.schema.fullName).isDefined =>
+        val (w, name, prefix) = logSchema(c.schema.fullName).get
+        if w.hasSchema(name) then
+          if !c.ifNotExists then
+            throw StatusCode
+              .SCHEMA_ALREADY_EXISTS
+              .newException(s"Schema ${prefix}${name} already exists")
+        else
+          checkNotAlias(name)
+          schemaWriter(w, s"${prefix}${name}").createSchema(name)
+        catalog.createSchema(
+          Catalog.TableSchema(Some(catalogName), s"${prefix}${name}"),
+          Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+        )
+      case d: DropSchema if logSchema(d.schema.fullName).isDefined =>
+        val (w, name, prefix) = logSchema(d.schema.fullName).get
+        if name.equalsIgnoreCase(w.defaultSchema) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"The default schema ${prefix}${name} can't be dropped")
+        if !w.hasSchema(name) then
+          if !d.ifExists then
+            throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${prefix}${name}")
+        else
+          schemaWriter(w, s"${prefix}${name}").dropSchema(name, d.cascade).foreach(unregisterTable)
+      case r: RenameDatabase =>
+        renameSchema(r)
       case c: CreateSchema if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty =>
         val name = schemaKey(c.schema.fullName)
         if attached.contains(name.toLowerCase) then
@@ -2869,9 +2905,93 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           .newException(
             s"${other
                 .nodeName} is not supported by the wvlet engine yet (supported: create / drop " +
-              "table, alter table, truncate, and create / drop schema)"
+              "table, alter table, truncate, create / drop schema, and rename schema of an " +
+              "L-Store database)"
           )
   }
+
+  /**
+    * The L-Store database whose schema a schema statement names, the schema, and the prefix of the
+    * schema's table keys: `<alias>.<schema>` (or `<schema>` after `use <alias>`) names a schema of
+    * an imported database, and `<schema>` one of the connector's `lstore` database
+    */
+  private def logSchema(name: String): Option[(LogWarehouse, String, String)] =
+    schemaKey(name).split("\\.").toList match
+      case a :: s :: Nil if attached.contains(a.toLowerCase) =>
+        Some((attached(a.toLowerCase), s, s"${a.toLowerCase}."))
+      case s :: Nil =>
+        currentDb.flatMap(db => attached.get(db).map(w => (w, s, s"${db}."))) match
+          case Some(found) =>
+            Some(found)
+          case None if schemaDatabaseRoot.isEmpty =>
+            warehouse.collect { case l: LogWarehouse =>
+              (l, s, "")
+            }
+          case None =>
+            None
+      case _ =>
+        None
+
+  // A schema named as an imported database would make `<name>.<table>` ambiguous
+  private def checkNotAlias(name: String): Unit =
+    if attached.contains(name.toLowerCase) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Schema ${name} would hide database ${name}: name tables of the database " +
+            s"${name}.<table>, or pick another schema name"
+        )
+
+  private def schemaWriter(w: LogWarehouse, schema: String): LogWarehouse =
+    if inTransaction then
+      staging(w, s"schema ${schema}")
+    else
+      w
+
+  private def unregisterTable(key: String): Unit =
+    engine.catalog.drop(key)
+    writer.forgetSpec(key)
+
+  /**
+    * `rename schema s to t` of an L-Store database: the schema's tables move with it. `prod.s`
+    * names a schema of imported database `prod`, and the new name may repeat the database
+    * (`prod.t`)
+    */
+  private def renameSchema(r: RenameDatabase)(using Context): Unit =
+    val (w, name, prefix) = logSchema(r.database.fullName).getOrElse(
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"rename schema ${r.database.fullName} needs a schema of an L-Store database: set the " +
+            "connector's lstore property, or import one with import database '<path>' as <alias>",
+          r.sourceLocation
+        )
+    )
+    val to =
+      r.renameTo.nameParts match
+        case t :: Nil =>
+          t
+        case a :: t :: Nil if s"${a
+                .toLowerCase}." == prefix || prefix.isEmpty && a.equalsIgnoreCase(catalogName) =>
+          t
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"rename schema can't move schema ${prefix}${name} to another database: " +
+                s"rename it to a schema name, as in rename schema ${prefix}${name} to <name>",
+              r.sourceLocation
+            )
+    checkNotAlias(to)
+    val (before, after) = schemaWriter(w, s"${prefix}${name}").renameSchema(name, to)
+    catalog.createSchema(
+      Catalog.TableSchema(Some(catalogName), s"${prefix}${to}"),
+      Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+    )
+    before.foreach(unregisterTable)
+    after.foreach(k => register(w.table(k)))
+
+  end renameSchema
 
   // Deletes the L-Store database of a schema under the `lstoreSchemas` folder, as dropping an
   // Iceberg warehouse's schema deletes its folder

@@ -30,7 +30,7 @@ With `if not exists`, the same script works on every run: it creates the databas
 The alias defaults to the last part of the path, so `'data/mydb'` is `mydb` and `'archive.duckdb'` is `archive`. Add `as <alias>` to choose another name, or when that part isn't a plain name such as `2024-sales` or `sales.v2`.
 
 - Each write commits at one database version. A write that conflicts with another writer's change, such as a `delete` after another session appended to the same table, fails instead of losing rows.
-- The database has no schemas: every table is in `main`, so `mydb.orders` and `mydb.main.orders` name the same table, and after `use mydb` so do `orders` and `main.orders`.
+- Tables are in schema `main` unless you [create other schemas](#schemas), so `mydb.orders` and `mydb.main.orders` name the same table, and after `use mydb` so do `orders` and `main.orders`.
 - `drop table` removes a table from the database but keeps its files, so earlier versions stay readable.
 
 ### Make it the default
@@ -53,6 +53,31 @@ Sessions of this profile then open the database at the start, creating it if the
 
 :::note
 L-Store databases work in every `wvlet` CLI (JVM, npm, and native), on local folders, and the CLIs open each other's databases. The browser playground doesn't open them.
+:::
+
+## Group tables in schemas {#schemas}
+
+A database can group its tables in schemas, such as `sales` and `crm`, and still commit them together: a `transaction` block or a build that writes to several schemas commits one version, and time travel and branches cover every schema.
+
+```wvlet
+create schema mydb.sales
+from 'raw/orders.parquet'
+save to mydb.sales.orders          -- a table of schema sales
+
+show schemas in mydb               -- main, sales, and system
+rename schema mydb.sales to crm    -- its tables move with it: mydb.crm.orders
+drop schema mydb.crm               -- fails while it has tables
+drop schema mydb.crm with cascade: true   -- drops the schema and its tables in one commit
+```
+
+- `main` always exists: it can't be created, dropped, or renamed, and `mydb.t` means `mydb.main.t`. Schema names are unique ignoring case, and `system`, `information_schema`, and names starting with `$` are reserved.
+- A table name is unique within its schema, so `mydb.main.orders` and `mydb.sales.orders` are two tables. `rename table mydb.main.orders to mydb.sales.orders` moves a table to another schema, and `restore table` restores into the schema its target names.
+- After `use mydb`, `sales.orders` names `mydb.sales.orders`, and `create schema sales` creates it in `mydb`. With the connector's `lstore` property, `create schema sales` creates it in the connector's database, whose tables are `sales.<table>`.
+- `drop schema … with cascade: true`, `create schema`, and `rename schema` inside a `transaction` block or a build commit with the block's other writes.
+- `from system.schemas` lists the schemas by `schema_id` (null for `main`), and `system.tables` and `system.dropped_tables` show each table's `schema`.
+
+:::warning
+The first `create schema` adds the format feature `schemas` to the database for good, even after the schema is dropped. Older wvlet releases then refuse the database with `UNSUPPORTED_LOG_FORMAT` (see [Upgrading wvlet](#upgrade)). Upgrade every process that opens the database first.
 :::
 
 ## Read earlier versions
@@ -95,12 +120,13 @@ In SQL files, write `FOR VERSION AS OF`:
 select * from orders FOR VERSION AS OF 120
 ```
 
-To find a version, read the database's own catalog. `tables`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, `commits`, and `dropped_tables` take `at version` too; `catalogs`, `branches`, and `roots` always show the current state:
+To find a version, read the database's own catalog. `tables`, `schemas`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, `commits`, and `dropped_tables` take `at version` too; `catalogs`, `branches`, and `roots` always show the current state:
 
 | Table | Lists |
 | --- | --- |
 | `system.commits` | Commits: `version`, `author`, `kind`, and `time_millis` |
-| `system.tables` | Tables, with each one's latest `version` and `row_count` |
+| `system.tables` | Tables, with each one's `schema`, latest `version`, and `row_count` |
+| `system.schemas` | [Schemas](#schemas), by `schema_id` (null for `main`) and `name` |
 | `system.columns` | Columns of each table |
 | `system.partitions` | Data files of each table, with `rows`, `bytes`, and the CRC32 `checksum` that [`check`](#check) verifies (null for files written before databases kept checksums) |
 | `system.partition_stats` | Min, max, and null count of each column of each data file |
@@ -230,7 +256,7 @@ from orders at version 120         -- prod.main.orders as of version 120
 The rule: `import` gives a name, `use` switches to a name that exists, and versions go only on reads.
 
 - `import database '<path>' [as x]` can be shortened to `import '<path>' [as x]`.
-- Name an imported database's tables `<alias>.<table>` or `<alias>.main.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`. `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's tables.
+- Name an imported database's tables `<alias>.<table>` or `<alias>.main.<table>`, and those of its other [schemas](#schemas) `<alias>.<schema>.<table>`. After `use database prod`, `orders` and `main.orders` name `prod.main.orders`, and `sales.orders` names `prod.sales.orders`. `use database <connector catalog>` (`use database wvlet` by default) returns to the connector's tables.
 - `use` takes an explicit kind: `use database prod`, `use connector c`, `use schema s`, `use branch b`, or `use device gpu`. The short form `use prod` works too. `use database nope` fails with `CATALOG_NOT_FOUND` when no database is imported as `nope`.
 - `import` and `use` take no version. A database has no version of its own: read a table of it at a version with `from prod.main.orders at version 120`.
 - An alias can't be a connector name of the profile, a device (`gpu`, `cpu`), another catalog (`system`, `tpch`, `tpcds`, the connector's own catalog), or a schema of the connector. `import` and `create database` report an error, and you choose another alias with `as`. `create schema` likewise refuses the name of an imported database.
@@ -400,7 +426,7 @@ call check()          -- the current database (after use prod)
 call prod.check()     -- an imported database
 ```
 
-It reads every branch: the log's checksums and that no version is missing, every data file and partition set any version names (it exists, with the size and checksum its entry records), and every root against reading the log without it. Its row's `status` is `ok` or `failed`, and `content` is a report such as `{"ok":true,"log_records":120,"data_files":340,"partition_sets":2,"branches":[{"branch":"main","version":120,"state_hash":"2598719ba5a05acf","roots":[100]}],"issues":[]}`, with one issue (`kind`, `path`, `detail`) per problem. The state hash summarizes what queries see at the latest version, so two copies of a database at the same version have the same hash on every CLI. From the shell, `wvlet catalog check <database path>` prints the same report and fails when it finds an issue. A check only reads. It reads every data file once, a chunk at a time, so it takes about as long as reading the database, with little memory.
+It reads every branch: the log's checksums and that no version is missing, every data file and partition set any version names (it exists, with the size and checksum its entry records), every root against reading the log without it, and that each table is in a schema that exists, with a name no other table of that schema has. Its row's `status` is `ok` or `failed`, and `content` is a report such as `{"ok":true,"log_records":120,"data_files":340,"partition_sets":2,"branches":[{"branch":"main","version":120,"state_hash":"2598719ba5a05acf","roots":[100]}],"issues":[]}`, with one issue (`kind`, `path`, `detail`) per problem. The state hash summarizes what queries see at the latest version, so two copies of a database at the same version have the same hash on every CLI. From the shell, `wvlet catalog check <database path>` prints the same report and fails when it finds an issue. A check only reads. It reads every data file once, a chunk at a time, so it takes about as long as reading the database, with little memory.
 
 ## Upgrading wvlet {#upgrade}
 
@@ -417,6 +443,7 @@ This build can't open the database: it uses reader features this build doesn't k
 | `column_ids` | the first [column change](#columns) that keeps the table's files |
 | `rewrite_files` | the first [merge of small files](#rewrite-files), by `call rewrite_files()` or automatically |
 | `log_truncation` | the first [expiry](#retention-and-expiry) that shortens the log |
+| `schemas` | the first [`create schema`](#schemas) |
 
 Before one of these writes, upgrade every process that opens the database, including scheduled jobs and other machines that share the folder, and restart long-running ones: a process already holding the database open can't tell that the log was shortened. Databases whose features were added before the error named a release report the features only. Upgrade to the release that the other processes run. Reading never adds a feature, so opening a database with a newer release leaves it readable by older ones until a write needs a feature.
 
@@ -455,6 +482,7 @@ Each refresh writes a new metadata file and deletes the one it replaces, so re-r
 - On a branch (`use branch exp`), the export goes under the branch's folder, `branches/exp/<branch id>/iceberg/orders/`, apart from main's: writes on the branch refresh it, and dropping the branch drops it. Its `path` is in the result.
 - Databases on S3, GCS, or Azure export there too, and the metadata names the data files by their `s3://` (`gs://`, `az://`) URIs. Refreshing an export after a write reads only objects it can name, with no listing.
 - From the shell, `wvlet catalog export-iceberg <database path> <table> [--at <version>]` does the same.
+- Only tables of schema `main` can be exported for now.
 
 ## Limits
 

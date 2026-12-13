@@ -82,11 +82,13 @@ class MappedLogPart(
   * at one catalog version; data files go under `data/<table_id>/<tx_id>-<n>.parquet`, or under
   * `data/<tx_id>.<op>/` for a table the same transaction creates, whose id isn't known yet.
   *
-  * Tables read the catalog at the version pinned by [[refresh]] before each statement. The catalog
-  * has no schemas, so every table is in the default schema.
+  * Tables read the catalog at the version pinned by [[refresh]] before each statement. The
+  * catalog's implicit schema `main` shows as `defaultSchema`; a table of schema `s` is keyed
+  * `s.<table>`.
   *
-  * A database imported under `alias` keys its tables `<alias>.<defaultSchema>.<table>`. A database
-  * that holds one schema of a connector (`schemaKeys`) keys them `<defaultSchema>.<table>`.
+  * A database imported under `alias` keys its tables `<alias>.<schema>.<table>`. A database that
+  * holds one schema of a connector (`schemaKeys`) keys them `<defaultSchema>.<table>` and shows
+  * only its `main` tables, as does one opened without `nestedSchemas`.
   *
   * Between [[beginTransaction]] and [[endTransaction]] (a `transaction { … }` block or a build),
   * writes stage into one changeset instead of committing, and reads see the pinned version plus the
@@ -110,6 +112,7 @@ class LogWarehouse(
     val defaultSchema: String = "main",
     val alias: Option[String] = None,
     val schemaKeys: Boolean = false,
+    nestedSchemas: Boolean = true,
     val maxInlineFileBytes: Int = LogWarehouse.DefaultMaxInlineFileBytes,
     val compactionBytes: Long = LogWarehouse.DefaultCompactionBytes,
     val expiryBytes: Long = LogWarehouse.DefaultExpiryBytes,
@@ -126,17 +129,25 @@ class LogWarehouse(
   /** The catalog version that reads of this statement see */
   def pinnedSeq: Long = synchronized(pinned)
 
-  /** The engine table key of catalog table `name` */
-  def keyOf(name: String): String =
+  private val withSchemas = nestedSchemas && !schemaKeys
+
+  /** The engine table key of catalog table `name` of schema `schema` (None: `main`) */
+  def keyOf(name: String, schema: Option[String] = None): String =
+    val s = schema.getOrElse(defaultSchema)
     alias match
       case Some(a) =>
-        s"${a}.${defaultSchema}.${name}"
-      case None if schemaKeys =>
-        s"${defaultSchema}.${name}"
+        s"${a}.${s}.${name}"
+      case None if schemaKeys || schema.nonEmpty =>
+        s"${s}.${name}"
       case None =>
         name
 
-  // The changeset of the open transaction block, and the names of the tables it changed
+  private def keyOf(view: CatalogReader, row: TableRow): String = keyOf(
+    row.name,
+    row.schema.flatMap(view.schemaName)
+  )
+
+  // The changeset of the open transaction block, and the keys (lower case) of the tables it changed
   private var staged: Option[StagedChanges] = None
   private var touched                       = Set.empty[String]
 
@@ -150,41 +161,82 @@ class LogWarehouse(
 
   private def location(id: LogId): String = absolute(s"data/${id}")
 
-  /** The catalog's table name of a table key */
-  private def nameOf(key: String): String =
-    (alias, key.split("\\.").toList) match
-      case (None, t :: Nil) =>
-        t
-      case (None, s :: t :: Nil) if s.equalsIgnoreCase(defaultSchema) =>
-        t
-      case (Some(a), c :: s :: t :: Nil)
-          if c.equalsIgnoreCase(a) && s.equalsIgnoreCase(defaultSchema) =>
-        t
-      case _ =>
+  /**
+    * The schema (None: the default schema) and the catalog's table name of a table key
+    */
+  private def partsOf(key: String): (Option[String], String) =
+    val (schema, name) =
+      (alias, key.split("\\.").toList) match
+        case (None, t :: Nil) =>
+          (None, t)
+        case (None, s :: t :: Nil) =>
+          (Some(s), t)
+        case (Some(a), c :: s :: t :: Nil) if c.equalsIgnoreCase(a) =>
+          (Some(s), t)
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Table ${key} is outside the L-Store database at ${root}")
+    schema.filterNot(_.equalsIgnoreCase(defaultSchema)) match
+      case Some(s) if !withSchemas =>
         throw StatusCode
           .NOT_IMPLEMENTED
-          .newException(s"Table ${key} is outside this L-Store database, which has no schemas")
+          .newException(s"Table ${key} is in schema ${s}, which this L-Store database can't hold")
+      case other =>
+        (other, name)
+
+  /** The catalog's table name of a table key */
+  private def nameOf(key: String): String = partsOf(key)._2
+
+  /** The table key of `key`'s table as [[keyOf]] spells it, for comparing keys */
+  private def canonical(key: String): String =
+    val (s, n) = partsOf(key)
+    keyOf(n, s).toLowerCase
+
+  private def schemaIn(view: CatalogReader, name: Option[String]): Option[Option[LogId]] =
+    name match
+      case None =>
+        Some(None)
+      case Some(n) =>
+        val folded = CatalogSemantics.foldCase(n)
+        view
+          .schemaRows
+          .collectFirst {
+            case (id, s) if CatalogSemantics.foldCase(s) == folded =>
+              Some(id)
+          }
+
+  private def requireSchema(view: CatalogReader, key: String): Option[LogId] =
+    val s = partsOf(key)._1
+    schemaIn(view, s).getOrElse(
+      throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${s.getOrElse("")}")
+    )
 
   private def lookup(view: CatalogReader, key: String): Option[(LogId, TableRow)] =
-    val name = nameOf(key)
-    view
-      .tableNamed(name)
-      .orElse {
-        // Names match case-insensitively; staged changes list the tables of their base
-        val listed =
-          view match
-            case v: CatalogView =>
-              v
-            case _ =>
-              catalog.at(synchronized(staged).fold(pinned)(_.base))
-        mainTables(listed)
-          .find(_._2.name.equalsIgnoreCase(name))
-          .flatMap((_, row) => view.tableNamed(row.name))
-      }
+    val (s, name) = partsOf(key)
+    schemaIn(view, s).flatMap { schema =>
+      view
+        .tableNamed(name, schema)
+        .orElse {
+          rowsOf(view).collectFirst {
+            case (id, row) if row.schema == schema && row.name.equalsIgnoreCase(name) =>
+              (id, row)
+          }
+        }
+    }
 
-  private def mainTables(view: CatalogView): Iterator[(LogId, TableRow)] = view
+  private def rowsOf(view: CatalogReader): Seq[(LogId, TableRow)] =
+    view match
+      case v: CatalogView =>
+        v.tables.toSeq
+      case o: Overlay =>
+        o.visibleTables
+      case _ =>
+        Nil
+
+  private def visibleTables(view: CatalogView): Iterator[(LogId, TableRow)] = view
     .tables
-    .filter(_._2.schema.isEmpty)
+    .filter(withSchemas || _._2.schema.isEmpty)
 
   /** Table `id` as of `view`, under engine table key `key`, whatever its schema */
   private[lstore] def tableOf(view: CatalogView, id: LogId, key: String): Option[WarehouseTable] =
@@ -200,7 +252,7 @@ class LogWarehouse(
       key: Option[String] = None,
       only: Option[Seq[(FileId, PartitionRow)]] = None
   ): WarehouseTable =
-    val name   = key.getOrElse(keyOf(row.name))
+    val name   = key.getOrElse(keyOf(view, row))
     val schema = Schema(
       view.schema(id).map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType))).toIndexedSeq
     )
@@ -257,23 +309,101 @@ class LogWarehouse(
         .toMap
     rows.flatMap((_, p) => older.get(p.schemaVersion).map(absolute(p.file.path) -> _)).toMap
 
-  override def schemas: Seq[String] = Seq(defaultSchema)
+  // ---- Schemas ----
 
-  override def hasSchema(name: String): Boolean = name.equalsIgnoreCase(defaultSchema)
+  /** The default schema, then the catalog's schemas by name, as the next statement reads them */
+  override def schemas: Seq[String] =
+    val created =
+      if withSchemas then
+        current.schemaRows.map(_._2).sortBy(CatalogSemantics.foldCase)
+      else
+        Nil
+    defaultSchema +: created
 
+  override def hasSchema(name: String): Boolean =
+    name.equalsIgnoreCase(defaultSchema) || withSchemas && schemaIn(current, Some(name)).isDefined
+
+  /**
+    * Creates schema `name` unless it exists, staged inside a transaction block. The first schema
+    * adds reader feature `schemas` to the database, which older builds then refuse
+    */
   override def createSchema(name: String): Unit =
     if !hasSchema(name) then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(s"Cannot create schema ${name}: an L-Store database has no schemas")
+      if !withSchemas then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"Cannot create schema ${name} in the L-Store database at ${root}")
+      checkSchemaName(name)
+      commit(s"schema ${name}") { (tx, _) =>
+        tx.stage(Seq(CreateSchema(name)))
+      }
 
-  override def dropSchema(name: String): Unit =
-    if hasSchema(name) && tables.nonEmpty then
-      throw StatusCode.INVALID_ARGUMENT.newException(s"Schema ${name} still has tables in ${root}")
+  // A dot would split the schema's table keys
+  private def checkSchemaName(name: String): Unit =
+    if CatalogSemantics.reservedSchemaName(name) || name.equalsIgnoreCase(defaultSchema) ||
+      name.contains('.')
+    then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Schema name ${name} is reserved in an L-Store database: pick another name")
+
+  override def dropSchema(name: String): Unit = dropSchema(name, cascade = false)
+
+  /**
+    * Drops schema `name`, and with `cascade` its tables, in one commit (staged inside a transaction
+    * block). Without `cascade`, a schema with tables is an error. Returns the keys of the dropped
+    * tables
+    */
+  def dropSchema(name: String, cascade: Boolean): Seq[String] =
+    val (id, keys) = schemaTables(current, name)
+    if keys.nonEmpty && !cascade then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Schema ${name} still has tables (${keys.mkString(", ")}); drop it with cascade: true"
+        )
+    commit(s"schema ${name}") { (tx, view) =>
+      val (_, now) = schemaTables(view, name)
+      now.foreach(k => tx.stage(Seq(DropTable(tx.ref(require(view, k)._1)))))
+      tx.stage(Seq(DropSchema(tx.ref(id))))
+    }
+    keys.foreach(touch)
+    keys
+
+  /**
+    * Renames schema `from` to `to`, staged inside a transaction block; its tables move with it.
+    * Returns the keys of its tables before and after
+    */
+  def renameSchema(from: String, to: String): (Seq[String], Seq[String]) =
+    val (id, before) = schemaTables(current, from)
+    if hasSchema(to) then
+      throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${to} already exists")
+    checkSchemaName(to)
+    commit(s"schema ${from}") { (tx, _) =>
+      tx.stage(Seq(RenameSchema(tx.ref(id), to)))
+    }
+    val after = before.map(k => keyOf(nameOf(k), Some(to)))
+    (before ++ after).foreach(touch)
+    (before, after)
+
+  private def schemaTables(view: CatalogReader, name: String): (LogId, Seq[String]) =
+    if name.equalsIgnoreCase(defaultSchema) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"The default schema ${name} can't be dropped or renamed")
+    val id = schemaIn(view, Some(name))
+      .flatten
+      .filter(_ => withSchemas)
+      .getOrElse(throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${name}"))
+    val keys = rowsOf(view).collect {
+      case (_, row) if row.schema.contains(id) =>
+        keyOf(row.name, Some(name))
+    }
+    (id, keys.sorted)
 
   override def tables: Seq[WarehouseTable] =
     val view = catalog.at(synchronized(pinned))
-    mainTables(view).map((id, row) => tableAt(view, id, row)).toSeq
+    visibleTables(view).map((id, row) => tableAt(view, id, row)).toSeq
 
   override def exists(key: String): Boolean = lookup(current, key).isDefined
 
@@ -434,8 +564,9 @@ class LogWarehouse(
       throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${at}: ${source}")
     )
     CatalogExpiry.checkRetained(catalog, Some(parent), at, nameOf(source))
-    committed(key) { (tx, _) =>
-      tx.stage(Seq(CloneTable(name, tx.ref(parent), at)))
+    committed(key) { (tx, view) =>
+      val in = requireSchema(view, key).map(tx.ref)
+      tx.stage(Seq(CloneTable(name, tx.ref(parent), at, in)))
     }
 
   /**
@@ -470,9 +601,13 @@ class LogWarehouse(
           val drop = CatalogExpiry.dropped(c, head).find(_.id == id).map(_.seq - 1)
           (id, s, drop.getOrElse(head))
         case None =>
+          val schema = partsOf(key)._1.map(CatalogSemantics.foldCase)
+          def wasIn(d: CatalogExpiry.Dropped): Boolean =
+            d.row.schema.map(id => c.at(d.seq - 1).schemaName(id).map(CatalogSemantics.foldCase)) ==
+              schema.map(Some(_))
           val d = CatalogExpiry
             .dropped(c, head)
-            .filter(_.row.name.equalsIgnoreCase(name))
+            .filter(d => d.row.name.equalsIgnoreCase(name) && wasIn(d))
             .lastOption
             .getOrElse(
               throw StatusCode.TABLE_NOT_FOUND.newException(s"No dropped table named ${key}")
@@ -498,9 +633,15 @@ class LogWarehouse(
               s"restore table ${name} as <name>"
           )
     }
-    val freed = c.latest.table(id).map(_.name).filterNot(_ == nameOf(target)).map(keyOf)
+    val latest = c.latest
+    val freed  = latest
+      .table(id)
+      .map(keyOf(latest, _))
+      .filterNot(_.equalsIgnoreCase(canonical(target)))
     val table =
       committed(target) { (tx, view) =>
+        // The schema named by the target wins over the table's schema at `at`
+        val in   = requireSchema(view, target).map(tx.ref)
         val t    = tx.ref(id)
         val want = c.at(at).files(id)
         val now  =
@@ -508,7 +649,7 @@ class LogWarehouse(
             view.files(id)
           else
             c.at(last).files(id)
-        tx.stage(Seq(RestoreTable(t, nameOf(target), at)))
+        tx.stage(Seq(RestoreTable(t, nameOf(target), at, in)))
         if want.map(_._1) != now.map(_._1) then
           tx.stage(Seq(RetireAll(t)))
           want
@@ -531,7 +672,14 @@ class LogWarehouse(
       else
         CatalogExpiry.checkRetained(c, None, seq, s"${alias.getOrElse(root)}.system.${name}")
         c.at(seq)
-    LogSystemTables.table(name, view, as, c.root, LogSystemTables.droppedRows(c, view.seq))
+    LogSystemTables.table(
+      name,
+      view,
+      as,
+      c.root,
+      LogSystemTables.droppedRows(c, view.seq, defaultSchema),
+      defaultSchema
+    )
 
   /** `show versions in <key>`: the versions that changed the table, as of this statement */
   def versionsTable(key: String, as: String): MemTable =
@@ -553,7 +701,14 @@ class LogWarehouse(
   def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
     val c    = catalog.onBranch(branch)
     val view = c.latest
-    LogSystemTables.table(name, view, as, c.root, LogSystemTables.droppedRows(c, view.seq))
+    LogSystemTables.table(
+      name,
+      view,
+      as,
+      c.root,
+      LogSystemTables.droppedRows(c, view.seq, defaultSchema),
+      defaultSchema
+    )
 
   // ---- Writes: each is one transaction ----
 
@@ -717,15 +872,17 @@ class LogWarehouse(
               "read the tables to see whether it did"
           )
 
-  // Marks table `name` for re-registering when the transaction block ends
-  private def touch(name: String): Unit = synchronized {
-    if staged.isDefined then
-      touched += name.toLowerCase
-  }
+  // Marks table `key` for re-registering when the transaction block ends
+  private def touch(key: String): Unit =
+    val k = canonical(key)
+    synchronized {
+      if staged.isDefined then
+        touched += k
+    }
 
   private def committed(key: String)(body: (StagedChanges, CatalogReader) => Unit): WarehouseTable =
     val view = commit(key)(body)
-    touch(nameOf(key))
+    touch(key)
     val (id, row) = require(view, key)
     tableAt(view, id, row)
 
@@ -851,13 +1008,10 @@ class LogWarehouse(
     * order
     */
   def rewriteAllFiles(options: RewriteOptions = RewriteOptions()): FileRewriteResult =
-    FileRewriteResult(
-      mainTables(catalog.latest)
-        .map(_._2.name)
-        .toSeq
-        .sorted
-        .map(n => rewriteFiles(keyOf(n), options))
-    )
+    FileRewriteResult({
+      val view = catalog.latest
+      visibleTables(view).map((_, row) => keyOf(view, row)).toSeq.sorted
+    }.map(rewriteFiles(_, options)))
 
   /**
     * Rewrites table `key` when it has more than [[RewriteOptions.DefaultTriggerFiles]] small inline
@@ -957,12 +1111,16 @@ class LogWarehouse(
     val c      = catalog
     val view   = c.at(version.getOrElse(c.head))
     val (_, r) = require(view, key)
+    if r.schema.nonEmpty then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"export_iceberg supports only tables of schema ${defaultSchema}: ${key}")
     IcebergExport.write(c, root, r.name, version.map(_ => view.seq))
 
   /** Removes the Iceberg export of table `key` on this branch; false when it has none */
   def dropIcebergExport(key: String): Boolean =
     val c = catalog
-    IcebergExport.drop(c.database, IcebergExport.scopeOf(c), nameOf(key))
+    partsOf(key)._1.isEmpty && IcebergExport.drop(c.database, IcebergExport.scopeOf(c), nameOf(key))
 
   /**
     * Re-exports table `key` at the latest version into each of its Iceberg exports on this branch
@@ -977,6 +1135,7 @@ class LogWarehouse(
       val view = c.latest
       lookup(view, key)
         .toSeq
+        .filter(_._2.schema.isEmpty)
         .flatMap { (id, r) =>
           IcebergExport
             .ofTable(c.database, IcebergExport.scopeOf(c), id.toString)
@@ -1033,7 +1192,7 @@ class LogWarehouse(
             )
           )
         }
-        touch(nameOf(k))
+        touch(k)
         p
 
   end setRetention
@@ -1085,7 +1244,7 @@ class LogWarehouse(
     }
 
   /** Keys of the tables the open transaction block wrote, dropped, or renamed, sorted */
-  def stagedTables: Seq[String] = synchronized(touched.toSeq.sorted.map(keyOf))
+  def stagedTables: Seq[String] = synchronized(touched.toSeq.sorted)
 
   /**
     * Starts staging every write in one changeset on the latest version, until [[endTransaction]]
@@ -1156,7 +1315,8 @@ class LogWarehouse(
         case Some(_) if mustBeNew =>
           throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
         case None =>
-          val t = LogId.created(tx.stage(Seq(CreateTable(nameOf(key), columnDefs(schema)))))
+          val in = requireSchema(view, key).map(tx.ref)
+          val t  = LogId.created(tx.stage(Seq(CreateTable(nameOf(key), columnDefs(schema), in))))
           if properties.nonEmpty then
             tx.stage(Seq(SetProperties(t, properties)))
           val files = writeFiles(tx, t, schema, batches)
@@ -1338,10 +1498,11 @@ class LogWarehouse(
     val name = nameOf(to)
     val view =
       commit(key) { (tx, view) =>
-        tx.stage(Seq(RenameTable(tx.ref(require(view, key)._1), name)))
+        val in = requireSchema(view, to).map(tx.ref)
+        tx.stage(Seq(RenameTable(tx.ref(require(view, key)._1), name, in)))
       }
-    touch(nameOf(key))
-    touch(name)
+    touch(key)
+    touch(to)
     val (id, row) = require(view, to)
     tableAt(view, id, row)
 
@@ -1350,7 +1511,7 @@ class LogWarehouse(
     commit(key) { (tx, view) =>
       tx.stage(Seq(DropTable(tx.ref(require(view, key)._1))))
     }
-    touch(nameOf(key))
+    touch(key)
 
   /**
     * Pins the latest version: the tables changed since the last pinned one or by the last
@@ -1361,20 +1522,22 @@ class LogWarehouse(
     if staged.isDefined || (head <= pinned && touched.isEmpty) then
       (Nil, Nil)
     else
-      val before  = catalog.at(pinned)
-      val now     = catalog.at(head)
-      val changed =
-        mainTables(now)
-          .filter((id, row) =>
-            touched.contains(row.name.toLowerCase) ||
-              now.change(id).exists(_.lastChangeSeq > pinned)
-          )
-          .map((id, row) => tableAt(now, id, row))
-          .toSeq
-      val names   = mainTables(now).map(_._2.name.toLowerCase).toSet
-      val dropped = (mainTables(before).map(_._2.name.toLowerCase).toSet ++ touched)
+      val before = catalog.at(pinned)
+      val now    = catalog.at(head)
+      // A schema rename changes the keys of its tables, but not the tables
+      val keysBefore = visibleTables(before).map((id, row) => id -> keyOf(before, row)).toMap
+      val keysNow    = visibleTables(now).map((id, row) => id -> (row, keyOf(now, row))).toSeq
+      val changed    = keysNow
+        .filter { case (id, (_, key)) =>
+          touched.contains(key.toLowerCase) || now.change(id).exists(_.lastChangeSeq > pinned) ||
+          !keysBefore.get(id).contains(key)
+        }
+        .map { case (id, (row, _)) =>
+          tableAt(now, id, row)
+        }
+      val names   = keysNow.map(_._2._2.toLowerCase).toSet
+      val dropped = (keysBefore.values.map(_.toLowerCase).toSet ++ touched)
         .filterNot(names.contains)
-        .map(keyOf)
         .toSeq
       pinned = head
       touched = Set.empty
@@ -1471,12 +1634,14 @@ object LogWarehouse:
       defaultSchema: String = "main",
       s3: S3Settings = S3Settings.default,
       expiryBytes: Long = DefaultExpiryBytes,
-      expiryFiles: Long = DefaultExpiryFiles
+      expiryFiles: Long = DefaultExpiryFiles,
+      nestedSchemas: Boolean = true
   ): LogWarehouse =
     new LogWarehouse(
       root,
       openOrCreate(root, s3 = s3),
       defaultSchema,
+      nestedSchemas = nestedSchemas,
       expiryBytes = expiryBytes,
       expiryFiles = expiryFiles
     )

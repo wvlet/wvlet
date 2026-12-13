@@ -158,6 +158,15 @@ private class Overlay(base: CatalogView) extends CatalogStore:
         id -> n
       }
 
+  /** Every visible table: the base's, as staged, and those the staged operations created */
+  def visibleTables: Seq[(LogId, TableRow)] =
+    base.tables.filterNot((t, _) => tables.contains(t)).toSeq ++
+      tables
+        .toSeq
+        .collect { case (t, Some(row)) =>
+          t -> row
+        }
+
   override def hasTables(id: LogId): Boolean =
     tables.exists((_, row) => row.exists(_.schema.contains(id))) ||
       base.tables.exists((t, row) => row.schema.contains(id) && !tables.contains(t))

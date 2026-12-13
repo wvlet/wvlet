@@ -373,7 +373,7 @@ from orders at version 120                 -- read a table as of a version
 create snapshot month_close                -- name the current version
 from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
-from system.commits                        -- also system.tables, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
+from system.commits                        -- also system.tables, schemas, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
 call compact_catalog()                     -- compact the catalog now (call prod.compact_catalog() for an imported one; compact() is a deprecated alias)
 call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 32 MB) into sorted ones; no table: every table
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one); call drop_iceberg_export('orders') removes it
@@ -393,6 +393,12 @@ from prod.main.orders
 save to dev.orders_copy                    -- dev.orders_copy = dev.main.orders_copy
 show tables in prod                        -- also show databases, show schemas
 use database prod                          -- prod is now current: `orders` = prod.main.orders
+
+create schema prod.sales                   -- group tables; older wvlet builds then refuse prod
+from prod.main.orders
+save to prod.sales.orders                  -- same name, another schema
+rename schema prod.sales to crm            -- its tables move: prod.crm.orders
+drop schema prod.crm with cascade: true    -- drops its tables too, in one commit
 
 create branch exp                          -- fork the database, no copy (at version N too)
 use branch exp                             -- writes now stay off main
