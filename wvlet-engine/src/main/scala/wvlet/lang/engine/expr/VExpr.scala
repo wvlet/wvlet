@@ -326,6 +326,14 @@ case class InList(
 
   def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue, negate), Seq(child))
 
+  // Set.contains compares with Scala's `==`, which finds a NaN unequal to itself
+  private val nanValue: Boolean = values.exists {
+    case d: Double =>
+      d != d
+    case _ =>
+      false
+  }
+
   // The substring the values are compared against by region, when `substringRegions` applies
   private lazy val region: SubstringInList =
     if substringRegions then
@@ -356,7 +364,15 @@ case class InList(
             nulls = new Array[Boolean](b.size)
           nulls(i) = true
       else
-        val found = values.contains(x)
+        val found =
+          values.contains(x) ||
+            nanValue && (
+              x match
+                case d: Double =>
+                  d != d
+                case _ =>
+                  false
+            )
         if !found && hasNullValue then
           if nulls == null then
             nulls = new Array[Boolean](b.size)
@@ -365,6 +381,8 @@ case class InList(
           o(i) = found != negate
       i += 1
     BoolVec(o, nulls)
+
+  end eachValue
 
 end InList
 

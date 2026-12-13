@@ -1985,8 +1985,6 @@ min and max ignore or misplace NaN; comparisons of negated NaN	optimizer/rewrite
 min and max ignore or misplace NaN; comparisons of negated NaN	optimizer/rewrite_nan_null.test	56	rows differ	6560c25dd7ea	3
 min and max ignore or misplace NaN; comparisons of negated NaN	optimizer/rewrite_nan_null.test	72	rows differ	4ff2ee25ddb8	3
 min and max ignore or misplace NaN; comparisons of negated NaN	types/float/nan_aggregate.test	48	rows differ	db6c36c65ad8	1
-min and max ignore or misplace NaN; comparisons of negated NaN	types/float/nan_aggregates.test	28	rows differ	fa51934f74e1	2
-min and max ignore or misplace NaN; comparisons of negated NaN	types/float/nan_minmax_order.test	25	rows differ	01175c34ab07	2
 min, max and ORDER BY compare structs and lists as text	alter/alter_type/test_alter_type.test	62	rows differ	cd9e246c0bbd	1
 min, max and ORDER BY compare structs and lists as text	function/list/aggregates/minmax_nested.test	135	rows differ	600f96cb0bbc	1
 min, max and ORDER BY compare structs and lists as text	function/list/aggregates/minmax_nested.test	27	rows differ	2a7f65aa154c	1

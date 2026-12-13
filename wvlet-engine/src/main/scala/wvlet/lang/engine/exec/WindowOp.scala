@@ -832,9 +832,7 @@ class WindowOp(
     * the leftmost best row of the frame. A monotonic deque of row positions finds that row for
     * every frame in O(size): a row enters at the back after dropping the rows it strictly beats,
     * and leaves at the front once it falls out of the frame, so the front is the leftmost best row.
-    * For Float64 min / max, the fold compares with primitive `<` / `>`: a NaN never replaces a
-    * value and is never replaced, so the result is NaN when the frame's first non-NULL value is
-    * NaN, and otherwise the deque's winner over the non-NaN values.
+    * Float64 min / max compare with [[Doubles.compare]], NaN above every number.
     *
     * The winning rows are then fed to one accumulator of the aggregate, one group per row, so each
     * result is the per-frame accumulator's result over its winning row alone: the same value, NULLs
@@ -905,10 +903,8 @@ class WindowOp(
                 l.values
               case _ =>
                 null
-    // Float64 min / max: the frame's first non-NULL value wins when it is NaN
-    val nanFirst               = !isBy && c.ptype == PType.Float64
     val doubles: Array[Double] =
-      if nanFirst then
+      if !isBy && c.ptype == PType.Float64 then
         Kernels.asDoubles(v)
       else
         null
@@ -917,34 +913,16 @@ class WindowOp(
         boxedValues()
       else
         null
-    val nonNull: Array[Boolean] =
-      if nanFirst then
-        new Array[Boolean](size)
-      else
-        null
-    if longs != null then
+    if objs == null then
       eligibleNonNull()
-    else if nanFirst then
-      var k = 0
-      while k < size do
-        nonNull(k) = notNull(k)
-        eligible(k) = nonNull(k) && !java.lang.Double.isNaN(doubles(k))
-        k += 1
 
     // Whether row a strictly beats row b
     def beats(a: Int, b: Int): Boolean =
       val cmp =
         if longs != null then
           java.lang.Long.compare(longs(a), longs(b))
-        else if nanFirst then
-          val x = doubles(a)
-          val y = doubles(b)
-          if x < y then
-            -1
-          else if x > y then
-            1
-          else
-            0
+        else if doubles != null then
+          Doubles.compare(doubles(a), doubles(b))
         else
           ValueOps.compare(objs(a), objs(b))
       if isMax then
@@ -959,7 +937,6 @@ class WindowOp(
     val groups  = new Array[Int](size)
     var m       = 0
     var e       = 0 // rows before e have been offered to the deque
-    var p       = 0 // the first non-NULL row at or after the frame start, for nanFirst
     var k       = 0
     while k < size do
       val ts = math.max(0L, math.min(size, k + lo)).toInt
@@ -976,18 +953,8 @@ class WindowOp(
         e += 1
       while head < tail && dq(head) < ts do
         head += 1
-      var w = -1
-      if nanFirst then
-        if p < ts then
-          p = ts
-        while p < te && !nonNull(p) do
-          p += 1
-        if p < te && java.lang.Double.isNaN(doubles(p)) then
-          w = p
-      if w < 0 && head < tail then
-        w = dq(head)
-      if w >= 0 then
-        winners(m) = rows(w)
+      if head < tail then
+        winners(m) = rows(dq(head))
         groups(m) = k
         m += 1
       k += 1
