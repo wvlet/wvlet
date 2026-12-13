@@ -21,14 +21,6 @@ private[pg] case class PgResult(fields: Seq[PgField], rows: Seq[Array[Any]], tag
 
 /** Runs table statements in an OLTP transaction */
 private[pg] object PgExecutor:
-  /** The columns a statement returns, or None when it returns no rows */
-  def fields(stmt: PgStatement): Option[Seq[PgField]] =
-    stmt match
-      case s: PgStatement.Select =>
-        Some(s.items.map((name, tpe, _) => PgField(name, tpe)))
-      case _ =>
-        None
-
   /** Runs `stmt`; `t` opens the session's transaction on first use */
   def run(stmt: PgStatement, t: => Transaction, params: IndexedSeq[Any]): PgResult =
     val needed = stmt.paramCount

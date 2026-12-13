@@ -78,7 +78,10 @@ private[pg] object PgExpr:
     if a == null || b == null then
       null
     else
-      (number(a), number(b)) match
+      val divisor = number(b)
+      if (op == '/' || op == '%') && (divisor == 0L || divisor == 0.0) then
+        throw PgError(SqlState.DivisionByZero, "division by zero")
+      (number(a), divisor) match
         case (x: Long, y: Long) =>
           try
             op match
@@ -89,12 +92,10 @@ private[pg] object PgExpr:
               case '*' =>
                 Math.multiplyExact(x, y)
               case '/' =>
-                if y == 0 then
-                  throw PgError(SqlState.DivisionByZero, "division by zero")
+                if x == Long.MinValue && y == -1 then
+                  throw ArithmeticException()
                 x / y
               case _ =>
-                if y == 0 then
-                  throw PgError(SqlState.DivisionByZero, "division by zero")
                 x % y
           catch
             case _: ArithmeticException =>
@@ -109,11 +110,10 @@ private[pg] object PgExpr:
             case '*' =>
               p * q
             case '/' =>
-              if q == 0 then
-                throw PgError(SqlState.DivisionByZero, "division by zero")
               p / q
             case _ =>
               p % q
+      end match
 
 end PgExpr
 
@@ -219,6 +219,23 @@ private[pg] object PgSql:
           i += 1
     while i < n do
       sql(i) match
+        case 'e' | 'E'
+            if i + 1 < n && sql(i + 1) == '\'' &&
+              (i == 0 || !(sql(i - 1).isLetterOrDigit || sql(i - 1) == '_')) =>
+          // E'...' strings escape quotes with a backslash too
+          i += 2
+          var done = false
+          while !done && i < n do
+            sql(i) match
+              case '\\' =>
+                i += 2
+              case '\'' if i + 1 < n && sql(i + 1) == '\'' =>
+                i += 2
+              case '\'' =>
+                i += 1
+                done = true
+              case _ =>
+                i += 1
         case '\'' | '"' =>
           skipQuoted(sql(i))
         case '-' if i + 1 < n && sql(i + 1) == '-' =>
@@ -237,6 +254,7 @@ private[pg] object PgSql:
           start = i
         case _ =>
           i += 1
+    end while
     out += sql.substring(start)
     out.result().filter(s => stripComments(s).nonEmpty)
 
@@ -451,7 +469,10 @@ private[pg] object PgSql:
         if names.isEmpty then
           t.columns.indices
         else
-          names.map(column(t, _))
+          val cols = names.map(column(t, _))
+          if cols.distinct.size != cols.size then
+            throw PgError(SqlState.DuplicateColumn, "column specified more than once")
+          cols
       val converted = rows.map { r =>
         val values =
           r match

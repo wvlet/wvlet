@@ -22,10 +22,11 @@ class PgCodecTest extends UniTest:
     val longs = Seq(Long.MinValue, -5L, -1L, 0L, 1L, 42L, Long.MaxValue)
     longs.map(PgCodec.key(PgType.Int8, _)) shouldBe longs.map(PgCodec.key(PgType.Int8, _)).sorted
     longs.foreach(v => PgCodec.decodeKey(PgType.Int8, PgCodec.key(PgType.Int8, v)) shouldBe v)
-    val doubles = Seq(Double.NegativeInfinity, -2.5, -0.0, 0.0, 1e-10, 3.0, Double.PositiveInfinity)
+    val doubles = Seq(Double.NegativeInfinity, -2.5, 0.0, 1e-10, 3.0, Double.PositiveInfinity)
     doubles.map(PgCodec.key(PgType.Float8, _)) shouldBe
       doubles.map(PgCodec.key(PgType.Float8, _)).sorted
     doubles.foreach(v => PgCodec.decodeKey(PgType.Float8, PgCodec.key(PgType.Float8, v)) shouldBe v)
+    PgCodec.key(PgType.Float8, -0.0) shouldBe PgCodec.key(PgType.Float8, 0.0)
     val ints = Seq(Int.MinValue, -1, 0, 7, Int.MaxValue)
     ints.foreach(v => PgCodec.decodeKey(PgType.Int4, PgCodec.key(PgType.Int4, v)) shouldBe v)
   }

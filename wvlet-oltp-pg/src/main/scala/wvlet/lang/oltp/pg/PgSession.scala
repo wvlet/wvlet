@@ -56,7 +56,7 @@ private[pg] class PgSession(
       case _: Exception =>
         ()
     finally
-      close()
+      finish()
 
   def run(): Unit =
     try
@@ -68,7 +68,7 @@ private[pg] class PgSession(
       case e: Exception if !closed =>
         debug(s"Session ${processId} ended: ${e}")
     finally
-      close()
+      finish()
 
   private def sendQuietly(e: PgError): Unit =
     try
@@ -167,7 +167,10 @@ private[pg] class PgSession(
                 "simple query protocol (preferQueryMode=simple in JDBC)"
             )
           )
-          skipUntilSync()
+          // A client may wait for a reply before it sends Sync
+          out.flush()
+          if tag != 'S' then
+            skipUntilSync()
           out.readyForQuery(status)
           out.flush()
         case other =>
@@ -302,19 +305,25 @@ private[pg] class PgSession(
 
   end execute
 
+  /**
+    * Closes the connection from any thread; the session thread then ends and rolls back its
+    * transaction, which only that thread may touch
+    */
   override def close(): Unit =
-    if !closed then
-      closed = true
-      try
-        rollback()
-      catch
-        case _: Exception =>
-          ()
-      try
-        socket.close()
-      catch
-        case _: Exception =>
-          ()
+    closed = true
+    try
+      socket.close()
+    catch
+      case _: Exception =>
+        ()
+
+  private def finish(): Unit =
+    try
+      rollback()
+    catch
+      case _: Exception =>
+        ()
+    close()
 
 end PgSession
 

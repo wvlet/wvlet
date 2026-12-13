@@ -143,7 +143,11 @@ private[pg] class PgReader(in: PgSocket, maxMessageBytes: Int):
     if !readFully(header, 4) then
       None
     else
-      Some(PgFrontend.decodeStartup(body(PgBuffer(header).int32())))
+      val length = PgBuffer(header).int32()
+      // As PostgreSQL does, so unauthenticated clients can't make the server allocate much
+      if length > 10000 then
+        throw PgError(SqlState.ProtocolViolation, s"Invalid startup packet length: ${length}")
+      Some(PgFrontend.decodeStartup(body(length)))
 
   /** The next typed message; Terminate at the end of the stream */
   def read(): PgFrontend =

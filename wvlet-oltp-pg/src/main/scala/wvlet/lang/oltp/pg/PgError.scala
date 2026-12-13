@@ -29,6 +29,7 @@ enum SqlState(val code: String):
   case SerializationFailure      extends SqlState("40001")
   case SyntaxError               extends SqlState("42601")
   case UndefinedColumn           extends SqlState("42703")
+  case DuplicateColumn           extends SqlState("42701")
   case UndefinedTable            extends SqlState("42P01")
   case UndefinedParameter        extends SqlState("42P02")
   case DatatypeMismatch          extends SqlState("42804")

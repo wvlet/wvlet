@@ -119,7 +119,8 @@ private[pg] object PgCodec:
       case PgType.Int4 =>
         Bytes.ofLong(v.asInstanceOf[Int].toLong ^ Long.MinValue)
       case PgType.Float8 =>
-        val bits = java.lang.Double.doubleToLongBits(v.asInstanceOf[Double])
+        // -0.0 equals 0.0 in SQL, so both encode as 0.0
+        val bits = java.lang.Double.doubleToLongBits(v.asInstanceOf[Double] + 0.0)
         Bytes.ofLong(
           if bits < 0 then
             ~bits

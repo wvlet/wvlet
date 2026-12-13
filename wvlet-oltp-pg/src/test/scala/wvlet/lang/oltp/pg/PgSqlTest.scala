@@ -30,6 +30,7 @@ class PgSqlTest extends UniTest:
       Seq("select 1", " select ';' -- ; x\n", " /* ; */ select 2")
     PgSql.split(" ; -- only a comment") shouldBe Nil
     PgSql.split("select 'it''s; fine'") shouldBe Seq("select 'it''s; fine'")
+    PgSql.split("select E'a\\';b'; select 2") shouldBe Seq("select E'a\\';b'", " select 2")
   }
 
   test("should read transaction control without the SQL parser") {
@@ -97,6 +98,17 @@ class PgSqlTest extends UniTest:
     intercept[PgError](parse("select * from nope")).state shouldBe SqlState.UndefinedTable
     intercept[PgError](parse("select nope from accounts")).state shouldBe SqlState.UndefinedColumn
     intercept[PgError](parse("selec 1")).state shouldBe SqlState.SyntaxError
+    intercept[PgError](parse("insert into accounts (id, id) values (1, 2)")).state shouldBe
+      SqlState.DuplicateColumn
+  }
+
+  test("should raise division by zero and overflow as PostgreSQL does") {
+    for (op, b) <- Seq(('/', 0L), ('%', 0L), ('/', 0.0), ('%', 0.0)) do
+      intercept[PgError](PgExpr.arith(op, 5L, b)).state shouldBe SqlState.DivisionByZero
+    intercept[PgError](PgExpr.arith('/', Long.MinValue, -1L)).state shouldBe
+      SqlState.NumericValueOutOfRange
+    PgExpr.arith('+', "2", 3L) shouldBe 5L
+    PgExpr.arith('*', 1.5, 2L) shouldBe 3.0
   }
 
 end PgSqlTest

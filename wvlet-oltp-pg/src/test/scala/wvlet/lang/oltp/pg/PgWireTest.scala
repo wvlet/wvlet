@@ -227,6 +227,10 @@ class PgWireTest extends UniTest:
         val msgs = c.untilReady()
         errors(msgs) shouldBe Seq("0A000")
         rows(c.query("select 1")) shouldBe Seq(Seq("1"))
+        // A lone Sync is answered at once
+        c.send('S', Array.emptyByteArray)
+        errors(c.untilReady()) shouldBe Seq("0A000")
+        rows(c.query("select 2")) shouldBe Seq(Seq("2"))
       finally
         c.close()
     }

@@ -13,8 +13,6 @@
  */
 package wvlet.lang.oltp.pg
 
-import java.nio.charset.StandardCharsets.UTF_8
-
 /**
   * A column type and its PostgreSQL type OID. Values are Scala `Long`, `Int`, `Double`, `Boolean`,
   * and `String`, with null for SQL NULL.
@@ -220,7 +218,5 @@ object PgType:
           else
             f"+${exp}%02d"
         s"${sign}${mantissa}e${e}"
-
-  private[pg] def utf8(s: String): Array[Byte] = s.getBytes(UTF_8)
 
 end PgType

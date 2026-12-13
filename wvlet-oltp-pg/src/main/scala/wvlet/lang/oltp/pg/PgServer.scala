@@ -92,6 +92,9 @@ class PgServer private (store: OltpStore, val config: PgServerConfig)
         val admit  = sessions.size < config.maxConnections
         if admit then
           sessions.add(s)
+          // close() may have run between accept() and add()
+          if closed.get() then
+            s.close()
         val t = Thread(
           () =>
             if admit then
