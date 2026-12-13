@@ -833,9 +833,9 @@ object Aggregates:
               if !seen(g) ||
                 !keepFirst && (
                   if isMax then
-                    x > doubles(g)
+                    Doubles.above(x, doubles(g))
                   else
-                    x < doubles(g)
+                    Doubles.below(x, doubles(g))
                 )
               then
                 doubles(g) = x
@@ -905,9 +905,9 @@ object Aggregates:
               if !seen(g) ||
                 !keepFirst && (
                   if isMax then
-                    x > doubles(g)
+                    Doubles.above(x, doubles(g))
                   else
-                    x < doubles(g)
+                    Doubles.below(x, doubles(g))
                 )
               then
                 doubles(g) = x

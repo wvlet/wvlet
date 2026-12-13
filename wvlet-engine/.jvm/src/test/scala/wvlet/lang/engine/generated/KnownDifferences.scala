@@ -75,16 +75,20 @@ object KnownDifferences:
   /** SqlParser drops IGNORE NULLS inside the parentheses, where DuckDB reads it */
   val IgnoreNulls: String = " ignore nulls"
 
+  // The engine now gives DuckDB's rows for NaN in IN lists, COUNT DISTINCT, MIN, and MAX. These
+  // rules stay until the fixed seeds' feature floors are moved: without them the seeds make other
+  // queries, and some floors fall by a few (2026-11-29-wvlet-correctness-nan-min-max)
+
   /** As [[inListAvoids]], for the values of a subquery */
   def inQueryAvoids(c: E.Col): Boolean = c.t == T.Float64 && c.name != "f"
 
-  /** The engine counts each NaN as distinct */
+  /** COUNT DISTINCT over a double column */
   def countDistinctAvoids(c: E.Col): Boolean = c.t == T.Float64 && c.name != "f"
 
-  /** The engine finds no NaN in a list */
+  /** NaN in an IN list */
   def inListAvoids(l: Lit): Boolean = l.text.contains("NaN")
 
-  /** The engine's MIN and MAX take the first value of NaN and others */
+  /** MIN and MAX over a double column */
   def minMaxAvoids(c: E.Col): Boolean = c.t == T.Float64 && c.name != "f"
 
   /** An expression that fails for some rows on both engines, or on none */
@@ -160,38 +164,6 @@ object KnownDifferences:
       """select not a as b, count(*) as n from (values (true), (false)) as t(a) group by not a""",
       duckdb = "boolean, integer: (boolean false, 1) (boolean true, 1)",
       engine = "error: [SYNTAX_ERROR] Unexpected token: <NOT> 'not'"
-    ),
-    Entry(
-      "MIN of NaN and others",
-      "2026-11-29-wvlet-correctness-nan-min-max",
-      Sql,
-      """select min(d) as m from (values (cast('NaN' as double)), (cast('-Infinity' as double)), (cast('1' as double))) as t(d)""",
-      duckdb = "double: (-Infinity)",
-      engine = "double: (NaN)"
-    ),
-    Entry(
-      "MAX of others and NaN",
-      "2026-11-29-wvlet-correctness-nan-min-max",
-      Sql,
-      """select max(d) as m from (values (cast('1' as double)), (cast('NaN' as double))) as t(d)""",
-      duckdb = "double: (NaN)",
-      engine = "double: (1.0)"
-    ),
-    Entry(
-      "NaN in a list",
-      "2026-11-29-wvlet-correctness-nan-in-list",
-      Sql,
-      """select d in (cast('NaN' as double), 5) as b from (values (cast('NaN' as double)), (cast('-Infinity' as double)), (cast('1' as double))) as t(d) where d = cast('NaN' as double)""",
-      duckdb = "boolean: (boolean true)",
-      engine = "boolean: (boolean false)"
-    ),
-    Entry(
-      "COUNT DISTINCT of NaN",
-      "2026-11-29-wvlet-correctness-count-distinct-nan",
-      Sql,
-      """select count(distinct d) as n from (values (cast('NaN' as double)), (cast('NaN' as double))) as t(d)""",
-      duckdb = "integer: (1)",
-      engine = "integer: (2)"
     ),
     Entry(
       "division by zero",

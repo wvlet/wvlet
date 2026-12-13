@@ -53,7 +53,7 @@ object GroupKey:
     if x == null then
       NullKey
     else
-      x.asInstanceOf[AnyRef]
+      Doubles.boxedKey(x)
 
   def of(keys: Array[Vec], i: Int): AnyRef =
     if keys.length == 1 then
