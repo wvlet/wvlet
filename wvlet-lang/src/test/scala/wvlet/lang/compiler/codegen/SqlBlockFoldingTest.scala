@@ -157,6 +157,26 @@ class SqlBlockFoldingTest extends UniTest:
         else
           1
       )
+      if db != DBType.DuckDB then
+        // The window carries the order of the rows
+        sql("from t order by a select a, row_number() over () as n") shouldContain
+          "row_number() over (order by a)"
+        sql("from t order by a select a, b.first_value over () as n") shouldContain
+          "over (order by a rows between unbounded preceding and unbounded following)"
+        sql("from t order by a select a, rank() over () as n") shouldContain "rank() over ()"
+        sql("from t order by a select a, sum(b) over () as n") shouldContain "sum(b) over ()"
+        // A window in a sort key stays out of the windows
+        sql("from t order by sum(b) over () select a, row_number() over () as n") shouldContain
+          "row_number() over ()"
+        // The window of a subquery reads rows of its own
+        sql(
+          "from t order by a select a, row_number() over () as n, (from u select c.first_value over ()) as y"
+        ) shouldContain "c.first_value over ()"
+        val arrayAgg = sql("from t order by a select a, b.to_array over () as xs")
+        if db == DBType.Snowflake then
+          arrayAgg shouldNotContain "order by a rows"
+        else
+          arrayAgg shouldContain "over (order by a rows between"
   }
 
   test("keep ORDER BY and LIMIT of a windowed SQL query in one block") {
