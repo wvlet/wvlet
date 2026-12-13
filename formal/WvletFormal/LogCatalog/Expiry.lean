@@ -31,6 +31,15 @@ latest of its name and younger than `dropped_days` (`protectedDrops`), the table
   `keep_mono` applies.
 - `protected_one_per_name`: at most one drop of each name is protected, so a name dropped and
   re-created over and over keeps one dropped copy.
+
+Restored tables: a history interleaves the file operations with drops and restores (`Ev`), and a
+read sees nothing while the table is dropped (`readV`). A restore whose files are unchanged adds no
+file, so when the floor falls between a drop and a restore, a read at the floor and the files added
+after it miss the restored files.
+- `keepVis`: also reads at each restore after the floor, as the implementation reads wherever a
+  table becomes visible after its floor (a create, a clone, or a restore).
+- `expire_keeps_vis` / `read_after_expire_vis`: every file a read at a retained version sees is
+  kept, dropped or not at the floor.
 -/
 import WvletFormal.LogCatalog.Roots
 
@@ -335,5 +344,134 @@ theorem protected_one_per_name (drops : List Drop) (now w : Nat) (x y : Drop)
   have hxy := hy.2.2 x hx.1
   simp [Drop.le, hn] at hyx hxy
   omega
+
+/-! ### Restored tables -/
+
+/-- A step of one table's history: a file operation, the table's drop, or its restore. -/
+inductive Ev (α : Type) where
+  | op (o : Op α)
+  | drop
+  | restore
+
+/-- The file operations of a history; a drop or a restore changes no file. -/
+def opsOf : List (Ev α) → List (Op α)
+  | [] => []
+  | .op o :: es => o :: opsOf es
+  | _ :: es => opsOf es
+
+/-- Whether the table is visible after a history, `b` before it. -/
+def shown : Bool → List (Ev α) → Bool
+  | b, [] => b
+  | _, .drop :: es => shown false es
+  | _, .restore :: es => shown true es
+  | b, .op _ :: es => shown b es
+
+/-- What a read of the table at version `N` sees: nothing while it is dropped. -/
+def readV (n : Nat) (hs : List (Ev α)) (N : Nat) : List (FileId × α) :=
+  if shown true (hs.take N) then runS [] n (opsOf (hs.take N)) else []
+
+/-- The versions whose step restores the table. -/
+def restores (hs : List (Ev α)) : List Nat :=
+  (List.range hs.length).filterMap fun i =>
+    match hs[i]? with
+    | some Ev.restore => some (i + 1)
+    | _ => none
+
+/-- The files expiry keeps for a history: a read at the floor (nothing when the table is dropped
+there), every file added after it, and a read at each restore after the floor and at each pin. -/
+def keepVis (n : Nat) (hs : List (Ev α)) (f : Nat) (pins : List Nat) : List FileId :=
+  ids (readV n hs f) ++ ids (added (n + (opsOf (hs.take f)).length) (opsOf (hs.drop f))) ++
+    ((restores hs).filter (f < ·) ++ pins).flatMap fun p => ids (readV n hs p)
+
+theorem opsOf_append (a b : List (Ev α)) : opsOf (a ++ b) = opsOf a ++ opsOf b := by
+  induction a with
+  | nil => rfl
+  | cons ev a ih => cases ev <;> simp [opsOf, ih]
+
+theorem shown_append (a c : List (Ev α)) :
+    ∀ (b : Bool), shown b (a ++ c) = shown (shown b a) c := by
+  induction a with
+  | nil => intro b; rfl
+  | cons ev a ih => intro b; cases ev <;> simp [shown, ih]
+
+/-- A file added after version `M ≥ f` is added after `f`. -/
+theorem added_later (n : Nat) (hs : List (Ev α)) (f M : Nat) (h : f ≤ M) :
+    ∀ e ∈ added (n + (opsOf (hs.take M)).length) (opsOf (hs.drop M)),
+      e ∈ added (n + (opsOf (hs.take f)).length) (opsOf (hs.drop f)) := by
+  intro e he
+  have hd : hs.drop f = (hs.drop f).take (M - f) ++ hs.drop M := by
+    conv => lhs; rw [← List.take_append_drop (M - f) (hs.drop f)]
+    rw [List.drop_drop, Nat.add_sub_cancel' h]
+  have ht : hs.take M = hs.take f ++ (hs.drop f).take (M - f) := by
+    rw [← List.take_add, Nat.add_sub_cancel' h]
+  rw [hd, opsOf_append, added_append, List.mem_append]
+  right
+  rw [ht, opsOf_append, List.length_append, ← Nat.add_assoc] at he
+  exact he
+
+/-- Every file a read at a retained version sees is kept, also when the table was dropped at the
+floor and restored after it. -/
+theorem expire_keeps_vis (n : Nat) (hs : List (Ev α)) (f : Nat) (pins : List Nat) (N : Nat)
+    (hr : Retained f pins N) : ∀ e ∈ readV n hs N, e.1 ∈ keepVis n hs f pins := by
+  rcases hr with hf | hp
+  · obtain ⟨k, rfl⟩ : ∃ k, N = f + k := ⟨N - f, by omega⟩
+    have hfN : f ≤ f + k := Nat.le_add_right f k
+    clear hf
+    induction k with
+    | zero =>
+      intro e he
+      simp only [keepVis, ids, List.mem_append]
+      exact Or.inl (Or.inl (List.mem_map_of_mem he))
+    | succ k ih =>
+      have ih := ih (Nat.le_add_right f k)
+      rw [← Nat.add_assoc]
+      generalize hNdef : f + k = N at ih hfN ⊢
+      have hfN : f ≤ N := by omega
+      intro e he
+      rw [readV, List.take_add_one] at he
+      rcases hget : hs[N]? with _ | ev
+      · rw [hget] at he
+        simp only [Option.toList, List.append_nil] at he
+        exact ih e he
+      · rw [hget] at he
+        cases ev with
+        | op o =>
+          simp only [Option.toList, shown_append, opsOf_append, shown, opsOf] at he
+          split at he
+          · rename_i hs1
+            rw [runS_append] at he
+            rcases runS_sub _ _ _ e he with h | h
+            · exact ih e (by simp only [readV, hs1, ite_true]; exact h)
+            · have hm : e ∈ added (n + (opsOf (hs.take N)).length) (opsOf (hs.drop N)) := by
+                obtain ⟨hlt, hv⟩ := List.getElem?_eq_some_iff.mp hget
+                rw [List.drop_eq_getElem_cons hlt, hv, opsOf]
+                cases o <;> simp_all [added]
+              simp only [keepVis, ids, List.mem_append]
+              exact Or.inl (Or.inr (List.mem_map_of_mem (added_later n hs f N hfN e hm)))
+          · simp at he
+        | drop =>
+          simp [Option.toList, shown_append, shown] at he
+        | restore =>
+          have hN : N + 1 ∈ restores hs := by
+            have hlt : N < hs.length := by
+              rcases List.getElem?_eq_some_iff.mp hget with ⟨hl, _⟩
+              exact hl
+            simp only [restores, List.mem_filterMap, List.mem_range]
+            exact ⟨N, hlt, by simp [hget]⟩
+          simp only [keepVis, List.mem_append, List.mem_flatMap, List.mem_filter]
+          refine Or.inr ⟨N + 1, Or.inl ⟨hN, by simp; omega⟩, ?_⟩
+          rw [readV, List.take_add_one, hget]
+          exact List.mem_map_of_mem he
+  · intro e he
+    simp only [keepVis, List.mem_append, List.mem_flatMap]
+    exact Or.inr ⟨N, Or.inr hp, List.mem_map_of_mem he⟩
+
+/-- A read at a retained version over the files expiry leaves equals the read without expiry. -/
+theorem read_after_expire_vis (n : Nat) (hs : List (Ev α)) (f : Nat) (pins : List Nat) (N : Nat)
+    (hr : Retained f pins N) :
+    (readV n hs N).filter (fun e => (keepVis n hs f pins).contains e.1) = readV n hs N := by
+  apply List.filter_eq_self.mpr
+  intro e he
+  exact List.contains_iff_mem.mpr (expire_keeps_vis n hs f pins N hr e he)
 
 end Wvlet.LogCatalog.Expiry

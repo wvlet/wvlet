@@ -435,6 +435,26 @@ class LogCatalogConformanceTest extends UniTest:
   private var lastCatalog: LogCatalog = null
 
   // Every file id a root holds statistics of, over all tables
+  // The model's file ids, as `[op, n]` pairs
+  private def fileIds(v: JSONValue): Set[(Long, Long)] =
+    arr(v)
+      .map(f =>
+        arr(f).map(num) match
+          case List(o, n) =>
+            (o, n)
+          case other =>
+            fail(s"Expected [op, n]: ${other}")
+      )
+      .toSet
+
+  // The ids of the data files among `paths`, named `data/<op>-<n>.parquet` by the run
+  private def dataIds(paths: Set[String]): Set[(Long, Long)] = paths
+    .filter(_.startsWith("data/"))
+    .map { p =>
+      val List(o, n) = p.stripPrefix("data/").stripSuffix(".parquet").split('-').toList: @unchecked
+      (o.toLong, n.toLong)
+    }
+
   private def rootIds(c: LogCatalog, seq: Long): Set[(Long, Long)] =
     val r = CatalogRoots.read(c.storage, c.database, seq).filter(_.seq == seq).get
     // A read before the root's seq sees its live and history sets
@@ -608,25 +628,10 @@ class LogCatalogConformanceTest extends UniTest:
         val floor = num(e("floor"))
         // The model's floor counts the operations applied; the table is created at version 1
         val kept      = CatalogExpiry.kept(catalog, BranchFloor(floor + 1), catalog.head)
-        val wantFiles =
-          arr(e("files"))
-            .map(f =>
-              arr(f).map(num) match
-                case List(o, n) =>
-                  (o, n)
-                case other =>
-                  fail(s"Expected [op, n]: ${other}")
-            )
-            .toSet
-        val wantSets = arr(e("sets")).map(num).toSet
-        val files    = kept
-          .filter(_.startsWith("data/"))
-          .map { p =>
-            val List(o, n) =
-              p.stripPrefix("data/").stripSuffix(".parquet").split('-').toList: @unchecked
-            (o.toLong, n.toLong)
-          }
-        val gotSets = kept
+        val wantFiles = fileIds(e("files"))
+        val wantSets  = arr(e("sets")).map(num).toSet
+        val files     = dataIds(kept)
+        val gotSets   = kept
           .filter(_.startsWith("partition_sets/"))
           .map(p => p.split('/').last.stripSuffix(".parquet").toLong)
         if files != wantFiles || gotSets != wantSets then
@@ -663,32 +668,45 @@ class LogCatalogConformanceTest extends UniTest:
       )
       floor.floor shouldBe before + 1
       floor.of(id) shouldBe before
-      val dropped                                = obj(c("dropped"))
-      def pairs(v: JSONValue): Set[(Long, Long)] =
-        arr(v)
-          .map(f =>
-            arr(f).map(num) match
-              case List(o, n) =>
-                (o, n)
-              case other =>
-                fail(s"Expected [op, n]: ${other}")
-          )
-          .toSet
-      val kept = CatalogExpiry
-        .kept(catalog, BranchFloor(before + 1, Map(id -> before)), catalog.head)
-        .filter(_.startsWith("data/"))
-        .map { p =>
-          val List(o, n) =
-            p.stripPrefix("data/").stripSuffix(".parquet").split('-').toList: @unchecked
-          (o.toLong, n.toLong)
-        }
-      if kept != pairs(dropped("files")) then
-        fail(s"${label}: keeps ${kept}, but the model gives ${pairs(dropped("files"))}")
+      val dropped = obj(c("dropped"))
+      val kept    = dataIds(
+        CatalogExpiry.kept(catalog, BranchFloor(before + 1, Map(id -> before)), catalog.head)
+      )
+      if kept != fileIds(dropped("files")) then
+        fail(s"${label}: keeps ${kept}, but the model gives ${fileIds(dropped("files"))}")
       catalog.commit(Seq(CatalogOp.RestoreTable(id, row.name, before))) shouldBe
         CommitResult.Committed(before + 2)
       val restored = catalog.latest.files(id).map((f, _) => (f.seq, f.n.toLong)).toSet
-      if restored != pairs(dropped("restored")) then
-        fail(s"${label}: restores ${restored}, but the model gives ${pairs(dropped("restored"))}")
+      if restored != fileIds(dropped("restored")) then
+        fail(s"${label}: restores ${restored}, but the model gives ${fileIds(dropped("restored"))}")
+    end for
+  }
+
+  test("should keep a table restored after its floor as the expiry model does") {
+    val sets = section("partitionSets")
+    for (c, index) <- sets.zipWithIndex do
+      val label = s"partition set case ${index} (${str(c("name"))})"
+      runPartitionSets(arr(c("ops")).map(obj), pointers = true, dropSourceOnClone = true)
+      val catalog   = lastCatalog
+      val (id, row) =
+        catalog.latest.tables.toSeq match
+          case Seq(t) =>
+            t
+          case other =>
+            fail(s"${label}: expected one live table, got ${other}")
+      // Restored at the version before the drop, so the restore commits no file operation
+      val before = catalog.head
+      catalog.commit(Seq(CatalogOp.DropTable(id))) shouldBe CommitResult.Committed(before + 1)
+      catalog.commit(Seq(CatalogOp.RestoreTable(id, row.name, before))) shouldBe
+        CommitResult.Committed(before + 2)
+      for e <- arr(c("restoredExpiry")).map(obj) do
+        val floor = num(e("floor"))
+        val want  = fileIds(e("files"))
+        // The model's floor counts the steps applied; the table is created at version 1
+        val kept = dataIds(CatalogExpiry.kept(catalog, BranchFloor(floor + 1), catalog.head))
+        if kept != want then
+          fail(s"${label}, floor ${floor}: keeps ${kept}, but the model gives ${want}")
+      end for
     end for
   }
 

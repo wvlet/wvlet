@@ -138,6 +138,21 @@ class LogCatalogExpiryTest extends UniTest:
     reads(c, 5, 5) shouldBe before
   }
 
+  test("should keep the files of a table restored after a floor at its drop") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    committed(c.commit(Seq(CreateTable("t", cols))))
+    val t = c.latest.tableId("t").get
+    committed(c.commit(Seq(AddFiles(t, 1, Seq(file(storage, "data/1"))))))
+    committed(c.commit(Seq(DropTable(t))))
+    // Files unchanged since the drop, so the restore commits no file operation
+    committed(c.commit(Seq(RestoreTable(t, "t", 2))))
+    val before = reads(c, 3)
+    c.expire(keepLast(2), now = later).floor shouldBe 3L
+    storage.list("data/") shouldBe Seq("data/1")
+    reads(c, 3, 4) shouldBe before
+  }
+
   test("should keep the files a branch reads, and those of a parent at the fork") {
     val storage = newStorage()
     val main    = LogCatalog.create(storage)
