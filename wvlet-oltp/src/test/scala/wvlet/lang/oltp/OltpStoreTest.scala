@@ -163,4 +163,28 @@ class OltpStoreTest extends UniTest:
     store.close()
   }
 
+  test("should stop taking commits when the commit check throws") {
+    val store = OltpStore.inMemory(check = (_, _) => throw IllegalStateException("boom"))
+    val t     = store.begin()
+    t.put(k("a"), k("1"))
+    intercept[IllegalStateException] {
+      t.commit()
+    }
+    val t2 = store.begin()
+    t2.put(k("b"), k("1"))
+    intercept[WvletLangException] {
+      t2.commit()
+    }
+    store.close()
+  }
+
+  test("should return nothing for an empty scan range") {
+    val store = OltpStore.inMemory()
+    val t     = store.begin()
+    t.put(k("a"), k("1"))
+    t.scan(k("b"), Some(k("a"))) shouldBe IndexedSeq.empty
+    t.rollback()
+    store.close()
+  }
+
 end OltpStoreTest

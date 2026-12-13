@@ -156,8 +156,9 @@ object OltpBench extends LogSupport:
     val endAt     = measureAt + TimeUnit.SECONDS.toNanos(o.seconds)
     val perClient = Array.fill(o.clients)(mutable.HashMap.empty[String, LongBuffer])
     val done      = CountDownLatch(o.clients)
+    val error     = java.util.concurrent.atomic.AtomicReference[Throwable]()
     val threads   = (0 until o.clients).map { c =>
-      Thread(
+      val body: Runnable =
         () =>
           try
             val rnd = ThreadLocalRandom.current()
@@ -168,16 +169,18 @@ object OltpBench extends LogSupport:
               if now >= measureAt then
                 perClient(c).getOrElseUpdate(kind, LongBuffer()).add((t - now) / 1000)
               now = t
+          catch
+            case e: Throwable =>
+              error.compareAndSet(null, e)
           finally
             done.countDown()
-        ,
-        s"oltp-bench-${c}"
-      )
+      Thread(body, s"oltp-bench-${c}")
     }
     threads.foreach(_.start())
     Thread.sleep(TimeUnit.NANOSECONDS.toMillis((measureAt - System.nanoTime()).max(0)))
     val retriesBefore = target.retryCount
     done.await()
+    Option(error.get()).foreach(e => throw e)
     val kinds = perClient
       .flatMap(_.toSeq)
       .groupMapReduce(_._1)(_._2)(_ ++ _)

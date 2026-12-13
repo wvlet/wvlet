@@ -52,6 +52,10 @@ class Transaction private[oltp] (store: OltpStore, val readVersion: Long) extend
       limit: Int = Int.MaxValue
   ): IndexedSeq[(Bytes, Bytes)] =
     checkOpen()
+    if limit <= 0 then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Scan limit must be positive: ${limit}")
+    if until.exists(_ <= from) then
+      return IndexedSeq.empty
     val range = KeyRange(from, until)
     val own   =
       val sub =

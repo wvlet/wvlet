@@ -47,6 +47,10 @@ class OltpStore(
   @volatile
   private var applied: Long = 0L
 
+  // Compaction dropped versions shadowed at or below this, so reads below it may be wrong
+  @volatile
+  private var horizon: Long = 0L
+
   private val snapshots = SnapshotTracker()
   private val queue     = LinkedBlockingQueue[Pending]()
   private val running   = AtomicBoolean(true)
@@ -74,6 +78,8 @@ class OltpStore(
     val records = log.readFrom(from).toIndexedSeq
     lsm.apply(records)
     applied = records.lastOption.map(_.version).getOrElse(lsm.flushedVersion)
+    // Runs may have been compacted before the restart
+    horizon = lsm.flushedVersion
     if log.lastVersion > applied then
       throw StatusCode
         .CORRUPTED_LOG_RECORD
@@ -97,6 +103,10 @@ class OltpStore(
     lsm.scan(range.from, range.until, v)
 
   private def checkReadable(v: Long): Unit =
+    if v < horizon then
+      throw StatusCode
+        .VERSION_EXPIRED
+        .newException(s"Version ${v} is below the oldest version kept (${horizon})")
     if v > applied then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -129,8 +139,13 @@ class OltpStore(
       val first = queue.poll(50, TimeUnit.MILLISECONDS)
       if first != null then
         group += first
-        drainInto(group)
-        commitGroup(group.toIndexedSeq)
+        try
+          drainInto(group)
+          commitGroup(group.toIndexedSeq)
+        catch
+          case e: Throwable =>
+            // A throwing check leaves the store's state unknown; stop as a failed append does
+            fail(e, group)
         group.clear()
 
   private def drainInto(group: mutable.ArrayBuffer[Pending]): Unit =
@@ -174,11 +189,13 @@ class OltpStore(
         catch
           case e: Throwable =>
             // The log may or may not hold the group; only a restart, which replays the log, knows
-            error(s"Commit failed; the store stops accepting commits", e)
-            failure = Some(e)
-            accepted.foreach { case (p, _) =>
-              p.result.completeExceptionally(e)
-            }
+            fail(e, accepted.map(_._1))
+
+  private def fail(e: Throwable, pending: Iterable[Pending]): Unit =
+    if failure.isEmpty then
+      error("Commit failed; the store stops accepting commits", e)
+      failure = Some(e)
+    pending.foreach(_.result.completeExceptionally(e))
 
   private def flushAndCompact(): Unit =
     try
@@ -187,7 +204,9 @@ class OltpStore(
         log.truncateBefore(flushed.get + 1)
         flushed = lsm.flushOldest()
       if lsm.current.runs.size > config.maxRuns then
-        lsm.compact(snapshots.oldest(applied))
+        val minVersion = snapshots.oldest(applied)
+        horizon = minVersion
+        lsm.compact(minVersion)
     catch
       case e: Throwable =>
         // Frozen memtables stay readable and are retried after the next freeze

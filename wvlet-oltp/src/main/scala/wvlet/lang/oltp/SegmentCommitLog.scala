@@ -55,6 +55,10 @@ class SegmentCommitLog(val dir: Path, segmentBytes: Long = 64L << 20)
             throw StatusCode
               .CORRUPTED_LOG_RECORD
               .newException(s"${path} is damaged at byte ${n} but is not the last segment")
+          if !isTornTail(bytes, n) then
+            throw StatusCode
+              .CORRUPTED_LOG_RECORD
+              .newException(s"${path} is damaged at byte ${n}, before the end of its records")
           warn(s"Cut a torn tail of ${bytes.length - n} bytes from ${path}")
           val ch = FileChannel.open(path, StandardOpenOption.WRITE)
           try
@@ -68,6 +72,8 @@ class SegmentCommitLog(val dir: Path, segmentBytes: Long = 64L << 20)
             .CORRUPTED_LOG_RECORD
             .newException(s"${path} starts at version ${rs.head.version}")
       }
+
+  end open
 
   override def append(records: IndexedSeq[TxnRecord]): Unit = synchronized {
     if records.nonEmpty then
@@ -170,6 +176,18 @@ object SegmentCommitLog:
         case _ =>
           end = true
     (out.result(), pos)
+
+  /**
+    * Whether the bytes from `n` on are a record cut or damaged by a crash: an append writes one
+    * group at the end, so a damaged record followed by more bytes means later records were synced
+    */
+  private def isTornTail(bytes: Array[Byte], n: Int): Boolean =
+    TxnRecordCodec.decode(bytes, n, bytes.length) match
+      case TxnRecordCodec.Decoded.Corrupt(_) =>
+        val bodyLen = ByteBuffer.wrap(bytes, n, 4).getInt()
+        bodyLen < 12 || n.toLong + TxnRecordCodec.headerSize + bodyLen >= bytes.length
+      case _ =>
+        true
 
   private[oltp] def syncDir(dir: Path): Unit =
     // Directories can be opened for reading and forced on Linux and macOS

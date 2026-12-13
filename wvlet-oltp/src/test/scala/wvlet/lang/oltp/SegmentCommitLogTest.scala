@@ -65,4 +65,19 @@ class SegmentCommitLogTest extends UniTest:
     SegmentCommitLog(dir).readFrom(1).map(_.version).toList shouldBe List(1L, 2L, 3L)
   }
 
+  test("should refuse to open a segment damaged before its last record") {
+    val dir = OltpTestDirs.newDir("damaged")
+    val log = SegmentCommitLog(dir)
+    log.append((1L to 3L).map(record))
+    log.close()
+    val seg   = log.segmentPaths.last
+    val bytes = Files.readAllBytes(seg)
+    // A byte in the first record's body
+    bytes(20) = (bytes(20) ^ 1).toByte
+    Files.write(seg, bytes)
+    intercept[wvlet.lang.api.WvletLangException] {
+      SegmentCommitLog(dir)
+    }
+  }
+
 end SegmentCommitLogTest

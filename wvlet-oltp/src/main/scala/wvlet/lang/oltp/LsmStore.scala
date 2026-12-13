@@ -36,7 +36,7 @@ case class LsmState(
     runs: Vector[SortedRun],
     flushedVersion: Long
 ):
-  def sources: Vector[VersionedSource] = (active +: frozen) ++ runs
+  val sources: Vector[VersionedSource] = (active +: frozen) ++ runs
 
 /**
   * An LSM of (key, version) entries: a memtable that the sequencer applies committed records to,
@@ -68,11 +68,15 @@ class LsmStore private (dir: Option[Path], initial: LsmState) extends LogSupport
     found.flatMap(_.value)
 
   /** The live entries in [from, until) at version `v`, in key order */
-  def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[(Bytes, Bytes)] = LsmStore
-    .mergeNewest(current.sources.map(_.scan(from, until, v)))
-    .collect { case Versioned(k, _, Some(value)) =>
-      k -> value
-    }
+  def scan(from: Bytes, until: Option[Bytes], v: Long): Iterator[(Bytes, Bytes)] =
+    if until.exists(_ <= from) then
+      Iterator.empty
+    else
+      LsmStore
+        .mergeNewest(current.sources.map(_.scan(from, until, v)))
+        .collect { case Versioned(k, _, Some(value)) =>
+          k -> value
+        }
 
   /**
     * Moves the active memtable to the frozen list and starts an empty one, when it holds at least
