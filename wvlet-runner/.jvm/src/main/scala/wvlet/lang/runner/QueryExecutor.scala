@@ -59,6 +59,8 @@ import wvlet.lang.runner.federation.InlineRows
 import wvlet.lang.runner.federation.PartEstimator
 import wvlet.lang.runner.federation.PinnedCopies
 import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.exec.QueryToken
+import wvlet.lang.engine.udf.ScriptFunctions
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -423,6 +425,21 @@ class QueryExecutor(
     .exists(_.name == name)
 
   override protected def executeSave(save: Save)(using context: Context): QueryResult =
+    checkSaveTarget(save)
+    withScriptScope(save)(executeSaveOnSites(save))
+
+  // No statement may write a local file where scripts run from (--allow-udf-dir)
+  private def checkSaveTarget(save: Save)(using context: Context): Unit =
+    save match
+      case h: HasTableOrFileName if h.isForFile =>
+        val path = context.dataFilePath(h.targetName)
+        if path.startsWith("file:") then
+          ScriptFunctions.checkSaveTarget(java.net.URI(path).getPath)
+        else if !path.contains("://") then
+          ScriptFunctions.checkSaveTarget(path)
+      case _ =>
+
+  private def executeSaveOnSites(save: Save)(using context: Context): QueryResult =
     trace(s"Executing save:\n${UrlRedaction.redact(save.pp)}")
     workEnv.trace(s"Executing save: ${UrlRedaction.redact(save.pp)}")
     (save, activeEngineSession) match
@@ -1479,11 +1496,27 @@ class QueryExecutor(
       part(RemotePart(p.site, GenSQL.generateFragmentSQL(p.body, config.dbType)), p)
     }
 
-  // Script functions run on the active engine, or on the profile's engine when placed there
-  private def stopScriptFunctions(): Unit =
+  /**
+    * Run a statement calling script functions as a scope of its own, and stop the processes it
+    * started when it ends: other statements, such as other queries of a server, keep theirs
+    */
+  private def withScriptScope(plan: LogicalPlan)(body: => QueryResult): QueryResult =
+    if !UdfCalls.inPlan(plan) then
+      body
+    else
+      QueryToken.scoped() { scope =>
+        try body
+        finally stopScriptFunctions(scope)
+      }
+
+  /**
+    * Stop the script function processes that statements of `scope` started, such as a server's
+    * query whose statements ran script functions outside a statement scope (DDL, flows)
+    */
+  def stopScriptFunctions(scope: QueryToken): Unit =
     try
-      activeEngineSession.foreach(_.stopScriptFunctions())
-      engineSession.stopScriptFunctions()
+      activeEngineSession.foreach(_.stopScriptFunctions(scope))
+      engineSession.stopScriptFunctions(scope)
     catch
       case scala.util.control.NonFatal(e) =>
         debug(s"Failed to stop script functions: ${e.getMessage}")
@@ -1735,12 +1768,8 @@ class QueryExecutor(
     val mark = copies.size
     if mark == 0 then
       lastCopyTables = Nil
-    try
-      executeQueryOnSites(plan0)
-    finally
-      dropCopies(mark)
-      if UdfCalls.inPlan(plan0) then
-        stopScriptFunctions()
+    try withScriptScope(plan0)(executeQueryOnSites(plan0))
+    finally dropCopies(mark)
 
   private def executeQueryOnSites(plan0: LogicalPlan)(using context: Context): QueryResult =
     remoteQueries.clear()

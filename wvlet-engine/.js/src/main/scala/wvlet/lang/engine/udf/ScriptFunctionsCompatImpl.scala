@@ -14,6 +14,7 @@
 package wvlet.lang.engine.udf
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.model.expr.UdfScript
 
 /** Scala.js starts no processes, so it runs no script function */
@@ -30,4 +31,8 @@ trait ScriptFunctionsCompatImpl extends ScriptFunctionsCompat:
           .NOT_IMPLEMENTED
           .newException(s"Script function ${name} can't run here: this platform starts no process")
 
-      def close(): Unit = ()
+      def close(): Unit                  = ()
+      def close(scope: QueryToken): Unit = ()
+
+  // No script runs here, so no write can plant one
+  def checkSaveTarget(path: String): Unit = ()

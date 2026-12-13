@@ -15,6 +15,7 @@ package wvlet.lang.engine.udf
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.UdfScript
 import wvlet.uni.json.JSON
@@ -40,9 +41,18 @@ trait ScriptFunctions:
   /** Stop the processes of every function, which start again when called again */
   def close(): Unit
 
+  /** Stop the processes that queries of `scope` ([[QueryToken.scoped]]) started */
+  def close(scope: QueryToken): Unit
+
 /** Creates the [[ScriptFunctions]] of a session, on platforms that can start processes */
 trait ScriptFunctionsCompat:
   def newScriptFunctions(): ScriptFunctions
+
+  /**
+    * Fail with PERMISSION_DENIED when a query would write the local file `path` under a folder that
+    * scripts run from (`--allow-udf-dir`), so that no query can plant or change a script
+    */
+  def checkSaveTarget(path: String): Unit
 
 object ScriptFunctions extends ScriptFunctionsCompatImpl
 

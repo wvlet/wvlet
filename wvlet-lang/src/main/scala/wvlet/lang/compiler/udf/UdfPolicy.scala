@@ -37,6 +37,9 @@ import wvlet.lang.api.StatusCode
   *   how many bytes a script may write for one batch of rows
   * @param maxProcesses
   *   how many script processes one statement may run at once
+  * @param readOnlyScripts
+  *   whether a script, and every folder from its allowed folder down to it, must not be writable by
+  *   this process's user, so that a query can't plant one: on for a server
   */
 case class UdfPolicy(
     enabled: Boolean = true,
@@ -45,7 +48,8 @@ case class UdfPolicy(
     launcher: Seq[String] = Nil,
     timeoutMillis: Long = 60000,
     maxOutputBytes: Long = 64L * 1024 * 1024,
-    maxProcesses: Int = 8
+    maxProcesses: Int = 8,
+    readOnlyScripts: Boolean = false
 ):
   def withEnabled(enabled: Boolean): UdfPolicy          = copy(enabled = enabled)
   def withAllowedDirs(dirs: Seq[String]): UdfPolicy     = copy(allowedDirs = dirs)
@@ -54,6 +58,7 @@ case class UdfPolicy(
   def withTimeoutMillis(millis: Long): UdfPolicy        = copy(timeoutMillis = millis)
   def withMaxOutputBytes(bytes: Long): UdfPolicy        = copy(maxOutputBytes = bytes)
   def withMaxProcesses(n: Int): UdfPolicy               = copy(maxProcesses = n)
+  def withReadOnlyScripts(b: Boolean): UdfPolicy        = copy(readOnlyScripts = b)
   def scriptsAllowed: Boolean                           = enabled && allowedDirs.nonEmpty
   private def intersect(a: Seq[String], b: Seq[String]) = a.filter(b.contains)
 
@@ -73,7 +78,8 @@ case class UdfPolicy(
     ,
     timeoutMillis = timeoutMillis.min(other.timeoutMillis),
     maxOutputBytes = maxOutputBytes.min(other.maxOutputBytes),
-    maxProcesses = maxProcesses.min(other.maxProcesses)
+    maxProcesses = maxProcesses.min(other.maxProcesses),
+    readOnlyScripts = readOnlyScripts || other.readOnlyScripts
   )
 
 end UdfPolicy
@@ -82,8 +88,29 @@ object UdfPolicy:
   /** For a process running its own user's code: the command line and the language bindings */
   val default: UdfPolicy = UdfPolicy()
 
-  /** For a server, which runs queries of others */
-  val server: UdfPolicy = UdfPolicy(enabled = false)
+  /** For a server, which runs queries of others: no user code */
+  val server: UdfPolicy = UdfPolicy(enabled = false, readOnlyScripts = true)
+
+  /**
+    * For a server whose operator allows scripts in `allowedDirs` (`wvlet server --allow-udf-dir`):
+    * only those scripts, which the server's user must not be able to write. Without folders, no
+    * user code runs
+    */
+  def serverWith(
+      allowedDirs: Seq[String],
+      env: Seq[String] = Nil,
+      launcher: Seq[String] = Nil
+  ): UdfPolicy =
+    if allowedDirs.isEmpty then
+      server
+    else
+      UdfPolicy(allowedDirs = allowedDirs, env = env, launcher = launcher, readOnlyScripts = true)
+
+  /** The words of a `--udf-launcher` command, split at spaces */
+  def launcherWords(command: Option[String]): Seq[String] = command
+    .toSeq
+    .flatMap(_.trim.split("\\s+"))
+    .filter(_.nonEmpty)
 
   /** Wvlet type names that user-defined functions take and return */
   val typeNames: Seq[String] = Seq(
@@ -127,6 +154,19 @@ object UdfPolicy:
   def restrictProcess(p: UdfPolicy): Unit = synchronized {
     restricted = true
     processPolicy = processPolicy.stricter(p)
+  }
+
+  /**
+    * Set the process's policy and lock it, as a server does at startup before any query runs: the
+    * first call sets `p`, and later ones, like [[restrictProcess]], only make it stricter
+    */
+  def lockProcess(p: UdfPolicy): Unit = synchronized {
+    processPolicy =
+      if restricted then
+        processPolicy.stricter(p)
+      else
+        p
+    restricted = true
   }
 
   /** Reset the process's policy, for tests only */

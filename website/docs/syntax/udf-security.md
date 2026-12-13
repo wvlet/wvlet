@@ -1,5 +1,5 @@
 ---
-description: "What user-defined functions can reach and how to restrict them: the udf.enabled switch, --allow-udf-dir, --udf-env, --udf-launcher for an OS sandbox, the script limits and audit log, and why wvlet server runs no UDFs."
+description: "What user-defined functions can reach and how to restrict them: the udf.enabled switch, --allow-udf-dir, --udf-env, --udf-launcher for an OS sandbox, the script limits and audit log, and script functions in wvlet server."
 ---
 
 # UDF Security
@@ -13,11 +13,11 @@ A [user-defined function](user-defined-functions.md) is code that runs with your
 | Python SDK, C API | On: your application registers them | Not available |
 | JVM, JDBC | On: your application registers them | Off until the application allows folders ([below](#set-the-policy-in-a-jvm-application)) |
 | `wvlet` CLI (`run`, `repl`, `build`) | None to register | Off until `--allow-udf-dir` |
-| `wvlet server` | Off, and can't be turned on | Off, and can't be turned on |
+| `wvlet server` | Off, and can't be turned on | Off until the operator starts it with `--allow-udf-dir` ([below](#script-functions-in-wvlet-server)) |
 
 - **Host functions** are code your application already runs, so they are trusted the same way. They run in your process, with its memory, files, network, and credentials.
 - **Script functions** are named by `.wv` files, which may come from someone else. The CLI runs none unless you allow the folder they are in.
-- **The server** runs queries other people send, so it turns every user-defined function off before it starts serving, and nothing in a session or a query turns them back on.
+- **The server** runs queries other people send, so it runs no user code unless its operator allows a script folder at startup, and nothing in a session or a query loosens that.
 
 ## Allow script folders
 
@@ -31,8 +31,10 @@ wvlet run -f report.wv --allow-udf-dir udf --allow-udf-dir /opt/shared/udf
 - The script must be an executable file. Wvlet runs it directly (its shebang line picks the interpreter), never through a shell, and a query can't pass it arguments, so query text can't inject a command.
 - Allow only folders whose files you control. Anyone who can write a file into an allowed folder can run code as you the next time a query calls it.
 
+- A query can't write a file into an allowed folder: `save to 'udf/out.csv'` fails with `PERMISSION_DENIED`. Allow a folder that holds scripts alone, never the working folder itself (`--allow-udf-dir .` would refuse every local `save to`).
+
 :::warning
-Wvlet does not stop a query from writing files into an allowed folder (for example with `save to 'udf/out.csv'`). Allow only folders that hold scripts alone, never the working folder itself or a folder that queries write results to.
+This covers the files that Wvlet writes. Raw SQL sent to DuckDB (`sql"COPY ... TO 'udf/x'"`) writes files Wvlet doesn't see, so on your own machine keep scripts in a folder that queries you didn't review don't touch.
 :::
 
 ## Environment variables
@@ -68,7 +70,7 @@ A container runtime or `nsjail` works the same way. Test your launcher with a sc
 | --- | --- | --- |
 | Time for one batch of rows | 60 seconds | The script is stopped and the query fails with `UDF_ERROR` |
 | Output for one batch of rows | 64 MB | The script is stopped and the query fails with `UDF_ERROR` |
-| Script processes running at once | 8 per session | A further call stops an idle script, or waits for one to finish |
+| Script processes running at once | 8 per session (in `wvlet server`, for the whole server) | A further call stops an idle script, or waits for one to finish |
 
 - Each script runs in its own new, empty temporary folder, and is stopped when the statement ends, when the query is cancelled, or when it fails.
 - On the JVM CLI, stopping a script also stops the processes it started; the native CLI stops the script only.
@@ -81,7 +83,29 @@ Each start of a script is logged, at info level, with the function's name, the s
 Starting script function score: /home/me/project/udf/score.py (sha256 3f2a...)
 ```
 
+In `wvlet server`, the line also names the query, so you can match it with the query list and event logs:
+
+```text
+Starting script function score for query 20261213_160943_00001_x7nmt: /opt/wvlet/udf/score.py (sha256 3f2a...)
+```
+
 Compare the hash with the file you reviewed to confirm what ran.
+
+## Script functions in wvlet server
+
+`wvlet server` takes the same three options. Without `--allow-udf-dir`, it runs no user-defined function, and a query calling a script function fails with `PERMISSION_DENIED`.
+
+```bash
+sudo install -d -o root -m 755 /opt/wvlet/udf
+sudo install -o root -m 755 score.py /opt/wvlet/udf/
+wvlet server --allow-udf-dir /opt/wvlet/udf --udf-launcher "bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --die-with-parent"
+```
+
+- The options are read once at startup. A session or a query can't add folders, variables, or remove the launcher.
+- The server's user must not be able to write the script or any folder from the allowed folder down to it: own them by another user, such as root. Otherwise the call fails with `PERMISSION_DENIED`, so that no query, connector, or raw SQL can change a script before it runs.
+- A query declares the function with the script's absolute path, such as `def score(text: string): double = native '/opt/wvlet/udf/score.py'`.
+- A query's scripts are stopped when the query ends or is cancelled, without touching other queries' scripts.
+- Scripts run as the server's user, with its network access. Use `--udf-launcher` to isolate them.
 
 ## Set the policy in a JVM application
 
