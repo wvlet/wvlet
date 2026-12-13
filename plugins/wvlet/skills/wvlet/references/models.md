@@ -105,7 +105,9 @@ select name, twice
 test _.rows should be [['ann', 60]]
 ```
 
-A script function runs an executable file on the wvlet engine (CLI, JVM or native): `def score(text: string): double = native 'udf/score.py'` (path relative to the `.wv` file), called as `score(text)`; a row return type `(token: string, pos: int)` makes a table function, used as `apply tokens(text)`. The script reads one JSON object per row on stdin (keys are the parameter names) and writes one line per input line: a JSON value, or for a table function a JSON array of row objects. It runs only with `wvlet run --allow-udf-dir udf ...`; it sees only `PATH` and `LANG` unless `--udf-env NAME` passes a variable.
+A script function runs an executable file on the wvlet engine (CLI, JVM or native): `def score(text: string): double = native 'udf/score.py'` (path relative to the `.wv` file), called as `score(text)`; a row return type `(token: string, pos: int)` makes a table function, used as `apply tokens(text)`. The script reads one JSON object per row on stdin (keys are the parameter names) and writes one line per input line: a JSON value, or for a table function a JSON array of row objects. It runs only with `wvlet run --allow-udf-dir udf ...`; it sees only `PATH` and `LANG` unless `--udf-env NAME` passes a variable. A failing function fails the query with `UDF_ERROR`.
+
+A host application can register functions instead, with no `.wv` declaration: Python `conn.create_function("score", score)` and `conn.create_table_function("tokens", Tokens)` (a class whose `eval` yields rows; `kind="arrow"` for `pyarrow` batches), JVM `engine.registerFunction(...)` with `UserFunction.scalarRows` / `tableRows` or Java's `UserFunction.define`, JDBC `conn.unwrap(WvletConnection.class).registerFunction(...)`, C `wvlet_engine_create_function`. User-defined functions run only on the wvlet engine: compiling a call for DuckDB, Trino, or Snowflake fails, and `wvlet server` runs none. Types are `boolean`, `int`, `long`, `double`, `string`, `date`, `timestamp`.
 
 ## Table declarations
 
