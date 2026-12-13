@@ -162,6 +162,11 @@ object ValueOps:
             throw castError(s, "decimal")
       case b: BigDecimal =>
         b.bigDecimal
+      case b: Boolean =>
+        if b then
+          JBigDecimal.ONE
+        else
+          JBigDecimal.ZERO
       case other =>
         throw castError(other, "decimal")
 
@@ -242,6 +247,8 @@ object ValueOps:
         case PType.Float64 =>
           toDouble(v)
         case d: PType.Decimal =>
+          if v == true && d.precision == d.scale then
+            throw castError(v, d.toString)
           rescale(toBigDecimal(v), d.scale)
         case PType.Str =>
           toStr(v, from)
