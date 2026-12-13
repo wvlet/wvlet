@@ -12,7 +12,7 @@ Wvlet (pronounced as weave-let) is a flow-style query language with its own colu
 - **The Wvlet engine**, in-process on the JVM, Node.js, web browsers, or as a native binary. It is the default of `wvlet run` and the `wvlet` shell (REPL), reads Parquet, Iceberg, JSON, and CSV files with no database to set up, and saves results as files or [Iceberg tables](./engines/wvlet-engine-tables.md#iceberg-tables). It runs all 22 TPC-H and 99 TPC-DS queries. See [Wvlet Engine](./engines/wvlet-engine.md).
 - **[Connectors](./connectors/)**: Wvlet compiles the same query to the SQL dialect of [DuckDB](./engines/duckdb.md), [Trino](./engines/trino.md), [Snowflake](./engines/snowflake.md), or Hive, so it runs where your data already lives.
 
-Wvlet reads SQL too: `.sql` files go through the same compiler as `.wv` files, and `wvlet to_wvlet` converts existing SQL into flow-style queries, so you can adopt Wvlet one query at a time. To embed Wvlet in your own application, see [Language Bindings](./bindings/).
+Wvlet reads SQL too: `.sql` files go through the same compiler as `.wv` files, and `wvlet to_wvlet` converts existing SQL into flow-style queries, so you can adopt Wvlet one query at a time. See [Coming from SQL](./syntax/coming-from-sql.md). To embed Wvlet in your own application, see [Language Bindings](./bindings/).
 
 ## Documentation Overview
 
@@ -160,7 +160,7 @@ agg _.count as cnt
 
 #### Dual-Syntax Support: SQL and Wvlet
 
-Wvlet supports SQL syntax for compatibility with existing SQL queries. You can write SQL queries in `.sql` files and use the same features as Wvlet queries, including running them on the Wvlet engine. `wvlet to_wvlet` converts a SQL query into the flow-style syntax.
+Wvlet supports SQL syntax for compatibility with existing SQL queries. You can write SQL queries in `.sql` files and use the same features as Wvlet queries, including running them on the Wvlet engine. `wvlet to_wvlet` converts a SQL query into the flow-style syntax; see [Coming from SQL](./syntax/coming-from-sql.md).
 
 ### Column-Level Operators
 

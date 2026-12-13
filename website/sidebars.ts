@@ -17,6 +17,7 @@ const sidebars: SidebarsConfig = {
         'index',
         'usage/install',
         'syntax/quick-start',
+        'syntax/coming-from-sql',
         'usage/playground',
         'usage/repl',
         'for-ai-agents',
