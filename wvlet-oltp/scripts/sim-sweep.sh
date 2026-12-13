@@ -7,15 +7,14 @@
 set -euo pipefail
 from=${1:?from seed}
 to=${2:?to seed}
-chunk=${3:-100000}
+chunk=${3:-50000}
 workload=${4:-}
 cd "$(dirname "$0")/../.."
 mkdir -p target/oltp-sim
 log="target/oltp-sim/sweep-${from}-${to}${workload}.log"
 : > "${log}"
 lock="${HOME}/wvlet-bench.lock"
-# Compile outside the lock
-./sbt "oltpJVM/Test/compile"
+flock "${lock}" ./sbt "oltpJVM/Test/compile"
 failed=0
 for ((s = from; s < to; s += chunk)); do
   e=$((s + chunk < to ? s + chunk : to))
