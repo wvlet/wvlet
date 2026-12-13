@@ -87,9 +87,22 @@ object SourceTableStaging extends LogSupport:
       qualifiedName: List[String],
       session: WvletEngineSession,
       stagingTable: String,
-      schemaFields: Seq[NamedType]
+      schemaFields: Seq[NamedType],
+      keyed: Option[(SharedKeyedTransaction, KeyAccess)] = None
   ): Option[Long] =
-    val table = RemoteFragmentSource.ofTable(source, stagingTable, qualifiedName, schemaFields)
+    val table =
+      keyed match
+        case Some((txn, access)) =>
+          RemoteFragmentSource.ofKeyedTable(
+            source,
+            stagingTable,
+            qualifiedName.last,
+            schemaFields,
+            Some(txn),
+            access
+          )
+        case None =>
+          RemoteFragmentSource.ofTable(source, stagingTable, qualifiedName, schemaFields)
     session.registerTemporary(table)
     table.estimatedRows
 

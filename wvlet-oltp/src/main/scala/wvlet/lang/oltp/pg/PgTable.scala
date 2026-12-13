@@ -76,17 +76,18 @@ case class PgTable(
   def columnIndex(c: String): Option[Int] = Some(find(c)).filter(_ >= 0)
 
   /** The positions of the primary key columns, in key order */
-  private[pg] val keyIndexes: IndexedSeq[Int] = primaryKey.map(find).toIndexedSeq
+  private[oltp] val keyIndexes: IndexedSeq[Int] = primaryKey.map(find).toIndexedSeq
 
   private val isKey: Array[Boolean] = Array.tabulate(columns.size)(keyIndexes.contains)
 
   /** Whether column `i` is part of the primary key */
-  private[pg] def isKeyColumn(i: Int): Boolean = isKey(i)
+  private[oltp] def isKeyColumn(i: Int): Boolean = isKey(i)
 
-  private val keyTypes: IndexedSeq[PgType] = keyIndexes.map(columns(_).tpe)
+  /** The types of the primary key columns, in key order */
+  private[oltp] val keyTypes: IndexedSeq[PgType] = keyIndexes.map(columns(_).tpe)
 
   /** Column positions with a secondary index, and the index of each */
-  private[pg] val indexOf: Map[Int, SecondaryIndex] =
+  private[oltp] val indexOf: Map[Int, SecondaryIndex] =
     val tableName = SecondaryIndex.escape(Bytes(name.toLowerCase))
     indexes
       .map { c =>
@@ -99,23 +100,23 @@ case class PgTable(
       }
       .toMap
 
-  private[pg] val table: IndexedTable = IndexedTable(
+  private[oltp] val table: IndexedTable = IndexedTable(
     Bytes(Array[Byte](1)) ++ SecondaryIndex.escape(Bytes(name.toLowerCase)),
     indexOf.values.toSeq
   )
 
   /** The primary key of non-null key values, given in key order */
-  private[pg] def encodeKey(values: Seq[Any]): Bytes = PgCodec.compositeKey(keyTypes, values)
+  private[oltp] def encodeKey(values: Seq[Any]): Bytes = PgCodec.compositeKey(keyTypes, values)
 
   /** The primary key of a row given in column order, whose key columns are not null */
-  private[pg] def keyOfRow(row: Array[Any]): Bytes =
+  private[oltp] def keyOfRow(row: Array[Any]): Bytes =
     if keyIndexes.size == 1 then
       PgCodec.key(keyTypes(0), row(keyIndexes(0)))
     else
       encodeKey(keyIndexes.map(row(_)))
 
   /** A row's values in column order, from its primary key and its stored value */
-  private[pg] def decodeRow(pk: Bytes, row: Bytes): Array[Any] =
+  private[oltp] def decodeRow(pk: Bytes, row: Bytes): Array[Any] =
     val out = new Array[Any](columns.size)
     if keyIndexes.size == 1 then
       out(keyIndexes(0)) = PgCodec.decodeKey(keyTypes(0), pk)
@@ -133,8 +134,65 @@ case class PgTable(
     PgCodec.decodeValues(row, columns, isKey, out)
     out(i)
 
+  /**
+    * The store keys [from, until) of the rows whose first key columns equal `prefix` and whose next
+    * key column is within `lower` and `upper` (value, inclusive). Values are coerced to the column
+    * types. A prefix of every key column is one row's key.
+    */
+  private[oltp] def keyRange(
+      prefix: Seq[Any],
+      lower: Option[(Any, Boolean)],
+      upper: Option[(Any, Boolean)]
+  ): (Bytes, Option[Bytes]) =
+    val n = keyIndexes.size
+    require(prefix.size <= n, s"${prefix.size} key values for the ${n} key columns of ${name}")
+    require(
+      prefix.size < n || (lower.isEmpty && upper.isEmpty),
+      s"A range after every key column of ${name}"
+    )
+    def encoded(i: Int, v: Any): Bytes =
+      val k = PgCodec.key(keyTypes(i), keyTypes(i).coerce(v))
+      if i < n - 1 then
+        SecondaryIndex.escape(k)
+      else
+        k
+    val base = prefix.zipWithIndex.foldLeft(table.prefix)((b, iv) => b ++ encoded(iv._2, iv._1))
+    if prefix.size == n then
+      (base, Some(base ++ Bytes(Array[Byte](0))))
+    else
+      val c = prefix.size
+      // The first key after every key whose column c is v
+      def after(v: Any): Bytes =
+        val k = encoded(c, v)
+        if c < n - 1 then
+          // The escaped value ends with the terminator 0x00 0x00; 0x00 0x01 sorts after it and
+          // before any longer value's escaped 0x00 (0x00 0xff)
+          base ++ k.slice(0, k.length - 1) ++ Bytes(Array[Byte](1))
+        else
+          base ++ k ++ Bytes(Array[Byte](0))
+      val from =
+        lower.fold(base)((v, inclusive) =>
+          if inclusive then
+            base ++ encoded(c, v)
+          else
+            after(v)
+        )
+      val until =
+        upper.fold(Bytes.prefixEnd(base))((v, inclusive) =>
+          Some(
+            if inclusive then
+              after(v)
+            else
+              base ++ encoded(c, v)
+          )
+        )
+      (from, until)
+    end if
+
+  end keyRange
+
   /** The stored value of a row: every column outside the primary key */
-  private[pg] def encodeRow(values: Array[Any]): Bytes = PgCodec.encodeValues(
+  private[oltp] def encodeRow(values: Array[Any]): Bytes = PgCodec.encodeValues(
     values,
     columns,
     isKey
@@ -143,7 +201,7 @@ case class PgTable(
 end PgTable
 
 /** The encodings of keys, index values, and rows */
-private[pg] object PgCodec:
+private[oltp] object PgCodec:
   private val RowFormat: Byte = 1
 
   /** An order-preserving encoding of a non-null value */

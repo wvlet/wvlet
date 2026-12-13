@@ -43,6 +43,9 @@ import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.LocalFileExport
 import wvlet.lang.engine.catalog.DataFileFormat
 import wvlet.lang.runner.connector.SourceTableStaging
+import wvlet.lang.runner.connector.KeyAccess
+import wvlet.lang.runner.connector.KeyFilters
+import wvlet.lang.runner.connector.SharedKeyedTransaction
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.RemoteFragmentSource
 import wvlet.lang.runner.connector.RemoteEstimate
@@ -245,7 +248,33 @@ class QueryExecutor(
     * scans them, or copies on a SQL engine
     */
   private def stageSourceTables(plan: LogicalPlan): (LogicalPlan, List[String]) =
-    val staged    = scala.collection.mutable.Map.empty[(String, String), String]
+    val staged = scala.collection.mutable.Map.empty[(String, String), String]
+    // Keyed tables (OLTP) read only the key range of the filter right above their scan, when the
+    // statement scans the table once; every scan of one store shares one transaction
+    val scans   = scala.collection.mutable.Map.empty[(String, String), Int].withDefaultValue(0)
+    val filters = scala.collection.mutable.Map.empty[(String, String), Expression]
+    plan.traverse {
+      case Filter(t @ TableScan(_, _, _, _, Some(src), _), cond, _) =>
+        filters((src, t.name.name)) = cond
+      case t @ TableScan(_, _, _, _, Some(src), _) =>
+        scans((src, t.name.name)) += 1
+    }
+    val keyedTxns = scala.collection.mutable.Map.empty[String, SharedKeyedTransaction]
+    def keyedOf(source: Connector, src: String, table: String) = source
+      .keyedTables
+      .flatMap { store =>
+        store
+          .table(table)
+          .map { t =>
+            val txn    = keyedTxns.getOrElseUpdate(src, SharedKeyedTransaction(store))
+            val access = filters
+              .get((src, table))
+              .filter(_ => scans((src, table)) == 1)
+              .map(KeyFilters.accessOf(_, t))
+              .getOrElse(KeyAccess.all)
+            (txn, access)
+          }
+      }
     val rewritten = plan.transformUp {
       case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != activeEngine.name =>
         val stagingTable = staged.getOrElseUpdate(
@@ -268,7 +297,8 @@ class QueryExecutor(
                     List(t.name.name),
                     session,
                     staging,
-                    t.schema.fields
+                    t.schema.fields,
+                    keyedOf(source, sourceName, t.name.name)
                   )
                 case None =>
                   Some(

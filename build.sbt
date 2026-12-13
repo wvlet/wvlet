@@ -254,6 +254,8 @@ lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   )
   .nativeSettings(uniNativeCurlLinking)
   .dependsOn(api, engine)
+  // The `oltp` connector (wvlet-oltp/.jvm), registered through ConnectorFactoryProvider
+  .jvmConfigure(_.dependsOn(connector))
 
 /**
   * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js
@@ -692,7 +694,8 @@ lazy val cli = project
     },
     packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
-  .dependsOn(server, cliCore.jvm)
+  // oltp.jvm only registers the `oltp` connector at runtime; main code never references it
+  .dependsOn(server, cliCore.jvm, oltp.jvm)
 
 /**
   * Shared test helpers that wrap uni-test (e.g., AirSpec-DI-style `initDesign` + per-test
@@ -905,7 +908,7 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(lang, engine, client)
   // The DuckDB and Snowflake connectors are optional at runtime; tests use DuckDB as the
   // conformance oracle
-  .jvmConfigure(_.dependsOn(connector, testUtil % Test))
+  .jvmConfigure(_.dependsOn(connector, testUtil % Test, oltp.jvm % Test))
 
 lazy val spec = project
   .in(file("wvlet-spec"))
