@@ -168,7 +168,13 @@ object Typer extends Phase("typer") with LogSupport:
     * function of the target that the catalogs take other types for (`v.acos` of a decimal). Nor is
     * a struct, which has no type of its own yet
     */
-  private def hasNoMembers(t: Type): Boolean = t.isInstanceOf[DataType.ArrayType]
+  private def hasNoMembers(t: Type): Boolean =
+    t match
+      // A source without types (a JSON file) may read a struct as array(any)
+      case a: DataType.ArrayType =>
+        a.elemType.isResolved && a.elemType != DataType.AnyType
+      case _ =>
+        false
 
   /** A function of this name that could take a value of type `t` as its first argument */
   private def hasFunctionFor(name: String, t: Type)(using ctx: Context): Boolean =
