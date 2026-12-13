@@ -1,0 +1,266 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.uni.log.LogSupport
+
+import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import scala.collection.mutable
+
+/**
+  * A single-process log-as-database key-value store. Transactions read a snapshot at a version
+  * without locks. At commit, one sequencer thread checks them in order ([[CommitCheck]]), gives the
+  * accepted ones consecutive versions, appends them to the [[CommitLog]] as one group with one
+  * sync, applies them to the LSM, and then acknowledges them. A background thread flushes memtables
+  * into sorted runs, truncates the log behind them, and compacts the runs.
+  */
+class OltpStore(
+    val config: OltpConfig,
+    log: CommitLog,
+    lsm: LsmStore,
+    check: CommitCheck = CommitCheck.acceptAll
+) extends AutoCloseable
+    with LogSupport:
+  import OltpStore.*
+
+  // The newest version applied to the LSM, which new transactions read at
+  @volatile
+  private var applied: Long = 0L
+
+  private val snapshots = SnapshotTracker()
+  private val queue     = LinkedBlockingQueue[Pending]()
+  private val running   = AtomicBoolean(true)
+  @volatile
+  private var failure: Option[Throwable] = None
+
+  private val commitCount = AtomicLong(0)
+  private val groupCount  = AtomicLong(0)
+  private val abortCount  = AtomicLong(0)
+
+  recover()
+
+  private val sequencer = Thread(() => runSequencer(), "oltp-sequencer")
+  sequencer.setDaemon(true)
+  sequencer.start()
+
+  private val background = Executors.newSingleThreadExecutor { r =>
+    val t = Thread(r, "oltp-flush")
+    t.setDaemon(true)
+    t
+  }
+
+  private def recover(): Unit =
+    val from    = lsm.flushedVersion + 1
+    val records = log.readFrom(from).toIndexedSeq
+    lsm.apply(records)
+    applied = records.lastOption.map(_.version).getOrElse(lsm.flushedVersion)
+    if log.lastVersion > applied then
+      throw StatusCode
+        .CORRUPTED_LOG_RECORD
+        .newException(s"The log ends at ${log.lastVersion} but replay reached ${applied}")
+    debug(s"Recovered at version ${applied} (${records.size} records replayed)")
+
+  /** The newest committed version, which new transactions read at */
+  def currentVersion: Long = applied
+
+  /** Starts a transaction reading the latest committed snapshot */
+  def begin(): Transaction = Transaction(this, snapshots.open(applied))
+
+  /** The value of `key` at version `v`, which must be committed */
+  def get(key: Bytes, v: Long): Option[Bytes] =
+    checkReadable(v)
+    lsm.get(key, v)
+
+  /** The live entries in `range` at version `v`, in key order */
+  def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
+    checkReadable(v)
+    lsm.scan(range.from, range.until, v)
+
+  private def checkReadable(v: Long): Unit =
+    if v > applied then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"Version ${v} is not committed yet (the latest is ${applied})")
+
+  /** Counters for benchmarks */
+  def stats: Stats = Stats(commitCount.get(), groupCount.get(), abortCount.get(), lsm.current)
+
+  private[oltp] def closeSnapshot(v: Long): Unit = snapshots.close(v)
+
+  /** Commits `req` and returns its version; blocks until the version is durable and readable */
+  private[oltp] def commit(req: CommitRequest): Long =
+    failure.foreach(e => throw StatusCode.INTERNAL_ERROR.newException("The store failed", e))
+    if !running.get() then
+      throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
+    val p = Pending(req, CompletableFuture[Long]())
+    queue.put(p)
+    // The sequencer may have stopped between the check above and the put
+    if !running.get() && queue.remove(p) then
+      throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
+    try
+      p.result.get()
+    catch
+      case e: ExecutionException =>
+        throw e.getCause
+
+  private def runSequencer(): Unit =
+    val group = mutable.ArrayBuffer.empty[Pending]
+    while running.get() || !queue.isEmpty do
+      val first = queue.poll(50, TimeUnit.MILLISECONDS)
+      if first != null then
+        group += first
+        drainInto(group)
+        commitGroup(group.toIndexedSeq)
+        group.clear()
+
+  private def drainInto(group: mutable.ArrayBuffer[Pending]): Unit =
+    var next = queue.poll()
+    while next != null && group.size < config.maxGroupSize do
+      group += next
+      if group.size < config.maxGroupSize then
+        next = queue.poll()
+      else
+        next = null
+
+  private def commitGroup(group: IndexedSeq[Pending]): Unit =
+    if failure.nonEmpty then
+      val e = StatusCode.INTERNAL_ERROR.newException("The store failed", failure.get)
+      group.foreach(_.result.completeExceptionally(e))
+    else
+      val accepted = mutable.ArrayBuffer.empty[(Pending, TxnRecord)]
+      var version  = applied
+      group.foreach { p =>
+        check.check(p.req, version + 1) match
+          case None =>
+            version += 1
+            accepted += p -> TxnRecord(version, p.req.writes)
+          case Some(reason) =>
+            abortCount.incrementAndGet()
+            p.result.completeExceptionally(StatusCode.COMMIT_CONFLICT.newException(reason))
+      }
+      if accepted.nonEmpty then
+        try
+          val records = accepted.map(_._2).toIndexedSeq
+          log.append(records)
+          lsm.apply(records)
+          applied = version
+          groupCount.incrementAndGet()
+          commitCount.addAndGet(accepted.size)
+          accepted.foreach { case (p, r) =>
+            p.result.complete(r.version)
+          }
+          if lsm.freezeIfAbove(config.memtableBytes) then
+            background.execute(() => flushAndCompact())
+        catch
+          case e: Throwable =>
+            // The log may or may not hold the group; only a restart, which replays the log, knows
+            error(s"Commit failed; the store stops accepting commits", e)
+            failure = Some(e)
+            accepted.foreach { case (p, _) =>
+              p.result.completeExceptionally(e)
+            }
+
+  private def flushAndCompact(): Unit =
+    try
+      var flushed = lsm.flushOldest()
+      while flushed.nonEmpty do
+        log.truncateBefore(flushed.get + 1)
+        flushed = lsm.flushOldest()
+      if lsm.current.runs.size > config.maxRuns then
+        lsm.compact(snapshots.oldest(applied))
+    catch
+      case e: Throwable =>
+        // Frozen memtables stay readable and are retried after the next freeze
+        error("Flush or compaction failed", e)
+
+  override def close(): Unit =
+    if running.compareAndSet(true, false) then
+      sequencer.join()
+      queue.forEach(
+        _.result
+          .completeExceptionally(StatusCode.UNEXPECTED_STATE.newException("The store is closed"))
+      )
+      background.shutdown()
+      background.awaitTermination(1, TimeUnit.MINUTES)
+      log.close()
+
+end OltpStore
+
+object OltpStore:
+  private case class Pending(req: CommitRequest, result: CompletableFuture[Long])
+
+  /** Store counters, for benchmarks */
+  case class Stats(commits: Long, groups: Long, aborts: Long, lsm: LsmState):
+    def runs: Int = lsm.runs.size
+
+  /** A store whose log and runs stay in memory */
+  def inMemory(
+      config: OltpConfig = OltpConfig(),
+      check: CommitCheck = CommitCheck.acceptAll
+  ): OltpStore = OltpStore(config, MemoryCommitLog(), LsmStore.inMemory(), check)
+
+  /**
+    * The store in folder `dir`: segment log files under `log/` and sorted runs under `runs/`.
+    * Opening replays the log after the newest flushed version.
+    */
+  def open(
+      dir: Path,
+      config: OltpConfig = OltpConfig(),
+      check: CommitCheck = CommitCheck.acceptAll
+  ): OltpStore = OltpStore(
+    config,
+    SegmentCommitLog(dir.resolve("log")),
+    LsmStore.open(dir.resolve("runs")),
+    check
+  )
+
+  /**
+    * The versions open transactions read at, so compaction keeps what they can see. Opening reads
+    * the version under the same lock that [[oldest]] takes, so a compaction never drops a version a
+    * transaction is about to read.
+    */
+  private class SnapshotTracker:
+    private val counts = java.util.TreeMap[Long, Int]()
+
+    def open(current: => Long): Long = synchronized {
+      val v = current
+      counts.merge(v, 1, _ + _)
+      v
+    }
+
+    def close(v: Long): Unit = synchronized {
+      val n = counts.getOrDefault(v, 0)
+      if n <= 1 then
+        counts.remove(v)
+      else
+        counts.put(v, n - 1)
+    }
+
+    def oldest(current: => Long): Long = synchronized {
+      if counts.isEmpty then
+        current
+      else
+        counts.firstKey()
+    }
+
+end OltpStore
