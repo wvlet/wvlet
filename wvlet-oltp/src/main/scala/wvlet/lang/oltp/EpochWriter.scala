@@ -60,14 +60,19 @@ class EpochWriter(val epoch: Long, val nodes: IndexedSeq[LogNodeClient]):
     if hasLog || !nodes.indices.contains(i) then
       false
     else
-      nodes(i).seal(epoch) match
-        case Some(r) =>
-          synchronized {
-            replies += r
-            true
-          }
-        case None =>
-          false
+      nodes(i).seal(epoch).exists(recordSeal)
+
+  /**
+    * Records node `r.node`'s reply to this epoch's seal, sent on its own (as over a network); false
+    * once the writer recovered
+    */
+  def recordSeal(r: SealReply): Boolean = synchronized {
+    if recovered || !nodes.indices.contains(r.node) then
+      false
+    else
+      replies += r
+      true
+  }
 
   /** The nodes that replied to this epoch's seal */
   def sealedNodes: Seq[Int] = synchronized(replies.map(_.node).distinct.toSeq)
@@ -122,35 +127,45 @@ class EpochWriter(val epoch: Long, val nodes: IndexedSeq[LogNodeClient]):
         false
 
   /** [[deliver]] with the node's answer, or None when the writer can't send the length */
-  def deliverTo(i: Int, n: Long): Option[Delivery] =
-    val msg = synchronized {
-      if !recovered || !nodes.indices.contains(i) || n < base || n > archivedTo + tail.size ||
-        n < archivedTo
-      then
-        None
-      else
-        val known = took(i)
-        val start =
-          if known >= archivedTo && known <= n then
-            known
-          else
-            archivedTo
-        Some((start, tail.slice((start - archivedTo).toInt, (n - archivedTo).toInt).toIndexedSeq))
-    }
-    msg.map { case (start, records) =>
-      val d = nodes(i).deliver(epoch, start, records)
-      d match
-        case Delivery.Taken(len) =>
-          synchronized {
-            took(i) = took(i).max(len)
-          }
-        case Delivery.Stale(e, len) if e == epoch =>
-          synchronized {
-            took(i) = took(i).max(len)
-          }
-        case _ =>
-      d
-    }
+  def deliverTo(i: Int, n: Long): Option[Delivery] = deliveryFor(i, n).map {
+    case (start, records) =>
+      recordDelivery(i, nodes(i).deliver(epoch, start, records))
+  }
+
+  /**
+    * The `start` and records to send node `i` for the first `n` versions of the log, as
+    * [[deliverTo]] sends them, or None when the writer can't send the length. [[recordDelivery]]
+    * records the answer.
+    */
+  def deliveryFor(i: Int, n: Long): Option[(Long, IndexedSeq[TxnRecord])] = synchronized {
+    if !recovered || !nodes.indices.contains(i) || n < base || n > archivedTo + tail.size ||
+      n < archivedTo
+    then
+      None
+    else
+      val known = took(i)
+      val start =
+        if known >= archivedTo && known <= n then
+          known
+        else
+          archivedTo
+      Some((start, tail.slice((start - archivedTo).toInt, (n - archivedTo).toInt).toIndexedSeq))
+  }
+
+  /** Records node `i`'s answer `d` to a delivery of this epoch, and returns it */
+  def recordDelivery(i: Int, d: Delivery): Delivery =
+    d match
+      case _ if !nodes.indices.contains(i) =>
+      case Delivery.Taken(len)             =>
+        synchronized {
+          took(i) = took(i).max(len)
+        }
+      case Delivery.Stale(e, len) if e == epoch =>
+        synchronized {
+          took(i) = took(i).max(len)
+        }
+      case _ =>
+    d
 
   /** The longest log of this epoch node `i` took, or -1 when it took none */
   def tookBy(i: Int): Long = synchronized(took(i))
