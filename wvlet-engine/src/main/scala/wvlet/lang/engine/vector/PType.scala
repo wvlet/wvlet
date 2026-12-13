@@ -229,6 +229,34 @@ object PType:
         AnyT
 
   /**
+    * The type of a column holding values of both types (CASE, COALESCE, UNION, ...): [[common]],
+    * except that a decimal past 38 digits keeps its integer digits and loses scale, as in DuckDB.
+    * Comparisons keep [[common]], which compares the values exactly
+    */
+  def commonValue(a: PType, b: PType): PType =
+    common(a, b) match
+      case d: Decimal =>
+        def digits(t: PType): (Int, Int) =
+          t match
+            case x: Decimal =>
+              (x.precision - x.scale, x.scale)
+            case Int32 =>
+              (10, 0)
+            case Int64 =>
+              (19, 0)
+            case _ =>
+              (0, 0)
+        val (ai, as) = digits(a)
+        val (bi, bs) = digits(b)
+        val ints     = math.max(ai, bi)
+        if ints + math.max(as, bs) > MaxDecimalPrecision then
+          decimal(MaxDecimalPrecision, MaxDecimalPrecision - ints)
+        else
+          d
+      case t =>
+        t
+
+  /**
     * The type that values are compared in: their common type, with a boolean beside a number read
     * as the integer 0 or 1, as in DuckDB. For results that only say whether values match. A column
     * that holds the values keeps [[common]]

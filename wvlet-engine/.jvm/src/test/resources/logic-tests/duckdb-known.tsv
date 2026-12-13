@@ -287,7 +287,7 @@ ENUM is an unknown type	types/enum/standalone_enum.test	5	same values, other cla
 EXPORT_STATE is ignored	aggregate/aggregate_state_export/aggregate_state_union.test	14	rows differ	4b8f1ee1578c	1
 EXPORT_STATE is ignored	aggregate/aggregate_state_export/approx_quantile_export_state.test	6	same values, other class	312ff1527cfe	1
 EXPORT_STATE is ignored	aggregate/aggregate_state_export/arg_min_max_export_state.test	6	same values, other class	b1a1f3db7ae0	1
-EXPORT_STATE is ignored	aggregate/aggregate_state_export/avg_timestamp_export_state.test	12	rows differ	cc72c755426a	1
+EXPORT_STATE is ignored	aggregate/aggregate_state_export/avg_timestamp_export_state.test	12	rows differ	d61bb6c544ba	1
 EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	16	same values, other class	5686d965c08b	1
 EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	22	same values, other class	33ed7b30942c	1
 EXPORT_STATE is ignored	aggregate/aggregate_state_export/bool_and_export_state.test	28	same values, other class	29fc1a624bb3	1
@@ -1128,7 +1128,6 @@ aggregates: first, last, any_value, quantile and others	aggregate/aggregates/tes
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	93	rows differ	6a5beae8acdd	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	98	rows differ	09e10eb96848	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_median.test	79	rows differ	37403b6d769c	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_quantile_timestamp_exact.test	15	rows differ	814c046cbb97	1
 aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1
 an ambiguous column is accepted	binder/column_ref_as_alias.test	19	the engine accepts what must fail	435d117ccc5a	1
 an ambiguous column is accepted	binder/column_ref_as_alias.test	27	the engine accepts what must fail	740e8988b3cc	1
@@ -1145,14 +1144,6 @@ an ambiguous column is accepted	join/inner/test_join.test	29	the engine accepts 
 an ambiguous column is accepted	join/inner/test_using_join.test	83	the engine accepts what must fail	cd1b543def30	1
 an ambiguous column is accepted	join/inner/test_using_join.test	88	the engine accepts what must fail	c2294b1c9c36	1
 an ambiguous column is accepted	projection/select_struct_star.test	42	the engine accepts what must fail	e02a4b27f876	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_aggregate_types_scalar.test	114	rows differ	1a9a2e76711f	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_avg.test	127	rows differ	fa2adcd368ae	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_avg.test	133	rows differ	a6dde9d2578f	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_avg.test	139	rows differ	143adea9af03	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	132	rows differ	c8449464ffbe	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	43	rows differ	4ee9a336e261	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	48	same values, other class	4200762bfade	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	c8449464ffbe	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_escapes.test	160	rows differ	54c784cc0bbd	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	10	rows differ	2dba84935daa	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	15	rows differ	400f6f5bc653	1
@@ -1270,6 +1261,8 @@ casts of text to wide and unsigned integers keep the text	types/uhugeint/uhugein
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_strptime.test	139	rows differ	d3608355bd32	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_try_strptime.test	139	rows differ	7ecdd5ddef63	1
+dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	132	rows differ	6c76b1b4c65e	1
+dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	6c76b1b4c65e	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	120	rows differ	187e77e614dc	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	130	rows differ	a2abaf0af46c	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	151	rows differ	05c0680232ec	1
@@ -1531,7 +1524,7 @@ dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	182	rows differ	0797ca6cdca8	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	182	rows differ	42c1c4fc8d23	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	182	rows differ	59d7586bf0a2	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	5fa43b333192	1
+dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	340d891fc017	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	265	rows differ	a16d75ac184c	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	281	rows differ	01a2300596e8	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	289	rows differ	e4b49b3f9e57	1
@@ -1638,7 +1631,6 @@ errors of functions are not raised	window/test_window_filter.test	110	the engine
 errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	a59d9d2e9fb5	1
 errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	bdad4a792ffd	1
 functions without such arguments are accepted	aggregate/aggregates/test_aggregate_types.test	171	the engine accepts what must fail	0be4d32a3715	1
-functions without such arguments are accepted	aggregate/aggregates/test_aggregate_types_scalar.test	35	the engine accepts what must fail	5570478d31a8	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
 functions without such arguments are accepted	binder/test_null_type_propagation.test	67	the engine accepts what must fail	0693e403b7d6	1
 functions without such arguments are accepted	function/list/lambdas/arrow/transform_deprecated.test	126	the engine accepts what must fail	5bf096d5e000	1
@@ -2096,3 +2088,5 @@ window functions	window/test_no_default_window_spec.test	87	rows differ	1de2be02
 window functions	window/test_streaming_nthvalue.test	51	rows differ	5cbbff805da0	1
 window functions	window/test_streaming_window.test	460	rows differ	d789b749c4b5	1
 window functions	window/test_streaming_window.test	471	rows differ	e56808593c25	1
+avg and sum of dates and timestamps	aggregate/aggregates/test_aggregate_types_scalar.test	114	same values, other class	988311b3e585	1
+avg and sum of dates and timestamps	aggregate/aggregates/test_avg.test	127	same values, other class	8f685cb200cb	1

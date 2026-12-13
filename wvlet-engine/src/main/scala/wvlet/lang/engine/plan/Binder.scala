@@ -433,7 +433,7 @@ object Binder:
       case Seq(t) =>
         t
       case many if many.forall(_.isNumeric) =>
-        many.reduce(PType.common)
+        many.reduce(PType.commonValue)
       case _ =>
         PType.AnyT
 
@@ -619,7 +619,7 @@ class Binder(
       case f: FunctionApply if f.window.isEmpty && functionName(f) == "grouping" =>
         bindGrouping(f, a)
       case f: FunctionApply if f.window.isEmpty && Aggregates.isAggregate(functionName(f)) =>
-        a.addAggregate(aggCall(f))
+        temporalAggregate(aggCall(f), a)
       case s: InterpolatedString if isSqlTemplate(s) =>
         bindInAgg(expandTemplates(s), a)
       case t: TypedExpression =>
@@ -704,6 +704,51 @@ class Binder(
   private def matchKey(a: AggContext, x: VExpr): Option[Int] =
     val i = a.keys.indexWhere(_.sig == x.sig)
     Option.when(i >= 0)(i)
+
+  /**
+    * AVG, MEDIAN, and QUANTILE_CONT of dates and timestamps give a timestamp, as in DuckDB: AVG as
+    * an exact sum of micros over the count, the others interpolating micros
+    */
+  private def temporalAggregate(c: AggCall, a: AggContext): VExpr =
+    val name = c.name.toLowerCase
+    c.args.headOption.map(_.ptype) match
+      case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz))
+          if Set("avg", "mean", "median", "quantile_cont").contains(name) =>
+        val out =
+          if t == PType.TimestampTz then
+            PType.TimestampTz
+          else
+            PType.Timestamp
+        val arg = c.args.head
+        if name == "avg" || name == "mean" then
+          val micros =
+            RowFns("temporal_micros", Seq(arg), PType.decimal(38, 0))("temporal_micros", t, true)
+          val sum = a.addAggregate(
+            // ORDER BY inside the call doesn't change an average
+            c.copy(
+              name = "sum",
+              args = Seq(micros),
+              order = Nil,
+              ptype = Aggregates.resultType("sum", Seq(micros.ptype))
+            )
+          )
+          val count = a.addAggregate(
+            c.copy(
+              name = "count",
+              args = Seq(arg),
+              order = Nil,
+              ptype = Aggregates.resultType("count", Seq(t))
+            )
+          )
+          RowFns("micros_timestamp", Seq(sum, count), out)("micros_timestamp")
+        else
+          val micros = RowFns("temporal_micros", Seq(arg), out)("temporal_micros", t, false)
+          a.addAggregate(c.copy(args = micros +: c.args.tail, ptype = out))
+      case _ =>
+        a.addAggregate(c)
+    end match
+
+  end temporalAggregate
 
   /** Bind an aggregate function call (arguments over the aggregation input) */
   def aggCall(f: FunctionApply): AggCall =
@@ -799,7 +844,7 @@ class Binder(
         bind(a.expr)
       case m: MultiSourceColumn =>
         val bound = m.inputs.map(bindExpr)
-        Coalesce(bound, bound.map(_.ptype).reduce(PType.common))
+        Coalesce(bound, bound.map(_.ptype).reduce(PType.commonValue))
       case r: ResolvedIdentifier =>
         column(None, r.leafName, e)
       case i: Identifier =>
@@ -971,7 +1016,7 @@ class Binder(
       case c: Contains =>
         ScalarFunctions.lookup("contains", Seq(bind(c.left), bind(c.right))).get
       case i: IfExpr =>
-        val t = PType.common(bind(i.onTrue).ptype, bind(i.onFalse).ptype)
+        val t = PType.commonValue(bind(i.onTrue).ptype, bind(i.onFalse).ptype)
         CaseWhen(Seq(bind(i.cond) -> bind(i.onTrue)), Some(bind(i.onFalse)), resultType(t))
       case c: CaseExpr =>
         bindCase(c)
@@ -1671,7 +1716,7 @@ class Binder(
         cond -> bind(w.result)
       }
     val elseExpr = c.elseClause.map(bind)
-    val t        = (whens.map(_._2.ptype) ++ elseExpr.map(_.ptype)).reduce(PType.common)
+    val t        = (whens.map(_._2.ptype) ++ elseExpr.map(_.ptype)).reduce(PType.commonValue)
     CaseWhen(whens, elseExpr, resultType(t))
 
   private def bindFunction(f: FunctionApply): VExpr =

@@ -753,7 +753,13 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
           same("bool_and")
         case "avg" | "mean"
             if c.ptype == PType.Float64 && c.args.size == 1 &&
-              c.args.head.ptype != PType.IntervalT =>
+              !Set[PType](
+                PType.IntervalT,
+                PType.Date,
+                PType.Timestamp,
+                PType.TimestampTz,
+                PType.Str
+              ).contains(c.args.head.ptype) =>
           val sumType = Aggregates.resultType("sum", Seq(c.args.head.ptype))
           Some(
             Piece(

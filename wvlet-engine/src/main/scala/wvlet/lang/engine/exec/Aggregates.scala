@@ -202,6 +202,10 @@ object Aggregates:
   /** Every aggregate function name the engine binds, lowercase */
   def aggregateNames: Set[String] = names
 
+  private def noMatch(name: String, t: PType) = StatusCode
+    .INVALID_ARGUMENT
+    .newException(s"No function matches ${name}(${t})")
+
   /** Result type of an aggregate over the given argument types (DuckDB rules) */
   def resultType(name: String, argTypes: Seq[PType]): PType =
     name.toLowerCase match
@@ -210,6 +214,8 @@ object Aggregates:
         PType.Int64
       case "sum" | "sum_if" =>
         argTypes.headOption match
+          case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.Str)) =>
+            throw noMatch(name, t)
           case Some(PType.IntervalT) =>
             throw StatusCode
               .NOT_IMPLEMENTED
@@ -236,6 +242,11 @@ object Aggregates:
             throw StatusCode
               .NOT_IMPLEMENTED
               .newException(s"${name}(interval) is not supported; use ${name}(epoch(x)) instead")
+          case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz))
+              if !Set("avg", "mean", "quantile_cont", "median").contains(name.toLowerCase) =>
+            throw noMatch(name, t)
+          case Some(PType.Str) if !Set("quantile_cont", "median").contains(name.toLowerCase) =>
+            throw noMatch(name, PType.Str)
           case _ =>
             PType.Float64
       case "min" | "max" | "arbitrary" | "any_value" | "first" | "last" | "quantile_disc" |
@@ -1528,7 +1539,21 @@ object Aggregates:
                 buf.sortWith((x, y) => ValueOps.compare(x, y) > 0)
               else
                 buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)
-            if continuous && ptype == PType.Float64 then
+            if continuous && (ptype == PType.Timestamp || ptype == PType.TimestampTz) then
+              // Micros, interpolated exactly: doubles lose micros past year 2255
+              val pos = BigDecimal(q) * (sorted.size - 1)
+              val lo  = pos.setScale(0, BigDecimal.RoundingMode.FLOOR).toInt
+              val lv  = sorted(lo).asInstanceOf[Long]
+              if lo == sorted.size - 1 || pos == lo then
+                b.add(lv)
+              else
+                val hv = sorted(lo + 1).asInstanceOf[Long]
+                b.add(
+                  (BigDecimal(lv) + (BigDecimal(hv) - BigDecimal(lv)) * (pos - lo))
+                    .setScale(0, BigDecimal.RoundingMode.HALF_UP)
+                    .toLong
+                )
+            else if continuous && ptype == PType.Float64 then
               val pos = q * (sorted.size - 1)
               val lo  = math.floor(pos).toInt
               val hi  = math.ceil(pos).toInt
@@ -1540,8 +1565,12 @@ object Aggregates:
               b.add(sorted(math.min(idx, sorted.size - 1)))
           case _ =>
             b.addNull()
+        end match
         g += 1
+      end while
       b.result()
+
+    end result
 
   end Quantile
 

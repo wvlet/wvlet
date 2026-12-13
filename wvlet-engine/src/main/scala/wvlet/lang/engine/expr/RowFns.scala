@@ -165,7 +165,25 @@ object RowFns:
     "interval_negate" -> (_ => a => a(0).asInstanceOf[Interval].negate),
     "concat_strings"  -> (p => concatStrings(seq[PType](p(0)).toArray)),
     "to_list"         -> (_ => x => x.toList),
-    "element_at"      -> { _ => x =>
+    // The micros of a date or timestamp, as a decimal (`exact`) or a double
+    "temporal_micros" -> { p =>
+      val t     = ptype(p(0))
+      val exact = bool(p(1))
+      x =>
+        val micros = toMicros(t, x(0))
+        if exact then
+          java.math.BigDecimal.valueOf(micros)
+        else
+          micros
+    },
+    // A timestamp of micros: a double, or a decimal sum over a count, truncated as in DuckDB
+    "micros_timestamp" -> { _ => x =>
+      ValueOps
+        .toBigDecimal(x(0))
+        .divide(java.math.BigDecimal.valueOf(ValueOps.toLong(x(1))), java.math.RoundingMode.DOWN)
+        .longValueExact()
+    },
+    "element_at" -> { _ => x =>
       x(0) match
         case s: Seq[?] =>
           val i = ValueOps.toLong(x(1)).toInt
