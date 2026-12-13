@@ -267,8 +267,9 @@ class LogBranchTest extends UniTest:
         |  agg amount.sum as total
         |}
         |
-        |model broken with { materialized: 'view', alias: 'broken' } = {
+        |model broken with { materialized: 'table', alias: 'broken' } = {
         |  from totals
+        |  add customer::int as bad
         |}
         |""".stripMargin
   )
@@ -277,7 +278,7 @@ class LogBranchTest extends UniTest:
     val w   = newWarehouse()
     val dir = project(models*)
     run(w, "from [[0]] as t(id)\nsave to before")
-    // The view model fails on the engine after the two tables are built
+    // The broken model fails at run time after the two tables are built
     build(w, dir).hasError shouldBe true
     val catalog = LogWarehouse.open(w)
     catalog.head shouldBe 1L

@@ -135,6 +135,13 @@ trait WvletCliCommands extends LogSupport:
       profile.defaultEngine.dbType,
       inProcess = WvletEngineSession.isInProcess(profile.defaultEngine)
     )
+    if plan.graph.inlinedViews.nonEmpty then
+      println(
+        s"-- View models inlined into the models that read them (the wvlet engine has no views): ${plan
+            .graph
+            .inlinedViews
+            .mkString(", ")}"
+      )
     if opt.dryRun then
       val actions = plan.dryRunActions(profile, workEnv, opt.fullRefresh)
       plan

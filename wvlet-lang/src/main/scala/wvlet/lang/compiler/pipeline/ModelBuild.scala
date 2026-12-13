@@ -195,11 +195,14 @@ case class BuildModel(model: ModelDef, spec: ModelBuildSpec, targetName: String)
   *   Materialized upstream models of each materialized model
   * @param ephemeral
   *   Ephemeral (inlined) models by name, traversed when reading through them
+  * @param inlinedViews
+  *   `view` models inlined like ephemeral ones, on an engine without views
   */
 case class ModelGraph(
     models: List[BuildModel],
     upstreams: Map[String, List[String]],
-    ephemeral: Map[String, ModelDef] = Map.empty
+    ephemeral: Map[String, ModelDef] = Map.empty,
+    inlinedViews: List[String] = Nil
 ):
   private val byName: Map[String, BuildModel] = models.map(m => m.name -> m).toMap
 
@@ -240,13 +243,21 @@ object ModelBuildPlanner:
     * Build the dependency graph of the given model definitions (typically all models of a project).
     * Ephemeral models are traversed, so a model reading an ephemeral model that reads a
     * materialized model depends on the materialized one. A dependency cycle among materialized
-    * models, including a model reading itself, is an error
+    * models, including a model reading itself, is an error. With `inlineViews` (an engine without
+    * views), `view` models built on the default engine are inlined like ephemeral models: a view
+    * stores no rows, so reading its query gives the same result
     */
-  def graph(allModels: List[ModelDef])(using ctx: Context): ModelGraph =
-    val defs         = allModels.map(m => m.name.name -> m).toMap
-    val withSpec     = allModels.map(m => m -> ModelBuildSpec.of(m))
+  def graph(allModels: List[ModelDef], inlineViews: Boolean = false)(using
+      ctx: Context
+  ): ModelGraph =
+    val defs                                   = allModels.map(m => m.name.name -> m).toMap
+    val withSpec                               = allModels.map(m => m -> ModelBuildSpec.of(m))
+    def inlined(spec: ModelBuildSpec): Boolean =
+      inlineViews && spec.materialization == Materialization.View && spec.engine.isEmpty
+    val inlinedSpecs = withSpec.filter((_, spec) => inlined(spec))
+    val inlinedViews = inlinedSpecs.map(_._1.name.name)
     val materialized = withSpec.collect {
-      case (m, spec) if spec.isMaterialized =>
+      case (m, spec) if spec.isMaterialized && !inlined(spec) =>
         BuildModel(m, spec, boundTarget(m, spec))
     }
     materialized
@@ -285,6 +296,22 @@ object ModelBuildPlanner:
     val modelByTarget =
       materialized.map(m => relationKey(TableName.parse(m.targetName)) -> m.name).toMap
     def modelAt(t: TableName): Option[String] = modelByTarget.get(relationKey(t))
+    // An inlined view has no relation to read, so a read by its relation name must name the model
+    val inlinedByTarget =
+      inlinedSpecs
+        .map((m, spec) => relationKey(TableName.parse(boundTarget(m, spec))) -> m.name.name)
+        .toMap
+    def checkNotInlinedView(t: TableName, owner: String): Unit = inlinedByTarget
+      .get(relationKey(t))
+      .filter(_ != owner)
+      .foreach { v =>
+        throw StatusCode
+          .INVALID_MODEL_CONFIG
+          .newException(
+            s"model ${owner} reads ${t
+                .fullName}, the relation of view model ${v}, which the wvlet engine inlines because it has no views. Read it as `from ${v}`, or build views with -t duckdb or another connector"
+          )
+      }
 
     // A model reading its own relation by table name reads the last build's rows; not a cycle
     def referencedModels(owner: String, q: LogicalPlan): List[String] =
@@ -294,8 +321,10 @@ object ModelBuildPlanner:
           refs += s.name.name
         // `from main.m` names a model by its persisted relation, not by the model's name
         case s: TableScan if s.pin.isEmpty && s.connectorName.isEmpty =>
+          checkNotInlinedView(s.name, owner)
           modelAt(s.name).filter(_ != owner).foreach(refs += _)
         case r: TableRef if r.pin.isEmpty && r.name.fullName.split("\\.").length <= 3 =>
+          checkNotInlinedView(TableName.parse(r.name.fullName), owner)
           modelAt(TableName.parse(r.name.fullName)).filter(_ != owner).foreach(refs += _)
       }
       refs.result().distinct
@@ -309,7 +338,8 @@ object ModelBuildPlanner:
     val g = ModelGraph(
       materialized,
       materialized.map(m => m.name -> upstreamsOf(m.model)).toMap,
-      defs.filterNot((name, _) => materializedNames.contains(name))
+      defs.filterNot((name, _) => materializedNames.contains(name)),
+      inlinedViews
     )
     // Reject every cycle, whatever the selection: a model on a cycle cannot be built from scratch,
     // and building part of a cycle would read a stale relation of the rest

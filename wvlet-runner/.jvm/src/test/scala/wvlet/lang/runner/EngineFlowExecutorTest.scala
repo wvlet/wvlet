@@ -394,16 +394,41 @@ class EngineFlowExecutorTest extends UniTest:
     e.getMessage shouldContain "stg_orders"
   }
 
-  test("report view models as not supported on the engine") {
-    val dir = project("models.wv" -> """model v with { materialized: 'view', alias: 'eb_view' } = {
+  test("inline view models into the models that read them on the engine") {
+    val dir = project(
+      "models.wv" -> """model iv_src with { materialized: 'view', alias: 'iv_src' } = {
+          |  from [[1], [2], [3]] as t(id)
+          |}
+          |
+          |model iv_big with { materialized: 'table', alias: 'iv_big' } = {
+          |  from iv_src
+          |  where id > 1
+          |}
+          |""".stripMargin
+    )
+    val (plan, result) = buildOn(Profile.defaultWvletProfile, dir)
+    plan.graph.inlinedViews shouldBe List("iv_src")
+    result.hasError shouldBe false
+    result.stageResults.map(_.name) shouldBe List("iv_big")
+    intercept[WvletLangException] {
+      buildOn(Profile.defaultWvletProfile, dir, List("iv_src"))
+    }.getMessage shouldContain "iv_src is a view model, which the wvlet engine inlines"
+  }
+
+  test("reject a read of an inlined view by its relation name") {
+    val dir = project(
+      "models.wv" -> """model rv_src with { materialized: 'view', alias: 'rv_src' } = {
           |  from [[1]] as t(id)
           |}
-          |""".stripMargin)
-    val (_, result) = buildOn(Profile.defaultWvletProfile, dir)
-    result.hasError shouldBe true
-    val message = result.stageResult("v").get.error.get.getMessage
-    message shouldContain "not supported by the wvlet engine"
-    message shouldContain "-t duckdb"
+          |
+          |model rv_read with { materialized: 'table', alias: 'rv_read' } = {
+          |  from main.rv_src
+          |}
+          |""".stripMargin
+    )
+    intercept[WvletLangException] {
+      buildOn(Profile.defaultWvletProfile, dir)
+    }.getMessage shouldContain "Read it as `from rv_src`"
   }
 
 end EngineFlowExecutorTest

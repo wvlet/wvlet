@@ -217,8 +217,7 @@ history can't be rebuilt need explicit storage.
 Builds before L-Store became the default kept Iceberg tables in `target/warehouse`. Builds no longer
 read them, so the first build after upgrading builds every materialized model again, and a
 selection whose upstream models exist only in `target/warehouse` fails until they are built. To keep
-using those tables, set `"warehouse": "target/warehouse"` on the profile's `wvlet` connector. The engine can't
-build `view` models yet; build them on DuckDB with `wvlet build -t duckdb` or a DuckDB profile.
+using those tables, set `"warehouse": "target/warehouse"` on the profile's `wvlet` connector. The wvlet engine has no views, so its builds inline `view` models (built on the default engine) into the models that read them, as ephemeral models are: the results are the same, but no view is created for other tools to query. To create views, build on DuckDB with `wvlet build -t duckdb` or another connector.
 
 On the JVM CLI, a build runs on the flow executor as a flow named `build`, with one stage per model:
 
@@ -301,7 +300,7 @@ Anything else, such as `adapter`, `run_query()`, `env_var()`, or macros of packa
 After fixing the TODOs, build and test the project:
 
 ```bash
-wvlet build -w jaffle_wv -t duckdb       # -t duckdb while the project has view models
+wvlet build -w jaffle_wv               # view models are inlined; -t duckdb creates them as views
 wvlet run -w jaffle_wv -f tests/orders.wv
 ```
 
