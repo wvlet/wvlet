@@ -498,9 +498,6 @@ ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregat
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	parser/parser_rewrites_method_chain.test	282	rows differ	2c298f6ab29a	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	sql_export/sql_export_quantiles.test	10	rows differ	2b78a99957bf	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	sql_export/sql_export_quantiles.test	5	rows differ	e5620892b736	1
-RANGE between current row or 0 PRECEDING misses peers	sql_export/range_frames.test	15	rows differ	b4577266d884	1
-RANGE between current row or 0 PRECEDING misses peers	window/test_boundary_expr.test	121	rows differ	24cacda3a6e8	1
-RANGE between current row or 0 PRECEDING misses peers	window/test_streaming_window.test	399	rows differ	d71850cb2133	1
 SELECT without a list is accepted	peg_parser/peg_syntax_error.test	87	the engine accepts what must fail	d20390a4e7f7	1
 SELECT without a list is accepted	projection/test_scalar_projection.test	46	the engine accepts what must fail	0fadac4bbee5	1
 SELECT without a list is accepted	projection/test_scalar_projection.test	51	the engine accepts what must fail	16210098ff29	1
