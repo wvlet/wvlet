@@ -1004,6 +1004,10 @@ class Binder(
         compare(CmpOp.Gt, c.left, c.right)
       case c: GreaterThanOrEq =>
         compare(CmpOp.Ge, c.left, c.right)
+      case b: Between if holdsBetween(b.e) =>
+        between(b.e, b.a, b.b, negate = false)
+      case b: NotBetween if holdsBetween(b.e) =>
+        between(b.e, b.a, b.b, negate = true)
       case b: Between =>
         AndExpr(compare(CmpOp.Ge, b.e, b.a), compare(CmpOp.Le, b.e, b.b))
       case b: NotBetween =>
@@ -1261,9 +1265,40 @@ class Binder(
     val t = PType.compared(l.ptype, r.ptype)
     (comparedIn(l, t), comparedIn(r, t))
 
-  private def compare(op: CmpOp, left: Expression, right: Expression): VExpr =
-    val l = bind(left)
-    val r = bind(right)
+  private def holdsBetween(e: Expression): Boolean =
+    var found = false
+    e.traverseExpressions { case _: Between | _: NotBetween =>
+      found = true
+    }
+    found
+
+  /** A BETWEEN whose operand holds another one, binding the operand once ([[BetweenExpr]]) */
+  private def between(e: Expression, lo: Expression, hi: Expression, negate: Boolean): VExpr =
+    val v                                   = bind(e)
+    val l                                   = bind(lo)
+    val h                                   = bind(hi)
+    def typeOf(bound: VExpr): Option[PType] =
+      if v.ptype == PType.Null || bound.ptype == PType.Null then
+        None
+      else
+        Some(PType.compared(v.ptype, bound.ptype)).filter(_ != PType.AnyT)
+    (typeOf(l), typeOf(h)) match
+      case (Some(lt), Some(ht)) if v.ptype != PType.AnyT =>
+        BetweenExpr(v, comparedIn(l, lt), comparedIn(h, ht), lt, ht, negate)
+      case _ =>
+        val inside = AndExpr(compareBound(CmpOp.Ge, v, l), compareBound(CmpOp.Le, v, h))
+        if negate then
+          NotExpr(inside)
+        else
+          inside
+
+  private def compare(op: CmpOp, left: Expression, right: Expression): VExpr = compareBound(
+    op,
+    bind(left),
+    bind(right)
+  )
+
+  private def compareBound(op: CmpOp, l: VExpr, r: VExpr): VExpr =
     if l.ptype == PType.Null || r.ptype == PType.Null then
       return Const(null, PType.Bool)
     val t =

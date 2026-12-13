@@ -115,7 +115,9 @@ object ExprSamples:
             case PType.Bool =>
               // A comparison of the engine's has operands of one type
               val u = pick(types.filterNot(_ == PType.AnyT))
-              r.nextInt(10) match
+              r.nextInt(11) match
+                case 10 =>
+                  BetweenExpr(gen(u), gen(u), gen(u), u, u, r.nextBoolean())
                 case 0 =>
                   Compare(pick(CmpOp.values.toSeq), gen(u), gen(u))
                 case 1 =>
@@ -291,6 +293,12 @@ object ExprSamples:
         of("op")(ops(CmpOp.values, x.op).map(o => x.copy(op = o))*) ++
           of("left")(x.copy(left = otherChild(x.left))) ++
           of("right")(x.copy(right = otherChild(x.right)))
+      case x: BetweenExpr =>
+        of("child")(x.copy(child = otherChild(x.child))) ++
+          of("lo")(x.copy(lo = otherChild(x.lo))) ++ of("hi")(x.copy(hi = otherChild(x.hi))) ++
+          of("loType")(otherTypes(x.loType).map(t => x.copy(loType = t))*) ++
+          of("hiType")(otherTypes(x.hiType).map(t => x.copy(hiType = t))*) ++
+          of("negate")(x.copy(negate = !x.negate))
       case x: NullSafeDistinct =>
         of("left")(x.copy(left = otherChild(x.left))) ++
           of("right")(x.copy(right = otherChild(x.right))) ++
@@ -474,6 +482,7 @@ object ExprSamples:
       Negate(d),
       Compare(CmpOp.Eq, s, s),
       NullSafeDistinct(s, s, negate = false),
+      BetweenExpr(s, s, s, PType.Str, PType.Str, negate = false),
       AndExpr(b, b),
       OrExpr(b, b),
       NotExpr(b),
