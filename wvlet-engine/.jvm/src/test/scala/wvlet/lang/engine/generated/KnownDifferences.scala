@@ -40,17 +40,6 @@ object KnownDifferences:
 
   import Language.*
 
-  /** SqlParser rejects GROUP BY `not x` */
-  def parenthesizesGroupKey(e: E): Boolean =
-    e match
-      case E.Not(_) =>
-        true
-      case _ =>
-        false
-
-  /** SqlParser rejects `not not x` */
-  def notOperandPrecedence(not: Int): Int = not + 1
-
   // The engine now gives DuckDB's rows for NaN in IN lists, COUNT DISTINCT, MIN, and MAX. These
   // rules stay until the fixed seeds' feature floors are moved: without them the seeds make other
   // queries, and some floors fall by a few (2026-11-29-wvlet-correctness-nan-min-max)
@@ -101,22 +90,6 @@ object KnownDifferences:
   end failingItems
 
   val all: List[Entry] = List(
-    Entry(
-      "NOT of NOT",
-      "2026-11-29-wvlet-correctness-sql-parser-rejects-not-not",
-      Sql,
-      """select a from (values (true), (false)) as t(a) where not not a""",
-      duckdb = "boolean: (boolean true)",
-      engine = "error: [SYNTAX_ERROR] Unexpected token: <NOT> 'not'"
-    ),
-    Entry(
-      "GROUP BY NOT",
-      "2026-11-29-wvlet-correctness-sql-parser-rejects-not-not",
-      Sql,
-      """select not a as b, count(*) as n from (values (true), (false)) as t(a) group by not a""",
-      duckdb = "boolean, integer: (boolean false, 1) (boolean true, 1)",
-      engine = "error: [SYNTAX_ERROR] Unexpected token: <NOT> 'not'"
-    ),
     Entry(
       "modulo by zero",
       "2026-11-29-wvlet-correctness-division-by-zero",
@@ -188,22 +161,6 @@ object KnownDifferences:
       """select a, count(*) as n from (values (1), (2)) as t(a)""",
       duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
       engine = "integer, integer: (1, 2)"
-    ),
-    Entry(
-      "LEFT as a function",
-      "2026-11-29-wvlet-correctness-left-and-right-functions",
-      Sql,
-      """select left('abc', 2) as x""",
-      duckdb = "string: (ab)",
-      engine = "error: [SYNTAX_ERROR] SELECT clause without selection list"
-    ),
-    Entry(
-      "RIGHT as a function",
-      "2026-11-29-wvlet-correctness-left-and-right-functions",
-      Sql,
-      """select right('abc', 2) as x""",
-      duckdb = "string: (bc)",
-      engine = "error: [SYNTAX_ERROR] SELECT clause without selection list"
     ),
     Entry(
       "a column of a grouped expression",

@@ -228,4 +228,24 @@ class SqlParserDuckDBTest extends UniTest:
     sameAsDuckDB("""select "*" from (select 1 as "*") as t""")
   }
 
+  private val bools = "from (values (true), (false), (null)) as t(a)"
+
+  test("should read NOT of NOT and GROUP BY NOT") {
+    sameAsDuckDB(s"select a ${bools} where not not a")
+    sameAsDuckDB(s"select a, not not not a as b ${bools} order by a nulls last")
+    sameAsDuckDB(s"select not a as b, count(*) as n ${bools} group by not a order by b nulls last")
+    sameAsDuckDB(s"select a ${bools} where not a = false")
+  }
+
+  test("should read LEFT and RIGHT as functions") {
+    sameAsDuckDB("select left('abc', 2) as x, right('abc', 2) as y")
+    sameAsDuckDB("select right('a😀b', 2) as x, left('a😀b', 2) as y")
+    sameAsDuckDB("select left('abcd', -1) as a, right('abcd', -1) as b, left('abc', -10) as c")
+    sameAsDuckDB("select left('abc', 0) as a, right('abc', 10) as b, left(null, 1) as c")
+    sameAsDuckDB(
+      "select left(s, 1) as x from (values ('ab'), ('cd')) as t(s) left join " +
+        "(values ('ab')) as u(s2) on right(t.s, 2) = u.s2 order by x"
+    )
+  }
+
 end SqlParserDuckDBTest

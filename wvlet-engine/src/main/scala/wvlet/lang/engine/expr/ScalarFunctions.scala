@@ -191,6 +191,16 @@ object ScalarFunctions:
     else
       begin + len
 
+  /** The characters `left(s, n)` and `right(s, n)` keep: `n` of them, or all but `-n` */
+  private def codePointsKept(s: String, n: Long): Int =
+    val cps = s.codePointCount(0, s.length).toLong
+    (
+      if n >= 0 then
+        math.min(n, cps)
+      else
+        math.max(0L, cps + n)
+    ).toInt
+
   private[expr] def utf8Substring(s: String, start: Long, len: Option[Long]): String =
     // SQL substring: 1-origin; start <= 0 counts the positions before the string
     val cps   = s.codePointCount(0, s.length)
@@ -662,15 +672,15 @@ object ScalarFunctions:
       }
     }
     reg("left")(exactly(2)) { args =>
-      fn("left", Seq(str(args(0)), toLong(args(1))), PType.Str)(a =>
-        utf8Substring(a(0).asInstanceOf[String], 1, Some(a(1).asInstanceOf[Long]))
-      )
+      fn("left", Seq(str(args(0)), toLong(args(1))), PType.Str) { a =>
+        val s = a(0).asInstanceOf[String]
+        s.substring(0, s.offsetByCodePoints(0, codePointsKept(s, a(1).asInstanceOf[Long])))
+      }
     }
     reg("right")(exactly(2)) { args =>
       fn("right", Seq(str(args(0)), toLong(args(1))), PType.Str) { a =>
         val s = a(0).asInstanceOf[String]
-        val n = a(1).asInstanceOf[Long].toInt
-        s.substring(math.max(0, s.length - n))
+        s.substring(s.offsetByCodePoints(s.length, -codePointsKept(s, a(1).asInstanceOf[Long])))
       }
     }
     reg("concat")(atLeast(1)) { args =>

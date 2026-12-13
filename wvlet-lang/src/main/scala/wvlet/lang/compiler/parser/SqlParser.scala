@@ -211,7 +211,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     token match
       case SqlToken.CAST | SqlToken.TRY_CAST | SqlToken.CASE | SqlToken.EXISTS | SqlToken.TRIM |
           SqlToken.EXTRACT | SqlToken.MAP | SqlToken.ARRAY | SqlToken.DATE | SqlToken.TIME |
-          SqlToken.TIMESTAMP | SqlToken.DECIMAL | SqlToken.JSON | SqlToken.INTERVAL =>
+          SqlToken.TIMESTAMP | SqlToken.DECIMAL | SqlToken.JSON | SqlToken.INTERVAL | SqlToken
+            .NOT =>
+        true
+      case _ =>
+        keywordFunctionCall
+
+  /** `left(s, n)` and `right(s, n)`: functions named by a join keyword */
+  private def keywordFunctionCall: Boolean =
+    scanner.peekTokens(2) match
+      case List(SqlToken.LEFT | SqlToken.RIGHT, SqlToken.L_PAREN) =>
         true
       case _ =>
         false
@@ -1515,7 +1524,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         Nil
       case t
           if t.tokenType == TokenType.Keyword && !SqlToken.literalStartKeywords.contains(t) &&
-            !SqlToken.expressionStartKeywords.contains(t) && !t.isNonReservedKeyword =>
+            !SqlToken.expressionStartKeywords.contains(t) && !t.isNonReservedKeyword &&
+            !keywordFunctionCall =>
         Nil
       case _ =>
         val item = selectItem()
@@ -2337,7 +2347,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     t.token match
       case SqlToken.EXCLAMATION | SqlToken.NOT =>
         consume(t.token)
-        Not(valueExpression(), spanFrom(t))
+        Not(notExpression(), spanFrom(t))
       case _ =>
         valueExpression()
 
@@ -3194,6 +3204,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               .DOUBLE_LITERAL | SqlToken.FLOAT_LITERAL | SqlToken.DECIMAL_LITERAL | SqlToken
               .EXP_LITERAL | SqlToken.SINGLE_QUOTE_STRING | SqlToken.TRIPLE_QUOTE_STRING =>
           literal()
+        case SqlToken.LEFT | SqlToken.RIGHT if keywordFunctionCall =>
+          consumeToken()
+          primaryExpressionRest(UnquotedIdentifier(t.str, spanFrom(t)))
         case SqlToken.CASE =>
           val cases                          = List.newBuilder[WhenClause]
           var elseClause: Option[Expression] = None

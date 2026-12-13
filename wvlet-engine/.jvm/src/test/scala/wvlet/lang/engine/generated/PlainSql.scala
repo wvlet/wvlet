@@ -83,15 +83,7 @@ class PlainSql(table: (String, String) => String):
     q.body match
       case Body.Aggregate(keys, aggs, having) =>
         if keys.nonEmpty then
-          lines +=
-            s"group by ${keys
-                .map((_, e) =>
-                  if KnownDifferences.parenthesizesGroupKey(e) then
-                    s"(${expr(e)})"
-                  else
-                    expr(e)
-                )
-                .mkString(", ")}"
+          lines += s"group by ${keys.map((_, e) => expr(e)).mkString(", ")}"
         having.foreach { h =>
           // HAVING repeats the expressions behind the output names
           val ks = keys.toMap
@@ -216,7 +208,7 @@ class PlainSql(table: (String, String) => String):
       case E.Or(l, r) =>
         (s"${at(l, OrP)} or ${at(r, OrP + 1)}", OrP)
       case E.Not(x) =>
-        (s"not ${at(x, KnownDifferences.notOperandPrecedence(NotP))}", NotP)
+        (s"not ${at(x, NotP)}", NotP)
       case E.IsNull(x, neg) =>
         (
           s"${at(x, AddP)} is ${
