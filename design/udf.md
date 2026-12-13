@@ -1,6 +1,6 @@
 # User-defined functions
 
-This page owns user code inside a query: functions a host application registers on an engine session (phase 2 of [the plan](../plans/2026-12-12-user-defined-functions.md)), script functions the CLI runs (`= native '<path>'`, phase 3), and the policy that allows them. The C API and Python bindings are later phases.
+This page owns user code inside a query: functions a host application registers on an engine session (phase 2 of [the plan](../plans/2026-12-12-user-defined-functions.md)), script functions the CLI runs (`= native '<path>'`, phase 3), functions that C and Python hosts compute through libwvlet (phase 4), and the policy that allows them.
 
 ## Declaration and compile time
 
@@ -26,6 +26,12 @@ This page owns user code inside a query: functions a host application registers 
 - Processes are reused across the batches of a statement, at most `maxProcesses` per session at once (a caller over it stops an idle process of another script, or waits). A batch past `timeoutMillis` or `maxOutputBytes`, an exit, a bad line, or a cancel kills the process (descendants too on the JVM; Scala Native kills the script only) and fails with `UDF_ERROR`, naming the script's last stderr line.
 - The runner stops a session's processes when a statement calling a UDF ends (`QueryExecutor.executeQuery`, `WvletEngineSession.stopScriptFunctions`), and a shutdown hook stops any left.
 
+## C API and Python
+
+- `JsonUserFunction` (engine, shared) is a `UserFunction` declared by a JSON spec (name, `params`, `returns` or `columns`, `deterministic`) that computes each batch through a `String => String` call: a columnar batch `{"size":n,"columns":[[...],...]}` in, a JSON array of values (scalar) or `{"inputRows":[...],"columns":[[...],...]}` (table) out. Values use `ScriptRows`' encoding. A thrown call fails with `UDF_ERROR` through `UserFunctionCalls.guarded`.
+- `wvlet_engine_create_function` (`WvcEngineLib`) registers one on the engine's `WvletEmbed`, calling the host's `wvlet_function_callback`. The call goes through `wvlet_internal_call_function` in wvc's `scala-native/wvlet_udf.c`, a `@blocking` extern, so the GC never waits for a callback (Python's waits for the GIL); the callback answers with `wvlet_function_set_result` / `wvlet_function_set_error`, which copy into a struct the trampoline owns. A callback may query another engine (re-entering through an exported function), but not its own, whose query holds the `WvletEmbed` lock.
+- The Python SDK (`sdks/python/wvlet/functions.py`) wraps a function or a class with `eval` as a ctypes callback; ctypes takes the GIL on the engine's thread, so Python code runs one batch at a time. `Connection` keeps each callback until the function is dropped or the connection closes, and refuses its own methods from inside its functions (the query thread holds the connection's lock); other connections work. `kind="arrow"` converts the JSON columns to `pyarrow` arrays; the Arrow C Data Interface replaces the JSON batch in phase 5.
+
 ## Policy
 
 - `UdfPolicy` (wvlet-lang) is process-wide, like `RemoteAccess`: `udf.enabled` is on by default (CLI and bindings) and `WvletServer.design` restricts it to off before any service starts. `restrictProcess` only makes it stricter, and after it `configureProcess` fails; nothing loosens it.
@@ -43,5 +49,7 @@ This page owns user code inside a query: functions a host application registers 
 - `./sbt "runnerJVM/testOnly *WvletEmbedUdfTest"`: scalar and table functions, batching, opacity (a filter stays above a join; constant arguments aren't folded), `UDF_ERROR`, registration checks, the policy, and the Java usage (`WvletEmbedJavaUdfUsage`, mirrored in `website/docs/bindings/jvm.md`).
 - `./sbt "langJVM/testOnly *HostFunctionCompileTest"`: row return types, the host marker, script paths, and the SQL generation error on DuckDB and Trino.
 - `./sbt "runnerJVM/testOnly *ScriptUdfTest"`: scalar and table scripts, placement with DuckDB active, the environment, allowed folders with a symlink, and `UDF_ERROR` on a bad line, an exit, and a timeout.
+- `./sbt "runnerJVM/testOnly *JsonUserFunctionTest"`: the JSON batch format, answer conversion, and `UDF_ERROR` for a failed or malformed answer.
+- `make -C wvc-lib c-udf python` (after `./sbt wvcLib/nativeLink`; `native.yml` runs both on pull requests that touch wvc or wvc-lib): C callbacks over many batches on engine threads, and the Python SDK's tests with `WVLET_REQUIRE_UDF` set, so they can't skip.
 - A change to which nodes may run in a remote part updates `Cut.lean` first: `cd formal && lake build --wfail`, `lake exe federation-pushdown-traces`, then `./sbt "runnerJVM/testOnly *FederationPushdownConformanceTest"`.
 - A new `VExpr` or `RuntimePlan` case for UDFs also needs `VExprs.mapChildren` and every exhaustive match over plan nodes (E029 fails the build), and `engineJS`/`engineNative` compile.

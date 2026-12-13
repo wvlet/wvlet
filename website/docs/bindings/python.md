@@ -27,6 +27,42 @@ with wvlet.connect(base_dir="data") as conn:
 - A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of a compile error.
 - Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.
 
+## User-defined functions
+
+Register a Python function on a connection, and later queries call it like a built-in function:
+
+```python
+import wvlet
+
+def score(text: str) -> float:
+    return len(text) / 10
+
+with wvlet.connect() as conn:
+    conn.create_function("score", score)
+    conn.query("from [['good'], ['very good']] as t(text) select text, score(text)")
+```
+
+A table function is a class whose `eval` yields the rows for one input row; queries call it with `apply`, and each output row keeps the columns of its input row:
+
+```python
+@wvlet.udtf(returns="token: string, pos: int")
+class Tokens:
+    def eval(self, text: str):
+        for i, t in enumerate((text or "").split()):
+            yield t, i
+
+conn.create_table_function("tokens", Tokens)
+conn.query("from [[1, 'a b']] as t(id, text) | apply tokens(text) | select id, token, pos")
+```
+
+- Types come from the annotations (`str`, `int`, `float`, `bool`, `datetime.date`, `datetime.datetime`) or from `args=` and `returns=`, such as `args=["string"], returns="double"` or `args="text: string"`. Wvlet types are `boolean`, `int`, `long`, `double`, `string`, `date`, and `timestamp`.
+- Arguments arrive as Python values, `None` for NULL; dates and timestamps are `datetime` objects.
+- `kind="arrow"` calls the function once per batch with a `pyarrow` array per argument, and takes an array back (`pip install pyarrow`).
+- A table function's rows are tuples, dicts keyed by column name, or single values for one column. Each batch gets a new instance of the class.
+- `@wvlet.udf(...)` and `@wvlet.udtf(...)` keep the declaration with the code. Pass `deterministic=True` when the same arguments always give the same result.
+- An exception fails the query with `UDF_ERROR`, naming the function and the exception. Registering a name again replaces the function, and `drop_function(name)` removes it.
+- The engine calls functions from its own threads, once per batch of rows. Each call takes the GIL, so Python code runs one batch at a time; a function can't use the connection that calls it, though other connections work.
+
 ## Installation
 
 ### From PyPI

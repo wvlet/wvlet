@@ -2,11 +2,14 @@ package wvlet.lang.native
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.engine.udf.JsonUserFunction
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import scala.scalanative.libc.stdlib
 import scala.scalanative.unsafe.*
 
 /**
@@ -82,6 +85,63 @@ object WvcEngineLib extends LogSupport:
     s"""{"success":true,"result":${result.toJson}}"""
   }
 
+  /**
+    * Register a user-defined function that the host computes with `callback` (a
+    * `wvlet_function_callback`), declared by a [[JsonUserFunction]] spec. Returns
+    * `{"success":true}` or an error JSON
+    */
+  @exported("wvlet_internal_engine_create_function")
+  def engineCreateFunction(
+      handle: Long,
+      spec: CString,
+      callback: Ptr[Byte],
+      userData: Ptr[Byte]
+  ): CString = respond {
+    val engine = engineOf(handle)
+    if spec == null || callback == null then
+      throw StatusCode.INVALID_ARGUMENT.newException("A function needs a spec and a callback")
+    val f =
+      JsonUserFunction.fromSpec(fromCString(spec, StandardCharsets.UTF_8)) { batch =>
+        callHost(callback, userData, batch)
+      }
+    engine.registerFunction(f)
+    """{"success":true}"""
+  }
+
+  /** Remove a user-defined function. Returns 0, or -1 for an unknown or closed handle */
+  @exported("wvlet_internal_engine_drop_function")
+  def engineDropFunction(handle: Long, name: CString): Int =
+    Option(engines.get(handle)) match
+      case Some(engine) if name != null =>
+        try
+          engine.unregisterFunction(fromCString(name, StandardCharsets.UTF_8))
+          0
+        catch
+          case e: Throwable =>
+            WvcLib.warnError(e)
+            -1
+      case _ =>
+        -1
+
+  /** Compute one batch with the host's callback: its answer, or an exception with its message */
+  private def callHost(callback: Ptr[Byte], userData: Ptr[Byte], batch: String): String =
+    val input = WvcLib.toCString(batch)
+    val error = stackalloc[CString]()
+    !error = null
+    val out = WvcUdfExtern.wvlet_internal_call_function(callback, userData, input, error)
+    try
+      if !error != null then
+        throw RuntimeException(fromCString(!error, StandardCharsets.UTF_8))
+      if out == null then
+        throw RuntimeException(
+          "set no result; a callback calls wvlet_function_set_result or wvlet_function_set_error"
+        )
+      fromCString(out, StandardCharsets.UTF_8)
+    finally
+      stdlib.free(input)
+      stdlib.free(out)
+      stdlib.free(!error)
+
   /** Close an engine. Returns 0, or -1 for an unknown or already closed handle */
   @exported("wvlet_internal_engine_close")
   def engineClose(handle: Long): Int =
@@ -98,3 +158,15 @@ object WvcEngineLib extends LogSupport:
         -1
 
 end WvcEngineLib
+
+/** The C side of user-defined function calls, in `scala-native/wvlet_udf.c` */
+@extern
+private object WvcUdfExtern:
+  // Blocking: the host's callback may wait (e.g. for Python's GIL), and the GC must not wait for it
+  @blocking
+  def wvlet_internal_call_function(
+      callback: Ptr[Byte],
+      userData: Ptr[Byte],
+      batch: CString,
+      error: Ptr[CString]
+  ): CString = extern

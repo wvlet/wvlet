@@ -25,12 +25,14 @@ Run Wvlet queries in-process on the Wvlet engine.
     [(25,)]
 """
 
+import contextlib
 import json
 import os
 import threading
 import weakref
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
+from . import functions as _udf
 from ._native import require_native_library, take_string
 
 
@@ -103,6 +105,8 @@ class Connection:
             raise ValueError(f"Failed to open a Wvlet engine (base_dir={base_dir!r})")
         self._handle = handle
         self._lock = threading.Lock()
+        # The C callbacks of registered functions; the engine calls them until it is closed
+        self._functions: Dict[str, Any] = {}
         self._finalizer = weakref.finalize(self, self._lib.wvlet_engine_close, handle)
 
     @property
@@ -117,25 +121,104 @@ class Connection:
         QueryError
             If the query fails to compile or run.
         """
-        with self._lock:
-            if self.closed:
-                raise ValueError("The connection is closed")
+        with self._locked():
             response = take_string(self._lib.wvlet_engine_query_json(self._handle, query.encode("utf-8")))
-        if response is None:
-            raise QueryError("INTERNAL_ERROR", "The engine returned no response")
-        doc = json.loads(response)
-        if not doc.get("success"):
-            error = doc.get("error") or {}
-            location = error.get("location") or {}
-            raise QueryError(error.get("statusCode", "UNKNOWN"), error.get("message", response),
-                             location.get("line"), location.get("column"))
-        result = doc.get("result") or {}
+        result = _check(response).get("result") or {}
         columns = [(c["name"], c["type"]) for c in result.get("columns", [])]
         rows = [tuple(row) for row in result.get("rows", [])]
         return QueryResult(columns, rows)
 
+    def create_function(self, name: str, fn: Callable, args=None, returns=None, *,
+                        kind: Optional[str] = None, deterministic: Optional[bool] = None) -> None:
+        """Registers a Python function that later queries call as ``name(args)``.
+
+        Parameters
+        ----------
+        name : str
+            The name queries call the function by. A function of the same name
+            is replaced; names of built-in functions are rejected.
+        fn : callable
+            The function. With ``kind="row"`` (the default) it takes one row's
+            arguments and returns its value; with ``kind="arrow"`` it takes one
+            ``pyarrow`` array per argument and returns an array of one value
+            per row.
+        args : optional
+            The parameter types, such as ``["string"]``, ``[str]``, or
+            ``"text: string"``. Defaults to the parameter annotations.
+        returns : str or type, optional
+            The result type, such as ``"double"``. Defaults to the return
+            annotation.
+        kind : str, optional
+            ``"row"`` or ``"arrow"``.
+        deterministic : bool, optional
+            Whether equal arguments always give equal results (default False).
+
+        Arguments arrive as ints, floats, bools, strs, ``datetime.date``, and
+        ``datetime.datetime``, and None for NULL. The function runs on the
+        engine's threads while a query runs; it must not call this connection.
+        An exception fails the query with ``UDF_ERROR``. Settings of
+        :func:`wvlet.udf` are used where an argument is not given.
+        """
+        spec, compute = _udf.scalar_spec(name, fn, args, returns, kind, deterministic)
+        self._register(spec, compute)
+
+    def create_table_function(self, name: str, target: Any, args=None, returns=None, *,
+                              deterministic: Optional[bool] = None) -> None:
+        """Registers a table function that queries call with ``apply name(args)``.
+
+        Each output row carries the columns of the input row it came from,
+        then the function's columns.
+
+        Parameters
+        ----------
+        name : str
+            The name queries call the function by.
+        target : class or callable
+            A class whose ``eval`` method takes one row's arguments and yields
+            its output rows (a new instance serves each batch), or a function
+            that does the same. A row is a tuple of one value per column, a
+            dict keyed by column name, or a single value for one column.
+        args : optional
+            The parameter types, as for :meth:`create_function`.
+        returns : str or list
+            The columns, such as ``"token: string, pos: int"``.
+        deterministic : bool, optional
+            Whether equal arguments always give equal rows (default False).
+        """
+        spec, compute = _udf.table_spec(name, target, args, returns, deterministic)
+        self._register(spec, compute)
+
+    def drop_function(self, name: str) -> None:
+        """Removes a function registered on this connection. Unknown names are ignored."""
+        with self._locked():
+            self._lib.wvlet_engine_drop_function(self._handle, name.encode("utf-8"))
+            self._functions.pop(name, None)
+
+    def _register(self, spec: Dict[str, Any], compute: Callable) -> None:
+        if not hasattr(self._lib, "wvlet_engine_create_function"):
+            raise NotImplementedError("This wvlet native library has no user-defined functions; "
+                                      "install a newer wvlet")
+        callback = _udf.callback(self._lib, self._handle, compute)
+        with self._locked():
+            response = take_string(self._lib.wvlet_engine_create_function(
+                self._handle, json.dumps(spec).encode("utf-8"), callback, None))
+            _check(response)
+            self._functions[spec["name"]] = callback
+
+    @contextlib.contextmanager
+    def _locked(self):
+        # A function runs while a query holds the lock, so waiting for it would hang
+        if _udf.in_function(self._handle):
+            raise RuntimeError("A user-defined function can't use the connection that calls it")
+        with self._lock:
+            if self.closed:
+                raise ValueError("The connection is closed")
+            yield
+
     def close(self) -> None:
         """Closes the session. Closing twice does nothing."""
+        if _udf.in_function(self._handle):
+            raise RuntimeError("A user-defined function can't use the connection that calls it")
         with self._lock:
             self._finalizer()
 
@@ -144,6 +227,19 @@ class Connection:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+def _check(response: Optional[str]) -> Dict[str, Any]:
+    """The parsed response, or QueryError when it reports a failure."""
+    if response is None:
+        raise QueryError("INTERNAL_ERROR", "The engine returned no response")
+    doc = json.loads(response)
+    if not doc.get("success"):
+        error = doc.get("error") or {}
+        location = error.get("location") or {}
+        raise QueryError(error.get("statusCode", "UNKNOWN"), error.get("message", response),
+                         location.get("line"), location.get("column"))
+    return doc
 
 
 def connect(base_dir: Union[str, "os.PathLike[str]", None] = None) -> Connection:

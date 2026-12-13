@@ -31,12 +31,21 @@ _LIB_PATHS = {
 }
 
 
+# The callback type of wvlet_engine_create_function: (user_data, batch_json, call)
+FUNCTION_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p)
+
+
 def load_native_library() -> Tuple[Optional[ctypes.CDLL], Optional[str]]:
-    """Returns (library, None), or (None, the reason it is unavailable)."""
-    key = (platform.system(), platform.machine())
-    if key not in _LIB_PATHS:
-        return None, f"no native library for {key[0]} {key[1]}"
-    lib_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libs', _LIB_PATHS[key])
+    """Returns (library, None), or (None, the reason it is unavailable).
+
+    WVLET_LIBRARY_PATH, when set, names the library to load instead of the bundled one.
+    """
+    lib_path = os.environ.get("WVLET_LIBRARY_PATH")
+    if not lib_path:
+        key = (platform.system(), platform.machine())
+        if key not in _LIB_PATHS:
+            return None, f"no native library for {key[0]} {key[1]}"
+        lib_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'libs', _LIB_PATHS[key])
     if not os.path.exists(lib_path):
         return None, f"{lib_path} is missing; install a platform wheel of wvlet, not the sdist"
     try:
@@ -55,6 +64,17 @@ def load_native_library() -> Tuple[Optional[ctypes.CDLL], Optional[str]]:
     lib.wvlet_engine_close.argtypes = [ctypes.c_int64]
     lib.wvlet_free_string.restype = None
     lib.wvlet_free_string.argtypes = [ctypes.c_void_p]
+    # Libraries before user-defined functions lack these; Connection.create_function says so
+    if hasattr(lib, "wvlet_engine_create_function"):
+        lib.wvlet_engine_create_function.restype = ctypes.c_void_p
+        lib.wvlet_engine_create_function.argtypes = [
+            ctypes.c_int64, ctypes.c_char_p, FUNCTION_CALLBACK, ctypes.c_void_p]
+        lib.wvlet_engine_drop_function.restype = ctypes.c_int
+        lib.wvlet_engine_drop_function.argtypes = [ctypes.c_int64, ctypes.c_char_p]
+        lib.wvlet_function_set_result.restype = None
+        lib.wvlet_function_set_result.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        lib.wvlet_function_set_error.restype = None
+        lib.wvlet_function_set_error.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
     return lib, None
 
 
