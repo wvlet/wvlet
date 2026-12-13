@@ -142,6 +142,10 @@ class ReplicatedCommitLogTest extends UniTest:
     b.currentVersion shouldBe 10L
     c.nodes(0).restart()
     put(b, "k11", "v") shouldBe 11L
+    // The returning node's delivery may finish after the majority answered
+    val deadline = System.currentTimeMillis() + 5000
+    while c.nodes(0).node.get.epoch < 2L && System.currentTimeMillis() < deadline do
+      Thread.sleep(10)
     c.nodes(0).node.get.epoch shouldBe 2L
     b.close()
     c.close()
