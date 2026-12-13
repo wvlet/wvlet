@@ -348,6 +348,89 @@ object SqlGenerator:
       case _ =>
         operands(e).exists(hasInputOrderedWindow)
 
+  /**
+    * The sort keys of the rows that reach a selection: those of an `order by` below it, through
+    * operators that keep the order of the rows
+    */
+  private[codegen] def sortKeysBelow(r: Relation): List[SortItem] =
+    // Through a LIMIT or an OFFSET, the selection reads a subquery that has the keys as its
+    // columns, but not their qualifiers
+    def loop(r: Relation, nested: Boolean): List[SortItem] =
+      r match
+        case s: Sort if !nested || s.orderBy.forall(_.sortKey.isInstanceOf[Identifier]) =>
+          s.orderBy
+        case f: Filter =>
+          loop(f.child, nested)
+        case l: Limit =>
+          loop(l.child, true)
+        case o: Offset =>
+          loop(o.child, true)
+        case _ =>
+          Nil
+    loop(r, false)
+
+  /** Windows whose values don't depend on the order of the rows when they have no ORDER BY */
+  private val peerWindows = Set("rank", "dense_rank", "percent_rank", "cume_dist")
+
+  /** Windows that take no frame */
+  private val framelessWindows = Set("row_number", "ntile", "lag", "lead")
+
+  /** Windows that read the rows in order, other than aggregates */
+  private val valueWindows = framelessWindows ++ Set("first_value", "last_value", "nth_value")
+
+  /**
+    * Write the sort keys of the rows into the windows that follow the order of the input rows
+    * (`row_number() over ()`), for a target that drops the ORDER BY of a subquery. A window that
+    * reads a frame gets the whole partition as its frame, which is what it read without ORDER BY
+    */
+  private[codegen] def withSortedWindows(
+      s: Selection,
+      keys: List[SortItem],
+      dbType: DBType
+  ): Relation =
+    def sorted(base: Expression, w: Window): Window =
+      val name = aggregateNames(base).getOrElse("")
+      if !w.orderBy.isEmpty || peerWindows.contains(name) ||
+        (w.frame.isEmpty && orderFreeAggregates.contains(name)) ||
+        // Without ORDER BY, a RANGE frame spans the peers, which are all the rows
+        w.frame.exists(_.frameType == FrameType.RangeFrame) ||
+        // Snowflake takes neither ORDER BY nor a frame in the window of ARRAY_AGG or LISTAGG
+        (dbType == DBType.Snowflake && w.frame.isEmpty && !valueWindows.contains(name))
+      then
+        w
+      else
+        val frame =
+          if w.frame.isEmpty && !framelessWindows.contains(name) then
+            Some(
+              WindowFrame(
+                FrameType.RowsFrame,
+                FrameBound.UnboundedPreceding,
+                FrameBound.UnboundedFollowing,
+                w.span
+              )
+            )
+          else
+            w.frame
+        w.copy(orderBy = keys, frame = frame)
+    val rule: PartialFunction[Expression, Expression] = {
+      case w: WindowApply if !(sorted(w.base, w.window) eq w.window) =>
+        w.copy(window = sorted(w.base, w.window))
+      case f: FunctionApply if f.window.exists(w => !(sorted(f.base, w) eq w)) =>
+        f.copy(window = f.window.map(sorted(f.base, _)))
+    }
+    // Not into subqueries, whose windows read rows of their own
+    def rewrite(e: Expression): Expression =
+      if e.productIterator.exists(_.isInstanceOf[LogicalPlan]) then
+        e
+      else
+        rule.applyOrElse(e.mapChildExpressions(rewrite), identity[Expression])
+    s.transformChildExpressions { case e =>
+        rewrite(e)
+      }
+      .asInstanceOf[Relation]
+
+  end withSortedWindows
+
   /** The name of the function that `e`, the base of a window, calls */
   @scala.annotation.tailrec
   private def aggregateNames(e: Expression): Option[String] =
@@ -1253,6 +1336,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           nestedSelect(c, block)
       case s: Selection if isAggregation(s) =>
         aggregation(s, block, s, block, accepted = block.accepts(FoldOp.Agg))
+      case s: Selection if !(sortedWindows(s) eq s) =>
+        relation(sortedWindows(s), block)
       case s: Selection =>
         val op =
           if s.selectItems.exists(hasWindow) then
@@ -2131,6 +2216,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       partitionColumns(items).exists { columns =>
         block.whereFilter.forall(f => readsOnly(f.filterExpr, columns))
       }
+
+  /**
+    * The selection with the sort keys of its rows in the windows that follow the order of the input
+    * rows, for a target that drops the ORDER BY of a subquery
+    */
+  private def sortedWindows(s: Selection): Relation =
+    lazy val keys = sortKeysBelow(s.child)
+    // A window in a sort key can't be in the ORDER BY of another window
+    if dbType.keepsSubqueryOrder || !s.selectItems.exists(hasInputOrderedWindow) || keys.isEmpty ||
+      keys.exists(k => hasWindow(k.sortKey))
+    then
+      s
+    else
+      withSortedWindows(s, keys, dbType)
 
   private def sortOp(s: Sort, block: SQLBlock): FoldOp =
     // Only DuckDB keeps the order of a subquery. Elsewhere a nested ORDER BY would give the windows

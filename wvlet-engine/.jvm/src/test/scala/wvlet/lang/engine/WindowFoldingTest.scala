@@ -17,6 +17,7 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.uni.test.UniTest
@@ -189,6 +190,41 @@ class WindowFoldingTest extends UniTest:
     check(1, "order by id desc", "select id, sum(v) over () as s")(ordered = true)
     check(1, "order by id desc", "select id, sum(v) over (partition by g) as s")(ordered = true)
     check(1, "order by id desc", "select id, sum(v) over (order by id) as s")()
+  }
+
+  // Trino, Snowflake, and Hive drop the ORDER BY of a subquery, so the windows carry the order
+  private val trino = Compiler(
+    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(dir.toString), dbType = DBType.Trino)
+  )
+
+  private def trinoSqlOf(query: String): String =
+    val unit      = CompilationUnit.fromWvletString(query)
+    val r         = trino.compileSingleUnit(unit)
+    given Context = r.context
+    GenSQL.generateSQLFromRelation(EngineTPCHBench.queryOf(unit).get, addHeader = false).sql
+
+  test("number sorted rows where a subquery drops its order") {
+    Seq(
+      "row_number() over ()",
+      "v.lag over ()",
+      "v.first_value over (partition by g)",
+      "v.last_value over (partition by g)",
+      "sum(v) over (rows[,0])",
+      "rank() over ()",
+      "sum(v) over ()"
+    ).foreach { w =>
+      for ops <- Seq(
+          Seq("order by id desc, g, v", s"select id, ${w} as s"),
+          Seq("order by id desc, g, v", "where v > 1", s"select id, ${w} as s"),
+          Seq("order by id desc, g, v", "limit 6", s"select id, ${w} as s")
+        )
+      do
+        val sql      = trinoSqlOf(s"from '${input}'\n${ops.mkString("\n")}")
+        val expected = stepwise(ops).sorted
+        val actual   = rows(sql).sorted
+        if actual != expected then
+          fail(s"${ops.mkString(" | ")}\n${sql}\nexpected ${expected}\nactual   ${actual}")
+    }
   }
 
   test("order by a window") {
