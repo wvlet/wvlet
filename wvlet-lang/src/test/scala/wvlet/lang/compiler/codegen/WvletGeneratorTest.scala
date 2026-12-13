@@ -113,6 +113,8 @@ class WvletGeneratorTest extends UniTest:
       printed.linesIterator.map(_.trim).mkString(" ").replaceAll(" +", " ").replace("`", "")
     for (sql, expected) <- Seq(
         "select a = b from t"                                    -> "select (a = b)",
+        "select a from t where a not between 1 and 2"            -> "where not (a between 1 and 2)",
+        "select all a from t"                                    -> "from t select a",
         "select a = b as c from t"                               -> "select (a = b) as c",
         "select a = null from t"                                 -> "select (a = (null))",
         "select count(*) from t group by a = b"                  -> "group by (a = b)",
