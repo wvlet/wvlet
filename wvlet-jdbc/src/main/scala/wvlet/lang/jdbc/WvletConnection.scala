@@ -19,6 +19,7 @@ import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.embedded.WvletEmbedCursor
 import wvlet.lang.embedded.WvletEmbedResult
+import wvlet.lang.engine.udf.UserFunction
 
 import java.sql.Blob
 import java.sql.CallableStatement
@@ -232,6 +233,29 @@ class WvletConnection(
   override def releaseSavepoint(savepoint: Savepoint): Unit = unsupported("Savepoints")
   override def getTransactionIsolation: Int                 = Connection.TRANSACTION_NONE
   override def setTransactionIsolation(level: Int): Unit    = checkOpen()
+
+  private def functionCall[A](body: => A): A =
+    checkOpen()
+    try
+      body
+    catch
+      case e: WvletLangException =>
+        throw WvletConnection.toSQLException(e)
+
+  /**
+    * Register a user-defined function that statements of this connection call, replacing one of the
+    * same name. Reach it with `conn.unwrap(WvletConnection.class)`; build the function with
+    * `UserFunction.define`. The function runs in this process, on the engine's threads
+    */
+  def registerFunction(f: UserFunction): Unit = functionCall(engine.registerFunction(f))
+
+  /** Remove a function registered with [[registerFunction]]; nothing if none */
+  def unregisterFunction(name: String): Unit = functionCall(engine.unregisterFunction(name))
+
+  /** The names of the functions registered on this connection */
+  def functionNames: java.util.List[String] =
+    import scala.jdk.CollectionConverters.*
+    functionCall(engine.functionNames.asJava)
 
   override def close(): Unit =
     if !closed then

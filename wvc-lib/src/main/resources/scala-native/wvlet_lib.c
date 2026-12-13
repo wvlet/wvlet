@@ -38,6 +38,10 @@ extern char *wvlet_internal_engine_create_function(int64_t engine,
                                                    const char *spec_json,
                                                    void *callback,
                                                    void *user_data);
+extern char *wvlet_internal_engine_create_arrow_function(int64_t engine,
+                                                         const char *spec_json,
+                                                         void *callback,
+                                                         void *user_data);
 extern int wvlet_internal_engine_drop_function(int64_t engine,
                                                const char *name);
 
@@ -113,6 +117,15 @@ WVLET_EXPORT char *wvlet_engine_create_function(int64_t engine,
     wvlet_ensure_init();
     return wvlet_internal_engine_create_function(engine, spec_json,
                                                  (void *)callback, user_data);
+}
+
+WVLET_EXPORT char *wvlet_engine_create_arrow_function(int64_t engine,
+                                                      const char *spec_json,
+                                                      wvlet_arrow_function_callback callback,
+                                                      void *user_data) {
+    wvlet_ensure_init();
+    return wvlet_internal_engine_create_arrow_function(engine, spec_json,
+                                                       (void *)callback, user_data);
 }
 
 WVLET_EXPORT int wvlet_engine_drop_function(int64_t engine, const char *name) {

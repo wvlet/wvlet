@@ -140,8 +140,9 @@ class Connection:
         fn : callable
             The function. With ``kind="row"`` (the default) it takes one row's
             arguments and returns its value; with ``kind="arrow"`` it takes one
-            ``pyarrow`` array per argument and returns an array of one value
-            per row.
+            ``pyarrow`` array per argument and returns an array (or a list) of
+            one value per row. Arrow batches cross into the engine through the
+            Arrow C Data Interface, without copying them to Python objects.
         args : optional
             The parameter types, such as ``["string"]``, ``[str]``, or
             ``"text: string"``. Defaults to the parameter annotations.
@@ -159,10 +160,11 @@ class Connection:
         An exception fails the query with ``UDF_ERROR``. Settings of
         :func:`wvlet.udf` are used where an argument is not given.
         """
-        spec, compute = _udf.scalar_spec(name, fn, args, returns, kind, deterministic)
-        self._register(spec, compute)
+        spec, compute, arrow = _udf.scalar_spec(name, fn, args, returns, kind, deterministic)
+        self._register(spec, compute, arrow)
 
     def create_table_function(self, name: str, target: Any, args=None, returns=None, *,
+                              kind: Optional[str] = None,
                               deterministic: Optional[bool] = None) -> None:
         """Registers a table function that queries call with ``apply name(args)``.
 
@@ -182,11 +184,17 @@ class Connection:
             The parameter types, as for :meth:`create_function`.
         returns : str or list
             The columns, such as ``"token: string, pos: int"``.
+        kind : str, optional
+            ``"row"`` (the default) calls ``eval`` once per input row;
+            ``"arrow"`` calls it once per batch with one ``pyarrow`` array per
+            argument, and it returns a ``pyarrow`` Table, RecordBatch, or dict
+            of columns: an ``_input`` column holding the input row (0-based,
+            ascending) of each output row, then the declared columns.
         deterministic : bool, optional
             Whether equal arguments always give equal rows (default False).
         """
-        spec, compute = _udf.table_spec(name, target, args, returns, deterministic)
-        self._register(spec, compute)
+        spec, compute, arrow = _udf.table_spec(name, target, args, returns, kind, deterministic)
+        self._register(spec, compute, arrow)
 
     def drop_function(self, name: str) -> None:
         """Removes a function registered on this connection. Unknown names are ignored."""
@@ -194,14 +202,21 @@ class Connection:
             self._lib.wvlet_engine_drop_function(self._handle, name.encode("utf-8"))
             self._functions.pop(name, None)
 
-    def _register(self, spec: Dict[str, Any], compute: Callable) -> None:
+    def _register(self, spec: Dict[str, Any], compute: Callable,
+                  arrow: Optional[Callable] = None) -> None:
         if not hasattr(self._lib, "wvlet_engine_create_function"):
             raise NotImplementedError("This wvlet native library has no user-defined functions; "
                                       "install a newer wvlet")
-        callback = _udf.callback(self._lib, self._handle, compute)
+        spec_json = json.dumps(spec).encode("utf-8")
+        if (arrow is not None and _udf.use_arrow_c_data
+                and hasattr(self._lib, "wvlet_engine_create_arrow_function")):
+            callback = _udf.arrow_callback(self._lib, self._handle, arrow)
+            create = self._lib.wvlet_engine_create_arrow_function
+        else:
+            callback = _udf.callback(self._lib, self._handle, compute)
+            create = self._lib.wvlet_engine_create_function
         with self._locked():
-            response = take_string(self._lib.wvlet_engine_create_function(
-                self._handle, json.dumps(spec).encode("utf-8"), callback, None))
+            response = take_string(create(self._handle, spec_json, callback, None))
             _check(response)
             self._functions[spec["name"]] = callback
 

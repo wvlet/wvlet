@@ -45,7 +45,7 @@ import threading
 import traceback
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from ._native import FUNCTION_CALLBACK
+from ._native import ARROW_FUNCTION_CALLBACK, FUNCTION_CALLBACK
 
 #: Wvlet type names that functions take and return
 TYPES = ("boolean", "int", "long", "double", "string", "date", "timestamp")
@@ -62,6 +62,10 @@ _PYTHON_TYPES = {
 _ArgSpec = Union[str, type, Sequence[Union[str, type, Tuple[str, Union[str, type]]]], None]
 
 _state = threading.local()
+
+#: Whether kind="arrow" functions cross into the engine through the Arrow C Data
+#: Interface when the library has it; False sends JSON batches (for benchmarks)
+use_arrow_c_data = True
 
 
 def in_function(engine: int) -> bool:
@@ -96,7 +100,7 @@ def udf(returns: Union[str, type, None] = None, args: _ArgSpec = None, *,
 
 
 def udtf(returns: Union[str, Sequence[Any]], args: _ArgSpec = None, *,
-         deterministic: bool = False):
+         kind: str = "row", deterministic: bool = False):
     """Declares a table function for :meth:`Connection.create_table_function`.
 
     The decorated class has an ``eval`` method that takes one row's arguments
@@ -112,9 +116,14 @@ def udtf(returns: Union[str, Sequence[Any]], args: _ArgSpec = None, *,
     args : optional
         The parameter types, as for :func:`udf`. Defaults to the annotations of
         ``eval``.
+    kind : str
+        ``"row"`` calls ``eval`` once per row; ``"arrow"`` calls it once per
+        batch with ``pyarrow`` arrays (see
+        :meth:`Connection.create_table_function`).
     """
     def wrap(cls):
-        cls.__wvlet_udtf__ = {"returns": returns, "args": args, "deterministic": deterministic}
+        cls.__wvlet_udtf__ = {"returns": returns, "args": args, "kind": kind,
+                              "deterministic": deterministic}
         return cls
     return wrap
 
@@ -259,6 +268,85 @@ def scalar_compute(fn: Callable, types: Sequence[str], kind: str) -> Callable[[D
     return compute
 
 
+def _arrow_result(pa, out: Any, t: str, what: str):
+    """`out` (an array, a chunked array, or a sequence of values) as an array of type `t`."""
+    typ = _arrow_type(pa, t)
+    if isinstance(out, pa.ChunkedArray):
+        out = out.combine_chunks()
+    if not isinstance(out, pa.Array):
+        if hasattr(out, "to_numpy") and not isinstance(out, (list, tuple)):
+            out = out.to_numpy()  # pandas Series
+        out = pa.array(out, type=typ)
+    if isinstance(out, pa.DictionaryArray):
+        out = out.dictionary_decode()
+    if out.type != typ:
+        try:
+            out = out.cast(typ)
+        except (pa.ArrowInvalid, pa.ArrowNotImplementedError) as e:
+            raise TypeError(f"{what}: can't convert {out.type} to {t}: {e}") from None
+    return out
+
+
+def _arrow_table_result(pa, out: Any, columns: Sequence[Tuple[str, str]]):
+    """A table function's answer (a table, record batch, or dict of columns, with an
+    ``_input`` column) as a struct array of the input rows, then the declared columns."""
+    if isinstance(out, dict):
+        get = out.get
+    elif hasattr(out, "column_names"):
+        names = set(out.column_names)
+        get = lambda c: out.column(c) if c in names else None
+    else:
+        raise TypeError("an Arrow table function returns a pyarrow Table, RecordBatch, or dict "
+                        f"of columns with an _input column, not {type(out).__name__}")
+    arrays = []
+    for name, t in [("_input", "long")] + list(columns):
+        col = get(name)
+        if col is None:
+            raise ValueError(f"the result has no {name} column")
+        arrays.append(_arrow_result(pa, col, t, f"column {name}"))
+    return pa.StructArray.from_arrays(arrays, names=["_input"] + [c for c, _ in columns])
+
+
+def scalar_arrow_compute(fn: Callable, return_type: str) -> Callable[[int, int, int, int], None]:
+    """The Arrow C Data computation of a kind="arrow" scalar function: it imports the
+    batch at (batch, schema) and exports its answer to (out, out_schema)."""
+    pa = _arrow()
+
+    def compute(batch_ptr, schema_ptr, out_ptr, out_schema_ptr):
+        batch = pa.RecordBatch._import_from_c(batch_ptr, schema_ptr)
+        out = _arrow_result(pa, fn(*batch.columns), return_type, "result")
+        out._export_to_c(out_ptr, out_schema_ptr)
+    return compute
+
+
+def table_arrow_compute(target: Any, columns: Sequence[Tuple[str, str]]
+                        ) -> Callable[[int, int, int, int], None]:
+    """The Arrow C Data computation of a kind="arrow" table function."""
+    pa = _arrow()
+
+    def compute(batch_ptr, schema_ptr, out_ptr, out_schema_ptr):
+        batch = pa.RecordBatch._import_from_c(batch_ptr, schema_ptr)
+        fn = target().eval if inspect.isclass(target) else target
+        _arrow_table_result(pa, fn(*batch.columns), columns)._export_to_c(out_ptr, out_schema_ptr)
+    return compute
+
+
+def table_arrow_json_compute(target: Any, types: Sequence[str],
+                             columns: Sequence[Tuple[str, str]]) -> Callable[[Dict[str, Any]], bytes]:
+    """A kind="arrow" table function over JSON batches, for libraries without Arrow."""
+    pa = _arrow()
+
+    def compute(batch):
+        _, args = _decode(batch, types)
+        arrays = [pa.array(c, type=_arrow_type(pa, t)) for c, t in zip(args, types)]
+        fn = target().eval if inspect.isclass(target) else target
+        out = _arrow_table_result(pa, fn(*arrays), columns)
+        values = [f.to_pylist() for f in out.flatten()]
+        return _dumps({"inputRows": values[0],
+                       "columns": [[_encode(v) for v in c] for c in values[1:]]})
+    return compute
+
+
 def table_compute(target: Any, types: Sequence[str],
                   columns: Sequence[str]) -> Callable[[Dict[str, Any]], bytes]:
     """The batch computation of a table function (a class with eval, or a function)."""
@@ -308,9 +396,25 @@ def callback(lib: ctypes.CDLL, engine: int, compute: Callable[[Dict[str, Any]], 
     return FUNCTION_CALLBACK(call)
 
 
+def arrow_callback(lib: ctypes.CDLL, engine: int, compute: Callable[[int, int, int, int], None]):
+    """A C callback running an Arrow C Data `compute` for `engine` on its threads."""
+    def call(_user_data, batch, schema, out, out_schema, call_ptr):
+        _state.engine = engine
+        try:
+            compute(batch, schema, out, out_schema)
+        except BaseException as e:  # an exception must not cross into the engine
+            message = traceback.format_exception_only(type(e), e)[-1].strip()
+            lib.wvlet_function_set_error(call_ptr, message.encode("utf-8", "replace"))
+        finally:
+            _state.engine = None
+    return ARROW_FUNCTION_CALLBACK(call)
+
+
 def scalar_spec(name: str, fn: Callable, args: _ArgSpec, returns: Any, kind: Optional[str],
-                deterministic: Optional[bool]) -> Tuple[Dict[str, Any], Callable]:
-    """The JSON spec and the batch computation of a scalar function."""
+                deterministic: Optional[bool]
+                ) -> Tuple[Dict[str, Any], Callable, Optional[Callable]]:
+    """The JSON spec, the JSON batch computation, and (for kind="arrow") the Arrow C Data
+    computation of a scalar function."""
     if not callable(fn):
         raise TypeError(f"function {name}: {fn!r} is not callable")
     meta = getattr(fn, "__wvlet_udf__", {})
@@ -328,17 +432,24 @@ def scalar_spec(name: str, fn: Callable, args: _ArgSpec, returns: Any, kind: Opt
         if ann is inspect.Signature.empty:
             raise TypeError(f"{what}: give returns=... or annotate the return type")
         returns = ann
+    return_type = _type_name(returns, what)
     spec = {"name": name, "params": [{"name": p, "type": t} for p, t in params],
-            "returns": _type_name(returns, what), "deterministic": bool(deterministic)}
-    return spec, scalar_compute(fn, [t for _, t in params], kind)
+            "returns": return_type, "deterministic": bool(deterministic)}
+    arrow = scalar_arrow_compute(fn, return_type) if kind == "arrow" else None
+    return spec, scalar_compute(fn, [t for _, t in params], kind), arrow
 
 
-def table_spec(name: str, target: Any, args: _ArgSpec, returns: Any,
-               deterministic: Optional[bool]) -> Tuple[Dict[str, Any], Callable]:
-    """The JSON spec and the batch computation of a table function."""
+def table_spec(name: str, target: Any, args: _ArgSpec, returns: Any, kind: Optional[str],
+               deterministic: Optional[bool]
+               ) -> Tuple[Dict[str, Any], Callable, Optional[Callable]]:
+    """The JSON spec, the JSON batch computation, and (for kind="arrow") the Arrow C Data
+    computation of a table function."""
     what = f"table function {name}"
     meta = getattr(target, "__wvlet_udtf__", {})
     args = args if args is not None else meta.get("args")
+    kind = kind or meta.get("kind") or "row"
+    if kind not in ("row", "arrow"):
+        raise ValueError(f"unknown kind {kind!r}; use 'row' or 'arrow'")
     returns = returns if returns is not None else meta.get("returns")
     deterministic = deterministic if deterministic is not None else meta.get("deterministic", False)
     if inspect.isclass(target):
@@ -355,4 +466,8 @@ def table_spec(name: str, target: Any, args: _ArgSpec, returns: Any,
     spec = {"name": name, "params": [{"name": p, "type": t} for p, t in params],
             "columns": [{"name": c, "type": t} for c, t in columns],
             "deterministic": bool(deterministic)}
-    return spec, table_compute(target, [t for _, t in params], [c for c, _ in columns])
+    types = [t for _, t in params]
+    if kind == "arrow":
+        return spec, table_arrow_json_compute(target, types, columns), table_arrow_compute(
+            target, columns)
+    return spec, table_compute(target, types, [c for c, _ in columns]), None

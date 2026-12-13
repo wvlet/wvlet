@@ -34,6 +34,12 @@ _LIB_PATHS = {
 # The callback type of wvlet_engine_create_function: (user_data, batch_json, call)
 FUNCTION_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p)
 
+# The callback type of wvlet_engine_create_arrow_function:
+# (user_data, batch, batch_schema, out, out_schema, call), Arrow C Data Interface structs
+ARROW_FUNCTION_CALLBACK = ctypes.CFUNCTYPE(
+    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ctypes.c_void_p)
+
 
 def load_native_library() -> Tuple[Optional[ctypes.CDLL], Optional[str]]:
     """Returns (library, None), or (None, the reason it is unavailable).
@@ -75,6 +81,11 @@ def load_native_library() -> Tuple[Optional[ctypes.CDLL], Optional[str]]:
         lib.wvlet_function_set_result.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         lib.wvlet_function_set_error.restype = None
         lib.wvlet_function_set_error.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    # Libraries before the Arrow C Data Interface lack this; kind="arrow" then uses JSON batches
+    if hasattr(lib, "wvlet_engine_create_arrow_function"):
+        lib.wvlet_engine_create_arrow_function.restype = ctypes.c_void_p
+        lib.wvlet_engine_create_arrow_function.argtypes = [
+            ctypes.c_int64, ctypes.c_char_p, ARROW_FUNCTION_CALLBACK, ctypes.c_void_p]
     return lib, None
 
 

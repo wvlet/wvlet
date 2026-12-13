@@ -81,6 +81,69 @@ WVLET_API void wvlet_function_set_result(wvlet_function_call *call, const char *
 /* Fail a callback's batch with a message; the library copies it. */
 WVLET_API void wvlet_function_set_error(wvlet_function_call *call, const char *message);
 
+/* Vectorized functions over the Arrow C Data Interface
+ * (https://arrow.apache.org/docs/format/CDataInterface.html), with no JSON in
+ * between. Arrow formats per type: boolean "b", int "i", long "l", double "g",
+ * string "u" (answers may also use "U"), date "tdD", timestamp "tsu:".
+ *
+ * batch is a struct array ("+s") of one child per parameter, named after it,
+ * and length rows. The callback may move batch and batch_schema into its own
+ * arrays (e.g. pyarrow's import) and keep them; the engine releases whatever
+ * it leaves. The callback moves its answer into out and out_schema:
+ *   - a scalar function: an array of one value per row
+ *   - a table function: a struct array whose first child is the input row of
+ *     each output row (int32 or int64, ascending), followed by one child per
+ *     declared column
+ * or calls wvlet_function_set_error. The engine releases the answer after
+ * reading it. Answers of another format fail the query with UDF_ERROR; cast
+ * them first. The threading rules of wvlet_function_callback apply. */
+#ifndef ARROW_C_DATA_INTERFACE
+#define ARROW_C_DATA_INTERFACE
+
+#define ARROW_FLAG_DICTIONARY_ORDERED 1
+#define ARROW_FLAG_NULLABLE 2
+#define ARROW_FLAG_MAP_KEYS_SORTED 4
+
+struct ArrowSchema {
+  const char *format;
+  const char *name;
+  const char *metadata;
+  int64_t flags;
+  int64_t n_children;
+  struct ArrowSchema **children;
+  struct ArrowSchema *dictionary;
+  void (*release)(struct ArrowSchema *);
+  void *private_data;
+};
+
+struct ArrowArray {
+  int64_t length;
+  int64_t null_count;
+  int64_t offset;
+  int64_t n_buffers;
+  int64_t n_children;
+  const void **buffers;
+  struct ArrowArray **children;
+  struct ArrowArray *dictionary;
+  void (*release)(struct ArrowArray *);
+  void *private_data;
+};
+
+#endif /* ARROW_C_DATA_INTERFACE */
+
+typedef void (*wvlet_arrow_function_callback)(void *user_data, struct ArrowArray *batch,
+                                              struct ArrowSchema *batch_schema,
+                                              struct ArrowArray *out,
+                                              struct ArrowSchema *out_schema,
+                                              wvlet_function_call *call);
+
+/* Register a function computed over Arrow batches, declared by spec_json as
+ * for wvlet_engine_create_function. Returns {"success":true} or an error
+ * response. */
+WVLET_API char *wvlet_engine_create_arrow_function(int64_t engine, const char *spec_json,
+                                                   wvlet_arrow_function_callback callback,
+                                                   void *user_data);
+
 /* Close an engine. Returns 0, or -1 for an unknown or closed handle. */
 WVLET_API int wvlet_engine_close(int64_t engine);
 

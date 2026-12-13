@@ -40,13 +40,24 @@ object JsonUserFunction:
   private val kind = "User-defined function"
 
   /**
-    * The function a JSON spec declares, computing each batch with `call` (batch JSON in, result
-    * JSON out). `call` throws to fail the batch; its message becomes part of the UDF_ERROR
+    * A function declaration read from a JSON spec: `returns` for a scalar function, or `columns`
+    * for a table function
+    */
+  case class Spec(
+      name: String,
+      params: Seq[(String, String)],
+      returns: Option[String],
+      columns: Option[Seq[(String, String)]],
+      deterministic: Boolean
+  )
+
+  /**
+    * Read a JSON spec
     *
     * @throws WvletLangException
     *   INVALID_ARGUMENT when the spec is not valid
     */
-  def fromSpec(specJson: String)(call: String => String): UserFunction =
+  def parseSpec(specJson: String): Spec =
     val spec =
       try
         JSON.parse(specJson)
@@ -96,16 +107,28 @@ object JsonUserFunction:
           false
         case Some(other) =>
           throw invalid(s"deterministic must be true or false: ${other.toJSON}")
-    val ps = params("params").getOrElse(Seq.empty)
-    (string("returns"), params("columns")) match
-      case (Some(returnType), None) =>
-        scalar(name, ps, returnType, deterministic)(call)
-      case (None, Some(columns)) =>
-        table(name, ps, columns, deterministic)(call)
-      case _ =>
-        throw invalid(s"function ${name} needs either returns or columns")
+    val returns = string("returns")
+    val columns = params("columns")
+    if returns.isDefined == columns.isDefined then
+      throw invalid(s"function ${name} needs either returns or columns")
+    Spec(name, params("params").getOrElse(Seq.empty), returns, columns, deterministic)
 
-  end fromSpec
+  end parseSpec
+
+  /**
+    * The function a JSON spec declares, computing each batch with `call` (batch JSON in, result
+    * JSON out). `call` throws to fail the batch; its message becomes part of the UDF_ERROR
+    *
+    * @throws WvletLangException
+    *   INVALID_ARGUMENT when the spec is not valid
+    */
+  def fromSpec(specJson: String)(call: String => String): UserFunction =
+    val spec = parseSpec(specJson)
+    spec.returns match
+      case Some(returnType) =>
+        scalar(spec.name, spec.params, returnType, spec.deterministic)(call)
+      case None =>
+        table(spec.name, spec.params, spec.columns.get, spec.deterministic)(call)
 
   /** A scalar function computing each batch with `call` */
   def scalar(

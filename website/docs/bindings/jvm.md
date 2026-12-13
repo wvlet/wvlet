@@ -110,15 +110,22 @@ engine.registerFunction(
 engine.query("from [[1, 'a b']] as t(id, text) apply tokens(text) select plus_one(id), token, pos")
 ```
 
-In Java, pass the parameter names and types as arrays:
+In Java, declare the function with `UserFunction.define` and pass a lambda typed by the parameters. Arguments arrive as `Boolean`, `Integer` (int), `Long` (long), `Double`, `String`, `java.time.LocalDate` (date), and `java.time.LocalDateTime` (timestamp), `null` for NULL; a lambda whose arity differs from the parameters is rejected:
 
 ```java
 engine.registerFunction(
-    UserFunction.scalarRows(
-        "plus_one",
-        new String[] {"x"},
-        new String[] {"long"},
-        "long",
-        true,
-        args -> args[0] == null ? null : (Long) args[0] + 1));
+    UserFunction.define("plus_one")
+        .param("x", "long")
+        .deterministic()
+        .scalar("long", (Long x) -> x == null ? null : x + 1));
+engine.registerFunction(
+    UserFunction.define("add_days")
+        .params("d: date, n: int")
+        .scalar("date", (LocalDate d, Integer n) -> d.plusDays(n)));
+engine.registerFunction(
+    UserFunction.define("tokens")
+        .params("text: string")
+        .table("token: string, pos: int", (String text) -> List.of(new Object[] {text, 0})));
 ```
+
+`scalarBatch` and `tableBatch` take a lambda over the batch's column vectors instead.
