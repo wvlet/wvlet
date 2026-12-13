@@ -1214,9 +1214,26 @@ class Planner(
               Nil
         fields += Field(nameOf(attr), e.ptype, qualifiers)
     }
-    (exprs.result(), fields.result())
+    (exprs.result(), oneInput(fields.result()))
 
   end bindItems
+
+  /**
+    * In SQL, a select list is one input of the query that reads it: its outputs of the same name
+    * share their qualifiers, so that reading the name is not ambiguous
+    */
+  private def oneInput(fields: IndexedSeq[Field]): IndexedSeq[Field] =
+    val groups = fields.groupBy(_.name.toLowerCase)
+    if !sqlNames || groups.size == fields.size then
+      fields
+    else
+      fields.map { f =>
+        val same = groups(f.name.toLowerCase)
+        if same.size == 1 then
+          f
+        else
+          f.copy(qualifiers = same.flatMap(_.qualifiers).distinct.toList)
+      }
 
   /** Whether a projection aggregates (its input is a grouping, or an item is an aggregate) */
   private[engine] def isAggregation(child: Relation, items: List[Attribute]): Boolean =

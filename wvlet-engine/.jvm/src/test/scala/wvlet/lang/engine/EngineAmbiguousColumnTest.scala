@@ -51,6 +51,10 @@ class EngineAmbiguousColumnTest extends UniTest:
     same("select a from (values (1)) as t(a) join (values (1)) as u(a) using (a)")
     same("select x from (select a as x, a as x from (values (1)) as t(a))")
     same(
+      "select x from (select t.a as x, u.a as x from (values (1)) as t(a), (values (2)) as u(a))"
+    )
+    same(s"select t.a as x, u.a as x from ${tu} order by x")
+    same(
       "select a from (values (1), (2)) as t(a) where exists " +
         "(select 1 from (values (1)) as u(a) where u.a = a)"
     )
