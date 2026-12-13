@@ -1,0 +1,43 @@
+# SQL semantics
+
+This page owns how to decide what a SQL query means on the engine when other engines disagree. It covers the SQL route (`SqlParser` → engine) and the SQL that Wvlet generates for each target. Flow semantics are Wvlet's own; see the rules below for where they meet SQL.
+
+## Reference engines
+
+DuckDB, PostgreSQL, and Trino, and SQLite where its type rules apply. DuckDB is the one the tests run (`DUCKDB_JDBC_VERSION`): the oracle of `GeneratedQueryTest`, `EngineConformance`, and `DuckDBLogicTest`. A fix that decides a case records each reference engine's result in its PR: a run for DuckDB, and a run or the engine's documentation for the others.
+
+## Rules, in order
+
+1. **Standard SQL, or all reference engines agree: follow them.** Anything else is a bug.
+2. **The engine gives a result that no reference engine gives: a bug.** For example, NULL for an integer modulo by zero, where the others fail or give NaN.
+3. **The reference engines disagree: follow DuckDB on the SQL route.** Users who move from DuckDB to the engine keep their rows, and the oracle needs no exceptions.
+4. **Fail closed.** SQL that DuckDB rejects is rejected, unless rule 3 or a Wvlet extension gives it a meaning. Supporting a form properly is a separate change, and the rejection comes first. An unsupported form must fail with a `WvletLangException`, never run with a guessed meaning.
+5. **Don't lose information silently.** Overflow, narrowing casts, and malformed text fail or give NULL as the reference engines do; they never wrap, truncate, or guess.
+6. **Presentation is not a wrong row.** A wider integer type than DuckDB's, type names, or the text of nested values differ only in presentation when every value is exact. They are their own category of known differences, below wrong rows. The exception is a difference that changes later results, such as a FLOAT that isn't rounded to 32 bits and then compares differently.
+7. **Flow semantics are Wvlet's.** Once a flow form has a meaning, the SQL generated for every target must return the same rows. When a target can't express it, the generator writes it out (an explicit ORDER BY in a window, say) or fails.
+
+Speed is not a reason to keep a result that rules 1, 2, or 5 call wrong. Under rule 6 the cheaper representation may stay.
+
+## Who decides
+
+| Tier | Rules | Decision |
+| --- | --- | --- |
+| A, bug | 1, 2, 4, 5 | Fix it, with a test that states the rule |
+| B, DuckDB's choice | 3, 6 | Fix it; ask the maintainer first only when the change alters the rows of existing flow queries |
+| C, Wvlet's choice | 7, and any case these rules don't settle | The maintainer decides before a fix |
+
+Changes to oracles, floors, and known differences without a fix still need the maintainer's approval ([testing](testing.md)).
+
+## Settled cases
+
+| Case | Rule | Behavior |
+| --- | --- | --- |
+| `-0.0 = 0.0`, in filters, groups, joins, and ranks | 1 | Equal |
+| A boolean compared with a number | 3 | The boolean is 0 or 1 |
+| Parquet UINT64 | 5 | `decimal(20,0)` |
+| `TIMESTAMP '...'` without an offset | 1 | TIMESTAMP, not TIMESTAMPTZ |
+| Flow `x.count` | 7 | Counts the non-NULL values of `x`, as `count(x)` |
+| An unqualified column that more than one input has | 1, 4, 7 | An error in SQL and in flow; in flow, join keys equated by ON or USING read as one column |
+| Columns of `NATURAL` and `USING` joins | 1 | The join columns come first, once, as the standard and Trino order them |
+| `sum(bigint)` past 64 bits | 4 | An overflow error; DuckDB returns a 128-bit value |
+| `ulid_string()` | 7 | A new value per row and per lambda element |
