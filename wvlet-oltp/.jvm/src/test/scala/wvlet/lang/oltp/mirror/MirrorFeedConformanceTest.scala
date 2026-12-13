@@ -60,14 +60,14 @@ class MirrorFeedConformanceTest extends UniTest:
     val futures =
       try cases.map(c => pool.submit[Unit](() => replay(c)))
       finally pool.shutdown()
-    pool.awaitTermination(10, TimeUnit.MINUTES)
-    futures.foreach { f =>
-      try
-        f.get()
-      catch
-        case e: java.util.concurrent.ExecutionException =>
-          throw e.getCause
-    }
+    try futures.foreach { f =>
+        try
+          f.get(10, TimeUnit.MINUTES)
+        catch
+          case e: java.util.concurrent.ExecutionException =>
+            throw e.getCause
+      }
+    finally pool.shutdownNow()
   }
 
   private def replay(c: Map[String, JSONValue]): Unit =

@@ -104,7 +104,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
           store.pin(pinName, to)
         done = true
       else
-        val step   = from.fold(to)(f => to.min(f + config.maxCatchUpVersions))
+        val step   = from.fold(to)(f => f + config.maxCatchUpVersions.min(to - f))
         val landed =
           if from.isEmpty then
             Option.when(reseed(to))(to)
@@ -127,8 +127,8 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
               throw StatusCode
                 .COMMIT_CONFLICT
                 .newException(
-                  s"The mirror of OLTP source ${config.sourceId} could not commit version ${to} " +
-                    s"after ${attempt} tries"
+                  s"The mirror of OLTP source ${config
+                      .sourceId} could not commit version ${step} " + s"after ${attempt} tries"
                 )
       end if
     end while
