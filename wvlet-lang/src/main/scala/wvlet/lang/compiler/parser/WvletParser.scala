@@ -22,6 +22,7 @@ import wvlet.lang.compiler.parser.WvletToken.isQueryDelimiter
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceFile
+import wvlet.lang.compiler.SourceIO
 import wvlet.lang.model.DataType.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.expr.NameExpr.EmptyName
@@ -399,12 +400,18 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             bodyToken.token match
               case WvletToken.NATIVE =>
                 consume(WvletToken.NATIVE)
+                val script =
+                  if scanner.lookAhead().token.isStringLiteral then
+                    Some(scriptPath(stringLiteral().unquotedValue))
+                  else
+                    None
                 Some(
                   NativeExpression(
                     name.fullName,
                     retType,
                     spanFrom(bodyToken),
-                    hostFunction = unit.isHostFunctions
+                    hostFunction = unit.isHostFunctions,
+                    script = script
                   )
                 )
               case _ =>
@@ -413,6 +420,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             FunctionDef(Name.termName(name.leafName), args, defScope, retType, body, spanFrom(t)),
             spanFrom(t)
           )
+        end if
       case _ =>
         // No body - regular function def
         TopLevelFunctionDef(
@@ -421,6 +429,22 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         )
     end match
   }
+
+  /**
+    * The path of a script user-defined function (`= native '<path>'`), relative to the folder of
+    * the file declaring it unless absolute
+    */
+  private def scriptPath(path: String): String =
+    val folder =
+      unit.relativeFilePath.lastIndexOf('/') match
+        case -1 =>
+          ""
+        case i =>
+          unit.relativeFilePath.substring(0, i + 1)
+    if SourceIO.isAbsolutePath(path) || unit.sourceFile.isEmpty then
+      path
+    else
+      s"${folder}${path}"
 
   /**
     * Parse a run-flow statement: `run flow Name` or `run flow Name(param = value, ...)`

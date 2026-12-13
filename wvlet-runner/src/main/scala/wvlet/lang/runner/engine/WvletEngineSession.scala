@@ -1813,6 +1813,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       finally refreshWarehouse()
     }
 
+  /** Stop the processes of script functions, which a statement starts as it calls them */
+  def stopScriptFunctions(): Unit = engine.catalog.scriptFunctions.close()
+
   /** Names of the registered tables */
   def tableNames: Seq[String] = engine.catalog.tableNames
 

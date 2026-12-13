@@ -242,15 +242,7 @@ object UserFunction:
     }
 
   /** Wvlet type names that user-defined functions take and return */
-  val typeNames: Seq[String] = Seq(
-    "boolean",
-    "int",
-    "long",
-    "double",
-    "string",
-    "date",
-    "timestamp"
-  )
+  val typeNames: Seq[String] = wvlet.lang.compiler.udf.UdfPolicy.typeNames
 
   private val namePattern = "[A-Za-z_][A-Za-z0-9_]*".r
 

@@ -1060,9 +1060,10 @@ case class Dedup(child: Relation, span: Span) extends FilteringRelation:
   override def toString = s"Dedup(${child})"
 
 /**
-  * `apply f(args)` of a user-defined table function that a host application registered: for each
-  * input row, the rows the function returns for its arguments, each with the input row's columns
-  * and then the function's columns (a lateral join). It runs only on the Wvlet engine
+  * `apply f(args)` of a user-defined table function, which a host application registered or a
+  * script runs: for each input row, the rows the function returns for its arguments, each with the
+  * input row's columns and then the function's columns (a lateral join). It runs only on the Wvlet
+  * engine
   *
   * @param name
   *   the function's name
@@ -1070,13 +1071,16 @@ case class Dedup(child: Relation, span: Span) extends FilteringRelation:
   *   the arguments, in the order of the function's parameters
   * @param columns
   *   the columns the function adds, from its declared row type
+  * @param script
+  *   the script running the function, or None for a function the host registered
   */
 case class UserTableFunctionApply(
     child: Relation,
     name: String,
     args: List[Expression],
     columns: List[NamedType],
-    span: Span
+    span: Span,
+    script: Option[UdfScript] = None
 ) extends UnaryRelation:
   override def toString = s"UserTableFunctionApply[${name}(${args.mkString(", ")})](${child})"
 

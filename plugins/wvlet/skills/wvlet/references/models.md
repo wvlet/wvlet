@@ -98,6 +98,8 @@ select name, twice
 test _.rows should be [['ann', 60]]
 ```
 
+A script function runs an executable file on the wvlet engine (CLI, JVM or native): `def score(text: string): double = native 'udf/score.py'` (path relative to the `.wv` file), called as `score(text)`; a row return type `(token: string, pos: int)` makes a table function, used as `apply tokens(text)`. The script reads one JSON object per row on stdin (keys are the parameter names) and writes one line per input line: a JSON value, or for a table function a JSON array of row objects. It runs only with `wvlet run --allow-udf-dir udf ...`; it sees only `PATH` and `LANG` unless `--udf-env NAME` passes a variable.
+
 ## Table declarations
 
 A `table` declaration gives a stored table a static schema, so queries type-check without a

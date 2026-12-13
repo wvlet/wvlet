@@ -203,6 +203,9 @@ wvlet run [options] [query]
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
 | `--host`, `--port`, `--user`, `--https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). Passwords and tokens come from the profile only |
+| `--allow-udf-dir <dir>` | Run [script functions](#script-functions) whose files are in this folder (after symlinks). Repeatable (default: none) |
+| `--udf-env <NAME>` | Pass this environment variable to script functions, which otherwise see only `PATH` and `LANG`. Repeatable |
+| `--udf-launcher "<command>"` | Run script functions under this command, such as an OS sandbox (`bwrap ...`, `sandbox-exec ...`), split at spaces |
 
 A failed `test` assertion or statement makes `wvlet run` exit with status 1 after printing all results.
 
@@ -218,6 +221,24 @@ wvlet run -f queries/report.wv
 # Print the result as CSV
 wvlet run -f query.wv --format csv
 ```
+
+#### Script functions
+
+A script function runs an executable file (with a shebang line) as a function of a query, on the wvlet engine of the JVM or native CLI:
+
+```wvlet
+def score(text: string): double = native 'udf/score.py'
+def tokens(text: string): (token: string, pos: int) = native 'udf/tokens.py'
+
+from reviews select text, score(text)
+from docs apply tokens(text)
+```
+
+- The path is relative to the folder of the `.wv` file, or to the working folder (`-w`) for a query without a file. A row return type makes a table function, used with `apply`.
+- The script reads one JSON object per input row on stdin, keyed by parameter name, and writes one line per input line on stdout, in order: a JSON value, or for a table function a JSON array of row objects (`[]` for none). NULL is `null`, NaN and infinities are the strings `"NaN"`, `"Infinity"`, `"-Infinity"`, and dates and timestamps are strings such as `"2026-12-12"`.
+- Scripts run only from folders given with `--allow-udf-dir`; otherwise the query fails at compile time. `wvlet repl` and `wvlet build` take the same options.
+- Each runs as its own process, never through a shell, in an empty temporary folder, with `PATH` and `LANG` only, and is stopped when the statement ends. A script that exits, answers wrongly, takes more than 60 seconds for a batch, or writes more than 64 MB for one fails the query with `UDF_ERROR`. Each start is logged with the script's path and SHA-256.
+- A statement calling a script function runs on the wvlet engine, even when DuckDB, Trino, or Snowflake is the active connector. `wvlet server` runs none.
 
 ### `wvlet repl`
 

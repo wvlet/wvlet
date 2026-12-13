@@ -94,6 +94,35 @@ class HostFunctionCompileTest extends UniTest:
     sql shouldContain "select score(\"text\") as s"
   }
 
+  test("should keep a script path relative to the declaring file's folder") {
+    val unit = CompilationUnit(
+      wvlet
+        .lang
+        .compiler
+        .SourceFile(
+          wvlet.lang.compiler.MemoryFile("models/q.wv", "def f(x: int): int = native 'udf/f.py'")
+        )
+    )
+    val scripts = List.newBuilder[Option[String]]
+    ParserPhase
+      .parseOnly(unit)
+      .traverse { case t: TopLevelFunctionDef =>
+        t.functionDef
+          .expr
+          .foreach {
+            case n: NativeExpression =>
+              scripts += n.script
+            case _ =>
+          }
+      }
+    scripts.result() shouldBe List(Some("models/udf/f.py"))
+    functionDefs("def f(x: int): int = native '/opt/udf/f.py'", hostUnit = false)
+      .flatMap(_.expr)
+      .collect { case n: NativeExpression =>
+        n.script
+      } shouldBe List(Some("/opt/udf/f.py"))
+  }
+
   test("should reject a host function call on another engine") {
     for dbType <- Seq(DBType.DuckDB, DBType.Trino) do
       val e = intercept[WvletLangException] {
@@ -111,7 +140,7 @@ class HostFunctionCompileTest extends UniTest:
     val e = intercept[WvletLangException] {
       compile("from [['a']] as t(text) apply tokens(text)", DBType.Wvlet, hostUnit = false)
     }
-    e.getMessage shouldContain "Only a table function that a host application registered"
+    e.getMessage shouldContain "Only a user-defined table function"
   }
 
 end HostFunctionCompileTest

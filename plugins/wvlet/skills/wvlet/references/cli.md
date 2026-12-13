@@ -47,6 +47,8 @@
 | `wvlet repl`, `wvlet repl -c "<query>"` | REPL, or run one query and exit; `wv` is an alias on the JVM CLI; `! <command>` in the REPL runs a shell command |
 | `wvlet server [--open] [--max-running-queries n] [--max-queued-queries n] [--max-query-memory 2GB] [--memory-pool-size 8GB] [--low-memory-killer-delay 5s] [--allow-remote s3://bucket/dir/]` | Start the server and its web UI (JVM CLI on JDK 25+; `--open` opens a browser; `wvlet ui` was removed); `FrontendApi` `listQueries` / `getQueryDetail` / `getClusterInfo` report queries, plans, memory, and load; past the queue limit, submissions fail with `RESOURCE_EXHAUSTED`; a wvlet-engine query over `--max-query-memory` fails with `RESOURCE_EXHAUSTED`, and queued queries wait while engine queries hold more than `--memory-pool-size` (default 70% of the heap); staying over it for `--low-memory-killer-delay` (default `5s`, or `off`) fails the largest of several running engine queries; queries read remote files (https, s3) only under an `--allow-remote` prefix (repeatable, default none) |
 
+`run`, `repl`, and `build` take `--allow-udf-dir <dir>` (repeatable) to run script functions (`def f(x: string): long = native 'udf/f.py'`) found there, `--udf-env <NAME>` to pass an environment variable to them, and `--udf-launcher "<command>"` to run them under a sandbox command.
+
 `compile`, `to_wvlet`, `run`, and `repl` share `-p, --profile <name>`, `-t <engine>`,
 `-w <folder>` (working folder), `--catalog`, and `--schema`; `-l debug` gives debug logs. A bare
 `wvlet` opens the REPL only on a terminal; otherwise it prints the version.
