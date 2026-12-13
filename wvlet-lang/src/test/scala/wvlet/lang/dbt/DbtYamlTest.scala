@@ -92,6 +92,28 @@ class DbtYamlTest extends UniTest:
       ListMap("description" -> "folded text\n", "sql" -> "select 1\nfrom t\n", "next" -> "x")
   }
 
+  test("should fold multi-line plain and quoted scalars") {
+    DbtYaml.parse("""models:
+                    |  - name: m
+                    |    description: "A long
+                    |      description # not a comment"
+                    |    note: plain text
+                    |      continued
+                    |next: x
+                    |""".stripMargin) shouldBe
+      ListMap(
+        "models" ->
+          List(
+            ListMap(
+              "name"        -> "m",
+              "description" -> "A long description # not a comment",
+              "note"        -> "plain text continued"
+            )
+          ),
+        "next" -> "x"
+      )
+  }
+
   test("should reject anchors") {
     intercept[WvletLangException] {
       DbtYaml.parse("""base: &base

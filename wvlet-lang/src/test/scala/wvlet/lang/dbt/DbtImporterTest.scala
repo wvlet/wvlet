@@ -165,4 +165,37 @@ class DbtImporterTest extends UniTest:
     r.notes.map(_.message).mkString shouldContain "disabled"
   }
 
+  test("should apply configs set directly under models:") {
+    val r = DbtImporter.convert(
+      ListMap(
+        "dbt_project.yml" -> "name: p\nmodels:\n  +materialized: table\n",
+        "models/m.sql"    -> "select 1 as id"
+      )
+    )
+    r.files("models/m.wv") shouldContain "materialized: 'table'"
+  }
+
+  test("should skip the tests of a disabled model with a note") {
+    val r = convert(
+      "models/off.sql"    -> "{{ config(enabled=false) }}\nselect 1 as id",
+      "models/schema.yml" -> """models:
+          |  - name: off
+          |    columns:
+          |      - name: id
+          |        data_tests: [not_null]
+          |""".stripMargin
+    )
+    r.todos shouldBe Nil
+    r.notes.map(_.message).mkString shouldContain "not_null(id) test is disabled"
+  }
+
+  test("should convert a singular test with config()") {
+    val r = convert(
+      "models/m.sql" -> "select 1 as id",
+      "tests/t.sql"  -> "{{ config(severity='warn') }}\nselect * from {{ ref('m') }} where id < 0"
+    )
+    r.todos shouldBe Nil
+    r.files("tests/t.wv") shouldContain "test _.size should be 0"
+  }
+
 end DbtImporterTest

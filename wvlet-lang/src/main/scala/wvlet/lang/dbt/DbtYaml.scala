@@ -65,7 +65,6 @@ object DbtYaml:
     result.replaceAll("\\s+$", "")
 
   private class BlockParser(all: IndexedSeq[Line], fileName: String):
-    // Content lines with comments removed; block scalars read `all` directly
     var pos = 0
 
     def fail(line: Line, msg: String): Nothing =
@@ -221,7 +220,21 @@ object DbtYaml:
           pos += 1
         FlowParser(text, line, this).parseAll()
       else
-        scalar(value, line)
+        // A scalar continues on more-indented lines, folded with spaces
+        val quote  = value.headOption.filter(c => c == '\'' || c == '"')
+        var text   = value
+        def closed = quote.forall(q => text.length > 1 && text.endsWith(q.toString))
+        while pos < all.length && isContent(all(pos).text) && all(pos).indent > indent &&
+          (quote.isEmpty || !closed)
+        do
+          val next =
+            if quote.isDefined then
+              all(pos).text.trim
+            else
+              content(all(pos))
+          text = s"${text} ${next}"
+          pos += 1
+        scalar(text, line)
 
     private def balanced(s: String): Boolean =
       var depth = 0
@@ -363,7 +376,6 @@ object DbtYaml:
               if i < s.length && s.charAt(i) == ',' then
                 i += 1
                 skipWs()
-                // A trailing comma
                 if i < s.length && s.charAt(i) == ']' then
                   i += 1
                   done = true

@@ -84,4 +84,10 @@ class WvletImportDbtTest extends UniTest:
     WvletMain.main(Array("import", "dbt", project, "-o", outDir, "--force"))
   }
 
+  test("should ask for the output folder") {
+    intercept[WvletLangException] {
+      WvletMain.main(Array("import", "dbt", project))
+    }.getMessage shouldContain "-o <folder>"
+  }
+
 end WvletImportDbtTest

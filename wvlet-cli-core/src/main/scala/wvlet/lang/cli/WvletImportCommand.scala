@@ -1,5 +1,6 @@
 package wvlet.lang.cli
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.dbt.DbtImporter
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
@@ -23,12 +24,17 @@ class WvletImportCommand(opts: WvletCliGlobalOption):
       @argument(description = "The dbt project folder, which has dbt_project.yml")
       project: String,
       @option(prefix = "-o,--output", description = "The folder to write the Wvlet project to")
-      output: String,
+      output: Option[String] = None,
       @option(prefix = "--force", description = "Overwrite files in a non-empty output folder")
       force: Boolean = false
   ): Unit =
+    val out = output
+      .filter(_.nonEmpty)
+      .getOrElse(
+        throw StatusCode.INVALID_ARGUMENT.newException("Give the output folder with -o <folder>")
+      )
     val result = DbtImporter.importProject(project)
-    DbtImporter.write(result, output, force)
-    println(result.summary(output.stripSuffix("/")))
+    DbtImporter.write(result, out, force)
+    println(result.summary(out.stripSuffix("/")))
 
 end WvletImportCommand

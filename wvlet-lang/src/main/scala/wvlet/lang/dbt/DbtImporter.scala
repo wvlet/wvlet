@@ -76,19 +76,11 @@ object DbtImporter extends LogSupport:
 
   /** The files of a dbt project the import reads, by path relative to the project folder */
   def readProjectFiles(dir: String): ListMap[String, String] =
-    val project = DbtYaml.parse(SourceIO.readAsString(s"${dir}/dbt_project.yml"), "dbt_project.yml")
-    val conf    = asMap(project)
-    def paths(key: String, default: String): List[String] =
-      conf.get(key) match
-        case Some(l: List[?]) =>
-          l.map(_.toString.stripSuffix("/"))
-        case _ =>
-          List(default)
-    val roots =
-      paths("model-paths", "models") ++ paths("seed-paths", "seeds") ++
-        paths("test-paths", "tests") ++ paths("macro-paths", "macros")
-    val files = mutable.ListBuffer[(String, String)]()
-    files += "dbt_project.yml" -> SourceIO.readAsString(s"${dir}/dbt_project.yml")
+    val projectYml = SourceIO.readAsString(s"${dir}/dbt_project.yml")
+    val conf       = asMap(DbtYaml.parse(projectYml, "dbt_project.yml"))
+    val roots      = resourceKinds.flatMap((key, default) => projectPaths(conf, key, default))
+    val files      = mutable.ListBuffer[(String, String)]()
+    files += "dbt_project.yml" -> projectYml
     def walk(rel: String, depth: Int): Unit =
       val full = s"${dir}/${rel}"
       if depth < 32 && SourceIO.isDirectory(full) then
@@ -104,6 +96,20 @@ object DbtImporter extends LogSupport:
         files += rel -> SourceIO.readAsString(full)
     roots.distinct.foreach(r => walk(r, 0))
     ListMap.from(files)
+
+  private val resourceKinds = List(
+    "model-paths" -> "models",
+    "seed-paths"  -> "seeds",
+    "test-paths"  -> "tests",
+    "macro-paths" -> "macros"
+  )
+
+  private def projectPaths(conf: ListMap[String, Any], key: String, default: String): List[String] =
+    conf.get(key) match
+      case Some(l: List[?]) =>
+        l.map(_.toString.stripPrefix("./").stripSuffix("/"))
+      case _ =>
+        List(default)
 
   private def isProjectFile(path: String): Boolean =
     val p = path.toLowerCase
@@ -125,8 +131,6 @@ object DbtImporter extends LogSupport:
 
   /** Convert the files of a dbt project (paths relative to the project folder) */
   def convert(files: ListMap[String, String]): DbtImportResult = Conversion(files).run()
-
-  // ---------------------------------------------------------------------------------------------
 
   private def asMap(v: Any): ListMap[String, Any] =
     v match
@@ -220,12 +224,11 @@ object DbtImporter extends LogSupport:
       .map(_.toString)
       .getOrElse("dbt")
 
-    private def paths(key: String, default: String): List[String] =
-      project.get(key) match
-        case Some(l: List[?]) =>
-          l.map(_.toString.stripSuffix("/"))
-        case _ =>
-          List(default)
+    private def paths(key: String, default: String): List[String] = projectPaths(
+      project,
+      key,
+      default
+    )
 
     private val modelPaths = paths("model-paths", "models")
     private val seedPaths  = paths("seed-paths", "seeds")
@@ -245,7 +248,6 @@ object DbtImporter extends LogSupport:
       val all = asMap(project.getOrElse("vars", null))
       all.filterNot(_._1 == projectName) ++ asMap(all.getOrElse(projectName, null))
 
-    // Property files (schema.yml): models, seeds, and sources
     private val propertyFiles: List[(String, ListMap[String, Any])] = filesUnder(
       modelPaths ++ seedPaths,
       ".yml",
@@ -286,14 +288,21 @@ object DbtImporter extends LogSupport:
     private val seedNames  = seedFiles.map((p, _) => baseName(p)).toSet
 
     // Relations a test or model may read in the output: filled as models and seeds convert
-    private val defined = mutable.Set[String]()
+    private val defined  = mutable.Set[String]()
+    private val disabled = mutable.Set[String]()
 
     private def outputPath(kind: String, name: String): String = s"${kind}/${name}.wv"
 
     /** The config tree of dbt_project.yml for a resource kind, applied along the file's folders */
     private def projectConfig(kind: String, rootRelPath: List[String]): ListMap[String, Any] =
-      var node   = asMap(asMap(project.getOrElse(kind, null)).getOrElse(projectName, null))
-      var config = ListMap.empty[String, Any]
+      val root   = asMap(project.getOrElse(kind, null))
+      var node   = asMap(root.getOrElse(projectName, null))
+      var config = ListMap.from(
+        root.collect {
+          case (k, v) if k.startsWith("+") =>
+            k.stripPrefix("+") -> v
+        }
+      )
       def take(n: ListMap[String, Any]): Unit = n.foreach { (k, v) =>
         if k.startsWith("+") then
           config = config.updated(k.stripPrefix("+"), v)
@@ -315,8 +324,6 @@ object DbtImporter extends LogSupport:
       .find(_._2.getOrElse("name", null) == name)
       .map(p => asMap(p._2.getOrElse("config", null)))
       .getOrElse(ListMap.empty)
-
-    // ---- Jinja environment
 
     private val rootEnv: DbtJinja.Env =
       val env = DbtJinja.Env(None)
@@ -390,19 +397,18 @@ object DbtImporter extends LogSupport:
       )
       env.set("is_incremental", DbtFunction("is_incremental", (_, _, _) => false))
       env.set("this", DbtUnavailable("`this` outside an `is_incremental()` block"))
-      // Project macros
       filesUnder(macroPaths, ".sql").foreach { (path, text) =>
         try
           DbtJinja.render(DbtJinja.parse(text), env)
         catch
           case e: DbtUnsupportedException =>
             note(path, s"${path}:${e.line}", s"macros in this file are unavailable: ${e.construct}")
+          case scala.util.control.NonFatal(e) =>
+            note(path, path, s"macros in this file are unavailable: ${e}")
       }
       env
 
     end rootEnv
-
-    // ---- Models
 
     private def convertSql(sql: String): Either[String, String] =
       try
@@ -475,17 +481,20 @@ object DbtImporter extends LogSupport:
               env,
               line =>
                 modelNote +=
-                  s"removed the `is_incremental()` block at line ${line}: Wvlet incremental models need no filter"
+                  s"rendered the `{% if %}` at line ${line} with `is_incremental()` false: Wvlet incremental models need no filter"
             )
           )
         catch
           case e: DbtUnsupportedException =>
             Left(s"line ${e.line}: ${e.construct} is not supported")
+          case scala.util.control.NonFatal(e) =>
+            Left(s"rendering failed: ${e}")
       val config =
         projectConfig("models", folderPath(modelPaths, m.path, m.name)) ++
           propertyConfig("models", m.name) ++ configs
       if config.get("enabled").contains(false) then
         note(file, m.path, "the model is disabled (enabled: false), so it isn't converted")
+        disabled += ident(m.name)
         return
       rendered.flatMap(convertSql) match
         case Left(reason) =>
@@ -547,15 +556,12 @@ object DbtImporter extends LogSupport:
 
     end convertModel
 
-    // ---- Seeds
-
     private def parseCsv(text: String): List[List[String]] =
       val rows             = List.newBuilder[List[String]]
       val row              = mutable.ListBuffer[String]()
       val field            = StringBuilder()
       var i                = 0
       var quote            = false
-      var any              = false
       def endField(): Unit =
         row += field.result()
         field.clear()
@@ -586,7 +592,6 @@ object DbtImporter extends LogSupport:
               endRow()
             case _ =>
               field += c
-        any = true
         i += 1
       if field.nonEmpty || row.nonEmpty then
         endRow()
@@ -622,7 +627,6 @@ object DbtImporter extends LogSupport:
       else
         SeedType.StringT
 
-    // column_types values Wvlet can cast to
     private def castType(sqlType: String): Option[String] =
       val t = sqlType.trim.toLowerCase
       t match
@@ -729,8 +733,6 @@ object DbtImporter extends LogSupport:
       end match
 
     end convertSeed
-
-    // ---- Data tests
 
     private def testName(t: Any): String =
       t match
@@ -898,7 +900,7 @@ object DbtImporter extends LogSupport:
             val column  = testArgs(ct.test).get("column_name").map(_.toString).orElse(ct.column)
             val title   = s"${name}${column.map(c => s"(${c})").getOrElse("")}"
             val enabled = !testConfig(ct.test).get("enabled").contains(false)
-            if !enabled then
+            if !enabled || disabled.contains(ct.relation) then
               note(
                 file,
                 ct.source,
@@ -941,10 +943,15 @@ object DbtImporter extends LogSupport:
             outputPath("tests", name)
         val rendered =
           try
-            Right(DbtJinja.render(DbtJinja.parse(sql), rootEnv.child))
+            val env = rootEnv.child
+            // Test configs such as severity don't change the query
+            env.set("config", DbtFunction("config", (_, _, _) => ""))
+            Right(DbtJinja.render(DbtJinja.parse(sql), env))
           catch
             case e: DbtUnsupportedException =>
               Left(s"line ${e.line}: ${e.construct} is not supported")
+            case scala.util.control.NonFatal(e) =>
+              Left(s"rendering failed: ${e}")
         rendered.flatMap(convertSql) match
           case Right(query) =>
             val text =
@@ -964,8 +971,6 @@ object DbtImporter extends LogSupport:
             todo(file, path, reason)
             out(file) = todoFile("test", path, sql, reason)
     }
-
-    // ---- Report
 
     private def report(models: Int, seeds: Int): String =
       val b = StringBuilder()

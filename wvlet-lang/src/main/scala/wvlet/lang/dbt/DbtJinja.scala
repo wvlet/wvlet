@@ -28,9 +28,6 @@ case class DbtFunction(name: String, call: (List[Any], ListMap[String, Any], Int
   */
 object DbtJinja:
 
-  // ---------------------------------------------------------------------------------------------
-  // Template AST
-
   sealed trait Node
   case class Text(text: String)                                                    extends Node
   case class Output(expr: Expr, line: Int)                                         extends Node
@@ -74,9 +71,6 @@ object DbtJinja:
       case _ =>
         false
 
-  // ---------------------------------------------------------------------------------------------
-  // Tokenizer
-
   private sealed trait Tok:
     def line: Int
 
@@ -84,14 +78,15 @@ object DbtJinja:
   private case class TExpr(code: String, line: Int) extends Tok
   private case class TStmt(code: String, line: Int) extends Tok
 
-  private def lineAt(s: String, idx: Int): Int =
-    var n = 1
-    var i = 0
-    while i < idx && i < s.length do
-      if s.charAt(i) == '\n' then
-        n += 1
-      i += 1
-    n
+  /** The 1-based line of each offset of `s` */
+  private def lineIndex(s: String): Int => Int =
+    val starts = (0 until s.length).filter(s.charAt(_) == '\n').map(_ + 1).toArray
+    idx =>
+      val pos = java.util.Arrays.binarySearch(starts, idx)
+      if pos >= 0 then
+        pos + 2
+      else
+        -pos
 
   /** Find `close` at or after `from`, skipping quoted strings */
   private def findClose(s: String, from: Int, close: String, line: Int): Int =
@@ -112,6 +107,7 @@ object DbtJinja:
     throw DbtUnsupportedException(s"unclosed `${close.reverse.replace("}", "{")}` tag", line)
 
   private def tokenize(src: String): List[Tok] =
+    val lineAt    = lineIndex(src)
     val toks      = List.newBuilder[Tok]
     var i         = 0
     var textStart = 0
@@ -124,13 +120,13 @@ object DbtJinja:
       if trimRight then
         t = t.reverse.dropWhile(_.isWhitespace).reverse
       if t.nonEmpty then
-        toks += TText(t, lineAt(src, textStart))
+        toks += TText(t, lineAt(textStart))
 
     while i < src.length do
       if src.startsWith("{{", i) || src.startsWith("{%", i) || src.startsWith("{#", i) then
         val kind     = src.charAt(i + 1)
         val trimLeft = i + 2 < src.length && src.charAt(i + 2) == '-'
-        val line     = lineAt(src, i)
+        val line     = lineAt(i)
         flushText(i, trimLeft)
         val bodyStart =
           i + 2 + (
@@ -182,9 +178,6 @@ object DbtJinja:
     toks.result()
 
   end tokenize
-
-  // ---------------------------------------------------------------------------------------------
-  // Template parser
 
   /** Parse a template into nodes */
   def parse(src: String): List[Node] =
@@ -271,9 +264,6 @@ object DbtJinja:
     nodes
 
   end parse
-
-  // ---------------------------------------------------------------------------------------------
-  // Expression parser
 
   private enum ET:
     case NameT(s: String)
@@ -604,7 +594,6 @@ object DbtJinja:
           pos += 1
           val first = expr()
           if isOp(",") then
-            // A tuple: evaluate as a list
             val items = List.newBuilder[Expr]
             items += first
             while isOp(",") do
@@ -634,9 +623,6 @@ object DbtJinja:
           unsupported(s"`${code}`")
 
   end ExprParser
-
-  // ---------------------------------------------------------------------------------------------
-  // Evaluation
 
   /** A rendering environment: nested scopes of variables */
   class Env(parent: Option[Env]):
