@@ -241,6 +241,15 @@ object RowFns:
     },
     "concat_strings" -> (p => concatStrings(seq[PType](p(0)).toArray)),
     "to_list"        -> (_ => x => x.toList),
+    "nested_json"    -> (
+      _ =>
+        x =>
+          x(0) match
+            case v @ (_: Seq[?] | _: scala.collection.Map[?, ?]) =>
+              JsonText.of(v, PType.AnyT)
+            case v =>
+              ValueOps.toStr(v)
+    ),
     // The micros of a date or timestamp, as a decimal (`exact`) or a double
     "temporal_micros" -> { p =>
       val t     = ptype(p(0))
