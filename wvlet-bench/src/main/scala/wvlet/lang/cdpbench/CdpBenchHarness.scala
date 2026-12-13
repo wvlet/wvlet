@@ -72,8 +72,12 @@ case class CdpEpoch(epoch: Int, prevCutoff: Long, cutoff: Long)
   * `segmentComplexity` bounds the groups and conditions of curated audiences (see
   * [[CdpSegmentComplexity]]). `segmentProbe` runs each of `B`'s segment count queries alone after
   * every epoch, outside the measured steps. `ruleChurn` adds, edits, and retires audiences during
-  * the run ([[CdpRuleStream]]), unless `ruleStream` gives the changes to replay. Every value is
-  * recorded with the run's metrics.
+  * the run ([[CdpRuleStream]]), unless `ruleStream` gives the changes to replay. `probes` runs the
+  * exploratory queries of agents defining those audiences after each epoch on `probeTarget`, `main`
+  * or a `branch` per session ([[CdpProbeStream]]): before each add, a size probe per condition,
+  * overlaps with up to `probeOverlaps` live audiences, and a what-if count, a what-if diff before
+  * each edit, and `probeBackgroundPerDay` distribution probes. Every value is recorded with the
+  * run's metrics.
   */
 case class CdpRun(
     fixtureId: String,
@@ -102,7 +106,11 @@ case class CdpRun(
     segmentComplexity: CdpSegmentComplexity = CdpSegmentComplexity.simple,
     segmentProbe: Boolean = false,
     ruleChurn: CdpRuleChurn = CdpRuleChurn.none,
-    ruleStream: Option[Seq[CdpRuleChange]] = None
+    ruleStream: Option[Seq[CdpRuleChange]] = None,
+    probes: Boolean = false,
+    probeTarget: String = "main",
+    probeOverlaps: Int = 3,
+    probeBackgroundPerDay: Double = 4
 ):
   /** The clock: epoch `b` seals the arrivals in (origin + (b-1) interval, origin + b interval] */
   def clock: Seq[CdpEpoch] =
@@ -128,6 +136,10 @@ case class CdpRun(
   def withRuleChurn(c: CdpRuleChurn): CdpRun                 = copy(ruleChurn = c)
   def withRuleStream(changes: Seq[CdpRuleChange]): CdpRun    = copy(ruleStream = Some(changes))
   def noRuleStream(): CdpRun                                 = copy(ruleStream = None)
+  def withProbes(on: Boolean): CdpRun                        = copy(probes = on)
+  def withProbeTarget(t: String): CdpRun                     = copy(probeTarget = t)
+  def withProbeOverlaps(n: Int): CdpRun                      = copy(probeOverlaps = n)
+  def withProbeBackgroundPerDay(n: Double): CdpRun           = copy(probeBackgroundPerDay = n)
   def withKeyPriority(keys: Seq[String]): CdpRun             =
     // Extraction joins every identifier to its key's priority, so a missing key type would drop
     // its identifiers from the graph
@@ -1073,6 +1085,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     CdpSegmentQueries.validateMode(run.segmentWindow)
     run.segmentComplexity.validate()
     run.ruleChurn.validate()
+    CdpProbeStream.validateTarget(run.probeTarget)
     val clockFile = Paths.get(s"${dbPath}-clock.csv").toAbsolutePath
     Files.writeString(
       clockFile,
@@ -1160,6 +1173,20 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       validateRules(audienceRules)
       execute(CdpAudienceRules.saveStatement(audienceRules))
     initialRules = audienceRules
+    probeStream =
+      if run.probes then
+        CdpProbeStream.generate(
+          ruleStream,
+          initialRules,
+          candidates.filter(_.kind == "attribute").map(_.attribute).distinct.sorted,
+          firstCutoff,
+          run.clock.lastOption.fold(firstCutoff)(_.cutoff),
+          MurmurHash3.stringHash(run.fixtureId),
+          run.probeOverlaps,
+          run.probeBackgroundPerDay
+        )
+      else
+        Nil
     recordMaintenance(
       0,
       "init",
@@ -1229,6 +1256,82 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
 
   /** The rules after [[init]], before the first epoch's changes */
   var initialRules: Seq[CdpAudienceRule] = Nil
+
+  /** The run's probe stream, set by [[init]] when the run has probes */
+  var probeStream: Seq[CdpProbe] = Nil
+
+  /** The probes run so far, in order */
+  val probeRows: ListBuffer[CdpProbeRow] = ListBuffer.empty
+
+  /**
+    * Run the probes agents issue after epoch `e` commits, up to the next cutoff, on
+    * `run.probeTarget`: on `main`, at the version the epoch committed; on `branch`, each session on
+    * a branch of its own, with its draft's members saved there as a scratch table its probes read.
+    * Probes don't advance the replay clock. Returns the epoch's rows
+    */
+  def probe(e: CdpEpoch): Seq[CdpProbeRow] =
+    val due =
+      run
+        .clock
+        .find(_.epoch == e.epoch + 1)
+        .fold(Seq.empty[CdpProbe])(n =>
+          probeStream.filter(p => p.timeSec > e.cutoff && p.timeSec <= n.cutoff)
+        )
+    val out = Seq.newBuilder[CdpProbeRow]
+    def timed(session: String, i: Int, p: CdpProbe)(statements: String): Unit =
+      val (results, c, x) = execute(statements)
+      val rs              = tableRows(results)
+      out +=
+        CdpProbeRow(
+          arm,
+          e.epoch,
+          session,
+          i,
+          p.kind,
+          run.probeTarget,
+          p.audience,
+          p.detail,
+          rs.size,
+          c,
+          x,
+          CdpProbeStream.digest(rs)
+        )
+    val onBranch = run.probeTarget == "branch"
+    due
+      .groupBy(_.session)
+      .toSeq
+      .sortBy((s, ps) => (ps.head.timeSec, s))
+      .foreach { (session, ps) =>
+        val branch  = s"probe_${e.epoch}_${session}"
+        var created = false
+        try
+          if onBranch then
+            created = true
+            timed(session, 0, CdpProbe(0, session, "branch", "", "create"))(
+              s"use cdp\ncreate branch ${branch}\nuse branch ${branch}"
+            )
+          val scratch = onBranch && ps.exists(CdpProbeStream.readsDraft)
+          if scratch then
+            timed(session, 0, ps.head.copy(kind = "scratch", detail = ""))(
+              CdpProbeStream.scratchStatement(ps.head, e.cutoff, run.segmentWindow)
+            )
+          ps.zipWithIndex
+            .foreach((p, i) =>
+              timed(session, i + 1, p)(
+                CdpProbeStream.query(p, e.cutoff, run.segmentWindow, "cdp.main.", scratch)
+              )
+            )
+        finally
+          if created then
+            timed(session, ps.size + 1, CdpProbe(0, session, "branch", "", "drop"))(
+              s"use cdp\nuse branch main\ndrop branch ${branch}\nuse database wvlet"
+            )
+      }
+    val rows = out.result()
+    probeRows ++= rows
+    rows
+
+  end probe
 
   /** The audiences each build's statistics counted, by epoch */
   private val builtAudiences = collection.mutable.Map.empty[Int, Seq[String]]
@@ -2176,7 +2279,8 @@ object CdpBenchArm:
     * `freshness_summary.tsv`, per-table maintenance in `maintenance.tsv`, and the shape of each of
     * `audienceRules`' audiences in `segment_shapes.tsv`, `B`'s compile cost per epoch and segment
     * in `segment_cost.tsv`, and with a rule-change stream, the stream in `rule_stream.tsv` and each
-    * epoch's changes and their costs in `rule_churn.tsv`
+    * epoch's changes and their costs in `rule_churn.tsv`, and with probes, the probe stream in
+    * `probe_stream.tsv` and each probe's rows and times in `probes.tsv`
     */
   def writeMetrics(
       runId: String,
@@ -2191,7 +2295,9 @@ object CdpBenchArm:
       audienceRules: Seq[CdpAudienceRule] = Nil,
       segmentCosts: Seq[CdpSegmentCost] = Nil,
       ruleChurn: Seq[CdpRuleChurnRow] = Nil,
-      ruleStream: Seq[CdpRuleChange] = Nil
+      ruleStream: Seq[CdpRuleChange] = Nil,
+      probes: Seq[CdpProbeRow] = Nil,
+      probeStream: Seq[CdpProbe] = Nil
   ): Path =
     def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
@@ -2233,6 +2339,10 @@ object CdpBenchArm:
         "rule_long_median_sec"  -> run.ruleChurn.longMedianSec,
         "rule_edits_per_day"    -> run.ruleChurn.editsPerDay,
         "rule_max_live"         -> run.ruleChurn.maxLive,
+        "probes"                -> run.probes,
+        "probe_target"          -> run.probeTarget,
+        "probe_overlaps"        -> run.probeOverlaps,
+        "probe_bg_per_day"      -> run.probeBackgroundPerDay,
         "retention_versions"    -> run.retentionVersions.fold("default")(_.toString),
         "reference"             -> CdpStrategy.reference.name,
         "strategies"            -> strategies.map(_.name).mkString(","),
@@ -2282,6 +2392,17 @@ object CdpBenchArm:
       )
     if ruleStream.nonEmpty then
       CdpRuleStream.write(p.resolveSibling("rule_stream.tsv"), ruleStream)
+    if probeStream.nonEmpty then
+      CdpProbeStream.write(p.resolveSibling("probe_stream.tsv"), probeStream)
+    if probes.nonEmpty then
+      write(
+        "probes.tsv",
+        "strategy\tepoch\tsession\tprobe\tkind\ttarget\taudience\tdetail\trows\tcompile_ms\texecute_ms",
+        probes.map(r =>
+          f"${r.strategy}\t${r.epoch}\t${r.session}\t${r.probe}\t${r.kind}\t${r.target}\t${r
+              .audience}\t${r.detail}\t${r.rows}\t${r.compileMs}%.1f\t${r.executeMs}%.1f"
+        )
+      )
     if ruleChurn.nonEmpty then
       write(
         "rule_churn.tsv",
@@ -2436,7 +2557,9 @@ object CdpBenchArm:
     arms.headOption.map(_.initialRules).getOrElse(Nil),
     arms.flatMap(_.segmentCosts),
     arms.flatMap(_.ruleChurnRows).filter(_ => arms.exists(_.ruleStream.nonEmpty)),
-    arms.headOption.map(_.ruleStream).getOrElse(Nil)
+    arms.headOption.map(_.ruleStream).getOrElse(Nil),
+    arms.flatMap(_.probeRows),
+    arms.headOption.map(_.probeStream).getOrElse(Nil)
   )
 
   private def mb(bytes: Long): String = f"${bytes / 1048576.0}%.1f"

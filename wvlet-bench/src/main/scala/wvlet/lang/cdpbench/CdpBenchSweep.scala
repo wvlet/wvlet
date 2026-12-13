@@ -37,7 +37,8 @@ case class CdpSweepCell(
   * when named), the numbers of audiences and the complexities of curated ones (crossed with the
   * intervals), whether `B` probes each segment's count query, a retention of that many versions and
   * no days (so automatic expiry runs during the sweep), whether to keep each cell's databases, and
-  * the rule churn, or a rule-change stream to replay, of every cell
+  * the rule churn, or a rule-change stream to replay, of every cell, and whether its probes run,
+  * and where
   */
 case class CdpSweepOptions(
     intervals: Seq[Long] = CdpBenchSweep.defaultIntervals,
@@ -49,7 +50,9 @@ case class CdpSweepOptions(
     retentionVersions: Option[Int] = None,
     keep: Boolean = false,
     ruleChurn: CdpRuleChurn = CdpRuleChurn.none,
-    ruleStream: Option[Seq[CdpRuleChange]] = None
+    ruleStream: Option[Seq[CdpRuleChange]] = None,
+    probes: Boolean = false,
+    probeTarget: String = "main"
 )
 
 /**
@@ -160,6 +163,8 @@ object CdpBenchSweep:
       .withSegmentComplexity(complexity)
       .withSegmentProbe(opts.segmentProbe)
       .withRuleChurn(opts.ruleChurn)
+      .withProbes(opts.probes)
+      .withProbeTarget(opts.probeTarget)
     val streamed = opts.ruleStream.fold(sized)(sized.withRuleStream)
     val run      = opts.retentionVersions.fold(streamed)(n => streamed.withRetentionVersions(n))
     require(
@@ -180,11 +185,17 @@ object CdpBenchSweep:
             a.offer(e)
             a.prep(e)
             a.journey(e)
+            a.probe(e)
           }
           CdpChecks.assertAgreeByFingerprint(
             ref,
             arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
             e
+          )
+          CdpProbeCheck.assertAgree(
+            ref,
+            arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
+            e.epoch
           )
           arms.foreach(_.recordState(e))
           if e.epoch % 50 == 0 then
@@ -200,8 +211,12 @@ object CdpBenchSweep:
         states = arms.flatMap(_.stateMetrics),
         freshness = arms.flatMap(_.freshness),
         maintenance = arms.flatMap(_.maintenance),
-        audienceRules = ref.audienceRules,
-        segmentCosts = arms.flatMap(_.segmentCosts)
+        audienceRules = ref.initialRules,
+        segmentCosts = arms.flatMap(_.segmentCosts),
+        ruleChurn = arms.flatMap(_.ruleChurnRows).filter(_ => ref.ruleStream.nonEmpty),
+        ruleStream = ref.ruleStream,
+        probes = arms.flatMap(_.probeRows),
+        probeStream = ref.probeStream
       )
       ok = true
       CdpSweepCell(
