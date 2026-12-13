@@ -104,6 +104,29 @@ class LocalClusterTest extends UniTest:
       cluster.close()
   }
 
+  test("should filter q18's orders by its HAVING build with distributed_having_build_filters") {
+    val expected                           = rows(engine(), "q18")
+    def filters(o: OptimizerOptions): Long =
+      val e = engine(o)
+      // Partitioned joins, as at SF1000, where the HAVING build isn't known to be small
+      val cluster = LocalCluster(
+        e,
+        ClusterOptions().withWorkers(2).withBroadcastRows(0).withBroadcastBytes(0)
+      )
+      try
+        rows(e.withAccelerator(ClusterAccelerator(cluster)), "q18") shouldBe expected
+        cluster.stats.joinFilters.get()
+      finally
+        cluster.close()
+    val base = OptimizerOptions().withDisabled(
+      Optimization.DistributedModeSelection,
+      Optimization.DistributedAdaptiveBroadcast
+    )
+    (
+      filters(base) > filters(base.withDisabled(Optimization.DistributedHavingBuildFilters))
+    ) shouldBe true
+  }
+
   test("should say which stages can't leave this process") {
     val e       = engine()
     val cluster = LocalCluster(e)

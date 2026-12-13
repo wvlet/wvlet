@@ -1918,6 +1918,13 @@ enum Optimization(val name: String):
     */
   case DistributedBuildFirstLeases extends Optimization("distributed_build_first_leases")
 
+  /**
+    * With `distributed_bloom_join_filters`, a probe stage also waits for a build stage that ends in
+    * a HAVING filter over its aggregation, whose output no estimate bounds: TPC-H q18's orders then
+    * read only the orders whose lineitem quantity passes `> 300`
+    */
+  case DistributedHavingBuildFilters extends Optimization("distributed_having_build_filters")
+
 end Optimization
 
 object Optimization:
