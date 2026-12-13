@@ -1932,6 +1932,14 @@ enum Optimization(val name: String):
     */
   case DistributedLocalPageReads extends Optimization("distributed_local_page_reads")
 
+  /**
+    * A distributed probe stage whose Bloom join filter build is bounded only by its producer
+    * stages' estimates waits until those producers commit, then waits for the build when their
+    * committed rows bound it to the probe's share, and otherwise runs unfiltered
+    */
+  case DistributedProvisionalJoinFilters
+      extends Optimization("distributed_provisional_join_filters")
+
 end Optimization
 
 object Optimization:

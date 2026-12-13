@@ -281,7 +281,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_shared_subplans",
         "distributed_build_first_leases",
         "distributed_having_build_filters",
-        "distributed_local_page_reads"
+        "distributed_local_page_reads",
+        "distributed_provisional_join_filters"
       )
   }
 

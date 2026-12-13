@@ -486,8 +486,12 @@ object JoinFilters:
     * is estimated at least [[BloomProbeRatio]] times the build's rows, so reading fewer of its rows
     * is worth the wait
     */
-  def worthWaiting(plan: StagePlan, f: StageJoinFilter, ratio: Double = BloomProbeRatio): Boolean =
-    Stats.rows(plan.stages(f.probe).plan) >= ratio * boundRows(plan, f.build)
+  def worthWaiting(
+      plan: StagePlan,
+      f: StageJoinFilter,
+      ratio: Double = BloomProbeRatio,
+      known: Int => Option[Double] = _ => None
+  ): Boolean = Stats.rows(plan.stages(f.probe).plan) >= ratio * boundRows(plan, f.build, known)
 
   /**
     * Whether `f`'s build stage ends in a HAVING filter over its aggregation (TPC-H q18's
@@ -513,11 +517,14 @@ object JoinFilters:
 
   /**
     * At most about how many rows the build stage writes: the most of its own scans' estimate and
-    * its producer stages' bounds, as a join's rows are estimated by its probe source
+    * its producer stages' bounds, as a join's rows are estimated by its probe source. A stage whose
+    * rows `known` gives (a committed one) is bounded by them
     */
-  def boundRows(plan: StagePlan, stage: Int): Double =
-    val s = plan.stages(stage)
-    s.inputs.map(i => boundRows(plan, i.stage)).foldLeft(scanRows(s.plan))(math.max)
+  def boundRows(plan: StagePlan, stage: Int, known: Int => Option[Double] = _ => None): Double =
+    known(stage).getOrElse {
+      val s = plan.stages(stage)
+      s.inputs.map(i => boundRows(plan, i.stage, known)).foldLeft(scanRows(s.plan))(math.max)
+    }
 
   // The most rows of a scan of a table (not of an exchange) in `p`
   private def scanRows(p: RuntimePlan): Double =
