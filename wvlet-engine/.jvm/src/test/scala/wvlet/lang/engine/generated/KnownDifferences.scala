@@ -248,36 +248,12 @@ object KnownDifferences:
       engine = "untyped: (1970-01-01)"
     ),
     Entry(
-      "NULLS without FIRST or LAST",
-      "2026-11-29-wvlet-correctness-nulls-without-first-or-last",
-      Sql,
-      """select a from (values (1), (2)) as t(a) order by a nulls limit 1""",
-      duckdb = "error: Parser Error: syntax error at or near \"limit\"",
-      engine = "integer: (1)"
-    ),
-    Entry(
-      "an IN list without a comma",
-      "2026-11-29-wvlet-correctness-in-list-without-comma",
-      Sql,
-      """select a from (values (1), (2)) as t(a) where a in (1 2)""",
-      duckdb = "error: Parser Error: syntax error at or near \"2\"",
-      engine = "integer: (1) (2)"
-    ),
-    Entry(
       "a column beside an aggregate without GROUP BY",
       "2026-11-29-wvlet-correctness-column-beside-aggregate",
       Sql,
       """select a, count(*) as n from (values (1), (2)) as t(a)""",
       duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
       engine = "integer, integer: (1, 2)"
-    ),
-    Entry(
-      "a SELECT without items",
-      "2026-11-29-wvlet-correctness-select-without-items",
-      Sql,
-      """select from (values (1), (2)) as t(a)""",
-      duckdb = "error: Parser Error: SELECT clause without selection list",
-      engine = ": () ()"
     ),
     Entry(
       "a SELECT as an argument without parentheses",
@@ -301,7 +277,7 @@ object KnownDifferences:
       Sql,
       """select left('abc', 2) as x""",
       duckdb = "string: (ab)",
-      engine = "error: [SYNTAX_ERROR] Unexpected token: <LEFT> 'left'"
+      engine = "error: [SYNTAX_ERROR] SELECT clause without selection list"
     ),
     Entry(
       "RIGHT as a function",
@@ -309,23 +285,7 @@ object KnownDifferences:
       Sql,
       """select right('abc', 2) as x""",
       duckdb = "string: (bc)",
-      engine = "error: [SYNTAX_ERROR] Unexpected token: <RIGHT> 'right'"
-    ),
-    Entry(
-      "IS with a value",
-      "2026-11-29-wvlet-correctness-is-with-a-value",
-      Sql,
-      """select a from (values (1), (2)) as t(a) where a is not a""",
-      duckdb = "error: Parser Error: syntax error at or near \"a\"",
-      engine = "integer: "
-    ),
-    Entry(
-      "an IN list with an empty item",
-      "2026-11-29-wvlet-correctness-in-list-without-comma",
-      Sql,
-      """select a from (values (1), (2)) as t(a) where a in (1, , 2)""",
-      duckdb = "error: Parser Error: syntax error at or near \",\"",
-      engine = "integer: (1) (2)"
+      engine = "error: [SYNTAX_ERROR] SELECT clause without selection list"
     ),
     Entry(
       "a column of a grouped expression",
