@@ -88,7 +88,7 @@ class LogNode(val id: Int, val dir: IOPath, segmentBytes: Long = 64L << 20)
       .list(dir)
       .filter(p => p.fileName.startsWith("log-") && p.fileName != current)
       .foreach(FileSystem.deleteRecursively)
-    log = segmentLog(dir / current, segmentBytes)
+    log = SegmentCommitLog(dir / current, segmentBytes)
 
   /** The epoch this node promised; it rejects every epoch below it */
   def promised: Long = synchronized(meta.promised)
@@ -136,7 +136,7 @@ class LogNode(val id: Int, val dir: IOPath, segmentBytes: Long = 64L << 20)
     val next = Meta(e, e, start, meta.generation + 1)
     val path = dir / logDirName(next)
     FileSystem.deleteRecursively(path)
-    val fresh = segmentLog(path, segmentBytes)
+    val fresh = SegmentCommitLog(path, segmentBytes)
     fresh.append(records)
     FileSystem.syncDirectory(dir)
     val old    = log
@@ -178,12 +178,6 @@ object LogNode:
   private case class Meta(promised: Long, epoch: Long, start: Long, generation: Long)
 
   private def logDirName(m: Meta): String = f"log-${m.generation}%020d"
-
-  // SegmentCommitLog takes a java.nio Path until it moves to uni's FileSystem
-  private def segmentLog(p: IOPath, segmentBytes: Long): SegmentCommitLog = SegmentCommitLog(
-    java.nio.file.Path.of(p.path),
-    segmentBytes
-  )
 
   private def readMeta(dir: IOPath): Option[Meta] =
     val p = dir / metaFile

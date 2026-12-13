@@ -45,7 +45,7 @@ class ReplicatedCommitLogTest extends UniTest:
     override def truncateBefore(v: Long)                                  = up.truncateBefore(v)
 
   private class Cluster:
-    val root    = LogTestDirs.newDir("replicated")
+    val root    = OltpTestDirs.newDir("replicated")
     val nodes   = (0 until 3).map(i => Switchable(root / s"node-${i}", i))
     val objects = MemoryObjectStore()
     val archive = LogArchive(objects, ObjectUri("test", "oltp"))
@@ -220,7 +220,7 @@ class ReplicatedCommitLogTest extends UniTest:
   }
 
   test("should commit and fail over with the nodes behind HTTP servers") {
-    val root    = LogTestDirs.newDir("http")
+    val root    = OltpTestDirs.newDir("http")
     val nodes   = (0 until 3).map(i => LogNode(i, root / s"node-${i}"))
     val servers = nodes.map(n => LogNodeServer.start(n))
     val remotes = servers

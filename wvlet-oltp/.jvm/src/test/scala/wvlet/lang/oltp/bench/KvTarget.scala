@@ -19,7 +19,6 @@ import wvlet.lang.oltp.*
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
 
 import wvlet.uni.io.IOPath
 import java.sql.Connection
@@ -160,8 +159,7 @@ object OltpTarget:
       LogArchive(MemoryObjectStore(), ObjectUri("bench", "oltp")),
       "bench"
     )
-    // LsmStore takes a java.nio Path until it moves to uni's FileSystem
-    val lsm  = LsmStore.open(Path.of((dir / "runs").path))
+    val lsm  = LsmStore.open(dir / "runs")
     val name =
       if overHttp then
         "oltp-replicated"

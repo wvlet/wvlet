@@ -82,7 +82,7 @@ class EpochConformanceTest extends UniTest:
       else
         ""
     test(s"should replay the epoch trace ${name}${via}") {
-      val root    = LogTestDirs.newDir("epochs")
+      val root    = OltpTestDirs.newDir("epochs")
       var nodes   = (0 until 3).map(i => LogNode(i, root / s"node-${i}"))
       val servers =
         if overHttp then
