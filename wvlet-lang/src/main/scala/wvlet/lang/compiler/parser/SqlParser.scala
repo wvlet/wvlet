@@ -54,8 +54,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   def parse(): LogicalPlan =
     val t     = scanner.lookAhead()
-    val stmts = statementList()
-    val plan  = PackageDef(EmptyName, stmts, unit.sourceFile, spanFrom(t))
+    val stmts =
+      try
+        statementList()
+      catch
+        case _: StackOverflowError =>
+          // The thread's stack can run out before maxExpressionDepth
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              "Max expression depth limit exceeded: the expression is nested too deeply to parse",
+              unit.sourceFile.sourceLocationAt(t.offset)
+            )
+    val plan = PackageDef(EmptyName, stmts, unit.sourceFile, spanFrom(t))
     attachComments(plan)
 
   /**
@@ -2438,7 +2449,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     t.token match
       case SqlToken.EXCLAMATION | SqlToken.NOT =>
         consume(t.token)
-        Not(notExpression(), spanFrom(t))
+        Not(nestedExpression(notExpression()), spanFrom(t))
       case _ =>
         valueExpression()
 
@@ -2676,10 +2687,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     t.token match
       case SqlToken.PLUS =>
         consume(SqlToken.PLUS)
-        ArithmeticUnaryExpr(Sign.Positive, unaryExpression(), spanFrom(t))
+        ArithmeticUnaryExpr(Sign.Positive, nestedExpression(unaryExpression()), spanFrom(t))
       case SqlToken.MINUS =>
         consume(SqlToken.MINUS)
-        ArithmeticUnaryExpr(Sign.Negative, unaryExpression(), spanFrom(t))
+        ArithmeticUnaryExpr(Sign.Negative, nestedExpression(unaryExpression()), spanFrom(t))
       case SqlToken.QUESTION | SqlToken.DOLLAR =>
         queryParameter()
       case _ =>
@@ -3092,7 +3103,24 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end jsonPathCall
 
-  def primaryExpression(): Expression =
+  def primaryExpression(): Expression = nestedExpression(primaryExpressionBody())
+
+  private var expressionDepth = 0
+
+  /** Reject an expression nested deeper than DuckDB's parser allows, before recursion overflows */
+  private def nestedExpression[A](body: => A): A =
+    expressionDepth += 1
+    try
+      if expressionDepth > SqlParser.maxExpressionDepth then
+        unexpected(
+          scanner.lookAhead(),
+          s"Max expression depth limit of ${SqlParser.maxExpressionDepth} exceeded"
+        )
+      body
+    finally
+      expressionDepth -= 1
+
+  private def primaryExpressionBody(): Expression =
     def primaryExpressionRest(expr: Expression): Expression =
       val t = scanner.lookAhead()
       t.token match
@@ -3554,7 +3582,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
     primaryExpressionRest(expr)
 
-  end primaryExpression
+  end primaryExpressionBody
 
   /**
     * Parse DuckDB's lambda syntax `lambda x, y: body`, or a plain identifier named `lambda` if no
@@ -4802,3 +4830,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         None
 
 end SqlParser
+
+object SqlParser:
+  /** DuckDB's default `max_expression_depth`: deeper expressions are syntax errors */
+  val maxExpressionDepth: Int = 1000

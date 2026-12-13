@@ -370,9 +370,6 @@ object DuckDBDialect extends SltDialect:
 
   /** Files that aren't run, with the reason: their queries are skipped */
   val excluded: Map[String, String] = Map(
-    "filter/between_nested_exponential.test"   -> "compiling doesn't end (a bug, filed)",
-    "filter/test_columns_filter.test"          -> "compiling runs out of heap (a bug, filed)",
-    "parser/test_deep_expression_nesting.test" -> "compiling doesn't end (a bug, filed)",
     "function/string/test_levenshtein_interrupt.test" -> "takes too long",
     "join/inner/null_safe_runtime_filter_plan.test"   -> "takes too long",
     "optimizer/plan/test_filter_pushdown_large.test"  -> "fills a heap of 2 GB or not",

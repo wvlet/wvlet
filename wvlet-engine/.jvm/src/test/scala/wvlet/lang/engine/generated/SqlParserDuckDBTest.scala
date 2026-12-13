@@ -296,4 +296,40 @@ class SqlParserDuckDBTest extends UniTest:
     run("select array(select 1) as x")._2 shouldContain "([1])"
   }
 
+  private def nestedBetween(operand: String, levels: Int, not: String = ""): String =
+    ("(" * levels) + operand + (s")::int ${not}between 0 and 2" * levels)
+
+  test("should run nested BETWEEN without copying the operand per level") {
+    sameAsDuckDB(s"select ${nestedBetween("1", 30)} as x")
+    sameAsDuckDB(s"select ${nestedBetween("1", 30, "not ")} as x")
+    sameAsDuckDB(
+      s"select a, ${nestedBetween("a", 30)} as x, ${nestedBetween("a * 3", 31, "not ")} as y " +
+        "from (values (0), (1), (5), (null)) as t(a) order by a nulls last"
+    )
+    sameAsDuckDB(
+      s"select a from (values (0), (1), (5), (null)) as t(a) where ${nestedBetween("a", 25)} " +
+        "order by a"
+    )
+    sameAsDuckDB("select (1 between 0 and 2) between false and true as x")
+    sameAsDuckDB(s"select ${("(" * 10) + "1" + (")::int between null and 2" * 10)} as x")
+  }
+
+  test("should reject an expression nested deeper than 1000 levels, as DuckDB does") {
+    def nested(open: String, close: String, n: Int, inner: String = "1") =
+      s"select ${open * n}${inner}${close * n} as x"
+    val msg = "Max expression depth limit"
+    rejected(nested("(", ")", 1000), msg)
+    rejected(nested("abs(", ")", 1000), msg)
+    rejected(nested("[", "]", 1000), msg)
+    rejected(nested("not ", "", 1000, "true"), msg)
+    rejected(nested("(select ", ")", 1000), msg)
+    rejected(nested("- ", "", 1000), msg)
+    sameAsDuckDB(nested("- ", "", 2))
+    rejected(nested("(", ")", 100000), msg)
+    rejected(nested("not ", "", 1001, "true"), "Max expression depth limit of 1000 exceeded")
+    sameAsDuckDB(nested("(", ")", 200))
+    sameAsDuckDB(nested("abs(", ")", 200))
+    sameAsDuckDB(s"select ${(1 to 500).mkString(" + ")} as x")
+  }
+
 end SqlParserDuckDBTest
