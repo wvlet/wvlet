@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -35,6 +36,10 @@ trait PlannerSortKeys:
     val e =
       s.sortKey match
         case l: LongLiteral =>
+          if l.value < 1 || l.value > schema.size then
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(s"ORDER term out of range - should be between 1 and ${schema.size}")
           val i = l.value.toInt - 1
           ColRef(binder.scope.offset + i, schema(i).ptype, schema(i).name)
         case other =>

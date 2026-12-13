@@ -1410,7 +1410,9 @@ class RuntimeBinder(planner: Planner):
       try
         Right(planner.sortKeys(Binder(planner, BindScope(schema)), List(k), schema).head)
       catch
-        case e @ (_: ColumnNotFound | _: WvletLangException) =>
+        // A position out of range is an error, not a hidden sort key
+        case e @ (_: ColumnNotFound | _: WvletLangException)
+            if !k.sortKey.isInstanceOf[wvlet.lang.model.expr.LongLiteral] =>
           Left(e)
     }
     def orderKey(k: wvlet.lang.engine.exec.SortKey, over: RuntimePlan): OrderKey = OrderKey(

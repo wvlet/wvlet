@@ -1993,6 +1993,33 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     else
       hinted
 
+  /** The number of columns a SELECT returns, when it has no `*` or other item of many columns */
+  private def outputColumns(r: Relation): Option[Int] =
+    def single(a: Attribute): Boolean =
+      a match
+        case SingleColumn(_, e, _) =>
+          e match
+            case _: Wildcard =>
+              false
+            case n: NameExpr =>
+              n.leafName != "*"
+            case _: FunctionApply =>
+              // COLUMNS(*) and unnest can return many columns
+              false
+            case _ =>
+              true
+        case _ =>
+          false
+    r match
+      case p: Project if p.selectItems.forall(single) =>
+        Some(p.selectItems.size)
+      case d: Distinct =>
+        outputColumns(d.child)
+      case s: SetOperation =>
+        s.children.headOption.flatMap(outputColumns)
+      case _ =>
+        None
+
   def orderBy(input: Relation): Relation =
     val t = scanner.lookAhead()
     t.token match
@@ -2000,6 +2027,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         consume(SqlToken.ORDER)
         consume(SqlToken.BY)
         val items = sortItems()
+        items.foreach(i => rejectLiteralSortKey(i, positional = true))
+        outputColumns(input).foreach { n =>
+          items
+            .map(_.sortKey)
+            .collect {
+              case l: LongLiteral if l.value > n =>
+                l
+            }
+            .foreach(l => unexpected(l, s"ORDER term out of range - should be between 1 and ${n}"))
+        }
         Sort(input, items, spanFrom(t))
       case _ =>
         input
@@ -2313,18 +2350,61 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case _ =>
         e
 
+  /**
+    * Predicates that DuckDB doesn't chain: `a = b = c`, `a < b < c`, `a IS DISTINCT FROM b IS
+    * DISTINCT FROM c`, and `a BETWEEN b AND c IN (...)`
+    */
+  private enum Chained:
+    case Nothing,
+      Comparison,
+      Distinct,
+      Between
+
+  private val comparisonTokens = Set(
+    SqlToken.EQ,
+    SqlToken.NEQ,
+    SqlToken.NEQ2,
+    SqlToken.LT,
+    SqlToken.GT,
+    SqlToken.LTEQ,
+    SqlToken.GTEQ
+  )
+
+  /** True before the query of `x IN (SELECT ...)` or `ANY(SELECT ...)`, which has no parentheses */
+  private var queryArgumentAllowed = false
+
   def valueExpression(): Expression =
-    def valueExpressionRest(expr: Expression): Expression =
-      val t = scanner.lookAhead()
+    /** @param after the predicate `expr` ends with, which can't be followed by another one */
+    def valueExpressionRest(expr: Expression, after: Chained = Chained.Nothing): Expression =
+      val t       = scanner.lookAhead()
+      val chained =
+        after match
+          case Chained.Comparison =>
+            comparisonTokens.contains(t.token)
+          case Chained.Distinct =>
+            t.token == SqlToken.IS &&
+            scanner
+              .peekTokens(3)
+              .drop(1)
+              .dropWhile(_ == SqlToken.NOT)
+              .headOption
+              .contains(SqlToken.DISTINCT)
+          case Chained.Between =>
+            Set(SqlToken.IN, SqlToken.NOT, SqlToken.LIKE, SqlToken.RLIKE, SqlToken.BETWEEN)
+              .contains(t.token)
+          case Chained.Nothing =>
+            false
+      if chained then
+        unexpected(t, "Chained comparisons are not supported, use AND to combine comparisons")
       t.token match
         case SqlToken.EQ =>
           consume(SqlToken.EQ)
           val right = additiveExpression()
-          valueExpressionRest(Eq(expr, nullOperand(right), spanFrom(t)))
+          valueExpressionRest(Eq(expr, nullOperand(right), spanFrom(t)), Chained.Comparison)
         case SqlToken.NEQ | SqlToken.NEQ2 =>
           consumeToken()
           val right = additiveExpression()
-          valueExpressionRest(NotEq(expr, nullOperand(right), spanFrom(t)))
+          valueExpressionRest(NotEq(expr, nullOperand(right), spanFrom(t)), Chained.Comparison)
         case SqlToken.IS =>
           consume(SqlToken.IS)
           scanner.lookAhead().token match
@@ -2338,7 +2418,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   consume(SqlToken.DISTINCT)
                   consume(SqlToken.FROM)
                   val right = additiveExpression()
-                  valueExpressionRest(NotDistinctFrom(expr, right, spanFrom(t)))
+                  valueExpressionRest(NotDistinctFrom(expr, right, spanFrom(t)), Chained.Distinct)
                 case SqlToken.TRUE | SqlToken.FALSE =>
                   // Unlike !=, never NULL
                   valueExpressionRest(DistinctFrom(expr, literal(), spanFrom(t)))
@@ -2354,7 +2434,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
               consume(SqlToken.DISTINCT)
               consume(SqlToken.FROM)
               val right = additiveExpression()
-              valueExpressionRest(DistinctFrom(expr, right, spanFrom(t)))
+              valueExpressionRest(DistinctFrom(expr, right, spanFrom(t)), Chained.Distinct)
             case SqlToken.TRUE | SqlToken.FALSE =>
               // Unlike =, never NULL
               valueExpressionRest(NotDistinctFrom(expr, literal(), spanFrom(t)))
@@ -2367,19 +2447,19 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case SqlToken.LT =>
           consume(SqlToken.LT)
           val right = additiveExpression()
-          valueExpressionRest(LessThan(expr, right, spanFrom(t)))
+          valueExpressionRest(LessThan(expr, right, spanFrom(t)), Chained.Comparison)
         case SqlToken.GT =>
           consume(SqlToken.GT)
           val right = additiveExpression()
-          valueExpressionRest(GreaterThan(expr, right, spanFrom(t)))
+          valueExpressionRest(GreaterThan(expr, right, spanFrom(t)), Chained.Comparison)
         case SqlToken.LTEQ =>
           consume(SqlToken.LTEQ)
           val right = additiveExpression()
-          valueExpressionRest(LessThanOrEq(expr, right, spanFrom(t)))
+          valueExpressionRest(LessThanOrEq(expr, right, spanFrom(t)), Chained.Comparison)
         case SqlToken.GTEQ =>
           consume(SqlToken.GTEQ)
           val right = additiveExpression()
-          valueExpressionRest(GreaterThanOrEq(expr, right, spanFrom(t)))
+          valueExpressionRest(GreaterThanOrEq(expr, right, spanFrom(t)), Chained.Comparison)
         case SqlToken.IN =>
           consume(SqlToken.IN)
           val values = inExprList()
@@ -2417,7 +2497,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           val start = additiveExpression()
           consume(SqlToken.AND)
           val end = additiveExpression()
-          valueExpressionRest(Between(expr, start, end, spanFrom(t)))
+          valueExpressionRest(Between(expr, start, end, spanFrom(t)), Chained.Between)
         case _ =>
           expr
       end match
@@ -2498,7 +2578,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   def inExprList(): List[Expression] =
     consume(SqlToken.L_PAREN)
-    val items = commaSeparated(SqlToken.R_PAREN)(setOperationRest(valueExpression()))
+    val items =
+      commaSeparated(SqlToken.R_PAREN) {
+        // `x IN (SELECT ...)`
+        queryArgumentAllowed = scanner.lookAhead().token.isQueryStart
+        setOperationRest(valueExpression())
+      }
     consume(SqlToken.R_PAREN)
     items
 
@@ -2703,7 +2788,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case SqlToken.ORDER =>
           consume(SqlToken.ORDER)
           consume(SqlToken.BY)
-          sortItems()
+          val items = sortItems()
+          items.foreach(i => rejectLiteralSortKey(i, positional = false))
+          items
         case _ =>
           Nil
 
@@ -2900,6 +2987,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     def primaryExpressionRest(expr: Expression): Expression =
       val t = scanner.lookAhead()
       t.token match
+        case SqlToken.DOT
+            if expr.isInstanceOf[LongLiteral] || expr.isInstanceOf[DecimalLiteral] ||
+              expr.isInstanceOf[DoubleLiteral] =>
+          // As DuckDB: `1.5.abs()` is a syntax error, `(1.5).abs()` is not
+          unexpected(t, "A literal needs parentheses before a method call")
         case SqlToken.DOT =>
           consume(SqlToken.DOT)
           val next = identifier()
@@ -2951,7 +3043,18 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                     id.unquotedValue.equalsIgnoreCase("listagg")
                   case _ =>
                     false
-              val parsedArgs = functionArgs()
+              // `x = ANY(SELECT ...)`: only these read a query without its own parentheses
+              queryArgumentAllowed =
+                scanner.lookAhead().token.isQueryStart && (
+                  functionName match
+                    case id: Identifier =>
+                      Set("any", "some", "all").contains(id.unquotedValue.toLowerCase)
+                    case _ =>
+                      false
+                )
+              val parsedArgs =
+                try functionArgs()
+                finally queryArgumentAllowed = false
               // DuckDB style: first_value(x IGNORE NULLS) OVER (...)
               val nullTreatmentToken = scanner.lookAhead()
               val innerNullTreatment = parseNullTreatment()
@@ -3126,9 +3229,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           val subQuery = query()
           consume(SqlToken.R_PAREN)
           Exists(SubQueryExpression(subQuery, subQuery.span), spanFrom(t))
-        case q if q.isQueryStart =>
+        case q if q.isQueryStart && queryArgumentAllowed =>
+          queryArgumentAllowed = false
           val subQuery = query()
           SubQueryExpression(subQuery, spanFrom(t))
+        case q if q.isQueryStart =>
+          unexpected(t, "A subquery needs parentheses")
         case SqlToken.CAST | SqlToken.TRY_CAST =>
           val isTryCast: Boolean = t.token == SqlToken.TRY_CAST
           consumeToken()
@@ -3384,7 +3490,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val (startToken, endToken) =
       t.token match
         case SqlToken.L_PAREN =>
-          (consume(SqlToken.L_PAREN), SqlToken.R_PAREN)
+          val start = consume(SqlToken.L_PAREN)
+          // `ARRAY(SELECT ...)`
+          queryArgumentAllowed = scanner.lookAhead().token.isQueryStart
+          (start, SqlToken.R_PAREN)
         case _ =>
           // Default to bracket syntax
           (consume(SqlToken.L_BRACKET), SqlToken.R_BRACKET)
@@ -3582,6 +3691,28 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         TripleQuoteString(t.str, spanFrom(t))
       case _ =>
         unexpected(t)
+
+  /**
+    * As DuckDB, reject an ORDER BY key that is a constant other than a position, which sorts
+    * nothing: `order by 'x'`, `order by null`, `order by true`. With `positional`, an integer is a
+    * position, which starts at 1
+    */
+  private def rejectLiteralSortKey(item: SortItem, positional: Boolean): Unit =
+    item.sortKey match
+      case l: LongLiteral if positional && l.value < 1 =>
+        unexpected(l, "ORDER term out of range: a position starts at 1")
+      case ArithmeticUnaryExpr(Sign.Negative, l @ (_: LongLiteral | _: DecimalLiteral), _)
+          if positional =>
+        unexpected(l, "ORDER term out of range: a position starts at 1")
+      case _: LongLiteral =>
+        ()
+      case l @ (
+            _: LongLiteral | _: StringLiteral | _: NullLiteral | _: BooleanLiteral |
+            _: DecimalLiteral | _: DoubleLiteral
+          ) =>
+        unexpected(l, "ORDER BY non-integer literal has no effect")
+      case _ =>
+        ()
 
   def sortItems(): List[SortItem] =
     def sortOrder(): Option[SortOrdering] =
@@ -4124,6 +4255,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         case _ =>
           JoinType.InnerJoin
 
+    /** ON or USING, which every join other than CROSS JOIN needs */
+    def requiredJoinCriteria(): JoinCriteria =
+      joinCriteria() match
+        case NoJoinCriteria =>
+          unexpected(scanner.lookAhead(), "JOIN needs ON or USING")
+        case c =>
+          c
+
     val isAsOfJoin =
       scanner.lookAhead().token match
         case SqlToken.ASOF =>
@@ -4141,12 +4280,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.JOIN =>
         consume(SqlToken.JOIN)
         val right  = relation()
-        val joinOn = joinCriteria()
+        val joinOn = requiredJoinCriteria()
         Join(JoinType.InnerJoin, r, right, joinOn, asof = isAsOfJoin, spanFrom(t))
       case SqlToken.LEFT | SqlToken.RIGHT | SqlToken.INNER | SqlToken.FULL =>
         val joinTpe = joinType()
         val right   = relation()
-        val joinOn  = joinCriteria()
+        val joinOn  = requiredJoinCriteria()
         Join(joinTpe, r, right, joinOn, asof = isAsOfJoin, spanFrom(t))
       case _ =>
         unexpected(t)
@@ -4177,6 +4316,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case _ =>
         NamedType(name, DataType.UnknownType)
 
+  private val integerTypeParams = Set("decimal", "numeric", "varchar", "char", "character")
+
   def typeName(): DataType =
     val id   = identifier()
     val name = id.toTermName
@@ -4186,6 +4327,17 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       parseTimestampType()
     else
       scanner.lookAhead().token match
+        case SqlToken.L_PAREN if integerTypeParams.contains(name.name.toLowerCase) =>
+          // `decimal(9, 2)`, `varchar(10)`: integer constants only
+          consume(SqlToken.L_PAREN)
+          val tpeParams = List.newBuilder[TypeParameter]
+          var more      = true
+          while more do
+            val i = consume(SqlToken.INTEGER_LITERAL)
+            tpeParams += IntConstant(i.str.toInt)
+            more = consumeIfExist(SqlToken.COMMA)
+          consume(SqlToken.R_PAREN)
+          DataType.parseSqlType(name.name, tpeParams.result())
         case SqlToken.L_PAREN =>
           val tpeParams = typeParams()
           DataType.parseSqlType(name.name, tpeParams)
@@ -4282,6 +4434,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   case SqlToken.COMMA if parenDepth == 0 =>
                     // End of current parameter
                     continueParam = false
+                  case SqlToken.EOF =>
+                    unexpected(la, "The parentheses of the type don't close")
                   case _ =>
                     appendTokenText(consumeToken())
 

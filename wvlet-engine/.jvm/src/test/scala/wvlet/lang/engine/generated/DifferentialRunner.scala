@@ -83,13 +83,12 @@ enum DamagedOutcome(val label: String):
   case OnlyWvletRejects             extends DamagedOutcome("only Wvlet rejects")
   case OnlyDuckDBRejects(m: String) extends DamagedOutcome("only DuckDB rejects")
   case OtherRows(m: String)         extends DamagedOutcome("other rows")
-  case KnownHang                    extends DamagedOutcome("skipped, a known hang")
   case KnownShape                   extends DamagedOutcome("accepted, a known difference")
   case TimedOut                     extends DamagedOutcome("timed out")
 
   def isFailure: Boolean =
     this match
-      case SameRows | Empty | BothReject | OnlyWvletRejects | KnownShape | KnownHang =>
+      case SameRows | Empty | BothReject | OnlyWvletRejects | KnownShape =>
         false
       case _ =>
         true

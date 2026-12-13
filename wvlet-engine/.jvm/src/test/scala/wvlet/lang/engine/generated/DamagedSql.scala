@@ -93,10 +93,6 @@ object DamagedSql:
         )
       )
 
-  /** SqlParser never returns from a type whose parentheses don't close */
-  def hangs(sql: String): Boolean =
-    """cast \( [^()]* as \w+ \( (?!\d+ (?:, \d+ )?\))""".r.findFirstIn(sql).isDefined
-
   private val shapes = List(
     "an unknown type" ->
       """as (?!(?:boolean|integer|bigint|double|decimal|varchar|date|timestamp)\b)\w+ [()]""".r,
@@ -104,7 +100,6 @@ object DamagedSql:
       """(?<!as )\b(?!(?:date|timestamp|like|then|else|when|and|or|by|select|between|distinct|not|in|case)\b)[a-z]+ '\d{4}-"""
         .r,
     "an unknown column in EXISTS" -> """exists \( select (?!s\d+\.\w+ as c\d+ from\b)""".r,
-    "a SELECT as an argument"     -> """, select\b""".r,
     "a keyword as an alias"       -> """as from\b""".r
   )
 
