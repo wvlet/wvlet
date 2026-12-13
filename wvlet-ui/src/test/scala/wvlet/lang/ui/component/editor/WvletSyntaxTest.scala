@@ -60,6 +60,13 @@ class WvletSyntaxTest extends UniTest:
     tokens("select name.upper, t.n_name") shouldContain ("n_name" -> Identifier)
   }
 
+  test("should color a keyword after a dot as a field, or a call when called") {
+    tokens("select t.type, o.date") shouldContain ("type"    -> Identifier)
+    tokens("select t.type, o.date") shouldContain ("date"    -> Identifier)
+    tokens("where x.between(1, 2)") shouldContain ("between" -> Function)
+    tokens("select sum\t(x)") shouldContain ("sum"           -> Function)
+  }
+
   test("should color line and block comments") {
     tokens("select 1 -- note") shouldContain ("-- note" -> Comment)
     val block = tokens("---\nselect 1\n---\nfrom t")

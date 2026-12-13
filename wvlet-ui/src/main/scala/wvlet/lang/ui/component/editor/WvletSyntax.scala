@@ -128,7 +128,8 @@ object WvletSyntax:
 
   /**
     * Colors names as function calls where the grammar alone can't, since rules have no look-ahead:
-    * a name followed by `(`, and a name in `functionNames` right after a dot (`name.upper`)
+    * a name followed by `(`, and a name in `functionNames` right after a dot (`name.upper`). Any
+    * other name after a dot is a field, even a keyword (`t.type`).
     */
   private class CallTokenizer(functionNames: Set[String]) extends Tokenizer:
     override def tokenizeLine(line: String, state: LineState): LineTokens =
@@ -136,7 +137,13 @@ object WvletSyntax:
       val tokens = lt
         .tokens
         .map { t =>
-          if t.kind == Identifier && (isCall(line, t.end) || isMember(line, t)) then
+          if afterDot(line, t) then
+            val name = line.substring(t.start, t.end)
+            if functionNames.contains(name) || isCall(line, t.end) then
+              t.copy(kind = Function)
+            else
+              t.copy(kind = Identifier)
+          else if t.kind == Identifier && isCall(line, t.end) then
             t.copy(kind = Function)
           else
             t
@@ -145,13 +152,13 @@ object WvletSyntax:
 
     private def isCall(line: String, end: Int): Boolean =
       var i = end
-      while i < line.length && line.charAt(i) == ' ' do
+      while i < line.length && Character.isWhitespace(line.charAt(i)) do
         i += 1
       i < line.length && line.charAt(i) == '('
 
-    private def isMember(line: String, t: Token): Boolean =
+    private def afterDot(line: String, t: Token): Boolean =
       t.start > 0 && line.charAt(t.start - 1) == '.' &&
-        functionNames.contains(line.substring(t.start, t.end))
+        (t.kind == Identifier || t.kind == Keyword || t.kind == Constant)
 
   end CallTokenizer
 

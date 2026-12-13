@@ -24,7 +24,6 @@ import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.ui.component.editor.WvletSyntax
 import wvlet.uni.dom.RxElement
 import wvlet.uni.dom.all.{*, given}
-import wvlet.uni.rx.Cancelable
 import wvlet.uni.rx.Rx
 import wvlet.uni.rx.RxVar
 import wvlet.uni.ui.CodeEditor
