@@ -30,8 +30,9 @@ import wvlet.lang.model.expr.*
   *
   * A column that is not a grouping key has an array type there, so that aggregations resolve as
   * array members (`n.sum`). A method before the aggregation (`n.sqrt.sum`) is a method of the row
-  * value instead, so an operand with such a method is typed against the rows below the `group by`.
-  * Any other operand keeps its type, as does everything outside of an aggregation
+  * value instead, so an operand with such a method is typed against the rows below the `group by`,
+  * as are the arguments of a SQL aggregate call (`max(s)`). Any other operand keeps its type, as
+  * does everything outside of an aggregation
   */
 private[typer] object GroupedOperands:
 
@@ -62,7 +63,14 @@ private[typer] object GroupedOperands:
           case _ =>
             AggregationFunctions.operandsOf(e) match
               case Some(operands) =>
-                operands.foreach(typeOperand(_, rowContext(grouped), typeExpr))
+                e match
+                  case FunctionApply(_: Identifier, _, None, _, _, _) =>
+                    // The arguments of a SQL aggregate (max(s)) are values of a row, as in SQL,
+                    // so that the aggregate has the type of the column's values
+                    val rowCtx = rowContext(grouped)
+                    operands.foreach(typeExpr(_, rowCtx))
+                  case _ =>
+                    operands.foreach(typeOperand(_, rowContext(grouped), typeExpr))
                 typeRest(e, operands, typeExpr)
                 true
               case None =>

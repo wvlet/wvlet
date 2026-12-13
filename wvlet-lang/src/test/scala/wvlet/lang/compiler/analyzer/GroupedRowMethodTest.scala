@@ -171,6 +171,19 @@ class GroupedRowMethodTest extends UniTest:
     unknown("group by k agg x.max.concat('a').upper as y") shouldContain "upper(max(x) || 'a')"
   }
 
+  test("type a SQL aggregate of a grouped column as the column's values") {
+    grouped("max(s).concat('z')") shouldContain "max(s) || 'z' as a"
+    grouped("any_value(s).concat('z')") shouldContain "any_value(s) || 'z' as a"
+    grouped("max(s).upper") shouldContain "upper(max(s)) as a"
+    grouped("max(k).concat('z')") shouldContain "max(k) || 'z' as a"
+    grouped("max(xs).concat([9])") shouldContain "list_concat(max(xs),[9]) as a"
+    sql("group by s.length as len\nagg max(len).abs as a") shouldContain "abs(max(len)) as a"
+    grouped("count_if(n.abs > 3)") shouldContain "count_if(abs(n) > 3)"
+    Seq(DBType.Trino, DBType.Snowflake, DBType.Wvlet).foreach { t =>
+      grouped("max(s).concat('z')", t) shouldContain "max(s) || 'z' as a"
+    }
+  }
+
   test("keep the array concat of a grouped column without an aggregation") {
     unknown("group by k agg x.concat('a') as y") shouldContain "list_concat(x,'a')"
     unknown("group by k agg x.concat('a').max over () as y") shouldContain "list_concat(x,'a')"
