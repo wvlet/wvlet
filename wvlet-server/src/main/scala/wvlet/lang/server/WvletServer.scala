@@ -377,6 +377,70 @@ object WvletServer extends LogSupport:
     .bindImpl[ProjectApi, ProjectApiImpl]
     .bindSingleton[ProjectFlowRuns]
 
+  /**
+    * Script runner sessions and the query service. A separate method from `design`, whose DI
+    * expansion would pass the JVM's method size limit
+    */
+  private def queryDesign(
+      resolvedConf: WvletServerConfig,
+      queryConfig: QueryManagerConfig,
+      access: AccessControl
+  ): Design = Design
+    .newSilentDesign
+    .bindProvider[Profile, WvletScriptRunnerConfig] { (profile: Profile) =>
+      WvletScriptRunnerConfig(
+        interactive = false,
+        profile = profile,
+        catalog = profile.defaultEngine.catalog,
+        schema = profile.defaultEngine.schema,
+        // Until per-user identity lands, the static bearer token (or loopback access without
+        // one) is the only way in, so every session runs as the admin principal
+        principal = Principal.admin,
+        accessControl = access
+      )
+    }
+    // Explicit provider: ConnectorProvider's `factories` parameter has a default the DI layer
+    // shouldn't try to resolve
+    .bindProvider[WorkEnv, ConnectorProvider] { (workEnv: WorkEnv) =>
+      ConnectorProvider(workEnv)
+    }
+    // One script runner (compiler + executor) per client session, so concurrent sessions
+    // racing `use` statements cannot corrupt each other's active engine (#1867). Explicit
+    // provider: the idle-timeout parameter should not be DI-resolved
+    .bindProvider {
+      (
+          workEnv: WorkEnv,
+          config: WvletScriptRunnerConfig,
+          connectorProvider: ConnectorProvider,
+          threadManager: ThreadManager,
+          taskQueue: TaskQueue
+      ) =>
+        ScriptRunnerSessions(
+          workEnv,
+          config,
+          connectorProvider,
+          threadManager,
+          taskQueue,
+          ScriptRunnerSessions.DefaultIdleTimeout
+        )
+    }
+    // Explicit provider: the config, listener, and id generator have no DI bindings. Events go
+    // to JSON lines next to the server log
+    .bindProvider { (sessions: ScriptRunnerSessions) =>
+      // Set when the service starts, not when the design is built: every in-process engine the
+      // sessions create from now on shares the server's pool
+      val memoryPool = queryConfig.newMemoryPool()
+      MemoryPool.setProcessPool(memoryPool)
+      info(s"Engine memory: ${memoryPool}")
+      QueryService(
+        sessions,
+        queryConfig,
+        JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
+        QueryIdGenerator(),
+        memoryPool
+      )
+    }
+
   def design(config: WvletServerConfig): Design =
     // Before anything can run a query or open a connector's tables. A server's queries come from
     // others, so this is never undone for the life of the process
@@ -401,59 +465,7 @@ object WvletServer extends LogSupport:
       .bindInstance[WvletServerConfig](resolvedConf)
       .bindInstance[WorkEnv](resolvedConf.workEnv)
       .bindInstance[Profile](profileOf(resolvedConf))
-      .bindProvider[Profile, WvletScriptRunnerConfig] { (profile: Profile) =>
-        WvletScriptRunnerConfig(
-          interactive = false,
-          profile = profile,
-          catalog = profile.defaultEngine.catalog,
-          schema = profile.defaultEngine.schema,
-          // Until per-user identity lands, the static bearer token (or loopback access without
-          // one) is the only way in, so every session runs as the admin principal
-          principal = Principal.admin,
-          accessControl = access
-        )
-      }
-      // Explicit provider: ConnectorProvider's `factories` parameter has a default the DI layer
-      // shouldn't try to resolve
-      .bindProvider[WorkEnv, ConnectorProvider] { (workEnv: WorkEnv) =>
-        ConnectorProvider(workEnv)
-      }
-      // One script runner (compiler + executor) per client session, so concurrent sessions
-      // racing `use` statements cannot corrupt each other's active engine (#1867). Explicit
-      // provider: the idle-timeout parameter should not be DI-resolved
-      .bindProvider {
-        (
-            workEnv: WorkEnv,
-            config: WvletScriptRunnerConfig,
-            connectorProvider: ConnectorProvider,
-            threadManager: ThreadManager,
-            taskQueue: TaskQueue
-        ) =>
-          ScriptRunnerSessions(
-            workEnv,
-            config,
-            connectorProvider,
-            threadManager,
-            taskQueue,
-            ScriptRunnerSessions.DefaultIdleTimeout
-          )
-      }
-      // Explicit provider: the config, listener, and id generator have no DI bindings. Events go
-      // to JSON lines next to the server log
-      .bindProvider { (sessions: ScriptRunnerSessions) =>
-        // Set when the service starts, not when the design is built: every in-process engine the
-        // sessions create from now on shares the server's pool
-        val memoryPool = queryConfig.newMemoryPool()
-        MemoryPool.setProcessPool(memoryPool)
-        info(s"Engine memory: ${memoryPool}")
-        QueryService(
-          sessions,
-          queryConfig,
-          JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
-          QueryIdGenerator(),
-          memoryPool
-        )
-      }
+      .add(queryDesign(resolvedConf, queryConfig, access))
       .bindImpl[FrontendApi, FrontendApiImpl]
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
