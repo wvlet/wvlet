@@ -2987,6 +2987,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         def formatTypeForDB(t: DataType): String =
           val generic = t.sqlExpr
           dbType match
+            // DuckDB's list and array types, nested ones too: INT[], VARCHAR[3], INT[][]
+            case DBType.DuckDB if t.isInstanceOf[DataType.ArrayType] =>
+              s"${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)}[]"
+            case DBType.DuckDB if t.isInstanceOf[DataType.FixedSizeArrayType] =>
+              val a = t.asInstanceOf[DataType.FixedSizeArrayType]
+              s"${formatTypeForDB(a.elemType)}[${a.size}]"
             case DBType.DuckDB =>
               // Convert row(...) to struct(...), and array(T) to T[]
               val rowToStruct = generic.replaceAll("(?i)\\brow\\(", "struct(")

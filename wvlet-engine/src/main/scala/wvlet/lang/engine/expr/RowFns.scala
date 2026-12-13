@@ -66,6 +66,77 @@ object RowFns:
       case _ =>
         ValueOps.toLong(v)
 
+  /**
+    * The list `v` with each element cast to `to` (through `range` for a narrow integer type), down
+    * `levels` nested lists; text (JSON too) fails, and a VARIANT value is kept
+    */
+  private def castList(
+      v: Any,
+      levels: List[Int],
+      from: PType,
+      to: PType,
+      range: Option[TypeCasts.IntegerRange],
+      tryCast: Boolean
+  ): Any =
+    v match
+      case s: Seq[?] =>
+        s.map { x =>
+            if x == null then
+              null
+            else if levels.tail.nonEmpty then
+              castList(x, levels.tail, from, to, range, tryCast)
+            else
+              val f =
+                if from == PType.AnyT then
+                  valueType(x)
+                else
+                  from
+              if from == PType.AnyT &&
+                (f == PType.Int32 || f == PType.Int64) && (
+                  to == PType.Str || to == PType.Date || to == PType.Timestamp ||
+                    to == PType.TimestampTz
+                )
+              then
+                // A DATE or TIMESTAMP element is held as an Int or Long: don't guess which
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    s"A cast of a list of unknown element type to ${to
+                        .name}[] is not supported by the wvlet engine yet"
+                  )
+              try
+                range.fold(ValueOps.cast(x, f, to))(_.cast(x, f, tryCast))
+              catch
+                case e: Exception if tryCast =>
+                  null
+          }
+          .toList
+      case _: String =>
+        // Reading a list from its text isn't supported: fail rather than keep the text
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException("A cast of text to a list type is not supported by the wvlet engine yet")
+      case other =>
+        other
+
+  /** The type of an element value of a list */
+  private def valueType(v: Any): PType =
+    v match
+      case _: Boolean =>
+        PType.Bool
+      case _: Int =>
+        PType.Int32
+      case _: Long =>
+        PType.Int64
+      case _: Double =>
+        PType.Float64
+      case _: String =>
+        PType.Str
+      case d: java.math.BigDecimal =>
+        PType.decimal(math.max(d.precision, d.scale).max(1).min(38), math.max(0, d.scale).min(38))
+      case _ =>
+        PType.AnyT
+
   private def toMicros(t: PType, v: Any): Long =
     t match
       case PType.Date =>
@@ -182,6 +253,30 @@ object RowFns:
         .toBigDecimal(x(0))
         .divide(java.math.BigDecimal.valueOf(ValueOps.toLong(x(1))), java.math.RoundingMode.DOWN)
         .longValueExact()
+    },
+    // The i-th code point of a text, from the end when negative; '' at 0 or past the ends
+    "string_at" -> { _ => x =>
+      val s = x(0).asInstanceOf[String]
+      val n = s.codePointCount(0, s.length)
+      val i = x(1).asInstanceOf[Long]
+      val k =
+        if i > 0 then
+          i - 1
+        else
+          n + i
+      if i == 0 || k < 0 || k >= n then
+        ""
+      else
+        val from = s.offsetByCodePoints(0, k.toInt)
+        s.substring(from, s.offsetByCodePoints(from, 1))
+    },
+    "list_cast" -> { p =>
+      val levels  = seq[Long](p(0)).map(_.toInt).toList
+      val from    = ptype(p(1))
+      val to      = ptype(p(2))
+      val range   = Option(str(p(3))).filter(_.nonEmpty).map(TypeCasts.rangeNamed)
+      val tryCast = bool(p(4))
+      x => castList(x(0), levels, from, to, range, tryCast)
     },
     "element_at" -> { _ => x =>
       x(0) match

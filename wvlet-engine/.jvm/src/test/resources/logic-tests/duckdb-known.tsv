@@ -242,7 +242,6 @@ BLOB is kept as text	types/blob/test_blob_try_cast.test	63	the engine accepts wh
 BLOB is kept as text	types/blob/test_blob_try_cast.test	67	same values, other class	3ae3af5e13e4	1
 BLOB is kept as text	types/interval/interval_try_cast.test	79	rows differ	e0dd765e3214	1
 BLOB is kept as text	types/map/map_cast.test	46	rows differ	73c3f72b6d56	1
-BLOB is kept as text	types/nested/array/array_cast.test	72	the engine accepts what must fail	a40da464e666	1
 BLOB is kept as text	types/nested/map/map_from_entries/data_types.test	157	rows differ	230c7e14e793	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_add.test	12	rows differ	025479c6d8a2	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	11	rows differ	a21fa099ffdb	1
@@ -488,9 +487,6 @@ ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregat
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	parser/parser_rewrites_method_chain.test	282	rows differ	2c298f6ab29a	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	sql_export/sql_export_quantiles.test	10	rows differ	2b78a99957bf	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	sql_export/sql_export_quantiles.test	5	rows differ	e5620892b736	1
-SELECT without a list is accepted	peg_parser/peg_syntax_error.test	87	the engine accepts what must fail	d20390a4e7f7	1
-SELECT without a list is accepted	projection/test_scalar_projection.test	46	the engine accepts what must fail	0fadac4bbee5	1
-SELECT without a list is accepted	projection/test_scalar_projection.test	51	the engine accepts what must fail	16210098ff29	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/common_operator_coverage.test	14	rows differ	82385d3d1dec	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/common_operator_coverage.test	24	rows differ	1df7343696e5	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	e24e7975572f	1
@@ -679,7 +675,6 @@ UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	40	rows differ	4843
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	57	same values, other class	5e5a60cd374b	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	63	same values, other class	095b45605a14	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	73	the engine accepts what must fail	d2dd3bd99019	1
-VARIANT is an unknown type	cast/nested_union_variant_to_varchar_quoting.test	36	rows differ	0136c3964ac3	1
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	13	rows differ	df41a629c08b	1
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	18	rows differ	6f7b98880b8b	1
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	23	rows differ	037830efb5e5	1
@@ -687,9 +682,9 @@ VARIANT is an unknown type	cast/string_to_struct_variant_child.test	35	rows diff
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	48	rows differ	d14558c5214c	1
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	58	rows differ	4481d988ab70	1
 VARIANT is an unknown type	cast/string_to_struct_variant_child.test	8	rows differ	1c1c286e87bf	1
-VARIANT is an unknown type	function/list/list_contains_variant.test	24	rows differ	9aa3f3951c30	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	136	rows differ	a034401397b7	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	161	rows differ	fc1616ce28ee	1
+VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	181	rows differ	49e52f6d80c8	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	215	same values, other class	a16c5dc73cef	1
 VARIANT is an unknown type	function/variant/variant_extract.test	54	rows differ	1195fecd91ef	1
 VARIANT is an unknown type	function/variant/variant_extract.test	70	rows differ	1195fecd91ef	1
@@ -938,7 +933,6 @@ a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	81
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	87	the engine accepts what must fail	d9c67687a827	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	92	the engine accepts what must fail	faba586b2c6b	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_try_cast.test	97	the engine accepts what must fail	5aca4a73e2d5	1
-a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal.test	184	the engine accepts what must fail	fc467474c884	1
 a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal.test	36	the engine accepts what must fail	9b00e85b39fd	1
 a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal.test	60	the engine accepts what must fail	4b2e3686865c	1
 a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal_from_string.test	49	the engine accepts what must fail	db3ad0cb6832	1
@@ -1104,6 +1098,7 @@ a list, struct or map cast to text prints as Scala does	copy/parquet/parquet_shr
 a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	115	rows differ	4a30cc1a8c9b	1
 a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	125	rows differ	4087dca5ae15	1
 a list, struct or map cast to text prints as Scala does	json/test_json_cast.test	220	rows differ	64ed9b95da68	1
+a list, struct or map cast to text prints as Scala does	json/test_json_cast.test	256	rows differ	c22faf75fe59	1
 a list, struct or map cast to text prints as Scala does	json/test_json_empty_object.test	42	rows differ	5215efb7f192	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	10	rows differ	d04acd873ce4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	15	rows differ	3d95711dbda4	1
@@ -1117,6 +1112,7 @@ a list, struct or map cast to text prints as Scala does	types/nested/list/test_s
 a list, struct or map cast to text prints as Scala does	types/variant/json_cast.test	113	rows differ	4b2acebe479a	1
 a list, struct or map cast to text prints as Scala does	types/variant/list_to_variant_null_after_value.test	31	rows differ	1cfc55602f7a	1
 a list, struct or map cast to text prints as Scala does	types/variant/variant_to_json_null.test	55	rows differ	27f60d07768f	1
+a list, struct or map cast to text prints as Scala does	variant/variant_comparator.test	69	rows differ	239ea11f454d	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	100	rows differ	76a1f782021a	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	105	rows differ	78ff02143485	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	115	rows differ	9c851caa75cd	1
@@ -1268,7 +1264,6 @@ dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	56	r
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	rows differ	c0c04402420d	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	94	rows differ	c8807da567b1	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	af9106dd31f3	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	73	the engine accepts what must fail	467350a3478f	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_offset_boundaries.test	5	rows differ	6906a209f6b9	1
 casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	48	the engine accepts what must fail	7c45fe9715d5	1
 casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	6	the engine accepts what must fail	37908effb56c	1
@@ -1541,7 +1536,6 @@ decimal types, rounding and precision	types/decimal/decimal_automatic_cast.test	
 decimal types, rounding and precision	types/decimal/large_decimal_constants.test	5	rows differ	449f803a04c3	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	135	the engine accepts what must fail	55e6fd5a0e63	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	163	the engine accepts what must fail	fd35144d8302	1
-decimal types, rounding and precision	types/decimal/test_decimal.test	189	the engine accepts what must fail	a523dbba9737	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 decimal types, rounding and precision	types/decimal/test_decimal_4106.test	19	same values, other class	2b790c14b2a5	1
 decimal types, rounding and precision	types/type_constructor_error_location.test	6	the engine accepts what must fail	555d6228ca59	1
@@ -1808,9 +1802,7 @@ lists: printing, contains, position, concat and order	function/array/array_value
 lists: printing, contains, position, concat and order	function/list/array_to_string.test	20	rows differ	46e02ae5283f	1
 lists: printing, contains, position, concat and order	function/list/cardinality_list.test	56	the engine accepts what must fail	cec37fe12b38	1
 lists: printing, contains, position, concat and order	function/list/lambdas/lambda_aggregate_reference.test	40	same values, other class	6b21229fa175	1
-lists: printing, contains, position, concat and order	function/list/list_contains.test	211	rows differ	cbd5b1c8c858	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	d8a809148546	1
-lists: printing, contains, position, concat and order	function/list/list_position_null_needle.test	87	rows differ	dd3f7930762c	1
 lists: printing, contains, position, concat and order	types/list/list_concat_null.test	58	rows differ	20c0adc6518c	1
 lists: printing, contains, position, concat and order	types/list/list_concat_null.test	63	rows differ	9cee2bdb3933	1
 lists: printing, contains, position, concat and order	types/map/map_const_and_col_combination.test	62	rows differ	2a1ac38ddd49	1
@@ -1846,28 +1838,12 @@ s[i] of a string is NULL	binder/old_implicit_cast.test	8	the engine accepts what
 s[i] of a string is NULL	binder/old_implicit_cast_template.test	11	same values, other class	8777c9b658e0	1
 s[i] of a string is NULL	binder/string_literal_binding.test	100	the engine accepts what must fail	ad607abeda8e	1
 s[i] of a string is NULL	binder/string_literal_binding.test	106	the engine accepts what must fail	ea6c38abf6de	1
-s[i] of a string is NULL	binder/string_literal_binding.test	46	rows differ	dc199c4a4f96	1
 s[i] of a string is NULL	binder/string_literal_binding.test	94	the engine accepts what must fail	dd62153990be	1
 s[i] of a string is NULL	function/string/test_array_extract.test	103	rows differ	e8c6ee3065d3	1
 s[i] of a string is NULL	function/string/test_array_extract.test	12	rows differ	237271321c37	1
 s[i] of a string is NULL	function/string/test_array_extract.test	148	rows differ	40a27d97e4a6	1
 s[i] of a string is NULL	function/string/test_array_extract.test	153	the engine accepts what must fail	b58e50dcf9c4	1
 s[i] of a string is NULL	function/string/test_array_extract.test	158	the engine accepts what must fail	1fe4b0f3706c	1
-s[i] of a string is NULL	function/string/test_subscript.test	105	rows differ	09800a775e88	1
-s[i] of a string is NULL	function/string/test_subscript.test	114	rows differ	3f825bb096f4	1
-s[i] of a string is NULL	function/string/test_subscript.test	12	rows differ	f1b506bc7461	1
-s[i] of a string is NULL	function/string/test_subscript.test	122	rows differ	b5fbeb24c6a4	1
-s[i] of a string is NULL	function/string/test_subscript.test	19	rows differ	936d6346ce29	1
-s[i] of a string is NULL	function/string/test_subscript.test	28	rows differ	45501d9bc984	1
-s[i] of a string is NULL	function/string/test_subscript.test	37	rows differ	6dc1073eb64e	1
-s[i] of a string is NULL	function/string/test_subscript.test	45	rows differ	936d6346ce29	1
-s[i] of a string is NULL	function/string/test_subscript.test	53	rows differ	9c349b3ae585	1
-s[i] of a string is NULL	function/string/test_subscript.test	62	the engine accepts what must fail	1628694e63b8	1
-s[i] of a string is NULL	function/string/test_subscript.test	74	the engine accepts what must fail	b814051e47dd	1
-s[i] of a string is NULL	function/string/test_subscript.test	78	the engine accepts what must fail	1628694e63b8	1
-s[i] of a string is NULL	function/string/test_subscript.test	82	the engine accepts what must fail	b814051e47dd	1
-s[i] of a string is NULL	function/string/test_subscript.test	87	rows differ	296a47223f40	1
-s[i] of a string is NULL	function/string/test_subscript.test	96	rows differ	0dcadd605503	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	101	rows differ	d12ff29b31b4	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	71	the engine accepts what must fail	2e7a844f26ec	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	96	rows differ	1545d392cbca	1
@@ -1883,9 +1859,6 @@ strftime and strptime specifiers	function/timestamp/test_try_strptime.test	236	t
 strftime and strptime specifiers	function/timestamp/test_try_strptime.test	322	rows differ	ce69b14dbcb8	1
 strftime and strptime specifiers	function/timestamp/test_try_strptime.test	337	rows differ	211414196654	1
 strftime and strptime specifiers	function/timestamp/test_try_strptime.test	352	rows differ	6903d67e866e	1
-string escapes E'...' are not read	function/list/list_value_arrays.test	10	rows differ	6f19baf784a9	1
-string escapes E'...' are not read	function/list/list_value_arrays.test	54	rows differ	f757ec24d39f	1
-string escapes E'...' are not read	function/list/list_value_arrays.test	59	rows differ	2a16ea765eec	1
 string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	9c8d847507d4	1
 structs and maps: printing, order and access	cast/struct_from_string_duplicate_keys.test	27	rows differ	8513a88e2132	1
 structs and maps: printing, order and access	function/struct/struct_extract_null_struct.test	26	the engine accepts what must fail	92f12340087c	1
@@ -1900,25 +1873,12 @@ syntax errors are accepted	parser/parser_rewrites_method_chain.test	175	the engi
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	180	the engine accepts what must fail	54fb2c90ad0d	1
 syntax errors are accepted	types/struct/empty_struct.test	35	the engine accepts what must fail	14ded1e36226	1
 text positions: negative, past the end, code points, graphemes	function/generic/constant_argument_errors.test	47	same values, other class	3e7b12f7afc8	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position.test	124	rows differ	3548d6031300	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position.test	246	rows differ	c16e5da21beb	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position.test	251	rows differ	4c4de1805516	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position.test	410	rows differ	33feccebcc4d	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position.test	420	rows differ	0a6c838ba749	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position.test	478	rows differ	381d977a8540	2
-text positions: negative, past the end, code points, graphemes	function/list/list_position.test	478	rows differ	443ce0b53aba	2
-text positions: negative, past the end, code points, graphemes	function/list/list_position.test	48	rows differ	bb0371e79b7c	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position_null_needle.test	31	rows differ	a697e7186c72	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position_null_needle.test	39	rows differ	3e2c92913ac0	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position_null_needle.test	66	rows differ	27c437e9be6f	1
-text positions: negative, past the end, code points, graphemes	function/list/list_position_null_needle.test	97	rows differ	0d2e15e7aba3	1
 text positions: negative, past the end, code points, graphemes	function/list/list_reverse.test	131	the engine accepts what must fail	5261ddbcf093	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	64	rows differ	e54849787193	1
 text positions: negative, past the end, code points, graphemes	join/hash_join/hash_join_dict_surviving.test	302	same values, other class	c434d43a94c3	1
-text positions: negative, past the end, code points, graphemes	optimizer/test_no_pushdown_cast_into_cte.test	51	rows differ	7ab14bd366aa	1
 text positions: negative, past the end, code points, graphemes	subquery/scalar/correlated_scope_resolution.test	180	same values, other class	1e981aee250b	1
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	178	rows differ	ce782eef7b0b	1
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	188	rows differ	182a58d0a1ee	1

@@ -4405,6 +4405,26 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   private val integerTypeParams = Set("decimal", "numeric", "varchar", "char", "character")
 
   def typeName(): DataType =
+    // DuckDB's list and array types: INT[], VARCHAR[3], INT[][]. Brackets after a type are
+    // always part of it, as in DuckDB: x::VARCHAR[i] is an error, not a subscript
+    var t = baseTypeName()
+    while scanner.lookAhead().token == SqlToken.L_BRACKET do
+      consume(SqlToken.L_BRACKET)
+      val n    = scanner.lookAhead()
+      val size =
+        n.token match
+          case SqlToken.R_BRACKET =>
+            None
+          case SqlToken.INTEGER_LITERAL =>
+            consume(SqlToken.INTEGER_LITERAL)
+            Some(n.str.toIntOption.getOrElse(unexpected(n, "An array size is too large")))
+          case _ =>
+            unexpected(n, "Expected a constant number as an array size")
+      consume(SqlToken.R_BRACKET)
+      t = size.fold(DataType.ArrayType(t))(DataType.FixedSizeArrayType(t, _))
+    t
+
+  private def baseTypeName(): DataType =
     val id   = identifier()
     val name = id.toTermName
 
