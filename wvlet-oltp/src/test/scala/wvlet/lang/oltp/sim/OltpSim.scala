@@ -13,12 +13,32 @@
  */
 package wvlet.lang.oltp.sim
 
+import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.TxnRecord
+import wvlet.lang.oltp.Write
+
+/**
+  * What a run drives the log with: made-up records appended densely (`records`), or clients'
+  * transactions through sequencers and replicas (`txns`)
+  */
+enum SimWorkload:
+  case Records,
+    Txns
+
+  def label: String = toString.toLowerCase
+
+object SimWorkload:
+  def parse(s: String): SimWorkload = values
+    .find(_.label == s.trim.toLowerCase)
+    .getOrElse(throw IllegalArgumentException(s"Unknown workload ${s}: records or txns"))
+
 /**
   * The outcome of one seeded run: the history digest, a summary, and the violation if an invariant
   * broke, with the last events before it
   */
 case class SimResult(
     seed: Long,
+    workload: SimWorkload,
     digest: Long,
     events: Long,
     summary: String,
@@ -28,38 +48,52 @@ case class SimResult(
   def ok: Boolean = violation.isEmpty
 
   /** The command that replays this seed */
-  def reproduce: String = OltpSim.reproduce(seed)
+  def reproduce: String = OltpSim.reproduce(seed, workload)
 
   def report: String =
     violation match
       case None =>
-        s"seed ${seed}: ok, ${events} events, ${summary}"
+        s"seed ${seed} (${workload.label}): ok, ${events} events, ${summary}"
       case Some(v) =>
         (
-          Seq(s"seed ${seed} FAILED: ${v}", s"  ${summary}", s"  reproduce: ${reproduce}") ++
-            trace.takeRight(60).map("  | " + _)
+          Seq(
+            s"seed ${seed} (${workload.label}) FAILED: ${v}",
+            s"  ${summary}",
+            s"  reproduce: ${reproduce}"
+          ) ++ trace.takeRight(60).map("  | " + _)
         ).mkString("\n")
 
 /**
   * Seeded runs of the OLTP simulation (`plans/2026-12-13-oltp-m6-simulation.md`). A run draws its
-  * fault rates from its seed, runs with faults for a while, heals every fault, starts a last
-  * writer, and checks that it recovers with every acknowledged prefix.
+  * fault rates from its seed, runs clients' transactions with faults for a while, heals every
+  * fault, starts a last writer, and checks that it recovers with every acknowledged prefix and that
+  * the history in its log is serializable ([[TxnSim]]).
   *
   * `main` sweeps seeds: `./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.sim.OltpSim 0 10000"` runs
-  * seeds 0 to 9999 and prints each failure with the command that replays it.
+  * seeds 0 to 9999 (add `--records` for that workload) and prints each failure with the command
+  * that replays it.
   */
 object OltpSim:
   /** The environment variable [[OltpSimulationTest]] reads seeds from */
   val seedsEnv = "OLTP_SIM_SEEDS"
 
-  def reproduce(seed: Long): String =
-    s"""${seedsEnv}=${seed} ./sbt "oltpJVM/testOnly *OltpSimulationTest""""
+  /** The environment variable [[OltpSimulationTest]] reads the workload of those seeds from */
+  val workloadEnv = "OLTP_SIM_WORKLOAD"
 
-  /** Runs seed `seed` with faults for `faultMicros` of simulated time */
-  def run(seed: Long, faultMicros: Long = 1000000L): SimResult =
+  def reproduce(seed: Long, workload: SimWorkload): String =
+    s"""${workloadEnv}=${workload
+        .label} ${seedsEnv}=${seed} ./sbt "oltpJVM/testOnly *OltpSimulationTest""""
+
+  /** Runs seed `seed` of `workload` with faults for `faultMicros` of simulated time */
+  def run(
+      seed: Long,
+      workload: SimWorkload = SimWorkload.Txns,
+      faultMicros: Long = 1000000L
+  ): SimResult =
     val loop      = SimLoop(seed)
     val net       = SimNet(loop)
     var tier      = Option.empty[LogTierSim]
+    var txns      = Option.empty[TxnSim]
     val violation =
       try
         val faults = LogFaults.draw(loop.rng)
@@ -68,7 +102,9 @@ object OltpSim:
         net.maxDelayMicros = faults.maxDelayMicros
         val t = LogTierSim(loop, net, faults)
         tier = Some(t)
-        drive(loop, net, t, faultMicros)
+        if workload == SimWorkload.Txns then
+          txns = Some(TxnSim(loop, net, t))
+        drive(loop, net, t, txns, faultMicros)
         None
       catch
         case e: SimViolation =>
@@ -77,12 +113,15 @@ object OltpSim:
           Some(s"${e.getClass.getName}: ${e.getMessage}")
     SimResult(
       seed,
+      workload,
       loop.digest,
       loop.eventCount,
-      tier.map(_.summary).getOrElse(""),
+      (tier.map(_.summary) ++ txns.map(_.summary)).mkString(", "),
       violation,
       loop.recentTrace
     )
+
+  end run
 
   /** Runs `f` at random intervals of `mean` on average, while `active` holds */
   private def every(loop: SimLoop, mean: Long, what: String, active: => Boolean)(f: => Unit): Unit =
@@ -94,19 +133,31 @@ object OltpSim:
       }
     next()
 
-  private def drive(loop: SimLoop, net: SimNet, t: LogTierSim, faultMicros: Long): Unit =
+  private def drive(
+      loop: SimLoop,
+      net: SimNet,
+      t: LogTierSim,
+      txns: Option[TxnSim],
+      faultMicros: Long
+  ): Unit =
     val rng       = loop.rng
     var faulty    = true
     var appending = true
     t.current.start()
 
-    def appendLoop(): Unit =
-      loop.after(1000 + rng.nextLong(4000), "append") {
-        if appending then
-          t.writers.filterNot(_.isStopped).foreach(_.append(1 + rng.nextInt(3)))
-          appendLoop()
-      }
-    appendLoop()
+    txns match
+      case Some(x) =>
+        x.start()
+      case None =>
+        def appendLoop(): Unit =
+          loop.after(1000 + rng.nextLong(4000), "append") {
+            if appending then
+              t.writers
+                .filterNot(_.isStopped)
+                .foreach(w => w.append(madeUp(w.name, w.writer.length, 1 + rng.nextInt(3))))
+              appendLoop()
+          }
+        appendLoop()
     def archiveLoop(): Unit =
       loop.after(30000 + rng.nextLong(60000), "archive") {
         if appending then
@@ -117,6 +168,9 @@ object OltpSim:
     every(loop, t.faults.nodeCrashEvery, "power loss", faulty) {
       t.nodes(rng.nextInt(t.nodes.size)).powerLoss()
     }
+    txns.foreach(x =>
+      every(loop, t.faults.nodeCrashEvery, "replica crash", faulty)(x.crashReplica())
+    )
     every(loop, t.faults.failoverEvery, "failover", faulty) {
       t.failover(zombie = rng.nextDouble() < t.faults.zombieRate)
     }
@@ -141,22 +195,45 @@ object OltpSim:
       }
     val last = t.failover(zombie = false)
     loop.runUntil(faultMicros + 5000000L, last.isServing)
+    txns.foreach(_.stopClients())
     appending = false
+    // Answers to the last commits arrive, and the writer acknowledges what it appended
     loop.runUntil(loop.now + 200000L)
     t.finalCheck()
+    val w = t.current
+    SimCheck.expect(
+      w.writer.acknowledged == w.writer.length,
+      s"${w.name} acknowledged ${w.writer.acknowledged} of ${w.writer.length}"
+    )
+    txns.foreach(_.finalCheck(t.records(w, 1, w.writer.length)))
 
   end drive
 
-  /** Sweeps seeds `from` until `to` (arguments), printing failures; exits 1 if any failed */
+  /** `n` records after version `v0`, each writing a key that names its writer */
+  private def madeUp(writer: String, v0: Long, n: Int): IndexedSeq[TxnRecord] = (1 to n).map { k =>
+    TxnRecord(v0 + k, IndexedSeq(Write(Bytes(s"${writer}-${v0 + k}"), Some(Bytes("v")))))
+  }
+
+  /**
+    * Sweeps seeds `from` until `to` (arguments), printing failures, or every run with `-v`; exits 1
+    * if any failed
+    */
   def main(args: Array[String]): Unit =
-    val from   = args.headOption.map(_.toLong).getOrElse(0L)
-    val to     = args.lift(1).map(_.toLong).getOrElse(from + 1000)
+    val from     = args.headOption.flatMap(_.toLongOption).getOrElse(0L)
+    val to       = args.lift(1).flatMap(_.toLongOption).getOrElse(from + 1000)
+    val verbose  = args.contains("-v")
+    val workload =
+      if args.contains("--records") then
+        SimWorkload.Records
+      else
+        SimWorkload.Txns
     var failed = 0
     var s      = from
     while s < to do
-      val r = run(s)
+      val r = run(s, workload)
       if !r.ok then
         failed += 1
+      if !r.ok || verbose then
         println(r.report)
       s += 1
     println(s"Ran seeds ${from} until ${to}: ${failed} failed")

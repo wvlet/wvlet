@@ -20,6 +20,8 @@ import wvlet.uni.io.IOPath
 
 import scala.collection.mutable
 
+import SimCheck.*
+
 /**
   * Fault rates of one run, drawn from its seed so that different seeds stress different faults.
   *
@@ -73,7 +75,8 @@ object LogFaults:
   * when the model's does, with each node's state equal to the model's, also across crashes in the
   * middle of a step. Every acknowledged prefix must be in the log each later epoch recovers.
   *
-  * Records carry made-up writes; [[onAck]] tells the layer above which versions became durable.
+  * The layer above appends records through a serving writer; [[onAck]] tells it which versions
+  * became durable.
   */
 class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: Int = 3):
   private val rng     = loop.rng
@@ -94,12 +97,6 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   /** Called with the writer's epoch and its acknowledged prefix, as records, when it grows */
   var onAck: (Long, Long) => Unit = (_, _) => ()
-
-  private def violation(msg: String): Nothing = throw SimViolation(msg)
-
-  private def expect(cond: Boolean, msg: => String): Unit =
-    if !cond then
-      violation(msg)
 
   // ---------------------------------------------------------------- nodes
 
@@ -354,13 +351,9 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
         pump()
       }
 
-    /** Appends made-up records */
-    def append(count: Int): Unit =
-      if phase == Phase.Serving then
-        val v0      = writer.length
-        val records = (1 to count).map { k =>
-          TxnRecord(v0 + k, IndexedSeq(Write(Bytes(s"${name}-${v0 + k}"), Some(Bytes("v")))))
-        }
+    /** Appends records that continue the log, while serving */
+    def append(records: IndexedSeq[TxnRecord]): Unit =
+      if phase == Phase.Serving && records.nonEmpty then
         expect(writer.append(records), s"${name} could not append")
         model = model.append(epoch, records.map(entryOf)).get
         entries = entries ++ records.map(entryOf)
@@ -449,6 +442,12 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
 
   /** The newest writer */
   def current: SimWriter = writers.last
+
+  /** Writer `w`'s records from `from` through `to`: the archive, then its tail */
+  def records(w: SimWriter, from: Long, to: Long): IndexedSeq[TxnRecord] =
+    val archived = w.writer.archived
+    archive.read(from, to.min(archived)) ++
+      w.writer.tailFrom(from.max(archived + 1)).takeWhile(_.version <= to)
 
   /** Starts the writer of the next epoch; the current one stops, or runs on as a zombie */
   def failover(zombie: Boolean): SimWriter =

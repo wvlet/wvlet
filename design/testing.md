@@ -98,6 +98,14 @@ Run one spec file with `./sbt "runnerJVM/testOnly *RunnerSpecBasic -- spec:basic
 - Differences are listed one by one in `logic-tests/duckdb-known.tsv`, with their cause and a hash of the query and both results: a difference that changes is a new one. An entry that isn't seen any more fails, so a fix removes its entries in the same PR. `target/logic-tests/duckdb-differences.tsv` has every difference in that form, with the new ones marked, the SQL, and both results. Adding an entry needs the maintainer's approval.
 - Floors are in `duckdb-floors.tsv` and only go up. The whole corpus takes minutes: `WVLET_SLT_FULL=1 ./sbt "engineJVM/testOnly *DuckDBLogicTest"` (`WVLET_SLT_DUCKDB=<folder>` for a copy of `test/sql`). In the weekly workflow it is a job of its own (`-f corpus=DuckDB`).
 
+## OLTP simulation
+
+`OltpSim` (`wvlet-oltp`, test package `sim`) runs log nodes, writers, sequencers, replicas, and clients (or, with the `records` workload, only the log tier under dense appends) in one thread on simulated time, network, and disks (`SimFileSystem`), and each seed draws its own fault rates. It checks the log tier's steps against a transcription of `Epoch.step`, the history against `Commit.accept` and serial execution in version order, index entries against rows, and that no acknowledged commit is lost.
+
+- CI runs a fixed seed set plus the seeds of past bugs (`OltpSimulationTest.regressions`). A failure prints its seed and `OLTP_SIM_SEEDS=<seed> ./sbt "oltpJVM/testOnly *OltpSimulationTest"`; a bug fix adds its seed to `regressions`.
+- The simulator re-implements the orchestration of `ReplicatedCommitLog` and `OltpStore` (quorum waits, truncation, group commit) as events. A change to those keeps `LogTierSim` and `TxnSim` in step, and a change to an Epoch or Commit model step updates `EpochModel` or `TxnSim.finalCheck`.
+- Long sweeps run on a DGX Spark: `wvlet-oltp/scripts/sim-sweep.sh <from> <to> [chunk] [--records]` takes `~/wvlet-bench.lock` per chunk.
+
 ## Bug replay and mutants
 
 `replay/run.py` puts known wrong-result bugs and semantic mutants back on main, one at a time, and reports which tests notice. It is run by hand, not in CI; `--generated` runs only the generated queries, and counts only rows that differ or one side failing, and `--logic-tests sqlite,duckdb` runs only the sqllogictest corpora (with `--full` whole ones); see [`replay/README.md`](../replay/README.md) for the commands and [the first baseline](../plans/2026-11-29-bug-replay-baseline.md) for the results.
