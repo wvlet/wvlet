@@ -208,7 +208,7 @@ in-process [wvlet engine](../engines/wvlet-engine.md) by default. The built tabl
 upstream models there. A build commits the tables it writes together at its end, as one version of
 each database it wrote, so a failed build publishes none of them. `--schema dev` builds the default
 schema's models into `target/lstore/dev`. A `wvlet` connector of a profile can set its own `lstore`
-(one database, which has no schemas) or `lstoreSchemas` folder instead, or a `warehouse` folder to
+(one database, whose schemas commit together) or `lstoreSchemas` folder instead, or a `warehouse` folder to
 keep Iceberg tables. When the work folder has no `.wv` file directly in it, the folder is
 `~/.cache/wvlet/target/lstore`, which all such work folders share: give a project whose files are
 only in subfolders an `lstoreSchemas` of its own. `target/` is disposable: `append to` models whose

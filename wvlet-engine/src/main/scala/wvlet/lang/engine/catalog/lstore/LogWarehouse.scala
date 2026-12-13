@@ -379,7 +379,7 @@ class LogWarehouse(
     */
   def renameSchema(from: String, to: String): (Seq[String], Seq[String]) =
     val (id, before) = schemaTables(current, from)
-    if hasSchema(to) && !CatalogSemantics.foldCase(to).equals(CatalogSemantics.foldCase(from)) then
+    if hasSchema(to) then
       throw StatusCode.SCHEMA_ALREADY_EXISTS.newException(s"Schema ${to} already exists")
     if CatalogSemantics.reservedSchemaName(to) || to.equalsIgnoreCase(defaultSchema) then
       throw StatusCode

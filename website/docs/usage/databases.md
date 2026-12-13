@@ -50,6 +50,23 @@ show tables in mydb     -- products
 describe products       -- its columns and types
 ```
 
+## Group tables in schemas
+
+A database keeps its tables in schema `main` until you create others. Schemas group tables, and writes to several schemas still commit together:
+
+```wvlet
+create schema mydb.sales
+from products
+save to mydb.sales.products    -- another table than mydb.main.products
+show schemas in mydb           -- main, sales, and system
+```
+
+:::warning
+The first `create schema` changes the database's format for good: older wvlet releases then refuse to open it with `UNSUPPORTED_LOG_FORMAT`. Upgrade every process that opens the database first.
+:::
+
+See [Schemas](../engines/wvlet-engine-lstore.md#schemas) to rename and drop them.
+
 ## See a table's versions
 
 Each write is a new version of the database. `show versions in` lists the versions that changed a table, newest first:
