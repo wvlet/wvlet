@@ -272,6 +272,9 @@ object TyperRules:
       // Decimal arithmetic: the smallest decimal holding both operands
       case (_, l: DecimalType, r: DecimalType) =>
         decimalLub(l, r)
+      // FLOAT with a decimal stays FLOAT (32-bit), as in DuckDB
+      case (_, _: DecimalType, FloatType) | (_, FloatType, _: DecimalType) =>
+        FloatType
       case (_, d: DecimalType, r) if isNumericOrNull(r) =>
         d
       case (_, l, d: DecimalType) if isNumericOrNull(l) =>

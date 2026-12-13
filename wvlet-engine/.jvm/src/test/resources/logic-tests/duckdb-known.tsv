@@ -240,17 +240,14 @@ ENUM is an unknown type	types/enum/standalone_enum.test	28	the engine accepts wh
 ENUM is an unknown type	types/enum/standalone_enum.test	33	the engine accepts what must fail	a9e9f28fa5ae	1
 ENUM is an unknown type	types/enum/standalone_enum.test	38	the engine accepts what must fail	88b4207b563f	1
 ENUM is an unknown type	types/enum/standalone_enum.test	5	same values, other class	d58d1686e626	1
-FLOAT is computed as DOUBLE	cast/double_float_cast.test	9	rows differ	e24284680d17	1
 FLOAT is computed as DOUBLE	function/generic/hash_func.test	19	rows differ	6a4a60482277	1
 FLOAT is computed as DOUBLE	function/numeric/test_round_double_exact_midpoint.test	26	rows differ	aeca05ee22e2	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	14	rows differ	c94ecdf74b88	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	19	rows differ	11bcb537a4ac	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	39	rows differ	38b11873655f	1
 FLOAT is computed as DOUBLE	function/numeric/test_type_resolution.test	175	the engine accepts what must fail	cc6ddee688f6	1
-FLOAT is computed as DOUBLE	types/decimal/cast_from_decimal.test	86	rows differ	7dadaee4d625	1
-FLOAT is computed as DOUBLE	types/decimal/cast_to_decimal.test	261	rows differ	687547dc6f5d	1
 FLOAT is computed as DOUBLE	types/decimal/test_empty_dec.test	17	same values, other class	f2ac4770fecd	1
-FLOAT is computed as DOUBLE	types/nested/map/map_from_entries/data_types.test	217	rows differ	c431152e03dd	1
+FLOAT is computed as DOUBLE	types/nested/map/map_from_entries/data_types.test	217	same values, other class	ff98cb1813b9	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	24	rows differ	b60ad811b12e	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	49	rows differ	b7f334081e4d	1
 GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	75	the engine accepts what must fail	37ca0bdb89f0	1
@@ -508,7 +505,6 @@ TIMETZ, TIME_NS and TIME values are kept as text	types/time/time_cast_trailing_t
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.test	14	rows differ	102f163bede3	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.test	29	rows differ	ce69d9b9a328	1
 TIMETZ, TIME_NS and TIME values are kept as text	upsert/upsert_conflict_key_type.test	301	rows differ	c94e625a1de6	1
-UBIGINT is read as a signed number	cast/double_float_cast.test	19	rows differ	fc23fe3897e0	1
 UBIGINT is read as a signed number	function/numeric/test_round_integers.test	73	the engine accepts what must fail	5c278d40393a	1
 UBIGINT is read as a signed number	overflow/integer_overflow.test	159	the engine accepts what must fail	29f9c2f7e508	1
 UBIGINT is read as a signed number	overflow/integer_overflow.test	18	the engine accepts what must fail	a364758c5ae9	1
@@ -519,7 +515,6 @@ UBIGINT is read as a signed number	overflow/table_overflow.test	50	the engine ac
 UBIGINT is read as a signed number	overflow/table_overflow.test	56	the engine accepts what must fail	9e5542a50d6b	1
 UBIGINT is read as a signed number	types/decimal/decimal_promotion.test	55	the engine accepts what must fail	a882ba0f1c8f	1
 UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	362	the engine accepts what must fail	1c63add4b704	1
-UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	424	rows differ	949fa95af574	1
 UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	7	rows differ	c7109ef7455c	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
@@ -713,9 +708,7 @@ dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	r
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	94	rows differ	c8807da567b1	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	af9106dd31f3	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_offset_boundaries.test	5	rows differ	6906a209f6b9	1
-casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	48	the engine accepts what must fail	7c45fe9715d5	1
 casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	6	the engine accepts what must fail	37908effb56c	1
-casts to narrow and unsigned integers are not checked	cast/double_float_cast.test	5	the engine accepts what must fail	0544a0cff88a	1
 casts to narrow and unsigned integers are not checked	cast/string_to_integer_exponent_cast.test	259	the engine accepts what must fail	343c13258243	1
 casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	113	the engine accepts what must fail	977309c3596f	1
 casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	119	rows differ	ec11aafb6e7c	1
@@ -741,10 +734,8 @@ casts to narrow and unsigned integers are not checked	function/numeric/test_type
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	140	the engine accepts what must fail	017f03ee03fc	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	35	the engine accepts what must fail	5154ad24b48d	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	70	the engine accepts what must fail	b599625b4f99	1
-casts to narrow and unsigned integers are not checked	optimizer/expression/test_float_identity.test	123	rows differ	4c895e8bb3e9	1
 casts to narrow and unsigned integers are not checked	optimizer/pushdown_extract_reapplied.test	64	the engine accepts what must fail	2b2829061874	1
 casts to narrow and unsigned integers are not checked	optimizer/secure_view_pushdown.test	154	the engine accepts what must fail	a92f06c71e93	1
-casts to narrow and unsigned integers are not checked	overflow/test_numeric_overflow.test	11	the engine accepts what must fail	f1fe84437966	1
 casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	161	rows differ	19179d7b6773	1
 casts to narrow and unsigned integers are not checked	types/list/mix_numeric_types.test	51	rows differ	b7a506b0c9b0	1
 casts to narrow and unsigned integers are not checked	types/map/map_cast.test	16	rows differ	5cdd2d903cf7	1
@@ -901,7 +892,6 @@ decimal types, rounding and precision	function/numeric/test_round_double_exact_m
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	32	rows differ	d4927012c8fe	1
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	44	rows differ	06c809e1d2e2	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
-division by zero is NULL	overflow/test_numeric_overflow.test	80	rows differ	747a36ca5975	1
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 errors of functions are not raised	cast/try_cast_union_impossible.test	30	the engine accepts what must fail	5f81f0c16d7c	1
 errors of functions are not raised	function/generic/test_least_greatest.test	111	the engine accepts what must fail	4bb348eb1af3	1
@@ -955,9 +945,6 @@ integer arithmetic does not overflow	function/string/test_substring.test	280	the
 integer arithmetic does not overflow	function/string/test_substring.test	285	the engine accepts what must fail	167df8aa6668	1
 integer arithmetic does not overflow	function/string/test_substring.test	290	the engine accepts what must fail	0d133123f2cc	1
 integer arithmetic does not overflow	function/struct/struct_extract_null_struct.test	36	the engine accepts what must fail	5f6c68588b8e	1
-integer arithmetic does not overflow	overflow/double_float_overflow.test	33	rows differ	6bdb8360608b	1
-integer arithmetic does not overflow	overflow/double_float_overflow.test	38	rows differ	d343c6c65c94	1
-integer arithmetic does not overflow	overflow/double_float_overflow.test	43	rows differ	152f84c06514	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	10	the engine accepts what must fail	c2ce368f12d6	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	104	the engine accepts what must fail	16b1308f7d40	1
 integer arithmetic does not overflow	overflow/integer_overflow.test	148	the engine accepts what must fail	b7acebaed23f	1
@@ -977,10 +964,7 @@ integer arithmetic does not overflow	overflow/table_overflow.test	68	the engine 
 integer arithmetic does not overflow	overflow/table_overflow.test	73	the engine accepts what must fail	99e4006de7d0	1
 integer arithmetic does not overflow	overflow/table_overflow.test	85	the engine accepts what must fail	8918588d0728	1
 integer arithmetic does not overflow	overflow/table_overflow.test	96	the engine accepts what must fail	ccda6834e50e	1
-integer arithmetic does not overflow	overflow/test_numeric_overflow.test	28	rows differ	81f99627bed1	1
-integer arithmetic does not overflow	overflow/test_numeric_overflow.test	65	rows differ	ce941478bd63	1
 integer arithmetic does not overflow	overflow/test_numeric_overflow.test	70	rows differ	4828943486a3	1
-integer arithmetic does not overflow	overflow/test_numeric_overflow.test	75	rows differ	37fecf451ec9	1
 integer arithmetic does not overflow	overflow/test_overflow.test	42	the engine accepts what must fail	4a9f5010f78f	1
 integer arithmetic does not overflow	overflow/test_overflow.test	65	the engine accepts what must fail	1feddc5a7297	1
 integer arithmetic does not overflow	overflow/test_overflow.test	70	the engine accepts what must fail	996019015417	1

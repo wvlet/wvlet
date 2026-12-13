@@ -45,3 +45,4 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | `x // 0` and `x % 0` of integers and decimals, and `x // 0.0` of doubles | 1 | An error, as in DuckDB, PostgreSQL, and Trino; `/` of doubles gives an infinity or NaN |
 | INTEGER `+ - * // %` INTEGER | 1 | INTEGER, failing past 32 bits; with a BIGINT operand, BIGINT |
 | A DECIMAL value past its type: arithmetic or SUM past 38 digits, an explicit CAST to a narrower DECIMAL | 1 | An error, as in DuckDB; TRY_CAST gives NULL. DECIMAL(38, 0) arithmetic, which also holds integers past BIGINT, fails past 128 bits as HUGEINT |
+| FLOAT (REAL) values | 1 | 32-bit, as in DuckDB, PostgreSQL, and Trino: casts, FLOAT arithmetic, and FLOAT with a decimal or an integer (also in comparisons) round to 32 bits; FLOAT with DOUBLE is DOUBLE; FLOAT prints its shortest float digits |

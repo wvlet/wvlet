@@ -652,9 +652,61 @@ class Binder(
   def bind(e: Expression): VExpr =
     agg match
       case Some(a) =>
-        traced(e)(bindInAgg(e, a))
+        asFloat32(e, traced(e)(bindInAgg(e, a)))
       case None =>
         bindExpr(e)
+
+  /** Whether the compiler types `e` FLOAT (REAL): a 32-bit value, held in a double */
+  private def isFloat32(e: Expression): Boolean =
+    try
+      e.dataType == DataType.FloatType || e.dataType == DataType.RealType
+    catch
+      case scala.util.control.NonFatal(_) =>
+        false
+
+  /** `v`, the value of `e`, rounded to 32 bits when `e` is FLOAT, as DuckDB computes FLOAT */
+  private def asFloat32(e: Expression, v: VExpr): VExpr =
+    v match
+      // A column holds rounded values already; a cast to FLOAT of a DOUBLE column doesn't
+      case _: ColRef if e.isInstanceOf[Identifier] || e.isInstanceOf[DotRef] =>
+        v
+      case f: RowFn if f.name == "float32" =>
+        v
+      // SUM and AVG of FLOAT are DOUBLE in DuckDB; MIN and MAX keep values already rounded
+      case _ if isAggregateCall(e) =>
+        v
+      case _ if v.ptype != PType.Float64 || !isFloat32(e) =>
+        v
+      case _ =>
+        float32(v)
+
+  private def isAggregateCall(e: Expression): Boolean =
+    e match
+      case f: FunctionApply =>
+        Aggregates.isAggregate(functionName(f))
+      case s: SingleColumn =>
+        isAggregateCall(s.expr)
+      case a: Alias =>
+        isAggregateCall(a.expr)
+      case p: ParenthesizedExpression =>
+        isAggregateCall(p.child)
+      case _ =>
+        false
+
+  /** `v` rounded to 32 bits; constants fold, unless out of the FLOAT range (an error per row) */
+  private def float32(v: VExpr): VExpr =
+    val r = RowFns("float32", Seq(v), PType.Float64)("float32")
+    v match
+      case Const(null, _) =>
+        Const(null, PType.Float64)
+      case Const(x: Number, _) =>
+        try
+          Const(r.f(Array(x)), PType.Float64)
+        catch
+          case scala.util.control.NonFatal(_) =>
+            r
+      case _ =>
+        r
 
   // --- aggregation mode -------------------------------------------------------------------
 
@@ -967,10 +1019,12 @@ class Binder(
   /** Bind an expression, folded by [[BoundExprSimplifier]] when `fold_bound_constants` is on */
   def bindExpr(e: Expression): VExpr =
     val x = traced(e)(bindPlain(e))
-    if foldBoundConstants then
-      BoundExprSimplifier.fold(x)
-    else
-      x
+    val y =
+      if foldBoundConstants then
+        BoundExprSimplifier.fold(x)
+      else
+        x
+    asFloat32(e, y)
 
   private def bindPlain(e: Expression): VExpr =
     e match
@@ -1039,6 +1093,8 @@ class Binder(
         Const(j.value, PType.Str)
       case c: Cast if TypeCasts.listLevels(c.castType).nonEmpty =>
         listCast(c)
+      case c: Cast if isFloat32(c.expr) && PType.fromDataType(c.castType) == PType.Str =>
+        RowFns("float32_text", Seq(bind(c.expr)), PType.Str)("float32_text")
       case c: Cast =>
         val child = bind(c.expr)
         val range = TypeCasts.integerRange(c.castType)
@@ -1207,6 +1263,9 @@ class Binder(
         planner.windowRef(this, f)
       case w: WindowApply =>
         planner.windowRef(this, w)
+      case f: FunctionApply
+          if functionName(f) == "typeof" && f.args.size == 1 && isFloat32(f.args.head.value) =>
+        Const("float", PType.Str)
       case f: FunctionApply =>
         bindFunction(f)
       case a: ArrayConstructor =>
@@ -1437,11 +1496,15 @@ class Binder(
         else
           inside
 
-  private def compare(op: CmpOp, left: Expression, right: Expression): VExpr = compareBound(
-    op,
-    bind(left),
-    bind(right)
-  )
+  private def compare(op: CmpOp, left: Expression, right: Expression): VExpr =
+    // FLOAT with an exact number compares as FLOAT: DuckDB casts the number to FLOAT
+    def side(e: Expression, other: Expression): VExpr =
+      val v = bind(e)
+      if isFloat32(other) && !isFloat32(e) && v.ptype.isNumeric && v.ptype != PType.Float64 then
+        float32(v)
+      else
+        v
+    compareBound(op, side(left, right), side(right, left))
 
   private def compareBound(op: CmpOp, l: VExpr, r: VExpr): VExpr =
     if l.ptype == PType.Null || r.ptype == PType.Null then
