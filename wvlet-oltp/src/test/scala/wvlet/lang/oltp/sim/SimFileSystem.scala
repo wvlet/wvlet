@@ -15,12 +15,15 @@ package wvlet.lang.oltp.sim
 
 import wvlet.uni.io.CopyOptions
 import wvlet.uni.io.FileAlreadyExistsException
+import wvlet.uni.io.FileHandle
 import wvlet.uni.io.FileInfo
 import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.FileType
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import wvlet.uni.io.NoSuchFileException
+import wvlet.uni.io.OpenMode
+import wvlet.uni.io.OpenOptions
 import wvlet.uni.io.WriteMode
 import wvlet.uni.io.WriteOptions
 
@@ -157,6 +160,9 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
     else if f.data.length > f.synced.length && f.data.startsWith(f.synced) then
       // An append: a torn prefix of the new bytes lands
       f.data.take(f.synced.length + 1 + rng.nextInt(f.data.length - f.synced.length))
+    else if f.synced.startsWith(f.data) then
+      // A truncate lands whole
+      f.data
     else
       // A rewrite: a torn prefix of the new content
       f.data.take(rng.nextInt(f.data.length + 1))
@@ -236,6 +242,96 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
               throw SimCrash(s"crash after writing ${path}")
 
   end writeBytes
+
+  override def openFile(path: IOPath, options: OpenOptions): FileHandle =
+    val parent = parentOf(path)
+    val name   = path.fileName
+    val f      =
+      parent.entries.get(name) match
+        case Some(f: File) =>
+          options.mode match
+            case OpenMode.CreateNew =>
+              throw FileAlreadyExistsException(s"${path} exists")
+            case OpenMode.Truncate =>
+              mutate(s"truncate ${path}")(f.data = Array.emptyByteArray)
+            case _ =>
+          f
+        case Some(_: Dir) =>
+          throw FileAlreadyExistsException(s"${path} is a directory")
+        case None =>
+          if options.mode == OpenMode.Read then
+            throw NoSuchFileException(s"No file ${path}")
+          mutate(s"create ${path}") {
+            val nf = File(Array.emptyByteArray, Array.emptyByteArray)
+            parent.entries = parent.entries.updated(name, nf)
+            nf
+          }
+    SimFileHandle(path, f, options.mode != OpenMode.Read)
+
+  /**
+    * A handle on one [[File]]: writes are unsynced until [[sync]] or [[datasync]]. After a
+    * [[crash]] it still points at the lost file, as a dead process's descriptor would.
+    */
+  private class SimFileHandle(val path: IOPath, f: File, writable: Boolean) extends FileHandle:
+    private var closed = false
+
+    private def check(write: Boolean): Unit =
+      if closed then
+        throw wvlet.uni.io.IOOperationException(s"${path}: the file handle is closed")
+      if write && !writable then
+        throw wvlet.uni.io.IOOperationException(s"${path}: the file handle is open read-only")
+
+    override def size: Long =
+      check(false)
+      f.data.length
+
+    override def append(data: Array[Byte], offset: Int, length: Int): Long =
+      val position = size
+      write(position, data, offset, length)
+      position
+
+    override def write(position: Long, data: Array[Byte], offset: Int, length: Int): Unit =
+      check(true)
+      val end  = position.toInt + length
+      val next = java.util.Arrays.copyOf(f.data, f.data.length.max(end))
+      System.arraycopy(data, offset, next, position.toInt, length)
+      crashPoint(s"write ${path}") match
+        case Some(CrashAt.Before) =>
+          throw SimCrash(s"crash before writing ${path}")
+        case Some(CrashAt.Middle) =>
+          // Part of the write reached the device, unsynced
+          f.data = next.take((position.toInt + rng.nextInt(length + 1)).max(f.data.length))
+          throw SimCrash(s"crash while writing ${path}")
+        case Some(CrashAt.After) =>
+          f.data = next
+          throw SimCrash(s"crash after writing ${path}")
+        case None =>
+          f.data = next
+
+    override def read(position: Long, buffer: Array[Byte], offset: Int, length: Int): Int =
+      check(false)
+      if position >= f.data.length then
+        -1
+      else
+        val n = (f.data.length - position.toInt).min(length)
+        System.arraycopy(f.data, position.toInt, buffer, offset, n)
+        n
+
+    override def truncate(size: Long): Unit =
+      check(true)
+      if size < f.data.length then
+        mutate(s"truncate ${path}")(f.data = f.data.take(size.toInt))
+
+    override def sync(): Unit = datasync()
+
+    override def datasync(): Unit =
+      check(false)
+      if writable then
+        mutate(s"sync ${path}")(f.synced = f.data)
+
+    override def close(): Unit = closed = true
+
+  end SimFileHandle
 
   override def list(path: IOPath, options: ListOptions): Seq[IOPath] =
     lookup(path) match
