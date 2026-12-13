@@ -953,14 +953,10 @@ a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	th
 a keyword as a bare alias is accepted	parser/bare_column_alias.test	130	the engine accepts what must fail	37fbb8f335eb	1
 a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	176	rows differ	f3df54bb7689	1
 a list, struct or map cast to text prints as Scala does	copy/parquet/parquet_shredding_unsupported_types.test	41	rows differ	73ef0c87183b	1
-a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	115	rows differ	4a30cc1a8c9b	1
-a list, struct or map cast to text prints as Scala does	json/scalar/json_nested_casts.test	125	rows differ	4087dca5ae15	1
 a list, struct or map cast to text prints as Scala does	json/test_json_empty_object.test	42	rows differ	5215efb7f192	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	10	rows differ	d04acd873ce4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	15	rows differ	3d95711dbda4	1
-a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	20	rows differ	4cb6ff450d50	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	28	rows differ	7fb776b0a285	1
-a list, struct or map cast to text prints as Scala does	types/variant/json_cast.test	113	rows differ	4b2acebe479a	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	100	rows differ	76a1f782021a	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	105	rows differ	78ff02143485	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	115	rows differ	9c851caa75cd	1
