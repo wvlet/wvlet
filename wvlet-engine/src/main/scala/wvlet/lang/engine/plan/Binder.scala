@@ -78,7 +78,9 @@ class AggContext(
     val input: BindScope,
     val keyNames: IndexedSeq[String],
     val keys: IndexedSeq[VExpr],
-    val groupingId: Option[Int] = None
+    val groupingId: Option[Int] = None,
+    // Reject a column outside aggregates, as SQL does, instead of taking an arbitrary value
+    val strict: Boolean = false
 ):
   val calls = mutable.ArrayBuffer.empty[AggCall]
 
@@ -106,6 +108,9 @@ class AggContext(
     ColRef(keys.size + i, c.ptype, c.name)
 
   def keyRef(i: Int): VExpr = ColRef(i, keys(i).ptype, keyNames(i))
+
+  /** A context with the same keys and rules and no calls yet */
+  def fresh: AggContext = AggContext(input, keyNames, keys, groupingId, strict)
 
   def outputSchema: Schema = Schema(
     keys.indices.map(i => Field(keyNames(i), keys(i).ptype)) ++
@@ -627,6 +632,12 @@ class Binder(
                 asInput match
                   case Some(c) if c.isConstant =>
                     c
+                  case Some(c: ColRef) if a.strict =>
+                    error(
+                      s"Column ${c
+                          .name} must appear in the GROUP BY clause or be used in an aggregate function",
+                      e
+                    )
                   case Some(c: ColRef) =>
                     // A non-key column: take an arbitrary value of the group (lenient, like
                     // DuckDB's any_value)
@@ -635,6 +646,7 @@ class Binder(
                     )
                   case _ =>
                     bindExpr(e)
+        end match
 
   /**
     * grouping(k1, ..., kn) over grouping sets: a bit per argument, most significant first, set when

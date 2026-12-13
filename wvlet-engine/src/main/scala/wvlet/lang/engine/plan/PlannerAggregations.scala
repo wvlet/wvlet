@@ -154,7 +154,9 @@ trait PlannerAggregations:
       scope,
       keyExprs.map(_._1),
       keyExprs.map(_._2),
-      groupingId = Option.when(groupingSets.isDefined)(baseKeyExprs.size)
+      groupingId = Option.when(groupingSets.isDefined)(baseKeyExprs.size),
+      // Only SQL's HAVING without GROUP BY groups by no keys
+      strict = groupBy.exists(_.groupingKeys.isEmpty)
     )
     val aggBinder                    = Binder(this, BindScope(aggCtx.outputSchema), Some(aggCtx))
     val selectItems: List[Attribute] = items.getOrElse {
@@ -612,7 +614,7 @@ trait PlannerAggregations:
     val numKeys        = aggCtx.keys.size
     // Whether the value of a subquery over the aggregation's input totals over its groups
     def totalsOverGroups(item: Attribute): Boolean =
-      val ctx = AggContext(aggCtx.input, aggCtx.keyNames, aggCtx.keys, aggCtx.groupingId)
+      val ctx = aggCtx.fresh
       try
         val value = Binder(this, BindScope(ctx.outputSchema), Some(ctx)).bind(item)
         val refs  = mutable.BitSet.empty

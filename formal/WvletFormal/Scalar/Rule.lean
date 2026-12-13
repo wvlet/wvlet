@@ -9,7 +9,9 @@ The subquery is `from rs where i1 = o1 and ... and in = on and lws select agg`, 
 outer row: the aggregate over the inner rows for which its WHERE is TRUE. The correlated conditions
 must be equalities `inner = outer` (the planner rejects others); the conditions over the
 subquery's own columns (`lws`) filter its input, as `planCorrelated` splits them
-(`Decorrelate.holds_split`).
+(`Decorrelate.holds_split`). A subquery with GROUP BY or HAVING (a HAVING without GROUP BY groups
+all rows into one group) is not of this form, and the planner rejects it: its HAVING filters
+groups, not rows, and over no group SQL's value is NULL, not `agg []`.
 
 The plan groups the filtered body by the inner keys (GROUP BY: NULL keys form a group of their
 own), left-joins the outer input with the groups on the keys (NULL never matches), and, when the

@@ -40,24 +40,21 @@ object KnownDifferences:
 
   import Language.*
 
-  /**
-    * The engine drops or rejects a HAVING without GROUP BY, and doesn't find a group key inside a
-    * CASE of HAVING
-    */
-  def printsHavingAsFilter(keys: List[(String, E)], having: E): Boolean =
+  /** The engine doesn't find a group key inside a CASE of HAVING */
+  def printsHavingAsFilter(having: E): Boolean =
     var conditional = false
     having.foreach {
       case E.If(_, _, _) =>
         conditional = true
       case _ =>
     }
-    keys.isEmpty || conditional
+    conditional
 
   /** True if PlainSql prints the query's HAVING as a filter above a derived table */
   def printsAsSelectStar(q: Query): Boolean =
     q.body match
-      case Body.Aggregate(keys, _, Some(h)) =>
-        printsHavingAsFilter(keys, h)
+      case Body.Aggregate(_, _, Some(h)) =>
+        printsHavingAsFilter(h)
       case _ =>
         false
 
@@ -125,22 +122,6 @@ object KnownDifferences:
   end failingItems
 
   val all: List[Entry] = List(
-    Entry(
-      "HAVING false without GROUP BY",
-      "2026-11-29-wvlet-correctness-having-without-group-by",
-      Sql,
-      """select count(*) as n from (values (1), (2)) as t(a) having 1 = 0""",
-      duckdb = "integer: ",
-      engine = "integer: (0)"
-    ),
-    Entry(
-      "HAVING without GROUP BY over an aggregate",
-      "2026-11-29-wvlet-correctness-having-without-group-by",
-      Sql,
-      """select max(a) as m from (values (1), (2)) as t(a) having max(a) > 1""",
-      duckdb = "integer: (2)",
-      engine = "error: Aggregate function max is not allowed here"
-    ),
     Entry(
       "HAVING with a group key inside CASE",
       "2026-11-29-wvlet-correctness-having-group-key-in-case",
