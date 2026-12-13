@@ -24,16 +24,8 @@ import wvlet.lang.compiler.QueryCancel
   *
   * @param parent
   *   The query that this one runs inside (e.g. a statement's inner read), or null
-  * @param isScope
-  *   Whether this token stands for a statement whose queries run inside it ([[QueryToken.scoped]])
-  * @param label
-  *   What the scope runs for, such as a server's query id, for logs; or null
   */
-final class QueryToken private (
-    private val parent: QueryToken,
-    private val isScope: Boolean = false,
-    private val label: String = null
-):
+final class QueryToken private (private val parent: QueryToken):
   @volatile
   private var owner = Thread.currentThread()
 
@@ -89,16 +81,6 @@ final class QueryToken private (
     // Tasks blocked on remote queries would keep the failed query's close waiting
     if cancelHooks.nonEmpty then
       runHooks()
-
-  private def ancestors: Iterator[QueryToken] = Iterator
-    .iterate(this)(_.parent)
-    .takeWhile(_ != null)
-
-  /** The innermost scope ([[QueryToken.scoped]]) this query runs in, or null */
-  def scope: QueryToken = ancestors.find(_.isScope).orNull
-
-  /** The innermost label of the scopes this query runs in, if any */
-  def scopeLabel: Option[String] = ancestors.map(_.label).find(_ != null)
 
   /** Whether the query, or the one it runs inside, was cancelled */
   def isCancelled: Boolean = interrupted || (parent != null && parent.isCancelled)
@@ -207,15 +189,6 @@ object QueryToken:
   def asQuery[A](body: QueryToken => A): A =
     val t = QueryToken(current)
     resume(t)(body(t))
-
-  /**
-    * Run `body` as a scope, such as a statement: the queries it runs are children of the scope's
-    * token, so resources tied to a scope (script function processes) can be found and released when
-    * it ends. `label` (null for the enclosing scope's) names what it runs for in logs
-    */
-  def scoped[A](label: String = null)(body: QueryToken => A): A =
-    val t = QueryToken(current, isScope = true, label = label)
-    withCurrent(t)(body(t))
 
   /** A token for a query run in several steps, each through [[resume]] */
   private[engine] def open(): QueryToken = QueryToken(current)

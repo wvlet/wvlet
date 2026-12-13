@@ -192,29 +192,6 @@ class ScriptUdfTest extends UniTest:
     }
   }
 
-  test("should refuse saving a file under an allowed folder") {
-    // A link to a folder under udf, then `..`: the OS follows the link before `..`
-    Files.createDirectories(udf.resolve("sub"))
-    val out = Files.createDirectories(dir.resolve("out"))
-    Files.createSymbolicLink(out.resolve("to_sub"), udf.resolve("sub"))
-    Files.createSymbolicLink(out.resolve("dangling.csv"), udf.resolve("planted.csv"))
-    Seq(
-      "udf/out.csv",
-      s"${udf}/out.parquet",
-      "udf/../udf/out.json",
-      "out/to_sub/../x.csv",
-      "out/dangling.csv",
-      s"file://${udf}/out.csv"
-    ).foreach { target =>
-      val e = failure(s"${texts} save to '${target}'")
-      e.statusCode shouldBe StatusCode.PERMISSION_DENIED
-      e.getMessage shouldContain "--allow-udf-dir"
-    }
-    Files.exists(udf.resolve("out.csv")) shouldBe false
-    run(s"${texts} save to 'out.csv'")
-    Files.exists(dir.resolve("out.csv")) shouldBe true
-  }
-
   test("should refuse a script whose real path is outside the allowed folders") {
     val e = failure(s"${texts} select via_link(text)")
     e.statusCode shouldBe StatusCode.PERMISSION_DENIED

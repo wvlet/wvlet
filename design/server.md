@@ -52,7 +52,6 @@
 ## Remote access
 
 - A server's queries come from others, so they read nothing remote unless `--allow-remote <prefix>` (repeatable) allows it. `WvletServer.design` sets the process-wide `RemoteAccess` policy before any service is built, and nothing undoes it; a bad prefix fails the start. Remote writes are refused, also those that DuckDB would do (`RemoteAccess.checkWrite`). A DuckDB or Trino connector still opens what its own table functions and raw SQL name. See [remote files](engine.md#remote-files) for what must check it.
-- User-defined functions are off unless `--allow-udf-dir <dir>` (with `--udf-env`, `--udf-launcher`) allows script functions; `setProcessPolicies` locks `UdfPolicy` (`lockProcess`) before any service is built. `QueryService` runs each query in a `QueryToken.scoped` labeled with its id, for the audit line of each script start. See [user-defined functions](udf.md#policy).
 - Query text, errors, SQL, and plans are shown and logged without the query strings and user info of the URLs in them (`UrlRedaction`).
 
 ## Tests

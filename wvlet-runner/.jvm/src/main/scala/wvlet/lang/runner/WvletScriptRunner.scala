@@ -16,7 +16,6 @@ package wvlet.lang.runner
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.LazyCatalog
@@ -78,9 +77,6 @@ class WvletScriptRunner(
   override def getCurrentSchema: String  = compiler.getDefaultSchema
 
   override def close(): Unit = queryExecutor.close()
-
-  /** Stop the script function processes that statements of `scope` started */
-  def stopScriptFunctions(scope: QueryToken): Unit = queryExecutor.stopScriptFunctions(scope)
 
   private val compiler =
     val c = Compiler(
