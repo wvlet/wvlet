@@ -284,4 +284,16 @@ class SqlParserDuckDBTest extends UniTest:
     rejected("select 1 not between 0 and 2 in (true) as x", "Chained comparisons")
   }
 
+  test("should reject array literals without a comma or with an empty item") {
+    rejected("select [1 2] as x", "SYNTAX_ERROR")
+    rejected("select [1, , 2] as x", "SYNTAX_ERROR")
+    rejected("select [,] as x", "SYNTAX_ERROR")
+    rejected("select ['x' collate nocase] as x", "SYNTAX_ERROR")
+    rejected("select array[1 2] as x", "SYNTAX_ERROR")
+    sameAsDuckDB("select cast([1, 2,][2] as integer) as x")
+    sameAsDuckDB("select cast(cardinality([]) as integer) as n")
+    sameAsDuckDB("select cast(array[1, 2][1] as integer) as x")
+    run("select array(select 1) as x")._2 shouldContain "([1])"
+  }
+
 end SqlParserDuckDBTest

@@ -3533,23 +3533,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           // Default to bracket syntax
           (consume(SqlToken.L_BRACKET), SqlToken.R_BRACKET)
 
-    val elements = List.newBuilder[Expression]
-
-    def nextElement: Unit =
-      val t = scanner.lookAhead()
-      t.token match
-        case SqlToken.COMMA =>
-          consume(SqlToken.COMMA)
-          nextElement
-        case token if token == endToken =>
-        // ok
-        case _ =>
-          elements += expression()
-          nextElement
-
-    nextElement
+    val elements = commaSeparated(endToken)(expression())
     consume(endToken)
-    ArrayConstructor(elements.result(), spanFrom(startToken))
+    ArrayConstructor(elements, spanFrom(startToken))
 
   end array
 
