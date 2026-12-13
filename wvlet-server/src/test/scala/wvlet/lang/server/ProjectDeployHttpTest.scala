@@ -40,6 +40,7 @@ class ProjectDeployHttpTest extends WvletDITest:
     write(root, "spec/t.wv", "from t")
     write(root, "target/out.wv", "from t")
     write(root, ".git/x.wv", "from t")
+    write(root, "models/.wip.wv", "from t")
     write(root, "data.csv", "a\n1\n")
     root
 

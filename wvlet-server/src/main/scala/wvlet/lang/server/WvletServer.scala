@@ -448,7 +448,6 @@ object WvletServer extends LogSupport:
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
       .bindImpl[TaskApi, TaskApiImpl]
-      // The permission-control core replaces the allow-all authorizer
       .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
       .bindProvider[ProjectAuthorizer, ProjectStore] { (authorizer: ProjectAuthorizer) =>
         ProjectStore(resolvedConf.resolvedProjectsDir, authorizer)

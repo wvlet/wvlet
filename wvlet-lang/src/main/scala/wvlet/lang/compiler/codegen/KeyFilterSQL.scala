@@ -112,7 +112,7 @@ object KeyFilterSQL:
         v.toString
 
   /** yyyy-MM-dd of a day counted from 1970-01-01 (proleptic Gregorian), without java.time */
-  private[lang] def isoDate(epochDay: Long): String =
+  private[codegen] def isoDate(epochDay: Long): String =
     // Howard Hinnant's civil_from_days
     val z   = epochDay + 719468
     val era = Math.floorDiv(z, 146097L)

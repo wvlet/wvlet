@@ -32,7 +32,8 @@ class ProjectStoreTest extends UniTest:
       store: ProjectStore,
       manifestText: String,
       files: Map[String, String],
-      commit: Option[String] = None
+      commit: Option[String] = None,
+      activate: Boolean = true
   ): ProjectRevisionInfo =
     val bytes   = files.view.mapValues(_.getBytes("UTF-8")).toMap
     val started = store.startDeploy(
@@ -50,7 +51,7 @@ class ProjectStoreTest extends UniTest:
           offset + chunk.length
         }
     }
-    store.finishDeploy(DeployFinishRequest(started.deployId))
+    store.finishDeploy(DeployFinishRequest(started.deployId, activate))
 
   private def statusOf(body: => Any): ServiceStatus = intercept[ServiceException](body).status
 
@@ -93,6 +94,12 @@ class ProjectStoreTest extends UniTest:
     val r     = deploy(store, manifest("big"), Map("big.wv" -> big))
     r.totalBytes shouldBe big.length.toLong
     FileSystem.readString(store.revisionFolder("big", 1).resolve("big.wv")) shouldBe big
+  }
+
+  test("store an empty file, which gets no chunk") {
+    val store = ProjectStore(newDir)
+    deploy(store, manifest("sales"), Map("empty.wv" -> "", "a.wv" -> "x")).fileCount shouldBe 2
+    FileSystem.readString(store.revisionFolder("sales", 1).resolve("empty.wv")) shouldBe ""
   }
 
   test("require a project name in the manifest") {
@@ -199,6 +206,27 @@ class ProjectStoreTest extends UniTest:
       )
     ) shouldBe ServiceStatus.PERMISSION_DENIED_U14
     store.activeRevision("etl").map(_.revision) shouldBe Some(2)
+  }
+
+  test("ask changeRunAs only for a revision that becomes active") {
+    val store = ProjectStore(newDir, RecordingAuthorizer(deny = Set(ProjectAction.ChangeRunAs)))
+    val r     = deploy(store, manifest("etl", Some("svc")), Map("a.wv" -> "1"), activate = false)
+    r.active shouldBe false
+    statusOf(store.activateRevision("etl", 1)) shouldBe ServiceStatus.PERMISSION_DENIED_U14
+  }
+
+  test("list only the projects the authorizer lets the caller read") {
+    val dir = newDir
+    val all = ProjectStore(dir)
+    deploy(all, manifest("open"), Map("a.wv" -> "1"))
+    deploy(all, manifest("secret"), Map("a.wv" -> "1"))
+    val readOnlyOpen = ProjectStore(
+      dir,
+      (access: ProjectAccess) =>
+        if access.project == "secret" then
+          throw ServiceStatus.PERMISSION_DENIED_U14.newException("denied")
+    )
+    readOnlyOpen.listProjects.map(_.name) shouldBe List("open")
   }
 
   test("keep revisions outside the disposable target folder by default") {

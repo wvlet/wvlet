@@ -17,6 +17,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.project.ProjectApi.*
 import wvlet.lang.compiler.ProjectManifest
 import wvlet.lang.compiler.WvletProject
+import wvlet.uni.http.ServiceException
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -119,7 +120,7 @@ class ProjectStore(
     val project  = manifest
       .name
       .getOrElse(invalid(s"${WvletProject.ManifestFileName} must set a name to deploy"))
-    authorizeDeploy(project, manifest.runAs, request.deployer)
+    authorizeDeploy(project, manifest.runAs, request.deployer, activate = false)
     if openDeploys.size >= limits.maxOpenDeploys then
       throw ServiceStatus
         .RESOURCE_EXHAUSTED_R0
@@ -172,83 +173,90 @@ class ProjectStore(
   }
 
   def finishDeploy(request: DeployFinishRequest): ProjectRevisionInfo = synchronized {
-    val deploy = openDeploy(request.deployId)
-    try
-      deploy
-        .files
-        .values
-        .foreach { f =>
-          val path  = stagedFile(deploy, f.path)
-          val bytes =
-            if FileSystem.exists(path) then
-              FileSystem.readBytes(path)
-            else
-              Array.emptyByteArray
-          if bytes.length != f.size then
-            invalid(s"${f.path} has ${bytes.length} of its ${f.size} bytes")
-          if Encoding.sha256(bytes) != f.sha256.toLowerCase then
-            invalid(s"The SHA-256 of ${f.path} does not match")
-        }
-      // Asked again: grants may have changed since the deploy started
-      authorizeDeploy(deploy.project, deploy.runAs, deploy.request.deployer)
-      val revision = latestRevision(deploy.project).getOrElse(0) + 1
-      val stored   = StoredRevision(
-        project = deploy.project,
-        revision = revision,
-        createdAtMillis = nowMillis(),
-        manifest = deploy.request.manifest,
-        files = deploy.request.files.sortBy(_.path),
-        gitCommit = deploy.request.gitCommit,
-        deployer = deploy.request.deployer,
-        message = deploy.request.message,
-        runAs = deploy.runAs
-      )
-      FileSystem.writeString(
-        deploy.stagingDir.resolve(WvletProject.ManifestFileName),
-        deploy.request.manifest,
-        WriteMode.Create
-      )
-      FileSystem.writeString(
-        deploy.stagingDir.resolve(RevisionFileName),
-        revisionWeaver.toJson(stored),
-        WriteMode.Create
-      )
-      val target = revisionsDir(deploy.project).resolve(revision.toString)
-      FileSystem.createDirectory(revisionsDir(deploy.project))
-      FileSystem.move(deploy.stagingDir, target)
-      openDeploys -= deploy.id
-      info(
-        s"Stored ${deploy.project} revision ${revision} (${stored.files.size} files" +
-          s"${stored.gitCommit.map(c => s", commit ${c}").getOrElse("")})"
-      )
-      if request.activate then
-        setActive(deploy.project, revision)
-      toInfo(stored, activeRevision(deploy.project))
-    catch
-      case e: Throwable =>
-        // A failed deploy is not retried: its client starts over
+    val deploy             = openDeploy(request.deployId)
+    val (revision, stored) =
+      try
+        deploy
+          .files
+          .values
+          .foreach { f =>
+            val path = stagedFile(deploy, f.path)
+            if !FileSystem.exists(path) then
+              // An empty file gets no chunk
+              FileSystem.writeBytes(path, Array.emptyByteArray, WriteMode.Create)
+            val bytes = FileSystem.readBytes(path)
+            if bytes.length != f.size then
+              invalid(s"${f.path} has ${bytes.length} of its ${f.size} bytes")
+            if Encoding.sha256(bytes) != f.sha256.toLowerCase then
+              invalid(s"The SHA-256 of ${f.path} does not match")
+          }
+        // Asked again: grants may have changed since the deploy started
+        authorizeDeploy(deploy.project, deploy.runAs, deploy.request.deployer, request.activate)
+        val revision = latestRevision(deploy.project).getOrElse(0) + 1
+        val stored   = StoredRevision(
+          project = deploy.project,
+          revision = revision,
+          createdAtMillis = nowMillis(),
+          manifest = deploy.request.manifest,
+          files = deploy.request.files.sortBy(_.path),
+          gitCommit = deploy.request.gitCommit,
+          deployer = deploy.request.deployer,
+          message = deploy.request.message,
+          runAs = deploy.runAs
+        )
+        FileSystem.writeString(
+          deploy.stagingDir.resolve(WvletProject.ManifestFileName),
+          deploy.request.manifest,
+          WriteMode.Create
+        )
+        FileSystem.writeString(
+          deploy.stagingDir.resolve(RevisionFileName),
+          revisionWeaver.toJson(stored),
+          WriteMode.Create
+        )
+        FileSystem.createDirectory(revisionsDir(deploy.project))
+        FileSystem.move(deploy.stagingDir, revisionsDir(deploy.project).resolve(revision.toString))
+        (revision, stored)
+      catch
+        case e: Throwable =>
+          FileSystem.deleteRecursively(deploy.stagingDir)
+          throw e
+      finally
         openDeploys -= deploy.id
-        FileSystem.deleteRecursively(deploy.stagingDir)
-        throw e
-    end try
+    info(
+      s"Stored ${deploy.project} revision ${revision} (${stored.files.size} files" +
+        s"${stored.gitCommit.map(c => s", commit ${c}").getOrElse("")})"
+    )
+    if request.activate then
+      setActive(deploy.project, revision)
+    toInfo(stored, activeRevision(deploy.project))
   }
 
   def listProjects: List[ProjectInfo] = synchronized {
     projectNames.flatMap { project =>
-      latestRevision(project).map { latest =>
-        authorizer.authorize(ProjectAccess(project, ProjectAction.Read))
-        val active = activeRevision(project)
-        val shown  = readRevision(project, active.map(_.revision).getOrElse(latest))
-        ProjectInfo(
-          name = project,
-          activeRevision = active.map(_.revision),
-          latestRevision = latest,
-          runAs = shown.runAs,
-          updatedAtMillis = active.map(_.activatedAtMillis).getOrElse(shown.createdAtMillis)
-        )
-      }
+      latestRevision(project)
+        .filter(_ => canRead(project))
+        .map { latest =>
+          val active = activeRevision(project)
+          val shown  = readRevision(project, active.map(_.revision).getOrElse(latest))
+          ProjectInfo(
+            name = project,
+            activeRevision = active.map(_.revision),
+            latestRevision = latest,
+            runAs = shown.runAs,
+            updatedAtMillis = active.map(_.activatedAtMillis).getOrElse(shown.createdAtMillis)
+          )
+        }
     }
   }
+
+  private def canRead(project: String): Boolean =
+    try
+      authorizer.authorize(ProjectAccess(project, ProjectAction.Read))
+      true
+    catch
+      case e: ServiceException if e.status == ServiceStatus.PERMISSION_DENIED_U14 =>
+        false
 
   def listRevisions(project: String): List[ProjectRevisionInfo] = synchronized {
     validateName(project)
@@ -262,12 +270,12 @@ class ProjectStore(
 
   def activateRevision(project: String, revision: Int): ProjectRevisionInfo = synchronized {
     validateName(project)
+    authorizer.authorize(ProjectAccess(project, ProjectAction.Activate))
     if !revisionNumbers(project).contains(revision) then
       throw ServiceStatus
         .NOT_FOUND_U5
         .newException(s"Project '${project}' has no revision ${revision}")
     val stored = readRevision(project, revision)
-    authorizer.authorize(ProjectAccess(project, ProjectAction.Activate))
     if stored.runAs != activeRunAs(project) then
       authorizer.authorize(ProjectAccess(project, ProjectAction.ChangeRunAs, runAs = stored.runAs))
     setActive(project, revision)
@@ -297,7 +305,8 @@ class ProjectStore(
   private def authorizeDeploy(
       project: String,
       runAs: Option[String],
-      deployer: Option[String]
+      deployer: Option[String],
+      activate: Boolean
   ): Unit =
     val exists = latestRevision(project).isDefined
     val action =
@@ -306,8 +315,7 @@ class ProjectStore(
       else
         ProjectAction.Create
     authorizer.authorize(ProjectAccess(project, action, deployer))
-    // A first deploy that sets runAs picks an identity as much as a change does
-    if runAs != activeRunAs(project) then
+    if activate && runAs != activeRunAs(project) then
       authorizer.authorize(ProjectAccess(project, ProjectAction.ChangeRunAs, deployer, runAs))
 
   private def activeRunAs(project: String): Option[String] = activeRevision(project).flatMap(a =>

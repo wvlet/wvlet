@@ -20,7 +20,7 @@ import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 
-import wvlet.lang.compiler.codegen.KeyFilterSQL
+import wvlet.lang.engine.vector.ValueOps
 
 /**
   * The `wvlet project` group, shared by the JVM, npm, and Native CLIs: lists the projects deployed
@@ -122,9 +122,6 @@ object WvletProjectCommand:
 
   /** `yyyy-MM-dd HH:mm:ss UTC` without java.time, which the npm and Native CLIs lack */
   def utcTime(millis: Long): String =
-    val secs = Math.floorDiv(millis, 1000L)
-    val day  = Math.floorDiv(secs, 86400L)
-    val sod  = secs - day * 86400L
-    f"${KeyFilterSQL.isoDate(day)} ${sod / 3600}%02d:${sod / 60 % 60}%02d:${sod % 60}%02d UTC"
+    s"${ValueOps.formatTimestamp(Math.floorDiv(millis, 1000L) * 1_000_000L)} UTC"
 
 end WvletProjectCommand
