@@ -40,24 +40,6 @@ object KnownDifferences:
 
   import Language.*
 
-  /** The engine doesn't find a group key inside a CASE of HAVING */
-  def printsHavingAsFilter(having: E): Boolean =
-    var conditional = false
-    having.foreach {
-      case E.If(_, _, _) =>
-        conditional = true
-      case _ =>
-    }
-    conditional
-
-  /** True if PlainSql prints the query's HAVING as a filter above a derived table */
-  def printsAsSelectStar(q: Query): Boolean =
-    q.body match
-      case Body.Aggregate(_, _, Some(h)) =>
-        printsHavingAsFilter(h)
-      case _ =>
-        false
-
   /** SqlParser rejects GROUP BY `not x` */
   def parenthesizesGroupKey(e: E): Boolean =
     e match
@@ -119,14 +101,6 @@ object KnownDifferences:
   end failingItems
 
   val all: List[Entry] = List(
-    Entry(
-      "HAVING with a group key inside CASE",
-      "2026-11-29-wvlet-correctness-having-group-key-in-case",
-      Sql,
-      """select t.a as g, count(*) as n from (values (1), (2)) as t(a) group by t.a having case when count(*) > 5 then 0 else t.a end > 1""",
-      duckdb = "integer, integer: (2, 1)",
-      engine = "error: Column not found: t.a"
-    ),
     Entry(
       "NOT of NOT",
       "2026-11-29-wvlet-correctness-sql-parser-rejects-not-not",

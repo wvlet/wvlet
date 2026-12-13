@@ -949,7 +949,7 @@ class Binder(
         bind(f.value)
       case s: InterpolatedString =>
         // A string interpolation s"...": concatenation with NULL as an empty string
-        val parts = s.parts.map(bindExpr)
+        val parts = s.parts.map(bind)
         RowFns("string_interpolation", parts, PType.Str, nullSafe = true)(
           "concat_strings",
           parts.map(_.ptype)
@@ -961,10 +961,10 @@ class Binder(
       case f: FunctionApply =>
         bindFunction(f)
       case a: ArrayConstructor =>
-        val vs = a.values.map(bindExpr)
+        val vs = a.values.map(bind)
         RowFns("array", vs, PType.AnyT, nullSafe = true)("to_list")
       case l: ListExpr =>
-        val vs = l.exprs.map(bindExpr)
+        val vs = l.exprs.map(bind)
         RowFns("list", vs, PType.AnyT, nullSafe = true)("to_list")
       case a: ArrayAccess =>
         val arr = bind(a.arrayExpr)
@@ -1353,7 +1353,7 @@ class Binder(
         bindInItems(bind(a), items, negate)
 
   private def bindInItems(target: VExpr, items: List[Expression], negate: Boolean): VExpr =
-    val bound = items.map(bindExpr)
+    val bound = items.map(bind)
     val t     = PType.comparedOf(target.ptype +: bound.map(_.ptype))
     val tgt   = comparedIn(target, t)
     if bound.forall(_.isInstanceOf[Const]) then
@@ -1628,7 +1628,7 @@ class Binder(
               bind(w.condition)
         cond -> bind(w.result)
       }
-    val elseExpr = c.elseClause.map(bindExpr)
+    val elseExpr = c.elseClause.map(bind)
     val t        = (whens.map(_._2.ptype) ++ elseExpr.map(_.ptype)).reduce(PType.common)
     CaseWhen(whens, elseExpr, resultType(t))
 
