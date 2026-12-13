@@ -129,7 +129,7 @@ object DataTypeParser extends LogSupport:
         ArrayType(elem(params(0)))
       case "map" if params.size == 2 =>
         MapType(elem(params(0)), elem(params(1)))
-      case "decimal" =>
+      case "decimal" | "numeric" =>
         if params.size == 0 then
           // Use the default precision and scale of DuckDb
           DecimalType(IntConstant(18), IntConstant(3))

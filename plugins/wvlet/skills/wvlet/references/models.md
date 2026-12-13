@@ -61,6 +61,10 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
 - Outside `wvlet build` (in `wvlet run`, the REPL, tests) models are inlined, so a query never
   reads an unbuilt or stale table.
 - A dependency cycle among materialized models is an error.
+- `wvlet import dbt <dbt project> -o <folder>` converts a dbt project: one `model` per dbt model
+  with its materialization, `ref()` and `source()` as names, `is_incremental()` blocks removed,
+  and `schema.yml` tests as `test _.size should be 0` queries. Fix the `TODO(dbt)` items listed
+  in `dbt-import-report.md`.
 
 `model <name> in <connector>` runs the body on that connector of the profile as one query,
 compiled for its dialect; `wvlet build` materializes it there. Inputs from elsewhere (L-Store

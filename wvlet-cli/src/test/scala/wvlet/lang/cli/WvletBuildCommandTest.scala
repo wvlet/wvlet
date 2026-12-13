@@ -40,6 +40,22 @@ class WvletBuildCommandTest extends UniTest:
     WvletMain.main(s"build -t duckdb -s +cli_names -w ${projectDir}")
   }
 
+  test("read a CTE, not the stage, when a CTE has a materialized model's name") {
+    val dir = Files.createTempDirectory("wvlet-build-cte")
+    Files.writeString(
+      dir.resolve("models.wv"),
+      """model cte_orders with { materialized: 'table' } = {
+        |  with cte_orders as {
+        |    from [[1], [2]] as t(id)
+        |  }
+        |  from cte_orders
+        |  where id > 1
+        |}
+        |""".stripMargin
+    )
+    WvletMain.main(s"build -t duckdb -w ${dir}")
+  }
+
   test("build table models on the wvlet engine by default into target/lstore") {
     import wvlet.lang.compiler.WorkEnv
     import wvlet.lang.runner.FlowRunRegistry

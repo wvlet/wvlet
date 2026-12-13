@@ -243,6 +243,66 @@ The built tables are read by later builds. To query them with `wvlet run` or the
 To recover from a failure, fix the model and run `wvlet build` again, or rerun only the failed part
 with a selector such as `wvlet build -s failed_model+`.
 
+## Migrating from dbt
+
+`wvlet import dbt` turns a dbt project into a folder of Wvlet models that `wvlet build` builds in the same order dbt does. dbt doesn't need to be installed:
+
+```bash
+wvlet import dbt ~/jaffle_shop -o jaffle_wv
+```
+
+```
+Converted dbt project jaffle_shop to jaffle_wv: 7 models, 3 seeds, 15 data tests
+1 TODO(s) need a manual fix:
+  models/order_columns.wv (models/marts/order_columns.sql): line 2: `adapter` is not supported
+See jaffle_wv/dbt-import-report.md
+```
+
+The folder holds:
+
+- `models/<name>.wv`: one model per dbt model, with its materialization from `config()`, `schema.yml`, or the `+materialized` folders of `dbt_project.yml` (dbt's default is `view`). The SQL is converted to flow style as [`wvlet to_wvlet`](coming-from-sql.md#convert-a-query-to-flow-style) does.
+- `seeds/<name>.wv`: each seed CSV as a `table` model with its rows inlined as values and the column types inferred (integer, double, boolean, date, timestamp, or string; `column_types` overrides them). Seeds over 1,000 rows read a copy of the CSV file instead.
+- `tests/<model>.wv`: the `unique`, `not_null`, `accepted_values`, and `relationships` tests of `schema.yml`, and the singular tests of `tests/*.sql`, as queries that return the failing rows followed by `test _.size should be 0`.
+- `dbt-import-report.md`: what needs a manual fix, and what changed meaning.
+
+For example, this dbt model:
+
+```sql
+{{ config(materialized='incremental', unique_key='order_id') }}
+
+select order_id, customer_id, order_date, amount
+from {{ ref('orders') }}
+where status in ('completed', 'shipped')
+{% if is_incremental() %}
+  and order_date > (select max(order_date) from {{ this }})
+{% endif %}
+```
+
+becomes:
+
+```wvlet
+model completed_order_totals with { materialized: 'incremental' } = {
+  from orders
+  where status in ('completed', 'shipped')
+  select order_id, customer_id, order_date, amount
+}
+```
+
+The import renders the Jinja that dbt models commonly use: `ref()`, `source()` (as the table's `schema.identifier`), `var()` with the `vars` of `dbt_project.yml`, `config()`, `{% if %}`, `{% for %}`, `{% set %}`, and the macros of the project's `macros/` folder. It removes `{% if is_incremental() %}` blocks, because a Wvlet incremental model applies only the changed rows without a filter (see [Incremental models](#incremental-models)).
+
+:::warning
+Anything else, such as `adapter`, `run_query()`, `env_var()`, or macros of packages like `dbt_utils`, is not guessed. The model stays in its file as a commented-out `TODO(dbt)` with the original code, and the report lists it. Models that read a TODO model fail to compile until you rewrite it in Wvlet.
+:::
+
+After fixing the TODOs, build and test the project:
+
+```bash
+wvlet build -w jaffle_wv -t duckdb       # -t duckdb while the project has view models
+wvlet run -w jaffle_wv -f tests/orders.wv
+```
+
+Like any `wvlet run`, the data tests run the models from their sources rather than reading the built tables. The import refuses to write into a folder that isn't empty; `--force` overwrites the files it writes.
+
 ## Feature Parity with dbt
 
 | dbt | Wvlet |

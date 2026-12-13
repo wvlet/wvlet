@@ -82,6 +82,11 @@ class DataTypeParserTest extends UniTest:
     parse("decimal(10,0)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))
   }
 
+  test("parse numeric as SQL's alias of decimal") {
+    parse("numeric(16,2)") shouldBe DataType.DecimalType(IntConstant(16), IntConstant(2))
+    parse("NUMERIC(10)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))
+  }
+
   test("parse decimal") {
     parse("decimal") shouldBe DataType.DecimalType(IntConstant(18), IntConstant(3))
     parse("decimal(10)") shouldBe DataType.DecimalType(IntConstant(10), IntConstant(0))

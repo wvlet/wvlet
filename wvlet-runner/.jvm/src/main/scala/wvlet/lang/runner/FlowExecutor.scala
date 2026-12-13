@@ -1715,30 +1715,49 @@ object FlowExecutor:
             ref
       AliasedRelation(src, UnquotedIdentifier(stageName, span), None, span)
 
-    body
-      .transformUp {
-        case t: TableRef if stageNames.contains(t.name.fullName) =>
-          stageTableRef(t.name.fullName, t.span)
-        // A user-provided alias (`from clean as c`) supersedes the stage-name alias the
-        // rewrite adds around the run-scoped table: collapse to keep the user's alias only
-        case a @ AliasedRelation(inner: AliasedRelation, _, _, _)
-            if inner.columnNames.isEmpty && stageNames.contains(inner.alias.fullName) =>
-          a.copy(child = inner.child)
-        case m: FlowMerge =>
-          m.sources
-            .map { src =>
-              // Only stage references map to run-scoped tables; other sources are regular
-              // tables and are read as-is, consistent with `from` inside a stage body
-              if stageNames.contains(src.fullName) then
-                stageTableRef(src.fullName, src.span)
-              else
-                TableRef(UnquotedIdentifier(src.fullName, src.span), src.span)
+    def rule(visible: Set[String]): PartialFunction[LogicalPlan, LogicalPlan] =
+      case t: TableRef if visible.contains(t.name.fullName) =>
+        stageTableRef(t.name.fullName, t.span)
+      // A user-provided alias (`from clean as c`) supersedes the stage-name alias the
+      // rewrite adds around the run-scoped table: collapse to keep the user's alias only
+      case a @ AliasedRelation(inner: AliasedRelation, _, _, _)
+          if inner.columnNames.isEmpty && inner.child.isInstanceOf[TableRef | Filter] &&
+            stageNames.contains(inner.alias.fullName) =>
+        a.copy(child = inner.child)
+      case m: FlowMerge =>
+        m.sources
+          .map { src =>
+            // Only stage references map to run-scoped tables; other sources are regular
+            // tables and are read as-is, consistent with `from` inside a stage body
+            if stageNames.contains(src.fullName) then
+              stageTableRef(src.fullName, src.span)
+            else
+              TableRef(UnquotedIdentifier(src.fullName, src.span), src.span)
+          }
+          .reduceLeft[Relation] { (l, r) =>
+            Union(l, r, isDistinct = false, m.span)
+          }
+
+    // Bottom-up, like transformUp, but a CTE (`with orders as { ... }`) hides a stage of the same
+    // name from the queries after its definition
+    def loop(plan: LogicalPlan, visible: Set[String]): LogicalPlan =
+      plan match
+        case w: WithQuery =>
+          var inScope = visible
+          val defs    = w
+            .queryDefs
+            .map { d =>
+              if w.isRecursive then
+                inScope -= d.alias.fullName
+              val rewritten = loop(d, inScope).asInstanceOf[AliasedRelation]
+              inScope -= d.alias.fullName
+              rewritten
             }
-            .reduceLeft[Relation] { (l, r) =>
-              Union(l, r, isDistinct = false, m.span)
-            }
-      }
-      .asInstanceOf[Relation]
+          w.copy(queryDefs = defs, queryBody = loop(w.queryBody, inScope).asInstanceOf[Relation])
+        case other =>
+          rule(visible).applyOrElse(other.mapChildren(loop(_, visible)), identity[LogicalPlan])
+
+    loop(body, stageNames).asInstanceOf[Relation]
 
   end rewriteStageRefs
 

@@ -1,0 +1,22 @@
+# dbt import
+
+`wvlet import dbt <project> -o <folder>` converts a dbt project into a folder of Wvlet models. The converter is [`wvlet.lang.dbt`](../wvlet-lang/src/main/scala/wvlet/lang/dbt/) in `wvlet-lang`, so the JVM, npm, and Native CLIs share it; the command is [`WvletImportCommand`](../wvlet-cli-core/src/main/scala/wvlet/lang/cli/WvletImportCommand.scala). The plan is [`plans/2026-12-12-dbt-import.md`](../plans/2026-12-12-dbt-import.md).
+
+## Contract
+
+- Never drop anything silently. A model, seed, or test that can't be converted is written as a `TODO(dbt)` comment with the original code, its model definition commented out, and listed under TODO in `dbt-import-report.md`. A conversion that changes meaning (a removed `is_incremental()` block, a dropped config, a `severity: warn` test that now fails the run) is listed under Notes.
+- Never guess. The Jinja subset in [`DbtJinja`](../wvlet-lang/src/main/scala/wvlet/lang/dbt/DbtJinja.scala) throws `DbtUnsupportedException` for any name, statement, filter, or method it doesn't know. Add a construct only with a rendering that matches dbt's output.
+- Every written model and test file parses as Wvlet: the converter re-parses its output and turns a failure into a TODO, so a `WvletGenerator` gap shows in the report, not as a broken project.
+- `is_incremental()` is `false` and `this` is unavailable outside such a block, since a Wvlet incremental model equals its full rebuild. The rendered model is therefore dbt's full-refresh SQL.
+- Config precedence follows dbt: `config()` in the model, then the model's `config:` in a property file, then the deepest `+key` folder of `dbt_project.yml`, then `view`.
+- A generic test becomes a query returning the failing rows plus `test _.size should be 0`, as dbt's test SQL does. Tests of a model that wasn't converted are commented out, because a reference to an undefined model fails the whole folder's compile.
+
+## Output layout
+
+- `dbt_project.wv` at the root, models in `models/`, seeds in `seeds/`, tests in `tests/`, all flat. The compiler scans a subfolder only when its parent has a source file (`SourceIO.listSourceFiles`), so dbt's nested model folders are not mirrored.
+- Never write `.sql` files into the output: the compiler reads them as queries.
+
+## Gates
+
+- `./sbt "langJVM/testOnly *DbtYamlTest *DbtJinjaTest *DbtImporterTest"`, also on `langJS`.
+- `./sbt "cli/testOnly *WvletImportDbtTest"` converts [`spec/dbt/jaffle_shop`](../spec/dbt/jaffle_shop) and compares each model's rows with `spec/dbt/jaffle_shop/expected/*.csv`, the tables dbt-duckdb built from the same project. When the sample project changes, run [`spec/dbt/regen-expected.sh`](../spec/dbt/regen-expected.sh) (needs `uv`) and commit the CSV files.
