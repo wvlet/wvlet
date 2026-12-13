@@ -35,7 +35,7 @@ Lane: Standard, already approved. The user set the OLTP direction on 2026-12-12 
   - The client replica starts from the latest checkpoint and follows the tail. When its tail memtable grows past a limit, it switches to a newer checkpoint, but only when no open transaction reads below that checkpoint's horizon.
   - Read-your-writes: a commit returns its version, the session keeps the largest version it committed or read as its token, and a read first waits until the replica applied the token. A wait past the timeout throws.
   - The replica reports lag in versions and milliseconds, blocks fetched, and cache hits.
-- **The in-process replica**: `store.newReplica()` keeps its API and becomes the same replica over an in-memory source, so the M1 benchmark and tests keep working.
+- **The in-process replica**: `store.newReplica()` stays as the M1 replica (an in-memory snapshot copy fed by the sequencer), since an in-memory store has no object store to publish checkpoints to; the M1 benchmark and conformance tests keep using it.
 - **Benchmarks** (PR 3): replica lag, read latency with a cold and a warm block cache, and the read-your-writes wait, run on the DGX Sparks under `flock ~/wvlet-bench.lock` and recorded without targets.
 - **Tests**: the conformance test replays the `replicas` traces. Integration tests run a store, a `MemoryObjectStore`, and HTTP on localhost, and assert that a replica serves a point read after fetching fewer blocks than the database holds.
 

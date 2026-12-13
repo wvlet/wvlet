@@ -34,13 +34,18 @@ import scala.collection.mutable
   * to the [[CommitLog]] as one group with one sync, applies them to the LSM, and then acknowledges
   * them. A background thread flushes memtables into sorted runs, truncates the log behind them, and
   * compacts the runs.
+  *
+  * With `checkpoints`, the background thread also publishes the runs and a [[Checkpoint]] after
+  * each flush or compaction, so client replicas can start without the whole database. Commits never
+  * wait for it.
   */
 class OltpStore(
     val config: OltpConfig,
     log: CommitLog,
     lsm: LsmStore,
     check: Option[CommitCheck] = None,
-    pins: LogPins = LogPins.inMemory()
+    pins: LogPins = LogPins.inMemory(),
+    checkpoints: Option[CheckpointStore] = None
 ) extends TransactionSource
     with AutoCloseable
     with LogSupport:
@@ -68,6 +73,11 @@ class OltpStore(
   @volatile
   private var failure: Option[Throwable] = None
 
+  // Recent committed records for client replicas, oldest first
+  private val tail      = mutable.ArrayDeque.empty[TxnRecord]
+  private val progress  = Object()
+  private val publisher = checkpoints.map(CheckpointPublisher(_))
+
   private val commitCount = AtomicLong(0)
   private val groupCount  = AtomicLong(0)
   private val abortCount  = AtomicLong(0)
@@ -83,6 +93,9 @@ class OltpStore(
     t.setDaemon(true)
     t
   }
+
+  if publisher.nonEmpty then
+    background.execute(() => publishCheckpoint())
 
   private def recover(): Unit =
     val from    = lsm.flushedVersion + 1
@@ -225,6 +238,50 @@ class OltpStore(
     listener
   )
 
+  /** Waits until version `v` is committed; false on a timeout */
+  private[oltp] def waitFor(v: Long, timeoutMillis: Long): Boolean =
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+    progress.synchronized {
+      var remaining = deadline - System.nanoTime()
+      while applied < v && running.get() && remaining > 0 do
+        progress.wait(TimeUnit.NANOSECONDS.toMillis(remaining).max(1))
+        remaining = deadline - System.nanoTime()
+    }
+    applied >= v
+
+  /**
+    * Up to `max` committed records from version `from` on, from the recent records in memory or
+    * else the log; None when neither holds `from` any more
+    */
+  private[oltp] def tailFrom(from: Long, max: Int): Option[IndexedSeq[TxnRecord]] =
+    val upTo = applied
+    if from > upTo then
+      Some(IndexedSeq.empty)
+    else
+      val recent = tail.synchronized {
+        // Versions are dense, so the record of `from` is at a known offset
+        if tail.nonEmpty && tail.head.version <= from then
+          val start = (from - tail.head.version).toInt
+          val end   = (start.toLong + max).min(upTo - tail.head.version + 1).min(tail.size).toInt
+          Some(tail.slice(start, end).toIndexedSeq)
+        else
+          None
+      }
+      recent.orElse {
+        val rs =
+          try
+            log.readFrom(from).takeWhile(_.version <= upTo).take(max).toIndexedSeq
+          catch
+            case e: Throwable =>
+              // A truncation may remove a segment while it is read
+              debug(s"Could not read the log from ${from}: ${e.getMessage}")
+              IndexedSeq.empty
+        if rs.headOption.exists(_.version == from) then
+          Some(rs)
+        else
+          None
+      }
+
   /** Counters for benchmarks */
   def stats: Stats = Stats(commitCount.get(), groupCount.get(), abortCount.get(), lsm.current)
 
@@ -292,8 +349,17 @@ class OltpStore(
           val records = accepted.map(_._2).toIndexedSeq
           log.append(records)
           lsm.apply(records)
+          if checkpoints.nonEmpty then
+            tail.synchronized {
+              tail ++= records
+              if tail.size > config.tailRecords then
+                tail.dropInPlace(tail.size - config.tailRecords)
+            }
           publishLock.synchronized {
-            applied = version
+            progress.synchronized {
+              applied = version
+              progress.notifyAll()
+            }
             listeners.forEach(_(records))
           }
           groupCount.incrementAndGet()
@@ -324,13 +390,26 @@ class OltpStore(
         val minVersion = snapshots.oldest(applied)
         horizon = minVersion
         lsm.compact(minVersion)
+      publishCheckpoint()
     catch
       case e: Throwable =>
         // Frozen memtables stay readable and are retried after the next freeze
         error("Flush or compaction failed", e)
 
+  /** Publishes the current runs as a checkpoint; reads at or above its horizon stay right */
+  private def publishCheckpoint(): Unit = publisher.foreach { p =>
+    try
+      val s = lsm.current
+      p.publish(s, horizon.min(s.flushedVersion))
+    catch
+      case e: Throwable =>
+        // The next flush publishes again
+        warn(s"Could not publish a checkpoint: ${e.getMessage}")
+  }
+
   override def close(): Unit =
     if running.compareAndSet(true, false) then
+      progress.synchronized(progress.notifyAll())
       queue.put(wakeUp)
       sequencer.join()
       queue.forEach(
@@ -351,8 +430,17 @@ object OltpStore:
     def runs: Int = lsm.runs.size
 
   /** A store whose log and runs stay in memory */
-  def inMemory(config: OltpConfig = OltpConfig(), check: Option[CommitCheck] = None): OltpStore =
-    OltpStore(config, MemoryCommitLog(), LsmStore.inMemory(), check)
+  def inMemory(
+      config: OltpConfig = OltpConfig(),
+      check: Option[CommitCheck] = None,
+      checkpoints: Option[CheckpointStore] = None
+  ): OltpStore = OltpStore(
+    config,
+    MemoryCommitLog(),
+    LsmStore.inMemory(),
+    check,
+    checkpoints = checkpoints
+  )
 
   /**
     * The store in folder `dir`: segment log files under `log/`, sorted runs under `runs/`, and the
@@ -361,13 +449,15 @@ object OltpStore:
   def open(
       dir: IOPath,
       config: OltpConfig = OltpConfig(),
-      check: Option[CommitCheck] = None
+      check: Option[CommitCheck] = None,
+      checkpoints: Option[CheckpointStore] = None
   ): OltpStore = OltpStore(
     config,
     SegmentCommitLog(dir.resolve("log")),
     LsmStore.open(dir.resolve("runs")),
     check,
-    LogPins.open(dir.resolve("pins"))
+    LogPins.open(dir.resolve("pins")),
+    checkpoints
   )
 
 end OltpStore

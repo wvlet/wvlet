@@ -51,17 +51,21 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
   /** The object of the run named `name` */
   def runUri(name: String): ObjectUri = root.resolve(s"runs/${name}")
 
-  /** Uploads a run's entries in the block layout and returns its reference */
+  /**
+    * Uploads a run's entries in the block layout and returns its reference. With `name`, a run
+    * already published under it is kept: the encoding is deterministic, so it holds the same bytes.
+    */
   def publishRun(
       entries: Iterator[Versioned],
       maxVersion: Long,
-      blockBytes: Int = BlockRun.defaultBlockBytes
+      blockBytes: Int = BlockRun.defaultBlockBytes,
+      name: Option[String] = None
   ): RunRef =
-    val run  = BlockRun.encode(entries, maxVersion, blockBytes)
-    val name = s"${ULID.newULIDString}.run"
-    if store.putIfAbsent(runUri(name), run.bytes).isEmpty then
-      throw StatusCode.UNEXPECTED_STATE.newException(s"Published run ${name} already exists")
-    RunRef(name, run.bytes.length, maxVersion, run.firstKey, run.lastKey)
+    val run = BlockRun.encode(entries, maxVersion, blockBytes)
+    val n   = name.getOrElse(s"${ULID.newULIDString}.run")
+    if store.putIfAbsent(runUri(n), run.bytes).isEmpty && name.isEmpty then
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Published run ${n} already exists")
+    RunRef(n, run.bytes.length, maxVersion, run.firstKey, run.lastKey)
 
   /**
     * Publishes `c`. Returns false when a checkpoint at its version exists already, which holds the
@@ -81,6 +85,41 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
   def read(v: Long): Checkpoint = decode(checkpointUri(v).toString, store.get(checkpointUri(v)))
 
 end CheckpointStore
+
+/**
+  * Publishes a store's runs and checkpoints to `checkpoints`, uploading each run once. Called by
+  * one thread, the store's flush thread.
+  */
+class CheckpointPublisher(val checkpoints: CheckpointStore):
+  private var published = java.util.IdentityHashMap[SortedRun, RunRef]()
+  private var last      = Option.empty[Checkpoint]
+
+  /** Publishes the runs of `s` as the checkpoint at its flushed version with `horizon` */
+  def publish(s: LsmState, horizon: Long): Checkpoint =
+    val next = java.util.IdentityHashMap[SortedRun, RunRef]()
+    val refs = s
+      .runs
+      .filter(_.size > 0)
+      .map { r =>
+        // A run file keeps its name, so a restarted store does not upload its runs again
+        val ref = Option(published.get(r)).getOrElse(
+          checkpoints.publishRun(
+            r.entries,
+            r.maxVersion,
+            name = r.file.map(f => s"${f.fileName.stripSuffix(".sst")}.run")
+          )
+        )
+        next.put(r, ref)
+        ref
+      }
+    published = next
+    val c = Checkpoint(s.flushedVersion, horizon, refs)
+    if !last.contains(c) then
+      checkpoints.publish(c)
+      last = Some(c)
+    c
+
+end CheckpointPublisher
 
 object CheckpointStore:
   private val magic = 0x57564f43 // "WVOC"
