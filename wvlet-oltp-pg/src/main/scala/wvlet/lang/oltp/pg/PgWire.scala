@@ -26,8 +26,36 @@ enum PgFrontend:
   case Password(password: String)
   case Terminate
 
-  /** A message this front end doesn't handle, such as the extended protocol's */
+  /** Extended protocol: prepare `query` as statement `name`; a type OID of 0 is unspecified */
+  case Parse(name: String, query: String, paramTypes: IndexedSeq[Int])
+
+  /**
+    * Extended protocol: bind parameter values (null for NULL) to a prepared statement as portal
+    * `portal`. Format codes are 0 (text) or 1 (binary), one for all or one per value or column.
+    */
+  case Bind(
+      portal: String,
+      statement: String,
+      paramFormats: IndexedSeq[Int],
+      values: IndexedSeq[Array[Byte]],
+      resultFormats: IndexedSeq[Int]
+  )
+
+  /** Extended protocol: describe statement ('S') or portal ('P') `name` */
+  case Describe(kind: Char, name: String)
+
+  /** Extended protocol: run a portal, returning at most `maxRows` rows (0 for all) */
+  case Execute(portal: String, maxRows: Int)
+
+  /** Extended protocol: close statement ('S') or portal ('P') `name` */
+  case Close(kind: Char, name: String)
+  case Sync
+  case Flush
+
+  /** A message this front end doesn't handle */
   case Other(tag: Char)
+
+end PgFrontend
 
 object PgFrontend:
   private[pg] val ProtocolV3 = 196608
@@ -67,6 +95,37 @@ object PgFrontend:
         Password(PgBuffer(body).cstring())
       case 'X' =>
         Terminate
+      case 'P' =>
+        val b = PgBuffer(body)
+        Parse(b.cstring(), b.cstring(), IndexedSeq.fill(b.int16())(b.int32()))
+      case 'B' =>
+        val b            = PgBuffer(body)
+        val portal       = b.cstring()
+        val statement    = b.cstring()
+        val paramFormats = IndexedSeq.fill(b.int16())(b.int16())
+        val values       =
+          IndexedSeq.fill(b.int16()) {
+            val n = b.int32()
+            if n < 0 then
+              null
+            else
+              b.bytes(n)
+          }
+        val resultFormats = IndexedSeq.fill(b.int16())(b.int16())
+        Bind(portal, statement, paramFormats, values, resultFormats)
+      case 'D' =>
+        val b = PgBuffer(body)
+        Describe(b.bytes(1)(0).toChar, b.cstring())
+      case 'E' =>
+        val b = PgBuffer(body)
+        Execute(b.cstring(), b.int32())
+      case 'C' =>
+        val b = PgBuffer(body)
+        Close(b.bytes(1)(0).toChar, b.cstring())
+      case 'S' =>
+        Sync
+      case 'H' =>
+        Flush
       case c =>
         Other(c)
 
@@ -238,21 +297,24 @@ private[pg] class PgWriter(out: PgSocket):
   /** `status`: 'I' idle, 'T' in a transaction block, 'E' in a failed transaction block */
   def readyForQuery(status: Char): Unit = message('Z')(byte(status))
 
-  def rowDescription(fields: Seq[PgField]): Unit =
+  /** `formats`: the format code of each column, 0 (text) or 1 (binary) */
+  def rowDescription(fields: Seq[PgField], formats: IndexedSeq[Int] = IndexedSeq.empty): Unit =
     message('T') {
       int16(fields.size)
-      fields.foreach { f =>
-        cstring(f.name)
-        int32(0) // table oid
-        int16(0) // column number
-        int32(f.tpe.oid)
-        int16(f.tpe.typlen)
-        int32(-1) // type modifier
-        int16(0)  // text format
-      }
+      fields
+        .zipWithIndex
+        .foreach { (f, i) =>
+          cstring(f.name)
+          int32(0) // table oid
+          int16(0) // column number
+          int32(f.tpe.oid)
+          int16(f.tpe.typlen)
+          int32(-1) // type modifier
+          int16(formats.lift(i).getOrElse(0))
+        }
     }
 
-  /** A row of text-format values; null is SQL NULL */
+  /** A row of encoded values; null is SQL NULL */
   def dataRow(values: Array[Array[Byte]]): Unit =
     message('D') {
       int16(values.length)
@@ -266,7 +328,19 @@ private[pg] class PgWriter(out: PgSocket):
     }
 
   def commandComplete(tag: String): Unit = message('C')(cstring(tag))
-  def emptyQuery(): Unit                 = message('I') {}
+  def parseComplete(): Unit              = message('1') {}
+  def bindComplete(): Unit               = message('2') {}
+  def closeComplete(): Unit              = message('3') {}
+  def noData(): Unit                     = message('n') {}
+  def portalSuspended(): Unit            = message('s') {}
+
+  def parameterDescription(oids: Seq[Int]): Unit =
+    message('t') {
+      int16(oids.size)
+      oids.foreach(int32)
+    }
+
+  def emptyQuery(): Unit = message('I') {}
 
   def error(e: PgError): Unit =
     message('E') {
