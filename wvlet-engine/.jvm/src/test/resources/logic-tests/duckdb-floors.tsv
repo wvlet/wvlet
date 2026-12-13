@@ -55,7 +55,7 @@ full	function/interval	10
 full	function/list	420
 full	function/numeric	164
 full	function/operator	59
-full	function/string	542
+full	function/string	546
 full	function/timestamp	81
 full	function/uuid	2
 full	function/variant	21
@@ -89,7 +89,7 @@ full	optimizer/plan	21
 full	order	49
 full	overflow	39
 full	parser	231
-full	peg_parser	10
+full	peg_parser	24
 full	peg_parser/fuzzer	10
 full	peg_parser/transformer	11
 full	pivot	2
