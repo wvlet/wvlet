@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogBranches
 import wvlet.uni.io.FileSystem
@@ -50,7 +51,8 @@ object LogGoldenDatabases:
     "iceberg-export-2",
     "format-1-retired-files-truncated",
     "format-1-retention-hint-truncated",
-    "oltp-mirror-1"
+    "oltp-mirror-1",
+    "schemas-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -94,7 +96,9 @@ object LogGoldenDatabases:
     * column changes (rename, add, widen, drop; reader feature `column_ids`) with appends after
     * them, and a rewrite of events' files sorted by id (reader feature `rewrite_files`) with an
     * append after it. Data files carry each column as Parquet `field_id` column id + 1 (reader
-    * feature `field_id_base`)
+    * feature `field_id_base`). Then schemas (reader feature `schemas`): a table moved into a schema
+    * and its name reused in `main`, a restore of a dropped schema table into `main`, a schema
+    * renamed and an empty one dropped, a clone into a schema, and a schema of branch dev's own
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -339,7 +343,42 @@ object LogGoldenDatabases:
     mirrorBatch(3, Seq(Seq(1L, 10L), Seq(2L, 20L)))
     mirrorBatch(5, Seq(Seq(1L, 11L), Seq(3L, 30L)))
 
+    // Schemas (reader feature `schemas`)
+    val c = w.catalog
+    committed(c, Seq(CatalogOp.CreateSchema("sales"), CatalogOp.CreateSchema("tmp")))
+    val sales = schemaId(c, "sales")
+    val tmp   = schemaId(c, "tmp")
+    w.refresh()
+    w.replace("orders", events, batch(events, Seq(Seq(10L, "order", 10.5, true))))
+    w.refresh()
+    val orders = c.latest.tableId("orders").get
+    committed(c, Seq(CatalogOp.RenameTable(orders, "orders", Some(sales))))
+    w.refresh()
+    // The name is free in main again
+    w.replace("orders", events, batch(events, Seq(Seq(11L, "main order", 11.5, false))))
+    w.refresh()
+    val beforeDrop = c.head
+    committed(c, Seq(CatalogOp.DropTable(orders)))
+    committed(c, Seq(CatalogOp.RestoreTable(orders, "orders_restored", beforeDrop)))
+    committed(c, Seq(CatalogOp.RenameSchema(sales, "crm"), CatalogOp.DropSchema(tmp)))
+    committed(
+      c,
+      Seq(CatalogOp.CloneTable("events_copy", c.latest.tableId("events").get, c.head, Some(sales)))
+    )
+    committed(c.onBranch("dev"), Seq(CatalogOp.CreateSchema("dev_only")))
+    w.refresh()
+
   end write
+
+  private def committed(c: LogCatalog, ops: Seq[CatalogOp]): Unit =
+    c.commit(ops) match
+      case CommitResult.Committed(_) =>
+        ()
+      case other =>
+        throw IllegalStateException(s"${ops} didn't commit: ${other}")
+
+  private def schemaId(c: LogCatalog, name: String): LogId =
+    c.latest.schemaRows.find(_._2 == name).map(_._1).get
 
   /**
     * Expires the database at `root` written by [[write]]: the database keeps its last 3 versions
@@ -409,23 +448,37 @@ object LogGoldenDatabases:
           out ++= s"  version ${seq} truncated\n"
         else
           out ++= s"  version ${seq} hash ${CatalogStateHash.of(view)}\n"
-          view
-            .tables
-            .map(_._2.name)
-            .toSeq
+          // A table outside `main` is described as <schema>.<table>
+          val inSchemas =
+            view
+              .tables
+              .flatMap((id, row) =>
+                row
+                  .schema
+                  .map(s => s"${view.schemaName(s).getOrElse(s.toString)}.${row.name}" -> id)
+              )
+              .toMap
+          (view.tables.filter(_._2.schema.isEmpty).map(_._2.name).toSeq ++ inSchemas.keys)
             .sorted
             .foreach { name =>
               val t =
                 if b == LogBranches.Main then
                   try
-                    w.tableAtVersion(name, seq, name)
+                    inSchemas.get(name) match
+                      case Some(id) =>
+                        CatalogExpiry.checkRetained(c, Some(id), seq, name)
+                        w.tableOf(view, id, name).orNull
+                      case None =>
+                        w.tableAtVersion(name, seq, name)
                   catch
                     case e: WvletLangException
                         if records > 0 && e.statusCode == StatusCode.VERSION_EXPIRED =>
                       out ++= s"    ${name} expired\n"
                       null
                 else if seq == c.head then
-                  w.tableOnBranch(name, b, name)
+                  inSchemas
+                    .get(name)
+                    .fold(w.tableOnBranch(name, b, name))(w.tableOf(view, _, name).orNull)
                 else
                   null
               if t != null then

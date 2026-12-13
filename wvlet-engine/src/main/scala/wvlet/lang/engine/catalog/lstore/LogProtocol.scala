@@ -37,6 +37,12 @@ object LogFeature:
   val RestoreTable: LogFeature = LogFeature("restore_table", reader = true)
 
   /**
+    * Schemas inside a database: operations `CreateSchema`, `DropSchema`, and `RenameSchema` (tags
+    * 15–17), and the schema field of `CreateTable`, `RenameTable`, `CloneTable`, and `RestoreTable`
+    */
+  val Schemas: LogFeature = LogFeature("schemas", reader = true)
+
+  /**
     * A table's files may hold the columns of an older schema version (a metadata-only schema
     * change), which readers map to the table's columns by column id (`design/lstore-format.md`)
     */
@@ -201,7 +207,8 @@ object LogProtocol:
       LogFeature.FieldIdBase,
       LogFeature.RewriteFiles,
       LogFeature.LogTruncation,
-      LogFeature.OltpMirror
+      LogFeature.OltpMirror,
+      LogFeature.Schemas
     ),
     requiredBy =
       tx =>

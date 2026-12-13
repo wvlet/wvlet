@@ -65,11 +65,20 @@ private def jarr (items : List String) : String := "[" ++ ", ".intercalate items
 
 def jid (i : Id) : String := jarr [toString i.1, toString i.2.1, toString i.2.2]
 
+/-- A schema: `null` for `main`. -/
+def jsch : Sch → String
+  | none => "null"
+  | some s => jid s
+
 def jop : Op → String
-  | .create n => jobj [("op", jstr "create"), ("name", jstr n)]
+  | .create s n => jobj [("op", jstr "create"), ("schema", jsch s), ("name", jstr n)]
   | .drop t => jobj [("op", jstr "drop"), ("table", jid t)]
-  | .rename t n => jobj [("op", jstr "rename"), ("table", jid t), ("name", jstr n)]
+  | .rename t s n =>
+    jobj [("op", jstr "rename"), ("table", jid t), ("schema", jsch s), ("name", jstr n)]
   | .append t => jobj [("op", jstr "append"), ("table", jid t)]
+  | .createSchema n => jobj [("op", jstr "createSchema"), ("name", jstr n)]
+  | .dropSchema s => jobj [("op", jstr "dropSchema"), ("schema", jid s)]
+  | .renameSchema s n => jobj [("op", jstr "renameSchema"), ("schema", jid s), ("name", jstr n)]
 
 /-- Whether the committer accepts each transaction, as `validateBatch` decides. -/
 def accepted (c : Cat) (seq n : Nat) : List Tx → List Bool
@@ -90,8 +99,9 @@ def commitAll (batches : List (List Tx)) : List (List Tx) × List (List Bool) :=
 
 def jread (c : Cat) (N : Nat) : String :=
   jobj [("seq", toString N),
-    ("tables", jarr (c.tables.map fun (i, n) => jarr [jid i, jstr n])),
-    ("files", jarr (c.files.map fun (i, t) => jarr [jid i, jid t]))]
+    ("tables", jarr (c.tables.map fun (i, s, n) => jarr [jid i, jsch s, jstr n])),
+    ("files", jarr (c.files.map fun (i, t) => jarr [jid i, jid t])),
+    ("schemas", jarr (c.schemas.map fun (i, n) => jarr [jid i, jstr n]))]
 
 def caseJson (name : String) (batches : List (List Tx)) : String :=
   let (records, flags) := commitAll batches
@@ -103,43 +113,82 @@ def caseJson (name : String) (batches : List (List Tx)) : String :=
     ("reads", jarr reads)]
 
 def A : Id := (1, 0, 0)
+def S : Id := (1, 0, 0)
 def B : Id := (1, 1, 0)
 
 def scenarios : List (String × List (List Tx)) :=
   [("recreate a dropped name",
-      [[[.create "a"]], [[.append A]], [[.drop A]], [[.create "a"]], [[.append (4, 0, 0)]]]),
+      [[[.create none "a"]], [[.append A]], [[.drop A]], [[.create none "a"]], [[.append (4, 0, 0)]]]),
     ("rename, then reuse the old name",
-      [[[.create "a"]], [[.rename A "b"]], [[.create "a"]], [[.drop A]]]),
+      [[[.create none "a"]], [[.rename A none "b"]], [[.create none "a"]], [[.drop A]]]),
     ("rename to a taken name is rejected",
-      [[[.create "a"], [.create "b"]], [[.rename A "b"]], [[.rename B "c"], [.rename A "b"]]]),
+      [[[.create none "a"], [.create none "b"]], [[.rename A none "b"]], [[.rename B none "c"], [.rename A none "b"]]]),
     ("one name created twice in a batch",
-      [[[.create "a"], [.create "a"], [.create "c"]]]),
+      [[[.create none "a"], [.create none "a"], [.create none "c"]]]),
     ("create and drop in one transaction",
-      [[[.create "a", .drop A]], [[.create "a"]]]),
+      [[[.create none "a", .drop A]], [[.create none "a"]]]),
     ("a transaction is rejected as a whole",
-      [[[.create "a"]], [[.append A, .drop A, .append A]], [[.append A, .create "b"]]]),
+      [[[.create none "a"]], [[.append A, .drop A, .append A]], [[.append A, .create none "b"]]]),
     ("a drop before an append in one batch",
-      [[[.create "a"]], [[.drop A], [.append A], [.create "a"]]]),
+      [[[.create none "a"]], [[.drop A], [.append A], [.create none "a"]]]),
     ("appends in one batch never conflict",
-      [[[.create "a"], [.create "b"]], [[.append A], [.append B], [.append A, .append B]]]),
+      [[[.create none "a"], [.create none "b"]], [[.append A], [.append B], [.append A, .append B]]]),
     ("swap two names in one transaction",
-      [[[.create "a"], [.create "b"]], [[.rename A "t", .rename B "a", .rename A "b"]]]),
+      [[[.create none "a"], [.create none "b"]], [[.rename A none "t", .rename B none "a", .rename A none "b"]]]),
     ("drop of an unknown or dropped table is rejected",
-      [[[.create "a"]], [[.drop (9, 0, 0)], [.drop A]], [[.drop A]], [[.rename A "a"]]]),
+      [[[.create none "a"]], [[.drop (9, 0, 0)], [.drop A]], [[.drop A]], [[.rename A none "a"]]]),
     ("a dropped name is free later in the batch",
-      [[[.create "a"]], [[.drop A], [.create "a"], [.append (2, 1, 0)]]]),
+      [[[.create none "a"]], [[.drop A], [.create none "a"], [.append (2, 1, 0)]]]),
     ("rename to the same name is rejected",
-      [[[.create "a"]], [[.rename A "a"]]]),
+      [[[.create none "a"]], [[.rename A none "a"]]]),
     ("an empty batch takes a seq",
-      [[[.create "a"]], [], [[.drop A]]])]
+      [[[.create none "a"]], [], [[.drop A]]]),
+    ("a table name is taken per schema",
+      [[[.createSchema "s"]], [[.create (some S) "a"], [.create none "a"], [.create (some S) "a"]],
+        [[.rename (2, 0, 0) none "a"], [.rename (2, 1, 0) (some S) "b"]]]),
+    ("a rename moves a table across schemas",
+      [[[.createSchema "s", .create none "a"]], [[.rename (1, 0, 1) (some S) "a"]],
+        [[.dropSchema S], [.rename (1, 0, 1) none "a", .dropSchema S]]]),
+    ("a schema with a table can't be dropped",
+      [[[.createSchema "s"]], [[.create (some S) "a"]], [[.dropSchema S], [.drop (2, 0, 0)]],
+        [[.dropSchema S]], [[.create (some S) "b"]]]),
+    ("a table can't be created in a dropped or unknown schema",
+      [[[.createSchema "s"]], [[.dropSchema S]], [[.create (some S) "a"], [.create (some (9, 0, 0)) "a"]],
+        [[.createSchema "s"]], [[.create (some (4, 0, 0)) "a"]]]),
+    ("schema names are unique ignoring case and reserved",
+      [[[.createSchema "s"], [.createSchema "S"], [.createSchema "main"], [.createSchema "System"],
+        [.createSchema "$x"], [.createSchema ""], [.createSchema "t"]],
+        [[.renameSchema S "T"], [.renameSchema S "s"], [.renameSchema S "u"]],
+        [[.renameSchema (1, 1, 0) "s"], [.createSchema "u"], [.createSchema "U"]]]),
+    ("a schema rename keeps its tables",
+      [[[.createSchema "s", .create (some (1, 0, 0)) "a"]], [[.renameSchema S "r"]],
+        [[.append (1, 0, 1)], [.create (some S) "a"]]]),
+    ("create a schema and a table in one transaction, then drop both",
+      [[[.createSchema "s", .create (some S) "a"]],
+        [[.createSchema "s", .create (some (2, 0, 0)) "a"], [.dropSchema S, .drop (1, 0, 1)],
+          [.drop (1, 0, 1), .dropSchema S]],
+        [[.createSchema "s", .create (some (3, 0, 0)) "a"]]])]
+
 
 /-- Six single-op transactions over A, created in batch 1, and the first table of batch 2. -/
 def alphabet : List Op :=
-  [.create "a", .create "b", .drop A, .rename A "b", .append A, .append (2, 0, 0)]
+  [.create none "a", .create none "b", .drop A, .rename A none "b", .append A, .append (2, 0, 0)]
 
 def generated : List (String × List (List Tx)) :=
   alphabet.flatMap fun x => alphabet.flatMap fun y => alphabet.map fun z =>
-    ("generated", [[[.create "a"]], [[x], [y]], [[z]]])
+    ("generated", [[[.create none "a"]], [[x], [y]], [[z]]])
+
+/--
+Six single-op transactions over schema S and table T, both created in batch 1, and the first
+schema of batch 2.
+-/
+def nsAlphabet : List Op :=
+  [.createSchema "r", .dropSchema S, .renameSchema S "r", .create (some S) "a",
+    .rename (1, 0, 1) none "a", .create (some (2, 0, 0)) "b"]
+
+def nsGenerated : List (String × List (List Tx)) :=
+  nsAlphabet.flatMap fun x => nsAlphabet.flatMap fun y => nsAlphabet.map fun z =>
+    ("generated schemas", [[[.createSchema "s", .create (some S) "a"]], [[x], [y]], [[z]]])
 
 /-! ### Pruning -/
 
@@ -436,7 +485,7 @@ def horizonJson : Nat × List Nat × Nat → String
 
 /-- The fixture document. -/
 def fixture : String :=
-  let cases := (scenarios ++ generated).map fun (n, b) => caseJson n b
+  let cases := (scenarios ++ generated ++ nsGenerated).map fun (n, b) => caseJson n b
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe log-catalog-traces (do not edit by hand)\",\n" ++
   "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ],\n" ++

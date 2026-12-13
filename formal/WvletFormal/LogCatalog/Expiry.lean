@@ -309,7 +309,10 @@ theorem dropFloor_mono (f1 f2 d : Nat) (p q : Bool) (h : f1 ≤ f2) (hpq : q = t
     dropFloor f1 d p ≤ dropFloor f2 d q := by
   cases p <;> cases q <;> simp_all [dropFloor] <;> omega
 
-/-- A drop: the table's name, its id, the version that dropped it, and the drop's time. -/
+/--
+A drop: the table's name (in L-Store, its schema id and its name ignoring case), its id, the
+version that dropped it, and the drop's time.
+-/
 structure Drop where
   name : String
   table : Nat

@@ -442,11 +442,12 @@ object CatalogExpiry:
       .sortBy(d => (d.seq, d.id))
 
   /**
-    * The dropped tables `policy` protects at time `now`: the latest drop of each name, while it is
-    * younger than `dropped_days` (`Expiry.protectedDrops`)
+    * The dropped tables `policy` protects at time `now`: the latest drop of each name of a schema
+    * (by schema id, the name ignoring case), while it is younger than `dropped_days`
+    * (`Expiry.protectedDrops`)
     */
   def protectedDrops(drops: Seq[Dropped], policy: RetentionPolicy, now: Long): Seq[Dropped] = drops
-    .groupBy(_.row.name.toLowerCase)
+    .groupBy(d => (d.row.schema, d.row.name.toLowerCase))
     .values
     .map(_.maxBy(d => (d.seq, d.id)))
     .filter(d => now < d.timeMillis + policy.droppedWindowMillis)
