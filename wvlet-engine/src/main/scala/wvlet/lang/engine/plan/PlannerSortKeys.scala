@@ -52,6 +52,16 @@ trait PlannerSortKeys:
     val nullsFirst = s.nullOrdering.contains(NullOrdering.NullIsFirst)
     SortKey(e, !s.ordering.contains(SortOrdering.Descending), nullsFirst)
 
+  // `t.a as x`, not `t.a` or `a`, which the SQL parser names by the column
+  private def isAliased(a: Attribute): Boolean =
+    a match
+      case _: Alias =>
+        true
+      case s: SingleColumn =>
+        !s.nameExpr.isEmpty && !(s.nameExpr eq s.expr)
+      case _ =>
+        false
+
   private[plan] def itemExpr(a: Attribute): Option[Expression] =
     a match
       case s: SingleColumn =>
@@ -91,6 +101,12 @@ trait PlannerSortKeys:
               case _: LongLiteral =>
                 k
               case i: Identifier if outNames.contains(i.leafName.toLowerCase) =>
+                // As DuckDB: an alias wins, and two select columns of the name are ambiguous
+                val named = items.filter(a => nameOf(a).equalsIgnoreCase(i.leafName))
+                if sqlNames && named.size > 1 && !named.exists(isAliased) then
+                  throw StatusCode
+                    .INVALID_ARGUMENT
+                    .newException(s"Ambiguous column reference: ${i.leafName}")
                 k
               case key =>
                 val text   = SourceKey.of(key)

@@ -43,6 +43,7 @@ class EngineAmbiguousColumnTest extends UniTest:
     bothReject(s"select b from ${tu} where a = 1")
     bothReject(s"select b from ${tu} order by a")
     bothReject(s"select count(*) from ${tu} group by a")
+    bothReject(s"select t.a, u.a from ${tu} order by a")
     bothReject(s"select A from (values (1)) as t(a), (values (2)) as u(\"A\")")
   }
 
@@ -54,6 +55,8 @@ class EngineAmbiguousColumnTest extends UniTest:
       "select x from (select t.a as x, u.a as x from (values (1)) as t(a), (values (2)) as u(a))"
     )
     same(s"select t.a as x, u.a as x from ${tu} order by x")
+    same(s"select t.a as a, u.a from ${tu} order by a")
+    same("select a from (select t.a, u.a from (values (1)) as t(a), (values (2)) as u(a))")
     same(
       "select a from (values (1), (2)) as t(a) where exists " +
         "(select 1 from (values (1)) as u(a) where u.a = a)"
