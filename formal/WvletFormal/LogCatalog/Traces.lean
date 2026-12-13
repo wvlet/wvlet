@@ -27,7 +27,9 @@ at it) the files and partition-set pointers expiry keeps (`Expiry.keepIds` and `
 which `expire_keeps` and `expire_keeps_ptr` prove hold every one a retained read uses), `dropped`
 gives, for the table dropped after the last operation while the drop is protected, the files expiry
 keeps past the drop (`Expiry.dropFloor`, `dropped_keeps`) and the files a restore reads
-(`restore_after_expire`), and `roots` gives for each prefix of the operations
+(`restore_after_expire`), `restoredExpiry` gives, for the table then dropped and restored with its
+files unchanged, the files expiry keeps at each floor, the drop's included (`Expiry.keepVis`,
+`expire_keeps_vis`), and `roots` gives for each prefix of the operations
 the root a compaction after it writes (`Roots.rootAt`): its bound (the first operation it doesn't
 cover) and the ids of its live and history files, which `read_root` proves give every read the
 statistics of full replay. `rewriteRuns` are runs of the rewrite model (`Rewrite.run`, of which
@@ -260,7 +262,12 @@ def setCaseJson (name : String) (ops : List (PartitionSets.Op Unit)) : String :=
     ("dropped", let d := ops.length
       jobj [("files", jarr ((Expiry.keepIds 2 ops (Expiry.dropFloor (d + 1) d true) []).eraseDups.map
           fun i => jarr [toString i.1, toString i.2])),
-        ("restored", jids (PartitionSets.runS [] 2 (ops.take d)))])]
+        ("restored", jids (PartitionSets.runS [] 2 (ops.take d)))]),
+    ("restoredExpiry", let hs := ops.map Expiry.Ev.op ++ [.drop, .restore]
+      jarr ((List.range (hs.length + 1)).map fun f =>
+        jobj [("floor", toString f),
+          ("files", jarr ((Expiry.keepVis 2 hs f []).eraseDups.map fun i =>
+            jarr [toString i.1, toString i.2]))]))]
 
 def files (k : Nat) : List Unit := List.replicate k ()
 

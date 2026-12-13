@@ -692,6 +692,50 @@ class LogCatalogConformanceTest extends UniTest:
     end for
   }
 
+  test("should keep a table restored after its floor as the expiry model does") {
+    val sets = section("partitionSets")
+    for (c, index) <- sets.zipWithIndex do
+      val label = s"partition set case ${index} (${str(c("name"))})"
+      runPartitionSets(arr(c("ops")).map(obj), pointers = true, dropSourceOnClone = true)
+      val catalog   = lastCatalog
+      val (id, row) =
+        catalog.latest.tables.toSeq match
+          case Seq(t) =>
+            t
+          case other =>
+            fail(s"${label}: expected one live table, got ${other}")
+      // Restored at the version before the drop, so the restore commits no file operation
+      val before = catalog.head
+      catalog.commit(Seq(CatalogOp.DropTable(id))) shouldBe CommitResult.Committed(before + 1)
+      catalog.commit(Seq(CatalogOp.RestoreTable(id, row.name, before))) shouldBe
+        CommitResult.Committed(before + 2)
+      for e <- arr(c("restoredExpiry")).map(obj) do
+        val floor = num(e("floor"))
+        val want  =
+          arr(e("files"))
+            .map(f =>
+              arr(f).map(num) match
+                case List(o, n) =>
+                  (o, n)
+                case other =>
+                  fail(s"Expected [op, n]: ${other}")
+            )
+            .toSet
+        // The model's floor counts the steps applied; the table is created at version 1
+        val kept = CatalogExpiry
+          .kept(catalog, BranchFloor(floor + 1), catalog.head)
+          .filter(_.startsWith("data/"))
+          .map { p =>
+            val List(o, n) =
+              p.stripPrefix("data/").stripSuffix(".parquet").split('-').toList: @unchecked
+            (o.toLong, n.toLong)
+          }
+        if kept != want then
+          fail(s"${label}, floor ${floor}: keeps ${kept}, but the model gives ${want}")
+      end for
+    end for
+  }
+
   test("should never remove a file a model run names as garbage") {
     val afterGrace = System.currentTimeMillis() + 4 * CatalogOrphans.DefaultGraceMillis
     val sets       = section("partitionSets")

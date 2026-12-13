@@ -533,10 +533,10 @@ object CatalogExpiry:
         if versions.exists(_.removedSeq > ft) then
           // What a read at the floor sees, inherited files included
           readAt(c.at(ft), id, setPaths, out)
-          // A clone created after the floor inherits files from its parent's past
+          // What a read at each later row version sees: a clone's files inherited from its
+          // parent's past, and a restore's files, which it re-adds without a file operation
           versions
-            .headOption
-            .filter(v => v.addedSeq > ft && v.row.parent.isDefined)
+            .filter(v => v.addedSeq > ft && v.addedSeq <= head)
             .foreach(v => readAt(c.at(v.addedSeq), id, setPaths, out))
           // Every file and partition set added after the floor
           relations
