@@ -17,8 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.vector.*
 
 import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.ZoneOffset
 
 /** A row function of no arguments, for [[UserFunctionBuilder.scalar]] */
 trait UdfFunction0[R]:
@@ -61,9 +59,9 @@ trait UdfTableBatchFunction:
   *
   * Row functions get one argument per parameter, typed by the parameter's type: Boolean, Integer
   * (int), Long (long), Double, String, java.time.LocalDate (date), and java.time.LocalDateTime
-  * (timestamp, UTC), and `null` for NULL. They return a value of the result type (those classes, or
-  * another value that converts to it) or `null`. A table function returns the rows of one input
-  * row, each an array of one value per column.
+  * (timestamp, UTC, on the JVM), and `null` for NULL. They return a value of the result type (those
+  * classes, or another value that converts to it) or `null`. A table function returns the rows of
+  * one input row, each an array of one value per column.
   */
 case class UserFunctionBuilder(
     name: String,
@@ -245,10 +243,6 @@ object UserFunctionBuilder:
             .newException(s"'${item}' needs a name and a type, like 'x: long'")
     }
 
-  private[udf] def micros(t: LocalDateTime): Long =
-    val s = t.toEpochSecond(ZoneOffset.UTC)
-    Math.addExact(Math.multiplyExact(s, 1000000L), (t.getNano / 1000).toLong)
-
   /** Engine values of type `t` to the Java values row functions take */
   private[udf] def toJava(t: PType): Any => AnyRef =
     t match
@@ -263,13 +257,18 @@ object UserFunctionBuilder:
           if v == null then
             null
           else
-            val us = v.asInstanceOf[Long]
-            LocalDateTime.ofEpochSecond(
-              Math.floorDiv(us, 1000000L),
-              (Math.floorMod(us, 1000000L) * 1000).toInt,
-              ZoneOffset.UTC
-            )
+            UdfTime.timestampToHost(v.asInstanceOf[Long])
       case _ =>
         v => v.asInstanceOf[AnyRef]
 
 end UserFunctionBuilder
+
+/** Timestamps as the platform's host values: java.time.LocalDateTime on the JVM */
+trait UdfTimeCompat:
+  /** A timestamp's micros as the value row functions take */
+  def timestampToHost(micros: Long): AnyRef
+
+  /** The micros of a host timestamp value a row function returned, or None for other values */
+  def hostTimestampMicros(v: Any): Option[Long]
+
+private[udf] object UdfTime extends UdfTimeCompatImpl

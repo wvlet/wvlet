@@ -118,7 +118,7 @@ object UserFunction:
   /**
     * A scalar function over one row at a time. Arguments are engine values (Vec.get), NULL as
     * `null`; the result is converted to the return type, and `null` is NULL. A date result may also
-    * be a java.time.LocalDate, and a timestamp a java.time.LocalDateTime (UTC)
+    * be a java.time.LocalDate, and a timestamp a java.time.LocalDateTime (UTC, on the JVM)
     */
   def scalarRows(
       name: String,
@@ -267,10 +267,10 @@ object UserFunction:
           Math.toIntExact(d.toEpochDay)
         case (PType.Timestamp, us: Long) =>
           us
-        case (PType.Timestamp, d: java.time.LocalDateTime) =>
-          UserFunctionBuilder.micros(d)
         case (PType.Timestamp, d: java.time.LocalDate) =>
-          UserFunctionBuilder.micros(d.atStartOfDay())
+          Math.multiplyExact(d.toEpochDay, 86400000000L)
+        case (PType.Timestamp, _) if UdfTime.hostTimestampMicros(v).isDefined =>
+          UdfTime.hostTimestampMicros(v).get
         case _ =>
           ValueOps.cast(v, PType.AnyT, t)
     catch
