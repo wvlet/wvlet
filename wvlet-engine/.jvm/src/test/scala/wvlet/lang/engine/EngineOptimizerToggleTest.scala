@@ -448,6 +448,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes when L-Store writes refresh Iceberg exports, not plans",
     // LogColumnIdsTest checks that alter commits only the schema with the flag, and rewrites without
     Optimization.LogMetadataSchemaChanges -> "Changes how L-Store alter writes files, not plans",
+    // LogDeleteFilesTest and LogCatalogConformanceTest read the same rows with the flag on and off
+    Optimization.LStoreDeletePruning ->
+      "Changes which delete files an L-Store data file reads, not plans",
     // EngineMaskedCaseWhenTest checks that the flag reaches the projections, and CaseWhenTest that
     // masking gives the same values as the branch choice
     Optimization.MaskedCaseWhen -> "Changes how CASE expressions build their output, not the plan",
