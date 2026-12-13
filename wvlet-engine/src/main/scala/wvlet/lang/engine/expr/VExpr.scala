@@ -1299,6 +1299,10 @@ object Kernels:
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Cannot negate ${other.ptype}")
 
+  /** The error of `//` or `%` by zero, as DuckDB reports it */
+  private def divisionByZero(): Nothing =
+    throw StatusCode.INVALID_ARGUMENT.newException("Division by zero")
+
   def arith(op: ArithOp, l: Vec, r: Vec, out: PType): Vec =
     val n     = l.size
     val nulls = orNulls(l.nulls, r.nulls, n)
@@ -1324,9 +1328,13 @@ object Kernels:
               i += 1
           case ArithOp.IntDiv | ArithOp.Div | ArithOp.Mod =>
             val mod = op == ArithOp.Mod
+            // `//` and `%` by zero fail, as in DuckDB; `/` of integers is a double in SQL
+            val failOnZero = op != ArithOp.Div
             while i < n do
               if nulls == null || !nulls(i) then
                 if b(i) == 0 then
+                  if failOnZero then
+                    divisionByZero()
                   if resultNulls eq nulls then
                     resultNulls =
                       if nulls == null then
@@ -1374,16 +1382,9 @@ object Kernels:
               i += 1
           case ArithOp.IntDiv =>
             while i < n do
-              if b(i) == 0.0 then
-                if resultNulls eq nulls then
-                  resultNulls =
-                    if nulls == null then
-                      new Array[Boolean](n)
-                    else
-                      nulls.clone()
-                resultNulls(i) = true
-              else
-                o(i) = math.floor(a(i) / b(i))
+              if b(i) == 0.0 && (nulls == null || !nulls(i)) then
+                divisionByZero()
+              o(i) = math.floor(a(i) / b(i))
               i += 1
         end match
         DoubleVec(o, resultNulls)
@@ -1487,6 +1488,8 @@ object Kernels:
                 x.multiply(y)
               case ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod =>
                 if y.signum() == 0 then
+                  if op != ArithOp.Div then
+                    divisionByZero()
                   null
                 else
                   op match
