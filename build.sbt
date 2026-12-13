@@ -107,6 +107,7 @@ val uniNativeCurlLinking =
 lazy val jvmProjects: Seq[ProjectReference] = Seq(
   api.jvm,
   lstore.jvm,
+  oltp.jvm,
   httpServer,
   server,
   lang.jvm,
@@ -229,6 +230,21 @@ lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
     }
   )
   .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
+  .dependsOn(api)
+
+// OLTP engine (plans/2026-12-12-oltp-engine.md): a log-as-database key-value store. Like L-Store,
+// it must not depend on wvlet-lang. JVM only for the M1 prototype (threads, FileChannel.force)
+lazy val oltp = crossProject(JVMPlatform)
+  .crossType(CrossType.Pure)
+  .in(file("wvlet-oltp"))
+  .settings(
+    buildSettings,
+    skipPublish,
+    name                                   := "wvlet-oltp",
+    description                            := "OLTP engine",
+    Test / fork                            := true,
+    libraryDependencies += "org.postgresql" % "postgresql" % "42.7.15" % Test
+  )
   .dependsOn(api)
 
 /**

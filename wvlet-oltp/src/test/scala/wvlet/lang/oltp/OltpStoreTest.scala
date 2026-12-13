@@ -1,0 +1,190 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.uni.test.UniTest
+
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class OltpStoreTest extends UniTest:
+  private def k(s: String) = Bytes(s)
+
+  test("should read committed writes in later transactions") {
+    val store = OltpStore.inMemory()
+    val t1    = store.begin()
+    t1.put(k("a"), k("1"))
+    t1.put(k("b"), k("2"))
+    t1.get(k("a")).map(_.utf8) shouldBe Some("1")
+    val v = t1.commit()
+    v shouldBe 1L
+    val t2 = store.begin()
+    t2.readVersion shouldBe 1L
+    t2.get(k("a")).map(_.utf8) shouldBe Some("1")
+    t2.delete(k("a"))
+    t2.commit() shouldBe 2L
+    store.get(k("a"), 1).map(_.utf8) shouldBe Some("1")
+    store.get(k("a"), 2) shouldBe None
+    store.close()
+  }
+
+  test("should read a fixed snapshot while others commit") {
+    val store  = OltpStore.inMemory()
+    val writer = store.begin()
+    writer.put(k("x"), k("old"))
+    writer.commit()
+    val reader = store.begin()
+    val w2     = store.begin()
+    w2.put(k("x"), k("new"))
+    w2.put(k("y"), k("new"))
+    w2.commit()
+    reader.get(k("x")).map(_.utf8) shouldBe Some("old")
+    reader.get(k("y")) shouldBe None
+    reader.commit() shouldBe reader.readVersion
+    store.close()
+  }
+
+  test("should merge own writes into scans and stop at the limit") {
+    val store = OltpStore.inMemory()
+    val t1    = store.begin()
+    Seq("p/1", "p/2", "p/3", "q/1").foreach(x => t1.put(k(x), k(x)))
+    t1.commit()
+    val t2 = store.begin()
+    t2.delete(k("p/2"))
+    t2.put(k("p/25"), k("new"))
+    t2.scanPrefix(k("p/")).map(_._1.utf8) shouldBe Seq("p/1", "p/25", "p/3")
+    t2.scanPrefix(k("p/"), limit = 2).map(_._1.utf8) shouldBe Seq("p/1", "p/25")
+    t2.rollback()
+    intercept[WvletLangException] {
+      t2.get(k("p/1"))
+    }
+    store.close()
+  }
+
+  test("should pass reads and writes to the commit check and reject what it rejects") {
+    var seen               = List.empty[CommitRequest]
+    val check: CommitCheck =
+      (req, _) =>
+        seen = req :: seen
+        if req.writes.exists(_.key == k("bad")) then
+          Some("rejected")
+        else
+          None
+    val store = OltpStore.inMemory(check = check)
+    val t1    = store.begin()
+    t1.get(k("a"))
+    t1.scan(k("m"), Some(k("n")))
+    t1.put(k("bad"), k("1"))
+    val e = intercept[WvletLangException] {
+      t1.commit()
+    }
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    seen.head.pointReads shouldBe IndexedSeq(k("a"))
+    seen.head.rangeReads shouldBe IndexedSeq(KeyRange(k("m"), Some(k("n"))))
+    store.currentVersion shouldBe 0L
+    val t2 = store.begin()
+    t2.put(k("good"), k("1"))
+    t2.commit() shouldBe 1L
+    store.stats.aborts shouldBe 1L
+    store.close()
+  }
+
+  test("should group concurrent commits into fewer log appends") {
+    val dir     = OltpTestDirs.newDir("group")
+    val store   = OltpStore.open(dir)
+    val clients = 16
+    val perEach = 50
+    val pool    = Executors.newFixedThreadPool(clients)
+    (0 until clients).foreach { c =>
+      pool.execute { () =>
+        (0 until perEach).foreach { i =>
+          val t = store.begin()
+          t.put(k(f"c${c}%02d/${i}%03d"), k(s"${i}"))
+          t.commit()
+        }
+      }
+    }
+    pool.shutdown()
+    pool.awaitTermination(1, TimeUnit.MINUTES) shouldBe true
+    val stats = store.stats
+    stats.commits shouldBe (clients * perEach).toLong
+    store.currentVersion shouldBe (clients * perEach).toLong
+    debug(s"${stats.commits} commits in ${stats.groups} groups")
+    store.close()
+    val reopened = OltpStore.open(dir)
+    reopened.currentVersion shouldBe (clients * perEach).toLong
+    reopened.scan(KeyRange(k("c00/"), Some(k("c01/"))), reopened.currentVersion).size shouldBe
+      perEach
+    reopened.close()
+  }
+
+  test("should recover from runs and the log after flushes and compactions") {
+    val dir    = OltpTestDirs.newDir("recover")
+    val config = OltpConfig().withMemtableBytes(2000).withMaxRuns(2)
+    val store  = OltpStore.open(dir, config)
+    val old    = store.begin()
+    (1 to 200).foreach { i =>
+      val t = store.begin()
+      t.put(k(f"key${i % 20}%02d"), k(s"${i}"))
+      t.commit()
+    }
+    // A snapshot open from before the writes still sees nothing
+    old.get(k("key01")) shouldBe None
+    old.rollback()
+    store.close()
+    val reopened = OltpStore.open(dir, config)
+    reopened.currentVersion shouldBe 200L
+    (reopened.stats.lsm.flushedVersion > 0L) shouldBe true
+    val t = reopened.begin()
+    t.get(k("key01")).map(_.utf8) shouldBe Some("181")
+    t.scanPrefix(k("key")).size shouldBe 20
+    t.rollback()
+    reopened.close()
+  }
+
+  test("should refuse reads past the committed version") {
+    val store = OltpStore.inMemory()
+    intercept[WvletLangException] {
+      store.get(k("a"), 1)
+    }
+    store.close()
+  }
+
+  test("should stop taking commits when the commit check throws") {
+    val store = OltpStore.inMemory(check = (_, _) => throw IllegalStateException("boom"))
+    val t     = store.begin()
+    t.put(k("a"), k("1"))
+    intercept[IllegalStateException] {
+      t.commit()
+    }
+    val t2 = store.begin()
+    t2.put(k("b"), k("1"))
+    intercept[WvletLangException] {
+      t2.commit()
+    }
+    store.close()
+  }
+
+  test("should return nothing for an empty scan range") {
+    val store = OltpStore.inMemory()
+    val t     = store.begin()
+    t.put(k("a"), k("1"))
+    t.scan(k("b"), Some(k("a"))) shouldBe IndexedSeq.empty
+    t.rollback()
+    store.close()
+  }
+
+end OltpStoreTest

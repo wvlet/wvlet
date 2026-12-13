@@ -1,0 +1,194 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp.bench
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.oltp.*
+
+import java.nio.file.Path
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.SQLException
+import java.util.concurrent.atomic.AtomicLong
+import scala.collection.mutable
+
+/** The key-value operations a benchmark transaction uses */
+trait KvTxn:
+  def get(key: Bytes): Option[Bytes]
+  def put(key: Bytes, value: Bytes): Unit
+  def delete(key: Bytes): Unit
+  def scanPrefix(prefix: Bytes, limit: Int): IndexedSeq[(Bytes, Bytes)]
+
+/** A store the benchmark drives. [[transact]] retries a transaction that hits a conflict */
+trait KvTarget extends AutoCloseable:
+  def name: String
+  private val retries = AtomicLong(0)
+
+  /** Transactions retried after a conflict */
+  def retryCount: Long = retries.get()
+
+  /** Runs `body` in one transaction and commits it, retrying on a conflict */
+  def transact[A](body: KvTxn => A): A =
+    var result: Option[A] = None
+    while result.isEmpty do
+      attempt(body) match
+        case Some(a) =>
+          result = Some(a)
+        case None =>
+          retries.incrementAndGet()
+    result.get
+
+  /** One try: Some(result) when it committed, None on a conflict */
+  protected def attempt[A](body: KvTxn => A): Option[A]
+
+  /** Extra numbers to report, such as group sizes */
+  def stats: Map[String, String] = Map.empty
+
+/** The prototype store */
+class OltpTarget(val name: String, val store: OltpStore) extends KvTarget:
+  override protected def attempt[A](body: KvTxn => A): Option[A] =
+    val t = store.begin()
+    try
+      val a = body(
+        new KvTxn:
+          override def get(key: Bytes)                       = t.get(key)
+          override def put(key: Bytes, value: Bytes)         = t.put(key, value)
+          override def delete(key: Bytes)                    = t.delete(key)
+          override def scanPrefix(prefix: Bytes, limit: Int) = t.scanPrefix(prefix, limit)
+      )
+      t.commit()
+      Some(a)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+        None
+    finally
+      t.rollback()
+
+  override def stats: Map[String, String] =
+    val s = store.stats
+    Map(
+      "groups"         -> s.groups.toString,
+      "commits/group"  -> f"${s.commits.toDouble / s.groups.max(1)}%.1f",
+      "aborts"         -> s.aborts.toString,
+      "runs"           -> s.runs.toString,
+      "flushedVersion" -> s.lsm.flushedVersion.toString
+    )
+
+  override def close(): Unit = store.close()
+
+end OltpTarget
+
+object OltpTarget:
+  def inMemory(config: OltpConfig): OltpTarget = OltpTarget(
+    "oltp-memory",
+    OltpStore.inMemory(config)
+  )
+
+  def onDisk(dir: Path, config: OltpConfig): OltpTarget = OltpTarget(
+    "oltp-disk",
+    OltpStore.open(dir, config)
+  )
+
+/**
+  * Postgres holding the same keys and values in one table `kv(k bytea primary key, v bytea)`, at
+  * REPEATABLE READ (snapshot isolation), with one connection per client thread
+  */
+class PostgresTarget(url: String, user: String, password: String) extends KvTarget:
+  override def name: String = "postgres"
+
+  private val all   = mutable.ArrayBuffer.empty[Connection]
+  private val local = ThreadLocal.withInitial[Connection] { () =>
+    val c = DriverManager.getConnection(url, user, password)
+    c.setAutoCommit(false)
+    c.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ)
+    all.synchronized(all += c)
+    c
+  }
+
+  def reset(): Unit =
+    val c = local.get()
+    val s = c.createStatement()
+    s.execute("drop table if exists kv")
+    s.execute("create table kv (k bytea primary key, v bytea not null)")
+    c.commit()
+
+  override protected def attempt[A](body: KvTxn => A): Option[A] =
+    val c = local.get()
+    try
+      val a = body(
+        new KvTxn:
+          override def get(key: Bytes): Option[Bytes] =
+            val ps = c.prepareStatement("select v from kv where k = ?")
+            ps.setBytes(1, key.toArray)
+            val rs = ps.executeQuery()
+            val v  =
+              if rs.next() then
+                Some(Bytes(rs.getBytes(1)))
+              else
+                None
+            ps.close()
+            v
+
+          override def put(key: Bytes, value: Bytes): Unit =
+            val ps = c.prepareStatement(
+              "insert into kv (k, v) values (?, ?) on conflict (k) do update set v = excluded.v"
+            )
+            ps.setBytes(1, key.toArray)
+            ps.setBytes(2, value.toArray)
+            ps.executeUpdate()
+            ps.close()
+
+          override def delete(key: Bytes): Unit =
+            val ps = c.prepareStatement("delete from kv where k = ?")
+            ps.setBytes(1, key.toArray)
+            ps.executeUpdate()
+            ps.close()
+
+          override def scanPrefix(prefix: Bytes, limit: Int): IndexedSeq[(Bytes, Bytes)] =
+            val end = Bytes.prefixEnd(prefix)
+            val ps  = c.prepareStatement(
+              s"select k, v from kv where k >= ?${end.map(_ => " and k < ?").getOrElse("")} " +
+                "order by k limit ?"
+            )
+            ps.setBytes(1, prefix.toArray)
+            var i = 2
+            end.foreach { e =>
+              ps.setBytes(i, e.toArray)
+              i += 1
+            }
+            ps.setInt(i, limit)
+            val rs  = ps.executeQuery()
+            val out = IndexedSeq.newBuilder[(Bytes, Bytes)]
+            while rs.next() do
+              out += Bytes(rs.getBytes(1)) -> Bytes(rs.getBytes(2))
+            ps.close()
+            out.result()
+      )
+      c.commit()
+      Some(a)
+    catch
+      case e: SQLException if e.getSQLState == "40001" || e.getSQLState == "40P01" =>
+        c.rollback()
+        None
+      case e: Throwable =>
+        c.rollback()
+        throw e
+    end try
+
+  end attempt
+
+  override def close(): Unit = all.synchronized(all.foreach(_.close()))
+
+end PostgresTarget
