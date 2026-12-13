@@ -40,7 +40,8 @@ class OltpStore(
     log: CommitLog,
     lsm: LsmStore,
     check: Option[CommitCheck] = None
-) extends AutoCloseable
+) extends TransactionSource
+    with AutoCloseable
     with LogSupport:
   import OltpStore.*
 
@@ -57,6 +58,8 @@ class OltpStore(
   private var horizon: Long = 0L
 
   private val snapshots = SnapshotTracker()
+  private val listeners = java.util.concurrent.CopyOnWriteArrayList[IndexedSeq[TxnRecord] => Unit]()
+  private val publishLock = Object()
   // Put on the queue by close() so the sequencer sees the stop without waiting for its poll
   private val wakeUp  = Pending(null, CompletableFuture[Long]())
   private val queue   = LinkedBlockingQueue[Pending]()
@@ -115,12 +118,12 @@ class OltpStore(
         throw e
 
   /** The value of `key` at version `v`, which must be committed */
-  def get(key: Bytes, v: Long): Option[Bytes] =
+  override def get(key: Bytes, v: Long): Option[Bytes] =
     checkReadable(v)
     lsm.get(key, v)
 
   /** The live entries in `range` at version `v`, in key order */
-  def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
+  override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
     checkReadable(v)
     lsm.scan(range.from, range.until, v)
 
@@ -134,13 +137,35 @@ class OltpStore(
         .INVALID_ARGUMENT
         .newException(s"Version ${v} is not committed yet (the latest is ${applied})")
 
+  /**
+    * Calls `listener` on the sequencer thread with each group of records committed after the
+    * returned version, in order. The listener must return quickly, since commits wait for it. The
+    * returned version is open as a snapshot; the caller closes it.
+    */
+  private[oltp] def subscribe(listener: IndexedSeq[TxnRecord] => Unit): Long = publishLock
+    .synchronized {
+      listeners.add(listener)
+      // Held open until the subscriber has copied the snapshot and calls closeSnapshot
+      snapshots.open(applied)
+    }
+
+  /**
+    * A replica that follows this store's commits and serves reads locally, from the snapshot at the
+    * current version on
+    */
+  def newReplica(): Replica = Replica(this)
+
+  private[oltp] def unsubscribe(listener: IndexedSeq[TxnRecord] => Unit): Unit = listeners.remove(
+    listener
+  )
+
   /** Counters for benchmarks */
   def stats: Stats = Stats(commitCount.get(), groupCount.get(), abortCount.get(), lsm.current)
 
-  private[oltp] def closeSnapshot(v: Long): Unit = snapshots.close(v)
+  override private[oltp] def closeSnapshot(v: Long): Unit = snapshots.close(v)
 
   /** Commits `req` and returns its version; blocks until the version is durable and readable */
-  private[oltp] def commit(req: CommitRequest): Long =
+  override private[oltp] def commit(req: CommitRequest): Long =
     failure.foreach(e => throw StatusCode.INTERNAL_ERROR.newException("The store failed", e))
     if !running.get() then
       throw StatusCode.UNEXPECTED_STATE.newException("The store is closed")
@@ -201,7 +226,10 @@ class OltpStore(
           val records = accepted.map(_._2).toIndexedSeq
           log.append(records)
           lsm.apply(records)
-          applied = version
+          publishLock.synchronized {
+            applied = version
+            listeners.forEach(_(records))
+          }
           groupCount.incrementAndGet()
           commitCount.addAndGet(accepted.size)
           accepted.foreach { case (p, r) =>
@@ -275,33 +303,33 @@ object OltpStore:
     check
   )
 
-  /**
-    * The versions open transactions read at, so compaction keeps what they can see. Opening reads
-    * the version under the same lock that [[oldest]] takes, so a compaction never drops a version a
-    * transaction is about to read.
-    */
-  private class SnapshotTracker:
-    private val counts = java.util.TreeMap[Long, Int]()
-
-    def open(current: => Long): Long = synchronized {
-      val v = current
-      counts.merge(v, 1, _ + _)
-      v
-    }
-
-    def close(v: Long): Unit = synchronized {
-      val n = counts.getOrDefault(v, 0)
-      if n <= 1 then
-        counts.remove(v)
-      else
-        counts.put(v, n - 1)
-    }
-
-    def oldest(current: => Long): Long = synchronized {
-      if counts.isEmpty then
-        current
-      else
-        counts.firstKey()
-    }
-
 end OltpStore
+
+/**
+  * The versions open transactions read at, so compaction keeps what they can see. Opening reads the
+  * version under the same lock that [[oldest]] takes, so a compaction never drops a version a
+  * transaction is about to read.
+  */
+private[oltp] class SnapshotTracker:
+  private val counts = java.util.TreeMap[Long, Int]()
+
+  def open(current: => Long): Long = synchronized {
+    val v = current
+    counts.merge(v, 1, _ + _)
+    v
+  }
+
+  def close(v: Long): Unit = synchronized {
+    val n = counts.getOrDefault(v, 0)
+    if n <= 1 then
+      counts.remove(v)
+    else
+      counts.put(v, n - 1)
+  }
+
+  def oldest(current: => Long): Long = synchronized {
+    if counts.isEmpty then
+      current
+    else
+      counts.firstKey()
+  }

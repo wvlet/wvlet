@@ -34,8 +34,9 @@ import scala.collection.mutable
   *
   * Options (`--name=value`): target (oltp-memory, oltp-disk, postgres), workload (ycsb-a, tpcc),
   * clients, seconds, warmup (seconds), records (YCSB), warehouses (TPC-C), iso (si or ssi; Postgres
-  * runs at REPEATABLE READ, which is SI), resolvers, dir (oltp-disk), and for Postgres url, user,
-  * password (or OLTP_BENCH_PG_URL, OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
+  * runs at REPEATABLE READ, which is SI), resolvers, replica (true: transactions read on a client
+  * replica, and its lag is sampled), dir (oltp-disk), and for Postgres url, user, password (or
+  * OLTP_BENCH_PG_URL, OLTP_BENCH_PG_USER, OLTP_BENCH_PG_PASSWORD).
   */
 object OltpBench extends LogSupport:
   case class Options(
@@ -50,6 +51,7 @@ object OltpBench extends LogSupport:
       items: Int = 100000,
       isolation: Isolation = Isolation.SI,
       resolvers: Int = 1,
+      replica: Boolean = true,
       dir: Option[String] = None,
       pgUrl: Option[String] = sys.env.get("OLTP_BENCH_PG_URL"),
       pgUser: String = sys.env.getOrElse("OLTP_BENCH_PG_USER", "postgres"),
@@ -81,6 +83,8 @@ object OltpBench extends LogSupport:
           o.copy(isolation = Isolation.valueOf(v.toUpperCase))
         case Array("resolvers", v) =>
           o.copy(resolvers = v.toInt)
+        case Array("replica", v) =>
+          o.copy(replica = v.toBoolean)
         case Array("dir", v) =>
           o.copy(dir = Some(v))
         case Array("url", v) =>
@@ -102,6 +106,7 @@ object OltpBench extends LogSupport:
       commitsPerSecond: Double,
       kinds: Seq[KindResult],
       retries: Long,
+      replicaLag: Option[KindResult],
       stats: Map[String, String]
   ):
     def report: String =
@@ -112,8 +117,9 @@ object OltpBench extends LogSupport:
               .clients} seconds=${o.seconds}",
           f"commits=${commits} commits/s=${commitsPerSecond}%.0f retries=${retries}"
         ) ++
-          kinds.map(k => s"  ${k.kind}: n=${k.count} p50=${k.p50Micros}us p99=${k.p99Micros}us") ++
-          stats.toSeq.sortBy(_._1).map((k, v) => s"  ${k}=${v}")
+          (kinds ++ replicaLag).map(k =>
+            s"  ${k.kind}: n=${k.count} p50=${k.p50Micros}us p99=${k.p99Micros}us"
+          ) ++ stats.toSeq.sortBy(_._1).map((k, v) => s"  ${k}=${v}")
       lines.mkString("\n")
 
   def main(args: Array[String]): Unit =
@@ -127,10 +133,10 @@ object OltpBench extends LogSupport:
   def newTarget(o: Options): KvTarget =
     o.target match
       case "oltp-memory" =>
-        OltpTarget.inMemory(storeConfig(o))
+        OltpTarget.inMemory(storeConfig(o), o.replica)
       case "oltp-disk" =>
         val dir = o.dir.map(Path.of(_)).getOrElse(Files.createTempDirectory("oltp-bench"))
-        OltpTarget.onDisk(dir, storeConfig(o))
+        OltpTarget.onDisk(dir, storeConfig(o), o.replica)
       case "postgres" =>
         val pg = PostgresTarget(
           o.pgUrl.getOrElse(throw IllegalArgumentException("Set --url or OLTP_BENCH_PG_URL")),
@@ -190,10 +196,39 @@ object OltpBench extends LogSupport:
       Thread(body, s"oltp-bench-${c}")
     }
     threads.foreach(_.start())
+    val lags    = LongBuffer()
+    val sampler = Thread(
+      () =>
+        var now = System.nanoTime()
+        while now < endAt && done.getCount > 0 do
+          target
+            .sampleReplicaLagMicros()
+            .foreach { lag =>
+              if now >= measureAt then
+                lags.add(lag)
+            }
+          Thread.sleep(10)
+          now = System.nanoTime()
+      ,
+      "oltp-bench-lag"
+    )
+    sampler.setDaemon(true)
+    sampler.start()
     Thread.sleep(TimeUnit.NANOSECONDS.toMillis((measureAt - System.nanoTime()).max(0)))
     val retriesBefore = target.retryCount
     done.await()
+    sampler.join()
     Option(error.get()).foreach(e => throw e)
+    val lagSorted  = lags.sorted
+    val replicaLag =
+      Option.when(lagSorted.nonEmpty)(
+        KindResult(
+          "replica-lag",
+          lagSorted.length,
+          percentile(lagSorted, 0.50),
+          percentile(lagSorted, 0.99)
+        )
+      )
     val kinds = perClient
       .flatMap(_.toSeq)
       .groupMapReduce(_._1)(_._2)(_ ++ _)
@@ -210,6 +245,7 @@ object OltpBench extends LogSupport:
       commits / o.seconds.toDouble,
       kinds,
       target.retryCount - retriesBefore,
+      replicaLag,
       target.stats
     )
 

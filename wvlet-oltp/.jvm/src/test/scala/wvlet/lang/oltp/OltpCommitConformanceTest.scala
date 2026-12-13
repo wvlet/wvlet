@@ -32,7 +32,8 @@ import scala.util.Using
   * Replays the `commits` traces of the Lean model (`formal/WvletFormal/Oltp/Commit.lean`, exported
   * by `lake exe oltp-traces`) against the store with 1, 2, and 3 key-range resolvers: each
   * transaction must be accepted or rejected as the model decides, with the model's version, and a
-  * read of the whole store at every version must return the model's state.
+  * read of the whole store, and of a replica following it, at every version must return the model's
+  * state.
   */
 class OltpCommitConformanceTest extends UniTest:
   import OltpConformance.*
@@ -57,7 +58,8 @@ class OltpCommitConformanceTest extends UniTest:
       .collect { case JSONLong(w) =>
         w
       }
-    val store = OltpStore.inMemory(check = Some(Resolver(splits(resolvers), window)))
+    val store   = OltpStore.inMemory(check = Some(Resolver(splits(resolvers), window)))
+    val replica = store.newReplica()
     try
       val txns     = arr(c("txns")).map(obj)
       val expected = arr(c("results")).map(obj)
@@ -91,19 +93,24 @@ class OltpCommitConformanceTest extends UniTest:
         }
       val states = arr(c("states"))
       store.currentVersion shouldBe (states.size - 1).toLong
+      replica.waitFor(store.currentVersion) shouldBe true
       states
         .zipWithIndex
         .foreach { case (s, v) =>
           val want = arr(s).map(kv => arr(kv).map(num))
-          val got  =
-            store
-              .scan(KeyRange(Bytes.empty, None), v)
-              .map((k, x) => List(Bytes.readLong(k, 0), Bytes.readLong(x, 0)))
-              .toList
-          if got != want then
-            fail(s"${name} (${resolvers} resolvers), state at ${v}: got ${got}, want ${want}")
+          for (where, source) <- Seq("store" -> store, "replica" -> replica) do
+            val got =
+              source
+                .scan(KeyRange(Bytes.empty, None), v)
+                .map((k, x) => List(Bytes.readLong(k, 0), Bytes.readLong(x, 0)))
+                .toList
+            if got != want then
+              fail(
+                s"${name} (${resolvers} resolvers), ${where} state at ${v}: got ${got}, want ${want}"
+              )
         }
     finally
+      replica.close()
       store.close()
     end try
 

@@ -56,10 +56,21 @@ trait KvTarget extends AutoCloseable:
   /** Extra numbers to report, such as group sizes */
   def stats: Map[String, String] = Map.empty
 
-/** The prototype store */
-class OltpTarget(val name: String, val store: OltpStore) extends KvTarget:
+  /**
+    * The time a replica takes to reach the version committed now, in microseconds, when the target
+    * has a replica
+    */
+  def sampleReplicaLagMicros(): Option[Long] = None
+
+/**
+  * The prototype store. With a replica, transactions read on the replica and commit through the
+  * store, waiting until the replica has their commit (read-your-writes)
+  */
+class OltpTarget(val name: String, val store: OltpStore, useReplica: Boolean) extends KvTarget:
+  private val replica = Option.when(useReplica)(store.newReplica())
+
   override protected def attempt[A](body: KvTxn => A): Option[A] =
-    val t = store.begin()
+    val t = replica.map(_.begin()).getOrElse(store.begin())
     try
       val a = body(
         new KvTxn:
@@ -86,19 +97,30 @@ class OltpTarget(val name: String, val store: OltpStore) extends KvTarget:
       "flushedVersion" -> s.lsm.flushedVersion.toString
     )
 
-  override def close(): Unit = store.close()
+  override def sampleReplicaLagMicros(): Option[Long] = replica.map { r =>
+    val v     = store.currentVersion
+    val start = System.nanoTime()
+    r.waitFor(v)
+    (System.nanoTime() - start) / 1000
+  }
+
+  override def close(): Unit =
+    replica.foreach(_.close())
+    store.close()
 
 end OltpTarget
 
 object OltpTarget:
-  def inMemory(config: OltpConfig): OltpTarget = OltpTarget(
+  def inMemory(config: OltpConfig, replica: Boolean = false): OltpTarget = OltpTarget(
     "oltp-memory",
-    OltpStore.inMemory(config)
+    OltpStore.inMemory(config),
+    replica
   )
 
-  def onDisk(dir: Path, config: OltpConfig): OltpTarget = OltpTarget(
+  def onDisk(dir: Path, config: OltpConfig, replica: Boolean = false): OltpTarget = OltpTarget(
     "oltp-disk",
-    OltpStore.open(dir, config)
+    OltpStore.open(dir, config),
+    replica
   )
 
 /**
