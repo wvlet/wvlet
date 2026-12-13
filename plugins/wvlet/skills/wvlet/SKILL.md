@@ -1,6 +1,6 @@
 ---
 name: wvlet
-description: Write, convert, test, and run Wvlet queries (.wv files), a flow-style query language that compiles to SQL for DuckDB, Trino, Snowflake, and Hive. Use when a project contains .wv files or a profiles.json for wvlet, when the user mentions Wvlet, wv, or flow-style queries, when converting SQL to Wvlet, when exploring Parquet/CSV/JSON files with a query, or when building dbt-like model pipelines with `wvlet build`.
+description: Write, convert, test, and run Wvlet queries (.wv files), a flow-style query language that compiles to SQL for DuckDB, Trino, Snowflake, and Hive. Use when a project contains .wv files or a profiles.json for wvlet, when the user mentions Wvlet, wv, or flow-style queries, when converting SQL to Wvlet, when exploring Parquet/CSV/JSON files with a query, when building dbt-like model pipelines with `wvlet build`, or when migrating a dbt project.
 ---
 
 # Wvlet
@@ -129,7 +129,8 @@ select id, amount
 ```
 
 `model`, `def`, `table` declarations, `for` loops, `import`, writes, and `wvlet build`
-pipelines are in [references/models.md](references/models.md).
+pipelines are in [references/models.md](references/models.md). To finish a dbt project converted
+by `wvlet import dbt`, follow [references/dbt-migration.md](references/dbt-migration.md).
 
 ## Running
 
