@@ -1363,10 +1363,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                   .newException(s"Argument version of export_iceberg must be a version: ${v}", loc)
               )
           )
-        List(db, name, "ok", w.exportIceberg(w.keyOf(args("table")), version).toJSON)
+        List(db, name, "ok", w.exportIceberg(w.keyOfArg(args("table")), version).toJSON)
       case "drop_iceberg_export" =>
         val table   = tableArgs(c, Set.empty)("table")
-        val dropped = w.dropIcebergExport(w.keyOf(table))
+        val dropped = w.dropIcebergExport(w.keyOfArg(table))
         List(
           db,
           name,
@@ -1465,7 +1465,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             "without table",
           loc
         )
-    val table = args.get("table").map(t => w.keyOf(t))
+    val table = args.get("table").map(t => w.keyOfArg(t))
     val p     = w.setRetention(table, days, versions, dropped)
     val obj   =
       Seq("days" -> JSON.JSONDouble(p.days), "versions" -> JSON.JSONLong(p.versions)) ++
@@ -1574,7 +1574,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     args.get("sort_by").map(FileRewrite.parseSortBy).foreach(s => options = options.withSortBy(s))
     args.get("table") match
       case Some(t) =>
-        FileRewriteResult(Seq(w.rewriteFiles(w.keyOf(t), options))).toJSON
+        FileRewriteResult(Seq(w.rewriteFiles(w.keyOfArg(t), options))).toJSON
       case None =>
         if options.sortBy.isDefined then
           throw StatusCode

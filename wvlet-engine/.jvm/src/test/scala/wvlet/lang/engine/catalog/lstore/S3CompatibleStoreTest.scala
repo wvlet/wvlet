@@ -187,7 +187,12 @@ class S3CompatibleStoreTest extends UniTest with wvlet.uni.log.LogSupport:
       val ws    = (0 until 3).map(_ => warehouse(LogCatalog.open(s)))
       val table = w.catalog.latest.tableId("t").get.toString
       LogCatalog.parallelCalls(ws.size)(i =>
-        IcebergExport.write(ws(i).catalog, s.uri, "t", into = Some(s"t${i}"))
+        IcebergExport.write(
+          ws(i).catalog,
+          s.uri,
+          w.catalog.latest.tableId("t").get,
+          into = Some(s"t${i}")
+        )
       )
       IcebergExport.ofTable(s, "", table).map(_.name).sorted shouldBe Seq("t", "t0", "t1", "t2")
 

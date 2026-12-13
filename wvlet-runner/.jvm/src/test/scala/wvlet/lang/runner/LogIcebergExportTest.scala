@@ -310,4 +310,63 @@ class LogIcebergExportTest extends UniTest:
     }
   }
 
+  private def versionOf(content: String): Long = """"version":(\d+)"""
+    .r
+    .findFirstMatchIn(content)
+    .map(_.group(1).toLong)
+    .getOrElse(fail(s"no version in ${content}"))
+
+  test("export a schema's table to <schema>.<table>, apart from main's table of the same name") {
+    withProd { (e, root) =>
+      e.query("from [[1]] as t(id)\nsave to prod.orders")
+      e.query("create schema prod.sales")
+      e.query("from [[10]] as t(id)\nsave to prod.sales.orders")
+      exportAndCheck(e, root, "orders", "id")
+      val content = exportAndCheck(e, root, "sales.orders", "id")
+      content shouldContain "\"table\":\"sales.orders\""
+      pathOf(content) shouldBe s"${root}/iceberg/sales.orders"
+      // A write to the schema's table refreshes its export only
+      e.query("from [[20]] as t(id)\nappend to prod.sales.orders")
+      sorted(e.query(s"from '${root}/iceberg/sales.orders'").rows) shouldBe
+        Seq(Seq("10"), Seq("20"))
+      sorted(e.query(s"from '${root}/iceberg/orders'").rows) shouldBe Seq(Seq("1"))
+
+      // Expiry keeps the files of both exports' versions after the tables are replaced
+      val main  = versionOf(call(e, "call prod.export_iceberg('orders')"))
+      val sales = versionOf(call(e, "call prod.export_iceberg('sales.orders')"))
+      call(e, s"call prod.export_iceberg('orders', version: ${main})")
+      call(e, s"call prod.export_iceberg('sales.orders', version: ${sales})")
+      e.query("from [[2]] as t(id)\nsave to prod.orders")
+      e.query("from [[30]] as t(id)\nsave to prod.sales.orders")
+      call(e, "call prod.set_retention(days: 0, versions: 1)")
+      call(e, "call prod.expire()")
+      sorted(e.query(s"from '${root}/iceberg/orders'").rows) shouldBe Seq(Seq("1"))
+      sorted(e.query(s"from '${root}/iceberg/sales.orders'").rows) shouldBe
+        Seq(Seq("10"), Seq("20"))
+      duckdb(s"${root}/iceberg/sales.orders", "id").foreach(
+        sorted(_) shouldBe Seq(Seq("10"), Seq("20"))
+      )
+    }
+  }
+
+  test("keep a schema table's export folder after the schema is renamed, and drop it") {
+    withProd { (e, root) =>
+      e.query("create schema prod.sales")
+      e.query("from [[1]] as t(id)\nsave to prod.sales.orders")
+      exportAndCheck(e, root, "sales.orders", "id")
+      e.query("rename schema prod.sales to crm")
+      e.query("from [[2]] as t(id)\nappend to prod.crm.orders")
+      val path = s"${root}/iceberg/sales.orders"
+      sorted(e.query(s"from '${path}'").rows) shouldBe Seq(Seq("1"), Seq("2"))
+      Files.exists(Paths.get(root, "iceberg/crm.orders")) shouldBe false
+      // The export is dropped by its folder's name, as after a table rename
+      call(e, "call prod.drop_iceberg_export('crm.orders')") shouldContain "\"dropped\":false"
+      call(e, "call prod.drop_iceberg_export('sales.orders')") shouldContain "\"dropped\":true"
+      Files.exists(Paths.get(path, "export.json")) shouldBe false
+      // A write no longer refreshes it
+      e.query("from [[3]] as t(id)\nappend to prod.crm.orders")
+      Files.exists(Paths.get(path, "export.json")) shouldBe false
+    }
+  }
+
 end LogIcebergExportTest

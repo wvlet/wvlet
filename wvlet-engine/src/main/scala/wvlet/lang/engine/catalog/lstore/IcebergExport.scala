@@ -119,15 +119,28 @@ object IcebergExport:
         None
 
   /**
-    * Writes the export of table `name` of catalog `c` at `version` (the latest when None). `root`
-    * is the database's folder, which the metadata names the data files under. `follow` marks an
-    * export of the latest version to be refreshed after writes. `into` names the export's folder,
-    * which keeps the table's name at its first export across renames
+    * The name of table `row` as its export names it: `<table>`, or `<schema>.<table>` outside the
+    * implicit `main`. It is the export's folder name at its first export
+    */
+  def nameOf(view: CatalogReader, row: TableRow): String = nameOf(
+    row.schema.flatMap(view.schemaName),
+    row.name
+  )
+
+  /** The export name of table `table` of `schema` (None: `main`) */
+  def nameOf(schema: Option[String], table: String): String =
+    schema.fold(table)(s => s"${s}.${table}")
+
+  /**
+    * Writes the export of table id `table` of catalog `c` at `version` (the latest when None).
+    * `root` is the database's folder, which the metadata names the data files under. `follow` marks
+    * an export of the latest version to be refreshed after writes. `into` names the export's
+    * folder, which keeps the table's name ([[nameOf]]) at its first export across renames
     */
   def write(
       c: LogCatalog,
       root: String,
-      name: String,
+      table: LogId,
       version: Option[Long] = None,
       now: Long = System.currentTimeMillis(),
       into: Option[String] = None
@@ -137,7 +150,7 @@ object IcebergExport:
     var tries  = 0
     while result.isEmpty do
       tries += 1
-      attempt(c, root, name, version, now, into, taken, last = tries >= MaxTries) match
+      attempt(c, root, table, version, now, into, taken, last = tries >= MaxTries) match
         case Right(r) =>
           result = Some(r)
         case Left(n) =>
@@ -155,26 +168,29 @@ object IcebergExport:
   private def attempt(
       c: LogCatalog,
       root: String,
-      name: String,
+      id: LogId,
       version: Option[Long],
       now: Long,
       into: Option[String],
       taken: Int,
       last: Boolean
   ): Either[Int, IcebergExportResult] =
-    val scope      = scopeOf(c)
-    val exportName = into.getOrElse(name)
-    checkName(exportName)
-    val storage   = c.database
-    val seq       = version.getOrElse(c.head)
-    val view      = c.at(seq)
-    val (id, row) = view
-      .tableNamed(name)
+    val scope   = scopeOf(c)
+    val storage = c.database
+    val seq     = version.getOrElse(c.head)
+    val view    = c.at(seq)
+    val row     = view
+      .table(id)
       .getOrElse(
         throw StatusCode
           .TABLE_NOT_FOUND
-          .newException(s"Table ${name} is not found at version ${seq}")
+          .newException(
+            s"The table of export ${into.getOrElse(id.toString)} is not found at version ${seq}"
+          )
       )
+    val name       = nameOf(view, row)
+    val exportName = into.getOrElse(name)
+    checkName(exportName)
     CatalogExpiry.checkRetained(c, Some(id), seq, name)
     val columns = view.schema(id)
     val types   = columns.map { (cid, col) =>
@@ -393,7 +409,7 @@ object IcebergExport:
     else
       Right(
         IcebergExportResult(
-          row.name,
+          name,
           s"${dbPath}/${folder.stripSuffix("/")}",
           seq,
           s"${dbPath}/${folder}${metadataPath}",

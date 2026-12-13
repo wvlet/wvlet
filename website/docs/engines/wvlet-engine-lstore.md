@@ -455,6 +455,7 @@ DuckDB, Trino, Spark, and Snowflake read Iceberg tables. `export_iceberg` writes
 call export_iceberg('orders')                  -- the latest version; refreshed after each write
 call export_iceberg('orders', version: 120)    -- a fixed version
 call prod.export_iceberg('orders')             -- a table of an imported database
+call export_iceberg('sales.orders')            -- a table of schema sales
 call drop_iceberg_export('orders')             -- remove it
 ```
 
@@ -481,8 +482,8 @@ Each refresh writes a new metadata file and deletes the one it replaces, so re-r
 - Tables written before this release number their columns from 0, which Iceberg readers reject. Their export fails until the table is rewritten the same way. Files written from this release on number columns from 1, which adds the format feature `field_id_base` to the database at its first write, so older releases can't open it.
 - On a branch (`use branch exp`), the export goes under the branch's folder, `branches/exp/<branch id>/iceberg/orders/`, apart from main's: writes on the branch refresh it, and dropping the branch drops it. Its `path` is in the result.
 - Databases on S3, GCS, or Azure export there too, and the metadata names the data files by their `s3://` (`gs://`, `az://`) URIs. Refreshing an export after a write reads only objects it can name, with no listing.
-- From the shell, `wvlet catalog export-iceberg <database path> <table> [--at <version>]` does the same.
-- Only tables of schema `main` can be exported for now.
+- A table of another [schema](#schemas) exports to `iceberg/<schema>.<table>/`, such as `iceberg/sales.orders/`, so it never shares a folder with a `main` table of the same name. Register it in the Iceberg namespace of its schema (`schema_name => 'sales'` in Trino). After `rename schema`, a following export stays in its folder, as after `rename table`; drop it by that folder's name, `drop_iceberg_export('sales.orders')`.
+- From the shell, `wvlet catalog export-iceberg <database path> <table> [--at <version>]` does the same; `<table>` is `<schema>.<table>` outside `main`.
 
 ## Limits
 
