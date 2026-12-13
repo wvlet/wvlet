@@ -122,8 +122,14 @@ object IcebergExport:
     * The name of table `row` as its export names it: `<table>`, or `<schema>.<table>` outside the
     * implicit `main`. It is the export's folder name at its first export
     */
-  def nameOf(view: CatalogReader, row: TableRow): String =
-    row.schema.flatMap(view.schemaName).fold(row.name)(s => s"${s}.${row.name}")
+  def nameOf(view: CatalogReader, row: TableRow): String = nameOf(
+    row.schema.flatMap(view.schemaName),
+    row.name
+  )
+
+  /** The export name of table `table` of `schema` (None: `main`) */
+  def nameOf(schema: Option[String], table: String): String =
+    schema.fold(table)(s => s"${s}.${table}")
 
   /**
     * Writes the export of table id `table` of catalog `c` at `version` (the latest when None).
@@ -176,7 +182,11 @@ object IcebergExport:
     val row     = view
       .table(id)
       .getOrElse(
-        throw StatusCode.TABLE_NOT_FOUND.newException(s"Table ${id} is not found at version ${seq}")
+        throw StatusCode
+          .TABLE_NOT_FOUND
+          .newException(
+            s"The table of export ${into.getOrElse(id.toString)} is not found at version ${seq}"
+          )
       )
     val name       = nameOf(view, row)
     val exportName = into.getOrElse(name)

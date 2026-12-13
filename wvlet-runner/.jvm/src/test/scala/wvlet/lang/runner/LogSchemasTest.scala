@@ -160,6 +160,20 @@ class LogSchemasTest extends UniTest:
     }
   }
 
+  test("take a schema's table as <schema>.<table> in set_retention and rewrite_files") {
+    withProd { (e, _) =>
+      e.query("create schema prod.sales")
+      e.query("from [[1]] as t(id)\nsave to prod.sales.orders")
+      e.query("from [[2]] as t(id)\nappend to prod.sales.orders")
+      def content(q: String): String = e.query(s"${q}\nselect content").rows.head.head.toString
+      content("call prod.set_retention(table: 'sales.orders', versions: 3)") shouldContain
+        "\"versions\":3"
+      content("call prod.rewrite_files('sales.orders', sort_by: 'id')") shouldContain
+        "\"files_after\":1"
+      rows(e, "from prod.sales.orders\norder by id\nselect id") shouldBe Seq(Seq(1L), Seq(2L))
+    }
+  }
+
   test("rename a schema, and its tables move with it") {
     withProd { (e, prod) =>
       e.query("create schema prod.sales")

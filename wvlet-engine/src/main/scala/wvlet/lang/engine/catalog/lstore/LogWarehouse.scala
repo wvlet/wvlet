@@ -1128,8 +1128,7 @@ class LogWarehouse(
   def dropIcebergExport(key: String): Boolean =
     val c      = catalog
     val (s, n) = partsOf(key)
-    val folder = s.fold(n)(s => s"${s}.${n}")
-    IcebergExport.drop(c.database, IcebergExport.scopeOf(c), folder)
+    IcebergExport.drop(c.database, IcebergExport.scopeOf(c), IcebergExport.nameOf(s, n))
 
   /**
     * Re-exports table `key` at the latest version into each of its Iceberg exports on this branch
