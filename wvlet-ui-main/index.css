@@ -2459,3 +2459,8 @@ button.wv-live {
     color: var(--uni-muted);
     font-size: var(--uni-font-size-sm);
 }
+
+/* Function calls take the keyword color, as in the playground */
+:root {
+    --uni-code-function: var(--uni-code-keyword);
+}

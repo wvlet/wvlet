@@ -38,7 +38,6 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
   // The translation editor: SQL for a Wvlet query, Wvlet for a SQL query
   private val translationText = Rx.variable("")
   private val translation     = CodeEditor(
-    "pg-translation",
     translationText,
     language = state
       .mode
@@ -48,7 +47,6 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
         case InputMode.SQL =>
           "wvlet"
       },
-    theme = state.theme,
     readOnly = true,
     autoHeight = Some((22, 100000)),
     lineNumbers = true
@@ -178,7 +176,7 @@ class OutputPanel(state: PlaygroundState) extends RxElement:
       )
     ),
     if t == OutputTab.Translation then
-      // The editor stays mounted (hidden) so Monaco keeps its state while the panel is closed
+      // The editor stays mounted (hidden) so the editor keeps its state while the panel is closed
       content(t)
     else
       state
