@@ -216,6 +216,28 @@ class JoinFiltersTest extends UniTest:
       true
   }
 
+  test("should bound a build by its committed producers' rows") {
+    val plan  = cut("q21.wv")
+    val fs    = JoinFilters.candidates(plan, maxBuildRows = Double.MaxValue).map(_.head)
+    val semis = fs.filter(f =>
+      plan.stages(f.build).inputs.nonEmpty &&
+        !JoinFilters.worthWaiting(plan, f, JoinFilters.LargeBloomProbeRatio)
+    )
+    debug(plan.explain)
+    (semis.size >= 2) shouldBe true
+    semis.foreach { f =>
+      val few = (s: Int) => Option.when(plan.stages(f.build).inputs.exists(_.stage == s))(1.0)
+      JoinFilters.boundRows(plan, f.build, few) shouldBe 1.0
+      JoinFilters.worthWaiting(plan, f, JoinFilters.LargeBloomProbeRatio, few) shouldBe true
+      JoinFilters.worthWaiting(
+        plan,
+        f,
+        JoinFilters.LargeBloomProbeRatio,
+        s => Option.when(s != f.build)(0.0)
+      ) shouldBe true
+    }
+  }
+
   test("should fold a Bloom filter to fewer words holding the same keys") {
     val b = KeyBloom.empty(1 << 14)
     (0 until 500).foreach(k => b.add(k.toLong * 7919))

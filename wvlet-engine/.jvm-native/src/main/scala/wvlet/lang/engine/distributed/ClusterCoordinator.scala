@@ -445,6 +445,12 @@ class ClusterCoordinator(
     stageOrderLeases &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedBuildFirstLeases)
 
+  private val provisionalFilters =
+    bloomJoinFilters &&
+      engine
+        .optimizer
+        .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedProvisionalJoinFilters)
+
   private val bloomMaxWords =
     if engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedLargeJoinBlooms)
     then
@@ -919,7 +925,8 @@ class ClusterCoordinator(
     private val filteredProbeRows = mutable.Map.empty[Int, Double]
     private val keyColumns        = mutable.Map.empty[Int, IndexedSeq[Int]]
     // The words of the Bloom filter each build stage's tasks report its keys in
-    private val bloomWords = mutable.Map.empty[Int, Int]
+    private val bloomWords  = mutable.Map.empty[Int, Int]
+    private val provisional = mutable.Set.empty[Int]
 
     // Each build stage's and key column's Bloom filter, ORed from its tasks' as they commit, so
     // that one copy is held instead of one per task
@@ -979,38 +986,55 @@ class ClusterCoordinator(
         // Each candidate filters by one key of a probe's join; the build reports them all
         JoinFilters
           .candidates(stages, maxBuildRows)
-          .filter { fs =>
-            val f = fs.head
-            (
+          .filter(fs => !inBroadcast(fs.head.probe) && !inBroadcast(fs.head.build))
+          .foreach { fs =>
+            val f    = fs.head
+            val firm =
               joinFilters && JoinFilters.buildRows(stages, f) <= options.joinFilterBuildRows ||
                 bloomJoinFilters && (
                   JoinFilters.worthWaiting(stages, f, bloomProbeRatio) ||
                     havingBuildFilters && JoinFilters.havingBuild(stages, f)
                 )
-            ) && !inBroadcast(f.probe) && !inBroadcast(f.build)
-          }
-          .foreach { fs =>
-            val f = fs.head
-            pendingFilters(f.probe) = fs
-            filteredProbeRows(f.probe) = Stats.rows(stages.stages(f.probe).plan)
-            keyColumns(f.build) =
-              (keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)).distinct
-            if bloomJoinFilters then
-              // A HAVING build bounded only by its input rows: its output is usually far smaller
-              val maxWords =
-                if JoinFilters.worthWaiting(stages, f, bloomProbeRatio) then
-                  bloomMaxWords
-                else
-                  math.min(bloomMaxWords, KeyBloom.MaxWords)
-              bloomWords(f.build) = KeyBloom.wordsFor(
-                JoinFilters.boundRows(stages, f.build),
-                maxWords
+            if firm ||
+              provisionalFilters && stages.stages(f.build).inputs.nonEmpty &&
+              JoinFilters.worthWaiting(
+                stages,
+                f,
+                bloomProbeRatio,
+                s => Option.when(s != f.build)(0.0)
               )
+            then
+              if !firm then
+                provisional += f.probe
+              hold(fs)
           }
       end if
       advance()
 
     end init
+
+    private def hold(fs: IndexedSeq[StageJoinFilter]): Unit =
+      val f = fs.head
+      pendingFilters(f.probe) = fs
+      filteredProbeRows(f.probe) = Stats.rows(stages.stages(f.probe).plan)
+      keyColumns(f.build) =
+        (keyColumns.getOrElse(f.build, IndexedSeq.empty) ++ fs.map(_.buildColumn)).distinct
+      if bloomJoinFilters then
+        // A HAVING build bounded only by its input rows: its output is usually far smaller
+        val maxWords =
+          if provisional(f.probe) || JoinFilters.worthWaiting(stages, f, bloomProbeRatio) then
+            bloomMaxWords
+          else
+            math.min(bloomMaxWords, KeyBloom.MaxWords)
+        bloomWords(f.build) = KeyBloom.wordsFor(JoinFilters.boundRows(stages, f.build), maxWords)
+
+    private def committedRows(stage: Int): Option[Double] =
+      Option.when(tasks(stage).nonEmpty && committed(stage))(outputStats(stage).totalRows.toDouble)
+
+    private def inputsCommitted(stage: Int): Boolean = stages
+      .stages(stage)
+      .inputs
+      .forall(i => committed(i.stage) && inputsCommitted(i.stage))
 
     // A stage that maps its buckets once its hashed producers commit: when it can't read a row
     // before then anyway, or when a hot probe bucket may split and the cluster waits for joins
@@ -1084,14 +1108,14 @@ class ClusterCoordinator(
       lazy val stage = tasks.indexWhere(_.contains(ts))
       ts.keys = keys.map { (c, k) =>
         k.bloom match
-          case Some(b) =>
+          case Some(b) if keyColumns.contains(stage) =>
             val acc = blooms.getOrElseUpdate((stage, c), KeyBloom.empty(b.words.length))
             if acc.words.length == b.words.length then
               acc.addAll(b)
               ts.bloomed += c
             c -> k.copy(bloom = None)
-          case None =>
-            c -> k
+          case _ =>
+            c -> k.copy(bloom = None)
       }
       bucketStats.foreach { b =>
         stats.pages.addAndGet(b.pages)
@@ -1146,22 +1170,28 @@ class ClusterCoordinator(
                 decided(probe)
               case _ =>
           }
+        provisional
+          .toSeq
+          .foreach { probe =>
+            pendingFilters.get(probe) match
+              case None =>
+                provisional -= probe
+              case Some(fs) =>
+                val f = fs.head
+                if JoinFilters.worthWaiting(stages, f, bloomProbeRatio, committedRows) then
+                  provisional -= probe
+                  changed = true
+                else if !committed(f.build) && inputsCommitted(f.build) then
+                  provisional -= probe
+                  changed = true
+                  resolveFilter(probe, fs, release = true)
+          }
         pendingFilters
           .toSeq
           .foreach { (probe, fs) =>
             if committed(fs.head.build) then
-              pendingFilters -= probe
               changed = true
-              filterProbe(fs)
-              decided(probe)
-              // The build's keys and Bloom filters are done with
-              val build = fs.head.build
-              if !pendingFilters.values.exists(_.head.build == build) then
-                tasks(build).foreach { t =>
-                  t.keys = Map.empty
-                  t.bloomed = Set.empty
-                }
-                blooms.filterInPlace((k, _) => k._1 != build)
+              resolveFilter(probe, fs, release = false)
           }
         unmapped
           .toSeq
@@ -1226,13 +1256,32 @@ class ClusterCoordinator(
         stats.broadcastSwitches.incrementAndGet()
       }
 
+    private def resolveFilter(probe: Int, fs: IndexedSeq[StageJoinFilter], release: Boolean): Unit =
+      pendingFilters -= probe
+      filterProbe(fs, release)
+      decided(probe)
+      // The build's keys and Bloom filters are done with
+      val build = fs.head.build
+      if !pendingFilters.values.exists(_.head.build == build) then
+        tasks(build).foreach { t =>
+          t.keys = Map.empty
+          t.bloomed = Set.empty
+        }
+        blooms.filterInPlace((k, _) => k._1 != build)
+        keyColumns -= build
+        bloomWords -= build
+
     // The probe stage reads only the build's keys of the candidate `fs` that passes the fewest
     // probe rows, of those whose column every build task reported
-    private def filterProbe(fs: IndexedSeq[StageJoinFilter]): Unit =
+    private def filterProbe(fs: IndexedSeq[StageJoinFilter], release: Boolean): Unit =
       val probe = stages.stages(fs.head.probe)
       val made  =
         decide(s"filter-${probe.id}") {
-          val keys = tasks(fs.head.build).toSeq.map(_.keys)
+          val keys =
+            if release then
+              Seq.empty
+            else
+              tasks(fs.head.build).toSeq.map(_.keys)
           // A build merged into another stage by a broadcast switch has no tasks, and no keys
           val chosen = fs
             .indices
