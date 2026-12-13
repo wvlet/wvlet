@@ -14,6 +14,8 @@
 package wvlet.lang.compiler.analyzer
 
 import wvlet.uni.test.UniTest
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -107,18 +109,22 @@ class GroupedRowMethodTest extends UniTest:
   test("keep the array method of a real array column") {
     grouped("xs.size.max") shouldContain "max(length(xs)) as a"
     grouped("xs.sort.size.max") shouldContain "max(length(list_sort(xs))) as a"
-    grouped("xs.sqrt.sum") shouldContain "sum(xs.sqrt) as a"
-    sql("select xs.sqrt as a") shouldContain "xs.sqrt as a"
+    unknownMember(grouped("xs.sqrt.sum"))
+    unknownMember(sql("select xs.sqrt as a"))
   }
 
-  test("resolve no row method without an aggregation") {
-    grouped("n.sqrt") shouldContain "n.sqrt as a"
-    grouped("s.upper.reverse") shouldContain "s.upper"
-  }
+  /** The error of a member that a value of a known type doesn't have */
+  private def unknownMember(compile: => String): Unit =
+    val e = intercept[WvletLangException](compile)
+    e.statusCode shouldBe StatusCode.FUNCTION_NOT_FOUND
+    e.getMessage shouldContain "has no method"
 
-  test("resolve no row method under a window call") {
-    grouped("n.abs.sum over ()") shouldContain "sum(n.abs) over ()"
-    grouped("sum(n.abs) over ()") shouldContain "sum(n.abs) over ()"
+  test("report a row method without an aggregation") {
+    unknownMember(grouped("n.sqrt"))
+    unknownMember(grouped("s.upper.reverse"))
+    unknownMember(grouped("n.abs.sum over ()"))
+    unknownMember(grouped("sum(n.abs) over ()"))
+    unknownMember(grouped("n.sqrt", DBType.Trino))
     grouped("(n.abs.sum).sum over ()") shouldContain "sum((sum(abs(n)))) over ()"
   }
 

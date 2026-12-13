@@ -22,6 +22,7 @@ import wvlet.lang.compiler.pipeline.ModelKeys
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
+import wvlet.lang.compiler.MethodSymbolInfo
 import wvlet.lang.compiler.ModelSymbolInfo
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Phase
@@ -163,6 +164,42 @@ object Typer extends Phase("typer") with LogSupport:
         false
 
   /**
+    * An array, whose methods are all known. A scalar is not: a method call on it may name a
+    * function of the target that the catalogs take other types for (`v.acos` of a decimal). Nor is
+    * a struct, which has no type of its own yet
+    */
+  private def hasNoMembers(t: Type): Boolean = t.isInstanceOf[DataType.ArrayType]
+
+  /** A function of this name that could take a value of type `t` as its first argument */
+  private def hasFunctionFor(name: String, t: Type)(using ctx: Context): Boolean =
+    def accepts(param: DataType): Boolean =
+      !param.isInstanceOf[DataType.PrimitiveType] && !param.isInstanceOf[DataType.SchemaType] ||
+        param == DataType.AnyType || param == DataType.UnknownType
+    ctx
+      .findAllSymbolsByName(Name.termName(name))
+      .map(_.symbolInfo)
+      .exists {
+        case m: MethodSymbolInfo if !m.owner.isTypeSymbol =>
+          m.ft.args.headOption.forall(a => accepts(a.dataType))
+        case _ =>
+          false
+      }
+
+  private def unknownMember(d: DotRef, grouped: Boolean)(using ctx: Context): Nothing =
+    val name = d.name.leafName
+    val hint =
+      if grouped then
+        " (after group by, a column holds the values of a group: aggregate them first)"
+      else
+        ""
+    throw StatusCode
+      .FUNCTION_NOT_FOUND
+      .newException(
+        s"${d.qualifier.tpe} has no method '${name}'${hint}",
+        ctx.sourceLocationAt(d.span)
+      )
+
+  /**
     * Report type mismatches remaining in the fully typed tree. A binary operation whose result type
     * is an ErrorType while both operand types are concrete scalars is a genuine user error; error
     * results over unresolved or virtual operand types are deferred states, not diagnostics
@@ -175,7 +212,41 @@ object Typer extends Phase("typer") with LogSupport:
     def isErrorOrigin(op: Expression): Boolean =
       !op.children.exists(_.tpe.isInstanceOf[Type.ErrorType])
 
+    // A relation alias may carry the type of the values it names (`from [[1, [2]]] as t(id, xs)`)
+    lazy val aliases: Set[String] =
+      val names = Set.newBuilder[String]
+      plan.traverse { case a: AliasedRelation =>
+        names += a.alias.leafName
+      }
+      names.result()
+
+    def isAlias(e: Expression): Boolean =
+      e match
+        case i: Identifier =>
+          aliases.contains(i.leafName)
+        case _ =>
+          false
+
+    // A target that takes any function name may have a function its catalog lacks
+    // (`xs.list_sum()` on DuckDB), called with the method syntax of its SQL
+    val calls = java.util.IdentityHashMap[Expression, Expression]()
+    if !ctx.dbType.checksFunctionNames then
+      plan.traverseExpressions { case f: FunctionApply =>
+        calls.put(f.base, f.base)
+      }
+    lazy val grouped =
+      var found = false
+      plan.traverse { case _: GroupBy =>
+        found = true
+      }
+      found
+
     plan.traverseExpressions {
+      case d: DotRef
+          if d.tpe.isInstanceOf[Type.ErrorType] && hasNoMembers(d.qualifier.tpe) &&
+            !calls.containsKey(d) && !isAlias(d.qualifier) &&
+            !hasFunctionFor(d.name.leafName, d.qualifier.tpe) =>
+        unknownMember(d, grouped)
       case op: ArithmeticBinaryExpr if op.tpe.isInstanceOf[Type.ErrorType] && isErrorOrigin(op) =>
         if isConcreteScalar(op.left.dataType) && isConcreteScalar(op.right.dataType) then
           ctx.addTyperError(TypeMismatch(op.left.dataType, op.right.dataType, op))
@@ -190,6 +261,8 @@ object Typer extends Phase("typer") with LogSupport:
             )
           )
     }
+
+  end collectTypeMismatches
 
   // ============================================
   // Phase 1: Pre-scanning for symbol registration

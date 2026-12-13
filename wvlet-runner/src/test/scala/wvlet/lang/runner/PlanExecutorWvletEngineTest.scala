@@ -116,9 +116,8 @@ class PlanExecutorWvletEngineTest extends UniTest:
 
   test("report an unknown method of a value instead of returning NULL") {
     Seq(
-      "from [['a']] as t(s) select s.nosuch as a"      -> "string",
-      "from [['a']] as t(s) select t.s.nosuch as a"    -> "string",
-      "from [[[1, 2]]] as t(xs) select xs.nosuch as a" -> "array"
+      "from [['a']] as t(s) select s.nosuch as a"   -> "string",
+      "from [['a']] as t(s) select t.s.nosuch as a" -> "string"
     ).foreach { (query, typeName) =>
       val e = intercept[WvletLangException] {
         run(query).getAllErrors.headOption.foreach(e => throw e)
@@ -126,6 +125,14 @@ class PlanExecutorWvletEngineTest extends UniTest:
       e.getMessage shouldContain
         s"Unknown field or function 'nosuch' for a value of type ${typeName}"
     }
+    // The compiler knows the methods of an array
+    val e = intercept[WvletLangException] {
+      run("from [[[1, 2]]] as t(xs) select xs.nosuch as a")
+        .getAllErrors
+        .headOption
+        .foreach(e => throw e)
+    }
+    e.getMessage shouldContain "has no method 'nosuch'"
   }
 
   test("execute a query on the engine") {
