@@ -264,4 +264,24 @@ class SqlParserDuckDBTest extends UniTest:
     rejected("""select e'abc""", "unterminated string literal")
   }
 
+  test("should read SELECT ALL as SELECT") {
+    val t = "from (values (1), (2), (null)) as t(a)"
+    sameAsDuckDB("select all 60 * 74 as x")
+    sameAsDuckDB(s"select all a ${t} order by a")
+    sameAsDuckDB(s"select all a, count(*) as n ${t} group by a order by a")
+    // DuckDB reserves ALL; Trino and Hive read it as a column before FROM, a comma, AS, `.`, or `[`
+    run("select all from (values (1), (2)) as t(all) order by 1")._2 shouldContain "(1) (2)"
+    run("select all, all as b from (values (1), (2)) as t(all) order by 1")._2 shouldContain
+      "(1, 1) (2, 2)"
+  }
+
+  private val ints = "from (values (0), (1), (2), (3), (null)) as t(a)"
+
+  test("should read NOT BETWEEN") {
+    sameAsDuckDB(s"select a ${ints} where a not between 1 and 2 order by a")
+    sameAsDuckDB(s"select a, a not between 1 and 2 as b ${ints} order by a nulls last")
+    sameAsDuckDB(s"select a ${ints} where not a not between 1 and 2 order by a")
+    rejected("select 1 not between 0 and 2 in (true) as x", "Chained comparisons")
+  }
+
 end SqlParserDuckDBTest
