@@ -27,7 +27,8 @@ import wvlet.uni.json.JSON
   * at least half as large, so a byte is rewritten a logarithmic number of times. With
   * `deleteCoverage`, a rewrite picks instead, whatever their size, the data files whose delete
   * files may hide at least that fraction of their rows, by the delete files' row counts and key
-  * statistics
+  * statistics; with 0, every data file dated before a live delete file, so the rewrite retires
+  * every delete file
   */
 case class RewriteOptions(
     smallBytes: Long = RewriteOptions.DefaultSmallBytes,
@@ -116,7 +117,8 @@ object FileRewrite:
   /**
     * The groups of files that delete files may hide at least `fraction` of the rows of (estimated
     * by the rows of the delete files that apply to each), in file id order up to `targetBytes`
-    * each. A group may hold a single file: rewriting it drops the rows its delete files hide
+    * each; with 0, every file a delete file is dated after, whatever the key statistics. A group
+    * may hold a single file: rewriting it drops the rows its delete files hide
     */
   def covered(
       files: Seq[(FileId, PartitionRow)],
@@ -126,8 +128,11 @@ object FileRewrite:
   ): Seq[Seq[(FileId, PartitionRow)]] =
     val picked = files
       .filter { (f, p) =>
-        val hidden = LogDeletes.applying(f, p, deletes, pruning = true).map(_._2.file.rows).sum
-        hidden > 0 && hidden >= fraction * p.file.rows
+        if fraction <= 0 then
+          LogDeletes.applying(f, p, deletes, pruning = false).nonEmpty
+        else
+          val hidden = LogDeletes.applying(f, p, deletes, pruning = true).map(_._2.file.rows).sum
+          hidden > 0 && hidden >= fraction * p.file.rows
       }
       .sortBy(_._1)
     val out   = Seq.newBuilder[Seq[(FileId, PartitionRow)]]
@@ -145,6 +150,8 @@ object FileRewrite:
     if group.nonEmpty then
       out += group
     out.result()
+
+  end covered
 
   private def bySize(
       files: Seq[(FileId, PartitionRow)],

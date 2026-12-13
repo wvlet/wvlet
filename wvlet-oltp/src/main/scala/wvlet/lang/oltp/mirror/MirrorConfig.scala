@@ -72,15 +72,24 @@ case class MirrorTable(
   *   how many times a cut is built again after a conflict before it fails
   * @param maxCatchUpVersions
   *   the most versions one cut applies; a mirror further behind catches up in several cuts
+  * @param copyOnWrite
+  *   whether a cut rewrites the files that hold a changed key, instead of adding a delete file of
+  *   the changed keys and a file of their new rows (merge-on-read)
+  * @param compactAt
+  *   after a cut, a table whose delete files hold more rows than this fraction of its data files'
+  *   rows is compacted, which retires its delete files; None never compacts
   */
 case class MirrorConfig(
     sourceId: String,
     tables: Seq[MirrorTable],
     author: String = "oltp-mirror",
     maxRetries: Int = 8,
-    maxCatchUpVersions: Long = 1000000L
+    maxCatchUpVersions: Long = 1000000L,
+    copyOnWrite: Boolean = false,
+    compactAt: Option[Double] = Some(0.2)
 ):
   require(maxCatchUpVersions > 0, s"maxCatchUpVersions must be positive: ${maxCatchUpVersions}")
+  require(compactAt.forall(_ >= 0), s"compactAt must not be negative: ${compactAt}")
 
   require(
     sourceId.nonEmpty && sourceId.forall(c => c.isLetterOrDigit && c < 128 || "_.-".contains(c)),
@@ -92,8 +101,13 @@ case class MirrorConfig(
     "Mirrored tables' key prefixes overlap"
   )
 
-  def withSourceId(id: String): MirrorConfig        = copy(sourceId = id)
-  def withTables(t: Seq[MirrorTable]): MirrorConfig = copy(tables = t)
-  def withAuthor(a: String): MirrorConfig           = copy(author = a)
-  def withMaxRetries(n: Int): MirrorConfig          = copy(maxRetries = n)
-  def withMaxCatchUpVersions(n: Long): MirrorConfig = copy(maxCatchUpVersions = n)
+  def withSourceId(id: String): MirrorConfig                 = copy(sourceId = id)
+  def withTables(t: Seq[MirrorTable]): MirrorConfig          = copy(tables = t)
+  def withAuthor(a: String): MirrorConfig                    = copy(author = a)
+  def withMaxRetries(n: Int): MirrorConfig                   = copy(maxRetries = n)
+  def withMaxCatchUpVersions(n: Long): MirrorConfig          = copy(maxCatchUpVersions = n)
+  def withCopyOnWrite(enabled: Boolean = true): MirrorConfig = copy(copyOnWrite = enabled)
+  def withCompactAt(fraction: Double): MirrorConfig          = copy(compactAt = Some(fraction))
+  def noCompactAt(): MirrorConfig                            = copy(compactAt = None)
+
+end MirrorConfig

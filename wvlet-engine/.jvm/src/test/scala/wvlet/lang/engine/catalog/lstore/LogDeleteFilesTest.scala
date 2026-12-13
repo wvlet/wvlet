@@ -294,4 +294,37 @@ class LogDeleteFilesTest extends UniTest:
     scanned(w.table("t")) shouldBe Seq((2L, 20L))
   }
 
+  test("compact chosen files from an older version, which later delete files still hide") {
+    val w = LogWarehouse(newRoot())
+    w.replace("t", schema, rows((1, 10), (2, 20)))
+    w.upsertByKey("t", schema, Seq("id"), keys(2), rows((2, 21)))
+    w.refresh()
+    val base  = w.catalog.head
+    val t     = tableId(w)
+    val first = w.catalog.latest.files(t).map(_._1).take(1)
+    // A cut after the base deletes key 1 of the file the compaction reads
+    w.upsertByKey("t", schema, Seq("id"), keys(1), Nil)
+    w.rewriteFilesAt("t", base, first, Nil).isDefined shouldBe true
+    w.refresh()
+    scanned(w.table("t")) shouldBe Seq((2L, 21L))
+    // The file is gone now, and the delete file of key 1 still hides a row
+    intercept[WvletLangException](w.rewriteFilesAt("t", base, first, Nil)).statusCode shouldBe
+      StatusCode.COMMIT_CONFLICT
+    val d = w.catalog.latest.deleteFiles(t).map(_._1)
+    intercept[WvletLangException](w.rewriteFilesAt("t", w.catalog.head, Nil, d)).statusCode shouldBe
+      StatusCode.COMMIT_CONFLICT
+  }
+
+  test("retire every delete file with coverage 0, even one whose keys miss a file") {
+    val w = LogWarehouse(newRoot())
+    w.replace("t", schema, rows((1, 10)))
+    w.append("t", schema, rows((100, 1000)))
+    w.upsertByKey("t", schema, Seq("id"), keys(1), Nil)
+    w.refresh()
+    w.rewriteFiles("t", RewriteOptions().withDeleteCoverage(0.0))
+    w.refresh()
+    w.catalog.latest.deleteFiles(tableId(w)) shouldBe Nil
+    scanned(w.table("t")) shouldBe Seq((100L, 1000L))
+  }
+
 end LogDeleteFilesTest
