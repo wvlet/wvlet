@@ -16,7 +16,6 @@ package wvlet.lang.ui.playground
 import org.scalajs.dom
 import wvlet.lang.api.LinePosition
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.compiler.lsp.StdLibReference
 import wvlet.lang.engine.catalog.HeldFiles
 import wvlet.lang.engine.plan.Optimization
 import wvlet.uni.dom.SizeRange
@@ -784,10 +783,7 @@ class PlaygroundState extends LogSupport:
       case Some(e) =>
         open(e)
       case None =>
-        (
-          param("function").flatMap(StdLibReference.find).map(Right(_)) orElse
-            param("functions").flatMap(FunctionPage.find).map(Left(_))
-        ) match
+        FunctionPage.fromLink(param("function"), param("functions")) match
           case Some(Right(f)) =>
             functionPages.openFunction(f)
           case Some(Left(s)) =>
