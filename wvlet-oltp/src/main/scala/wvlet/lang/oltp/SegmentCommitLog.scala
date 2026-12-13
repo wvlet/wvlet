@@ -14,22 +14,23 @@
 package wvlet.lang.oltp
 
 import wvlet.lang.api.StatusCode
+import wvlet.uni.io.FileHandle
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.IOPath
-import wvlet.uni.io.WriteMode
-import wvlet.uni.io.WriteOptions
+import wvlet.uni.io.OpenMode
+import wvlet.uni.io.OpenOptions
 import wvlet.uni.log.LogSupport
 
 import java.nio.ByteBuffer
 
 /**
-  * A [[CommitLog]] in local segment files named by their first version. An append writes one group
-  * of records and syncs the file once. A segment rolls over once it passes `segmentBytes`.
+  * A [[CommitLog]] in local segment files named by their first version. The last segment stays
+  * open; an append writes one group of records to it and syncs its data once. A segment rolls over
+  * once it passes `segmentBytes`.
   *
   * On open, a torn tail of the last segment (a record cut or damaged by a crash before its sync) is
-  * cut off by rewriting the segment's valid prefix; its transactions were never acknowledged.
-  * Damage in an earlier segment is an error.
+  * truncated; its transactions were never acknowledged. Damage in an earlier segment is an error.
   *
   * @param fs
   *   where the segment files are; a simulation passes a faulty one
@@ -47,13 +48,13 @@ class SegmentCommitLog(
   private var last                             = 0L
   // Bytes in the last segment, or -1 when the next append starts a new one
   private var lastSize = -1L
+  // The last segment, open for appends; null when there is none
+  private var handle: FileHandle = null
 
   open()
 
   private def open(): Unit =
     createDirectoryDurably(fs, dir)
-    // A crash during a torn-tail repair can leave its temporary copy
-    fs.list(dir).filter(_.fileName.endsWith(".tmp")).foreach(fs.deleteIfExists)
     segments = listSegments(fs, dir)
     segments
       .zipWithIndex
@@ -70,34 +71,43 @@ class SegmentCommitLog(
               .CORRUPTED_LOG_RECORD
               .newException(s"${path} is damaged at byte ${n}, before the end of its records")
           warn(s"Cut a torn tail of ${bytes.length - n} bytes from ${path}")
-          replaceDurably(path, java.util.Arrays.copyOf(bytes, n))
         last = rs.lastOption.map(_.version).getOrElse(first - 1)
         if rs.nonEmpty && rs.head.version != first then
           throw StatusCode
             .CORRUPTED_LOG_RECORD
             .newException(s"${path} starts at version ${rs.head.version}")
         if i == segments.size - 1 then
+          handle = fs.openFile(path, OpenOptions.default)
+          if n < bytes.length then
+            handle.truncate(n)
+            handle.datasync()
           lastSize = n
       }
 
-  private def replaceDurably(path: IOPath, bytes: Array[Byte]): Unit =
-    val tmp = dir / s"${path.fileName}.tmp"
-    fs.writeBytes(tmp, bytes, WriteOptions.default.withSync(true))
-    fs.atomicReplace(tmp, path)
-    fs.syncDirectory(dir)
+  end open
 
   override def append(records: IndexedSeq[TxnRecord]): Unit = synchronized {
     if records.nonEmpty then
       val bytes = TxnRecordCodec.encode(records)
       if lastSize < 0 || lastSize >= segmentBytes then
         val path = dir / segmentName(records.head.version)
-        fs.writeBytes(path, bytes, createDurably)
-        // Makes the new segment's name durable
-        fs.syncDirectory(dir)
+        val next = fs.openFile(path, OpenOptions.default.withMode(OpenMode.CreateNew))
+        try
+          next.append(bytes)
+          next.datasync()
+          // Makes the new segment's name durable
+          fs.syncDirectory(dir)
+        catch
+          case e: Throwable =>
+            next.close()
+            throw e
+        closeHandle()
+        handle = next
         segments = segments :+ (records.head.version -> path)
         lastSize = bytes.length
       else
-        fs.writeBytes(segments.last._2, bytes, appendDurably)
+        handle.append(bytes)
+        handle.datasync()
         lastSize += bytes.length
       last = records.last.version
   }
@@ -132,13 +142,17 @@ class SegmentCommitLog(
   /** The segment files, oldest first */
   def segmentPaths: Seq[IOPath] = synchronized(segments.map(_._2))
 
+  private def closeHandle(): Unit =
+    if handle != null then
+      handle.close()
+      handle = null
+
+  override def close(): Unit = synchronized(closeHandle())
+
 end SegmentCommitLog
 
 object SegmentCommitLog:
   private val suffix = ".log"
-
-  private val createDurably = WriteOptions.default.withMode(WriteMode.CreateNew).withSync(true)
-  private val appendDurably = WriteOptions.default.withMode(WriteMode.Append).withSync(true)
 
   /**
     * Creates `dir` and its missing parents, and syncs the parent of each, so their names survive a

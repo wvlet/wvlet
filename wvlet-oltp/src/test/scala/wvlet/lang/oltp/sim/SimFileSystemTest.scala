@@ -14,6 +14,8 @@
 package wvlet.lang.oltp.sim
 
 import wvlet.uni.io.IOPath
+import wvlet.uni.io.OpenMode
+import wvlet.uni.io.OpenOptions
 import wvlet.uni.io.WriteMode
 import wvlet.uni.io.WriteOptions
 import wvlet.uni.test.UniTest
@@ -65,6 +67,29 @@ class SimFileSystemTest extends UniTest:
     val s = fs.readString(file)
     s.startsWith("abc") shouldBe true
     "abcdefgh".startsWith(s) shouldBe true
+  }
+
+  test("should keep what a file handle synced and lose what it did not") {
+    val fs = withDir(0.0)
+    val h  = fs.openFile(file, OpenOptions().withMode(OpenMode.CreateNew))
+    fs.syncDirectory(dir)
+    h.append("abc".getBytes)
+    h.datasync()
+    h.append("def".getBytes)
+    h.size shouldBe 6L
+    String(h.read(2, 3)) shouldBe "cde"
+    fs.crash()
+    fs.readString(file) shouldBe "abc"
+  }
+
+  test("should land a truncate whole when unsynced changes survive") {
+    val fs = withDir(1.0)
+    fs.writeBytes(file, "abcdef".getBytes, WriteOptions().withSync(true))
+    fs.syncDirectory(dir)
+    val h = fs.openFile(file, OpenOptions())
+    h.truncate(4)
+    fs.crash()
+    fs.readString(file) shouldBe "abcd"
   }
 
   test("should crash calls while armed") {
