@@ -25,8 +25,8 @@ import scala.collection.mutable
 
 /**
   * The keys of one delete file, read with the table's current column types: one value per key
-  * column for a single key column, else a list of the values. Keys with a null hide nothing and
-  * are left out
+  * column for a single key column, else a list of the values. Keys with a null hide nothing and are
+  * left out
   */
 class DeleteKeys(val columns: Seq[String], val keys: java.util.HashSet[Any]):
   def size: Int = keys.size
@@ -154,13 +154,10 @@ object LogDeletes:
     if applied.isEmpty then
       source.scan(spec)
     else
-      val wanted = spec.columns.getOrElse(source.schema.names)
-      val extra  = applied.columns.filterNot(c => wanted.exists(_.equalsIgnoreCase(c)))
-      val names  = wanted ++ extra
-      val keyAt  = applied
-        .columns
-        .map(c => c -> names.find(_.equalsIgnoreCase(c)).get)
-        .toMap
+      val wanted  = spec.columns.getOrElse(source.schema.names)
+      val extra   = applied.columns.filterNot(c => wanted.exists(_.equalsIgnoreCase(c)))
+      val names   = wanted ++ extra
+      val keyAt   = applied.columns.map(c => c -> names.find(_.equalsIgnoreCase(c)).get).toMap
       val renamed = AppliedDeletes(applied.groups.map((cs, ks) => (cs.map(keyAt), ks)))
       source
         .scan(spec.copy(columns = Some(names)))
@@ -177,10 +174,10 @@ end LogDeletes
 /** One data file of an L-Store table, with the delete files that apply to it */
 class DeletedLogPart(base: TableSource & WarehousePart, applied: () => AppliedDeletes)
     extends WarehousePart:
-  override def name: String                         = base.name
-  override def schema: Schema                       = base.schema
-  override def filePath: String                     = base.filePath
-  override def uniqueKeys: Seq[Seq[String]]         = base.uniqueKeys
+  override def name: String                          = base.name
+  override def schema: Schema                        = base.schema
+  override def filePath: String                      = base.filePath
+  override def uniqueKeys: Seq[Seq[String]]          = base.uniqueKeys
   override def scan(spec: ScanSpec): Iterator[Batch] = LogDeletes.scan(base, spec, applied())
 
 /**
@@ -202,9 +199,8 @@ class DeletedLogTable(
 
   override def canSplit: Boolean = parts.size > 1
 
-  override def scanSplits(spec: ScanSpec): Option[ScanSplits] = Option.when(parts.size > 1)(
-    ScanSplits(parts.map(p => () => p.scan(spec)), () => ())
-  )
+  override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
+    Option.when(parts.size > 1)(ScanSplits(parts.map(p => () => p.scan(spec)), () => ()))
 
   override def explainDetail(indent: Int): Option[String] = Some(
     s"${"  " * indent}catalog files: ${parts.size}, with delete files"

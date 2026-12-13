@@ -25,8 +25,9 @@ import wvlet.uni.json.JSON
   * `sortBy` when given, else by the table property `rewrite.sort_by`. `tiered` (the automatic
   * rewrite) merges only the newest run of small files, taking an older file only into newer files
   * at least half as large, so a byte is rewritten a logarithmic number of times. With
-  * `deleteCoverage`, a rewrite picks instead, whatever their size, the data files whose delete files
-  * may hide at least that fraction of their rows, by the delete files' row counts and key statistics
+  * `deleteCoverage`, a rewrite picks instead, whatever their size, the data files whose delete
+  * files may hide at least that fraction of their rows, by the delete files' row counts and key
+  * statistics
   */
 case class RewriteOptions(
     smallBytes: Long = RewriteOptions.DefaultSmallBytes,
@@ -37,11 +38,11 @@ case class RewriteOptions(
 ):
   def withDeleteCoverage(fraction: Double): RewriteOptions = copy(deleteCoverage = Some(fraction))
   def noDeleteCoverage(): RewriteOptions                   = copy(deleteCoverage = None)
-  def withTiered(enabled: Boolean): RewriteOptions     = copy(tiered = enabled)
-  def withSmallBytes(bytes: Long): RewriteOptions      = copy(smallBytes = bytes)
-  def withTargetBytes(bytes: Long): RewriteOptions     = copy(targetBytes = bytes)
-  def withSortBy(columns: Seq[String]): RewriteOptions = copy(sortBy = Some(columns))
-  def noSortBy(): RewriteOptions                       = copy(sortBy = None)
+  def withTiered(enabled: Boolean): RewriteOptions         = copy(tiered = enabled)
+  def withSmallBytes(bytes: Long): RewriteOptions          = copy(smallBytes = bytes)
+  def withTargetBytes(bytes: Long): RewriteOptions         = copy(targetBytes = bytes)
+  def withSortBy(columns: Seq[String]): RewriteOptions     = copy(sortBy = Some(columns))
+  def noSortBy(): RewriteOptions                           = copy(sortBy = None)
 
 object RewriteOptions:
   /** Files under this many bytes are small */
@@ -113,9 +114,9 @@ object FileRewrite:
         bySize(files, options)
 
   /**
-    * The groups of files that delete files may hide at least `fraction` of the rows of (estimated by
-    * the rows of the delete files that apply to each), in file id order up to `targetBytes` each. A
-    * group may hold a single file: rewriting it drops the rows its delete files hide
+    * The groups of files that delete files may hide at least `fraction` of the rows of (estimated
+    * by the rows of the delete files that apply to each), in file id order up to `targetBytes`
+    * each. A group may hold a single file: rewriting it drops the rows its delete files hide
     */
   def covered(
       files: Seq[(FileId, PartitionRow)],
@@ -219,7 +220,8 @@ object FileRewrite:
       rewritten: Set[FileId],
       dated: Seq[Long]
   ): Seq[(FileId, PartitionRow)] =
-    val since = files.filterNot((f, _) => rewritten.contains(f)).map((f, p) => p.sinceOf(f)) ++ dated
+    val since =
+      files.filterNot((f, _) => rewritten.contains(f)).map((f, p) => p.sinceOf(f)) ++ dated
     val first = since.minOption.getOrElse(Long.MaxValue)
     deletes.filter((d, _) => first >= d.seq)
 

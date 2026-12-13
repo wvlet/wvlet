@@ -174,8 +174,8 @@ enum CatalogOp:
   /**
     * An equality delete file of the table, written with schema version `schemaVersion`: a Parquet
     * file of the key columns `keys` (column ids). It hides every row of a data file dated before
-    * this commit (its `since`, else the seq that added it) whose key columns equal one of its
-    * rows; a null key matches nothing. A transaction lists it before its `AddFiles` of the table
+    * this commit (its `since`, else the seq that added it) whose key columns equal one of its rows;
+    * a null key matches nothing. A transaction lists it before its `AddFiles` of the table
     */
   case AddDeletes(table: LogId, schemaVersion: Int, keys: Seq[Int], file: DataFile)
 

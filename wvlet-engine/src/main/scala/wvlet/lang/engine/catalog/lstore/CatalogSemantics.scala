@@ -316,11 +316,7 @@ object CatalogSemantics:
             .flatMap(OltpMirror.check(store, _))
         )
 
-  private def check(
-      store: CatalogReader,
-      c: CatalogCondition,
-      tx: LogTransaction
-  ): Option[String] =
+  private def check(store: CatalogReader, c: CatalogCondition, tx: LogTransaction): Option[String] =
     c match
       case NoFileChangeSince(t, base) =>
         lost(store, t).orElse(
@@ -334,7 +330,10 @@ object CatalogSemantics:
             // A file whose rows date from `base` or before holds only rows of files live at
             // `base`, which the delete read; if one matched, the delete retires its file and
             // fails on liveness (`WvletFormal/LogCatalog/Rewrite.lean`, `delete_after_rewrites`)
-            val (deletes, added) = store.ownFiles(t, FileId.after(base)).toSeq.partition(_._2.isDelete)
+            val (deletes, added) = store
+              .ownFiles(t, FileId.after(base))
+              .toSeq
+              .partition(_._2.isDelete)
             added
               .find((f, p) => !p.since.exists(_ <= base) && fileMayMatch(store, t, f, p, predicate))
               .map((f, _) =>
@@ -357,9 +356,10 @@ object CatalogSemantics:
         )
 
   /**
-    * Why a delete file added after `base` conflicts with a transaction that read at `base`: its keys
-    * may match `predicate`, or may hide a row of a data file the transaction retires, whose kept rows
-    * it writes again dated after the delete (`DeleteFiles.lean`, `cond_dels` and `cond_kept`)
+    * Why a delete file added after `base` conflicts with a transaction that read at `base`: its
+    * keys may match `predicate`, or may hide a row of a data file the transaction retires, whose
+    * kept rows it writes again dated after the delete (`DeleteFiles.lean`, `cond_dels` and
+    * `cond_kept`)
     */
   private def deleteMayHide(
       store: CatalogReader,
@@ -370,15 +370,14 @@ object CatalogSemantics:
       tx: LogTransaction
   ): Option[String] =
     lazy val retired =
-      val ids = tx
-        .operations
-        .map(CatalogCodec.decode)
-        .collect {
-          case RetireFiles(`t`, fs) =>
+      val ids =
+        tx.operations
+          .map(CatalogCodec.decode)
+          .collect { case RetireFiles(`t`, fs) =>
             fs
-        }
-        .flatten
-        .toSet
+          }
+          .flatten
+          .toSet
       if ids.isEmpty then
         Seq.empty
       else
@@ -791,7 +790,9 @@ object CatalogSemantics:
             _ <- retire(id, fileIds)
             _ =
               files.foreach((f, p) => store.setFile(id, f, Some(p.copy(since = Some(since)))))
-              sets.foreach((p, e) => store.setPartitionSet(id, p, Some(e.copy(since = Some(since)))))
+              sets.foreach((p, e) =>
+                store.setPartitionSet(id, p, Some(e.copy(since = Some(since))))
+              )
             _ <- stillHiding(id, fileIds.filter(deletes.contains))
           yield touch(id, files = true)
         case AddDeletes(t, version, keys, file) =>
@@ -807,13 +808,12 @@ object CatalogSemantics:
               (),
               "a delete file needs distinct key columns"
             )
-            _ <- {
+            _ <-
               val columns = store.columns(id, version).map(_._1).toSet
               keys
                 .find(k => !columns.contains(k))
                 .map(k => s"column ${k} isn't in schema version ${version}")
                 .toLeft(())
-            }
             _ <- checkFilePath(file.path).toLeft(())
             _ <- Either.cond(file.rows >= 0 && file.bytes >= 0, (), "a file has a negative size")
             // Files added at this seq date their rows from it, so a delete file at the same seq
@@ -825,7 +825,11 @@ object CatalogSemantics:
               s"data files of table ${id} are added at seq ${seq} before its delete file"
             )
           yield
-            store.setFile(id, FileId(seq, tx, ord, 0), Some(PartitionRow(file, version, keys = keys)))
+            store.setFile(
+              id,
+              FileId(seq, tx, ord, 0),
+              Some(PartitionRow(file, version, keys = keys))
+            )
             touch(id, files = true)
         case RetireAll(t) =>
           live(t).map { (id, _) =>

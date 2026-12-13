@@ -782,8 +782,8 @@ enum Optimization(val name: String):
 
   /**
     * A scan of an L-Store table with delete files applies to each data file only the delete files
-    * whose key column statistics overlap the file's (`DeleteFiles.lean`, `prune_sound`). Off,
-    * every delete file dated after a data file's rows applies to it, which returns the same rows
+    * whose key column statistics overlap the file's (`DeleteFiles.lean`, `prune_sound`). Off, every
+    * delete file dated after a data file's rows applies to it, which returns the same rows
     */
   case LStoreDeletePruning extends Optimization("lstore_delete_pruning")
 

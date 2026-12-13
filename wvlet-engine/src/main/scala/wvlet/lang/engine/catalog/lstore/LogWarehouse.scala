@@ -523,6 +523,7 @@ class LogWarehouse(
                   Left(s"version ${from} of ${key} has expired")
           case _ =>
             Left(s"${key} was replaced")
+        end match
     end match
 
   end fileChanges
@@ -1035,10 +1036,11 @@ class LogWarehouse(
               rewritten ++= group.map(_._1)
               // The newest seq of the delete files applied to the group, which the merged file's
               // rows date from when newer than every source's (`Mirror.compactSince`)
-              val since = deletes
-                .filter((d, _) => group.exists((f, p) => p.sinceOf(f) < d.seq))
-                .map(_._1.seq)
-                .maxOption
+              val since =
+                deletes
+                  .filter((d, _) => group.exists((f, p) => p.sinceOf(f) < d.seq))
+                  .map(_._1.seq)
+                  .maxOption
               val files = writeFile(tx, t, schema, Seq(all), FileRewrite.ordered(all, cols))
               if files.isEmpty then
                 // Delete files hide every row of the group
@@ -1052,7 +1054,12 @@ class LogWarehouse(
                   )
                 )
             }
-          val retired = FileRewrite.appliedDeletes(live, deletes, rewritten.result(), dated.result())
+          val retired = FileRewrite.appliedDeletes(
+            live,
+            deletes,
+            rewritten.result(),
+            dated.result()
+          )
           if retired.nonEmpty then
             tx.stage(Seq(RewriteFiles(t, retired.map(_._1), -1)))
         }
@@ -1207,9 +1214,9 @@ class LogWarehouse(
           if exports.nonEmpty && view.deleteFiles(id).nonEmpty then
             // A write never fails for its export: the export stays at its version
             warn(
-                s"Not refreshing the Iceberg export of ${key}: it has delete files at version " +
-                  s"${view.seq}, which an Iceberg export can't hold yet"
-              )
+              s"Not refreshing the Iceberg export of ${key}: it has delete files at version " +
+                s"${view.seq}, which an Iceberg export can't hold yet"
+            )
             Nil
           else
             exports.map(e => IcebergExport.write(c, root, id, into = Some(e.name)))
@@ -1418,10 +1425,10 @@ class LogWarehouse(
     }
 
   /**
-    * Writes rows by key without reading the table's files (a merge-on-read upsert), in one commit: a
-    * delete file of `deleted`, batches of the key columns `keyColumns` whose older rows go, then a
-    * data file of `rows`. The delete file hides only rows dated before this commit, so `rows` stay
-    * visible. The database gets the reader feature `delete_files`
+    * Writes rows by key without reading the table's files (a merge-on-read upsert), in one commit:
+    * a delete file of `deleted`, batches of the key columns `keyColumns` whose older rows go, then
+    * a data file of `rows`. The delete file hides only rows dated before this commit, so `rows`
+    * stay visible. The database gets the reader feature `delete_files`
     */
   def upsertByKey(
       key: String,
@@ -1457,6 +1464,8 @@ class LogWarehouse(
       if files.nonEmpty then
         tx.append(filesOp(tx, t, row.schemaVersion, files))
     }
+
+  end upsertByKey
 
   override def replaceFiles(
       key: String,
@@ -1593,7 +1602,10 @@ class LogWarehouse(
           Map.empty,
           olderColumns = Map(path -> keyCols)
         )
-        LogDeletes.keysOf(keyCols.map(_.name), t.scan(ScanSpec(columns = Some(keyCols.map(_.name)))))
+        LogDeletes.keysOf(
+          keyCols.map(_.name),
+          t.scan(ScanSpec(columns = Some(keyCols.map(_.name))))
+        )
       }
     )
 

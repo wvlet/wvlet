@@ -20,9 +20,10 @@ import wvlet.lang.lstore.LogValue.*
 /**
   * A hash of what reads see at one version of a catalog: every table with its schema and
   * properties, every live file with its entry and statistics, and the snapshots. A table with
-  * delete files adds them with their key columns, and the seq each data file's rows date from. It is the same on
-  * the JVM, Node.js, and Native for the same log, and the same with or without a root, since a root
-  * never changes a read. 64-bit FNV-1a over a canonical MessagePack encoding, as 16 hex digits
+  * delete files adds them with their key columns, and the seq each data file's rows date from. It
+  * is the same on the JVM, Node.js, and Native for the same log, and the same with or without a
+  * root, since a root never changes a read. 64-bit FNV-1a over a canonical MessagePack encoding, as
+  * 16 hex digits
   */
 object CatalogStateHash:
   def of(view: CatalogView): String =
