@@ -940,11 +940,6 @@ a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	187
 a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	194	rows differ	4d8be49182a5	1
 a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	201	rows differ	3fbbbeea23a2	1
 a cast to a narrow DECIMAL is not checked	types/numeric/bigint_try_cast.test	208	rows differ	40097461916d	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	2b17a254ea89	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	2b6fe1c817bf	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	4c874eb6def8	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	a8e1b3fc6cb4	1
-a cast to a narrow DECIMAL is not checked	types/numeric/bool_casts.test	36	rows differ	f35f3be95fa5	1
 a cast to a narrow DECIMAL is not checked	types/numeric/float_precision.test	68	the engine accepts what must fail	8700e3771a72	1
 a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	162	the engine accepts what must fail	7bb67a521744	1
 a cast to a narrow DECIMAL is not checked	types/numeric/integer_try_cast.test	166	the engine accepts what must fail	60f7a67d0bde	1
@@ -1493,7 +1488,6 @@ dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	87	rows differ	42d3e9e563f2	1
 decimal types, rounding and precision	aggregate/aggregates/test_median.test	62	rows differ	d18ea51c590d	1
-decimal types, rounding and precision	cast/boolean_to_decimal_cast.test	35	rows differ	06600fa2f916	1
 decimal types, rounding and precision	function/generic/hash_func.test	19	rows differ	cd5c5a69fc53	1
 decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same values, other class	fb51f38290e8	1
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	20	rows differ	0bbe4c8f9214	1
