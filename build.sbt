@@ -108,6 +108,7 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
   api.jvm,
   lstore.jvm,
   oltp.jvm,
+  oltpMirror.jvm,
   httpServer,
   server,
   lang.jvm,
@@ -143,6 +144,7 @@ lazy val nativeProjects: Seq[ProjectReference] = Seq(
   api.native,
   lstore.native,
   oltp.native,
+  oltpMirror.native,
   client.native,
   lang.native,
   engine.native,
@@ -248,6 +250,22 @@ lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   .nativeSettings(uniNativeCurlLinking)
   // Tests use L-Store's MemoryObjectStore and its fault hooks
   .dependsOn(api, lstore % Test)
+
+// The batch subscription of OLTP tables into L-Store (plans/2026-12-13-oltp-m3-lstore-mirror.md).
+// Separate from wvlet-oltp, which must not depend on the engine. Its tests read wvlet-oltp's
+// conformance fixture
+lazy val oltpMirror = crossProject(JVMPlatform, NativePlatform)
+  .crossType(CrossType.Pure)
+  .in(file("wvlet-oltp-mirror"))
+  .settings(
+    buildSettings,
+    skipPublish,
+    name        := "wvlet-oltp-mirror",
+    description := "Batch subscription of OLTP tables into L-Store"
+  )
+  .jvmSettings(Test / fork := true)
+  .nativeSettings(uniNativeCurlLinking)
+  .dependsOn(oltp % "compile->compile;test->test", engine)
 
 /**
   * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js
