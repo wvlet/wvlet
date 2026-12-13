@@ -1504,11 +1504,8 @@ decimal types, rounding and precision	types/decimal/decimal_automatic_cast.test	
 decimal types, rounding and precision	types/decimal/decimal_automatic_cast.test	15	rows differ	f0514a4e7417	1
 decimal types, rounding and precision	types/decimal/decimal_automatic_cast.test	5	same values, other class	73cc272400fe	1
 decimal types, rounding and precision	types/decimal/large_decimal_constants.test	5	rows differ	449f803a04c3	1
-decimal types, rounding and precision	types/decimal/test_decimal.test	135	the engine accepts what must fail	55e6fd5a0e63	1
-decimal types, rounding and precision	types/decimal/test_decimal.test	163	the engine accepts what must fail	fd35144d8302	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 decimal types, rounding and precision	types/decimal/test_decimal_4106.test	19	same values, other class	2b790c14b2a5	1
-decimal types, rounding and precision	types/type_constructor_error_location.test	6	the engine accepts what must fail	555d6228ca59	1
 division by zero is NULL	error/test_try_in_clause.test	93	the engine accepts what must fail	8a20367e5a96	1
 division by zero is NULL	function/generic/constant_argument_errors.test	24	the engine accepts what must fail	1c10b9bd3565	1
 division by zero is NULL	function/generic/constant_argument_errors.test	24	the engine accepts what must fail	58b41222ca55	1
@@ -1580,12 +1577,9 @@ division by zero is NULL	types/hugeint/test_hugeint_arithmetic.test	196	the engi
 division by zero is NULL	types/unsigned/test_unsigned_arithmetic.test	108	the engine accepts what must fail	c0fe7a4d61db	1
 division by zero is NULL	types/unsigned/test_unsigned_arithmetic.test	90	the engine accepts what must fail	f9c8a2006f78	1
 division by zero is NULL	window/test_streaming_nthvalue.test	105	the engine accepts what must fail	4bd1682495b6	1
-errors of functions are not raised	aggregate/aggregates/test_count.test	49	the engine accepts what must fail	06dfe0cab79b	1
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 errors of functions are not raised	cast/try_cast_union_impossible.test	30	the engine accepts what must fail	5f81f0c16d7c	1
 errors of functions are not raised	function/generic/test_least_greatest.test	111	the engine accepts what must fail	4bb348eb1af3	1
-errors of functions are not raised	subquery/scalar/test_scalar_subquery.test	86	the engine accepts what must fail	e2a73ae79511	1
-errors of functions are not raised	subquery/scalar/test_scalar_subquery_cte.test	55	the engine accepts what must fail	0518ab218e13	1
 errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	0b68004848a2	1
 errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	4e4096832ed9	1
 errors of functions are not raised	window/test_window_filter.test	110	the engine accepts what must fail	95a28a0e9d22	1
@@ -1830,7 +1824,6 @@ syntax errors are accepted	parser/parser_rewrites_method_chain.test	175	the engi
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	180	the engine accepts what must fail	54fb2c90ad0d	1
 syntax errors are accepted	types/struct/empty_struct.test	35	the engine accepts what must fail	14ded1e36226	1
 text positions: negative, past the end, code points, graphemes	function/generic/constant_argument_errors.test	47	same values, other class	3e7b12f7afc8	1
-text positions: negative, past the end, code points, graphemes	function/list/list_reverse.test	131	the engine accepts what must fail	5261ddbcf093	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
@@ -1845,10 +1838,6 @@ text positions: negative, past the end, code points, graphemes	types/nested/list
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	61	rows differ	d89a2079f75b	1
 text positions: negative, past the end, code points, graphemes	types/nested/map/test_map_vector_types.test	80	same values, other class	91c798a8d0e9	1
 time zones	sql_export/icu_datepart_roundtrip.test	136	rows differ	16f6f4188419	2
-type parameters that are invalid are accepted	types/nested/map/map_error.test	25	the engine accepts what must fail	3fd24a9d6a7e	1
-type parameters that are invalid are accepted	types/type_constructor_error_location.test	18	the engine accepts what must fail	2e09f740dd3c	1
-type parameters that are invalid are accepted	types/type_constructors.test	43	the engine accepts what must fail	21f78af6af32	1
-type parameters that are invalid are accepted	types/type_constructors.test	66	the engine accepts what must fail	8f194de5bdb0	1
 type parameters that are invalid are accepted	types/type_constructors.test	78	the engine accepts what must fail	c1405925066a	1
 typeof prints other names	aggregate/aggregates/approx_quantile_decimal_scalar.test	16	rows differ	80e5ae3ac272	1
 typeof prints other names	aggregate/aggregates/approx_quantile_decimal_scalar.test	21	rows differ	18db14fbea47	1
