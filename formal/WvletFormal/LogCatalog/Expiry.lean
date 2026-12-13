@@ -36,8 +36,8 @@ Restored tables: a history interleaves the file operations with drops and restor
 read sees nothing while the table is dropped (`readV`). A restore whose files are unchanged adds no
 file, so when the floor falls between a drop and a restore, a read at the floor and the files added
 after it miss the restored files.
-- `keepVis`: also reads at each restore after the floor, as the implementation reads at each of a
-  table's row versions after its floor.
+- `keepVis`: also reads at each restore after the floor, as the implementation reads wherever a
+  table becomes visible after its floor (a create, a clone, or a restore).
 - `expire_keeps_vis` / `read_after_expire_vis`: every file a read at a retained version sees is
   kept, dropped or not at the floor.
 -/

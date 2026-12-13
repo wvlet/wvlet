@@ -18,7 +18,7 @@
 
 Lane: Standard — touches deletion of user data (an always-gate area).
 
-- Rule: a table's kept files are a read at the floor (when the table is visible there), a read at every row version of the table added after the floor and up to the pass's head, and every file added after the floor.
+- Rule: a table's kept files are a read at the floor (when the table is visible there), a read wherever the table becomes visible after the floor and up to the pass's head (a create, clone, or restore: a row version not continuing an open one), and every file added after the floor.
   - Row versions come from create, rename, schema change, clone, property change, and restore; this generalizes the existing clone-after-floor case, which goes away.
   - No over-keeping: every such version is retained. While the table stays visible, a later read sees only floor-read files plus files added after the floor, so only reads where the table becomes visible again (create, clone, restore) add anything.
   - Row versions are rare (not one per append), so the added reads are cheap.
