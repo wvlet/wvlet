@@ -9,6 +9,7 @@ import wvlet.lang.compiler.codegen.SyntaxContext.*
 import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.parser.WvletParser
+import wvlet.lang.compiler.parser.WvletToken
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.SyntaxTreeNode
@@ -1099,7 +1100,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def grantee(g: Grantee): Doc =
     val name   = g.granteeName
     val quoted =
-      if name.matches("[A-Za-z_][A-Za-z0-9_]*") then
+      if name.matches("[A-Za-z_][A-Za-z0-9_]*") && !WvletToken.keywords.exists(_.str == name) then
         name
       else
         s"'${name.replace("'", "\\'")}'"

@@ -1905,17 +1905,18 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     val name = identifier()
     try
       ShowType.valueOf(name.leafName) match
-        case ShowType.grants
-            if scanner.lookAhead().token == WvletToken.ON ||
-              scanner.lookAhead().token == WvletToken.TO =>
+        case ShowType.grants =>
           val s =
-            if scanner.lookAhead().token == WvletToken.ON then
-              consume(WvletToken.ON)
-              val (kind, obj) = securableName()
-              ShowGrants(Some(kind), obj, None, spanFrom(t))
-            else
-              consume(WvletToken.TO)
-              ShowGrants(None, NameExpr.EmptyName, Some(granteeName()), spanFrom(t))
+            scanner.lookAhead().token match
+              case WvletToken.ON =>
+                consume(WvletToken.ON)
+                val (kind, obj) = securableName()
+                ShowGrants(Some(kind), obj, None, spanFrom(t))
+              case WvletToken.TO =>
+                consume(WvletToken.TO)
+                ShowGrants(None, NameExpr.EmptyName, Some(granteeName()), spanFrom(t))
+              case _ =>
+                ShowGrants(None, NameExpr.EmptyName, None, spanFrom(t))
           Query(queryBlock(s), spanFrom(t))
         case ShowType.models | ShowType.tables | ShowType.schemas | ShowType.databases | ShowType
               .columns | ShowType.versions =>
@@ -1938,9 +1939,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           val q = queryBlock(s)
           Query(q, spanFrom(t))
         case ShowType.catalogs | ShowType.functions | ShowType.createTable | ShowType.createSchema |
-            ShowType.createMaterializedView | ShowType.createFunction | ShowType.grants | ShowType
-              .stats | ShowType.branches | ShowType.currentRoles | ShowType.roleGrants | ShowType
-              .session =>
+            ShowType.createMaterializedView | ShowType.createFunction | ShowType.stats | ShowType
+              .branches | ShowType.currentRoles | ShowType.roleGrants | ShowType.session =>
           val s = Show(ShowType.valueOf(name.leafName), NameExpr.EmptyName, None, spanFrom(t))
           val q = queryBlock(s)
           Query(q, spanFrom(t))

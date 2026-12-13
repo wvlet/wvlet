@@ -146,6 +146,9 @@ class FileAccessControl(val path: String) extends AccessControl with LogSupport:
   override def grant(g: Grant): Unit  = update(_.withGrant(g))
   override def revoke(g: Grant): Unit = update(_.withoutGrant(g))
 
+  override def grantAll(gs: Seq[Grant]): Unit  = update(p => gs.foldLeft(p)(_.withGrant(_)))
+  override def revokeAll(gs: Seq[Grant]): Unit = update(p => gs.foldLeft(p)(_.withoutGrant(_)))
+
   private def update(f: AccessPolicy => AccessPolicy): Unit = synchronized {
     // Start from the file as it is now, so a hand edit since the last load isn't overwritten
     val current = load()._1

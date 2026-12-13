@@ -64,6 +64,11 @@ trait AccessControl:
   def grant(g: Grant): Unit
   def revoke(g: Grant): Unit
 
+  /** Grant several privileges in one change of the stored policy */
+  def grantAll(gs: Seq[Grant]): Unit = gs.foreach(grant)
+
+  def revokeAll(gs: Seq[Grant]): Unit = gs.foreach(revoke)
+
 end AccessControl
 
 object AccessControl:

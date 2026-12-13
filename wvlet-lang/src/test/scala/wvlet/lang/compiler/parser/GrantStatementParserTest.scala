@@ -75,8 +75,9 @@ class GrantStatementParserTest extends UniTest:
     wv("show grants to group analysts") shouldMatch { case Query(s: ShowGrants, _) =>
       s.grantee shouldBe Some(Grantee.Group("analysts"))
     }
-    wv("show grants") shouldMatch { case Query(s: Show, _) =>
-      s.showType shouldBe ShowType.grants
+    wv("show grants") shouldMatch { case Query(s: ShowGrants, _) =>
+      s.objectKind shouldBe None
+      s.grantee shouldBe None
     }
   }
 
@@ -116,6 +117,7 @@ class GrantStatementParserTest extends UniTest:
     WvletGenerator().print(sql("REVOKE SELECT ON t FROM bob")) shouldContain
       "revoke read on table t from user bob"
     WvletGenerator().print(sql("SHOW GRANTS ON TABLE t")) shouldContain "show grants on table t"
+    WvletGenerator().print(sql("REVOKE SELECT ON t FROM \"from\"")) shouldContain "from user 'from'"
   }
 
 end GrantStatementParserTest

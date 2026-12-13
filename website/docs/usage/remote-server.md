@@ -132,7 +132,7 @@ show grants
 - `grant`, `revoke`, and `show grants on` need `ownership` on the object, or an admin. `show grants to` a group or org needs membership in it.
 - SQL files take `GRANT SELECT ON orders TO alice` too: the object kind defaults to `table` and the grantee to `user`.
 - Writing grants rewrites the file, so its comments are dropped.
-- Without `--access-policy`, these statements fail with `NOT_IMPLEMENTED`. In SQL, `show grants on [table] t` then passes through to Trino and lists Trino's grants.
+- Without `--access-policy`, these statements fail with `NOT_IMPLEMENTED`. In SQL, `show grants` and `show grants on [table] t` then pass through to Trino and list Trino's grants.
 
 :::caution
 Until per-user sign-in is available, everyone with the server's bearer token runs as an admin, so the grants don't restrict them yet.

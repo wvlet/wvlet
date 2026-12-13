@@ -272,9 +272,13 @@ object AccessCheck extends Phase("access-check"):
         case other =>
           visit(other)
 
-    private def withLenient(body: => Unit): Unit =
+    private def withLenient(body: => Unit): Unit = withMode(true)(body)
+
+    private def strict(body: => Unit): Unit = withMode(false)(body)
+
+    private def withMode(isLenient: Boolean)(body: => Unit): Unit =
       val prev = lenient
-      lenient = true
+      lenient = isLenient
       try body
       finally lenient = prev
 
@@ -369,15 +373,15 @@ object AccessCheck extends Phase("access-check"):
           case _ =>
       s.showType match
         case ShowType.grants if s.inExpr.nonEmpty =>
-          // Listed from the access policy, see rewriteGrants
-          require(securableObject("table", s.inExpr), Privilege.ownership, s.span)
+          strict(require(securableObject("table", s.inExpr), Privilege.ownership, s.span))
         case ShowType.roleGrants | ShowType.currentRoles =>
           // The backend's own grants are not Wvlet's, and may name hidden objects
           requireAdmin(s"show ${s.showType}", s.span)
         case _ =>
 
-    // Grants on an object are listed to its owners; grants to a grantee, to its members
-    private def checkShowGrants(s: ShowGrants): Unit =
+    // Grants on an object are listed to its owners; grants to a grantee, to its members.
+    // Strict even in definitions, since rewriteGrants lists them wherever they appear
+    private def checkShowGrants(s: ShowGrants): Unit = strict {
       s.objectKind match
         case Some(kind) =>
           require(securableObject(kind, s.objectName), Privilege.ownership, s.span)
@@ -385,6 +389,7 @@ object AccessCheck extends Phase("access-check"):
           s.grantee
             .filterNot(ac.granteesOf(principal).contains)
             .foreach(gr => requireAdmin(s"show grants to ${gr}", s.span))
+    }
 
     private def requireVisibleTable(name: NameExpr, span: Span): Unit =
       if name.nameParts.size > 3 then

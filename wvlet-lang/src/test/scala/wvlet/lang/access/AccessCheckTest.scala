@@ -303,6 +303,11 @@ class AccessCheckTest extends UniTest:
     table shouldContain "ops"
   }
 
+  test("should type show grants with the columns of the policy's grants") {
+    sqlOf(newCompiler(alice), "show grants | where grantee_name = 'analysts'") shouldContain
+      "sales.analytics"
+  }
+
   test("should list grants to a grantee to its members") {
     sqlOf(newCompiler(alice), "show grants to group analysts") shouldContain "sales.analytics"
     failure(newCompiler(alice), "show grants to group ops").statusCode shouldBe

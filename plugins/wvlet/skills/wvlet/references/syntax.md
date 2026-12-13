@@ -465,7 +465,7 @@ Privileges: `usage`, `read`, `append`, `write`, `create`, `ownership` (`all priv
 `group`, `org`; quote names that aren't identifiers. `grant` and `revoke` need `ownership` on the
 object or an admin and change the policy file, never the backend. `show grants on <object>` needs
 `ownership`, `show grants to <grantee>` membership, and bare `show grants` lists your own. Without
-a policy they fail with `NOT_IMPLEMENTED`, except SQL `show grants on [table] t`, which passes
+a policy they fail with `NOT_IMPLEMENTED`, except SQL `show grants [on [table] t]`, which passes
 through to Trino. SQL: `GRANT SELECT ON t TO alice` (object kind defaults to `table`, grantee to
 `user`).
 

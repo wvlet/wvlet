@@ -75,11 +75,6 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   )
 
   /**
-    * Handle `use schema <name>`, and the shorthand `use <name>`: a device (`gpu`, `cpu`) on the
-    * wvlet engine, an imported database, a profile connector, or else a schema. A shorthand naming
-    * more than one of the first three is an error listing the explicit forms
-    */
-  /**
     * Change the access policy for `grant` or `revoke`. The access check qualified the object and
     * required `ownership` on it, so this changes exactly what it checked
     */
@@ -97,11 +92,16 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     val grants = p.privileges.map(Grant(_, obj, p.grantee))
     p match
       case _: GrantPrivileges =>
-        grants.foreach(g.accessControl.grant)
+        g.accessControl.grantAll(grants)
       case _: RevokePrivileges =>
-        grants.foreach(g.accessControl.revoke)
+        g.accessControl.revokeAll(grants)
     QueryResult.empty
 
+  /**
+    * Handle `use schema <name>`, and the shorthand `use <name>`: a device (`gpu`, `cpu`) on the
+    * wvlet engine, an imported database, a profile connector, or else a schema. A shorthand naming
+    * more than one of the first three is an error listing the explicit forms
+    */
   protected def executeUseSchema(u: UseSchema)(using context: Context): QueryResult =
     val fullName  = u.schema.fullName
     val parts     = fullName.split("\\.").toList
