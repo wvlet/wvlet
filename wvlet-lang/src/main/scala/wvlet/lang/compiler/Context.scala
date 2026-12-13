@@ -142,7 +142,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // Tables the access check allowed reading, for the scan assertion before execution
   private val checkedTables = scala.collection.mutable.Set.empty[TableName]
 
-  def addCheckedTable(name: TableName): Unit = checkedTables.synchronized(checkedTables += name)
+  def addCheckedTable(name: TableName): Unit   = checkedTables.synchronized(checkedTables += name)
   def isCheckedTable(name: TableName): Boolean = checkedTables.synchronized(
     checkedTables.contains(name)
   )

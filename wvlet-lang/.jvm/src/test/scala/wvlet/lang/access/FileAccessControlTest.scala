@@ -25,7 +25,8 @@ class FileAccessControlTest extends UniTest:
     val dir  = Files.createTempDirectory("wvlet-access")
     val file = dir.resolve("access.json")
     Files.writeString(file, content)
-    try body(file)
+    try
+      body(file)
     finally
       Files.deleteIfExists(file)
       Files.deleteIfExists(dir)
@@ -50,14 +51,17 @@ class FileAccessControlTest extends UniTest:
       ac.check(alice, sales, Privilege.read) shouldBe true
       ac.check(alice, sales, Privilege.write) shouldBe false
       ac.isAdmin(Principal("root@example.com")) shouldBe true
-      ac.check(Principal("bob").withOrg("acme"), SecurableObject.catalog("sales"), Privilege.usage) shouldBe
-        true
+      ac.check(
+        Principal("bob").withOrg("acme"),
+        SecurableObject.catalog("sales"),
+        Privilege.usage
+      ) shouldBe true
     }
   }
 
   test("should fail closed on a missing or invalid file") {
-    intercept[WvletLangException](FileAccessControl("target/no-such-access.json")).statusCode shouldBe
-      StatusCode.FILE_NOT_FOUND
+    intercept[WvletLangException](FileAccessControl("target/no-such-access.json"))
+      .statusCode shouldBe StatusCode.FILE_NOT_FOUND
     withPolicyFile("""{"grants": [{"privilege": "fly", "on": "catalog x", "to": "user a"}]}""") {
       file =>
         intercept[WvletLangException](FileAccessControl(file.toString)).statusCode shouldBe

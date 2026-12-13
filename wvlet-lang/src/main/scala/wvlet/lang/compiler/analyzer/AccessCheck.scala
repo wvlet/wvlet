@@ -142,9 +142,9 @@ object AccessCheck extends Phase("access-check"):
     )
 
   private class Checker(using ctx: Context):
-    private val g           = ctx.global
-    private val principal   = g.principal
-    private val ac          = g.accessControl
+    private val g         = ctx.global
+    private val principal = g.principal
+    private val ac        = g.accessControl
     // Models being expanded on the current path, to stop at a recursive reference
     private var modelPath = List.empty[String]
     private var lenient   = false
@@ -254,12 +254,6 @@ object AccessCheck extends Phase("access-check"):
         case u: UpdateRows =>
           writeTarget(u.target, Privilege.write, u.span)
           true
-        case u: Upsert =>
-          writeTarget(u.target, Privilege.write, u.span)
-          true
-        case i: Insert =>
-          writeTarget(i.target, Privilege.append, i.span)
-          true
         case t: Truncate =>
           writeTarget(t.target, Privilege.write, t.span)
           false
@@ -319,6 +313,8 @@ object AccessCheck extends Phase("access-check"):
           saveTarget(a.target, Privilege.append, a.span)
         case i: InsertInto =>
           saveTarget(i.target, Privilege.append, i.span)
+        case i: Insert =>
+          writeTarget(i.target, Privilege.append, i.span)
         case c: CreateTableAs =>
           val replace = c.createMode == CreateMode.Replace
           saveTarget(
@@ -326,7 +322,8 @@ object AccessCheck extends Phase("access-check"):
             if replace then
               Privilege.ownership
             else
-              Privilege.write,
+              Privilege.write
+            ,
             c.span
           )
         case c: CreateView =>
@@ -335,11 +332,12 @@ object AccessCheck extends Phase("access-check"):
             if c.replace then
               Privilege.ownership
             else
-              Privilege.write,
+              Privilege.write
+            ,
             c.span
           )
         case other =>
-          // delete, update, merge, insert overwrite
+          // delete, update, upsert, merge, insert overwrite
           writeTarget(other.target, Privilege.write, other.span)
 
     // A save to an existing table needs `privilege` on it; to a new one, `create` on its schema
@@ -369,7 +367,7 @@ object AccessCheck extends Phase("access-check"):
       * connector or an imported database selects its catalog, as in table references
       */
     private def targetTable(q: NameExpr): (Option[Catalog], SecurableObject) =
-      val parts = q.fullName.split("\\.").toList
+      val parts                           = q.fullName.split("\\.").toList
       def inDefault(s: String, t: String) =
         (Some(ctx.catalog), SecurableObject.table(ctx.catalog.catalogName, s, t))
       parts match
@@ -438,7 +436,7 @@ object AccessCheck extends Phase("access-check"):
         case u: UseBranch =>
           require(SecurableObject.catalog(ctx.catalog.catalogName), Privilege.usage, u.span)
         case _: TableDef | _: AlterVariable =>
-        case other =>
+        case other                          =>
           // Databases, snapshots, and branches change a whole catalog or attach new ones
           requireAdmin(s"run ${other.nodeName}", other.span)
 
@@ -451,13 +449,19 @@ object AccessCheck extends Phase("access-check"):
           if !ac.isVisible(principal, obj) && !lenient then
             throw StatusCode
               .SCHEMA_NOT_FOUND
-              .newException(s"Schema ${u.schema.fullName} is not found", ctx.sourceLocationAt(u.span))
+              .newException(
+                s"Schema ${u.schema.fullName} is not found",
+                ctx.sourceLocationAt(u.span)
+              )
         case u: UseDatabase =>
           val obj = SecurableObject.catalog(u.name.fullName)
           if !ac.isVisible(principal, obj) && !lenient then
             throw StatusCode
               .CATALOG_NOT_FOUND
-              .newException(s"Catalog ${u.name.fullName} is not found", ctx.sourceLocationAt(u.span))
+              .newException(
+                s"Catalog ${u.name.fullName} is not found",
+                ctx.sourceLocationAt(u.span)
+              )
         case u: UseConnector =>
           ctx
             .connectorCatalog(u.connector.fullName)
@@ -512,7 +516,12 @@ object AccessCheck extends Phase("access-check"):
 
   private def visibleTables(s: Show)(using ctx: Context): Seq[String] =
     val (catalog, schema) =
-      (if s.inExpr.nonEmpty then s.inExpr.nameParts else Nil) match
+      (
+        if s.inExpr.nonEmpty then
+          s.inExpr.nameParts
+        else
+          Nil
+      ) match
         case Nil =>
           (catalogNamed(None), ctx.defaultSchema)
         case sc :: Nil =>
@@ -523,7 +532,12 @@ object AccessCheck extends Phase("access-check"):
 
   private def visibleSchemas(s: Show)(using ctx: Context): Seq[List[String]] =
     val catalog =
-      (if s.inExpr.nonEmpty then s.inExpr.nameParts else Nil) match
+      (
+        if s.inExpr.nonEmpty then
+          s.inExpr.nameParts
+        else
+          Nil
+      ) match
         case Nil =>
           catalogNamed(None)
         case c :: _ =>

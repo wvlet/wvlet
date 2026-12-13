@@ -46,10 +46,8 @@ case class AccessPolicyFile(
 
 object AccessPolicyFile:
   /** Parse a policy file (JSONC: comments and trailing commas are allowed) */
-  def parse(text: String): AccessPolicy = Weaver
-    .of[AccessPolicyFile]
-    .fromJSONValue(JSON.parse(text))
-    .toPolicy
+  def parse(text: String): AccessPolicy =
+    Weaver.of[AccessPolicyFile].fromJSONValue(JSON.parse(text)).toPolicy
 
   /** Render a policy as JSON, one grant per line, so diffs of the file stay readable */
   def render(policy: AccessPolicy): String =
@@ -71,18 +69,30 @@ object AccessPolicyFile:
       .mkString(",\n")
     s"""{
        |  "admins": [${admins}],
-       |  "groups": {${if groups.isEmpty then "" else s"\n${groups}\n  "}},
-       |  "grants": [${if grants.isEmpty then "" else s"\n${grants}\n  "}]
+       |  "groups": {${
+        if groups.isEmpty then
+          ""
+        else
+          s"\n${groups}\n  "
+      }},
+       |  "grants": [${
+        if grants.isEmpty then
+          ""
+        else
+          s"\n${grants}\n  "
+      }]
        |}
        |""".stripMargin
+
+  end render
 
 end AccessPolicyFile
 
 /**
   * An [[AccessControl]] backed by an access policy file (`access.json`). It fails closed: a file
-  * that is missing or unparsable when it is opened is an error. [[refresh]] reloads the file when it
-  * changed, keeping the last good policy if the new content is invalid. `grant` and `revoke` re-read
-  * the file and write it back, so hand edits made in between are kept, but comments are not
+  * that is missing or unparsable when it is opened is an error. [[refresh]] reloads the file when
+  * it changed, keeping the last good policy if the new content is invalid. `grant` and `revoke`
+  * re-read the file and write it back, so hand edits made in between are kept, but comments are not
   */
 class FileAccessControl(val path: String) extends AccessControl with LogSupport:
   private val ioPath = IOPath.parse(path)

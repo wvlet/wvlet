@@ -139,10 +139,10 @@ end SecurableObject
 object SecurableObject:
   private def norm(s: String): String = s.toLowerCase
 
-  def catalog(c: String): SecurableObject                       = Catalog(norm(c))
-  def schema(c: String, s: String): SecurableObject             = Schema(norm(c), norm(s))
-  def table(c: String, s: String, t: String): SecurableObject   = Table(norm(c), norm(s), norm(t))
-  def connection(name: String): SecurableObject                 = Connection(norm(name))
+  def catalog(c: String): SecurableObject                     = Catalog(norm(c))
+  def schema(c: String, s: String): SecurableObject           = Schema(norm(c), norm(s))
+  def table(c: String, s: String, t: String): SecurableObject = Table(norm(c), norm(s), norm(t))
+  def connection(name: String): SecurableObject               = Connection(norm(name))
 
   /**
     * Parse `<kind> <name>`, e.g. `schema sales.analytics`. `database` is an alias of `catalog`, as

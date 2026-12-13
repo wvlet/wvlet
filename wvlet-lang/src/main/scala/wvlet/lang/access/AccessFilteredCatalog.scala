@@ -101,12 +101,12 @@ class AccessFilteredCatalog(
   override def findFileSchema(path: String): Option[DataType.SchemaType] = underlying
     .findFileSchema(path)
 
-  override def getTable(schemaName: String, tableName: String): Catalog.TableDef =
-    findTable(schemaName, tableName).getOrElse(
-      throw StatusCode
-        .TABLE_NOT_FOUND
-        .newException(s"Table ${schemaName}.${tableName} is not found")
-    )
+  override def getTable(schemaName: String, tableName: String): Catalog.TableDef = findTable(
+    schemaName,
+    tableName
+  ).getOrElse(
+    throw StatusCode.TABLE_NOT_FOUND.newException(s"Table ${schemaName}.${tableName} is not found")
+  )
 
   override def tableExists(schemaName: String, tableName: String): Boolean =
     schemaVisible(catalogName, schemaName) && underlying.tableExists(schemaName, tableName)

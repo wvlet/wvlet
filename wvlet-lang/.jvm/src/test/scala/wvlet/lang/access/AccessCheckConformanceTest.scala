@@ -55,17 +55,20 @@ class AccessCheckConformanceTest extends UniTest:
         "error: stack overflow"
 
   test("should compile spec/basic for an admin under a policy as without one") {
-    val files = Files
-      .walk(Paths.get("spec/basic"))
-      .iterator()
-      .asScala
-      .map(_.toString)
-      .filter(_.endsWith(".wv"))
-      .toSeq
-      .sorted
-    files.size shouldMatch { case n: Int if n > 100 => }
+    val files =
+      Files
+        .walk(Paths.get("spec/basic"))
+        .iterator()
+        .asScala
+        .map(_.toString)
+        .filter(_.endsWith(".wv"))
+        .toSeq
+        .sorted
+    files.size shouldMatch {
+      case n: Int if n > 100 =>
+    }
     val policy = InMemoryAccessControl(AccessPolicy())
-    val diffs = files.filter { f =>
+    val diffs  = files.filter { f =>
       val plain = sqlOf(f, None)
       // Skip specs whose SQL changes between runs (ulid_string)
       plain == sqlOf(f, None) && plain != sqlOf(f, Some(policy))

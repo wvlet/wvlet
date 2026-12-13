@@ -156,17 +156,17 @@ class Compiler(
   def setDefaultCatalog(catalog: Catalog): Unit = globalContext.defaultCatalog = catalog
 
   /**
-    * Run statements as `principal` under `accessControl`: objects it lacks `usage` on are not found,
-    * and statements touching objects it lacks a privilege on fail with PERMISSION_DENIED
+    * Run statements as `principal` under `accessControl`: objects it lacks `usage` on are not
+    * found, and statements touching objects it lacks a privilege on fail with PERMISSION_DENIED
     */
   def setAccessControl(principal: Principal, accessControl: AccessControl): Unit = globalContext
     .setAccessControl(principal, accessControl)
 
   /** The connection raw SQL reaches, named in access checks for `usage` on a connection */
-  def setDefaultConnectionName(name: String): Unit = globalContext.defaultConnectionName = Some(
-    name
-  )
-  def setDefaultSchema(schema: String): Unit    = globalContext.defaultSchema = schema
+  def setDefaultConnectionName(name: String): Unit =
+    globalContext.defaultConnectionName = Some(name)
+
+  def setDefaultSchema(schema: String): Unit = globalContext.defaultSchema = schema
 
   /**
     * Release a transient compilation unit (e.g. an in-memory LSP document snapshot) from this

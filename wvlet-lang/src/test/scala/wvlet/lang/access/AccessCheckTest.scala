@@ -88,9 +88,8 @@ class AccessCheckTest extends UniTest:
       throw result.failureException
     GenSQL.generateSQL(unit)(using result.context)
 
-  private def failure(compiler: Compiler, wv: String): WvletLangException = intercept[
-    WvletLangException
-  ](sqlOf(compiler, wv))
+  private def failure(compiler: Compiler, wv: String): WvletLangException =
+    intercept[WvletLangException](sqlOf(compiler, wv))
 
   test("should read a table under a granted schema") {
     sqlOf(newCompiler(alice), "from daily") shouldContain "daily"
@@ -197,10 +196,16 @@ class AccessCheckTest extends UniTest:
   }
 
   test("should treat a grant on a container as covering what is inside") {
-    policy.check(alice, SecurableObject.table("sales", "analytics", "daily"), Privilege.read) shouldBe
-      true
-    policy.check(alice, SecurableObject.table("Sales", "Analytics", "Daily"), Privilege.read) shouldBe
-      true
+    policy.check(
+      alice,
+      SecurableObject.table("sales", "analytics", "daily"),
+      Privilege.read
+    ) shouldBe true
+    policy.check(
+      alice,
+      SecurableObject.table("Sales", "Analytics", "Daily"),
+      Privilege.read
+    ) shouldBe true
     policy.check(alice, SecurableObject.table("sales", "raw", "events"), Privilege.read) shouldBe
       false
     policy.check(alice, SecurableObject.schema("sales", "analytics"), Privilege.write) shouldBe

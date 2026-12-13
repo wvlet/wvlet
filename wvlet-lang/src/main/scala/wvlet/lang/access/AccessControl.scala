@@ -39,16 +39,15 @@ trait AccessControl:
     * Whether `principal` may see `obj`: it needs `usage` on the object and on each of its
     * containers. Objects it can't see are reported as not found
     */
-  def isVisible(principal: Principal, obj: SecurableObject): Boolean =
-    obj
-      .selfAndAncestors
-      .forall {
-        // A table is visible when its schema is; reading it needs `read`
-        case _: SecurableObject.Table =>
-          true
-        case o =>
-          check(principal, o, Privilege.usage)
-      }
+  def isVisible(principal: Principal, obj: SecurableObject): Boolean = obj
+    .selfAndAncestors
+    .forall {
+      // A table is visible when its schema is; reading it needs `read`
+      case _: SecurableObject.Table =>
+        true
+      case o =>
+        check(principal, o, Privilege.usage)
+    }
 
   /** The grants on the given object (not its containers), or all grants when None */
   def listGrants(obj: Option[SecurableObject] = None): Seq[Grant]
@@ -97,16 +96,18 @@ case class AccessPolicy(
 
   /** The grantees whose grants apply to the principal */
   def granteesOf(p: Principal): Set[Grantee] =
-    val memberOf = groups.collect { case (g, members) if members.contains(p.user) => g }
-    val gs       = (p.groups ++ memberOf).map(Grantee.Group(_))
+    val memberOf = groups.collect {
+      case (g, members) if members.contains(p.user) =>
+        g
+    }
+    val gs = (p.groups ++ memberOf).map(Grantee.Group(_))
     Set[Grantee](Grantee.User(p.user)) ++ gs ++ p.org.map(Grantee.Org(_))
 
   def check(p: Principal, obj: SecurableObject, privilege: Privilege): Boolean =
     isAdmin(p) || {
       val grantees = granteesOf(p)
       grants.exists { g =>
-        grantees.contains(g.grantee) && g.privilege.implies(privilege) &&
-        (
+        grantees.contains(g.grantee) && g.privilege.implies(privilege) && (
           // `usage` shows only the object it is granted on, so a catalog can be shown with some
           // of its schemas. Other privileges cover everything inside the object
           if g.privilege == Privilege.usage then
@@ -146,5 +147,32 @@ class InMemoryAccessControl(initial: AccessPolicy) extends AccessControl:
       case None =>
         policy.grants
 
-  override def grant(g: Grant): Unit  = synchronized { policy = policy.withGrant(g) }
-  override def revoke(g: Grant): Unit = synchronized { policy = policy.withoutGrant(g) }
+  override def grant(g: Grant): Unit = synchronized {
+    policy = policy.withGrant(g)
+  }
+
+  override def revoke(g: Grant): Unit = synchronized {
+    policy = policy.withoutGrant(g)
+  }
+
+/**
+  * Creates an [[AccessControl]] from a policy location, e.g. the path of an access policy file. An
+  * [[AccessControlProvider]] lists the factories of a module
+  */
+trait AccessControlFactory:
+  /** The scheme of the locations this factory handles, e.g. "file" for `file:access.json` */
+  def kind: String
+
+  def create(location: String): AccessControl
+
+/**
+  * ServiceLoader entry point of a module offering access controls (OPA, a catalog's grants), named
+  * in `META-INF/services/wvlet.lang.access.AccessControlProvider`, like connector providers
+  */
+trait AccessControlProvider:
+  def factories: Seq[AccessControlFactory]
+
+/** Reads grants from an access policy file (`access.json`) */
+object FileAccessControlFactory extends AccessControlFactory:
+  override def kind: String                            = "file"
+  override def create(location: String): AccessControl = FileAccessControl(location)

@@ -16,6 +16,8 @@ import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.runner.{ThreadManager, WvletScriptRunnerConfig}
+import wvlet.lang.runner.access.AccessControlRegistry
+import wvlet.lang.access.{AccessControl, Principal}
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control.withResource
 import wvlet.uni.io.IO
@@ -109,7 +111,13 @@ case class WvletServerConfig(
       description =
         "Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off"
     )
-    allowDriverInstall: Boolean = false
+    allowDriverInstall: Boolean = false,
+    @option(
+      prefix = "--access-policy",
+      description =
+        "Check each query against the grants in this access policy file (access.json). default: none, every query may touch everything"
+    )
+    accessPolicy: Option[String] = None
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -133,6 +141,14 @@ case class WvletServerConfig(
 
   /** The folder of the daily query event logs (`query-events-yyyy-MM-dd.jsonl`) */
   def queryEventLogFolder: String = s"${workEnv.targetFolder}/logs"
+
+  /**
+    * The policy every session's statements are checked against. Opened once at startup, so a
+    * missing or invalid policy stops the server instead of leaving it open
+    */
+  def loadAccessControl(): AccessControl = accessPolicy
+    .map(AccessControlRegistry.load)
+    .getOrElse(AccessControl.allowAll)
 
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
@@ -354,6 +370,9 @@ object WvletServer extends LogSupport:
     val port         = unusedPortFrom(config.port)
     val resolvedConf = config.copy(port = port)
     val queryConfig  = resolvedConf.queryManagerConfig
+    val access       = resolvedConf.loadAccessControl()
+    if !access.isAllowAll then
+      info(s"Queries are checked against the access policy ${resolvedConf.accessPolicy.get}")
     Design
       .newSilentDesign
       .bindInstance[WvletServerConfig](resolvedConf)
@@ -364,7 +383,11 @@ object WvletServer extends LogSupport:
           interactive = false,
           profile = profile,
           catalog = profile.defaultEngine.catalog,
-          schema = profile.defaultEngine.schema
+          schema = profile.defaultEngine.schema,
+          // Until per-user identity lands, the static bearer token (or loopback access without
+          // one) is the only way in, so every session runs as the admin principal
+          principal = Principal.admin,
+          accessControl = access
         )
       }
       // Explicit provider: ConnectorProvider's `factories` parameter has a default the DI layer
