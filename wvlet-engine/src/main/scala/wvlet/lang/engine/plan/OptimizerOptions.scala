@@ -89,6 +89,15 @@ enum Optimization(val name: String):
   case ParquetFooterCache extends Optimization("parquet_footer_cache")
 
   /**
+    * A local Parquet folder read as its files parses their footers in parallel when it opens, and
+    * reads their row counts and per-file statistics in parallel, instead of one file after another
+    * on the planning thread while a distributed worker's other task threads wait (about 4–5 s for
+    * TPC-H SF1000's 500 lineitem files on a cold worker). Set by the engine's options for the
+    * sources it opens: a worker's shared task sources and the files a query names
+    */
+  case ParallelFolderFooters extends Optimization("parallel_folder_footers")
+
+  /**
     * Planning remembers whether a subquery is correlated (`planning_memo`), as it plans the
     * subquery to see whether a column is missing. The binder's missing-column signal, which these
     * checks and `bindsIn` catch, carries no stack trace. Small TPC-DS queries with a correlated

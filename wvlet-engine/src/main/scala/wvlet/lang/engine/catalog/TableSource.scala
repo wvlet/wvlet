@@ -352,7 +352,8 @@ class ParquetSource(
     val s3: S3Settings = S3Settings.default,
     perQuery: Boolean = false,
     val files: Option[IndexedSeq[String]] = None,
-    val remoteFileScans: Boolean = true
+    val remoteFileScans: Boolean = true,
+    val parallelFooters: Boolean = false
 ) extends TableSource:
   /**
     * Whether `path` is on https or an object store, read as [[RemoteFiles]] allows. A fixed list of
@@ -647,7 +648,16 @@ class ParquetSource(
     * each file's columns to the table's overrides it
     */
   private[catalog] def openListed(l: FolderListing, ds: ParquetDataset): Option[FolderFiles] =
-    ParquetFolder.open(name, l, ds, footerCache, schema, columnTypes, datasetFiles)
+    ParquetFolder.open(
+      name,
+      l,
+      ds,
+      footerCache,
+      schema,
+      columnTypes,
+      datasetFiles,
+      parallelFooters = parallelFooters
+    )
 
   /**
     * Whether a fixed file list must be read file by file, failing rather than falling back to uni's
@@ -707,7 +717,8 @@ class ParquetSource(
                 columnTypes,
                 evolved = true,
                 table = true,
-                reuse
+                reuse,
+                parallelFooters
               )
             catch
               case _: Exception =>
@@ -717,7 +728,16 @@ class ParquetSource(
         plain.orElse(DatasetFiles.open(l, ds, schema))
     else if folderFiles && ds.tableProperties.isEmpty then
       // Files lacking some of the folder's columns only with dataset_file_scans
-      ParquetFolder.open(name, l, ds, footerCache, schema, columnTypes, evolved = datasetFiles)
+      ParquetFolder.open(
+        name,
+        l,
+        ds,
+        footerCache,
+        schema,
+        columnTypes,
+        evolved = datasetFiles,
+        parallelFooters = parallelFooters
+      )
     else
       None
 
@@ -748,7 +768,8 @@ class ParquetSource(
     icebergRowGroups,
     s3,
     perQuery,
-    files
+    files,
+    parallelFooters = parallelFooters
   )
 
   /** This source without `folderFiles`: a folder is read through uni's dataset reader */
@@ -766,7 +787,8 @@ class ParquetSource(
         partitionRowFilters,
         icebergRowGroups,
         s3,
-        files = files
+        files = files,
+        parallelFooters = parallelFooters
       )
 
   /** This source without `datasetFiles`: an Iceberg table is read through uni's dataset reader */
@@ -784,7 +806,8 @@ class ParquetSource(
         partitionRowFilters,
         icebergRowGroups,
         s3,
-        files = files
+        files = files,
+        parallelFooters = parallelFooters
       )
 
   /** This source without `partitionRowFilters`: a partitioned folder takes no row filter */
@@ -802,7 +825,8 @@ class ParquetSource(
         partitionRowFilters = false,
         icebergRowGroups,
         s3,
-        files = files
+        files = files,
+        parallelFooters = parallelFooters
       )
 
   /**
@@ -823,7 +847,8 @@ class ParquetSource(
         partitionRowFilters,
         icebergRowGroups = false,
         s3,
-        files = files
+        files = files,
+        parallelFooters = parallelFooters
       )
 
   /** Open the single file, through the footer cache when `cached` */

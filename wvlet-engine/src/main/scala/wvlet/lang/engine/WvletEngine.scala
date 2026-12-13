@@ -153,7 +153,13 @@ class WvletEngine(
       IcebergUrls.isTableUrl(path) || IcebergUrls.isS3Folder(path) || SourceIO.isDirectory(resolved)
     then
       Some(
-        ParquetSource(name, resolved, optimizer.isEnabled(Optimization.ParquetFooterCache), s3 = s3)
+        ParquetSource(
+          name,
+          resolved,
+          optimizer.isEnabled(Optimization.ParquetFooterCache),
+          s3 = s3,
+          parallelFooters = optimizer.isEnabled(Optimization.ParallelFolderFooters)
+        )
       )
     else if lower.endsWith(".json") || lower.endsWith(".jsonl") || lower.endsWith(".ndjson") ||
       lower.endsWith(".json.gz") || lower.endsWith(".jsonl.gz")

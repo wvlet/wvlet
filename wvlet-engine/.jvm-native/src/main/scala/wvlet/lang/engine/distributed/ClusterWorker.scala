@@ -126,8 +126,9 @@ class ClusterWorker(
 
   private val sharedSources =
     Option.when(engine.optimizer.isEnabled(Optimization.DistributedSharedTaskSources))(
-      SharedSources(sharedPlanning =
-        engine.optimizer.isEnabled(Optimization.DistributedSharedScanSplits)
+      SharedSources(
+        sharedPlanning = engine.optimizer.isEnabled(Optimization.DistributedSharedScanSplits),
+        parallelFooters = engine.optimizer.isEnabled(Optimization.ParallelFolderFooters)
       )
     )
 
