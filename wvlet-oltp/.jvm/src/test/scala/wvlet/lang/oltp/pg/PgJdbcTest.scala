@@ -21,7 +21,7 @@ class PgJdbcTest extends UniTest:
       PgColumn("rate", PgType.Float8),
       PgColumn("active", PgType.Bool)
     ),
-    primaryKey = "id",
+    primaryKey = Seq("id"),
     indexes = Seq("email")
   )
 

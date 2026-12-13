@@ -148,15 +148,21 @@ class PgWireTest extends UniTest:
   private val items = PgTable(
     "items",
     Seq(PgColumn("id", PgType.Int8), PgColumn("name", PgType.Text), PgColumn("qty", PgType.Int4)),
-    primaryKey = "id",
+    primaryKey = Seq("id"),
     indexes = Seq("name")
+  )
+
+  private val stock = PgTable(
+    "stock",
+    Seq(PgColumn("w_id", PgType.Int4), PgColumn("item", PgType.Text), PgColumn("qty", PgType.Int4)),
+    primaryKey = Seq("w_id", "item")
   )
 
   private def withServer[A](auth: PgAuth = PgAuth.Trust)(body: PgServer => A): A =
     val store  = OltpStore.inMemory()
     val server = PgServer.start(
       store,
-      PgServerConfig().withPort(0).withTables(Seq(items)).withAuth(auth)
+      PgServerConfig().withPort(0).withTables(Seq(items, stock)).withAuth(auth)
     )
     try
       body(server)
@@ -209,6 +215,26 @@ class PgWireTest extends UniTest:
         rows(c.query("select * from items where id = 3")) shouldBe Nil
         rows(c.query("select * from items")) shouldBe Seq(Seq("1", "a", "3"), Seq("2", "b", "40"))
         c.query(" ;  ").map(_._1) shouldBe Seq('I', 'Z')
+      finally
+        c.close()
+    }
+  }
+
+  test("should serve a table keyed by several columns") {
+    withServer() { server =>
+      val c = connect(server)
+      try
+        tags(
+          c.query(
+            "insert into stock values (1, 'ab', 1), (1, 'a', 2), (2, 'a', 3); " +
+              "update stock set qty = qty + 10 where w_id = 1 and item = 'a'; " +
+              "delete from stock where item = 'a' and w_id = 2"
+          )
+        ) shouldBe Seq("INSERT 0 3", "UPDATE 1", "DELETE 1")
+        rows(c.query("select qty from stock where w_id = 1 and item = 'a'")) shouldBe Seq(Seq("12"))
+        rows(c.query("select * from stock")) shouldBe Seq(Seq("1", "a", "12"), Seq("1", "ab", "1"))
+        errors(c.query("insert into stock values (1, 'a', 0)")) shouldBe Seq("23505")
+        errors(c.query("insert into stock (w_id, qty) values (3, 0)")) shouldBe Seq("23502")
       finally
         c.close()
     }

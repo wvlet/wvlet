@@ -48,7 +48,7 @@ class PgPsqlTest extends UniTest:
     val table = PgTable(
       "notes",
       Seq(PgColumn("id", PgType.Int4), PgColumn("body", PgType.Text)),
-      primaryKey = "id"
+      primaryKey = Seq("id")
     )
     val server = PgServer.start(
       store,

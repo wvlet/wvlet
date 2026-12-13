@@ -12,7 +12,7 @@ class PgSqlTest extends UniTest:
           PgColumn("email", PgType.Text),
           PgColumn("balance", PgType.Int8)
         ),
-        primaryKey = "id",
+        primaryKey = Seq("id"),
         indexes = Seq("email")
       )
     )
@@ -46,9 +46,48 @@ class PgSqlTest extends UniTest:
     unsupported("rollback to savepoint s1")
   }
 
+  test("should map lookups and writes by a key of several columns") {
+    val stock = PgCatalog(
+      Seq(
+        PgTable(
+          "stock",
+          Seq(
+            PgColumn("w_id", PgType.Int4),
+            PgColumn("i_id", PgType.Int8),
+            PgColumn("qty", PgType.Int4)
+          ),
+          primaryKey = Seq("w_id", "i_id")
+        )
+      )
+    )
+    def p(sql: String) = PgSql.parse(sql, stock)
+    p("select qty from stock where i_id = $2 and w_id = $1") shouldMatch {
+      case PgStatement.Select(
+            Some(_),
+            _,
+            PgWhere.Key(Seq(PgExpr.Param(0), PgExpr.Param(1))),
+            None
+          ) =>
+    }
+    p("update stock set qty = qty - 1 where (w_id = 1 and i_id = 2)") shouldMatch {
+      case PgStatement.Update(_, Seq((2, _)), Seq(_, _)) =>
+    }
+    p("delete from stock where w_id = 1 and i_id = 2") shouldMatch {
+      case PgStatement.Delete(_, Seq(_, _)) =>
+    }
+    p("select qty from stock where w_id = $1 and i_id = $2").paramTypes(2) shouldBe
+      IndexedSeq(Some(PgType.Int4), Some(PgType.Int8))
+    def rejected(sql: String) =
+      intercept[PgError](p(sql)).state shouldBe SqlState.FeatureNotSupported
+    rejected("select qty from stock where w_id = 1")
+    rejected("select qty from stock where w_id = 1 and w_id = 2")
+    rejected("update stock set w_id = 2 where w_id = 1 and i_id = 2")
+    rejected("delete from stock where w_id = 1")
+  }
+
   test("should map point and index lookups") {
     parse("select * from accounts where id = $1") shouldMatch {
-      case PgStatement.Select(Some(_), items, PgWhere.Key(PgExpr.Param(0)), None) =>
+      case PgStatement.Select(Some(_), items, PgWhere.Key(Seq(PgExpr.Param(0))), None) =>
         items.map(_._1) shouldBe Seq("id", "email", "balance")
     }
     parse("SELECT balance AS b FROM Accounts WHERE 'x' = email LIMIT 5") shouldMatch {
