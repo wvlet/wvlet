@@ -879,8 +879,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       // Use tail-recursive loop to avoid StackOverflowError with many CTEs
       @annotation.tailrec
       def loop(acc: List[AliasedRelation]): List[AliasedRelation] =
-        val t        = scanner.lookAhead()
-        val alias    = identifier()
+        val t     = scanner.lookAhead()
+        val alias = identifier()
+        if acc.exists(_.alias.fullName.equalsIgnoreCase(alias.fullName)) then
+          unexpected(t, s"Duplicate CTE name ${alias.fullName}")
         val typeDefs =
           scanner.lookAhead().token match
             case SqlToken.L_PAREN =>
@@ -3867,6 +3869,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                       -l.value
                 case _ =>
                   unexpected(t)
+            if bound < 0 then
+              unexpected(t, s"Invalid frame offset: ${bound}")
             scanner.lookAhead().token match
               case SqlToken.PRECEDING =>
                 consume(SqlToken.PRECEDING)
@@ -3883,12 +3887,36 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         val t          = scanner.lookAhead()
         val hasBetween = consumeIfExist(SqlToken.BETWEEN)
         val start      = frameBound()
-        if hasBetween then
-          consume(SqlToken.AND)
-          val end = frameBound()
-          WindowFrame(frameType, start, end, spanFrom(t))
-        else
-          WindowFrame(frameType, start, FrameBound.CurrentRow, spanFrom(t))
+        val end        =
+          if hasBetween then
+            consume(SqlToken.AND)
+            frameBound()
+          else
+            FrameBound.CurrentRow
+        checkFrame(t, start, end)
+        WindowFrame(frameType, start, end, spanFrom(t))
+
+      def checkFrame(t: TokenData[SqlToken], start: FrameBound, end: FrameBound): Unit =
+        import FrameBound.*
+        def rank(b: FrameBound): Int =
+          b match
+            case UnboundedPreceding =>
+              0
+            case Preceding(_) =>
+              1
+            case CurrentRow =>
+              2
+            case Following(_) =>
+              3
+            case UnboundedFollowing =>
+              4
+        if start == UnboundedFollowing then
+          unexpected(t, "A frame can't start at UNBOUNDED FOLLOWING")
+        if end == UnboundedPreceding then
+          unexpected(t, "A frame can't end at UNBOUNDED PRECEDING")
+        // n PRECEDING to m PRECEDING and n FOLLOWING to m FOLLOWING may be empty, which SQL allows
+        if rank(start) > rank(end) then
+          unexpected(t, s"A frame starting from ${start.expr} can't end at ${end.expr}")
 
       val t = scanner.lookAhead()
       t.token match
