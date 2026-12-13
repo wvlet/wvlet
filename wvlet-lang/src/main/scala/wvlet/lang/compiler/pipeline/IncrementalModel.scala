@@ -286,6 +286,7 @@ object IncrementalSources:
     "uuidv7",
     "gen_random_uuid",
     "nanoid",
+    "ulid_string",
     "now",
     "today",
     "current_date",
@@ -338,6 +339,8 @@ object IncrementalSources:
         reasons += s"calls ${currentTimeName(c)}"
       case f: FunctionApply if functionName(f).exists(volatileFunctions.contains) =>
         reasons += s"calls ${functionName(f).get}()"
+      case n: NativeExpression if volatileFunctions.contains(n.name) =>
+        reasons += s"calls ${n.name}"
       // The SQL body of an inlined function, e.g. `current_date` as sql"cast(now() ...)"
       case s: InterpolatedString =>
         s.parts

@@ -10,7 +10,6 @@ import wvlet.lang.compiler.codegen.CodeFormatter
 import wvlet.lang.compiler.codegen.CodeFormatterConfig
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.lang.compiler.parser.WvletToken
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.*
@@ -1610,7 +1609,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case a: AtTimeZone =>
           receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
         case n: NativeExpression =>
-          expr(ExpressionEvaluator.eval(n))
+          text(n.name)
         case u: UserFunctionCall =>
           text(u.name) + paren(cl(u.args.map(expr)))
         case p: PivotKey =>

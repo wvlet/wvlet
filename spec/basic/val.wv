@@ -9,3 +9,17 @@ select s"${msg2}" as l1, s"${msg2}" as l2
 where l1 = l2
 -- variable is evaluated only once
 test _.size should be 1
+
+val msg3 = ulid_string()
+
+select s"${msg3}" as l1, s"${msg3}" as l2
+where l1 = l2
+-- the call form is evaluated once too
+test _.size should be 1
+
+val ids = list_transform([1, 2, 3], y -> ulid_string)
+
+select ids[1] as first_id, ids[2] as second_id
+where first_id != second_id
+-- a lambda draws for every element
+test _.size should be 1

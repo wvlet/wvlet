@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.ext.NativeFunction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.QueryClock
 import wvlet.lang.engine.plan.VExprs
@@ -168,7 +169,7 @@ object ScalarFunctions:
           .newException(s"${name} of ${other} is not supported in the engine; pass a string")
 
   /** Functions that return a new value on every call, so must not be folded or moved */
-  val volatileFunctions: Set[String] = Set("random", "uuid", "uuidv7", "nanoid")
+  val volatileFunctions: Set[String] = Set("random", "uuid", "uuidv7", "nanoid", "ulid_string")
 
   /** A random version-4 UUID string */
   private def randomUUID(): String =
@@ -1313,6 +1314,9 @@ object ScalarFunctions:
         else
           t
       )
+    }
+    reg("ulid_string")(exactly(0)) { _ =>
+      RowFn("ulid_string", Nil, PType.Str, _ => NativeFunction.ulid_string, nullSafe = true)
     }
     reg("random")(exactly(0)) { _ =>
       RowFn("random", Nil, PType.Float64, _ => scala.util.Random.nextDouble(), nullSafe = true)
