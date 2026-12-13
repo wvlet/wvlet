@@ -1127,20 +1127,7 @@ aggregates: first, last, any_value, quantile and others	aggregate/aggregates/tes
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	98	rows differ	09e10eb96848	1
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_median.test	79	rows differ	37403b6d769c	1
 aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1
-an ambiguous column is accepted	binder/column_ref_as_alias.test	19	the engine accepts what must fail	435d117ccc5a	1
-an ambiguous column is accepted	binder/column_ref_as_alias.test	27	the engine accepts what must fail	740e8988b3cc	1
-an ambiguous column is accepted	binder/column_ref_as_alias.test	36	the engine accepts what must fail	f6ee6e5d148f	1
-an ambiguous column is accepted	binder/column_ref_as_alias.test	43	the engine accepts what must fail	22a78f3bfaa5	1
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
-an ambiguous column is accepted	binder/test_case_insensitive_binding.test	83	the engine accepts what must fail	cfb70a34981b	1
-an ambiguous column is accepted	binder/test_case_insensitive_binding.test	87	the engine accepts what must fail	4536a7b96ef7	1
-an ambiguous column is accepted	binder/test_case_insensitive_binding.test	91	the engine accepts what must fail	9d729b4d0356	1
-an ambiguous column is accepted	binder/test_case_insensitive_binding.test	95	the engine accepts what must fail	0358d1d84f70	1
-an ambiguous column is accepted	binder/test_case_insensitive_binding.test	99	the engine accepts what must fail	30459e88d586	1
-an ambiguous column is accepted	generated_columns/virtual/ambiguity.test	34	the engine accepts what must fail	5f76cdfb5f67	1
-an ambiguous column is accepted	join/inner/test_join.test	29	the engine accepts what must fail	1722dc9a8db9	1
-an ambiguous column is accepted	join/inner/test_using_join.test	83	the engine accepts what must fail	cd1b543def30	1
-an ambiguous column is accepted	join/inner/test_using_join.test	88	the engine accepts what must fail	c2294b1c9c36	1
 an ambiguous column is accepted	projection/select_struct_star.test	42	the engine accepts what must fail	e02a4b27f876	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_escapes.test	160	rows differ	54c784cc0bbd	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	10	rows differ	2dba84935daa	1
@@ -1619,7 +1606,6 @@ division by zero is NULL	window/test_streaming_nthvalue.test	105	the engine acce
 errors of functions are not raised	aggregate/aggregates/test_count.test	49	the engine accepts what must fail	06dfe0cab79b	1
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 errors of functions are not raised	cast/try_cast_union_impossible.test	30	the engine accepts what must fail	5f81f0c16d7c	1
-errors of functions are not raised	catalog/case_insensitive_using.test	202	the engine accepts what must fail	5fa82b6b0f06	1
 errors of functions are not raised	function/generic/test_least_greatest.test	111	the engine accepts what must fail	4bb348eb1af3	1
 errors of functions are not raised	subquery/scalar/test_scalar_subquery.test	86	the engine accepts what must fail	e2a73ae79511	1
 errors of functions are not raised	subquery/scalar/test_scalar_subquery_cte.test	55	the engine accepts what must fail	0518ab218e13	1

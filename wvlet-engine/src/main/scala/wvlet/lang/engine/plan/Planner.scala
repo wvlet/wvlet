@@ -20,6 +20,7 @@ import wvlet.lang.model.expr.UdfScript
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
+import scala.util.control.NonFatal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.Context
 import wvlet.lang.engine.QueryClock
@@ -121,6 +122,17 @@ class Planner(
     s"__wv_${prefix}${hiddenSeq}"
 
   private[engine] def isHidden(f: Field): Boolean = f.name.startsWith("__wv_")
+
+  /**
+    * Whether the query is SQL, whose unqualified names must not match columns of two inputs. Flow
+    * queries keep reading the first match
+    */
+  private[engine] lazy val sqlNames: Boolean =
+    try
+      ctx.global.getContextUnit.getOrElse(ctx.compilationUnit).isSQL
+    catch
+      case NonFatal(_) =>
+        false
 
   // Named relations of WITH clauses
   private val cteDefs = mutable.HashMap.empty[String, AliasedRelation]
@@ -1202,9 +1214,26 @@ class Planner(
               Nil
         fields += Field(nameOf(attr), e.ptype, qualifiers)
     }
-    (exprs.result(), fields.result())
+    (exprs.result(), oneInput(fields.result()))
 
   end bindItems
+
+  /**
+    * In SQL, a select list is one input of the query that reads it: its outputs of the same name
+    * share their qualifiers, so that reading the name is not ambiguous
+    */
+  private def oneInput(fields: IndexedSeq[Field]): IndexedSeq[Field] =
+    val groups = fields.groupBy(_.name.toLowerCase)
+    if !sqlNames || groups.size == fields.size then
+      fields
+    else
+      fields.map { f =>
+        val same = groups(f.name.toLowerCase)
+        if same.size == 1 then
+          f
+        else
+          f.copy(qualifiers = same.flatMap(_.qualifiers).distinct.toList)
+      }
 
   /** Whether a projection aggregates (its input is a grouping, or an item is an aggregate) */
   private[engine] def isAggregation(child: Relation, items: List[Attribute]): Boolean =

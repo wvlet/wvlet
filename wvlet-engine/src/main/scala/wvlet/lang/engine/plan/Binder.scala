@@ -41,16 +41,32 @@ import scala.collection.mutable
 case class BindScope(schema: Schema, offset: Int = 0, parent: Option[BindScope] = None):
   def width: Int = schema.size
 
+  private def matches(f: Field, qualifier: Option[String], name: String, exact: Boolean): Boolean =
+    val nameOk =
+      if exact then
+        f.name == name
+      else
+        f.name.equalsIgnoreCase(name)
+    nameOk && qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q)))
+
+  /**
+    * Whether `name` matches visible columns of more than one input (told apart by their qualifiers)
+    * in the nearest scope that has it, which SQL rejects as ambiguous. Names match ignoring case,
+    * as in SQL; one input's duplicate names are not ambiguous
+    */
+  def isAmbiguous(qualifier: Option[String], name: String): Boolean =
+    val found = schema
+      .fields
+      .filter(f => !f.name.startsWith("__wv_") && matches(f, qualifier, name, exact = false))
+    if found.nonEmpty then
+      found.map(_.qualifiers.map(_.toLowerCase).toSet).distinct.size > 1
+    else
+      parent.exists(_.isAmbiguous(qualifier, name))
+
   def find(qualifier: Option[String], name: String): Option[(Int, Field)] =
-    def matches(f: Field, exact: Boolean): Boolean =
-      val nameOk =
-        if exact then
-          f.name == name
-        else
-          f.name.equalsIgnoreCase(name)
-      nameOk && qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q)))
-    val fields = schema.fields
-    var i      = fields.indexWhere(f => matches(f, exact = true))
+    def matches(f: Field, exact: Boolean): Boolean = this.matches(f, qualifier, name, exact)
+    val fields                                     = schema.fields
+    var i = fields.indexWhere(f => matches(f, exact = true))
     if i < 0 then
       i = fields.indexWhere(f => matches(f, exact = false))
     if i >= 0 then
@@ -61,6 +77,8 @@ case class BindScope(schema: Schema, offset: Int = 0, parent: Option[BindScope] 
   def hasQualifier(q: String): Boolean =
     schema.fields.exists(_.qualifiers.exists(_.equalsIgnoreCase(q))) ||
       parent.exists(_.hasQualifier(q))
+
+end BindScope
 
 /**
   * A column that doesn't resolve in the binding scope. Planning also binds expressions to test
@@ -796,6 +814,12 @@ class Binder(
         .newException("* is a list of columns, not a value: it can't be used in an expression")
     scope.find(qualifier, name) match
       case Some((idx, f)) =>
+        if planner.sqlNames && scope.isAmbiguous(qualifier, name) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Ambiguous column reference: ${qualifier.map(q => s"${q}.").getOrElse("")}${name}"
+            )
         ColRef(idx, f.ptype, f.name)
       case None =>
         throw ColumnNotFound(
