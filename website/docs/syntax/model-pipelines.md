@@ -260,7 +260,7 @@ A `wvlet.json` file marks the root of a project and sets where its models and fl
 | `target.catalog`, `target.schema` | The catalog and schema that models and flows write into by default, like dbt's target schema. Both are optional |
 | `runAs` | The principal a server runs the project's flows as. Unused by the CLI |
 
-- `wvlet build` and `wvlet flow` find the project from any subfolder: without `-w`, they use the nearest folder at or above the current folder that holds a `wvlet.json`, and put `target/` there. `-w <folder>` names the project folder directly.
+- `wvlet build` and `wvlet flow` find the project from any subfolder: without `-w` (or with `-w .`), they use the nearest folder at or above the current folder that holds a `wvlet.json`, and put `target/` there. `-w <folder>` names the project folder directly.
 - `target` is not the engine that `-t, --target` picks. It changes the default catalog and schema of the profile: `--catalog` and `--schema` override it, and a model's own `schema:` config still applies to that model. On the wvlet engine, `"schema": "finance"` builds the default schema's models into `target/lstore/finance`.
 - Without a `wvlet.json`, the folder is a project without a name, and the commands work as they did before.
 - `wvlet run`, `wvlet compile`, and the REPL don't read `wvlet.json`; they use `-w`, by default the current folder.

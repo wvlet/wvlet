@@ -55,9 +55,6 @@ case class WvletProject(root: String, manifest: Option[ProjectManifest] = None):
   def targetCatalog: Option[String] = manifest.flatMap(_.target.catalog)
   def targetSchema: Option[String]  = manifest.flatMap(_.target.schema)
 
-  /** The path of `wvlet.json`, when the project has one */
-  def manifestPath: Option[String] = manifest.map(_ => WvletProject.manifestPathOf(root))
-
 object WvletProject extends LogSupport:
   /** The file name marking a project's root */
   val ManifestFileName: String = "wvlet.json"

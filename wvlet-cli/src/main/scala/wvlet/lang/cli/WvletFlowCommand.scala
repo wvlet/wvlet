@@ -81,11 +81,11 @@ case class WvletFlowOption(
     * without storage persist their tables in the work folder's `target/lstore/<schema>`
     */
   def resolveProfile: Profile = ModelBuildPlan.resolveProfile(
-    root,
+    project,
     profile,
     targetDBType,
-    catalog.orElse(project.targetCatalog),
-    schema.orElse(project.targetSchema)
+    catalog,
+    schema
   )
 
   /** The project of `-w`: with the default `.`, the nearest `wvlet.json` folder upward */

@@ -352,11 +352,11 @@ case class WvletBuildOption(
     * over the `target` of `wvlet.json`
     */
   def resolveProfile: Profile = ModelBuildPlan.resolveProfile(
-    root,
+    project,
     profile,
     targetDBType,
-    catalog.orElse(project.targetCatalog),
-    schema.orElse(project.targetSchema)
+    catalog,
+    schema
   )
 
   /** The selectors of `-s` (comma-split by the model graph) */
