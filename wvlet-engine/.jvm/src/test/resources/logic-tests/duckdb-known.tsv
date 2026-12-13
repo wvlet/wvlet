@@ -367,9 +367,6 @@ GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	16	rows d
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	25	the engine accepts what must fail	17f5d42b0aa4	1
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	30	the engine accepts what must fail	2b16154f9425	1
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	5	rows differ	b2570e8aeffb	1
-GROUP BY: a column beside aggregates is accepted	error/aggregate_order_by.test	8	the engine accepts what must fail	341a2b6e260b	1
-GROUP BY: a column beside aggregates is accepted	error/mix_aggregate_and_non_aggregate.test	8	the engine accepts what must fail	300d7e3b8eb4	1
-GROUP BY: a column beside aggregates is accepted	subquery/scalar/test_grouped_correlated_subquery.test	68	the engine accepts what must fail	6980b4dcd9be	1
 JSON functions and casts	cast/string_to_struct_cast.test	456	rows differ	b28ae4f9e67b	1
 JSON functions and casts	cast/string_to_struct_cast.test	488	rows differ	3e73cf450510	1
 JSON functions and casts	json/scalar/json_nested_casts.test	110	rows differ	f7cfda37a70e	1

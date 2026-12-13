@@ -129,22 +129,6 @@ object KnownDifferences:
       """select sum(a) as x from (values (cast('9223372036854775807' as bigint)), (cast('1' as bigint))) as t(a)""",
       duckdb = "hugeint: (9223372036854775808)",
       engine = "error: A number is out of the range of its type"
-    ),
-    Entry(
-      "a column beside an aggregate without GROUP BY",
-      "2026-11-29-wvlet-correctness-column-beside-aggregate",
-      Sql,
-      """select a, count(*) as n from (values (1), (2)) as t(a)""",
-      duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
-      engine = "integer, integer: (1, 2)"
-    ),
-    Entry(
-      "a column of a grouped expression",
-      "2026-11-29-wvlet-correctness-column-beside-aggregate",
-      Sql,
-      """select a + 1 as b, count(*) as n from (values (1), (2)) as t(a) group by a * 2""",
-      duckdb = "error: Binder Error: column \"a\" must appear in the GROUP BY clause ",
-      engine = "integer, integer: (2, 1) (3, 1)"
     )
   )
 

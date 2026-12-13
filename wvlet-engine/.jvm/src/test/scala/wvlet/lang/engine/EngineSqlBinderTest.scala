@@ -64,6 +64,30 @@ class EngineSqlBinderTest extends UniTest:
     bothReject("select count(i) as n from (values (5), (6)) as t(i) having t.i = 5")
   }
 
+  test("should reject a column outside aggregates and group keys in SQL") {
+    bothReject("select a, count(*) as n from (values (1), (2)) as t(a)")
+    bothReject("select a + 1 as b, count(*) from (values (1), (2)) as t(a) group by a * 2")
+    bothReject("select a, b, count(*) from (values (1, 2)) as t(a, b) group by a")
+    bothReject("select a, count(*) from (values (1, 2)) as t(a, b) group by a having b > 0")
+    bothReject("select a, count(*) from (values (1, 2)) as t(a, b) group by a order by b")
+    sameRows("select a + 1, count(*) from (values (1, 2), (1, 3)) as t(a, b) group by a", "(2, 2)")
+    sameRows("select t.a, max(b) from (values (1, 2), (1, 3)) as t(a, b) group by a", "(1, 3)")
+  }
+
+  test("should keep an arbitrary value of a column outside aggregates in flow") {
+    val (_, engine) = runner.results(
+      KnownDifferences.Entry(
+        "",
+        "",
+        KnownDifferences.Language.Flow,
+        "from [[1, 2]] as t(a, b) group by a select a, b",
+        "",
+        ""
+      )
+    )
+    engine shouldContain "(1, 2)"
+  }
+
   test("should read a HAVING without GROUP BY in EXISTS as a filter of the one group") {
     sameRows(
       "select l.a from (values (1),(2)) as l(a) where exists (select count(*) from (values (1,10)) as r(b,c) having l.a > 1)",

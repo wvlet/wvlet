@@ -156,8 +156,9 @@ trait PlannerAggregations:
       keyExprs.map(_._1),
       keyExprs.map(_._2),
       groupingId = Option.when(groupingSets.isDefined)(baseKeyExprs.size),
-      // Only SQL's HAVING without GROUP BY groups by no keys
-      strict = groupBy.exists(_.groupingKeys.isEmpty),
+      // SQL rejects a column outside aggregates; flow takes an arbitrary value, except for a
+      // HAVING without GROUP BY
+      strict = sqlNames || groupBy.exists(_.groupingKeys.isEmpty),
       keySources =
         if groupingSets.isDefined then
           // An ordinal key (`1`) names a select item, not the literal
