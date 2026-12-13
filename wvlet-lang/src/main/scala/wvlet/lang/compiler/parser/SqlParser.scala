@@ -1650,6 +1650,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             // Regular AS alias
             val alias = identifier()
             SingleColumn(alias, item, spanFrom(t))
+        case SqlToken.IDENTIFIER if t.str.equalsIgnoreCase("export_state") =>
+          // DuckDB's `agg(x) EXPORT_STATE` returns the aggregate's state, not an alias
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException("EXPORT_STATE is not supported", t.sourceLocation(using compilationUnit))
+        case id
+            if id.isIdentifier && id != SqlToken.BACK_QUOTED_IDENTIFIER &&
+              SqlParser.notBareColumnAliases.contains(t.str.toLowerCase) =>
+          unexpected(t, s"${t.str} can't be a column alias without AS")
         case id if id.isIdentifier && !startsClauseAfterRelation =>
           val alias = identifier()
           // Propagate the column name for a single column reference
@@ -3288,7 +3297,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           consume(SqlToken.ZONE)
           val timezone = valueExpression()
           primaryExpressionRest(AtTimeZone(expr, timezone, spanFrom(t)))
-        case token if token.isStringLiteral =>
+        case token if token.isStringLiteral && token != SqlToken.DOUBLE_QUOTE_STRING =>
           // Handle identifier followed by string literal (e.g., IPADDRESS '192.168.1.1')
           expr match
             case identifier: Identifier =>
@@ -4860,3 +4869,53 @@ end SqlParser
 object SqlParser:
   /** DuckDB's default `max_expression_depth`: deeper expressions are syntax errors */
   val maxExpressionDepth: Int = 1000
+
+  /**
+    * Words that can follow an expression, so that DuckDB doesn't read them as a column alias
+    * without AS: `select 1 year` is a syntax error there
+    */
+  val notBareColumnAliases: Set[String] = Set(
+    "year",
+    "years",
+    "month",
+    "months",
+    "day",
+    "days",
+    "hour",
+    "hours",
+    "minute",
+    "minutes",
+    "second",
+    "seconds",
+    "millisecond",
+    "milliseconds",
+    "microsecond",
+    "microseconds",
+    "week",
+    "weeks",
+    "quarter",
+    "quarters",
+    "decade",
+    "decades",
+    "century",
+    "centuries",
+    "millennium",
+    "millennia",
+    "filter",
+    "over",
+    "within",
+    "ignore",
+    "respect",
+    "escape",
+    "varying",
+    "precision",
+    "without",
+    "exclude",
+    "replace",
+    "rename",
+    "glob",
+    "similar",
+    "positional"
+  )
+
+end SqlParser

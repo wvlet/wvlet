@@ -81,6 +81,25 @@ class SqlParserDuckDBTest extends UniTest:
     rejected(s"${lr}select count(*) from l semi join r", "needs ON or USING")
   }
 
+  test("should reject EXPORT_STATE instead of reading it as an alias") {
+    val t = "from (values (1), (2)) as t(x)"
+    rejected(s"select sum(x) EXPORT_STATE ${t}", "EXPORT_STATE is not supported")
+    rejected(s"select min(x) export_state as s ${t}", "EXPORT_STATE is not supported")
+    sameAsDuckDB(s"select min(x) as export_state ${t}")
+    sameAsDuckDB(s"""select max(x) "export_state" ${t}""")
+  }
+
+  test("should reject a word that can follow an expression as a column alias without AS") {
+    val t = "from (values (1, 2)) as t(a, b)"
+    rejected("select date '2020-01-01' + 1 month", "can't be a column alias without AS")
+    rejected("select 1 year, 5", "can't be a column alias without AS")
+    rejected(s"select a filter ${t}", "can't be a column alias without AS")
+    rejected("select 1::integer precision", "can't be a column alias without AS")
+    rejected("select 1 glob", "can't be a column alias without AS")
+    sameAsDuckDB(s"""select a as month, b as filter, a "over", b `without`, a type ${t}""")
+    sameAsDuckDB("select date '2020-01-01' + interval 1 month as d")
+  }
+
   test("should read IGNORE NULLS inside a call's parentheses") {
     val t = "from (values (1, null), (2, 3), (3, null)) as t(i, a)"
     sameAsDuckDB(s"select i, first_value(a ignore nulls) over (order by i) as x ${t}")
