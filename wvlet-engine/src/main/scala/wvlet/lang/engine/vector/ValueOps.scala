@@ -367,16 +367,49 @@ object ValueOps:
   /** Format an instant in the session time zone, UTC, as DuckDB does (`2024-01-01 01:00:00+00`) */
   def formatTimestampTz(micros: Long): String = s"${formatTimestamp(micros)}+00"
 
+  /**
+    * Parse a DATE string as DuckDB does: the year, the month, and the day, with `-`, `/`, or a
+    * space between them (the same one twice), and then nothing or a time after a space or `T`.
+    * Years run from 1 to 294247
+    */
   def parseDate(s: String): Int =
-    val t     = s.trim
-    val parts = t.takeWhile(c => c != ' ' && c != 'T').split("-")
-    if parts.length != 3 then
-      throw castError(s, "date")
-    try
-      daysFromCivil(parts(0).toInt, parts(1).toInt, parts(2).toInt)
-    catch
-      case _: NumberFormatException =>
+    val t         = s.trim
+    val (days, i) = datePrefix(s, t, "date")
+    if i < t.length then
+      if t(i) != ' ' && t(i) != 'T' then
         throw castError(s, "date")
+      // The time must be well-formed, but doesn't change the date; DuckDB ignores the zone
+      parseTime(s, t.substring(i + 1).trim, "date")
+    days
+
+  /** The days of the date at the start of `t`, and the index after it */
+  private def datePrefix(s: String, t: String, tpe: String): (Int, Int) =
+    var i                     = 0
+    def fail                  = castError(s, tpe)
+    def number(max: Int): Int =
+      val start = i
+      while i < t.length && i - start < max && isAsciiDigit(t(i)) do
+        i += 1
+      if i == start then
+        throw fail
+      t.substring(start, i).toInt
+    // Negative years, BC dates, and years past those of timestamps aren't supported: their
+    // date and timestamp arithmetic would overflow
+    val year = number(6)
+    if i >= t.length || (t(i) != '-' && t(i) != '/' && t(i) != ' ') then
+      throw fail
+    val sep = t(i)
+    i += 1
+    val month = number(2)
+    if i >= t.length || t(i) != sep then
+      throw fail
+    i += 1
+    val day = number(2)
+    if year < 1 || year > 294247 || month < 1 || month > 12 || day < 1 ||
+      day > daysInMonth(year, month)
+    then
+      throw fail
+    (daysFromCivil(year, month, day), i)
 
   /**
     * Parse a TIMESTAMP string. A trailing zone (`Z`, `+09`, `+09:30`, `-0500`, or a zone name such
@@ -385,11 +418,12 @@ object ValueOps:
   def parseTimestamp(s: String): Long =
     val (local, zone) = parseLocalTimestamp(s)
     // The zone is dropped, but it must still be an offset or a known zone name
-    zone.foreach { z =>
-      if parseOffsetSeconds(z).isEmpty then
-        TimeZones.toInstant(local, z)
-    }
+    zone.foreach(checkZone)
     local
+
+  private def checkZone(zone: String): Unit =
+    if parseOffsetSeconds(zone).isEmpty then
+      TimeZones.toInstant(0L, zone)
 
   /**
     * Parse a TIMESTAMP WITH TIME ZONE string: a trailing offset or zone name is applied, and a time
@@ -429,57 +463,78 @@ object ValueOps:
 
   /** The wall-clock micros of a timestamp string, and its zone suffix if any */
   private def parseLocalTimestamp(s: String): (Long, Option[String]) =
-    val t        = s.trim
-    val sepIndex = t.indexWhere(c => c == ' ' || c == 'T')
-    if sepIndex < 0 then
-      (parseDate(t).toLong * MicrosPerDay, None)
-    else
-      val days = parseDate(t.substring(0, sepIndex))
-      var time = t.substring(sepIndex + 1).trim
-      var zone = Option.empty[String]
-      // A zone name after a space (e.g. `10:00:00 Asia/Tokyo` or `10:00:00 UTC`)
-      val sp = time.indexOf(' ')
-      if sp > 0 then
-        zone = Some(time.substring(sp + 1).trim)
-        time = time.substring(0, sp)
-      else if time.endsWith("Z") || time.endsWith("z") then
-        zone = Some("Z")
-        time = time.dropRight(1)
+    val t         = s.trim
+    val (days, i) = datePrefix(s, t, "timestamp")
+    if i < t.length && t(i) != ' ' && t(i) != 'T' then
+      throw castError(s, "timestamp")
+    val (micros, zone) =
+      if i == t.length then
+        (0L, None)
       else
-        val zoneIdx = time.indexWhere(c => c == '+' || c == '-')
-        if zoneIdx > 0 then
-          zone = Some(time.substring(zoneIdx))
-          time = time.substring(0, zoneIdx)
-      val hms = time.split(":")
-      try
-        val h = hms(0).toInt
-        val m =
-          if hms.length > 1 then
-            hms(1).toInt
-          else
-            0
-        val sec =
-          if hms.length > 2 then
-            hms(2)
-          else
-            "0"
-        val (si, fracMicros) =
-          sec.indexOf('.') match
-            case -1 =>
-              (sec.toInt, 0L)
-            case i =>
-              val f = (sec.substring(i + 1) + "000000").take(6)
-              (sec.substring(0, i).toInt, f.toLong)
-        (
-          days.toLong * MicrosPerDay + (h * 3600L + m * 60L + si) * MicrosPerSecond + fracMicros,
-          zone
-        )
-      catch
-        case _: NumberFormatException | _: ArrayIndexOutOfBoundsException =>
-          throw castError(s, "timestamp")
-    end if
+        parseTime(s, t.substring(i + 1).trim, "timestamp")
+    // Past 294247-01-10 the micros don't fit a Long
+    try
+      (Math.addExact(Math.multiplyExact(days.toLong, MicrosPerDay), micros), zone)
+    catch
+      case _: ArithmeticException =>
+        throw castError(s, "timestamp")
 
   end parseLocalTimestamp
+
+  /**
+    * The micros of a time of day (`h:m`, `h:m:s`, or `h:m:s.f`, up to `24:00:00`) and its zone
+    * suffix if any
+    */
+  private def parseTime(s: String, text: String, tpe: String): (Long, Option[String]) =
+    var time = text
+    var zone = Option.empty[String]
+    // A zone name after a space (e.g. `10:00:00 Asia/Tokyo` or `10:00:00 UTC`)
+    val sp = time.indexOf(' ')
+    if sp > 0 then
+      zone = Some(time.substring(sp + 1).trim)
+      time = time.substring(0, sp)
+    else if time.endsWith("Z") || time.endsWith("z") then
+      zone = Some("Z")
+      time = time.dropRight(1)
+    else
+      val zoneIdx = time.indexWhere(c => c == '+' || c == '-')
+      if zoneIdx > 0 then
+        zone = Some(time.substring(zoneIdx))
+        time = time.substring(0, zoneIdx)
+    def fail                      = castError(s, tpe)
+    def number(part: String): Int =
+      if part.isEmpty || part.length > 2 || !part.forall(isAsciiDigit) then
+        throw fail
+      part.toInt
+    val hms = time.split(":", -1)
+    if hms.length < 2 || hms.length > 3 then
+      throw fail
+    val h   = number(hms(0))
+    val m   = number(hms(1))
+    val sec =
+      if hms.length > 2 then
+        hms(2)
+      else
+        "0"
+    val (si, fracMicros) =
+      sec.indexOf('.') match
+        case -1 =>
+          (number(sec), 0L)
+        case i =>
+          val digits = sec.substring(i + 1)
+          if !digits.forall(isAsciiDigit) then
+            throw fail
+          (number(sec.substring(0, i)), (digits + "000000").take(6).toLong)
+    if m > 59 || si > 59 || h > 24 ||
+      h == 24 &&
+      (m > 0 || si > 0 || fracMicros > 0)
+    then
+      throw fail
+    ((h * 3600L + m * 60L + si) * MicrosPerSecond + fracMicros, zone)
+
+  end parseTime
+
+  private def isAsciiDigit(c: Char): Boolean = c >= '0' && c <= '9'
 
   // --- ordering ---------------------------------------------------------------------------
 

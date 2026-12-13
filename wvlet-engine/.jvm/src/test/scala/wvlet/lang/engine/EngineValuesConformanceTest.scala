@@ -1,0 +1,162 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine
+
+import wvlet.lang.engine.generated.DifferentialRunner
+import wvlet.lang.engine.generated.KnownDifferences
+import wvlet.uni.test.UniTest
+
+/**
+  * Scalar values and functions of SQL input give DuckDB's rows, or fail where DuckDB fails. Column
+  * types aren't compared: some functions give untyped lists on the engine
+  */
+class EngineValuesConformanceTest extends UniTest:
+  private val runner = DifferentialRunner()
+
+  private def rowsOf(text: String): String =
+    if text.startsWith("error:") then
+      "error"
+    else
+      text.substring(text.indexOf(':') + 1)
+
+  private def check(queries: String*): Unit =
+    val failures = queries.flatMap { q =>
+      val (d, e) = runner.results(
+        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      Option.when(rowsOf(d) != rowsOf(e))(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
+    }
+    if failures.nonEmpty then
+      fail(failures.mkString("\n"))
+
+  test("LIKE with an escape") {
+    check(
+      "select 'a' like 'a' escape null as b",
+      "select 'a' not like 'a' escape null as b",
+      "select 'a%' like 'a!%' escape '!' as b",
+      "select 'a' like 'a' escape '' as b",
+      "select 'a' like 'a' escape 'ab' as b",
+      "select 'a' like 'a' escape 'é' as b",
+      "select a like p escape '!' as b from (values ('a%', 'a!%'), ('ab', 'a!%'), (null, 'a')) t(a, p)",
+      "select a like p as b from (values ('a%', 'a!%'), ('ab', 'a%')) t(a, p)",
+      "select a like p escape null as b from (values ('a', 'a')) t(a, p)"
+    )
+  }
+
+  test("IS TRUE and IS FALSE of a number") {
+    check(
+      "select 42 is true as a, 42 is not true as b, 0 is false as c, 0 is not false as d, 2.5 is true as e",
+      "select a is true as b, a is not false as c from (values (0), (3), (null)) t(a)",
+      "select a from (values (0), (3), (null)) t(a) where a is true",
+      "select 'true' is true as a"
+    )
+  }
+
+  test("casts of malformed text to DATE and TIMESTAMP give NULL") {
+    val dates = Seq(
+      "2020-01-01",
+      "2020-1-1",
+      " 2020-01-01 ",
+      "2020/01/01",
+      "2020 01 01",
+      "2020.01.01",
+      "2020-01/01",
+      "2020-02-29",
+      "2021-02-29",
+      "2020-02-30",
+      "2020-13-01",
+      "2020-00-10",
+      "2020-01-00",
+      "2020-01-01x",
+      "20200101",
+      "2020-01-01 BC",
+      "+2020-01-01",
+      "2020-01-01 garbage",
+      "2020-01-01 10:00:00",
+      "2020-01-01T10:00:00",
+      "2020-01-01 10:00:00 garbage",
+      "2020-01-01 10:00:00+09",
+      "٢٠٢٠-01-01"
+    )
+    val times = Seq(
+      "2020-01-01",
+      "2020-01-01 10:00",
+      "2020-01-01 10",
+      "2020-01-01 1:2:3",
+      "2020-01-01 24:00:00",
+      "2020-01-01 24:00:01",
+      "2020-01-01 25:00:00",
+      "2020-01-01 10:61:00",
+      "2020-01-01 10:00:60",
+      "2020-01-01 10:00:00.1234567",
+      "2020-01-01 10:00:00.",
+      "2020-01-01 10:00:00.1x",
+      "2020-01-01 -10:00:00",
+      "2020-01-01 10:00:00 ",
+      "2020-01-01   10:00:00",
+      "2020-01-01T10:00:00Z",
+      "2020-01-01 10:00:00+09",
+      "2020-02-30 10:00:00",
+      "1111-111-1",
+      "294247-01-10 04:00:54",
+      "294247-01-11",
+      "294247-12-31 00:00:00"
+    )
+    check(
+      dates.map(d => s"select try_cast('${d}' as date) as x") ++
+        times.map(t => s"select try_cast('${t}' as timestamp) as x") ++
+        Seq(
+          "select cast('2020-02-30' as date) as x",
+          "select cast('2020-01-01 25:00' as timestamp) as x"
+        )*
+    )
+  }
+
+  // DuckDB reads these; the engine rejects them instead of overflowing later
+  test("negative, BC, and far years fail") {
+    for d <- Seq("-2020-01-01", "2020-01-01 (BC)", "0000-01-01", "294248-01-01", "5881580-07-10") do
+      intercept[wvlet.lang.api.WvletLangException](wvlet.lang.engine.vector.ValueOps.parseDate(d))
+    wvlet
+      .lang
+      .engine
+      .vector
+      .ValueOps
+      .formatDate(wvlet.lang.engine.vector.ValueOps.parseDate("294247-01-10")) shouldBe
+      "294247-01-10"
+  }
+
+  test("lpad and rpad count characters") {
+    check(
+      "select lpad(a, 3, 'x') as x, rpad(a, 3, 'x') as y from (values ('😀')) as t(a)",
+      "select lpad('abc', 2, 'x') as x, rpad('abc', 2, 'x') as y",
+      "select lpad('😀😀😀', 2, 'x') as x, rpad('😀😀😀', 2, 'x') as y",
+      "select lpad('a', 4, '😀b') as x, rpad('a', 4, '😀b') as y",
+      "select lpad('a', -1, 'x') as x, rpad('a', 0, 'x') as y",
+      "select lpad('a', 3, '') as x",
+      "select rpad('abc', 2, '') as x"
+    )
+  }
+
+  test("string_split and split_part") {
+    check(
+      "select string_split('a', null) as x",
+      "select string_split('a,b', '') as x",
+      "select string_split(null, ',') as x",
+      "select split_part('a,b', ',', -1) as a, split_part('a,b', ',', -2) as b, split_part('a,b', ',', -3) as c, split_part('a,b', ',', 0) as d, split_part('a,b', ',', 3) as e",
+      "select split_part('a,b', null, 1) as a",
+      "select split_part('a,b', '', 1) as a, split_part('a,b', '', -1) as b"
+    )
+  }
+
+end EngineValuesConformanceTest

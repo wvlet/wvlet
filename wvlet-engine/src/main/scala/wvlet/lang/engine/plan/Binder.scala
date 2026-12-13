@@ -897,10 +897,10 @@ class Binder(
       case b: NotBetween =>
         NotExpr(AndExpr(compare(CmpOp.Ge, b.e, b.a), compare(CmpOp.Le, b.e, b.b)))
       case d: DistinctFrom =>
-        val (l, r) = unifyPair(bind(d.left), bind(d.right))
+        val (l, r) = distinctOperands(d.left, d.right)
         NullSafeDistinct(l, r, negate = false)
       case d: NotDistinctFrom =>
-        val (l, r) = unifyPair(bind(d.left), bind(d.right))
+        val (l, r) = distinctOperands(d.left, d.right)
         NullSafeDistinct(l, r, negate = true)
       case n: IsNull =>
         IsNullExpr(bind(n.child), negate = false)
@@ -1132,6 +1132,18 @@ class Binder(
         RowFns(s"field_${name}", Seq(e), PType.AnyT)("struct_field", name)
       case t =>
         fail(t.toDataType.typeName.name)
+
+  /**
+    * The operands of IS [NOT] DISTINCT FROM. Against TRUE or FALSE, as SQL's `x IS TRUE` reads, `x`
+    * is cast to a boolean: `42 IS TRUE` is true, as in DuckDB
+    */
+  private def distinctOperands(left: Expression, right: Expression): (VExpr, VExpr) =
+    val l = bind(left)
+    right match
+      case b: BooleanLiteral if l.ptype != PType.Bool && l.ptype != PType.Null =>
+        (CastExpr(l, PType.Bool), bind(b))
+      case _ =>
+        unifyPair(l, bind(right))
 
   private def unifyPair(l: VExpr, r: VExpr): (VExpr, VExpr) =
     val t = PType.compared(l.ptype, r.ptype)
@@ -1577,19 +1589,32 @@ class Binder(
       negate: Boolean
   ): VExpr =
     val l = bind(left)
-    bind(right) match
-      case Const(p: String, _) =>
-        val esc = escape
-          .map(bindExpr)
-          .collect {
-            case Const(e: String, _) if e.nonEmpty =>
-              e.charAt(0)
-          }
-        LikeExpr(l, p, negate, escape = esc)
-      case Const(null, _) =>
+    // None for a NULL escape, which makes every result NULL
+    val esc: Option[String] =
+      escape.map(bindExpr) match
+        case None =>
+          Some("")
+        case Some(Const(null, _)) =>
+          None
+        // One byte at most, as DuckDB counts
+        case Some(Const(e: String, _))
+            if e.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 1 =>
+          Some(e)
+        case Some(Const(_: String, _)) =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("Invalid escape string. Escape string must be empty or one character")
+        case Some(_) =>
+          throw StatusCode.NOT_IMPLEMENTED.newException("The escape of LIKE must be a constant")
+    (bind(right), esc) match
+      case (Const(null, _), _) | (_, None) =>
         Const(null, PType.Bool)
-      case r =>
-        RowFns("like", Seq(l, r), PType.Bool)("like", negate)
+      case (Const(p: String, _), Some(e)) =>
+        LikeExpr(l, p, negate, escape = e.headOption)
+      case (r, Some(e)) =>
+        RowFns("like", Seq(l, r), PType.Bool)("like", negate, e)
+
+  end bindLike
 
   private def bindCase(c: CaseExpr): VExpr =
     val whens = c

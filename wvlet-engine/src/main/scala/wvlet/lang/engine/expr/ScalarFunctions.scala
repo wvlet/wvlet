@@ -721,34 +721,24 @@ object ScalarFunctions:
     }
     reg("lpad")(exactly(3)) { args =>
       fn("lpad", Seq(str(args(0)), toLong(args(1)), str(args(2))), PType.Str) { a =>
-        val s   = a(0).asInstanceOf[String]
-        val n   = a(1).asInstanceOf[Long].toInt
-        val pad = a(2).asInstanceOf[String]
-        if s.length >= n then
-          s.take(n)
-        else if pad.isEmpty then
-          s
-        else
-          val sb = StringBuilder()
-          while sb.length + s.length < n do
-            sb.append(pad)
-          sb.toString.take(n - s.length) + s
+        TextFunctions.pad(
+          "lpad",
+          a(0).asInstanceOf[String],
+          a(1).asInstanceOf[Long],
+          a(2).asInstanceOf[String],
+          left = true
+        )
       }
     }
     reg("rpad")(exactly(3)) { args =>
       fn("rpad", Seq(str(args(0)), toLong(args(1)), str(args(2))), PType.Str) { a =>
-        val s   = a(0).asInstanceOf[String]
-        val n   = a(1).asInstanceOf[Long].toInt
-        val pad = a(2).asInstanceOf[String]
-        if s.length >= n then
-          s.take(n)
-        else if pad.isEmpty then
-          s
-        else
-          val sb = StringBuilder(s)
-          while sb.length < n do
-            sb.append(pad)
-          sb.toString.take(n)
+        TextFunctions.pad(
+          "rpad",
+          a(0).asInstanceOf[String],
+          a(1).asInstanceOf[Long],
+          a(2).asInstanceOf[String],
+          left = false
+        )
       }
     }
     reg("strpos", "instr", "position")(exactly(2)) { args =>
@@ -791,17 +781,29 @@ object ScalarFunctions:
         a(0).asInstanceOf[String] * a(1).asInstanceOf[Long].toInt
       )
     }
+    // As DuckDB, a NULL separator leaves the string whole
     reg("split", "string_split", "str_split")(exactly(2)) { args =>
-      fn("split", args.map(str), PType.AnyT)(a =>
-        TextFunctions.split(a(0).asInstanceOf[String], a(1).asInstanceOf[String])
-      )
+      nullSafeFn("split", args.map(str), PType.AnyT) { a =>
+        if a(0) == null then
+          null
+        else if a(1) == null then
+          IndexedSeq(a(0))
+        else
+          TextFunctions.split(a(0).asInstanceOf[String], a(1).asInstanceOf[String])
+      }
     }
+    // A negative index counts from the end, as in DuckDB
     reg("split_part")(exactly(3)) { args =>
       fn("split_part", Seq(str(args(0)), str(args(1)), toLong(args(2))), PType.Str) { a =>
         val parts = TextFunctions.split(a(0).asInstanceOf[String], a(1).asInstanceOf[String])
-        val i     = a(2).asInstanceOf[Long].toInt
-        if i >= 1 && i <= parts.length then
-          parts(i - 1)
+        val i     = a(2).asInstanceOf[Long]
+        val k     =
+          if i < 0 then
+            parts.length + i
+          else
+            i - 1
+        if i != 0 && k >= 0 && k < parts.length then
+          parts(k.toInt)
         else
           ""
       }

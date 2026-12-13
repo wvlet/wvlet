@@ -288,14 +288,6 @@ object KnownDifferences:
       engine = "integer, integer: (2, 1) (3, 1)"
     ),
     Entry(
-      "lpad of a 4-byte character",
-      "2026-11-29-wvlet-correctness-lpad-counts-utf16",
-      Sql,
-      """select lpad(a, 3, 'x') as x, rpad(a, 3, 'x') as y from (values ('😀')) as t(a)""",
-      duckdb = "string, string: (xx😀, 😀xx)",
-      engine = "string, string: (x😀, 😀x)"
-    ),
-    Entry(
       "an unknown column in EXISTS",
       "2026-11-29-wvlet-correctness-unknown-column-in-exists",
       Sql,
