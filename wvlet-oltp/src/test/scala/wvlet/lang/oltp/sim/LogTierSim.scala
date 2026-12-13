@@ -331,7 +331,8 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
       expect(r.isDefined == post.isDefined, s"${name} recovered ${r}; the model gives ${post}")
       r.foreach { reply =>
         val (next, rb) = post.get
-        val log        = archive.read(1, reply.start).map(entryOf) ++ reply.records.map(entryOf)
+        val log        =
+          archive.read(1, reply.start).map(entryOf).toIndexedSeq ++ reply.records.map(entryOf)
         expect(
           log == rb.log,
           s"${name} recovered ${log} from node ${reply.node}; the model recovers ${rb.log}"
@@ -446,7 +447,7 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
   /** Writer `w`'s records from `from` through `to`: the archive, then its tail */
   def records(w: SimWriter, from: Long, to: Long): IndexedSeq[TxnRecord] =
     val archived = w.writer.archived
-    archive.read(from, to.min(archived)) ++
+    archive.read(from, to.min(archived)).toIndexedSeq ++
       w.writer.tailFrom(from.max(archived + 1)).takeWhile(_.version <= to)
 
   /** Starts the writer of the next epoch; the current one stops, or runs on as a zombie */
@@ -474,7 +475,7 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
     val w = current
     expect(w.isServing, s"${w.name} did not recover after the faults healed")
     val log =
-      archive.read(1, w.writer.archived).map(entryOf) ++
+      archive.read(1, w.writer.archived).map(entryOf).toIndexedSeq ++
         w.writer.tailFrom(w.writer.archived + 1).map(entryOf)
     acks.foreach { (e, p) =>
       expect(log.startsWith(p), s"The final log ${log} lost the prefix ${p} acknowledged in ${e}")

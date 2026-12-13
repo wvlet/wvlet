@@ -83,7 +83,11 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     */
   def cut(): Option[Long] = cutAt(store.currentVersion)
 
-  /** Applies the store's changes up to committed version `to` in one L-Store commit */
+  /**
+    * Applies the store's changes up to committed version `to`. A mirror more than
+    * [[MirrorConfig.maxCatchUpVersions]] versions behind catches up in several L-Store commits;
+    * each moves the pin, so a restart resumes from the last one.
+    */
   def cutAt(to: Long): Option[Long] =
     var attempt = 0
     var result  = Option.empty[Long]
@@ -97,32 +101,37 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         // A try whose result was unknown may have landed
         if attempt > 0 then
           result = Some(to)
+          store.pin(pinName, to)
         done = true
       else
+        val step   = from.fold(to)(f => f + config.maxCatchUpVersions.min(to - f))
         val landed =
           if from.isEmpty then
-            reseed(to)
+            Option.when(reseed(to))(to)
           else
             try
-              applyBatch(from.get, to)
+              Option.when(applyBatch(from.get, step))(step)
             catch
               case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
                 warn(s"The log no longer holds the changes after ${from.get}: re-seeding at ${to}")
-                reseed(to)
-        if landed then
-          result = Some(to)
-          done = true
-        else
-          attempt += 1
-          if attempt > config.maxRetries then
-            throw StatusCode
-              .COMMIT_CONFLICT
-              .newException(
-                s"The mirror of OLTP source ${config.sourceId} could not commit version ${to} " +
-                  s"after ${attempt} tries"
-              )
+                Option.when(reseed(to))(to)
+        landed match
+          case Some(v) =>
+            result = Some(v)
+            store.pin(pinName, v)
+            attempt = 0
+            done = v >= to
+          case None =>
+            attempt += 1
+            if attempt > config.maxRetries then
+              throw StatusCode
+                .COMMIT_CONFLICT
+                .newException(
+                  s"The mirror of OLTP source ${config
+                      .sourceId} could not commit version ${step} " + s"after ${attempt} tries"
+                )
+      end if
     end while
-    result.foreach(store.pin(pinName, _))
     result
 
   end cutAt

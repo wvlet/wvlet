@@ -70,13 +70,18 @@ case class MirrorTable(
   *   the author of the L-Store commits
   * @param maxRetries
   *   how many times a cut is built again after a conflict before it fails
+  * @param maxCatchUpVersions
+  *   the most versions one cut applies; a mirror further behind catches up in several cuts
   */
 case class MirrorConfig(
     sourceId: String,
     tables: Seq[MirrorTable],
     author: String = "oltp-mirror",
-    maxRetries: Int = 8
+    maxRetries: Int = 8,
+    maxCatchUpVersions: Long = 1000000L
 ):
+  require(maxCatchUpVersions > 0, s"maxCatchUpVersions must be positive: ${maxCatchUpVersions}")
+
   require(
     sourceId.nonEmpty && sourceId.forall(c => c.isLetterOrDigit && c < 128 || "_.-".contains(c)),
     s"Invalid OLTP source id: ${sourceId}"
@@ -91,3 +96,4 @@ case class MirrorConfig(
   def withTables(t: Seq[MirrorTable]): MirrorConfig = copy(tables = t)
   def withAuthor(a: String): MirrorConfig           = copy(author = a)
   def withMaxRetries(n: Int): MirrorConfig          = copy(maxRetries = n)
+  def withMaxCatchUpVersions(n: Long): MirrorConfig = copy(maxCatchUpVersions = n)

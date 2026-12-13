@@ -93,32 +93,44 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri):
   private def segmentFirsts: Seq[Long] =
     store.list(root.resolve("segments/")).flatMap(i => numberOf(i.uri)).sorted
 
-  /** The archived records from `from` through `until`, in order */
-  def read(from: Long, until: Long): IndexedSeq[TxnRecord] =
+  /**
+    * The archived records from `from` through `until`, in order, decoding one segment at a time as
+    * the iterator advances. Fails with `VERSION_EXPIRED` when the archive is empty or starts after
+    * `from`, and the iterator fails with `CORRUPTED_LOG_RECORD` at a missing segment or when the
+    * archive ends before `until`.
+    */
+  def read(from: Long, until: Long): Iterator[TxnRecord] =
     if from > until then
-      IndexedSeq.empty
+      Iterator.empty
     else
-      val firsts = segmentFirsts
-      // The segment holding `from` starts at or before it
-      val start = firsts.lastIndexWhere(_ <= from).max(0)
-      val out   = IndexedSeq.newBuilder[TxnRecord]
-      var next  = firsts.lift(start).getOrElse(from)
-      var i     = start
-      while i < firsts.size && firsts(i) <= until do
-        if firsts(i) != next then
-          throw StatusCode
-            .CORRUPTED_LOG_RECORD
-            .newException(s"The archive at ${root} has no segment at version ${next}")
-        val rs = decodeAll(store.get(segmentUri(firsts(i))), segmentUri(firsts(i)))
-        out ++= rs.iterator.filter(r => r.version >= from && r.version <= until)
-        next = rs.last.version + 1
-        i += 1
-      val result = out.result()
-      if result.headOption.exists(_.version != from) || result.size != until - from + 1 then
+      val firsts = segmentFirsts.toIndexedSeq
+      if firsts.headOption.forall(_ > from) then
         throw StatusCode
-          .CORRUPTED_LOG_RECORD
-          .newException(s"The archive at ${root} does not hold versions ${from} to ${until}")
-      result
+          .VERSION_EXPIRED
+          .newException(s"The archive at ${root} no longer holds version ${from}")
+      // The segment holding `from` starts at or before it
+      val start = firsts.lastIndexWhere(_ <= from)
+      var next  = firsts(start)
+      Iterator
+        .from(start)
+        .takeWhile(i => i < firsts.size && firsts(i) <= until)
+        .flatMap { i =>
+          if firsts(i) != next then
+            throw StatusCode
+              .CORRUPTED_LOG_RECORD
+              .newException(s"The archive at ${root} has no segment at version ${next}")
+          val rs = decodeAll(store.get(segmentUri(firsts(i))), segmentUri(firsts(i)))
+          next = rs.last.version + 1
+          rs.iterator.filter(r => r.version >= from && r.version <= until)
+        }
+        .++ {
+          // Evaluated once the segments are read
+          if next <= until then
+            throw StatusCode
+              .CORRUPTED_LOG_RECORD
+              .newException(s"The archive at ${root} ends at version ${next - 1}, before ${until}")
+          Iterator.empty
+        }
 
 end LogArchive
 

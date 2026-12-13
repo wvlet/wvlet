@@ -115,8 +115,10 @@ class OltpStore(
 
   /**
     * The committed transactions with versions after `from` up to `to`, in order: the change feed a
-    * subscriber applies. Fails with `VERSION_EXPIRED` when the log no longer holds version
-    * `from + 1`, which a [[pin]] at `from` prevents.
+    * subscriber applies. A replicated log reads the versions it truncated from its archive. Fails
+    * with `VERSION_EXPIRED` when neither the log nor the archive holds version `from + 1`, which a
+    * [[pin]] at `from` prevents, and with `CORRUPTED_LOG_RECORD` when the archive holds it but
+    * misses a later version.
     */
   def changes(from: Long, to: Long): IndexedSeq[TxnRecord] =
     if from < 0 || to < from || to > applied then
@@ -131,7 +133,7 @@ class OltpStore(
         .newException(s"The log no longer holds version ${from + 1}")
       val records =
         try
-          log.readFrom(from + 1).takeWhile(_.version <= to).toIndexedSeq
+          log.readFrom(from + 1, to).toIndexedSeq
         catch
           case e: java.io.IOException =>
             throw StatusCode

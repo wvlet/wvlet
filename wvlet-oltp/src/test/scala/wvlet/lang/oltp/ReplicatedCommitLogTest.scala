@@ -159,7 +159,7 @@ class ReplicatedCommitLogTest extends UniTest:
     log.truncateBefore(11)
     log.truncateBefore(21)
     log.writer.archived shouldBe 20L
-    c.archive.read(1, 20).map(_.version) shouldBe (1L to 20L)
+    c.archive.read(1, 20).map(_.version).toSeq shouldBe (1L to 20L)
     log.readFrom(15).map(_.version).toSeq shouldBe (15L to 30L)
     s.close()
     // The nodes keep only the versions after the archive

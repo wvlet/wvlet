@@ -139,10 +139,17 @@ class ReplicatedCommitLog private (
 
   end onQuorum
 
-  override def readFrom(version: Long): Iterator[TxnRecord] =
-    val archived = writer.archived
-    val head     = archive.read(version.max(1L), archived)
-    (head ++ writer.tailFrom(version.max(archived + 1))).iterator
+  override def readFrom(version: Long): Iterator[TxnRecord] = readFrom(version, Long.MaxValue)
+
+  /**
+    * Reads the archive's segments only as far as `until`, one at a time. Fails with
+    * `VERSION_EXPIRED` when the archive no longer holds `version`, and with `CORRUPTED_LOG_RECORD`
+    * at a hole in the archive or between the archive and the tail.
+    */
+  override def readFrom(version: Long, until: Long): Iterator[TxnRecord] =
+    val from             = version.max(1L)
+    val (archived, tail) = writer.archivedAndTail(from, until)
+    archive.read(from, archived.min(until)) ++ tail.iterator
 
   override def lastVersion: Long = writer.length
 
@@ -151,7 +158,7 @@ class ReplicatedCommitLog private (
     var done = false
     while !done && writer.archived < cut do
       val from    = writer.archived
-      val records = writer.tailFrom(from + 1).takeWhile(_.version <= cut)
+      val records = writer.tailFrom(from + 1, cut)
       val end     = archive.write(from, records)
       if end <= writer.length then
         writer.archivedThrough(end)

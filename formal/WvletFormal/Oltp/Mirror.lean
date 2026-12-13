@@ -525,8 +525,8 @@ the rows the cut replaces but not the cut's own (equality deletes, as Iceberg v2
 - `retire_view`: a delete file that no live data file is dated before hides nothing, so retiring
   it keeps the visible rows, alone or in a compaction's commit (checked after the compaction).
 - `feed_slice` / `feed_expired_iff`: the change feed reads the log after the pin, then the archive.
-  It gives the log's writes whatever their source, and it expires only when the archive starts
-  after the version the cut needs; an archive that ends before the log starts is a gap.
+  It gives the log's writes whatever their source, and it expires only when the archive is empty
+  or starts after the version the cut needs; an archive that ends before the log starts is a gap.
 - `lmirror_at_cursor` / `lretry_noop`: under any mix of merge-on-read and copy-on-write cuts,
   re-seeds, compactions, retired delete files, and cuts read through the archive (`feed`), the
   visible rows equal the OLTP snapshot at the cursor, and a retried cut is rejected.
@@ -1005,20 +1005,21 @@ theorem retire_dated (L : Layers K V) (rm : DelFile K → Bool) (hd : L.Dated) :
 /-- What the change feed gives for versions f+1..t. -/
 inductive FeedResult (K V : Type) where
   | ok (ws : List (Writes K V))
-  /-- Neither the log nor the archive holds version f+1 (`VERSION_EXPIRED`): the subscriber
-  re-seeds. -/
+  /-- The log starts after f, and the archive is empty or starts after f too (`VERSION_EXPIRED`):
+  the subscriber re-seeds. -/
   | expired
-  /-- The archive holds version f+1 but ends before the log starts (`CORRUPTED_LOG_RECORD`). -/
+  /-- The archive starts at or before f+1 but ends before the log starts (`CORRUPTED_LOG_RECORD`).
+  -/
   | gap
 
 /--
 The writes of versions f+1..t from the change feed. The local log keeps the versions after `lo`,
 and the archive `arch` holds versions `aLo`+1..`aLo` + its length. Versions after `lo` come from the
-log, and earlier ones from the archive.
+log, and earlier ones from the archive. An empty archive starts nowhere, so it can't hold f+1.
 -/
 def feed (log arch : List (Writes K V)) (aLo lo f t : Nat) : FeedResult K V :=
   if lo ≤ f then .ok (slice log f t)
-  else if f < aLo then .expired
+  else if f < aLo ∨ arch.length = 0 then .expired
   else if min lo t ≤ aLo + arch.length then
     .ok (slice arch (f - aLo) (min lo t - aLo) ++ slice log (min lo t) t)
   else .gap
@@ -1058,9 +1059,10 @@ theorem feed_slice (log arch : List (Writes K V)) (aLo : Nat) (ha : Archived log
       · cases hf
 
 omit [DecidableEq K] [DecidableEq V] in
-/-- The feed expires exactly when the log starts after f and the archive starts after f too. -/
+/-- The feed expires exactly when the log starts after f and the archive is empty or starts after
+f too. -/
 theorem feed_expired_iff (log arch : List (Writes K V)) (aLo lo f t : Nat) :
-    feed log arch aLo lo f t = .expired ↔ f < lo ∧ f < aLo := by
+    feed log arch aLo lo f t = .expired ↔ f < lo ∧ (f < aLo ∨ arch.length = 0) := by
   simp only [feed]
   split
   · simp only [reduceCtorEq, false_iff]

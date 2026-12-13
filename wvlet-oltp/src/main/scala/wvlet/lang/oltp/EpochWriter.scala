@@ -96,9 +96,19 @@ class EpochWriter(val epoch: Long, val nodes: IndexedSeq[LogNodeClient]):
       best
   }
 
-  /** The writer's records from `version` on, after [[archived]] */
-  def tailFrom(version: Long): IndexedSeq[TxnRecord] = synchronized {
-    tail.drop((version - archivedTo - 1).max(0L).toInt).toIndexedSeq
+  /** The writer's records from `version` through `until`, after [[archived]] */
+  def tailFrom(version: Long, until: Long = Long.MaxValue): IndexedSeq[TxnRecord] = synchronized {
+    val start = (version - archivedTo - 1).max(0L)
+    val end   = (until - archivedTo).min(tail.size.toLong)
+    if start >= end then
+      IndexedSeq.empty
+    else
+      tail.slice(start.toInt, end.toInt).toIndexedSeq
+  }
+
+  /** [[archived]] and the records [[tailFrom]] gives, read together */
+  def archivedAndTail(version: Long, until: Long): (Long, IndexedSeq[TxnRecord]) = synchronized {
+    (archivedTo, tailFrom(version, until))
   }
 
   /** Appends records whose versions continue the log */

@@ -22,7 +22,7 @@ flowchart LR
 - The resolvers keep the writes of the last `resolverWindow` versions. A read version older than that, or older than the resolvers' first check (such as before a restart), is rejected like a conflict: both fail with `COMMIT_CONFLICT`, and the client retries the transaction.
 - The log is either `SegmentCommitLog` (local segment files; on open, a torn tail of the last segment is dropped because it was never acknowledged) or `ReplicatedCommitLog` on 3 `LogNode`s over uni HTTP. An append returns once a majority synced it.
 - Epochs fence old writers. A writer takes epoch e by creating `epochs/<e>` in the `LogArchive` with put-if-absent, after `epochs/<e-1>` exists, so each epoch has one writer. It then seals a majority of the nodes, recovers from the most up-to-date log among them, and makes that log durable in the new epoch. A node sealed by a later epoch answers "fenced", and an append that can't reach a majority stops the store. `EpochWriter` has the steps of `Epoch.step` as methods.
-- The archive holds only acknowledged prefixes, as segments created once with put-if-absent. Truncation archives the records below the cut first; reads of old versions read the archive first.
+- The archive holds only acknowledged prefixes, as segments created once with put-if-absent. Truncation archives the records below the cut first; reads of old versions read the archive first, one segment at a time and only as far as the range they read.
 - `LsmStore` keys entries by (key, version): a memtable, then sorted runs with non-overlapping, decreasing version ranges, so a point read stops at the first source with an entry. A background thread flushes, truncates the log behind the flushed version, and compacts; commits never wait for it.
 - Secondary indexes (`IndexedTable`, `SecondaryIndex`) are entries in the same key space, written in the same write set as their row. There is no asynchronous index maintenance; a row write that skips its index entries breaks `index_consistent`.
 
@@ -40,6 +40,8 @@ flowchart LR
 - A cut at the store's latest version V applies every whole transaction after the mirror's version as one L-Store commit: a keyed rewrite of each changed table, `wvlet.oltp.version` = V on every mirrored table of the source, and `"oltp:<id>": V` in the commit's `reads`. A cut never splits a transaction.
 - Run one subscriber per source. A second one, or a retry after an unknown commit result, can't corrupt the mirror: the `oltp_mirror` rule rejects a cut at or below the mirror's version (`WvletFormal/Oltp/Mirror.lean`).
 - The mirror's version is the store pin `mirror:<id>`, moved after the L-Store commit lands, so the log keeps every change the next cut reads.
+- A mirror more than `MirrorConfig.maxCatchUpVersions` versions behind (default 1M, `withMaxCatchUpVersions`) catches up in several cuts of at most that many versions. Each moves the pin, so a catch-up's memory stays bounded and a restart resumes from the last cut.
+- When the log no longer holds the mirror's next version (a dropped pin, or a new subscriber on an old mirror), a replicated store reads it from the archive (`Mirror.feed`). Only an archive that is empty or starts after that version is `VERSION_EXPIRED`, and the subscriber re-seeds from a snapshot. A hole in the archive, or between the archive and the log, is `CORRUPTED_LOG_RECORD` and fails the cut. A single-node store has no archive, so it re-seeds.
 
 ## PostgreSQL front end
 
@@ -53,7 +55,7 @@ flowchart LR
 
 ## Gates
 
-- **Protocol changes start in Lean.** A change to the resolvers or their check sets, the version window, replica reads or GC, client replica checkpoints, tail batches, or read-your-writes, index maintenance, the log tier's epochs (seal, recover, fencing), or the mirror's keyed rewrite updates `formal/WvletFormal/Oltp/` first, then regenerates `oltp-traces.json` with `cd formal && lake build && lake exe oltp-traces`, then runs the conformance tests that replay it. The model-to-test map is in [formal verification](formal-verification.md).
+- **Protocol changes start in Lean.** A change to the resolvers or their check sets, the version window, replica reads or GC, client replica checkpoints, tail batches, or read-your-writes, index maintenance, the log tier's epochs (seal, recover, fencing), or the mirror's keyed rewrite and change feed updates `formal/WvletFormal/Oltp/` first, then regenerates `oltp-traces.json` with `cd formal && lake build && lake exe oltp-traces`, then runs the conformance tests that replay it. The model-to-test map is in [formal verification](formal-verification.md).
 - **Run the simulator.** A change to the commit path, the log tier, replicas, or recovery also runs `./sbt "oltpJVM/testOnly *OltpSimulationTest"` (the CI seed set plus the regression seeds), and keeps the simulator's re-implementation in step ([OLTP simulation](#simulation)).
 - **I/O goes through uni.** File and object-store access uses uni (`FileSystem`, `IOPath`, `ObjectStore`), so the module builds on Native ([platforms](platforms.md)). Keep `oltpJVM/Test/compile` and `oltpNative/Test/compile` green.
 - **L-Store format changes** to the mirror's properties, `reads` keys, or the `oltp_mirror` rule follow the [L-Store format gate](lstore-format.md).
