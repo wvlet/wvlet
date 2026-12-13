@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.udf.UserTableFunctionOp
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.KeyFilter
 import wvlet.lang.engine.catalog.TableSource
@@ -612,6 +613,9 @@ object Lowering:
           UnnestOp(lower(child), lists.map(_.lower(pos)), keepInput, p.schema, outer)
         case CTERef(cte, _) =>
           cte.reader(p.schema, None, inSet)
+        case TableFunction(child, fn, args, _) =>
+          val pos = positions(child)
+          UserTableFunctionOp(lower(child), fn, args.map(expr(_, pos)), p.schema)
 
     /** One RIGHT SEMI join probing T once for an EXISTS and a NOT EXISTS ([[SemiAntiProbe]]) */
     private def lowerFused(f: SemiAntiProbe.Fused): Operator =

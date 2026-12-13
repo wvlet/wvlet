@@ -10,7 +10,9 @@ the active connector, and a source-connector table, an imported database, an eng
 can run there (`pushable`), else the node is `mixed`. The engine runs everything; a SQL connector
 runs a filter whose conjuncts are portable to it, and an inner, LEFT, semi, or anti join whose
 condition is portable to it. Portability is a parameter (`portable`): which expressions a dialect
-runs with the engine's meaning is outside the model.
+runs with the engine's meaning is outside the model. A condition calling a user-defined function
+(`engineOnly`) is portable nowhere: only the engine's process holds the function, so a node with
+such a condition never runs inside a remote part (`engineOnly_filter`, `engineOnly_join`).
 
 The cut replaces each maximal subtree with a SQL connector's site by a `remote` part sent to that
 connector; a subtree with the engine's site stays as it is, and the nodes above the parts run on the
@@ -42,22 +44,27 @@ def pushableKind : JoinKind → Bool
   | .inner | .left | .semi | .anti => true
   | .right | .full => false
 
-/-- The labeling and cut of one statement: the active connector and which conditions each
-connector runs with the engine's meaning. -/
+/-- The labeling and cut of one statement: the active connector, which conditions each
+connector runs with the engine's meaning, and which conditions call user-defined functions, which
+only the engine runs. -/
 structure Sites where
   active : Site
   portable : Site → Cond → Bool
+  engineOnly : Cond → Bool := fun _ => false
 
 namespace Sites
 
 variable (S : Sites)
 
+/-- A SQL connector's site `s` evaluates condition `p` with the engine's meaning. -/
+def runsCond (s : Site) (p : Cond) : Bool := !S.engineOnly p && S.portable s p
+
 /-- Site `s` runs a filter of `ps`. -/
-def filterOk (s : Site) (ps : List Cond) : Bool := s == engine || ps.all (S.portable s)
+def filterOk (s : Site) (ps : List Cond) : Bool := s == engine || ps.all (S.runsCond s)
 
 /-- Site `s` runs a join of kind `k` on `on`. -/
 def joinOk (s : Site) (k : JoinKind) (on : Cond) : Bool :=
-  s == engine || (pushableKind k && S.portable s on)
+  s == engine || (pushableKind k && S.runsCond s on)
 
 /-- Bottom-up labeling. A remote part keeps its site. -/
 def label : Plan → Label
@@ -79,6 +86,44 @@ def cutAt (t inner : Plan) : Plan :=
   match S.label t with
   | .site s => if s = engine then t else .remote s t
   | .mixed => inner
+
+/-- A filter with a condition calling a user-defined function runs only on the engine. -/
+theorem engineOnly_filter {ps : List Cond} {c : Plan} {s : Site} {p : Cond}
+    (h : S.label (.filter ps c) = .site s) (hp : p ∈ ps) (he : S.engineOnly p = true) :
+    s = engine := by
+  unfold label at h
+  split at h
+  · split at h
+    · rename_i hok
+      cases h
+      unfold filterOk at hok
+      cases hs : (s == engine) with
+      | true => exact eq_of_beq hs
+      | false =>
+        simp only [hs, Bool.false_or, List.all_eq_true] at hok
+        have := hok p hp
+        simp [runsCond, he] at this
+    · cases h
+  · cases h
+
+/-- A join on a condition calling a user-defined function runs only on the engine. -/
+theorem engineOnly_join {k : JoinKind} {L R : List Col} {on : Cond} {l r : Plan} {s : Site}
+    (h : S.label (.join k L R on l r) = .site s) (he : S.engineOnly on = true) :
+    s = engine := by
+  unfold label at h
+  split at h
+  · split at h
+    · rename_i hok
+      cases h
+      have hj := hok.2
+      unfold joinOk at hj
+      cases hs : (s == engine) with
+      | true => exact eq_of_beq hs
+      | false =>
+        rw [hs, Bool.false_or] at hj
+        simp [runsCond, he] at hj
+    · cases h
+  · cases h
 
 /-- The cut: every maximal subtree with a SQL connector's site becomes a remote part. -/
 def cut : Plan → Plan

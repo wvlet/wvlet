@@ -299,8 +299,8 @@ object SqlGenerator:
     def plain(x: Expression): Boolean =
       x match
         case _: FunctionApply | _: WindowApply | _: InterpolatedString | _: NativeExpression |
-            _: SubQueryExpression | _: InRelation | _: NotInRelation | _: TupleInRelation |
-            _: TupleNotInRelation | _: Exists =>
+            _: UserFunctionCall | _: SubQueryExpression | _: InRelation | _: NotInRelation |
+            _: TupleInRelation | _: TupleNotInRelation | _: Exists =>
           false
         case _ =>
           x.children.forall(plain)
@@ -1435,6 +1435,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           body
         else
           selectAll(body, block)
+      case u: UserTableFunctionApply =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"User-defined table function ${u
+                .name} runs only on the Wvlet engine, not on ${dbType}",
+            ctx.sourceLocationAt(u.span)
+          )
       case c: ConnectedComponents =>
         // Always parenthesized: a WITH may not follow another, as in the body of a `with` query
         val body = indentedParen(connectedComponents(c))
@@ -3003,6 +3011,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           text("ZONE") + ws + expr(a.timezone)
       case n: NativeExpression =>
         expr(ExpressionEvaluator.eval(n))
+      case u: UserFunctionCall =>
+        // Only the Wvlet engine runs user-defined functions; its SQL is for display
+        if dbType != DBType.Wvlet then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"User-defined function ${u.name} runs only on the Wvlet engine, not on ${dbType}",
+              ctx.sourceLocationAt(u.span)
+            )
+        text(u.name) + paren(cl(u.args.map(expr)))
       case e: Exists =>
         wl(text("exists"), expr(e.child))
       case c: ColumnDef =>

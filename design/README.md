@@ -13,6 +13,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | [Testing](testing.md) | Spec-driven tests, typer coverage ratchet, npm DuckDB pins, test-run pitfalls |
 | [Platforms](platforms.md) | JVM / Scala.js / Scala Native code split, native builds, libduckdb loading |
 | [Embedding](embedding.md) | The in-process `WvletEmbed` API and the result contract of the language bindings |
+| [User-defined functions](udf.md) | Host-registered functions: declaration, opacity in the optimizer, `UdfPolicy`, `UDF_ERROR` |
 | [Server](server.md) | Query lifecycle, sessions, and the planned query manager |
 | [Connectors](connectors.md) | Connector modules, registration, test dependencies |
 | [Distributed execution](distributed.md) | Plan fragments, exchange pages and the pull protocol, durability levels, task commit, leases, re-planning |

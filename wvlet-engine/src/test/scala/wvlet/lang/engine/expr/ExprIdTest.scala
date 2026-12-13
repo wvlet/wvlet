@@ -450,7 +450,8 @@ class ExprIdTest extends UniTest:
           "FusedDecimalMul",
           "PerDictEntry",
           "PerSharedDictEntry",
-          "InKeyBloom"
+          "InKeyBloom",
+          "UserFunctionExpr"
         )
     (built -- classes) shouldBe Set.empty
   }

@@ -15,6 +15,9 @@ package wvlet.lang.engine.expr
 
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.runtime.CommonSubexpressions
+import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.engine.udf.UserFunctionExpr
+import wvlet.lang.engine.udf.UserScalarFunction
 import wvlet.lang.engine.vector.*
 
 import java.math.BigDecimal as JBigDecimal
@@ -389,6 +392,10 @@ object ExprSamples:
         val more = wvlet.lang.engine.distributed.KeyBloom(x.bloom.words.clone())
         more.add(2L)
         of("child")(x.copy(child = otherChild(x.child))) ++ of("bloom")(x.copy(bloom = more))
+      case x: UserFunctionExpr =>
+        of("fn")(x.copy(fn = udf("other_len"))) ++
+          of("args")(x.copy(args = x.args.map(otherChild))) ++
+          of("ptype")(x.copy(ptype = PType.Int32))
       case other =>
         throw IllegalArgumentException(s"ExprSamples.changes doesn't know ${cls}")
     end match
@@ -481,9 +488,15 @@ object ExprSamples:
       CommonSubexpressions.SharedRef(0, PType.Str),
       PerDictEntry(like, 0, like),
       PerSharedDictEntry(like, 0, like),
-      wvlet.lang.engine.distributed.InKeyBloom(col(PType.Int64), keyBloom)
+      wvlet.lang.engine.distributed.InKeyBloom(col(PType.Int64), keyBloom),
+      UserFunctionExpr(udf("len"), Seq(s), PType.Int64)
     )
 
   end oneOfEach
+
+  private def udf(name: String): UserScalarFunction =
+    UserFunction.scalarRows(name, Seq("s" -> "string"), "long", deterministic = true)(args =>
+      Option(args(0)).map(_.toString.length.toLong).orNull
+    )
 
 end ExprSamples

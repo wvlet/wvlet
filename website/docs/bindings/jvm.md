@@ -75,3 +75,50 @@ Manage data with Wvlet statements; the API only opens, queries, and closes an en
 - Values are `Long` for integers, `Double`, `Boolean`, and `String`. Decimals, dates, and timestamps are strings, so no precision is lost. Arrays are `Seq`s, maps are `Map`s, and NULL is `null`.
 - `toJson` returns `{"columns":[{"name":...,"type":...}],"rows":[[...],...]}` with the same values.
 - One engine runs one query at a time. Open an engine per thread to run queries in parallel. `cancel()` from another thread stops the running query, which then fails with `QUERY_CANCELLED`; the engine stays usable. `close()` cancels a running query and releases the engine; later calls fail.
+
+## User-defined functions
+
+Register your own Scala or Java code as a function that queries call. The function runs in your process, on the engine's threads.
+
+- A scalar function returns one value per row and is called like a built-in function: `from reviews select text, sentiment(text)`.
+- A table function returns any number of rows for each input row and is applied with `apply`: `from docs | apply tokens(text)` keeps each input row's columns and adds the function's columns, once per row the function returns.
+- Parameters, results, and columns take the types `boolean`, `int`, `long`, `double`, `string`, `date`, and `timestamp`. A function can't take the name of a built-in function. Registering a function of the same name again replaces it, and `unregisterFunction(name)` removes it.
+- The engine calls a function once per batch of rows, possibly from several threads at once, so the function must be thread-safe. `scalarRows` and `tableRows` call your code once per row; `scalar` and `table` hand it the batch's column vectors.
+- If the function throws, or returns a value of another type, the query fails with `UDF_ERROR`, naming the function and the error's message.
+- Calls run only on the embedded engine. The engine never evaluates a call ahead of time, even with constant arguments, and keeps a filter over a call where you wrote it. Declare `deterministic = true` when the same arguments always give the same result, so that identical calls in one query may run once.
+- A Wvlet server runs no user-defined functions.
+
+```scala
+import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.engine.udf.UserFunction
+
+val engine = WvletEmbed.open()
+engine.registerFunction(
+  UserFunction.scalarRows("plus_one", Seq("x" -> "long"), "long", deterministic = true) { args =>
+    args(0) match
+      case null    => null
+      case x: Long => x + 1
+  }
+)
+engine.registerFunction(
+  UserFunction.tableRows("tokens", Seq("text" -> "string"), Seq("token" -> "string", "pos" -> "int")) {
+    args =>
+      Option(args(0).asInstanceOf[String]).toSeq
+        .flatMap(_.split(" ").zipWithIndex.map((t, i) => IndexedSeq(t, i)))
+  }
+)
+engine.query("from [[1, 'a b']] as t(id, text) apply tokens(text) select plus_one(id), token, pos")
+```
+
+In Java, pass the parameter names and types as arrays:
+
+```java
+engine.registerFunction(
+    UserFunction.scalarRows(
+        "plus_one",
+        new String[] {"x"},
+        new String[] {"long"},
+        "long",
+        true,
+        args -> args[0] == null ? null : (Long) args[0] + 1));
+```

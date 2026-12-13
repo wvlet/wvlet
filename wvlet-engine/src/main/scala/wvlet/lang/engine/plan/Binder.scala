@@ -23,6 +23,7 @@ import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
+import wvlet.lang.engine.udf.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.ext.NativeFunction
 import wvlet.lang.model.DataType
@@ -1019,10 +1020,23 @@ class Binder(
             error(s"Unsupported native value: ${other}", e)
       case n: NativeExpression =>
         error(s"Native expression ${n.name} is not supported by the engine", e)
+      case u: UserFunctionCall =>
+        bindUserFunction(u)
       case other =>
         error(s"Unsupported expression in the engine: ${other.nodeName} (${other})", e)
 
   end bindPlain
+
+  /** A call of a user-defined scalar function, with its arguments cast to the parameter types */
+  private def bindUserFunction(u: UserFunctionCall): VExpr =
+    planner.userFunction(u.name) match
+      case f: UserScalarFunction =>
+        if f.params.size != u.args.size then
+          error(s"${u.name} takes ${f.params.size} arguments, but ${u.args.size} were given", u)
+        val args = u.args.lazyZip(f.params).map((a, p) => castTo(bind(a), p.ptype))
+        UserFunctionExpr(f, args, UserFunctionParam(u.name, f.returnType).ptype)
+      case _: UserTableFunction =>
+        error(s"${u.name} is a table function: call it with `apply ${u.name}(...)`", u)
 
   private def currentMicros(): Long = planner.queryMicros
 

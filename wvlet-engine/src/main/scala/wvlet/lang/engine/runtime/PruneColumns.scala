@@ -138,6 +138,9 @@ object PruneColumns extends Pass:
       case Unnest(child, lists, _, _, _) =>
         // Every list is kept: dropping one changes the rows
         p.withChildren(Seq(prune(child, needed ++ lists.flatMap(_.refs), ctx, narrow, onCTE)))
+      case TableFunction(child, _, args, _) =>
+        // Every column of the function is kept: it returns them all
+        p.withChildren(Seq(prune(child, needed ++ args.flatMap(_.refs), ctx, narrow, onCTE)))
       case Union(inputs, columns) if narrow =>
         // Column i of every input is output column i: inputs keep the positions needed above
         val keep =

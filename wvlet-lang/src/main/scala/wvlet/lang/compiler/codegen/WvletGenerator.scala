@@ -737,6 +737,11 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             call / wl("where", expr(c))
           case None =>
             call
+      case u: UserTableFunctionApply =>
+        relation(u.child) /
+          code(u) {
+            applyHead(u.child) + ws + text(u.name) + paren(cl(u.args.map(expr)))
+          }
       case c: ConnectedComponents =>
         relation(c.child) /
           code(c) {
@@ -1562,6 +1567,8 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
         case n: NativeExpression =>
           expr(ExpressionEvaluator.eval(n))
+        case u: UserFunctionCall =>
+          text(u.name) + paren(cl(u.args.map(expr)))
         case p: PivotKey =>
           wl(
             expr(p.name),

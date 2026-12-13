@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.federation
 
+import wvlet.lang.compiler.udf.UdfCalls
 import wvlet.lang.model.expr.Alias
 import wvlet.lang.model.expr.AllColumns
 import wvlet.lang.model.expr.And
@@ -82,6 +83,9 @@ object FederationSplit:
     * @param partialAgg
     *   whether a partial aggregation of an input is worth running in its remote part
     *   (`federation_partial_agg`), given the aggregation it runs
+    * @param engineOnly
+    *   whether an expression runs only on the engine whatever its portability: calls of
+    *   user-defined functions, which only the engine's process holds
     */
   case class Sites(
       leafSite: Relation => String,
@@ -90,8 +94,16 @@ object FederationSplit:
       filters: Boolean = true,
       limits: Boolean = false,
       joinable: Join => Boolean = _ => true,
-      partialAgg: (FederationAggregation.Eager, Relation) => Boolean = (_, _) => false
-  )
+      partialAgg: (FederationAggregation.Eager, Relation) => Boolean = (_, _) => false,
+      engineOnly: Expression => Boolean = UdfCalls.in
+  ):
+    /** Whether a SQL connector's site `s` evaluates `e` over `input` with the engine's meaning */
+    def runsCond(s: String, e: Expression, input: Relation): Boolean =
+      !engineOnly(e) && portable(s, e, input)
+
+    /** Whether site `s` evaluates the aggregate expression `e` over `input` */
+    def runsAggregate(s: String, e: Expression, input: Relation): Boolean =
+      !engineOnly(e) && aggregatable(s, e, input)
 
   /**
     * The site of a leaf: raw SQL and models pinned with `in <connector>`, and tables resolved
@@ -206,14 +218,14 @@ object FederationSplit:
       case f: Filter =>
         sites.filters &&
         conjuncts(f.filterExpr).forall { c =>
-          sites.portable(s, c, f.child) && FederationPushdown.resolvesIn(c, f.child)
+          sites.runsCond(s, c, f.child) && FederationPushdown.resolvesIn(c, f.child)
         }
       case j: Join =>
         !j.asof && pushableKind(j.joinType) && sites.joinable(j) && (
           j.cond match
             case JoinOn(e, _) =>
               conjuncts(e).forall(c =>
-                sites.portable(s, c, j) && FederationPushdown.resolvesIn(c, j)
+                sites.runsCond(s, c, j) && FederationPushdown.resolvesIn(c, j)
               )
             case _ =>
               false
@@ -225,14 +237,14 @@ object FederationSplit:
         p.selectItems
           .forall { a =>
             exprOf(a).exists(e =>
-              sites.portable(s, e, p.child) && FederationPushdown.resolvesIn(e, p.child)
+              sites.runsCond(s, e, p.child) && FederationPushdown.resolvesIn(e, p.child)
             )
           }
       case g: GroupBy =>
         g.groupingKeys
           .forall {
             case k: UnresolvedGroupingKey =>
-              sites.portable(s, k.child, g.child) && FederationPushdown.resolvesIn(k.child, g.child)
+              sites.runsCond(s, k.child, g.child) && FederationPushdown.resolvesIn(k.child, g.child)
             case _ =>
               false
           }
@@ -247,12 +259,12 @@ object FederationSplit:
         a.keys
           .forall { k =>
             exprOf(k).exists(e =>
-              sites.portable(s, e, input) && FederationPushdown.resolvesIn(e, input)
+              sites.runsCond(s, e, input) && FederationPushdown.resolvesIn(e, input)
             )
           } &&
         a.aggExprs
           .forall { k =>
-            exprOf(k).exists(e => sites.aggregatable(s, e, input) && aggregateResolves(e, input))
+            exprOf(k).exists(e => sites.runsAggregate(s, e, input) && aggregateResolves(e, input))
           }
       case _ =>
         false

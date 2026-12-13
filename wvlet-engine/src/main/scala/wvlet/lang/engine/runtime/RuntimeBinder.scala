@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.compiler.udf.UdfCalls
+import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.api.TracedError
 import wvlet.lang.compiler.SourceLocator
 import wvlet.lang.api.Span.NoSpan
@@ -234,12 +236,42 @@ class RuntimeBinder(planner: Planner):
         connectedComponents(c)
       case r: Reachable =>
         reachable(r)
+      case t: UserTableFunctionApply =>
+        tableFunction(t)
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED
           .newException(s"Unsupported relation in the engine: ${other.nodeName}")
 
   end bindRelation
+
+  /** A user-defined table function over `t`'s input, with its arguments cast to its parameters */
+  private def tableFunction(t: UserTableFunctionApply): RuntimePlan =
+    planner.userFunction(t.name) match
+      case f: UserTableFunction =>
+        if f.params.size != t.args.size then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"${t.name} takes ${f.params.size} arguments, but ${t.args.size} were given"
+            )
+        val in     = bind(t.child)
+        val binder = Binder(planner, BindScope(in.schema))
+        val args   =
+          t.args
+            .lazyZip(f.params)
+            .map { (a, p) =>
+              binder.bind(a) match
+                case e if e.ptype == p.ptype =>
+                  BExpr.of(e, in.output)
+                case e =>
+                  BExpr.of(CastExpr(e, p.ptype), in.output)
+            }
+            .toIndexedSeq
+        val columns = f.columns.map(c => newColumn(Field(c.name, c.ptype))).toIndexedSeq
+        RuntimePlan.TableFunction(in, f, args, columns)
+      case _ =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"${t.name} is not a table function")
 
   /**
     * The connected components of the edges of `c`'s input. Both endpoints take the type of `src`,
@@ -494,6 +526,19 @@ class RuntimeBinder(planner: Planner):
 
   private def filterInPlace(f: Filter): RuntimePlan =
     f.child match
+      case _: Join if UdfCalls.in(f.filterExpr) =>
+        // Calls of user-defined functions are opaque: their conditions filter the join's rows,
+        // and only the others take part in the join's order and pushdown
+        val (opaque, rest) = planner.splitConjuncts(f.filterExpr).partition(UdfCalls.in)
+        val below          =
+          if rest.isEmpty then
+            bind(f.child)
+          else
+            filterInPlace(f.copy(filterExpr = rest.reduce((a, b) => And(a, b, NoSpan))))
+        if opaque.exists(planner.hasSubquery) then
+          plans.conjuncts(lowered(below), opaque).plan
+        else
+          filterOver(below, opaque)
       case _: GroupBy =>
         // HAVING without a selection
         aggregation(f, None, defaultItems = true)

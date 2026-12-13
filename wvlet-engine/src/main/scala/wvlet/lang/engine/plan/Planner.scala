@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.plan
 
+import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.api.StatusCode
@@ -71,6 +73,23 @@ class Planner(
       ""
 
   private[engine] def enabled(o: Optimization): Boolean = options.isEnabled(o)
+
+  /**
+    * The user-defined function `name` registered on this session
+    *
+    * @throws wvlet.lang.api.WvletLangException
+    *   PERMISSION_DENIED when this process runs no user-defined function, FUNCTION_NOT_FOUND when
+    *   none of that name is registered
+    */
+  private[engine] def userFunction(name: String): UserFunction =
+    UdfPolicy.checkEnabled(name)
+    catalog
+      .findFunction(name)
+      .getOrElse {
+        throw StatusCode
+          .FUNCTION_NOT_FOUND
+          .newException(s"User-defined function ${name} is not registered on this session")
+      }
 
   /**
     * The memory budget of the query this planner plans, current while it builds operators so that

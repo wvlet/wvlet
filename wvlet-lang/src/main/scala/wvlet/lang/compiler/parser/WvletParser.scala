@@ -375,9 +375,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       scanner.lookAhead().token match
         case WvletToken.COLON =>
           consume(WvletToken.COLON)
-          val id = identifier()
-          val tp = typeParams()
-          Some(DataType.parse(id.fullName, tp))
+          scanner.lookAhead().token match
+            case WvletToken.L_PAREN =>
+              Some(rowType(name.leafName))
+            case _ =>
+              val id = identifier()
+              val tp = typeParams()
+              Some(DataType.parse(id.fullName, tp))
         case _ =>
           None
 
@@ -395,7 +399,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             bodyToken.token match
               case WvletToken.NATIVE =>
                 consume(WvletToken.NATIVE)
-                Some(NativeExpression(name.fullName, retType, spanFrom(bodyToken)))
+                Some(
+                  NativeExpression(
+                    name.fullName,
+                    retType,
+                    spanFrom(bodyToken),
+                    hostFunction = unit.isHostFunctions
+                  )
+                )
               case _ =>
                 Some(expression())
           TopLevelFunctionDef(
@@ -408,6 +419,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           FunctionDef(Name.termName(name.leafName), args, defScope, retType, None, spanFrom(t)),
           spanFrom(t)
         )
+    end match
   }
 
   /**
@@ -2194,6 +2206,33 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     // Parse query operators chained with pipe
     queryBlock(input)
   }
+
+  /**
+    * The row type a table function returns, `(name: type, ...)`: the columns it adds to each input
+    * row
+    */
+  private def rowType(functionName: String): DataType =
+    val start = consume(WvletToken.L_PAREN)
+    val cols  = defArgs()
+    consume(WvletToken.R_PAREN)
+    cols.foreach { c =>
+      if c.defaultValue.isDefined || c.dataType.isInstanceOf[VarArgType] then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(
+            s"A column of a row type has a name and a type only: ${c.name}",
+            start.sourceLocation
+          )
+    }
+    if cols.isEmpty then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException("A row type has one or more columns", start.sourceLocation)
+    DataType.SchemaType(
+      None,
+      Name.typeName(functionName),
+      cols.map(c => NamedType(c.name, c.dataType))
+    )
 
   def defArgs(): List[DefArg] =
     val t = scanner.lookAhead()

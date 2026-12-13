@@ -35,9 +35,15 @@ import java.util.concurrent.ConcurrentHashMap
   * Represents a unit for compilation (= source file) and records intermediate data (e.g., plan
   * trees) for the source file
   * @param sourceFile
+  * @param isHostFunctions
+  *   the declarations of functions a host application registered on its session, whose `= native`
+  *   bodies are user-defined functions rather than compiler or target-database functions
   */
-case class CompilationUnit(sourceFile: SourceFile, isPreset: Boolean = false)
-    extends LogSupport
+case class CompilationUnit(
+    sourceFile: SourceFile,
+    isPreset: Boolean = false,
+    isHostFunctions: Boolean = false
+) extends LogSupport
     with Ordered[CompilationUnit]:
 
   export sourceFile.isSQL
@@ -198,6 +204,12 @@ object CompilationUnit extends LogSupport:
 
   def fromWvletString(text: String) = CompilationUnit(SourceFile.fromWvletString(text))
   def fromSqlString(text: String)   = CompilationUnit(SourceFile.fromSqlString(text))
+
+  /** A unit declaring functions that a host application registered, as `def … = native` */
+  def ofHostFunctions(text: String) = CompilationUnit(
+    SourceFile.fromWvletString(text),
+    isHostFunctions = true
+  )
 
   def fromFile(path: String) = CompilationUnit(SourceFile.fromFile(path))
 

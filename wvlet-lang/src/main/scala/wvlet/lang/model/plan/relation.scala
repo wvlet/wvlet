@@ -1060,6 +1060,33 @@ case class Dedup(child: Relation, span: Span) extends FilteringRelation:
   override def toString = s"Dedup(${child})"
 
 /**
+  * `apply f(args)` of a user-defined table function that a host application registered: for each
+  * input row, the rows the function returns for its arguments, each with the input row's columns
+  * and then the function's columns (a lateral join). It runs only on the Wvlet engine
+  *
+  * @param name
+  *   the function's name
+  * @param args
+  *   the arguments, in the order of the function's parameters
+  * @param columns
+  *   the columns the function adds, from its declared row type
+  */
+case class UserTableFunctionApply(
+    child: Relation,
+    name: String,
+    args: List[Expression],
+    columns: List[NamedType],
+    span: Span
+) extends UnaryRelation:
+  override def toString = s"UserTableFunctionApply[${name}(${args.mkString(", ")})](${child})"
+
+  override def relationType: RelationType = ProjectedType(
+    Name.typeName(name),
+    child.relationType.fields ++ columns,
+    child.relationType
+  )
+
+/**
   * `connected_components(src, dst)`: the connected components of the undirected graph whose edges
   * are the (src, dst) rows of the child, as one (node, component) row per node, where component is
   * the smallest node of the node's component. Rows with a NULL endpoint are dropped, so a node

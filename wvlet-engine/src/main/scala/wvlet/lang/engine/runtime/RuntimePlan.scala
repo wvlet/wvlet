@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.udf.UserTableFunction
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.AggCall
 import wvlet.lang.engine.exec.AsOfOp
@@ -417,6 +418,18 @@ enum RuntimePlan:
   )
 
   /**
+    * A user-defined table function over the rows of `child`: the rows it returns for each input
+    * row's arguments `args`, each with the input row's columns and then the function's (`columns`).
+    * Optimizers move nothing below it
+    */
+  case TableFunction(
+      child: RuntimePlan,
+      fn: UserTableFunction,
+      args: IndexedSeq[BExpr],
+      columns: IndexedSeq[Column]
+  )
+
+  /**
     * A read of a CTE that several relations read, computed once: `columns` are the output of its
     * body, by position, under ids of this reader
     */
@@ -469,6 +482,8 @@ enum RuntimePlan:
           u.columns
       case CTERef(_, columns) =>
         columns
+      case TableFunction(child, _, _, columns) =>
+        child.output ++ columns
 
   def children: Seq[RuntimePlan] =
     this match
@@ -505,6 +520,8 @@ enum RuntimePlan:
       case Window(child, _, _) =>
         Seq(child)
       case Unnest(child, _, _, _, _) =>
+        Seq(child)
+      case TableFunction(child, _, _, _) =>
         Seq(child)
 
   /**
@@ -552,6 +569,8 @@ enum RuntimePlan:
           w.copy(child = cs(0))
         case u: Unnest =>
           u.copy(child = cs(0))
+        case t: TableFunction =>
+          t.copy(child = cs(0))
     end if
 
   end withChildren
@@ -661,6 +680,8 @@ enum RuntimePlan:
         s"Unnest(${lists.mkString(", ")}${o})"
       case CTERef(cte, _) =>
         s"CTERef[${cte.name}]"
+      case TableFunction(_, fn, args, _) =>
+        s"TableFunction[${fn.name}](${args.mkString(", ")})"
 
 end RuntimePlan
 
