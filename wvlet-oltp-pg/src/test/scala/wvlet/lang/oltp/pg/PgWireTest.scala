@@ -320,7 +320,9 @@ class PgWireTest extends UniTest:
         msgs.map(_._1).filter(t => t == 's' || t == 'C') shouldBe Seq('s', 'C')
         tags(msgs) shouldBe Seq("SELECT 1")
         status(msgs) shouldBe 'T'
-        status(c.query("commit")) shouldBe 'I'
+        c.bind("p1", "", Nil)
+        errors(c.sync()) shouldBe Seq("42P03")
+        status(c.query("rollback")) shouldBe 'I'
       finally
         c.close()
     }

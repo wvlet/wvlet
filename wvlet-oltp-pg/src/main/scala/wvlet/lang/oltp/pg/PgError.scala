@@ -26,6 +26,7 @@ enum SqlState(val code: String):
   case InFailedTransaction        extends SqlState("25P02")
   case InvalidStatementName       extends SqlState("26000")
   case InvalidCursorName          extends SqlState("34000")
+  case DuplicateCursor            extends SqlState("42P03")
   case DuplicatePreparedStatement extends SqlState("42P05")
   case InvalidPassword            extends SqlState("28P01")
   case InvalidAuthorization       extends SqlState("28000")

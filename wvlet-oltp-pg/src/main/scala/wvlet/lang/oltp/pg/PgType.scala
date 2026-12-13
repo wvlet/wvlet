@@ -139,7 +139,10 @@ enum PgType(val oid: Int, val typlen: Int, val sqlName: String):
 end PgType
 
 object PgType:
-  /** The type of a parameter declared with type OID `oid`; None when it is unspecified */
+  /**
+    * The type of a parameter declared with type OID `oid`; None when it is unspecified. Throws
+    * 0A000 for a type this front end doesn't support.
+    */
   def ofOid(oid: Int): Option[PgType] =
     oid match
       case 0 | 705 =>

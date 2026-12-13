@@ -220,11 +220,13 @@ private[pg] class PgSession(
     val stmt = parts.headOption.fold(PgStatement.Empty)(PgSql.parse(_, catalog))
     val n    = stmt.paramCount.max(declared.size)
     val used = stmt.paramTypes(n)
-    val oids = (0 until n).map { i =>
-      declared
-        .lift(i)
-        .filter(oid => PgType.ofOid(oid).isDefined)
-        .getOrElse(used(i).getOrElse(PgType.Text).oid)
+    // ofOid rejects unsupported types with 0A000
+    val declaredTypes = declared.map(PgType.ofOid)
+    val oids          = (0 until n).map { i =>
+      if declaredTypes.lift(i).flatten.isDefined then
+        declared(i)
+      else
+        used(i).getOrElse(PgType.Text).oid
     }
     if name.nonEmpty && statements.contains(name) then
       throw PgError(
@@ -264,6 +266,8 @@ private[pg] class PgSession(
       }
     val fields  = describeFields(prepared.stmt)
     val formats = fields.indices.map(PgSession.format(b.resultFormats, _))
+    if b.portal.nonEmpty && portals.contains(b.portal) then
+      throw PgError(SqlState.DuplicateCursor, s"portal \"${b.portal}\" already exists")
     portals(b.portal) = PgSession.Portal(prepared, params, formats)
     out.bindComplete()
 
