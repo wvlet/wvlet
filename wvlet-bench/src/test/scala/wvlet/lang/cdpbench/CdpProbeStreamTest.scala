@@ -168,6 +168,41 @@ class CdpProbeStreamTest extends UniTest:
     end try
   }
 
+  test("run probes on a second session during the next prep, as on main") {
+    requireFullTests(ignore)
+    val run   = tinyRun.withRuleStream(tinyStream).withProbes(true).withProbeBackgroundPerDay(24)
+    val runId = newRunId("tiny-concurrent-probes")
+    // L0 probes each epoch's snapshot while it preps the next; L1 probes main in between
+    val ref = CdpBenchArm(CdpStrategy.L0, newDbPath(runId, "L0"), run.withProbeTarget("concurrent"))
+    val l1  = CdpBenchArm(CdpStrategy.L1, newDbPath(runId, "L1"), run)
+    val arms = Seq(ref, l1)
+    try
+      arms.foreach(_.init())
+      clock.foreach { e =>
+        arms.foreach { a =>
+          a.offer(e)
+          a.prep(e)
+          a.journey(e)
+          a.probe(e)
+        }
+        // The previous epoch's concurrent probes finished before this epoch's started
+        if e.epoch > 1 then
+          CdpProbeCheck.assertAgree(l1, Seq(ref), e.epoch - 1)
+        assertAgree(ref, Seq(l1), e)
+      }
+      ref.finishProbes()
+      clock.foreach(e => CdpProbeCheck.assertAgree(l1, Seq(ref), e.epoch))
+      ref.probeRows.map(_.target).distinct shouldBe Seq("concurrent")
+      ref.probeRows.size shouldBe l1.probeRows.size
+      // The snapshot branches are dropped: creating one again succeeds
+      ref.execute(
+        "use cdp\ncreate branch probe_snapshot_1\ndrop branch probe_snapshot_1\nuse database wvlet"
+      )
+    finally
+      arms.foreach(_.close())
+    end try
+  }
+
   test("run an agent-style probe stream on main and branches over the CI dataset") {
     requireFullTests(ignore)
     val dir = tmpDir("probes")

@@ -21,14 +21,20 @@ import java.nio.file.Paths
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 
-/** The measurements of one cell of a sweep: an interval, number of audiences, and complexity */
+/**
+  * The measurements of one cell of a sweep: an interval, number of audiences, complexity, rule
+  * churn, and probes
+  */
 case class CdpSweepCell(
     run: CdpRun,
     wallSec: Double,
     steps: Seq[CdpStepMetric],
     flows: Seq[CdpFlowMetric],
     states: Seq[CdpStateMetric],
-    segmentCosts: Seq[CdpSegmentCost] = Nil
+    segmentCosts: Seq[CdpSegmentCost] = Nil,
+    ruleStream: Seq[CdpRuleChange] = Nil,
+    initialRules: Seq[CdpAudienceRule] = Nil,
+    probes: Seq[CdpProbeRow] = Nil
 )
 
 /**
@@ -36,9 +42,9 @@ case class CdpSweepCell(
   * [[CdpBenchSweep.defaultHorizonSec]], the strategies (the reference `L0` always runs; `B` only
   * when named), the numbers of audiences and the complexities of curated ones (crossed with the
   * intervals), whether `B` probes each segment's count query, a retention of that many versions and
-  * no days (so automatic expiry runs during the sweep), whether to keep each cell's databases, and
-  * the rule churn, or a rule-change stream to replay, of every cell, and whether its probes run,
-  * and where
+  * no days (so automatic expiry runs during the sweep), whether to keep each cell's databases, the
+  * rule churn presets (crossed with the other axes), or a rule-change stream to replay in every
+  * cell, whether probes run (both values crossed when given), and where
   */
 case class CdpSweepOptions(
     intervals: Seq[Long] = CdpBenchSweep.defaultIntervals,
@@ -49,9 +55,9 @@ case class CdpSweepOptions(
     segmentProbe: Boolean = false,
     retentionVersions: Option[Int] = None,
     keep: Boolean = false,
-    ruleChurn: CdpRuleChurn = CdpRuleChurn.none,
+    ruleChurns: Seq[CdpRuleChurn] = Seq(CdpRuleChurn.none),
     ruleStream: Option[Seq[CdpRuleChange]] = None,
-    probes: Boolean = false,
+    probes: Seq[Boolean] = Seq(false),
     probeTarget: String = "main"
 )
 
@@ -81,20 +87,41 @@ object CdpBenchSweep:
       for
         n <- opts.audiences
         c <- opts.segmentComplexities
-      yield (n, c)
+        r <- opts.ruleChurns
+        p <- opts.probes
+      yield (n, c, r, p)
     val segment = grid.size > 1
+    // A churn report when any cell has a rule stream or probes
+    val churn =
+      opts.ruleStream.nonEmpty || opts.ruleChurns.exists(!_.isNone) || opts.probes.contains(true)
     for
-      interval <- opts.intervals.sortBy(-_)
-      (n, c)   <- grid
+      interval     <- opts.intervals.sortBy(-_)
+      (n, c, r, p) <- grid
     do
       val horizon = horizons.getOrElse(interval, 7 * 86400L)
-      val name    =
+      val axes    = Seq(
+        Some(s"a${n}-${c.name}"),
+        Option.when(opts.ruleChurns.size > 1)(r.name),
+        Option.when(opts.probes.size > 1)(
+          if p then
+            "probes"
+          else
+            "noprobes"
+        )
+      ).flatten.mkString("-")
+      val name =
         if segment then
-          s"${label(interval)}/a${n}-${c.name}"
+          s"${label(interval)}/${axes}"
         else
           label(interval)
-      val cell = runCell(sweepId, name, dataDir, interval, horizon, n, c, opts, log)
+      val cell = runCell(sweepId, name, dataDir, interval, horizon, n, c, r, p, opts, log)
       cells += cell
+      if churn then
+        val churnPath = CdpChurnReport.write(
+          Paths.get("target", "cdp-bench", sweepId),
+          cells.result().flatMap(CdpChurnReport.cells(params.fixtureId, _))
+        )
+        log(s"cdp-bench churn cells: ${churnPath}")
       path =
         if segment then
           CdpSegmentScaling.write(
@@ -110,8 +137,9 @@ object CdpBenchSweep:
   end run
 
   /**
-    * Merge the `sweep.tsv` of finished sweeps into one report, and their `segment_cells.tsv` into
-    * `segment_scaling.tsv` next to it; returns the report's path
+    * Merge the `sweep.tsv` of finished sweeps into one report, their `segment_cells.tsv` into
+    * `segment_scaling.tsv` next to it, and their `churn_cells.tsv` into one; returns the report's
+    * path
     */
   def report(dirs: Seq[String], log: String => Unit): Path =
     val rows = dirs
@@ -119,9 +147,12 @@ object CdpBenchSweep:
       .filter(Files.exists(_))
       .flatMap(CdpSweepRow.read)
     val segments = dirs.flatMap(d => CdpSegmentScaling.read(Paths.get(d, "segment_cells.tsv")))
+    val churn    = dirs.flatMap(d => CdpChurnReport.read(Paths.get(d, "churn_cells.tsv")))
     val path     = writeReport(rows)
     if segments.nonEmpty then
       log(s"cdp-bench segment scaling: ${CdpSegmentScaling.write(path.getParent, segments)}")
+    if churn.nonEmpty then
+      log(s"cdp-bench churn cells: ${CdpChurnReport.write(path.getParent, churn)}")
     log(s"cdp-bench report of ${rows.map(_.fixtureId).distinct.mkString(", ")}: ${path}")
     path
 
@@ -146,6 +177,8 @@ object CdpBenchSweep:
       horizon: Long,
       audiences: Int,
       complexity: CdpSegmentComplexity,
+      churn: CdpRuleChurn,
+      probes: Boolean,
       opts: CdpSweepOptions,
       log: String => Unit
   ): CdpSweepCell =
@@ -162,8 +195,8 @@ object CdpBenchSweep:
       .withAudiences(audiences)
       .withSegmentComplexity(complexity)
       .withSegmentProbe(opts.segmentProbe)
-      .withRuleChurn(opts.ruleChurn)
-      .withProbes(opts.probes)
+      .withRuleChurn(churn)
+      .withProbes(probes)
       .withProbeTarget(opts.probeTarget)
     val streamed = opts.ruleStream.fold(sized)(sized.withRuleStream)
     val run      = opts.retentionVersions.fold(streamed)(n => streamed.withRetentionVersions(n))
@@ -192,15 +225,21 @@ object CdpBenchSweep:
             arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
             e
           )
+          arms.foreach(_.recordState(e))
+          if e.epoch % 50 == 0 then
+            log(s"${label(interval)}: epoch ${e.epoch} of ${run.epochs}")
+        }
+      // Concurrent probes finish an epoch late, so every epoch's probes are compared at the end
+      arms.foreach(_.finishProbes())
+      run
+        .clock
+        .foreach(e =>
           CdpProbeCheck.assertAgree(
             ref,
             arms.tail.filterNot(_.strategy == CdpStrategy.baseline),
             e.epoch
           )
-          arms.foreach(_.recordState(e))
-          if e.epoch % 50 == 0 then
-            log(s"${label(interval)}: epoch ${e.epoch} of ${run.epochs}")
-        }
+        )
       val wallSec = (System.nanoTime() - t0) / 1e9
       CdpBenchArm.writeMetrics(
         runId,
@@ -225,7 +264,10 @@ object CdpBenchSweep:
         arms.flatMap(_.metrics).toSeq,
         arms.flatMap(_.flowMetrics).toSeq,
         arms.flatMap(_.stateMetrics).toSeq,
-        arms.flatMap(_.segmentCosts).toSeq
+        arms.flatMap(_.segmentCosts).toSeq,
+        ref.ruleStream,
+        ref.initialRules,
+        arms.flatMap(_.probeRows).toSeq
       )
     finally
       arms.foreach(_.close())
@@ -297,8 +339,13 @@ object CdpBenchSweep:
       }
       .toMap
 
-  private def deleteArm(dbPath: String): Unit = Seq("", "-warehouse", "-work", "-clock.csv")
-    .map(suffix => Paths.get(s"${dbPath}${suffix}"))
+  private def deleteArm(dbPath: String): Unit = Seq(
+    "",
+    "-warehouse",
+    "-work",
+    "-probe-work",
+    "-clock.csv"
+  ).map(suffix => Paths.get(s"${dbPath}${suffix}"))
     .filter(Files.exists(_))
     .foreach { p =>
       val s = Files.walk(p)

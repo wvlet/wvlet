@@ -73,19 +73,9 @@ object CdpSegmentScaling:
         val flows                                = cell.flows.filter(_.strategy == s)
         def stepMs(name: String, e: Int): Double =
           steps.filter(m => m.step == name && m.epoch == e).map(m => m.compileMs + m.executeMs).sum
-        def segmentation(e: Int): Double =
-          val prep       = flows.filter(f => f.step == "prep" && f.epoch == e)
-          val audiences  = prep.filter(f => CdpBenchSweep.application(f.flow) == "audiences")
-          val flowMs     = audiences.map(_.runMs.toDouble).sum
-          val statements =
-            if s == CdpStrategy.B.name then
-              val exec = steps.filter(m => m.step == "prep" && m.epoch == e).map(_.executeMs).sum
-              math.max(0.0, exec - prep.map(_.runMs.toDouble).sum)
-            else
-              0.0
-          flowMs + statements
-        val costs = cell.segmentCosts.filter(_.strategy == s)
-        val last  = costs.filter(_.epoch == epochs.lastOption.getOrElse(0))
+        def segmentation(e: Int): Double = CdpChurnReport.segmentationMs(steps, flows, s, e)
+        val costs                        = cell.segmentCosts.filter(_.strategy == s)
+        val last                         = costs.filter(_.epoch == epochs.lastOption.getOrElse(0))
         CdpSegmentScalingRow(
           fixtureId,
           run.intervalSec,

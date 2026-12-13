@@ -773,8 +773,12 @@ end CdpIdentityScore
   * one strategy (an arm of the run). It only offers batches, runs each epoch's flows in transaction
   * blocks, and records versions and timings; the workload itself is the Flows.
   */
-class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun)
-    extends AutoCloseable:
+class CdpBenchArm(
+    val strategy: CdpStrategy,
+    val dbPath: String,
+    val run: CdpRun,
+    workName: String = "work"
+) extends AutoCloseable:
   import CdpBenchArm.*
 
   /** The arm's name: its strategy's */
@@ -786,7 +790,7 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   // A work folder of the arm's own, so its flow-run records stay out of ~/.cache/wvlet and can be
   // read back per step. WorkEnv puts its target folder next to a folder's .wv files
   private val workDir: Path =
-    val d = Paths.get(s"${dbPath}-work").toAbsolutePath
+    val d = Paths.get(s"${dbPath}-${workName}").toAbsolutePath
     Files.createDirectories(d)
     Files.writeString(d.resolve("arm.wv"), "-- cdp-bench arm work folder\n")
     d
@@ -984,7 +988,13 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         |  ${sealedKeys("order_update_landing", "order_id")}
         |}
         |select distinct order_id""".stripMargin),
-      scopeProfiles = count("from cdp.main.audience_scope"),
+      // B evaluates every profile and keeps no scope table
+      scopeProfiles =
+        if strategy.prepFlows().exists(_.name.startsWith("cdp_audience_scope")) then
+          count("from cdp.main.audience_scope")
+        else
+          0
+      ,
       eventProfiles = count("""from cdp.main.batch_accepted
         |where customer_id is not null or anonymous_id is not null
         |select if customer_id is null then 'd:' + anonymous_id else 'c:' + customer_id as key_node
@@ -993,6 +1003,8 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
       referenceProfiles = count("from cdp.main.reference_scope"),
       referenceAdded = count("from cdp.main.reference_scope\nwhere added")
     )
+
+  end referenceEpoch
 
   // Each identifier's canonical and persistent id after the previous recorded epoch
   private var lastIds: Map[(String, String), (String, String)] = Map.empty
@@ -1266,8 +1278,11 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
   /**
     * Run the probes agents issue after epoch `e` commits, up to the next cutoff, on
     * `run.probeTarget`: on `main`, at the version the epoch committed; on `branch`, each session on
-    * a branch of its own, with its draft's members saved there as a scratch table its probes read.
-    * Probes don't advance the replay clock. Returns the epoch's rows
+    * a branch of its own, with its draft's members saved there as a scratch table its probes read;
+    * `concurrent`, on a second session over a snapshot branch of the committed version, while the
+    * caller goes on to the next epoch's prep. Probes don't advance the replay clock. Returns the
+    * rows of the probes that finished: the epoch's, or for `concurrent` the previous epoch's (see
+    * [[finishProbes]])
     */
   def probe(e: CdpEpoch): Seq[CdpProbeRow] =
     val due =
@@ -1277,6 +1292,70 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
         .fold(Seq.empty[CdpProbe])(n =>
           probeStream.filter(p => p.timeSec > e.cutoff && p.timeSec <= n.cutoff)
         )
+    if run.probeTarget == "concurrent" then
+      val done = finishProbes()
+      if due.nonEmpty then
+        val snapshot = s"probe_snapshot_${e.epoch}"
+        execute(s"use cdp\ncreate branch ${snapshot}\nuse database wvlet")
+        val session = probeSession
+        pendingProbes = Some(
+          (snapshot, probeThread.submit(() => session.runProbes(e, due, Some(snapshot))))
+        )
+      done
+    else
+      val rows = runProbes(e, due, None)
+      probeRows ++= rows
+      rows
+
+  end probe
+
+  /**
+    * Wait for the concurrent probes in flight, drop their snapshot branch, and return their rows;
+    * rethrows a probe's failure
+    */
+  def finishProbes(): Seq[CdpProbeRow] =
+    pendingProbes match
+      case None =>
+        Nil
+      case Some((snapshot, pending)) =>
+        pendingProbes = None
+        val rows =
+          try
+            pending.get()
+          catch
+            case e: java.util.concurrent.ExecutionException =>
+              throw e.getCause
+          finally
+            execute(s"use cdp\ndrop branch ${snapshot}\nuse database wvlet")
+        probeRows ++= rows
+        rows
+
+  // A second session over the arm's database, with a work folder of its own, for concurrent probes
+  private var probeSessionOpened             = false
+  private lazy val probeSession: CdpBenchArm =
+    probeSessionOpened = true
+    val session = CdpBenchArm(strategy, dbPath, run, workName = "probe-work")
+    session.execute(s"import database '${dbDir}' as cdp")
+    session
+
+  private lazy val probeThread = java
+    .util
+    .concurrent
+    .Executors
+    .newSingleThreadExecutor { r =>
+      val t = Thread(r, s"cdp-bench-probes-${arm}")
+      t.setDaemon(true)
+      t
+    }
+
+  private var pendingProbes: Option[(String, java.util.concurrent.Future[Seq[CdpProbeRow]])] = None
+
+  // The probe sessions of `due`, on the session's branch `snapshot` when given
+  private def runProbes(
+      e: CdpEpoch,
+      due: Seq[CdpProbe],
+      snapshot: Option[String]
+  ): Seq[CdpProbeRow] =
     val out = Seq.newBuilder[CdpProbeRow]
     def timed(session: String, i: Int, p: CdpProbe)(statements: String): Unit =
       val (results, c, x) = execute(statements)
@@ -1297,41 +1376,44 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
           CdpProbeStream.digest(rs)
         )
     val onBranch = run.probeTarget == "branch"
-    due
-      .groupBy(_.session)
-      .toSeq
-      .sortBy((s, ps) => (ps.head.timeSec, s))
-      .foreach { (session, ps) =>
-        val branch  = s"probe_${e.epoch}_${session}"
-        var created = false
-        try
-          if onBranch then
-            created = true
-            timed(session, 0, CdpProbe(0, session, "branch", "", "create"))(
-              s"use cdp\ncreate branch ${branch}\nuse branch ${branch}"
-            )
-          val scratch = onBranch && ps.exists(CdpProbeStream.readsDraft)
-          if scratch then
-            timed(session, 0, ps.head.copy(kind = "scratch", detail = ""))(
-              CdpProbeStream.scratchStatement(ps.head, e.cutoff, run.segmentWindow)
-            )
-          ps.zipWithIndex
-            .foreach((p, i) =>
-              timed(session, i + 1, p)(
-                CdpProbeStream.query(p, e.cutoff, run.segmentWindow, "cdp.main.", scratch)
+    snapshot.foreach(b => execute(s"use cdp\nuse branch ${b}"))
+    try due
+        .groupBy(_.session)
+        .toSeq
+        .sortBy((s, ps) => (ps.head.timeSec, s))
+        .foreach { (session, ps) =>
+          val branch  = s"probe_${e.epoch}_${session}"
+          var created = false
+          try
+            if onBranch then
+              created = true
+              timed(session, 0, CdpProbe(0, session, "branch", "", "create"))(
+                s"use cdp\ncreate branch ${branch}\nuse branch ${branch}"
               )
-            )
-        finally
-          if created then
-            timed(session, ps.size + 1, CdpProbe(0, session, "branch", "", "drop"))(
-              s"use cdp\nuse branch main\ndrop branch ${branch}\nuse database wvlet"
-            )
-      }
-    val rows = out.result()
-    probeRows ++= rows
-    rows
+            val scratch = onBranch && ps.exists(CdpProbeStream.readsDraft)
+            if scratch then
+              timed(session, 0, ps.head.copy(kind = "scratch", detail = ""))(
+                CdpProbeStream.scratchStatement(ps.head, e.cutoff, run.segmentWindow)
+              )
+            ps.zipWithIndex
+              .foreach((p, i) =>
+                timed(session, i + 1, p)(
+                  CdpProbeStream.query(p, e.cutoff, run.segmentWindow, "cdp.main.", scratch)
+                )
+              )
+          finally
+            if created then
+              timed(session, ps.size + 1, CdpProbe(0, session, "branch", "", "drop"))(
+                s"use cdp\nuse branch main\ndrop branch ${branch}\nuse database wvlet"
+              )
+        }
+    finally
+      if snapshot.nonEmpty then
+        execute("use branch main\nuse database wvlet")
+    end try
+    out.result()
 
-  end probe
+  end runProbes
 
   /** The audiences each build's statistics counted, by epoch */
   private val builtAudiences = collection.mutable.Map.empty[Int, Seq[String]]
@@ -1970,6 +2052,11 @@ class CdpBenchArm(val strategy: CdpStrategy, val dbPath: String, val run: CdpRun
     )
 
   override def close(): Unit =
+    if pendingProbes.nonEmpty then
+      scala.util.Try(finishProbes())
+    if probeSessionOpened then
+      probeThread.shutdownNow()
+      probeSession.close()
     executor.close()
     provider.close()
     runStore.close()
@@ -2279,7 +2366,8 @@ object CdpBenchArm:
     * `freshness_summary.tsv`, per-table maintenance in `maintenance.tsv`, and the shape of each of
     * `audienceRules`' audiences in `segment_shapes.tsv`, `B`'s compile cost per epoch and segment
     * in `segment_cost.tsv`, and with a rule-change stream, the stream in `rule_stream.tsv` and each
-    * epoch's changes and their costs in `rule_churn.tsv`, and with probes, the probe stream in
+    * epoch's changes and their costs in `rule_churn.tsv`, each stream audience's lifetime and
+    * approximate cost in `rule_lifetimes.tsv`, and with probes, the probe stream in
     * `probe_stream.tsv` and each probe's rows and times in `probes.tsv`
     */
   def writeMetrics(
@@ -2392,6 +2480,11 @@ object CdpBenchArm:
       )
     if ruleStream.nonEmpty then
       CdpRuleStream.write(p.resolveSibling("rule_stream.tsv"), ruleStream)
+    if ruleStream.nonEmpty then
+      CdpChurnReport.writeLifetimes(
+        p.resolveSibling("rule_lifetimes.tsv"),
+        CdpChurnReport.lifetimes(run, ruleStream, audienceRules, rows, flows)
+      )
     if probeStream.nonEmpty then
       CdpProbeStream.write(p.resolveSibling("probe_stream.tsv"), probeStream)
     if probes.nonEmpty then
