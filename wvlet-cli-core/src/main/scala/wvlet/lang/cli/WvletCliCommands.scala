@@ -164,6 +164,13 @@ trait WvletCliCommands extends LogSupport:
           .newException(s"Failed to build models: ${failed.mkString(", ")}")
   }
 
+  @command(description =
+    "Upload the project (wvlet.json and its .wv/.sql files) to a wvlet server as a new revision"
+  )
+  def deploy(server: WvletProjectServerOption, opt: WvletDeployOption): Unit = handleCommand {
+    WvletProjectCommand.deploy(server, opt)
+  }
+
   /**
     * Reject build options this distribution doesn't support, before compiling (also for --dry-run)
     */
@@ -268,6 +275,29 @@ object WvletCliCommands:
     * interpolation), never from CLI flags.
     */
   def runOnRemoteServer(opt: WvletCliCompileOption, engine: ConnectorConfig): QueryResult =
+    val query =
+      (opt.file, opt.query) match
+        case (Some(f), None) =>
+          wvlet.lang.compiler.SourceIO.readAsString(s"${opt.workFolder}/${f}".stripPrefix("./"))
+        case (None, Some(q)) =>
+          q
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("Specify either --file or a query argument")
+    val client = WvletServerClient(
+      baseUri = serverBaseUri(engine),
+      // The server resolves this name in ITS profiles.json; unset runs on the server default
+      profile = engine.properties.get("remoteProfile").map(_.toString),
+      token = engine.properties.get("token").map(_.toString)
+    )
+    try client.runQuery(query)
+    finally client.close()
+
+  end runOnRemoteServer
+
+  /** The URL of the wvlet server a connector names: its host, port, and `useHttps` */
+  def serverBaseUri(engine: ConnectorConfig): String =
     val host = engine
       .host
       .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException("--host is required"))
@@ -286,26 +316,7 @@ object WvletCliCommands:
         "https"
       else
         "http"
-    val query =
-      (opt.file, opt.query) match
-        case (Some(f), None) =>
-          wvlet.lang.compiler.SourceIO.readAsString(s"${opt.workFolder}/${f}".stripPrefix("./"))
-        case (None, Some(q)) =>
-          q
-        case _ =>
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException("Specify either --file or a query argument")
-    val client = WvletServerClient(
-      baseUri = s"${scheme}://${host}:${port}",
-      // The server resolves this name in ITS profiles.json; unset runs on the server default
-      profile = engine.properties.get("remoteProfile").map(_.toString),
-      token = engine.properties.get("token").map(_.toString)
-    )
-    try client.runQuery(query)
-    finally client.close()
-
-  end runOnRemoteServer
+    s"${scheme}://${host}:${port}"
 
   /**
     * The first error in a (possibly nested) query result. `PlanResult.getError` doesn't look into

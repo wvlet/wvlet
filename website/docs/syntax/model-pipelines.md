@@ -258,13 +258,34 @@ A `wvlet.json` file marks the root of a project and sets where its models and fl
 |-----|-------------|
 | `name` | The project name: a letter or `_`, then letters, digits, and `_`. Optional for local use |
 | `target.catalog`, `target.schema` | The catalog and schema that models and flows write into by default, like dbt's target schema. Both are optional |
-| `runAs` | The principal a server runs the project's flows as. Unused by the CLI |
+| `runAs` | The principal a server runs the project's flows as. Unused by the CLI. Recorded with each [deployed revision](#deploy) |
 
 - `wvlet build` and `wvlet flow` find the project from any subfolder: without `-w` (or with `-w .`), they use the nearest folder at or above the current folder that holds a `wvlet.json`, and put `target/` there. `-w <folder>` names the project folder directly.
 - `target` is not the engine that `-t, --target` picks. It changes the default catalog and schema of the profile: `--catalog` and `--schema` override it, and a model's own `schema:` config still applies to that model. On the wvlet engine, `"schema": "finance"` builds the default schema's models into `target/lstore/finance`.
 - Without a `wvlet.json`, the folder is a project without a name, and the commands work as they did before.
 - `wvlet run`, `wvlet compile`, and the REPL don't read `wvlet.json`; they use `-w`, by default the current folder.
 - Unknown keys print a warning, so older `wvlet` releases can read manifests that use newer keys. Malformed JSON or an invalid `name` is an `INVALID_ARGUMENT` error that names the file.
+
+### Deploy a project to a server {#deploy}
+
+`wvlet deploy` uploads a project to a [wvlet server](../usage/remote-server.md) as a new revision, usually from CI after the project's tests pass. The server keeps every revision, so a bad deploy is undone by making an older revision active again.
+
+```bash
+# In CI, on the server host: the token is read from WVLET_SERVER_TOKEN
+wvlet deploy --server http://localhost:9090 -m "Add daily revenue"
+# Deployed finance_etl revision 7 (commit 1a2b3c4d5e6f): 12 files, active
+
+wvlet project revisions --server http://localhost:9090
+wvlet project rollback 6 --server http://localhost:9090
+```
+
+- The project needs a `name` in its `wvlet.json`. `wvlet deploy` finds the project like `wvlet build` does.
+- It uploads `wvlet.json` and the project's `.wv` and `.sql` files (a module can be a `.sql` file), skipping `spec/`, `target/`, and hidden folders such as `.git`. Data files are not uploaded: read data from catalogs or object stores.
+- A revision records the Git commit (`--commit`, else `GITHUB_SHA` or `CI_COMMIT_SHA`, else `git rev-parse HEAD`) and the deployer (`--deployer`, else `GITHUB_ACTOR`, `GITLAB_USER_LOGIN`, or `USER`). The server never reads Git itself. Until the server authenticates users, the deployer is what the client reports.
+- Revisions are numbered from 1 per project and never change. A deploy makes its revision active unless `--no-activate` is given; `wvlet project rollback <n>` makes revision `n` active. A later deploy gets the next number.
+- The server does not compile a revision. Run `wvlet compile` or `wvlet build --dry-run` in CI before deploying.
+- The server answers only `localhost` today, so run `wvlet deploy` on the server host or through a tunnel that keeps the `Host: localhost` header.
+- Deployed flows don't run from their revision yet; a later release runs and schedules them on the server.
 
 ## Migrating from dbt
 

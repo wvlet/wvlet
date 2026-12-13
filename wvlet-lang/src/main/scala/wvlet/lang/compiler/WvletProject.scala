@@ -63,6 +63,9 @@ object WvletProject extends LogSupport:
   private val knownTargetKeys = Set("catalog", "schema")
   private val namePattern     = "[A-Za-z_][A-Za-z0-9_]*".r
 
+  /** True for a project name a server accepts: a letter or `_`, then letters, digits, or `_` */
+  def isValidName(name: String): Boolean = namePattern.matches(name)
+
   def manifestPathOf(folder: String): String =
     if folder == "." then
       ManifestFileName

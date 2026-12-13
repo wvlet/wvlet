@@ -272,6 +272,34 @@ wvlet build
 wvlet build -s stg_orders+
 ```
 
+### `wvlet deploy`
+
+Upload the project (its `wvlet.json` and `.wv` and `.sql` files) to a wvlet server as a new revision, and make it active. See [Deploy a project to a server](../syntax/model-pipelines.md#deploy).
+
+```bash
+wvlet deploy --server <url> [options]
+```
+
+| Option | Description |
+|--------|-------------|
+| `-w <folder>` | Project folder (default `.`: the nearest folder at or above the current folder that holds a `wvlet.json`). Its `wvlet.json` must have a `name` |
+| `--server <url>` | The wvlet server, e.g. `http://localhost:9090`. Its bearer token is read from `WVLET_SERVER_TOKEN` |
+| `-p, --profile <name>` | Without `--server`: a profile whose connector is a wvlet server (`"type": "wvlet"` with `host`, `port`, and `token`) |
+| `--commit <sha>` | Git commit to record (default: `GITHUB_SHA`, `CI_COMMIT_SHA`, or `git rev-parse HEAD`) |
+| `--deployer <name>` | Deployer to record (default: `GITHUB_ACTOR`, `GITLAB_USER_LOGIN`, or `USER`) |
+| `-m, --message <text>` | A note kept with the revision |
+| `--no-activate` | Store the revision without making it active |
+
+### `wvlet project`
+
+List the projects deployed to a wvlet server and their revisions, and roll back. Each takes `--server <url>` or `-p <profile>` like `wvlet deploy`, and `--project <name>` (default: the `name` in `wvlet.json`).
+
+| Command | Description |
+|---------|-------------|
+| `wvlet project list` | Deployed projects with their active and latest revisions |
+| `wvlet project revisions` | The project's revisions, newest first: number (`*` marks the active one), time, commit, deployer, `runAs`, files, message |
+| `wvlet project rollback <revision>` | Make an older (or any stored) revision active |
+
 ### `wvlet import dbt`
 
 Convert a dbt project into a folder of Wvlet models, seeds, and data tests, with a report of what needs a manual fix. See [Migrating from dbt](../syntax/model-pipelines.md#migrating-from-dbt).
@@ -309,6 +337,7 @@ wvlet server [options]
 | `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: nothing remote). See [Remote files](./remote-server.md#remote-files) |
 | `--access-policy <file>` | Check queries against the grants in this access policy file (default: none). See [Access control](./remote-server.md#access-control) |
 | `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
+| `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
 
 **Examples:**
 
