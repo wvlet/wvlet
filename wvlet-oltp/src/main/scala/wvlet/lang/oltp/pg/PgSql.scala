@@ -481,7 +481,7 @@ private[pg] object PgSql:
         case Some(c) =>
           val eqs = conjuncts(c).map(e => equality(e).getOrElse(throw notServed))
           eqs match
-            case List((i, e)) if !t.isKeyColumn(i) && t.indexOf.contains(i) =>
+            case List((i, e)) if t.indexOf.contains(i) =>
               PgWhere.Index(i, e)
             case _ =>
               val byColumn = eqs.toMap

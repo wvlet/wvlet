@@ -276,11 +276,16 @@ object PgSchema:
                 s"column \"${c}\" named in key does not exist"
               )
             }
-          if k.map(_.toLowerCase).distinct.size != k.size then
-            throw PgError(
-              SqlState.DuplicateColumn,
-              s"column appears twice in primary key of \"${tableName}\""
-            )
+          k.groupBy(_.toLowerCase)
+            .collectFirst { case (_, Seq(c, _, _*)) =>
+              c
+            }
+            .foreach { c =>
+              throw PgError(
+                SqlState.DuplicateColumn,
+                s"column \"${c}\" appears twice in primary key constraint"
+              )
+            }
           PgTable(tableName, cols, k)
         case Nil =>
           throw PgError(SqlState.FeatureNotSupported, s"table ${tableName} needs a primary key")

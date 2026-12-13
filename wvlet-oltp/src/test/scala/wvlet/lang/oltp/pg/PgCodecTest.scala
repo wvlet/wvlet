@@ -2,6 +2,7 @@ package wvlet.lang.oltp.pg
 
 import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.SecondaryIndex
 import wvlet.uni.test.UniTest
 
 class PgCodecTest extends UniTest:
@@ -109,10 +110,10 @@ class PgCodecTest extends UniTest:
     encoded.distinct.size shouldBe keys.size
     encoded shouldBe encoded.sorted
     keys.zip(encoded).foreach((k, b) => PgCodec.decodeCompositeKey(types, b) shouldBe k)
-    val prefix = PgCodec
-      .compositeKey(IndexedSeq(PgType.Text, PgType.Text), Seq("a", ""))
-      .slice(0, 4)
-    encoded.filter(_.startsWith(prefix)).size shouldBe 2
+    // The leading value "a", escaped as a key of several columns escapes it
+    val prefix = SecondaryIndex.escape(PgCodec.key(PgType.Text, "a"))
+    keys.zip(encoded).filter((_, b) => b.startsWith(prefix)).map(_._1) shouldBe
+      Seq(Seq("a", "", -1L), Seq("a", "", 1L), Seq("a", "bc", 0L))
   }
 
   test("should store and read rows keyed by several columns") {

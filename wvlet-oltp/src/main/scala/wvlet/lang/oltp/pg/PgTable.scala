@@ -108,12 +108,23 @@ case class PgTable(
   private[pg] def encodeKey(values: Seq[Any]): Bytes = PgCodec.compositeKey(keyTypes, values)
 
   /** The primary key of a row given in column order, whose key columns are not null */
-  private[pg] def keyOfRow(row: Array[Any]): Bytes = encodeKey(keyIndexes.map(row(_)))
+  private[pg] def keyOfRow(row: Array[Any]): Bytes =
+    if keyIndexes.size == 1 then
+      PgCodec.key(keyTypes(0), row(keyIndexes(0)))
+    else
+      encodeKey(keyIndexes.map(row(_)))
 
   /** A row's values in column order, from its primary key and its stored value */
   private[pg] def decodeRow(pk: Bytes, row: Bytes): Array[Any] =
     val out = new Array[Any](columns.size)
-    PgCodec.decodeCompositeKey(keyTypes, pk).zip(keyIndexes).foreach((v, i) => out(i) = v)
+    if keyIndexes.size == 1 then
+      out(keyIndexes(0)) = PgCodec.decodeKey(keyTypes(0), pk)
+    else
+      val values = PgCodec.decodeCompositeKey(keyTypes, pk)
+      var k      = 0
+      while k < keyIndexes.size do
+        out(keyIndexes(k)) = values(k)
+        k += 1
     PgCodec.decodeValues(row, columns, isKey, out)
     out
 
@@ -174,22 +185,25 @@ private[pg] object PgCodec:
     if n == 1 then
       key(types(0), values.head)
     else
-      var out = Bytes.empty
+      val out = ByteArrayOutputStream(16 * n)
       var i   = 0
       values
         .iterator
         .foreach { v =>
-          val k = key(types(i), v)
-          out =
-            out ++ (
-              if i < n - 1 then
-                SecondaryIndex.escape(k)
-              else
-                k
-            )
+          val k       = key(types(i), v)
+          val escaped = i < n - 1
+          var j       = 0
+          while j < k.length do
+            out.write(k(j))
+            if escaped && k(j) == 0 then
+              out.write(0xff)
+            j += 1
+          if escaped then
+            out.write(0)
+            out.write(0)
           i += 1
         }
-      out
+      Bytes.wrap(out.toByteArray)
 
   /** The values of a key that [[compositeKey]] encoded, in key order */
   def decodeCompositeKey(types: IndexedSeq[PgType], b: Bytes): IndexedSeq[Any] =
