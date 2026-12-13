@@ -57,6 +57,31 @@ class RunnerSpecWvletEngineTPCDSGen
       tags = Seq(wvlet.uni.test.TestTag.Integration)
     )
 
+/** spec/oltp on the wvlet engine, writing an in-memory `oltp` connector `app` */
+class RunnerSpecOltp
+    extends RunnerSpec(
+      "spec/oltp",
+      engineProfile = Some(
+        WvletEngineProfiles
+          .of()
+          .copy(connectors =
+            WvletEngineProfiles.of().connectors :+
+              ConnectorConfig(
+                name = "app",
+                `type` = "oltp",
+                properties = Map(
+                  "ddl" ->
+                    """create table accounts (id bigint primary key, name text, balance bigint);
+                      |create index on accounts (name);
+                      |create table stock (w_id int, item text, qty int, primary key (w_id, item));
+                      |create table ledger (id bigint primary key, account bigint, amount bigint);
+                      |""".stripMargin
+                )
+              )
+          )
+      )
+    )
+
 /** spec/basic on the wvlet engine, except for specs using features the engine lacks */
 class RunnerSpecWvletEngineBasic
     extends RunnerSpec(

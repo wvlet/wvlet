@@ -10,6 +10,7 @@ A statement may read tables of several connectors of the active profile: the in-
   - One site that is the active connector: run as before federation, including the auto-switch to the engine for statements reading only local files.
   - One other site: run there whole (R2), whichever connector is active.
   - Several sites, or files with a site that can't read local files: the wvlet engine coordinates (R3), also while DuckDB, Trino, or Snowflake is active.
+- Tables of an `oltp` connector (a source connector with `keyedTables`) are read on the engine at one version per statement, or per `transaction` block, together with the statement's or block's own writes; writes to them run in `QueryExecutor.executeSave` as store transactions, never through a SQL site ([OLTP language path](oltp.md#language-path)).
 - Source-connector tables are copied into an active DuckDB as before when the statement runs there whole. Under Trino and Snowflake, a statement reading them goes to the engine.
 - A statement leaving the active connector is compiled again for the dialect of the site that runs it (`CompilationUnit.dbTypeOverride`, set by `WvletScriptRunner`), so stdlib functions are inlined for the engine (federated) or the target connector (whole). A function with only an `in trino` variant fails to compile in a federated statement.
 

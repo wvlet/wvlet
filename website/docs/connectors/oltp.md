@@ -1,0 +1,123 @@
+---
+sidebar_label: OLTP Tables
+description: "Read and write the keyed tables of Wvlet's OLTP store with ordinary Wvlet: key lookups, append on a primary key, update, delete, and transaction blocks that commit as one transaction."
+---
+
+# OLTP Tables
+
+An `oltp` connector stores tables in Wvlet's transactional key-value store. Use one when an application needs fast reads and writes by key, together with analytics in the same language. You write ordinary Wvlet: a filter on the key becomes a key lookup, `append … on` and `update` change rows in a transaction, and the same tables join with Parquet and L-Store tables on the Wvlet engine.
+
+```wvlet
+from app.accounts where id = 42
+select name, balance
+
+from app.accounts where id = 42
+update balance = balance - 10
+```
+
+OLTP connectors run in the JVM `wvlet` CLI (`wvlet run`, the REPL, and `wvlet server`).
+
+## Add an OLTP connector
+
+Define the tables with `create table` and `create index` statements in a schema file:
+
+```sql title='schema.sql'
+create table accounts (id bigint primary key, name text, balance bigint);
+create index on accounts (name);
+create table stock (w_id int, item text, qty int, primary key (w_id, item));
+```
+
+Then add a connector of type `oltp` to your profile:
+
+```jsonc title='~/.wvlet/profiles.json'
+{
+  "profiles": [
+    {
+      "name": "dev",
+      "connectors": [
+        { "name": "wvlet", "type": "wvlet", "default": true },
+        { "name": "app", "type": "oltp", "schema": "schema.sql", "path": "data/app" }
+      ]
+    }
+  ]
+}
+```
+
+| Property | Meaning |
+| --- | --- |
+| `schema` | A file of `create table` and `create index` statements. Column types are `bigint`, `int`, `double precision`, `boolean`, and `text`. A primary key may have several columns. |
+| `ddl` | The same statements inline, instead of `schema` |
+| `path` | The folder that stores the data. Without it, the tables live in memory until the process exits. |
+
+Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
+
+:::warning One process per folder
+Only one process can open a store folder at a time. A second `wvlet` process on the same `path` fails with an error. The PostgreSQL front end (`PgServerMain`) doesn't check this yet, so don't run it on a folder that a `wvlet` process has open.
+:::
+
+## Read by key
+
+A filter on the primary key reads only the matching rows:
+
+- `where id = 42` reads one row.
+- `where id between 10 and 20`, `>`, and `<` read a key range.
+- For a key of several columns, equalities on the leading columns read a range: `from app.stock where w_id = 1`.
+- An equality on an indexed column reads through the index: `from app.accounts where name = 'alice'`.
+
+Other filters, joins, and aggregations run on the Wvlet engine, which reads the table at one version:
+
+```wvlet
+from app.stock
+join app.accounts on stock.w_id = accounts.id
+group by accounts.name
+agg stock.qty.sum as qty
+```
+
+A range on a `text` key column narrows the read only by equality. The query still returns the right rows; it reads more of them.
+
+## Write rows
+
+| Statement | What it does |
+| --- | --- |
+| `append to app.t on <key> { query }` | Inserts each row, or replaces the row with the same key. `on` must name the table's primary key columns. Columns the query leaves out keep their stored values. |
+| `append to app.t { query }` | Inserts the rows, matching columns by position. A key that already exists fails the statement. |
+| `from app.t where … update c = e, …` | Changes the matching rows. Changing a key moves the row; the new key must be free. |
+| `from app.t where … delete` | Deletes the matching rows |
+
+The rows of an `append` come from any query: inline rows, a file, or another table, including the same OLTP table.
+
+```wvlet
+append to app.accounts on id {
+  from [[1, 'alice', 100], [2, 'bob', 200]] as t(id, name, balance)
+}
+
+from app.accounts where id = 1
+select id + 100 as id, name, balance
+append to app.accounts
+```
+
+Each statement is one transaction: its reads and writes commit together at one version, or nothing is written. `save to` can't replace an OLTP table; use `append`, `update`, or `delete`.
+
+## Transactions
+
+A `transaction { … }` block runs its statements as one transaction of the store. Statements in the block read its own writes, and the block commits at its end. A failed `test` or an error in the block discards all of its writes.
+
+```wvlet
+transaction {
+  from app.accounts where id = 1 update balance = balance - 30
+  from app.accounts where id = 2 update balance = balance + 30
+  from app.accounts where id in (1, 2)
+  agg balance.sum as total
+  test _.rows should be [[300]]
+}
+```
+
+- **Conflicts fail the block.** When a concurrent commit changed rows the block read or wrote, the block fails with `COMMIT_CONFLICT` and writes nothing. Run it again. Unlike a block on an L-Store database, Wvlet doesn't re-run it for you, so a block's side effects never repeat.
+- **One store per block.** A block can read any tables, but it can write to only one store: one OLTP connector or one L-Store database. A block that writes to two fails before it commits anything.
+- A single statement outside a block fails with `COMMIT_CONFLICT` in the same way.
+
+## Related pages
+
+- [Connectors](./index.md) lists the other connectors.
+- [Federated Queries](../usage/federated-queries.md) explains how one query reads tables of several connectors.
+- [L-Store](../engines/wvlet-engine-lstore.md) is the versioned table store for analytics.

@@ -272,7 +272,7 @@ class QueryExecutor(
           .map { t =>
             val txn = keyedTxns.getOrElseUpdate(
               src,
-              SharedKeyedTransaction(store, keyedWriteTxns.get(src))
+              SharedKeyedTransaction(store, statementKeyedTxn(src, store))
             )
             val access = filters
               .get((src, table))
@@ -426,21 +426,104 @@ class QueryExecutor(
         case e: SQLException =>
           throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
 
-  override protected def executeTransaction(block: TransactionBlock)(body: () => Boolean)(using
-      context: Context
-  ): Unit =
-    val saved = inTransactionBlock
-    inTransactionBlock = true
-    try
-      activeEngineSession match
-        case Some(session) =>
-          session.transaction(block.rollback)(body())
-        case None =>
-          super.executeTransaction(block)(body)
-    finally inTransactionBlock = saved
+  override protected def executeTransaction(
+      block: TransactionBlock
+  )(body: () => Boolean)(using context: Context): Unit =
+    activeEngineSession match
+      case Some(session) =>
+        session.transaction(block.rollback) {
+          // Each run of the block (L-Store re-runs it on a conflict) reads OLTP stores afresh
+          val keyed = KeyedBlock()
+          keyedBlock = Some(keyed)
+          try
+            val commit = body() && !block.rollback
+            if commit then
+              keyed.checkOneStore(session.writesDatabase)
+              keyed.commit()
+            commit
+          finally
+            keyedBlock = None
+            keyed.rollback()
+        }
+      case None =>
+        super.executeTransaction(block)(body)
 
-  // True while a `transaction { … }` block runs its statements
-  private var inTransactionBlock = false
+  /**
+    * The OLTP transactions of a running `transaction { … }` block, one per store, begun when the
+    * block first reads or writes the store. Every statement of the block reads and writes in it, so
+    * the block sees its own writes and commits them at its end. A conflict fails the block with
+    * `COMMIT_CONFLICT`; unlike L-Store blocks, it isn't re-run
+    */
+  private class KeyedBlock:
+    private val txns    = scala.collection.mutable.LinkedHashMap.empty[String, KeyedTransaction]
+    private val written = scala.collection.mutable.LinkedHashSet.empty[String]
+
+    def txnOf(connector: String, store: KeyedTableStore): KeyedTransaction = txns.getOrElseUpdate(
+      connector,
+      store.begin()
+    )
+
+    /** The transaction of a write to `connector`, which must be the only store the block writes */
+    def writeTxnOf(connector: String, store: KeyedTableStore, database: Option[String])(using
+        context: Context
+    ): KeyedTransaction =
+      written += connector
+      checkOneStore(database)
+      txnOf(connector, store)
+
+    /** Fails when the block writes to more than one store: OLTP connectors or L-Store databases */
+    def checkOneStore(database: Option[String]): Unit =
+      val stores =
+        written.toSeq.map(c => s"OLTP connector ${c}") ++
+          database.map(d => s"L-Store database ${d}")
+      if stores.size > 1 then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"A transaction block writes to one store, but this one writes to ${stores.mkString(
+                " and "
+              )}: split it into one block per store"
+          )
+
+    def commit(): Unit = txns.foreach { (connector, txn) =>
+      val version = commitKeyed(txn, s"The transaction block's writes to ${connector}")
+      if written.contains(connector) then
+        workEnv.info(
+          s"Committed the transaction block's writes to ${connector} at version ${version}"
+        )
+    }
+
+    def rollback(): Unit = txns.values.foreach(_.rollback())
+
+  end KeyedBlock
+
+  // The OLTP transactions of the running transaction block, if any
+  private var keyedBlock: Option[KeyedBlock] = None
+
+  /**
+    * The transaction a statement reads store `connector` in: the running write statement's or the
+    * block's. None outside both, where each statement reads in a transaction of its own
+    */
+  private def statementKeyedTxn(
+      connector: String,
+      store: KeyedTableStore
+  ): Option[KeyedTransaction] = keyedWriteTxns
+    .get(connector)
+    .orElse(keyedBlock.map(_.txnOf(connector, store)))
+
+  /** Commits `txn`, reporting a conflict as one the caller can run again */
+  private def commitKeyed(txn: KeyedTransaction, what: String): Long =
+    try
+      txn.commit()
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+        throw StatusCode
+          .COMMIT_CONFLICT
+          .newException(
+            s"${what} conflicted with a concurrent commit and were discarded; run it again (${e
+                .getMessage})",
+            e
+          )
 
   override protected def executeFlow(flow: FlowDef)(using context: Context): QueryResult =
     scala
@@ -526,60 +609,61 @@ class QueryExecutor(
       store: KeyedTableStore,
       table: KeyedTable
   )(using context: Context): QueryResult =
-    // A block would re-run on an L-Store conflict or roll back, but this write commits on its own
-    if inTransactionBlock then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"Writing ${connector}.${table.name}, a table of an OLTP connector, inside a " +
-            "transaction block is not supported yet: run the statement outside the block",
-          context.sourceLocationAt(save.span)
-        )
-    val txn   = store.begin()
-    val saved = keyedWriteTxns
-    keyedWriteTxns = saved + (connector -> txn)
-    try
-      val n =
-        save match
-          case a: AppendTo =>
-            val (names, rows) = engineRowsOf(a.child)
-            KeyedWrites.append(
-              txn,
-              table,
-              names,
-              rows,
-              a.columns.map(_.leafName),
-              a.keyColumns.map(_.leafName)
-            )
-          case u: UpdateColumns =>
-            val set = u
-              .assignments
-              .zipWithIndex
-              .map((a, i) => SingleColumn(NameExpr.fromString(s"__wv_set_${i}"), a.expr, a.span))
-            val (names, rows) = engineRowsOf(AddColumnsToRelation(u.child, set, u.span))
-            KeyedWrites.update(txn, table, names, rows, u.assignments.map(_.target.leafName))
-          case d: Delete =>
-            val (names, rows) = engineRowsOf(d.child)
-            KeyedWrites.delete(txn, table, names, rows)
-          case other =>
-            throw StatusCode
-              .NOT_IMPLEMENTED
-              .newException(
-                s"${other.nodeName} is not supported on ${connector}.${table.name}, a table of " +
-                  s"an OLTP connector: use append, append … on ${table
-                      .key
-                      .mkString(", ")}, update, or delete",
-                context.sourceLocationAt(other.span)
-              )
-      val version = txn.commit()
-      workEnv.info(s"Wrote ${n} rows to ${connector}.${table.name} at version ${version}")
-      QueryResult.empty
-    finally
-      keyedWriteTxns = saved
-      txn.rollback()
-    end try
+    keyedBlock match
+      case Some(block) =>
+        val database = activeEngineSession.flatMap(_.writesDatabase)
+        val n = writeKeyed(save, connector, block.writeTxnOf(connector, store, database), table)
+        workEnv.info(s"Staged ${n} rows for ${connector}.${table.name} in the transaction block")
+      case None =>
+        val txn   = store.begin()
+        val saved = keyedWriteTxns
+        keyedWriteTxns = saved + (connector -> txn)
+        try
+          val n       = writeKeyed(save, connector, txn, table)
+          val version = commitKeyed(txn, s"The writes to ${connector}.${table.name}")
+          workEnv.info(s"Wrote ${n} rows to ${connector}.${table.name} at version ${version}")
+        finally
+          keyedWriteTxns = saved
+          txn.rollback()
+    QueryResult.empty
 
   end executeKeyedSave
+
+  // Writes the rows of `save` in `txn` and returns their number
+  private def writeKeyed(save: Save, connector: String, txn: KeyedTransaction, table: KeyedTable)(
+      using context: Context
+  ): Int =
+    save match
+      case a: AppendTo =>
+        val (names, rows) = engineRowsOf(a.child)
+        KeyedWrites.append(
+          txn,
+          table,
+          names,
+          rows,
+          a.columns.map(_.leafName),
+          a.keyColumns.map(_.leafName)
+        )
+      case u: UpdateColumns =>
+        val set = u
+          .assignments
+          .zipWithIndex
+          .map((a, i) => SingleColumn(NameExpr.fromString(s"__wv_set_${i}"), a.expr, a.span))
+        val (names, rows) = engineRowsOf(AddColumnsToRelation(u.child, set, u.span))
+        KeyedWrites.update(txn, table, names, rows, u.assignments.map(_.target.leafName))
+      case d: Delete =>
+        val (names, rows) = engineRowsOf(d.child)
+        KeyedWrites.delete(txn, table, names, rows)
+      case other =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${other.nodeName} is not supported on ${connector}.${table.name}, a table of " +
+              s"an OLTP connector: use append, append … on ${table
+                  .key
+                  .mkString(", ")}, update, or delete",
+            context.sourceLocationAt(other.span)
+          )
 
   /** The column names and all rows of `input`, computed on the in-process engine */
   private def engineRowsOf(input: Relation)(using Context): (Seq[String], Seq[IndexedSeq[Any]]) =

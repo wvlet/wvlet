@@ -425,7 +425,26 @@ transaction {
 ```
 
 Statements in the block read its own writes. A conflicting concurrent commit re-runs the block
-(up to 3 times). One database per block; blocks don't nest. SQL: `BEGIN; ... COMMIT;` or
+(up to 3 times). One database per block; blocks don't nest.
+
+Tables of an `oltp` profile connector (`"type": "oltp"`, tables defined by a `create table` schema
+file) take the same statements. A key filter is a key lookup, and each statement or block is one
+transaction; a conflict fails it with `COMMIT_CONFLICT` instead of re-running it:
+
+```wvlet
+append to app.accounts on id {          -- `on` must name the primary key
+  from [[1, 'alice', 100]] as t(id, name, balance)
+}
+transaction {
+  from app.accounts where id = 1 update balance = balance - 30
+  from app.accounts where id = 2 update balance = balance + 30
+  from app.accounts where id = 1
+  test _.size should be 1
+}
+```
+
+Plain `append to app.accounts { … }` fails on an existing key; `save to` can't replace an OLTP
+table. A block writes one store: one OLTP connector or one L-Store database. SQL: `BEGIN; ... COMMIT;` or
 `ROLLBACK;`. On DuckDB and Snowflake it compiles to `BEGIN TRANSACTION; ... COMMIT;`.
 
 `at`, `version`, `snapshot`, `database`, `device`, `branch`, and `transaction` stay usable as column and
