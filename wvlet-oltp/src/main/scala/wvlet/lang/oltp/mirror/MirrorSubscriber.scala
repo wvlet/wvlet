@@ -18,8 +18,11 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.OltpMirror
+import wvlet.lang.engine.catalog.lstore.RewriteOptions
+import wvlet.lang.engine.catalog.lstore.TableRewrite
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.plan.ScanFilters
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpStore
@@ -27,15 +30,17 @@ import wvlet.lang.oltp.TxnRecord
 import wvlet.uni.log.LogSupport
 
 import scala.collection.mutable
+import scala.util.control.NonFatal
 
 /**
   * Mirrors tables of an OLTP store into an L-Store database in batches
   * (plans/2026-12-13-oltp-m3-lstore-mirror.md). Each [[cut]] applies the whole transactions after
-  * the mirror's version up to the store's latest version V as one L-Store commit: a keyed rewrite
-  * of every table the batch changed, `wvlet.oltp.version` = V on every mirrored table, and
-  * `oltp:<source id>` = V in the commit's `reads`, under L-Store's `oltp_mirror` commit rule. The
-  * mirror's version is the store's pin `mirror:<source id>`, so the log keeps the changes the next
-  * cut reads.
+  * the mirror's version up to the store's latest version V as one L-Store commit: per table the
+  * batch changed, a delete file of the changed keys and a file of their new rows (merge-on-read;
+  * [[compactIfDue]] then folds the delete files in once they grow), `wvlet.oltp.version` = V on
+  * every mirrored table, and `oltp:<source id>` = V in the commit's `reads`, under L-Store's
+  * `oltp_mirror` commit rule. The mirror's version is the store's pin `mirror:<source id>`, so the
+  * log keeps the changes the next cut reads.
   *
   * Only one subscriber of a source should run, but a second one, or a retry after an unknown commit
   * result, can't break the mirror: the commit rule rejects a cut at or below the mirror's version,
@@ -132,14 +137,19 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
                 )
       end if
     end while
+    // Once per call, so a catch-up of several cuts compacts once
+    if result.isDefined then
+      compactIfDue()
     result
 
   end cutAt
 
   /**
-    * Commits the changes after `from` up to `to` as one batch: a keyed rewrite of the tables the
-    * changes touch, and a snapshot at `to` of mirrored tables L-Store doesn't have yet. Returns
-    * whether the commit landed; L-Store rejects it when the mirror is at `to` or past it.
+    * Commits the changes after `from` up to `to` as one batch: a delete file of the changed keys
+    * and a file of their new rows per table the changes touch (a keyed rewrite of its files with
+    * [[MirrorConfig.copyOnWrite]]), and a snapshot at `to` of mirrored tables L-Store doesn't have
+    * yet. Returns whether the commit landed; L-Store rejects it when the mirror is at `to` or past
+    * it.
     */
   private[mirror] def applyBatch(from: Long, to: Long): Boolean =
     // A mirror read at `from` is already past a cut below it, and a mirror whose every table is at
@@ -154,7 +164,14 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
               case Some(v) if v >= to =>
               // Already past this cut, as after a cut of fewer tables
               case Some(_) =>
-                changes.get(t.name).foreach(rewrite(t, _))
+                changes
+                  .get(t.name)
+                  .foreach(c =>
+                    if config.copyOnWrite then
+                      rewrite(t, c)
+                    else
+                      upsert(t, c)
+                  )
                 warehouse.setProperties(t.name, properties(to))
               case None =>
                 seed(t, to)
@@ -239,6 +256,52 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       try tx.scanPrefix(t.prefix).map((k, v) => t.decodeRow(t.primaryKey(k), v))
       finally tx.rollback()
     warehouse.replace(t.name, t.schema, batches(t, rows), properties(to))
+
+  // A merge-on-read cut: a delete file of every changed key and a file of the new rows of those
+  // that still exist, which reads no data file (`Mirror.morCut`)
+  private def upsert(t: MirrorTable, changes: mutable.LinkedHashMap[Bytes, Option[Bytes]]): Unit =
+    val key     = t.schema(t.keyIndex)
+    val keys    = changes.keys.map(pk => IndexedSeq(t.decodeKey(pk))).toSeq
+    val upserts = changes.toSeq.flatMap((pk, v) => v.map(t.decodeRow(pk, _)))
+    warehouse.upsertByKey(
+      t.name,
+      t.schema,
+      Seq(key.name),
+      Seq(ZSet.batchOf(Schema(IndexedSeq(key)), keys)),
+      batches(t, upserts)
+    )
+
+  /**
+    * Compacts each mirrored table whose delete files hold more than [[MirrorConfig.compactAt]] of
+    * its data files' rows: every data file a delete file is dated after is rewritten without the
+    * rows they hide, and the delete files retire. The compaction is its own commit, which any
+    * writer may make; a failure only warns, and the next cut tries again
+    */
+  private[mirror] def compactIfDue(): Seq[TableRewrite] = config
+    .compactAt
+    .toSeq
+    .flatMap { at =>
+      val view = warehouse.catalog.latest
+      config
+        .tables
+        .flatMap { t =>
+          view
+            .tableNamed(t.name)
+            .flatMap { (id, _) =>
+              val deleted = view.deleteFiles(id).map(_._2.file.rows).sum
+              Option
+                .when(deleted > 0 && deleted > at * view.files(id).map(_._2.file.rows).sum) {
+                  try
+                    Some(warehouse.rewriteFiles(t.name, RewriteOptions().withDeleteCoverage(0.0)))
+                  catch
+                    case NonFatal(e) =>
+                      warn(s"The compaction of mirrored table ${t.name} failed: ${e.getMessage}")
+                      None
+                }
+                .flatten
+            }
+        }
+    }
 
   // A copy-on-write keyed rewrite: the files that hold a changed key are rewritten without the
   // key's old row, and the changed keys that still exist are added

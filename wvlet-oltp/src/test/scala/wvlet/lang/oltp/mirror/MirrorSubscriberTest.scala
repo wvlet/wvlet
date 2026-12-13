@@ -30,7 +30,8 @@ class MirrorSubscriberTest extends UniTest:
   test("should seed every table at the first cut, then apply each cut as one commit") {
     val store = OltpStore.inMemory()
     val w     = newWarehouse("cuts")
-    val sub   = MirrorSubscriber(store, w, config)
+    // Compactions are commits of their own
+    val sub = MirrorSubscriber(store, w, config.noCompactAt())
     try
       commit(store, Seq(1L -> Some(10L), 2L -> Some(20L)))
       commit(store, Seq(3L -> Some(30L)))
@@ -110,6 +111,55 @@ class MirrorSubscriberTest extends UniTest:
       store.close()
   }
 
+  test("should cut by a delete file and a file of new rows, or rewrite with copy-on-write") {
+    Seq(false, true).foreach { cow =>
+      val store = OltpStore.inMemory()
+      val w     = newWarehouse("modes")
+      val sub   = MirrorSubscriber(store, w, config.noCompactAt().withCopyOnWrite(cow))
+      try
+        commit(store, (0L until 10L).map(k => k -> Some(k * 10)))
+        sub.cut() shouldBe Some(1L)
+        commit(store, Seq(2L -> Some(21L), 4L -> None))
+        commit(store, Seq(12L -> Some(120L)))
+        sub.cut() shouldBe Some(3L)
+        rows(w) shouldBe storeRows(store, 3)
+        val view = w.catalog.latest
+        val even = view.tableNamed("even").get._1
+        if cow then
+          view.deleteFiles(even) shouldBe Nil
+          view.files(even).size shouldBe 1
+        else
+          // The seeded file stays, under a delete file of keys 2, 4, and 12
+          view.deleteFiles(even).map(_._2.file.rows) shouldBe Seq(3L)
+          view.files(even).map(_._2.file.rows) shouldBe Seq(5L, 2L)
+      finally
+        store.close()
+    }
+  }
+
+  test("should compact a table once its delete files hold more than compactAt of its rows") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("compact")
+    val sub   = MirrorSubscriber(store, w, config.withCompactAt(0.2))
+    try
+      commit(store, (0L until 20L).map(k => k -> Some(k)))
+      sub.cut() shouldBe Some(1L)
+      def deleteFiles = w.catalog.latest.deleteFiles(w.catalog.latest.tableNamed("even").get._1)
+      // 1 delete row of 11 data rows: under a fifth
+      commit(store, Seq(2L -> Some(200L)))
+      sub.cut() shouldBe Some(2L)
+      deleteFiles.size shouldBe 1
+      // 3 delete rows of 12 data rows: over a fifth, so a compaction follows the cut
+      commit(store, Seq(4L -> Some(400L), 6L -> None))
+      sub.cut() shouldBe Some(3L)
+      deleteFiles shouldBe Nil
+      // The older files merged; the last cut's file is newer than every delete file
+      w.catalog.latest.files(w.catalog.latest.tableNamed("even").get._1).size shouldBe 2
+      rows(w) shouldBe storeRows(store, 3)
+    finally
+      store.close()
+  }
+
   test("should seed a table added to the mirror in the same commit as the next cut") {
     val store = OltpStore.inMemory()
     val w     = newWarehouse("add-table")
@@ -119,7 +169,7 @@ class MirrorSubscriberTest extends UniTest:
       rows(w) shouldBe Seq(1L -> 10L)
       commit(store, Seq(3L -> Some(30L)))
       val head = w.catalog.head
-      MirrorSubscriber(store, w, config).cut() shouldBe Some(2L)
+      MirrorSubscriber(store, w, config.noCompactAt()).cut() shouldBe Some(2L)
       w.catalog.head shouldBe head + 1
       rows(w) shouldBe storeRows(store, 2)
     finally

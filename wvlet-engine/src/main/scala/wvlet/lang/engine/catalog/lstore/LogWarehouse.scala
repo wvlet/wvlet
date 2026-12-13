@@ -1027,32 +1027,9 @@ class LogWarehouse(
           groups
             .filter(_.forall(f => listed.contains(f._1)))
             .foreach { group =>
-              // The group's rows without those its delete files hide
-              val source = tableAt(view, id, row, only = Some(group))
-              // The scanned batches go once concatenated; sorted chunks are gathered as written
-              val all   = Batch.concat(schema, source.scan(ScanSpec()).filter(_.size > 0).toSeq)
-              val added = tx.operations.size
               merged += group.size
               rewritten ++= group.map(_._1)
-              // The newest seq of the delete files applied to the group, which the merged file's
-              // rows date from when newer than every source's (`Mirror.compactSince`)
-              val since =
-                deletes
-                  .filter((d, _) => group.exists((f, p) => p.sinceOf(f) < d.seq))
-                  .map(_._1.seq)
-                  .maxOption
-              val files = writeFile(tx, t, schema, Seq(all), FileRewrite.ordered(all, cols))
-              if files.isEmpty then
-                // Delete files hide every row of the group
-                tx.stage(Seq(RewriteFiles(t, group.map(_._1), -1)))
-              else
-                dated += (group.map((f, p) => p.sinceOf(f)) ++ since).max
-                tx.stage(
-                  Seq(
-                    filesOp(tx, t, row.schemaVersion, files),
-                    RewriteFiles(t, group.map(_._1), added, since)
-                  )
-                )
+              dated ++= stageRewrite(tx, t, view, id, row, schema, group, deletes, cols)
             }
           val retired = FileRewrite.appliedDeletes(
             live,
@@ -1067,6 +1044,90 @@ class LogWarehouse(
     end if
 
   end rewriteFiles
+
+  /**
+    * Stages the compaction of `group`, read at `view` with its delete files `deletes`: `AddFiles`
+    * of the rows they leave plus `RewriteFiles`, dated from the newest of the group's dates and the
+    * seqs of the delete files that apply to it (`Mirror.compactSince`), or a `RewriteFiles` alone
+    * when they hide every row. Returns the merged file's date
+    */
+  private def stageRewrite(
+      tx: StagedChanges,
+      t: LogId,
+      view: CatalogReader,
+      id: LogId,
+      row: TableRow,
+      schema: Schema,
+      group: Seq[(FileId, PartitionRow)],
+      deletes: Seq[(FileId, PartitionRow)],
+      sortBy: Seq[Int]
+  ): Option[Long] =
+    val source = tableAt(view, id, row, only = Some(group))
+    // The scanned batches go once concatenated; sorted chunks are gathered as written
+    val all   = Batch.concat(schema, source.scan(ScanSpec()).filter(_.size > 0).toSeq)
+    val added = tx.operations.size
+    val since =
+      deletes.filter((d, _) => group.exists((f, p) => p.sinceOf(f) < d.seq)).map(_._1.seq).maxOption
+    val files = writeFile(tx, t, schema, Seq(all), FileRewrite.ordered(all, sortBy))
+    if files.isEmpty then
+      tx.stage(Seq(RewriteFiles(t, group.map(_._1), -1)))
+      None
+    else
+      tx.stage(
+        Seq(
+          filesOp(tx, t, row.schemaVersion, files),
+          RewriteFiles(t, group.map(_._1), added, since)
+        )
+      )
+      Some((group.map((f, p) => p.sinceOf(f)) ++ since).max)
+
+  end stageRewrite
+
+  /**
+    * Compacts exactly the data files `files` of table `key` as read at version `base`, at or before
+    * the latest, into one file in a commit on the latest version, which also retires the delete
+    * files `retire`: [[rewriteFiles]] for a caller that picks the files itself, or that built the
+    * compaction from an older version. The merged file's rows are those the delete files at `base`
+    * leave, dated as [[rewriteFiles]] dates them, so delete files committed after `base` still hide
+    * them. Files not live at `base` are skipped. Fails with `COMMIT_CONFLICT` when a file is no
+    * longer live, or a retired delete file still hides a row a live file holds. Returns the
+    * commit's version, or None when there is nothing to commit
+    */
+  def rewriteFilesAt(
+      key: String,
+      base: Long,
+      files: Seq[FileId],
+      retire: Seq[FileId]
+  ): Option[Long] =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("rewrite_files can't run inside a transaction block: call it after the block")
+    val at        = catalog.at(base)
+    val (id, row) = require(at, key)
+    val picked    = files.toSet
+    val group     = at.files(id).filter(f => picked.contains(f._1))
+    Option.when(group.nonEmpty || retire.nonEmpty) {
+      commit(key, advancePin = false) { (tx, _) =>
+        val t      = tx.ref(id)
+        val schema = Schema(
+          at.schema(id).map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType))).toIndexedSeq
+        )
+        // Staging checks the operations against the latest version, which may have moved past base
+        try
+          if group.nonEmpty then
+            stageRewrite(tx, t, at, id, row, schema, group, at.deleteFiles(id), Nil)
+          if retire.nonEmpty then
+            tx.stage(Seq(RewriteFiles(t, retire, -1)))
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(s"Cannot compact ${key} from version ${base}: ${e.getMessage}", e)
+      }.seq
+    }
+
+  end rewriteFilesAt
 
   /**
     * Rewrites every table of the current branch (`call rewrite_files()` with no table), in name
