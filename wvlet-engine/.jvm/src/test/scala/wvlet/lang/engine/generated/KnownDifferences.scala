@@ -144,28 +144,12 @@ object KnownDifferences:
       engine = "error: [SYNTAX_ERROR] Unexpected token: <NOT> 'not'"
     ),
     Entry(
-      "division by zero",
-      "2026-11-29-wvlet-correctness-division-by-zero",
-      Sql,
-      """select 1 / a as x from (values (0)) as t(a)""",
-      duckdb = "double: (Infinity)",
-      engine = "double: (NULL)"
-    ),
-    Entry(
       "modulo by zero",
       "2026-11-29-wvlet-correctness-division-by-zero",
       Sql,
       """select 1 % a as x from (values (0)) as t(a)""",
       duckdb = "error: Invalid Input Error: Division by zero in expression",
       engine = "integer: (NULL)"
-    ),
-    Entry(
-      "double modulo by zero",
-      "2026-11-29-wvlet-correctness-division-by-zero",
-      Sql,
-      """select cast('1' as double) % a as x from (values (cast('0' as double))) as t(a)""",
-      duckdb = "double: (NaN)",
-      engine = "double: (NULL)"
     ),
     Entry(
       "integer addition past 32 bits",
@@ -214,14 +198,6 @@ object KnownDifferences:
       """select avg(a) as x from (values (cast('2024-02-29 12:00:00' as timestamp))) as t(a)""",
       duckdb = "timestamp: (2024-02-29 12:00:00)",
       engine = "double: (1.709208E15)"
-    ),
-    Entry(
-      "negative zero as text",
-      "2026-11-29-wvlet-correctness-negative-zero-as-text",
-      Sql,
-      """select cast(a as varchar) as x from (values (cast('-0.0' as double))) as t(a)""",
-      duckdb = "string: (-0.0)",
-      engine = "string: (0.0)"
     ),
     Entry(
       "decimal of two scales in CASE",

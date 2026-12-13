@@ -1,0 +1,71 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine
+
+import wvlet.lang.engine.generated.DifferentialRunner
+import wvlet.lang.engine.generated.KnownDifferences
+import wvlet.uni.test.UniTest
+
+/**
+  * Division by zero, the text of -0.0, and IN over an empty list, compared with DuckDB
+  */
+class EngineArithmeticConformanceTest extends UniTest:
+  private val runner = DifferentialRunner()
+
+  private def check(queries: String*): Unit =
+    val failures = queries.flatMap { q =>
+      val (d, e) = runner.results(
+        KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+      )
+      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
+    }
+    if failures.nonEmpty then
+      fail(failures.mkString("\n"))
+
+  test("division by zero gives an infinity or NaN") {
+    check(
+      "select 1 / a as x, -1 / a as y, 0 / a as z from (values (0)) as t(a)",
+      "select cast('1' as double) % a as x from (values (cast('0' as double))) as t(a)",
+      "select cast('-1' as double) / a as x, a / a as y from (values (cast('-0.0' as double))) as t(a)",
+      "select 1.5 / a as x from (values (0.0)) as t(a)",
+      "select a / 0 as x from (values (1.5)) as t(a)",
+      "select cast(a as bigint) / 0 as x from (values (1)) as t(a)",
+      "select a / b as x from (values (1, 0), (2, 1)) as t(a, b) where b = 0"
+    )
+  }
+
+  test("AVG over no values stays NULL") {
+    check(
+      "select avg(a) as x from (values (cast(null as int))) t(a)",
+      "select g, avg(a) as x from (values (1, cast(null as int)), (2, 3)) t(g, a) group by g order by g"
+    )
+  }
+
+  test("-0.0 as text keeps its sign") {
+    check(
+      "select cast(a as varchar) as x from (values (cast('-0.0' as double))) as t(a)",
+      "select cast(-1 * cast('0' as double) as varchar) as x",
+      "select cast(-0.0 as varchar) as x"
+    )
+  }
+
+  test("IN over an empty list is NULL for NULL") {
+    check(
+      "select a in () as x, not a in () as y from (values (1), (null)) as t(a)",
+      "select a from (values (1), (null)) as t(a) where not a in ()",
+      "select a from (values (1), (null)) as t(a) where a not in ()"
+    )
+  }
+
+end EngineArithmeticConformanceTest

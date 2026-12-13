@@ -184,6 +184,12 @@ object ValueOps:
         "inf"
       else
         "-inf"
+    else if d == 0 then
+      // Keeps the sign of -0.0, as DuckDB prints it
+      if 1 / d < 0 then
+        "-0.0"
+      else
+        "0.0"
     else if d == math.rint(d) && math.abs(d) < 1e15 then
       s"${d.toLong}.0"
     else
