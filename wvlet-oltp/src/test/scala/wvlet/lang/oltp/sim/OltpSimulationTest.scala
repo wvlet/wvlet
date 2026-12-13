@@ -16,15 +16,23 @@ package wvlet.lang.oltp.sim
 import wvlet.uni.test.UniTest
 
 /**
-  * Runs the OLTP simulation over a fixed set of seeds, or over the seeds in `OLTP_SIM_SEEDS` (a
-  * seed, a list `1,5,9`, or a range `100-200`) to replay a failure.
+  * Runs the OLTP simulation over a fixed set of seeds of each workload and the seeds of past bugs,
+  * or over the seeds in `OLTP_SIM_SEEDS` (a seed, a list `1,5,9`, or a range `100-200`) of the
+  * workload in `OLTP_SIM_WORKLOAD` (`txns` by default) to replay a failure.
   */
 class OltpSimulationTest extends UniTest:
-  private val seeds: Seq[Long] = sys
-    .env
-    .get(OltpSim.seedsEnv)
-    .map(parseSeeds)
-    .getOrElse(((0L until 40L) ++ OltpSimulationTest.regressions).distinct)
+  import OltpSimulationTest.*
+
+  private val runs: Seq[(SimWorkload, Long)] =
+    sys.env.get(OltpSim.seedsEnv) match
+      case Some(s) =>
+        val w = sys.env.get(OltpSim.workloadEnv).map(SimWorkload.parse).getOrElse(SimWorkload.Txns)
+        parseSeeds(s).map(w -> _)
+      case None =>
+        (
+          (0L until 20L).map(SimWorkload.Records -> _) ++
+            (0L until 30L).map(SimWorkload.Txns -> _) ++ regressions
+        ).distinct
 
   private def parseSeeds(s: String): Seq[Long] = s
     .split(",")
@@ -40,11 +48,11 @@ class OltpSimulationTest extends UniTest:
     }
 
   test("should keep every invariant on each seed") {
-    val failures = seeds.map(OltpSim.run(_)).filterNot(_.ok)
+    val failures = runs.map((w, s) => OltpSim.run(s, w)).filterNot(_.ok)
     failures.foreach(r => warn(r.report))
     if failures.nonEmpty then
       fail(
-        s"${failures.size} of ${seeds.size} seeds failed; first: ${failures
+        s"${failures.size} of ${runs.size} runs failed; first: ${failures
             .head
             .report
             .linesIterator
@@ -54,11 +62,12 @@ class OltpSimulationTest extends UniTest:
   }
 
   test("should replay the same history from the same seed") {
-    seeds
-      .take(5)
-      .foreach { s =>
-        val a = OltpSim.run(s)
-        val b = OltpSim.run(s)
+    runs
+      .take(3)
+      .appendedAll(runs.filter(_._1 == SimWorkload.Txns).take(3))
+      .foreach { (w, s) =>
+        val a = OltpSim.run(s, w)
+        val b = OltpSim.run(s, w)
         (a.digest, a.events) shouldBe (b.digest, b.events)
       }
   }
@@ -71,9 +80,13 @@ end OltpSimulationTest
 
 object OltpSimulationTest:
   /**
-    * Seeds that found bugs, kept in every run: 1 (a log node lost its unsynced first log folder)
-    * and 78 (overlapping archive segments). The truncate that mixed two epochs' logs has a unit
-    * test in `ReplicatedCommitLogTest`: its seed stopped reproducing it once the simulator's
-    * schedule changed.
+    * Seeds that found bugs, kept in every run: txns 1 (a log node lost its unsynced first log
+    * folder), records 78 and txns 1245 (overlapping archive segments). The truncate that mixed two
+    * epochs' logs has a unit test in `ReplicatedCommitLogTest`: its seed stopped reproducing it
+    * once the simulator's schedule changed.
     */
-  val regressions: Seq[Long] = Seq(1L, 78L)
+  val regressions: Seq[(SimWorkload, Long)] = Seq(
+    SimWorkload.Txns    -> 1L,
+    SimWorkload.Records -> 78L,
+    SimWorkload.Txns    -> 1245L
+  )

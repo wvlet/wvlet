@@ -45,8 +45,7 @@ Lane: Standard, pre-approved by the parent plan (M6) and the user's M1–M7 auth
 - **PR split.**
   - #3138: three log-tier bugs the first runs found (an unsynced first log folder, overlapping archive segments, a truncate that mixed two epochs' logs), with the file-system seam and `SimFileSystem`.
   - PR 2: the `EpochWriter` seam, the event loop, and the log tier (nodes, writers, failover) with Epoch-model agreement, no-lost-ack, determinism, and the bugs' seeds as regressions.
-  - PR 3: sequencer, resolvers, clients, appliers, and replicas with the serializability and index invariants.
-  - PR 4: the Sparks sweep script and the `design/` page updates.
+  - PR 3: sequencer, resolvers, clients, and replicas with the serializability and index invariants, the Sparks sweep script, and the `design/` page updates.
   - Bugs the simulator finds in merged code get their own fix PR with a regression seed.
 
 ## Alternatives and Why Not?

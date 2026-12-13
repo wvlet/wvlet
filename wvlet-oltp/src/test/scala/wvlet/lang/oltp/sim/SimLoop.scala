@@ -19,6 +19,14 @@ import scala.util.Random
 /** An invariant the simulation broke */
 class SimViolation(msg: String) extends RuntimeException(msg)
 
+/** The simulation's checks: a broken one ends the run with a [[SimViolation]] */
+object SimCheck:
+  def violation(msg: String): Nothing = throw SimViolation(msg)
+
+  def expect(cond: Boolean, msg: => String): Unit =
+    if !cond then
+      violation(msg)
+
 /**
   * The simulation's one thread: a queue of events ordered by simulated time (microseconds), then by
   * the order they were scheduled. Every random choice comes from [[rng]], so a seed replays the
