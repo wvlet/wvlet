@@ -14,6 +14,7 @@
 package wvlet.lang.engine.plan
 
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.*
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.expr.*
@@ -189,11 +190,44 @@ trait PlannerAggregations:
               boundItems +=
                 ((aggCtx.keyRef(i), Field(baseKeyExprs(i)._1, baseKeyExprs(i)._2.ptype)))
             )
+        case s: SingleColumn if sqlStarQualifier(s.expr).isDefined =>
+          // SQL's `select *` (or `t.*`) over a grouping: each column must be a group key
+          val qualifier = sqlStarQualifier(s.expr).get
+          val scope     = aggCtx.input
+          qualifier.foreach { q =>
+            if !scope.schema.fields.exists(_.qualifiers.exists(_.equalsIgnoreCase(q))) then
+              throw ColumnNotFound(s"Table not found: ${q}")
+          }
+          scope
+            .schema
+            .fields
+            .zipWithIndex
+            .foreach { (f, i) =>
+              if !isHidden(f) && qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q)))
+              then
+                val k = aggCtx
+                  .keys
+                  .indexWhere {
+                    case c: ColRef =>
+                      c.index == scope.offset + i
+                    case _ =>
+                      false
+                  }
+                if k < 0 then
+                  throw StatusCode
+                    .INVALID_ARGUMENT
+                    .newException(
+                      s"Column ${f
+                          .name} must appear in the GROUP BY clause or be used in an aggregate function"
+                    )
+                boundItems += ((aggCtx.keyRef(k), f))
+            }
         case attr =>
           val e = b.bind(attr)
           boundItems += ((e, Field(nameOf(attr), e.ptype)))
       }
       boundItems.toIndexedSeq
+    end bindSelectItems
     val hasWindow = selectItems.exists(a => Binder.containsWindow(a))
     val saved     = windowCollector
     // Window functions over aggregated rows: the first pass registers window calls (and the
@@ -884,5 +918,19 @@ trait PlannerAggregations:
       builder.project(agg, keyExprs ++ callExprs, out)
 
   end groupByVaryingKeys
+
+  /** The qualifier of SQL's `*` (None) or `t.*` (Some(t)) select item, if `e` is one */
+  private def sqlStarQualifier(e: Expression): Option[Option[String]] =
+    e match
+      case d: DotRef if d.name.isInstanceOf[Wildcard] =>
+        d.qualifier match
+          case i: Identifier =>
+            Some(Some(i.leafName))
+          case _ =>
+            None
+      case other if isStar(other) =>
+        Some(None)
+      case _ =>
+        None
 
 end PlannerAggregations
