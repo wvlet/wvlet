@@ -26,11 +26,6 @@ import wvlet.lang.engine.vector.VecBuilder
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 
-/**
-  * The key range a filter over a keyed table implies: equalities on the leading key columns, then a
-  * range on the next one. Only literals of the key column's own type narrow the range, so the rows
-  * read are always a superset of the filter's; the engine still applies the whole filter
-  */
 /** How a scan of a keyed table finds its rows: a key range, or an index lookup */
 enum KeyAccess:
   case Range(bounds: KeyBounds)
@@ -39,6 +34,11 @@ enum KeyAccess:
 object KeyAccess:
   val all: KeyAccess = Range(KeyBounds.all)
 
+/**
+  * The key range a filter over a keyed table implies: equalities on the leading key columns, then a
+  * range on the next one. Only literals of the key column's own type narrow the range, so the rows
+  * read are always a superset of the filter's; the engine still applies the whole filter
+  */
 object KeyFilters:
   /**
     * The access a filter implies: a key range when it fixes a leading key column, else an index
@@ -65,6 +65,10 @@ object KeyFilters:
         )
         .getOrElse(KeyAccess.all)
 
+  /**
+    * The key bounds of `cond`: equalities on the leading key columns, then a range on the next one
+    * unless it is text, whose key order (UTF-8 bytes) differs from the engine's string order
+    */
   def boundsOf(cond: Expression, table: KeyedTable): KeyBounds =
     val types = table.columns.map((n, t) => n.toLowerCase -> t).toMap
     // (column, comparison, value) of each conjunct comparing a column with a literal
@@ -82,10 +86,13 @@ object KeyFilters:
     if prefix.size == table.key.size then
       KeyBounds(prefix = prefix)
     else
-      val next  = table.key(prefix.size)
-      val lower = find(next, Set(">", ">=")).map((op, v) => KeyBound(v, op == ">="))
-      val upper = find(next, Set("<", "<=")).map((op, v) => KeyBound(v, op == "<="))
-      KeyBounds(prefix, lower, upper)
+      val next = table.key(prefix.size)
+      if types.get(next.toLowerCase).contains(DataType.StringType) then
+        KeyBounds(prefix)
+      else
+        val lower = find(next, Set(">", ">=")).map((op, v) => KeyBound(v, op == ">="))
+        val upper = find(next, Set("<", "<=")).map((op, v) => KeyBound(v, op == "<="))
+        KeyBounds(prefix, lower, upper)
 
   private def conjuncts(e: Expression): List[Expression] =
     e match
@@ -156,12 +163,14 @@ class SharedKeyedTransaction(store: KeyedTableStore):
 
   def acquire(): Unit = synchronized(users += 1)
 
-  def get: KeyedTransaction = synchronized {
-    txn.getOrElse {
+  /** Runs `f` on the transaction, one caller at a time, as engine scans may run in parallel */
+  def read[A](f: KeyedTransaction => A): A = synchronized {
+    val t = txn.getOrElse {
       val t = store.begin()
       txn = Some(t)
       t
     }
+    f(t)
   }
 
   def release(): Unit = synchronized {
@@ -208,9 +217,9 @@ class KeyedFragmentSource(
   private lazy val rows: IndexedSeq[Array[Any]] =
     access match
       case KeyAccess.Range(b) =>
-        txn.get.scan(table.name, b).toIndexedSeq
+        txn.read(_.scan(table.name, b).toIndexedSeq)
       case KeyAccess.Index(column, value) =>
-        txn.get.lookup(table.name, column, value).toIndexedSeq
+        txn.read(_.lookup(table.name, column, value).toIndexedSeq)
 
   override def estimatedRows: Option[Long] = None
 

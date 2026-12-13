@@ -159,10 +159,12 @@ class OltpSourceQueryTest extends UniTest:
         }
       b
     bounds("w_id = 1 and item = 'x'") shouldBe KeyBounds(Seq(1, "x"))
-    bounds("1 = w_id and item < 'x'") shouldBe
-      KeyBounds(Seq(1), None, Some(KeyBound("x", inclusive = false)))
-    bounds("w_id = 1 and item between 'a' and 'c'") shouldBe
-      KeyBounds(Seq(1), Some(KeyBound("a", true)), Some(KeyBound("c", true)))
+    // Text sorts as UTF-8 bytes in keys but as UTF-16 in the engine, so ranges on it don't narrow
+    bounds("1 = w_id and item < 'x'") shouldBe KeyBounds(Seq(1))
+    bounds("w_id between 1 and 3") shouldBe
+      KeyBounds(Nil, Some(KeyBound(1, true)), Some(KeyBound(3, true)))
+    bounds("w_id > 1 and w_id <= 3") shouldBe
+      KeyBounds(Nil, Some(KeyBound(1, false)), Some(KeyBound(3, true)))
     // A key column after a gap, or a literal of another type, doesn't narrow the scan
     bounds("item = 'x'") shouldBe KeyBounds.all
     bounds("w_id = 1.5") shouldBe KeyBounds.all
@@ -189,6 +191,13 @@ class OltpSourceQueryTest extends UniTest:
     access("name > 'carol'") shouldBe KeyAccess.all
   }
 
+  test("should read text keys outside the byte order of a range") {
+    val t = store.begin()
+    t.put("stock", Array(3, "\ud83d\ude00", 1))
+    t.commit()
+    rows("from app.stock where w_id = 3 and item < '\uff21' select qty") shouldBe Seq("1")
+  }
+
   test("should open a store folder in one process at a time") {
     val base = IOPath.of("target", "oltp-connector-test")
     FileSystem.createDirectoryIfNotExists(base)
@@ -199,7 +208,7 @@ class OltpSourceQueryTest extends UniTest:
     try
       p1.getConnector(config).keyedTables.isDefined shouldBe true
       intercept[WvletLangException](p2.getConnector(config)).getMessage shouldContain
-        "open in another process"
+        "already open in this process"
     finally
       p1.close()
       p2.close()

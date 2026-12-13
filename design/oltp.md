@@ -56,7 +56,7 @@ flowchart LR
 `OltpConnector` (`type: oltp`) opens a store in this process from `schema` (a file of `create table`/`create index` statements, as `PgServerMain` takes) or `ddl`, and `path` (the folder; in memory without it). The plan is [plans/2026-12-13-oltp-language-path.md](../plans/2026-12-13-oltp-language-path.md).
 
 - One process opens a folder: the connector holds `LOCK` in it and fails fast otherwise. `PgServerMain` doesn't take that lock yet, so don't run it on a folder a Wvlet process has open.
-- A query reads OLTP tables on the wvlet engine as staged source tables. All scans of one store in a statement share one transaction, so they read one version. A filter right above a scan of a table the statement reads once narrows it (`KeyFilters`): equalities on the leading key columns and a range on the next, or an equality on an indexed column. Only literals of the column's own type narrow it, and the engine still applies the whole filter, so the rows read are a superset of the answer; keep it that way.
+- A query reads OLTP tables on the wvlet engine as staged source tables. All scans of one store in a statement share one transaction, so they read one version. A filter right above a scan of a table the statement reads once narrows it (`KeyFilters`): equalities on the leading key columns and a range on the next unless it is text (keys sort text as UTF-8 bytes, the engine as UTF-16), or an equality on an indexed column. Scans share the transaction one at a time (`SharedKeyedTransaction.read`), since a `Transaction` isn't thread-safe and engine scans may run in parallel. Only literals of the column's own type narrow it, and the engine still applies the whole filter, so the rows read are a superset of the answer; keep it that way.
 
 ## Gates
 

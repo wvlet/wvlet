@@ -219,6 +219,10 @@ class OltpConnector(
 
     override def delete(table: String, key: Seq[Any]): Unit = OltpConnector.checked {
       val t = pgTable(table)
+      if key.size != t.keyTypes.size then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${table} has ${t.keyTypes.size} key columns, but the key has ${key.size}")
       t.table.delete(tx, t.encodeKey(t.keyTypes.zip(key).map((tpe, v) => tpe.coerce(v))))
     }
 
@@ -269,6 +273,8 @@ object OltpConnector:
     catch
       case e: PgError =>
         throw StatusCode.INVALID_ARGUMENT.newException(e.getMessage, e)
+      case e: IllegalArgumentException =>
+        throw StatusCode.INVALID_ARGUMENT.newException(e.getMessage, e)
 
   /**
     * Take the store folder's lock, so that one process at a time opens the store: a second one,
@@ -287,7 +293,15 @@ object OltpConnector:
         channel.tryLock()
       catch
         case e: java.nio.channels.OverlappingFileLockException =>
-          null
+          channel.close()
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"The OLTP store at ${path} is already open in this process")
+        case e: java.io.IOException =>
+          channel.close()
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"Can't lock the OLTP store at ${path}: ${e.getMessage}", e)
     if lock == null then
       channel.close()
       throw StatusCode
