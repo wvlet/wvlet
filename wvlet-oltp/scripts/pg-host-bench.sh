@@ -31,6 +31,8 @@ ISOS=${ISOS:-"si ssi"}
 SECONDS_PER_RUN=${SECONDS_PER_RUN:-30}
 WARMUP=${WARMUP:-5}
 JVM_OPTS=${JVM_OPTS:-"-Xmx24g -XX:+UseG1GC"}
+# Appended to every benchmark's options, e.g. "--records=10000 --scale=1" for a quick trial
+EXTRA_ARGS=${EXTRA_ARGS:-}
 # Postgres settings that differ from the defaults; synchronous_commit and fsync stay on
 PG_SETTINGS=(
   "shared_buffers=16GB"
@@ -41,9 +43,9 @@ PG_SETTINGS=(
   "checkpoint_timeout=30min"
   "synchronous_commit=on"
   "fsync=on"
-  "listen_addresses=127.0.0.1"
+  "listen_addresses='127.0.0.1'"
   "port=${PG_PORT}"
-  "unix_socket_directories=${work}"
+  "unix_socket_directories='${work}'"
 )
 PG_URL="jdbc:postgresql://127.0.0.1:${PG_PORT}/postgres"
 export OLTP_BENCH_PG_USER=postgres OLTP_BENCH_PG_PASSWORD=""
@@ -52,15 +54,20 @@ log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "${results}"; }
 
 build() {
   flock "${lock}" ./sbt "oltpJVM/Test/compile" "export oltpJVM/Test/fullClasspath" \
-    | sed "s/\x1b\[[0-9;]*m//g" | grep -v "^\[" | tail -1 > "${out}/classpath"
-  test -s "${out}/classpath"
+    | sed "s/\x1b\[[0-9;]*m//g" | grep -v "^\[" | tail -1 > "${out}/classpath.raw"
+  # sbt 2 exports virtual files: List(${OUT}/a.jar>sha256-..., ${CSR_CACHE}/b.jar, ...)
+  sed -e 's/^List(//' -e 's/)$//' "${out}/classpath.raw" | tr ',' '\n' \
+    | sed -e 's/^ *//' -e 's/>.*$//' -e "s#\${OUT}#${PWD}/target/out#" \
+      -e "s#\${CSR_CACHE}#${COURSIER_CACHE:-${HOME}/.cache/coursier/v1}#" \
+      -e "s#\${SBT_BOOT}#${HOME}/.sbt/boot#" | paste -sd: - > "${out}/classpath"
+  tr ':' '\n' < "${out}/classpath" | while read -r f; do test -e "${f}" || { echo "missing ${f}" >&2; exit 1; }; done
 }
 
 java_run() { "${JAVA}" ${JVM_OPTS} -cp "$(cat "${out}/classpath")" "$@"; }
 
 bench() { # main class and options; one locked JVM per run
   log "run $*"
-  flock "${lock}" "${JAVA}" ${JVM_OPTS} -cp "$(cat "${out}/classpath")" "$@" 2>&1 \
+  flock "${lock}" "${JAVA}" ${JVM_OPTS} -cp "$(cat "${out}/classpath")" "$@" ${EXTRA_ARGS} 2>&1 \
     | grep -v -E '^\[|^SLF4J|WARNING' | tee -a "${results}"
 }
 

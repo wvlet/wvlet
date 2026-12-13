@@ -50,10 +50,10 @@ import scala.collection.mutable.ArrayBuffer
   * Analytic queries over a mirrored table (O2 of the OLTP plan): loads `records` rows of
   * `usertable(k, g, v)` into an OLTP store, mirrors them into an L-Store database on local disk,
   * updates random rows with `clients` threads for `update-seconds` while cutting every
-  * `cut-millis`, then cuts once more at version V. Each query then runs `reps` times through
-  * [[WvletEngine]] two ways at the same version V: over the mirrored L-Store table, and over the
-  * OLTP snapshot at V (a scan of `beginAt(V)` into an in-memory table, timed as part of the query).
-  * It fails when the two disagree.
+  * `cut-millis`, then cuts once more at version V. Each query then runs `reps` times, after one
+  * untimed run, through [[WvletEngine]] two ways at the same version V: over the mirrored L-Store
+  * table, and over the OLTP snapshot at V (a scan of `beginAt(V)` into an in-memory table, timed as
+  * part of the query). It fails when the two disagree.
   *
   * `./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.mirror.bench.MirrorAnalyticsBench --records=1000000"`
   */
@@ -258,7 +258,8 @@ object MirrorAnalyticsBench extends LogSupport:
         val oltpTimes   = ArrayBuffer.empty[Double]
         val scanTimes   = ArrayBuffer.empty[Double]
         var rows        = 0
-        (0 until o.reps).foreach { _ =>
+        // The first run warms up the JIT and isn't timed
+        (0 to o.reps).foreach { rep =>
           val t0     = System.nanoTime()
           val fromLs = runQuery(lstore, query)
           lstoreTimes += millisSince(t0)
