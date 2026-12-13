@@ -16,8 +16,6 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.expr.Kernels
-import wvlet.lang.engine.plan.Optimization
-import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetDataset
 import wvlet.uni.cloud.parquet.ParquetFile
@@ -140,6 +138,10 @@ private[catalog] final class ParquetFolder(
   @volatile
   private[catalog] var sharedPlanning: Boolean = false
 
+  /** Whether statistics read the files' footers in parallel (`parallel_folder_footers`) */
+  @volatile
+  private[catalog] var parallelFooters: Boolean = false
+
   // f(0), ..., f(n - 1) over files: in parallel when the folder's planning is shared
   private def eachFile[A](n: Int)(f: Int => A): IndexedSeq[A] =
     if sharedPlanning then
@@ -149,7 +151,7 @@ private[catalog] final class ParquetFolder(
 
   // f(0), ..., f(n - 1) over files' footers: also in parallel with `parallel_folder_footers`
   private def eachFooter[A](n: Int)(f: Int => A): IndexedSeq[A] =
-    if sharedPlanning || ParquetFolder.parallelFooters then
+    if sharedPlanning || parallelFooters then
       TaskRunner.inParallel(TaskRunner.default, n)(f)
     else
       IndexedSeq.tabulate(n)(f)
@@ -538,15 +540,6 @@ private[catalog] object ParquetFolder:
   /** The most scans whose row-group selection a shared folder keeps */
   val MaxSelections: Int = 8
 
-  /**
-    * Whether a folder reads its files' footers in parallel when it opens and sums their row counts
-    * (`parallel_folder_footers`), read from the process's options: a source doesn't carry the
-    * query's
-    */
-  private[catalog] lazy val parallelFooters: Boolean = OptimizerOptions
-    .fromSystem()
-    .isEnabled(Optimization.ParallelFolderFooters)
-
   /** A file read by the parts of its row groups, open while some part hasn't finished */
   private[catalog] final class FileHolder(
       val source: ParquetSource,
@@ -632,7 +625,8 @@ private[catalog] object ParquetFolder:
     * The files of `listing` read as sources named `name`; None when there are none, or when a file
     * doesn't read as a single file with the folder's `columns` ([[ParquetSource.columnTypes]]:
     * names, and Parquet physical and logical types, which decide what a row filter can test). With
-    * `evolved`, a file may hold only some of the columns
+    * `evolved`, a file may hold only some of the columns. With `parallelFooters`
+    * (`parallel_folder_footers`), the files' footers are read in parallel
     */
   def open(
       name: String,
@@ -643,7 +637,8 @@ private[catalog] object ParquetFolder:
       columns: IndexedSeq[(String, Any)],
       evolved: Boolean = false,
       table: Boolean = false,
-      reuse: IndexedSeq[ParquetSource] = IndexedSeq.empty
+      reuse: IndexedSeq[ParquetSource] = IndexedSeq.empty,
+      parallelFooters: Boolean = false
   ): Option[ParquetFolder] =
     // The dataset's columns are the files' columns, then the partition keys
     val k           = listing.keys.size
@@ -669,28 +664,31 @@ private[catalog] object ParquetFolder:
             case _: Exception =>
               ()
         }
-      if files.forall(f => f.isSingleFile && f.columnTypes == fileColumns) then
-        Some(
-          ParquetFolder(files, listing, dataset, schema, files.map(_ => Set.empty), false, table)
-        )
-      else if evolved &&
-        files.forall(f => f.isSingleFile && f.columnTypes.forall(fileColumns.contains))
-      then
-        // Each file's columns are some of the folder's, with the same types, in any order
-        val names = fileColumns.map(_._1)
-        Some(
-          ParquetFolder(
-            files,
-            listing,
-            dataset,
-            schema,
-            files.map(f => names.toSet -- f.columnTypes.map(_._1)),
-            evolved = true,
-            table
+      val folder =
+        if files.forall(f => f.isSingleFile && f.columnTypes == fileColumns) then
+          Some(
+            ParquetFolder(files, listing, dataset, schema, files.map(_ => Set.empty), false, table)
           )
-        )
-      else
-        None
+        else if evolved &&
+          files.forall(f => f.isSingleFile && f.columnTypes.forall(fileColumns.contains))
+        then
+          // Each file's columns are some of the folder's, with the same types, in any order
+          val names = fileColumns.map(_._1)
+          Some(
+            ParquetFolder(
+              files,
+              listing,
+              dataset,
+              schema,
+              files.map(f => names.toSet -- f.columnTypes.map(_._1)),
+              evolved = true,
+              table
+            )
+          )
+        else
+          None
+      folder.foreach(_.parallelFooters = parallelFooters)
+      folder
     end if
 
   end open

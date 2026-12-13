@@ -32,8 +32,11 @@ class SharedScanSplitsTest extends UniTest:
   )
 
   // Each part's rows, and the rows the parts read
-  private def parts(shared: Boolean): (IndexedSeq[Long], Long) =
-    val source = SharedSources(sharedPlanning = shared).open("q1", folder)
+  private def parts(shared: Boolean, parallelFooters: Boolean = false): (IndexedSeq[Long], Long) =
+    val source = SharedSources(sharedPlanning = shared, parallelFooters = parallelFooters).open(
+      "q1",
+      folder
+    )
     val splits = source.scanSplits(ScanSpec()).get
     try (splits.rows, splits.parts.map(p => p().map(_.size.toLong).sum).sum)
     finally splits.close()
@@ -49,6 +52,14 @@ class SharedScanSplitsTest extends UniTest:
       SlicedSource(sources.open("q1", folder), i, 3, None).scanSplits(ScanSpec()).get.rows
     }
     all.flatten.sum shouldBe rows.sum[Long]
+  }
+
+  test("should read the same parts and row count with a folder's footers read in parallel") {
+    parts(shared = false, parallelFooters = true) shouldBe parts(shared = false)
+    def rows(parallelFooters: Boolean) =
+      SharedSources(parallelFooters = parallelFooters).open("q1", folder).estimatedRows
+    rows(parallelFooters = true) shouldBe rows(parallelFooters = false)
+    rows(parallelFooters = true).isDefined shouldBe true
   }
 
 end SharedScanSplitsTest

@@ -92,9 +92,8 @@ enum Optimization(val name: String):
     * A local Parquet folder read as its files parses their footers in parallel when it opens, and
     * reads their row counts and per-file statistics in parallel, instead of one file after another
     * on the planning thread while a distributed worker's other task threads wait (about 4–5 s for
-    * TPC-H SF1000's 500 lineitem files on a cold worker). Read from the process's
-    * `wvlet.engine.optimizer.disabled` system property (or environment variable), not a query's
-    * options, as a source doesn't carry them
+    * TPC-H SF1000's 500 lineitem files on a cold worker). Set by the engine's options for the
+    * sources it opens: a worker's shared task sources and the files a query names
     */
   case ParallelFolderFooters extends Optimization("parallel_folder_footers")
 

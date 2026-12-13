@@ -80,7 +80,9 @@ object SourceDescriptor:
       IOPath.currentDir.resolve(path).path
 
   /** A new source that reads the Parquet data `p` describes */
-  def openParquet(p: Parquet): TableSource = ParquetSource(
+  def openParquet(p: Parquet): TableSource = parquetSource(p, parallelFooters = false)
+
+  private def parquetSource(p: Parquet, parallelFooters: Boolean): TableSource = ParquetSource(
     p.name,
     p.path,
     p.footerCache,
@@ -89,17 +91,23 @@ object SourceDescriptor:
     p.datasetFiles,
     p.partitionRowFilters,
     p.icebergRowGroups,
-    files = p.files
+    files = p.files,
+    parallelFooters = parallelFooters
   )
 
   /**
     * A new source that reads the Parquet data `p` describes, with its folder listed (and its files
     * opened) before it is returned, so that the tasks sharing it don't each list it. With
     * `sharedPlanning`, a folder of plain files also selects each scan's row groups once for those
-    * tasks, reading footers in parallel ([[ParquetFolder.sharedPlanning]])
+    * tasks, reading footers in parallel ([[ParquetFolder.sharedPlanning]]). With `parallelFooters`
+    * (`parallel_folder_footers`), the folder reads its files' footers in parallel as it opens
     */
-  def openListed(p: Parquet, sharedPlanning: Boolean = false): TableSource =
-    val s = openParquet(p)
+  def openListed(
+      p: Parquet,
+      sharedPlanning: Boolean = false,
+      parallelFooters: Boolean = false
+  ): TableSource =
+    val s = parquetSource(p, parallelFooters)
     s match
       case ps: ParquetSource =>
         ps.folder match
