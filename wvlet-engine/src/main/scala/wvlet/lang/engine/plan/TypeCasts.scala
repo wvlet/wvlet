@@ -252,7 +252,6 @@ private[engine] object TypeCasts:
     "bignum",
     "varint",
     "enum",
-    "variant",
     "geometry"
   )
 

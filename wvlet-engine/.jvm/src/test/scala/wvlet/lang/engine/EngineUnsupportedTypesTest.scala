@@ -22,13 +22,11 @@ class EngineUnsupportedTypesTest extends UniTest:
   private val runner          = DifferentialRunner()
   override def afterAll: Unit = runner.close()
 
-  test("should fail casts to BIGNUM, BIT, VARIANT, GEOMETRY, and ENUM") {
+  test("should fail casts to BIGNUM, BIT, GEOMETRY, and ENUM") {
     Seq(
       "SELECT 12::BIGNUM"             -> "BIGNUM",
       "SELECT '101'::BIT"             -> "BIT",
       "SELECT BIT '101'"              -> "BIT",
-      "SELECT 1::VARIANT"             -> "VARIANT",
-      "SELECT [1]::VARIANT[]"         -> "VARIANT",
       "SELECT 'POINT(1 2)'::GEOMETRY" -> "GEOMETRY",
       "SELECT 'x'::ENUM('a', 'b')"    -> "ENUM",
       "SELECT NULL::ENUM(1, 2)"       -> "ENUM"
