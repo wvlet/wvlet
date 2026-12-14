@@ -14,7 +14,7 @@
 package wvlet.lang.engine
 
 import wvlet.lang.compiler.SourceIO
-import wvlet.lang.compiler.lsp.StdLibReference
+import wvlet.lang.compiler.lsp.{StdLibEntry, StdLibReference}
 import wvlet.uni.log.LogSupport
 
 /**
@@ -34,16 +34,20 @@ object StdLibDocGenerator extends LogSupport:
   /** Regeneration command shown in the page header and in freshness-check failures */
   val regenCommand = "./sbt \"engineJVM/Test/runMain wvlet.lang.engine.StdLibDocGenerator\""
 
-  // A table row is one line: fold the line breaks of multi-line values (e.g. JSON)
-  private def cell(s: String): String = s.replaceAll("\\s*\n\\s*", " ").replace("|", "\\|")
+  // A signature or an example is one line: fold the line breaks of multi-line values (e.g. JSON)
+  private def oneLine(s: String): String = s.replaceAll("\\s*\n\\s*", " ")
   // Outside code spans, MDX reads `<` as a JSX tag and `{` as an expression (e.g., `stop <= start`)
-  private def proseCell(s: String): String = cell(s).replace("<", "\\<").replace("{", "\\{")
+  private def prose(s: String): String = oneLine(s).replace("<", "\\<").replace("{", "\\{")
   // In a code span, a backtick would end the span early
-  private def codeCell(s: String): String =
+  private def code(s: String): String =
     if s.contains("`") then
-      s"`` ${cell(s)} ``"
+      s"`` ${oneLine(s)} ``"
     else
-      s"`${cell(s)}`"
+      s"`${oneLine(s)}`"
+
+  // A JSX string attribute, as a JS string literal
+  private def attr(s: String): String =
+    "{\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}"
 
   /**
     * The page text. Throws when an example fails to run, so the freshness test also checks that
@@ -64,6 +68,8 @@ object StdLibDocGenerator extends LogSupport:
          |sidebar_label: Stdlib Reference
          |---
          |
+         |import StdlibFn from '@site/src/components/StdlibFn';
+         |
          |# Standard Library Reference
          |
          |<!-- Generated from wvlet-stdlib/module/standard/*.wv. DO NOT EDIT.
@@ -75,7 +81,7 @@ object StdLibDocGenerator extends LogSupport:
          |`price.round(2)`). See [Standard Library Functions](stdlib.md) for a guided tour.
          |
          |A function defined on several types shows its receiver as `T` and lists the types
-         |(`T.abs: T` with T: int, long, ...). Example results are computed by running each example
+         |(`T.abs: T` for T in int, long, ...). Example results are computed by running each example
          |on the [Wvlet engine](../engines/wvlet-engine.md); try them in the
          |[Playground](https://wvlet.org/wvlet/playground/). A function marked with engines is
          |specialized for those engines only; the others have a single dialect-neutral definition
@@ -92,20 +98,38 @@ object StdLibDocGenerator extends LogSupport:
     sections.foreach { sec =>
       sb ++= s"\n## ${sec.category.title} {#${sec.category.id}}\n"
       sb ++= s"\n${sec.category.intro}\n"
-      sb ++= "\n| Function | Description | Example | Result |\n"
-      sb ++= "|----------|-------------|---------|--------|\n"
-      sec
-        .entries
-        .foreach { e =>
-          val fn   = codeCell(e.signature) + e.typeParam.map(t => s"<br/>T: ${t}").getOrElse("")
-          val desc = List(
-            proseCell(e.description),
-            Option.when(e.engines.nonEmpty)(s"Engines: ${proseCell(e.engines)}.").getOrElse("")
-          ).filter(_.nonEmpty).mkString(" ")
-          val ex  = e.examples.map(codeCell).mkString("<br/>")
-          val res = e.examples.map(x => codeCell(resultOf(x))).mkString("<br/>")
-          sb ++= s"| ${fn} | ${desc} | ${ex} | ${res} |\n"
-        }
+      // Overloads that share a description and engines read as one entry with several signatures
+      val groups =
+        sec
+          .entries
+          .foldLeft(List.empty[List[StdLibEntry]]) {
+            case ((prev :: rest), e)
+                if prev.head.name == e.name && prev.head.receivers == e.receivers &&
+                  prev.head.description == e.description && prev.head.engines == e.engines =>
+              (prev :+ e) :: rest
+            case (acc, e) =>
+              List(e) :: acc
+          }
+          .reverse
+      groups.foreach { group =>
+        val head  = group.head
+        val attrs =
+          List(
+            Option.when(head.engines.nonEmpty)(s"engines=${attr(head.engines)}"),
+            head.typeParam.map(t => s"types=${attr(t)}")
+          ).flatten
+        sb ++= s"\n<StdlibFn${attrs.map(" " + _).mkString}>\n\n"
+        sb ++= group.map(e => code(e.signature)).mkString("", "<br/>", "\n")
+        if head.description.nonEmpty then
+          sb ++= s"\n${prose(head.description)}\n"
+        val examples = group.flatMap(_.examples).distinct
+        if examples.nonEmpty then
+          sb ++= "\n"
+          examples.foreach { x =>
+            sb ++= s"- ${code(x)} → ${code(resultOf(x))}\n"
+          }
+        sb ++= "\n</StdlibFn>\n"
+      }
     }
 
     val failed = failures.result()
