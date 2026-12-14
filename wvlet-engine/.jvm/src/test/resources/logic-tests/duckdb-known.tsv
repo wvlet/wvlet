@@ -499,8 +499,6 @@ UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	362	the e
 UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	7	rows differ	c7109ef7455c	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
-UBIGINT is read as a signed number	types/unsigned/test_unsigned_arithmetic.test	62	the engine accepts what must fail	b24d07302daf	1
-UBIGINT is read as a signed number	types/unsigned/test_unsigned_arithmetic.test	67	the engine accepts what must fail	22b49a285922	1
 UUID is kept as text	cast/cast_error_logical_types.test	5	the engine accepts what must fail	53940f7b0bbe	1
 UUID is kept as text	function/generic/hash_func.test	19	rows differ	c1d5dcd637c0	1
 UUID is kept as text	json/test_json_cast.test	200	same values, other class	4bc600937d80	1
@@ -842,11 +840,6 @@ integer arithmetic does not overflow	overflow/test_overflow.test	92	the engine a
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	4f940f4a5e58	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	199	the engine accepts what must fail	5a04d318486f	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	20	the engine accepts what must fail	d4be2458ea25	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	35	the engine accepts what must fail	1a59479c829b	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	41	the engine accepts what must fail	59491482886c	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	56	the engine accepts what must fail	720cc4daad64	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_conversion.test	149	the engine accepts what must fail	d8fa1a13a972	1
 intervals: equal intervals compare by parts	optimizer/constant_function_zonemap_pruning.test	143	rows differ	0051ce9e516a	1
 intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	19	rows differ	723988da9ec1	1
 intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	28	rows differ	219eeb65a5b8	1
@@ -1084,8 +1077,8 @@ typeof prints other names	types/numeric/float_precision.test	16	rows differ	4728
 typeof prints other names	types/numeric/float_precision.test	21	rows differ	c773529fb342	1
 typeof prints other names	types/numeric/float_precision.test	26	rows differ	ee44b27de3e1	1
 typeof prints other names	types/numeric/float_precision.test	6	rows differ	fb786ce5ae0a	1
-typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	198b2e8f5fcf	1
-typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	c0ece6b82420	1
+typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	4cfb180410a2	1
+typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	b0cc04dddc10	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	6	rows differ	e210cc03868c	1
 typeof prints other names	types/struct/test_tuple.test	12	rows differ	97f0dc85f5bb	1
 typeof prints other names	types/struct/test_tuple.test	34	rows differ	307215a24fee	1
