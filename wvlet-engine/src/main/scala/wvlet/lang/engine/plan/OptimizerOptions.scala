@@ -939,6 +939,14 @@ enum Optimization(val name: String):
     */
   case SampleScanParts extends Optimization("sample_scan_parts")
 
+  /**
+    * Scans of keyed (OLTP) tables also get the filter directly over them, on their key columns
+    * ([[wvlet.lang.engine.catalog.TableSource.takesKeyRanges]]), and read only the key range or
+    * keys it implies, also when the filter reaches the scan only through the engine's pushdown (a
+    * filter above a join, a table scanned twice). Needs `push_scan_filters`
+    */
+  case KeyRangeScans extends Optimization("key_range_scans")
+
   // --- Physical: joins -------------------------------------------------------------------------
 
   /**

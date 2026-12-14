@@ -25,6 +25,7 @@ import wvlet.lang.engine.vector.Schema
 import wvlet.lang.engine.vector.VecBuilder
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
+import wvlet.uni.cloud.parquet.ParquetFilter
 
 /** How a scan of a keyed table finds its rows: a key range, point gets, or an index lookup */
 enum KeyAccess:
@@ -46,51 +47,61 @@ object KeyFilters:
   val maxPointKeys = 1000
 
   /**
+    * A conjunct of a filter that fixes one column: a comparison (`=`, `<`, `<=`, `>`, `>=`) with a
+    * value, or `in` a list of values, all of the column's own type
+    */
+  enum Term:
+    case Cmp(column: String, op: String, value: Any)
+    case In(column: String, values: Seq[Any])
+
+    def column: String
+
+  /**
     * The access a filter implies: point gets when it fixes every key column, some with `in`, else a
     * key range when it fixes a leading key column, else an index lookup when it fixes an indexed
     * column, else the whole table
     */
-  def accessOf(cond: Expression, table: KeyedTable): KeyAccess = keysOf(cond, table)
+  def accessOf(cond: Expression, table: KeyedTable): KeyAccess = accessOf(
+    termsOf(cond, table),
+    table
+  )
+
+  /** The access the engine's scan filter over the table's columns implies, as [[accessOf]] */
+  def accessOf(filter: ParquetFilter, table: KeyedTable): KeyAccess = accessOf(
+    termsOf(filter, table),
+    table
+  )
+
+  private def accessOf(terms: List[Term], table: KeyedTable): KeyAccess = keysOf(terms, table)
     .map(KeyAccess.Keys(_))
-    .getOrElse(rangeOrIndexOf(cond, table))
+    .getOrElse(rangeOrIndexOf(terms, table))
 
   /**
     * The whole keys a filter fixes when it has `in` on a key column and an equality or `in` on
     * every other one: the combinations of their values, at most [[maxPointKeys]]
     */
-  def keysOf(cond: Expression, table: KeyedTable): Option[Seq[Seq[Any]]] =
-    val types                         = table.columns.map((n, t) => n.toLowerCase -> t).toMap
-    val terms                         = conjuncts(cond)
-    def isKey(e: Expression): Boolean = columnOf(e).exists(c =>
-      table.key.exists(_.equalsIgnoreCase(c))
-    )
-    // The values a conjunct fixes `column` to, when every one is a literal of its type
-    def valuesOf(column: String): Option[Seq[Any]] =
-      val tpe = types.get(column.toLowerCase)
-      terms
-        .iterator
-        .flatMap {
-          case In(c, list, _) if columnOf(c).exists(_.equalsIgnoreCase(column)) =>
-            val values = list.flatMap(e => tpe.flatMap(literalOf(e, _)))
-            // -0.0 and 0.0 are one key to the engine
-            Option.when(values.size == list.size)(
-              values.distinctBy {
-                case d: Double =>
-                  d + 0.0
-                case v =>
-                  v
-              }
-            )
-          case other =>
-            term(other).collectFirst {
-              case (c, "=", e)
-                  if c.equalsIgnoreCase(column) && tpe.exists(literalOf(e, _).isDefined) =>
-                Seq(literalOf(e, tpe.get).get)
-            }
+  def keysOf(cond: Expression, table: KeyedTable): Option[Seq[Seq[Any]]] = keysOf(
+    termsOf(cond, table),
+    table
+  )
+
+  private def keysOf(terms: List[Term], table: KeyedTable): Option[Seq[Seq[Any]]] =
+    def isKey(column: String): Boolean = table.key.exists(_.equalsIgnoreCase(column))
+    // The values a conjunct fixes `column` to
+    def valuesOf(column: String): Option[Seq[Any]] = terms.collectFirst {
+      case Term.In(c, values) if c.equalsIgnoreCase(column) =>
+        // -0.0 and 0.0 are one key to the engine
+        values.distinctBy {
+          case d: Double =>
+            d + 0.0
+          case v =>
+            v
         }
-        .nextOption()
+      case Term.Cmp(c, "=", v) if c.equalsIgnoreCase(column) =>
+        Seq(v)
+    }
     if !terms.exists {
-        case In(c, _, _) =>
+        case Term.In(c, _) =>
           isKey(c)
         case _ =>
           false
@@ -114,23 +125,18 @@ object KeyFilters:
 
   end keysOf
 
-  private def rangeOrIndexOf(cond: Expression, table: KeyedTable): KeyAccess =
-    val bounds = boundsOf(cond, table)
+  private def rangeOrIndexOf(terms: List[Term], table: KeyedTable): KeyAccess =
+    val bounds = boundsOf(terms, table)
     if !bounds.isAll then
       KeyAccess.Range(bounds)
     else
-      val types = table.columns.map((n, t) => n.toLowerCase -> t).toMap
-      conjuncts(cond)
-        .flatMap(term)
+      terms
         .collectFirst(
-          Function.unlift { (c, op, e) =>
-            table
-              .indexes
-              .find(_.equalsIgnoreCase(c))
-              .filter(_ => op == "=")
-              .flatMap(ix =>
-                types.get(ix.toLowerCase).flatMap(literalOf(e, _)).map(KeyAccess.Index(ix, _))
-              )
+          Function.unlift {
+            case Term.Cmp(c, "=", v) =>
+              table.indexes.find(_.equalsIgnoreCase(c)).map(KeyAccess.Index(_, v))
+            case _ =>
+              None
           }
         )
         .getOrElse(KeyAccess.all)
@@ -139,17 +145,15 @@ object KeyFilters:
     * The key bounds of `cond`: equalities on the leading key columns, then a range on the next one
     * unless it is text, whose key order (UTF-8 bytes) differs from the engine's string order
     */
-  def boundsOf(cond: Expression, table: KeyedTable): KeyBounds =
-    val types = table.columns.map((n, t) => n.toLowerCase -> t).toMap
-    // (column, comparison, value) of each conjunct comparing a column with a literal
-    val terms                                               = conjuncts(cond).flatMap(term)
-    def valueOf(column: String, e: Expression): Option[Any] = types
-      .get(column.toLowerCase)
-      .flatMap(literalOf(e, _))
+  def boundsOf(cond: Expression, table: KeyedTable): KeyBounds = boundsOf(
+    termsOf(cond, table),
+    table
+  )
+
+  private def boundsOf(terms: List[Term], table: KeyedTable): KeyBounds =
     def find(column: String, ops: Set[String]): Option[(String, Any)] = terms.collectFirst {
-      case (c, op, e)
-          if c.equalsIgnoreCase(column) && ops.contains(op) && valueOf(c, e).isDefined =>
-        op -> valueOf(c, e).get
+      case Term.Cmp(c, op, v) if c.equalsIgnoreCase(column) && ops.contains(op) =>
+        op -> v
     }
     val prefix =
       table.key.iterator.map(k => find(k, Set("=")).map(_._2)).takeWhile(_.isDefined).flatten.toSeq
@@ -157,12 +161,99 @@ object KeyFilters:
       KeyBounds(prefix = prefix)
     else
       val next = table.key(prefix.size)
-      if types.get(next.toLowerCase).contains(DataType.StringType) then
+      if typeOf(table, next).contains(DataType.StringType) then
         KeyBounds(prefix)
       else
         val lower = find(next, Set(">", ">=")).map((op, v) => KeyBound(v, op == ">="))
         val upper = find(next, Set("<", "<=")).map((op, v) => KeyBound(v, op == "<="))
         KeyBounds(prefix, lower, upper)
+
+  private def typeOf(table: KeyedTable, column: String): Option[DataType] = table
+    .columns
+    .collectFirst {
+      case (n, t) if n.equalsIgnoreCase(column) =>
+        t
+    }
+
+  /** The terms of the conjuncts of `cond` comparing a column with literals of its type */
+  private def termsOf(cond: Expression, table: KeyedTable): List[Term] =
+    def valueOf(column: String, e: Expression): Option[Any] = typeOf(table, column).flatMap(
+      literalOf(e, _)
+    )
+    conjuncts(cond).flatMap {
+      case In(c, list, _) =>
+        columnOf(c)
+          .flatMap { column =>
+            val values = list.flatMap(valueOf(column, _))
+            Option.when(values.size == list.size)(Term.In(column, values))
+          }
+          .toList
+      case other =>
+        term(other).flatMap((c, op, e) => valueOf(c, e).map(Term.Cmp(c, op, _)))
+    }
+
+  /**
+    * The terms of the conjuncts of the engine's scan filter over columns of the table, with values
+    * of the column's type; `or` of equalities on one column is `in`. Text compares only by
+    * equality, and doubles not at all: their scan filter bounds are only implied
+    */
+  private def termsOf(filter: ParquetFilter, table: KeyedTable): List[Term] =
+    def valueOf(column: String, v: Any): Option[Any] =
+      (typeOf(table, column), v) match
+        case (Some(DataType.LongType), l: Long) =>
+          Some(l)
+        case (Some(DataType.IntType), l: Long) if l.isValidInt =>
+          Some(l.toInt)
+        case (Some(DataType.StringType), s: String) =>
+          Some(s)
+        case (Some(DataType.BooleanType), b: Boolean) =>
+          Some(b)
+        case _ =>
+          None
+    def opOf(op: ParquetFilter.Op): String =
+      op match
+        case ParquetFilter.Op.Eq =>
+          "="
+        case ParquetFilter.Op.Lt =>
+          "<"
+        case ParquetFilter.Op.LtEq =>
+          "<="
+        case ParquetFilter.Op.Gt =>
+          ">"
+        case ParquetFilter.Op.GtEq =>
+          ">="
+    def cmp(f: ParquetFilter): Option[Term.Cmp] =
+      f match
+        case ParquetFilter.Compare(c, op, v) =>
+          val o = opOf(op)
+          for
+            value <- valueOf(c, v)
+            if o == "=" || !typeOf(table, c).contains(DataType.StringType)
+          yield Term.Cmp(c, o, value)
+        case _ =>
+          None
+    // The equalities of an `or` of equalities on one column
+    def equalities(f: ParquetFilter): Option[List[Term.Cmp]] =
+      f match
+        case ParquetFilter.Or(a, b) =>
+          for
+            x <- equalities(a)
+            y <- equalities(b)
+          yield x ++ y
+        case other =>
+          cmp(other).filter(_.op == "=").map(List(_))
+    filter match
+      case ParquetFilter.And(a, b) =>
+        termsOf(a, table) ++ termsOf(b, table)
+      case or: ParquetFilter.Or =>
+        equalities(or)
+          .filter(eqs => eqs.map(_.column.toLowerCase).distinct.size == 1)
+          .map(eqs => Term.In(eqs.head.column, eqs.map(_.value)))
+          .toList
+      case other =>
+        cmp(other).toList
+
+  end termsOf
 
   private def conjuncts(e: Expression): List[Expression] =
     e match
@@ -295,13 +386,28 @@ class KeyedFragmentSource(
 
   override def uniqueKeys: Seq[Seq[String]] = Seq(table.key)
 
-  private lazy val rows: IndexedSeq[Array[Any]] = txn.rows(table, access)
+  override def takesKeyRanges: Boolean = true
+
+  override def canFilterOn(column: String): Boolean = table.key.exists(_.equalsIgnoreCase(column))
+
+  // The rows of each access read so far: scans of a table read twice may read different ranges
+  private val rowsOf = scala.collection.mutable.Map.empty[KeyAccess, IndexedSeq[Array[Any]]]
+
+  /** The access of a scan: the one staging chose, else the one its filter implies */
+  private def accessOf(spec: ScanSpec): KeyAccess =
+    access match
+      case KeyAccess.Range(b) if b.isAll =>
+        spec.filter.map(KeyFilters.accessOf(_, table)).getOrElse(access)
+      case other =>
+        other
 
   override def estimatedRows: Option[Long] = None
 
   override def scan(spec: ScanSpec): Iterator[Batch] = Iterator
     .single(())
     .flatMap { _ =>
+      val a     = accessOf(spec)
+      val rows  = synchronized(rowsOf.getOrElseUpdate(a, txn.rows(table, a)))
       val names = schema.names
       val cols  = spec.columns.getOrElse(names)
       val idx   = cols.map(c => table.columns.indexWhere(_._1.equalsIgnoreCase(c))).toIndexedSeq

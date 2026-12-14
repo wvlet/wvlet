@@ -632,6 +632,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",
+    // EnginePushScanFiltersTest checks the keyed scan's filter, and OltpSourceQueryTest (runner)
+    // the rows read with and without it
+    Optimization.KeyRangeScans -> "No TPC-H or TPC-DS table is a keyed (OLTP) table",
     // RemoteKeyFilterTest (runner) checks the rows read with and without it
     Optimization.RemoteKeyFilters ->
       "Only remote parts of federated statements take build keys; no golden plan has one",
