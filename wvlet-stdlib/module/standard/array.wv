@@ -40,10 +40,12 @@ trait array[A] = {
 
   -- @example from [[7], [7]] as t(x) agg x.arbitrary
   def arbitrary: A = sql"arbitrary(${this})"
+  def arbitrary in duckdb: A = sql"any_value(${this})"
   def arbitrary in snowflake: A = sql"any_value(${this})"
   def arbitrary in bigquery: A = sql"any_value(${this})"
   -- @example from [[7], [7]] as t(x) agg x.any
   def any: A = sql"arbitrary(${this})"
+  def any in duckdb: A = sql"any_value(${this})"
   def any in snowflake: A = sql"any_value(${this})"
   def any in bigquery: A = sql"any_value(${this})"
 

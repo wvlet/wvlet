@@ -216,7 +216,7 @@ aggregation functions apply (see also [Aggregation](aggregation.md)):
 | `c.count_approx_distinct` | Fast approximate distinct count |
 | `c.min` / `c.max` / `c.sum` / `c.avg` | Basic aggregates |
 | `c.min_by(expr)` / `c.max_by(expr)` | Value at the row minimizing/maximizing `expr` |
-| `c.arbitrary` | Any value of the group |
+| `c.arbitrary` | Any non-NULL value of the group, or NULL when all are NULL |
 | `c.to_array` | Collect values into an array |
 | `c.to_array(key)` | Collect values in ascending order of `key` (not on Hive) |
 | `key.map_agg(value)` | Map each key to its row's value; NULL keys are skipped, keys must be unique (DuckDB, Trino) |

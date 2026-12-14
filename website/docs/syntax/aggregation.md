@@ -68,7 +68,7 @@ limit 3
 
 ### group by without agg
 
-`group by` alone returns one row per key. In SQL, `GROUP BY` needs aggregation functions such as `count`, `sum`, and `avg` in `SELECT` to produce output. In Wvlet, every column that is not a key gets the default aggregation `arbitrary` (`any`), which returns an arbitrary value from each group:
+`group by` alone returns one row per key. In SQL, `GROUP BY` needs aggregation functions such as `count`, `sum`, and `avg` in `SELECT` to produce output. In Wvlet, every column that is not a key gets the default aggregation `arbitrary` (`any`), which returns any non-NULL value of each group (NULL only when all are NULL):
 
 ```wvlet
 val data(id, category, value) = [
