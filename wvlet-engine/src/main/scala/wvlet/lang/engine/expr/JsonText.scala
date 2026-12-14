@@ -35,6 +35,9 @@ object JsonText:
         sb.append(ValueOps.toStr(v, ptype))
       case (d: Double, PType.Float64) =>
         appendDouble(sb, d)
+      // DuckDB writes a DECIMAL of up to 15 digits as a DOUBLE, and a wider one with its scale
+      case (b: java.math.BigDecimal, PType.Decimal(p, _)) if p <= 15 =>
+        appendDouble(sb, b.doubleValue)
       case (s: Seq[?], PType.ListT(e)) =>
         sb.append('[')
         s.zipWithIndex

@@ -53,4 +53,16 @@ class EngineJsonCastTest extends UniTest:
     )
   }
 
+  test("should write a DECIMAL of up to 15 digits as a DOUBLE, as DuckDB does") {
+    check(
+      "select to_json('0.5'::DECIMAL(19,18)) as a, to_json('12.5'::DECIMAL(18,2)) as b, to_json('0.5'::DECIMAL(3,3)) as c",
+      "select to_json('0.5'::DECIMAL(15,3)) as a, to_json('0.5'::DECIMAL(16,3)) as b",
+      "select to_json(0::DECIMAL(5,2)) as a, to_json(-0.5::DECIMAL(5,2)) as b, to_json(0.0000001::DECIMAL(15,10)) as c",
+      "select to_json(123456789012345::DECIMAL(15,0)) as a, to_json(1234567890123.45::DECIMAL(15,2)) as b",
+      "select '0.5'::DECIMAL(3,3)::json as a, '0.5'::DECIMAL(18,3)::json as b",
+      "select to_json([0.5::DECIMAL(3,3)]) as a, to_json(map(['a'], [0.5::DECIMAL(3,3)])) as b",
+      "select to_json(NULL::DECIMAL(18,18)) as a"
+    )
+  }
+
 end EngineJsonCastTest
