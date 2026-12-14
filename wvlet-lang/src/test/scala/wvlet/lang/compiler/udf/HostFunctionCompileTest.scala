@@ -135,6 +135,13 @@ class HostFunctionCompileTest extends UniTest:
       t.getMessage shouldContain "runs only on the Wvlet engine"
   }
 
+  test("should reject DISTINCT in a host function call instead of dropping it") {
+    val e = intercept[WvletLangException] {
+      compile("from [['a']] as t(text) select score(distinct text) as s", DBType.Wvlet)
+    }
+    e.getMessage shouldContain "DISTINCT is not supported in the function score"
+  }
+
   test("should apply only host table functions") {
     // A bare `= native` def stays a compiler or target-database function
     val e = intercept[WvletLangException] {

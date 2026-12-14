@@ -313,6 +313,19 @@ class EngineFunctionArgumentsTest extends UniTest:
       rejected(s"select ${call} over (order by o_orderkey) as r from orders", message)
     }
 
+  for (call, message) <- Seq(
+      "ntile(2 order by o_custkey)" -> "ORDER BY",
+      "ntile(distinct 2)"           -> "DISTINCT"
+    )
+  do
+    test(s"reject ${call} instead of dropping its modifier") {
+      intercept[Exception] {
+        sql(s"select ${call} over (order by o_orderkey) as r from orders") { rel =>
+          conformance.engine.execute(rel)
+        }
+      }.getMessage shouldContain message
+    }
+
   test("fail for an argument of ntile only over rows") {
     check("select ntile(0) over (order by o_orderkey) as r from orders where o_orderkey < 0")
   }
