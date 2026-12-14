@@ -1682,7 +1682,10 @@ object ScalarFunctions:
     }
 
     // ---- lists ----
-    reg("list_value", "array_value", "list_pack")(atLeast(0)) { args =>
+    reg("list_value", "list_pack")(atLeast(0)) { args =>
+      typedList("list_value", args)
+    }
+    reg("array_value")(atLeast(1)) { args =>
       typedList("list_value", args)
     }
     def length(args: Seq[VExpr]): VExpr =
@@ -1697,10 +1700,18 @@ object ScalarFunctions:
           case other =>
             throw StatusCode.INVALID_ARGUMENT.newException(s"Not a list: ${other}")
       }
-    reg("len", "list_length", "cardinality")(exactly(1))(length)
+    // As in DuckDB, len counts the characters of a string, but cardinality and array_length don't
+    def listLength(name: String)(args: Seq[VExpr]): VExpr =
+      if args.head.ptype == PType.Str then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${name} takes a list or a map, not a string")
+      length(args)
+    reg("len", "list_length")(exactly(1))(length)
+    reg("cardinality")(exactly(1))(listLength("cardinality"))
     reg("array_length")(exactly(1, 2)) { args =>
       if args.size == 1 then
-        length(args)
+        listLength("array_length")(args)
       else
         OptionalArguments.arrayLength(args(0), args(1))
     }
@@ -1740,12 +1751,16 @@ object ScalarFunctions:
       }
     }
     reg("array_to_string", "list_aggr_string", "array_join")(exactly(2)) { args =>
-      fn("array_to_string", Seq(args(0), str(args(1))), PType.Str)(a =>
-        CollectionArguments
-          .list("array_to_string", args.head, a(0))
-          .filter(_ != null)
-          .map(ValueOps.toStr)
-          .mkString(a(1).asInstanceOf[String])
+      // A NULL separator joins with ',', as DuckDB's string_agg does
+      nullSafeFn("array_to_string", Seq(args(0), str(args(1))), PType.Str)(a =>
+        if a(0) == null then
+          null
+        else
+          CollectionArguments
+            .list("array_to_string", args.head, a(0))
+            .filter(_ != null)
+            .map(ValueOps.toStr)
+            .mkString(Option(a(1)).fold(",")(_.asInstanceOf[String]))
       )
     }
 
@@ -1782,14 +1797,17 @@ object ScalarFunctions:
     listFn("list_reverse", "array_reverse")((s, _) => s.reverse)
     listFn("list_distinct", "array_distinct")((s, _) => s.filter(_ != null).distinct)
     reg("list_concat", "array_concat", "array_cat", "list_cat")(atLeast(0)) { args =>
-      // NULL lists are skipped
-      nullSafeFn("list_concat", args, PType.AnyT)(a =>
-        a.indices
-          .iterator
-          .filter(a(_) != null)
-          .flatMap(i => CollectionArguments.list("list_concat", args(i), a(i)))
-          .toList
-      )
+      // NULL lists are skipped; as in DuckDB, only untyped NULLs alone give NULL
+      if args.nonEmpty && args.forall(_.ptype == PType.Null) then
+        Const(null, PType.AnyT)
+      else
+        nullSafeFn("list_concat", args, PType.AnyT)(a =>
+          a.indices
+            .iterator
+            .filter(a(_) != null)
+            .flatMap(i => CollectionArguments.list("list_concat", args(i), a(i)))
+            .toList
+        )
     }
     reg("list_slice", "array_slice")(exactly(3, 4))(OptionalArguments.listSlice)
     def rangeFn(name: String, inclusive: Boolean): Unit =
