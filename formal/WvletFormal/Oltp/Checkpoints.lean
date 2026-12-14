@@ -8,8 +8,8 @@ The store publishes checkpoints to object storage, each naming the runs it reads
 old ones. A client replica reads the runs of the checkpoints it attached to: the current one, and an
 older one while a read that started before a switch still runs (`release` ends it). Before it reads
 a checkpoint it holds a lease at or below that checkpoint's version (`attach`), and while it reads
-any its lease stays at or below it (`lease`). Collection keeps every checkpoint at or above the oldest lease and every run a
-kept checkpoint names.
+any its lease stays at or below it (`lease`). Collection keeps every checkpoint at or above the
+oldest lease and every run a kept checkpoint names.
 
 - `collect_keeps`: collection keeps every checkpoint at or above its floor and every run they name.
 - `gstep_inv`, `grun_inv`: publishing, leasing, attaching, expiring, and collecting keep the
@@ -39,8 +39,9 @@ structure GState where
 
 /--
 A step: publish a checkpoint with its runs, renew replica r's lease at version v, let replica r
-read the checkpoint at v, end replica r's reads of v, expire replica r's lease, or collect keeping the newest `keep`
-checkpoints and every one at or above `bound` (those superseded within the grace period).
+read the checkpoint at v, end replica r's reads of v, expire replica r's lease, or collect keeping
+the newest `keep` checkpoints and every one at or above `bound` (those superseded within the grace
+period).
 -/
 inductive GStep where
   | publish (v : Nat) (rs : List Nat)
@@ -65,7 +66,7 @@ def collect (s : GState) (keep bound : Nat) : GState :=
   { s with ckpts := kept, runs := s.runs.filter fun x => kept.any fun c => decide (x ∈ c.runs) }
 
 /--
-Publishing needs a version newer than every checkpoint. A lease must not pass the checkpoint the
+Publishing needs a version newer than every checkpoint. A lease must not pass any checkpoint the
 replica reads. A replica reads only a published checkpoint at or above its lease, and keeps reading
 the checkpoints it attached to before until it releases them.
 -/

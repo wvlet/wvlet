@@ -94,8 +94,13 @@ class ReplicaClient(
   private def follow(): Unit =
     while running do
       try
-        val c     = replica.leasedCheckpoint
-        val runs  = replica.checkpointRuns
+        val c = replica.leasedCheckpoint
+        // A pinned checkpoint below the current one always has runs
+        val runs =
+          if c < replica.checkpointVersion then
+            1
+          else
+            replica.checkpointRuns
         val sent  = System.nanoTime()
         val batch = store.tail(replica.appliedVersion + 1, batchRecords, waitMillis, Some(id -> c))
         // Unexpired once the answer is back, the store got the request while the lease was live.
