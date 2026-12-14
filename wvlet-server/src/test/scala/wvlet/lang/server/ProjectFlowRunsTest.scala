@@ -8,6 +8,8 @@ import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.server.auth.Authenticator
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.test.UniTest
@@ -17,6 +19,8 @@ import scala.collection.mutable
 
 /** Runs and schedules of deployed projects' flows, from the revisions they compile */
 class ProjectFlowRunsTest extends UniTest:
+
+  private val admin = RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
 
   private val orders = "val orders(id, amount) = [[1, 10], [2, 20]]\n"
 
@@ -67,12 +71,19 @@ class ProjectFlowRunsTest extends UniTest:
     val threads = ThreadManager()
     val queue   = TaskQueue(InMemoryItemStore())
     val runs    = ProjectFlowRuns(projects, authorizer, workEnv, profile, threads, queue, access)
-    val env = Env(projects, runs, FlowApiImpl(workEnv, profile, threads, queue, runs), authorizer)
+    val env     = Env(
+      projects,
+      runs,
+      FlowApiImpl(workEnv, profile, threads, queue, runs, access),
+      authorizer
+    )
     try
       body(env)
     finally
       env.close()
       threads.close()
+
+  end withPolicyEnv
 
   private def deploy(
       env: Env,
@@ -89,7 +100,7 @@ class ProjectFlowRunsTest extends UniTest:
     do
       detail =
         try
-          Some(env.api.getRun(FlowRunRequest(runId)))
+          Some(env.api.getRun(FlowRunRequest(runId), admin))
         catch
           case _: ServiceException =>
             None
@@ -106,14 +117,14 @@ class ProjectFlowRunsTest extends UniTest:
     withEnv { env =>
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))))
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily") + flowFile("weekly"))))
-      val started = env.api.startRun(FlowStartRequest("daily", Some("sales")))
+      val started = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
       started.accepted shouldBe true
       started.message shouldContain "sales revision 2"
       val detail = awaitTerminal(env, started.runId)
       detail.run.state shouldBe FlowRunRecord.STATE_SUCCESS
       detail.run.project shouldBe Some("sales")
       detail.run.revision shouldBe Some(2)
-      env.api.listRuns(FlowRunListRequest(project = Some("sales"))).map(_.runId) shouldBe
+      env.api.listRuns(FlowRunListRequest(project = Some("sales")), admin).map(_.runId) shouldBe
         List(started.runId)
       env.authorizer.asked.map(_.action) shouldContain ProjectAction.Trigger
     }
@@ -123,18 +134,18 @@ class ProjectFlowRunsTest extends UniTest:
     withEnv { env =>
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))))
       def statusOf(body: => Any): ServiceStatus = intercept[ServiceException](body).status
-      statusOf(env.api.startRun(FlowStartRequest("nightly", Some("sales")))) shouldBe
+      statusOf(env.api.startRun(FlowStartRequest("nightly", Some("sales")), admin)) shouldBe
         ServiceStatus.INVALID_REQUEST_U1
-      statusOf(env.api.startRun(FlowStartRequest("daily", Some("missing")))) shouldBe
+      statusOf(env.api.startRun(FlowStartRequest("daily", Some("missing")), admin)) shouldBe
         ServiceStatus.NOT_FOUND_U5
-      statusOf(env.api.startRun(FlowStartRequest("daily", Some("../x")))) shouldBe
+      statusOf(env.api.startRun(FlowStartRequest("daily", Some("../x")), admin)) shouldBe
         ServiceStatus.INVALID_REQUEST_U1
     }
   }
 
   test("start a flow of the server's work folder without a project") {
     withEnv { env =>
-      val started = env.api.startRun(FlowStartRequest("local_flow"))
+      val started = env.api.startRun(FlowStartRequest("local_flow"), admin)
       val detail  = awaitTerminal(env, started.runId)
       detail.run.state shouldBe FlowRunRecord.STATE_SUCCESS
       detail.run.project shouldBe None
@@ -160,7 +171,7 @@ class ProjectFlowRunsTest extends UniTest:
             revision = Some(1)
           )
         )
-      val resumed = env.api.resumeRun(FlowRunRequest("01failedrun"))
+      val resumed = env.api.resumeRun(FlowRunRequest("01failedrun"), admin)
       resumed.accepted shouldBe true
       resumed.message shouldContain "sales revision 1"
       awaitCondition(
@@ -173,13 +184,13 @@ class ProjectFlowRunsTest extends UniTest:
   test("show the flow graph of a project's active revision") {
     withEnv { env =>
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily", Some("0 2 * * *")))))
-      val graph = env.api.getFlowGraph(FlowGraphRequest(Some("sales")))
+      val graph = env.api.getFlowGraph(FlowGraphRequest(Some("sales")), admin)
       graph.errors shouldBe Nil
       graph.project shouldBe Some("sales")
       graph.revision shouldBe Some(1)
       graph.flows.map(_.name) shouldBe List("daily")
       graph.flows.head.config.get("schedule") shouldBe Some("0 2 * * *")
-      env.api.getFlowGraph(FlowGraphRequest()).flows.map(_.name) shouldBe List("local_flow")
+      env.api.getFlowGraph(FlowGraphRequest(), admin).flows.map(_.name) shouldBe List("local_flow")
     }
   }
 
@@ -239,11 +250,11 @@ class ProjectFlowRunsTest extends UniTest:
     withPolicyEnv(access) { env =>
       deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))), principal = carol)
       env.runs.runAsOf("sales", 1) shouldBe carol
-      val first = env.api.startRun(FlowStartRequest("daily", Some("sales")))
+      val first = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
       awaitTerminal(env, first.runId).run.state shouldBe FlowRunRecord.STATE_SUCCESS
 
       access.revoke(Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")))
-      val second = env.api.startRun(FlowStartRequest("daily", Some("sales")))
+      val second = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
       val denied = awaitTerminal(env, second.runId)
       denied.run.state shouldBe FlowRunRecord.STATE_FAILED
       stageErrors(denied) shouldContain "user carol may not start jobs"
@@ -269,7 +280,7 @@ class ProjectFlowRunsTest extends UniTest:
       env.runs.runAsOf("sales", 1) shouldBe Principal("bob", org = Some("acme"))
       val denied = awaitTerminal(
         env,
-        env.api.startRun(FlowStartRequest("export", Some("sales"))).runId
+        env.api.startRun(FlowStartRequest("export", Some("sales")), admin).runId
       )
       denied.run.state shouldBe FlowRunRecord.STATE_FAILED
       stageErrors(denied) shouldContain "user bob"
@@ -282,7 +293,7 @@ class ProjectFlowRunsTest extends UniTest:
       )
       val saved = awaitTerminal(
         env,
-        env.api.startRun(FlowStartRequest("export", Some("sales"))).runId
+        env.api.startRun(FlowStartRequest("export", Some("sales")), admin).runId
       )
       stageErrors(saved) shouldBe ""
       saved.run.state shouldBe FlowRunRecord.STATE_SUCCESS
@@ -302,7 +313,7 @@ class ProjectFlowRunsTest extends UniTest:
       deploy(env, Map("orders.wv" -> (orders + flow)), principal = carol)
       val denied = awaitTerminal(
         env,
-        env.api.startRun(FlowStartRequest("export", Some("sales"))).runId
+        env.api.startRun(FlowStartRequest("export", Some("sales")), admin).runId
       )
       denied.run.state shouldBe FlowRunRecord.STATE_FAILED
       stageErrors(denied) shouldContain s"user carol may not write ${out}"

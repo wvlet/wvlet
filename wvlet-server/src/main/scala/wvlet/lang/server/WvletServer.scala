@@ -627,16 +627,15 @@ object WvletServer extends LogSupport:
         val projectApi  = session.build[ProjectApi]
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
-        // Server files, flows, and the worker protocol have no grants yet. Projects check their
-        // grants per call (ProjectAuthorizer)
-        val adminOnly = Seq(
-          RPCRouter.of[FileApi](fileApi),
-          RPCRouter.of[FlowApi](flowApi),
-          RPCRouter.of[TaskApi](taskApi)
-        )
-        val rpc = MultiRpcHandler(
-          Seq(RPCRouter.of[FrontendApi](frontendApi), RPCRouter.of[ProjectApi](projectApi)) ++
-            adminOnly,
+        // Server files and the worker protocol have no grants yet. Projects and their flow runs
+        // check grants per call (ProjectAuthorizer, ProjectFlowRuns.canSee)
+        val adminOnly = Seq(RPCRouter.of[FileApi](fileApi), RPCRouter.of[TaskApi](taskApi))
+        val rpc       = MultiRpcHandler(
+          Seq(
+            RPCRouter.of[FrontendApi](frontendApi),
+            RPCRouter.of[ProjectApi](projectApi),
+            RPCRouter.of[FlowApi](flowApi)
+          ) ++ adminOnly,
           adminOnly,
           access.isAdmin
         )

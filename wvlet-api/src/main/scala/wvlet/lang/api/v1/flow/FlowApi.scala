@@ -13,29 +13,41 @@
  */
 package wvlet.lang.api.v1.flow
 
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.router.RxRouter
 import wvlet.uni.http.router.RxRouterProvider
 
 /**
   * Inspection and control of recorded flow runs for the web UI: read endpoints for the runs view,
   * plus cancel/resume mutations delegating to the same run-store and launcher paths as the `wvlet
-  * flow session` CLI
+  * flow session` CLI. On a server, each call runs as the request's principal: it sees and controls
+  * the runs of projects it holds `trigger`, `deploy`, or `ownership` on (or administers the org
+  * of), and only a server admin sees the runs and flows of the server's work folder
   */
 trait FlowApi:
   import FlowApi.*
 
   /** List recorded flow runs, most recent first, optionally filtered by flow name */
-  def listRuns(request: FlowRunListRequest): List[FlowRunSummary]
+  def listRuns(
+      request: FlowRunListRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): List[FlowRunSummary]
 
   /** The per-stage details of a recorded run */
-  def getRun(request: FlowRunRequest): FlowRunDetail
+  def getRun(
+      request: FlowRunRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowRunDetail
 
   /**
     * Request cancellation of a running flow run. The owning executor observes the request through
     * the shared run store, so cancelling works across processes. Cancelling an already-terminal run
     * is a no-op reported in the result message
     */
-  def cancelRun(request: FlowRunRequest): FlowRunActionResult
+  def cancelRun(
+      request: FlowRunRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowRunActionResult
 
   /**
     * Resume a failed, cancelled, or stale-running (crashed process) run. The flow is recompiled
@@ -43,14 +55,20 @@ trait FlowApi:
     * the background with its recorded arguments; completed stages are skipped. Resuming a succeeded
     * run is a no-op; a run still held by a live process cannot be resumed
     */
-  def resumeRun(request: FlowRunRequest): FlowRunActionResult
+  def resumeRun(
+      request: FlowRunRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowRunActionResult
 
   /**
     * Start a run of a flow of a deployed project's active revision (else of the server's work
     * folder). The flow is compiled before the call returns, so an unknown flow or a compile error
     * fails the call; the run itself executes in the background under the returned run id
     */
-  def startRun(request: FlowStartRequest): FlowRunActionResult
+  def startRun(
+      request: FlowStartRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowRunActionResult
 
   /**
     * The stage graph of every flow of a deployed project's active revision (else of the server's
@@ -58,7 +76,10 @@ trait FlowApi:
     * reads) and control dependencies. Flows that fail to compile are left out and reported in
     * `errors`
     */
-  def getFlowGraph(request: FlowGraphRequest): FlowGraph
+  def getFlowGraph(
+      request: FlowGraphRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): FlowGraph
 
 end FlowApi
 

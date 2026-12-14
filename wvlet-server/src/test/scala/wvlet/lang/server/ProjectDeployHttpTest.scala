@@ -1,5 +1,8 @@
 package wvlet.lang.server
 
+import wvlet.lang.access.Principal
+import wvlet.lang.server.auth.Authenticator
+import wvlet.uni.http.RequestAttributes
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.connector.DeployOptions
 import wvlet.lang.runner.connector.ProjectClient
@@ -90,7 +93,10 @@ class ProjectDeployHttpTest extends WvletDITest:
       val api      = dep[wvlet.lang.api.v1.flow.FlowApi]
       val deadline = System.currentTimeMillis() + 60000
       def state    = api
-        .listRuns(wvlet.lang.api.v1.flow.FlowApi.FlowRunListRequest(project = Some("run_etl")))
+        .listRuns(
+          wvlet.lang.api.v1.flow.FlowApi.FlowRunListRequest(project = Some("run_etl")),
+          RequestAttributes.empty.updated(Authenticator.identity, Principal.admin)
+        )
         .find(_.runId == started.runId)
         .map(_.state)
       while !state.exists(_ != "running") && System.currentTimeMillis() < deadline do
