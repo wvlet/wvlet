@@ -150,7 +150,7 @@ class CheckpointGcTest extends UniTest:
       StatusCode.VERSION_EXPIRED
   }
 
-  test("should bound a store's published checkpoints while a replica reads", Flaky) {
+  test("should bound a store's published checkpoints while a replica reads") {
     val cs     = newStore()
     val config = OltpConfig()
       .withMemtableBytes(8 << 10)
@@ -193,8 +193,15 @@ class CheckpointGcTest extends UniTest:
           put(0)
           Thread.sleep(50)
         (cs.versions.size <= 3) shouldBe true
-        val named = cs.versions.flatMap(cs.readOption).flatMap(_.runs.map(_.name)).toSet
-        cs.runNames.toSet shouldBe named
+        // A collection deletes checkpoints before their runs, so wait until its sweep ends
+        def unswept: Set[String] =
+          val named  = cs.versions.flatMap(cs.readOption).flatMap(_.runs.map(_.name)).toSet
+          val listed = cs.runNames.toSet
+          listed.diff(named) ++ named.diff(listed)
+        val swept = System.currentTimeMillis() + 10000
+        while unswept.nonEmpty && System.currentTimeMillis() < swept do
+          Thread.sleep(10)
+        unswept shouldBe Set.empty
         val after = client.replica.begin()
         after.get(k(2950)) shouldBe Some(Bytes("v29"))
         after.close()
