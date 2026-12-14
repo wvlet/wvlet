@@ -22,16 +22,54 @@ object JsonText:
   /** The JSON text of a non-null value of engine type `ptype` */
   def of(v: Any, ptype: PType): String =
     val sb = StringBuilder()
-    ptype match
-      case PType.Date | PType.Timestamp | PType.TimestampTz =>
+    appendTyped(sb, v, ptype)
+    sb.toString
+
+  private def appendTyped(sb: StringBuilder, v: Any, ptype: PType): Unit =
+    (v, ptype) match
+      case (null, _) =>
+        sb.append("null")
+      case (_, PType.Date | PType.Timestamp | PType.TimestampTz) =>
         appendString(sb, ValueOps.toStr(v, ptype))
-      case PType.Int32 | PType.Int64 =>
+      case (_, PType.Int32 | PType.Int64) =>
         sb.append(ValueOps.toStr(v, ptype))
-      case PType.Float64 =>
-        appendDouble(sb, v.asInstanceOf[Double])
+      case (d: Double, PType.Float64) =>
+        appendDouble(sb, d)
+      case (s: Seq[?], PType.ListT(e)) =>
+        sb.append('[')
+        s.zipWithIndex
+          .foreach { (x, i) =>
+            if i > 0 then
+              sb.append(',')
+            appendTyped(sb, x, e)
+          }
+        sb.append(']')
+      case (m: scala.collection.Map[?, ?], t @ (_: PType.StructT | _: PType.MapT)) =>
+        sb.append('{')
+        m.zipWithIndex
+          .foreach { case ((k, x), i) =>
+            if i > 0 then
+              sb.append(',')
+            t match
+              case st: PType.StructT =>
+                appendString(sb, k.toString)
+                sb.append(':')
+                appendTyped(sb, x, st.field(k.toString).map(_._2).getOrElse(PType.AnyT))
+              case PType.MapT(kt, vt) =>
+                appendString(
+                  sb,
+                  if k == null then
+                    "null"
+                  else
+                    ValueOps.toStr(k, kt)
+                )
+                sb.append(':')
+                appendTyped(sb, x, vt)
+              case _ =>
+          }
+        sb.append('}')
       case _ =>
         append(sb, v)
-    sb.toString
 
   private def append(sb: StringBuilder, v: Any): Unit =
     v match

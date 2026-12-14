@@ -51,6 +51,18 @@ class EngineStructMapTypeTest extends UniTest:
     )
   }
 
+  test("structs compare, widen, and write JSON as in DuckDB") {
+    flow(
+      "select {a: 1}::variant = {a: 1::bigint}::variant as e" ->
+        "select {'a': 1}::variant = {'a': 1::bigint}::variant e",
+      "select [{a: '2020-01-01'::date}, {a: null}] as l" ->
+        "select [{'a': '2020-01-01'::date}, {'a': null}] l",
+      "select {d: '2020-01-01'::date, l: ['2020-01-02'::date]}::json::varchar as j" ->
+        "select {'d': '2020-01-01'::date, 'l': ['2020-01-02'::date]}::json::varchar j"
+    )
+    sql("select (MAP {date '2020-01-01': [date '2020-01-02']})::JSON::VARCHAR")
+  }
+
   test("maps print and report their type as in DuckDB") {
     sql(
       "select (MAP {1: 'a', 2: NULL})::VARCHAR, typeof(MAP {1: 'a'})",
@@ -76,13 +88,15 @@ class EngineStructMapTypeTest extends UniTest:
       Using.resource(conn.createStatement()) { st =>
         st.execute(s"""copy (select {'d': date '2020-01-02', 't': timestamp '2020-01-01 01:02:03',
              |'f': 1.5::float, 'l': [date '2020-01-03'], 'n': {'x': 'a b'}} as s,
+             |{'u': 18446744073709551615::ubigint} as u,
              |MAP {'k': date '2020-01-04'} as m) to '${file}' (format parquet)""".stripMargin)
       }
     }
     sql(
       s"select s::VARCHAR, m::VARCHAR from '${file}'",
       s"select s, m from '${file}'",
-      s"select s.d, s.l[1], m['k'] from '${file}'"
+      s"select s.d, s.l[1], m['k'] from '${file}'",
+      s"select u.u::VARCHAR from '${file}'"
     )
   }
 

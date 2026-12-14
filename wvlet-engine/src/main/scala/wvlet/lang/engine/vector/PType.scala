@@ -276,6 +276,36 @@ object PType:
         Bool
       case (Str, IntervalT) | (IntervalT, Str) =>
         IntervalT
+      // Structs of one shape whose fields differ only by NULL, and maps likewise
+      case (StructT(xs), StructT(ys))
+          if xs.map(_._1) == ys.map(_._1) &&
+            xs.zip(ys).forall((x, y) => x._2 == y._2 || x._2 == Null || y._2 == Null) =>
+        StructT(
+          xs.zip(ys)
+            .map((x, y) =>
+              (
+                x._1,
+                if x._2 == Null then
+                  y._2
+                else
+                  x._2
+              )
+            )
+        )
+      case (MapT(xk, xv), MapT(yk, yv))
+          if (xk == yk || xk == Null || yk == Null) &&
+            (xv == yv || xv == Null || yv == Null) =>
+        MapT(
+          if xk == Null then
+            yk
+          else
+            xk
+          ,
+          if xv == Null then
+            yv
+          else
+            xv
+        )
       // Lists of numbers widen as their elements do. An empty list's element is Null
       case (ListT(x), ListT(y)) if x == Null || y == Null || x.isNumeric && y.isNumeric =>
         ListT(common(x, y))

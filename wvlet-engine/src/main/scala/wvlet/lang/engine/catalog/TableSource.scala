@@ -2308,7 +2308,7 @@ object ParquetSource:
     */
   def columnPtypeOf(f: ParquetField): PType =
     f match
-      case g: ParquetField.Group if !g.isRepeated =>
+      case g: ParquetField.Group if !g.isRepeated && !untypedNested(g) =>
         PType.fromDataType(ParquetTypes.dataTypeOf(g)) match
           case t: (PType.StructT | PType.MapT) =>
             t
@@ -2316,6 +2316,14 @@ object ParquetSource:
             PType.AnyT
       case _ =>
         ptypeOf(f)
+
+  // The reader decodes a VARIANT group into its value, and UBIGINT may not fit in a long
+  private def untypedNested(f: ParquetField): Boolean =
+    f match
+      case g: ParquetField.Group =>
+        g.logicalType.contains(LogicalType.Variant) || g.children.exists(untypedNested)
+      case p =>
+        isUnsignedLong(p)
 
   /** A value the reader gives, in the engine's class for type `t` */
   private def typed(v: Any, t: PType): Any =

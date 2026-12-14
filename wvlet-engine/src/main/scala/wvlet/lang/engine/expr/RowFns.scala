@@ -277,11 +277,12 @@ object RowFns:
           )
     ),
     "nested_json" -> (
-      _ =>
+      p =>
+        val t = ptype(p(0))
         x =>
           x(0) match
             case v @ (_: Seq[?] | _: scala.collection.Map[?, ?]) =>
-              JsonText.of(v, PType.AnyT)
+              JsonText.of(v, t)
             case v =>
               ValueOps.toStr(v)
     ),

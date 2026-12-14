@@ -1084,7 +1084,7 @@ class Binder(
         Some("exact number")
       case PType.ListT(e) =>
         variantKind(e).map(k => s"${k}[]")
-      case PType.Null | PType.AnyT =>
+      case PType.Null | PType.AnyT | _: PType.StructT | _: PType.MapT =>
         None
       case other =>
         Some(other.name)
@@ -1571,7 +1571,7 @@ class Binder(
         RowFns("json_cast", Seq(child), PType.Str)("json_cast", c.tryCast)
       // A list, struct, or map cast to JSON is its JSON text, as to_json
       case _ if c.castType == DataType.JsonType && child.ptype.isNested =>
-        RowFns("nested_json", Seq(child), PType.Str)("nested_json")
+        RowFns("nested_json", Seq(child), PType.Str)("nested_json", child.ptype)
       case _ if range.nonEmpty =>
         val r = range.get
         // The whole cast is one call, so that nothing unwraps it without its range check
