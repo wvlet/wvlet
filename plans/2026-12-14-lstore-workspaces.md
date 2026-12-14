@@ -1,6 +1,6 @@
-# L-Store workspaces: a git-like file system next to tables
+# L-Store workspaces: a git-like file system for documents, agents, and source code
 
-Exploration and plan only. It follows [2026-12-05-lstore-reliability.md](2026-12-05-lstore-reliability.md) and the accepted [2026-12-01-log-structured-catalog.md](2026-12-01-log-structured-catalog.md). No `design/` page changes until a phase lands.
+Exploration and plan only. It follows [2026-12-05-lstore-reliability.md](2026-12-05-lstore-reliability.md) and the accepted [2026-12-01-log-structured-catalog.md](2026-12-01-log-structured-catalog.md). Its history, diffs, blame, and git export read the changesets of [2026-12-14-lstore-changesets.md](2026-12-14-lstore-changesets.md). No `design/` page changes until a phase lands.
 
 ## Goals
 
@@ -9,10 +9,13 @@ Exploration and plan only. It follows [2026-12-05-lstore-reliability.md](2026-12
 - Workspaces reuse what L-Store already does for any file: durable put before commit, CRC checks and `wvlet catalog check`, versions, snapshots, branches, `restore`, retention, expiry, orphan removal, and S3/GCS/Azure without LIST on open, catch-up, or commit. There is no server.
 - Bytes go straight between the client and the object store. L-Store records only entries and never proxies file contents.
 - Queries can list workspaces and read file contents, so derived tables (frontmatter, links, extracted text, embeddings) are built from files and kept in step with them.
+- **Agent drives:** a sandbox mounts a workspace branch as a directory, as Vercel Drives does. Each agent forks a branch, and its work persists across runs as commits, not only as snapshots.
+- **Source code:** a repository lives in a workspace, where agents branch, commit, merge, rebase, and revert through statements and APIs, with no clone (as Scion does). It syncs with GitHub periodically, both ways, so people keep their git and pull-request workflow.
 
 Not goals:
-- a POSIX file system, partial writes, or appends to a file
-- git wire compatibility (`git clone` of a workspace)
+- POSIX semantics on the object store: partial writes, appends, and locks happen in a mount's local cache, and commits see whole files
+- replacing git for people or for monorepos at Anthropic's or Google's scale: git stays the human-facing interface through sync, and a monorepo of that size needs a server and cache tiers (Scion, Piper)
+- git's on-disk or wire format inside L-Store (the git bridge translates)
 - access control (Unity and Polaris own governance)
 - serving media at CDN scale
 
@@ -20,6 +23,7 @@ Not goals:
 
 - **2026-12-07:** the first workload is agent and ETL outputs, and the format lands before format 1.0.
 - **2026-12-14:** the concept is a git-like file system named **workspace**. It covers trees and history, working-copy sync, merges, and line-level merges of text. This replaces the earlier "volume" draft and reverses "branches are never merged" (R5 of the 2026-12-01 plan) for workspaces. See Merges for how far the reversal goes and why branch logs stay linear.
+- **2026-12-14 (later):** design for agent drives like Vercel Drives and for source code like Scion: keep workspaces and source code in L-Store workspaces, and sync them to GitHub periodically. Change data capture is planned alongside, as changesets ([2026-12-14-lstore-changesets.md](2026-12-14-lstore-changesets.md)).
 
 ## Survey
 
@@ -61,6 +65,19 @@ Not goals:
 - **git** stores blobs, trees, and commits by content hash, and a commit has one parent or more ([objects](https://git-scm.com/book/en/v2/Git-Internals-Git-Objects)). A merge takes the best common ancestor as its base ([merge-base](https://git-scm.com/docs/git-merge-base)). The `ort` strategy merges per path, line-level for text, and builds a virtual base from several common ancestors (criss-cross) ([strategies](https://git-scm.com/docs/merge-strategies)). `git merge-file` is the three-way line merge on its own, with diff3-style markers ([merge-file](https://git-scm.com/docs/git-merge-file)). Large binaries need LFS, and every reader clones the whole history.
 - **Dolt** versions SQL tables in content-addressed prolly trees ([prolly trees](https://www.dolthub.com/docs/architecture/storage-engine/prolly-tree/)). It merges three-way at cell level ([conflicts](https://www.dolthub.com/docs/concepts/dolt/git/conflicts/)), and exposes unresolved conflicts as system tables (`dolt_conflicts`, `dolt_conflicts_<table>`) that must be empty before the merge commits ([merges](https://www.dolthub.com/docs/sql-reference/version-control/merges/), [system tables](https://www.dolthub.com/docs/sql-reference/version-control/dolt-system-tables/)). Its conflicts-as-relations pattern is the one this plan takes for `system.merge_conflicts`.
 
+### Agent drives and agent-scale source control
+
+- **Vercel Drives** ([drives](https://vercel.com/docs/sandbox/concepts/drives), [guide](https://vercel.com/kb/guide/vercel-drives)) give a sandbox persistent storage mounted as a directory. Files outlive the sandbox.
+  - "Only one sandbox at a time can mount a given drive as read-write". A drive snapshot is "a read-only, point-in-time save of the drive's files".
+  - "Writes to a forked drive do not change the original drive", and forks record `parentDriveId` and `rootDriveId`. The docs mention no merge, commits, or history between snapshots; rollback is a fork of a snapshot.
+  - The stated uses are agent workspaces across runs, shared dependency caches, pre-seeded datasets, and a fork per parallel agent. Their own example runs `git clone` inside the drive: git stays inside, and the drive versions the folder around it.
+- **Scion** ([Anthropic, 2026-10](https://www.anthropic.com/research/redesigning-source-control)) replaced git for Anthropic's monorepo after merges grew from about 2,500 to over 30,000 a day, nearly all made by agents and jobs that are always online.
+  - "In Scion, the unit of work is a “changeset,” an entry in a write-ahead log", and "a changeset stores a list of the files that changed relative to its first parent", with "content-addressed pointers to the compressed file contents in blob storage."
+  - A ref move is "a compare-and-swap on a single Spanner row", and "every commit, rebase, or merge happens on the server, so there’s nothing to push".
+  - Blame, path history, and copy detection are derived data computed from parents. Working copies are optional and sparse.
+  - "A proper merge queue, for example, doesn’t make much sense at agent scale": they accept that concurrent changes conflict, and invest in post-merge testing, with Claude fixing conflicts.
+  - Its scale needs Spanner, servers, and cache tiers (about 25 million CI checkouts a day), and the authors say it is "by no means a suitable replacement for git for general use".
+
 ### What the survey says for L-Store
 
 - Unity Volumes give files a governed name next to tables, but no versions: a volume is a path prefix, and its history is the storage's. Nothing commits a file with a table.
@@ -71,6 +88,19 @@ Not goals:
 - Merges at object level are cheap (a three-way diff over sorted entries) because objects are opaque; lakeFS stops there. git adds line-level merges for text, and Dolt adds cell-level merges for rows. Workspaces take git's file and line levels, and treat tables at relation level.
 
 ## Positioning
+
+Agent storage and source control:
+
+| | Vercel Drives | Scion | **L-Store workspaces** |
+| --- | --- | --- | --- |
+| Unit | Drive (a directory) | Changeset in a write-ahead log | Changeset (a transaction) in a branch's log |
+| Versions | Named snapshots | Every changeset | Every commit, plus named snapshots |
+| Parallel agents | Fork per agent; one read-write mount | Server-side commits; conflicts fixed after the fact | Branch per agent; mounts with checkpoints; optional agent conflict resolver |
+| Merges back | No | Server-side merges and rebases | Merges, rebases, reverts as commits |
+| Derived data | — | Blame, history, copies | Blame, history, and any derived table, atomic with the files |
+| Runs on | Vercel | Spanner + servers + caches | A bucket or local folder |
+| git | Runs inside the drive | Replaced; no git interop | Two-way GitHub sync and a remote helper |
+
 
 | | git | lakeFS | Unity Catalog Volumes | Dolt | **L-Store workspaces** |
 | --- | --- | --- | --- | --- | --- |
@@ -119,11 +149,11 @@ Not goals:
 - A workspace holds **entries** keyed by logical path:
 
   ```
-  entry = [logical_path, object_path, bytes, crc32, sha256, content_type or nil, mode, [[key, value]...] sorted]
+  entry = [logical_path, object_path, bytes, crc32, sha256, content_type or nil, mode, [[key, value]...] sorted, offset or nil]
   ```
 
   - `logical_path`: UTF-8, at most 1,024 bytes (the S3 key limit), `/`-separated, following the storage path rules. Case-sensitive. As in git, a path is never also a folder of another entry: `a` and `a/b` can't both be live.
-  - `object_path`: where the bytes are, relative to the database root, under `workspaces/<workspace>/`.
+  - `object_path`: where the bytes are, relative to the database root, under `workspaces/<workspace>/`. With `offset`, the bytes are `bytes` bytes at that offset of a **pack object** (see Pack objects); `crc32` and `sha256` are of the file's own bytes.
   - `crc32` as for data files (`check` verifies it). `sha256` (hex) is the content identity that diffs, merges, and working copies compare. SHA-256 needs a streaming hasher in `wvlet-lstore`, pure Scala for JS and Native, computed next to `putStream`'s CRC32. The engine's `Encoding.sha256` hashes only strings.
   - `content_type`: a MIME type, taken from the extension when the writer doesn't give one. It decides whether a file merges as text.
   - `mode`: `file` or `executable`, as in git's tree modes. Symlinks are not supported.
@@ -170,13 +200,23 @@ These are under reader feature `workspaces`, which the first commit with one of 
   A dropped branch's own files, which are orphans at once today, are marked at the drop instead, so a merge or copy from a branch dropped mid-way still finds its objects for one grace period.
 
   A commit that reuses an object must commit within the grace period of the version it read the object at. Validation compares `ReusesObjects`' source batch time with the commit's batch time, which needs no other branch's log. Writers already must commit staged files within the grace period. Every reference then either committed before the sweep's re-check, so the sweep sees it, or its source version is older than the grace period, so validation rejects it with `COMMIT_CONFLICT` and the writer re-uploads. The cost is that reclaiming waits one more grace period (see Risks).
-- Small files (under 4 KB) could be inlined in the entry, as DuckLake inlines rows. That is left for later, because it grows the log and memory.
+- Small files (under 4 KB) could be inlined in the entry, as DuckLake inlines rows. That is left for later, because it grows the log and memory; pack objects cover the object-count cost.
+
+### Pack objects
+
+- Source trees, dependency caches, and agent scratch folders hold 10^4–10^5 small files. One object, and one S3 PUT, per file per commit is slow and costly (S3 charges per request, and a commit of 10,000 files would make 10,000 PUTs).
+- A writer packs the files of one commit that are under 256 KB into pack objects, `workspaces/<workspace>/<tx_id>-pack-<k>`, of up to 64 MB each. Each entry names its pack, offset, and length. A pack is an ordinary object: durable before the commit, kept by expiry while any retained entry names it, and deleted in two phases.
+- Reads are ranged GETs, and a reader that wants many files of one pack reads it whole. A working copy or mount fetches packs, not files. A presigned GET can't restrict a range, so a URL of a packed entry would serve the whole pack. `presigned_url` of a packed entry therefore makes a standalone copy (a server-side copy of the range where the store has one) under `workspaces/<workspace>/urls/`. No entry names the copy, so orphan removal deletes it after the grace period, and URL expiry is capped there. `wvlet workspace get` and mounts read packs by range directly.
+- A pack whose live entries fall under half its bytes is **repacked**: a commit puts its live entries into a new pack by path (same `sha256`, new object path) under `NoPathChangeSince`. That commit changes no content, so the changeset feed shows no path change (it compares `sha256`), and the old pack goes through expiry. `call repack(workspace)` runs it, and an automatic trigger follows `rewrite_files`'s.
+- Large files keep one object each, so their bytes are never copied by a repack.
+- A workspace that keeps history forever never frees an old pack, since old versions still name it, so repack is off there: it would only add bytes.
 
 ### History and diffs
 
 - `system.workspace_files` lists the live entries at the pinned version. `at version n` and `at branch b` apply as for tables.
 - `system.workspace_log` lists commits per workspace. A path filter gives `git log -- <path>`, and following renames is left out (git infers renames too).
-- The diff between two versions, or two branches, comes from the entries' `added_seq` and `removed_seq` within the retained window. It is path-level: added, deleted, or modified by `sha256`. A text diff of one path renders with the same line differ that merges use.
+- The diff between two versions, or two branches, is the workspace's path changes from the changesets plan (`changes(ws, from: a, to: b)`): added, deleted, or modified, where modified means a different `sha256`, `mode`, or metadata. A text diff of one path renders with the same line differ that merges use.
+- **Blame and path history are derived data**, as in Scion: `system.workspace_blame` (per line of a text file: the changeset that last changed it) is computed from the path's changes and line diffs, incrementally from the previous version's blame, and cached as an incremental model's table. History needs no clone.
 - History reaches back only to the retention floor. Versions older than that are expired, as they are for tables, and a named snapshot pins a version (a tag, in git's terms).
 
 ### Merges
@@ -201,7 +241,8 @@ R5 is reversed for workspaces, but each branch's log stays linear:
 
 - **Text:** a file merges as text when its content type is `text/*` (or JSON, YAML, CSV, or markdown) and it is valid UTF-8 without NUL, up to 16 MB. Line endings are kept, and conflict markers follow git (`<<<<<<< ours`, `=======`, `>>>>>>> theirs`, with `|||||||` base in diff3 style). The differ is pure Scala on every platform (histogram diff, as git's `--diff-algorithm=histogram`), with no Java-only libraries.
 - **Tables in a merge**, since branches cover the whole database:
-  - A table changed on one side only takes that side's state, by reference: schema, data files, partition sets, and delete files.
+  - A table changed on one side only takes that side's state, by reference: schema, data files, and partition sets.
+  - Delete files can't be taken by reference. A delete file hides rows dated before its own seq, and data files re-added by the merge date from the merge's seq, so a re-added delete file would no longer hide them, and deleted rows would come back. A taken table with live delete files instead gets those delete files applied: the merge rewrites the data files they hit, without the hidden rows, as a compaction that applies delete files does. `restore table` has the same gap today (`NOT_IMPLEMENTED` with delete files).
   - Appends on one side combine with appends or a `rewrite_files` compaction on the other, at the same schema version: the merge adds the appended files to the target. A compaction changes no rows, and appends commute with it, as the format's conflict rules already say.
   - Any other change on both sides is a conflict at table level: deletes or delete files, `save to`, retires, or schema changes. There is no row-level merge (Dolt's cell-level merge is out of scope).
 - **Conflicts** stage the merge instead of committing it:
@@ -213,15 +254,79 @@ R5 is reversed for workspaces, but each branch's log stays linear:
 - **Retention:** a three-way merge needs its base `(branch, seq)`. For each live branch, its fork and the latest `MergeFrom` base it took part in are pinned on the branch whose log holds that seq: floors and `SetHorizon` stay at or below them, as they do for forks and snapshot versions today. This extends the horizon rule in the format (listed under format changes). A base can still become unreadable when it sits in a dropped intermediate branch's log, or in a database written before workspaces. The merge then degrades to two-way: every differing path conflicts, with a message that says so.
 - A source branch can be dropped after merging: objects taken by reference stay alive through the target's entries.
 
+### Server-side operations
+
+Agents and CI work through statements and APIs, with no working copy (Scion's "every operation is an API"). Each is one ordinary commit built from changesets, so it runs from any process with database access, and needs no server:
+
+- `merge branch b [into main]`, as above.
+- `rebase branch b onto main as c`: branch logs can't be rewritten, and branches have no rename. So a rebase forks a new branch `c` from `main`'s head and replays `b`'s path changes since its base: one commit per changeset with its message, or one squashed commit with `--squash`. Conflicts stage as in a merge.
+  - `b` stays as it was. The user drops it when done; that is refused while another branch forks from it.
+  - Without `as`, a rebase drops `b` and creates a branch named `b` again, only when nothing forks from `b`. The format gives a re-created name a new branch id, so nothing that recorded the old id (working copies, mounts, trailers) mistakes the new log for the old one.
+  - A rebase replays workspaces only. If `b` changed a table since its base, the rebase fails and names the tables; `merge` handles them.
+- `revert changeset <version>[.<tx>]`: a commit that applies the inverse of a changeset's path changes, as a three-way merge whose base is the changeset's version, ours the head, and theirs the version before it. It commits under `NoPathChangeSince(<head read>)` for the paths it writes, so a later change to a path line-merges, and a conflict stages.
+- `cherry-pick changeset <version>[.<tx>] [from branch b]`: applies one changeset's path changes, by reference.
+- Revert, cherry-pick, and restore name objects of old versions. `ReusesObjects` accepts a source version only within the grace period, so when the object is not live at a recent version, these operations copy it to a fresh object path instead. They use a server-side copy where the store has one (S3 CopyObject, GCS rewrite, Azure Copy Blob), so no bytes pass through the client.
+- **Optimistic mode** for agent fleets. By default, a commit that conflicts fails. With `merge … on conflict agent`, the conflicts stage, and an agent hook (`wvlet.merge.resolver`, a command or webhook) gets the conflict records and resolves them; tests in the same transaction gate the commit. Scion's experience is that at agent scale, agents fix conflicts faster than a merge queue serializes them.
+
+### Mounts (agent drives)
+
+A sandbox works in a directory. A mount gives it one, backed by a workspace branch:
+
+- `wvlet workspace mount <db>/<ws> [--branch b | --at v | --snapshot s] <dir>` starts a local daemon (`wvlet workspace daemon`):
+  - It checks out the version into a local cache folder, lazily: it fetches packs and large files on first read (the working copy's `--lazy`).
+  - It watches the folder for changes.
+  - It commits **checkpoints** to the branch: every N seconds of quiet (default 30), on `wvlet workspace checkpoint`, and on unmount.
+  - A checkpoint is a commit without `CommitMessage`. The git export squashes checkpoints into the next commit that has a message.
+- `--at` and `--snapshot` mount read-only, as Vercel's snapshot mounts do.
+- **One writer per branch, by convention.** As Vercel forks a drive per agent, `mount --fork <name>` creates a branch from the given one and mounts it read-write. Two writers on one branch can't lose each other's edits, since checkpoints commit under `NoPathChangeSince`, but the daemon never merges with no one watching:
+  - A checkpoint whose paths moved commits its non-conflicting paths, and puts the conflicting local versions on a new branch forked from its base (`<branch>-conflict-<n>`).
+  - It then stops checkpointing those paths, and reports them in `status` and to the resolver hook.
+  - Conflict markers are written only by an explicit `pull` or `merge`. A commit refuses a path that a staged conflict record still names while its file holds markers.
+- The daemon is the working copy (phase 3) with a watcher and a timer. It is not a FUSE file system: tools see a real local folder, so `npm`, `git`, compilers, and `mmap` work at local disk speed. A FUSE or NFS front end that fetches on open is a later option, for very large trees.
+- **What a mount excludes.** `.wvletignore` applies (`node_modules/`, build outputs, and `.git/` by default). A workspace whose retention property keeps one version (`retention.versions = 1`, `retention.days = 0`) serves as a cache drive with no history, such as a shared dependency cache that many sandboxes mount read-only.
+
+### Source code and GitHub sync
+
+A repository can live in a workspace. Agents work on it through branches, mounts, and server-side operations, while people keep using GitHub:
+
+- **Retention.** A source workspace keeps history forever (`retention.days = inf`), so its commits never expire. Git's history is permanent too, and blame needs it. Phase 7's lazy history keeps memory bounded.
+- **Commit identity.**
+  - Each exported changeset gets a git commit with the trailer `Wvlet-Changeset: <database id>/<branch id>@<version>.<tx>`. It uses the branch id, not the name, since a dropped and re-created name gets a new id and log.
+  - Each imported git commit becomes a changeset carrying `Git-Commit: <sha>` in its message (Copybara likewise keeps its sync state as a label in the destination's commit messages, [copybara](https://github.com/google/copybara)).
+  - The mapping is also an ordinary table, `<workspace>$git`, written in the same transaction as each import (`sha`, `version`, `tx`, `direction`), so an import is exactly-once.
+- **Export (L-Store → GitHub).**
+  - **The remote is the export cursor.** The sync walks the remote branch's first-parent history back to the newest commit with a `Wvlet-Changeset` trailer of this database and branch id, and exports the changesets after it. A crash between a push and any local bookkeeping then re-reads the pushed trailer instead of exporting again.
+  - A subscription from the changesets plan only pins retention and wakes the sync; it is advanced after the push and never decides what to export. The `$git` table records exports after the push as a lookup index, rebuilt from trailers if it lags.
+  - It skips changesets that are imports (their `Git-Commit` trailer), and squashes checkpoints.
+  - It writes one git commit per remaining changeset, with author, time, and message. A merge commit whose source was an import becomes a git merge commit with the imported sha as its second parent, so GitHub sees a real merge.
+  - Two writers are offered:
+    - `git fast-import` into a local bare mirror, then `git push`.
+    - The GitHub Git Database API (blobs, trees with `base_tree`, commits, refs), which needs no clone, so it runs in a sandbox. It uploads only changed blobs ([git database API](https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-your-git-database)). A commit of N files costs about N + 3 write requests, and GitHub's secondary limits allow about 80 content-creating requests a minute ([rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)), so large commits go through fast-import and push.
+  - The push is a compare-and-swap on the ref. If GitHub moved, the export first imports (below), then retries.
+- **Import (GitHub → L-Store).**
+  - The sync fetches the GitHub branch's new commits since the last imported sha, first parent only.
+  - It applies each as a changeset on branch `github/<branch>` with `PutFiles` / `DeleteFiles`, author, message, and the `Git-Commit` trailer.
+  - It then merges `github/<branch>` into `main` with the workspace merge. Conflicts stage for a person or an agent, as any merge does.
+  - Commits carrying a `Wvlet-Changeset` trailer of this database are already in L-Store, and are skipped.
+- **When.**
+  - `wvlet workspace sync <db>/<ws> --remote github.com/<org>/<repo> [--branch main] [--every 10m] [--follow]` runs one round, or keeps running.
+  - `--follow` exports as each changeset lands, through the subscription's wait.
+  - A scheduled job in `wvlet server` runs it too.
+- **Limits.**
+  - Files over GitHub's size limit are exported as Git LFS pointers when the repository uses LFS, or else excluded, with a warning.
+  - Symlinks and submodules aren't represented; their import fails with a message.
+- **A git remote helper** (`git-remote-wvlet`, later; [remote helpers](https://git-scm.com/docs/gitremote-helpers), with `import`/`export` capabilities that exchange [fast-import](https://git-scm.com/docs/git-fast-import) streams, and marks files for incremental runs) lets developers use git against a workspace directly: `git clone wvlet::s3://bucket/db/schema.ws`, with `git fetch` and `git push` through the helper's fast-import and fast-export streams. It shares the import and export code.
+
 ### Working copy
 
 The workflow for people and agents who edit with normal tools, such as Treasure Work workspaces, editors, and coding agents:
 
-- `wvlet workspace clone <db>/<schema.workspace> [--branch b] <dir>` downloads the files and writes `<dir>/.wvlet/workspace.json` (database URI, workspace id, branch, base version) and an index (path, size, mtime, sha256). `--lazy` downloads large or binary files only on first read.
+- `wvlet workspace clone <db>/<schema.workspace> [--branch b] <dir>` downloads the files and writes `<dir>/.wvlet/workspace.json` (database URI, workspace id, branch name and id, base version) and an index (path, size, mtime, sha256). `--lazy` downloads large or binary files only on first read.
 - `status` and `diff` compare the folder with the index (size and mtime first, then sha256) and with the base version.
 - `commit -m '<message>'` uploads the changed files, reusing objects whose sha256 is unchanged, and commits `PutFiles` / `DeleteFiles` with `CommitMessage` under `NoPathChangeSince(base)` for each changed path. There are no local-only commits: a commit goes straight to the branch, like a commit plus a push. Offline local commits are a later option.
 - If a changed path moved on the branch, the commit fails, as a non-fast-forward push does. `pull` then merges the branch's changes since the base into the folder: three-way per path, line-level for text, conflict markers in files. After that, `commit` again.
 - If only other paths moved, the commit succeeds. The client then updates those paths in the folder to the new head, and records the new head as the base, so the folder always equals one version plus local edits. Those paths had no local edits (otherwise they would be in the commit's conditions), so the update overwrites nothing. Without this step, a stale untouched file would later diff as a local edit and revert the other writer's change.
+- Commands check that the branch name still has the recorded id. A re-created branch fails with a message to re-clone, never a diff against another log.
 - `checkout <branch>`, `branch <name>`, `merge <branch>`, `log [path]`, and `resolve` mirror the statements below. A `.wvletignore` file (git's ignore syntax) keeps local files out.
 - Uploads go straight to the object store, or through presigned PUTs from `wvlet server` (phase 7) when the client holds no store credentials.
 
@@ -247,8 +352,8 @@ Names are provisional. Before 1.0, Wvlet syntax changes without compatibility fo
 
 ### Scale
 
-- Phases 1–5 keep entries in memory, as table files are kept. At about 360–400 B per live entry, 100K entries take about 40 MB and 1M take about 400 MB per process that opens the database. That covers agent outputs, reports, and document workspaces (10^3–10^5 files).
-- Larger workspaces need entries out of memory. Phase 6 adds root partition sets per workspace, sorted by path, with min/max path bounds per set (the shape of lakeFS ranges), loaded only for the prefixes that a listing, diff, merge, or lookup touches.
+- Phases 1–6 keep entries in memory, as table files are kept. At about 360–400 B per live entry, 100K entries take about 40 MB and 1M take about 400 MB per process that opens the database. That covers agent outputs, reports, and document workspaces (10^3–10^5 files).
+- Larger workspaces need entries out of memory. Phase 7 adds root partition sets per workspace, sorted by path, with min/max path bounds per set (the shape of lakeFS ranges), loaded only for the prefixes that a listing, diff, merge, or lookup touches.
 - A merge or diff costs the number of changed paths, which `added_seq` gives, not the number of entries.
 - The commit rate is the database's, since there is one log. S3 group commit was measured at 706 commits/s with 256 clients. A bulk import is one transaction whose entries go into a partition set, not one commit per file.
 
@@ -256,19 +361,22 @@ Names are provisional. Before 1.0, Wvlet syntax changes without compatibility fo
 
 1. **Agent and ETL outputs** (decided 2026-12-07): reports, charts, JSON results, and run logs written by `wvlet build` or an agent next to the tables they came from. Needs phases 1–2.
 2. **Document workspaces:** markdown notes, items, and guides edited by people and agents, such as a Treasure Work workspace. Agents work on branches, and users merge them. Needs the working copy (phase 3) and merges (phase 4).
-3. **Media:** needs phase 6 indexing, multipart uploads, and presigned PUTs.
+3. **Agent drives:** sandboxes mounting forked branches, with checkpoints. Needs mounts (phase 5) and pack objects (phase 1).
+4. **Source code synced with GitHub:** agents working on repositories through server-side operations, synced both ways. Needs merges, the changesets feed, and the git bridge (phase 6).
+5. **Media:** needs scale (phase 7), multipart uploads, and presigned PUTs.
 
 ## Phases
 
 | Phase | Content | Depends on |
 | --- | --- | --- |
-| 1 | Format and Lean: reader feature `workspaces`, all five operations including `MergeFrom` (so the format is complete for 1.0), `NoPathChangeSince`, `ReusesObjects`, reuse by reference with two-phase deletion of every object, relations and segments, the state hash, and golden database `workspaces-1`; the `LogWarehouse` workspace API; expiry, orphans, and `check` | lands before format 1.0 |
-| 2 | Access: `create/drop workspace`, `from <workspace>`, `files(...)`, `read_text` / `read_bytes`, `put` / `remove`, `system.workspace_files` and `system.workspace_log`, `show log` / `show diff`, presigned GET URLs, and a non-sync `wvlet workspace` CLI (ls, get, put, rm, log, diff); website docs, `for-ai-agents.md`, and the bundled skill | 1 |
+| 1 | Format and Lean: reader feature `workspaces`, all five operations including `MergeFrom` (so the format is complete for 1.0), entries with pack offsets, `NoPathChangeSince`, `ReusesObjects`, reuse by reference with two-phase deletion of every object, relations and segments, the state hash, and golden database `workspaces-1`; the `LogWarehouse` workspace API; packing on write; expiry, orphans, and `check` | lands before format 1.0 |
+| 2 | Access: `create/drop workspace`, `from <workspace>`, `files(...)`, `read_text` / `read_bytes`, `put` / `remove`, `system.workspace_files` and `system.workspace_log`, `show log` / `show diff` on the changesets feed, presigned GET URLs, and a non-sync `wvlet workspace` CLI (ls, get, put, rm, log, diff); website docs, `for-ai-agents.md`, and the bundled skill | 1, changesets phase 4 |
 | 3 | Working copy: clone, status, diff, commit, pull, checkout, and `.wvletignore`; the line differ and diff3, used by `pull` against the folder's own branch | 2 |
-| 4 | Merges: merge base over the merge DAG, three-way per path and line-level, table rules, conflicts in staging, `system.merge_conflicts`, resolve and abort, and base pinning in retention | 1, 3 |
-| 5 | Interop: Treasure Work workspaces on a workspace, agent branches, and a review-then-merge flow | 4 |
-| 6 | Scale: root partition sets per workspace sorted by path, lazy prefix loading, and bulk import as a partition set; measured at 10^6 and 10^7 entries locally and on S3 | 1, a workload that needs it |
-| 7 | Optional: inlined small files; presigned PUTs and a commit endpoint in `wvlet server`; recursive merge bases | 3, server work |
+| 4 | Merges and server-side operations: merge base over the merge DAG, three-way per path and line-level, table rules, conflicts in staging, `system.merge_conflicts`, resolve and abort, and base pinning in retention; `rebase`, `revert`, `cherry-pick`; the optimistic mode with a resolver hook; `system.workspace_blame` | 1, 3 |
+| 5 | Mounts: the daemon (watch, checkpoint, lazy fetch), read-only snapshot mounts, `--fork`, cache drives, `repack`; Treasure Work workspaces on a workspace, with agent branches and review-then-merge | 3, 4 |
+| 6 | Git bridge: import and export with trailers and the `$git` table, fast-import and the GitHub Git Database API, `wvlet workspace sync` with `--every` and `--follow`, LFS pointers; then `git-remote-wvlet` | 4, changesets phase 3 |
+| 7 | Scale: root partition sets per workspace sorted by path, lazy prefix loading, lazy history for forever-retained workspaces, and bulk import as a partition set; measured at 10^5–10^7 entries and 10^5 commits, locally and on S3 | 1, a workload that needs it |
+| 8 | Optional: inlined small files; presigned PUTs and a commit endpoint in `wvlet server`; a FUSE or NFS mount front end; recursive merge bases | 5, server work |
 
 Each phase gets its own plan note when it starts, and updates `design/lstore-format.md` and `design/engine.md` in its PR. Check origin/main's operation tags before coding phase 1, since parallel L-Store PRs have taken the same tag before.
 
@@ -300,7 +408,11 @@ Extend `formal/WvletFormal/LogCatalog` before each phase's code:
 - Merges: one-sided changes, the same change on both sides, delete against modify, file against folder, criss-cross (fails with a message), a base in a dropped intermediate branch (two-way), relations created on one or both sides, a staged merge past the grace period, and tables appended on both sides and changed on both sides.
 - Working copy: clone, edit, commit, a concurrent commit, pull with a conflict, resolve, and commit, in a temp folder on a local database and on MinIO.
 - Commits of files plus a derived table at one version, read `at version`.
-- Phase 6: open time and heap at 10^5, 10^6, and 10^7 entries.
+- Pack objects: commits of 10^4 small files make one or a few puts; repack keeps contents and `sha256`; expiry keeps a pack while any entry names it.
+- Mounts: a daemon checkpoints edits; after a kill, the next start finds edits not yet checkpointed in the cache folder and commits them; a conflicting checkpoint goes to a conflict branch, not into the files; and a read-only snapshot mount refuses writes.
+- Server-side operations: rebase, revert, and cherry-pick against a model of path changes, and conflicts in each.
+- Git bridge: import the wvlet repository's own history (first parent), then export it to a fresh bare repository. Each commit's tree must equal the original's. Two-way rounds with edits on both sides converge, with no commit exported twice and no loop (trailers), including a crash after a push and before the cursor advances. Runs against a local bare repository in CI, and against GitHub manually.
+- Phase 7: open time and heap at 10^5, 10^6, and 10^7 entries, and with 10^5 commits of retained history.
 
 ## Risks
 
@@ -309,7 +421,10 @@ Extend `formal/WvletFormal/LogCatalog` before each phase's code:
 - **Line-merge quality.** Markdown with long paragraphs (one line per paragraph, as this repo writes) merges coarsely. A paragraph edited on both sides conflicts even when the edits don't overlap. A word-level merge for prose is a later option.
 - **Working-copy correctness.** mtime-based change detection, partial downloads, and interrupted commits are where git spent years. Keep the index simple, verify by sha256 before every commit, and test interruptions.
 - **Two-phase deletion delays reclaiming.** Every object, data files included, lives at least one more grace period (3 days) past its last reference once a database uses workspaces, which slows the storage relief that expiry gives `save to`-heavy pipelines. Mark files also add a maintenance path that `check` must understand.
-- **Memory.** Workspaces make 10^6 entries plausible much sooner than 10^6 table files (rewrite keeps a table at tens of files). Until phase 6, phase 1 must refuse or warn past a configured entry count.
+- **Memory.** Workspaces make 10^6 entries plausible much sooner than 10^6 table files (rewrite keeps a table at tens of files). Until phase 7, phase 1 must refuse or warn past a configured entry count.
+- **Sync loops and divergence.** Two-way sync with merges on both sides is where mirroring tools break. Trailers and the `$git` table are the identity, and a commit with either trailer is never re-exported or re-imported. First-parent import loses GitHub's internal merge structure, but keeps its contents.
+- **History kept forever.** A source workspace never expires versions, so in-memory history grows with commits (about 1.3 KB per commit measured for table history) until phase 7's lazy history lands. 10^5 commits is about 130 MB.
+- **Mount daemon semantics.** Checkpoints are eventual: a crash loses edits since the last checkpoint, as a sandbox losing its disk would. Tools that need durability call `wvlet workspace checkpoint`.
 - **Naming.** `workspace` matches Treasure Work's term, which is intended. It must not collide with existing Wvlet words (`use`, `database`, `schema`); check the parser in phase 2.
 
 ## Alternatives and why not
@@ -321,6 +436,8 @@ Extend `formal/WvletFormal/LogCatalog` before each phase's code:
 - **A binary column in a table.** It already works and is atomic. But every edit rewrites Parquet, there are no paths or working copies, and merges would be row-level.
 - **A plain bucket with URIs in tables.** Simplest, but files and tables aren't versioned together, and nothing expires orphans.
 - **Content-addressed `blobs/<sha256>`.** Races with expiry (see Object paths). Reuse by reference dedups the cases that matter.
+- **git itself as the store for source workspaces** (a bare repository in the bucket). It keeps full git compatibility, but commits on object stores need ref locking, agents can't commit atomically with tables, and history and blame need a clone. Scion left git for the same reasons at scale. The bridge keeps git compatibility at the edge.
+- **FUSE first for mounts.** It is closer to Vercel's mount, but a JVM FUSE layer is slow and platform-specific, and tools expect local-disk speed. A local cache folder plus checkpoints gives the same persistence model.
 - **Merge commits that rewrite branch logs into a DAG** (git's model). Every reader would then walk parents. `MergeFrom` records give the same merge bases while each branch's log stays linear.
 
 ## Open questions
@@ -328,5 +445,8 @@ Extend `formal/WvletFormal/LogCatalog` before each phase's code:
 1. Table merges: is "one-sided takes, appends union, otherwise conflict" enough, or should row-level merges for keyed tables follow later?
 2. Format 1.0: wait for phase 4 to settle `MergeFrom`, or ship 1.0 with phase 1's operations and allow a post-1.0 change?
 3. Local commits in a working copy (offline, several commits pushed later), or commit-is-push only?
-4. A word-level merge for prose markdown, or line-level only?
-5. A read-only S3-compatible endpoint in `wvlet server` later, or presigned URLs only?
+4. GitHub sync: export one git commit per changeset (checkpoints squashed), or one per sync round?
+5. Should a source workspace's `main` accept direct commits from agents, or only merges from agent branches (a protected branch rule)?
+6. Mount checkpoint interval: 30 seconds of quiet by default, or only explicit checkpoints and unmount?
+7. A word-level merge for prose markdown, or line-level only?
+8. A read-only S3-compatible endpoint in `wvlet server` later, or presigned URLs only?
