@@ -101,8 +101,10 @@ object LogChangesets:
     * keeps, whose `tx_ordinal` and `relations` are null
     */
   def table(catalog: LogCatalog, view: CatalogView, as: String, defaultSchema: String): MemTable =
-    // Truncation deletes batches below the latest horizon, which a pinned view may not know yet
-    val first = math.max(math.max(view.horizon, catalog.latest.horizon), 1L)
+    // Truncation deletes batches below the latest horizon, which a pinned view may not know yet. A
+    // branch reads its parent's batches, which the parent keeps only from the branch's floor
+    val floor = catalog.retention.floorOf(catalog.retentionKey).floor
+    val first = Seq(view.horizon, catalog.latest.horizon, floor, 1L).max
     val kept  = read(catalog, first - 1, view.seq).map { c =>
       Seq(
         c.seq,
@@ -131,7 +133,8 @@ object LogChangesets:
   /**
     * The relations a changeset changed: `[relation id, name, kind, change]` per relation, in the
     * order the transaction first names them. `kind` is `table`, `schema`, or `snapshot`; a table's
-    * changes are joined by commas, with an append and a delete in one transaction shown as `update`
+    * changes are joined by commas, with an append and a delete in one transaction shown as
+    * `update`, or as `replace` when the delete retired every file, as `show versions` names them
     */
   def relations(view: CatalogView, c: Changeset, defaultSchema: String): Seq[Seq[String]] =
     val after     = view.past(c.seq)
@@ -158,7 +161,7 @@ object LogChangesets:
           case RenameTable(t, _, _) =>
             table(t, "rename")
           case SetSchema(t, _, _) =>
-            table(t, "schema")
+            table(t, "alter")
           case AddFiles(t, _, _) if !rewritten(ord) =>
             table(t, "append")
           case AttachPartitionSet(t, _, _) if !rewritten(ord) =>
@@ -168,7 +171,7 @@ object LogChangesets:
           case RetireFiles(t, _) =>
             table(t, "delete")
           case RetireAll(t) =>
-            table(t, "delete")
+            table(t, "delete_all")
           case AddDeletes(t, _, _, _) =>
             table(t, "delete")
           case RewriteFiles(t, _, _, _) =>
@@ -176,7 +179,7 @@ object LogChangesets:
           case SetProperties(t, _) =>
             table(t, "properties")
           case RestoreTable(t, _, _, _) =>
-            table(t, "replace")
+            table(t, "restore")
           case _: CreateSnapshot =>
             Some(("snapshot", LogId(c.seq, c.ordinal, ord), "create"))
           case _: CreateSchema =>
@@ -209,17 +212,31 @@ object LogChangesets:
         }
         .orNull
     def schemaName(id: LogId): String = after.schemaName(id).orElse(before.schemaName(id)).orNull
+    val groups                        = entries.groupBy(e => (e._1, e._2))
     entries
-      .groupBy(e => (e._1, e._2))
-      .toSeq
-      .sortBy((k, _) => entries.indexWhere(e => (e._1, e._2) == k))
-      .map { case ((kind, id), es) =>
+      .map(e => (e._1, e._2))
+      .distinct
+      .map { case k @ (kind, id) =>
+        val es      = groups(k)
         val changes = es.map(_._3).distinct
+        val deletes = Set("delete", "delete_all")
         val merged  =
-          if changes.contains("append") && changes.contains("delete") then
-            changes.filterNot(c => c == "append" || c == "delete") :+ "update"
+          if changes.contains("append") && changes.exists(deletes) then
+            val label =
+              if changes.contains("delete_all") then
+                "replace"
+              else
+                "update"
+            changes.filterNot(c => c == "append" || deletes(c)) :+ label
           else
             changes
+              .map(c =>
+                if c == "delete_all" then
+                  "delete"
+                else
+                  c
+              )
+              .distinct
         val name =
           kind match
             case "table" =>

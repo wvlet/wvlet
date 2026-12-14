@@ -155,7 +155,7 @@ select version, tx_ordinal, author, relations
 limit 10
 ```
 
-- `change` in `relations` is `create`, `drop`, `rename`, `schema`, `append`, `delete`, `update` (rows deleted and added in one transaction), `rewrite` ([merging small files](#rewrite-files), which keeps the rows), `replace` (a [restore](#restore)), or `properties`, joined by commas when a transaction did several to one table.
+- `change` in `relations` is `create`, `drop`, `rename`, `alter` (a schema change), `append`, `delete`, `update` (rows deleted and added in one transaction), `replace` (every row replaced, as `save to` does), `rewrite` ([merging small files](#rewrite-files), which keeps the rows), `restore` (a [restore](#restore)), or `properties`, as `show versions` names them, joined by commas when a transaction did several to one table.
 - `message` and `merge_from` are null for now.
 - For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal` and `relations` are null.
 

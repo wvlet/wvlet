@@ -723,17 +723,7 @@ class LogWarehouse(
       else
         CatalogExpiry.checkRetained(c, None, seq, s"${alias.getOrElse(root)}.system.${name}")
         c.at(seq)
-    if name.equalsIgnoreCase("changesets") then
-      Some(LogChangesets.table(c, view, as, defaultSchema))
-    else
-      LogSystemTables.table(
-        name,
-        view,
-        as,
-        c.root,
-        LogSystemTables.droppedRows(c, view.seq, defaultSchema),
-        defaultSchema
-      )
+    systemRelation(c, view, name, as)
 
   /** `show versions in <key>`: the versions that changed the table, as of this statement */
   def versionsTable(key: String, as: String): MemTable =
@@ -751,10 +741,12 @@ class LogWarehouse(
         .toSet
     LogSystemTables.versions(view, id, as, catalog.floor.of(id), pinned)
 
-  /** The relation `system.<name>` at the latest version of `branch` */
-  def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
-    val c    = catalog.onBranch(branch)
-    val view = c.latest
+  private def systemRelation(
+      c: LogCatalog,
+      view: CatalogView,
+      name: String,
+      as: String
+  ): Option[MemTable] =
     if name.equalsIgnoreCase("changesets") then
       Some(LogChangesets.table(c, view, as, defaultSchema))
     else
@@ -766,6 +758,12 @@ class LogWarehouse(
         LogSystemTables.droppedRows(c, view.seq, defaultSchema),
         defaultSchema
       )
+
+  /** The relation `system.<name>` at the latest version of `branch` */
+  def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
+    val c    = catalog.onBranch(branch)
+    val view = c.latest
+    systemRelation(c, view, name, as)
 
   // ---- Writes: each is one transaction ----
 
