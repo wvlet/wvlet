@@ -66,7 +66,11 @@ class EngineTypeNamesTest extends UniTest:
       "select cast([1] as intege[]) as x",
       "select cast('1.2.3.4' as ipaddress) as x",
       "select cast('1' as tdigest) as x",
-      "select cast(1 as record) as x"
+      "select cast(1 as record) as x",
+      "select cast(null as any) as x",
+      "select hash(null::any) as x",
+      "select [1]::any[] as x",
+      "select hash(null::pointer) as x"
     )
   }
 
