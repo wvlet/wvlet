@@ -232,7 +232,7 @@ limit 3
 └───────────────────────────────────────────────┘
 ```
 
-`from customers_in(1)` passes the same argument by position.
+`from customers_in(1)` passes the same argument by position. A parameter can't share its name with a column of the rows the model reads: `model m(status: string) = { from orders where status = status }` fails to compile, so rename the parameter (`status_arg`). Over rows of unknown columns, such as `from sql"..."`, the name is the parameter.
 
 ## Functions and query fragments
 

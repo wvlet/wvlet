@@ -137,29 +137,15 @@ object TyperRules:
             case _ =>
               false
         )
-      // Only types of values: a null, any, or an unbound A says no more than the argument does
-      def hasKnownType(t: DataType): Boolean =
-        t match
-          case AnyType | NullType =>
-            false
-          case _: PrimitiveType | _: DecimalType | _: TimestampType =>
-            t.isResolved
-          case ArrayType(elemType) =>
-            hasKnownType(elemType)
-          case FixedSizeArrayType(elemType, _) =>
-            hasKnownType(elemType)
-          case MapType(keyType, valueType) =>
-            hasKnownType(keyType) && hasKnownType(valueType)
-          case _ =>
-            false
       ctx.findSymbolByName(id.toTermName) match
         case Some(sym) =>
           val shadowingColumn =
             if isFunctionDef(sym) then
               inputColumn
             else if isModelArgument(sym) then
-              // Whatever the parameters of the models that read this one are called
-              inputColumn.filter(c => hasKnownType(c.dataType))
+              // GenSQL rejects a model's parameter named like a column of its input, so an argument
+              // seen beside a column belongs to a model that reads this one, which mustn't type it
+              inputColumn
             else
               None
           shadowingColumn match

@@ -293,8 +293,8 @@ class ModelAndValNamesTest extends UniTest:
         "select 1"
       ),
       (
-        "a parameter bound to itself in parentheses",
-        "model m(v: any) = { from t where v > 15 select id }\nfrom m((v))",
+        "a parenthesized column as an argument",
+        "model m(c: any) = { from t where c > 15 select id }\nfrom m((v))",
         "select id from t where v > 15"
       ),
       (
@@ -412,10 +412,37 @@ class ModelAndValNamesTest extends UniTest:
       for run <- List[String => List[String]](engine, generated) do
         intercept[wvlet.lang.api.WvletLangException] {
           run(flow)
-        }.getMessage shouldContain "is also the name of a val or a model parameter"
+        }.getMessage shouldContain "is also the name of"
     }
 
   end for
+
+  // A name in the body would be both the parameter and the column
+  for (name, flow) <- List(
+      "a parameter named like a column of the input" ->
+        "model m(v: any) = { from t where v > 15 select id }\nfrom m((v))",
+      "a parameter named like a column of a typed input" ->
+        "model m(s: string) = { from [[12345]] as r(s) select s as o }\nfrom m('x')",
+      "a parameter named like an aggregated column" ->
+        "model m(v: int) = { from t group by id agg v.sum as s }\nfrom m(100)",
+      "a parameter named like a column of a model it reads" ->
+        "model r0 = { from t select v }\nmodel m(v: string) = { from r0 select v as o }\nfrom m('x')"
+    )
+  do
+    test(s"reject ${name}") {
+      for run <- List[String => List[String]](engine, generated) do
+        intercept[wvlet.lang.api.WvletLangException] {
+          run(flow)
+        }.getMessage shouldContain "is also the name of a column of its input"
+    }
+
+  end for
+
+  test("read a parameter named like a column of an input of unknown schema") {
+    engine(
+      "model m(s: string) = { from sql\"select 12345 as s\" select s.length as o }\nfrom m('xy')"
+    ) shouldBe List("(exact,2,integer)")
+  }
 
   test("keep names that are left alone") {
     // u qualifies a column, so it isn't replaced
@@ -457,7 +484,7 @@ class ModelAndValNamesTest extends UniTest:
       ),
       (
         "a struct field named like a def parameter in a model",
-        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(v: any) = { from t select f(v) as x }\nfrom m(id)",
+        "val p = {a: 1, v: 2}\ndef f(a: int): int = p.a + a\nmodel m(w: any) = { from t select f(w) as x }\nfrom m(id)",
         "select 1 + id as x from t"
       ),
       (
