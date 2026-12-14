@@ -76,6 +76,13 @@ class SqlKeywordMemberCallTest extends UniTest:
     sql shouldContain "extract (YEAR from l_shipdate)"
   }
 
+  test("lower extract of epoch to to_unixtime on Trino") {
+    generateSQL("from lineitem select l_shipdate.extract('epoch')") shouldContain
+      "extract (EPOCH from l_shipdate)"
+    generateSQL("from lineitem select l_shipdate.extract('epoch')", DBType.Trino) shouldContain
+      "to_unixtime(l_shipdate)"
+  }
+
   test("reject an unknown extract field") {
     val e = intercept[WvletLangException] {
       generateSQL("from lineitem select l_shipdate.extract('fortnight')")

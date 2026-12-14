@@ -1303,6 +1303,17 @@ class Binder(
         bindStruct(s)
       case m: MapValue =>
         bindMap(m)
+      case x: Extract if x.interval == IntervalField.Epoch =>
+        bind(
+          FunctionApply(
+            UnquotedIdentifier("epoch", x.span),
+            List(FunctionArg(None, x.expr, isDistinct = false, orderBy = Nil, x.expr.span)),
+            None,
+            None,
+            None,
+            x.span
+          )
+        )
       case x: Extract =>
         bindExtract(x)
       case _: CurrentDate =>

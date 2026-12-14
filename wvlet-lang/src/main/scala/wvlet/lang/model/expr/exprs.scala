@@ -1018,6 +1018,7 @@ enum IntervalField(val name: String):
   case Second         extends IntervalField("second")
   case TimezoneHour   extends IntervalField("timezone_hour")
   case TimezoneMinute extends IntervalField("timezone_minute")
+  case Epoch          extends IntervalField("epoch")
 
 private object ValueTypes:
   /** The type of values of an array or a map: their only type, or any. A uuid is a string */
