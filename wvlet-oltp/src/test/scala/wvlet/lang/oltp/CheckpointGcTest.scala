@@ -193,7 +193,7 @@ class CheckpointGcTest extends UniTest:
           put(0)
           Thread.sleep(50)
         (cs.versions.size <= 3) shouldBe true
-        // A collection deletes checkpoints before their runs, so wait until its sweep ends
+        // Runs are written before their checkpoint and deleted after it: wait for the flush
         def unswept: Set[String] =
           val named  = cs.versions.flatMap(cs.readOption).flatMap(_.runs.map(_.name)).toSet
           val listed = cs.runNames.toSet
