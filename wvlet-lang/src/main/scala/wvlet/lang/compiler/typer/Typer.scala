@@ -33,6 +33,7 @@ import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.compiler.transform.ExpressionEvaluator
+import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.analyzer.AggregationResolver
 import wvlet.lang.compiler.analyzer.FunctionInliner
 import wvlet.lang.compiler.analyzer.RelationRefResolver
@@ -59,6 +60,7 @@ import wvlet.lang.model.expr.TupleInRelation
 import wvlet.lang.model.expr.TupleNotInRelation
 import wvlet.lang.model.DataType
 import wvlet.lang.model.RelationType
+import wvlet.lang.model.DataType.AggregationType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.expr.ColumnDef
@@ -948,6 +950,36 @@ object Typer extends Phase("typer") with LogSupport:
   end resolveFlowDef
 
   /**
+    * Type the expressions of a relation over its input. After `group by k | agg ...`, an
+    * aggregation in `order by` (`n.sum`, `n.abs.sum`) aggregates the grouped rows, as in `agg`,
+    * unless it aggregates an output column of `agg`
+    */
+  private def typeChildExpressions(rel: Relation)(using ctx: Context): Unit =
+    (rel, rel.children.headOption) match
+      case (s: Sort, Some(agg: Agg)) if agg.inputRelationType.isInstanceOf[AggregationType] =>
+        val items = s.orderBy
+        // Grouping keys are columns of both the output and the rows
+        val outputs = agg.aggExprs.map(_.nameExpr.leafName.toLowerCase).toSet
+        def aggregatesRows(e: Expression): Boolean =
+          var aggregates  = false
+          var namesOutput = false
+          e.traverseExpressions {
+            case x if AggregationFunctions.operandsOf(x).isDefined =>
+              aggregates = true
+            case i: Identifier if outputs.contains(i.leafName.toLowerCase) =>
+              namesOutput = true
+          }
+          aggregates && !namesOutput
+        items.foreach { item =>
+          if aggregatesRows(item.sortKey) then
+            typeExpression(item)(using ctx.withInputType(agg.inputRelationType))
+          else
+            typeExpression(item)
+        }
+      case _ =>
+        rel.childExpressions.foreach(typeExpression)
+
+  /**
     * Type the direct child expressions of a single relation node (the node's children are expected
     * to be typed already) and assign its own tpe
     */
@@ -958,11 +990,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Test expressions are an assertion DSL over the tested query's result
         typeTestExpression(t.testExpr)(using exprCtx)
       case _ =>
-        rel
-          .childExpressions
-          .foreach { expr =>
-            typeExpression(expr)(using exprCtx)
-          }
+        typeChildExpressions(rel)(using exprCtx)
     rel.tpe = rel.relationType
     // Type name expressions of aliases and local references as the relation type they denote
     rel match
@@ -1486,10 +1514,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Test expressions are an assertion DSL over the tested query's result
         typeTestExpression(t.testExpr)(using exprCtx)
       case _ =>
-        r.childExpressions
-          .foreach { expr =>
-            typeExpression(expr)(using exprCtx)
-          }
+        typeChildExpressions(r)(using exprCtx)
 
     // Set tpe from relationType
     r.tpe = r.relationType
