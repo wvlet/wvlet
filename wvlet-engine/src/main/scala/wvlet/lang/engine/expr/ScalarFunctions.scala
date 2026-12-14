@@ -1532,19 +1532,22 @@ object ScalarFunctions:
         .newException(s"${name} format list must not be empty")
       // One format, or a list of formats tried in order (DuckDB): the first that parses wins
       def formatsOf(v: Any): Seq[String] =
+        def element(x: Any): String =
+          x match
+            case f: String =>
+              f
+            case other =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"${name} formats must be non-NULL strings, but got ${other}")
         val fs =
           v match
             case f: String =>
               Seq(f)
             case xs: Seq[?] =>
-              xs.collect { case f: String =>
-                f
-              }
+              xs.map(element)
             case xs: Array[?] =>
-              xs.toSeq
-                .collect { case f: String =>
-                  f
-                }
+              xs.toSeq.map(element)
             case other =>
               Seq(other.toString)
         if fs.isEmpty then
@@ -1555,12 +1558,18 @@ object ScalarFunctions:
       reg(name)(exactly(2)) { args =>
         val listed = maybeList(args(1))
         // The result type depends on the format: a format with a zone gives an instant
-        val out =
+        val constant: Option[Seq[String]] =
           args(1) match
             case Const(null, _) =>
-              PType.Timestamp
+              None
             case Const(v, _) =>
-              val zones = formatsOf(v).map(DateTimeFunctions.hasZone).distinct
+              Some(formatsOf(v))
+            case _ =>
+              None
+        val out =
+          constant match
+            case Some(fs) =>
+              val zones = fs.map(DateTimeFunctions.hasZone).distinct
               if zones.size > 1 then
                 throw StatusCode
                   .NOT_IMPLEMENTED
@@ -1571,7 +1580,7 @@ object ScalarFunctions:
                 PType.TimestampTz
               else
                 PType.Timestamp
-            case _ =>
+            case None =>
               PType.Timestamp
         val formatArg =
           if listed then
@@ -1580,8 +1589,8 @@ object ScalarFunctions:
             str(args(1))
         fn(name, Seq(str(args(0)), formatArg), out) { a =>
           val s       = a(0).asInstanceOf[String]
-          val formats = formatsOf(a(1))
-          if out == PType.Timestamp && formats.exists(DateTimeFunctions.hasZone) then
+          val formats = constant.getOrElse(formatsOf(a(1)))
+          if constant.isEmpty && formats.exists(DateTimeFunctions.hasZone) then
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(s"${name} with a time zone specifier requires a constant format")

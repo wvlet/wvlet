@@ -58,6 +58,7 @@ class EngineStrptimeTest extends UniTest:
       e shouldBe d
     }
     results("SELECT strptime('2020-01-01', [])")._2 shouldContain "must not be empty"
+    results("SELECT strptime('2020-01-01', ['%Y-%m-%d', NULL])")._2 shouldContain "non-NULL strings"
   }
 
 end EngineStrptimeTest
