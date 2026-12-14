@@ -606,13 +606,15 @@ class SltRunnerTest extends UniTest:
     DuckDBDialect.isRead("SELECT 1; DELETE FROM t") shouldBe false
     DuckDBDialect.settings("SET threads = 1; SET default_null_order = 'nulls_first'") shouldBe
       List("default_null_order" -> false)
-    // A column of dates in a list, which isn't compared, beside one that is
+    // A column of dates in a list, whose values JDBC gives no text for, beside one compared
     val q    = s"${two}query IT\nSELECT count(*), list(DATE '2020-01-01') FROM t1\n----\n3\t"
     val rows = "[2020-01-01, 2020-01-01, 2020-01-01]\n"
     def label(fault: String => String) = duckdb(q + rows, fault).map(_.takeWhile(_ != ':'))
-    label(identity) shouldBe List("skipped")
+    label(identity) shouldBe List("compared")
+    label(_.replace("2020-01-01", "2020-01-02")) shouldBe List("skipped")
     label(_.replace("count(*)", "count(*) + 1")) shouldBe List("rows differ")
-    label(_.replace("count(*)", "cast(count(*) as varchar)")) shouldBe List("rows differ")
+    label(_.replace("count(*)", "cast(count(*) as varchar)")) shouldBe
+      List("same values, other class")
     label(_.replace("list(DATE '2020-01-01')", "max(42)")) shouldBe List("rows differ")
     duckdb(s"${two}query T\nSELECT b AS current_price FROM t1 WHERE a = 1\n----\nx\n") shouldBe
       List("compared: ")

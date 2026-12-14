@@ -2249,7 +2249,19 @@ class Binder(
           val body     = bodyOver(Seq(accType, elemType))
           (accType, "list_reduce_lambda", Seq(body, seedType, accType, elemType, init.isDefined))
         case _ =>
-          (PType.AnyT, "list_lambda", Seq(bodyOver(Seq(elemType)), elemType))
+          val body = bodyOver(Seq(elemType))
+          val out  =
+            name match
+              case "list_filter" | "array_filter" | "filter" =>
+                elemType
+              case _ =>
+                body.ptype
+          val listType =
+            if elemType == PType.AnyT || out == PType.AnyT then
+              PType.AnyT
+            else
+              PType.ListT(out)
+          (listType, "list_lambda", Seq(body, elemType))
 
     val inputs       = list +: init.toSeq
     val lambdaText   = KeyedFn.textOf(lambda)
