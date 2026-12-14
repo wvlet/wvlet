@@ -131,6 +131,14 @@ class WvletServerAccessApiTest extends WvletDITest:
       .exists(_.user == "root") shouldBe false
   }
 
+  test("record a denied run_job") {
+    run(daveKey, "from [[1]] as t(a)")._2 shouldBe QueryStatus.FAILED
+    withRpc(daveKey)(_.AccessApi.listAuditEvents(AuditEventListRequest(limit = 1)))
+      .events
+      .map(e => (e.privilege, e.objectKind, e.objectName, e.allowed)) shouldBe
+      List(("run_job", "org", "globex", false))
+  }
+
   test("record grants and revokes") {
     run(rootKey, "grant read on table wvlet.main.audited to user 'dave@example.com'")._2 shouldBe
       QueryStatus.FINISHED
@@ -187,6 +195,7 @@ object WvletServerAccessApiTest:
       |  "orgAdmins": {"acme": ["carol@example.com"]},
       |  "groups": {"analysts": ["alice@example.com"]},
       |  "grants": [
+      |    {"privilege": "run_job", "on": "org acme", "to": "org acme"},
       |    {"privilege": "usage", "on": "catalog wvlet", "to": "org acme"},
       |    {"privilege": "usage", "on": "schema wvlet.main", "to": "group analysts"},
       |    {"privilege": "read", "on": "table wvlet.main.audited", "to": "user alice@example.com"},

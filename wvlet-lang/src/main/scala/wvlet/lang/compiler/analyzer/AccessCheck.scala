@@ -444,6 +444,11 @@ object AccessCheck extends Phase("access-check"):
 
     private def requireRunJob(span: Span): Unit =
       if !ac.canRunJobs(principal) then
+        principal
+          .org
+          .foreach(o =>
+            g.accessAudit.decided(principal, SecurableObject.org(o), Privilege.run_job, false)
+          )
         val needs = principal
           .org
           .map(org => s"${Privilege.run_job} on org ${org}")
