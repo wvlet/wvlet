@@ -259,6 +259,8 @@ class QueryExecutor(
     activeEngine = config
     context.global.defaultCatalog = newCatalog
     context.global.defaultSchema = schema
+    // Raw SQL and names without a connector prefix now reach this connection
+    context.global.defaultConnectionName = Some(config.name)
     workEnv.info(s"Switched to connector: ${connectorName}")
     QueryResult.empty
 

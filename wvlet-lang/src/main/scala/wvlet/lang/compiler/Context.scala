@@ -134,10 +134,30 @@ case class GlobalContext(compilerOptions: CompilerOptions):
     checkedTables.synchronized(checkedTables.clear())
 
   /**
-    * The connection that raw SQL (`sql"..."`) and backend table functions reach, for the access
-    * check; the context catalog's name when not set
+    * The active connection: the one raw SQL (`sql"..."`), backend table functions, and names
+    * without a connector prefix reach, for the access check. `use <connector>` changes it; the
+    * context catalog's name when not set
     */
   var defaultConnectionName: Option[String] = None
+
+  // Connection name (lower case) -> the catalogs (lower case) it serves to non-admins
+  private var servedCatalogs: Map[String, Set[String]] = Map.empty
+
+  /**
+    * Set the catalogs each Snowflake or Trino connection serves (`Profile.servedCatalogs`). Under
+    * an access policy, a non-admin reaching such a connection in another catalog finds nothing
+    */
+  def setServedCatalogs(catalogs: Map[String, Set[String]]): Unit =
+    servedCatalogs = catalogs.map((k, v) => k.toLowerCase -> v.map(_.toLowerCase))
+    filteredCatalogs.synchronized(filteredCatalogs.clear())
+
+  /** Every catalog a connection is configured to serve */
+  def servedCatalogNames: Set[String] = servedCatalogs.values.flatten.toSet
+
+  /** Whether `connection` serves `catalog`: always, for connections without a catalog list */
+  def serves(connection: String, catalog: String): Boolean = servedCatalogs
+    .get(connection.toLowerCase)
+    .forall(_.contains(catalog.toLowerCase))
 
   // Tables the access check allowed reading, for the scan assertion before execution
   private val checkedTables = scala.collection.mutable.Set.empty[TableName]
@@ -185,11 +205,19 @@ case class GlobalContext(compilerOptions: CompilerOptions):
                 f
           }
 
-  /** A connector entry whose catalogs are filtered like [[visibleCatalog]] */
-  def visibleEntry(entry: ConnectorCatalogEntry): ConnectorCatalogEntry =
+  /**
+    * A connector entry whose catalogs are filtered like [[visibleCatalog]]. Catalogs of other names
+    * that the connection doesn't serve show nothing, except to admins
+    */
+  def visibleEntry(connection: String, entry: ConnectorCatalogEntry): ConnectorCatalogEntry =
     if !isAccessControlled then
       entry
     else
+      def filtered(c: Catalog): Catalog =
+        if serves(connection, c.catalogName) then
+          visibleCatalog(c)
+        else
+          AccessFilteredCatalog(c, accessPrincipal, accessPolicy, served = false)
       filteredCatalogs.synchronized {
         filteredCatalogs.get(entry) match
           case e: ConnectorCatalogEntry =>
@@ -197,7 +225,7 @@ case class GlobalContext(compilerOptions: CompilerOptions):
           case _ =>
             val e = entry.copy(
               catalog = visibleCatalog(entry.catalog),
-              catalogProvider = entry.catalogProvider.map(f => (n: String) => visibleCatalog(f(n)))
+              catalogProvider = entry.catalogProvider.map(f => (n: String) => filtered(f(n)))
             )
             filteredCatalogs.put(entry, e)
             e
@@ -335,7 +363,7 @@ case class Context(
     .orElse(
       global.connectorCatalogs.get(connectorName.toLowerCase).filter(_.site == CatalogSite.Engine)
     )
-    .map(global.visibleEntry)
+    .map(global.visibleEntry(connectorName, _))
 
   /** Whether `name` is a database imported on the in-process wvlet engine */
   def isEngineDatabase(name: String): Boolean = connectorCatalog(name).exists(

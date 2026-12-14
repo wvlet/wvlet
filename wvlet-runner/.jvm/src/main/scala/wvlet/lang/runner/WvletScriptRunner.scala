@@ -118,6 +118,7 @@ class WvletScriptRunner(
     c.setAccessControl(config.principal, config.accessControl)
     // Raw SQL reaches the default engine's connection
     c.setDefaultConnectionName(defaultEngine.name)
+    c.setServedCatalogs(config.profile.servedCatalogs)
 
     // Register every profile connector by name for `from <connector>.<table>` and
     // `use <connector>` (#1861 Phase 2)

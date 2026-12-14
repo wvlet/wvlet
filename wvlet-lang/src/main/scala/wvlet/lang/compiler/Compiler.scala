@@ -166,6 +166,11 @@ class Compiler(
   def setDefaultConnectionName(name: String): Unit =
     globalContext.defaultConnectionName = Some(name)
 
+  /** The catalogs each Snowflake or Trino connection serves, from `Profile.servedCatalogs` */
+  def setServedCatalogs(catalogs: Map[String, Set[String]]): Unit = globalContext.setServedCatalogs(
+    catalogs
+  )
+
   def setDefaultSchema(schema: String): Unit = globalContext.defaultSchema = schema
 
   /**
