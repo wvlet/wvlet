@@ -16,12 +16,48 @@ package wvlet.lang.runner.connector
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.catalog.LazyCatalog
+import wvlet.lang.catalog.Profile
+import wvlet.lang.compiler.Compiler
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorCatalogAdapter
 import wvlet.lang.connector.DBConnector
 import wvlet.lang.runner.engine.WvletEngineConnector
 
 object ConnectorCatalogs:
+
+  /**
+    * Register every connector of the profile on the compiler by name, for `from
+    * <connector>.<table>` and `use <connector>`. Catalogs connect on first use
+    */
+  def register(
+      compiler: Compiler,
+      profile: Profile,
+      connectorOf: ConnectorConfig => Connector,
+      isEngine: ConnectorConfig => Boolean
+  ): Unit = profile
+    .connectors
+    .foreach { conn =>
+      val connSchema                               = conn.schema.getOrElse("main")
+      val catalogName                              = conn.catalog.getOrElse(conn.name)
+      def lazyCatalogOf(name: String): LazyCatalog = LazyCatalog(
+        name,
+        conn.dbType,
+        () => catalogOf(connectorOf(conn), conn, name, connSchema)
+      )
+      compiler.addConnectorCatalog(
+        conn.name,
+        lazyCatalogOf(catalogName),
+        connSchema,
+        // Engines may span multiple catalogs (e.g. Trino), addressable with 4-part
+        // <connector>.<catalog>.<schema>.<table> names
+        catalogProvider =
+          if isEngine(conn) then
+            Some(lazyCatalogOf)
+          else
+            None
+      )
+    }
 
   /**
     * The compiler-facing [[Catalog]] of a connector: SQL engines expose their database catalog;
@@ -50,3 +86,5 @@ object ConnectorCatalogs:
                 s"Connector '${config.name}' (${other.connectorType}) exposes no tables"
               )
           )
+
+end ConnectorCatalogs

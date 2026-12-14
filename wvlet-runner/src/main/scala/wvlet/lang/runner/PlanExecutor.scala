@@ -63,27 +63,6 @@ class PlanExecutor(
 
   override protected def displayRowLimit: Int = currentRowLimit
 
-  private var finalQueryOutput: PlanExecutor.FinalQueryOutput =
-    PlanExecutor.FinalQueryOutput.Display
-
-  /** Set how the last query of a statement returns its rows */
-  def setFinalQueryOutput(output: PlanExecutor.FinalQueryOutput): PlanExecutor =
-    finalQueryOutput = output
-    this
-
-  private val spooled = mutable.ListBuffer.empty[QueryResult & AutoCloseable]
-
-  /**
-    * The spooled and streamed results since the last call, also those of a statement that failed
-    */
-  def takeSpooled(): List[QueryResult & AutoCloseable] =
-    val l = spooled.toList
-    spooled.clear()
-    l
-
-  override protected def finalQueryAllRows: Boolean =
-    finalQueryOutput != PlanExecutor.FinalQueryOutput.Display
-
   override protected def executeFinalQuery(plan: LogicalPlan)(using context: Context): QueryResult =
     import PlanExecutor.FinalQueryOutput
     (finalQueryOutput, plan, engineSessionOf(activeConfig)) match
@@ -93,14 +72,14 @@ class PlanExecutor(
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         sending(TestedError.Sent.Engine) {
           val rows = session.executeSpooled(session.runProcedures(q), budget, dir)
-          spooled += rows
+          spooledResults += rows
           rows
         }
       case (FinalQueryOutput.Streamed, q: Relation, Some(session)) if !needsExactTotal =>
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         sending(TestedError.Sent.Engine) {
           val rows = session.openStream(session.runProcedures(q))
-          spooled += rows
+          spooledResults += rows
           rows
         }
       case (FinalQueryOutput.Head(n), _, _) if !needsExactTotal =>

@@ -15,9 +15,10 @@ package wvlet.lang.embedded
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
-import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.CompileResult
+import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.DBType
@@ -45,10 +46,8 @@ import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
-import wvlet.lang.runner.connector.SqlConnectorProvider
 import wvlet.lang.runner.SpooledRows
 import wvlet.lang.runner.StreamedRows
-import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 
 import scala.collection.mutable
@@ -76,11 +75,17 @@ import scala.util.control.NonFatal
   * @param baseDir
   *   the folder that relative file paths in queries (`from 'x.parquet'`) resolve against
   */
-class WvletEmbed private (val baseDir: String) extends AutoCloseable:
-  private val config  = ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true)
-  private val profile = Profile("embedded", List(config))
+class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends AutoCloseable:
   private val workEnv = WorkEnv(baseDir, logLevel = LogLevel.WARN)
-  private val session = WvletEngineSession(config, baseDir)
+  private val backend =
+    profile match
+      case Some(p) =>
+        EmbedBackendCompat.forProfile(baseDir, workEnv, p)
+      case None =>
+        EmbedBackend.planExecutor(baseDir, workEnv, Profile("embedded", Nil))
+
+  private val session  = backend.session
+  private val executor = backend.executor
 
   // Compiles against the session's catalog, so saved tables are typed at compile time
   private val compiler =
@@ -89,14 +94,10 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     c.setDefaultSchema(WvletEmbed.schemaName)
     c
 
-  private val connectorProvider = SqlConnectorProvider(profile)
-  private val executor          = PlanExecutor(
-    connectorProvider,
-    profile,
-    workEnv,
-    rowLimit = WvletEmbed.otherQueryRows,
-    initialEngineSessions = Map(config -> session)
-  )
+  backend.configure(compiler, compileWithDefinitions)
+
+  private def compileWithDefinitions(unit: CompilationUnit): CompileResult = compiler
+    .compileMultipleUnits(functions.values.toList ++ definitions.values.toList, unit)
 
   private var closed = false
 
@@ -157,6 +158,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     functions.remove(f.name).foreach(compiler.releaseUnit)
     functions(f.name) = CompilationUnit.ofHostFunctions(f.declaration)
     session.engine.catalog.registerFunction(f)
+    backend.clearPlans()
   }
 
   /** Remove a user-defined function registered with [[registerFunction]]; nothing if none */
@@ -164,6 +166,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     checkOpen()
     functions.remove(name).foreach(compiler.releaseUnit)
     session.engine.catalog.dropFunction(name)
+    backend.clearPlans()
   }
 
   /** Names of the registered user-defined functions */
@@ -240,7 +243,7 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     val output =
       if maxRows > 0 then
         PlanExecutor.FinalQueryOutput.Head(maxRows)
-      else if stream then
+      else if stream && backend.streams then
         PlanExecutor.FinalQueryOutput.Streamed
       else
         PlanExecutor.FinalQueryOutput.Spooled(resultMemoryBytes, resultSpillDirectory)
@@ -317,6 +320,32 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
       language: QueryLanguage,
       output: PlanExecutor.FinalQueryOutput
   ): WvletEmbedCursor =
+    val cached =
+      if language == QueryLanguage.Wvlet then
+        backend.cachedUnitOf(text)
+      else
+        None
+    cached match
+      case Some((unit, rootContext)) =>
+        rootContext.global.setContextUnit(Some(unit))
+        try
+          val ctx = rootContext
+            .global
+            .getContextOf(unit)
+            .withDebugRun(true)
+            .newContext(Symbol.NoSymbol)
+          executeUnit(unit, ctx, output)
+        finally
+          executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
+          compiler.releaseUnit(unit)
+      case None =>
+        compileAndRun(text, language, output)
+
+  private def compileAndRun(
+      text: String,
+      language: QueryLanguage,
+      output: PlanExecutor.FinalQueryOutput
+  ): WvletEmbedCursor =
     val (unit, plan) = WvletEmbed.parse(text, language)
     val newDefs      =
       if unit.sourceFile.isSQL then
@@ -327,39 +356,30 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     // Released before compiling, so the new definitions take effect within this call too
     replaced.foreach((_, u) => compiler.releaseUnit(u))
     try
-      val compileResult = compiler.compileMultipleUnits(
-        functions.values.toList ++ definitions.values.toList,
-        unit
-      )
+      val compileResult = compileWithDefinitions(unit)
       // A broken earlier definition fails only the queries that use it
       compileResult.reportErrorsInContextUnit
+      if !unit.sourceFile.isSQL then
+        backend.remember(text, unit, compileResult.context)
+        // The cache compiles another unit to check how literals bind
+        compileResult.context.global.setContextUnit(Some(unit))
       val ctx = compileResult
         .context
         .global
         .getContextOf(unit)
         .withDebugRun(true)
         .newContext(Symbol.NoSymbol)
-      val result =
-        try
-          executor.setFinalQueryOutput(output).execute(ExecutionPlanner.plan(unit, ctx), ctx)
-        catch
-          case e: Throwable =>
-            executor.takeSpooled().foreach(_.close())
-            throw e
-      val spooled = executor.takeSpooled()
-      val last    = WvletEmbed.lastTable(result)
-      spooled.filterNot(s => last.exists(_ eq s)).foreach(_.close())
-      try
-        WvletEmbed.firstError(result).foreach(throw _)
-        newDefs.foreach((key, defText) =>
-          definitions(key) = CompilationUnit.fromWvletString(defText)
-        )
-        updateViews(compileResult.typedPlans)
-        cursorOf(last)
-      catch
-        case e: Throwable =>
-          spooled.foreach(_.close())
-          throw e
+      executeUnit(
+        unit,
+        ctx,
+        output,
+        onSuccess =
+          () =>
+            newDefs.foreach((key, defText) =>
+              definitions(key) = CompilationUnit.fromWvletString(defText)
+            )
+            updateViews(compileResult.typedPlans)
+      )
     catch
       case e: Throwable =>
         replaced.foreach((key, u) =>
@@ -371,7 +391,36 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
       compiler.releaseUnit(unit)
     end try
 
-  end run
+  end compileAndRun
+
+  /**
+    * Execute a compiled unit and return the cursor of its last query. `onSuccess` runs once every
+    * statement succeeded, before the cursor is made
+    */
+  private def executeUnit(
+      unit: CompilationUnit,
+      ctx: Context,
+      output: PlanExecutor.FinalQueryOutput,
+      onSuccess: () => Unit = () => ()
+  ): WvletEmbedCursor =
+    val result =
+      try
+        executor.setFinalQueryOutput(output).execute(ExecutionPlanner.plan(unit, ctx), ctx)
+      catch
+        case e: Throwable =>
+          executor.takeSpooled().foreach(_.close())
+          throw e
+    val spooled = executor.takeSpooled()
+    val last    = WvletEmbed.lastTable(result)
+    spooled.filterNot(s => last.exists(_ eq s)).foreach(_.close())
+    try
+      WvletEmbed.firstError(result).foreach(throw _)
+      onSuccess()
+      cursorOf(last)
+    catch
+      case e: Throwable =>
+        spooled.foreach(_.close())
+        throw e
 
   private def cursorOf(rows: Option[QueryResult]): WvletEmbedCursor =
     rows match
@@ -472,9 +521,11 @@ class WvletEmbed private (val baseDir: String) extends AutoCloseable:
     if !closed then
       closed = true
       openCursors.synchronized(openCursors.toList).foreach(_.close())
-      executor.close()
-      connectorProvider.close()
+      backend.close()
   }
+
+  /** The number of statements that ran a cached plan */
+  private[lang] def cachedPlanHits: Long = synchronized(backend.cachedPlanHits)
 
 end WvletEmbed
 
@@ -485,7 +536,7 @@ object WvletEmbed:
     */
   val resultMemoryBytes: Long = 64L << 20
 
-  private val otherQueryRows = 100
+  private[lang] val otherQueryRows = 100
 
   /** The schema registered tables belong to */
   val schemaName: String = "main"
@@ -494,7 +545,14 @@ object WvletEmbed:
   def open(): WvletEmbed = open(".")
 
   /** Open an engine that resolves relative paths against `baseDir` */
-  def open(baseDir: String): WvletEmbed = WvletEmbed(baseDir)
+  def open(baseDir: String): WvletEmbed = WvletEmbed(baseDir, None)
+
+  /**
+    * Open an engine that also reaches the connectors of `profile`, as `<connector>.<table>` and
+    * with `use <connector>`: on the JVM, OLTP tables (`type: oltp`) and other connector types. The
+    * in-process engine stays the default engine, unless the profile's default engine is one
+    */
+  def open(baseDir: String, profile: Profile): WvletEmbed = WvletEmbed(baseDir, Some(profile))
 
   // Keywords that start Wvlet statements and no SQL statement
   private val wvletOnlyKeywords = Set(
