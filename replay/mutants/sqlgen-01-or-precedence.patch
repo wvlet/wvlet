@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlPrecedence.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlPrecedence.scala
+@@ -22,7 +22,7 @@ import wvlet.lang.model.expr.*
+   */
+ private[codegen] object SqlPrecedence:
+   val Lowest     = 0
+-  val Or         = 1
++  val Or         = 2
+   val And        = 2
+   val Not        = 3
+   val Comparison = 4

@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+@@ -4395,7 +4395,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
+         case SqlToken.UNION =>
+           consume(SqlToken.UNION)
+           val isDistinct = setQuantifier()
+-          loop(Union(left, intersects(setOperand()), isDistinct, spanFrom(t)))
++          loop(Union(left, setOperand(), isDistinct, spanFrom(t)))
+         case SqlToken.EXCEPT =>
+           consume(SqlToken.EXCEPT)
+           val isDistinct = setQuantifier()
