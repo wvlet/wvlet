@@ -12,6 +12,8 @@ import wvlet.lang.oltp.pg.PgServerConfig
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 
+import wvlet.lang.oltp.bench.O1Workload
+
 import java.sql.Connection
 import java.sql.DriverManager
 import java.sql.SQLException
@@ -19,6 +21,7 @@ import java.util.Properties
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.collection.mutable
 
 /**
   * A pgbench-style benchmark over the PostgreSQL wire protocol: N JDBC clients run the same SQL
@@ -37,10 +40,12 @@ import java.util.concurrent.atomic.AtomicBoolean
   *   - workload: select (pgbench -S: one point select by key, in autocommit), update (one
   *     transaction that adds to an account's `abalance` and reads it back), or ycsb-a / ycsb-b
   *     (autocommit point selects, 50% or 95%, and single-row updates of keys drawn from YCSB's
-  *     scrambled zipfian distribution)
+  *     scrambled zipfian distribution), or tpcc (TPC-C NewOrder and Payment, 45:43, over the tables
+  *     of `O1Workload` with composite keys; see [[PgTpcc]] for the statements)
   *   - iso: si (REPEATABLE READ, the default) or ssi (SERIALIZABLE), the isolation Postgres runs
   *     at; the OLTP store's isolation is its own setting (`PgServerMain --iso`)
   *   - scale (100,000 accounts each), clients, seconds, warmup (seconds)
+  *   - warehouses, customers (per district), items: the TPC-C scale
   *   - mode: the driver's query mode, extended (the default) or simple
   *
   * REPEATABLE READ in Postgres is snapshot isolation like the OLTP store's SI, and SERIALIZABLE is
@@ -58,11 +63,30 @@ object PgBench:
       mode: String = "extended",
       isolation: Isolation = Isolation.SI,
       dir: Option[String] = None,
+      warehouses: Int = 4,
+      customersPerDistrict: Int = 3000,
+      items: Int = 100000,
       pgUrl: Option[String] = sys.env.get("OLTP_BENCH_PG_URL"),
       pgUser: String = sys.env.getOrElse("OLTP_BENCH_PG_USER", "postgres"),
       pgPassword: String = sys.env.getOrElse("OLTP_BENCH_PG_PASSWORD", "")
   ):
-    def accounts: Int = scale * 100000
+    def accounts: Int    = scale * 100000
+    def isTpcc: Boolean  = workload == "tpcc"
+    def tpcc: O1Workload = O1Workload(
+      "tpcc",
+      warehouses = warehouses,
+      customersPerDistrict = customersPerDistrict,
+      items = items
+    )
+
+    /** The tables of the workload */
+    def schema: String =
+      if isTpcc then
+        O1Workload.ddl
+      else
+        PgBench.accountsSchema
+
+  end Options
 
   def parse(args: Seq[String]): Options =
     args.foldLeft(Options()) { (o, arg) =>
@@ -85,6 +109,12 @@ object PgBench:
           o.copy(isolation = Isolation.valueOf(v.toUpperCase))
         case Array("dir", v) =>
           o.copy(dir = Some(v))
+        case Array("warehouses", v) =>
+          o.copy(warehouses = v.toInt)
+        case Array("customers", v) =>
+          o.copy(customersPerDistrict = v.toInt)
+        case Array("items", v) =>
+          o.copy(items = v.toInt)
         case Array("url", v) =>
           o.copy(pgUrl = Some(v))
         case Array("user", v) =>
@@ -95,7 +125,7 @@ object PgBench:
           throw IllegalArgumentException(s"Unknown option: ${arg}")
     }
 
-  private val schema =
+  val accountsSchema: String =
     "create table pgbench_accounts (aid bigint primary key, bid integer, abalance integer, " +
       "filler text)"
 
@@ -117,7 +147,7 @@ object PgBench:
     def oltp(store: OltpStore): Target =
       val server = PgServer.start(
         store,
-        PgServerConfig().withPort(0).withTables(PgSchema.parse(schema)).withMaxConnections(1024)
+        PgServerConfig().withPort(0).withTables(PgSchema.parse(o.schema)).withMaxConnections(1024)
       )
       Target(
         s"jdbc:postgresql://127.0.0.1:${server.port}/oltp",
@@ -152,8 +182,10 @@ object PgBench:
         val c = t.connect(o)
         try
           val st = c.createStatement()
-          st.execute("drop table if exists pgbench_accounts")
-          st.execute(schema)
+          (Seq("pgbench_accounts") ++ O1Workload.tables).foreach(t =>
+            st.execute(s"drop table if exists ${t}")
+          )
+          o.schema.split(";").map(_.trim).filter(_.nonEmpty).foreach(st.execute)
         finally
           c.close()
         t
@@ -166,24 +198,29 @@ object PgBench:
   private def load(t: Target, o: Options): Unit =
     val c = t.connect(o)
     try
-      c.setAutoCommit(false)
-      val ins = c.prepareStatement(
-        "insert into pgbench_accounts (aid, bid, abalance, filler) values (?, ?, 0, ?)"
-      )
-      val filler = " " * 84
-      (1 to o.accounts).foreach { aid =>
-        ins.setLong(1, aid)
-        ins.setInt(2, (aid - 1) / 100000 + 1)
-        ins.setString(3, filler)
-        ins.addBatch()
-        if aid % 1000 == 0 then
-          ins.executeBatch()
-          c.commit()
-      }
-      ins.executeBatch()
-      c.commit()
-    finally
-      c.close()
+      if o.isTpcc then
+        PgTpcc.load(c, o.tpcc)
+      else
+        loadAccounts(c, o)
+    finally c.close()
+
+  private def loadAccounts(c: Connection, o: Options): Unit =
+    c.setAutoCommit(false)
+    val ins = c.prepareStatement(
+      "insert into pgbench_accounts (aid, bid, abalance, filler) values (?, ?, 0, ?)"
+    )
+    val filler = " " * 84
+    (1 to o.accounts).foreach { aid =>
+      ins.setLong(1, aid)
+      ins.setInt(2, (aid - 1) / 100000 + 1)
+      ins.setString(3, filler)
+      ins.addBatch()
+      if aid % 1000 == 0 then
+        ins.executeBatch()
+        c.commit()
+    }
+    ins.executeBatch()
+    c.commit()
 
   /** Latencies in microseconds, kept in a histogram of 1 µs buckets up to 1 s */
   private class Histogram:
@@ -209,12 +246,40 @@ object PgBench:
   private def retryable(e: SQLException): Boolean =
     e.getSQLState == "40001" || e.getSQLState == "40P01"
 
-  case class Result(o: Options, txns: Long, tps: Double, p50: Long, p99: Long, retries: Long):
-    def report: String =
-      f"target=${o.target} workload=${o.workload} iso=${o.isolation} mode=${o.mode} " +
-        f"scale=${o.scale} " +
-        f"clients=${o.clients} seconds=${o.seconds}: tps=${tps}%.0f p50=${p50}us p99=${p99}us " +
-        f"retries=${retries} txns=${txns}"
+  /** Transactions of one kind (TPC-C NewOrder or Payment): count, tps, and latency percentiles */
+  case class KindResult(kind: String, txns: Long, tps: Double, p50: Long, p99: Long)
+
+  /**
+    * @param retries
+    *   tries that failed with 40001 or 40P01 and ran again
+    * @param consistent
+    *   for TPC-C, whether each warehouse's YTD is the sum of its districts' YTDs after the run
+    */
+  case class Result(
+      o: Options,
+      txns: Long,
+      tps: Double,
+      p50: Long,
+      p99: Long,
+      retries: Long,
+      kinds: Seq[KindResult] = Nil,
+      consistent: Option[Boolean] = None
+  ):
+    /** The share of tries that failed and were retried */
+    def abortRate: Double = retries.toDouble / (txns + retries).max(1)
+
+    def report: String = (
+      Seq(
+        f"target=${o.target} workload=${o.workload} iso=${o.isolation} mode=${o.mode} " +
+          f"scale=${o.scale} " +
+          f"clients=${o.clients} seconds=${o.seconds}: tps=${tps}%.0f p50=${p50}us p99=${p99}us " +
+          f"retries=${retries} txns=${txns} abort-rate=${abortRate * 100}%.2f%%" +
+          consistent.map(c => s" consistent=${c}").getOrElse("")
+      ) ++
+        kinds.map(k =>
+          f"  ${k.kind}: txns=${k.txns} tps=${k.tps}%.0f p50=${k.p50}us p99=${k.p99}us"
+        )
+    ).mkString("\n")
 
   def run(o: Options): Result =
     val t = newTarget(o)
@@ -224,6 +289,9 @@ object PgBench:
       val measuring = AtomicBoolean(false)
       val done      = CountDownLatch(o.clients)
       val hists     = Array.fill(o.clients)(Histogram())
+      // TPC-C: latencies by kind of transaction
+      val kindHists = Array.fill(o.clients)(mutable.HashMap.empty[String, Histogram])
+      val tpcc      = Option.when(o.isTpcc)(o.tpcc)
       val retries   = new Array[Long](o.clients)
       val failure   = java.util.concurrent.atomic.AtomicReference[Throwable]()
       val zipf      = Option.when(o.workload.startsWith("ycsb"))(ZipfianGenerator(o.accounts))
@@ -239,8 +307,10 @@ object PgBench:
             val set = c.prepareStatement("update pgbench_accounts set abalance = ? where aid = ?")
             if o.target == "postgres" then
               c.setTransactionIsolation(PostgresTarget.jdbcLevel(o.isolation))
-            if o.workload == "update" then
+            if o.workload == "update" || o.isTpcc then
               c.setAutoCommit(false)
+            val tpccClient                   = Option.when(o.isTpcc)(PgTpcc(c))
+            var kind                         = ""
             val rnd                          = ThreadLocalRandom.current()
             def pointSelect(aid: Long): Unit =
               select.setLong(1, aid)
@@ -293,11 +363,27 @@ object PgBench:
                         c.rollback()
                         if measuring.get() then
                           retries(i) += 1
+                case "tpcc" =>
+                  val txn = tpcc.get.next(i, rnd)
+                  kind = txn.kind
+                  var committed = false
+                  while !committed do
+                    try
+                      tpccClient.get.run(txn)
+                      committed = true
+                    catch
+                      case e: SQLException if retryable(e) =>
+                        c.rollback()
+                        if measuring.get() then
+                          retries(i) += 1
                 case other =>
                   throw IllegalArgumentException(s"Unknown workload: ${other}")
               end match
               if measuring.get() then
-                hists(i).add((System.nanoTime() - start) / 1000)
+                val micros = (System.nanoTime() - start) / 1000
+                hists(i).add(micros)
+                if o.isTpcc then
+                  kindHists(i).getOrElseUpdate(kind, Histogram()).add(micros)
             end while
           catch
             case e: Throwable =>
@@ -323,13 +409,36 @@ object PgBench:
       Option(failure.get()).foreach(e => throw e)
       val all = Histogram()
       hists.foreach(all.merge)
+      val kinds = kindHists
+        .flatMap(_.toSeq)
+        .groupMapReduce(_._1)(_._2) { (a, b) =>
+          val m = Histogram()
+          m.merge(a)
+          m.merge(b)
+          m
+        }
+        .toSeq
+        .sortBy(_._1)
+        .map((k, h) =>
+          KindResult(k, h.count, h.count / elapsed, h.percentile(0.5), h.percentile(0.99))
+        )
+      val consistent = tpcc.map { w =>
+        val c = t.connect(o)
+        try
+          c.setAutoCommit(false)
+          PgTpcc.consistent(c, w.warehouses)
+        finally
+          c.close()
+      }
       Result(
         o,
         all.count,
         all.count / elapsed,
         all.percentile(0.5),
         all.percentile(0.99),
-        retries.sum
+        retries.sum,
+        kinds,
+        consistent
       )
     finally
       t.close()
