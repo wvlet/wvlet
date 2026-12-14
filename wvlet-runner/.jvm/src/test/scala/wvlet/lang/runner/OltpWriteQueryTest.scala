@@ -54,7 +54,16 @@ class OltpWriteQueryTest extends UniTest:
 
   private val profile  = Profile(name = "dev", connectors = Seq(engine, app, other))
   private val provider = ConnectorProvider(workEnv)
-  private val executor = QueryExecutor(provider, profile, workEnv)
+  // Runs once at the next statement result, between that statement and the ones after it
+  private var onNextResult: Option[() => Unit] = None
+
+  private val executor =
+    new QueryExecutor(provider, profile, workEnv):
+      override protected def onResult(result: QueryResult): Unit =
+        val hook = onNextResult
+        onNextResult = None
+        hook.foreach(_())
+
   private val compiler = Compiler(
     CompilerOptions(sourceFolders = List("."), workEnv = workEnv, catalog = Some("memory"))
   )
@@ -279,6 +288,23 @@ class OltpWriteQueryTest extends UniTest:
     t3.commit()
     run("from app.kv where k between 60 and 61 select k, v order by k") shouldBe
       Seq("60\tblind", "61\ttheirs")
+  }
+
+  test("should fail a transaction block whose reads a concurrent commit changed") {
+    run("append to app.kv on k { from [[90, 'mine']] as t(k, v) }")
+    // Commit a change to the row the block read, after its read and before its commit
+    onNextResult = Some { () =>
+      val t = store.begin()
+      t.put("kv", Array(90L, "theirs"))
+      t.commit()
+    }
+    val e = error("""transaction {
+        |  from app.kv where k = 90 select v
+        |  append to app.kv { from app.kv where k = 90 select k + 1 as k, v }
+        |}""".stripMargin)
+    e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    e.getMessage shouldContain "The transaction block's writes to app conflicted"
+    run("from app.kv where k between 90 and 91 select k, v order by k") shouldBe Seq("90\ttheirs")
   }
 
   test("should check append and write privileges on OLTP tables") {
