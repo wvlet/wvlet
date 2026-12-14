@@ -15,8 +15,10 @@ residual for the rest).
   body on the correlated conditions (`planExists`).
 - A filter conjunct `t IN (subquery)` is a semi join that also compares `t = c` (`planIn`).
 - An EXISTS under OR, NOT, or CASE is a mark: the outer input left-joined with the distinct
-  correlation keys of the filtered body, and `key is not null` as the flag (`markJoin`). Every
-  correlated condition must be an equality `outer = inner`.
+  correlation keys of the filtered body, and `key is not null` as the flag (`markJoin`), when every
+  correlated condition is an equality `outer = inner`. Otherwise (`b < d`), the outer rows are
+  numbered, semi-joined with the filtered body on the correlated conditions, and the numbered rows
+  left-joined with the matched numbers, with `number is not null` as the flag (`markNumbered`).
 
 NOT IN has its own model (`NotIn/`): its anti join needs NULL-aware conditions.
 -/
@@ -357,6 +359,77 @@ theorem markFilter_sound (L R : List Col) (disj : ∀ c ∈ R, c ∉ L) (ks : Ke
   | nil => rfl
   | cons x xs ih => by_cases h : f x (existsSql L (andAll (keyConds ks ++ lws)) x rs) == .true <;>
       simp_all [Function.comp_def]
+
+/-! ### The EXISTS mark over other correlated conditions -/
+
+/-- The numbered mark over the outer rows `ls`, for the match predicate `p`: the rows numbered
+(`row_number()`), the numbers of the rows that match (a semi join), and the numbered rows
+left-joined with those numbers. Each row is kept whole, flagged by `number is not null`. -/
+def markBy (p : Row → Bool) (ls : Rel) : List (Row × Bool) :=
+  let numbered := ls.zipIdx
+  let matched := (numbered.filter (p ·.1)).map (·.2)
+  numbered.flatMap fun (x, i) =>
+    let m := matched.filter (· == i)
+    if m.isEmpty then [(x, false)] else m.map fun _ => (x, true)
+
+/-- `decorrelateExists` when a correlated condition is not a key equality: the numbered mark whose
+semi join is on the correlated conditions `w`. -/
+def markNumbered (L : List Col) (w : Cond) (body : Rel) (ls : Rel) : List (Row × Bool) :=
+  markBy (fun x => body.any fun y => w.holds (Row.merge L x y)) ls
+
+/-- A row's number is among the matched numbers once if its row matched, else never: numbers are
+distinct. -/
+theorem matched_filter (p : Row → Bool) (ls : Rel) (k : Nat) (x : Row) (i : Nat)
+    (hx : (x, i) ∈ ls.zipIdx k) :
+    (((ls.zipIdx k).filter (p ·.1)).map (·.2)).filter (· == i) = if p x then [i] else [] := by
+  induction ls generalizing k with
+  | nil => simp at hx
+  | cons y ys ih =>
+    rw [List.zipIdx_cons, List.mem_cons] at hx
+    simp only [List.zipIdx_cons, List.filter_cons]
+    rcases hx with h | h
+    · simp only [Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      by_cases hp : p x = true <;> simp [hp] <;> intro a z hz _ <;>
+        have := (List.mem_zipIdx hz).1 <;> omega
+    · have hik : k + 1 ≤ i := (List.mem_zipIdx h).1
+      have hne : (k == i) = false := by simp only [beq_eq_false_iff_ne]; omega
+      by_cases hp : p y = true <;> simp [hp, hne, ih (k + 1) h]
+
+theorem flatMap_eq_map {α β : Type} (f : α → List β) (g : α → β) (l : List α)
+    (h : ∀ a ∈ l, f a = [g a]) : l.flatMap f = l.map g := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+    rw [List.flatMap_cons, List.map_cons, h a (by simp), ih (fun b hb => h b (by simp [hb]))]
+    rfl
+
+theorem map_zipIdx (p : Row → Bool) (ls : Rel) (k : Nat) :
+    (ls.zipIdx k).map (fun q => (q.1, p q.1)) = ls.map fun x => (x, p x) := by
+  induction ls generalizing k with
+  | nil => rfl
+  | cons y ys ih => simp [List.zipIdx_cons, ih]
+
+/-- The numbered mark keeps every row once, flagged by the predicate. -/
+theorem markBy_eq (p : Row → Bool) (ls : Rel) : markBy p ls = ls.map fun x => (x, p x) := by
+  unfold markBy
+  rw [flatMap_eq_map _ (fun q => (q.1, p q.1)), map_zipIdx p ls 0]
+  rintro ⟨x, i⟩ hq
+  simp only
+  rw [matched_filter p ls 0 x i hq]
+  by_cases h : p x = true <;> simp [h]
+
+/-- The numbered mark keeps every outer row once, with SQL's EXISTS as its flag, whatever the
+correlated conditions. -/
+theorem markNumbered_sound (L R : List Col) (disj : ∀ c ∈ R, c ∉ L) (ws : List Cond)
+    (ls rs : Rel) :
+    markNumbered L (andAll (corrs R ws)) (filter (andAll (locals R ws)) rs) ls =
+      ls.map fun x => (x, existsSql L (andAll ws) x rs) := by
+  unfold markNumbered
+  rw [show (fun x => (filter (andAll (locals R ws)) rs).any
+      fun y => (andAll (corrs R ws)).holds (Row.merge L x y)) =
+      fun x => existsSql L (andAll ws) x rs from funext fun x => any_filter_merge L R disj ws x rs]
+  exact markBy_eq _ ls
 
 /-! ### EXISTS over an aggregation without GROUP BY -/
 
