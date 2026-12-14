@@ -66,6 +66,23 @@ class IntervalTest extends UniTest:
     }
   }
 
+  test("should read a time with a trailing colon or space as DuckDB does") {
+    Seq(
+      "00:00:"    -> "00:00:00",
+      "1:"        -> "01:00:00",
+      "-1:"       -> "-01:00:00",
+      "1:2:"      -> "01:02:00",
+      "1:2:3:"    -> "01:02:03",
+      "1:2:3 "    -> "01:02:03",
+      "2 days 1:" -> "2 days 01:00:00"
+    ).foreach { (in, out) =>
+      iv(in).toString shouldBe out
+    }
+    Seq("1::", "1::3", "1: ", "1:2 ", "1:2: ", "1:60:", "1:.5", "1:2:.5").foreach { s =>
+      Interval.tryParse(s) shouldBe None
+    }
+  }
+
   test("should compare intervals after normalizing days and months") {
     iv("1 day") shouldNotBe iv("24 hours")
     Interval.compare(iv("1 day"), iv("24 hours")) shouldBe 0

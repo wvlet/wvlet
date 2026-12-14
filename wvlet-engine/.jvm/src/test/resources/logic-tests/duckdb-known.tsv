@@ -340,7 +340,6 @@ VARIANT is an unknown type	types/variant/variant_casts.test	29	same values, othe
 VARIANT is an unknown type	types/variant/variant_casts.test	9	same values, other class	191e681bad26	1
 VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	9c7389fe4d49	1
 a cast of text to INTERVAL keeps the text	function/generic/hash_func.test	19	rows differ	6deb99494466	1
-a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	50	rows differ	07186394d23b	1
 a cast to a narrow DECIMAL is not checked	function/generic/test_resolve_types.test	27	the engine accepts what must fail	ed9630a34ec9	1
 a cast to a narrow DECIMAL is not checked	function/generic/test_resolve_types.test	6	the engine accepts what must fail	86aed260d6ec	1
 a cast to a narrow DECIMAL is not checked	function/list/lambdas/reduce_initial.test	499	the engine accepts what must fail	588ec28f6f20	1
