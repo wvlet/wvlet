@@ -31,3 +31,20 @@
 - PG in Docker again: the request rules it out; it was the reason the old comparison was rough.
 - Build PG from source in the home folder: slower and less standard than Ubuntu's own build of the same version.
 - SQL TPC-C over pgwire: needs composite primary keys in `PgSchema`; leave to the language-path O1.
+
+## O1: OLTP workloads against PostgreSQL 16, and Wvlet's compile overhead
+
+### Design
+
+- Lane: Express. The changes are bench harness code, one connector property, and plan-cache coverage of `transaction { … }` blocks. The user authorized auto-merge for the O1/O2 PRs.
+- **Main comparison: over pgwire only** (paper team, 2026-12-13). `PgServerMain` runs in its own JVM and PostgreSQL 16 runs on the same host. Both use the same JDBC driver and the same SQL. The workloads are YCSB-A, YCSB-B (`pgbench_accounts`, zipfian keys, as in #3190/#3207), and TPC-C NewOrder and Payment, at SI/SSI on the OLTP side and REPEATABLE READ/SERIALIZABLE on PostgreSQL.
+  - `PgBench --workload=tpcc` (`PgTpcc`) is new. It uses O1's TPC-C tables with composite keys (`O1Workload.ddl`). Its statements stay in the front end's subset (point selects, inserts, updates by full key; no CASE or RETURNING), so NewOrder reads the district and stock rows and then writes them.
+  - Rows are reported per kind (tps, p50/p99), with the abort rate (retries / tries) and a TPC-C consistency check after the run.
+- **Compile overhead: a separate, in-process measurement**, never in a table with PostgreSQL. `O1Bench` (runner tests) runs the same transactions written in Wvlet through `WvletScriptRunner`, the CLI/REPL/server path with its plan cache. It compares them with the same reads and writes through the `oltp` connector's keyed-table API, on one durable store in one JVM. `WvletEmbed` has no profile connectors, so it isn't measured.
+  - A YCSB read or update is one statement. NewOrder and Payment are each one `transaction { … }` block. NewOrder's order lines are one `append` from inline rows joined with `item where i_id in (…)`.
+  - Each client has its own runner, query executor, and engine session, because an engine session runs one block at a time. All clients share one OLTP connector.
+  - Tries are reported by plan-cache outcome (`kind/hit`, `kind/miss`), with p50/p99 per statement call. By default the driver writes numbers zero-padded to a fixed width, so each statement kind has one shape. `--fixed-width=false` and `--plan-cache=false` measure the alternatives.
+- Product changes that O1 needs:
+  - The `oltp` connector takes `isolation` (`ssi` by default, or `si`).
+  - The plan cache covers a `transaction { … }` block whose statements each qualify. Before this, such a block compiled on every call and emptied the cache.
+- `pg-host-bench.sh` gains the phases `o1` (pgwire) and `o1-inprocess`. Each configuration runs `REPEATS=2` times for 30 s after a 5 s warm-up, at 1, 16, and 64 clients.
