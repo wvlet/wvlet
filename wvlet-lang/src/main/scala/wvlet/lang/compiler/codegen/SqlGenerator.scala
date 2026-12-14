@@ -2560,7 +2560,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         // Any non-NULL value of the group: DuckDB's arbitrary is first(), which keeps a NULL
         val anyValue =
           dbType match
-            case DBType.DuckDB | DBType.InMemory | DBType.Snowflake | DBType.BigQuery =>
+            case DBType.DuckDB | DBType.InMemory | DBType.Wvlet | DBType.Snowflake | DBType
+                  .BigQuery =>
               "any_value"
             case _ =>
               "arbitrary"
