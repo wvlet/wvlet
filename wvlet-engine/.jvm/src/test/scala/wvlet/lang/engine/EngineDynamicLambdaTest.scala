@@ -26,9 +26,10 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import scala.jdk.CollectionConverters.*
 
 /**
-  * Lambdas over lists whose element types are known only per row (`map_values` here), used as
-  * aggregate arguments, group keys, window arguments, and FILTER conditions: the binder matches
-  * each one with itself across its passes by [[ExprId]], which reads the body bound with Any
+  * Lambdas over lists whose element types are known only per row (a CASE of lists of two types
+  * here), used as aggregate arguments, group keys, window arguments, and FILTER conditions: the
+  * binder matches each one with itself across its passes by [[ExprId]], which reads the body bound
+  * with Any
   */
 class EngineDynamicLambdaTest extends UniTest:
   // Records the row functions of lambdas over lists of unknown element types in each plan
@@ -60,7 +61,8 @@ class EngineDynamicLambdaTest extends UniTest:
   )
 
   // n + 1 for each nation key n (0 to 24)
-  private val dyn   = "list_reduce(map_values(map([0, 1], [n, 1])), lambda a, b: a + b, 0)"
+  private val dyn = "list_reduce(case when n < 0 then ['x'] else [n, 1] end, lambda a, b: a + b, 0)"
+
   private val input = "(select n_nationkey as n from nation) as t"
 
   private def run(q: String): List[Seq[Double]] =
