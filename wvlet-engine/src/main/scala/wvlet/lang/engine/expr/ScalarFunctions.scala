@@ -43,7 +43,7 @@ object ScalarFunctions:
     .get(name.toLowerCase)
     .map { f =>
       f.counts.check(name, args.size)
-      KeyedFn.withConstants(f.build(args), args)
+      f.build(args)
     }
 
   /**
@@ -51,6 +51,18 @@ object ScalarFunctions:
     * [[FnRef.Scalar]] records it
     */
   def functionAt(name: String, args: Seq[VExpr], index: Int): Array[Any] => Any =
+    rowFnAt(name, args, index).f
+
+  /**
+    * The positions of the constant arguments of `name(args)` that the `index`-th row function reads
+    * into its function: those that its arguments, as built, don't hold
+    */
+  private[expr] def constantsReadAt(name: String, args: Seq[VExpr], index: Int): Seq[Int] =
+    val r                                  = rowFnAt(name, args, index)
+    def holds(x: VExpr, c: VExpr): Boolean = (x eq c) || x.children.exists(holds(_, c))
+    args.indices.filter(i => args(i).isInstanceOf[Const] && !r.args.exists(holds(_, args(i))))
+
+  private def rowFnAt(name: String, args: Seq[VExpr], index: Int): RowFn =
     def find(e: VExpr): Option[RowFn] =
       e match
         case r: RowFn if isRefOf(r.ref, name, args, index) =>
@@ -66,7 +78,7 @@ object ScalarFunctions:
             }
     lookup(name, args).flatMap(find) match
       case Some(r) =>
-        r.f
+        r
       case None =>
         throw StatusCode
           .NOT_IMPLEMENTED

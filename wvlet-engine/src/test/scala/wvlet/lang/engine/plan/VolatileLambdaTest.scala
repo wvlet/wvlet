@@ -58,7 +58,7 @@ class VolatileLambdaTest extends UniTest:
   }
 
   test("keep a call of a volatile lambda over constants") {
-    def call(isVolatile: Boolean) = RowFn(
+    def call(isVolatile: Boolean) = TestRowFn(
       "list_transform",
       Seq(Const(List(1), PType.AnyT)),
       PType.AnyT,

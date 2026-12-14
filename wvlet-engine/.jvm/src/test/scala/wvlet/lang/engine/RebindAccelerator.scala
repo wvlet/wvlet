@@ -81,18 +81,21 @@ class RebindAccelerator extends PlanAccelerator:
             r.ref match
               case FnRef.Opaque(reason) =>
                 opaque.add(s"${reason}: ${r.name}")
-                r.copy(args = args)
+                r.withArgs(args)
               case original =>
                 // Lambda entries hold their bound bodies, whose functions are made again too
-                val ref =
+                val ref: FnRef.Scalar | FnRef.Named =
                   original match
                     case FnRef.Named(entry, params) =>
                       entries.add(entry)
                       FnRef.Named(entry, params.map(rebindParam(_, memo)))
+                    case s: FnRef.Scalar =>
+                      s
                     case other =>
-                      other
-                val x = r.copy(args = args, f = FnRef.resolve(ref), ref = ref)
-                if x.sig != r.copy(args = args).sig || x.isVolatile != r.isVolatile ||
+                      throw AssertionError(s"Unexpected reference ${other}")
+                val x    = RowFn.of(r.name, args, r.ptype, ref, r.nullSafe)
+                val same = r.withArgs(args)
+                if x.sig != same.sig || x.id != same.id || x.isVolatile != r.isVolatile ||
                   keyedTraits(x.f) != keyedTraits(r.f)
                 then
                   throw AssertionError(s"${ref} made ${x.sig}, not ${r.sig}")
@@ -100,6 +103,7 @@ class RebindAccelerator extends PlanAccelerator:
                 x
           memo.put(r, x)
           x
+        end if
       case other if other.children.isEmpty =>
         other
       case other =>

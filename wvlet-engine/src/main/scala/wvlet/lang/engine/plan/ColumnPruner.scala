@@ -490,7 +490,7 @@ object VExprs:
       case _ if e.children.isEmpty =>
         e
       case x: RowFn =>
-        x.copy(args = x.args.map(f))
+        x.withArgs(x.args.map(f))
       case x: CastExpr =>
         x.copy(child = f(x.child))
       case x: Arith =>

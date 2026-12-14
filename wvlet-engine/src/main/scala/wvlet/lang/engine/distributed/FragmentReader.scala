@@ -318,8 +318,7 @@ private[distributed] class FragmentReader(
         val args     = seq(expr())
         val t        = ptype()
         val nullSafe = bool()
-        val (ref, f) = fnRef()
-        RowFn(name, args, t, f, nullSafe, ref)
+        RowFn.of(name, args, t, fnRef(), nullSafe)
       case T.FusedDecimalMul =>
         FusedDecimalMul(expr(), expr().asInstanceOf[Arith], bool(), ptype())
       case T.PerDictEntry =>
@@ -342,18 +341,15 @@ private[distributed] class FragmentReader(
 
   end expr
 
-  /** The reference of a row function and the function it makes */
-  private def fnRef(): (FnRef, Array[Any] => Any) =
+  /** The reference of a row function, which makes its function */
+  private def fnRef(): FnRef.Scalar | FnRef.Named =
     int() match
-      case T.Opaque =>
-        val ref = FnRef.Opaque(str())
-        (ref, local())
       case T.Scalar =>
-        val ref = FnRef.Scalar(str(), seq(expr()), int())
-        (ref, FnRef.resolve(ref))
-      case _ =>
-        val ref = FnRef.Named(str(), seq(param()).toList)
-        (ref, FnRef.resolve(ref))
+        FnRef.Scalar(str(), seq(expr()), int())
+      case T.Named =>
+        FnRef.Named(str(), seq(param()).toList)
+      case other =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown function reference tag ${other}")
 
   private def param(): Any =
     int() match

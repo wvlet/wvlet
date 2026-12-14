@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.api.WvletLangException
+
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.vector.*
 
@@ -111,6 +113,99 @@ private[engine] object LambdaFns:
         )
         (0 until n).map(out.get).toList
       }
+
+  /**
+    * The parameters of the registry entry `entry` that tell its functions apart: a lambda entry's
+    * without the lambda's text (at 2 in the common parameters), as its bound body is among them
+    */
+  def idParams(entry: String, params: Seq[Any]): Seq[Any] =
+    entry match
+      case "list_lambda" | "list_reduce_lambda" | "zip_with_lambda" =>
+        params.patch(2, Nil, 1)
+      case _ =>
+        params
+
+  /**
+    * A lambda call over lists whose element types are known only from their values: `types` reads
+    * them from the arguments of a row, and `bind` binds the lambda body for them as an entry of
+    * this object and its parameters, once per element types. Its [[ExprId]] reads the lambda's text
+    * and the body bound once for the first of `keyTypes` it binds for, so that two bindings of one
+    * call match, and a subquery's rows or a scope tell equal texts apart. If it binds for none, the
+    * function equals only itself. `==` and `sig` read the text
+    */
+  def perElementType[K](
+      name: String,
+      args: Seq[VExpr],
+      text: String,
+      isVolatile: Boolean,
+      readsContext: Boolean
+  )(types: Array[Any] => K, keyTypes: Seq[K])(bind: K => (String, Seq[Any])): RowFn =
+    val compiled = java.util.concurrent.ConcurrentHashMap[K, Array[Any] => Any]()
+    val overAny  = keyTypes
+      .iterator
+      .flatMap { t =>
+        // The element types bound for, as types: a key is a type or a tuple of types
+        val boundFor: Seq[Any] =
+          t match
+            case p: PType =>
+              Seq(p)
+            case p: Product =>
+              p.productIterator.toSeq
+            case other =>
+              Seq(other)
+        try
+          val (entry, params) = bind(t)
+          Some(BoundForKey(boundFor, entry, params))
+        catch
+          // A body that doesn't bind for these types (`a + b` over Any)
+          case _: WvletLangException =>
+            None
+      }
+      .nextOption()
+    RowFn(
+      name,
+      args,
+      PType.AnyT,
+      DynamicLambda(text, isVolatile, readsContext, overAny) { a =>
+        compiled.computeIfAbsent(
+          types(a),
+          t =>
+            val (entry, params) = bind(t)
+            RowFns.resolve(entry, params)
+        )(a)
+      },
+      ref = FnRef.Opaque("dynamic_lambda")
+    )
+
+  end perElementType
+
+  /** Whether the [[ExprId]] of a call that [[perElementType]] made reads its bound body */
+  def isKeyed(r: RowFn): Boolean =
+    r.f match
+      case d: DynamicLambda =>
+        d.overAny.isDefined
+      case _ =>
+        false
+
+  /**
+    * The body of a dynamic lambda bound for the element types `boundFor`, as the registry entry
+    * `entry` and its parameters, which hold the lambda's text
+    */
+  private[expr] case class BoundForKey(boundFor: Seq[Any], entry: String, params: Seq[Any])
+
+  /**
+    * The function of a [[perElementType]] call. `overAny` is the body bound for the first key types
+    * it binds for
+    */
+  private[expr] final class DynamicLambda(
+      text: String,
+      override val isVolatile: Boolean,
+      override val readsContext: Boolean,
+      val overAny: Option[BoundForKey]
+  )(f: Array[Any] => Any)
+      extends KeyedFn:
+    val key: String                           = ValueText.typed(text)
+    override def apply(args: Array[Any]): Any = f(args)
 
   private def lambda(p: Seq[Any], elements: PType)(f: Array[Any] => Any): KeyedFn =
     val readsContext = p(4).asInstanceOf[Boolean]

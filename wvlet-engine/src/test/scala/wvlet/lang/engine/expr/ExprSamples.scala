@@ -270,14 +270,39 @@ object ExprSamples:
             x.copy(args = x.args :+ Const(null, PType.Str)),
             x.copy(args = x.args.map(otherChild) :+ Const(1L, PType.Int64))
           ) ++ of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*) ++
-          of("f.key")(keyed(key + "a"), keyed(key + "b")) ++
-          of("f.isVolatile")(keyed(key + "c", v = true)) ++
-          of("f.readsContext")(keyed(key + "d", rows = true)) ++
-          of("f.elementType")(
-            keyed(key + "c", t = PType.Int64),
-            keyed(key + "c", t = PType.Int32)
-          ) ++ of("nullSafe")(x.copy(nullSafe = !x.nullSafe)) ++
-          of("ref")(x.copy(ref = FnRef.Named("to_list", Nil)))
+          of("nullSafe")(x.copy(nullSafe = !x.nullSafe)) ++ (
+            x.ref match
+              // A function no reference makes is told apart by the function itself
+              case FnRef.Opaque(_) =>
+                of("f.key")(keyed(key + "a"), keyed(key + "b")) ++
+                  of("f.isVolatile")(keyed(key + "c", v = true)) ++
+                  of("f.readsContext")(keyed(key + "d", rows = true)) ++
+                  of("f.elementType")(
+                    keyed(key + "c", t = PType.Int64),
+                    keyed(key + "c", t = PType.Int32)
+                  ) ++ of("ref")(x.copy(ref = FnRef.Named("to_list", Nil)))
+              // Otherwise the reference makes the function: a near miss is another reference, with
+              // the function it makes
+              case ref @ FnRef.Scalar(n, a, i) =>
+                def remade(r: FnRef.Scalar) =
+                  scala.util.Try(x.copy(f = FnRef.resolve(r), ref = r)).toOption
+                val others =
+                  a.indices
+                    .collect {
+                      case k if a(k).isInstanceOf[Const] =>
+                        val c = a(k).asInstanceOf[Const]
+                        otherValues(c.value, c.ptype)
+                          .take(2)
+                          .flatMap(v => remade(FnRef.Scalar(n, a.updated(k, Const(v, c.ptype)), i)))
+                    }
+                    .flatten
+                of("ref")(others*) ++ of("f")(x.copy(f = FnRef.resolve(ref)))
+              case ref @ FnRef.Named(entry, params) =>
+                of("ref")(
+                  x.copy(ref = FnRef.Named(entry + "_2", params)),
+                  x.copy(ref = FnRef.Named(entry, params :+ "x"))
+                ) ++ of("f")(x.copy(f = FnRef.resolve(ref)))
+          )
       case x: CastExpr =>
         of("child")(x.copy(child = otherChild(x.child))) ++
           of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*) ++
@@ -413,7 +438,7 @@ object ExprSamples:
   /** The fields that aren't part of an id, each with the reason */
   val excluded: Map[String, String] = Map(
     "ColRef.name"               -> "the index is the column",
-    "RowFn.ref"                 -> "how f is made, which f tells apart",
+    "RowFn.f"                   -> "made again of its reference",
     "IsNullExpr.deferred"       -> "a way to evaluate",
     "InList.substringRegions"   -> "a way to evaluate",
     "InList.values order"       -> "a set",
@@ -476,7 +501,7 @@ object ExprSamples:
     Seq(
       s,
       Const("x", PType.Str),
-      RowFn("f", Seq(s), PType.Int64, KeyedFn("k")(_ => 1L)),
+      call("date_trunc", str("month"), col(PType.Timestamp)),
       CastExpr(s, PType.Int64),
       Arith(ArithOp.Add, col(PType.Int64), col(PType.Int64), PType.Int64),
       Negate(d),

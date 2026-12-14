@@ -358,8 +358,11 @@ class ExprIdTest extends UniTest:
       }
     // The binder finds a volatile call of its first pass in its second
     random.id shouldBe random.id
-    lambda(false).id shouldBe lambda(false).id
-    lambda(true).id shouldBe lambda(true).id
+    // A lambda whose body isn't bound yet equals only itself
+    for rows <- Seq(false, true) do
+      val l = lambda(rows)
+      l.withArgs(l.args).id shouldBe l.id
+      (lambda(rows).id == l.id) shouldBe false
     val x = col(PType.Str)
     ValueId.of(x) shouldBe ValueId.of(ColRef(0, PType.Str, "another name"))
     ValueId.of(x) == ValueId.of(col(PType.Str, second = true)) shouldBe false
