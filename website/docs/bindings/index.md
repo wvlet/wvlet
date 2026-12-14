@@ -60,9 +60,9 @@ console.log(sql);  // SELECT name, age FROM users WHERE age > 18
 
 It is pure JavaScript, compiled with Scala.js, so it needs no native library and works in Node.js and browsers.
 
-### [JDBC (embedded engine)](jdbc.md)
+### [JDBC](jdbc.md)
 
-Query files from DBeaver, DataGrip, Spark, or any JDBC application, with the engine running in-process: `jdbc:wvlet:/path/to/data`. SQL and Wvlet both work.
+Query files from DBeaver, DataGrip, Spark, or any JDBC application, with the engine running in-process (`jdbc:wvlet:/path/to/data`) or on a [Wvlet server](../usage/remote-server.md) (`jdbc:wvlet://host`). SQL and Wvlet both work.
 
 ### [Java / Scala (embedded engine)](jvm.md)
 

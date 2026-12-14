@@ -27,7 +27,7 @@ import wvlet.lang.api.StatusCode
   * remaining rows to memory and disk, as above. Closing a streaming cursor waits for a call running
   * on the engine.
   */
-class WvletEmbedCursor private[embedded] (
+class WvletEmbedCursor private[lang] (
     /** The result columns */
     val columns: IndexedSeq[WvletEmbedColumn],
     source: Iterator[IndexedSeq[Any]],

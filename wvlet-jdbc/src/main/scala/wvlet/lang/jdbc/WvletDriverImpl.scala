@@ -17,6 +17,7 @@ import wvlet.lang.BuildInfo
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.embedded.WvletEmbed
+import wvlet.lang.runner.connector.WvletStatementClient
 
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -31,14 +32,23 @@ import java.util.logging.Logger
 import scala.util.control.NonFatal
 
 /**
-  * The JDBC driver of the embedded Wvlet engine, registered as [[WvletDriver]]:
-  * `jdbc:wvlet:<folder>` opens an engine in the application's process, the way `jdbc:duckdb:` does.
-  * Relative file paths in queries resolve against the folder (the current folder when it is empty).
+  * The JDBC driver of Wvlet, registered as [[WvletDriver]]:
+  *   - `jdbc:wvlet:<folder>` opens an engine in the application's process, the way `jdbc:duckdb:`
+  *     does. Relative file paths in queries resolve against the folder (the current folder when it
+  *     is empty)
+  *   - `jdbc:wvlet://host[:port]` connects to a Wvlet server (port 9090 by default) over its native
+  *     query protocol
   *
   * Properties, given in the URL (`jdbc:wvlet:data?init=setup.wv`) or as connection properties:
-  *   - `init`: a Wvlet file, relative to the folder, run when the connection opens, e.g. to define
-  *     the models tools list
   *   - `language`: `auto` (default; SQL or Wvlet, detected per text), `sql`, or `wvlet`
+  *   - `init` (in-process only): a Wvlet file, relative to the folder, run when the connection
+  *     opens, e.g. to define the models tools list
+  *   - `stream_results` (in-process only): read rows from the running query as the result set is
+  *     read
+  *   - `token` (server only): the server's bearer token or API key; `password` is read when it is
+  *     unset, for tools that only ask for a user and a password
+  *   - `profile` (server only): the server profile to run queries with
+  *   - `ssl` (server only): `true` to connect with HTTPS (port 443 by default)
   */
 class WvletDriverImpl extends Driver:
   override def acceptsURL(url: String): Boolean =
@@ -61,42 +71,104 @@ class WvletDriverImpl extends Driver:
             .getOrElse(throw SQLException(s"Unknown language: ${l}. Use auto, sql, or wvlet"))
         )
         .getOrElse(QueryLanguage.Auto)
-      val baseDir =
-        if folder.isEmpty then
-          "."
-        else
-          folder
-      if !Files.isDirectory(Paths.get(baseDir)) then
-        throw SQLException(s"Not a folder: ${baseDir}", "08001")
-      val engine = WvletEmbed.open(baseDir)
+      if folder.startsWith("//") then
+        connectRemote(url, folder.stripPrefix("//"), property, language)
+      else
+        connectEmbedded(url, folder, property, language)
+
+  private def connectRemote(
+      url: String,
+      authority: String,
+      property: String => Option[String],
+      language: QueryLanguage
+  ): Connection =
+    Seq("init", "stream_results")
+      .filter(property(_).isDefined)
+      .foreach(p => throw SQLException(s"${p} applies only to jdbc:wvlet:<folder>", "08001"))
+    val ssl = property("ssl").exists { v =>
+      v.toBooleanOption
+        .getOrElse(throw SQLException(s"Invalid ssl: ${v}. Use true or false", "08001"))
+    }
+    val scheme =
+      if ssl then
+        "https"
+      else
+        "http"
+    val hostPort = authority.stripSuffix("/")
+    // The message names only the address: the URL may carry the token
+    def invalid = SQLException(
+      s"Invalid server address: ${hostPort}. Use jdbc:wvlet://host[:port]",
+      "08001"
+    )
+    val uri =
       try
-        property("init").foreach { init =>
-          val path = Paths.get(baseDir).resolve(init)
-          if !Files.isRegularFile(path) then
-            throw SQLException(s"The init file is not found: ${path}", "08001")
-          try
-            engine.query(Files.readString(path), QueryLanguage.Wvlet)
-          catch
-            case e: WvletLangException =>
-              throw SQLException(
-                s"The init file ${init} failed: ${e.getMessage}",
-                "08001",
-                WvletConnection.toSQLException(e)
-              )
-            case NonFatal(e) =>
-              throw SQLException(s"The init file ${init} failed: ${e}", "08001", e)
-        }
-        val streamResults = property("stream_results").exists { v =>
-          v.toBooleanOption
-            .getOrElse(
-              throw SQLException(s"Invalid stream_results: ${v}. Use true or false", "08001")
-            )
-        }
-        WvletConnection(engine, url, language, streamResults)
+        java.net.URI(s"${scheme}://${hostPort}")
       catch
-        case NonFatal(e) =>
-          engine.close()
-          throw e
+        case _: java.net.URISyntaxException =>
+          throw invalid
+    if uri.getHost == null || Option(uri.getRawPath).exists(_.nonEmpty) || uri.getUserInfo != null
+    then
+      throw invalid
+    val port =
+      if uri.getPort >= 0 then
+        uri.getPort
+      else if ssl then
+        443
+      else
+        WvletDriverImpl.DefaultServerPort
+    val client = WvletStatementClient(
+      s"${scheme}://${uri.getHost}:${port}",
+      token = property("token").orElse(property("password")),
+      profile = property("profile")
+    )
+    WvletConnection(RemoteBackend(client), url, language)
+
+  end connectRemote
+
+  private def connectEmbedded(
+      url: String,
+      folder: String,
+      property: String => Option[String],
+      language: QueryLanguage
+  ): Connection =
+    val baseDir =
+      if folder.isEmpty then
+        "."
+      else
+        folder
+    if !Files.isDirectory(Paths.get(baseDir)) then
+      throw SQLException(s"Not a folder: ${baseDir}", "08001")
+    val engine = WvletEmbed.open(baseDir)
+    try
+      property("init").foreach { init =>
+        val path = Paths.get(baseDir).resolve(init)
+        if !Files.isRegularFile(path) then
+          throw SQLException(s"The init file is not found: ${path}", "08001")
+        try
+          engine.query(Files.readString(path), QueryLanguage.Wvlet)
+        catch
+          case e: WvletLangException =>
+            throw SQLException(
+              s"The init file ${init} failed: ${e.getMessage}",
+              "08001",
+              WvletConnection.toSQLException(e)
+            )
+          case NonFatal(e) =>
+            throw SQLException(s"The init file ${init} failed: ${e}", "08001", e)
+      }
+      val streamResults = property("stream_results").exists { v =>
+        v.toBooleanOption
+          .getOrElse(
+            throw SQLException(s"Invalid stream_results: ${v}. Use true or false", "08001")
+          )
+      }
+      WvletConnection(EmbeddedBackend(engine), url, language, streamResults)
+    catch
+      case NonFatal(e) =>
+        engine.close()
+        throw e
+
+  end connectEmbedded
 
   override def getPropertyInfo(url: String, info: Properties): Array[DriverPropertyInfo] =
     val init = DriverPropertyInfo("init", null)
@@ -108,7 +180,14 @@ class WvletDriverImpl extends Driver:
     stream.description =
       "Read rows from the running query as the result set is read, instead of after it ends"
     stream.choices = Array("true", "false")
-    Array(init, language, stream)
+    val token = DriverPropertyInfo("token", null)
+    token.description = "jdbc:wvlet://host only: the server's bearer token or API key"
+    val profile = DriverPropertyInfo("profile", null)
+    profile.description = "jdbc:wvlet://host only: the server profile to run queries with"
+    val ssl = DriverPropertyInfo("ssl", "false")
+    ssl.description = "jdbc:wvlet://host only: connect with HTTPS"
+    ssl.choices = Array("true", "false")
+    Array(init, language, stream, token, profile, ssl)
 
   override def getMajorVersion: Int     = WvletDriverImpl.versionPart(0)
   override def getMinorVersion: Int     = WvletDriverImpl.versionPart(1)
@@ -119,6 +198,9 @@ end WvletDriverImpl
 
 object WvletDriverImpl:
   val Prefix = "jdbc:wvlet:"
+
+  /** The port of `jdbc:wvlet://host` without one: the server's default */
+  val DefaultServerPort = 9090
 
   /** The Wvlet version, e.g. `2026.12.1` */
   def version: String = BuildInfo.version
