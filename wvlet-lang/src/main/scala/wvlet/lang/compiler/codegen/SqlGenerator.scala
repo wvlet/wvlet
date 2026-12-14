@@ -3203,6 +3203,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           "and",
           operand(b.b, SqlPrecedence.Other)
         )
+      case e: Extract if e.interval == IntervalField.Epoch && dbType == DBType.Trino =>
+        text("to_unixtime") + paren(expr(e.expr))
       case e: Extract =>
         wl("extract", paren(wl(text(e.interval.name.toUpperCase), "from", expr(e.expr))))
       case c: Cast =>
