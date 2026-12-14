@@ -527,7 +527,6 @@ decimal types, rounding and precision	function/numeric/test_round_double_exact_m
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	44	rows differ	06c809e1d2e2	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
-errors of functions are not raised	function/generic/test_least_greatest.test	111	the engine accepts what must fail	4bb348eb1af3	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
 functions without such arguments are accepted	function/list/lambdas/arrow/transform_deprecated.test	126	the engine accepts what must fail	5bf096d5e000	1
 functions without such arguments are accepted	function/list/lambdas/transform.test	128	the engine accepts what must fail	2e88699612ca	1

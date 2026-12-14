@@ -76,6 +76,14 @@ class EngineIntegerTextCastConformanceTest extends UniTest:
     )
   }
 
+  test("LEAST and GREATEST fail for types without a common one") {
+    check(
+      "select least(DATE '1992-01-01', 'hello', 123) as x",
+      "select greatest(DATE '1992-01-01', 123) as x",
+      "select least(1, NULL) as a, greatest(1, '2') as b, least(true, 1) as c"
+    )
+  }
+
   test("hexadecimal and binary text casts to integers") {
     check(
       "select '0x10'::int as a, '0b1010'::bigint as b, '0x1_0'::int as c",
