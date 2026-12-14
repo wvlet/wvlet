@@ -41,13 +41,6 @@ import wvlet.lang.oltp.pg.PgTable
 import wvlet.lang.oltp.pg.PgType
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONDouble
-import wvlet.uni.json.JSON.JSONLong
-import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
-import wvlet.uni.json.JSON.JSONValue
 
 /** Registers the `oltp` connector type */
 class OltpConnectorFactories extends ConnectorFactoryProvider:
@@ -144,7 +137,7 @@ class OltpConnector(
           txn
             .scan(table)
             .map { row =>
-              JSONObject(t.columns.zip(row).map((c, v) => c.name -> OltpConnector.jsonOf(v))).toJSON
+              KeyedTable.rowJson(t.columns.map(_.name), row)
             }
             .toSeq
         finally txn.rollback()
@@ -248,21 +241,6 @@ object OltpConnector:
         DataType.StringType
 
   private[connector] def translate(tables: => Seq[PgTable]): Seq[PgTable] = checked(tables)
-
-  private def jsonOf(v: Any): JSONValue =
-    v match
-      case null =>
-        JSONNull()
-      case l: Long =>
-        JSONLong(l)
-      case i: Int =>
-        JSONLong(i.toLong)
-      case d: Double =>
-        JSONDouble(d)
-      case b: Boolean =>
-        JSONBoolean(b)
-      case other =>
-        JSONString(other.toString)
 
   /** Runs `body`, reporting the table layer's errors as Wvlet errors */
   private def checked[A](body: => A): A =

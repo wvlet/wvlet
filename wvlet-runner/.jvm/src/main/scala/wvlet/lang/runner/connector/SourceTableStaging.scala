@@ -22,7 +22,6 @@ import wvlet.lang.connector.KeyedTable
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.runner.engine.WvletEngineSession
-import wvlet.uni.json.JSON
 import wvlet.uni.log.LogSupport
 
 import java.nio.charset.StandardCharsets
@@ -91,37 +90,8 @@ object SourceTableStaging extends LogSupport:
       stagingTable: String,
       schemaFields: Seq[NamedType]
   ): Long =
-    val rows = txn
-      .rows(table, access)
-      .iterator
-      .map { row =>
-        JSON
-          .JSONObject(
-            table
-              .columns
-              .zip(row)
-              .map { case ((c, _), v) =>
-                c -> jsonOf(v)
-              }
-          )
-          .toJSON
-      }
+    val rows = txn.rows(table, access).iterator.map(table.rowJson)
     loadJsonRows(engine, engineName, stagingTable, rows, schemaFields)
-
-  private def jsonOf(v: Any): JSON.JSONValue =
-    v match
-      case null =>
-        JSON.JSONNull()
-      case l: Long =>
-        JSON.JSONLong(l)
-      case i: Int =>
-        JSON.JSONLong(i.toLong)
-      case d: Double =>
-        JSON.JSONDouble(d)
-      case b: Boolean =>
-        JSON.JSONBoolean(b)
-      case other =>
-        JSON.JSONString(other.toString)
 
   /**
     * Register a source connector's table as `stagingTable` on the in-process wvlet engine
