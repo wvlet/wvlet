@@ -243,7 +243,8 @@ class QueryService(
     */
   def canSee(viewer: Principal, owner: Principal): Boolean =
     access.isAdmin(viewer) ||
-      (viewer.user == owner.user && viewer.org == owner.org) ||
+      // A user named like the admin principal doesn't see the admin's queries
+      (viewer.user == owner.user && viewer.org == owner.org && viewer.isAdmin == owner.isAdmin) ||
       (viewer.org.isDefined && viewer.org == owner.org && access.isOrgAdmin(viewer))
 
   // Others' queries answer "not found", so their ids don't leak

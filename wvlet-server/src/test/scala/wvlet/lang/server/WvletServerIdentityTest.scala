@@ -13,6 +13,7 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.frontend.FileApi.FileRequest
 import wvlet.lang.api.v1.frontend.FrontendApi.{QueryCancelRequest, QueryInfoRequest}
@@ -89,6 +90,12 @@ class WvletServerIdentityTest extends WvletDITest:
         .getMessage shouldContain "not found"
     }
     awaitStatus(carolKey, id) shouldBe QueryStatus.FINISHED
+  }
+
+  test("keep the admin principal's queries from a user named admin") {
+    val service = dep[QueryService]
+    service.canSee(Principal("admin"), Principal.admin) shouldBe false
+    service.canSee(Principal.admin, Principal("admin")) shouldBe true
   }
 
   test("count only visible queries in the list's facets") {

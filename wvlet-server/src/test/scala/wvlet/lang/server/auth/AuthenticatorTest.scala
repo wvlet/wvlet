@@ -65,6 +65,13 @@ class AuthenticatorTest extends UniTest:
     }.getMessage shouldContain "etl-bot"
   }
 
+  test("reject API key file entries that share a SHA-256") {
+    val h = ApiKeyAuthenticator.sha256Hex("k")
+    intercept[WvletLangException] {
+      ApiKeyAuthenticator(Seq(ApiKeyEntry(h, "alice"), ApiKeyEntry(h.toUpperCase, "bob")))
+    }.getMessage shouldContain "same SHA-256"
+  }
+
   test("read API keys from a JSON file, and fail on a missing one") {
     val dir  = FileSystem.createTempDirectory("wvlet-api-keys")
     val path = IOPath.parse(s"${dir}/api-keys.json")
@@ -117,6 +124,9 @@ class AuthenticatorTest extends UniTest:
       val a = OidcAuthenticator(idp.issuer, "wvlet", OidcClaimMapping())
       def rejected(token: String): Boolean = principalOf(a, token).exists(_.isFailure)
       rejected(idp.token(""""email":"a@example.com"""", expiresIn = -3600)) shouldBe true
+      // An unverified email could be anyone's, an admin's included
+      rejected(idp.token(""""email":"a@example.com","email_verified":false""")) shouldBe true
+      rejected(idp.token(""""email":"a@example.com","email_verified":true""")) shouldBe false
       rejected(idp.token(""""email":"a@example.com"""", audience = "other")) shouldBe true
       rejected(
         idp.token(""""email":"a@example.com"""", issuer = "https://evil.example.com")

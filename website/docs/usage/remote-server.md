@@ -214,7 +214,7 @@ wvlet server --api-keys api-keys.json --oidc-issuer https://idp.example.com --oi
   ```
 
 - `--oidc-issuer <url>` accepts ID or access tokens (JWTs) of that provider, exactly as its tokens carry it in `iss`; `--oidc-audience` is the `aud` they must carry, usually the client id. The server reads the provider's keys from its discovery document and checks the signature, issuer, audience, and expiry.
-- Claims map to the user: `--oidc-user-claim` (default `email`, then `sub`), `--oidc-groups-claim` (default `groups`, a list), and the org from `--oidc-org-claim` or a fixed `--oidc-org`. Admins come from the access policy's `admins`.
+- Claims map to the user: `--oidc-user-claim` (default `email`, then `sub`; a token whose `email_verified` is false is refused), `--oidc-groups-claim` (default `groups`, a list), and the org from `--oidc-org-claim` or a fixed `--oidc-org`. Admins come from the access policy's `admins`.
 - Clients send the API key or token as the bearer token, like the static token: the profile's `token` property, or the web UI's token prompt. Provider tokens expire, so paste a fresh one when requests start failing with an authentication error.
 - `--host <address>` listens beyond loopback (default `127.0.0.1`) and needs API keys or OIDC. Put the server behind a TLS-terminating proxy.
 - Each user gets their own sessions, even when two clients send the same session id. Only server admins may pick another profile, browse server files, or use flows, projects, and remote workers; other users get `PERMISSION_DENIED` there.

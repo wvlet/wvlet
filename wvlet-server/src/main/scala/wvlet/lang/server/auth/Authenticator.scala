@@ -19,7 +19,7 @@ import wvlet.uni.auth.{Jwt, JwksVerifier, Oidc}
 import wvlet.uni.http.{RequestAttribute, RequestAttributes, ServiceStatus}
 import wvlet.uni.io.{FileSystem, IOPath}
 import wvlet.uni.json.JSON
-import wvlet.uni.json.JSON.{JSONArray, JSONString}
+import wvlet.uni.json.JSON.{JSONArray, JSONBoolean, JSONString}
 import wvlet.uni.rx.Rx
 import wvlet.uni.weaver.Weaver
 
@@ -105,7 +105,15 @@ class ApiKeyAuthenticator(entries: Seq[ApiKeyEntry]) extends Authenticator:
           .INVALID_ARGUMENT
           .newException(s"The API key of ${e.user} is not a SHA-256 hex digest")
     }
-    entries.map(e => e.sha256.toLowerCase -> e.principal).toMap
+    entries
+      .groupBy(_.sha256.toLowerCase)
+      .map { (hash, es) =>
+        if es.size > 1 then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"API keys of ${es.map(_.user).mkString(", ")} have the same SHA-256")
+        hash -> es.head.principal
+      }
 
   override def identifiesUsers: Boolean = true
 
@@ -164,8 +172,17 @@ case class OidcClaimMapping(
   def withOrg(org: String): OidcClaimMapping          = copy(org = Some(org))
   def noOrg(): OidcClaimMapping                       = copy(org = None)
 
-  /** The principal of a verified token; never an admin, which the access policy names */
+  /**
+    * The principal of a verified token; never an admin, which the access policy names. An email the
+    * provider marks unverified is refused: with self-signup, anyone could claim a policy admin's
+    * address
+    */
   def principalOf(jwt: Jwt): Principal =
+    val unverifiedEmail =
+      userClaim == "email" &&
+        jwt.claim("email_verified").exists(v => v != JSONBoolean(true) && v != JSONString("true"))
+    if unverifiedEmail then
+      throw Authenticator.unauthenticated
     val user = jwt
       .stringClaim(userClaim)
       .orElse(jwt.subject)
