@@ -37,6 +37,7 @@ class GrantProjectAuthorizerTest extends UniTest:
   private def newStore(): (ProjectStore, InMemoryAccessControl) =
     val access = InMemoryAccessControl(
       AccessPolicy(
+        admins = Set("root"),
         orgAdmins = Map("acme" -> Set("carol")),
         grants = Seq(grantOf("create", "org acme", "user alice"))
       )
@@ -95,6 +96,8 @@ class GrantProjectAuthorizerTest extends UniTest:
     // An owner still needs an org admin to set another user's identity
     denied(deployAs(store, alice, runAs = Some("svc-finance")))
     access.grant(grantOf("ownership", "project etl", "user carol"))
+    // Not even an org admin may hand out a server admin's identity
+    denied(deployAs(store, carol, runAs = Some("root")))
     deployAs(store, carol, runAs = Some("svc-finance")).runAs shouldBe Some("svc-finance")
     // Unchanged runAs needs only deploy
     deployAs(store, ci, runAs = Some("svc-finance")).revision shouldBe 3
@@ -110,6 +113,12 @@ class GrantProjectAuthorizerTest extends UniTest:
     intercept[ServiceException](store.finishDeploy(DeployFinishRequest(started.deployId), bob))
       .status shouldBe ServiceStatus.NOT_FOUND_U5
     store.finishDeploy(DeployFinishRequest(started.deployId), alice).revision shouldBe 1
+  }
+
+  test("should keep project names case-sensitive") {
+    val (store, access) = newStore()
+    deployAs(store, alice)
+    access.check(alice, SecurableObject.project("ETL"), Privilege.ownership) shouldBe false
   }
 
   test("should allow everything without an access policy") {

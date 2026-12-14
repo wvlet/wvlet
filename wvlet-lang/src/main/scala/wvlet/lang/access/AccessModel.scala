@@ -179,7 +179,8 @@ object SecurableObject:
   def table(c: String, s: String, t: String): SecurableObject = Table(norm(c), norm(s), norm(t))
   def connection(name: String): SecurableObject               = Connection(norm(name))
   def org(name: String): SecurableObject                      = Org(norm(name))
-  def project(name: String): SecurableObject                  = Project(norm(name))
+  // Project names are case-sensitive, as their folders under --projects-dir are
+  def project(name: String): SecurableObject = Project(name)
 
   /**
     * Parse `<kind> <name>`, e.g. `schema sales.analytics`. `database` is an alias of `catalog`, as

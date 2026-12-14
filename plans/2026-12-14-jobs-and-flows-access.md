@@ -23,7 +23,7 @@ Phase 4 of the [access-control goal](../design/access-control.md): `run_job` on 
 - `run_job` is granted on a named org (`on org acme`), not as bare `grant run_job to org`: grant statements always name their object, and an admin has no org of their own to default to.
 - Project objects have no org segment yet, like the projects folder; names are unique per server until orgs partition the folder.
 - Ownership of a new project goes to its first deployer as a grant in the policy, as Snowflake gives ownership to the creator, so `show grants on project p` shows who owns it.
-- `run_job` is checked at submission (`QueryService.enqueue`), not in the compiler, so local CLI runs and embedded use are unchanged.
+- `run_job` is checked in the compiler (`AccessCheck`) per statement, so browsing (`show`, `describe`, `use`) works without it; local and embedded use run as the admin and are unchanged.
 
 ## Alternatives and Why Not?
 

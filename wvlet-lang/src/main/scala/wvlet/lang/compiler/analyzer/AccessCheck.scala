@@ -287,7 +287,8 @@ object AccessCheck extends Phase("access-check"):
           isJob(q.body)
         case _: Show | _: ShowGrants | _: Describe | _: DescribeInput | _: DescribeOutput |
             _: ShowQuery | _: PrivilegeCommand | _: UseSchema | _: UseDatabase | _: UseConnector |
-            _: UseDevice | _: LanguageStatement =>
+            _: UseDevice | _: Import | _: TypeAlias | _: ValDef | _: TopLevelFunctionDef |
+            _: ModelDef | _: FlowDef | _: TypeDef | _: PartialQueryDef | _: ExtendDef =>
           false
         case _ =>
           true

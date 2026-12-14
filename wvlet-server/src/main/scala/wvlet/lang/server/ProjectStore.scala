@@ -251,6 +251,9 @@ class ProjectStore(
           revisionWeaver.toJson(stored),
           WriteMode.Create
         )
+        // Before the revision is stored: a project stored without an owner couldn't be deployed again
+        if isNew then
+          authorizer.projectCreated(deploy.project, principal)
         FileSystem.createDirectory(revisionsDir(deploy.project))
         FileSystem.move(deploy.stagingDir, revisionsDir(deploy.project).resolve(revision.toString))
         (revision, stored)
@@ -264,8 +267,6 @@ class ProjectStore(
       s"Stored ${deploy.project} revision ${revision} (${stored.files.size} files" +
         s"${stored.gitCommit.map(c => s", commit ${c}").getOrElse("")})"
     )
-    if isNew then
-      authorizer.projectCreated(deploy.project, principal)
     if request.activate then
       setActive(deploy.project, revision)
     toInfo(stored, activeRevision(deploy.project))

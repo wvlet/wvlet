@@ -327,6 +327,7 @@ class AccessCheckTest extends UniTest:
     e.getMessage shouldContain "run_job on org globex"
     // Showing objects is not a job
     sqlOf(newCompiler(dave), "show tables") shouldContain "daily"
+    failure(newCompiler(dave), "transaction {\n  from daily\n}").getMessage shouldContain "run_job"
     // Without an org, only admins run jobs
     failure(newCompiler(Principal("erin", Set("analysts"))), "from daily").getMessage shouldContain
       "an org with run_job"
@@ -367,6 +368,18 @@ class AccessCheckTest extends UniTest:
       e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
       e.getMessage shouldContain "can't be granted on"
     }
+  }
+
+  test("should ignore policy file grants on kinds their privilege doesn't apply to") {
+    AccessPolicyFile
+      .parse(
+        """{"grants": [
+          {"privilege": "usage", "on": "table sales.analytics.daily", "to": "user bob"},
+          {"privilege": "read", "on": "table sales.analytics.daily", "to": "user bob"}
+        ]}"""
+      )
+      .grants
+      .map(_.privilege) shouldBe Seq(Privilege.read)
   }
 
   test("should parse database as an alias of catalog") {

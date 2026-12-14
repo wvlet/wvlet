@@ -133,6 +133,11 @@ class GrantProjectAuthorizer(access: AccessControl) extends ProjectAuthorizer wi
                     s"${p} may not run ${a.project} as ${runAs}: only an admin of the org or " +
                       "the server sets another user's identity"
                   )
+              // An org admin can't hand a project a server admin's identity
+              if access.isAdmin(Principal(runAs)) then
+                throw ServiceStatus
+                  .PERMISSION_DENIED_U14
+                  .newException(s"Only a server admin may run ${a.project} as ${runAs}")
             }
       end match
     end if

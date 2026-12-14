@@ -16,8 +16,8 @@ Grants on catalogs, schemas, tables, and connections, checked in the compiler so
 - **Fail closed.** `FileAccessControl` throws when its file is missing or invalid at startup; a bad edit keeps the last good policy (`refresh`, called once per compile).
 
 - **Jobs need `run_job`.** Every top-level statement except `show`, `describe`, `use`, grants, and definitions needs `run_job` on the principal's org (`AccessControl.canRunJobs`), checked after its data checks so hidden objects stay not found. A principal without an org needs an admin. An org admin owns its org object (`AccessPolicy.check`). Checked in the compiler, so local and embedded use (the admin) are unchanged.
-- **Privileges apply to kinds.** `Privilege.objectKinds` lists the kinds each privilege can be granted on; `Grant.validate` rejects the others in `grant` statements and policy files.
-- **Projects** are a securable object without an org segment (like `--projects-dir`). `GrantProjectAuthorizer` maps `ProjectAction`s to grants (see [server](server.md#projects)).
+- **Privileges apply to kinds.** `Privilege.objectKinds` lists the kinds each privilege can be granted on; `Grant.validate` rejects the others in `grant` statements; a policy file's such grants are dropped with a warning (`AccessPolicyFile.validGrants`), so a file that loaded before still loads.
+- **Projects** are a securable object without an org segment (like `--projects-dir`), with case-sensitive names, as their folders are. `GrantProjectAuthorizer` maps `ProjectAction`s to grants (see [server](server.md#projects)).
 
 ## Adding a plan node
 
