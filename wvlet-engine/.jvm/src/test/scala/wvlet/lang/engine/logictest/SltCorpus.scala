@@ -98,7 +98,7 @@ object SltFloors:
   )
 
   val sqliteAccepted: Map[String, Int] = Map(
-    "the file follows another rule"            -> 315596,
+    "the file follows another rule"            -> 453844,
     "the file follows both rules in one query" -> 7,
     "a cast to integer truncates in the file"  -> 1,
     "FLOAT8 is an unknown type"                -> 727,
@@ -115,13 +115,13 @@ object SltFloors:
     "index/orderby_nosort" -> 180,
     "index/random"         -> 60,
     "index/view"           -> 200,
-    "random/aggregates"    -> 813,
+    "random/aggregates"    -> 849,
     "random/expr"          -> 959,
     "random/groupby"       -> 577,
     "random/select"        -> 563
   )
 
-  val sqliteSampleAccepted: Map[String, Int] = Map("the file follows another rule" -> 405)
+  val sqliteSampleAccepted: Map[String, Int] = Map("the file follows another rule" -> 425)
 
   // Converting to Wvlet loses no query, of the sample or of the whole corpus
   val sqliteFlow: Map[String, Int]               = sqlite

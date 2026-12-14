@@ -2881,6 +2881,16 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   end parseJsonObjectModifiers
 
+  private def startsQuantifiedOperand(t: SqlToken): Boolean =
+    t match
+      case SqlToken.PLUS | SqlToken.MINUS | SqlToken.L_PAREN | SqlToken.CAST | SqlToken.CASE |
+          SqlToken.NULL | SqlToken.TRUE | SqlToken.FALSE | SqlToken.EXISTS | SqlToken.INTERVAL =>
+        true
+      case SqlToken.IGNORE | SqlToken.RESPECT =>
+        false
+      case _ =>
+        t.isLiteral || t.isIdentifier
+
   private def functionArg(isNamed: Boolean): FunctionArg =
     val t = scanner.lookAhead()
 
@@ -2891,6 +2901,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           consume(SqlToken.DISTINCT)
           val e = expression()
           (None, e, true)
+        // ALL is the default set quantifier when an operand follows, `count(ALL x)`, and a column
+        // otherwise: `f(all, x)`, `count(all = 1)`
+        case SqlToken.ALL if startsQuantifiedOperand(scanner.peekTokens(2).last) =>
+          consume(SqlToken.ALL)
+          (None, expression(), false)
         case _ =>
           val nameOrArg = expression()
           nameOrArg match

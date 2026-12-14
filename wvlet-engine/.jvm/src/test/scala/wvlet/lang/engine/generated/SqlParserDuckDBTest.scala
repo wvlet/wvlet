@@ -297,6 +297,17 @@ class SqlParserDuckDBTest extends UniTest:
 
   private val ints = "from (values (0), (1), (2), (3), (null)) as t(a)"
 
+  test("should read ALL in an aggregate as the set quantifier") {
+    sameAsDuckDB(s"select count(all a) as n, max(all a) as s ${ints}")
+    sameAsDuckDB(s"select count ( ALL + + a ) as n, min ( ALL - a ) as m ${ints}")
+    sameAsDuckDB(s"select max(all (a)) as m ${ints}")
+    // Trino and Hive read a column named all
+    run("select count(all) as n from (values (1), (null)) as t(all)")._2 shouldContain "(1)"
+    run("select coalesce(all, 0) as n from (values (null)) as t(all)")._2 shouldContain "(0)"
+    run("select count(all = 1) as n from (values (1), (2)) as t(all)")._2 shouldContain "(2)"
+    run("select max(all is null) as n from (values (1)) as t(all)")._2 shouldContain "false"
+  }
+
   test("should read NOT BETWEEN") {
     sameAsDuckDB(s"select a ${ints} where a not between 1 and 2 order by a")
     sameAsDuckDB(s"select a, a not between 1 and 2 as b ${ints} order by a nulls last")
