@@ -263,7 +263,7 @@ class OltpSourceQueryTest extends UniTest:
     try
       p1.getConnector(config).keyedTables.isDefined shouldBe true
       intercept[WvletLangException](p2.getConnector(config)).getMessage shouldContain
-        "already open in this process"
+        "already open in this or another process"
     finally
       p1.close()
       p2.close()
