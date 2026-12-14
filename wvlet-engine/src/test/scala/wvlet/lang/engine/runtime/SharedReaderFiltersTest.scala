@@ -16,6 +16,7 @@ package wvlet.lang.engine.runtime
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.InList
 import wvlet.lang.engine.expr.RowFn
+import wvlet.lang.engine.expr.TestRowFn
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.UniTest
 
@@ -29,8 +30,8 @@ class SharedReaderFiltersTest extends UniTest:
   test("keep both readers' conjuncts when only their signatures match") {
     // Two tuple IN conjuncts over different subqueries: the same name and arguments, different
     // closures
-    val a = RowFn("tuple_in", Seq(x, y), PType.Bool, _ => true)
-    val b = RowFn("tuple_in", Seq(x, y), PType.Bool, _ => false)
+    val a = TestRowFn("tuple_in", Seq(x, y), PType.Bool, _ => true)
+    val b = TestRowFn("tuple_in", Seq(x, y), PType.Bool, _ => false)
     a.sig shouldBe b.sig
     val shared = PushDownFilters.shared(Seq(cond(a), cond(b)))
     shared.map(_.cond.expr) shouldNotContain a

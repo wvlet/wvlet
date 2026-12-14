@@ -82,6 +82,7 @@ object IdDisagreements:
     "RowFn.nullSafe"        -> "sig leaves it out",
     "RowFn.elementType"     -> "sig leaves it out",
     "RowFn.volatility"      -> "sig leaves it out",
+    "RowFn.ref"             -> "sig prints the constants a call reads, not the call",
     "Arith.ptype"           -> "sig leaves the type out",
     "CaseWhen.ptype"        -> "sig leaves the type out",
     "Coalesce.ptype"        -> "sig leaves the type out",
@@ -97,7 +98,8 @@ object IdDisagreements:
   private val equalsMerges = Map(
     "Const.value"       -> "0.0 == -0.0, 1 == 1L",
     "InList.values"     -> "0.0 == -0.0, 1 == 1L",
-    "RowFn.elementType" -> "a function that defines == by its unit"
+    "RowFn.elementType" -> "a function that defines == by its unit",
+    "RowFn.ref"         -> "== compares the functions a reference makes, not the reference"
   )
 
   /** What == takes as different and the id leaves out */
@@ -159,9 +161,15 @@ object IdDisagreements:
 
   private def field(cls: String, name: String, a: Any, b: Any): Seq[String] =
     (a, b) match
-      // Neither == nor the id reads how a function is made
-      case _ if cls == "RowFn" && name == "ref" =>
-        Nil
+      // The id reads how a function is made, unless no reference makes it
+      case (x: FnRef, y: FnRef) if cls == "RowFn" && name == "ref" =>
+        (x, y) match
+          case (_: FnRef.Opaque, _: FnRef.Opaque) =>
+            Nil
+          case _ if FnRef.idKey(x, null) == FnRef.idKey(y, null) =>
+            Nil
+          case _ =>
+            Seq("RowFn.ref")
       case (x: VExpr, y: VExpr) =>
         differences(x, y)
       case (x: Vec, y: Vec) =>

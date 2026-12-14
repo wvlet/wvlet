@@ -454,6 +454,10 @@ private[distributed] class FragmentWriter(
         bool(negate)
         bool(caseInsensitive)
         opt(escape)(c => int(c.toInt))
+      // An opaque function is held only by this process, with the row function around it
+      case r @ RowFn(_, _, _, _, _, FnRef.Opaque(reason)) =>
+        int(T.LocalExpr)
+        local(s"function ${reason}", r)
       case r: RowFn =>
         int(T.RowFn)
         str(r.name)
@@ -501,9 +505,9 @@ private[distributed] class FragmentWriter(
   private def fnRef(r: RowFn): Unit =
     r.ref match
       case FnRef.Opaque(reason) =>
-        int(T.Opaque)
-        str(reason)
-        local(s"function ${reason}", r.f)
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(s"An opaque function ${reason} is written as a local expression")
       case FnRef.Scalar(name, args, index) =>
         int(T.Scalar)
         str(name)

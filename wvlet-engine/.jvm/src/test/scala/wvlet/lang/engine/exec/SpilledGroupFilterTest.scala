@@ -237,10 +237,10 @@ class SpilledGroupFilterTest extends UniTest:
       )
     )
     yes.foreach(e => (e.sig -> SpilledGroupFilter.movable(e)) shouldBe (e.sig -> true))
-    def fn(name: String, e: VExpr) = RowFn(name, Seq(e), PType.Int64, a => a(0))
+    def fn(name: String, e: VExpr) = TestRowFn(name, Seq(e), PType.Int64, a => a(0))
     val no                         = Seq[VExpr](
       // Functions, listed or not: random() draws another value, others may fail
-      Compare(CmpOp.Lt, RowFn("random", Nil, PType.Float64, _ => 0.5), zeroD),
+      Compare(CmpOp.Lt, TestRowFn("random", Nil, PType.Float64, _ => 0.5), zeroD),
       Compare(CmpOp.Gt, fn("length", str), zero),
       // Casts and arithmetic that can fail
       Compare(CmpOp.Gt, CastExpr(str, PType.Int64), zero),

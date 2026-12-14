@@ -17,10 +17,15 @@ import wvlet.lang.engine.vector.*
 
 /**
   * Evaluate a row-wise function: the fallback path for functions without a vector kernel. `ref`
-  * says how `f` is made ([[FnRef]]); it isn't part of the expression's equality, as `f` already
-  * tells functions apart
+  * says how `f` is made ([[FnRef]]), and is the function's identity in [[id]]; it isn't part of
+  * `==`, as `f` already tells functions apart.
+  *
+  * Only this package makes a function of a closure: [[ScalarFunctions]] records the call that made
+  * it, and [[RowFns]] the registry entry and its parameters. Elsewhere, [[RowFn.of]] makes the
+  * function of a reference, so a closure that holds values its reference doesn't name doesn't
+  * compile
   */
-case class RowFn(
+case class RowFn private[expr] (
     name: String,
     args: Seq[VExpr],
     ptype: PType,
@@ -57,22 +62,27 @@ case class RowFn(
   // A volatile call over constants still has a value per row
   override def isConstant: Boolean = super.isConstant && !isVolatile
 
-  // What the function holds besides its arguments, which tells expressions apart
+  /** This function over other arguments */
+  def withArgs(newArgs: Seq[VExpr]): RowFn = copy(args = newArgs)
+
+  // What the function holds besides its arguments, as text: the key of a KeyedFn, or the constant
+  // arguments of the scalar call that its arguments don't hold
   private def key: String =
     f match
       case k: KeyedFn =>
         s"[${k.key}]"
       case _ =>
-        ""
+        ref.constantsText
 
   def id: ExprId =
-    f match
-      case k: KeyedFn =>
-        val params = (name, Option(k.key), nullSafe, k.elementType)
-        ExprId.of("fn", ptype, params, args, hasValue = !isVolatile && !k.readsContext)
-      case _ =>
-        val params = (name, Option.empty[String], nullSafe, PType.AnyT: PType)
-        ExprId.of("fn", ptype, params, args, hasValue = !isVolatile)
+    val (elementType, readsContext) =
+      f match
+        case k: KeyedFn =>
+          (k.elementType, k.readsContext)
+        case _ =>
+          (PType.AnyT: PType, false)
+    val params = (name, FnRef.idKey(ref, f), nullSafe, elementType)
+    ExprId.of("fn", ptype, params, args, hasValue = !isVolatile && !readsContext)
 
   def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
   def eval(b: Batch): Vec =
@@ -101,6 +111,18 @@ end RowFn
 object RowFn:
 
   /**
+    * The row function named `name` over `args` whose function `ref` makes: a scalar function call
+    * or a [[RowFns]] entry, never an opaque one
+    */
+  def of(
+      name: String,
+      args: Seq[VExpr],
+      ptype: PType,
+      ref: FnRef.Scalar | FnRef.Named,
+      nullSafe: Boolean
+  ): RowFn = RowFn(name, args, ptype, FnRef.resolve(ref), nullSafe, ref)
+
+  /**
     * Whether `e` calls a volatile function or a user-defined function anywhere: such an expression
     * must not be shared, moved, or replayed
     */
@@ -121,3 +143,5 @@ object RowFn:
       f: Array[Any] => Any,
       nullSafe: Boolean
   )
+
+end RowFn

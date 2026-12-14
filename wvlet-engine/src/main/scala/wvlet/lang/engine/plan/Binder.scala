@@ -159,6 +159,17 @@ class AggContext(
 end AggContext
 
 object Binder:
+  /**
+    * The element types for which the body of a lambda over lists of unknown element types is bound
+    * to key the call, the first that binds
+    */
+  val lambdaKeyTypes: Seq[PType] = Seq(
+    PType.AnyT,
+    PType.Int64,
+    PType.Float64,
+    PType.Str,
+    PType.Bool
+  )
 
   /** The engine compares strings in DuckDB's default (binary) order only */
   def checkCollation(c: Collate): Unit =
@@ -1570,7 +1581,7 @@ class Binder(
       case a: AtTimeZone =>
         atTimeZone(bind(a.expr), bind(a.timezone))
       case n: NativeExpression if n.name == "ulid_string" =>
-        RowFn(n.name, Nil, PType.Str, _ => NativeFunction.ulid_string, nullSafe = true)
+        ScalarFunctions.lookup(n.name, Nil).get
       case n: NativeExpression if NativeFunction.isImplemented(n.name) =>
         // Functions evaluated inside the compiler
         NativeFunction.callByName(n.name) match
@@ -2150,22 +2161,13 @@ class Binder(
     val common       = Seq(name, list.ptype, lambdaText, isVolatile, readsContext)
     listElementType(list) match
       case PType.AnyT if !list.isConstant && !list.isInstanceOf[Const] =>
-        val compiled = java.util.concurrent.ConcurrentHashMap[PType, Array[Any] => Any]()
-        RowFn(
-          name,
-          inputs,
-          PType.AnyT,
-          KeyedFn.ofLambda(lambdaText, isVolatile, readsContext = readsContext) { a =>
-            val elems = CollectionArguments.list(name, list, a(0))
-            compiled.computeIfAbsent(
-              elementTypeOf(elems),
-              t =>
-                val (_, entry, params) = compile(t)
-                RowFns.resolve(entry, common ++ params)
-            )(a)
-          },
-          ref = FnRef.Opaque("dynamic_lambda")
-        )
+        LambdaFns.perElementType(name, inputs, lambdaText, isVolatile, readsContext)(
+          a => elementTypeOf(CollectionArguments.list(name, list, a(0))),
+          Binder.lambdaKeyTypes
+        ) { t =>
+          val (_, entry, params) = compile(t)
+          (entry, common ++ params)
+        }
       case elemType =>
         val (ptype, entry, params) = compile(elemType)
         RowFns(name, inputs, ptype)(entry, (common ++ params)*)
@@ -2206,13 +2208,9 @@ class Binder(
     val xDynamic = isDynamic(xs, xStatic)
     val yDynamic = isDynamic(ys, yStatic)
     if xDynamic || yDynamic then
-      val compiled = java.util.concurrent.ConcurrentHashMap[(PType, PType), Array[Any] => Any]()
-      RowFn(
-        "zip_with",
-        Seq(xs, ys),
-        PType.AnyT,
-        KeyedFn.ofLambda(lambdaText, isVolatile, readsContext = readsContext) { a =>
-          val types = (
+      LambdaFns.perElementType("zip_with", Seq(xs, ys), lambdaText, isVolatile, readsContext)(
+        a =>
+          (
             if xDynamic then
               elementTypeOf(CollectionArguments.list("zip_with", xs, a(0)))
             else
@@ -2222,14 +2220,23 @@ class Binder(
               elementTypeOf(CollectionArguments.list("zip_with", ys, a(1)))
             else
               yStatic
+          ),
+        Binder
+          .lambdaKeyTypes
+          .map(k =>
+            (
+              if xDynamic then
+                k
+              else
+                xStatic
+              ,
+              if yDynamic then
+                k
+              else
+                yStatic
+            )
           )
-          compiled.computeIfAbsent(
-            types,
-            t => RowFns.resolve("zip_with_lambda", common ++ compile(t._1, t._2))
-          )(a)
-        },
-        ref = FnRef.Opaque("dynamic_lambda")
-      )
+      )(t => ("zip_with_lambda", common ++ compile(t._1, t._2)))
     else
       RowFns("zip_with", Seq(xs, ys), PType.AnyT)(
         "zip_with_lambda",

@@ -53,12 +53,12 @@ class BoundExprSimplifierTest extends UniTest:
   }
 
   test("should keep an expression whose evaluation fails") {
-    val e = RowFn("fails", Seq(int(1)), PType.Int32, _ => throw IllegalArgumentException("bad"))
+    val e = TestRowFn("fails", Seq(int(1)), PType.Int32, _ => throw IllegalArgumentException("bad"))
     fold(e) shouldBeTheSameInstanceAs e
   }
 
   test("should keep volatile functions") {
-    val e = RowFn("random", Seq(int(1)), PType.Float64, _ => 0.5)
+    val e = TestRowFn("random", Seq(int(1)), PType.Float64, _ => 0.5)
     fold(e) shouldBeTheSameInstanceAs e
   }
 

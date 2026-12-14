@@ -68,7 +68,6 @@ private[distributed] object FragmentTags:
   final val InKeyBloomRef      = 24
 
   // Function references
-  final val Opaque = 0
   final val Scalar = 1
   final val Named  = 2
 

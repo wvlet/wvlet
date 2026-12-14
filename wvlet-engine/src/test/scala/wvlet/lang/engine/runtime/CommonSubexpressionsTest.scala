@@ -118,7 +118,7 @@ class CommonSubexpressionsTest extends UniTest:
   }
 
   test("should not share volatile functions") {
-    def rnd: VExpr = RowFn(
+    def rnd: VExpr = TestRowFn(
       "random",
       Nil,
       PType.Float64,
@@ -190,7 +190,7 @@ class CommonSubexpressionsTest extends UniTest:
   }
 
   test("should keep a constant expression that fails to evaluate") {
-    val e = RowFn(
+    val e = TestRowFn(
       "boom",
       Seq(Const(1, PType.Int32)),
       PType.Int32,
