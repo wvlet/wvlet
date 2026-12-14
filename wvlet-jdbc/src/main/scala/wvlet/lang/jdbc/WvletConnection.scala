@@ -31,6 +31,7 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLClientInfoException
 import java.sql.SQLException
+import java.sql.SQLFeatureNotSupportedException
 import java.sql.SQLTimeoutException
 import java.sql.SQLWarning
 import java.sql.SQLXML
@@ -44,9 +45,10 @@ import java.util.concurrent.TimeUnit
 import scala.util.control.NonFatal
 
 /**
-  * A connection is one embedded engine: one session, like a REPL. Definitions and in-memory tables
-  * of one connection are not visible to another; data shared between connections lives in files or
-  * L-Store databases. Statements run one at a time, in auto-commit mode.
+  * A connection is one session, like a REPL: of an engine in this process (`jdbc:wvlet:<folder>`),
+  * or of a server (`jdbc:wvlet://host`). Definitions and in-memory tables of one connection are not
+  * visible to another; data shared between connections lives in files or L-Store databases.
+  * Statements run one at a time, in auto-commit mode.
   *
   * @param url
   *   the URL the connection was opened with
@@ -56,7 +58,7 @@ import scala.util.control.NonFatal
   *   whether result sets pull rows from the running query as they are read (`stream_results`)
   */
 class WvletConnection(
-    private[jdbc] val engine: WvletEmbed,
+    private[jdbc] val backend: QueryBackend,
     val url: String,
     val language: QueryLanguage,
     val streamResults: Boolean = false
@@ -92,7 +94,7 @@ class WvletConnection(
   ): WvletEmbedCursor =
     val rows =
       running(owner, timeoutSeconds)(cancelled =>
-        engine.openQuery(text, language, maxRows, streamResults, cancelled)
+        backend.openQuery(text, language, maxRows, streamResults, cancelled)
       )
     // Each pull of a streamed result runs as a call of `owner`, which its cancel reaches
     rows.setPullGuard(
@@ -103,14 +105,14 @@ class WvletConnection(
 
   /** Run `text` in `lang`, with every row in memory and errors as SQLExceptions */
   private[jdbc] def runIn(text: String, lang: QueryLanguage): WvletEmbedResult =
-    running(null, 0)(cancelled => engine.query(text, lang, cancelled))
+    running(null, 0)(cancelled => backend.query(text, lang, cancelled))
 
   private def running[A](owner: AnyRef | Null, timeoutSeconds: Int)(body: (() => Boolean) => A): A =
     checkOpen()
     runLock.synchronized {
       // Spooling an open streamed result belongs to that result, not to this call's timeout
       if timeoutSeconds > 0 then
-        engine.spoolOpenStreams()
+        backend.spoolOpenStreams()
       cancelLock.synchronized {
         runner = owner
         cancelPending = false
@@ -150,7 +152,7 @@ class WvletConnection(
   private[jdbc] def cancel(owner: AnyRef | Null): Unit = cancelLock.synchronized {
     if owner != null && (runner eq owner) then
       cancelPending = true
-      engine.cancel()
+      backend.cancel()
   }
 
   override def createStatement(): Statement =
@@ -234,10 +236,17 @@ class WvletConnection(
   override def getTransactionIsolation: Int                 = Connection.TRANSACTION_NONE
   override def setTransactionIsolation(level: Int): Unit    = checkOpen()
 
-  private def functionCall[A](body: => A): A =
+  private def functionCall[A](body: WvletEmbed => A): A =
     checkOpen()
+    val engine = backend
+      .embedded
+      .getOrElse(
+        throw SQLFeatureNotSupportedException(
+          "User-defined functions run in this process: connect with jdbc:wvlet:<folder>"
+        )
+      )
     try
-      body
+      body(engine)
     catch
       case e: WvletLangException =>
         throw WvletConnection.toSQLException(e)
@@ -247,20 +256,20 @@ class WvletConnection(
     * same name. Reach it with `conn.unwrap(WvletConnection.class)`; build the function with
     * `UserFunction.define`. The function runs in this process, on the engine's threads
     */
-  def registerFunction(f: UserFunction): Unit = functionCall(engine.registerFunction(f))
+  def registerFunction(f: UserFunction): Unit = functionCall(_.registerFunction(f))
 
   /** Remove a function registered with [[registerFunction]]; nothing if none */
-  def unregisterFunction(name: String): Unit = functionCall(engine.unregisterFunction(name))
+  def unregisterFunction(name: String): Unit = functionCall(_.unregisterFunction(name))
 
   /** The names of the functions registered on this connection */
   def functionNames: java.util.List[String] =
     import scala.jdk.CollectionConverters.*
-    functionCall(engine.functionNames.asJava)
+    functionCall(_.functionNames.asJava)
 
   override def close(): Unit =
     if !closed then
       closed = true
-      engine.close()
+      backend.close()
 
   override def isClosed: Boolean                                      = closed
   override def isValid(timeout: Int): Boolean                         = !closed
@@ -327,6 +336,10 @@ object WvletConnection:
           "0A000"
         case StatusCode.QUERY_CANCELLED =>
           "57014"
+        case StatusCode.UNAUTHENTICATED =>
+          "28000"
+        case StatusCode.PERMISSION_DENIED =>
+          "42501"
         case _ =>
           "HY000"
     SQLException(s"[${e.statusCode.name}] ${e.getMessage}", state, e)

@@ -292,7 +292,7 @@ class WvletJdbcTest extends UniTest:
   private def withSpillingConnection[A](body: (Connection, Path) => A): A =
     val dir = Files.createTempDirectory("wvlet-jdbc-spill")
     withConnection("language" -> "sql") { c =>
-      c.unwrap(classOf[WvletConnection]).engine.setResultSpill(1L, Some(dir.toString))
+      c.unwrap(classOf[WvletConnection]).backend.embedded.get.setResultSpill(1L, Some(dir.toString))
       body(c, dir)
     }
 
@@ -340,7 +340,7 @@ class WvletJdbcTest extends UniTest:
   test("should fail to read a spilled result after its connection closed") {
     val dir = Files.createTempDirectory("wvlet-jdbc-spill")
     val c   = DriverManager.getConnection(s"jdbc:wvlet:${project}?language=sql")
-    c.unwrap(classOf[WvletConnection]).engine.setResultSpill(1L, Some(dir.toString))
+    c.unwrap(classOf[WvletConnection]).backend.embedded.get.setResultSpill(1L, Some(dir.toString))
     val rs = c.createStatement().executeQuery(lineitemQuery)
     rs.next() shouldBe true
     c.close()
@@ -375,7 +375,7 @@ class WvletJdbcTest extends UniTest:
   private def withStreamingConnection[A](body: (Connection, Path) => A): A =
     val dir = Files.createTempDirectory("wvlet-jdbc-stream")
     withConnection("language" -> "sql", "stream_results" -> "true") { c =>
-      c.unwrap(classOf[WvletConnection]).engine.setResultSpill(1L, Some(dir.toString))
+      c.unwrap(classOf[WvletConnection]).backend.embedded.get.setResultSpill(1L, Some(dir.toString))
       body(c, dir)
     }
 

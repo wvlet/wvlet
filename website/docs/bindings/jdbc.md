@@ -1,6 +1,6 @@
-# JDBC (embedded engine)
+# JDBC
 
-Query files with Wvlet's [engine](../engines/wvlet-engine.md) from any JDBC tool or application: DBeaver, DataGrip, Spark's JDBC source, or your own Java code. Like `jdbc:duckdb:`, the driver runs the engine inside the tool's process, so there is no server or database to start. Tools send SQL, and you can type Wvlet queries in the same editor.
+Query files with Wvlet's [engine](../engines/wvlet-engine.md) from any JDBC tool or application: DBeaver, DataGrip, Spark's JDBC source, or your own Java code. Like `jdbc:duckdb:`, the driver can run the engine inside the tool's process, so there is no server or database to start. It can also connect to a [Wvlet server](../usage/remote-server.md) with `jdbc:wvlet://host`. Tools send SQL, and you can type Wvlet queries in the same editor.
 
 ## Connect
 
@@ -20,6 +20,22 @@ jdbc:wvlet:/path/to/data?init=setup.wv
 ```
 
 The models show up as views, with their columns and types. Tools query them by name: `select * from orders`. If `init` fails, the connection fails with the error and its line.
+
+## Connect to a server
+
+To query a [Wvlet server](../usage/remote-server.md) instead of an engine in the tool's process, use `jdbc:wvlet://host[:port]`. The port is 9090 by default.
+
+- Put the server's token or API key in the `token` property, or in the password field of tools that ask for a user and a password. The user name is ignored: the server identifies you by the token.
+- `profile=<name>` runs queries with one of the server's profiles. Only server admins may pick a profile.
+- `ssl=true` connects with HTTPS, on port 443 by default.
+- A connection is one session on the server, so `model` definitions and saved tables stay available to later statements on the same connection.
+- Rows come from the server in Arrow batches, several at a time, as the `ResultSet` is read. Nothing is written to the tool's disk.
+- `init`, `stream_results`, and user-defined functions are for the in-process engine only. To define models for a server, put them in the server's folder.
+- File paths in queries resolve on the server, against the folder it was started in.
+
+```text
+jdbc:wvlet://wvlet.example.com?ssl=true&token=<api key>
+```
 
 ## Queries
 

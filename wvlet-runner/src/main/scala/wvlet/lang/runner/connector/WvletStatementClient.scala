@@ -234,10 +234,18 @@ class StatementResult private[connector] (
     slug: String,
     first: BatchAnswer,
     prefetch: Int
-) extends AutoCloseable:
-  private var nextIndex                     = 0
-  private var ended                         = false
-  private var closed                        = false
+) extends AutoCloseable
+    with LogSupport:
+  private var nextIndex = 0
+  @volatile
+  private var ended = false
+
+  @volatile
+  private var closed = false
+
+  @volatile
+  private var cancelled = false
+
   private var prefetcher: Prefetcher | Null = null
   private val pending                       = mutable.Queue.empty[(Int, Pending[BatchAnswer])]
   // The first answer's batch, not read yet
@@ -291,13 +299,19 @@ class StatementResult private[connector] (
   /** The result's rows, by column position */
   def rows: Iterator[IndexedSeq[Any]] = batches.flatMap(_.rows)
 
-  /** Stop the query on the server and drop its result */
+  /**
+    * Stop the query on the server and drop its result. Safe to call from another thread while the
+    * reader waits for a batch: the reader's next fetch then fails with QUERY_CANCELLED
+    */
   def cancel(): Unit =
-    if !closed then
-      closed = true
-      ended = true
-      client.post(P.cancelPath(queryId, slug))
-      stopPrefetch()
+    if !closed && !ended && !cancelled then
+      cancelled = true
+      try
+        client.post(P.cancelPath(queryId, slug))
+      catch
+        // close() still drops the server's copy, which also stops the query
+        case NonFatal(e) =>
+          debug(s"Cancelling query ${queryId} failed: ${e.getMessage}")
 
   override def close(): Unit =
     if !closed then
