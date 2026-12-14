@@ -2211,12 +2211,14 @@ object ParquetSource:
     var i   = 0
     while i < n do
       if nulls == null || !nulls(i) then
-        val b                 = x.getBytes(i)
-        def int(at: Int): Int =
-          (b(at) & 0xff) | (b(at + 1) & 0xff) << 8 | (b(at + 2) & 0xff) << 16 | b(at + 3) << 24
-        out(i) = Interval(int(0), int(4), Integer.toUnsignedLong(int(8)) * 1000L)
+        out(i) = interval(x.getBytes(i))
       i += 1
     ObjVec(PType.IntervalT, out, nulls)
+
+  private def interval(b: Array[Byte]): Interval =
+    def int(at: Int): Int =
+      (b(at) & 0xff) | (b(at + 1) & 0xff) << 8 | (b(at + 2) & 0xff) << 16 | b(at + 3) << 24
+    Interval(int(0), int(4), Integer.toUnsignedLong(int(8)) * 1000L)
 
   /** An INTERVAL column, whose min/max statistics have no defined order */
   private[catalog] def isInterval(f: ParquetField): Boolean =
@@ -2338,7 +2340,7 @@ object ParquetSource:
         ptypeOf(f)
 
   // The reader decodes a VARIANT group into its value, and UBIGINT may not fit in a long
-  private def untypedNested(f: ParquetField): Boolean =
+  private[catalog] def untypedNested(f: ParquetField): Boolean =
     f match
       case g: ParquetField.Group =>
         g.logicalType.contains(LogicalType.Variant) || g.children.exists(untypedNested)
@@ -2373,6 +2375,8 @@ object ParquetSource:
         x.toLong
       case (b: BigInt, _: PType.Decimal) =>
         java.math.BigDecimal(b.bigInteger)
+      case (b: Array[Byte], PType.IntervalT) =>
+        interval(b)
       case (x, _: PType.Decimal) =>
         ValueOps.toBigDecimal(normalize(x))
       case _ =>

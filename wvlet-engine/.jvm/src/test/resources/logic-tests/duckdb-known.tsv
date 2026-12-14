@@ -427,7 +427,6 @@ lists: printing, contains, position, concat and order	function/array/array_value
 lists: printing, contains, position, concat and order	function/list/lambdas/lambda_aggregate_reference.test	40	same values, other class	6b21229fa175	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	39c1d0caaadb	1
 lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	99	the engine accepts what must fail	fa1f346dd3d2	1
-lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	257	rows differ	f94514737a14	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	cc6581a3317c	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
 other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1

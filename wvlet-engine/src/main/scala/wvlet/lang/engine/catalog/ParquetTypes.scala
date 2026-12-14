@@ -27,35 +27,46 @@ private[catalog] object ParquetTypes:
   /** The type of a field's values: an array of them when the field is repeated */
   def dataTypeOf(f: ParquetField): DataType =
     if f.isRepeated then
-      DataType.ArrayType(nestedValueType(f))
+      DataType.ArrayType(nestedValueType(f, typed = false))
     else
-      valueType(f)
+      f match
+        // The scan converts the values of a struct or map column by its type, and keeps those of
+        // a list column, or of one that [[ParquetSource.untypedNested]] excludes, as the reader
+        // gives them
+        case ListOf(_) =>
+          valueType(f, typed = false)
+        case g if ParquetSource.untypedNested(g) =>
+          valueType(f, typed = false)
+        case _ =>
+          valueType(f, typed = true)
 
   // The elements of nested values stay the signed longs that the reader gives
-  private def nestedType(f: ParquetField): DataType =
+  private def nestedType(f: ParquetField, typed: Boolean): DataType =
     if f.isRepeated then
-      DataType.ArrayType(nestedValueType(f))
+      DataType.ArrayType(nestedValueType(f, typed))
     else
-      nestedValueType(f)
+      nestedValueType(f, typed)
 
-  private def nestedValueType(f: ParquetField): DataType =
+  private def nestedValueType(f: ParquetField, typed: Boolean): DataType =
     if ParquetSource.isUnsignedLong(f) then
       DataType.LongType
-    // Nested INTERVAL values stay the reader's bytes
-    else if ParquetSource.isInterval(f) then
+    // INTERVAL values that the scan doesn't convert stay `any`
+    else if ParquetSource.isInterval(f) && !typed then
       DataType.AnyType
     else
-      valueType(f)
+      valueType(f, typed)
 
-  private def valueType(f: ParquetField): DataType =
+  private def valueType(f: ParquetField, typed: Boolean): DataType =
     f match
       case ListOf(elem) =>
-        DataType.ArrayType(elem)
+        DataType.ArrayType(elem(typed))
       case MapOf(key, value) =>
-        DataType.MapType(key, value)
+        DataType.MapType(key(typed), value(typed))
       case g: ParquetField.Group =>
         DataType.RecordType(
-          g.children.map(c => DataType.NamedType(Name.termName(c.name), nestedType(c))).toList
+          g.children
+            .map(c => DataType.NamedType(Name.termName(c.name), nestedType(c, typed)))
+            .toList
         )
       case p =>
         ParquetSource.ptypeOf(p).toDataType
@@ -65,30 +76,31 @@ private[catalog] object ParquetTypes:
     * (the backward-compatibility rules of Parquet's LogicalTypes.md)
     */
   private object ListOf:
-    def unapply(f: ParquetField): Option[DataType] =
+    // The element type, by whether the scan converts the values
+    def unapply(f: ParquetField): Option[Boolean => DataType] =
       f match
         case g: ParquetField.Group if g.logicalType.contains(LogicalType.List) =>
           g.children match
             case Seq(r: ParquetField.Group) if r.isRepeated =>
               r.children match
                 case Seq(elem) if r.name != "array" && r.name != s"${g.name}_tuple" =>
-                  Some(nestedType(elem))
+                  Some(nestedType(elem, _))
                 case _ =>
-                  Some(nestedValueType(r))
+                  Some(nestedValueType(r, _))
             case Seq(r) if r.isRepeated =>
-              Some(nestedValueType(r))
+              Some(nestedValueType(r, _))
             case _ =>
               None
         case _ =>
           None
 
   private object MapOf:
-    def unapply(f: ParquetField): Option[(DataType, DataType)] =
+    def unapply(f: ParquetField): Option[(Boolean => DataType, Boolean => DataType)] =
       f match
         case g: ParquetField.Group if g.logicalType.contains(LogicalType.Map) =>
           g.children match
             case Seq(entry: ParquetField.Group) if entry.children.size == 2 =>
-              Some((nestedType(entry.children(0)), nestedType(entry.children(1))))
+              Some((nestedType(entry.children(0), _), nestedType(entry.children(1), _)))
             case _ =>
               None
         case _ =>
