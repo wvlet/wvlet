@@ -96,12 +96,13 @@ object LogChangesets:
     }
 
   /**
-    * `system.changesets` of `view`, newest first. Versions at or above the horizon come from the
-    * batches, with each transaction's relations; below it, from the commit rows the catalog keeps,
-    * whose `tx_ordinal` and `relations` are null
+    * `system.changesets` of `view`, newest first. Versions at or above the latest horizon come from
+    * the batches, with each transaction's relations; below it, from the commit rows the catalog
+    * keeps, whose `tx_ordinal` and `relations` are null
     */
   def table(catalog: LogCatalog, view: CatalogView, as: String, defaultSchema: String): MemTable =
-    val first = math.max(view.horizon, 1L)
+    // Truncation deletes batches below the latest horizon, which a pinned view may not know yet
+    val first = math.max(math.max(view.horizon, catalog.latest.horizon), 1L)
     val kept  = read(catalog, first - 1, view.seq).map { c =>
       Seq(
         c.seq,
@@ -176,7 +177,7 @@ object LogChangesets:
             table(t, "properties")
           case RestoreTable(t, _, _, _) =>
             table(t, "replace")
-          case CreateSnapshot(name, _, _) =>
+          case _: CreateSnapshot =>
             Some(("snapshot", LogId(c.seq, c.ordinal, ord), "create"))
           case _: CreateSchema =>
             Some(("schema", LogId(c.seq, c.ordinal, ord), "create"))

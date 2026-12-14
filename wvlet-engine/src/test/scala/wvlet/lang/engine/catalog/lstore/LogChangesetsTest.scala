@@ -102,6 +102,14 @@ class LogChangesetsTest extends UniTest:
       Seq((6L, 0L), (5L, 0L), (4L, 0L), (3L, null), (2L, null), (1L, null))
     rows.filter(_(1) == null).forall(_(7) == null) shouldBe true
     rows.find(_(0) == 5L).map(_(7)) shouldBe Some(Seq(Seq("5.0.0", "t5", "table", "create")))
+    // A read pinned below the latest horizon reads no batch, which truncation may have deleted
+    val pinned =
+      LogChangesets
+        .table(c, c.at(3), "changesets", "main")
+        .scan(ScanSpec())
+        .flatMap(b => (0 until b.size).map(i => (b.column(0).get(i), b.column(1).get(i))))
+        .toSeq
+    pinned shouldBe Seq((3L, null), (2L, null), (1L, null))
   }
 
 end LogChangesetsTest
