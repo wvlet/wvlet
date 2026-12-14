@@ -152,7 +152,8 @@ case class Values(rows: List[Expression], schema: RelationType = EmptyRelationTy
     with LeafPlan:
   override def toString: String = s"Values(${rows.mkString(", ")})"
 
-  override val relationType: RelationType =
+  // Not a val: the types of the values are known only once they are typed
+  override def relationType: RelationType =
     if schema != EmptyRelationType then
       schema
     else if rows.isEmpty then
