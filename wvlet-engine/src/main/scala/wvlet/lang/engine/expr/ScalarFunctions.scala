@@ -1967,24 +1967,46 @@ object ScalarFunctions:
     reg("list_slice", "array_slice")(exactly(3, 4))(OptionalArguments.listSlice)
     def rangeFn(name: String, inclusive: Boolean): Unit =
       reg(name)(exactly(1, 2, 3)) { args =>
-        fn(name, args.map(toLong), PType.ListT(PType.Int64)) { a =>
-          val (start, stop) =
-            if a.length == 1 then
-              (0L, a(0).asInstanceOf[Long])
+        args.headOption.map(_.ptype) match
+          // Ranges of dates and timestamps step by an interval, which the engine doesn't
+          // implement; with a NULL argument they are NULL
+          case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz)) =>
+            if args.exists(_.ptype == PType.Null) then
+              // As DuckDB, a range of dates is one of timestamps
+              Const(
+                null,
+                PType.ListT(
+                  if t == PType.Date then
+                    PType.Timestamp
+                  else
+                    t
+                )
+              )
             else
-              (a(0).asInstanceOf[Long], a(1).asInstanceOf[Long])
-          val step =
-            if a.length == 3 then
-              a(2).asInstanceOf[Long]
-            else
-              1L
-          if step == 0 then
-            throw StatusCode.INVALID_ARGUMENT.newException(s"${name} step must not be 0")
-          if inclusive then
-            NumericRange.inclusive(start, stop, step).toList
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(s"${name} of ${t.name} values is not supported in the engine")
+          case _ =>
+            longRange(name, inclusive, args)
+      }
+    def longRange(name: String, inclusive: Boolean, args: Seq[VExpr]): VExpr =
+      fn(name, args.map(toLong), PType.ListT(PType.Int64)) { a =>
+        val (start, stop) =
+          if a.length == 1 then
+            (0L, a(0).asInstanceOf[Long])
           else
-            NumericRange(start, stop, step).toList
-        }
+            (a(0).asInstanceOf[Long], a(1).asInstanceOf[Long])
+        val step =
+          if a.length == 3 then
+            a(2).asInstanceOf[Long]
+          else
+            1L
+        if step == 0 then
+          throw StatusCode.INVALID_ARGUMENT.newException(s"${name} step must not be 0")
+        if inclusive then
+          NumericRange.inclusive(start, stop, step).toList
+        else
+          NumericRange(start, stop, step).toList
       }
     rangeFn("range", inclusive = false)
     rangeFn("generate_series", inclusive = true)

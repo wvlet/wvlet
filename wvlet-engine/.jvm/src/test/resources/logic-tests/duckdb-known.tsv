@@ -94,6 +94,7 @@ JSON functions and casts	json/test_json_cast.test	68	same values, other class	9b
 JSON functions and casts	json/test_json_cast.test	78	same values, other class	04a3390f1dd8	1
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
+JSON is kept as text	json/scalar/json_nested_casts.test	32	rows differ	5e9752831faf	1
 JSON is kept as text	json/scalar/json_nested_casts.test	99	same values, other class	3d9f9a0a7529	1
 JSON is kept as text	json/scalar/json_nested_casts.test	115	same values, other class	cb45c1c6483d	1
 JSON is kept as text	json/scalar/json_nested_casts.test	125	same values, other class	e60b0f37e70e	1
@@ -544,7 +545,7 @@ intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	24	row
 intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	29	rows differ	e9f32518dd08	1
 lists: printing, contains, position, concat and order	function/array/array_value_size_mismatch.test	5	the engine accepts what must fail	a330e669e25a	1
 lists: printing, contains, position, concat and order	function/list/lambdas/lambda_aggregate_reference.test	40	same values, other class	6b21229fa175	1
-lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	e12b370f156d	1
+lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	39c1d0caaadb	1
 lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	99	the engine accepts what must fail	fa1f346dd3d2	1
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	257	rows differ	f94514737a14	1
 lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	40	the engine accepts what must fail	3ad25096d063	1
@@ -619,7 +620,7 @@ typeof prints other names	sql_export/statement_verification.test	103	rows differ
 typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	95402bb79eeb	1
 typeof prints other names	types/hugeint/test_hugeint_conversion.test	211	rows differ	faffac15db9e	1
 typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	2c2f3bf02c2f	1
-typeof prints other names	types/nested/array/array_simple.test	80	rows differ	e20c37b258df	1
+typeof prints other names	types/nested/array/array_simple.test	80	rows differ	5cd16c8c1061	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	19	rows differ	41ead7e256a1	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	50	rows differ	b3a580ea8ba2	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	9	rows differ	a1a643d81e6f	1

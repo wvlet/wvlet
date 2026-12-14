@@ -113,6 +113,8 @@ class EngineListTypeTest extends UniTest:
       "select regexp_split_to_array('a,b', ',') as x",
       "select regexp_extract_all('a1b2', '[0-9]') as x",
       "select generate_series(1, 3) as x",
+      "select generate_series(timestamp '2020-01-01', null, -interval '3' month) as x",
+      "select generate_series(date '2020-01-01', null, interval 1 day) as x",
       "select list_extract([date '1970-01-02'], 1) as x",
       "select typeof(list_sort([2, 1])) as x"
     )
@@ -135,6 +137,12 @@ class EngineListTypeTest extends UniTest:
       "select list_concat([1], [[1]]) as x",
       "select list_extract(1, 1) as x"
     )
+  }
+
+  test("should refuse ranges of timestamps, which step by an interval") {
+    val q =
+      "select generate_series(timestamp '2020-01-01', timestamp '2020-03-01', interval 1 month) as x"
+    run(q)._2 shouldContain "not supported"
   }
 
 end EngineListTypeTest

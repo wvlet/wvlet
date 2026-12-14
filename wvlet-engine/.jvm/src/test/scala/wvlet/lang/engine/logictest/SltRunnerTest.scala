@@ -616,6 +616,22 @@ class SltRunnerTest extends UniTest:
     label(_.replace("count(*)", "cast(count(*) as varchar)")) shouldBe
       List("same values, other class")
     label(_.replace("list(DATE '2020-01-01')", "max(42)")) shouldBe List("rows differ")
+    // A typed list's element class is compared, a fixed-size ARRAY's as a list's
+    def element(sql: String, fault: String => String) = duckdb(
+      s"query I\n${sql}\n----\n[1]\n",
+      fault
+    ).map(_.takeWhile(_ != ':'))
+    element("SELECT [1::DECIMAL(2,0)]", identity) shouldBe List("compared")
+    def differ(duckdb: String, engine: String) =
+      DifferentialRunner
+        .typesDiffer(
+          wvlet.lang.engine.generated.Rows(Seq(Some(duckdb)), Nil),
+          wvlet.lang.engine.generated.Rows(Seq(Some(engine)), Nil)
+        )
+        .isDefined
+    differ("decimal[]", "integer[]") shouldBe true
+    differ("hugeint[][]", "decimal[][]") shouldBe false
+    element("SELECT [1]::INTEGER[1]", _.replace("::INTEGER[1]", "")) shouldBe List("compared")
     duckdb(s"${two}query T\nSELECT b AS current_price FROM t1 WHERE a = 1\n----\nx\n") shouldBe
       List("compared: ")
     // Beyond the rows that the message shows

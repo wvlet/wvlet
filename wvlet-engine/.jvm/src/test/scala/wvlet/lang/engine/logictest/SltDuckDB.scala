@@ -273,21 +273,25 @@ object DuckDBDialect extends SltDialect:
 
   // JDBC has no text for a blob, and the engine has fewer names of types
   def typed(rows: Rows, types: Seq[String], text: Seq[Seq[String]]): Rows =
-    val classes = rows
-      .types
-      .map(
-        _.map {
-          case "utinyint" | "usmallint" | "uinteger" =>
-            "integer"
-          case "ubigint" | "uhugeint" =>
-            "hugeint"
-          case "timestamp with time zone" =>
-            "timestamptz"
-          case c =>
-            c
-        }
-      )
-    val values = rows
+    def scalar(c: String): String =
+      c match
+        case "utinyint" | "usmallint" | "uinteger" =>
+          "integer"
+        case "ubigint" | "uhugeint" =>
+          "hugeint"
+        case "timestamp with time zone" =>
+          "timestamptz"
+        case c =>
+          c
+    // The elements of a list by the same names
+    def named(c: String): String =
+      val i = c.indexOf('[')
+      if i < 0 then
+        scalar(c)
+      else
+        scalar(c.substring(0, i)) + c.substring(i)
+    val classes = rows.types.map(_.map(named))
+    val values  = rows
       .rows
       .zip(text)
       .map((r, t) =>
