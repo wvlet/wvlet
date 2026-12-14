@@ -171,6 +171,13 @@ Give each credential no more than the catalogs it serves:
 - **Trino:** a user whose Trino access control allows only the served catalogs, with write access only where Wvlet users write.
 - Wvlet grants are not copied into Snowflake or Trino roles; revoke a user in the access policy, not in the backend.
 
+Every statement a server query sends to Snowflake or Trino names the Wvlet user and the server's query id, so the backend's query history shows who ran it. The tag is `wvlet:user=<user>,wvlet:query_id=<query id>`, with `%`, `,`, `=`, spaces, and non-ASCII characters percent-encoded:
+
+- **Snowflake:** the statement's `QUERY_TAG`, in the `QUERY_TAG` column of `QUERY_HISTORY`.
+- **Trino:** the client tags `wvlet:user=<user>` and `wvlet:query_id=<query id>`, shown with each query's session in the Trino web UI and passed to event listeners and resource group selectors.
+
+The tag records identity only: Snowflake and Trino still authorize the service credential.
+
 ## Monitoring API
 
 The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendApi/<method>` with a JSON `{"request": {...}}` body) reports what it runs; the [web UI](./ui.md) polls it about once a second:
