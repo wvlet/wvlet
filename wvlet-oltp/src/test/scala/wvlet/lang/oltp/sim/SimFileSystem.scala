@@ -63,6 +63,12 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
   /** The number of crashes injected in calls */
   var injectedCrashes: Int = 0
 
+  /** Whether writes through file handles fail with an I/O error */
+  var failWrites: Boolean = false
+
+  /** The number of file handles opened and not yet closed */
+  var openHandles: Int = 0
+
   private def segs(p: IOPath): Seq[String] = p.normalize.segments
 
   private def lookup(p: IOPath): Option[Entry] =
@@ -277,6 +283,7 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
             parent.entries = parent.entries.updated(name, nf)
             nf
           }
+    openHandles += 1
     SimFileHandle(path, f, options.mode != OpenMode.Read)
 
   /**
@@ -303,6 +310,8 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
 
     override def write(position: Long, data: Array[Byte], offset: Int, length: Int): Unit =
       check(true)
+      if failWrites then
+        throw wvlet.uni.io.IOOperationException(s"${path}: injected write failure")
       val end  = position.toInt + length
       val next = java.util.Arrays.copyOf(f.data, f.data.length.max(end))
       System.arraycopy(data, offset, next, position.toInt, length)
@@ -343,7 +352,10 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       if writable then
         mutate(s"sync ${path}")(f.synced = f.data)
 
-    override def close(): Unit = closed = true
+    override def close(): Unit =
+      if !closed then
+        closed = true
+        openHandles -= 1
 
   end SimFileHandle
 

@@ -16,6 +16,7 @@ package wvlet.lang.oltp.pg
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.StoreLock
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 
@@ -30,7 +31,8 @@ import wvlet.uni.io.IOPath
   * `--schema` names a file of `create table` and `create index` statements (see [[PgSchema]]).
   * Without `--dir` the store stays in memory. With cleartext or md5 auth, `--user` may log in with
   * the password in the `WVLET_PG_PASSWORD` environment variable. `--iso` picks the store's
-  * isolation: snapshot isolation (the default) or serializable snapshot isolation.
+  * isolation: snapshot isolation (the default) or serializable snapshot isolation. A store folder
+  * is locked while the server runs, so a Wvlet process can't open it at the same time.
   */
 object PgServerMain:
   case class Options(
@@ -90,17 +92,31 @@ object PgServerMain:
           throw IllegalArgumentException(s"Unknown --auth=${other}: use trust, cleartext, or md5")
     PgServerConfig().withHost(o.host).withPort(o.port).withTables(tables).withAuth(auth)
 
+  /**
+    * Opens the store `o` names: in memory, or in its folder with the folder's [[StoreLock]] held
+    * until the returned lock is released
+    */
+  def openStore(o: Options): (OltpStore, Option[StoreLock]) =
+    val sc = OltpConfig().withIsolation(o.isolation)
+    o.dir match
+      case Some(d) =>
+        val (store, lock) = StoreLock.openWith(d)(OltpStore.open(IOPath.parse(d), sc))
+        (store, Some(lock))
+      case None =>
+        (OltpStore.inMemory(sc), None)
+
   def main(args: Array[String]): Unit =
-    val o      = parse(args.toSeq)
-    val conf   = config(o, sys.env.get)
-    val sc     = OltpConfig().withIsolation(o.isolation)
-    val store  = o.dir.fold(OltpStore.inMemory(sc))(d => OltpStore.open(IOPath.parse(d), sc))
-    val server = PgServer.start(store, conf)
+    val o             = parse(args.toSeq)
+    val conf          = config(o, sys.env.get)
+    val (store, lock) = openStore(o)
+    val server        = PgServer.start(store, conf)
     println(
       s"Serving ${conf.tables.map(_.name).mkString(", ")} on ${o.host}:${server.port} " +
         s"(${o.dir.fold("in memory")(d => s"store ${d}")}, auth ${o.auth}, ${o.isolation})"
     )
-    // The acceptor is a daemon thread: keep the process alive until it is killed
-    Thread.sleep(Long.MaxValue)
+    // The acceptor is a daemon thread: keep the process alive until it is killed, and the lock
+    // reachable, since a collected channel may close its file and drop the lock
+    try Thread.sleep(Long.MaxValue)
+    finally lock.foreach(_.release())
 
 end PgServerMain
