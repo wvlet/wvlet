@@ -75,6 +75,16 @@ class EngineValuesConformanceTest extends UniTest:
     e3 shouldContain "error"
   }
 
+  test("nested scalar and IN subqueries compile in linear time") {
+    val nested = (1 to 100).foldLeft("42")((e, _) => s"(select ${e})")
+    check(
+      s"select ${nested} as x",
+      s"select ${nested} + a as x from (values (1), (2)) t(a)",
+      s"select 42 in ${nested} as x",
+      s"select a from (values (42), (2)) t(a) where a in ${nested}"
+    )
+  }
+
   test("LIKE with an escape") {
     check(
       "select 'a' like 'a' escape null as b",

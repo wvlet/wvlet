@@ -538,7 +538,7 @@ object Typer extends Phase("typer") with LogSupport:
         typeNode(t)
       // Default: bottom-up typing for other nodes
       case other =>
-        val withTypedChildren = other.mapChildren(typePlan)
+        val withTypedChildren = other.mapChildrenOutermost(typePlan)
         typeNode(withTypedChildren)
 
   /**
@@ -840,7 +840,7 @@ object Typer extends Phase("typer") with LogSupport:
         typeRelationNode(result)
         result
       case other =>
-        val withChildren = other.mapChildren(c => prepare(c, scope))
+        val withChildren = other.mapChildrenOutermost(c => prepare(c, scope))
         val resolved     = structuralResolutionRule.applyOrElse(withChildren, identity[LogicalPlan])
         resolved match
           case rel: Relation =>
@@ -1579,6 +1579,18 @@ object Typer extends Phase("typer") with LogSupport:
         typeLambda(l, l.args.map(_.dataType))
       case _ if GroupedOperands.typeAggregation(expr, (e, c) => typeExpression(e)(using c)) =>
         ()
+      case _: SubQueryExpression =>
+        // typeRelation typed the query's expressions over its input: typing them again here
+        // would repeat each nested level once more per level above it
+        ()
+      case i: InRelation =>
+        typeExpression(i.a)
+      case i: NotInRelation =>
+        typeExpression(i.a)
+      case i: TupleInRelation =>
+        typeExpression(i.tuple)
+      case i: TupleNotInRelation =>
+        typeExpression(i.tuple)
       case _ =>
         // Bottom-up: type children first - in place
         expr.children.foreach(typeExpression)
