@@ -676,10 +676,18 @@ class QueryExecutor(
 
   /**
     * Whether `statement` is a query or a write whose every table is a table of a keyed-table store,
-    * and that reads nothing else but inline rows. Those stores fix their tables' schemas, so its
-    * plan stays valid while the process runs
+    * and that reads nothing else but inline rows, or a `transaction { … }` block of only such
+    * statements. Those stores fix their tables' schemas, so its plan stays valid while the process
+    * runs
     */
   def touchesOnlyKeyedTables(statement: LogicalPlan): Boolean =
+    statement match
+      case b: TransactionBlock =>
+        b.body.nonEmpty && b.body.forall(touchesOnlyKeyedTables)
+      case _ =>
+        touchesOnlyKeyedTablesIn(statement)
+
+  private def touchesOnlyKeyedTablesIn(statement: LogicalPlan): Boolean =
     var only = statement.isInstanceOf[Query] || statement.isInstanceOf[Save]
     def keyedTable(source: String, table: String): Boolean = keyedStoreOf(source).exists(
       _.table(table).isDefined

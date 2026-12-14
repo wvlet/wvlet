@@ -54,6 +54,7 @@ The connector takes these keys under `properties`:
 | `schema` | A file of `create table` and `create index` statements. Column types are `bigint`, `int`, `double precision`, `boolean`, and `text`. A primary key may have several columns. |
 | `ddl` | The same statements inline, instead of `schema` |
 | `path` | The folder that stores the data. Without it, the tables live in memory until the process exits. |
+| `isolation` | `ssi` (serializable, the default) or `si` (snapshot isolation). Under `si`, a transaction fails only when a row it writes changed after it began; under `ssi`, also when a row it read changed. |
 
 Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
 
@@ -92,7 +93,7 @@ from app.accounts where id = 42
 from app.accounts where id = 43
 ```
 
-The second statement skips parsing and type checking. This applies to queries and writes that use only OLTP tables and inline rows, run without an access policy. A value of another length (`id = 420`) compiles once more and is then reused as well.
+The second statement skips parsing and type checking. This applies to queries and writes that use only OLTP tables and inline rows, and to `transaction { … }` blocks of such statements, run without an access policy. A value of another length (`id = 420`) compiles once more and is then reused as well.
 
 ## Write rows
 

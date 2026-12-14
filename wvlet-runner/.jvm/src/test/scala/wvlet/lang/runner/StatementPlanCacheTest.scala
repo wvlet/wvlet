@@ -125,6 +125,21 @@ class StatementPlanCacheTest extends UniTest:
     runner.cachedPlanHits shouldBe hits + 2
   }
 
+  test("should bind the literals of a cached transaction block") {
+    def transfer(from: Int, to: Int, amount: Int) = run(s"""transaction {
+         |  from app.accounts where id = ${from} update balance = balance - ${amount}
+         |  from app.accounts where id = ${to} update balance = balance + ${amount}
+         |}""".stripMargin)
+    run("from app.accounts where id in (13, 14, 15) select balance order by id") shouldBe
+      Seq("balance", "1300", "1400", "1500")
+    val hits = runner.cachedPlanHits
+    transfer(13, 14, 10)
+    transfer(15, 13, 20)
+    runner.cachedPlanHits shouldBe hits + 1
+    run("from app.accounts where id in (13, 14, 15) select balance order by id") shouldBe
+      Seq("balance", "1310", "1410", "1480")
+  }
+
   test("should not cache a shape whose plan depends on a literal in other ways") {
     // A double-quoted string names the column here, so it isn't a value to bind
     val hits = runner.cachedPlanHits

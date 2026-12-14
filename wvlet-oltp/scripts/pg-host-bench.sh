@@ -4,8 +4,10 @@
 #
 #   PG_HOME=<root of an unpacked postgresql-16> wvlet-oltp/scripts/pg-host-bench.sh [phase...]
 #
-# Phases: build, kv, pgwire, mirror, analytics (default: all). PG_HOME holds usr/lib/postgresql/16
-# and usr/lib/<arch>-linux-gnu/libpq.so.5; without root, unpack Ubuntu's packages there:
+# Phases: build, kv, pgwire, mirror, analytics (the default), and O1's o1 (pgwire, against
+# Postgres) and o1-inprocess (Wvlet statements against the keyed-table API, no Postgres), which
+# run only when named. PG_HOME holds usr/lib/postgresql/16 and usr/lib/<arch>-linux-gnu/libpq.so.5;
+# without root, unpack Ubuntu's packages there:
 #   apt-get download postgresql-16 postgresql-client-16 libpq5 && for f in *.deb; do dpkg -x $f "$PG_HOME"; done
 #
 # Each benchmark runs in its own JVM from the exported test classpath; for pgwire runs the OLTP
@@ -32,6 +34,10 @@ ISOS=${ISOS:-"si ssi"}
 SECONDS_PER_RUN=${SECONDS_PER_RUN:-30}
 WARMUP=${WARMUP:-5}
 JVM_OPTS=${JVM_OPTS:-"-Xmx24g -XX:+UseG1GC"}
+# O1: each configuration runs REPEATS times; the in-process runs hold up to 64 Wvlet runners
+REPEATS=${REPEATS:-2}
+INPROCESS_JVM_OPTS=${INPROCESS_JVM_OPTS:-"-Xmx48g -XX:+UseG1GC"}
+INPROCESS_ISOS=${INPROCESS_ISOS:-"si"}
 # Appended to every benchmark's options, e.g. "--records=10000 --scale=1" for a quick trial
 EXTRA_ARGS=${EXTRA_ARGS:-}
 # Postgres settings that differ from the defaults; synchronous_commit and fsync stay on
@@ -53,15 +59,20 @@ export OLTP_BENCH_PG_USER=postgres OLTP_BENCH_PG_PASSWORD=""
 
 log() { echo "[$(date +%H:%M:%S)] $*" | tee -a "${results}"; }
 
-build() {
-  flock "${lock}" ./sbt "oltpJVM/Test/compile" "export oltpJVM/Test/fullClasspath" \
-    | sed "s/\x1b\[[0-9;]*m//g" | grep -v "^\[" | tail -1 > "${out}/classpath.raw"
+export_classpath() { # sbt project, output file
+  flock "${lock}" ./sbt "$1/Test/compile" "export $1/Test/fullClasspath" \
+    | sed "s/\x1b\[[0-9;]*m//g" | grep -v "^\[" | tail -1 > "$2.raw"
   # sbt 2 exports virtual files: List(${OUT}/a.jar>sha256-..., ${CSR_CACHE}/b.jar, ...)
-  sed -e 's/^List(//' -e 's/)$//' "${out}/classpath.raw" | tr ',' '\n' \
+  sed -e 's/^List(//' -e 's/)$//' "$2.raw" | tr ',' '\n' \
     | sed -e 's/^ *//' -e 's/>.*$//' -e "s#\${OUT}#${PWD}/target/out#" \
       -e "s#\${CSR_CACHE}#${COURSIER_CACHE:-${HOME}/.cache/coursier/v1}#" \
-      -e "s#\${SBT_BOOT}#${HOME}/.sbt/boot#" | paste -sd: - > "${out}/classpath"
-  tr ':' '\n' < "${out}/classpath" | while read -r f; do test -e "${f}" || { echo "missing ${f}" >&2; exit 1; }; done
+      -e "s#\${SBT_BOOT}#${HOME}/.sbt/boot#" | paste -sd: - > "$2"
+  tr ':' '\n' < "$2" | while read -r f; do test -e "${f}" || { echo "missing ${f}" >&2; exit 1; }; done
+}
+
+build() {
+  export_classpath oltpJVM "${out}/classpath"
+  export_classpath runnerJVM "${out}/classpath-runner"
 }
 
 bench() { # main class and options; one locked JVM per run
@@ -118,10 +129,14 @@ kv() { # KV API: YCSB-A, YCSB-B, TPC-C on Postgres and on the durable OLTP store
   pg_stop
 }
 
-server_start() { # a durable OLTP front end in its own JVM, on an empty store
-  local iso=$1
-  printf '%s\n' "create table pgbench_accounts (aid bigint primary key, bid integer," \
-    "abalance integer, filler text);" > "${work}/pgbench.sql"
+server_start() { # a durable OLTP front end in its own JVM, on an empty store; tpcc: O1's tables
+  local iso=$1 workload=${2:-}
+  if [[ "${workload}" == "tpcc" ]]; then
+    "${JAVA}" -cp "$(cat "${out}/classpath")" wvlet.lang.oltp.bench.O1Schema > "${work}/pgbench.sql"
+  else
+    printf '%s\n' "create table pgbench_accounts (aid bigint primary key, bid integer," \
+      "abalance integer, filler text);" > "${work}/pgbench.sql"
+  fi
   rm -rf "${work}/oltp-store"
   # Run java directly (not in a function) so that $! is the server's JVM
   "${JAVA}" ${JVM_OPTS} -cp "$(cat "${out}/classpath")" wvlet.lang.oltp.pg.PgServerMain --schema="${work}/pgbench.sql" \
@@ -151,6 +166,58 @@ pgwire() { # pgbench-style and YCSB over the wire, both servers in their own pro
     done
   done
   pg_stop
+}
+
+o1() { # O1 over pgwire: the OLTP front end (its own JVM) and Postgres, the same JDBC driver and SQL
+  pg_start
+  for rep in $(seq 1 "${REPEATS}"); do
+    for iso in ${ISOS}; do
+      for w in ycsb-a ycsb-b tpcc; do
+        for c in ${CLIENTS}; do
+          common="--workload=${w} --iso=${iso} --clients=${c} --seconds=${SECONDS_PER_RUN} --warmup=${WARMUP} --scale=10"
+          log "o1 rep=${rep}"
+          bench wvlet.lang.oltp.pg.bench.PgBench --target=postgres --url="${PG_URL}" ${common}
+          server_start "${iso}" "${w}"
+          bench wvlet.lang.oltp.pg.bench.PgBench --target=remote \
+            --url="jdbc:postgresql://127.0.0.1:${OLTP_PORT}/oltp" ${common}
+          server_stop
+        done
+      done
+    done
+  done
+  pg_stop
+}
+
+inprocess() { # main class and options; one locked JVM per run on the runner's classpath
+  log "run $*"
+  flock "${lock}" "${JAVA}" ${INPROCESS_JVM_OPTS} -cp "$(cat "${out}/classpath-runner")" "$@" ${EXTRA_ARGS} 2>&1 \
+    | grep -v -E '^\[|^SLF4J|WARNING' | tee -a "${results}"
+}
+
+o1-inprocess() { # O1's compile overhead: Wvlet statements vs the keyed-table API, one durable store
+  for rep in $(seq 1 "${REPEATS}"); do
+    for iso in ${INPROCESS_ISOS}; do
+      for w in ycsb-a ycsb-b tpcc; do
+        for c in ${CLIENTS}; do
+          for t in api wvlet; do
+            rm -rf "${work}/o1-store"
+            inprocess wvlet.lang.runner.bench.O1Bench --target="${t}" --workload="${w}" --iso="${iso}" \
+              --clients="${c}" --seconds="${SECONDS_PER_RUN}" --warmup="${WARMUP}" --dir="${work}/o1-store"
+          done
+        done
+      done
+    done
+    # Every statement compiled (no plan cache), and numbers written at their natural width (a new
+    # shape per number of digits)
+    for w in ycsb-a tpcc; do
+      for opt in --plan-cache=false --fixed-width=false; do
+        rm -rf "${work}/o1-store"
+        inprocess wvlet.lang.runner.bench.O1Bench --target=wvlet --workload="${w}" --iso=si \
+          --clients=1 --seconds="${SECONDS_PER_RUN}" --warmup="${WARMUP}" --dir="${work}/o1-store" "${opt}"
+      done
+    done
+  done
+  rm -rf "${work}/o1-store"
 }
 
 mirror() { # O2: mirror lag at several cut intervals

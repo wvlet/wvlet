@@ -31,6 +31,8 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.RelationType
+import wvlet.lang.oltp.Isolation
+import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.Transaction
@@ -51,6 +53,7 @@ class OltpConnectorFactories extends ConnectorFactoryProvider:
   *   - `schema`: a file of `create table` and `create index` statements (as `PgServerMain --schema`
   *     takes), or `ddl`: the statements themselves
   *   - `path`: the store folder; without it the store is in memory
+  *   - `isolation`: `ssi` (the default) or `si`
   */
 object OltpConnectorFactory extends ConnectorFactory:
   override def connectorType: String = "oltp"
@@ -68,13 +71,31 @@ object OltpConnectorFactory extends ConnectorFactory:
               "statements) or `ddl`"
           )
       )
-    val tables = OltpConnector.translate(PgSchema.parse(ddl))
+    val tables      = OltpConnector.translate(PgSchema.parse(ddl))
+    val storeConfig = OltpConfig().withIsolation(
+      property("isolation")
+        .map { v =>
+          Isolation
+            .values
+            .find(_.toString.equalsIgnoreCase(v))
+            .getOrElse(
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"OLTP connector '${config.name}' has isolation '${v}': use ssi or si"
+                )
+            )
+        }
+        .getOrElse(Isolation.SSI)
+    )
     property("path") match
       case Some(path) =>
-        val (store, lock) = StoreLock.openWith(path)(OltpStore.open(IOPath.of(path)))
+        val (store, lock) = StoreLock.openWith(path)(OltpStore.open(IOPath.of(path), storeConfig))
         OltpConnector(config.name, store, tables, Some(lock))
       case None =>
-        OltpConnector(config.name, OltpStore.inMemory(), tables, None)
+        OltpConnector(config.name, OltpStore.inMemory(storeConfig), tables, None)
+
+  end create
 
 end OltpConnectorFactory
 

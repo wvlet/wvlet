@@ -13,6 +13,7 @@
  */
 package wvlet.lang.oltp.pg.bench
 
+import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.pg.PgSchema
 import wvlet.lang.oltp.pg.PgServer
@@ -58,6 +59,33 @@ class PgBenchTest extends UniTest:
     finally
       server.close()
       store.close()
+  }
+
+  for iso <- Isolation.values do
+    test(
+      s"should run TPC-C NewOrder and Payment over the wire under ${iso}, keeping it consistent"
+    ) {
+      val r = PgBench.run(
+        tiny("tpcc").copy(
+          clients = 4,
+          isolation = iso,
+          warehouses = 1,
+          customersPerDistrict = 30,
+          items = 200
+        )
+      )
+      debug(r.report)
+      r.kinds.map(_.kind) shouldBe Seq("new-order", "payment")
+      r.consistent shouldBe Some(true)
+    }
+
+  test("should run TPC-C against Postgres when OLTP_BENCH_PG_URL is set") {
+    if sys.env.get("OLTP_BENCH_PG_URL").isEmpty then
+      skip("OLTP_BENCH_PG_URL is not set")
+    val r = PgBench.run(
+      tiny("tpcc").copy(target = "postgres", warehouses = 1, customersPerDistrict = 30, items = 200)
+    )
+    r.consistent shouldBe Some(true)
   }
 
 end PgBenchTest
