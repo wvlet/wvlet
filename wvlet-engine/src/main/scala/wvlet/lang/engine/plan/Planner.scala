@@ -201,6 +201,8 @@ class Planner(
   private var planDepth = 0
   // Uncorrelated scalar subqueries are evaluated once per query
   private[plan] val scalarResults = java.util.IdentityHashMap[Relation, VExpr]()
+  // Uncorrelated IN subqueries' rows, also once per query
+  private[plan] val inSubqueryRows = java.util.IdentityHashMap[Relation, (Schema, Batch)]()
   // Scalar subqueries prefetchScalarSubqueries has considered, so nested plans don't retry them
   private val prefetchTried = java.util.IdentityHashMap[Relation, Unit]()
   // Groups computed at plan time that aggregations of an IN subquery over the same input merge

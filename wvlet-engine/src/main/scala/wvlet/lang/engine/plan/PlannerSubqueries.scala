@@ -1044,13 +1044,26 @@ trait PlannerSubqueries:
         b.columns(0).get(0)
     Const(v, t)
 
+  /**
+    * The rows of an uncorrelated IN subquery, computed once per query: the binder binds window
+    * calls and group keys twice, and both bindings must hold the same rows to be found again
+    */
+  private def subqueryRows(sub: Relation, op: => Operator): (Schema, Batch) =
+    val cached = inSubqueryRows.get(sub)
+    if cached != null then
+      cached
+    else
+      val o    = op
+      val rows = (o.schema, Operator.materialize(o))
+      inSubqueryRows.put(sub, rows)
+      rows
+
   /** IN (subquery) in a non-filter position: an uncorrelated value set */
   def bindInSubquery(binder: Binder, a: Expression, sub: Relation, negate: Boolean): VExpr =
-    val op = Planner.nested(this).plan(sub)
-    requireOneColumn(op.schema.size)
-    val b      = Operator.materialize(op)
+    val (schema, b) = subqueryRows(sub, Planner.nested(this).plan(sub))
+    requireOneColumn(schema.size)
     val target = binder.bind(a)
-    val t      = PType.compared(target.ptype, op.schema(0).ptype)
+    val t      = PType.compared(target.ptype, schema(0).ptype)
     val col    = Kernels.comparedIn(b.columns(0), t)
     val values = (0 until b.size).map(col.get)
     InList(comparedIn(target, t), values.filter(_ != null).toSet, values.contains(null), negate)
@@ -1062,14 +1075,13 @@ trait PlannerSubqueries:
       sub: Relation,
       negate: Boolean
   ): VExpr =
-    val op = Planner.nested(this).planRelation(sub)
-    if op.schema.size != tuple.size then
+    val (schema, b) = subqueryRows(sub, Planner.nested(this).planRelation(sub))
+    if schema.size != tuple.size then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(s"Tuple size mismatch: ${tuple.size} vs ${op.schema.size} subquery columns")
-    val b       = Operator.materialize(op)
+        .newException(s"Tuple size mismatch: ${tuple.size} vs ${schema.size} subquery columns")
     val targets = tuple.map(binder.bind)
-    val types   = targets.indices.map(i => PType.compared(targets(i).ptype, op.schema(i).ptype))
+    val types   = targets.indices.map(i => PType.compared(targets(i).ptype, schema(i).ptype))
     val cols    = types.indices.map(i => Kernels.comparedIn(b.columns(i), types(i)))
     val rows    = (0 until b.size).map(r => cols.map(_.get(r)))
     // The subquery's text, as bindings of it may read other rows (random(), a limit)
