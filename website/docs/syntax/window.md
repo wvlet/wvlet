@@ -1,14 +1,14 @@
-# Window Function
+---
+description: "Window functions in Wvlet compute running totals, rankings, and values from neighboring rows while keeping every input row, with partition by, order by, and rows frames."
+sidebar_label: Window Functions
+---
 
-A window function computes a value for each row from a group of related rows, such as a running total per customer. Unlike `group by`, it keeps every input row.
+# Window functions
 
-An `over (...)` clause defines the window:
-
-- `partition by (key)` splits the rows into groups by the key.
-- `order by (key)` orders the rows within each group.
-- `rows [start:end]` sets the range of rows around the current row.
+A window function computes a value for each row from a group of related rows, such as a running total per customer or the rank of each order. Unlike `group by`, it keeps every input row: `group by` turns each group into one row, and a window function adds a column to each row of the group.
 
 This query calculates the running total of each customer's orders:
+
 ```wvlet run
 from orders
 select o_custkey, o_orderdate, o_totalprice,
@@ -16,20 +16,54 @@ select o_custkey, o_orderdate, o_totalprice,
 order by o_custkey, o_orderdate
 ```
 
-## Window Frame 
+## The over clause defines the window
 
-In Wvlet, you can specify range of rows in each window with the following syntax:
+A function followed by `over (...)` is a window function. The `over` clause says which rows make up the window of each row:
 
-| Syntax | Window Frame in SQL |
+- `partition by (key)` splits the rows into groups by the key. Each row's window holds only rows of its own group. Without `partition by`, the window is the whole input.
+- `order by (key)` orders the rows within each group. Running totals and rankings follow this order.
+- `rows [start:end]` sets the range of rows around the current row, called the frame.
+
+Aggregate functions, such as `sum` and `avg`, become window functions with `over`. They also work with dot syntax: `o_totalprice.sum() over (...)`.
+
+## Rank rows
+
+Ranking functions number the rows of each group in the `order by` order:
+
+```wvlet run
+from nation
+select n_regionkey, n_name,
+  row_number() over (partition by n_regionkey order by n_name) as rn
+order by n_regionkey, rn
+```
+
+A window column is an ordinary column for the lines after it. To keep the first two nations of each region, filter it with `where`:
+
+```wvlet run
+from nation
+select n_regionkey, n_name,
+  row_number() over (partition by n_regionkey order by n_name) as rn
+where rn <= 2
+order by n_regionkey, rn
+```
+
+SQL needs a subquery or a `QUALIFY` clause for this. In Wvlet, a `where` on the next line filters the result, as it does after any operator.
+
+The [standard library](./stdlib.md#window-functions) lists the window functions, such as `rank()`, `dense_rank()`, `ntile(n)`, `lag`, `lead`, and `first_value`.
+
+## Choose the frame
+
+The frame is the range of rows, relative to the current row, that the function reads. Write it as `rows [start, end]`, where negative numbers count rows before the current row, positive numbers count rows after it, and an empty side means no bound:
+
+| Syntax | Window frame in SQL |
 | --- | --- |
-| rows [,0] | rows between unbounded preceding and current row (default) |
-| rows [-1,1] | rows between 1 preceding and 1 following |
-| rows [-1,0] | rows between 1 preceding and current row |
-| rows [0,1] | rows between current row and 1 following |
-| rows [0,] | rows between current row and unbounded following |
+| `rows [,0]` | rows between unbounded preceding and current row (default) |
+| `rows [-1,1]` | rows between 1 preceding and 1 following |
+| `rows [-1,0]` | rows between 1 preceding and current row |
+| `rows [0,1]` | rows between current row and 1 following |
+| `rows [0,]` | rows between current row and unbounded following |
 
-
-`rows [,0]` is the default window frame if no frame is specified. This means the window frame includes all rows from the first row of the partition to the current row. To explicitly specify the window frame, you can use the `rows` keyword as follows:
+`rows [,0]` is the default window frame if no frame is specified. The frame then includes all rows from the first row of the partition to the current row, which gives a running total. To specify the frame explicitly, add `rows`:
 
 ```wvlet run
 from orders
@@ -41,3 +75,5 @@ select o_custkey, o_orderdate,
   ) as cumulative_amount
 order by o_custkey, o_orderdate
 ```
+
+A frame such as `rows [-1,0]` reads the previous row and the current row, which gives a moving sum over two rows.

@@ -14,6 +14,7 @@
 package wvlet.lang.connector
 
 import wvlet.lang.model.DataType
+import wvlet.uni.json.JSON
 
 /**
   * A table of a [[KeyedTableStore]]: rows keyed by the `key` columns, in key order, with a
@@ -30,6 +31,29 @@ case class KeyedTable(
   def withKey(k: Seq[String]): KeyedTable                 = copy(key = k)
   def withIndexes(i: Seq[String]): KeyedTable             = copy(indexes = i)
   def noIndexes(): KeyedTable                             = copy(indexes = Nil)
+
+  /** A row of this table, its values in column order, as a JSON object string */
+  def rowJson(row: Array[Any]): String = KeyedTable.rowJson(columns.map(_._1), row)
+
+object KeyedTable:
+  /** A row of a keyed table as a JSON object string of `columns` */
+  def rowJson(columns: Seq[String], row: Array[Any]): String =
+    JSON.JSONObject(columns.zip(row).map((c, v) => c -> jsonOf(v))).toJSON
+
+  private def jsonOf(v: Any): JSON.JSONValue =
+    v match
+      case null =>
+        JSON.JSONNull()
+      case l: Long =>
+        JSON.JSONLong(l)
+      case i: Int =>
+        JSON.JSONLong(i.toLong)
+      case d: Double =>
+        JSON.JSONDouble(d)
+      case b: Boolean =>
+        JSON.JSONBoolean(b)
+      case other =>
+        JSON.JSONString(other.toString)
 
 /** One end of a key range: a value of the key column after the fixed prefix */
 case class KeyBound(value: Any, inclusive: Boolean)

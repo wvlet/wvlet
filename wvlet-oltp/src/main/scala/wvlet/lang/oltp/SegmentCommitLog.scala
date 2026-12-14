@@ -55,8 +55,14 @@ class SegmentCommitLog(
   private var zeroEnd = 0L
   // The last segment, open for appends; null when there is none
   private var handle: FileHandle = null
+  private var closed             = false
 
-  open()
+  try
+    open()
+  catch
+    case e: Throwable =>
+      closeHandle()
+      throw e
 
   private def open(): Unit =
     createDirectoryDurably(fs, dir)
@@ -91,6 +97,8 @@ class SegmentCommitLog(
   end open
 
   override def append(records: IndexedSeq[TxnRecord]): Unit = synchronized {
+    if closed then
+      throw StatusCode.UNEXPECTED_STATE.newException(s"The commit log at ${dir} is closed")
     if records.nonEmpty then
       val bytes = TxnRecordCodec.encode(records)
       if segments.isEmpty || handle == null || segments.last.end >= segmentBytes then
@@ -186,7 +194,10 @@ class SegmentCommitLog(
       handle.close()
       handle = null
 
-  override def close(): Unit = synchronized(closeHandle())
+  override def close(): Unit = synchronized {
+    closed = true
+    closeHandle()
+  }
 
 end SegmentCommitLog
 

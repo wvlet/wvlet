@@ -18,14 +18,11 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
-import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.model.plan.PackageDef
-import wvlet.lang.model.plan.Query
 import wvlet.lang.runner.*
 import wvlet.uni.log.LogSupport
 import wvlet.uni.log.Logger
@@ -123,32 +120,13 @@ class WvletScriptRunner(
     c.setDefaultConnectionName(defaultEngine.name)
 
     // Register every profile connector by name for `from <connector>.<table>` and
-    // `use <connector>` (#1861 Phase 2); LazyCatalog defers connections to first use
-    config
-      .profile
-      .connectors
-      .foreach { conn =>
-        val connSchema                               = conn.schema.getOrElse("main")
-        val catalogName                              = conn.catalog.getOrElse(conn.name)
-        def lazyCatalogOf(name: String): LazyCatalog = LazyCatalog(
-          name,
-          conn.dbType,
-          () =>
-            ConnectorCatalogs.catalogOf(queryExecutor.getConnector(conn), conn, name, connSchema)
-        )
-        c.addConnectorCatalog(
-          conn.name,
-          lazyCatalogOf(catalogName),
-          connSchema,
-          // Engines may span multiple catalogs (e.g. Trino), addressable with 4-part
-          // <connector>.<catalog>.<schema>.<table> names
-          catalogProvider =
-            if queryExecutor.isEngineConnector(conn) then
-              Some(lazyCatalogOf)
-            else
-              None
-        )
-      }
+    // `use <connector>` (#1861 Phase 2)
+    ConnectorCatalogs.register(
+      c,
+      config.profile,
+      queryExecutor.getConnector,
+      queryExecutor.isEngineConnector
+    )
 
     c
 
@@ -207,14 +185,18 @@ class WvletScriptRunner(
   }
 
   // Plans of statements that touch only keyed-table stores, by shape
-  private val planCache     = StatementPlanCache()
-  private var planCacheHits = 0L
+  private val plans = StatementPlans(
+    compiler,
+    compiler.compileSingleUnit,
+    _ => (),
+    queryExecutor.touchesOnlyKeyedTables
+  )
 
   /** The number of statement shapes the plan cache holds */
-  def cachedPlanCount: Int = planCache.size
+  def cachedPlanCount: Int = plans.size
 
   /** The number of statements that ran a cached plan */
-  def cachedPlanHits: Long = planCacheHits
+  def cachedPlanHits: Long = plans.hits
 
   // A cached plan runs only for a whole-text statement, and without an access policy: a policy is
   // refreshed and checked at every compile
@@ -224,107 +206,13 @@ class WvletScriptRunner(
         request.querySelection == QuerySelection.All
     )
 
-  /** A unit of `shape`'s text with the cached plan of its shape bound, and its root context */
-  private def cachedUnitOf(shape: StatementShape): Option[(CompilationUnit, Context)] = planCache
-    .get(shape)
-    .collect { case c: StatementPlanCache.Cached =>
-      c
-    }
-    .filter { c =>
-      // An edited source file may change what the statement's names mean. A compile reloads an
-      // edited unit, so compare modification times instead of asking the unit
-      val stale = c.sources.exists((u, at) => u.sourceFile.lastUpdatedAt != at)
-      if stale then
-        planCache.clear()
-      !stale
-    }
-    .flatMap { c =>
-      StatementPlanCache
-        .bind(c.plan, c.slots, shape.slots)
-        .map { plan =>
-          val unit = CompilationUnit.fromWvletString(shape.text)
-          unit.resolvedPlan =
-            plan match
-              case p: PackageDef =>
-                val pkg = p.copy(sourceFile = unit.sourceFile)
-                pkg.copyMetadataFrom(p)
-                pkg
-              case other =>
-                other
-          planCacheHits += 1
-          (unit, c.context)
-        }
-    }
-
-  /**
-    * Cache the plan of a compiled statement of `shape` when it touches only keyed-table stores and
-    * its literals bind exactly. Any statement but a query or such a write may change what names
-    * mean, so it empties the cache
-    */
-  private def remember(
-      shape: Option[StatementShape],
-      unit: CompilationUnit,
-      rootContext: Context
-  ): Unit =
-    unit.resolvedPlan match
-      case p: PackageDef if p.statements.size == 1 =>
-        val statement = p.statements.head
-        if queryExecutor.touchesOnlyKeyedTables(statement) then
-          shape
-            .filter(planCache.get(_).isEmpty)
-            .foreach(s => planCache.put(s, probe(s, p, rootContext)))
-        else if !statement.isInstanceOf[Query] then
-          planCache.clear()
-      case _ =>
-        planCache.clear()
-
-  // The plan of the statement with every literal changed must be the plan with them bound
-  private def probe(
-      shape: StatementShape,
-      plan: PackageDef,
-      rootContext: Context
-  ): StatementPlanCache.Entry =
-    try
-      val other = shape.perturbed
-      val exact =
-        shape.slots.isEmpty ||
-          other.key == shape.key && {
-            val unit   = CompilationUnit.fromWvletString(other.text)
-            val result = compiler.compileSingleUnit(unit)
-            !result.hasFailures && (
-              unit.resolvedPlan match
-                case q: PackageDef =>
-                  StatementPlanCache
-                    .bind(plan, shape.slots, other.slots)
-                    .collect { case p: PackageDef =>
-                      p.statements
-                    }
-                    .contains(q.statements)
-                case _ =>
-                  false
-            )
-          }
-      if exact then
-        StatementPlanCache.Cached(
-          plan,
-          shape.slots,
-          rootContext,
-          compiler.localCompilationUnits.map(u => u -> u.sourceFile.lastUpdatedAt)
-        )
-      else
-        StatementPlanCache.Uncacheable
-    catch
-      case NonFatal(e) =>
-        debug(e)
-        StatementPlanCache.Uncacheable
-
   override def runStatement(request: QueryRequest)(using
       queryProgressMonitor: QueryProgressMonitor
   ): QueryResult =
     val shape = Option.when(mayUsePlanCache(request))(StatementShape.of(request.query)).flatten
     // The compiler must not be used concurrently with the background warm-up compilation
     awaitPrecompile()
-    val cached  = shape.flatMap(cachedUnitOf)
+    val cached  = shape.flatMap(plans.cachedUnitOf)
     val newUnit = cached.map(_._1).getOrElse(CompilationUnit.fromWvletString(request.query))
     units = newUnit :: units
 
@@ -339,7 +227,7 @@ class WvletScriptRunner(
             if compileResult.hasFailures then
               Left(compileResult.failureException)
             else
-              remember(shape, newUnit, compileResult.context)
+              plans.remember(shape, newUnit, compileResult.context)
               Right(compileResult.context)
 
       rootContext match

@@ -48,7 +48,12 @@ class EngineStdlibCoverageCheck extends UniTest:
       for
         owner <- Seq("int", "long")
         name  <- Seq("ceil", "floor")
-      yield s"${owner}.${name}" -> "row mismatch:\nexpected: Vector(3.0)\nactual:   Vector(3)"
+      yield s"${owner}.${name}" -> """row mismatch:
+          |Results differ: expected 1 rows but got 1, 1 missing and 1 unexpected
+          |  missing (1):
+          |    Seq(Floating(3.0))
+          |  unexpected (1):
+          |    Seq(3)""".stripMargin
     ).toMap
 
   private enum Outcome:

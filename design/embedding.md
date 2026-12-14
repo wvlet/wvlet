@@ -13,7 +13,14 @@ This page owns the public API for running Wvlet queries in an application's proc
 - SQL text keeps no definitions. Kept models are listed as `VIEW`s in the engine's `information_schema` (`EngineCatalog.setViews`), with `information_schema.columns` for tables and views; the in-memory catalog's name, `memory`, qualifies table names like the session's own catalog name (`WvletEngineSession.tableKey`).
 - An engine is one session, like a REPL. It keeps each definition (`model`, `type`, `table`, `extend`, `val`, `def`, `flow`, with its `package`) of a successful call as a unit of its own, keyed by kind and name, and releases the call's unit, so earlier queries and `save to` don't run or compile again. An `import` applies to its own call only. A call releases the units it redefines before compiling, so name lookup, which picks the oldest unit, is unchanged. A failed call restores them and keeps none of its definitions. Only the call's own compile errors fail it (`reportErrorsInContextUnit`), so a broken earlier definition fails only the queries that use it.
 - `registerFunction` adds a user-defined function to the session, as a declaration unit kept beside the definitions and an entry of the engine's catalog ([UDFs](udf.md)).
+- `open(baseDir, profile)` adds a profile's connectors; see [Profiles](#profiles).
 - Calls on one engine are serialized. User docs: [`website/docs/bindings/jvm.md`](../website/docs/bindings/jvm.md).
+
+## Profiles
+
+- `WvletEmbed.open(baseDir, profile)` adds the profile's connectors beside the in-process engine, which stays the default engine (`EmbedBackend.withEngine`) unless the profile's default engine is in-process. Where statements run is an `EmbedBackend`, picked by `EmbedBackendCompat` per platform.
+- JVM: the statements run on `QueryExecutor`, the executor of the CLI and the server, so OLTP tables (keyed scans with `KeyFilters`, keyed writes, `transaction { … }`) and federation behave as there. The compiler registers the connectors as `WvletScriptRunner` does (`ConnectorCatalogs.register`), and the plan cache (`StatementPlans`, [OLTP](oltp.md#language-path)) serves Wvlet calls; the embed's own definition handling is unchanged, and registering a function empties the cache. Its final query spools on the wvlet engine (`QueryExecutor.executeFinalQuery`) but doesn't stream, since the tables a query stages are dropped when it returns, so `stream = true` spools. No recompiler is set: a recompiled unit would stay in the compiler and its definitions would shadow later ones.
+- Scala.js and Native: the profile's SQL engines run on `PlanExecutor`, with no plan cache. Connectors stay JVM-only, registered only through `ConnectorFactoryProvider`.
 
 ## Result contract
 
@@ -56,6 +63,6 @@ This page owns the public API for running Wvlet queries in an application's proc
 - `./sbt "runnerJVM/testOnly *EditorSessionTest"` and `runnerJS/testOnly *EditorSessionTest`, and `node vscode-wvlet/scripts/runner-smoke.mjs vscode-wvlet/out/runner.js` after building the extension.
 
 - `./sbt "jdbc/test"`: the driver through `java.sql` calls (`WvletJdbcTest`), including Spark's schema probe and filtered reads, cancel, and query timeouts. `WvletEmbedCancelTest` covers the engine's cancel and close during a query. Spill tests set a 1-byte budget and their own folder (`WvletEmbed.setResultSpill`), compare rows with the in-memory path (`WvletEmbedCursorTest`), and check the folder is empty after each close path and after a failed call.
-- `./sbt "runnerJVM/testOnly wvlet.lang.embedded.*"`: the API cases, the Java usage (`.jvm/src/test/java`, mirrored in the bindings page), and DuckDB conformance over spec/tpch queries on `spec/tpch/data`.
+- `./sbt "runnerJVM/testOnly wvlet.lang.embedded.*"`: the API cases, an engine with an `oltp` connector and its plan cache (`WvletEmbedProfileTest`), the Java usage (`.jvm/src/test/java`, mirrored in the bindings page), and DuckDB conformance over spec/tpch queries on `spec/tpch/data`.
 - A change to shared runner code compiles on `runnerJS/compile` and `runnerNative/compile`.
 - C API: `make test` in `wvc-lib` (its `c-engine`, `c++-engine`, and `rust-engine` targets run queries on `spec/tpch/data`, non-ASCII text, and a call from a second thread), and `gh workflow run native.yml` on all platforms.

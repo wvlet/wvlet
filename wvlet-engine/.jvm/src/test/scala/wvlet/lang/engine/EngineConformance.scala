@@ -20,6 +20,8 @@ import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.log.LogSupport
+import wvlet.uni.test.result.ResultCompare
+import wvlet.uni.test.result.ResultCompareConfig
 
 import java.math.BigDecimal as JBigDecimal
 import java.math.BigInteger
@@ -255,34 +257,29 @@ class EngineConformance(
                 true,
                 s"${actualRows.size} rows (nondeterministic: schema only)"
               )
-            else if actualRows.size != expectedRows.size then
-              ConformanceResult(
-                name,
-                false,
-                s"row count: expected ${expectedRows.size} but got ${actualRows
-                    .size}\nexpected: ${expectedRows.take(3)}\nactual:   ${actualRows.take(3)}"
-              )
             else if mode == Determinism.RowCountOnly then
-              ConformanceResult(
-                name,
-                true,
-                s"${actualRows.size} rows (nondeterministic: row count only)"
-              )
+              if actualRows.size == expectedRows.size then
+                ConformanceResult(
+                  name,
+                  true,
+                  s"${actualRows.size} rows (nondeterministic: row count only)"
+                )
+              else
+                ConformanceResult(
+                  name,
+                  false,
+                  s"row count: expected ${expectedRows.size} but got ${actualRows.size}"
+                )
             else
-              val e =
+              val config =
                 if ordered then
-                  expectedRows
+                  ResultCompareConfig().withOrdered
                 else
-                  expectedResult.sorted
-              val a =
-                if ordered then
-                  actualRows
-                else
-                  sortByKey(actualRows)
-              val diff = e.zip(a).find((x, y) => !rowEquals(x, y))
-              diff match
-                case Some((x, y)) =>
-                  ConformanceResult(name, false, s"row mismatch:\nexpected: ${x}\nactual:   ${y}")
+                  ResultCompareConfig()
+              val act = actualRows.map(classed(_, expectedResult.hugeint))
+              ResultCompare.diff(act, expectedResult.classedRows, config) match
+                case Some(d) =>
+                  ConformanceResult(name, false, s"row mismatch:\n${d}")
                 case None =>
                   val nameNote =
                     if actualCols.map(_.toLowerCase) != cols.map(_.toLowerCase) then
@@ -291,7 +288,7 @@ class EngineConformance(
                         )})"
                     else
                       ""
-                  ConformanceResult(name, true, s"${a.size} rows${nameNote}")
+                  ConformanceResult(name, true, s"${actualRows.size} rows${nameNote}")
         end match
     end match
 
@@ -317,15 +314,20 @@ class EngineConformance(
     */
   private val duckdbResults = scala.collection.mutable.Map.empty[String, ExpectedRows]
 
-  /** DuckDB's columns and rows of a query. Several engines' rows are compared with `sorted` */
-  private[engine] case class ExpectedRows(columns: Seq[String], rows: Seq[Seq[Any]]):
-    lazy val sorted: Seq[Seq[Any]] = sortByKey(rows)
+  /**
+    * DuckDB's columns and rows of a query. `hugeint` marks the HUGEINT, UHUGEINT, and UBIGINT
+    * columns, whose values the engine, which has no integer type past BIGINT, may return as
+    * decimals
+    */
+  private[engine] case class ExpectedRows(
+      columns: Seq[String],
+      rows: Seq[Seq[Any]],
+      hugeint: IndexedSeq[Boolean]
+  ):
+    /** The rows as [[classed]] makes them, once for every engine compared with them */
+    lazy val classedRows: Seq[IndexedSeq[Any]] = rows.map(classed(_, hugeint))
 
-  /** Rows in the order of [[rowKey]], formatted once per row: `sortBy` would per comparison */
-  private def sortByKey(rows: Seq[Seq[Any]]): Seq[Seq[Any]] = rows
-    .map(r => rowKey(r) -> r)
-    .sortBy(_._1)
-    .map(_._2)
+  private val wideIntegers = Set("HUGEINT", "UHUGEINT", "UBIGINT")
 
   private def runDuckDB(sql: String): ExpectedRows =
     debug(s"DuckDB SQL:\n${sql}")
@@ -335,55 +337,13 @@ class EngineConformance(
       val md   = rs.getMetaData
       val n    = md.getColumnCount
       val cols = (1 to n).map(md.getColumnLabel)
+      val huge = (1 to n).map(i => wideIntegers(md.getColumnTypeName(i)))
       val rows = Seq.newBuilder[Seq[Any]]
       while rs.next() do
         rows += (1 to n).map(i => readJdbc(rs, i))
-      ExpectedRows(cols, rows.result())
+      ExpectedRows(cols, rows.result(), huge)
     finally
       st.close()
-
-  private def numeric(v: Any): Option[Double] =
-    v match
-      case l: Long =>
-        Some(l.toDouble)
-      case d: Double =>
-        Some(d)
-      case b: JBigDecimal =>
-        Some(b.doubleValue())
-      case b: BigInteger =>
-        Some(b.doubleValue())
-      case _ =>
-        None
-
-  private def rowKey(r: Seq[Any]): String = r
-    .map { v =>
-      numeric(v) match
-        case Some(d) =>
-          f"${d}%.6e"
-        case None =>
-          String.valueOf(v)
-    }
-    .mkString("\u0001")
-
-  private def valueEquals(x: Any, y: Any): Boolean =
-    (x, y) match
-      case (null, null) =>
-        true
-      case (null, _) | (_, null) =>
-        false
-      case _ if !sameClass(x, y) =>
-        false
-      case _ =>
-        (numeric(x), numeric(y)) match
-          case (Some(a), Some(b)) =>
-            a == b ||
-            (a.isNaN && b.isNaN) || math.abs(a - b) <= 1e-9 * math.max(math.abs(a), math.abs(b)) ||
-            math.abs(a - b) < 1e-12
-          case _ =>
-            x.toString == y.toString
-
-  private def rowEquals(x: Seq[Any], y: Seq[Any]): Boolean =
-    x.size == y.size && x.zip(y).forall(valueEquals)
 
 end EngineConformance
 
@@ -465,28 +425,39 @@ object EngineConformance:
       case other =>
         Tagged(other.getClass.getSimpleName, other.toString)
 
-  /** A value compared by its class and text. Prints the text, which sorts rows */
+  /** A value compared by its class and text */
   private[engine] case class Tagged(cls: String, text: String):
     override def toString: String = text
 
+  /** A floating-point value: equal to another within a tolerance, never to an exact number */
+  private[engine] case class Floating(value: Double)
+
+  /** A decimal value: equal to another of the same value at any scale, never to an integer */
+  private[engine] case class Decimal(value: JBigDecimal)
+
   /**
-    * True if normalized values are of one class. Integers of any width are (both sides are Long, or
-    * DuckDB's hugeint), and the engine, which has no hugeint, may return one as a decimal
+    * A normalized row in the form [[wvlet.uni.test.result.ResultCompare]] compares: integers of any
+    * width (both sides are Long, or DuckDB's hugeint) and decimals compare exactly, and a value
+    * equals only one of its own class. In a column of DuckDB's integers past BIGINT (`hugeint`),
+    * the engine's decimals are integers
     */
-  private def sameClass(x: Any, y: Any): Boolean =
-    def cls(v: Any): String =
-      v match
-        case _: Long | _: BigInteger =>
-          "integer"
-        case Tagged(c, _) =>
-          c
+  private[engine] def classed(row: Seq[Any], hugeint: IndexedSeq[Boolean]): IndexedSeq[Any] = row
+    .indices
+    .map { i =>
+      row(i) match
+        case null =>
+          null
+        case v @ (_: Long | _: BigInteger | _: Boolean | _: String | _: Tagged) =>
+          v
+        case d: Double =>
+          Floating(d)
+        case b: JBigDecimal if i < hugeint.size && hugeint(i) =>
+          b
+        case b: JBigDecimal =>
+          Decimal(b)
         case other =>
-          other.getClass.getName
-    (x, y) match
-      case (_: BigInteger, _: JBigDecimal) | (_: JBigDecimal, _: BigInteger) =>
-        true
-      case _ =>
-        cls(x) == cls(y)
+          Tagged(other.getClass.getName, other.toString)
+    }
 
   /**
     * A canonical text of a list, map, or struct (a map of field names, as the engine keeps it) of
