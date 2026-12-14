@@ -86,7 +86,7 @@ class LogChangesetsTest extends UniTest:
     committed(c.commit(Seq(RetireAll(t), AddFiles(t, 1, Seq(file("data/4.parquet"))))))
     relationsOf(c, 4) shouldBe Seq(Seq(Seq("1.0.0", "t", "table", "replace")))
     committed(c.commit(Seq(RetireAll(t))))
-    relationsOf(c, 5) shouldBe Seq(Seq(Seq("1.0.0", "t", "table", "delete")))
+    relationsOf(c, 5) shouldBe Seq(Seq(Seq("1.0.0", "t", "table", "replace")))
     committed(c.commit(Seq(DropTable(t), CreateSnapshot("s", None, 2))))
     relationsOf(c, 6) shouldBe
       Seq(Seq(Seq("1.0.0", "t", "table", "drop"), Seq("6.0.1", "s", "snapshot", "create")))
