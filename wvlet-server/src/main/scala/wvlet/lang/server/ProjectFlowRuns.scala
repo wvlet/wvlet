@@ -181,11 +181,16 @@ class ProjectFlowRuns(
     )
 
   /**
-    * Start a run of a flow of the project's active revision. Compiles before returning, so an
-    * unknown flow fails the call; the run executes in the background
+    * Start a run of a flow of the project's active revision for `principal`, who needs `trigger`.
+    * Compiles before returning, so an unknown flow fails the call; the run executes in the
+    * background
     */
-  def startRun(project: String, flowCall: String): (CompiledRevision, String, String) =
-    authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
+  def startRun(
+      project: String,
+      flowCall: String,
+      principal: Principal
+  ): (CompiledRevision, String, String) =
+    authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger, principal = principal))
     val (flowName, args) = invalidRequestOnError(FlowRunLauncher.parseFlowCall(flowCall))
     val compiled         = compile(project)
     invalidRequestOnError(compiled.find(flowName))
@@ -193,19 +198,31 @@ class ProjectFlowRuns(
     launch(project, () => compiled, flowName, args, run = FlowRunOptions().withRunId(runId))
     (compiled, flowName, runId)
 
-  /** Resume a run of a project with the revision the run recorded */
-  def resumeRun(record: FlowRunRecord): CompiledRevision =
+  /** Resume a run of a project with the revision the run recorded, for `principal` */
+  def resumeRun(record: FlowRunRecord, principal: Principal): CompiledRevision =
     val project = record.project.get
-    authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
+    authorizeTrigger(record, principal)
     val compiled = compile(project, record.revision)
     invalidRequestOnError(compiled.find(record.flowName))
     launch(project, () => compiled, record.flowName, Nil, resumeFrom = Some(record))
     compiled
 
-  /** Ask for the cancellation of a run of a project */
-  def authorizeCancel(record: FlowRunRecord): Unit = record
+  /** Check that `principal` may resume or cancel a run of a project: `trigger` on the project */
+  def authorizeTrigger(record: FlowRunRecord, principal: Principal): Unit = record
     .project
-    .foreach(p => authorizer.authorize(ProjectAccess(p, ProjectAction.Trigger)))
+    .foreach(p =>
+      authorizer.authorize(ProjectAccess(p, ProjectAction.Trigger, principal = principal))
+    )
+
+  /**
+    * Whether `principal` may see a project's runs and flows: `trigger` on the project (implied by
+    * `deploy` and `ownership`), an admin of the org that deployed it, or a server admin
+    */
+  def canSee(project: String, principal: Principal): Boolean =
+    accessControl.isAdmin(principal) ||
+      accessControl.check(principal, SecurableObject.project(project), Privilege.trigger) ||
+      accessControl.isOrgAdmin(principal) &&
+      principal.org.exists(org => projects.orgOf(project).exists(_.equalsIgnoreCase(org)))
 
   /** The projects with scheduled flows, and the names of those flows */
   def scheduledFlows: Map[String, List[String]] =

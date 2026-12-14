@@ -354,6 +354,20 @@ class ProjectStore(
     else
       None
 
+  /**
+    * The org of the principal that deployed a project's active revision, else its latest one. None
+    * for an unknown project, or one deployed without an org
+    */
+  def orgOf(project: String): Option[String] = synchronized {
+    if !WvletProject.isValidName(project) then
+      None
+    else
+      activeRevision(project)
+        .map(_.revision)
+        .orElse(latestRevision(project))
+        .flatMap(rev => readRevision(project, rev).org)
+  }
+
   /** The stored `revision.json` of a project's revision */
   def readRevision(project: String, revision: Int): StoredRevision = revisionWeaver.fromJson(
     FileSystem.readString(

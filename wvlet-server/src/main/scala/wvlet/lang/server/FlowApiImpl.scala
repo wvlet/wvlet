@@ -13,6 +13,8 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.flow.FlowApi.*
@@ -26,7 +28,9 @@ import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.StageRunRecord
 import wvlet.lang.runner.ThreadManager
+import wvlet.lang.server.auth.Authenticator.principalOf
 import wvlet.uni.control.Control
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
@@ -37,14 +41,19 @@ import wvlet.uni.util.ULID
   * session (every store backend reads fresh state on every list/get, so runs written by other
   * processes — CLI runs, scheduler daemons — stay visible) and closed with the DI session. Cancel
   * and resume mutations follow the same store/launcher paths as `wvlet flow session`, so the web UI
-  * and the CLI observe identical semantics
+  * and the CLI observe identical semantics.
+  *
+  * Each call runs as the request's principal: runs of projects it can't see
+  * ([[ProjectFlowRuns.canSee]]) and of the work folder, unless it is a server admin, are hidden as
+  * not found, and starting, resuming, or cancelling a project's run needs `trigger` on the project
   */
 class FlowApiImpl(
     workEnv: WorkEnv,
     profile: Profile,
     threadManager: ThreadManager,
     taskQueue: TaskQueue,
-    projectRuns: ProjectFlowRuns
+    projectRuns: ProjectFlowRuns,
+    accessControl: AccessControl
 ) extends FlowApi
     with AutoCloseable
     with LogSupport:
@@ -67,14 +76,37 @@ class FlowApiImpl(
     .distinctBy(_.runId)
     .sortBy(r => (-r.startedAtMillis, r.runId))
 
-  override def listRuns(request: FlowRunListRequest): List[FlowRunSummary] =
-    val now = System.currentTimeMillis()
+  /** A filter of the runs `principal` may see, deciding once per project */
+  private def visibleTo(principal: Principal): FlowRunRecord => Boolean =
+    val seen = scala.collection.mutable.Map.empty[Option[String], Boolean]
+    r => seen.getOrElseUpdate(r.project, canSee(r.project, principal))
+
+  private def canSee(project: Option[String], principal: Principal): Boolean =
+    project match
+      case Some(p) =>
+        projectRuns.canSee(p, principal)
+      case None =>
+        accessControl.isAdmin(principal)
+
+  private def requireWorkFolderAdmin(principal: Principal): Unit =
+    if !accessControl.isAdmin(principal) then
+      throw ServiceStatus
+        .PERMISSION_DENIED_U14
+        .newException("Flows of the server's work folder are for server admins")
+
+  override def listRuns(
+      request: FlowRunListRequest,
+      attributes: RequestAttributes
+  ): List[FlowRunSummary] =
+    val visible = visibleTo(principalOf(attributes))
+    val now     = System.currentTimeMillis()
     // Runs are listed most recent first, so the first N runs seen per flow are its latest
     val seen = scala.collection.mutable.Map.empty[(Option[String], String), Int].withDefaultValue(0)
     allRuns
       .iterator
       .filter(r => request.flowName.forall(_ == r.flowName))
       .filter(r => request.project.forall(p => r.project.contains(p)))
+      .filter(visible)
       .take(request.limit.max(0))
       .map { r =>
         val summary = toSummary(r, now)
@@ -87,15 +119,9 @@ class FlowApiImpl(
       }
       .toList
 
-  override def getRun(request: FlowRunRequest): FlowRunDetail =
-    find(request.runId) match
-      case Some((r, _)) =>
-        FlowRunDetail(
-          run = toSummary(r, System.currentTimeMillis()),
-          stages = r.stages.map(stageInfo)
-        )
-      case None =>
-        throw ServiceStatus.NOT_FOUND_U5.newException(s"Flow run '${request.runId}' is not found")
+  override def getRun(request: FlowRunRequest, attributes: RequestAttributes): FlowRunDetail =
+    val (r, _) = recordOf(request.runId, principalOf(attributes))
+    FlowRunDetail(run = toSummary(r, System.currentTimeMillis()), stages = r.stages.map(stageInfo))
 
   private def stageInfo(s: StageRunRecord): StageRunInfo = StageRunInfo(
     s.name,
@@ -109,9 +135,13 @@ class FlowApiImpl(
     rows = s.rows
   )
 
-  override def cancelRun(request: FlowRunRequest): FlowRunActionResult =
-    val (r, runStore) = recordOf(request.runId)
-    projectRuns.authorizeCancel(r)
+  override def cancelRun(
+      request: FlowRunRequest,
+      attributes: RequestAttributes
+  ): FlowRunActionResult =
+    val principal     = principalOf(attributes)
+    val (r, runStore) = recordOf(request.runId, principal)
+    projectRuns.authorizeTrigger(r, principal)
     if r.isTerminal then
       FlowRunActionResult(
         runId = r.runId,
@@ -126,9 +156,14 @@ class FlowApiImpl(
         message = s"Requested cancellation of run ${r.runId}"
       )
 
-  override def resumeRun(request: FlowRunRequest): FlowRunActionResult =
-    val (r, _) = recordOf(request.runId)
-    val now    = System.currentTimeMillis()
+  override def resumeRun(
+      request: FlowRunRequest,
+      attributes: RequestAttributes
+  ): FlowRunActionResult =
+    val principal = principalOf(attributes)
+    val (r, _)    = recordOf(request.runId, principal)
+    projectRuns.authorizeTrigger(r, principal)
+    val now = System.currentTimeMillis()
     r.state match
       // A stale running record belongs to a crashed process and can be resumed
       case FlowRunRecord.STATE_RUNNING if !r.isStaleAt(now) =>
@@ -149,7 +184,7 @@ class FlowApiImpl(
                 .runId} was skipped (its dependency was not satisfied); start a new run instead"
           )
       case _ if r.project.isDefined =>
-        val c = projectRuns.resumeRun(r)
+        val c = projectRuns.resumeRun(r, principal)
         FlowRunActionResult(
           runId = r.runId,
           accepted = true,
@@ -168,16 +203,21 @@ class FlowApiImpl(
 
   end resumeRun
 
-  override def startRun(request: FlowStartRequest): FlowRunActionResult =
+  override def startRun(
+      request: FlowStartRequest,
+      attributes: RequestAttributes
+  ): FlowRunActionResult =
+    val principal = principalOf(attributes)
     request.project match
       case Some(project) =>
-        val (c, flowName, runId) = projectRuns.startRun(project, request.flow)
+        val (c, flowName, runId) = projectRuns.startRun(project, request.flow, principal)
         FlowRunActionResult(
           runId = runId,
           accepted = true,
           message = s"Started ${c.project} revision ${c.revision}: ${flowName} run ${runId}"
         )
       case None =>
+        requireWorkFolderAdmin(principal)
         val (flowName, args) = invalidRequestOnError(FlowRunLauncher.parseFlowCall(request.flow))
         val runId            = ULID.newULIDString
         launchWorkFolderRun(flowName, runId, args = args, run = FlowRunOptions().withRunId(runId))
@@ -187,7 +227,17 @@ class FlowApiImpl(
           message = s"Started ${flowName} run ${runId}"
         )
 
-  override def getFlowGraph(request: FlowGraphRequest): FlowGraph =
+  override def getFlowGraph(request: FlowGraphRequest, attributes: RequestAttributes): FlowGraph =
+    val principal = principalOf(attributes)
+    request.project match
+      case Some(project) if !projectRuns.canSee(project, principal) =>
+        // The same answer as for a project that doesn't exist
+        throw ServiceStatus
+          .NOT_FOUND_U5
+          .newException(s"Project '${project}' has no active revision")
+      case Some(_) =>
+      case None    =>
+        requireWorkFolderAdmin(principal)
     try
       request.project match
         case Some(project) =>
@@ -252,9 +302,11 @@ class FlowApiImpl(
     .flatMap(s => s.get(runId).map(_ -> s))
     .nextOption()
 
-  private def recordOf(runId: String): (FlowRunRecord, FlowRunStore) = find(runId).getOrElse(
-    throw ServiceStatus.NOT_FOUND_U5.newException(s"Flow run '${runId}' is not found")
-  )
+  /** The run and its store, when `principal` may see it; a hidden run is not found */
+  private def recordOf(runId: String, principal: Principal): (FlowRunRecord, FlowRunStore) = find(
+    runId
+  ).filter((r, _) => canSee(r.project, principal))
+    .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Flow run '${runId}' is not found"))
 
   private def toSummary(r: FlowRunRecord, nowMillis: Long): FlowRunSummary = FlowRunSummary(
     runId = r.runId,

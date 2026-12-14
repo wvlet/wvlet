@@ -283,6 +283,7 @@ The server runs a project's flows from its active revision:
 - Each run records its project and revision. Resuming a failed run reruns the revision it ran, even after a newer deploy or a rollback.
 - Runs write into the `target` catalog and schema of the revision's `wvlet.json`, which win over the server's `--catalog` and `--schema`. Tables of the in-process wvlet engine without their own storage go to an L-Store database of the project under the server's `--projects-dir`, so projects don't share tables by accident.
 - With an access policy, each run of a project's flow runs as the active revision's `runAs`, else the project's owner, in the org of the user who deployed it. Every stage, `wait until` sensor, `save`/`append`, and activation is checked against that user's grants when it runs, and the run needs `run_job` on the org. A denied stage fails with `PERMISSION_DENIED` in the run's history, so revoking a grant stops the next run. Without a policy, flows run as the server.
+- With an access policy, starting, resuming, or cancelling a run needs `trigger` on the project, and its runs are shown to users with `trigger`, `deploy`, or `ownership` on it, to admins of the org that deployed it, and to server admins.
 - The server doesn't apply `keep_runs:` to project runs yet, and runs of different projects don't satisfy each other's `depends on`.
 
 ## Migrating from dbt

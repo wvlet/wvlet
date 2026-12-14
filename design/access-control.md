@@ -28,6 +28,5 @@ A new relation or statement that reads a table, file, or connection, or changes 
 
 ## Not yet
 
-- `FlowApi` for non-admins with run-history visibility ([plan](../plans/2026-12-14-jobs-and-flows-access.md), PR 3).
 - Groups from the identity provider for flow runs: the run-as principal carries only the policy's `groups`.
 - An org for projects deployed by the static-token admin, which has none: their runs need a `runAs` that is a policy admin.
