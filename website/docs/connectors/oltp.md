@@ -58,7 +58,7 @@ The connector takes these keys under `properties`:
 Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
 
 :::warning One process per folder
-Only one process can open a store folder at a time. A second `wvlet` process on the same `path` fails with an error. The PostgreSQL front end (`PgServerMain`) doesn't check this yet, so don't run it on a folder that a `wvlet` process has open.
+Only one process can open a store folder at a time. A second `wvlet` process, or the PostgreSQL front end (`PgServerMain`), on the same `path` fails with an error that says the store is open in another process.
 :::
 
 ## Read by key
@@ -78,6 +78,8 @@ join app.accounts on stock.w_id = accounts.id
 group by accounts.name
 agg stock.qty.sum as qty
 ```
+
+With DuckDB as the active engine, Wvlet copies only the rows these filters select into DuckDB, all read at one version.
 
 A range on a `text` key column narrows the read only by equality. The query still returns the right rows; it reads more of them.
 

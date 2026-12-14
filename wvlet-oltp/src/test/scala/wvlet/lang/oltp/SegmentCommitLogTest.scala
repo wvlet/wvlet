@@ -146,4 +146,38 @@ class SegmentCommitLogTest extends UniTest:
     }
   }
 
+  test("should refuse an append after close") {
+    val dir = OltpTestDirs.newDir("closed")
+    val log = SegmentCommitLog(dir)
+    log.append(IndexedSeq(record(1)))
+    log.close()
+    val e = intercept[wvlet.lang.api.WvletLangException] {
+      log.append(IndexedSeq(record(2)))
+    }
+    e.statusCode shouldBe wvlet.lang.api.StatusCode.UNEXPECTED_STATE
+    e.getMessage shouldContain "closed"
+    // The refused append wrote no segment
+    log.segmentPaths.size shouldBe 1
+    SegmentCommitLog(dir).lastVersion shouldBe 1L
+  }
+
+  test("should close the segment it opened when opening fails") {
+    val fs  = sim.SimFileSystem(scala.util.Random(0), crashRate = 0.0, keepUnsynced = 0.0)
+    val dir = wvlet.uni.io.IOPath.parse("/store/log")
+    val log = SegmentCommitLog(dir, fs = fs)
+    log.append((1L to 2L).map(record))
+    log.close()
+    val seg = log.segmentPaths.last
+    val end = TxnRecordCodec.encode((1L to 2L).map(record)).length
+    // A torn tail, which opening zeroes through the segment's handle
+    val bytes = fs.readBytes(seg)
+    bytes(end) = 1
+    fs.writeBytes(seg, bytes)
+    fs.failWrites = true
+    intercept[wvlet.uni.io.IOOperationException] {
+      SegmentCommitLog(dir, fs = fs)
+    }
+    fs.openHandles shouldBe 0
+  }
+
 end SegmentCommitLogTest

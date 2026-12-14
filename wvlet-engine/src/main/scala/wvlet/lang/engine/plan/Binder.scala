@@ -992,10 +992,24 @@ class Binder(
       from,
       target,
       range.map(_.name).getOrElse(""),
-      c.tryCast
+      c.tryCast,
+      isVariant(c.expr)
     )
 
   end listCast
+
+  /** Whether `e` is a VARIANT value, whose TRY_CAST to a nested type is NULL when any part fails */
+  private def isVariant(e: Expression): Boolean =
+    def variant(t: DataType): Boolean = t.typeName.name.equalsIgnoreCase("variant")
+    e match
+      case c: Cast =>
+        variant(c.castType)
+      case _ =>
+        try
+          variant(e.dataType)
+        catch
+          case scala.util.control.NonFatal(_) =>
+            false
 
   private def castTo(e: VExpr, t: PType): VExpr =
     if e.ptype == t then
@@ -1091,6 +1105,14 @@ class Binder(
         Const(intervalOf(i), PType.IntervalT)
       case j: JsonLiteral =>
         Const(j.value, PType.Str)
+      case c: Cast if NestedCasts.hasMapOrStruct(c.castType) =>
+        val shape = NestedCasts.shapeOf(c.castType, planner.otherEngineHint)
+        RowFns("nested_cast", Seq(bind(c.expr)), shape.ptype)(
+          "nested_cast",
+          shape.param,
+          c.tryCast,
+          isVariant(c.expr)
+        )
       case c: Cast if TypeCasts.listLevels(c.castType).nonEmpty =>
         listCast(c)
       case c: Cast if isFloat32(c.expr) && PType.fromDataType(c.castType) == PType.Str =>

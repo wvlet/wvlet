@@ -31,6 +31,8 @@ package wvlet.lang.oltp
   *   version is rejected
   * @param tailRecords
   *   the number of recent committed records kept in memory for client replicas following the tail
+  * @param checkpointRetention
+  *   which published checkpoints and runs the store keeps for client replicas
   */
 case class OltpConfig(
     memtableBytes: Long = 64L << 20,
@@ -39,12 +41,14 @@ case class OltpConfig(
     isolation: Isolation = Isolation.SSI,
     resolvers: Int = 1,
     resolverWindow: Long = 1000000L,
-    tailRecords: Int = 100000
+    tailRecords: Int = 100000,
+    checkpointRetention: CheckpointRetention = CheckpointRetention()
 ):
-  def withIsolation(iso: Isolation): OltpConfig = copy(isolation = iso)
-  def withResolvers(n: Int): OltpConfig         = copy(resolvers = n)
-  def withResolverWindow(n: Long): OltpConfig   = copy(resolverWindow = n)
-  def withMemtableBytes(n: Long): OltpConfig    = copy(memtableBytes = n)
-  def withMaxRuns(n: Int): OltpConfig           = copy(maxRuns = n)
-  def withMaxGroupSize(n: Int): OltpConfig      = copy(maxGroupSize = n)
-  def withTailRecords(n: Int): OltpConfig       = copy(tailRecords = n)
+  def withIsolation(iso: Isolation): OltpConfig                   = copy(isolation = iso)
+  def withResolvers(n: Int): OltpConfig                           = copy(resolvers = n)
+  def withResolverWindow(n: Long): OltpConfig                     = copy(resolverWindow = n)
+  def withMemtableBytes(n: Long): OltpConfig                      = copy(memtableBytes = n)
+  def withMaxRuns(n: Int): OltpConfig                             = copy(maxRuns = n)
+  def withMaxGroupSize(n: Int): OltpConfig                        = copy(maxGroupSize = n)
+  def withTailRecords(n: Int): OltpConfig                         = copy(tailRecords = n)
+  def withCheckpointRetention(r: CheckpointRetention): OltpConfig = copy(checkpointRetention = r)

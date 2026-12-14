@@ -369,12 +369,12 @@ Like any `wvlet run`, the data tests run the models from their sources rather th
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
 | Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner join, aggregation, and `distinct` queries, with no `is_incremental()` filters to write. Outer joins and window functions are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
-| Sources | [`table` declarations](data-models.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
+| Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |
 | Snapshots (SCD2) | Planned |
 | Singular data tests | [`test` assertions](test-syntax.md) |
 | Generic tests (unique, not_null, relationships) | Column constraints on `table` declarations. Running them as data tests is planned |
-| Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](query-syntax.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
+| Jinja macros | Type-checked building blocks: reusable query fragments (`def is_adult = where age >= 18`) and scalar functions (`def double(x: int): int = x * 2`), parameterized models, [`for` loops](statements.md#for-loops), interpolated table names (``s`name_${x}` ``), and `import` |
 | `adapter.dispatch` | Engine-specific standard library and `trait ... in <dialect>` |
 | `var()`, `env_var()` | Flow parameters. Model variables are planned |
 | Pre- and post-hooks | `execute` statements in flows. Model hooks are planned |
