@@ -17,10 +17,14 @@ Grants on catalogs, schemas, tables, and connections, checked in the compiler so
 - **The active connection follows `use`.** `switchConnector` sets `GlobalContext.defaultConnectionName`, which raw SQL, table functions, and unprefixed names are checked against.
 - **Fail closed.** `FileAccessControl` throws when its file is missing or invalid at startup; a bad edit keeps the last good policy (`refresh`, called once per compile).
 
+- **Jobs need `run_job`.** Every top-level statement except `show`, `describe`, `use`, grants, and definitions needs `run_job` on the principal's org (`AccessControl.canRunJobs`), checked after its data checks so hidden objects stay not found. A principal without an org needs an admin. An org admin owns its org object (`AccessPolicy.check`). Checked in the compiler, so local and embedded use (the admin) are unchanged.
+- **Privileges apply to kinds.** `Privilege.objectKinds` lists the kinds each privilege can be granted on; `Grant.validate` rejects the others in `grant` statements; a policy file's such grants are dropped with a warning (`AccessPolicyFile.validGrants`), so a file that loaded before still loads.
+- **Projects** are a securable object without an org segment (like `--projects-dir`), with case-sensitive names, as their folders are. `GrantProjectAuthorizer` maps `ProjectAction`s to grants (see [server](server.md#projects)).
+
 ## Adding a plan node
 
 A new relation or statement that reads a table, file, or connection, or changes a table, needs a case in `AccessCheck.Checker.checkNode` (or `checkSave` / `checkDDL` / `checkCommand`). Otherwise it is either unchecked or, for scans, fails the scan assertion for non-admins. Cover it in `AccessCheckTest`, and run `./sbt "langJVM/testOnly wvlet.lang.access.*" "runnerJVM/testOnly *EngineAccessControlTest"`.
 
 ## Not yet
 
-- Projects, `run_job`, and per-run checks of flows.
+- Runs of a project's flows as its run-as principal, with per-run checks ([plan](../plans/2026-12-14-jobs-and-flows-access.md), PR 2), and `FlowApi` for non-admins with run-history visibility (PR 3).

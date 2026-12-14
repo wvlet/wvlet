@@ -483,11 +483,16 @@ grant read, append on schema sales.analytics to group analysts
 revoke read on table sales.analytics.daily from user 'alice@example.com'
 show grants on catalog sales
 show grants to group analysts
+grant run_job on org acme to org acme
+grant deploy on project finance_etl to user 'ci-finance'
 ```
 
 Privileges: `usage`, `read`, `append`, `write`, `create`, `ownership` (`all privileges`); SQL's
 `select` and `insert` mean `read` and `append`. Objects: `catalog` (or `database`), `schema`,
-`table`, `connection`; unqualified names use the current catalog and schema. Grantees: `user`,
+`table`, `connection`, `org`, `project`; unqualified names use the current catalog and schema.
+`run_job` (on an org) is needed to run any query or statement other than `show`, `describe`, `use`,
+and grants; `create` on an org creates projects; `deploy` (implies `trigger`) and `trigger` are
+granted on projects. A privilege on a kind it doesn't apply to fails with `INVALID_ARGUMENT`. Grantees: `user`,
 `group`, `org`; quote names that aren't identifiers. `grant` and `revoke` need `ownership` on the
 object or an admin and change the policy file, never the backend. `show grants on <object>` needs
 `ownership`, `show grants to <grantee>` membership, and bare `show grants` lists your own. Without

@@ -311,6 +311,7 @@ class OltpWriteQueryTest extends UniTest:
     val policy = InMemoryAccessControl(
       AccessPolicy(grants =
         Seq(
+          Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.User("alice")),
           Grant(Privilege.usage, SecurableObject.catalog("app"), Grantee.User("alice")),
           Grant(Privilege.usage, SecurableObject.schema("app", "main"), Grantee.User("alice")),
           Grant(Privilege.read, SecurableObject.table("app", "main", "kv"), Grantee.User("alice")),
@@ -319,7 +320,7 @@ class OltpWriteQueryTest extends UniTest:
       )
     )
     try
-      compiler.setAccessControl(Principal("alice"), policy)
+      compiler.setAccessControl(Principal("alice", org = Some("acme")), policy)
       run("append to app.kv on k { from [[70, 'seventy']] as t(k, v) }")
       Seq(
         "from app.kv where k = 70 delete",

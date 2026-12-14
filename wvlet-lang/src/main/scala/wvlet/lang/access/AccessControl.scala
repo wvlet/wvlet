@@ -53,6 +53,14 @@ trait AccessControl:
         check(principal, o, Privilege.usage)
     }
 
+  /**
+    * Whether `principal` may start jobs (queries and flow runs): `run_job` on its org. A principal
+    * without an org needs to be an admin
+    */
+  def canRunJobs(principal: Principal): Boolean =
+    isAllowAll || isAdmin(principal) ||
+      principal.org.exists(org => check(principal, SecurableObject.org(org), Privilege.run_job))
+
   /** The user, groups, and org whose grants apply to the principal */
   def granteesOf(principal: Principal): Set[Grantee] =
     Set[Grantee](Grantee.User(principal.user)) ++ principal.groups.map(Grantee.Group(_)) ++
@@ -115,6 +123,14 @@ case class AccessPolicy(
     .org
     .exists(org => orgAdmins.get(org).exists(_.contains(p.user)))
 
+  // An org admin owns the org object of their org
+  private def ownsOrg(p: Principal, obj: SecurableObject): Boolean =
+    obj match
+      case SecurableObject.Org(org) =>
+        isOrgAdmin(p) && p.org.exists(_.equalsIgnoreCase(org))
+      case _ =>
+        false
+
   /** The grantees whose grants apply to the principal */
   def granteesOf(p: Principal): Set[Grantee] =
     val memberOf = groups.collect {
@@ -125,7 +141,7 @@ case class AccessPolicy(
     Set[Grantee](Grantee.User(p.user)) ++ gs ++ p.org.map(Grantee.Org(_))
 
   def check(p: Principal, obj: SecurableObject, privilege: Privilege): Boolean =
-    isAdmin(p) || {
+    isAdmin(p) || ownsOrg(p, obj) || {
       val grantees = granteesOf(p)
       grants.exists { g =>
         grantees.contains(g.grantee) && g.privilege.implies(privilege) && (

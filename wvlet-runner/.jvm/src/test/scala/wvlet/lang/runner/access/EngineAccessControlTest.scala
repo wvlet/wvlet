@@ -55,6 +55,7 @@ class EngineAccessControlTest extends UniTest:
   private val access  = InMemoryAccessControl(
     AccessPolicy(grants =
       Seq(
+        Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")),
         Grant(Privilege.usage, SecurableObject.catalog(catalog), Grantee.Group("staff")),
         Grant(Privilege.usage, SecurableObject.schema(catalog, "main"), Grantee.Group("staff")),
         Grant(
@@ -94,8 +95,8 @@ class EngineAccessControlTest extends UniTest:
       .lastOption
       .getOrElse(Nil)
 
-  private val alice = Principal("alice", groups = Set("staff"))
-  private val bob   = Principal("bob", groups = Set("staff"))
+  private val alice = Principal("alice", groups = Set("staff"), org = Some("acme"))
+  private val bob   = Principal("bob", groups = Set("staff"), org = Some("acme"))
 
   run(
     Principal.admin,

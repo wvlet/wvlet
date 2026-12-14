@@ -56,7 +56,7 @@ class ProjectStoreTest extends UniTest:
 
     store.listRevisions("sales").map(r => (r.revision, r.active)) shouldBe
       List((2, true), (1, false))
-    val p = store.listProjects
+    val p = store.listProjects()
     p.map(x => (x.name, x.activeRevision, x.latestRevision)) shouldBe List(("sales", Some(2), 2))
   }
 
@@ -209,7 +209,7 @@ class ProjectStoreTest extends UniTest:
         if access.project == "secret" then
           throw ServiceStatus.PERMISSION_DENIED_U14.newException("denied")
     )
-    readOnlyOpen.listProjects.map(_.name) shouldBe List("open")
+    readOnlyOpen.listProjects().map(_.name) shouldBe List("open")
   }
 
   test("keep revisions outside the disposable target folder by default") {

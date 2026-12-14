@@ -42,11 +42,22 @@ case class AccessPolicyFile(
   def toPolicy: AccessPolicy = AccessPolicy(
     admins = admins.toSet,
     groups = groups.map((g, members) => g -> members.toSet),
-    grants = grants.map(_.toGrant),
+    grants = AccessPolicyFile.validGrants(grants.map(_.toGrant)),
     orgAdmins = orgAdmins.map((o, users) => o -> users.toSet)
   )
 
-object AccessPolicyFile:
+object AccessPolicyFile extends LogSupport:
+  /**
+    * Drop grants of a privilege on a kind it doesn't apply to (e.g. `usage` on a table), which
+    * grant nothing, with a warning rather than refusing a policy that loaded before such checks
+    */
+  def validGrants(grants: Seq[Grant]): Seq[Grant] = grants.filter { g =>
+    val valid = g.privilege.objectKinds.contains(g.obj.kind)
+    if !valid then
+      warn(s"Ignoring ${g}: ${g.privilege} doesn't apply to a ${g.obj.kind}")
+    valid
+  }
+
   /** Parse a policy file (JSONC: comments and trailing commas are allowed) */
   def parse(text: String): AccessPolicy =
     Weaver.of[AccessPolicyFile].fromJSONValue(JSON.parse(text)).toPolicy

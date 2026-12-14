@@ -15,25 +15,42 @@ package wvlet.lang.server
 
 import wvlet.lang.api.v1.project.ProjectApi
 import wvlet.lang.api.v1.project.ProjectApi.*
+import wvlet.lang.server.auth.Authenticator.principalOf
+import wvlet.uni.http.RequestAttributes
 
-/** [[ProjectApi]] over the server's [[ProjectStore]] */
+/** [[ProjectApi]] over the server's [[ProjectStore]], as the principal of each request */
 class ProjectApiImpl(store: ProjectStore) extends ProjectApi:
-  override def startDeploy(request: DeployStartRequest): DeployStartResponse = store.startDeploy(
-    request
+  override def startDeploy(
+      request: DeployStartRequest,
+      attributes: RequestAttributes
+  ): DeployStartResponse = store.startDeploy(request, principalOf(attributes))
+
+  override def uploadChunk(
+      request: DeployChunkRequest,
+      attributes: RequestAttributes
+  ): DeployChunkResponse = store.uploadChunk(request, principalOf(attributes))
+
+  override def finishDeploy(
+      request: DeployFinishRequest,
+      attributes: RequestAttributes
+  ): ProjectRevisionInfo = store.finishDeploy(request, principalOf(attributes))
+
+  override def listProjects(attributes: RequestAttributes): List[ProjectInfo] = store.listProjects(
+    principalOf(attributes)
   )
 
-  override def uploadChunk(request: DeployChunkRequest): DeployChunkResponse = store.uploadChunk(
-    request
+  override def listRevisions(
+      request: ProjectRequest,
+      attributes: RequestAttributes
+  ): List[ProjectRevisionInfo] = store.listRevisions(request.project, principalOf(attributes))
+
+  override def activateRevision(
+      request: ActivateRevisionRequest,
+      attributes: RequestAttributes
+  ): ProjectRevisionInfo = store.activateRevision(
+    request.project,
+    request.revision,
+    principalOf(attributes)
   )
 
-  override def finishDeploy(request: DeployFinishRequest): ProjectRevisionInfo = store.finishDeploy(
-    request
-  )
-
-  override def listProjects: List[ProjectInfo] = store.listProjects
-
-  override def listRevisions(request: ProjectRequest): List[ProjectRevisionInfo] = store
-    .listRevisions(request.project)
-
-  override def activateRevision(request: ActivateRevisionRequest): ProjectRevisionInfo = store
-    .activateRevision(request.project, request.revision)
+end ProjectApiImpl

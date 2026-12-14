@@ -20,6 +20,7 @@ import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.CatalogSite
@@ -215,6 +216,10 @@ object AccessCheck extends Phase("access-check"):
         targetTable(name)._2
       case "connection" if parts == 1 =>
         SecurableObject.connection(name.fullName)
+      case "org" if parts == 1 =>
+        SecurableObject.org(name.fullName)
+      case "project" if parts == 1 =>
+        SecurableObject.project(name.fullName)
       case _ =>
         invalid
 
@@ -357,7 +362,36 @@ object AccessCheck extends Phase("access-check"):
             _: TypeAlias | _: PartialQueryDef | _: ExtendDef =>
           withLenient(visit(plan))
         case other =>
+          // After the data checks, so hidden objects stay not found
           visit(other)
+          if isJob(other) then
+            requireRunJob(other.span)
+
+    // Jobs use the server's compute; showing and describing objects, `use`, and grants don't
+    private def isJob(plan: LogicalPlan): Boolean =
+      plan match
+        case q: Query =>
+          isJob(q.body)
+        case _: Show | _: ShowGrants | _: Describe | _: DescribeInput | _: DescribeOutput |
+            _: ShowQuery | _: PrivilegeCommand | _: UseSchema | _: UseDatabase | _: UseConnector |
+            _: UseDevice | _: Import | _: TypeAlias | _: ValDef | _: TopLevelFunctionDef |
+            _: ModelDef | _: FlowDef | _: TypeDef | _: PartialQueryDef | _: ExtendDef =>
+          false
+        case _ =>
+          true
+
+    private def requireRunJob(span: Span): Unit =
+      if !ac.canRunJobs(principal) then
+        val needs = principal
+          .org
+          .map(org => s"${Privilege.run_job} on org ${org}")
+          .getOrElse("an org with run_job")
+        throw StatusCode
+          .PERMISSION_DENIED
+          .newException(
+            s"${principal} may not start jobs: it needs ${needs}",
+            ctx.sourceLocationAt(span)
+          )
 
     private def withLenient(body: => Unit): Unit = withMode(true)(body)
 
@@ -663,7 +697,19 @@ object AccessCheck extends Phase("access-check"):
         case e: ExecuteExpr =>
           requireConnection(None, e.span)
         case p: PrivilegeCommand =>
-          require(securableObject(p.objectKind, p.objectName), Privilege.ownership, p.span)
+          val obj = securableObject(p.objectKind, p.objectName)
+          if p.isInstanceOf[GrantPrivileges] then
+            p.privileges
+              .foreach { priv =>
+                try
+                  Grant(priv, obj, p.grantee).validate()
+                catch
+                  case e: WvletLangException =>
+                    throw StatusCode
+                      .INVALID_ARGUMENT
+                      .newException(e.getMessage, ctx.sourceLocationAt(p.span))
+              }
+          require(obj, Privilege.ownership, p.span)
         case _ =>
 
     // `use <connector>`, `use <connector>.<schema>`, or `use <connector>.<catalog>.<schema>`: the
