@@ -159,6 +159,27 @@ class AggContext(
 end AggContext
 
 object Binder:
+
+  /** The engine compares strings in DuckDB's default (binary) order only */
+  def checkCollation(c: Collate): Unit =
+    if !Set("binary", "c").contains(c.collation.toLowerCase) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"The Wvlet engine applies only the binary collation, not COLLATE ${c.collation}"
+        )
+
+  /**
+    * Drop the binary collations, which are the default, before planning, so that `order by 1
+    * collate c` stays a position, and reject the others
+    */
+  def withoutCollations(r: Relation): Relation = r
+    .transformUpExpressions { case c: Collate =>
+      checkCollation(c)
+      c.child
+    }
+    .asInstanceOf[Relation]
+
   // Parsed templates by their text
   private val templateCache = mutable.HashMap.empty[String, Expression]
 
@@ -1438,6 +1459,9 @@ class Binder(
         Const(currentMicros(), PType.TimestampTz)
       case _: CurrentLocalTimeStamp =>
         Const(currentMicros(), PType.Timestamp)
+      case c: Collate =>
+        Binder.checkCollation(c)
+        bind(c.child)
       case a: AtTimeZone =>
         atTimeZone(bind(a.expr), bind(a.timezone))
       case n: NativeExpression if n.name == "ulid_string" =>

@@ -1625,6 +1625,10 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           tightOperand(c.child) + text("::") + text(c.castType.wvExpr)
         case a: AtTimeZone =>
           receiver(a.expr) + text(".atTimeZone") + paren(expr(a.timezone))
+        case c: Collate =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"Wvlet has no syntax for COLLATE ${c.collation}")
         case n: NativeExpression =>
           text(n.name)
         case u: UserFunctionCall =>

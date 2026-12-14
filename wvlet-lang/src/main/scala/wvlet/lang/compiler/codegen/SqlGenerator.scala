@@ -3240,6 +3240,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         group(
           wl(text(castKeyword) + paren(wl(expr(c.child), "as", text(formatTypeForDB(c.castType)))))
         )
+      case c: Collate =>
+        if !(dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"COLLATE ${c.collation} has no translation to ${dbType}",
+              ctx.sourceLocationAt(c.span)
+            )
+        operand(c.child, SqlPrecedence.Atom) + ws + text("COLLATE") + ws + text(c.collation)
       case a: AtTimeZone =>
         operand(a.expr, SqlPrecedence.Atom) + ws + text("AT") + ws + text("TIME") + ws +
           text("ZONE") + ws + expr(a.timezone)
