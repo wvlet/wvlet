@@ -40,6 +40,41 @@ class EngineValuesConformanceTest extends UniTest:
     if failures.nonEmpty then
       fail(failures.mkString("\n"))
 
+  test("COLLATE c, which is the default") {
+    check(
+      "select 'B' collate c < 'a' as b, 'a' collate c = 'a' as c",
+      "select min(s collate c) as m from (values ('a'), ('B')) t(s)",
+      "select s from (values ('a'), ('B')) t(s) order by s collate c",
+      "select s from (values ('a'), ('B'), ('c')) t(s) order by 1 collate c desc",
+      "select (select s from (values ('a'), ('B')) t(s) order by 1 collate c limit 1) as f"
+    )
+  }
+
+  test("COLLATE nocase, and a collated literal ORDER BY key, fail") {
+    val q      = "select 'a' collate nocase = 'A' as b"
+    val (d, e) = runner.results(
+      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+    )
+    rowsOf(d) shouldContain "true"
+    e shouldContain "applies only the binary collation"
+    val p       = "select s from (values ('a'), ('B')) t(s) order by 1 collate nocase"
+    val (_, e2) = runner.results(
+      KnownDifferences.Entry(p, "", KnownDifferences.Language.Sql, p, "", "")
+    )
+    e2 shouldContain "applies only the binary collation"
+    val (_, e3) = runner.results(
+      KnownDifferences.Entry(
+        "select s from (values ('a')) t(s) order by 'x' collate c",
+        "",
+        KnownDifferences.Language.Sql,
+        "select s from (values ('a')) t(s) order by 'x' collate c",
+        "",
+        ""
+      )
+    )
+    e3 shouldContain "error"
+  }
+
   test("LIKE with an escape") {
     check(
       "select 'a' like 'a' escape null as b",

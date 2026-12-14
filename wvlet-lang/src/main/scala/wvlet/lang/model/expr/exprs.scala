@@ -585,6 +585,15 @@ case class AtTimeZone(expr: Expression, timezone: Expression, span: Span) extend
     withTimeZone = true
   )
 
+/**
+  * `child COLLATE name` of SQL: compares, sorts, and groups the strings of `child` by the collation
+  * `name`, e.g. `nocase` or `nocase.noaccent`
+  */
+case class Collate(child: Expression, collation: String, span: Span)
+    extends Expression
+    with UnaryExpression:
+  override protected def structuralType: DataType = child.dataType
+
 case class IfExpr(cond: Expression, onTrue: Expression, onFalse: Expression, span: Span)
     extends Expression:
   override def children: Seq[Expression] = Seq(cond, onTrue, onFalse)

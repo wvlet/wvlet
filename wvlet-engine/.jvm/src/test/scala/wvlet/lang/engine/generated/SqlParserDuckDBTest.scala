@@ -319,7 +319,7 @@ class SqlParserDuckDBTest extends UniTest:
     rejected("select [1 2] as x", "SYNTAX_ERROR")
     rejected("select [1, , 2] as x", "SYNTAX_ERROR")
     rejected("select [,] as x", "SYNTAX_ERROR")
-    rejected("select ['x' collate nocase] as x", "SYNTAX_ERROR")
+    rejected("select ['x' collate nocase] as x", "applies only the binary collation")
     rejected("select array[1 2] as x", "SYNTAX_ERROR")
     sameAsDuckDB("select cast([1, 2,][2] as integer) as x")
     sameAsDuckDB("select cast(cardinality([]) as integer) as n")

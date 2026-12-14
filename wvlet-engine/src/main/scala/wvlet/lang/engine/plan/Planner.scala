@@ -222,7 +222,13 @@ class Planner(
   private[engine] var rootPlans: Option[RootPlans] = None
 
   /** Plan a relation, then drop columns no operator needs so that scans read fewer columns */
-  def plan(rel: Relation): Operator = MemoryContext.withCurrent(memory)(planInScope(rel))
+  def plan(rel: Relation): Operator =
+    val r =
+      if planDepth == 0 then
+        Binder.withoutCollations(rel)
+      else
+        rel
+    MemoryContext.withCurrent(memory)(planInScope(r))
 
   private def planInScope(rel: Relation): Operator =
     planDepth += 1
@@ -675,7 +681,8 @@ class Planner(
   private[engine] def planRelation(r: Relation): Operator = lower(runtimePlan(r))
 
   /** The optimized runtime plan of a relation */
-  def runtimePlan(r: Relation): RuntimePlan =
+  def runtimePlan(rel: Relation): RuntimePlan =
+    val r = Binder.withoutCollations(rel)
     if !sqlNames then
       collectJoinKeys(r)
     optimizeRuntime(runtimeBinder.bind(r))
