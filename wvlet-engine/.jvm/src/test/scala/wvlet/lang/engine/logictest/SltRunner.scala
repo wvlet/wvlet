@@ -921,7 +921,7 @@ class SltRunner(
       val values  = dialect.valueRules(sql)
       val tried   =
         for
-          value    <- None :: values.map(Some(_))
+          value    <- (None :: values.map(Some(_))).iterator
           typed    <- List(Nil, types).distinct
           settings <- choices
           if typed.nonEmpty || settings.nonEmpty || value.nonEmpty
@@ -939,7 +939,7 @@ class SltRunner(
           Option.when(explains)(
             (settings.map(_._1) ++ value.map(_._1) ++ typed.map(_._1)).distinct.mkString(", ")
           )
-      tried.flatten.headOption
+      tried.flatten.nextOption()
 
     /** Columns whose values JDBC gives no text for, left out */
     private def masked(r: Rows, types: Seq[String]): Rows = r.copy(rows =
@@ -1265,7 +1265,7 @@ sealed abstract class SqliteFiles(val name: String) extends SltDialect:
 
   def rules: List[(String, String, String)] = List(
     (
-      "integers divide as integers",
+      "integers divide as integers, and by zero give NULL",
       "set integer_division = true; set error_on_division_by_zero = false",
       "set integer_division = false; set error_on_division_by_zero = true"
     )
@@ -1286,6 +1286,7 @@ sealed abstract class SqliteFiles(val name: String) extends SltDialect:
       .filter(_.nonEmpty)
       .distinct
       .map(rs => (rs.map(_._1).mkString(", "), rs.foldLeft(sql)((q, r) => r._2(q))))
+      .filter(_._2 != sql)
 
   def classes(letter: Char): Set[String] =
     letter match

@@ -24,8 +24,9 @@ object SltAccepted:
   val sqlite: List[Entry] = List(
     Entry(
       "the file follows another rule",
-      "SQLite divides integers as integers, and DataFusion gives NULLIF a common type. DuckDB " +
-        "returns the engine's rows, and the file's under that rule: SltRunner checks both",
+      "SQLite divides integers as integers (by zero to NULL) in 64 bits, and DataFusion gives " +
+        "NULLIF a common type. DuckDB returns the engine's rows, and the file's under those " +
+        "rules: SltRunner checks both",
       _.outcome match
         case SltOutcome.OnlyFileDiffers(_, rule) =>
           rule.isDefined
