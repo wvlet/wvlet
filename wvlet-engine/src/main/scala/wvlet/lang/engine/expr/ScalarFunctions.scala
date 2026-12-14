@@ -2113,10 +2113,15 @@ object ScalarFunctions:
       else
         fn("make_timestamp", args.take(5).map(toLong) :+ toDouble(args(5)), PType.Timestamp) { a =>
           def i(k: Int): Int = a(k).asInstanceOf[Long].toInt
-          val day            = ValueOps.daysFromCivil(i(0), i(1), i(2)).toLong
+          val seconds        = a(5).asInstanceOf[Double]
+          if seconds.isNaN || seconds.isInfinite then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException("Time out of range: seconds must be a finite number")
+          val day = ValueOps.daysFromCivil(i(0), i(1), i(2)).toLong
           day * ValueOps.MicrosPerDay +
             (i(3) * 3600L + i(4) * 60L) * ValueOps.MicrosPerSecond +
-            math.round(a(5).asInstanceOf[Double] * ValueOps.MicrosPerSecond)
+            math.round(seconds * ValueOps.MicrosPerSecond)
         }
     }
 

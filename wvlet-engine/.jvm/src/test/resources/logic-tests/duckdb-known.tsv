@@ -283,7 +283,6 @@ UBIGINT is read as a signed number	overflow/table_overflow.test	56	the engine ac
 UBIGINT is read as a signed number	types/decimal/decimal_promotion.test	55	the engine accepts what must fail	a882ba0f1c8f	1
 UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	362	the engine accepts what must fail	1c63add4b704	1
 UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
-UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	7	rows differ	c7109ef7455c	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
 UUID is kept as text	cast/cast_error_logical_types.test	5	the engine accepts what must fail	53940f7b0bbe	1
 UUID is kept as text	function/generic/hash_func.test	19	rows differ	c1d5dcd637c0	1
@@ -446,7 +445,6 @@ decimal types, rounding and precision	function/generic/hash_func.test	19	rows di
 decimal types, rounding and precision	function/numeric/decimal_mod.test	27	same values, other class	fb51f38290e8	1
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	20	rows differ	0bbe4c8f9214	1
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	32	rows differ	d4927012c8fe	1
-decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	44	rows differ	06c809e1d2e2	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
@@ -550,7 +548,6 @@ lists: printing, contains, position, concat and order	function/list/list_distinc
 lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	99	the engine accepts what must fail	fa1f346dd3d2	1
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	257	rows differ	f94514737a14	1
 lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	40	the engine accepts what must fail	3ad25096d063	1
-other	cast/double_to_varchar_shortest.test	39	rows differ	9d430041f5b5	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
 other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1
 other	parser/digit_separators.test	23	rows differ	2ee474564f7d	1
@@ -621,7 +618,7 @@ typeof prints other names	sql_export/json_ordering.test	13	rows differ	ac4606a3d
 typeof prints other names	sql_export/statement_verification.test	103	rows differ	2326c3471a29	1
 typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	95402bb79eeb	1
 typeof prints other names	types/hugeint/test_hugeint_conversion.test	211	rows differ	faffac15db9e	1
-typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	2c445319c592	1
+typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	2c2f3bf02c2f	1
 typeof prints other names	types/nested/array/array_simple.test	80	rows differ	e20c37b258df	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	19	rows differ	41ead7e256a1	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	50	rows differ	b3a580ea8ba2	1
@@ -634,8 +631,6 @@ typeof prints other names	types/numeric/combinations/utinyint_combinations.test	
 typeof prints other names	types/numeric/combinations/utinyint_combinations.test	6	rows differ	049a2b142781	1
 typeof prints other names	types/numeric/float_precision.test	11	rows differ	8e9fe517e1d9	1
 typeof prints other names	types/numeric/float_precision.test	16	rows differ	1e14be3052a5	1
-typeof prints other names	types/numeric/float_precision.test	21	rows differ	c773529fb342	1
-typeof prints other names	types/numeric/float_precision.test	26	rows differ	ee44b27de3e1	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	644d091b3897	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	0fd617a7664a	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	6	rows differ	ed66fcf0f3e7	1
@@ -655,3 +650,7 @@ types of columns	types/hugeint/test_hugeint_conversion.test	204	same values, oth
 types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, other class	de3b15e04e03	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_aggregate_types_scalar.test	114	same values, other class	988311b3e585	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg.test	127	same values, other class	8f685cb200cb	1
+a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	36	rows differ	759d9ca1ef6c	1
+a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	45	rows differ	c73927b9d850	1
+a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	195	rows differ	759d9ca1ef6c	1
+the file expects a newer DuckDB's rows	join/asof/test_asof_join_doubles.test	296	only the file differs	dbe430753123	1

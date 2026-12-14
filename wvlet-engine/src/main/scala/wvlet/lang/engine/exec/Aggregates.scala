@@ -1184,7 +1184,14 @@ object Aggregates:
                 m
               case _ =>
                 null
-          m(x) = m.getOrElse(x, 0L) + 1
+          // Scala's == never matches NaN, which DuckDB counts as one value
+          val k =
+            x match
+              case d: Double if d.isNaN =>
+                Histogram.NaNKey
+              case _ =>
+                x
+          m(k) = m.getOrElse(k, 0L) + 1
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(
@@ -1203,12 +1210,22 @@ object Aggregates:
               .from(
                 x.asInstanceOf[mutable.LinkedHashMap[Any, Long]]
                   .toSeq
+                  .map((k, n) =>
+                    if k == Histogram.NaNKey then
+                      (Double.NaN, n)
+                    else
+                      (k, n)
+                  )
                   .sortWith((a, b) => ValueOps.compare(a._1, b._1) < 0)
               )
         )
     )
 
   end Histogram
+
+  private object Histogram:
+    /** The key of NaN values */
+    object NaNKey
 
   object Moments:
     val VarSamp    = 0

@@ -131,11 +131,7 @@ object ValueOps:
       case b: JBigDecimal =>
         b.doubleValue()
       case s: String =>
-        try
-          s.trim.toDouble
-        catch
-          case _: NumberFormatException =>
-            throw castError(s, "double")
+        parseDouble(s)
       case b: Boolean =>
         if b then
           1.0
@@ -317,6 +313,26 @@ object ValueOps:
       case _ =>
         false
 
+  /** Text as a double, reading DuckDB's `inf`, `infinity`, and `nan` with any case and sign */
+  def parseDouble(s: String): Double =
+    val t    = s.trim
+    val body = t.stripPrefix("+").stripPrefix("-").toLowerCase
+    val neg  = t.startsWith("-")
+    body match
+      case "inf" | "infinity" =>
+        if neg then
+          Double.NegativeInfinity
+        else
+          Double.PositiveInfinity
+      case "nan" =>
+        Double.NaN
+      case _ =>
+        try
+          t.toDouble
+        catch
+          case _: NumberFormatException =>
+            throw castError(s, "double")
+
   def formatDouble(d: Double): String =
     if d.isNaN then
       "nan"
@@ -334,7 +350,40 @@ object ValueOps:
     else if d == math.rint(d) && math.abs(d) < 1e15 then
       s"${d.toLong}.0"
     else
-      java.lang.Double.toString(d)
+      // DuckDB's form: the shortest digits, fixed between 1e-4 and 1e16, else 1.5e+16 or 1e-07
+      val b   = JBigDecimal(java.lang.Double.toString(d)).stripTrailingZeros()
+      val exp = b.precision - b.scale - 1
+      if exp >= -4 && exp < 16 then
+        val t = b.toPlainString
+        if t.contains('.') then
+          t
+        else
+          s"${t}.0"
+      else
+        val digits   = b.unscaledValue.abs.toString
+        val mantissa =
+          if digits.length == 1 then
+            digits
+          else
+            s"${digits.head}.${digits.tail}"
+        val sign =
+          if d < 0 then
+            "-"
+          else
+            ""
+        val expSign =
+          if exp < 0 then
+            "-"
+          else
+            "+"
+        val expText = math.abs(exp).toString
+        val padded  =
+          if expText.length < 2 then
+            s"0${expText}"
+          else
+            expText
+        s"${sign}${mantissa}e${expSign}${padded}"
+      end if
 
   /** Convert an engine value of type `from` into type `to` (SQL CAST semantics) */
   def cast(v: Any, from: PType, to: PType): Any =
