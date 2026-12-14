@@ -690,7 +690,6 @@ casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_dupli
 casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	15	rows differ	3f8c2874d1c9	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	21	rows differ	0d04e660296d	1
 casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	5	the engine accepts what must fail	8ca526764d86	1
-casts of text to STRUCT, MAP or LIST keep the text	json/test_json_cast.test	220	rows differ	2c125b9b3f2e	1
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	36	the engine accepts what must fail	f19c4ee214c0	1
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	41	rows differ	d14261d0e7f7	1
 casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	5	rows differ	35d9403969a4	1

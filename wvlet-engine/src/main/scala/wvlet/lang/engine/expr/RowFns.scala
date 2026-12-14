@@ -86,29 +86,7 @@ object RowFns:
             else if levels.tail.nonEmpty then
               castList(x, levels.tail, from, to, range, tryCast)
             else
-              val f =
-                if from == PType.AnyT then
-                  valueType(x)
-                else
-                  from
-              if from == PType.AnyT &&
-                (f == PType.Int32 || f == PType.Int64) && (
-                  to == PType.Str || to == PType.Date || to == PType.Timestamp ||
-                    to == PType.TimestampTz
-                )
-              then
-                // A DATE or TIMESTAMP element is held as an Int or Long: don't guess which
-                throw StatusCode
-                  .NOT_IMPLEMENTED
-                  .newException(
-                    s"A cast of a list of unknown element type to ${to
-                        .name}[] is not supported by the wvlet engine yet"
-                  )
-              try
-                range.fold(ValueOps.cast(x, f, to))(_.cast(x, f, tryCast))
-              catch
-                case e: Exception if tryCast =>
-                  null
+              castElement(x, from, to, range, tryCast)
           }
           .toList
       case _: String =>
@@ -118,6 +96,66 @@ object RowFns:
           .newException("A cast of text to a list type is not supported by the wvlet engine yet")
       case other =>
         other
+
+  /** A list element or map entry `x` cast to `to`, or NULL for a TRY_CAST that fails */
+  private def castElement(
+      x: Any,
+      from: PType,
+      to: PType,
+      range: Option[TypeCasts.IntegerRange],
+      tryCast: Boolean
+  ): Any =
+    val f =
+      if from == PType.AnyT then
+        valueType(x)
+      else
+        from
+    if from == PType.AnyT &&
+      (f == PType.Int32 || f == PType.Int64) &&
+      (to == PType.Str || to == PType.Date || to == PType.Timestamp || to == PType.TimestampTz)
+    then
+      // A DATE or TIMESTAMP element is held as an Int or Long: don't guess which
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"A cast of a list or map entry of unknown type to ${to
+              .name} is not supported by the wvlet engine yet"
+        )
+    try
+      range.fold(ValueOps.cast(x, f, to))(_.cast(x, f, tryCast))
+    catch
+      case e: Exception if tryCast =>
+        null
+
+  /**
+    * The map `v` with its keys and values cast; a TRY_CAST key that fails makes the whole map NULL,
+    * and a value that fails only that value, as in DuckDB
+    */
+  private def castMap(v: Any, key: CastTarget, value: CastTarget, tryCast: Boolean): Any =
+    v match
+      case m: scala.collection.Map[?, ?] =>
+        val b      = scala.collection.immutable.VectorMap.newBuilder[Any, Any]
+        var failed = false
+        m.foreach { (k, x) =>
+          val ck = castElement(k, PType.AnyT, key.to, key.range, tryCast)
+          if ck == null then
+            failed = true
+          b += ck -> (
+            if x == null then
+              null
+            else
+              castElement(x, PType.AnyT, value.to, value.range, tryCast)
+          )
+        }
+        if failed then
+          null
+        else
+          b.result()
+      case other =>
+        other
+
+  /** The type of the keys or values of a cast to MAP(K, V) */
+  case class CastTarget(to: PType, range: Option[TypeCasts.IntegerRange])
 
   /** The type of an element value of a list */
   private def valueType(v: Any): PType =
@@ -310,6 +348,16 @@ object RowFns:
       val range   = Option(str(p(3))).filter(_.nonEmpty).map(TypeCasts.rangeNamed)
       val tryCast = bool(p(4))
       x => castList(x(0), levels, from, to, range, tryCast)
+    },
+    "map_cast" -> { p =>
+      def target(i: Int) = CastTarget(
+        ptype(p(i)),
+        Option(str(p(i + 1))).filter(_.nonEmpty).map(TypeCasts.rangeNamed)
+      )
+      val key     = target(0)
+      val value   = target(2)
+      val tryCast = bool(p(4))
+      x => castMap(x(0), key, value, tryCast)
     },
     "element_at" -> { _ => x =>
       x(0) match

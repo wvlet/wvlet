@@ -921,6 +921,35 @@ class Binder(
     * A cast to a list type (`INT[]`, `VARCHAR[3]`, `INT[][]`) casts each element, and checks the A
     * cast to a fixed-size ARRAY type or of text to a list isn't supported yet, and fails
     */
+  /** A cast to MAP(K, V), which casts each key and value */
+  private def mapCast(c: Cast, m: DataType.MapType): VExpr =
+    TypeCasts.checkSupported(c.castType, planner.otherEngineHint)
+    val child                                    = bind(c.expr)
+    def target(param: DataType): (PType, String) =
+      // The parser keeps MAP's key and value types as names
+      val t =
+        param match
+          case DataType.UnresolvedTypeParameter(name, _) =>
+            DataType.parse(name)
+          case other =>
+            other
+      TypeCasts.checkSupported(t, planner.otherEngineHint)
+      val range = TypeCasts.integerRange(t)
+      val to    = range.map(_.ptype).getOrElse(PType.fromDataType(t))
+      // Map values are untyped: a DATE, TIMESTAMP, or DECIMAL entry wouldn't print as one
+      if !(to == PType.Bool || to.isIntegral || to == PType.Float64 || to == PType.Str) then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"A cast to ${c.castType} is not supported by the wvlet engine yet")
+      (to, range.map(_.name).getOrElse(""))
+    if child.ptype != PType.AnyT && child.ptype != PType.Null then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"A value of type ${child.ptype.name} can't be cast to ${c.castType}")
+    val (kt, kr) = target(m.keyType)
+    val (vt, vr) = target(m.valueType)
+    RowFns("map_cast", Seq(child), PType.AnyT)("map_cast", kt, kr, vt, vr, c.tryCast)
+
   private def listCast(c: Cast): VExpr =
     val levels = TypeCasts.listLevels(c.castType)
     if levels.exists(_ >= 0) then
@@ -933,6 +962,10 @@ class Binder(
         )
     val elem = TypeCasts.listElement(c.castType)
     TypeCasts.checkSupported(elem, planner.otherEngineHint)
+    if elem.isInstanceOf[DataType.MapType] then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"A cast to ${c.castType} is not supported by the wvlet engine yet")
     val range  = TypeCasts.integerRange(elem)
     val target = range.map(_.ptype).getOrElse(PType.fromDataType(elem))
     val child  = bind(c.expr)
@@ -1093,6 +1126,8 @@ class Binder(
         Const(j.value, PType.Str)
       case c: Cast if TypeCasts.listLevels(c.castType).nonEmpty =>
         listCast(c)
+      case c @ Cast(_, m: DataType.MapType, _, _) =>
+        mapCast(c, m)
       case c: Cast if isFloat32(c.expr) && PType.fromDataType(c.castType) == PType.Str =>
         RowFns("float32_text", Seq(bind(c.expr)), PType.Str)("float32_text")
       case c: Cast =>
