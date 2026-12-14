@@ -2101,7 +2101,7 @@ Fast and memory-efficient approximate counting of distinct elements
 
 `arbitrary: A`
 
-Any one value of the group
+Any non-NULL value of the group, or NULL when all are NULL
 
 <StdlibMeta on={"array"} />
 
@@ -2113,7 +2113,7 @@ Any one value of the group
 
 `any: A`
 
-Any one value of the group
+Any non-NULL value of the group, or NULL when all are NULL
 
 <StdlibMeta on={"array"} />
 

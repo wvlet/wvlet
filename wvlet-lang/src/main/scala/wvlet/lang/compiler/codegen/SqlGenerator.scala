@@ -2557,9 +2557,16 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       .inputRelationType
       .fields
       .map { f =>
-        // Use arbitrary(expr) for efficiency
+        // Any non-NULL value of the group: DuckDB's arbitrary is first(), which keeps a NULL
+        val anyValue =
+          dbType match
+            case DBType.DuckDB | DBType.InMemory | DBType.Wvlet | DBType.Snowflake | DBType
+                  .BigQuery =>
+              "any_value"
+            case _ =>
+              "arbitrary"
         val ex: Expression = FunctionApply(
-          NameExpr.fromString("arbitrary"),
+          NameExpr.fromString(anyValue),
           args = List(
             FunctionArg(None, NameExpr.fromString(f.toSQLAttributeName), false, Nil, NoSpan)
           ),
@@ -2568,15 +2575,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           None,
           NoSpan
         )
-        val name: NameExpr =
-          dbType match
-            case DBType.DuckDB =>
-              // DuckDB generates human-friendly column name
-              EmptyName
-            case _ =>
-              // Use the column name directly to avoid nested quotes in aggregated labels
-              val columnName = f.name.name
-              NameExpr.fromString(s"arbitrary(${columnName})")
+        // Use the column name directly to avoid nested quotes in aggregated labels
+        val name: NameExpr = NameExpr.fromString(s"arbitrary(${f.name.name})")
         SingleColumn(name, ex, NoSpan)
       }
 
