@@ -55,11 +55,14 @@ class ServedCatalogTest extends UniTest:
     Grant(Privilege.parse(priv), SecurableObject.parse(on), Grantee.parse(to))
 
   // alice may read every catalog named here, including ones no connection serves
-  private val policy = AccessPolicy(grants =
-    Seq("hive", "iceberg", "secret", "fin").map(c => grantOf(s"read on catalog ${c} to user alice"))
+  private val policy = AccessPolicy(
+    grants = (
+      Seq("hive", "iceberg", "secret", "fin").map(c => s"read on catalog ${c} to user alice") :+
+        "run_job on org acme to org acme"
+    ).map(grantOf)
   )
 
-  private val alice = Principal("alice")
+  private val alice = Principal("alice", org = Some("acme"))
 
   // Connector `tr` (Trino) serves hive and iceberg and is the active connection; its credential
   // also reaches `secret`. Connector `b` serves `fin`
@@ -162,7 +165,7 @@ class ServedCatalogTest extends UniTest:
 
   test("should check system schemas like any schema") {
     sqlOf(newCompiler(alice), "from information_schema.daily") shouldContain "information_schema"
-    val bob = Principal("bob")
+    val bob = Principal("bob", org = Some("acme"))
     val e = intercept[WvletLangException](sqlOf(newCompiler(bob), "from information_schema.daily"))
     e.statusCode shouldNotBe StatusCode.PERMISSION_DENIED
     // Trino's `system` catalog is a catalog like others: unlisted, it is absent
