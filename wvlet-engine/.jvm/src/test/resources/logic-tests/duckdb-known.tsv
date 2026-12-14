@@ -652,16 +652,6 @@ intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	29	row
 intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	14	the engine accepts what must fail	7aa6785eca36	1
 intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	19	the engine accepts what must fail	013e5e30faa4	1
 intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	36	the engine accepts what must fail	2e2298eb96d6	1
-intervals: months, days and fractions	types/interval/interval_constants.test	252	rows differ	b4782bd6b345	1
-intervals: months, days and fractions	types/interval/interval_constants.test	257	rows differ	44ab905132bf	1
-intervals: months, days and fractions	types/interval/interval_constants.test	262	rows differ	2c3e2dfca2a6	1
-intervals: months, days and fractions	types/interval/interval_constants.test	267	rows differ	a6dc3ffb8b00	1
-intervals: months, days and fractions	types/interval/interval_constants.test	277	rows differ	eb7b664756c8	1
-intervals: months, days and fractions	types/interval/interval_constants.test	312	rows differ	2bb7d4e3ef00	1
-intervals: months, days and fractions	types/interval/interval_constants.test	317	rows differ	4d59d7e79dc3	1
-intervals: months, days and fractions	types/interval/interval_constants.test	322	rows differ	a36d60316ec4	1
-intervals: months, days and fractions	types/interval/interval_constants.test	327	rows differ	8ff3c4bc0ccd	1
-intervals: months, days and fractions	types/interval/interval_constants.test	337	rows differ	cd4e08e15b29	1
 intervals: months, days and fractions	window/test_window_interval.test	17	rows differ	77f86d7cbc2b	1
 intervals: months, days and fractions	window/test_window_interval.test	25	rows differ	d15dc8dede33	1
 intervals: months, days and fractions	window/test_window_interval.test	9	rows differ	3c2e9cd8d3cb	1

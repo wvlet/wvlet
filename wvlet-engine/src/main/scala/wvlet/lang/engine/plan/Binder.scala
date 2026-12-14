@@ -602,7 +602,13 @@ object Binder:
     val v   =
       raw.toDoubleOption match
         case Some(n) =>
-          intervalOf(i.startField.name, n)
+          // As in DuckDB, `interval '1.5' day` is 1 day: only seconds keep a literal's fraction
+          val amount =
+            if i.startField == IntervalField.Second then
+              n
+            else
+              n.toLong.toDouble
+          intervalOf(i.startField.name, amount)
         case None =>
           Interval
             .tryParse(raw)

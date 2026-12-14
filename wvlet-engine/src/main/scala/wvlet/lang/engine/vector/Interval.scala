@@ -133,8 +133,8 @@ object Interval:
         throw outOfRange("Interval value is out of range")
 
   /**
-    * `n` units of an interval literal such as `interval '1.5' day`, with fractions cascaded down as
-    * DuckDB's interval parser does
+    * `n` units, with a fraction cascaded into smaller units (`INTERVAL (n) unit` in templates); SQL
+    * literals drop it before this call
     */
   def of(unit: String, n: Double): Interval =
     val whole = n.toLong
