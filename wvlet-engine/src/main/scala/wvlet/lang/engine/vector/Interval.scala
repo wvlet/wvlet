@@ -464,9 +464,20 @@ private class IntervalParser(s: String):
   end number
 
   private def time(start: Int, negative: Boolean): Boolean =
-    val text   = s.substring(start).trim
+    var end = len
+    while end > start && isSpace(s.charAt(end - 1)) do
+      end -= 1
+    val trimmed       = s.substring(start, end)
+    val trailingSpace = end < len
+    // As in DuckDB: one trailing `:` is dropped (`1:` is one hour), and a space may follow only a
+    // time with seconds
+    val text =
+      if !trailingSpace && trimmed.endsWith(":") then
+        trimmed.dropRight(1)
+      else
+        trimmed
     val fields = text.split(":", -1)
-    if fields.length < 2 || fields.length > 3 then
+    if fields.length > 3 || (trailingSpace && fields.length < 3) then
       return false
     val (secText, fracText) =
       if fields.length == 3 then
@@ -480,12 +491,17 @@ private class IntervalParser(s: String):
       else
         ("0", "")
     def digits(t: String) = t.nonEmpty && t.forall(_.isDigit)
-    if !digits(fields(0)) || !digits(fields(1)) || !digits(secText) ||
+    if !digits(fields(0)) ||
+      (fields.length > 1 && !digits(fields(1))) || !digits(secText) ||
       !(fracText.isEmpty || digits(fracText))
     then
       return false
-    val h   = fields(0).toLong
-    val m   = fields(1).toLong
+    val h = fields(0).toLong
+    val m =
+      if fields.length > 1 then
+        fields(1).toLong
+      else
+        0L
     val sec = secText.toLong
     if m >= 60 || sec >= 60 then
       return false
