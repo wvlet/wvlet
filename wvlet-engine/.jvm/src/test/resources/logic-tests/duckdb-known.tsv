@@ -302,7 +302,6 @@ UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	73	the engine accep
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	136	rows differ	a034401397b7	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	161	rows differ	fc1616ce28ee	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	181	rows differ	b10cdada0724	1
-VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	215	same values, other class	a16c5dc73cef	1
 VARIANT is an unknown type	function/variant/variant_extract.test	54	rows differ	1195fecd91ef	1
 VARIANT is an unknown type	function/variant/variant_extract.test	70	rows differ	1195fecd91ef	1
 VARIANT is an unknown type	function/variant/variant_extract.test	75	same values, other class	d6e920a99365	1

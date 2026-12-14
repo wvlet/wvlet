@@ -210,20 +210,7 @@ object ValueOps:
   private def typedListText(v: Any, e: PType): String =
     v match
       case xs: Seq[?] =>
-        xs.map {
-            case null =>
-              "NULL"
-            case s: String =>
-              nestedString(s)
-            case x =>
-              if isTemporalOf(x, e) then
-                nestedString(toStr(x, e))
-              else if e.isInstanceOf[PType.ListT] then
-                toStr(x, e)
-              else
-                untypedText(x)
-          }
-          .mkString("[", ", ", "]")
+        xs.map(nestedText(_, e)).mkString("[", ", ", "]")
       case xs: Array[?] =>
         typedListText(xs.toSeq, e)
       case other =>
@@ -276,8 +263,59 @@ object ValueOps:
         formatTimestampTz(v.asInstanceOf[Long])
       case PType.ListT(e) =>
         typedListText(v, e)
+      case PType.StructT(fields) =>
+        v match
+          case m: Map[?, ?] =>
+            val src = m.asInstanceOf[Map[Any, Any]]
+            fields
+              .map((n, t) =>
+                s"'${n.replace("\\", "\\\\").replace("'", "\\'")}': ${nestedText(
+                    src.getOrElse(n, null),
+                    t
+                  )}"
+              )
+              .mkString("{", ", ", "}")
+          case other =>
+            toStr(other)
+      case PType.MapT(kt, vt) =>
+        v match
+          case m: Map[?, ?] =>
+            m.map((k, x) => s"${nestedText(k, kt)}=${nestedText(x, vt)}").mkString("{", ", ", "}")
+          case other =>
+            toStr(other)
       case _ =>
         toStr(v)
+
+  /** A value of type `t` inside a list, struct, or map, as DuckDB prints it */
+  private def nestedText(x: Any, t: PType): String =
+    x match
+      case null =>
+        "NULL"
+      case s: String =>
+        nestedString(s)
+      case _ if isTemporalOf(x, t) =>
+        nestedString(toStr(x, t))
+      case _ if t.isNested && t != PType.AnyT =>
+        toStr(x, t)
+      case _ =>
+        untypedText(x)
+
+  /** Whether `v` of type `t` holds a struct or map whose kind is unknown, which prints by kind */
+  private def hasUntypedMap(v: Any, t: PType): Boolean =
+    (v, t) match
+      case (_: Map[?, ?], PType.AnyT) =>
+        true
+      case (xs: Seq[?], PType.ListT(e)) =>
+        xs.exists(hasUntypedMap(_, e))
+      case (xs: Seq[?], _) =>
+        xs.exists(hasUntypedMap(_, PType.AnyT))
+      case (m: Map[?, ?], PType.StructT(fields)) =>
+        val src = m.asInstanceOf[Map[Any, Any]]
+        fields.exists((n, ft) => hasUntypedMap(src.getOrElse(n, null), ft))
+      case (m: Map[?, ?], PType.MapT(kt, vt)) =>
+        m.exists((k, x) => hasUntypedMap(k, kt) || hasUntypedMap(x, vt))
+      case _ =>
+        false
 
   def formatDouble(d: Double): String =
     if d.isNaN then
@@ -335,6 +373,13 @@ object ValueOps:
             throw castError(v, d.toString)
           rescale(toBigDecimal(v), d.scale)
         case PType.Str =>
+          if hasUntypedMap(v, from) then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                "A cast of a struct or map of unknown type to text is not supported by the " +
+                  "wvlet engine yet"
+              )
           toStr(v, from)
         case PType.Date =>
           from match
@@ -768,6 +813,23 @@ object ValueOps:
               xs.toSeq.map(externalElement(_, e))
             case other =>
               externalNested(other)
+        case PType.StructT(fields) =>
+          v match
+            case m: Map[?, ?] =>
+              val src = m.asInstanceOf[Map[Any, Any]]
+              scala
+                .collection
+                .immutable
+                .ListMap
+                .from(fields.map((n, t) => n -> externalElement(src.getOrElse(n, null), t)))
+            case other =>
+              externalNested(other)
+        case PType.MapT(kt, vt) =>
+          v match
+            case m: Map[?, ?] =>
+              m.map((k, x) => externalElement(k, kt) -> externalElement(x, vt))
+            case other =>
+              externalNested(other)
         case _ =>
           externalNested(v)
 
@@ -784,7 +846,7 @@ object ValueOps:
   private def externalElement(x: Any, e: PType): Any =
     if x == null then
       null
-    else if isTemporalOf(x, e) || e.isInstanceOf[PType.ListT] then
+    else if isTemporalOf(x, e) || e.isNested && e != PType.AnyT then
       toExternal(x, e)
     else
       externalNested(x)

@@ -106,7 +106,7 @@ private[catalog] final class ParquetFolder(
       columnMaps(i)
         .get(column)
         .map(_._2)
-        .filter(t => t != typeOf(column) && typeOf(column) != PType.AnyT)
+        .filter(t => t != typeOf(column) && !typeOf(column).isNested)
     else
       None
 

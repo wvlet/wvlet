@@ -88,6 +88,12 @@ private[distributed] class FragmentReader(
         PType.Decimal(int(), int())
       case T.TList =>
         PType.ListT(ptype())
+      case T.TStruct =>
+        val n = int()
+        PType.StructT(List.fill(n)(str() -> ptype()))
+      case T.TMap =>
+        val k = ptype()
+        PType.MapT(k, ptype())
       case i if i >= 0 && i < T.simpleTypes.size =>
         T.simpleTypes(i)
       case tag =>

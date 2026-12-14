@@ -42,8 +42,10 @@ private[engine] object NestedCasts:
           t
         case ListOf(e) =>
           PType.ListT(e.ptype)
-        case _ =>
-          PType.AnyT
+        case MapOf(k, v) =>
+          PType.MapT(k.ptype, v.ptype)
+        case StructOf(ns, fs) =>
+          PType.StructT(ns.zip(fs.map(_.ptype)))
 
     def param: List[Any] =
       this match

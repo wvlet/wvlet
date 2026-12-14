@@ -77,6 +77,17 @@ private[distributed] class FragmentWriter(
       case PType.ListT(e) =>
         int(T.TList)
         ptype(e)
+      case PType.StructT(fields) =>
+        int(T.TStruct)
+        int(fields.size)
+        fields.foreach { (n, t) =>
+          str(n)
+          ptype(t)
+        }
+      case PType.MapT(k, v) =>
+        int(T.TMap)
+        ptype(k)
+        ptype(v)
       case other =>
         val i = T.simpleTypes.indexOf(other)
         if i < 0 then

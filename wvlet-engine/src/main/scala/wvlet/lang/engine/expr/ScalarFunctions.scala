@@ -211,6 +211,8 @@ object ScalarFunctions:
       t match
         case PType.ListT(e) =>
           hasUnknown(e)
+        case _: PType.StructT | _: PType.MapT =>
+          true
         case _ =>
           t == PType.AnyT
 
@@ -249,6 +251,39 @@ object ScalarFunctions:
     end if
 
   end concatTyped
+
+  /** The list type of a map's keys or values */
+  private def mapSide(m: VExpr, key: Boolean): PType =
+    m.ptype match
+      case PType.MapT(k, v) =>
+        PType.ListT(
+          if key then
+            k
+          else
+            v
+        )
+      case _ =>
+        PType.AnyT
+
+  /** A map of the keys `ks` to the values `vs`, each side widened to one type when it has one */
+  def typedMap(ks: Seq[VExpr], vs: Seq[VExpr]): VExpr =
+    def common(xs: Seq[VExpr]): PType =
+      xs.map(_.ptype).foldLeft(PType.Null: PType)(PType.commonValue)
+    val (kt, vt)                                    = (common(ks), common(vs))
+    def widen(xs: Seq[VExpr], t: PType): Seq[VExpr] = xs.map {
+      case x if x.ptype == t || t == PType.AnyT =>
+        x
+      case Const(x, from) =>
+        Const(ValueOps.cast(x, from, t), t)
+      case x =>
+        CastExpr(x, t)
+    }
+    val t =
+      if kt == PType.AnyT || vt == PType.AnyT then
+        PType.AnyT
+      else
+        PType.MapT(kt, vt)
+    RowFns("map", widen(ks, kt) ++ widen(vs, vt), t, nullSafe = true)("map", ks.size)
 
   private def str(e: VExpr): VExpr =
     if e.ptype == PType.Str then
@@ -735,7 +770,7 @@ object ScalarFunctions:
     // ---- strings ----
     reg("length", "char_length", "character_length", "len")(exactly(1)) { args =>
       args.head.ptype match
-        case PType.AnyT | _: PType.ListT =>
+        case PType.AnyT | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
           fn("length", args, PType.Int64) { a =>
             a(0) match
               case s: Seq[?] =>
@@ -1957,9 +1992,18 @@ object ScalarFunctions:
     // VectorMap keeps insertion order with constant-time inserts and lookups
     reg("map")(exactly(0, 2)) { args =>
       if args.isEmpty then
-        Const(scala.collection.immutable.VectorMap.empty[Any, Any], PType.AnyT)
+        Const(
+          scala.collection.immutable.VectorMap.empty[Any, Any],
+          PType.MapT(PType.Null, PType.Null)
+        )
       else
-        fn("map", args, PType.AnyT) { a =>
+        val t =
+          (args(0).ptype, args(1).ptype) match
+            case (PType.ListT(k), PType.ListT(v)) =>
+              PType.MapT(k, v)
+            case _ =>
+              PType.AnyT
+        fn("map", args, t) { a =>
           val ks = CollectionArguments.list("map", args(0), a(0))
           val vs = CollectionArguments.list("map", args(1), a(1))
           if ks.size != vs.size then
@@ -1981,12 +2025,12 @@ object ScalarFunctions:
         }
     }
     reg("map_keys")(exactly(1)) { args =>
-      fn("map_keys", args, PType.AnyT)(a =>
+      fn("map_keys", args, mapSide(args.head, key = true))(a =>
         CollectionArguments.map("map_keys", args.head, a(0)).keys.toList
       )
     }
     reg("map_values")(exactly(1)) { args =>
-      fn("map_values", args, PType.AnyT)(a =>
+      fn("map_values", args, mapSide(args.head, key = false))(a =>
         CollectionArguments.map("map_values", args.head, a(0)).values.toList
       )
     }
@@ -2007,7 +2051,15 @@ object ScalarFunctions:
       }
     }
     reg("map_extract_value", "element_at")(exactly(2)) { args =>
-      fn("map_extract_value", args, PType.AnyT) { a =>
+      val t =
+        args.head.ptype match
+          case PType.MapT(_, v) =>
+            v
+          case PType.ListT(e) =>
+            e
+          case _ =>
+            PType.AnyT
+      fn("map_extract_value", args, t) { a =>
         a(0) match
           case m: Map[?, ?] =>
             m.asInstanceOf[Map[Any, Any]].getOrElse(a(1), null)
@@ -2140,6 +2192,17 @@ object ScalarFunctions:
         s"DECIMAL(${p},${s})"
       case PType.ListT(e) =>
         s"${sqlTypeName(e)}[]"
+      case PType.StructT(fields) =>
+        def fieldName(n: String) =
+          if n.nonEmpty &&
+            (n.head.isLetter || n.head == '_') && n.forall(c => c.isLetterOrDigit || c == '_')
+          then
+            n
+          else
+            s"\"${n.replace("\"", "\"\"")}\""
+        fields.map((n, ft) => s"${fieldName(n)} ${sqlTypeName(ft)}").mkString("STRUCT(", ", ", ")")
+      case PType.MapT(k, v) =>
+        s"MAP(${sqlTypeName(k)}, ${sqlTypeName(v)})"
       case PType.AnyT =>
         t.name
 

@@ -99,6 +99,8 @@ private[distributed] object FragmentTags:
   // Types
   final val TDecimal = 100
   final val TList    = 101
+  final val TStruct  = 102
+  final val TMap     = 103
 
   /** The types without parameters, by tag */
   val simpleTypes: IndexedSeq[PType] = IndexedSeq(

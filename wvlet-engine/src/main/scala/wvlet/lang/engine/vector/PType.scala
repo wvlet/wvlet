@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.vector
 
+import wvlet.lang.compiler.Name
 import wvlet.lang.model.DataType
 
 /**
@@ -49,7 +50,12 @@ sealed trait PType:
   def isTimestamp: Boolean = this == PType.Timestamp || this == PType.TimestampTz
 
   /** Lists, maps, structs, and values of type any, which hold Scala collections at run time */
-  def isNested: Boolean = this == PType.AnyT || this.isInstanceOf[PType.ListT]
+  def isNested: Boolean =
+    this match
+      case PType.AnyT | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
+        true
+      case _ =>
+        false
 
   /** The wvlet DataType used for describing the result schema */
   def toDataType: DataType =
@@ -78,6 +84,12 @@ sealed trait PType:
         DataType.NullType
       case PType.ListT(e) =>
         DataType.ArrayType(e.toDataType)
+      case PType.StructT(fields) =>
+        DataType.RecordType(
+          fields.map((n, t) => DataType.NamedType(Name.termName(n), t.toDataType))
+        )
+      case PType.MapT(k, v) =>
+        DataType.MapType(k.toDataType, v.toDataType)
       case PType.AnyT =>
         DataType.AnyType
 
@@ -125,6 +137,22 @@ object PType:
   /** A list of values of type `element`. Its values are Seqs whose elements have that type */
   case class ListT(element: PType) extends PType:
     def name: String = s"${element.name}[]"
+
+  /**
+    * A struct of the named fields, in order. Its values are Maps from field name to a value of the
+    * field's type, in field order
+    */
+  case class StructT(fields: List[(String, PType)]) extends PType:
+    def name: String = fields.map((n, t) => s"${n} ${t.name}").mkString("struct(", ", ", ")")
+
+    /** The field named `n`, ignoring case as DuckDB does */
+    def field(n: String): Option[(String, PType)] = fields
+      .find(_._1 == n)
+      .orElse(fields.find(_._1.equalsIgnoreCase(n)))
+
+  /** A map from keys of type `key` to values of type `value`. Its values are Maps */
+  case class MapT(key: PType, value: PType) extends PType:
+    def name: String = s"map(${key.name}, ${value.name})"
 
   val MaxDecimalPrecision = 38
 
@@ -189,6 +217,15 @@ object PType:
         IntervalT
       case a: DataType.ArrayType =>
         ListT(fromDataType(a.elemType))
+      case r: DataType.RecordType if r.elems.forall(_.isInstanceOf[DataType.NamedType]) =>
+        StructT(
+          r.elems
+            .collect { case n: DataType.NamedType =>
+              n.name.name -> fromDataType(n.dataType)
+            }
+        )
+      case m: DataType.MapType =>
+        MapT(fromDataType(m.keyType), fromDataType(m.valueType))
       case _ =>
         AnyT
 

@@ -1,0 +1,89 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine
+
+import wvlet.lang.engine.generated.DifferentialRunner
+import wvlet.lang.engine.generated.KnownDifferences
+import wvlet.lang.engine.generated.KnownDifferences.Language
+import wvlet.uni.test.UniTest
+
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.sql.DriverManager
+import scala.util.Using
+
+/** Struct and map values have a static type, so they print and report their type as in DuckDB */
+class EngineStructMapTypeTest extends UniTest:
+  private val runner = DifferentialRunner()
+
+  private def differences(cases: Seq[(Language, String, String)]): Seq[String] = cases.flatMap {
+    (lang, q, oracle) =>
+      val (d, e) = runner.results(KnownDifferences.Entry("t", "", lang, q, "", "", Some(oracle)))
+      Option.when(d != e)(s"${q}\n  duckdb: ${d}\n  engine: ${e}")
+  }
+
+  private def sql(queries: String*): Unit =
+    differences(queries.map(q => (Language.Sql, q, q))) shouldBe Seq.empty
+
+  private def flow(pairs: (String, String)*): Unit =
+    differences(pairs.map((f, s) => (Language.Flow, f, s))) shouldBe Seq.empty
+
+  test("structs print and report their type as in DuckDB") {
+    flow(
+      "select {x: 1, y: 'ab', w: [1, 2], v: {d: 1.5}} as s" ->
+        "select {'x': 1, 'y': 'ab', 'w': [1, 2], 'v': {'d': 1.5}} s",
+      "select typeof({a: 1, b: [1], c: {d: 'x'}}) as t" ->
+        "select typeof({'a': 1, 'b': [1], 'c': {'d': 'x'}}) t",
+      "select {x: 1, y: 'a b', z: 'it''s, ok', e: ''}::varchar as s" ->
+        "select ({'x': 1, 'y': 'a b', 'z': 'it''s, ok', 'e': ''})::VARCHAR s",
+      "select [{a: 1}, {a: 2}]::varchar as s" -> "select [{'a': 1}, {'a': 2}]::VARCHAR s"
+    )
+  }
+
+  test("maps print and report their type as in DuckDB") {
+    sql(
+      "select (MAP {1: 'a', 2: NULL})::VARCHAR, typeof(MAP {1: 'a'})",
+      "select (MAP {'a b': 'null'})::VARCHAR, (MAP {'k': [date '2020-01-01']})::VARCHAR",
+      "select map([1, 2], ['a', 'b'])::VARCHAR, map_keys(MAP {1: 'a'}), map_values(MAP {1: 'a'})",
+      "select (MAP {1: 'a'})[1], typeof((MAP {1: 'a'})[1])"
+    )
+  }
+
+  test("histogram is a map sorted by value") {
+    sql(
+      "select histogram(x)::VARCHAR from (values (3), (1), (2), (1)) t(x)",
+      "select histogram(x)::VARCHAR from (values ('b'), ('a'), (NULL)) t(x)"
+    )
+  }
+
+  test("struct and map columns of Parquet files have their fields' types") {
+    val dir = Paths.get("target/engine-test/struct-map-type").toAbsolutePath
+    Files.createDirectories(dir)
+    val file = dir.resolve("sm.parquet").toString
+    Class.forName("org.duckdb.DuckDBDriver")
+    Using.resource(DriverManager.getConnection("jdbc:duckdb:")) { conn =>
+      Using.resource(conn.createStatement()) { st =>
+        st.execute(s"""copy (select {'d': date '2020-01-02', 't': timestamp '2020-01-01 01:02:03',
+             |'f': 1.5::float, 'l': [date '2020-01-03'], 'n': {'x': 'a b'}} as s,
+             |MAP {'k': date '2020-01-04'} as m) to '${file}' (format parquet)""".stripMargin)
+      }
+    }
+    sql(
+      s"select s::VARCHAR, m::VARCHAR from '${file}'",
+      s"select s, m from '${file}'",
+      s"select s.d, s.l[1], m['k'] from '${file}'"
+    )
+  }
+
+end EngineStructMapTypeTest

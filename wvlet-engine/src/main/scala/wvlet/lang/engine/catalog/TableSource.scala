@@ -909,7 +909,7 @@ class ParquetSource(
 
   /** The columns, from the first file's footer */
   protected def readSchema: Schema = Schema(
-    parquetSchema.fields.map(f => Field(f.name, ParquetSource.ptypeOf(f), List(name)))
+    parquetSchema.fields.map(f => Field(f.name, ParquetSource.columnPtypeOf(f), List(name)))
   )
 
   /** The top-level columns' names and types, those of nested columns included */
@@ -2164,6 +2164,13 @@ object ParquetSource:
               b.add(ValueOps.parseTimestamp(other.toString))
           i += 1
         b.result()
+      case (_, _: PType.StructT | _: PType.MapT) =>
+        val b = VecBuilder(ptype, c.size)
+        var i = 0
+        while i < c.size do
+          b.add(typed(c.getValue(i), ptype))
+          i += 1
+        b.result()
       case _ =>
         val b = VecBuilder(ptype, c.size)
         var i = 0
@@ -2295,6 +2302,52 @@ object ParquetSource:
     StrVec.ofEntries(entries, codes, nulls, n)
 
   /** Nested Parquet values into engine values (Seq / Map / numbers / strings) */
+  /**
+    * The type of a column: a struct or map group has the type of its schema, and other groups
+    * (lists) are `any`, as [[ptypeOf]] gives them
+    */
+  def columnPtypeOf(f: ParquetField): PType =
+    f match
+      case g: ParquetField.Group if !g.isRepeated =>
+        PType.fromDataType(ParquetTypes.dataTypeOf(g)) match
+          case t: (PType.StructT | PType.MapT) =>
+            t
+          case _ =>
+            PType.AnyT
+      case _ =>
+        ptypeOf(f)
+
+  /** A value the reader gives, in the engine's class for type `t` */
+  private def typed(v: Any, t: PType): Any =
+    (v, t) match
+      case (null, _) =>
+        null
+      case (m: Map[?, ?], PType.StructT(fields)) =>
+        val src = m.asInstanceOf[Map[Any, Any]]
+        scala
+          .collection
+          .immutable
+          .ListMap
+          .from(fields.map((n, ft) => n -> typed(src.getOrElse(n, null), ft)))
+      case (m: Map[?, ?], PType.MapT(kt, vt)) =>
+        scala.collection.immutable.ListMap.from(m.map((k, x) => typed(k, kt) -> typed(x, vt)))
+      case (xs: Seq[?], PType.ListT(e)) =>
+        xs.map(typed(_, e))
+      case (d: java.time.LocalDate, PType.Date) =>
+        d.toEpochDay.toInt
+      case (i: java.time.Instant, PType.Timestamp | PType.TimestampTz) =>
+        i.getEpochSecond * ValueOps.MicrosPerSecond + i.getNano / 1000
+      case (x: Float, PType.Float64) =>
+        x.toDouble
+      case (x: Int, PType.Int64) =>
+        x.toLong
+      case (b: BigInt, _: PType.Decimal) =>
+        java.math.BigDecimal(b.bigInteger)
+      case (x, _: PType.Decimal) =>
+        ValueOps.toBigDecimal(normalize(x))
+      case _ =>
+        normalize(v)
+
   private def normalize(v: Any): Any =
     v match
       case null =>

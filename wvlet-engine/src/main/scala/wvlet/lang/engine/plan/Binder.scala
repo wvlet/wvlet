@@ -1677,14 +1677,25 @@ class Binder(
             PType.Null
           case PType.ListT(e) if e != PType.Null =>
             e
+          case PType.MapT(_, v) =>
+            v
           case _ =>
             PType.AnyT
-      RowFns("array_access", Seq(arr, idx), element)("element_at")
+      (arr.ptype, idx) match
+        // A struct field by name: the field's type, and its name as the struct has it
+        case (t: PType.StructT, Const(k: String, _)) if t.field(k).isDefined =>
+          val (n, ft) = t.field(k).get
+          RowFns(s"field_${n}", Seq(arr), ft)("struct_field", n)
+        case _ =>
+          RowFns("array_access", Seq(arr, idx), element)("element_at")
 
   private def bindStruct(s: StructValue): VExpr =
     val names = s.fields.map(_.name)
     val vs    = s.fields.map(f => bind(f.value))
-    RowFns("struct", vs, PType.AnyT, nullSafe = true)("struct", names)
+    RowFns("struct", vs, PType.StructT(names.zip(vs.map(_.ptype))), nullSafe = true)(
+      "struct",
+      names
+    )
 
   private def bindMap(m: MapValue): VExpr =
     val ks = m
@@ -1698,7 +1709,7 @@ class Binder(
             bind(k)
       }
     val vs = m.entries.map(e => bind(e.value))
-    RowFns("map", ks ++ vs, PType.AnyT, nullSafe = true)("map", ks.size)
+    ScalarFunctions.typedMap(ks, vs)
 
   private def bindExtract(x: Extract): VExpr =
     val child = bind(x.expr)
@@ -1810,7 +1821,12 @@ class Binder(
   private def structField(e: VExpr, name: String): VExpr =
     def fail(typeName: String) = throw RowFns.fieldError(name, typeName)
     e.ptype match
-      case PType.AnyT | PType.Null | _: PType.ListT =>
+      case t: PType.StructT if t.field(name).isDefined =>
+        val (n, ft) = t.field(name).get
+        RowFns(s"field_${n}", Seq(e), ft)("struct_field", n)
+      case PType.MapT(_, v) =>
+        RowFns(s"field_${name}", Seq(e), v)("struct_field", name)
+      case PType.AnyT | PType.Null | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
         RowFns(s"field_${name}", Seq(e), PType.AnyT)("struct_field", name)
       case t =>
         fail(t.toDataType.typeName.name)

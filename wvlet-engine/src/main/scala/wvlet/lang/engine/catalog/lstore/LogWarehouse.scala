@@ -2000,10 +2000,10 @@ object LogWarehouse:
 
   private val DecimalType = """decimal\((\d+),(\d+)\)""".r
 
-  /** A column type as the catalog stores it. Lists are stored as `any`, as before their type */
+  /** A column type as the catalog stores it. Lists, structs, and maps are stored as `any` */
   def catalogName(t: PType): String =
     t match
-      case _: PType.ListT =>
+      case _: PType.ListT | _: PType.StructT | _: PType.MapT =>
         PType.AnyT.name
       case _ =>
         t.name

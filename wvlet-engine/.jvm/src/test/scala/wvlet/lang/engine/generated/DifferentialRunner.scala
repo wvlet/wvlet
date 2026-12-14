@@ -678,6 +678,10 @@ object DifferentialRunner:
         Some("decimal")
       case PType.ListT(e) =>
         engineClass(e).map(c => s"${c}[]")
+      case _: PType.StructT =>
+        Some("struct")
+      case _: PType.MapT =>
+        Some("map")
       case PType.Null | PType.AnyT =>
         None
       case other =>

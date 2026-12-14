@@ -688,8 +688,22 @@ object DataFileWriter extends LogSupport:
           .foreach { case ((k, x), i) =>
             if i > 0 then
               sb.append(',')
-            sb.append(jsonString(k.toString)).append(':')
-            appendJson(sb, x, PType.AnyT)
+            val t =
+              ptype match
+                case st: PType.StructT =>
+                  st.field(k.toString).map(_._2).getOrElse(PType.AnyT)
+                case PType.MapT(_, vt) =>
+                  vt
+                case _ =>
+                  PType.AnyT
+            val key =
+              ptype match
+                case PType.MapT(kt, _) if kt == PType.Date || kt.isTimestamp =>
+                  ValueOps.toStr(ValueOps.toExternal(k, kt))
+                case _ =>
+                  k.toString
+            sb.append(jsonString(key)).append(':')
+            appendJson(sb, x, t)
           }
         sb.append('}')
       case other =>
