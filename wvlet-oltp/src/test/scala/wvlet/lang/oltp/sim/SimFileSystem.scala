@@ -17,6 +17,7 @@ import wvlet.uni.io.CopyOptions
 import wvlet.uni.io.FileAlreadyExistsException
 import wvlet.uni.io.FileHandle
 import wvlet.uni.io.FileInfo
+import wvlet.uni.io.FileLock
 import wvlet.uni.io.FileSystemBase
 import wvlet.uni.io.FileType
 import wvlet.uni.io.IOPath
@@ -439,6 +440,8 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
 
   private def unsupported(what: String): Nothing =
     throw UnsupportedOperationException(s"SimFileSystem does not support ${what}")
+
+  override def tryLock(path: IOPath): Option[FileLock] = unsupported("file locks")
 
   override def readChunks(path: IOPath, chunkSize: Int): Iterator[Array[Byte]] = Iterator(
     readBytes(path)
