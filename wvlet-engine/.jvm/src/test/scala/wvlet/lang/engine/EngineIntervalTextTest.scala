@@ -63,6 +63,8 @@ class EngineIntervalTextTest extends UniTest:
     )._2 shouldContain "not in timestamp range"
     results("SELECT TIMESTAMP '1900-01-01 00:00:00' + INTERVAL '2147483647 months 5 days 3 hours'")
       ._2 shouldContain "out of range"
+    results("SELECT TIMESTAMP '294246-06-01' + INTERVAL '12 months'")._2 shouldContain
+      "not in timestamp range"
     val (d, e) = results(
       "SELECT TIMESTAMP '2020-01-31 10:00:00' + INTERVAL '1 month 2 days 3 hours'"
     )

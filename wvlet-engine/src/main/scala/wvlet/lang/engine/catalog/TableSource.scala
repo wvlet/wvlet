@@ -2184,11 +2184,10 @@ object ParquetSource:
     var i   = 0
     while i < n do
       if nulls == null || !nulls(i) then
-        val b      = java.nio.ByteBuffer.wrap(x.getBytes(i)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        val months = b.getInt(0)
-        val days   = b.getInt(4)
-        val millis = Integer.toUnsignedLong(b.getInt(8))
-        out(i) = Interval(months, days, millis * 1000L)
+        val b                 = x.getBytes(i)
+        def int(at: Int): Int =
+          (b(at) & 0xff) | (b(at + 1) & 0xff) << 8 | (b(at + 2) & 0xff) << 16 | b(at + 3) << 24
+        out(i) = Interval(int(0), int(4), Integer.toUnsignedLong(int(8)) * 1000L)
       i += 1
     ObjVec(PType.IntervalT, out, nulls)
 

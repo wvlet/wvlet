@@ -438,11 +438,11 @@ object ValueOps:
       case _ =>
         31
 
-  /** Add months to a date, clamping the day to the end of the target month */
   /** DuckDB's timestamp range: 290309-12-22 (BC) to 294247-01-10 04:00:54.775806 */
   val MinTimestampMicros: Long = -9223372022400000000L
   val MaxTimestampMicros: Long = 9223372036854775806L
 
+  /** Add months to a date, clamping the day to the end of the target month */
   def addMonths(days: Int, months: Int): Int =
     val (y, m, d) = civilFromDays(days)
     val total     = y.toLong * 12 + (m - 1) + months
@@ -455,9 +455,7 @@ object ValueOps:
   def addMonthsToTimestamp(micros: Long, months: Int): Long =
     val day  = Math.floorDiv(micros, MicrosPerDay)
     val rest = Math.floorMod(micros, MicrosPerDay)
-    checkTimestamp(
-      Math.addExact(Math.multiplyExact(addMonths(day.toInt, months).toLong, MicrosPerDay), rest)
-    )
+    addDaysAndMicros(0L, addMonths(day.toInt, months), rest)
 
   /** Fail on a timestamp past DuckDB's range, as DuckDB does, instead of wrapping around */
   def checkTimestamp(micros: Long): Long =
