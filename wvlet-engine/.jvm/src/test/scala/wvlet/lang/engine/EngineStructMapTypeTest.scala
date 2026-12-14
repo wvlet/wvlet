@@ -61,6 +61,19 @@ class EngineStructMapTypeTest extends UniTest:
         "select {'d': '2020-01-01'::date, 'l': ['2020-01-02'::date]}::json::varchar j"
     )
     sql("select (MAP {date '2020-01-01': [date '2020-01-02']})::JSON::VARCHAR")
+    // DuckDB's field names are case-insensitive: a type with a name twice fails
+    val (_, engine) = runner.results(
+      KnownDifferences.Entry(
+        "t",
+        "",
+        Language.Sql,
+        "select NULL::STRUCT(a INT, A INT)",
+        "",
+        "",
+        None
+      )
+    )
+    engine.toString shouldContain "Duplicate field"
   }
 
   test("maps print and report their type as in DuckDB") {
