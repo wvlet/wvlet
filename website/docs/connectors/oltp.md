@@ -133,6 +133,7 @@ transaction {
 
 - **Conflicts fail the block.** When a concurrent commit changed rows the block read or wrote, the block fails with `COMMIT_CONFLICT` and writes nothing. Run it again. Unlike a block on an L-Store database, Wvlet doesn't re-run it for you, so a block's side effects never repeat.
 - **One store per block.** A block can read any tables, but it can write to only one store: one OLTP connector or one L-Store database. A block that writes to two fails before it commits anything.
+- **Any engine.** A block that writes only OLTP tables runs whichever engine is active, DuckDB and Snowflake too. On those engines, a write to any other table in the block fails with `NOT_IMPLEMENTED` and the block writes nothing; compile such a block to SQL (`BEGIN TRANSACTION … COMMIT`) instead. Reads of the engine's tables in the block aren't part of the OLTP transaction.
 - A single statement outside a block fails with `COMMIT_CONFLICT` in the same way.
 
 ## Related pages

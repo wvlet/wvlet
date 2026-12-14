@@ -405,6 +405,7 @@ class QueryExecutor(
     result
 
   override protected def executeDDL(ddl: TopLevelStatement)(using context: Context): QueryResult =
+    checkOnlyKeyedWrites("a DDL statement")
     activeEngineSession match
       case Some(session) =>
         session.ddl(ddl)
@@ -464,6 +465,7 @@ class QueryExecutor(
   override protected def runStatements(sqls: List[String])(using context: Context): Unit =
     if activeEngineSession.isDefined then
       throw WvletEngineSession.sqlNotSupported(sqls)
+    checkOnlyKeyedWrites("a SQL statement")
     sqls.foreach: sql =>
       workEnv.info(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
       debug(s"Executing SQL:\n${UrlRedaction.redact(sql)}")
@@ -494,7 +496,30 @@ class QueryExecutor(
             keyed.rollback()
         }
       case None =>
-        super.executeTransaction(block)(body)
+        // SQL engines run each statement on a connection of their own, so a block there holds
+        // only OLTP transactions, and its other writes fail (checkOnlyKeyedWrites)
+        val keyed = KeyedBlock()
+        keyedBlock = Some(keyed)
+        try
+          if body() && !block.rollback then
+            keyed.commit()
+        finally
+          keyedBlock = None
+          keyed.rollback()
+
+  /**
+    * Fails a write that isn't to an OLTP table inside a `transaction { … }` block while a SQL
+    * engine is active: the engine can't hold a transaction across the block's statements
+    */
+  private def checkOnlyKeyedWrites(what: String): Unit =
+    if keyedBlock.isDefined && activeEngineSession.isEmpty then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"A transaction block on ${activeEngine.name} writes only OLTP tables, but this one " +
+            s"runs ${what}: compile it to SQL (BEGIN TRANSACTION ... COMMIT) to write " +
+            s"${activeEngine.name} tables in one transaction"
+        )
 
   /**
     * The OLTP transactions of a running `transaction { … }` block, one per store, begun when the
@@ -574,6 +599,7 @@ class QueryExecutor(
           )
 
   override protected def executeFlow(flow: FlowDef)(using context: Context): QueryResult =
+    checkOnlyKeyedWrites("a flow")
     scala
       .util
       .Using
@@ -607,6 +633,7 @@ class QueryExecutor(
         executeSaveOnActive(save)
 
   private def executeSaveOnActive(save: Save)(using context: Context): QueryResult =
+    checkOnlyKeyedWrites(s"a write to ${save.targetName}")
     (save, activeEngineSession) match
       case (_, Some(session)) =>
         session.save(save)

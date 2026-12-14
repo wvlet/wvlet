@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.catalog.Profile
@@ -102,6 +104,28 @@ class OltpDuckDBQueryTest extends UniTest:
     rows("from app.accounts select sum(balance) as total") shouldBe Seq("1000")
   }
 
+  private def run(statement: String): Seq[String] =
+    val unit   = CompilationUnit.fromWvletString(statement)
+    val result = compiler.compileSingleUnit(unit)
+    if result.hasFailures then
+      throw result.failureException
+    def flatten(q: QueryResult): Seq[QueryResult] =
+      q match
+        case l: QueryResultList =>
+          l.list.flatMap(flatten)
+        case p: PlanResult =>
+          flatten(p.result)
+        case other =>
+          Seq(other)
+    // A debug run evaluates `test` lines, as `wvlet run` does
+    val all = flatten(executor.executeSingle(unit, result.context.withDebugRun(true)))
+    all.flatMap(_.getError).headOption.foreach(throw _)
+    all.lastOption.map(_.toTSV.linesIterator.drop(1).filter(_.nonEmpty).toList).getOrElse(Nil)
+
+  private def error(statement: String): WvletLangException = intercept[WvletLangException](
+    run(statement)
+  )
+
   test("should copy only the rows a key filter selects into DuckDB") {
     val table  = store.table("accounts").get
     val txn    = SharedKeyedTransaction(store)
@@ -127,6 +151,34 @@ class OltpDuckDBQueryTest extends UniTest:
     staged(KeyAccess.Index("name", "alice")) shouldBe 1L
     staged(KeyAccess.Keys(Seq(Seq(1L), Seq(4L)))) shouldBe 2L
     staged(KeyAccess.all) shouldBe 4L
+  }
+
+  test("should commit a transaction block on OLTP tables while DuckDB is active") {
+    run("""transaction {
+        |  append to app.accounts on id {
+        |    from [[10, 'erin', 50], [11, 'frank', 60]] as t(id, name, balance)
+        |  }
+        |  from app.accounts where id = 10 update balance = balance + 5
+        |  from app.accounts where id between 10 and 11 select id, balance
+        |  test _.size should be 2
+        |}""".stripMargin)
+    run("from app.accounts where id between 10 and 11 select balance order by id") shouldBe
+      Seq("55", "60")
+  }
+
+  test("should discard a transaction block on DuckDB that fails or writes a DuckDB table") {
+    error("""transaction {
+        |  append to app.accounts on id { from [[12, 'gail', 70]] as t(id, name, balance) }
+        |  from app.accounts where id = 12
+        |  test _.size should be 0
+        |}""".stripMargin).statusCode shouldBe StatusCode.TEST_FAILED
+    val e = error("""transaction {
+        |  append to app.accounts on id { from [[13, 'hank', 80]] as t(id, name, balance) }
+        |  from [[1]] as t(x) save to oltp_block_t
+        |}""".stripMargin)
+    e.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    e.getMessage shouldContain "writes only OLTP tables"
+    run("from app.accounts where id between 12 and 13 select id") shouldBe Nil
   }
 
 end OltpDuckDBQueryTest
