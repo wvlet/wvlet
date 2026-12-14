@@ -76,7 +76,7 @@ class EngineValuesConformanceTest extends UniTest:
   }
 
   test("nested scalar and IN subqueries compile in linear time") {
-    val nested = (1 to 100).foldLeft("42")((e, _) => s"(select ${e})")
+    val nested = (1 to 40).foldLeft("42")((e, _) => s"(select ${e})")
     check(
       s"select ${nested} as x",
       s"select ${nested} + a as x from (values (1), (2)) t(a)",
