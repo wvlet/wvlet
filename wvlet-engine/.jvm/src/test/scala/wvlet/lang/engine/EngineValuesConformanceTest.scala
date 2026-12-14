@@ -85,6 +85,21 @@ class EngineValuesConformanceTest extends UniTest:
     )
   }
 
+  test("an aggregate called as a method keeps the ORDER BY of its arguments") {
+    check(
+      "select (a).string_agg(',' ORDER BY a DESC) as s from (values (1), (2), (3)) t(a)",
+      "select a.string_agg(',' ORDER BY a DESC) as s from (values (1), (2), (3)) t(a)",
+      "select g, (a).string_agg('-' ORDER BY a) as s from (values (1, 3), (1, 1), (2, 2)) t(g, a) group by g order by g",
+      "select a.string_agg(DISTINCT ',') as s from (values ('x'), ('x'), ('y')) t(a)"
+    )
+    // The engine can't order a window function's arguments, so it rejects them instead
+    val q = "select ntile(2 ORDER BY a DESC) over (order by a) as n from (values (1), (2)) t(a)"
+    val (_, e) = runner.results(
+      KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")
+    )
+    e shouldContain "ORDER BY is not supported in the window function ntile"
+  }
+
   test("LIKE with an escape") {
     check(
       "select 'a' like 'a' escape null as b",

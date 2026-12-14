@@ -764,6 +764,42 @@ object FunctionInliner extends ContextLogSupport:
         // Keep the call as written so it compiles to a plain SQL function call; the typing
         // rules assign the return type declared by the def to the FunctionApply node
         f
+      case m: MethodSymbolInfo if f.args.exists(a => a.orderBy.nonEmpty || a.isDistinct) =>
+        // A body has no place for an argument's ORDER BY or DISTINCT. DuckDB reads x.f(args
+        // ORDER BY ...) as f(x, args ORDER BY ...), so call the function of the def's name there.
+        // Other engines may name it otherwise (Trino's string_agg is array_join(array_agg(x)))
+        val dbType = context.dbType
+        if !(dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"ORDER BY or DISTINCT in the arguments of ${m
+                  .name
+                  .name} has no translation to ${dbType}",
+              SourceLocator.locationOf(f)
+            )
+        val call =
+          f.base match
+            case d: DotRef =>
+              // DISTINCT applies to all arguments, and SQL writes it before the first
+              val distinct = f.args.exists(_.isDistinct)
+              val receiver = FunctionArg(
+                None,
+                d.qualifier,
+                isDistinct = distinct,
+                span = d.qualifier.span
+              )
+              FunctionApply(
+                UnquotedIdentifier(d.name.leafName, d.span),
+                receiver :: f.args.map(_.copy(isDistinct = false)),
+                f.window,
+                f.filter,
+                f.columnAliases,
+                f.span
+              )
+            case _ =>
+              f
+        call.withDataType(m.ft.returnType)
       case m: MethodSymbolInfo =>
         if f.filter.isDefined then
           throw StatusCode
