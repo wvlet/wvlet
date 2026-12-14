@@ -90,7 +90,7 @@ object DuckDBDialect extends SltDialect:
       "index_scan_.*|.*_threshold|max_vacuum_tasks|max_execution_time|" +
       "read_ahead_depth|.*variant_.*shredding.*|lambda_syntax|late_materialization_max_rows|" +
       "prefer_range_joins|async_threads|(enable|disable)_progress_bar|storage_compatibility_version|" +
-      "max_expression_depth|operator_memory_limit|delim_join_as_cte|experimental_metadata_reuse|" +
+      "operator_memory_limit|delim_join_as_cte|experimental_metadata_reuse|" +
       "table_info|show_tables|database_list|storage_info|parquet_.*|enable_external_access|" +
       "enable_object_cache|enable_external_file_cache|autoload_known_extensions|version|database_size|" +
       "autoinstall_known_extensions|allowed_.*|secret_directory|perfect_ht_.*|enable_checkpoint.*"
@@ -133,8 +133,10 @@ object DuckDBDialect extends SltDialect:
   def logs(sql: String): Boolean = Logs.findFirstIn(sql).isDefined
 
   // What the settings are anyway
-  private val Default =
-    ("(?i)(calendar\\W+gregorian|timezone\\W+UTC|default_null_order\\W+nulls_last)[\'\"\\s]*$").r
+  private val Default = (
+    "(?i)(calendar\\W+gregorian|timezone\\W+UTC|default_null_order\\W+nulls_last|" +
+      "max_expression_depth(\\W+|\\s+to\\s+)1000)[\'\"\\s;]*$"
+  ).r
 
   // Possessive, since Java's regexes recurse. A doubled quote is two strings side by side
   // In one pass: a comment's start in a string isn't one, nor a quote in a comment
