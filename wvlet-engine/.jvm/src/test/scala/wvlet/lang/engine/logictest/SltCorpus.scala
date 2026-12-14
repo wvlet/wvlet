@@ -107,7 +107,7 @@ object SltFloors:
   )
 
   val sqliteSample: Map[String, Int] = Map(
-    "."                    -> 1247,
+    "."                    -> 1266,
     "index/between"        -> 290,
     "index/commute"        -> 280,
     "index/in"             -> 150,
@@ -121,7 +121,7 @@ object SltFloors:
     "random/select"        -> 563
   )
 
-  val sqliteSampleAccepted: Map[String, Int] = Map("the file follows another rule" -> 425)
+  val sqliteSampleAccepted: Map[String, Int] = Map("the file follows another rule" -> 429)
 
   // Converting to Wvlet loses no query, of the sample or of the whole corpus
   val sqliteFlow: Map[String, Int]               = sqlite

@@ -32,6 +32,7 @@ import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.model.RelationType
 import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.Transaction
 import wvlet.lang.oltp.pg.PgCodec
 import wvlet.lang.oltp.pg.PgError
@@ -40,18 +41,6 @@ import wvlet.lang.oltp.pg.PgTable
 import wvlet.lang.oltp.pg.PgType
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-import wvlet.uni.json.JSON.JSONBoolean
-import wvlet.uni.json.JSON.JSONDouble
-import wvlet.uni.json.JSON.JSONLong
-import wvlet.uni.json.JSON.JSONNull
-import wvlet.uni.json.JSON.JSONObject
-import wvlet.uni.json.JSON.JSONString
-import wvlet.uni.json.JSON.JSONValue
-
-import java.nio.channels.FileChannel
-import java.nio.channels.FileLock
-import java.nio.file.Paths
-import java.nio.file.StandardOpenOption
 
 /** Registers the `oltp` connector type */
 class OltpConnectorFactories extends ConnectorFactoryProvider:
@@ -82,14 +71,8 @@ object OltpConnectorFactory extends ConnectorFactory:
     val tables = OltpConnector.translate(PgSchema.parse(ddl))
     property("path") match
       case Some(path) =>
-        val lock = OltpConnector.lockFolder(path)
-        try
-          OltpConnector(config.name, OltpStore.open(IOPath.of(path)), tables, Some(lock))
-        catch
-          case e: Throwable =>
-            lock.release()
-            lock.channel().close()
-            throw e
+        val (store, lock) = StoreLock.openWith(path)(OltpStore.open(IOPath.of(path)))
+        OltpConnector(config.name, store, tables, Some(lock))
       case None =>
         OltpConnector(config.name, OltpStore.inMemory(), tables, None)
 
@@ -103,7 +86,7 @@ class OltpConnector(
     val name: String,
     store: OltpStore,
     pgTables: Seq[PgTable],
-    lock: Option[FileLock]
+    lock: Option[StoreLock]
 ) extends Connector:
   override def connectorType: String = "oltp"
 
@@ -154,7 +137,7 @@ class OltpConnector(
           txn
             .scan(table)
             .map { row =>
-              JSONObject(t.columns.zip(row).map((c, v) => c.name -> OltpConnector.jsonOf(v))).toJSON
+              KeyedTable.rowJson(t.columns.map(_.name), row)
             }
             .toSeq
         finally txn.rollback()
@@ -162,10 +145,7 @@ class OltpConnector(
 
   override def close(): Unit =
     try store.close()
-    finally lock.foreach { l =>
-        l.release()
-        l.channel().close()
-      }
+    finally lock.foreach(_.release())
 
   private class OltpTransaction(tx: Transaction) extends KeyedTransaction:
     override def readVersion: Long = tx.readVersion
@@ -262,21 +242,6 @@ object OltpConnector:
 
   private[connector] def translate(tables: => Seq[PgTable]): Seq[PgTable] = checked(tables)
 
-  private def jsonOf(v: Any): JSONValue =
-    v match
-      case null =>
-        JSONNull()
-      case l: Long =>
-        JSONLong(l)
-      case i: Int =>
-        JSONLong(i.toLong)
-      case d: Double =>
-        JSONDouble(d)
-      case b: Boolean =>
-        JSONBoolean(b)
-      case other =>
-        JSONString(other.toString)
-
   /** Runs `body`, reporting the table layer's errors as Wvlet errors */
   private def checked[A](body: => A): A =
     try
@@ -286,38 +251,5 @@ object OltpConnector:
         throw StatusCode.INVALID_ARGUMENT.newException(e.getMessage, e)
       case e: IllegalArgumentException =>
         throw StatusCode.INVALID_ARGUMENT.newException(e.getMessage, e)
-
-  /**
-    * Take the store folder's lock, so that one process at a time opens the store: a second one,
-    * such as a `PgServerMain` on the same folder, would run a second sequencer over the same log
-    */
-  private[connector] def lockFolder(path: String): FileLock =
-    val dir = Paths.get(path)
-    java.nio.file.Files.createDirectories(dir)
-    val channel = FileChannel.open(
-      dir.resolve("LOCK"),
-      StandardOpenOption.CREATE,
-      StandardOpenOption.WRITE
-    )
-    val lock =
-      try
-        channel.tryLock()
-      catch
-        case e: java.nio.channels.OverlappingFileLockException =>
-          channel.close()
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"The OLTP store at ${path} is already open in this process")
-        case e: java.io.IOException =>
-          channel.close()
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"Can't lock the OLTP store at ${path}: ${e.getMessage}", e)
-    if lock == null then
-      channel.close()
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(s"The OLTP store at ${path} is open in another process")
-    lock
 
 end OltpConnector

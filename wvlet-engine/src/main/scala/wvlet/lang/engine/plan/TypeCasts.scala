@@ -193,6 +193,9 @@ private[engine] object TypeCasts:
     if integerNames.contains(name) && t.typeParams.nonEmpty then
       invalidParams("takes no parameters")
     t match
+      case DataType.DecimalType(DataType.IntConstant(p), _)
+          if p < 1 || p > PType.MaxDecimalPrecision =>
+        invalidParams(s"width must be between 1 and ${PType.MaxDecimalPrecision}, not ${p}")
       case DataType.DecimalType(DataType.IntConstant(p), DataType.IntConstant(s)) if s > p =>
         invalidParams(s"(${p}, ${s}) has a scale greater than its precision")
       case _ =>

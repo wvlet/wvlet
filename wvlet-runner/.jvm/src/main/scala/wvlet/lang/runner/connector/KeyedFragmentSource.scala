@@ -244,6 +244,16 @@ class SharedKeyedTransaction(store: KeyedTableStore, outer: Option[KeyedTransact
     f(t)
   }
 
+  /** The rows of `table` that `access` selects */
+  def rows(table: KeyedTable, access: KeyAccess): IndexedSeq[Array[Any]] =
+    access match
+      case KeyAccess.Range(b) =>
+        read(_.scan(table.name, b).toIndexedSeq)
+      case KeyAccess.Keys(keys) =>
+        read(t => keys.flatMap(t.get(table.name, _)).toIndexedSeq)
+      case KeyAccess.Index(column, value) =>
+        read(_.lookup(table.name, column, value).toIndexedSeq)
+
   def release(): Unit = synchronized {
     users -= 1
     if users <= 0 && outer.isEmpty then
@@ -285,14 +295,7 @@ class KeyedFragmentSource(
 
   override def uniqueKeys: Seq[Seq[String]] = Seq(table.key)
 
-  private lazy val rows: IndexedSeq[Array[Any]] =
-    access match
-      case KeyAccess.Range(b) =>
-        txn.read(_.scan(table.name, b).toIndexedSeq)
-      case KeyAccess.Keys(keys) =>
-        txn.read(t => keys.flatMap(t.get(table.name, _)).toIndexedSeq)
-      case KeyAccess.Index(column, value) =>
-        txn.read(_.lookup(table.name, column, value).toIndexedSeq)
+  private lazy val rows: IndexedSeq[Array[Any]] = txn.rows(table, access)
 
   override def estimatedRows: Option[Long] = None
 

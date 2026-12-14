@@ -18,6 +18,7 @@ import wvlet.lang.compiler.DBType
 import wvlet.lang.connector.CatalogProvider
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
+import wvlet.lang.connector.KeyedTable
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.runner.engine.WvletEngineSession
@@ -75,6 +76,22 @@ object SourceTableStaging extends LogSupport:
     streamTableAsJsonRows(source, qualifiedName) { rows =>
       loadJsonRows(engine, engineName, stagingTable, rows, schemaFields)
     }
+
+  /**
+    * Copy the rows of a keyed table (OLTP) that `access` selects into `stagingTable` on the target
+    * engine, read in the statement's shared transaction `txn`. Returns the number of staged rows
+    */
+  def stageKeyedTable(
+      table: KeyedTable,
+      txn: SharedKeyedTransaction,
+      access: KeyAccess,
+      engine: DBConnector,
+      engineName: String,
+      stagingTable: String,
+      schemaFields: Seq[NamedType]
+  ): Long =
+    val rows = txn.rows(table, access).iterator.map(table.rowJson)
+    loadJsonRows(engine, engineName, stagingTable, rows, schemaFields)
 
   /**
     * Register a source connector's table as `stagingTable` on the in-process wvlet engine

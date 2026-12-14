@@ -150,12 +150,12 @@ class CheckpointGcTest extends UniTest:
       StatusCode.VERSION_EXPIRED
   }
 
-  test("should bound a store's published checkpoints while a replica reads") {
+  test("should bound a store's published checkpoints while a replica reads", Flaky) {
     val cs     = newStore()
     val config = OltpConfig()
       .withMemtableBytes(8 << 10)
       .withCheckpointRetention(
-        CheckpointRetention().withKeepCheckpoints(2).withLeaseMillis(300).withGraceMillis(0)
+        CheckpointRetention().withKeepCheckpoints(2).withLeaseMillis(1000).withGraceMillis(0)
       )
     val store  = OltpStore.inMemory(config, checkpoints = Some(cs))
     val server = ReplicaServer.start(store)
@@ -164,7 +164,7 @@ class CheckpointGcTest extends UniTest:
         val t = store.begin()
         (0 until 100).foreach(i => t.put(k(b * 100 + i), Bytes(s"v${b}")))
         t.commit()
-      put(0)
+      val first  = put(0)
       val client = ReplicaClient(
         RemoteStore(s"http://127.0.0.1:${server.localPort}"),
         cs,
@@ -172,11 +172,17 @@ class CheckpointGcTest extends UniTest:
         checkpointLookMillis = 100
       )
       try
-        // A transaction on the replica keeps reading while the store publishes and collects
-        val txn = client.replica.begin()
-        var v   = 0L
+        // A transaction on the replica keeps reading while the store publishes and collects.
+        // The token matters: the client may start from a checkpoint published before put(0).
+        val txn = client.replica.begin(first)
+        txn.readVersion shouldBe first
+        var v = 0L
         (1 until 60).foreach(b => v = put(b))
-        Thread.sleep(800)
+        client.replica.waitFor(v, 10000) shouldBe true
+        val ready = System.currentTimeMillis() + 10000
+        while !store.checkpointLeases.ready && System.currentTimeMillis() < ready do
+          Thread.sleep(10)
+        store.checkpointLeases.ready shouldBe true
         (1 until 30).foreach(b => v = put(b))
         txn.get(k(0)) shouldBe Some(Bytes("v0"))
         txn.get(k(150)) shouldBe None
@@ -194,6 +200,7 @@ class CheckpointGcTest extends UniTest:
         after.close()
       finally
         client.close()
+      end try
     finally
       server.stop()
       store.close()

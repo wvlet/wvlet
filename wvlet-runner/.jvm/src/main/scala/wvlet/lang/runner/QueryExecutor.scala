@@ -305,10 +305,13 @@ class QueryExecutor(
               .filter(_ => scans((src, table)) == 1)
               .map(KeyFilters.accessOf(_, t))
               .getOrElse(KeyAccess.all)
-            (txn, access)
+            (t, txn, access)
           }
       }
-    val rewritten = plan.transformUp {
+    // Copies into a SQL engine hold their store's transaction until every table is copied, so
+    // they read one version
+    val copyTxns = scala.collection.mutable.Set.empty[SharedKeyedTransaction]
+    def stage(p: LogicalPlan): LogicalPlan = p.transformUp {
       case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != activeEngine.name =>
         val stagingTable = staged.getOrElseUpdate(
           (sourceName, t.name.name), {
@@ -331,19 +334,35 @@ class QueryExecutor(
                     session,
                     staging,
                     t.schema.fields,
-                    keyedOf(source, sourceName, t.name.name)
+                    keyedOf(source, sourceName, t.name.name).map((_, txn, access) => (txn, access))
                   )
                 case None =>
-                  Some(
-                    SourceTableStaging.stageTable(
-                      source,
-                      List(t.name.name),
-                      activeDBConnector,
-                      activeEngine.name,
-                      staging,
-                      t.schema.fields
-                    )
-                  )
+                  keyedOf(source, sourceName, t.name.name) match
+                    case Some((table, txn, access)) =>
+                      if copyTxns.add(txn) then
+                        txn.acquire()
+                      Some(
+                        SourceTableStaging.stageKeyedTable(
+                          table,
+                          txn,
+                          access,
+                          activeDBConnector,
+                          activeEngine.name,
+                          staging,
+                          t.schema.fields
+                        )
+                      )
+                    case None =>
+                      Some(
+                        SourceTableStaging.stageTable(
+                          source,
+                          List(t.name.name),
+                          activeDBConnector,
+                          activeEngine.name,
+                          staging,
+                          t.schema.fields
+                        )
+                      )
             workEnv.info(
               SourceTableStaging.stagedMessage(s"${sourceName}.${t.name.name}", staging, rowCount)
             )
@@ -357,6 +376,9 @@ class QueryExecutor(
           t.span
         )
     }
+    val rewritten =
+      try stage(plan)
+      finally copyTxns.foreach(_.release())
     (rewritten, staged.values.toList)
 
   end stageSourceTables

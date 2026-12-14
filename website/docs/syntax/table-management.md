@@ -120,7 +120,7 @@ where _.is_recent
 
 ### Bind a declaration to a location
 
-`in <catalog>.<schema>` binds a declaration to the table's location. References then type-check and compile to qualified scans without a connection to the catalog, and writes go to that location. See [Data Models](data-models.md) for how names resolve:
+`in <catalog>.<schema>` binds a declaration to the table's location. References then type-check and compile to qualified scans without a connection to the catalog, and writes go to that location. See [Declaring Types](types.md#bind-a-declaration-to-a-location) for how names resolve:
 
 ```wvlet
 table events in mydb.analytics = {
