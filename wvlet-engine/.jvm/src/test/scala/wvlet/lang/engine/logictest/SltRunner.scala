@@ -591,10 +591,16 @@ class SltRunner(
           try
             DuckDB.execute(conn, s"copy ${quoted} to '${path}' (format parquet)")
             // Parquet has no form for some types, and the writer changes them
-            if describe(s"from ${quoted}") == describe(s"from read_parquet('${path}')") then
-              engine.catalog.registerParquet(t, path.toString)
-            else
+            val columns = describe(s"from ${quoted}")
+            if columns != describe(s"from read_parquet('${path}')") then
               unreadable.getOrElseUpdate(t.toLowerCase, "a table with types that Parquet lacks")
+            else if finerThanMillis(quoted, columns) then
+              unreadable.getOrElseUpdate(
+                t.toLowerCase,
+                "intervals finer than Parquet's milliseconds"
+              )
+            else
+              engine.catalog.registerParquet(t, path.toString)
           catch
             case e: java.sql.SQLException =>
               listings.clear()
@@ -615,8 +621,16 @@ class SltRunner(
       finally
         st.close()
 
-    private def names(sql: String): Seq[String]  = rowsOf(sql).map(_.head)
-    private def describe(from: String): Seq[Any] = rowsOf(s"describe ${from}").map(_.take(2))
+    private def names(sql: String): Seq[String]       = rowsOf(sql).map(_.head)
+    private def describe(from: String): Seq[Seq[Any]] = rowsOf(s"describe ${from}").map(_.take(2))
+
+    private def finerThanMillis(table: String, columns: Seq[Seq[Any]]): Boolean =
+      val parts = columns.collect { case Seq(name, "INTERVAL") =>
+        val c = s"\"${name.toString.replace("\"", "\"\"")}\""
+        s"date_part('microseconds', ${c}) % 1000 <> 0"
+      }
+      parts.nonEmpty &&
+      rowsOf(s"select count(*) from ${table} where ${parts.mkString(" or ")}").head.head != "0"
 
     private def runEngine(sql: String): Ran =
       DifferentialRunner.timed(timeoutMillis)(() => ()) {

@@ -41,6 +41,9 @@ private[catalog] object ParquetTypes:
   private def nestedValueType(f: ParquetField): DataType =
     if ParquetSource.isUnsignedLong(f) then
       DataType.LongType
+    // Nested INTERVAL values stay the reader's bytes
+    else if ParquetSource.isInterval(f) then
+      DataType.AnyType
     else
       valueType(f)
 

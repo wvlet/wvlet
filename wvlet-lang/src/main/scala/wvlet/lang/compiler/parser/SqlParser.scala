@@ -3753,22 +3753,41 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val intervalToken = consume(SqlToken.INTERVAL)
 
     // Inner function to parse interval literal after we've determined it's valid
-    def parseIntervalLiteral(sign: Sign): IntervalLiteral =
+    def parseIntervalLiteral(sign: Sign): Expression =
       val value = literal()
 
-      def intervalField(): IntervalField =
-        val t   = consumeToken()
-        val opt = IntervalField.unapply(t.str)
-        opt.getOrElse(unexpected(t))
+      // A unit, singular or plural as in DuckDB (`DAY`, `days`)
+      def fieldOf(name: String): Option[IntervalField] = IntervalField
+        .unapply(name)
+        .orElse(
+          Option
+            .when(name.length > 1 && name.toLowerCase.endsWith("s"))(name.init)
+            .flatMap(IntervalField.unapply)
+        )
 
-      val f1 = intervalField()
-      scanner.lookAhead().token match
-        case SqlToken.TO =>
-          consume(SqlToken.TO)
-          val f2 = intervalField()
-          IntervalLiteral(value.unquotedValue, sign, f1, Some(f2), spanFrom(intervalToken))
-        case _ =>
-          IntervalLiteral(value.unquotedValue, sign, f1, None, spanFrom(intervalToken))
+      def intervalField(): IntervalField =
+        val t = consumeToken()
+        fieldOf(t.str).getOrElse(unexpected(t))
+
+      fieldOf(scanner.lookAhead().str) match
+        case None =>
+          // INTERVAL '1 month 2 days': the units are in the text, as in DuckDB
+          val text = Cast(value, DataType.DurationType, tryCast = false, spanFrom(intervalToken))
+          sign match
+            case Sign.Negative =>
+              ArithmeticUnaryExpr(sign, text, spanFrom(intervalToken))
+            case _ =>
+              text
+        case Some(_) =>
+          val f1 = intervalField()
+          scanner.lookAhead().token match
+            case SqlToken.TO =>
+              consume(SqlToken.TO)
+              val f2 = intervalField()
+              IntervalLiteral(value.unquotedValue, sign, f1, Some(f2), spanFrom(intervalToken))
+            case _ =>
+              IntervalLiteral(value.unquotedValue, sign, f1, None, spanFrom(intervalToken))
+    end parseIntervalLiteral
 
     // Determine what type of expression this is
     scanner.lookAhead().token match

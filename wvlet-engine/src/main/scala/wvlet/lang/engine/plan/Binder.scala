@@ -609,6 +609,15 @@ object Binder:
         other.toString.toLowerCase
 
   def intervalOf(i: IntervalLiteral): Interval =
+    // As in DuckDB, which reads no `X TO Y` range (Trino's `'1-2' YEAR TO MONTH` runs on Trino)
+    i.end
+      .foreach { e =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"${i.startField.name.toUpperCase} TO ${e.name.toUpperCase} is not supported"
+          )
+      }
     val raw = i.value.trim
     val v   =
       raw.toDoubleOption match
