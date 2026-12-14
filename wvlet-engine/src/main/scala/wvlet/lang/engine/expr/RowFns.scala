@@ -429,6 +429,10 @@ object RowFns:
       val t    = ptype(p(1))
       KeyedFn(unit)(a => ScalarFunctions.addInterval(t, a(1), unit, ValueOps.toLong(a(0))))
     },
+    "constant" -> { p =>
+      val v = p(0)
+      _ => v
+    },
     "interval_of" -> { p =>
       val unit = str(p(0))
       KeyedFn(unit)(a => Interval.of(unit, a(0).asInstanceOf[Double]))

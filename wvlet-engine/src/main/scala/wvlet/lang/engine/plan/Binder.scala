@@ -1043,6 +1043,69 @@ class Binder(
       case scala.util.control.NonFatal(_) =>
         false
 
+  /**
+    * The kind of a VARIANT value of type `t`, when known: DuckDB compares VARIANT values of
+    * different kinds (an integer or decimal, a FLOAT or DOUBLE, a string, ...) as unequal
+    */
+  private def variantKind(t: PType): Option[String] =
+    t match
+      case PType.Int32 | PType.Int64 | _: PType.Decimal =>
+        Some("exact number")
+      case PType.ListT(e) =>
+        variantKind(e).map(k => s"${k}[]")
+      case PType.Null | PType.AnyT =>
+        None
+      case other =>
+        Some(other.name)
+
+  /** `v` when no argument is NULL, else NULL */
+  private def unlessNull(v: Any, ptype: PType, args: VExpr*): VExpr =
+    RowFns("variant_mismatch", args, ptype)("constant", v)
+
+  private def variantMismatch(list: Expression, needle: Expression): Boolean =
+    (variantElementKind(list), variantSourceKind(needle)) match
+      case (Some(a), Some(b)) =>
+        a != b
+      case _ =>
+        false
+
+  private val variantKinds = java.util.IdentityHashMap[Expression, Option[String]]()
+
+  /** The kind of the value that `e` casts to VARIANT, when known */
+  private def variantSourceKind(e: Expression): Option[String] =
+    e match
+      case p: ParenthesizedExpression =>
+        variantSourceKind(p.child)
+      case c: Cast if isVariant(c) && !isVariant(c.expr) =>
+        variantKinds.computeIfAbsent(c, _ => variantKind(bind(c.expr).ptype))
+      case c: Cast if isVariant(c) =>
+        variantSourceKind(c.expr)
+      case _ =>
+        None
+
+  /** The one kind of the elements of a list literal of VARIANT values, when known */
+  private def variantElementKind(e: Expression): Option[String] =
+    val elems =
+      e match
+        case a: ArrayConstructor =>
+          a.values
+        case l: ListExpr =>
+          l.exprs
+        case _ =>
+          Nil
+    elems.filterNot(_.isInstanceOf[NullLiteral]).map(variantSourceKind).distinct match
+      case List(k @ Some(_)) =>
+        k
+      case _ =>
+        None
+
+  private def variantCompare(op: CmpOp, left: Expression, right: Expression): VExpr =
+    (variantSourceKind(left), variantSourceKind(right)) match
+      case (Some(a), Some(b)) if a != b =>
+        unlessNull(op == CmpOp.Ne, PType.Bool, bind(left), bind(right))
+      case _ =>
+        compare(op, left, right)
+
   /** Whether `e` is a VARIANT value, whose TRY_CAST to a nested type is NULL when any part fails */
   private def isVariant(e: Expression): Boolean =
     def variant(t: DataType): Boolean = t.typeName.name.equalsIgnoreCase("variant")
@@ -1347,6 +1410,10 @@ class Binder(
         IsNullExpr(bind(l), negate = false)
       case NotEq(l, _: NullLiteral, _) =>
         IsNullExpr(bind(l), negate = true)
+      case c: Eq if isVariant(c.left) && isVariant(c.right) =>
+        variantCompare(CmpOp.Eq, c.left, c.right)
+      case c: NotEq if isVariant(c.left) && isVariant(c.right) =>
+        variantCompare(CmpOp.Ne, c.left, c.right)
       case c: Eq =>
         compare(CmpOp.Eq, c.left, c.right)
       case c: NotEq =>
@@ -2310,6 +2377,11 @@ class Binder(
         bindZipWith(f, receiverArgs ++ argList)
       case _ if LambdaFunctions.contains(name) && f.args.exists(_.value.isInstanceOf[LambdaExpr]) =>
         bindLambdaCall(name, f, receiverArgs ++ argList)
+      case "list_contains" | "array_contains" | "list_has" | "array_has"
+          if (receiverArgs ++ argList).size == 2 &&
+            variantMismatch((receiverArgs ++ argList)(0), (receiverArgs ++ argList)(1)) =>
+        // No element of the list is of the needle's kind
+        unlessNull(false, PType.Bool, args*)
       case "now" if args.isEmpty =>
         Const(currentMicros(), PType.TimestampTz)
       case "date_add" if args.size == 2 =>
