@@ -438,6 +438,22 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           lines(defs) + linebreak + relation(w.queryBody)
         }
       case s: Sort =>
+        s.child match
+          case p: Project
+              if s.readsInput &&
+                s.orderBy
+                  .exists(k =>
+                    SqlGenerator.hasWindow(k.sortKey) &&
+                      !SqlGenerator.scopeSafe(k.sortKey, p.selectItems)
+                  ) =>
+            // A flow `order by` reads the selected columns, while SQL's window reads the input
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                "ORDER BY with a window over a column that the SELECT computes can't be " +
+                  "converted to Wvlet"
+              )
+          case _ =>
         unary(s, "order by", s.orderBy.toList)
       case h: PartitioningHint =>
         // Ignore Hive partition hints in Wvlet and just process the child

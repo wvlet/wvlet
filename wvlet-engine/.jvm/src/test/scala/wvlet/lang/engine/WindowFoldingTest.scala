@@ -245,6 +245,34 @@ class WindowFoldingTest extends UniTest:
     byWindow(1, "select distinct v, sum(v) over () as s", "order by sum(v) over (), v")
   }
 
+  test("order by a window over computed columns") {
+    // The window reads the computed v, as running one operator at a time does
+    check(2, "select id, g, 10 - v as v", "order by sum(v) over (partition by g), id")(ordered =
+      true
+    )
+    check(1, "select id, g, v", "order by sum(v) over (partition by g), id")(ordered = true)
+    check(
+      2,
+      "select id, g, 10 - v as v, row_number() over (order by id) as rn",
+      "order by sum(v) over (partition by g), id"
+    )(ordered = true)
+  }
+
+  test("keep the meaning of SQL's ORDER BY, whose windows read the input") {
+    val sql = s"select id, g, 10 - v as v from '${input}' order by sum(v) over (partition by g), id"
+    val expected  = rows(sql)
+    val unit      = CompilationUnit.fromSqlString(sql)
+    val r         = compiler.compileSingleUnit(unit)
+    given Context = r.context
+    val q         = EngineTPCHBench.queryOf(unit).get
+    rows(GenSQL.generateSQLFromRelation(q, addHeader = false).sql) shouldBe expected
+    engine
+      .execute(GenSQL.expand(q, summon[Context]))
+      .rows
+      .map(_.map(text).mkString(","))
+      .toList shouldBe expected
+  }
+
   test("fold the operators that SQL evaluates after the window") {
     check(1, sum, "order by s, id")(ordered = true)
     check(1, sum, "order by id, v", "limit 3")(ordered = true)

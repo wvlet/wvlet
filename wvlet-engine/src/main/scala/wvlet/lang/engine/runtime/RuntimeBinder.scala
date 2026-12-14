@@ -58,6 +58,7 @@ import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Field
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.model.DataType
+import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -1443,16 +1444,22 @@ class RuntimeBinder(planner: Planner):
         .collect { case (k, Left(_)) =>
           k -> planner.hiddenName("sort")
         }
-      def hiddenItems: List[Attribute] = hidden.map((k, name) =>
-        SingleColumn(NameExpr.fromString(name), k.sortKey, NoSpan)
+      def hiddenItems(key: SortItem => Expression): List[Attribute] = hidden.map((k, name) =>
+        SingleColumn(NameExpr.fromString(name), key(k), NoSpan)
       )
       val extended: Option[Relation] =
         s.child match
           case p: Project =>
-            Some(p.copy(selectItems = p.selectItems ++ hiddenItems))
+            // A flow `order by` reads the columns the projection computes
+            def key(k: SortItem): Expression =
+              if s.readsInput then
+                k.sortKey
+              else
+                SqlGenerator.readComputedColumns(k.sortKey, p.selectItems)
+            Some(p.copy(selectItems = p.selectItems ++ hiddenItems(key)))
           // Flow `group by k | agg ... | order by n.sum` orders the groups by an aggregate
           case a: Agg =>
-            Some(a.copy(aggExprs = a.aggExprs ++ hiddenItems))
+            Some(a.copy(aggExprs = a.aggExprs ++ hiddenItems(_.sortKey)))
           case _ =>
             None
       extended match

@@ -172,13 +172,17 @@ class SqlFoldConformanceTest extends UniTest:
     */
   private def foldOp(kind: String, shape: Map[String, JSONValue]): FoldOp =
     val whereSafe = !bool(shape("where")) || bool(shape("whereSafe"))
+    // The model sets this flag at the windowed sort key; the generator derives it at the
+    // projection below the sort key, from the columns the projection computes
+    val windowOrderSafe = !bool(shape("windowOrder")) || bool(shape("windowOrderSafe"))
     kind match
       case "filter" | "filterUnsafe" =>
         FoldOp.Filter
       case "having" =>
         FoldOp.Having
       case "project" =>
-        FoldOp.Project(whereSafe)
+        // The generator derives one flag from the WHERE conjuncts and the window sort keys
+        FoldOp.Project(whereSafe && windowOrderSafe)
       case "distinct" =>
         FoldOp.Distinct(whereSafe)
       case "dedup" =>
@@ -192,10 +196,10 @@ class SqlFoldConformanceTest extends UniTest:
       case "sortUnsafe" =>
         FoldOp.Sort(false)
       case "windowPartitioned" =>
-        FoldOp.Window(whereSafe)
+        FoldOp.Window(whereSafe, windowOrderSafe)
       case "window" =>
         // An operator with no WHERE to cross is accepted whatever the flag says
-        FoldOp.Window(false)
+        FoldOp.Window(false, windowOrderSafe)
       case "distinctWindowPartitioned" =>
         FoldOp.DistinctWindow(whereSafe)
       case "distinctWindow" =>
@@ -214,7 +218,7 @@ class SqlFoldConformanceTest extends UniTest:
 
   test("accept exactly the operators the model accepts on every reachable block shape") {
     val decisions = cases("decisions")
-    decisions.size shouldBe 720
+    decisions.size shouldBe 792
     for
       c          <- decisions
       aggregated <- List(false, true)

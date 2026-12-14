@@ -17,6 +17,8 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
+import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.Limit
 import wvlet.lang.model.plan.Offset
 import wvlet.uni.test.UniTest
@@ -195,6 +197,23 @@ class SqlBlockFoldingTest extends UniTest:
       "from t select a, (from u select sum(b) over () as s limit 1) as s where a > 0"
     )
     selects(sql) shouldBe 2
+  }
+
+  test("write out only the names in a sort key that read a computed column") {
+    def sqlExpr(e: String): Expression = SqlParser(CompilationUnit.fromSqlString(e)).expression()
+    val items = List(SingleColumn(NameExpr.fromString("v"), sqlExpr("10 - v"), NoSpan))
+    def unchanged(key: String): Unit =
+      val e = sqlExpr(key)
+      SqlGenerator.readComputedColumns(e, items) shouldBeTheSameInstanceAs e
+    SqlGenerator.readComputedColumns(sqlExpr("sum(v)"), items).toString shouldContain
+      "ParenthesizedExpression"
+    unchanged("sum(s.v)")
+    unchanged("sum(list_sum(transform(arr, v -> v + 1)))")
+    SqlGenerator
+      .readComputedColumns(sqlExpr("sum(list_sum(transform(arr, x -> x + v)))"), items)
+      .toString shouldContain "ParenthesizedExpression"
+    unchanged("(select max(v) from t2)")
+    unchanged("id in (select v from t2)")
   }
 
 end SqlBlockFoldingTest
