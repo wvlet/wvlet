@@ -107,7 +107,7 @@ object ReduceWindowKeys extends Pass:
         i -= 1
       val order = mutable.ArrayBuffer.empty[OrderKey]
       // An offset of a RANGE frame reads its sort key
-      val offsets = c.frame.exists(f => !f.rows && (f.start ++ f.end).exists(_ != 0))
+      val offsets = c.frame.exists(_.valueOffsets)
       c.orderBy
         .foreach { k =>
           val known = c.partitionBy.map(_.expr) ++ order.map(_.expr.expr)

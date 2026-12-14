@@ -601,7 +601,7 @@ class WindowOp(
         val e = f.end.map(x => math.min(size - 1L, k + x).toInt).getOrElse(size - 1)
         (s, e)
       case Some(f) if f.valueOffsets =>
-        WindowOp.valueFrame(f, c.orderBy.head, key, rows, k, peers)
+        WindowOp.valueFrame(f, c.orderBy.head, key, rows, k)
       case Some(f) =>
         // RANGE frames with UNBOUNDED / CURRENT ROW bounds: peer groups
         var s = k
@@ -1441,26 +1441,33 @@ object WindowOp:
       sortKey: SortKey,
       key: Vec,
       rows: Array[Int],
-      k: Int,
-      peers: (Int, Int) => Boolean
+      k: Int
   ): (Int, Int) =
     val size = rows.length
+    // NULL keys sit at one end of the partition: the non-NULL keys are rows(lo..hi)
+    def firstWhere(p: Int => Boolean): Int =
+      var a = 0
+      var b = size
+      while a < b do
+        val m = (a + b) >>> 1
+        if p(m) then
+          b = m
+        else
+          a = m + 1
+      a
+    val (lo, hi) =
+      if sortKey.nullsFirst then
+        (firstWhere(x => !key.isNull(rows(x))), size - 1)
+      else
+        (0, firstWhere(x => key.isNull(rows(x))) - 1)
     if key.isNull(rows(k)) then
-      var s = k
-      while s > 0 && peers(rows(k), rows(s - 1)) do
-        s -= 1
-      var e = k
-      while e + 1 < size && peers(rows(k), rows(e + 1)) do
-        e += 1
+      val (s, e) =
+        if sortKey.nullsFirst then
+          (0, lo - 1)
+        else
+          (hi + 1, size - 1)
       (f.start.fold(0)(_ => s), f.end.fold(size - 1)(_ => e))
     else
-      // The non-NULL keys are rows(lo..hi), sorted in the direction of the sort
-      var lo = 0
-      while lo < size && key.isNull(rows(lo)) do
-        lo += 1
-      var hi = size - 1
-      while hi >= 0 && key.isNull(rows(hi)) do
-        hi -= 1
       val v    = key.get(rows(k))
       val sign =
         if sortKey.ascending then
