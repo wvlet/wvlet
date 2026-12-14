@@ -63,8 +63,10 @@ enum StatusCode(statusType: StatusType):
   case INVALID_LOOP_ITERABLE             extends StatusCode(StatusType.UserError)
   case RECURSIVE_PARTIAL_QUERY_REFERENCE extends StatusCode(StatusType.UserError)
   case INLINE_EXPANSION_LIMIT_EXCEEDED   extends StatusCode(StatusType.UserError)
-  case NOT_A_RELATION                    extends StatusCode(StatusType.UserError)
-  case FILE_NOT_FOUND                    extends StatusCode(StatusType.UserError)
+  // An expression nested deeper than the thread's stack can compile or run
+  case EXPRESSION_DEPTH_LIMIT_EXCEEDED extends StatusCode(StatusType.UserError)
+  case NOT_A_RELATION                  extends StatusCode(StatusType.UserError)
+  case FILE_NOT_FOUND                  extends StatusCode(StatusType.UserError)
   // A connector type whose module is not on the classpath (e.g. DuckDB in the CLI)
   case CONNECTOR_NOT_INSTALLED extends StatusCode(StatusType.UserError)
   case SCHEMA_ALREADY_EXISTS   extends StatusCode(StatusType.UserError)

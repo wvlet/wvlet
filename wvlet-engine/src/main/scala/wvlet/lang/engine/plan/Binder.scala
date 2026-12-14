@@ -684,6 +684,11 @@ class Binder(
       case None =>
         this
 
+  private def unsupported(e: Expression): Nothing = error(
+    s"Unsupported expression in the engine: ${e.nodeName} (${e})",
+    e
+  )
+
   private def error(msg: String, e: Expression): Nothing =
     throw StatusCode.INVALID_ARGUMENT.newException(msg)
 
@@ -1246,8 +1251,8 @@ class Binder(
 
   private def bindPlain(e: Expression): VExpr =
     e match
-      case i: Identifier if subst.contains(i.leafName) =>
-        bind(subst(i.leafName))
+      case i: Identifier =>
+        bindIdentifier(i)
       case p: ParenthesizedExpression =>
         bind(p.child)
       case t: TypedExpression =>
@@ -1257,20 +1262,108 @@ class Binder(
       case a: Alias =>
         bind(a.expr)
       case m: MultiSourceColumn =>
-        val bound = m.inputs.map(bindExpr)
-        Coalesce(bound, bound.map(_.ptype).reduce(PType.commonValue))
+        bindMultiSource(m)
+      case d: DotRef =>
+        bindDotRef(d)
+      case e: Literal =>
+        bindLiteral(e)
+      case e: Cast =>
+        bindCast(e)
+      case a: ArithmeticBinaryExpr =>
+        bindArithmetic(a)
+      case u: ArithmeticUnaryExpr =>
+        bindUnary(u)
+      case e: ConditionalExpression =>
+        bindCondition(e)
+      case ex: Exists =>
+        planner.bindExists(this, ex)
+      case s: SubQueryExpression =>
+        planner.bindScalarSubquery(this, s.query)
+      case i: IfExpr =>
+        bindIf(i)
+      case c: CaseExpr =>
+        bindCase(c)
+      case s: InterpolatedString =>
+        bindInterpolation(s)
+      case g: GroupingKey =>
+        bind(g.child)
+      case f: FunctionArg =>
+        bind(f.value)
+      case e: FunctionApply =>
+        bindFunctionApply(e)
+      case w: WindowApply =>
+        planner.windowRef(this, w)
+      case a: ArrayConstructor =>
+        ScalarFunctions.typedList("array", a.values.map(bind))
+      case l: ListExpr =>
+        ScalarFunctions.typedList("list", l.exprs.map(bind))
+      case a: ArrayAccess =>
+        bindArrayAccess(a)
+      case s: StructValue =>
+        bindStruct(s)
+      case m: MapValue =>
+        bindMap(m)
+      case x: Extract =>
+        bindExtract(x)
+      case _: CurrentDate =>
+        Const((currentMicros() / ValueOps.MicrosPerDay).toInt, PType.Date)
+      case _: CurrentTimestamp =>
+        Const(currentMicros(), PType.TimestampTz)
+      case _: CurrentLocalTimeStamp =>
+        Const(currentMicros(), PType.Timestamp)
+      case c: Collate =>
+        Binder.checkCollation(c)
+        bind(c.child)
+      case a: AtTimeZone =>
+        atTimeZone(bind(a.expr), bind(a.timezone))
+      case n: NativeExpression =>
+        bindNative(n)
+      case u: UserFunctionCall =>
+        bindUserFunction(u)
+      case _ =>
+        unsupported(e)
+
+  end bindPlain
+
+  private def bindIdentifier(i: Identifier): VExpr =
+    i match
+      case _ if subst.contains(i.leafName) =>
+        bind(subst(i.leafName))
       case r: ResolvedIdentifier =>
-        column(None, r.leafName, e)
-      case i: Identifier =>
+        column(None, r.leafName, i)
+      case _ =>
         i.leafName match
           case "true" =>
             Const(true, PType.Bool)
           case "false" =>
             Const(false, PType.Bool)
           case _ =>
-            column(None, i.leafName, e)
-      case d: DotRef =>
-        bindDotRef(d)
+            column(None, i.leafName, i)
+
+  private def bindNative(n: NativeExpression): VExpr =
+    n match
+      case n: NativeExpression if n.name == "ulid_string" =>
+        ScalarFunctions.lookup(n.name, Nil).get
+      case n: NativeExpression if NativeFunction.isImplemented(n.name) =>
+        // Functions evaluated inside the compiler
+        NativeFunction.callByName(n.name) match
+          case s: String =>
+            Const(s, PType.Str)
+          case i: Int =>
+            Const(i, PType.Int32)
+          case l: Long =>
+            Const(l, PType.Int64)
+          case d: Double =>
+            Const(d, PType.Float64)
+          case b: Boolean =>
+            Const(b, PType.Bool)
+          case other =>
+            error(s"Unsupported native value: ${other}", n)
+      case n: NativeExpression =>
+        error(s"Native expression ${n.name} is not supported by the engine", n)
+
+  private def bindLiteral(e: Literal): VExpr =
+    e match
       case _: NullLiteral =>
         Const(null, PType.Null)
       case _: TrueLiteral =>
@@ -1285,30 +1378,24 @@ class Binder(
       case d: DoubleLiteral =>
         Const(d.value, PType.Float64)
       case d: DecimalLiteral =>
-        val v = JBigDecimal(d.value)
-        if v.precision() > 38 && d.value.forall(_.isDigit) then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"The number ${d.value} has more than 38 digits")
-        PType.decimalOf(v) match
-          case PType.Float64 =>
-            Const(v.doubleValue, PType.Float64)
-          case t =>
-            Const(v, t)
+        decimalConst(d)
       case s: StringLiteral =>
         Const(s.unquotedValue, PType.Str)
       case s: StringPart =>
         Const(s.value, PType.Str)
       case g: GenericLiteral =>
-        TypeCasts.checkSupported(g.literalType, planner.otherEngineHint, literal = true)
-        val t = PType.fromDataType(g.literalType)
-        Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
+        genericConst(g)
       case t: TimestampLiteral =>
         Const(ValueOps.parseTimestamp(t.value), PType.Timestamp)
       case i: IntervalLiteral =>
         Const(intervalOf(i), PType.IntervalT)
       case j: JsonLiteral =>
         Const(j.value, PType.Str)
+      case _ =>
+        unsupported(e)
+
+  private def bindCast(e: Cast): VExpr =
+    e match
       case c: Cast if NestedCasts.hasMapOrStruct(c.castType) =>
         val shape = NestedCasts.shapeOf(c.castType, planner.otherEngineHint)
         // Map and struct values look alike at run time: DuckDB has no cast of a MAP to a STRUCT
@@ -1334,91 +1421,10 @@ class Binder(
       case c: Cast if isFloat32(c.expr) && PType.fromDataType(c.castType) == PType.Str =>
         RowFns("float32_text", Seq(bind(c.expr)), PType.Str)("float32_text")
       case c: Cast =>
-        val child = bind(c.expr)
-        val range = TypeCasts.integerRange(c.castType)
-        TypeCasts.checkSupported(c.castType, planner.otherEngineHint)
-        val t = range.map(_.ptype).getOrElse(PType.fromDataType(c.castType))
-        if t == PType.Null && child.ptype != PType.Null then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"A value of type ${child.ptype.name} can't be cast to the NULL type")
-        child match
-          case _ if c.castType == DataType.JsonType && child.ptype == PType.Str =>
-            RowFns("json_cast", Seq(child), PType.Str)("json_cast", c.tryCast)
-          // A list, struct, or map cast to JSON is its JSON text, as to_json
-          case _ if c.castType == DataType.JsonType && child.ptype.isNested =>
-            RowFns("nested_json", Seq(child), PType.Str)("nested_json")
-          case _ if range.nonEmpty =>
-            val r = range.get
-            // The whole cast is one call, so that nothing unwraps it without its range check
-            val f =
-              RowFns(
-                s"${
-                    if c.tryCast then
-                      "try_"
-                    else
-                      ""
-                  }cast_${r.name}",
-                Seq(child),
-                t
-              )("integer_range_cast", r.name, child.ptype, c.tryCast)
-            child match
-              case Const(null, _) =>
-                Const(null, t)
-              case Const(v, from) =>
-                // A value out of the range fails only when a row evaluates the cast
-                try
-                  Const(r.cast(v, from, c.tryCast), t)
-                catch
-                  case _: WvletLangException | _: ArithmeticException =>
-                    f
-              case _ =>
-                f
-          // A constant that doesn't fit a DECIMAL fails only when a row evaluates the cast
-          case Const(v, from) if !c.tryCast && fitsCast(v, from, t) =>
-            Const(ValueOps.cast(v, from, t), t)
-          case _ =>
-            if child.ptype == t then
-              child
-            else
-              CastExpr(child, t, c.tryCast, checked = mayNarrow(child.ptype, t))
-        end match
-      case a: ArithmeticBinaryExpr =>
-        val l = bind(a.left)
-        val r = bind(a.right)
-        unsignedRange(a) match
-          case Some(u) =>
-            unsignedChecked(bindArith(a.exprType, l, r), u)
-          case None if isUhugeintWithSigned(a, l, r) =>
-            // No integer type holds both: DuckDB computes in DOUBLE
-            bindArith(a.exprType, castTo(l, PType.Float64), castTo(r, PType.Float64))
-          case None =>
-            bindArith(a.exprType, l, r)
-      case u: ArithmeticUnaryExpr if u.sign == Sign.Negative && unsignedRange(u).nonEmpty =>
-        unsignedChecked(Negate(bind(u.child)), unsignedRange(u).get)
-      case u: ArithmeticUnaryExpr =>
-        val child = bind(u.child)
-        u.sign match
-          case Sign.Negative =>
-            child match
-              case Const(v: Interval, t) =>
-                Const(v.negate, t)
-              case Const(v, t) if v != null =>
-                Const(Kernels.negate(Vec.constant(t, v, 1)).get(0), t)
-              case _ if child.ptype == PType.IntervalT =>
-                RowFns("interval_negate", Seq(child), PType.IntervalT)("interval_negate")
-              case _ =>
-                Negate(child)
-          case _ =>
-            child.ptype match
-              case t @ (
-                    PType.Str | PType.Bool | PType.Date | PType.Timestamp | PType.TimestampTz
-                  ) =>
-                throw StatusCode
-                  .INVALID_ARGUMENT
-                  .newException(s"Unary + is not defined for a value of type ${t.name}")
-              case _ =>
-                child
+        bindPlainCast(c)
+
+  private def bindCondition(e: ConditionalExpression): VExpr =
+    e match
       case n: Not =>
         NotExpr(bind(n.child))
       case a: And =>
@@ -1480,10 +1486,6 @@ class Binder(
         planner.bindInSubquery(this, in.a, in.in, negate = false)
       case in: NotInRelation =>
         planner.bindInSubquery(this, in.a, in.in, negate = true)
-      case ex: Exists =>
-        planner.bindExists(this, ex)
-      case s: SubQueryExpression =>
-        planner.bindScalarSubquery(this, s.query)
       case l: Like =>
         bindLike(l.left, l.right, l.escape, negate = false)
       case l: NotLike =>
@@ -1494,30 +1496,13 @@ class Binder(
         NotExpr(ScalarFunctions.lookup("regexp_matches", Seq(bind(r.left), bind(r.right))).get)
       case c: Contains =>
         ScalarFunctions.lookup("contains", Seq(bind(c.left), bind(c.right))).get
-      case i: IfExpr =>
-        val onTrue  = bind(i.onTrue)
-        val onFalse = bind(i.onFalse)
-        val t       = PType.commonValue(onTrue.ptype, onFalse.ptype)
-        CaseWhen(Seq(bind(i.cond) -> onTrue), Some(onFalse), resultType(t))
-      case c: CaseExpr =>
-        bindCase(c)
-      case s: InterpolatedString if isSqlTemplate(s) =>
-        bind(expandTemplates(s))
-      case g: GroupingKey =>
-        bind(g.child)
-      case f: FunctionArg =>
-        bind(f.value)
-      case s: InterpolatedString =>
-        // A string interpolation s"...": concatenation with NULL as an empty string
-        val parts = s.parts.map(bind)
-        RowFns("string_interpolation", parts, PType.Str, nullSafe = true)(
-          "concat_strings",
-          parts.map(_.ptype)
-        )
+      case _ =>
+        unsupported(e)
+
+  private def bindFunctionApply(e: FunctionApply): VExpr =
+    e match
       case f: FunctionApply if f.window.isDefined =>
         planner.windowRef(this, f)
-      case w: WindowApply =>
-        planner.windowRef(this, w)
       case f: FunctionApply
           if functionName(f) == "typeof" && f.args.size == 1 && isFloat32(f.args.head.value) =>
         Const("FLOAT", PType.Str)
@@ -1533,87 +1518,179 @@ class Binder(
         )
       case f: FunctionApply =>
         bindFunction(f)
-      case a: ArrayConstructor =>
-        ScalarFunctions.typedList("array", a.values.map(bind))
-      case l: ListExpr =>
-        ScalarFunctions.typedList("list", l.exprs.map(bind))
-      case a: ArrayAccess =>
-        val arr = bind(a.arrayExpr)
-        val idx = bind(a.index)
-        if arr.ptype == PType.Str then
-          RowFns("string_at", Seq(arr, castTo(idx, PType.Int64)), PType.Str)("string_at")
-        else
-          val element =
-            arr.ptype match
-              // A NULL index reads nothing, as DuckDB's NULL-typed result
-              case _: PType.ListT if idx.ptype == PType.Null =>
-                PType.Null
-              case PType.ListT(e) if e != PType.Null =>
-                e
-              case _ =>
-                PType.AnyT
-          RowFns("array_access", Seq(arr, idx), element)("element_at")
-      case s: StructValue =>
-        val names = s.fields.map(_.name)
-        val vs    = s.fields.map(f => bind(f.value))
-        RowFns("struct", vs, PType.AnyT, nullSafe = true)("struct", names)
-      case m: MapValue =>
-        val ks = m
-          .entries
-          .map { e =>
-            e.key match
-              // map {"a": 1} keys are strings
-              case d: DoubleQuotedIdentifier =>
-                Const(d.unquotedValue, PType.Str)
-              case k =>
-                bind(k)
-          }
-        val vs = m.entries.map(e => bind(e.value))
-        RowFns("map", ks ++ vs, PType.AnyT, nullSafe = true)("map", ks.size)
-      case x: Extract =>
-        val child = bind(x.expr)
-        RowFns(s"extract_${x.interval.name}", Seq(child), PType.Int64)(
-          "extract",
-          x.interval.name,
-          child.ptype,
-          x.interval == IntervalField.Year
-        )
-      case _: CurrentDate =>
-        Const((currentMicros() / ValueOps.MicrosPerDay).toInt, PType.Date)
-      case _: CurrentTimestamp =>
-        Const(currentMicros(), PType.TimestampTz)
-      case _: CurrentLocalTimeStamp =>
-        Const(currentMicros(), PType.Timestamp)
-      case c: Collate =>
-        Binder.checkCollation(c)
-        bind(c.child)
-      case a: AtTimeZone =>
-        atTimeZone(bind(a.expr), bind(a.timezone))
-      case n: NativeExpression if n.name == "ulid_string" =>
-        ScalarFunctions.lookup(n.name, Nil).get
-      case n: NativeExpression if NativeFunction.isImplemented(n.name) =>
-        // Functions evaluated inside the compiler
-        NativeFunction.callByName(n.name) match
-          case s: String =>
-            Const(s, PType.Str)
-          case i: Int =>
-            Const(i, PType.Int32)
-          case l: Long =>
-            Const(l, PType.Int64)
-          case d: Double =>
-            Const(d, PType.Float64)
-          case b: Boolean =>
-            Const(b, PType.Bool)
-          case other =>
-            error(s"Unsupported native value: ${other}", e)
-      case n: NativeExpression =>
-        error(s"Native expression ${n.name} is not supported by the engine", e)
-      case u: UserFunctionCall =>
-        bindUserFunction(u)
-      case other =>
-        error(s"Unsupported expression in the engine: ${other.nodeName} (${other})", e)
 
-  end bindPlain
+  private def bindMultiSource(m: MultiSourceColumn): VExpr =
+    val bound = m.inputs.map(bindExpr)
+    Coalesce(bound, bound.map(_.ptype).reduce(PType.commonValue))
+
+  private def decimalConst(d: DecimalLiteral): VExpr =
+    val v = JBigDecimal(d.value)
+    if v.precision() > 38 && d.value.forall(_.isDigit) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"The number ${d.value} has more than 38 digits")
+    PType.decimalOf(v) match
+      case PType.Float64 =>
+        Const(v.doubleValue, PType.Float64)
+      case t =>
+        Const(v, t)
+
+  private def genericConst(g: GenericLiteral): VExpr =
+    TypeCasts.checkSupported(g.literalType, planner.otherEngineHint, literal = true)
+    val t = PType.fromDataType(g.literalType)
+    Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
+
+  private def bindPlainCast(c: Cast): VExpr =
+    val child = bind(c.expr)
+    val range = TypeCasts.integerRange(c.castType)
+    TypeCasts.checkSupported(c.castType, planner.otherEngineHint)
+    val t = range.map(_.ptype).getOrElse(PType.fromDataType(c.castType))
+    if t == PType.Null && child.ptype != PType.Null then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"A value of type ${child.ptype.name} can't be cast to the NULL type")
+    child match
+      case _ if c.castType == DataType.JsonType && child.ptype == PType.Str =>
+        RowFns("json_cast", Seq(child), PType.Str)("json_cast", c.tryCast)
+      // A list, struct, or map cast to JSON is its JSON text, as to_json
+      case _ if c.castType == DataType.JsonType && child.ptype.isNested =>
+        RowFns("nested_json", Seq(child), PType.Str)("nested_json")
+      case _ if range.nonEmpty =>
+        val r = range.get
+        // The whole cast is one call, so that nothing unwraps it without its range check
+        val f =
+          RowFns(
+            s"${
+                if c.tryCast then
+                  "try_"
+                else
+                  ""
+              }cast_${r.name}",
+            Seq(child),
+            t
+          )("integer_range_cast", r.name, child.ptype, c.tryCast)
+        child match
+          case Const(null, _) =>
+            Const(null, t)
+          case Const(v, from) =>
+            // A value out of the range fails only when a row evaluates the cast
+            try
+              Const(r.cast(v, from, c.tryCast), t)
+            catch
+              case _: WvletLangException | _: ArithmeticException =>
+                f
+          case _ =>
+            f
+      // A constant that doesn't fit a DECIMAL fails only when a row evaluates the cast
+      case Const(v, from) if !c.tryCast && fitsCast(v, from, t) =>
+        Const(ValueOps.cast(v, from, t), t)
+      case _ =>
+        if child.ptype == t then
+          child
+        else
+          CastExpr(child, t, c.tryCast, checked = mayNarrow(child.ptype, t))
+    end match
+
+  end bindPlainCast
+
+  private def bindArithmetic(a: ArithmeticBinaryExpr): VExpr =
+    val l = bind(a.left)
+    val r = bind(a.right)
+    unsignedRange(a) match
+      case Some(u) =>
+        unsignedChecked(bindArith(a.exprType, l, r), u)
+      case None if isUhugeintWithSigned(a, l, r) =>
+        // No integer type holds both: DuckDB computes in DOUBLE
+        bindArith(a.exprType, castTo(l, PType.Float64), castTo(r, PType.Float64))
+      case None =>
+        bindArith(a.exprType, l, r)
+
+  private def bindUnary(u: ArithmeticUnaryExpr): VExpr =
+    if u.sign == Sign.Negative && unsignedRange(u).nonEmpty then
+      unsignedChecked(Negate(bind(u.child)), unsignedRange(u).get)
+    else
+      val child = bind(u.child)
+      u.sign match
+        case Sign.Negative =>
+          child match
+            case Const(v: Interval, t) =>
+              Const(v.negate, t)
+            case Const(v, t) if v != null =>
+              Const(Kernels.negate(Vec.constant(t, v, 1)).get(0), t)
+            case _ if child.ptype == PType.IntervalT =>
+              RowFns("interval_negate", Seq(child), PType.IntervalT)("interval_negate")
+            case _ =>
+              Negate(child)
+        case _ =>
+          child.ptype match
+            case t @ (PType.Str | PType.Bool | PType.Date | PType.Timestamp | PType.TimestampTz) =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"Unary + is not defined for a value of type ${t.name}")
+            case _ =>
+              child
+
+  private def bindIf(i: IfExpr): VExpr =
+    val onTrue  = bind(i.onTrue)
+    val onFalse = bind(i.onFalse)
+    val t       = PType.commonValue(onTrue.ptype, onFalse.ptype)
+    CaseWhen(Seq(bind(i.cond) -> onTrue), Some(onFalse), resultType(t))
+
+  private def bindInterpolation(s: InterpolatedString): VExpr =
+    if isSqlTemplate(s) then
+      bind(expandTemplates(s))
+    else
+      // A string interpolation s"...": concatenation with NULL as an empty string
+      val parts = s.parts.map(bind)
+      RowFns("string_interpolation", parts, PType.Str, nullSafe = true)(
+        "concat_strings",
+        parts.map(_.ptype)
+      )
+
+  private def bindArrayAccess(a: ArrayAccess): VExpr =
+    val arr = bind(a.arrayExpr)
+    val idx = bind(a.index)
+    if arr.ptype == PType.Str then
+      RowFns("string_at", Seq(arr, castTo(idx, PType.Int64)), PType.Str)("string_at")
+    else
+      val element =
+        arr.ptype match
+          // A NULL index reads nothing, as DuckDB's NULL-typed result
+          case _: PType.ListT if idx.ptype == PType.Null =>
+            PType.Null
+          case PType.ListT(e) if e != PType.Null =>
+            e
+          case _ =>
+            PType.AnyT
+      RowFns("array_access", Seq(arr, idx), element)("element_at")
+
+  private def bindStruct(s: StructValue): VExpr =
+    val names = s.fields.map(_.name)
+    val vs    = s.fields.map(f => bind(f.value))
+    RowFns("struct", vs, PType.AnyT, nullSafe = true)("struct", names)
+
+  private def bindMap(m: MapValue): VExpr =
+    val ks = m
+      .entries
+      .map { e =>
+        e.key match
+          // map {"a": 1} keys are strings
+          case d: DoubleQuotedIdentifier =>
+            Const(d.unquotedValue, PType.Str)
+          case k =>
+            bind(k)
+      }
+    val vs = m.entries.map(e => bind(e.value))
+    RowFns("map", ks ++ vs, PType.AnyT, nullSafe = true)("map", ks.size)
+
+  private def bindExtract(x: Extract): VExpr =
+    val child = bind(x.expr)
+    RowFns(s"extract_${x.interval.name}", Seq(child), PType.Int64)(
+      "extract",
+      x.interval.name,
+      child.ptype,
+      x.interval == IntervalField.Year
+    )
 
   /** A call of a user-defined scalar function, with its arguments cast to the parameter types */
   private def bindUserFunction(u: UserFunctionCall): VExpr =

@@ -550,6 +550,12 @@ class WvletEngine(
             throw MemoryContext.outOfHeap(memory, e)
           case e: ArithmeticException =>
             throw NumberOutOfRange(e)
+          case _: StackOverflowError =>
+            throw StatusCode
+              .EXPRESSION_DEPTH_LIMIT_EXCEEDED
+              .newException(
+                "Max expression depth limit exceeded: the query is nested too deeply to plan or run"
+              )
         end try
       }
     }
