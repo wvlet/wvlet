@@ -2272,6 +2272,9 @@ object ParquetSource:
         null
       case b: scala.math.BigDecimal =>
         b.bigDecimal
+      // As in top-level columns, FLOAT is a DOUBLE
+      case f: Float =>
+        f.toDouble
       case s: Seq[?] =>
         s.map(normalize)
       case m: Map[?, ?] =>
