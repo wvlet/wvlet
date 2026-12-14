@@ -21,6 +21,9 @@ import wvlet.lang.engine.vector.*
 case class FrameSpec(rows: Boolean, start: Option[Long], end: Option[Long]) extends Identified:
   def id: ExprId = ExprId.of("frame", PType.Null, this)
 
+  /** A RANGE frame with a bound of `n PRECEDING` or `n FOLLOWING`: rows within n of the key */
+  def valueOffsets: Boolean = !rows && (start ++ end).exists(_ != 0)
+
 /**
   * One window function call: the function, its arguments, and the window definition. `frame` is
   * None for the SQL default frame (whole partition without ORDER BY, otherwise from the partition
@@ -259,7 +262,8 @@ class WindowOp(
             else
               null
             ,
-            cmp
+            cmp,
+            keyVecs.headOption.orNull
           )
         )
         evaluateGroup(evals, all, keyVecs, cmp)
@@ -411,14 +415,15 @@ class WindowOp(
 
   /**
     * The state of one window call over the input `all`: its output column and its arguments. `cmp`
-    * compares rows by the call's ORDER BY keys. `evalRows` writes the values of one sorted
-    * partition, and marks its rows in `kept` unless null
+    * compares rows by the call's ORDER BY keys, and `key` is the first key's values. `evalRows`
+    * writes the values of one sorted partition, and marks its rows in `kept` unless null
     */
   private final class CallEval(
       val c: WindowCall,
       all: Batch,
       kept: Array[Boolean],
-      cmp: SortOp.RowComparator
+      cmp: SortOp.RowComparator,
+      key: Vec
   ):
     val out: WindowOp.OutColumn        = WindowOp.OutColumn(c.ptype, all.size)
     val args: Array[Vec]               = c.args.map(_.eval(all)).toArray
@@ -479,7 +484,7 @@ class WindowOp(
         case "first_value" | "last_value" | "nth_value" =>
           var k = 0
           while k < size do
-            val (s, e) = frameRange(c, rows, k, peers)
+            val (s, e) = frameRange(c, rows, k, peers, key)
             val nth    =
               if c.name == "nth_value" then
                 WindowArguments.integerAt(args(1), rows(k), 0)
@@ -510,7 +515,7 @@ class WindowOp(
             k += 1
           end while
         case agg =>
-          aggregateOverFrames(c, rows, args, out, peers)
+          aggregateOverFrames(c, rows, args, out, peers, key)
       end match
     end evalRows
 
@@ -578,7 +583,8 @@ class WindowOp(
       c: WindowCall,
       rows: Array[Int],
       k: Int,
-      peers: (Int, Int) => Boolean
+      peers: (Int, Int) => Boolean,
+      key: Vec
   ): (Int, Int) =
     val size = rows.length
     c.frame match
@@ -594,8 +600,10 @@ class WindowOp(
         val s = f.start.map(x => math.max(0L, k + x).toInt).getOrElse(0)
         val e = f.end.map(x => math.min(size - 1L, k + x).toInt).getOrElse(size - 1)
         (s, e)
+      case Some(f) if f.valueOffsets =>
+        WindowOp.valueFrame(f, c.orderBy.head, key, rows, k, peers)
       case Some(f) =>
-        // RANGE frames: only UNBOUNDED / CURRENT ROW bounds (peer groups)
+        // RANGE frames with UNBOUNDED / CURRENT ROW bounds: peer groups
         var s = k
         while s > 0 && peers(rows(k), rows(s - 1)) do
           s -= 1
@@ -622,7 +630,8 @@ class WindowOp(
       rows: Array[Int],
       args: Array[Vec],
       out: WindowOp.OutColumn,
-      peers: (Int, Int) => Boolean
+      peers: (Int, Int) => Boolean,
+      key: Vec
   ): Unit =
     val size = rows.length
     // Whole-partition frame: one aggregate for all rows
@@ -640,7 +649,7 @@ class WindowOp(
     else
       var k = 0
       while k < size do
-        val (s, e) = frameRange(c, rows, k, peers)
+        val (s, e) = frameRange(c, rows, k, peers, key)
         // Peers share the same value under the default frame
         out.copyFrom(rows(k), aggregate(c, rows, s, e, args), 0)
         k += 1
@@ -1423,6 +1432,100 @@ object WindowOp:
   )
 
   /**
+    * The frame of the k-th row of a sorted partition under a RANGE frame with offsets: the rows
+    * whose key is within the offsets of the k-th row's key, in the direction of the sort. A NULL
+    * key has only the NULL keys as its offset rows, and a non-NULL key none of them
+    */
+  private[exec] def valueFrame(
+      f: FrameSpec,
+      sortKey: SortKey,
+      key: Vec,
+      rows: Array[Int],
+      k: Int,
+      peers: (Int, Int) => Boolean
+  ): (Int, Int) =
+    val size = rows.length
+    if key.isNull(rows(k)) then
+      var s = k
+      while s > 0 && peers(rows(k), rows(s - 1)) do
+        s -= 1
+      var e = k
+      while e + 1 < size && peers(rows(k), rows(e + 1)) do
+        e += 1
+      (f.start.fold(0)(_ => s), f.end.fold(size - 1)(_ => e))
+    else
+      // The non-NULL keys are rows(lo..hi), sorted in the direction of the sort
+      var lo = 0
+      while lo < size && key.isNull(rows(lo)) do
+        lo += 1
+      var hi = size - 1
+      while hi >= 0 && key.isNull(rows(hi)) do
+        hi -= 1
+      val v    = key.get(rows(k))
+      val sign =
+        if sortKey.ascending then
+          1
+        else
+          -1
+      // Compares a row's key to the current key moved by `offset` along the sort
+      def cmpAt(x: Int, offset: Long): Int =
+        sign * compareShifted(sortKey.expr.ptype, key.get(rows(x)), v, sign * offset)
+      // The first position in lo..hi+1 whose key is past (or at, unless `strict`) the bound
+      def search(offset: Long, strict: Boolean): Int =
+        var a = lo
+        var b = hi + 1
+        while a < b do
+          val m = (a + b) >>> 1
+          val d = cmpAt(m, offset)
+          if d > 0 || (!strict && d == 0) then
+            b = m
+          else
+            a = m + 1
+        a
+      val s = f.start.fold(0)(o => search(o, strict = false))
+      val e = f.end.fold(size - 1)(o => search(o, strict = true) - 1)
+      (s, e)
+    end if
+
+  end valueFrame
+
+  /** Compares `x` with `v + offset` in the type of the sort key, as DuckDB computes `v + offset` */
+  private def compareShifted(t: PType, x: Any, v: Any, offset: Long): Int =
+    def overflow = StatusCode
+      .INVALID_ARGUMENT
+      .newException(s"Overflow in the RANGE frame bound ${v} + ${offset}")
+    t match
+      case PType.Int32 | PType.Date =>
+        val b = v.asInstanceOf[Int].toLong + offset
+        if b < Int.MinValue || b > Int.MaxValue then
+          throw overflow
+        java.lang.Long.compare(x.asInstanceOf[Int].toLong, b)
+      case PType.Int64 =>
+        val b =
+          try
+            Math.addExact(v.asInstanceOf[Long], offset)
+          catch
+            case _: ArithmeticException =>
+              throw overflow
+        java.lang.Long.compare(x.asInstanceOf[Long], b)
+      case PType.Float64 =>
+        java.lang.Double.compare(x.asInstanceOf[Double], v.asInstanceOf[Double] + offset)
+      case d: PType.Decimal =>
+        def dec(a: Any): java.math.BigDecimal =
+          a match
+            case l: Long =>
+              java.math.BigDecimal.valueOf(l, d.scale)
+            case other =>
+              ValueOps.toBigDecimal(other)
+        dec(x).compareTo(dec(v).add(java.math.BigDecimal.valueOf(offset)))
+      case other =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"A RANGE frame with an offset can't order by ${other}")
+
+  end compareShifted
+
+  /**
     * True when every frame of `c` starts at the partition start and the frame end never moves
     * backwards, and the aggregate can be folded incrementally. The whole-partition frame (no ORDER
     * BY, no frame) is handled separately
@@ -1433,7 +1536,7 @@ object WindowOp:
         case None =>
           c.orderBy.nonEmpty
         case Some(f) =>
-          f.start.isEmpty
+          f.start.isEmpty && !f.valueOffsets
     startsAtPartitionStart && runningAggregates.contains(c.name.toLowerCase)
 
   /**

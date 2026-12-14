@@ -864,13 +864,6 @@ dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	f922e70f3fd7	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	fa0ad6d0ccf4	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	79	the engine accepts what must fail	39aa62d82818	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	126	rows differ	e977233c4e2f	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	140	rows differ	719b78a65f67	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	154	rows differ	71a9a4f6d47d	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	209	the engine accepts what must fail	d8b82e3066fa	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	70	rows differ	cd24b43ac810	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	84	rows differ	08093d1ba411	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	98	rows differ	168c511d3d7c	1
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
@@ -1169,7 +1162,7 @@ typeof prints other names	sql_export/call_values.test	102	rows differ	f34fe36b7f
 typeof prints other names	sql_export/call_values.test	125	rows differ	1e3c7e3b35b6	2
 typeof prints other names	sql_export/call_values.test	148	rows differ	cbca4160b0d6	2
 typeof prints other names	sql_export/call_values.test	171	rows differ	6573f74a5144	2
-typeof prints other names	sql_export/constant_values.test	5	rows differ	b78a07d5ecfc	1
+typeof prints other names	sql_export/constant_values.test	5	rows differ	9032f701a1ad	1
 typeof prints other names	sql_export/function_result_types.test	21	rows differ	420ae7363fec	1
 typeof prints other names	sql_export/icu_datepart_roundtrip.test	65	rows differ	7d79c48c6284	1
 typeof prints other names	sql_export/json_ordering.test	13	rows differ	2255f3cc4b01	1
