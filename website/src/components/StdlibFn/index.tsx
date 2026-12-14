@@ -32,7 +32,7 @@ export function StdlibMeta({on, engines}: {on?: string; engines?: string}): Reac
 }
 
 /**
- * One function of the generated stdlib reference (website/docs/syntax/stdlib-reference.md): its
+ * One function of the generated stdlib reference (website/docs/syntax/stdlib.md): its
  * signatures, description, and examples come in as Markdown children.
  */
 export default function StdlibFn({id, children}: {id: string; children: ReactNode}): ReactNode {

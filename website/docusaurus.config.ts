@@ -54,6 +54,7 @@ const docRedirects = [
   {from: '/docs/usage/snowflake', to: '/docs/engines/snowflake'},
   {from: '/docs/engines', to: '/docs/connectors'},
   {from: '/docs/syntax/query-syntax', to: '/docs/syntax/'},
+  {from: '/docs/syntax/stdlib-reference', to: '/docs/syntax/stdlib'},
 ];
 
 // Site-wide structured data for search engines and AI search.

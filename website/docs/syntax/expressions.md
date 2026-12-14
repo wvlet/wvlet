@@ -54,7 +54,7 @@ select
   1::string as s
 ```
 
-To convert with a function call, use the conversion functions such as `x.to_string` and `x.to_int`; see [Standard Library Functions](./stdlib.md#type-conversions).
+To convert with a function call, use the conversion functions such as `x.to_string` and `x.to_int`; see [Type Conversion](./stdlib.md#conversion) in the standard library.
 
 ## Call functions with a dot
 

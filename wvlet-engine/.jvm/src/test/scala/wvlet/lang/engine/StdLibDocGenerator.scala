@@ -18,18 +18,21 @@ import wvlet.lang.compiler.lsp.{StdLibEntry, StdLibReference}
 import wvlet.uni.log.LogSupport
 
 /**
-  * Generate the standard-library reference page (website/docs/syntax/stdlib-reference.md) from the
-  * hand-written stdlib .wv sources, so the documented function set can never drift from the
-  * implementation. Functions are grouped by category
-  * ([[wvlet.lang.compiler.lsp.StdLibCategories]]); descriptions come from the `--` comments above
-  * each definition, engine coverage from the `in <dialect>` scopes, and example results from
-  * running each `-- @example` on the engine.
+  * Generate the Standard Library page (website/docs/syntax/stdlib.md): the hand-written intro
+  * (website/docs/syntax/_stdlib-intro.md), then every function from the stdlib .wv sources, so the
+  * documented function set can never drift from the implementation. Functions are grouped by
+  * category ([[wvlet.lang.compiler.lsp.StdLibCategories]]); descriptions come from the `--`
+  * comments above each definition, engine coverage from the `in <dialect>` scopes, and example
+  * results from running each `-- @example` on the engine.
   *
   * Run with: ./sbt "engineJVM/Test/runMain wvlet.lang.engine.StdLibDocGenerator"
   */
 object StdLibDocGenerator extends LogSupport:
   /** Path of the generated reference page, relative to the repository root */
-  val targetPath = "website/docs/syntax/stdlib-reference.md"
+  val targetPath = "website/docs/syntax/stdlib.md"
+
+  /** Hand-written prose placed above the function list, relative to the repository root */
+  val introPath = "website/docs/syntax/_stdlib-intro.md"
 
   /** Regeneration command shown in the page header and in freshness-check failures */
   val regenCommand = "./sbt \"engineJVM/Test/runMain wvlet.lang.engine.StdLibDocGenerator\""
@@ -84,30 +87,44 @@ object StdLibDocGenerator extends LogSupport:
           failures += s"${example}: ${err.linesIterator.nextOption().getOrElse("")}"
           ""
 
-    val sb = StringBuilder()
+    val sb    = StringBuilder()
+    val intro = SourceIO.readAsString(introPath).trim
     sb ++=
       s"""---
-         |sidebar_label: Stdlib Reference
+         |sidebar_label: Standard Library
+         |title: Standard Library
+         |description: "Every function of the Wvlet standard library by category, with signatures, the engines each runs on, and examples with their results; and how to call functions, use time zones and units, and add engine-specific variants."
          |---
          |
+         |import MovedAnchors from '@site/src/components/MovedAnchors';
+         |import {stdlibAnchors} from '@site/src/components/MovedAnchors/stdlibAnchors';
+         |import HighlightInlineCode from '@site/src/components/HighlightInlineCode';
          |import StdlibFn, {StdlibIndex, StdlibMeta} from '@site/src/components/StdlibFn';
          |
-         |# Standard Library Reference
+         |<MovedAnchors to="/docs/syntax/stdlib" anchors={stdlibAnchors} />
          |
-         |<!-- Generated from wvlet-stdlib/module/standard/*.wv. DO NOT EDIT.
-         |     Regenerate with: ${regenCommand} -->
+         |# Standard Library
          |
-         |Complete listing of the functions defined in the Wvlet standard library, generated from
-         |its sources and grouped by purpose. Call a function with dot syntax on a value of its
-         |receiver type (`string.upper` is called as `name.upper`, `numeric.round(decimal: int)` as
-         |`price.round(2)`). See [Standard Library Functions](stdlib.md) for a guided tour.
+         |<!-- Generated from website/docs/syntax/_stdlib-intro.md and wvlet-stdlib/module/standard/*.wv.
+         |     DO NOT EDIT. Edit those files, then regenerate with: ${regenCommand} -->
          |
-         |Each function shows the types it is called on; when there are several, its signature writes
-         |the receiver as `T` (`abs: T` on T: int, long, ...). Example results are computed by running each example
-         |on the [Wvlet engine](../engines/wvlet-engine.md); try them in the
-         |[Playground](https://wvlet.org/wvlet/playground/). A function marked "Only on" is
-         |specialized for those engines only; the others have a single dialect-neutral definition
-         |that serves every supported engine (DuckDB, Trino, Hive, Snowflake, and BigQuery).
+         |<HighlightInlineCode>
+         |
+         |""".stripMargin
+    sb ++= intro
+    sb ++= s"""
+         |
+         |</HighlightInlineCode>
+         |
+         |## All functions
+         |
+         |The functions below are generated from the library sources and grouped by purpose. Each
+         |function shows the types it is called on; when there are several, its signature writes the
+         |receiver as `T` (`abs: T` on T: int, long, ...). Example results are computed by running
+         |each example on the [Wvlet engine](../engines/wvlet-engine.md). A function marked
+         |"Only on" is specialized for those engines only; the others have a single dialect-neutral
+         |definition that serves every supported engine (DuckDB, Trino, Hive, Snowflake, and
+         |BigQuery).
          |
          || Category | Functions |
          ||----------|-----------|

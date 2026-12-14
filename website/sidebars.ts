@@ -55,7 +55,6 @@ const sidebars: SidebarsConfig = {
         },
         'syntax/intervals',
         'syntax/stdlib',
-        'syntax/stdlib-reference',
         {
           type: 'category',
           label: 'User-Defined Functions',

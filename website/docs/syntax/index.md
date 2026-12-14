@@ -130,7 +130,7 @@ Common aggregation functions, used in `agg` after `group by`:
 - `column.to_array`: collect values into an array
 - `column.max_by(other)` / `column.min_by(other)`: value of `column` at the max or min of `other`
 
-The [standard library](./stdlib.md#aggregation-functions) lists the rest.
+The [standard library](./stdlib.md#aggregate) lists the rest.
 
 ## Combine tables
 

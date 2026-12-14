@@ -115,7 +115,7 @@ The Language section covers one topic per page, in this order:
 - [Declaring Types](./types.md): `table`, `trait`, and `type` declarations.
 - [Statements and Scripts](./statements.md): statements, comments, `for` loops, catalog commands, and [tests](./test-syntax.md).
 - [Graphs](./graphs.md) and [Intervals](./intervals.md): unify linked ids with [`connected_components`](./connected-components.md), walk hierarchies with [`reachable`](./reachable.md), and count or merge overlapping intervals.
-- [Standard Library Functions](./stdlib.md): a tour of the functions you call on values, such as `name.upper` or `price.round(2)`, with the [full reference](./stdlib-reference.md) and the [function list in the playground](pathname:///playground/#functions), where you can browse, search, and run each example in your browser. [User-Defined Functions](./user-defined-functions.md) add your own.
+- [Standard Library](./stdlib.md): every function you call on values, such as `name.upper` or `price.round(2)`, with the [function list in the playground](pathname:///playground/#functions), where you can browse, search, and run each example in your browser. [User-Defined Functions](./user-defined-functions.md) add your own.
 
 Other sections build on the language:
 
