@@ -917,8 +917,9 @@ trait PlannerSubqueries:
     (marked, markName)
 
   /**
-    * A correlated EXISTS as a boolean column: left join `outer` with the distinct correlation keys
-    * of the subquery and flag the matched rows (never NULL)
+    * A correlated EXISTS as a boolean column (never NULL): left join `outer` with the distinct
+    * correlation keys of the subquery and flag the matched rows. With a correlated condition other
+    * than a key equality, [[numberedMark]] flags them instead
     */
   private[plan] def decorrelateExists[P](
       b: JoinPlanBuilder[P] & AggPlanBuilder[P],
@@ -935,12 +936,7 @@ trait PlannerSubqueries:
       return alwaysMarked(b, outer)
     val (pairs, rest) = correlationKeys(correlated, innerSchema, outerSchema)
     if rest.nonEmpty || pairs.isEmpty then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(
-          s"Unsupported correlated EXISTS: only equality correlations are supported: ${rest
-              .mkString(", ")}"
-        )
+      return numberedMark(b, outer, inner, pairs, rest)
     val (lk, rk) = joinKeys(
       Binder(this, BindScope(outerSchema)),
       Binder(this, BindScope(innerSchema)),
@@ -960,6 +956,63 @@ trait PlannerSubqueries:
     (marked, markName)
 
   end decorrelateExists
+
+  /**
+    * A correlated EXISTS as a boolean column, for any correlated conditions (Decorrelate/Rule.lean,
+    * markNumbered): number the rows of `outer`, semi join them with `inner` on the correlation keys
+    * and the other conditions, and left join the numbered rows with the numbers that matched
+    */
+  private def numberedMark[P](
+      b: JoinPlanBuilder[P] & AggPlanBuilder[P],
+      outer: P,
+      inner: P,
+      pairs: List[(Expression, Expression)],
+      rest: List[Expression]
+  ): (P, String) =
+    val outerSchema = b.op(outer).schema
+    val innerSchema = b.op(inner).schema
+    val n           = outerSchema.size
+    val row         = Field(hiddenName("row"), PType.Int64)
+    val numbered    = b.window(
+      outer,
+      IndexedSeq(WindowCall("row_number", Nil, Nil, Nil, None, ignoreNulls = false, PType.Int64)),
+      Schema(outerSchema.fields :+ row)
+    )
+    val rows     = b.sharedInput(numbered, (0 to n), "ExistsMarkRows")
+    val rowsRead = rows()
+    val (lk, rk) = joinKeys(
+      Binder(this, BindScope(b.op(rowsRead).schema)),
+      Binder(this, BindScope(innerSchema)),
+      pairs.map(p => (p._2, p._1))
+    )
+    val residual = rest
+      .map(residualBinder(b.op(rowsRead).schema, innerSchema).bind)
+      .reduceOption((x, y) => AndExpr(x, y))
+    val matched = b.join(rowsRead, inner, JoinKind.Semi, lk, rk, residual, buildLeft = false)
+    val numbers = b.project(
+      matched,
+      IndexedSeq(ColRef(n, PType.Int64, row.name)),
+      Schema(IndexedSeq(row))
+    )
+    val joined = b.join(
+      rows(),
+      numbers,
+      JoinKind.Left,
+      IndexedSeq(ColRef(n, PType.Int64, row.name)),
+      IndexedSeq(ColRef(0, PType.Int64, row.name)),
+      None,
+      buildLeft = false
+    )
+    val markName = hiddenName("exists")
+    val marked   = b.project(
+      joined,
+      outerSchema.fields.indices.map(i => ColRef(i, outerSchema(i).ptype, outerSchema(i).name)) :+
+        IsNullExpr(ColRef(n + 1, PType.Int64, row.name), negate = true),
+      Schema(outerSchema.fields :+ Field(markName, PType.Bool))
+    )
+    (marked, markName)
+
+  end numberedMark
 
   /**
     * Whether `e` calls a non-deterministic function (`random()`), whose calls each draw their own
