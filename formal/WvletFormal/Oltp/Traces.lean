@@ -38,9 +38,15 @@ and log entries are natural numbers.
   the horizon or not applied yet (`replica_reads`, `read_your_writes`). The cases are hand-written
   (repeated, overlapping, and gapped batches, switches, tokens) and, for every checkpoint of a
   six-version log, a run of batches and a switch with reads of every key at every version.
+- `checkpoints`: published checkpoints and runs under replica leases and collection
+  (`Checkpoints.gstep`): whether each step applies, and the published checkpoint versions and
+  sorted run names after it (`reads_published`). The cases are hand-written (keep the newest, a
+  lease, a switch, the grace bound, shared runs, rejected leases and attaches) and, for a replica
+  leasing each of four checkpoints, collections keeping one to three of the newest.
 -/
 import WvletFormal.Oltp.Commit
 import WvletFormal.Oltp.Replica
+import WvletFormal.Oltp.Checkpoints
 import WvletFormal.Oltp.Mirror
 import WvletFormal.Oltp.Index
 import WvletFormal.Oltp.Epoch
@@ -529,6 +535,63 @@ def replicaGenerated : List (String × Nat × Nat × List RTrace) :=
         (fun b => RTrace.tail b.1 b.2) ++ readsAll ++
         [.switch (min 6 (f + 2)) (min 6 (f + 2))] ++ readsAll))
 
+
+/-! ### Checkpoint collection -/
+
+def jgstep : GStep → String
+  | .publish v rs => jobj [("publish", jarr [toString v, jnats rs])]
+  | .lease r v => jobj [("lease", jnats [r, v])]
+  | .attach r v => jobj [("attach", jnats [r, v])]
+  | .expire r => jobj [("expire", toString r)]
+  | .collect keep bound => jobj [("collect", jnats [keep, bound])]
+
+private def insertNat (x : Nat) : List Nat → List Nat
+  | [] => [x]
+  | y :: ys => if x ≤ y then x :: y :: ys else y :: insertNat x ys
+
+private def sortedNats (xs : List Nat) : List Nat := (xs.eraseDups).foldr insertNat []
+
+def ckptJson (name : String) (steps : List GStep) : String :=
+  let (results, _) := steps.foldl (fun (acc : List String × GState) a =>
+    let (ok, s') := match gstep acc.2 a with
+      | some s' => (true, s')
+      | none => (false, acc.2)
+    (acc.1 ++ [jobj [("applied", toString ok), ("checkpoints", jnats (s'.ckpts.map (·.ver))),
+      ("runs", jnats (sortedNats s'.runs))]], s'))
+    ([], ⟨[], [], [], []⟩)
+  jobj [("name", jstr name), ("steps", jarr (steps.map jgstep)), ("results", jarr results)]
+
+def ckptScenarios : List (String × List GStep) :=
+  [("collection keeps the newest checkpoints and the runs they name",
+      [.publish 1 [1], .publish 2 [1, 2], .publish 3 [3], .collect 2 100, .collect 1 100]),
+    ("a lease keeps the checkpoint a replica reads until it expires",
+      [.publish 1 [1], .lease 0 1, .attach 0 1, .publish 2 [2], .publish 3 [3], .collect 1 100,
+        .expire 0, .collect 1 100]),
+    ("a switch keeps both checkpoints until the lease moves",
+      [.publish 1 [1], .lease 0 1, .attach 0 1, .publish 2 [1, 2], .attach 0 2, .collect 1 100,
+        .lease 0 2, .collect 1 100, .publish 3 [3], .collect 1 100]),
+    ("a lease past the checkpoint a replica reads is rejected",
+      [.publish 1 [1], .lease 0 1, .attach 0 1, .publish 2 [2], .lease 0 2, .collect 1 100]),
+    ("attaching to a collected checkpoint or below the lease is rejected",
+      [.publish 1 [1], .publish 2 [2], .collect 1 100, .lease 0 1, .attach 0 1, .attach 0 2,
+        .lease 1 3, .attach 1 2, .attach 2 2]),
+    ("the grace bound keeps superseded checkpoints",
+      [.publish 1 [1], .publish 2 [2], .publish 3 [3], .collect 1 2, .collect 1 100]),
+    ("a run stays while a kept checkpoint names it",
+      [.publish 1 [1, 2], .publish 2 [2, 3], .collect 1 100, .publish 3 [3, 4], .collect 1 100]),
+    ("publishing a version not newer than the last is rejected",
+      [.publish 2 [1], .publish 2 [2], .publish 1 [3], .publish 3 [3]]),
+    ("the oldest lease of several replicas sets the floor",
+      [.publish 1 [1], .publish 2 [2], .publish 3 [3], .lease 0 2, .attach 0 3, .lease 1 1,
+        .attach 1 1, .collect 1 100, .expire 1, .collect 1 100, .lease 0 3, .collect 1 100])]
+
+def ckptGenerated : List (String × List GStep) :=
+  [1, 2, 3, 4].flatMap fun v => [1, 2, 3].map fun keep =>
+    (s!"a replica leasing checkpoint {v}, keeping the newest {keep}",
+      [.publish 1 [1], .publish 2 [1, 2], .publish 3 [3], .publish 4 [3, 4], .lease 0 v,
+        .attach 0 v, .collect keep 100, .publish 5 [5], .collect keep 100, .attach 0 5,
+        .collect keep 100, .lease 0 5, .collect keep 100])
+
 def fixture : String :=
   let commits := (commitScenarios ++ commitGenerated).map fun (n, w, ts) => commitJson n w ts
   let index := (indexScenarios ++ indexGenerated).map fun (n, ts) => indexJson n ts
@@ -537,6 +600,7 @@ def fixture : String :=
   let mirrorFiles := (filesScenarios ++ filesGenerated).map fun (n, log, st) => filesJson n log st
   let replicas := (replicaScenarios ++ replicaGenerated).map fun (n, f, h, st) =>
     replicaJson n replicaLog f h st
+  let ckpts := (ckptScenarios ++ ckptGenerated).map fun (n, st) => ckptJson n st
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe oltp-traces (do not edit by hand)\",\n" ++
   "  \"commits\": [\n" ++ ",\n".intercalate (commits.map ("    " ++ ·)) ++ "\n  ],\n" ++
@@ -544,7 +608,8 @@ def fixture : String :=
   "  \"epochs\": [\n" ++ ",\n".intercalate (epochs.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirror\": [\n" ++ ",\n".intercalate (mirror.map ("    " ++ ·)) ++ "\n  ],\n" ++
   "  \"mirrorFiles\": [\n" ++ ",\n".intercalate (mirrorFiles.map ("    " ++ ·)) ++ "\n  ],\n" ++
-  "  \"replicas\": [\n" ++ ",\n".intercalate (replicas.map ("    " ++ ·)) ++ "\n  ]\n" ++
+  "  \"replicas\": [\n" ++ ",\n".intercalate (replicas.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"checkpoints\": [\n" ++ ",\n".intercalate (ckpts.map ("    " ++ ·)) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.Oltp.Traces

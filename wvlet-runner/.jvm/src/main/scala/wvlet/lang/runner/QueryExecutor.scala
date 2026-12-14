@@ -101,7 +101,33 @@ class QueryExecutor(
     private var config: QueryExecutorConfig = QueryExecutorConfig()
 ) extends BasePlanExecutor(workEnv):
 
-  override protected def finalQueryAllRows: Boolean = config.finalQueryAllRows
+  override protected def finalQueryAllRows: Boolean =
+    config.finalQueryAllRows || super.finalQueryAllRows
+
+  // The spool of the final query, taken by the query when it runs on the wvlet engine
+  private var finalSpool: Option[PlanExecutor.FinalQueryOutput.Spooled] = None
+
+  /**
+    * Spool the final query when it runs on the wvlet engine. It doesn't stream: the tables a query
+    * stages are dropped when it returns, so a streamed query reads every row in memory
+    */
+  override protected def executeFinalQuery(plan: LogicalPlan)(using Context): QueryResult =
+    import PlanExecutor.FinalQueryOutput
+    (finalQueryOutput, needsExactTotal) match
+      case (s: FinalQueryOutput.Spooled, false) =>
+        withFinalSpool(s)(executeQueryAllRows(plan))
+      case (FinalQueryOutput.Head(n), false) =>
+        val savedConfig = config
+        config = config.copy(rowLimit = n)
+        try executeQuery(plan)
+        finally config = savedConfig
+      case _ =>
+        super.executeFinalQuery(plan)
+
+  private def withFinalSpool[A](s: PlanExecutor.FinalQueryOutput.Spooled)(body: => A): A =
+    finalSpool = Some(s)
+    try body
+    finally finalSpool = None
 
   override protected def displayRowLimit: Int = config.rowLimit
 
@@ -279,10 +305,13 @@ class QueryExecutor(
               .filter(_ => scans((src, table)) == 1)
               .map(KeyFilters.accessOf(_, t))
               .getOrElse(KeyAccess.all)
-            (txn, access)
+            (t, txn, access)
           }
       }
-    val rewritten = plan.transformUp {
+    // Copies into a SQL engine hold their store's transaction until every table is copied, so
+    // they read one version
+    val copyTxns = scala.collection.mutable.Set.empty[SharedKeyedTransaction]
+    def stage(p: LogicalPlan): LogicalPlan = p.transformUp {
       case t @ TableScan(_, _, _, _, Some(sourceName), _) if sourceName != activeEngine.name =>
         val stagingTable = staged.getOrElseUpdate(
           (sourceName, t.name.name), {
@@ -305,19 +334,35 @@ class QueryExecutor(
                     session,
                     staging,
                     t.schema.fields,
-                    keyedOf(source, sourceName, t.name.name)
+                    keyedOf(source, sourceName, t.name.name).map((_, txn, access) => (txn, access))
                   )
                 case None =>
-                  Some(
-                    SourceTableStaging.stageTable(
-                      source,
-                      List(t.name.name),
-                      activeDBConnector,
-                      activeEngine.name,
-                      staging,
-                      t.schema.fields
-                    )
-                  )
+                  keyedOf(source, sourceName, t.name.name) match
+                    case Some((table, txn, access)) =>
+                      if copyTxns.add(txn) then
+                        txn.acquire()
+                      Some(
+                        SourceTableStaging.stageKeyedTable(
+                          table,
+                          txn,
+                          access,
+                          activeDBConnector,
+                          activeEngine.name,
+                          staging,
+                          t.schema.fields
+                        )
+                      )
+                    case None =>
+                      Some(
+                        SourceTableStaging.stageTable(
+                          source,
+                          List(t.name.name),
+                          activeDBConnector,
+                          activeEngine.name,
+                          staging,
+                          t.schema.fields
+                        )
+                      )
             workEnv.info(
               SourceTableStaging.stagedMessage(s"${sourceName}.${t.name.name}", staging, rowCount)
             )
@@ -331,6 +376,9 @@ class QueryExecutor(
           t.span
         )
     }
+    val rewritten =
+      try stage(plan)
+      finally copyTxns.foreach(_.release())
     (rewritten, staged.values.toList)
 
   end stageSourceTables
@@ -2089,8 +2137,16 @@ class QueryExecutor(
     (rewritten, activeEngineSession) match
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        val spool = finalSpool
+        finalSpool = None
         sending(TestedError.Sent.Engine) {
-          session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
+          spool match
+            case Some(PlanExecutor.FinalQueryOutput.Spooled(budget, dir)) =>
+              val rows = session.executeSpooled(q, budget, dir)
+              spooledResults += rows
+              rows
+            case _ =>
+              session.execute(q, config.rowLimit, exactTotal = needsExactTotal)
         }
       case (q: Relation, None) =>
         // A query reading only local files runs on the in-process wvlet engine when the active

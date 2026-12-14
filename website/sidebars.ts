@@ -28,10 +28,24 @@ const sidebars: SidebarsConfig = {
       label: 'Language',
       link: {type: 'doc', id: 'syntax/index'},
       items: [
-        'syntax/query-syntax',
+        'syntax/rows-and-columns',
+        'syntax/expressions',
+        'syntax/aggregation',
+        {
+          type: 'category',
+          label: 'Combining Tables',
+          link: {type: 'doc', id: 'syntax/joins'},
+          items: ['syntax/asof-join', 'syntax/unnest'],
+        },
         'syntax/window',
-        'syntax/asof-join',
-        'syntax/unnest',
+        'syntax/data-models',
+        'syntax/types',
+        {
+          type: 'category',
+          label: 'Statements and Scripts',
+          link: {type: 'doc', id: 'syntax/statements'},
+          items: ['syntax/test-syntax'],
+        },
         {
           type: 'category',
           label: 'Graphs',
@@ -47,6 +61,7 @@ const sidebars: SidebarsConfig = {
           link: {type: 'doc', id: 'syntax/user-defined-functions'},
           items: ['syntax/udf-security'],
         },
+        'syntax/query-syntax',
       ],
     },
     {
@@ -65,12 +80,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Pipelines',
-      items: [
-        'syntax/data-models',
-        'syntax/model-pipelines',
-        'syntax/flow',
-        'syntax/test-syntax',
-      ],
+      items: ['syntax/model-pipelines', 'syntax/flow'],
     },
     {
       type: 'category',

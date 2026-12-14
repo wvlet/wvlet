@@ -292,8 +292,35 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   // The query whose result is printed in full (`run --format csv`), in the statement being executed
   private var finalQuery: Option[ExecuteQuery] = None
 
+  private var currentFinalQueryOutput: PlanExecutor.FinalQueryOutput =
+    PlanExecutor.FinalQueryOutput.Display
+
+  /** How the last query of a statement returns its rows */
+  protected def finalQueryOutput: PlanExecutor.FinalQueryOutput = currentFinalQueryOutput
+
+  /** Set how the last query of a statement returns its rows */
+  def setFinalQueryOutput(output: PlanExecutor.FinalQueryOutput): this.type =
+    currentFinalQueryOutput = output
+    this
+
+  /** Spooled and streamed results not handed over by [[takeSpooled]] yet */
+  protected val spooledResults = scala
+    .collection
+    .mutable
+    .ListBuffer
+    .empty[QueryResult & AutoCloseable]
+
+  /**
+    * The spooled and streamed results since the last call, also those of a statement that failed
+    */
+  def takeSpooled(): List[QueryResult & AutoCloseable] =
+    val l = spooledResults.toList
+    spooledResults.clear()
+    l
+
   /** Whether the last query of a statement returns every row, instead of the displayed ones */
-  protected def finalQueryAllRows: Boolean = false
+  protected def finalQueryAllRows: Boolean =
+    finalQueryOutput != PlanExecutor.FinalQueryOutput.Display
 
   /** Execute the final query of a statement when [[finalQueryAllRows]] */
   protected def executeFinalQuery(plan: LogicalPlan)(using Context): QueryResult =

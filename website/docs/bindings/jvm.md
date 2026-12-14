@@ -64,6 +64,21 @@ Manage data with Wvlet statements; the API only opens, queries, and closes an en
 - `save to <table>`, `create table`, and `import database` keep data in the engine for later queries, and `use <db>` sets its current database; `tableNames` lists the saved tables.
 - Engines don't share definitions. Open another engine for a separate session.
 
+## Connectors
+
+`WvletEmbed.open(baseDir, profile)` also reaches the connectors of a profile ([connectors](../connectors/index.md)), as `<connector>.<table>` and with `use <connector>`. The in-process engine stays the default engine. Build the profile in code, or load one from `~/.wvlet/profiles.json` with `Profile.getProfile("name")`.
+
+```scala
+val app = ConnectorConfig(name = "app", `type` = "oltp", properties = Map("schema" -> "schema.sql"))
+Using.resource(WvletEmbed.open("data", Profile("app", Seq(app)))) { engine =>
+  engine.query("append to app.accounts on id { from [[1, 'a', 100]] as t(id, name, balance) }")
+  engine.query("from app.accounts where id = 1 select balance")
+}
+```
+
+- An [OLTP connector](../connectors/oltp.md) (`type: oltp`) reads and writes its tables in transactions, as the CLI does. Statements that differ only in literal values, such as point reads by key, reuse one compiled plan.
+- With a profile, `openQuery(stream = true)` returns after the whole result is ready instead of streaming it.
+
 ## Queries and results
 
 - `query(text)` runs every statement in order (`save to`, `create table`, and `test` assertions included) and returns the rows of the last query. Text with no query, such as a lone `save to`, returns an empty result.

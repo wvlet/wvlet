@@ -3,18 +3,27 @@ import {useHistory, useLocation} from '@docusaurus/router';
 import useBaseUrl from '@docusaurus/useBaseUrl';
 
 /**
- * Sends a link to a section that moved off this page, such as /docs/syntax/#for-loops, to the
- * same section on the page it moved to.
+ * Sends a link to a section that moved off this page, such as /docs/syntax/query-syntax#group-by,
+ * to the page it moved to. `anchors` maps an old section id to its new location
+ * ("/docs/syntax/aggregation" or "/docs/syntax/aggregation#refer-to-grouping-keys"); an id that
+ * is not in the map goes to the same id on `to`.
  */
-export default function MovedAnchors({to}: {to: string}): null {
+export default function MovedAnchors({
+  to,
+  anchors = {},
+}: {
+  to: string;
+  anchors?: Record<string, string>;
+}): null {
   const location = useLocation();
   const history = useHistory();
-  const target = useBaseUrl(to);
+  const base = useBaseUrl('/');
   useEffect(() => {
     const id = decodeURIComponent(location.hash.slice(1));
-    if (id && !document.getElementById(id)) {
-      history.replace(`${target}${location.hash}`);
-    }
-  }, [location.hash, target]);
+    if (!id || document.getElementById(id)) return;
+    const moved = anchors[id];
+    const target = moved ? (moved.includes('#') ? moved : `${moved}#${id}`) : `${to}#${id}`;
+    history.replace(base.replace(/\/$/, '') + target);
+  }, [location.hash, to, anchors, base]);
   return null;
 }

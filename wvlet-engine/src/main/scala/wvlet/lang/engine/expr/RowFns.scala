@@ -120,7 +120,7 @@ object RowFns:
         other
 
   /** The type of an element value of a list */
-  private def valueType(v: Any): PType =
+  private[engine] def valueType(v: Any): PType =
     v match
       case _: Boolean =>
         PType.Bool
@@ -309,7 +309,17 @@ object RowFns:
       val to      = ptype(p(2))
       val range   = Option(str(p(3))).filter(_.nonEmpty).map(TypeCasts.rangeNamed)
       val tryCast = bool(p(4))
-      x => castList(x(0), levels, from, to, range, tryCast)
+      // From a VARIANT, a TRY_CAST is NULL when any element fails
+      if p.size > 5 && bool(p(5)) && tryCast then
+        x => NestedCasts.attempt(tryCast = true)(castList(x(0), levels, from, to, range, false))
+      else
+        x => castList(x(0), levels, from, to, range, tryCast)
+    },
+    "nested_cast" -> { p =>
+      val shape   = NestedCasts.Shape.fromParam(p(0))
+      val tryCast = bool(p(1))
+      val whole   = bool(p(2))
+      x => NestedCasts.cast(x(0), shape, tryCast, whole)
     },
     "element_at" -> { _ => x =>
       x(0) match

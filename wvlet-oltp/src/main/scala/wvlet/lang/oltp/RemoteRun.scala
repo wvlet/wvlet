@@ -15,6 +15,8 @@ package wvlet.lang.oltp
 
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
+import wvlet.lang.api.StatusCode
 
 import java.util.concurrent.atomic.AtomicLong
 
@@ -77,23 +79,28 @@ class RemoteRun(val ref: RunRef, store: ObjectStore, uri: ObjectUri, cache: Bloc
   @volatile
   private var loaded: BlockRun.Index = null
 
+  // A collected run reads as an expired version, never as damaged data
+  private def fetch(offset: Long, length: Long): Array[Byte] =
+    try
+      store.getRange(uri, offset, length)
+    catch
+      case e: StorageException if e.isNotFound =>
+        throw StatusCode
+          .VERSION_EXPIRED
+          .newException(s"Run ${ref.name} was collected; move to a newer checkpoint")
+
   private def index: BlockRun.Index =
     var i = loaded
     if i == null then
-      val footer = store.getRange(uri, ref.size - BlockRun.footerBytes, BlockRun.footerBytes)
+      val footer = fetch(ref.size - BlockRun.footerBytes, BlockRun.footerBytes)
       val (offset, length, crc, maxVersion) = BlockRun.decodeFooter(ref.name, footer)
-      i = BlockRun.decodeIndex(ref.name, store.getRange(uri, offset, length), crc, maxVersion)
+      i = BlockRun.decodeIndex(ref.name, fetch(offset, length), crc, maxVersion)
       loaded = i
     i
 
   private def block(i: Int): BlockRun.Block =
     val r = index.blocks(i)
-    cache.get(
-      ref.name,
-      i,
-      r.length,
-      BlockRun.decodeBlock(ref.name, r, store.getRange(uri, r.offset, r.length))
-    )
+    cache.get(ref.name, i, r.length, BlockRun.decodeBlock(ref.name, r, fetch(r.offset, r.length)))
 
   /** The block that holds `key`'s entries, if any block can */
   private def blockOf(key: Bytes): Int =

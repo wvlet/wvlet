@@ -527,4 +527,19 @@ class EngineDecorrelateTest extends UniTest:
       .sorted shouldBe Seq("1|2", "2|0", "3|1")
   }
 
+  test("flag rows by a correlated EXISTS or IN whose correlation is not an equality") {
+    val sub     = "select r.r_regionkey from region as r where r.r_regionkey >= n.n_regionkey"
+    val queries = List(
+      s"select n.n_nationkey in (${sub}) as p from nation as n",
+      s"select n.n_nationkey not in (${sub}) as p from nation as n",
+      s"select not exists (${sub}) as p from nation as n",
+      s"select * from nation as n where not n.n_nationkey not in (${sub})",
+      s"select * from nation as n where (n.n_nationkey not in (${sub})) is null",
+      s"select * from nation as n where n.n_nationkey not in (${sub}) or n.n_nationkey = 3"
+    )
+    queries.foreach(sameRows)
+    // The outer rows numbered, a semi join for the matched numbers, and a left join for the flag
+    joinKinds(runtimePlan(queries(2))) shouldBe Seq(JoinKind.Left, JoinKind.Semi)
+  }
+
 end EngineDecorrelateTest

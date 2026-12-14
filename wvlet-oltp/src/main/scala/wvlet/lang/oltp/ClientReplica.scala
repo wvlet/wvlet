@@ -30,6 +30,9 @@ import java.util.concurrent.TimeUnit
   *     new horizon.
   *   - [[begin]] with a session token waits until the replica applied it, so a client reads its own
   *     commits (`read_your_writes`).
+  *   - [[holdLease]] sets until when the store keeps its checkpoint for this replica; after that,
+  *     reads fail with `VERSION_EXPIRED`, since the store may have deleted its runs
+  *     (`Checkpoints.lean`). A replica that never holds a lease reads without that limit.
   *
   * One thread offers batches and switches checkpoints; any thread reads.
   *
@@ -50,6 +53,10 @@ class ClientReplica(
 
   private val snapshots = SnapshotTracker()
   private val progress  = Object()
+
+  // System.nanoTime() until which the store keeps this replica's checkpoint; MaxValue for no limit
+  @volatile
+  private var leaseUntil: Long = Long.MaxValue
 
   @volatile
   private var view: View = View(
@@ -80,8 +87,17 @@ class ClientReplica(
   /** The version of the checkpoint the replica reads */
   def checkpointVersion: Long = view.checkpoint
 
+  /** The number of runs in the checkpoint the replica reads */
+  def checkpointRuns: Int = view.runs.size
+
   /** The oldest version the replica can read */
   def horizon: Long = view.horizon
+
+  /** Reads are allowed until `System.nanoTime()` reaches `untilNanos` */
+  def holdLease(untilNanos: Long): Unit = leaseUntil = untilNanos
+
+  /** Whether the store may have dropped this replica's lease, so its runs may be gone */
+  def leaseExpired: Boolean = leaseUntil != Long.MaxValue && System.nanoTime() - leaseUntil > 0
 
   /** The approximate memory the tail takes */
   def tailBytes: Long = view.tail.sizeBytes
@@ -192,6 +208,10 @@ class ClientReplica(
     LsmStore.scanFrom(s.sources, range.from, range.until, v)
 
   private def checkReadable(s: View, v: Long): Unit =
+    if leaseExpired then
+      throw StatusCode
+        .VERSION_EXPIRED
+        .newException(s"The replica lost its lease on checkpoint ${s.checkpoint}")
     if v < s.horizon then
       throw StatusCode
         .VERSION_EXPIRED
