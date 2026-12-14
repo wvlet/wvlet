@@ -17,12 +17,12 @@ BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	6	rows
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	10	rows differ	bdc65648465a	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	138	rows differ	095517705cf4	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	33	rows differ	5d0425b4e18c	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	38	rows differ	4177216a8b84	1
+BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	38	rows differ	f876b67111fc	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	5	rows differ	0c52dfcdbed7	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	56	rows differ	fb7a280ec167	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	67	rows differ	f189d1007728	1
 BIGNUM is an unknown type	types/bignum/test_bignum_from_non_finite.test	30	rows differ	f381218101e8	1
-BIGNUM is an unknown type	types/bignum/test_bignum_implicit_cast.test	39	rows differ	7bdf05454052	1
+BIGNUM is an unknown type	types/bignum/test_bignum_implicit_cast.test	39	rows differ	9827a91328a0	1
 BIGNUM is an unknown type	types/bignum/test_bignum_large_varchar.test	21	same values, other class	23c038c4d228	1
 BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	13	rows differ	dbd9f648fa79	1
 BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	23	rows differ	39b1a83f6827	1
@@ -94,7 +94,7 @@ BIT is an unknown type	cast/test_bit_cast.test	117	rows differ	1800a4d9b0af	1
 BIT is an unknown type	cast/test_bit_cast.test	122	rows differ	9322ffafa328	1
 BIT is an unknown type	cast/test_bit_cast.test	127	rows differ	b953950b8b10	1
 BIT is an unknown type	cast/test_bit_cast.test	132	rows differ	8e2af70b340a	1
-BIT is an unknown type	cast/test_bit_cast.test	137	rows differ	ea88e74a1303	1
+BIT is an unknown type	cast/test_bit_cast.test	137	rows differ	77663f33f456	1
 BIT is an unknown type	cast/test_bit_cast.test	142	rows differ	6dd3a5847f87	1
 BIT is an unknown type	cast/test_bit_cast.test	149	rows differ	e3bfc1063708	1
 BIT is an unknown type	cast/test_bit_cast.test	159	rows differ	68f07291d26d	1
@@ -117,9 +117,9 @@ BIT is an unknown type	cast/test_bit_cast.test	359	rows differ	5f73163b11dc	1
 BIT is an unknown type	cast/test_bit_cast.test	364	rows differ	20272fc23feb	1
 BIT is an unknown type	cast/test_bit_cast.test	369	rows differ	5df7b28d3f9b	1
 BIT is an unknown type	cast/test_bit_cast.test	374	rows differ	3b405d844d21	1
-BIT is an unknown type	cast/test_bit_cast.test	408	rows differ	286f5a593bf2	1
+BIT is an unknown type	cast/test_bit_cast.test	408	rows differ	be7ddeea8e18	1
 BIT is an unknown type	cast/test_bit_cast.test	413	rows differ	9aaf237a4a3b	1
-BIT is an unknown type	cast/test_bit_cast.test	421	rows differ	d4744e227f14	1
+BIT is an unknown type	cast/test_bit_cast.test	421	rows differ	f84ad69a8b7d	1
 BIT is an unknown type	cast/test_bit_cast.test	426	rows differ	e47d8a87c4de	1
 BIT is an unknown type	cast/try_cast_blob_to_bit.test	21	rows differ	f6c6c8342c2d	1
 BIT is an unknown type	cast/try_cast_blob_to_bit.test	28	rows differ	2b0726bedb85	1
@@ -964,7 +964,7 @@ integer arithmetic does not overflow	overflow/table_overflow.test	68	the engine 
 integer arithmetic does not overflow	overflow/table_overflow.test	73	the engine accepts what must fail	99e4006de7d0	1
 integer arithmetic does not overflow	overflow/table_overflow.test	85	the engine accepts what must fail	8918588d0728	1
 integer arithmetic does not overflow	overflow/table_overflow.test	96	the engine accepts what must fail	ccda6834e50e	1
-integer arithmetic does not overflow	overflow/test_numeric_overflow.test	70	rows differ	4828943486a3	1
+integer arithmetic does not overflow	overflow/test_numeric_overflow.test	70	rows differ	abdd4bfc6b4a	1
 integer arithmetic does not overflow	overflow/test_overflow.test	42	the engine accepts what must fail	4a9f5010f78f	1
 integer arithmetic does not overflow	overflow/test_overflow.test	65	the engine accepts what must fail	1feddc5a7297	1
 integer arithmetic does not overflow	overflow/test_overflow.test	70	the engine accepts what must fail	996019015417	1
@@ -1105,10 +1105,10 @@ typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test
 typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	31	rows differ	05b7632b2294	1
 typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	36	rows differ	44abd0a84e74	1
 typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	41	rows differ	daac8cebda85	1
-typeof prints other names	binder/integer_literal_binding.test	22	rows differ	09c79b11d1ed	1
-typeof prints other names	binder/integer_literal_binding.test	27	rows differ	871382586b3f	1
+typeof prints other names	binder/integer_literal_binding.test	22	rows differ	56c838859a34	1
+typeof prints other names	binder/integer_literal_binding.test	27	rows differ	90b8930d93c7	1
 typeof prints other names	binder/integer_literal_binding.test	33	rows differ	b6ffe9a7df80	1
-typeof prints other names	binder/integer_literal_binding.test	38	rows differ	95bbde895e5b	1
+typeof prints other names	binder/integer_literal_binding.test	38	rows differ	39b596e31f80	1
 typeof prints other names	collate/collate_distinct_aggregate.test	62	rows differ	528216157206	1
 typeof prints other names	copy/parquet/writer/parquet_write_booleans.test	28	rows differ	b06459668d5f	1
 typeof prints other names	copy/parquet/writer/parquet_write_date.test	24	rows differ	8cbc480788ce	1
@@ -1142,9 +1142,9 @@ typeof prints other names	optimizer/expression/test_negation_limits.test	37	rows
 typeof prints other names	optimizer/expression/test_negation_limits.test	43	rows differ	09e403438ad6	1
 typeof prints other names	optimizer/expression/test_negation_limits.test	49	rows differ	202238a82f32	1
 typeof prints other names	optimizer/expression/test_negation_limits.test	55	rows differ	d7fb4b1e311c	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	61	rows differ	16f2e969c2f6	1
+typeof prints other names	optimizer/expression/test_negation_limits.test	61	rows differ	d7ed1b1a453b	1
 typeof prints other names	optimizer/expression/test_negation_limits.test	67	rows differ	a591c416f16e	1
-typeof prints other names	parser/bare_column_alias.test	30	rows differ	161868b141e8	1
+typeof prints other names	parser/bare_column_alias.test	30	rows differ	2d8fa08ac43f	1
 typeof prints other names	parser/custom_prefix_operator.test	125	rows differ	b23fe8a676a8	1
 typeof prints other names	parser/digit_separators.test	284	rows differ	7db696e0125c	1
 typeof prints other names	parser/negative_integer_literal_types.test	16	rows differ	b8e0a1326aab	1
@@ -1196,7 +1196,7 @@ typeof prints other names	types/geo/geometry_crs_formats.test	5	rows differ	5554
 typeof prints other names	types/geo/geometry_crs_projjson.test	4	rows differ	aea0e41229ca	1
 typeof prints other names	types/geo/geometry_crs_wkt2.test	4	rows differ	7fca047dbbad	1
 typeof prints other names	types/hugeint/test_hugeint_conversion.test	211	rows differ	ed0513d0c979	1
-typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	0ff74844bdc2	1
+typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	6410d53fa427	1
 typeof prints other names	types/nested/array/array_simple.test	80	rows differ	3e7ab8ee04d0	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	14	rows differ	a960c2503f5f	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	19	rows differ	41ead7e256a1	1
@@ -1218,7 +1218,7 @@ typeof prints other names	types/numeric/float_precision.test	11	rows differ	2a79
 typeof prints other names	types/numeric/float_precision.test	16	rows differ	4728e30a0210	1
 typeof prints other names	types/numeric/float_precision.test	21	rows differ	c773529fb342	1
 typeof prints other names	types/numeric/float_precision.test	26	rows differ	ee44b27de3e1	1
-typeof prints other names	types/numeric/float_precision.test	6	rows differ	e190e585dcb3	1
+typeof prints other names	types/numeric/float_precision.test	6	rows differ	fb786ce5ae0a	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	198b2e8f5fcf	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	c0ece6b82420	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	6	rows differ	e210cc03868c	1
