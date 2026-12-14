@@ -61,7 +61,10 @@ class ActiveConnectionTest extends UniTest:
 
   private val access = InMemoryAccessControl(
     AccessPolicy(grants =
-      Seq(Grant(Privilege.usage, SecurableObject.connection("w1"), Grantee.User("alice")))
+      Seq(
+        Grant(Privilege.usage, SecurableObject.connection("w1"), Grantee.User("alice")),
+        Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme"))
+      )
     )
   )
 
@@ -69,7 +72,7 @@ class ActiveConnectionTest extends UniTest:
     executor.close()
     provider.close()
 
-  private val alice = Principal("alice")
+  private val alice = Principal("alice", org = Some("acme"))
 
   private def compileAs(principal: Principal, text: String): CompilationUnit =
     compiler.setAccessControl(principal, access)
