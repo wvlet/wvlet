@@ -650,7 +650,4 @@ types of columns	types/hugeint/test_hugeint_conversion.test	204	same values, oth
 types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, other class	de3b15e04e03	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_aggregate_types_scalar.test	114	same values, other class	988311b3e585	1
 avg and sum of dates and timestamps	aggregate/aggregates/test_avg.test	127	same values, other class	8f685cb200cb	1
-a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	36	rows differ	759d9ca1ef6c	1
-a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	45	rows differ	c73927b9d850	1
-a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	195	rows differ	759d9ca1ef6c	1
 the file expects a newer DuckDB's rows	join/asof/test_asof_join_doubles.test	296	only the file differs	dbe430753123	1
