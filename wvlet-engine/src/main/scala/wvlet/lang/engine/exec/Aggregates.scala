@@ -325,8 +325,10 @@ object Aggregates:
         // The first non-NULL value in primitive arrays: dependent_group_keys carries its
         // dropped keys this way
         MinMax(out, isMax = false, keepFirst = true)
-      case "arbitrary" | "first" =>
-        First(out)
+      case "arbitrary" =>
+        First(out, skipNulls = true)
+      case "first" =>
+        First(out, skipNulls = false)
       case "last" =>
         Last(out)
       case "max_by" | "arg_max" =>
@@ -981,7 +983,8 @@ object Aggregates:
       System.arraycopy(values, 0, o, 0, values.length)
       values = o
 
-  final class First(val ptype: PType) extends ObjAccumulator:
+  /** The first value of each group, or with `skipNulls` its first non-NULL value */
+  final class First(val ptype: PType, skipNulls: Boolean) extends ObjAccumulator:
     private var seen: Array[Boolean]               = new Array[Boolean](0)
     override protected def grow(newCap: Int): Unit =
       super.grow(newCap)
@@ -994,7 +997,7 @@ object Aggregates:
         val g = groups(i)
         if !seen(g) then
           val x = v.get(i)
-          if x != null then
+          if x != null || !skipNulls then
             values(g) = x
             seen(g) = true
         i += 1

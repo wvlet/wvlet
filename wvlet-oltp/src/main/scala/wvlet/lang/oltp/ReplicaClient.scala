@@ -19,11 +19,12 @@ import wvlet.uni.util.ULID
 /**
   * A [[ClientReplica]] connected to a store: it starts from the latest published checkpoint, and a
   * thread follows the store's tail over HTTP ([[ReplicaServer]]). Every tail request renews the
-  * replica's lease on the checkpoint it reads, so the store keeps that checkpoint and its runs
-  * (`Checkpoints.lean`). The replica moves to the latest checkpoint when the store no longer holds
-  * the next version, when the tail in memory grows past `maxTailBytes`, and at least every
-  * `checkpointLookMillis`, so its lease doesn't hold old checkpoints for long. Commits go to the
-  * store and return once the replica applied them.
+  * replica's lease on the oldest checkpoint it reads ([[ClientReplica.leasedCheckpoint]]), so the
+  * store keeps that checkpoint, every newer one, and their runs (`Checkpoints.lean`). The replica
+  * moves to the latest checkpoint when the store no longer holds the next version, when the tail in
+  * memory grows past `maxTailBytes`, and at least every `checkpointLookMillis`, so its lease
+  * doesn't hold old checkpoints for long. Commits go to the store and return once the replica
+  * applied them.
   *
   * @param batchRecords
   *   the most records one tail request returns
@@ -93,8 +94,13 @@ class ReplicaClient(
   private def follow(): Unit =
     while running do
       try
-        val c     = replica.checkpointVersion
-        val runs  = replica.checkpointRuns
+        val c = replica.leasedCheckpoint
+        // A pinned checkpoint below the current one always has runs
+        val runs =
+          if c < replica.checkpointVersion then
+            1
+          else
+            replica.checkpointRuns
         val sent  = System.nanoTime()
         val batch = store.tail(replica.appliedVersion + 1, batchRecords, waitMillis, Some(id -> c))
         // Unexpired once the answer is back, the store got the request while the lease was live.

@@ -397,16 +397,7 @@ class NameLookupConformanceTest extends UniTest:
       DataType.ArrayType(DataType.NullType),
       DataType.FixedSizeArrayType(DataType.AnyType, 2),
       DataType.MapType(DataType.AnyType, LongType),
-      DataType.MapType(LongType, DataType.NullType)
-    )
-  do
-    test(s"a column of type ${t} doesn't shadow a model argument") {
-      val (id, sym) = identify(t, LongType)
-      (id.symbol eq sym) shouldBe true
-      id.tpe shouldBe LongType
-    }
-
-  for t <- List(
+      DataType.MapType(LongType, DataType.NullType),
       DataType.StringType,
       DataType.DecimalType.of(10, 2),
       DataType.TimestampType(DataType.TimestampField.TIMESTAMP, false),

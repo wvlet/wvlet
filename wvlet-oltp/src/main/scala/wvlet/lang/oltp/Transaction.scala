@@ -25,6 +25,11 @@ private[oltp] trait TransactionSource:
   private[oltp] def commit(req: CommitRequest): Long
   private[oltp] def closeSnapshot(v: Long): Unit
 
+  /**
+    * Runs `body`, which reads this source, so the source keeps what it reads until `body` returns
+    */
+  private[oltp] def reading[A](body: => A): A = body
+
 /**
   * A transaction reading the snapshot at `readVersion`. Writes are buffered and visible to its own
   * reads; reads from the snapshot are recorded for the commit-time check. Not thread-safe: one
@@ -76,35 +81,38 @@ class Transaction private[oltp] (
           case None =>
             buffer.tailMap(from, true)
       sub.entrySet().iterator().asScala.map(e => e.getKey -> e.getValue).buffered
-    val snap                = store.scan(range, readVersion).buffered
-    val out                 = IndexedSeq.newBuilder[(Bytes, Bytes)]
-    var n                   = 0
-    var last: Option[Bytes] = None
-    while n < limit && (own.hasNext || snap.hasNext) do
-      val fromOwn = own.hasNext && (!snap.hasNext || own.head._1 <= snap.head._1)
-      if fromOwn then
-        val (k, v) = own.next()
-        if snap.hasNext && snap.head._1 == k then
-          snap.next()
-        v.foreach { value =>
-          out += k -> value
+    // The snapshot iterator reads lazily, so it must be drained inside the read scope
+    store.reading {
+      val snap                = store.scan(range, readVersion).buffered
+      val out                 = IndexedSeq.newBuilder[(Bytes, Bytes)]
+      var n                   = 0
+      var last: Option[Bytes] = None
+      while n < limit && (own.hasNext || snap.hasNext) do
+        val fromOwn = own.hasNext && (!snap.hasNext || own.head._1 <= snap.head._1)
+        if fromOwn then
+          val (k, v) = own.next()
+          if snap.hasNext && snap.head._1 == k then
+            snap.next()
+          v.foreach { value =>
+            out += k -> value
+            n += 1
+            last = Some(k)
+          }
+        else
+          val e = snap.next()
+          out += e
           n += 1
-          last = Some(k)
-        }
-      else
-        val e = snap.next()
-        out += e
-        n += 1
-        last = Some(e._1)
-    val cut = n >= limit && (own.hasNext || snap.hasNext)
-    rangeReads += (
-      if cut then
-        // The successor of the last key: the scan read nothing after it
-        KeyRange(from, last.map(_ ++ Bytes.wrap(Array[Byte](0))))
-      else
-        range
-    )
-    out.result()
+          last = Some(e._1)
+      val cut = n >= limit && (own.hasNext || snap.hasNext)
+      rangeReads += (
+        if cut then
+          // The successor of the last key: the scan read nothing after it
+          KeyRange(from, last.map(_ ++ Bytes.wrap(Array[Byte](0))))
+        else
+          range
+      )
+      out.result()
+    }
 
   end scan
 

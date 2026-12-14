@@ -43,14 +43,16 @@ trait array[A] = {
   def count_approx_distinct in snowflake: int = sql"approx_count_distinct(${this})"
   def count_approx_distinct in bigquery: int = sql"approx_count_distinct(${this})"
 
-  -- Any one value of the group
+  -- Any non-NULL value of the group, or NULL when all are NULL
   -- @example from [[7], [7]] as t(x) agg x.arbitrary
   def arbitrary: A = sql"arbitrary(${this})"
+  def arbitrary in duckdb: A = sql"any_value(${this})"
   def arbitrary in snowflake: A = sql"any_value(${this})"
   def arbitrary in bigquery: A = sql"any_value(${this})"
-  -- Any one value of the group
+  -- Any non-NULL value of the group, or NULL when all are NULL
   -- @example from [[7], [7]] as t(x) agg x.any
   def any: A = sql"arbitrary(${this})"
+  def any in duckdb: A = sql"any_value(${this})"
   def any in snowflake: A = sql"any_value(${this})"
   def any in bigquery: A = sql"any_value(${this})"
 

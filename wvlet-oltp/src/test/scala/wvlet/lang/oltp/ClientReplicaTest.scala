@@ -129,6 +129,59 @@ class ClientReplicaTest extends UniTest:
     replica.switchTo(Checkpoint(1, 1, IndexedSeq.empty)) shouldBe false
   }
 
+  test("should lease the checkpoint a scan started on until the scan ends") {
+    val cs = newStore()
+    val c1 = Checkpoint(1, 1, IndexedSeq(cs.publishRun(entries(500).iterator, 1, blockBytes = 256)))
+    cs.publish(c1)
+    val replica = ClientReplica(cs, c1)
+    val c2 = Checkpoint(2, 2, IndexedSeq(cs.publishRun(entries(500).iterator, 2, blockBytes = 256)))
+    cs.publish(c2)
+    var now       = 0L
+    val leases    = CheckpointLeases(1000, () => now)
+    val collector = CheckpointCollector(
+      cs,
+      CheckpointRetention().withKeepCheckpoints(1).withGraceMillis(0),
+      leases,
+      () => now
+    )
+    now = 1000
+    def renewAndCollect(): Unit =
+      leases.renew("r", replica.leasedCheckpoint) shouldBe true
+      collector.collect()
+
+    replica.reading {
+      val it = replica.scan(KeyRange(k(0), None), 1)
+      it.take(10).map(_._1).toIndexedSeq shouldBe (0 until 10).map(k)
+      replica.switchTo(c2) shouldBe true
+      replica.checkpointVersion shouldBe 2L
+      replica.leasedCheckpoint shouldBe 1L
+      renewAndCollect()
+      cs.versions shouldBe IndexedSeq(1L, 2L)
+      // The rest of the scan fetches blocks of checkpoint 1 that no read fetched before
+      it.map(_._1).toIndexedSeq shouldBe (10 until 500).map(k)
+    }
+    replica.leasedCheckpoint shouldBe 2L
+    renewAndCollect()
+    cs.versions shouldBe IndexedSeq(2L)
+  }
+
+  test("should release a read's checkpoint when the read ends") {
+    val cs      = newStore()
+    val replica = ClientReplica(cs, checkpoint(cs, 10))
+    val newer   = Checkpoint(2, 2, IndexedSeq(cs.publishRun(entries(10).iterator, 1)))
+    cs.publish(newer)
+    val txn = replica.begin()
+    try
+      txn.scan(k(0), limit = 3).map(_._1) shouldBe (0 until 3).map(k)
+      txn.get(k(4)) shouldBe Some(v("v4"))
+    finally
+      txn.close()
+    replica.switchTo(newer) shouldBe true
+    replica.leasedCheckpoint shouldBe 2L
+    intercept[WvletLangException](replica.get(k(1), 0))
+    replica.leasedCheckpoint shouldBe 2L
+  }
+
   test("should round-trip a checkpoint through the object store") {
     val cs = newStore()
     val c  = checkpoint(cs, 3)

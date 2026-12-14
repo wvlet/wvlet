@@ -3306,6 +3306,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           consume(SqlToken.DOUBLE_COLON)
           val tpe = typeName()
           primaryExpressionRest(Cast(expr, tpe, tryCast = false, spanFrom(t)))
+        case _ if isWord(t, "collate") && scanner.peekTokens(2).lastOption.exists(_.isIdentifier) =>
+          consume(t.token)
+          val names = List.newBuilder[String]
+          names += identifier().unquotedValue
+          while scanner.lookAhead().token == SqlToken.DOT do
+            consume(SqlToken.DOT)
+            names += identifier().unquotedValue
+          primaryExpressionRest(Collate(expr, names.result().mkString("."), spanFrom(t)))
         case SqlToken.AT =>
           consume(SqlToken.AT)
           consume(SqlToken.TIME)
@@ -3854,7 +3862,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     * position, which starts at 1
     */
   private def rejectLiteralSortKey(item: SortItem, positional: Boolean): Unit =
-    item.sortKey match
+    val key =
+      item.sortKey match
+        case c: Collate =>
+          c.child
+        case k =>
+          k
+    key match
       case l: LongLiteral if positional && l.value < 1 =>
         unexpected(l, "ORDER term out of range: a position starts at 1")
       case ArithmeticUnaryExpr(Sign.Negative, l @ (_: LongLiteral | _: DecimalLiteral), _)

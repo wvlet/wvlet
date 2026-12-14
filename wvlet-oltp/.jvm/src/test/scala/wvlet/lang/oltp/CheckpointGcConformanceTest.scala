@@ -22,11 +22,14 @@ import wvlet.uni.test.UniTest
 /**
   * Replays the `checkpoints` traces of the Lean model (`formal/WvletFormal/Oltp/Checkpoints.lean`)
   * against [[CheckpointStore]], [[CheckpointLeases]], and the floor of [[CheckpointCollector]]:
-  * after every publish, lease, attach, expiry, and collection the published checkpoints and runs
-  * must equal the model's, and every checkpoint a replica reads must still have all of its runs.
+  * after every publish, lease, attach, release, expiry, and collection the published checkpoints
+  * and runs must equal the model's, and every checkpoint a replica reads must still have all of its
+  * runs.
   *
   * Run n is published as `r<n>.run`. An attach applies when the checkpoint is published and the
-  * replica's lease is at or below it, as `ReplicaClient` checks after it leases a checkpoint.
+  * replica's lease is at or below it, as `ReplicaClient` checks after it leases a checkpoint. A
+  * replica reads every checkpoint it attached to until it releases it, as [[ClientReplica]] keeps
+  * the checkpoint of a read in flight across a switch.
   */
 class CheckpointGcConformanceTest extends UniTest:
   import OltpConformance.*
@@ -50,7 +53,7 @@ class CheckpointGcConformanceTest extends UniTest:
       ObjectUri("test", name.hashCode.toString)
     )
     val leases   = CheckpointLeases(Long.MaxValue)
-    val reading  = scala.collection.mutable.Map.empty[String, Long]
+    val reading  = scala.collection.mutable.Map.empty[String, Set[Long]]
     val steps    = arr(c("steps")).map(obj)
     val expected = arr(c("results")).map(obj)
     steps
@@ -80,14 +83,17 @@ class CheckpointGcConformanceTest extends UniTest:
             checkpoints.publish(Checkpoint(version, version, refs.toIndexedSeq))
         else if s.contains("lease") then
           val (r, v) = pair("lease")
-          check(reading.get(r.toString).forall(v <= _))
+          check(reading.getOrElse(r.toString, Set.empty).forall(v <= _))
           if applied then
             leases.renew(r.toString, v)
         else if s.contains("attach") then
           val (r, v) = pair("attach")
           check(checkpoints.readOption(v).isDefined && leases.get(r.toString).exists(_ <= v))
           if applied then
-            reading(r.toString) = v
+            reading(r.toString) = reading.getOrElse(r.toString, Set.empty) + v
+        else if s.contains("release") then
+          val (r, v) = pair("release")
+          reading(r.toString) = reading.getOrElse(r.toString, Set.empty) - v
         else if s.contains("expire") then
           val r = num(s("expire")).toString
           leases.expire(r)
@@ -105,13 +111,15 @@ class CheckpointGcConformanceTest extends UniTest:
           s"${at}: ${arr(e("checkpoints")).map(num).toIndexedSeq}"
         s"${at}: ${checkpoints.runNames.sorted}" shouldBe
           s"${at}: ${arr(e("runs")).map(num).map(runName).sorted}"
-        reading.foreach { (r, v) =>
+        for
+          (r, vs) <- reading;
+          v       <- vs
+        do
           val runs  = checkpoints.readOption(v).map(_.runs.map(_.name)).getOrElse(Nil)
           val names = checkpoints.runNames.toSet
           s"${at}: replica ${r} reads ${v}: ${checkpoints.readOption(v).isDefined} ${runs.forall(
               names.contains
             )}" shouldBe s"${at}: replica ${r} reads ${v}: true true"
-        }
       }
 
   end replay

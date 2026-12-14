@@ -6,8 +6,9 @@ Name resolution in the Typer:
 - `findSymbol` is `Context.findSymbolByName`: the scope, then the visible top-level definitions, then
   (after an import of the bare name) a definition in any package.
 - `identify` is `TyperRules.identifierRules`: a bare identifier denotes the symbol `findSymbol`
-  returns, except that an input column shadows a function definition that is not completing, and an
-  input column of known type a model argument.
+  returns, except that an input column shadows a function definition that is not completing, and a
+  model argument. GenSQL rejects a model parameter named like a column of the input it is read
+  over, so an argument beside a column is a parameter of a model that reads this one.
 - `resolveRelation` is `RelationRefResolver.resolveTableRef` behind the CTE and flow-stage names of
   `Typer.prepare`: what `from x` denotes.
 - `resolveQualified` is its table tier for a qualified name (`from a.b`, `a.b.c`, `a.b.c.d`): a
@@ -138,7 +139,7 @@ deriving Repr, DecidableEq
 def Column.shadows (c : Column) (i : Info) : Bool :=
   match c with
   | .none => false
-  | .untyped => i.isLiveFunction
+  | .untyped => i.isLiveFunction || i.isArgument
   | .typed => i.isLiveFunction || i.isArgument
 
 inductive IdentResult (α : Type) where
@@ -155,13 +156,12 @@ def identify {α : Type} (found : Option α) (info : α → Info) (column : Colu
 
 /--
 The precedence of a bare identifier: the column wins exactly when the input relation has it and
-the lookup found nothing, a function definition that is not completing, or, for a column of known
-type, a model argument.
+the lookup found nothing, a function definition that is not completing, or a model argument.
 -/
 theorem identify_column_iff {α : Type} (found : Option α) (info : α → Info) (column : Column) :
     identify found info column = .column ↔
       column ≠ .none ∧ ∀ b, found = some b →
-        (info b).isLiveFunction = true ∨ (column = .typed ∧ (info b).isArgument = true) := by
+        (info b).isLiveFunction = true ∨ (info b).isArgument = true := by
   cases found with
   | none => cases column <;> simp [identify]
   | some b =>
@@ -176,19 +176,17 @@ theorem identify_symbol {α : Type} (b : α) (info : α → Info) (column : Colu
   cases column <;> simp [identify, Column.shadows, h, ha]
 
 /--
-A model argument decides what a name denotes only when the input has no column of known type of
-that name: the type of a column doesn't depend on the name of a parameter of the model.
+A model argument decides what a name denotes only when the input has no column of that name: the
+type of a column doesn't depend on the name of a parameter of a model that reads it.
 -/
 theorem identify_argument_column {α : Type} (b : α) (info : α → Info)
     (h : (info b).isArgument = true) : identify (some b) info .typed = .column := by
   simp [identify, Column.shadows, h]
 
-/-- A column of unknown type leaves the argument as the symbol. -/
+/-- So does a column of unknown type: a caller's parameter doesn't give it a type. -/
 theorem identify_argument_untyped {α : Type} (b : α) (info : α → Info)
-    (h : (info b).isArgument = true) : identify (some b) info .untyped = .symbol b := by
-  have hf : (info b).isLiveFunction = false := by
-    simp [Info.isArgument] at h; simp [Info.isLiveFunction, h.1]
-  simp [identify, Column.shadows, hf]
+    (h : (info b).isArgument = true) : identify (some b) info .untyped = .column := by
+  simp [identify, Column.shadows, h]
 
 /-- An identifier is unresolved exactly when the lookup and the input relation both miss. -/
 theorem identify_unresolved_iff {α : Type} (found : Option α) (info : α → Info) (column : Column) :
