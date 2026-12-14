@@ -18,6 +18,7 @@ import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.codegen.KeyFilterSQL
 import wvlet.lang.compiler.connector.SqlConnector
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.CatalogProvider
 import wvlet.lang.connector.Connector
@@ -265,6 +266,9 @@ abstract class SqlFragmentSource(
 ) extends RemoteFragmentSource
     with LogSupport:
 
+  // Scans run on engine threads, so statements carry the audit of the query that created the source
+  private val audit = QueryAudit.current
+
   /** Run `query` and return its rows as batches laid out as `schema` */
   protected def open(query: String, schema: Schema): OpenedFragment
 
@@ -318,7 +322,9 @@ abstract class SqlFragmentSource(
         s" where ${keys.mkString(" and ")}"
     s"select ${selected} from (${fragment}) as _wv_fragment${where}"
 
-  override lazy val schema: Schema = declared.getOrElse(resultSchema())
+  override lazy val schema: Schema = declared.getOrElse(
+    QueryAudit.withCurrent(audit)(resultSchema())
+  )
 
   override def estimatedRows: Option[Long] = estimate().rows
 
@@ -350,7 +356,7 @@ abstract class SqlFragmentSource(
       private def batches: Iterator[Batch] =
         opened
           .getOrElse {
-            val o = open(query, scanned)
+            val o = QueryAudit.withCurrent(audit)(open(query, scanned))
             handles.add(o.handle)
             opened = Some(o)
             // A cancelled statement waits for this scan, which may block on the remote query
