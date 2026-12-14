@@ -172,14 +172,13 @@ class CheckpointGcTest extends UniTest:
         checkpointLookMillis = 100
       )
       try
-        // A transaction on the replica keeps reading while the store publishes and collects
-        // The client may start from a checkpoint older than put(0), as the store publishes later
+        // A transaction on the replica keeps reading while the store publishes and collects.
+        // The token matters: the client may start from a checkpoint published before put(0).
         val txn = client.replica.begin(first)
         txn.readVersion shouldBe first
         var v = 0L
         (1 until 60).foreach(b => v = put(b))
         client.replica.waitFor(v, 10000) shouldBe true
-        // Once collection starts, the next publishes collect while the transaction reads
         val ready = System.currentTimeMillis() + 10000
         while !store.checkpointLeases.ready && System.currentTimeMillis() < ready do
           Thread.sleep(10)
