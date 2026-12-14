@@ -1417,7 +1417,10 @@ object ScalarFunctions:
     }
 
     // ---- conditionals ----
-    reg("coalesce", "ifnull")(atLeast(1)) { args =>
+    reg("coalesce")(atLeast(1)) { args =>
+      Coalesce(args, commonType(args))
+    }
+    reg("ifnull")(exactly(2)) { args =>
       Coalesce(args, commonType(args))
     }
     reg("nullif")(exactly(2)) { args =>
