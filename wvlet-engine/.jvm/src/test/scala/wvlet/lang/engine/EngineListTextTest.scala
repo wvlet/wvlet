@@ -80,7 +80,7 @@ class EngineListTextTest extends UniTest:
       "select [1, null, 3]::json::varchar as x"
     )
     // A BLOB is not a list: concat gives text, as on main (DuckDB names the type VARCHAR)
-    run("select typeof(concat(blob 'aaa', blob 'b')) as x")._2 shouldBe "string: (string)"
+    run("select typeof(concat(blob 'aaa', blob 'b')) as x")._2 shouldBe "string: (VARCHAR)"
     for q <- Seq(
         "select concat([42], 'x')",
         "select concat('a', [1])",

@@ -1933,7 +1933,7 @@ Name of the runtime type of this value
 
 <StdlibMeta on={"any"} />
 
-- `'2024-03-15'.type_of` → `'string'`
+- `'2024-03-15'.type_of` → `'VARCHAR'`
 
 </StdlibFn>
 
