@@ -23,7 +23,12 @@ export default function MovedAnchors({
     if (!id || document.getElementById(id)) return;
     const moved = anchors[id];
     const target = moved ? (moved.includes('#') ? moved : `${moved}#${id}`) : `${to}#${id}`;
+    // A target on this page whose id is missing would redirect forever
+    const [path, targetId] = target.split('#');
+    const samePage =
+      base.replace(/\/$/, '') + path.replace(/\/$/, '') === location.pathname.replace(/\/$/, '');
+    if (samePage && (!targetId || targetId === id)) return;
     history.replace(base.replace(/\/$/, '') + target);
-  }, [location.hash, to, anchors, base]);
+  }, [location.hash, location.pathname, to, anchors, base]);
   return null;
 }

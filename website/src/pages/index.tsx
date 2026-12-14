@@ -209,7 +209,7 @@ function HomepageHero(): React.ReactNode {
           <em className={styles.shimmer}>in the order data flows</em>
         </h1>
         <p className={styles.lede}>
-          Wvlet is a <Link to="/docs/syntax/">flow-style query language</Link> with its own
+          Wvlet is a <Link to="/docs/syntax/how-queries-work">flow-style query language</Link> with its own
           columnar query engine. Run queries in-process on the JVM, as a native binary, in Node.js,
           or in the browser, or compile them to SQL for DuckDB, Trino, Snowflake, and Hive.
         </p>

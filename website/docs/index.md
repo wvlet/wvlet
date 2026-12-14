@@ -19,7 +19,7 @@ Wvlet reads SQL too: `.sql` files go through the same compiler as `.wv` files, a
 The sidebar follows the order in which most people use Wvlet:
 
 - **Get Started**: [install](./usage/install) `wvlet` and run the [Quick Start](./syntax/quick-start.md) on built-in sample data.
-- **Language**: [how a query works](./syntax/), then one page per topic in reading order, the [Operator Index](./syntax/query-syntax.md), and the standard library.
+- **Language**: the [Syntax](./syntax/index.md) page listing every operator, [how a query works](./syntax/how-queries-work.md), then one page per topic in reading order, and the standard library.
 - **Tables and Databases**: query files, save results as [tables and files](./engines/wvlet-engine-tables.md), and keep versioned databases.
 - **Pipelines**: define [models](./syntax/data-models.md), [build them](./syntax/model-pipelines.md) in dependency order, and schedule [flows](./syntax/flow.md).
 - **Connectors**: run the same queries on [DuckDB, Trino, or Snowflake](./connectors/), or join tables across them.

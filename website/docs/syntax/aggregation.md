@@ -345,7 +345,7 @@ order by month, total_revenue desc;
 └────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-The [standard library](./stdlib.md#aggregation-functions) lists every aggregate function. To compute an aggregate for each row while keeping all rows, such as a running total, use a [window function](./window.md).
+The [standard library](./stdlib.md#aggregate) lists every aggregate function. To compute an aggregate for each row while keeping all rows, such as a running total, use a [window function](./window.md).
 
 ## Turn values into columns with pivot
 

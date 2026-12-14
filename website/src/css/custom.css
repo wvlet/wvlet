@@ -245,3 +245,20 @@ html.plugin-docs .markdown > h2 {
   color: hsl(var(--wv-ink-2)) !important;
   border-radius: 4px;
 }
+
+/* The Syntax page (docs/syntax/index.md): compact tables for scanning */
+.wv-syntax-tables table {
+  font-size: 0.9rem;
+}
+
+.wv-syntax-tables th,
+.wv-syntax-tables td {
+  padding: 0.3rem 0.65rem;
+  line-height: 1.45;
+}
+
+/* Keep each navbar item on one line */
+.navbar__item,
+.navbar__link {
+  white-space: nowrap;
+}

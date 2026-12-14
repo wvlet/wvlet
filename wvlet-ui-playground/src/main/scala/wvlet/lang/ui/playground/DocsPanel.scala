@@ -36,11 +36,7 @@ class DocsPanel(state: PlaygroundState) extends RxElement:
         ", ",
         code("price.round(2)"),
         "). Pick a function to open the page of its category at its docs and examples, with results computed in your browser. The ",
-        a(
-          href   -> "https://wvlet.org/wvlet/docs/syntax/stdlib-reference",
-          target -> "_blank",
-          "docs"
-        ),
+        a(href -> "https://wvlet.org/wvlet/docs/syntax/stdlib", target -> "_blank", "docs"),
         " list the same functions."
       ),
       div(
