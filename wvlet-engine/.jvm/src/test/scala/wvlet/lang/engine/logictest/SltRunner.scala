@@ -129,6 +129,12 @@ trait SltDialect:
     */
   def typeRule(sql: String): Option[(String, (Char, Option[String]) => Boolean)]
 
+  /**
+    * A rule of the file's database for values that no DuckDB setting follows: its name, and the
+    * query rewritten for DuckDB to follow it
+    */
+  def valueRule(sql: String): Option[(String, String)] = None
+
   /** Whether the session that DuckDB needs has what a file requires */
   def provides(requirement: String): Boolean
 
@@ -912,23 +918,27 @@ class SltRunner(
     private def ruleOf(q: Query, sql: String): Option[String] =
       val types   = dialect.typeRule(q.sql).toList
       val choices = Nil :: dialect.rules.map(List(_))
+      val values  = dialect.valueRule(sql).toList
       val tried   =
         for
+          value    <- None :: values.map(Some(_))
           typed    <- List(Nil, types).distinct
           settings <- choices
-          if typed.nonEmpty || settings.nonEmpty
+          if typed.nonEmpty || settings.nonEmpty || value.nonEmpty
         yield
           settings.foreach((_, on, _) => DuckDB.execute(conn, on))
           val explains =
             try
-              duckdb(sql) match
+              duckdb(value.map(_._2).getOrElse(sql)) match
                 case Ran.Ok(rows) =>
                   compare(q, rows).isEmpty &&
                   classDiffers(q, rows, (l, c) => typed.exists(_._2(l, c))).isEmpty
                 case _ =>
                   false
             finally settings.foreach((_, _, off) => DuckDB.execute(conn, off))
-          Option.when(explains)((settings.map(_._1) ++ typed.map(_._1)).mkString(", "))
+          Option.when(explains)(
+            (settings.map(_._1) ++ value.map(_._1) ++ typed.map(_._1)).distinct.mkString(", ")
+          )
       tried.flatten.headOption
 
     /** Columns whose values JDBC gives no text for, left out */
@@ -1158,6 +1168,56 @@ object SqliteFlowDialect extends SqliteFiles("sqlite-flow"):
     ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
   )
 
+object SqliteFiles:
+  private val NullIfCall = "(?i)\\bNULLIF\\s*\\(".r
+
+  /** `NULLIF(a, b)` rewritten as `NULLIF(a + COALESCE(0 * b, 0), b)`, inner calls first */
+  def commonTypeNullIf(sql: String): String =
+    NullIfCall.findFirstMatchIn(sql) match
+      case None =>
+        sql
+      case Some(m) =>
+        val open = m.end - 1
+        argsOf(sql, open) match
+          case Some((List(a, b), close)) =>
+            val (x, y) = (commonTypeNullIf(a), commonTypeNullIf(b))
+            sql.substring(0, m.start) + s"NULLIF((${x}) + COALESCE(0 * (${y}), 0), ${y})" +
+              commonTypeNullIf(sql.substring(close + 1))
+          case _ =>
+            sql.substring(0, m.end) + commonTypeNullIf(sql.substring(m.end))
+
+  // The top-level arguments of the call whose parenthesis is at `open`, and its closing one
+  private def argsOf(sql: String, open: Int): Option[(List[String], Int)] =
+    val args  = List.newBuilder[String]
+    var depth = 0
+    var start = open + 1
+    var i     = open
+    var quote = false
+    while i < sql.length do
+      val c = sql.charAt(i)
+      if quote then
+        if c == '\'' then
+          quote = false
+      else
+        c match
+          case '\'' =>
+            quote = true
+          case '(' =>
+            depth += 1
+          case ')' =>
+            depth -= 1
+            if depth == 0 then
+              args += sql.substring(start, i)
+              return Some((args.result(), i))
+          case ',' if depth == 1 =>
+            args += sql.substring(start, i)
+            start = i + 1
+          case _ =>
+      i += 1
+    None
+
+end SqliteFiles
+
 sealed abstract class SqliteFiles(val name: String) extends SltDialect:
   def suffixes: Seq[String] = Seq(".slt")
   def format: SltFormat     = SltFormat.Sqlite
@@ -1190,6 +1250,12 @@ sealed abstract class SqliteFiles(val name: String) extends SltDialect:
   def rules: List[(String, String, String)] = List(
     ("integers divide as integers", "set integer_division = true", "set integer_division = false")
   )
+
+  // NULLIF(a, b) as a + COALESCE(0 * b, 0): a's value, of the common type of a and b
+  override def valueRule(sql: String): Option[(String, String)] =
+    Option.when(NullIf.findFirstIn(sql).isDefined)(
+      ("NULLIF has the common type of its arguments", SqliteFiles.commonTypeNullIf(sql))
+    )
 
   def classes(letter: Char): Set[String] =
     letter match

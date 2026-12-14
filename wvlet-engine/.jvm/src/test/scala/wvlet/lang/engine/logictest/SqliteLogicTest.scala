@@ -96,21 +96,23 @@ abstract class SqliteLogicSuite(
 
   test("replay one query") {
     replay match
-      case Some(at) =>
-        val (file, line) = (at.substring(0, at.lastIndexOf(':')), at.split(":").last.toInt)
-        val root         =
+      case Some(list) =>
+        val root =
           if runsFull then
             SltCorpus.sqlite()
           else
             SltCorpus.sqliteSample
         val files = SltFiles(root, dialect.suffixes)
-        val name  = files.names.find(_.stripSuffix(".gz") == file).get
-        var found = 0
-        SltRunner(dialect).run(file, files.text(name), Some(line)) { r =>
-          found += 1
-          println(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
-        }
-        found shouldBe 1
+        // A comma-separated list replays several queries in one run
+        for at <- list.split(",").map(_.trim).filter(_.nonEmpty) do
+          val (file, line) = (at.substring(0, at.lastIndexOf(':')), at.split(":").last.toInt)
+          val name         = files.names.find(_.stripSuffix(".gz") == file).get
+          var found        = 0
+          SltRunner(dialect).run(file, files.text(name), Some(line)) { r =>
+            found += 1
+            println(s"${at}: ${r.outcome.label}: ${r.outcome.detail}\n${r.sql}")
+          }
+          found shouldBe 1
       case None =>
         skip("WVLET_SLT_REPLAY isn't set")
   }
