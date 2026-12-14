@@ -229,21 +229,18 @@ class FlowApiImpl(
 
   override def getFlowGraph(request: FlowGraphRequest, attributes: RequestAttributes): FlowGraph =
     val principal = principalOf(attributes)
-    request.project match
-      case Some(project) if !projectRuns.canSee(project, principal) =>
-        // The same answer as for a project that doesn't exist
-        throw ServiceStatus
-          .NOT_FOUND_U5
-          .newException(s"Project '${project}' has no active revision")
-      case Some(_) =>
-      case None    =>
-        requireWorkFolderAdmin(principal)
     try
       request.project match
         case Some(project) =>
+          if !projectRuns.canSee(project, principal) then
+            // The same answer as for a project that doesn't exist
+            throw ServiceStatus
+              .NOT_FOUND_U5
+              .newException(s"Project '${project}' has no active revision")
           val c = projectRuns.compile(project)
           FlowApiImpl.graphOf(c.loaded).copy(project = Some(c.project), revision = Some(c.revision))
         case None =>
+          requireWorkFolderAdmin(principal)
           FlowApiImpl.graphOf(FlowRunLauncher.loadFlows(workEnv.path, workEnv))
     catch
       case e: WvletLangException =>
