@@ -117,8 +117,10 @@ case class AggCall(
 
   def newAccumulator(): Accumulator =
     val vs  = valueArgs.map(_.ptype)
-    val acc = Aggregates.accumulator(name, vs, ptype)
-    val a   =
+    val acc = Aggregates
+      .descendingQuantile(name, order, ptype)
+      .getOrElse(Aggregates.accumulator(name, vs, ptype))
+    val a =
       if distinct then
         DistinctAccumulator(acc)
       else
@@ -131,6 +133,22 @@ case class AggCall(
 end AggCall
 
 object Aggregates:
+
+  /**
+    * DuckDB's `quantile_cont(x, q ORDER BY k DESC)`: one descending key, whatever it is, takes the
+    * quantile from the largest value; other ORDER BY clauses leave a quantile as it is
+    */
+  def descendingQuantile(name: String, order: Seq[SortDir], ptype: PType): Option[Accumulator] =
+    if order.size != 1 || order.head.ascending then
+      None
+    else
+      name match
+        case "quantile_cont" =>
+          Some(Quantile(ptype, None, continuous = true, descending = true))
+        case "quantile_disc" =>
+          Some(Quantile(ptype, None, continuous = false, descending = true))
+        case _ =>
+          None
 
   /** The numbers of arguments of each aggregate function, without the ORDER BY keys */
   private val argCounts: Map[String, ArgCount] = Map(
@@ -1518,8 +1536,12 @@ object Aggregates:
     * Exact quantiles over collected values. The fraction is the second argument, a constant
     * (`ArgumentRules`); a negative one counts from the largest value
     */
-  final class Quantile(val ptype: PType, fixed: Option[Double], continuous: Boolean)
-      extends ObjAccumulator:
+  final class Quantile(
+      val ptype: PType,
+      fixed: Option[Double],
+      continuous: Boolean,
+      descending: Boolean = false
+  ) extends ObjAccumulator:
     private var fraction: Option[Double]                           = fixed
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v = args(0)
@@ -1551,7 +1573,7 @@ object Aggregates:
             b.addNull()
           case buf: mutable.ArrayBuffer[Any] @unchecked =>
             val sorted =
-              if signed < 0 then
+              if (signed < 0) != descending then
                 buf.sortWith((x, y) => ValueOps.compare(x, y) > 0)
               else
                 buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)

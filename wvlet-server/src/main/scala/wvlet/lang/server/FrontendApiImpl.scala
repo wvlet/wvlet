@@ -17,6 +17,8 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.uni.log.LogSupport
+import wvlet.lang.server.auth.Authenticator.principalOf
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.util.ElapsedTime
 
 import java.time.Instant
@@ -35,24 +37,25 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv)
       queuedQueries = stats.queued
     )
 
-  override def submitQuery(request: QueryRequest): QueryResponse =
+  override def submitQuery(request: QueryRequest, attributes: RequestAttributes): QueryResponse =
     debug(s"Received:\n${wvlet.lang.api.UrlRedaction.redact(request.toString)}")
-    val resp = queryService.enqueue(request)
-    resp
+    queryService.enqueue(request, principalOf(attributes))
 
-  override def getQueryInfo(request: QueryInfoRequest): QueryInfo =
+  override def getQueryInfo(request: QueryInfoRequest, attributes: RequestAttributes): QueryInfo =
     debug(request)
-    queryService.fetchNext(request)
+    queryService.fetchNext(request, principalOf(attributes))
 
-  override def cancelQuery(request: QueryCancelRequest): QueryInfo =
+  override def cancelQuery(request: QueryCancelRequest, attributes: RequestAttributes): QueryInfo =
     debug(request)
-    queryService.cancel(request.queryId)
+    queryService.cancel(request.queryId, principalOf(attributes))
 
-  override def listQueries(request: QueryListRequest): QueryList = queryService.list(request)
+  override def listQueries(request: QueryListRequest, attributes: RequestAttributes): QueryList =
+    queryService.list(request, principalOf(attributes))
 
-  override def getQueryDetail(request: QueryDetailRequest): QueryDetail = queryService.detail(
-    request.queryId
-  )
+  override def getQueryDetail(
+      request: QueryDetailRequest,
+      attributes: RequestAttributes
+  ): QueryDetail = queryService.detail(request.queryId, principalOf(attributes))
 
   override def getClusterInfo: ClusterInfo =
     val stats                              = queryService.stats

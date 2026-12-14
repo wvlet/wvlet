@@ -1,161 +1,5 @@
 # Approved differences of the engine from DuckDB's files, see SltKnown
 # cause	file	line	outcome	key	count
-BIGNUM is an unknown type	cast/cast_error_logical_types.test	10	the engine accepts what must fail	7023314a62ee	1
-BIGNUM is an unknown type	json/test_json_cast.test	12	the engine accepts what must fail	97041378649b	1
-BIGNUM is an unknown type	types/bignum/test_bignum_boundaries.test	44	rows differ	d242ce41b037	1
-BIGNUM is an unknown type	types/bignum/test_bignum_boundaries.test	49	rows differ	c0ce2e5cc158	1
-BIGNUM is an unknown type	types/bignum/test_bignum_boundaries.test	65	rows differ	128bd2141e5b	1
-BIGNUM is an unknown type	types/bignum/test_bignum_boundaries.test	70	rows differ	21e3868c0ce8	1
-BIGNUM is an unknown type	types/bignum/test_bignum_double.test	58	the engine accepts what must fail	523968207a51	1
-BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	11	rows differ	a3d1597a094d	1
-BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	16	rows differ	8e57c8c5d8ad	1
-BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	21	rows differ	4bd451c1f843	1
-BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	26	rows differ	602fd030ff9c	1
-BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	31	rows differ	5f812ad2523e	1
-BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	36	rows differ	c35489a75a1a	1
-BIGNUM is an unknown type	types/bignum/test_bignum_float_string_cast.test	6	rows differ	8f8fadfe0c3d	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	10	rows differ	bdc65648465a	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	138	rows differ	095517705cf4	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	33	rows differ	5d0425b4e18c	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	38	rows differ	f876b67111fc	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	5	rows differ	0c52dfcdbed7	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	56	rows differ	fb7a280ec167	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_double_rounding.test	67	rows differ	f189d1007728	1
-BIGNUM is an unknown type	types/bignum/test_bignum_from_non_finite.test	30	rows differ	f381218101e8	1
-BIGNUM is an unknown type	types/bignum/test_bignum_implicit_cast.test	39	rows differ	9827a91328a0	1
-BIGNUM is an unknown type	types/bignum/test_bignum_large_varchar.test	21	same values, other class	23c038c4d228	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	13	rows differ	dbd9f648fa79	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	23	rows differ	39b1a83f6827	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	28	rows differ	d3097e81975e	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	33	rows differ	964c868aa0f9	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	38	rows differ	308d1ab5df0e	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	43	rows differ	1ac822393b40	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	48	rows differ	a8b846baa9ad	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	53	the engine accepts what must fail	641e90e11f9e	1
-BIGNUM is an unknown type	types/bignum/test_bignum_try_cast.test	8	rows differ	db8f3f98555c	1
-BIGNUM is an unknown type	types/bignum/test_bignum_varchar_invalid.test	11	the engine accepts what must fail	b1c4f3fbcc13	1
-BIGNUM is an unknown type	types/bignum/test_bignum_varchar_invalid.test	16	the engine accepts what must fail	b8911f9356be	1
-BIGNUM is an unknown type	types/bignum/test_bignum_varchar_invalid.test	21	same values, other class	a663e5e395f3	1
-BIGNUM is an unknown type	types/bignum/test_bignum_varchar_invalid.test	6	the engine accepts what must fail	4d405e32d7e4	1
-BIGNUM is an unknown type	types/bignum/test_double_bignum.test	17	rows differ	04e710ca24f2	1
-BIGNUM is an unknown type	types/bignum/test_double_bignum.test	22	rows differ	ea8b28051f1c	1
-BIGNUM is an unknown type	types/bignum/test_double_bignum.test	27	same values, other class	267cd8bb7356	1
-BIGNUM is an unknown type	types/bignum/test_double_bignum.test	32	same values, other class	9ebb1f19df46	1
-BIGNUM is an unknown type	types/bignum/test_double_bignum.test	37	same values, other class	f2ffc35f875e	1
-BIGNUM is an unknown type	types/bignum/test_double_bignum.test	42	same values, other class	29ae6a4dda1c	1
-BIGNUM is an unknown type	types/bignum/test_double_bignum.test	48	rows differ	54c8ac6ea51d	1
-BIGNUM is an unknown type	types/bignum/test_int_bignum_conversion.test	126	same values, other class	81abdd333fb3	1
-BIGNUM is an unknown type	types/bignum/test_int_bignum_conversion.test	131	same values, other class	0ae9ff286a42	1
-BIGNUM is an unknown type	types/bignum/test_int_bignum_conversion.test	23	same values, other class	da1c5a734f0d	1
-BIGNUM is an unknown type	types/bignum/test_int_bignum_conversion.test	28	same values, other class	97d61abb2b1d	1
-BIGNUM is an unknown type	types/bignum/test_int_bignum_conversion.test	33	same values, other class	5d503396a007	1
-BIGNUM is an unknown type	types/bignum/test_int_bignum_conversion.test	67	same values, other class	933abef33a00	1
-BIGNUM is an unknown type	types/bignum/test_int_bignum_conversion.test	72	same values, other class	85c6d9cd867f	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	43	same values, other class	15d901a050ac	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	48	same values, other class	f1e0940d8f84	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	53	same values, other class	f5fbcbc2c9e5	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	58	same values, other class	f94aee6a55e3	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_conversion.test	63	same values, other class	f4b0ddc15917	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	10	rows differ	15570536e848	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	103	the engine accepts what must fail	4b426eb25af3	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	108	rows differ	cffdb71a28b8	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	113	rows differ	842d3c6f91c5	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	118	rows differ	fa8f0663490f	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	123	rows differ	75b630f667a1	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	128	the engine accepts what must fail	c93abf1bdc02	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	133	same values, other class	b3a62061ad02	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	139	the engine accepts what must fail	9cc2555b4783	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	144	the engine accepts what must fail	c1f97b6016fc	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	149	the engine accepts what must fail	c914e889fb89	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	154	the engine accepts what must fail	592ebd1a9670	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	159	the engine accepts what must fail	9078166658e5	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	16	rows differ	96c0f2f8fc15	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	21	the engine accepts what must fail	89962c57fe86	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	27	the engine accepts what must fail	8bebb21f4b96	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	33	the engine accepts what must fail	6ec46ee62f7b	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	38	rows differ	3f3c7be3f94f	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	43	rows differ	01572c7087c4	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	48	rows differ	4e7f90ea4a5b	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	5	rows differ	d094a5f4811a	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	53	rows differ	6110b067569a	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	58	rows differ	f58868088171	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	63	rows differ	39b2efa1ced4	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	68	rows differ	fc7b744b2696	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	73	rows differ	abbfdb171193	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	78	rows differ	a4ea38b89398	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	83	rows differ	5392c709904e	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	88	rows differ	b8a482edfece	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	93	rows differ	af515b2111e5	1
-BIGNUM is an unknown type	types/bignum/test_varchar_bignum_unhappy.test	98	the engine accepts what must fail	b6b42e3d8db6	1
-BIT is an unknown type	cast/test_bit_cast.test	102	rows differ	e809effb6fe3	1
-BIT is an unknown type	cast/test_bit_cast.test	107	rows differ	c9f383af3118	1
-BIT is an unknown type	cast/test_bit_cast.test	112	rows differ	2edc228a3960	1
-BIT is an unknown type	cast/test_bit_cast.test	117	rows differ	1800a4d9b0af	1
-BIT is an unknown type	cast/test_bit_cast.test	122	rows differ	9322ffafa328	1
-BIT is an unknown type	cast/test_bit_cast.test	127	rows differ	b953950b8b10	1
-BIT is an unknown type	cast/test_bit_cast.test	132	rows differ	8e2af70b340a	1
-BIT is an unknown type	cast/test_bit_cast.test	137	rows differ	77663f33f456	1
-BIT is an unknown type	cast/test_bit_cast.test	142	rows differ	6dd3a5847f87	1
-BIT is an unknown type	cast/test_bit_cast.test	149	rows differ	e3bfc1063708	1
-BIT is an unknown type	cast/test_bit_cast.test	159	rows differ	68f07291d26d	1
-BIT is an unknown type	cast/test_bit_cast.test	208	rows differ	d8efb4b9ca01	1
-BIT is an unknown type	cast/test_bit_cast.test	213	same values, other class	7ffbaff6567f	1
-BIT is an unknown type	cast/test_bit_cast.test	218	same values, other class	e3e9e58e4096	1
-BIT is an unknown type	cast/test_bit_cast.test	230	rows differ	51c6bd4e2eaf	1
-BIT is an unknown type	cast/test_bit_cast.test	235	the engine accepts what must fail	f70eb195fea6	1
-BIT is an unknown type	cast/test_bit_cast.test	242	rows differ	b068631678e9	1
-BIT is an unknown type	cast/test_bit_cast.test	247	rows differ	05ae7a8b3c54	1
-BIT is an unknown type	cast/test_bit_cast.test	254	rows differ	0ed91bc3565d	1
-BIT is an unknown type	cast/test_bit_cast.test	259	rows differ	4570b32cf043	1
-BIT is an unknown type	cast/test_bit_cast.test	264	rows differ	f0cbe99a7268	1
-BIT is an unknown type	cast/test_bit_cast.test	269	rows differ	948e2f0d49d0	1
-BIT is an unknown type	cast/test_bit_cast.test	274	rows differ	a6533c5c73c1	1
-BIT is an unknown type	cast/test_bit_cast.test	279	rows differ	9be7df629f4a	1
-BIT is an unknown type	cast/test_bit_cast.test	284	rows differ	033417bf5ea3	1
-BIT is an unknown type	cast/test_bit_cast.test	289	rows differ	4c01a93b9123	1
-BIT is an unknown type	cast/test_bit_cast.test	359	rows differ	5f73163b11dc	1
-BIT is an unknown type	cast/test_bit_cast.test	364	rows differ	20272fc23feb	1
-BIT is an unknown type	cast/test_bit_cast.test	369	rows differ	5df7b28d3f9b	1
-BIT is an unknown type	cast/test_bit_cast.test	374	rows differ	3b405d844d21	1
-BIT is an unknown type	cast/test_bit_cast.test	408	rows differ	be7ddeea8e18	1
-BIT is an unknown type	cast/test_bit_cast.test	413	rows differ	9aaf237a4a3b	1
-BIT is an unknown type	cast/test_bit_cast.test	421	rows differ	f84ad69a8b7d	1
-BIT is an unknown type	cast/test_bit_cast.test	426	rows differ	e47d8a87c4de	1
-BIT is an unknown type	cast/try_cast_blob_to_bit.test	21	rows differ	f6c6c8342c2d	1
-BIT is an unknown type	cast/try_cast_blob_to_bit.test	28	rows differ	2b0726bedb85	1
-BIT is an unknown type	cast/try_cast_blob_to_bit.test	34	the engine accepts what must fail	f70eb195fea6	1
-BIT is an unknown type	cast/try_cast_blob_to_bit.test	5	rows differ	6e62c8fa872d	1
-BIT is an unknown type	json/issues/issue16968.test	17	rows differ	a558e73fd57b	1
-BIT is an unknown type	json/test_json_cast.test	7	the engine accepts what must fail	4e26c646e76f	1
-BIT is an unknown type	sql_export/rewritten_functions.test	107	same values, other class	02c3bd7e874f	1
-BIT is an unknown type	types/bit/bit_try_cast.test	102	rows differ	85424f4a7a3e	1
-BIT is an unknown type	types/bit/bit_try_cast.test	107	rows differ	63821bc411e8	1
-BIT is an unknown type	types/bit/bit_try_cast.test	11	rows differ	a3160f0bd0d1	1
-BIT is an unknown type	types/bit/bit_try_cast.test	112	rows differ	23ccc59d94e0	1
-BIT is an unknown type	types/bit/bit_try_cast.test	117	rows differ	3962fde6549f	1
-BIT is an unknown type	types/bit/bit_try_cast.test	122	rows differ	148770760438	1
-BIT is an unknown type	types/bit/bit_try_cast.test	16	rows differ	ee4d94debff6	1
-BIT is an unknown type	types/bit/bit_try_cast.test	21	rows differ	c6d0e3114d15	1
-BIT is an unknown type	types/bit/bit_try_cast.test	6	rows differ	a1e8de360d0b	1
-BIT is an unknown type	types/bit/bit_try_cast.test	67	rows differ	b569cfcbde50	1
-BIT is an unknown type	types/bit/bit_try_cast.test	72	rows differ	ca648d043af9	1
-BIT is an unknown type	types/bit/bit_try_cast.test	77	rows differ	9e606c1fd52e	1
-BIT is an unknown type	types/bit/bit_try_cast.test	82	rows differ	4bf65cb4b816	1
-BIT is an unknown type	types/bit/bit_try_cast.test	87	rows differ	a064086e5000	1
-BIT is an unknown type	types/bit/bit_try_cast.test	92	rows differ	d9db9d742f2d	1
-BIT is an unknown type	types/bit/bit_try_cast.test	97	rows differ	687f6bb741c1	1
-BIT is an unknown type	types/bit/test_bit.test	11	same values, other class	ee71fdbe57a6	1
-BIT is an unknown type	types/bit/test_bit.test	111	same values, other class	ac4b06422d6b	1
-BIT is an unknown type	types/bit/test_bit.test	122	rows differ	39f62ebd1c60	1
-BIT is an unknown type	types/bit/test_bit.test	143	same values, other class	ab40b7edd78d	1
-BIT is an unknown type	types/bit/test_bit.test	148	rows differ	c08a811e7b1b	1
-BIT is an unknown type	types/bit/test_bit.test	160	same values, other class	aa748f2e394b	1
-BIT is an unknown type	types/bit/test_bit.test	169	rows differ	8a035f742aae	1
-BIT is an unknown type	types/bit/test_bit.test	5	same values, other class	850048f4e623	1
-BIT is an unknown type	types/bit/test_hex_to_bit.test	11	rows differ	f9021a80ea7e	1
-BIT is an unknown type	types/bit/test_hex_to_bit.test	27	rows differ	42f75b97f786	1
-BIT is an unknown type	types/bit/test_hex_to_bit.test	52	the engine accepts what must fail	377a6fef7abf	1
-BIT is an unknown type	types/bit/test_hex_to_bit.test	57	the engine accepts what must fail	c3b0490e7f26	1
 BLOB is kept as text	cast/cast_error_location.test	95	the engine accepts what must fail	9f6dd853406f	1
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	16	rows differ	3f3797466cc8	1
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	26	rows differ	d3cea2a9858c	1
@@ -233,12 +77,6 @@ BLOB is kept as text	types/nested/map/map_from_entries/data_types.test	157	rows 
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	11	rows differ	a21fa099ffdb	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	16	rows differ	3f6b2173019c	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/test_date_trunc.test	85	rows differ	b2d63925d76d	1
-ENUM is an unknown type	types/enum/standalone_enum.test	18	the engine accepts what must fail	2872548a2e90	1
-ENUM is an unknown type	types/enum/standalone_enum.test	23	the engine accepts what must fail	30fe4c0bcb71	1
-ENUM is an unknown type	types/enum/standalone_enum.test	28	the engine accepts what must fail	f12646b176ca	1
-ENUM is an unknown type	types/enum/standalone_enum.test	33	the engine accepts what must fail	a9e9f28fa5ae	1
-ENUM is an unknown type	types/enum/standalone_enum.test	38	the engine accepts what must fail	88b4207b563f	1
-ENUM is an unknown type	types/enum/standalone_enum.test	5	same values, other class	d58d1686e626	1
 FLOAT is computed as DOUBLE	function/generic/hash_func.test	19	rows differ	6a4a60482277	1
 FLOAT is computed as DOUBLE	function/numeric/test_round_double_exact_midpoint.test	26	rows differ	aeca05ee22e2	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	14	rows differ	c94ecdf74b88	1
@@ -247,49 +85,13 @@ FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	39	rows d
 FLOAT is computed as DOUBLE	function/numeric/test_type_resolution.test	175	the engine accepts what must fail	cc6ddee688f6	1
 FLOAT is computed as DOUBLE	types/decimal/test_empty_dec.test	17	same values, other class	f2ac4770fecd	1
 FLOAT is computed as DOUBLE	types/nested/map/map_from_entries/data_types.test	217	same values, other class	ff98cb1813b9	1
-GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	24	rows differ	b60ad811b12e	1
-GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	49	rows differ	b7f334081e4d	1
-GEOMETRY is an unknown type	json/scalar/test_geojson_cast.test	75	the engine accepts what must fail	37ca0bdb89f0	1
-GEOMETRY is an unknown type	json/scalar/test_json_geometry_crs.test	22	rows differ	4c4c4746f16e	1
-GEOMETRY is an unknown type	json/scalar/test_json_geometry_crs.test	7	rows differ	b49d6070bc87	1
-GEOMETRY is an unknown type	sql_export/geometry_values.test	57	rows differ	ebf190c88c4d	2
-GEOMETRY is an unknown type	types/geo/geometry.test	120	the engine accepts what must fail	11b823140509	1
-GEOMETRY is an unknown type	types/geo/geometry.test	127	rows differ	feba650dcd5c	1
-GEOMETRY is an unknown type	types/geo/geometry.test	132	rows differ	4cd2b21f5e3a	1
-GEOMETRY is an unknown type	types/geo/geometry.test	137	rows differ	0a649617c0bb	1
-GEOMETRY is an unknown type	types/geo/geometry.test	143	rows differ	35ec2cd5a54b	1
-GEOMETRY is an unknown type	types/geo/geometry.test	149	rows differ	446989dbe54f	1
-GEOMETRY is an unknown type	types/geo/geometry.test	154	rows differ	af9608ead777	1
-GEOMETRY is an unknown type	types/geo/geometry.test	159	the engine accepts what must fail	983ee683a8db	1
-GEOMETRY is an unknown type	types/geo/geometry.test	164	rows differ	c35bcf50b436	1
-GEOMETRY is an unknown type	types/geo/geometry.test	170	rows differ	ffd34bf621e7	1
-GEOMETRY is an unknown type	types/geo/geometry.test	176	rows differ	5a8366d38c45	1
-GEOMETRY is an unknown type	types/geo/geometry.test	181	rows differ	188dd35a2e5e	1
-GEOMETRY is an unknown type	types/geo/geometry.test	186	rows differ	e78ac8e8d369	1
-GEOMETRY is an unknown type	types/geo/geometry.test	61	rows differ	6828af1d1cd8	1
-GEOMETRY is an unknown type	types/geo/geometry_blob_cast.test	110	rows differ	0d0feb3b3770	1
-GEOMETRY is an unknown type	types/geo/geometry_blob_cast.test	48	rows differ	8bb29907ef0c	1
-GEOMETRY is an unknown type	types/geo/geometry_blob_cast.test	60	rows differ	e6bed7683aae	1
-GEOMETRY is an unknown type	types/geo/geometry_blob_cast.test	66	the engine accepts what must fail	51a293f4b5f1	1
-GEOMETRY is an unknown type	types/geo/geometry_blob_cast.test	77	the engine accepts what must fail	536ff65dd7d1	1
-GEOMETRY is an unknown type	types/geo/geometry_blob_cast.test	82	rows differ	2604fde653df	1
 GEOMETRY is an unknown type	types/geo/geometry_crs.test	43	rows differ	dcd3d4ad68cd	1
-GEOMETRY is an unknown type	types/geo/geometry_crs.test	59	the engine accepts what must fail	b06ec2df15e9	1
-GEOMETRY is an unknown type	types/geo/geometry_crs_wkt2.test	36	the engine accepts what must fail	5ed6b56683f2	1
-GEOMETRY is an unknown type	types/geo/geometry_nonascii_cast.test	13	the engine accepts what must fail	b8288449e4a8	1
-GEOMETRY is an unknown type	types/geo/geometry_nonascii_cast.test	19	rows differ	895f2edd003d	1
-GEOMETRY is an unknown type	types/geo/geometry_nonascii_cast.test	8	the engine accepts what must fail	2cb11ff05487	1
-GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	16	rows differ	59789938f601	1
-GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	25	the engine accepts what must fail	17f5d42b0aa4	1
-GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	30	the engine accepts what must fail	2b16154f9425	1
-GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	5	rows differ	b2570e8aeffb	1
 JSON functions and casts	json/scalar/json_nested_casts.test	93	rows differ	0e439e54fc12	1
 JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b7e6b7d3	1
 JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52	rows differ	a26f40823ece	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
 JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
-JSON functions and casts	json/test_json_cast.test	205	rows differ	91f1c11f2a39	1
 JSON functions and casts	json/test_json_cast.test	240	same values, other class	c005acf26d32	1
 JSON functions and casts	json/test_json_cast.test	63	same values, other class	24ce15e67964	1
 JSON functions and casts	json/test_json_cast.test	68	same values, other class	9bbfa1e570d9	1
@@ -353,8 +155,6 @@ NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d5
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/test_first_last_any_ordered.test	31	rows differ	bdd008c864f7	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/test_first_last_any_ordered.test	71	rows differ	bdd008c864f7	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	parser/parser_rewrites_method_chain.test	282	rows differ	2c298f6ab29a	1
-ORDER BY inside first, arg_min and quantiles; NULLs they skip	sql_export/sql_export_quantiles.test	10	rows differ	2b78a99957bf	1
-ORDER BY inside first, arg_min and quantiles; NULLs they skip	sql_export/sql_export_quantiles.test	5	rows differ	e5620892b736	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/common_operator_coverage.test	14	rows differ	82385d3d1dec	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/common_operator_coverage.test	24	rows differ	1df7343696e5	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	e24e7975572f	1
@@ -874,7 +674,6 @@ min, max and ORDER BY compare structs and lists as text	types/nested/struct/stru
 min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	rows differ	091db2201fad	1
 min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	same values, other class	0b50561f9658	1
 other	cast/double_to_varchar_shortest.test	39	rows differ	9d430041f5b5	1
-other	cast/double_to_varchar_shortest.test	70	rows differ	ca56eba3ef4a	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
 other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1
 other	parser/digit_separators.test	23	rows differ	2ee474564f7d	1
@@ -930,7 +729,6 @@ text positions: negative, past the end, code points, graphemes	types/nested/list
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	61	rows differ	d89a2079f75b	1
 text positions: negative, past the end, code points, graphemes	types/nested/map/test_map_vector_types.test	80	same values, other class	91c798a8d0e9	1
 time zones	sql_export/icu_datepart_roundtrip.test	136	rows differ	16f6f4188419	2
-type parameters that are invalid are accepted	types/type_constructors.test	78	the engine accepts what must fail	c1405925066a	1
 typeof prints other names	aggregate/aggregates/approx_quantile_decimal_scalar.test	16	rows differ	80e5ae3ac272	1
 typeof prints other names	aggregate/aggregates/approx_quantile_decimal_scalar.test	21	rows differ	18db14fbea47	1
 typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	15	rows differ	313d1cd125a6	1
@@ -1019,15 +817,6 @@ typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	c1
 typeof prints other names	types/decimal/test_decimal_ops.test	338	rows differ	8962ebef291a	1
 typeof prints other names	types/decimal/test_decimal_ops.test	346	rows differ	27fe3788859f	1
 typeof prints other names	types/enum/test_alter_enum.test	71	rows differ	4c71dbcea745	1
-typeof prints other names	types/geo/geometry_crs_formats.test	10	rows differ	04a35554760e	1
-typeof prints other names	types/geo/geometry_crs_formats.test	15	rows differ	652e079dd896	1
-typeof prints other names	types/geo/geometry_crs_formats.test	20	rows differ	6422f4f2c6e7	1
-typeof prints other names	types/geo/geometry_crs_formats.test	27	rows differ	8ea79affaf73	1
-typeof prints other names	types/geo/geometry_crs_formats.test	34	rows differ	6f717f0963da	1
-typeof prints other names	types/geo/geometry_crs_formats.test	41	rows differ	fa7b6c3d027b	1
-typeof prints other names	types/geo/geometry_crs_formats.test	5	rows differ	55542bc34bd0	1
-typeof prints other names	types/geo/geometry_crs_projjson.test	4	rows differ	aea0e41229ca	1
-typeof prints other names	types/geo/geometry_crs_wkt2.test	4	rows differ	7fca047dbbad	1
 typeof prints other names	types/hugeint/test_hugeint_conversion.test	211	rows differ	ed0513d0c979	1
 typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	6410d53fa427	1
 typeof prints other names	types/nested/array/array_simple.test	80	rows differ	3e7ab8ee04d0	1
@@ -1066,7 +855,6 @@ typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	2
 typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	40	rows differ	776cf9eff408	1
 typeof prints other names	types/timestamp/timestamptz_ns_timestamptz_comparison.test	49	rows differ	30993f0a9530	1
 typeof prints other names	types/type_constructors.test	38	rows differ	710fae238185	1
-typeof prints other names	types/type_constructors.test	73	rows differ	65cf0044855e	1
 typeof prints other names	types/uhugeint/test_uhugeint_conversion.test	194	rows differ	ed0513d0c979	1
 types of columns	copy/parquet/writer/parquet_write_timestamp.test	53	same values, other class	d5273067c8eb	1
 types of columns	function/string/test_repeat.test	6	same values, other class	9ae2c1ab9099	1

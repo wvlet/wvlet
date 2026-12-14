@@ -58,13 +58,13 @@ full	function/operator	59
 full	function/string	546
 full	function/timestamp	81
 full	function/uuid	2
-full	function/variant	21
+full	function/variant	20
 full	generated_columns	1
 full	generated_columns/virtual	39
 full	index/art	220
 full	insert	29
 full	join	84
-full	join/asof	23
+full	join/asof	22
 full	join/cross_product	1
 full	join/external	3
 full	join/full_outer	3
@@ -120,8 +120,8 @@ full	transactions	41
 full	trigger	208
 full	types	16
 full	types/alias	17
-full	types/bignum	22
-full	types/bit	1
+full	types/bignum	0
+full	types/bit	0
 full	types/blob	2
 full	types/date	20
 full	types/decimal	173
@@ -144,7 +144,7 @@ full	update	84
 full	upsert	78
 full	upsert/insert_or_replace	16
 full	upsert/postgres	3
-full	variant	9
+full	variant	7
 full	window	383
 sample	aggregate/aggregates	53
 sample	aggregate/distinct	17
@@ -166,7 +166,7 @@ sample	function/numeric	41
 sample	function/operator	26
 sample	function/string	79
 sample	function/timestamp	27
-sample	function/variant	20
+sample	function/variant	19
 sample	index/art	50
 sample	insert	9
 sample	join	19
@@ -195,7 +195,7 @@ sample	topn	20
 sample	trigger	25
 sample	types	15
 sample	types/alias	5
-sample	types/bignum	8
+sample	types/bignum	0
 sample	types/decimal	37
 sample	types/float	20
 sample	types/hugeint	14
@@ -210,5 +210,5 @@ sample	types/variant	32
 sample	update	23
 sample	upsert	10
 sample	upsert/insert_or_replace	9
-sample	variant	9
+sample	variant	7
 sample	window	52

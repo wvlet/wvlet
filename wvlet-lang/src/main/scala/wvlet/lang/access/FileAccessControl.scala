@@ -36,12 +36,14 @@ case class GrantEntry(privilege: String, on: String, to: String):
 case class AccessPolicyFile(
     admins: Seq[String] = Nil,
     groups: Map[String, Seq[String]] = Map.empty,
-    grants: Seq[GrantEntry] = Nil
+    grants: Seq[GrantEntry] = Nil,
+    orgAdmins: Map[String, Seq[String]] = Map.empty
 ):
   def toPolicy: AccessPolicy = AccessPolicy(
     admins = admins.toSet,
     groups = groups.map((g, members) => g -> members.toSet),
-    grants = grants.map(_.toGrant)
+    grants = grants.map(_.toGrant),
+    orgAdmins = orgAdmins.map((o, users) => o -> users.toSet)
   )
 
 object AccessPolicyFile:
@@ -53,13 +55,19 @@ object AccessPolicyFile:
   def render(policy: AccessPolicy): String =
     def q(s: String): String = JSON.JSONString(s).toJSON
     val admins               = policy.admins.toSeq.sorted.map(q).mkString(", ")
-    val groups               = policy
-      .groups
+    def members(m: Map[String, Set[String]]): String = m
       .toSeq
       .sortBy(_._1)
       .map((g, ms) => s"    ${q(g)}: [${ms.toSeq.sorted.map(q).mkString(", ")}]")
       .mkString(",\n")
-    val grants = policy
+    def obj(body: String): String =
+      if body.isEmpty then
+        "{}"
+      else
+        s"{\n${body}\n  }"
+    val groups    = members(policy.groups)
+    val orgAdmins = members(policy.orgAdmins)
+    val grants    = policy
       .grants
       .map { g =>
         s"""    {"privilege": ${q(g.privilege.toString)}, "on": ${q(g.obj.toString)}, "to": ${q(
@@ -69,12 +77,12 @@ object AccessPolicyFile:
       .mkString(",\n")
     s"""{
        |  "admins": [${admins}],
-       |  "groups": {${
-        if groups.isEmpty then
+       |  "groups": ${obj(groups)},${
+        if orgAdmins.isEmpty then
           ""
         else
-          s"\n${groups}\n  "
-      }},
+          s"\n  \"orgAdmins\": ${obj(orgAdmins)},"
+      }
        |  "grants": [${
         if grants.isEmpty then
           ""
@@ -130,6 +138,8 @@ class FileAccessControl(val path: String) extends AccessControl with LogSupport:
         error(s"Keeping the last loaded access policy: ${e.getMessage}")
 
   override def isAdmin(principal: Principal): Boolean = policy.isAdmin(principal)
+
+  override def isOrgAdmin(principal: Principal): Boolean = policy.isOrgAdmin(principal)
 
   override def granteesOf(principal: Principal): Set[Grantee] = policy.granteesOf(principal)
 

@@ -126,6 +126,21 @@ class OltpDuckDBQueryTest extends UniTest:
     run(statement)
   )
 
+  test("should read OLTP tables through a model and save them to DuckDB tables") {
+    rows("""model rich = {
+        |  from app.accounts where balance >= 300 select id, name
+        |}
+        |from rich select name order by name""".stripMargin) shouldBe Seq("carol", "dave")
+    rows("from app.accounts where id <= 2 select id, name save to oltp_saved") shouldBe Nil
+    rows("from oltp_saved select name order by name") shouldBe Seq("alice", "bob")
+    val db = provider.getDBConnector(duckdb)
+    db.runQuery("select count(*) from duckdb_tables() where starts_with(table_name, '__wv_src_')") {
+      rs =>
+        rs.next()
+        rs.getLong(1) shouldBe 0L
+    }
+  }
+
   test("should copy only the rows a key filter selects into DuckDB") {
     val table  = store.table("accounts").get
     val txn    = SharedKeyedTransaction(store)

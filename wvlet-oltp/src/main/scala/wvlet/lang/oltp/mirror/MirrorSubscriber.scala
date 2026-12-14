@@ -29,6 +29,9 @@ import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.TxnRecord
 import wvlet.uni.log.LogSupport
 
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
@@ -37,21 +40,37 @@ import scala.util.control.NonFatal
   * (plans/2026-12-13-oltp-m3-lstore-mirror.md). Each [[cut]] applies the whole transactions after
   * the mirror's version up to the store's latest version V as one L-Store commit: per table the
   * batch changed, a delete file of the changed keys and a file of their new rows (merge-on-read;
-  * [[compactIfDue]] then folds the delete files in once they grow), `wvlet.oltp.version` = V on
-  * every mirrored table, and `oltp:<source id>` = V in the commit's `reads`, under L-Store's
-  * `oltp_mirror` commit rule. The mirror's version is the store's pin `mirror:<source id>`, so the
-  * log keeps the changes the next cut reads.
+  * [[compactIfDue]] then folds the delete files in once they grow, on the subscriber's own thread
+  * with [[MirrorConfig.backgroundCompaction]]), `wvlet.oltp.version` = V on every mirrored table,
+  * and `oltp:<source id>` = V in the commit's `reads`, under L-Store's `oltp_mirror` commit rule.
+  * The mirror's version is the store's pin `mirror:<source id>`, so the log keeps the changes the
+  * next cut reads.
   *
   * Only one subscriber of a source should run, but a second one, or a retry after an unknown commit
   * result, can't break the mirror: the commit rule rejects a cut at or below the mirror's version,
   * and a cut built from an older version is still exact (`WvletFormal/Oltp/Mirror.lean`).
+  *
+  * [[close]] stops the compaction thread.
   */
 class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: MirrorConfig)
-    extends LogSupport:
+    extends AutoCloseable
+    with LogSupport:
   /** The store's pin that keeps the log after the mirror's version */
   val pinName: String = s"mirror:${config.sourceId}"
 
   private val readsKey = OltpMirror.readsKey(config.sourceId)
+
+  // Background compactions commit through their own warehouse, so they never stage into the
+  // transaction block of a cut running at the same time
+  private lazy val compactionWarehouse = warehouse.sibling()
+  private val compactionLock           = Object()
+  private var compactor                = Option.empty[ExecutorService]
+  private var compactionQueued         = false
+  private var closed                   = false
+
+  // Called with each background compaction that rewrote files and its time in milliseconds
+  @volatile
+  private[mirror] var onBackgroundCompaction: (Seq[TableRewrite], Long) => Unit = (_, _) => ()
 
   /**
     * The OLTP version the mirror holds: the `wvlet.oltp.version` of its tables, or None while a
@@ -138,8 +157,11 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       end if
     end while
     // Once per call, so a catch-up of several cuts compacts once
-    if result.isDefined then
-      compactIfDue()
+    if result.isDefined && config.compactAt.isDefined then
+      if config.backgroundCompaction then
+        scheduleCompaction()
+      else
+        compactIfDue()
     result
 
   end cutAt
@@ -271,17 +293,72 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
       batches(t, upserts)
     )
 
+  // Queues a compaction on the subscriber's thread unless one is queued already. A cut that lands
+  // while one runs queues the next, so at most one runs and one waits
+  private def scheduleCompaction(): Unit = compactionLock.synchronized {
+    if !closed && !compactionQueued then
+      compactionQueued = true
+      val executor = compactor.getOrElse {
+        val e = Executors.newSingleThreadExecutor { r =>
+          val t = Thread(r, s"oltp-mirror-compaction-${config.sourceId}")
+          t.setDaemon(true)
+          t
+        }
+        compactor = Some(e)
+        e
+      }
+      executor.execute { () =>
+        val run = compactionLock.synchronized {
+          compactionQueued = false
+          !closed
+        }
+        if run then
+          try
+            val t0 = System.nanoTime()
+            val r  = compactIfDue(compactionWarehouse)
+            if r.nonEmpty then
+              onBackgroundCompaction(r, (System.nanoTime() - t0) / 1000000)
+          catch
+            case NonFatal(e) =>
+              warn(s"The compaction of the mirror of ${config.sourceId} failed: ${e.getMessage}")
+      }
+  }
+
+  /** Waits until the compactions scheduled before this call have finished */
+  def awaitCompaction(): Unit = compactionLock
+    .synchronized(compactor)
+    .foreach { e =>
+      try
+        e.submit((() => ()): Runnable).get()
+      catch
+        case _: java.util.concurrent.RejectedExecutionException =>
+          // Closed: close() waits for the running compaction
+          ()
+    }
+
+  /** Stops the compaction thread, after the running compaction finishes */
+  override def close(): Unit =
+    val e = compactionLock.synchronized {
+      closed = true
+      compactor
+    }
+    e.foreach { e =>
+      e.shutdown()
+      while !e.awaitTermination(1, TimeUnit.MINUTES) do
+        warn(s"Waiting for the compaction of the mirror of ${config.sourceId} to finish")
+    }
+
   /**
     * Compacts each mirrored table whose delete files hold more than [[MirrorConfig.compactAt]] of
     * its data files' rows: every data file a delete file is dated after is rewritten without the
     * rows they hide, and the delete files retire. The compaction is its own commit, which any
     * writer may make; a failure only warns, and the next cut tries again
     */
-  private[mirror] def compactIfDue(): Seq[TableRewrite] = config
+  private[mirror] def compactIfDue(w: LogWarehouse = warehouse): Seq[TableRewrite] = config
     .compactAt
     .toSeq
     .flatMap { at =>
-      val view = warehouse.catalog.latest
+      val view = w.catalog.latest
       config
         .tables
         .flatMap { t =>
@@ -292,7 +369,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
               Option
                 .when(deleted > 0 && deleted > at * view.files(id).map(_._2.file.rows).sum) {
                   try
-                    Some(warehouse.rewriteFiles(t.name, RewriteOptions().withDeleteCoverage(0.0)))
+                    Some(w.rewriteFiles(t.name, RewriteOptions().withDeleteCoverage(0.0)))
                   catch
                     case NonFatal(e) =>
                       warn(s"The compaction of mirrored table ${t.name} failed: ${e.getMessage}")

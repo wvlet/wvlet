@@ -33,6 +33,9 @@ trait AccessControl:
   /** Whether the principal is a server admin, who passes every check */
   def isAdmin(principal: Principal): Boolean = principal.isAdmin
 
+  /** Whether `principal` administers its org: it sees and cancels the org's queries */
+  def isOrgAdmin(principal: Principal): Boolean = false
+
   /** Whether `principal` holds `privilege` on `obj`, through a grant on it or on its containers */
   def check(principal: Principal, obj: SecurableObject, privilege: Privilege): Boolean
 
@@ -97,13 +100,20 @@ object AccessControl:
   *   Users who pass every check, in addition to principals marked as admin
   * @param groups
   *   Group name -> member users, added to the groups a principal already carries
+  * @param orgAdmins
+  *   Org name -> users who administer that org
   */
 case class AccessPolicy(
     admins: Set[String] = Set.empty,
     groups: Map[String, Set[String]] = Map.empty,
-    grants: Seq[Grant] = Nil
+    grants: Seq[Grant] = Nil,
+    orgAdmins: Map[String, Set[String]] = Map.empty
 ):
   def isAdmin(p: Principal): Boolean = p.isAdmin || admins.contains(p.user)
+
+  def isOrgAdmin(p: Principal): Boolean = p
+    .org
+    .exists(org => orgAdmins.get(org).exists(_.contains(p.user)))
 
   /** The grantees whose grants apply to the principal */
   def granteesOf(p: Principal): Set[Grantee] =
@@ -146,7 +156,8 @@ class InMemoryAccessControl(initial: AccessPolicy) extends AccessControl:
 
   def currentPolicy: AccessPolicy = policy
 
-  override def isAdmin(principal: Principal): Boolean = policy.isAdmin(principal)
+  override def isAdmin(principal: Principal): Boolean    = policy.isAdmin(principal)
+  override def isOrgAdmin(principal: Principal): Boolean = policy.isOrgAdmin(principal)
 
   override def granteesOf(principal: Principal): Set[Grantee] = policy.granteesOf(principal)
 

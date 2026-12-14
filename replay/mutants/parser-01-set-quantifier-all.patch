@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+@@ -4410,7 +4410,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
+   /** The optional ALL or DISTINCT of a set operation; returns whether it is distinct */
+   private def setQuantifier(): Boolean =
+     if consumeIfExist(SqlToken.ALL) then
+-      false
++      true
+     else
+       consumeIfExist(SqlToken.DISTINCT)
+       true

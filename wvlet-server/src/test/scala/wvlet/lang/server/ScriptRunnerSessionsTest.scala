@@ -13,6 +13,9 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.access.Principal
+import wvlet.lang.api.{StatusCode, WvletLangException}
+
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.catalog.ConnectorConfig
@@ -93,6 +96,31 @@ class ScriptRunnerSessionsTest extends UniTest:
 
   test("should return the same runner for the same session id") {
     sessions.runnerFor(Some("a")) shouldBeTheSameInstanceAs sessions.runnerFor(Some("a"))
+  }
+
+  test("should give two users sending the same session id separate sessions") {
+    val alice = Principal("alice@example.com")
+    val bob   = Principal("bob@example.com")
+    val a     = sessions.runnerFor(Some("shared"), principal = alice)
+    val b     = sessions.runnerFor(Some("shared"), principal = bob)
+    (a eq b) shouldBe false
+    sessions.runnerFor(Some("shared"), principal = alice) shouldBeTheSameInstanceAs a
+
+    // `use` in alice's session leaves bob's on the first engine
+    run(a, "use second").isSuccess shouldBe true
+    run(a, "from events").toTSV shouldContain "42"
+    run(b, "from events").isSuccess shouldBe false
+  }
+
+  test("should let only admins choose another profile") {
+    val e = intercept[WvletLangException] {
+      sessions.runnerFor(Some("p"), Some("other-profile"), Principal("alice@example.com"))
+    }
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    // An admin gets past the check to the profile lookup
+    intercept[WvletLangException] {
+      sessions.runnerFor(Some("p"), Some("other-profile"), Principal.admin)
+    }.statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
   test("should share the default session for requests without a session id") {

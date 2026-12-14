@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.access.{AccessControl, Principal}
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
@@ -66,7 +67,8 @@ class QueryService(
     val config: QueryManagerConfig,
     listener: QueryEventListener,
     idGenerator: QueryIdGenerator,
-    val memoryPool: MemoryPool = MemoryPool.process
+    val memoryPool: MemoryPool = MemoryPool.process,
+    access: AccessControl = AccessControl.allowAll
 ) extends LogSupport
     with AutoCloseable:
 
@@ -87,7 +89,8 @@ class QueryService(
       queryId: String,
       seq: Long,
       request: QueryRequest,
-      sessionKey: String,
+      principal: Principal,
+      sessionKey: SessionKey,
       createdAt: Instant,
       recorder: QueryRecorder
   ):
@@ -142,10 +145,11 @@ class QueryService(
   private val queued = java.util.LinkedHashMap[String, Submitted]()
   // Dispatched query -> its worker thread, once the worker picks the query up
   private val running      = mutable.HashMap.empty[String, Option[Thread]]
-  private val busySessions = mutable.HashSet.empty[String]
+  private val busySessions = mutable.HashSet.empty[SessionKey]
   private val finished     = mutable.Queue.empty[(String, Instant)]
-  private val requestIndex = mutable.HashMap.empty[ULID, String]
-  private val requestOf    = mutable.HashMap.empty[String, ULID]
+  // Retries are deduplicated per principal, so a request id can't reach another user's query
+  private val requestIndex = mutable.HashMap.empty[(Principal, ULID), String]
+  private val requestOf    = mutable.HashMap.empty[String, (Principal, ULID)]
   // Admitted, but not yet in `queued` while their CREATED event goes out
   private var admitting = 0
 
@@ -167,11 +171,12 @@ class QueryService(
     * @throws WvletLangException
     *   RESOURCE_EXHAUSTED if `maxQueuedQueries` queries are already waiting
     */
-  def enqueue(request: QueryRequest): QueryResponse =
-    val now      = Instant.now()
-    val admitted = lock.synchronized {
+  def enqueue(request: QueryRequest, principal: Principal = Principal.admin): QueryResponse =
+    val now        = Instant.now()
+    val requestKey = (principal, request.requestId)
+    val admitted   = lock.synchronized {
       evictFinished(now)
-      requestIndex.get(request.requestId) match
+      requestIndex.get(requestKey) match
         case Some(existing) =>
           debug(s"Request ${request.requestId} was already submitted as query ${existing}")
           Left(existing)
@@ -191,14 +196,23 @@ class QueryService(
             statusCode = StatusCode.OK,
             createdAt = now
           )
-          val s = Submitted(queryId, nextSeq, request, sessionKeyOf(request), now, QueryRecorder())
+          val s = Submitted(
+            queryId,
+            nextSeq,
+            request,
+            principal,
+            sessionKeyOf(request, principal),
+            now,
+            QueryRecorder()
+          )
           nextSeq += 1
           submittedMap.put(queryId, s)
           queryMap.put(queryId, info)
-          requestIndex += request.requestId -> queryId
-          requestOf += queryId              -> request.requestId
+          requestIndex += requestKey -> queryId
+          requestOf += queryId       -> requestKey
           admitting += 1
           Right((s, info))
+      end match
     }
 
     admitted match
@@ -218,9 +232,26 @@ class QueryService(
 
   end enqueue
 
-  def fetchNext(request: QueryInfoRequest): QueryInfo =
+  def fetchNext(request: QueryInfoRequest, viewer: Principal = Principal.admin): QueryInfo =
     trace(s"Fetching query info: ${request}")
+    requireVisible(request.queryId, viewer)
     infoOf(request.queryId)
+
+  /**
+    * Whether `viewer` may see and cancel queries of `owner`: their own, their org's for an org
+    * admin, and all for a server admin
+    */
+  def canSee(viewer: Principal, owner: Principal): Boolean =
+    access.isAdmin(viewer) ||
+      // A user named like the admin principal doesn't see the admin's queries
+      (viewer.user == owner.user && viewer.org == owner.org && viewer.isAdmin == owner.isAdmin) ||
+      (viewer.org.isDefined && viewer.org == owner.org && access.isOrgAdmin(viewer))
+
+  // Others' queries answer "not found", so their ids don't leak
+  private def requireVisible(queryId: String, viewer: Principal): Unit =
+    val visible = Option(submittedMap.get(queryId)).exists(s => canSee(viewer, s.principal))
+    if !visible then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Query not found: ${queryId}")
 
   /**
     * Best-effort cancellation: the query's terminal status becomes CANCELED right away (later
@@ -228,7 +259,8 @@ class QueryService(
     * queued query is dropped from the queue and never starts. A running query keeps its slot until
     * its statement returns. Cancelling an already-finished query returns its final state unchanged.
     */
-  def cancel(queryId: String): QueryInfo =
+  def cancel(queryId: String, viewer: Principal = Principal.admin): QueryInfo =
+    requireVisible(queryId, viewer)
     val dropped = lock.synchronized {
       Option(queued.remove(queryId))
     }
@@ -255,7 +287,7 @@ class QueryService(
     * token is the admission number of the page's last query, so pages stay stable while new queries
     * arrive
     */
-  def list(request: QueryListRequest): QueryList =
+  def list(request: QueryListRequest, viewer: Principal = Principal.admin): QueryList =
     val limit = request.limit.max(1).min(QueryListRequest.MaxLimit)
     val after = request
       .pageToken
@@ -270,7 +302,7 @@ class QueryService(
     val kept = mutable.ArrayBuffer.empty[(Submitted, QueryInfo)]
     submittedMap.forEach { (id, s) =>
       val info = queryMap.get(id)
-      if info != null then
+      if info != null && canSee(viewer, s.principal) then
         kept += s -> info
     }
     val matched = kept.filter((s, info) => matches(request, text, s, info))
@@ -345,7 +377,8 @@ class QueryService(
     * @throws WvletLangException
     *   INVALID_ARGUMENT for an unknown or evicted query
     */
-  def detail(queryId: String): QueryDetail =
+  def detail(queryId: String, viewer: Principal = Principal.admin): QueryDetail =
+    requireVisible(queryId, viewer)
     val info = infoOf(queryId)
     val s    = Option(submittedMap.get(queryId)).getOrElse {
       throw StatusCode.INVALID_ARGUMENT.newException(s"Query not found: ${queryId}")
@@ -376,7 +409,8 @@ class QueryService(
       resultRows = info.result.map(_.totalRows),
       hasMoreRows = info.result.exists(_.hasMoreRows),
       errorMessage = info.errors.headOption.map(_.message),
-      memory = s.recorder.memory
+      memory = s.recorder.memory,
+      user = Some(s.principal.user)
     )
 
   private def infoOf(queryId: String): QueryInfo = Option(queryMap.get(queryId)).getOrElse {
@@ -399,9 +433,11 @@ class QueryService(
 
   // Same key as ScriptRunnerSessions.runnerFor, except a profile equal to the server default stays
   // explicit: both keys then share one runner, which `runner.synchronized` still serializes
-  private def sessionKeyOf(request: QueryRequest): String =
-    val base = request.sessionId.getOrElse(ScriptRunnerSessions.DefaultSessionKey)
-    request.profile.map(p => s"${base}@${p}").getOrElse(base)
+  private def sessionKeyOf(request: QueryRequest, principal: Principal): SessionKey = SessionKey.of(
+    principal,
+    request.sessionId,
+    request.profile
+  )
 
   /** Start queued queries while slots and memory are free; the caller holds `lock` */
   private def dispatch(): Unit =
@@ -481,7 +517,7 @@ class QueryService(
     // `use` statements switch the engine/catalog only for that session. The dispatcher already
     // runs one query per session at a time; the lock also covers two session keys that resolve
     // to the same runner
-    val runner      = sessions.runnerFor(request.sessionId, request.profile)
+    val runner      = sessions.runnerFor(request.sessionId, request.profile, s.principal)
     val queryResult = runner.synchronized {
       // The recorder collects the SQL, engine plans, and memory of the query's statements
       runner.runStatement(request)(using s.recorder)
@@ -569,7 +605,9 @@ class QueryService(
       resultRows = info.result.map(_.totalRows),
       hasMoreRows = info.result.exists(_.hasMoreRows),
       errorMessage = info.errors.headOption.map(_.message),
-      query = query
+      query = query,
+      user = Some(s.principal.user),
+      org = s.principal.org
     )
 
   end event

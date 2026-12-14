@@ -19,6 +19,14 @@ import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.lang.runner.{ThreadManager, WvletScriptRunnerConfig}
 import wvlet.lang.runner.access.AccessControlRegistry
 import wvlet.lang.access.{AccessControl, Principal}
+import wvlet.lang.server.auth.{
+  ApiKeyAuthenticator,
+  Authenticator,
+  OidcAuthenticator,
+  OidcClaimMapping,
+  StaticTokenAuthenticator
+}
+import wvlet.uni.auth.AuthFilter
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control.withResource
 import wvlet.uni.io.IO
@@ -47,6 +55,12 @@ import scala.util.control.NonFatal
 case class WvletServerConfig(
     @option(prefix = "-p,--port", description = "Web UI server port. default:9090")
     port: Int = 9090,
+    @option(
+      prefix = "--host",
+      description =
+        "Address to listen on. Other than loopback, it needs --oidc-issuer or --api-keys. default:127.0.0.1"
+    )
+    host: String = "127.0.0.1",
     @option(prefix = "-w", description = "Working directory")
     workDir: String = ".",
     @option(prefix = "--profile", description = "Profile to use")
@@ -73,6 +87,37 @@ case class WvletServerConfig(
         "Require this bearer token on RPC requests. Prefer the WVLET_SERVER_TOKEN environment variable to keep the secret out of the process list"
     )
     authToken: Option[String] = None,
+    @option(
+      prefix = "--api-keys",
+      description =
+        "Accept the API keys in this file (api-keys.json, SHA-256 hashes), each with its user, groups, and org"
+    )
+    apiKeys: Option[String] = None,
+    @option(
+      prefix = "--oidc-issuer",
+      description =
+        "Accept ID or access tokens (JWTs) of this OpenID Connect issuer, exactly as tokens carry it in iss"
+    )
+    oidcIssuer: Option[String] = None,
+    @option(
+      prefix = "--oidc-audience",
+      description = "The audience (aud) OIDC tokens must carry, usually the client id"
+    )
+    oidcAudience: Option[String] = None,
+    @option(
+      prefix = "--oidc-user-claim",
+      description = "The token claim naming the user; sub if a token lacks it. default:email"
+    )
+    oidcUserClaim: String = "email",
+    @option(
+      prefix = "--oidc-groups-claim",
+      description = "The token claim listing the user's groups. default:groups"
+    )
+    oidcGroupsClaim: String = "groups",
+    @option(prefix = "--oidc-org-claim", description = "The token claim naming the user's org")
+    oidcOrgClaim: Option[String] = None,
+    @option(prefix = "--oidc-org", description = "The org of users whose tokens name none")
+    oidcOrg: Option[String] = None,
     @option(
       prefix = "--max-running-queries",
       description = "Queries running at once; others wait in the queue. default: half the CPUs"
@@ -166,6 +211,52 @@ case class WvletServerConfig(
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
 
+  /** How OIDC token claims map to principals */
+  def oidcClaimMapping: OidcClaimMapping = OidcClaimMapping(
+    userClaim = oidcUserClaim,
+    groupsClaim = oidcGroupsClaim,
+    orgClaim = oidcOrgClaim,
+    org = oidcOrg
+  )
+
+  /**
+    * The authenticators of RPC requests, tried in order: the static token, API keys, then OIDC.
+    * Empty means every caller is the admin, which [[checkAuthentication]] allows only on loopback
+    */
+  def loadAuthenticators(): Seq[Authenticator] =
+    val oidc = oidcIssuer.map { issuer =>
+      val audience = oidcAudience.getOrElse {
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException("--oidc-issuer needs --oidc-audience, the client id tokens are issued for")
+      }
+      OidcAuthenticator(issuer, audience, oidcClaimMapping)
+    }
+    resolvedAuthToken.map(StaticTokenAuthenticator(_)).toSeq ++
+      apiKeys.map(ApiKeyAuthenticator.load).toSeq ++ oidc.toSeq
+
+  /**
+    * Refuse settings that would let users other than the admin in unchecked: a host beyond loopback
+    * needs authenticators that tell users apart, and those need an access policy, since without one
+    * every signed-in user could read everything
+    */
+  def checkAuthentication(authenticators: Seq[Authenticator], access: AccessControl): Unit =
+    val identifies = authenticators.exists(_.identifiesUsers)
+    if !WvletServer.isLoopback(host) && !identifies then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Listening on ${host} needs --oidc-issuer or --api-keys, so requests carry a user. " +
+            "--auth-token alone gives every holder admin access"
+        )
+    if identifies && access.isAllowAll then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "--oidc-issuer and --api-keys need --access-policy: without grants, every user could " +
+            "read and change everything"
+        )
+
 end WvletServerConfig
 
 object WvletServer extends LogSupport:
@@ -182,9 +273,16 @@ object WvletServer extends LogSupport:
     * `RPCHandler`'s wire format exactly: POST request, JSON `{"request": {...}}` body,
     * Weaver-encoded JSON response with `ServiceStatus` header.
     */
-  private class MultiRpcHandler(routers: Seq[RPCRouter]) extends RxHttpHandler with LogSupport:
+  private class MultiRpcHandler(
+      routers: Seq[RPCRouter],
+      adminOnly: Seq[RPCRouter],
+      isServerAdmin: Principal => Boolean
+  ) extends RxHttpHandler
+      with LogSupport:
     private val routeMap: Map[String, (RPCRoute, Any)] =
       routers.flatMap(r => r.routes.map(route => route.path -> (route, r.instance))).toMap
+
+    private val adminOnlyPaths: Set[String] = adminOnly.flatMap(_.routes.map(_.path)).toSet
 
     // Paths that are not RPC routes answer 404, so the static fallback serves the web UI
     override def handle(request: Request): Rx[Response] =
@@ -198,13 +296,20 @@ object WvletServer extends LogSupport:
               .newException(s"RPC requires POST method, got: ${request.method}")
               .toResponse
           )
+        case Some(_) if adminOnlyPaths.contains(request.path) && !isAdmin(request) =>
+          Rx.single(
+            ServiceStatus
+              .PERMISSION_DENIED_U14
+              .newException(s"${request.path} is for server admins")
+              .toResponse
+          )
         case Some((route, instance)) =>
           handleRPC(request, route, instance)
 
     private def handleRPC(request: Request, route: RPCRoute, instance: Any): Rx[Response] =
       try
         val body   = request.content.asString.getOrElse("")
-        val args   = route.codec.decodeParams(body)
+        val args   = route.codec.decodeParams(body, attributes = request.attributes)
         val result = route.codec.method.call(instance, args*)
         result match
           case rx: Rx[?] =>
@@ -235,40 +340,53 @@ object WvletServer extends LogSupport:
         case _ =>
           ServiceStatus.INTERNAL_ERROR_I0.newException(e.getMessage, e).toResponse
 
+    private def isAdmin(request: Request): Boolean = request
+      .attribute(Authenticator.identity)
+      .exists(isServerAdmin)
+
   end MultiRpcHandler
 
   /**
-    * Require `Authorization: Bearer <token>` on RPC (POST) requests. Non-POST requests pass through
-    * untouched so the static Web UI assets stay reachable; every RPC endpoint — queries, files,
-    * flows — rejects with UNAUTHENTICATED unless the token matches (constant-time comparison).
+    * Authenticate RPC (POST) requests and set the caller's [[Principal]] on them. Other requests
+    * pass untouched, so the web UI's static assets load before sign-in. Without authenticators
+    * (loopback and no token) every caller is the admin, as before identities
     */
-  private def withBearerAuth(rpc: RxHttpHandler, token: String): RxHttpHandler =
-    val expected = token.getBytes(java.nio.charset.StandardCharsets.UTF_8)
-    (request) =>
-      if request.method != HttpMethod.POST then
-        rpc.handle(request)
-      else
-        val authorized = request
-          .header(HttpHeader.Authorization)
-          .exists { h =>
-            h.startsWith("Bearer ") &&
-            java
-              .security
-              .MessageDigest
-              .isEqual(
-                h.stripPrefix("Bearer ").getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                expected
-              )
-          }
-        if authorized then
+  private[server] def withAuthentication(
+      rpc: RxHttpHandler,
+      authenticators: Seq[Authenticator]
+  ): RxHttpHandler =
+    if authenticators.isEmpty then
+      request =>
+        if request.method != HttpMethod.POST then
           rpc.handle(request)
         else
-          Rx.single(
-            ServiceStatus
-              .UNAUTHENTICATED_U13
-              .newException("Missing or invalid bearer token")
-              .toResponse
-          )
+          rpc.handle(request.withAttribute(Authenticator.identity, Principal.admin))
+    else
+      val filter = AuthFilter(Authenticator.identity, Authenticator.chain(authenticators))
+        .withRealm("wvlet")
+      request =>
+        if request.method != HttpMethod.POST then
+          rpc.handle(request)
+        else
+          filter(request, rpc).map { resp =>
+            // An RPC error, so clients report why; the challenge header stays for HTTP clients
+            if resp.status == HttpStatus.Unauthorized_401 then
+              val rpcError =
+                ServiceStatus
+                  .UNAUTHENTICATED_U13
+                  .newException("Missing or invalid bearer token")
+                  .toResponse
+              resp
+                .header(HttpHeader.WWWAuthenticate)
+                .map(rpcError.setHeader(HttpHeader.WWWAuthenticate, _))
+                .getOrElse(rpcError)
+            else
+              resp
+          }
+
+  /** Whether `host` is a loopback address, which only this machine can reach */
+  def isLoopback(host: String): Boolean =
+    host == "localhost" || host == "::1" || host == "[::1]" || host.startsWith("127.")
 
   // Wrap an RPC handler with a static-content fallback. uni's path matcher doesn't support
   // airframe's "/*splat" pattern, so we cannot register a catch-all controller endpoint.
@@ -300,10 +418,15 @@ object WvletServer extends LogSupport:
             "Set JAVA_HOME to a newer JDK, or install a wvlet package that bundles a Java runtime"
         )
 
-  /** The settings of the HTTP server, which listens only on the loopback address */
-  private[server] def httpServerConfig(port: Int, handler: RxHttpHandler): HttpServerConfig = Http
+  /** The settings of the HTTP server, on the loopback address unless `host` says otherwise */
+  private[server] def httpServerConfig(
+      port: Int,
+      handler: RxHttpHandler,
+      host: String = "127.0.0.1"
+  ): HttpServerConfig = Http
     .server
     .withName("wvlet-ui")
+    .withHost(host)
     .withPort(port)
     .withRxHandler(handler)
     // Bodies are read and decompressed before the token is checked, so both sizes are capped
@@ -318,7 +441,12 @@ object WvletServer extends LogSupport:
         info(s"- log file path: ${config.workEnv.logFile}")
         info(s"- error file path: ${config.workEnv.errorFile}")
         info(s"- query event log folder: ${config.queryEventLogFolder}")
-        info(s"Wvlet server started. Web UI: http://localhost:${server.localPort}")
+        val shownHost =
+          if isLoopback(config.host) then
+            "localhost"
+          else
+            config.host
+        info(s"Wvlet server started. Web UI: http://${shownHost}:${server.localPort}")
         info(s"Press ctrl+c to stop the server")
 
         if config.quitImmediately then
@@ -393,8 +521,7 @@ object WvletServer extends LogSupport:
         profile = profile,
         catalog = profile.defaultEngine.catalog,
         schema = profile.defaultEngine.schema,
-        // Until per-user identity lands, the static bearer token (or loopback access without
-        // one) is the only way in, so every session runs as the admin principal
+        // Each session runs as the principal of its requests (ScriptRunnerSessions.runnerFor)
         principal = Principal.admin,
         accessControl = access
       )
@@ -437,7 +564,8 @@ object WvletServer extends LogSupport:
         queryConfig,
         JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
         QueryIdGenerator(),
-        memoryPool
+        memoryPool,
+        access
       )
     }
 
@@ -460,6 +588,8 @@ object WvletServer extends LogSupport:
     val access       = resolvedConf.loadAccessControl()
     if !access.isAllowAll then
       info(s"Queries are checked against the access policy ${resolvedConf.accessPolicy.get}")
+    val authenticators = resolvedConf.loadAuthenticators()
+    resolvedConf.checkAuthentication(authenticators, access)
     Design
       .newSilentDesign
       .bindInstance[WvletServerConfig](resolvedConf)
@@ -490,24 +620,22 @@ object WvletServer extends LogSupport:
         val projectApi  = session.build[ProjectApi]
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
-        val rpc       = MultiRpcHandler(
-          Seq(
-            RPCRouter.of[FrontendApi](frontendApi),
-            RPCRouter.of[FileApi](fileApi),
-            RPCRouter.of[FlowApi](flowApi),
-            RPCRouter.of[TaskApi](taskApi),
-            RPCRouter.of[ProjectApi](projectApi)
-          )
+        // Server files, flows, projects, and the worker protocol have no grants yet
+        val adminOnly = Seq(
+          RPCRouter.of[FileApi](fileApi),
+          RPCRouter.of[FlowApi](flowApi),
+          RPCRouter.of[TaskApi](taskApi),
+          RPCRouter.of[ProjectApi](projectApi)
         )
-        val guardedRpc = resolvedConf
-          .resolvedAuthToken
-          .map { token =>
-            info("Bearer-token authentication is enabled for RPC requests")
-            withBearerAuth(rpc, token)
-          }
-          .getOrElse(rpc)
-        val handler = withStaticFallback(guardedRpc, staticApi)
-        httpServerConfig(port, handler).start()
+        val rpc = MultiRpcHandler(
+          RPCRouter.of[FrontendApi](frontendApi) +: adminOnly,
+          adminOnly,
+          access.isAdmin
+        )
+        if authenticators.nonEmpty then
+          info(s"RPC requests need a bearer token: ${authenticators.mkString(", ")}")
+        val handler = withStaticFallback(withAuthentication(rpc, authenticators), staticApi)
+        httpServerConfig(port, handler, resolvedConf.host).start()
       }
       .onShutdown(_.stop())
 

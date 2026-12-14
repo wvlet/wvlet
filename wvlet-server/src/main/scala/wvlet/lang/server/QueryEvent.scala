@@ -25,6 +25,10 @@ enum QueryEventType:
   * A query lifecycle event. Every query gets one CREATED and one COMPLETED event; STARTED is
   * skipped for a query cancelled while queued.
   *
+  * @param user
+  *   The user the query ran as
+  * @param org
+  *   The org of that user
   * @param query
   *   The query text, on CREATED only
   * @param queuedMillis
@@ -52,7 +56,9 @@ case class QueryEvent(
     resultRows: Option[Int] = None,
     hasMoreRows: Boolean = false,
     errorMessage: Option[String] = None,
-    query: Option[String] = None
+    query: Option[String] = None,
+    user: Option[String] = None,
+    org: Option[String] = None
 )
 
 /**

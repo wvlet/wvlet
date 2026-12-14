@@ -43,6 +43,8 @@ case class QueryMemory(tracked: Boolean = false, reservedBytes: Long = 0L, peakB
   *   The query stopped early: its result has more than `resultRows` rows
   * @param errorMessage
   *   The first error of a failed query
+  * @param user
+  *   The user the query runs as
   */
 case class QuerySummary(
     queryId: String,
@@ -58,7 +60,8 @@ case class QuerySummary(
     resultRows: Option[Int] = None,
     hasMoreRows: Boolean = false,
     errorMessage: Option[String] = None,
-    memory: QueryMemory = QueryMemory()
+    memory: QueryMemory = QueryMemory(),
+    user: Option[String] = None
 )
 
 object QuerySummary:

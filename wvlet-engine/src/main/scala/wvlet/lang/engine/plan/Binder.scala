@@ -1025,6 +1025,24 @@ class Binder(
 
   end listCast
 
+  /** Whether `e` is a MAP, or a list of them, cast to a STRUCT, or a list of them */
+  private def isMapToStruct(e: Expression, shape: NestedCasts.Shape): Boolean =
+    def levels(t: DataType, s: NestedCasts.Shape): Boolean =
+      (t, s) match
+        case (n: DataType.NamedType, _) =>
+          levels(n.dataType, s)
+        case (a: DataType.ArrayType, NestedCasts.Shape.ListOf(x)) =>
+          levels(a.elemType, x)
+        case (_: DataType.MapType, _: NestedCasts.Shape.StructOf) =>
+          true
+        case _ =>
+          false
+    try
+      levels(e.dataType, shape)
+    catch
+      case scala.util.control.NonFatal(_) =>
+        false
+
   /** Whether `e` is a VARIANT value, whose TRY_CAST to a nested type is NULL when any part fails */
   private def isVariant(e: Expression): Boolean =
     def variant(t: DataType): Boolean = t.typeName.name.equalsIgnoreCase("variant")
@@ -1210,12 +1228,24 @@ class Binder(
         Const(j.value, PType.Str)
       case c: Cast if NestedCasts.hasMapOrStruct(c.castType) =>
         val shape = NestedCasts.shapeOf(c.castType, planner.otherEngineHint)
-        RowFns("nested_cast", Seq(bind(c.expr)), shape.ptype)(
-          "nested_cast",
-          shape.param,
-          c.tryCast,
-          isVariant(c.expr)
-        )
+        // Map and struct values look alike at run time: DuckDB has no cast of a MAP to a STRUCT
+        if isMapToStruct(c.expr, shape) then
+          if c.tryCast then
+            Const(null, shape.ptype)
+          else
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"A value of type ${c.expr.dataType.typeDescription} can't be cast to " +
+                  c.castType.typeDescription
+              )
+        else
+          RowFns("nested_cast", Seq(bind(c.expr)), shape.ptype)(
+            "nested_cast",
+            shape.param,
+            c.tryCast,
+            isVariant(c.expr)
+          )
       case c: Cast if TypeCasts.listLevels(c.castType).nonEmpty =>
         listCast(c)
       case c: Cast if isFloat32(c.expr) && PType.fromDataType(c.castType) == PType.Str =>
@@ -1378,8 +1408,10 @@ class Binder(
       case c: Contains =>
         ScalarFunctions.lookup("contains", Seq(bind(c.left), bind(c.right))).get
       case i: IfExpr =>
-        val t = PType.commonValue(bind(i.onTrue).ptype, bind(i.onFalse).ptype)
-        CaseWhen(Seq(bind(i.cond) -> bind(i.onTrue)), Some(bind(i.onFalse)), resultType(t))
+        val onTrue  = bind(i.onTrue)
+        val onFalse = bind(i.onFalse)
+        val t       = PType.commonValue(onTrue.ptype, onFalse.ptype)
+        CaseWhen(Seq(bind(i.cond) -> onTrue), Some(onFalse), resultType(t))
       case c: CaseExpr =>
         bindCase(c)
       case s: InterpolatedString if isSqlTemplate(s) =>

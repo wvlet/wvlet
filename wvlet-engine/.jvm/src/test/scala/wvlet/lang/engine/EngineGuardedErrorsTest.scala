@@ -66,8 +66,8 @@ class EngineGuardedErrorsTest extends UniTest:
     )
   }
 
-  test("nested guards fail promptly on an error in a needed row") {
-    val ladder = (1 to 16).foldRight(s"a + ${big}")((k, e) => s"if(b <> ${k}, ${e}, ${k})")
+  test("nested guards plan in linear time and fail promptly on an error in a needed row") {
+    val ladder = (1 to 60).foldRight(s"a + ${big}")((k, e) => s"if(b <> ${k}, ${e}, ${k})")
     val (_, e) = runner.results(
       KnownDifferences.Entry(
         "ladder",

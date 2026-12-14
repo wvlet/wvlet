@@ -7,7 +7,7 @@ import scala.scalanative.build.NativeConfig
 import scala.language.implicitConversions
 import WvletBuildKeys.*
 
-val UNI_VERSION = "2026.12.4"
+val UNI_VERSION = "2026.12.5"
 
 val TRINO_VERSION          = "484"
 val AWS_SDK_VERSION        = "2.20.146"
@@ -908,7 +908,7 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .dependsOn(lang, engine, client)
   // The DuckDB and Snowflake connectors are optional at runtime; tests use DuckDB as the
   // conformance oracle
-  .jvmConfigure(_.dependsOn(connector, testUtil % Test, oltp.jvm % Test))
+  .jvmConfigure(_.dependsOn(connector, testUtil % Test, oltp.jvm % "test->test"))
 
 lazy val spec = project
   .in(file("wvlet-spec"))

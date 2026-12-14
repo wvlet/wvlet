@@ -330,6 +330,10 @@ wvlet server [options]
 | `--open` | Open the web UI in a browser (macOS) |
 | `--tpch` | Load small demo TPC-H tables |
 | `--auth-token <token>` | Require this bearer token on RPC requests (or set `WVLET_SERVER_TOKEN`) |
+| `--api-keys <file>` | Accept the per-user API keys in this file (SHA-256 hashes). See [Users and sign-in](./remote-server.md#users-and-sign-in) |
+| `--oidc-issuer <url>`, `--oidc-audience <aud>` | Accept tokens of this OpenID Connect provider issued for this audience |
+| `--oidc-user-claim`, `--oidc-groups-claim`, `--oidc-org-claim <claim>`, `--oidc-org <org>` | Map token claims to the user (default `email`), groups (default `groups`), and org |
+| `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need `--api-keys` or `--oidc-issuer` |
 | `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
 | `--max-queued-queries <n>` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
 | `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |

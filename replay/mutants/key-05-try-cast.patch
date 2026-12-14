@@ -1,6 +1,6 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -160,7 +160,7 @@
+@@ -132,7 +132,7 @@ case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false, checke
    def sig: String                   =
      val name =
        if tryCast then
@@ -8,4 +8,4 @@
 +        "cast"
        else
          "cast"
-     s"${name}(${child.sig} as ${ptype})"
+     val prefix =

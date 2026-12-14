@@ -632,8 +632,27 @@ class QueryExecutor(
       case None =>
         executeSaveOnActive(save)
 
-  private def executeSaveOnActive(save: Save)(using context: Context): QueryResult =
-    checkOnlyKeyedWrites(s"a write to ${save.targetName}")
+  private def executeSaveOnActive(save0: Save)(using context: Context): QueryResult =
+    checkOnlyKeyedWrites(s"a write to ${save0.targetName}")
+    save0 match
+      // A view would keep referring to staged tables, which are dropped after the statement
+      case v: CreateView =>
+        saveOnActive(v)
+      case _ =>
+        saveWithStagedSources(save0)
+
+  private def saveWithStagedSources(save0: Save)(using context: Context): QueryResult =
+    val inlined = save0.transformChildren { case r: Relation =>
+      withModelsInlined(r)
+    }
+    withStagedSources(
+      if readsOtherConnectors(inlined) then
+        inlined
+      else
+        save0
+    )(staged => saveOnActive(staged.asInstanceOf[Save]))
+
+  private def saveOnActive(save: Save)(using context: Context): QueryResult =
     (save, activeEngineSession) match
       case (_, Some(session)) =>
         session.save(save)
@@ -657,10 +676,18 @@ class QueryExecutor(
 
   /**
     * Whether `statement` is a query or a write whose every table is a table of a keyed-table store,
-    * and that reads nothing else but inline rows. Those stores fix their tables' schemas, so its
-    * plan stays valid while the process runs
+    * and that reads nothing else but inline rows, or a `transaction { … }` block of only such
+    * statements. Those stores fix their tables' schemas, so its plan stays valid while the process
+    * runs
     */
   def touchesOnlyKeyedTables(statement: LogicalPlan): Boolean =
+    statement match
+      case b: TransactionBlock =>
+        b.body.nonEmpty && b.body.forall(touchesOnlyKeyedTables)
+      case _ =>
+        touchesOnlyKeyedTablesIn(statement)
+
+  private def touchesOnlyKeyedTablesIn(statement: LogicalPlan): Boolean =
     var only = statement.isInstanceOf[Query] || statement.isInstanceOf[Save]
     def keyedTable(source: String, table: String): Boolean = keyedStoreOf(source).exists(
       _.table(table).isDefined
@@ -2094,7 +2121,14 @@ class QueryExecutor(
         withModelsInlined(plan)
     placementOf(inlined) match
       case Placement.Active =>
-        executeOnActive(shipPinnedInputs(plan0))
+        executeOnActive(
+          shipPinnedInputs(
+            if readsOtherConnectors(inlined) then
+              inlined
+            else
+              plan0
+          )
+        )
       case Placement.Whole(site) =>
         val (plan, ctx) = forDialect(plan0, dialectOf(site))
         workEnv.info(s"Running on ${site}, which holds every table of the statement")
@@ -2123,9 +2157,21 @@ class QueryExecutor(
       case other =>
         other
 
+  /** Whether `plan` scans a table of a connector other than the active engine */
+  private def readsOtherConnectors(plan: LogicalPlan): Boolean =
+    var found = false
+    plan.traverse { case TableScan(_, _, _, _, Some(source), _) =>
+      found ||= source != activeEngine.name
+    }
+    found
+
   private def executeOnActive(plan0: LogicalPlan)(using context: Context): QueryResult =
+    withStagedSources(plan0)(executeQueryPlan)
+
+  /** Run `body` on `plan0` with its tables of other connectors staged on the active engine */
+  private def withStagedSources(plan0: LogicalPlan)(body: LogicalPlan => QueryResult): QueryResult =
     val (plan, stagedTables) = stageSourceTables(plan0)
-    try executeQueryPlan(plan)
+    try body(plan)
     finally
       // Staged source tables are per-query scratch space; drop them so persistent engine
       // databases do not accumulate them
@@ -2140,7 +2186,7 @@ class QueryExecutor(
           case scala.util.control.NonFatal(e) =>
             debug(s"Failed to drop staging table ${staging}: ${e.getMessage}")
       }
-  end executeOnActive
+  end withStagedSources
 
   override protected def executeQueryAllRows(plan: LogicalPlan)(using
       context: Context
