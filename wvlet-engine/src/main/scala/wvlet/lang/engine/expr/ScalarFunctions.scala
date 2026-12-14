@@ -82,7 +82,9 @@ object ScalarFunctions:
       case None =>
         throw StatusCode
           .NOT_IMPLEMENTED
-          .newException(s"No row function ${index} in ${name}(${args.map(_.sig).mkString(",")})")
+          .newException(
+            s"No row function ${index} in ${name}(${args.map(_.display).mkString(",")})"
+          )
 
   private def isRefOf(ref: FnRef, name: String, args: Seq[VExpr], index: Int): Boolean =
     ref match

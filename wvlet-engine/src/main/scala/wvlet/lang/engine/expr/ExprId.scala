@@ -31,7 +31,7 @@ trait Identified:
   *
   * Equality compares the structure, after the hash, so a hash collision never makes two ids equal.
   * An id isn't text: `toString` tells instances apart, and ids are never stored or compared across
-  * processes. No decision reads ids yet (plans/2026-11-29-engine-expression-identity.md, PR 2).
+  * processes.
   */
 final class ExprId private (
     private val tag: String,
@@ -98,3 +98,14 @@ object ValueId:
       Some(new ValueId(id))
     else
       None
+
+  /** Whether `a` and `b` have the same value: the same instance, or equal value ids */
+  def same(a: Identified, b: Identified): Boolean = (a eq b) || of(a).exists(v => of(b).contains(v))
+
+  /**
+    * A key equal for expressions of the same value, for sets, maps, and `distinctBy`. An expression
+    * with no value id is its own key, so it keeps its own slot
+    */
+  def key(e: Identified): ValueId = of(e).getOrElse(
+    new ValueId(ExprId.of("instance", PType.Null, IdKey.reference(e)))
+  )

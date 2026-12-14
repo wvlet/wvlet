@@ -70,8 +70,8 @@ class VolatileLambdaTest extends UniTest:
     call(false).isConstant shouldBe true
     BoundExprSimplifier.fold(call(false)).isInstanceOf[Const] shouldBe true
     // The binder finds the call by its signature
-    call(true).sig shouldBe call(true).sig
-    call(true).sig shouldBe call(false).sig
+    call(true).display shouldBe call(true).display
+    call(true).display shouldBe call(false).display
   }
 
 end VolatileLambdaTest

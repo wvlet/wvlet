@@ -29,6 +29,8 @@ import wvlet.lang.engine.expr.OrExpr
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.ScalarFunctions
 import wvlet.lang.engine.expr.Selection
+import wvlet.lang.engine.expr.ExprId
+import wvlet.lang.engine.expr.ValueId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.VExprs
@@ -77,8 +79,8 @@ object PushDownFilters extends Pass:
 
   override def name: String = Optimization.PushDownFilters.name
 
-  /** A conjunct moving down, with the literal counts of its sub-conditions by bound signature */
-  private case class Conjunct(expr: VExpr, counts: Map[String, Int]):
+  /** A conjunct moving down, with the literal counts of its sub-conditions by id */
+  private case class Conjunct(expr: VExpr, counts: Map[ExprId, Int]):
     lazy val refs: Set[ColumnId] = BExpr(expr).refs
 
     /** The conjunct with its column references replaced, keeping the literal counts */
@@ -310,7 +312,7 @@ object PushDownFilters extends Pass:
               case (c, Seq(e)) if e == c.expr =>
                 c
             }
-            val below = implied.flatMap(_._2).distinct.map(e => Conjunct(e, Map(e.sig -> 1)))
+            val below = implied.flatMap(_._2).distinct.map(e => Conjunct(e, Map(e.id -> 1)))
             if byPartition.nonEmpty || below.nonEmpty then
               ctx.fired(Optimization.WindowPartitionFilters.name)
             filter(
@@ -458,7 +460,7 @@ object PushDownFilters extends Pass:
       if kept.isEmpty then
         p
       else
-        val counts = kept.foldLeft(Map.empty[String, Int])(_ ++ _.counts)
+        val counts = kept.foldLeft(Map.empty[ExprId, Int])(_ ++ _.counts)
         Filter(p, BExpr(kept.map(_.expr).reduce(AndExpr(_, _))), counts)
 
     /** Record that conjuncts moved down */
@@ -641,7 +643,7 @@ object PushDownFilters extends Pass:
     if refs.isEmpty then
       Nil
     else
-      val existing  = conds.map(_.cond.expr.sig).toSet
+      val existing  = conds.map(c => ValueId.key(c.cond.expr)).toSet
       val constants = conds.flatMap { c =>
         if c.literals.contains(1) then
           c.cond.expr match
@@ -654,7 +656,7 @@ object PushDownFilters extends Pass:
         else
           None
       }
-      val added = mutable.LinkedHashMap.empty[String, JoinCondition]
+      val added = mutable.LinkedHashMap.empty[ValueId, JoinCondition]
       constants.foreach { (a, k) =>
         refs
           .values
@@ -663,9 +665,9 @@ object PushDownFilters extends Pass:
           .filter(b => b.index != a.index && find(b.index) == find(a.index) && b.ptype == a.ptype)
           .foreach { b =>
             val e   = Compare(CmpOp.Eq, b, k)
-            val sig = e.sig
-            if !existing.contains(sig) && !added.contains(sig) then
-              added(sig) = JoinCondition(BExpr(e), Map(sig -> 1))
+            val key = ValueId.key(e)
+            if !existing.contains(key) && !added.contains(key) then
+              added(key) = JoinCondition(BExpr(e), Map(e.id -> 1))
           }
       }
       added.values.toSeq
@@ -787,14 +789,14 @@ object PushDownFilters extends Pass:
 
   /**
     * The literal counts of a rewritten condition: the counts of `from`'s `and`/`or` sub-conditions,
-    * keyed by the signatures of the matching sub-conditions of `to`
+    * keyed by the ids of the matching sub-conditions of `to`
     */
   private[runtime] def remapCounts(
       from: VExpr,
       to: VExpr,
-      counts: Map[String, Int]
-  ): Map[String, Int] =
-    val b                                  = Map.newBuilder[String, Int]
+      counts: Map[ExprId, Int]
+  ): Map[ExprId, Int] =
+    val b                                  = Map.newBuilder[ExprId, Int]
     def loop(from: VExpr, to: VExpr): Unit =
       (from, to) match
         case (AndExpr(l, r), AndExpr(l2, r2)) =>
@@ -804,7 +806,7 @@ object PushDownFilters extends Pass:
           loop(l, l2)
           loop(r, r2)
         case _ =>
-          counts.get(from.sig).foreach(n => b += to.sig -> n)
+          counts.get(from.id).foreach(n => b += to.id -> n)
     loop(from, to)
     b.result()
 

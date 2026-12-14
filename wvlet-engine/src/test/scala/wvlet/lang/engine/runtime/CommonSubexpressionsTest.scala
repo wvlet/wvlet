@@ -75,7 +75,7 @@ class CommonSubexpressionsTest extends UniTest:
     val (op, es) = CommonSubexpressions.share(input, exprs)
     op.schema.size shouldBe 5
     es(0) shouldBe ColRef(4, discPrice.ptype, "__cse_0")
-    es(1).sig shouldContain "#4"
+    es(1).display shouldContain "#4"
     rows(op, es) shouldBe rows(input, exprs)
   }
 

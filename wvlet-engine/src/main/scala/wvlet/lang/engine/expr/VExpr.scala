@@ -21,28 +21,27 @@ import java.math.MathContext
 import java.math.RoundingMode
 
 /**
-  * A compiled, bound expression evaluated one batch at a time. `sig` is a structural signature used
-  * to match an expression against grouping keys and already computed columns. Each class also
-  * defines its `id`, from every field that affects the value
+  * A compiled, bound expression evaluated one batch at a time. Each class defines its `id`, from
+  * every field that affects the value, by which expressions are matched; `display` is its text for
+  * plans and errors, and no decision reads it (`DisplayTextTest`)
   */
 trait VExpr extends Identified:
   def ptype: PType
   def eval(b: Batch): Vec
-  def sig: String
+  def display: String
   def children: Seq[VExpr] = Nil
 
   /** True when the value doesn't depend on the input rows */
   def isConstant: Boolean = children.nonEmpty && children.forall(_.isConstant)
 
-  override def toString: String = sig
+  override def toString: String = display
 
 object VExpr:
   /**
-    * A constant of a known type as signature text: as is, or quoted SQL-style when its text could
+    * A constant of a known type as display text: as is, or quoted SQL-style when its text could
     * read as NULL, an empty value, or more than one value or expression (`'x:string),lit(y'`
-    * against `'x', 'y'`). Passes match conditions by signature (FactorOr, PushDownFilters), so the
-    * text must tell different values apart. A value whose type doesn't settle its class takes
-    * [[ValueText.typed]] instead
+    * against `'x', 'y'`), so that plans tell different values apart. A value whose type doesn't
+    * settle its class takes [[ValueText.typed]] instead
     */
   def valueSig(v: Any): String =
     v match
@@ -70,7 +69,7 @@ end VExpr
 case class ColRef(index: Int, ptype: PType, name: String) extends VExpr:
   def eval(b: Batch): Vec          = b.column(index)
   def id: ExprId                   = ExprId.of("col", ptype, index)
-  def sig: String                  = s"#${index}"
+  def display: String              = s"#${index}"
   override def isConstant: Boolean = false
 
 case class Const(value: Any, ptype: PType) extends VExpr:
@@ -87,7 +86,7 @@ case class Const(value: Any, ptype: PType) extends VExpr:
       cached = v
       v
 
-  def sig: String                  = s"lit(${text}:${ptype})"
+  def display: String              = s"lit(${text}:${ptype})"
   def id: ExprId                   = ExprId.of("const", ptype, IdKey.value(value))
   override def isConstant: Boolean = true
 
@@ -129,7 +128,7 @@ end Const
 case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false, checked: Boolean = false)
     extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
-  def sig: String                   =
+  def display: String               =
     val name =
       if tryCast then
         "try_cast"
@@ -140,7 +139,7 @@ case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false, checke
         "checked_"
       else
         ""
-    s"${prefix}${name}(${child.sig} as ${ptype})"
+    s"${prefix}${name}(${child.display} as ${ptype})"
 
   def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked), Seq(child))
 
@@ -161,14 +160,14 @@ enum ArithOp(val symbol: String):
 
 case class Arith(op: ArithOp, left: VExpr, right: VExpr, ptype: PType) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
-  def sig: String                   = s"(${left.sig}${op.symbol}${right.sig})"
+  def display: String               = s"(${left.display}${op.symbol}${right.display})"
   def id: ExprId                    = ExprId.of("arith", ptype, op, Seq(left, right))
   def eval(b: Batch): Vec           = Kernels.arith(op, left.eval(b), right.eval(b), ptype)
 
 case class Negate(child: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = child.ptype
-  def sig: String                   = s"-(${child.sig})"
+  def display: String               = s"-(${child.display})"
   def id: ExprId                    = ExprId.of("negate", ptype, EmptyTuple, Seq(child))
   def eval(b: Batch): Vec           = Kernels.negate(child.eval(b))
 
@@ -215,7 +214,7 @@ end CmpOp
 case class Compare(op: CmpOp, left: VExpr, right: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"(${left.sig}${op.symbol}${right.sig})"
+  def display: String               = s"(${left.display}${op.symbol}${right.display})"
   def id: ExprId                    = ExprId.of("compare", ptype, op, Seq(left, right))
   // Constant operands are evaluated once and compared as scalars
   private lazy val leftScalar: Option[Any]  = Kernels.scalarOf(left)
@@ -236,7 +235,7 @@ case class Compare(op: CmpOp, left: VExpr, right: VExpr) extends VExpr:
 case class NullSafeDistinct(left: VExpr, right: VExpr, negate: Boolean) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"distinct_from(${left.sig},${right.sig},${negate})"
+  def display: String               = s"distinct_from(${left.display},${right.display},${negate})"
   def id: ExprId                    = ExprId.of("distinct_from", ptype, negate, Seq(left, right))
   def eval(b: Batch): Vec           =
     val l   = left.eval(b)
@@ -260,7 +259,7 @@ case class NullSafeDistinct(left: VExpr, right: VExpr, negate: Boolean) extends 
 case class AndExpr(left: VExpr, right: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"(${left.sig} and ${right.sig})"
+  def display: String               = s"(${left.display} and ${right.display})"
   def id: ExprId                    = ExprId.of("and", ptype, EmptyTuple, Seq(left, right))
   // The right side matters only where the left isn't FALSE
   def eval(b: Batch): Vec =
@@ -270,7 +269,7 @@ case class AndExpr(left: VExpr, right: VExpr) extends VExpr:
 case class OrExpr(left: VExpr, right: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(left, right)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"(${left.sig} or ${right.sig})"
+  def display: String               = s"(${left.display} or ${right.display})"
   def id: ExprId                    = ExprId.of("or", ptype, EmptyTuple, Seq(left, right))
   // The right side matters only where the left isn't TRUE
   def eval(b: Batch): Vec =
@@ -280,7 +279,7 @@ case class OrExpr(left: VExpr, right: VExpr) extends VExpr:
 case class NotExpr(child: VExpr) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"not(${child.sig})"
+  def display: String               = s"not(${child.display})"
   def id: ExprId                    = ExprId.of("not", ptype, EmptyTuple, Seq(child))
   def eval(b: Batch): Vec           =
     val v = Kernels.asBool(child.eval(b))
@@ -299,7 +298,7 @@ case class NotExpr(child: VExpr) extends VExpr:
 case class IsNullExpr(child: VExpr, negate: Boolean, deferred: Boolean = false) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
-  def sig: String                   = s"is_null(${child.sig},${negate})"
+  def display: String               = s"is_null(${child.display},${negate})"
   def id: ExprId                    = ExprId.of("is_null", ptype, negate, Seq(child))
   def eval(b: Batch): Vec           =
     if deferred then
@@ -330,17 +329,17 @@ case class InList(
 ) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
-  // Passes match conditions by signature (FactorOr, PushDownFilters), so a NULL in the list is
+  // So that plans tell lists apart, a NULL in the list is
   // marked (it changes the value where no value matches), and values that could read as another
   // list are quoted: `in (1)` vs `in (1, null)`, and `in ('x,y')` vs `in ('x', 'y')`
-  def sig: String =
+  def display: String =
     val nullMarker =
       if hasNullValue then
         Iterator("null")
       else
         Iterator.empty
     val vs = values.iterator.map(VExpr.valueSig(_, child.ptype)) ++ nullMarker
-    s"in(${child.sig},${vs.mkString(",")},${negate})"
+    s"in(${child.display},${vs.mkString(",")},${negate})"
 
   def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue, negate), Seq(child))
 
@@ -409,7 +408,7 @@ case class InExprs(child: VExpr, list: Seq[VExpr], negate: Boolean) extends VExp
   override def children: Seq[VExpr] = child +: list
   def ptype: PType                  = PType.Bool
   def id: ExprId                    = ExprId.of("in_exprs", ptype, negate, children)
-  def sig: String         = s"in_exprs(${child.sig},${list.map(_.sig).mkString(",")},${negate})"
+  def display: String = s"in_exprs(${child.display},${list.map(_.display).mkString(",")},${negate})"
   def eval(b: Batch): Vec =
     val ors: VExpr = list
       .map(e => Compare(CmpOp.Eq, child, e): VExpr)
@@ -424,7 +423,7 @@ case class InExprs(child: VExpr, list: Seq[VExpr], negate: Boolean) extends VExp
 case class Materialized(v: Vec) extends VExpr:
   def ptype: PType        = v.ptype
   def eval(b: Batch): Vec = v
-  def sig: String         = s"materialized@${System.identityHashCode(v)}"
+  def display: String     = s"materialized@${System.identityHashCode(v)}"
   def id: ExprId          = ExprId.of("materialized", ptype, IdKey.reference(v))
 
 /**
@@ -445,8 +444,9 @@ case class CaseWhen(
     selectConsts: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = whens.flatMap(w => Seq(w._1, w._2)) ++ elseExpr.toSeq
-  def sig: String                   =
-    s"case(${whens.map((c, r) => s"${c.sig}->${r.sig}").mkString(",")};${elseExpr.map(_.sig)})"
+  def display: String               =
+    val ws = whens.map((c, r) => s"${c.display}->${r.display}").mkString(",")
+    s"case(${ws};${elseExpr.map(_.display)})"
 
   def id: ExprId = ExprId.of("case", ptype, (whens.size, elseExpr.isDefined), children)
 
@@ -856,7 +856,7 @@ end CaseWhen
 
 case class Coalesce(args: Seq[VExpr], ptype: PType) extends VExpr:
   override def children: Seq[VExpr] = args
-  def sig: String                   = s"coalesce(${args.map(_.sig).mkString(",")})"
+  def display: String               = s"coalesce(${args.map(_.display).mkString(",")})"
   def id: ExprId                    = ExprId.of("coalesce", ptype, EmptyTuple, args)
 
   // NULL literals never supply a value
@@ -915,9 +915,9 @@ case class LikeExpr(
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
   // The escape character changes what the pattern matches: `'a!%' escape '!'` matches `a%` only
-  def sig: String =
+  def display: String =
     val esc = escape.map(e => s",escape=${VExpr.valueSig(e.toString)}").getOrElse("")
-    s"like(${child.sig},${VExpr.valueSig(pattern)},${negate},${caseInsensitive}${esc})"
+    s"like(${child.display},${VExpr.valueSig(pattern)},${negate},${caseInsensitive}${esc})"
 
   def id: ExprId = ExprId.of("like", ptype, (pattern, negate, caseInsensitive, escape), Seq(child))
 

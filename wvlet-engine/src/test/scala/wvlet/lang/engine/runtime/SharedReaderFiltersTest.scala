@@ -32,7 +32,7 @@ class SharedReaderFiltersTest extends UniTest:
     // closures
     val a = TestRowFn("tuple_in", Seq(x, y), PType.Bool, _ => true)
     val b = TestRowFn("tuple_in", Seq(x, y), PType.Bool, _ => false)
-    a.sig shouldBe b.sig
+    a.display shouldBe b.display
     val shared = PushDownFilters.shared(Seq(cond(a), cond(b)))
     shared.map(_.cond.expr) shouldNotContain a
     shared.map(_.cond.expr) shouldNotContain b
@@ -41,10 +41,10 @@ class SharedReaderFiltersTest extends UniTest:
   test("tell a NOT IN list with a NULL from one without") {
     val withNull    = InList(x, Set("F"), hasNullValue = true, negate = true)
     val withoutNull = InList(x, Set("F"), hasNullValue = false, negate = true)
-    withNull.sig shouldNotBe withoutNull.sig
+    withNull.display shouldNotBe withoutNull.display
     // Neither is applied alone: the body keeps the rows either reader keeps
     PushDownFilters.shared(Seq(cond(withNull), cond(withoutNull))).map(_.cond.toString) shouldBe
-      Seq(s"(${withNull.sig} or ${withoutNull.sig})")
+      Seq(s"(${withNull.display} or ${withoutNull.display})")
   }
 
   test("apply a conjunct every reader has once") {

@@ -51,8 +51,8 @@ class ReachableOp(
 
   override protected def details: String =
     val depth = maxDepth.map(d => s", max_depth=${d}").getOrElse("")
-    val start = seed.map(s => s", origin: ${s.sig}").getOrElse("")
-    s"(${src.sig}, ${dst.sig}${depth}${start})"
+    val start = seed.map(s => s", origin: ${s.display}").getOrElse("")
+    s"(${src.display}, ${dst.display}${depth}${start})"
 
   def withChild(c: Operator): ReachableOp = ReachableOp(
     c,

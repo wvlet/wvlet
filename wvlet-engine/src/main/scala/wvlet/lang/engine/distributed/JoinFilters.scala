@@ -638,8 +638,8 @@ final case class InKeyBloom(child: VExpr, bloom: KeyBloom) extends VExpr:
 
   private lazy val hash = digest
 
-  def sig: String = s"in_bloom(${child.sig},${bloom.words.length},${hash})"
-  def id: ExprId  = ExprId.of("in_bloom", ptype, (bloom.words.length, hash), Seq(child))
+  def display: String = s"in_bloom(${child.display},${bloom.words.length},${hash})"
+  def id: ExprId      = ExprId.of("in_bloom", ptype, (bloom.words.length, hash), Seq(child))
 
   def eval(b: Batch): Vec =
     val o = new Array[Boolean](b.size)

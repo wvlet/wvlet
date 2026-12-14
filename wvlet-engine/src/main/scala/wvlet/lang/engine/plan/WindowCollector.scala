@@ -68,7 +68,7 @@ class WindowCollector(
       if i >= 0 then
         i
       else if isFrozen then
-        throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown window call: ${call.sig}")
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown window call: ${call.display}")
       else
         calls += call
         calls.size - 1

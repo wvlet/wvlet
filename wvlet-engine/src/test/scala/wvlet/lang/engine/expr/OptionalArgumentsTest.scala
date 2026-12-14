@@ -202,21 +202,21 @@ class OptionalArgumentsTest extends UniTest:
   }
 
   test("tell calls that differ in a constant argument apart") {
-    val x                                       = ColRef(0, PType.AnyT, "x")
-    val d                                       = ColRef(0, PType.Decimal(10, 4), "d")
-    def sig(name: String, args: VExpr*): String = ScalarFunctions.lookup(name, args).get.sig
-    def s(v: String): VExpr                     = Const(v, PType.Str)
-    val sigs                                    = Seq(
-      sig("list_sort", x),
-      sig("list_sort", x, s("desc")),
-      sig("list_sort", x, s("asc"), s("nulls first")),
-      sig("list_sort", x, s("desc"), s("nulls first")),
-      sig("trunc", d, Const(1L, PType.Int64)),
-      sig("trunc", d, Const(2L, PType.Int64)),
-      sig("trunc", d, Const(-1L, PType.Int64)),
-      sig("trunc", d, Const(-2L, PType.Int64))
+    val x                                        = ColRef(0, PType.AnyT, "x")
+    val d                                        = ColRef(0, PType.Decimal(10, 4), "d")
+    def idOf(name: String, args: VExpr*): ExprId = ScalarFunctions.lookup(name, args).get.id
+    def s(v: String): VExpr                      = Const(v, PType.Str)
+    val ids                                      = Seq(
+      idOf("list_sort", x),
+      idOf("list_sort", x, s("desc")),
+      idOf("list_sort", x, s("asc"), s("nulls first")),
+      idOf("list_sort", x, s("desc"), s("nulls first")),
+      idOf("trunc", d, Const(1L, PType.Int64)),
+      idOf("trunc", d, Const(2L, PType.Int64)),
+      idOf("trunc", d, Const(-1L, PType.Int64)),
+      idOf("trunc", d, Const(-2L, PType.Int64))
     )
-    sigs.distinct.size shouldBe sigs.size
+    ids.distinct.size shouldBe ids.size
   }
 
 end OptionalArgumentsTest

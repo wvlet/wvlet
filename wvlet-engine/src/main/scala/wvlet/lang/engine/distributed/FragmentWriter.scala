@@ -121,11 +121,12 @@ private[distributed] class FragmentWriter(
     int(b.size)
     blob(encodable(SpillBlocks.encode(b)))
 
-  private def bexpr(b: BExpr): Unit             = expr(b.expr)
-  private def bexprs(bs: Iterable[BExpr]): Unit = seq(bs)(bexpr)
-  private def counts(m: Map[String, Int]): Unit =
-    seq(m.toSeq) { (k, n) =>
-      str(k)
+  private def bexpr(b: BExpr): Unit                          = expr(b.expr)
+  private def bexprs(bs: Iterable[BExpr]): Unit              = seq(bs)(bexpr)
+  private def counts(cond: BExpr, m: Map[ExprId, Int]): Unit =
+    val subs = LiteralCountPositions.subConditions(cond.expr)
+    seq(subs.indices.flatMap(i => m.get(subs(i).id).map(i -> _))) { (i, n) =>
+      int(i)
       int(n)
     }
 
@@ -236,7 +237,7 @@ private[distributed] class FragmentWriter(
         int(T.Filter)
         plan(child)
         bexpr(cond)
-        counts(literalCounts)
+        counts(cond, literalCounts)
       case P.Project(child, exprs, cols) =>
         int(T.Project)
         plan(child)
@@ -292,7 +293,7 @@ private[distributed] class FragmentWriter(
         seq(inputs)(plan)
         seq(conds) { c =>
           bexpr(c.cond)
-          counts(c.literalCounts)
+          counts(c.cond, c.literalCounts)
         }
       case P.Union(inputs, cols) =>
         int(T.Union)

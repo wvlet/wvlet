@@ -28,7 +28,7 @@ class NestedLoopJoinOp(
 ) extends Operator:
   override def children: Seq[Operator]     = Seq(left, right)
   override def name: String                = s"NestedLoopJoin[${kind}]"
-  override protected def details           = cond.map(c => s"(${c.sig})").getOrElse("")
+  override protected def details           = cond.map(c => s"(${c.display})").getOrElse("")
   private var build: Batch                 = null
   private var buildMatched: Array[Boolean] = null
   private var emittedUnmatched             = false

@@ -32,7 +32,8 @@ case class BetweenExpr(
 ) extends VExpr:
   override def children: Seq[VExpr] = Seq(child, lo, hi)
   def ptype: PType                  = PType.Bool
-  def sig: String = s"between(${child.sig},${lo.sig}:${loType},${hi.sig}:${hiType},${negate})"
+  def display: String               =
+    s"between(${child.display},${lo.display}:${loType},${hi.display}:${hiType},${negate})"
 
   def id: ExprId = ExprId.of(
     "between",

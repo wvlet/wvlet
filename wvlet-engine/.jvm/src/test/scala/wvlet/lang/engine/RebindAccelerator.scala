@@ -95,10 +95,10 @@ class RebindAccelerator extends PlanAccelerator:
                       throw AssertionError(s"Unexpected reference ${other}")
                 val x    = RowFn.of(r.name, args, r.ptype, ref, r.nullSafe)
                 val same = r.withArgs(args)
-                if x.sig != same.sig || x.id != same.id || x.isVolatile != r.isVolatile ||
+                if x.display != same.display || x.id != same.id || x.isVolatile != r.isVolatile ||
                   keyedTraits(x.f) != keyedTraits(r.f)
                 then
-                  throw AssertionError(s"${ref} made ${x.sig}, not ${r.sig}")
+                  throw AssertionError(s"${ref} made ${x.display}, not ${r.display}")
                 rebound.incrementAndGet()
                 x
           memo.put(r, x)

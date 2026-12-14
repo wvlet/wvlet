@@ -228,14 +228,14 @@ class ExprIdTest extends UniTest:
       class C extends VExpr:
         def ptype: PType = PType.Bool
         def eval(b: Batch): Vec = ???
-        def sig: String = ""
+        def display: String = ""
         def id: ExprId = ExprId.of("c", ptype, 1)
     """) shouldBe true
     typeChecks("""
       class C extends VExpr:
         def ptype: PType = PType.Bool
         def eval(b: Batch): Vec = ???
-        def sig: String = ""
+        def display: String = ""
     """) shouldBe false
     typeChecks("""new ExprId("c", IdKey.value(1), PType.Bool, IndexedSeq.empty, true)""") shouldBe
       false
@@ -463,7 +463,7 @@ class ExprIdTest extends UniTest:
     class SameId(e: VExpr, as: VExpr) extends VExpr:
       def ptype: PType        = e.ptype
       def eval(b: Batch): Vec = e.eval(b)
-      def sig: String         = e.sig
+      def display: String     = e.display
       def id: ExprId          = as.id
     val d = IdDisagreements()
     d.add(col(PType.Str), col(PType.Str, second = true))

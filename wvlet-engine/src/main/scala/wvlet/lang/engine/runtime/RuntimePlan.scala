@@ -24,6 +24,7 @@ import wvlet.lang.engine.exec.SortDir
 import wvlet.lang.engine.exec.SortKey
 import wvlet.lang.engine.exec.WindowCall
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.Batch
@@ -72,7 +73,7 @@ case class BExpr(expr: VExpr):
   /** The executable expression over an input whose column of id `i` is at `position(i)` */
   def lower(position: Array[Int]): VExpr = VExprs.remap(expr, position)
 
-  override def toString: String = expr.sig
+  override def toString: String = expr.display
 
 object BExpr:
   /** Bind an expression over input positions to the ids of the columns at those positions */
@@ -145,16 +146,15 @@ object AggregateCall:
   )
 
 /**
-  * A condition of a [[RuntimePlan.InnerJoins]]. `literalCounts` maps the bound signatures of the
-  * condition and its `and`/`or` sub-conditions to the number of literals each compares an
-  * expression to, when it is `x = literal` (1) or `x in (n literals)` (n) in the query, for
-  * selectivity: a bound constant may also be a folded expression or a scalar subquery result, which
-  * are estimated with the default selectivity. Rewrites that keep sub-conditions (FactorOr) keep
-  * their counts this way
+  * A condition of a [[RuntimePlan.InnerJoins]]. `literalCounts` maps the ids of the condition and
+  * its `and`/`or` sub-conditions to the number of literals each compares an expression to, when it
+  * is `x = literal` (1) or `x in (n literals)` (n) in the query, for selectivity: a bound constant
+  * may also be a folded expression or a scalar subquery result, which are estimated with the
+  * default selectivity. Rewrites that keep sub-conditions (FactorOr) keep their counts this way
   */
-case class JoinCondition(cond: BExpr, literalCounts: Map[String, Int] = Map.empty):
+case class JoinCondition(cond: BExpr, literalCounts: Map[ExprId, Int] = Map.empty):
   /** The number of literals the condition compares an expression to, if it is such a comparison */
-  def literals: Option[Int] = literalCounts.get(cond.expr.sig)
+  def literals: Option[Int] = literalCounts.get(cond.expr.id)
 
   /** A condition over a sub-condition of this one, keeping the literal counts */
   def withCond(e: VExpr): JoinCondition = copy(cond = BExpr(e))
@@ -272,9 +272,9 @@ enum RuntimePlan:
 
   /**
     * Rows of `child` for which `cond` is true. `literalCounts` keeps the literal counts of its
-    * conjuncts by bound signature, as [[JoinCondition]] does, for when they join an inner join tree
+    * conjuncts by id, as [[JoinCondition]] does, for when they join an inner join tree
     */
-  case Filter(child: RuntimePlan, cond: BExpr, literalCounts: Map[String, Int] = Map.empty)
+  case Filter(child: RuntimePlan, cond: BExpr, literalCounts: Map[ExprId, Int] = Map.empty)
 
   /** One output column per expression */
   case Project(child: RuntimePlan, exprs: IndexedSeq[BExpr], columns: IndexedSeq[Column])

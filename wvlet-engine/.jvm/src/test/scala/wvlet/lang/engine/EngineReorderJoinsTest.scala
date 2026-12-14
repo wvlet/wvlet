@@ -82,7 +82,7 @@ class EngineReorderJoinsTest extends UniTest:
       eq(column(nation, "n_regionkey"), column(region, "r_regionkey")),
       eq(column(supplier, "s_nationkey"), column(nation, "n_nationkey")), {
         val asia = Compare(CmpOp.Eq, column(region, "r_name").expr, Const("ASIA", PType.Str))
-        JoinCondition(BExpr(asia), Map(asia.sig -> 1))
+        JoinCondition(BExpr(asia), Map(asia.id -> 1))
       }
     )
   )

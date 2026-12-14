@@ -19,7 +19,7 @@ import wvlet.lang.engine.vector.Interval
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
-/** Expressions with the same [[VExpr.sig]] have the same values */
+/** Expressions with the same [[VExpr.display]] have the same values */
 class ExpressionIdentityTest extends UniTest:
   private val columns: IndexedSeq[(PType, Seq[Any])] = IndexedSeq(
     PType.Str       -> Seq("2024-03-15 10:20:30", "Clerk#0001", "aXbXc 12"),
@@ -99,16 +99,16 @@ class ExpressionIdentityTest extends UniTest:
                 )
               ).map(c -> _)
             }
-            .groupBy(_._2.sig)
+            .groupBy(_._2.display)
             .toSeq
         if es.size > 1
         results = es.flatMap((_, e) => values(e)).distinct
         if results.size > 1
       yield s"${name}: ${sig} gives ${results.take(2).mkString(" and ")}"
     collisions.distinct.take(5) shouldBe Nil
-    // Bound twice, an expression has the same signature
+    // Bound twice, an expression prints the same text
     def round = bind("round", Seq(col(4), Const(1, PType.Int32))).get
-    round.sig shouldBe round.sig
+    round.display shouldBe round.display
     val part            = Const("month", PType.Str)
     def trunc(c: Const) = bind("date_trunc", Seq(c, col(1))).get
     trunc(part) shouldBe trunc(Const("month", PType.Str))
@@ -116,8 +116,8 @@ class ExpressionIdentityTest extends UniTest:
   }
 
   test("tell casts and window calls apart by their options") {
-    CastExpr(col(0), PType.Int64).sig == CastExpr(col(0), PType.Int64, tryCast = true).sig shouldBe
-      false
+    CastExpr(col(0), PType.Int64).display ==
+      CastExpr(col(0), PType.Int64, tryCast = true).display shouldBe false
     def call(nullsFirst: Boolean, ignoreNulls: Boolean) =
       WindowCall(
         "first_value",
@@ -127,7 +127,7 @@ class ExpressionIdentityTest extends UniTest:
         None,
         ignoreNulls,
         PType.Int64
-      ).sig
+      ).display
     val sigs =
       for
         n <- Seq(true, false)
@@ -153,20 +153,20 @@ class ExpressionIdentityTest extends UniTest:
     val bytes     = Seq[Any](Array[Byte](1, 2), Array[Byte](1, 3))
     val values    = ones ++ zeros ++ words ++ nested ++ texts ++ intervals ++ bytes
     for wrap <- Seq[Any => Any](identity, Seq(_), v => Map("k" -> v), v => Map(v -> 1)) do
-      values.map(v => Const(wrap(v), PType.AnyT).sig).distinct.size shouldBe values.size
+      values.map(v => Const(wrap(v), PType.AnyT).display).distinct.size shouldBe values.size
       values.map(v => KeyedFn(wrap(v))(_ => 1).key).distinct.size shouldBe values.size
     val anys = ColRef(0, PType.AnyT, "c")
     values
       .filter(_ != null)
-      .map(v => InList(anys, Set(v), hasNullValue = false, negate = false).sig)
+      .map(v => InList(anys, Set(v), hasNullValue = false, negate = false).display)
       .distinct
       .size shouldBe values.size - 1
     // Matching by == tells them apart too
     values.map(v => Const(Seq(v), PType.AnyT)).distinct.size shouldBe values.size
     // Equal values have one text
-    Const(Seq("a", 1L), PType.AnyT).sig shouldBe Const(List("a", 1L), PType.AnyT).sig
-    Const(Array[Byte](1), PType.AnyT).sig shouldBe Const(Array[Byte](1), PType.AnyT).sig
-    Const(0.0, PType.Float64).sig == Const(-0.0, PType.Float64).sig shouldBe false
+    Const(Seq("a", 1L), PType.AnyT).display shouldBe Const(List("a", 1L), PType.AnyT).display
+    Const(Array[Byte](1), PType.AnyT).display shouldBe Const(Array[Byte](1), PType.AnyT).display
+    Const(0.0, PType.Float64).display == Const(-0.0, PType.Float64).display shouldBe false
   }
 
 end ExpressionIdentityTest

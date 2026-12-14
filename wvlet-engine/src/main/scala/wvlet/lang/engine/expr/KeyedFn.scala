@@ -18,10 +18,9 @@ import wvlet.lang.engine.vector.PType
 
 /**
   * The function of a [[RowFn]] that reads values besides the row (a unit, an interval, a lambda),
-  * as a key of those values, which [[VExpr.sig]] prints. The binder still matches expressions by
-  * `sig` and binds an expression more than once, so the key must be equal for equal values and
-  * different for others. A [[RowFn]]'s [[ExprId]] reads its [[FnRef]] instead. `==` still compares
-  * functions by reference, unless a function defines it ([[DateBucket]])
+  * as a key of those values, which [[VExpr.display]] prints. A [[RowFn]]'s [[ExprId]] reads its
+  * [[FnRef]] instead. `==` still compares functions by reference, unless a function defines it
+  * ([[DateBucket]])
   */
 trait KeyedFn extends (Array[Any] => Any):
   def key: String

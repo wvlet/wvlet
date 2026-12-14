@@ -26,7 +26,7 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 | How the engine binds NOT IN (the NOT IN conjunct in `RuntimeBinder`, the null-aware residual in `Planner.correlatedJoin` (`plan/PlannerSubqueries.scala`), `Binder.bindIn` over a subquery, `InList`) | `WvletFormal/NotIn/` | `not-in-traces` | `./sbt "engineJVM/testOnly *NotInConformanceTest"` |
 | When `ReorderJoins` moves a LEFT join above the inner joins of its preserved input (`commute_left_joins`, in `ReorderJoins.order`) | `WvletFormal/LeftJoinCommute/` | `left-join-commute-traces` | `./sbt "engineJVM/testOnly *LeftJoinCommuteConformanceTest"` |
 | Which joins carry conjuncts across their keys in `PushDownFilters` (`join_key_filters`), and which join inputs take runtime join filters (`Lowering.filteredProbe`, `runtime_join_filters` / `row_join_filters`) and which nested join inputs below the probe side pass them on (`Lowering.passesFilter`, `build_side_join_filters`; proved in `Probe.lean`, checked by a table test in `EngineRuntimeJoinFiltersTest`, not replayed from the fixture) | `WvletFormal/JoinKeyFilter/` | `join-key-filter-traces` | `./sbt "engineJVM/testOnly *JoinKeyFilterConformanceTest"` |
-| `FactorOr` (`Normalize`), the filters an `or` implies on inner join inputs (`or_implied_filters` in `PushDownFilters`), or a `VExpr.sig` they match conjuncts by | `WvletFormal/FactorOr/` | `factor-or-traces` | `./sbt "engineJVM/testOnly *FactorOrConformanceTest"` |
+| `FactorOr` (`Normalize`), the filters an `or` implies on inner join inputs (`or_implied_filters` in `PushDownFilters`), or the `ValueId` they match conjuncts by | `WvletFormal/FactorOr/` | `factor-or-traces` | `./sbt "engineJVM/testOnly *FactorOrConformanceTest"` |
 | How the engine decorrelates EXISTS / IN (in `plan/PlannerSubqueries.scala`: `Planner.correlatedJoin` for EXISTS and IN, `planCorrelated`'s conjunct split, `Planner.decorrelateExists`) | `WvletFormal/Decorrelate/` | `decorrelate-traces` | `./sbt "engineJVM/testOnly *DecorrelateConformanceTest"` |
 | How the engine decorrelates a correlated scalar subquery (`Planner.decorrelateScalar`, `emptyGroupValue`, in `plan/PlannerSubqueries.scala`) | `WvletFormal/Scalar/` | `scalar-subquery-traces` | `./sbt "engineJVM/testOnly *ScalarSubqueryConformanceTest"` |
 | Where the engine reduces inner joins to semi joins (`ReduceSemiJoins`, its duplicate-insensitive contexts, or the shared CTE readers it trusts) | `WvletFormal/SemiReduce/` | `semi-reduce-traces` | `./sbt "engineJVM/testOnly *SemiReduceConformanceTest"` |
@@ -42,7 +42,7 @@ For every row: update the Lean model first, regenerate the fixture with `cd form
 
 ## Cross-model rules
 
-- Conditions with the same `VExpr.sig` must have the same value; `FactorOr` depends on it.
+- Conditions with the same `ValueId` must have the same value; `FactorOr` depends on it, and `ExprIdTest`'s generated near-miss pairs check it.
 - The decorrelate fixture also replays the pushdown model's semi and anti join cases. A change to how `PushDownFilters` moves a conjunct over a semi or anti join also runs `lake exe decorrelate-traces` and `DecorrelateConformanceTest`.
 - New 3VL-sensitive engine rules build their models on `formal/WvletFormal/Algebra/` (bag algebra with SQL three-valued logic).
 

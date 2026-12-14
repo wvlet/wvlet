@@ -44,7 +44,7 @@ class HashAggOp(
   private val memory                   = MemoryContext.current.child()
   override def children: Seq[Operator] = Seq(child)
   override protected def details       =
-    s"(keys=[${keys.map(_.sig).mkString(", ")}], aggs=[${aggs.map(_.sig).mkString(", ")}])"
+    s"(keys=[${keys.map(_.display).mkString(", ")}], aggs=[${aggs.map(_.display).mkString(", ")}])"
 
   /**
     * Whether several integer, date, or decimal keys group by one packed key

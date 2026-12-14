@@ -24,6 +24,7 @@ import wvlet.lang.engine.expr.Const
 import wvlet.lang.engine.expr.InList
 import wvlet.lang.engine.expr.Negate
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.plan.Optimization
@@ -607,7 +608,7 @@ object EagerAggregation extends Pass:
   private def keeps(
       child: RuntimePlan,
       cond: BExpr,
-      counts: Map[String, Int],
+      counts: Map[ExprId, Int],
       options: OptimizerOptions
   ): Boolean =
     FactorOr

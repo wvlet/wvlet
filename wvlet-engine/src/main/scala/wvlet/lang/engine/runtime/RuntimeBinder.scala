@@ -42,6 +42,7 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.DuckDBHash
 import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.ExprId
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.BindScope
 import wvlet.lang.engine.plan.CardinalityEstimator
@@ -916,12 +917,12 @@ class RuntimeBinder(planner: Planner):
 
   /**
     * The literal counts of a condition and its `and`/`or` sub-conditions
-    * ([[CardinalityEstimator.literalCount]], decided on the query's expressions), by the bound
-    * signature of each, walking the condition and its binding together
+    * ([[CardinalityEstimator.literalCount]], decided on the query's expressions), by the id of
+    * each, walking the condition and its binding together
     */
-  private def literalCounts(e: Expression, bound: VExpr): Map[String, Int] =
+  private def literalCounts(e: Expression, bound: VExpr): Map[ExprId, Int] =
     val constants = planner.options.isEnabled(Optimization.ConstantListSelectivity)
-    val counts    = Map.newBuilder[String, Int]
+    val counts    = Map.newBuilder[ExprId, Int]
     def loop(e: Expression, b: VExpr): Unit =
       (e, b) match
         case (p: ParenthesizedExpression, _) =>
@@ -933,7 +934,7 @@ class RuntimeBinder(planner: Planner):
           loop(o.left, l)
           loop(o.right, r)
         case _ =>
-          CardinalityEstimator.literalCount(e, constants).foreach(n => counts += b.sig -> n)
+          CardinalityEstimator.literalCount(e, constants).foreach(n => counts += b.id -> n)
     loop(e, bound)
     counts.result()
 

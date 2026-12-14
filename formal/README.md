@@ -29,7 +29,7 @@ Machine-checked models of Wvlet behavior where example-based tests sample poorly
   conjuncts and NULL keys.
 - OR factoring (wvlet-engine's `Normalize`: `FactorOr`): taking the conjuncts common to every
   branch out of an `or` keeps the condition's value under three-valued logic, provided conjuncts
-  with the same signature have the same value.
+  with the same `ValueId` have the same value.
   An `or` over several join inputs also implies, on each input, the `or` of each branch's
   conjuncts over that input alone (`or_implied_filters`); adding it beside the `or` keeps a
   WHERE's rows.
@@ -422,7 +422,7 @@ behavior as traces:
 When you change an activity state transition, a coercion rule in `TypeInference`, an operator
 typing rule in `TyperRules`, the build
 ordering in `ModelOrder`, a folding rule in `SQLBlock.accepts`, a rule in `RewriteExpr`, a name-lookup rule, where `PushDownFilters` moves a conjunct over a join, how the engine binds NOT IN, how
-`FactorOr` factors an `or` (or a `sig` it compares conjuncts by), how the engine decorrelates
+`FactorOr` factors an `or` (or the `ValueId` it compares conjuncts by), how the engine decorrelates
 EXISTS, IN, and scalar subqueries, how a federated statement is split, the exchange protocol, the delta rules of incremental models, or the OLTP engine's commit checks, replica reads, index maintenance, or recovery epochs, update the model first, fix the proofs, regenerate the fixture, and then change the Scala code until the
 conformance test passes.
 
@@ -534,18 +534,17 @@ The model proves today's behavior. These are left for follow-ups:
 
 ## Known gaps of the OR factoring model
 
-- The engine's key is `VExpr.sig`, a string; the model trusts that conditions with the same
-  signature have the same value (`FaithfulOn`). The fixture replays the collisions found in
-  `InList.sig` (a NULL value, and values joined with commas) and in `Const.sig` (the text
-  `'null'` against a NULL). The signatures that print user text (`Const`, `InList`, `LikeExpr`)
-  quote a string whose text could read as other syntax (`VExpr.valueSig`), values whose type
-  doesn't settle their class (nested values, type any) are written with it (`ValueText.typed`,
-  which the model cannot state; `EngineExpressionIdentityTest` replays `[10]` against `['10']`),
-  and `LikeExpr.sig`
-  includes the ESCAPE character; `FactorOrConformanceTest` replays the `coalesce` and LIKE cases
-  the model cannot state. Function names (`RowFn`) are not user text.
-- Expressions are deterministic and total in the model: a volatile function (`random()`) under
-  two branches would share a signature but not a value, and the model has no errors (division by
+- The engine's key is `ValueId` (`ExprId.scala` in wvlet-engine); the model trusts that conditions
+  with equal ids have the same value (`FaithfulOn`). The test of that assumption is generated:
+  `ExprIdTest` ("tell near misses apart") and `EngineExprIdTest` ("tell the bound forms of SQL near
+  misses apart") build pairs that differ in one constant, type, unit, option, sign, or scale and
+  check that their ids differ. The fixture still replays the collisions of the old text key, the
+  signature now printed as `VExpr.display`: `InList.sig` (a NULL value, and values joined with
+  commas) and `Const.sig` (the text `'null'` against a NULL); `FactorOrConformanceTest` replays the
+  `coalesce` and LIKE cases the model cannot state. No decision reads display text
+  (`DisplayTextTest`).
+- Expressions are deterministic and total in the model: a volatile function (`random()`) has no
+  `ValueId`, so it is common to no two branches, and the model has no errors (division by
   zero, failed casts) whose evaluation order factoring could change.
 - The binder factors conditions it hands to the shared planner code (with subqueries) on
   compiler expressions (`Planner.factorOr`), keyed by their SQL text with the whitespace inside

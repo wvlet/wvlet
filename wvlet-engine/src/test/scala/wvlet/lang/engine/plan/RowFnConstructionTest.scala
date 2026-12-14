@@ -30,7 +30,7 @@ class RowFnConstructionTest extends UniTest:
     typeCheckErrors("""r.copy(f = (_: Array[Any]) => "x")""").nonEmpty shouldBe true
     typeCheckErrors("""r.copy(ref = FnRef.Unregistered)""").nonEmpty shouldBe true
     // What may be called here compiles
-    typeCheckErrors("""r.withArgs(Seq(s)).sig""") shouldBe Nil
+    typeCheckErrors("""r.withArgs(Seq(s)).display""") shouldBe Nil
   }
 
   test("should make a row function of a reference, with the id of the call that made it") {
