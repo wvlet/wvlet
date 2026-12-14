@@ -145,8 +145,11 @@ object RowFns:
         v.asInstanceOf[Long]
 
   /** Add an interval to a timestamp's microseconds */
-  private def addToTimestamp(micros: Long, iv: Interval): Long =
-    ValueOps.addMonthsToTimestamp(micros, iv.months) + iv.days * ValueOps.MicrosPerDay + iv.micros
+  private def addToTimestamp(micros: Long, iv: Interval): Long = ValueOps.addDaysAndMicros(
+    ValueOps.addMonthsToTimestamp(micros, iv.months),
+    iv.days,
+    iv.micros
+  )
 
   /** The concatenation of values of `types`, with NULL as an empty string */
   private def concatStrings(types: Array[PType]): Array[Any] => Any =

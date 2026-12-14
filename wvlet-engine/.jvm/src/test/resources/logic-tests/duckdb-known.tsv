@@ -355,14 +355,14 @@ a list, struct or map cast to text prints as Scala does	json/test_json_empty_obj
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	10	rows differ	d04acd873ce4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	15	rows differ	3d95711dbda4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	28	rows differ	7fb776b0a285	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	100	rows differ	76a1f782021a	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	105	rows differ	78ff02143485	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	115	rows differ	9c851caa75cd	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	120	rows differ	fc76e0e5422e	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	78	rows differ	fa69df9a51a9	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	83	rows differ	a00d34bf6ef1	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	93	rows differ	6a5beae8acdd	1
-aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	98	rows differ	09e10eb96848	1
+aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	100	same values, other class	082775b894f8	1
+aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	105	same values, other class	8d1c1987d86c	1
+aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	115	same values, other class	c696ece5a49b	1
+aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_any_value.test	120	same values, other class	50dbd620880e	1
+aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	78	same values, other class	272d0dc48fa6	1
+aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	83	same values, other class	3bb5e7291916	1
+aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	93	same values, other class	b329a1f4d98b	1
+aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	98	same values, other class	1f8fbbcde560	1
 aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
 an ambiguous column is accepted	projection/select_struct_star.test	42	the engine accepts what must fail	e02a4b27f876	1
@@ -614,11 +614,6 @@ integer arithmetic does not overflow	overflow/test_overflow.test	92	the engine a
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	4f940f4a5e58	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	199	the engine accepts what must fail	5a04d318486f	1
-intervals: equal intervals compare by parts	optimizer/constant_function_zonemap_pruning.test	143	rows differ	0051ce9e516a	1
-intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	19	rows differ	723988da9ec1	1
-intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	28	rows differ	219eeb65a5b8	1
-intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	36	rows differ	9d4c649cf106	1
-intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	42	rows differ	87b942036412	1
 intervals: months, days and fractions	function/interval/date_part_monotonicity.test	144	rows differ	1854d7967ab0	2
 intervals: months, days and fractions	optimizer/monotone_preimage.test	202	rows differ	7266bab237b6	1
 intervals: months, days and fractions	optimizer/monotone_preimage.test	207	rows differ	03b6e66e79a7	1
@@ -638,12 +633,6 @@ intervals: months, days and fractions	optimizer/monotone_preimage.test	84	rows d
 intervals: months, days and fractions	optimizer/monotone_preimage.test	94	rows differ	274d66c0d393	1
 intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	24	rows differ	d3a2ec53b13d	1
 intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	29	rows differ	e9f32518dd08	1
-intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	14	the engine accepts what must fail	7aa6785eca36	1
-intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	19	the engine accepts what must fail	013e5e30faa4	1
-intervals: months, days and fractions	timezone/test_icu_datetime_overflow.test	36	the engine accepts what must fail	2e2298eb96d6	1
-intervals: months, days and fractions	window/test_window_interval.test	17	rows differ	77f86d7cbc2b	1
-intervals: months, days and fractions	window/test_window_interval.test	25	rows differ	d15dc8dede33	1
-intervals: months, days and fractions	window/test_window_interval.test	9	rows differ	3c2e9cd8d3cb	1
 lists: printing, contains, position, concat and order	function/array/array_value_size_mismatch.test	5	the engine accepts what must fail	a330e669e25a	1
 lists: printing, contains, position, concat and order	function/list/lambdas/lambda_aggregate_reference.test	40	same values, other class	6b21229fa175	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	d8a809148546	1

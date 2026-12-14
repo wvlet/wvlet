@@ -927,7 +927,7 @@ class ParquetSource(
     .field(column)
     .forall {
       case p: ParquetField.Primitive =>
-        !ParquetSource.isUnsignedLong(p) && !ParquetSource.isUuid(p)
+        !ParquetSource.isUnsignedLong(p) && !ParquetSource.isUuid(p) && !ParquetSource.isInterval(p)
       case _ =>
         true
     }
@@ -2054,6 +2054,8 @@ object ParquetSource:
             PType.Str
           case (PhysicalType.FIXED_LEN_BYTE_ARRAY, Some(LogicalType.Uuid)) =>
             PType.Str
+          case (PhysicalType.FIXED_LEN_BYTE_ARRAY, Some(LogicalType.Interval)) =>
+            PType.IntervalT
           case _ =>
             PType.AnyT
       case g: ParquetField.Group =>
@@ -2129,6 +2131,8 @@ object ParquetSource:
         DoubleVec(x.values, nulls)
       case (x: ColumnVector.BinaryColumn, PType.Str) if isUuid(x.field) =>
         uuidStrings(x, nulls)
+      case (x: ColumnVector.BinaryColumn, PType.IntervalT) =>
+        intervals(x, nulls)
       case (x: ColumnVector.BinaryColumn, PType.Str) if dictionaryCodes && x.dictionarySize > 0 =>
         // A dictionary larger than the batch would cost more to hold than the rows' strings
         if lazyStrings && x.dictionarySize <= x.size then
@@ -2170,6 +2174,32 @@ object ParquetSource:
     end match
 
   end toVec
+
+  /**
+    * Parquet's INTERVAL: 12 bytes of unsigned little-endian 32-bit months, days, and milliseconds
+    */
+  private def intervals(x: ColumnVector.BinaryColumn, nulls: Array[Boolean]): Vec =
+    val n   = x.size
+    val out = new Array[AnyRef](n)
+    var i   = 0
+    while i < n do
+      if nulls == null || !nulls(i) then
+        val b      = java.nio.ByteBuffer.wrap(x.getBytes(i)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val months = b.getInt(0)
+        val days   = b.getInt(4)
+        val millis = Integer.toUnsignedLong(b.getInt(8))
+        out(i) = Interval(months, days, millis * 1000L)
+      i += 1
+    ObjVec(PType.IntervalT, out, nulls)
+
+  /** An INTERVAL column, whose min/max statistics have no defined order */
+  private[catalog] def isInterval(f: ParquetField): Boolean =
+    f match
+      case p: ParquetField.Primitive =>
+        p.physicalType == PhysicalType.FIXED_LEN_BYTE_ARRAY &&
+        p.logicalType.contains(LogicalType.Interval)
+      case _ =>
+        false
 
   /** A column of 16-byte UUIDs, which the engine reads as their canonical text */
   private[catalog] def isUuid(f: ParquetField): Boolean =

@@ -439,17 +439,41 @@ object ValueOps:
         31
 
   /** Add months to a date, clamping the day to the end of the target month */
+  /** DuckDB's timestamp range: 290309-12-22 (BC) to 294247-01-10 04:00:54.775806 */
+  val MinTimestampMicros: Long = -9223372022400000000L
+  val MaxTimestampMicros: Long = 9223372036854775806L
+
   def addMonths(days: Int, months: Int): Int =
     val (y, m, d) = civilFromDays(days)
-    val total     = y * 12 + (m - 1) + months
-    val ny        = Math.floorDiv(total, 12)
-    val nm        = Math.floorMod(total, 12) + 1
-    daysFromCivil(ny, nm, math.min(d, daysInMonth(ny, nm)))
+    val total     = y.toLong * 12 + (m - 1) + months
+    val ny        = Math.floorDiv(total, 12L)
+    if ny > 294247L || ny < -290308L then
+      throw StatusCode.INVALID_ARGUMENT.newException("Date out of range")
+    val nm = Math.floorMod(total, 12L).toInt + 1
+    daysFromCivil(ny.toInt, nm, math.min(d, daysInMonth(ny.toInt, nm)))
 
   def addMonthsToTimestamp(micros: Long, months: Int): Long =
     val day  = Math.floorDiv(micros, MicrosPerDay)
     val rest = Math.floorMod(micros, MicrosPerDay)
-    addMonths(day.toInt, months).toLong * MicrosPerDay + rest
+    checkTimestamp(
+      Math.addExact(Math.multiplyExact(addMonths(day.toInt, months).toLong, MicrosPerDay), rest)
+    )
+
+  /** Fail on a timestamp past DuckDB's range, as DuckDB does, instead of wrapping around */
+  def checkTimestamp(micros: Long): Long =
+    if micros < MinTimestampMicros || micros > MaxTimestampMicros then
+      throw StatusCode.INVALID_ARGUMENT.newException("Date and time not in timestamp range")
+    micros
+
+  /** `micros + days + extra`, failing past DuckDB's timestamp range */
+  def addDaysAndMicros(micros: Long, days: Int, extra: Long): Long =
+    try
+      checkTimestamp(
+        Math.addExact(Math.addExact(micros, Math.multiplyExact(days.toLong, MicrosPerDay)), extra)
+      )
+    catch
+      case _: ArithmeticException =>
+        throw StatusCode.INVALID_ARGUMENT.newException("Date and time not in timestamp range")
 
   private def pad(v: Int, width: Int): String =
     val s = v.toString
