@@ -86,13 +86,11 @@ FLOAT is computed as DOUBLE	function/numeric/test_type_resolution.test	175	the e
 FLOAT is computed as DOUBLE	types/decimal/test_empty_dec.test	17	same values, other class	f2ac4770fecd	1
 FLOAT is computed as DOUBLE	types/nested/map/map_from_entries/data_types.test	217	same values, other class	ff98cb1813b9	1
 GEOMETRY is an unknown type	types/geo/geometry_crs.test	43	rows differ	dcd3d4ad68cd	1
-JSON functions and casts	json/scalar/json_nested_casts.test	93	rows differ	0e439e54fc12	1
 JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b7e6b7d3	1
 JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52	rows differ	a26f40823ece	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
 JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
-JSON functions and casts	json/test_json_cast.test	240	same values, other class	c005acf26d32	1
 JSON functions and casts	json/test_json_cast.test	63	same values, other class	24ce15e67964	1
 JSON functions and casts	json/test_json_cast.test	68	same values, other class	9bbfa1e570d9	1
 JSON functions and casts	json/test_json_cast.test	78	same values, other class	04a3390f1dd8	1
@@ -313,9 +311,6 @@ VARIANT is an unknown type	function/variant/variant_extract.test	80	the engine a
 VARIANT is an unknown type	json/test_json_cast.test	250	same values, other class	2c7fcf3ef9d1	1
 VARIANT is an unknown type	storage/types/variant/index_fetch.test	10	same values, other class	f3326a053d63	1
 VARIANT is an unknown type	storage/types/variant/update.test	13	same values, other class	ea71fc86708f	1
-VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	197	same values, other class	e7721eb780df	1
-VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	206	same values, other class	069895dba472	1
-VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	215	same values, other class	9ed91c280a73	1
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	76	same values, other class	aed7ac7ddcd7	1
 VARIANT is an unknown type	types/variant/json_cast.test	100	same values, other class	a674b3849b78	1
 VARIANT is an unknown type	types/variant/json_cast.test	105	same values, other class	da79ab47a02e	1
@@ -429,8 +424,6 @@ column types of nested elements	function/string/test_array_extract.test	37	same 
 column types of nested elements	function/string/test_array_extract.test	45	same values, other class	39b94ee7eba3	1
 column types of nested elements	function/string/test_array_extract.test	53	same values, other class	f916d0972763	1
 column types of nested elements	function/struct/struct_extract_null_struct.test	20	same values, other class	5154259d0ba7	1
-column types of nested elements	json/scalar/json_nested_casts.test	77	same values, other class	3ee654d2f3ea	1
-column types of nested elements	json/scalar/json_nested_casts.test	83	same values, other class	8b2ceffa95fb	1
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	12	same values, other class	0b601cc0bb74	1
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	17	same values, other class	0ab6a8ec41ad	1
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	34	same values, other class	0b29f7670f70	1
@@ -540,7 +533,6 @@ decimal types, rounding and precision	function/numeric/test_round_double_exact_m
 decimal types, rounding and precision	function/numeric/test_round_double_exact_midpoint.test	44	rows differ	06c809e1d2e2	1
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
-errors of functions are not raised	cast/try_cast_union_impossible.test	30	the engine accepts what must fail	5f81f0c16d7c	1
 errors of functions are not raised	function/generic/test_least_greatest.test	111	the engine accepts what must fail	4bb348eb1af3	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
 functions without such arguments are accepted	function/list/lambdas/arrow/transform_deprecated.test	126	the engine accepts what must fail	5bf096d5e000	1
@@ -689,15 +681,12 @@ s[i] of a string is NULL	types/nested/map/test_map_subscript.test	101	rows diffe
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	71	the engine accepts what must fail	2e7a844f26ec	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	96	rows differ	1545d392cbca	1
 sampling, random and approximate functions	aggregate/aggregates/test_approximate_distinct_count.test	59	rows differ	4ae20df0cf84	1
-set operations	cast/try_cast_union_impossible.test	10	rows differ	19ad3c2911ef	1
 set operations	setops/test_union_type_cast.test	37	same values, other class	d88d70a833b4	1
 string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	bb767443e963	1
 structs and maps: printing, order and access	function/struct/struct_extract_null_struct.test	26	the engine accepts what must fail	92f12340087c	1
 structs and maps: printing, order and access	projection/select_struct_star.test	15	rows differ	b56084513fb3	1
 structs and maps: printing, order and access	types/struct/struct_case_insensitivity.test	18	rows differ	479242547ef7	1
 structs and maps: printing, order and access	types/type_constructor_error_location.test	30	the engine accepts what must fail	21fd62ef203c	1
-structs and maps: printing, order and access	types/union/struct_to_union_try_cast.test	51	rows differ	a08f39b65ca1	1
-structs and maps: printing, order and access	types/union/struct_to_union_try_cast.test	58	rows differ	70c66a95b3a9	1
 syntax errors are accepted	aggregate/aggregate_state_export/to_aggregate_state_errors.test	118	the engine accepts what must fail	d274f16ea4ec	1
 syntax errors are accepted	function/generic/hash_func.test	9	the engine accepts what must fail	1e371e095ce0	1
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	175	the engine accepts what must fail	50cb8e4236e5	1
