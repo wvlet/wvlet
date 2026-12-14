@@ -300,7 +300,13 @@ object Aggregates:
               .newException(s"${name} of ${other} is not supported in the engine; pass an integer")
       case "string_agg" | "listagg" | "group_concat" =>
         PType.Str
-      case "array_agg" | "list" | "histogram" =>
+      case "array_agg" | "list" =>
+        argTypes.headOption match
+          case Some(t) if t != PType.AnyT && t != PType.Null =>
+            PType.ListT(t)
+          case _ =>
+            PType.AnyT
+      case "histogram" =>
         PType.AnyT
       case other =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported aggregate function: ${other}")
@@ -360,7 +366,7 @@ object Aggregates:
       case "string_agg" | "listagg" | "group_concat" =>
         StringAgg()
       case "array_agg" | "list" =>
-        ListAgg()
+        ListAgg(out)
       case "stddev" | "stddev_samp" =>
         Moments(Moments.StddevSamp)
       case "stddev_pop" =>
@@ -1130,8 +1136,7 @@ object Aggregates:
 
   end StringAgg
 
-  final class ListAgg extends ObjAccumulator:
-    def ptype: PType                                               = PType.AnyT
+  final class ListAgg(val ptype: PType) extends ObjAccumulator:
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v = args(0)
       var i = 0
@@ -1148,7 +1153,7 @@ object Aggregates:
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(
-      PType.AnyT,
+      ptype,
       values
         .take(numGroups)
         .toSeq

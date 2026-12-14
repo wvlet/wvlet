@@ -215,7 +215,7 @@ private[expr] object OptionalArguments:
       RowFn(
         name,
         args.take(1),
-        PType.AnyT,
+        ScalarFunctions.sameList(args.head),
         KeyedFn(desc, first)(a =>
           sorted(CollectionArguments.list(name, args.head, a(0)), desc, first)
         )
@@ -263,7 +263,7 @@ private[expr] object OptionalArguments:
     RowFn(
       "list_slice",
       args.head +: (args.slice(1, 3).map(ScalarFunctions.toLong) ++ step),
-      PType.AnyT,
+      ScalarFunctions.sameList(args.head),
       a =>
         slice(
           CollectionArguments.list("list_slice", args.head, a(0)),

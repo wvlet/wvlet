@@ -139,8 +139,8 @@ object ScalarFunctions:
   /** Whether the argument may be a list: untyped, and not a constant of another kind (a BLOB) */
   private def maybeList(e: VExpr): Boolean =
     e match
-      case Const(v, _) =>
-        isList(v)
+      case Const(v, t) =>
+        isList(v) || t.isInstanceOf[PType.ListT]
       case _ =>
         e.ptype.isNested
 
@@ -178,6 +178,77 @@ object ScalarFunctions:
           CastExpr(v, element)
       }
       RowFns(name, typed, PType.ListT(element), nullSafe = true)("to_list")
+
+  /** The type of a list holding the elements of list `e`: its own list type, or Any if unknown */
+  private[expr] def sameList(e: VExpr): PType =
+    e.ptype match
+      case l: PType.ListT =>
+        l
+      case _ =>
+        PType.AnyT
+
+  /**
+    * list_concat's arguments cast to one list type, as DuckDB's binder does: numbers widen, and
+    * lists of other kinds are an error. Untyped lists keep their values and give an untyped list
+    */
+  private def concatTyped(args: Seq[VExpr]): (Seq[VExpr], PType) =
+    // The common type of two element types; None if they have none. Text widens to nothing
+    // else here, unlike a string literal beside a date
+    def widen(a: PType, b: PType): Option[PType] =
+      (a, b) match
+        case _ if a == b || b == PType.Null =>
+          Some(a)
+        case (PType.Null, _) =>
+          Some(b)
+        case (PType.ListT(x), PType.ListT(y)) =>
+          widen(x, y).map(PType.ListT(_))
+        case _ if a == PType.Str || b == PType.Str =>
+          None
+        case _ =>
+          Some(PType.commonValue(a, b)).filter(_ != PType.AnyT)
+
+    def hasUnknown(t: PType): Boolean =
+      t match
+        case PType.ListT(e) =>
+          hasUnknown(e)
+        case _ =>
+          t == PType.AnyT
+
+    // Lists of unknown elements (structs, maps, untyped values) keep their values as they are
+    if args.exists(a => a.ptype != PType.Null && !a.ptype.isInstanceOf[PType.ListT]) ||
+      args.exists(a => hasUnknown(a.ptype))
+    then
+      (args, PType.AnyT)
+    else
+      val element =
+        args
+          .map(_.ptype)
+          .collect { case PType.ListT(e) =>
+            e
+          }
+          .foldLeft(PType.Null: PType) { (acc, e) =>
+            widen(acc, e).getOrElse {
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Cannot concatenate lists of types ${PType.ListT(acc).name} and ${PType
+                      .ListT(e)
+                      .name}"
+                )
+            }
+          }
+      val target = PType.ListT(element)
+      val cast   = args.map { a =>
+        a.ptype match
+          case PType.ListT(e) if e != element && e != PType.Null =>
+            CastExpr(a, target)
+          case _ =>
+            a
+      }
+      (cast, target)
+    end if
+
+  end concatTyped
 
   private def str(e: VExpr): VExpr =
     if e.ptype == PType.Str then
@@ -923,7 +994,7 @@ object ScalarFunctions:
     }
     // As DuckDB, a NULL separator leaves the string whole
     reg("split", "string_split", "str_split")(exactly(2)) { args =>
-      nullSafeFn("split", args.map(str), PType.AnyT) { a =>
+      nullSafeFn("split", args.map(str), PType.ListT(PType.Str)) { a =>
         if a(0) == null then
           null
         else if a(1) == null then
@@ -1091,7 +1162,7 @@ object ScalarFunctions:
     }
     reg("regexp_extract_all")(exactly(2, 3, 4)) { args =>
       val in = extractArgs("regexp_extract_all", args.take(3))
-      regexFn("regexp_extract_all", in, args.lift(3), PType.AnyT) { (a, p, _) =>
+      regexFn("regexp_extract_all", in, args.lift(3), PType.ListT(PType.Str)) { (a, p, _) =>
         val group =
           if a.length > 2 then
             a(2).asInstanceOf[Long].toInt
@@ -1101,14 +1172,18 @@ object ScalarFunctions:
       }
     }
     reg("regexp_split_to_array")(exactly(2, 3)) { args =>
-      regexFn("regexp_split_to_array", args.take(2).map(str), args.lift(2), PType.AnyT) {
-        (a, p, _) =>
-          val s = a(0).asInstanceOf[String]
-          // The empty pattern splits into characters, of which there are none
-          if s.isEmpty && a(1).asInstanceOf[String].isEmpty then
-            Nil
-          else
-            TextFunctions.regexpSplit(s, p)
+      regexFn(
+        "regexp_split_to_array",
+        args.take(2).map(str),
+        args.lift(2),
+        PType.ListT(PType.Str)
+      ) { (a, p, _) =>
+        val s = a(0).asInstanceOf[String]
+        // The empty pattern splits into characters, of which there are none
+        if s.isEmpty && a(1).asInstanceOf[String].isEmpty then
+          Nil
+        else
+          TextFunctions.regexpSplit(s, p)
       }
     }
     reg("sha1")(exactly(1)) { args =>
@@ -1756,7 +1831,22 @@ object ScalarFunctions:
       }
     }
     reg("list_extract", "array_extract", "list_element")(exactly(2)) { args =>
-      fn("list_extract", Seq(args(0), toLong(args(1))), PType.AnyT) { a =>
+      val element =
+        args(0).ptype match
+          // A NULL index reads nothing, as DuckDB's NULL-typed result
+          case _: PType.ListT if args(1).ptype == PType.Null =>
+            PType.Null
+          case PType.ListT(e) =>
+            e
+          case PType.Str =>
+            PType.Str
+          case PType.AnyT | PType.Null =>
+            PType.AnyT
+          case other =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"list_extract needs a list or a string, but got ${other.name}")
+      fn("list_extract", Seq(args(0), toLong(args(1))), element) { a =>
         a(0) match
           case s: Seq[?] =>
             val i = a(1).asInstanceOf[Long].toInt
@@ -1809,7 +1899,7 @@ object ScalarFunctions:
 
     def listFn(names: String*)(f: (Seq[Any], Array[Any]) => Any): Unit =
       reg(names*)(exactly(1)) { args =>
-        fn(names.head, args, PType.AnyT)(a =>
+        fn(names.head, args, sameList(args.head))(a =>
           f(CollectionArguments.list(names.head, args.head, a(0)), a)
         )
       }
@@ -1825,18 +1915,19 @@ object ScalarFunctions:
       if args.nonEmpty && args.forall(_.ptype == PType.Null) then
         Const(null, PType.AnyT)
       else
-        nullSafeFn("list_concat", args, PType.AnyT)(a =>
+        val (typed, ptype) = concatTyped(args)
+        nullSafeFn("list_concat", typed, ptype)(a =>
           a.indices
             .iterator
             .filter(a(_) != null)
-            .flatMap(i => CollectionArguments.list("list_concat", args(i), a(i)))
+            .flatMap(i => CollectionArguments.list("list_concat", typed(i), a(i)))
             .toList
         )
     }
     reg("list_slice", "array_slice")(exactly(3, 4))(OptionalArguments.listSlice)
     def rangeFn(name: String, inclusive: Boolean): Unit =
       reg(name)(exactly(1, 2, 3)) { args =>
-        fn(name, args.map(toLong), PType.AnyT) { a =>
+        fn(name, args.map(toLong), PType.ListT(PType.Int64)) { a =>
           val (start, stop) =
             if a.length == 1 then
               (0L, a(0).asInstanceOf[Long])

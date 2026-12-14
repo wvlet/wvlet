@@ -34,6 +34,16 @@ class EngineListTypeTest extends UniTest:
     if failures.nonEmpty then
       fail(failures.mkString("\n"))
 
+  private def rejects(queries: String*): Unit =
+    val failures = queries.flatMap { q =>
+      val (d, e) = run(q)
+      Option.when(!d.startsWith("error:") || !e.startsWith("error:"))(
+        s"${q}\n  duckdb: ${d}\n  engine: ${e}"
+      )
+    }
+    if failures.nonEmpty then
+      fail(failures.mkString("\n"))
+
   test("should keep the types of list elements") {
     check(
       "select [1, 2, 3] as x",
@@ -73,6 +83,57 @@ class EngineListTypeTest extends UniTest:
       "select l = [1, 2] as x from (select [1, 2] as l)",
       "select l from (select [2, 1] as l union all select [1, 3]) t(l) order by l",
       "select count(distinct l) as x from (select [1] as l union all select [1])"
+    )
+  }
+
+  test("should keep element types through list functions") {
+    check(
+      "select list_distinct([date '1970-01-02', date '1970-01-02']) as x",
+      "select list_sort([date '1970-01-03', date '1970-01-02']) as x",
+      "select list_reverse_sort([1.5, 2.5]) as x",
+      "select list_reverse([timestamp '2024-01-01 12:34:56']) as x",
+      "select list_slice([date '1970-01-03', date '1970-01-02'], 1, 1) as x",
+      "select list_concat([date '1970-01-03'], [date '1970-01-02']) as x",
+      "select list_concat([1], null, [2::bigint]) as x",
+      "select list_concat([1], [2.5]) as x",
+      "select list_concat([date '1970-01-02'], [timestamp '1970-01-02 01:00:00']) as x",
+      "select list_concat([[1]], [[2.5]]) as x",
+      "select list_concat([[date '1970-01-02']], [[timestamp '1970-01-02 01:00:00']]) as x",
+      // Lists of maps stay untyped, and are concatenated as they are
+      "select len(list_concat([MAP{'a':1}], [MAP{'b':2}])) as x",
+      "select len(list_concat(l, l)) as x from (select cast([MAP{'a':1}] as MAP(VARCHAR, INT)[]) as l)",
+      "select list_concat(l, [2::bigint]) as x from (values ([1]), (null)) t(l)",
+      "select list_filter([date '1970-01-03', date '1970-01-02'], lambda x: x > date '1970-01-02') as x",
+      "select list_transform([1, 2], lambda x: date '1970-01-01' + x) as x",
+      "select list_transform([1, 2], lambda x: x * 1.5) as x",
+      "select list_transform(l, lambda x: x + 1) as x from (values ([1, 2]), ([3])) t(l)",
+      "select repeat([date '1970-01-02'], 2) as x",
+      "select repeat(null::int[], 10) as x",
+      "select string_split('a,b', ',') as x",
+      "select regexp_split_to_array('a,b', ',') as x",
+      "select regexp_extract_all('a1b2', '[0-9]') as x",
+      "select generate_series(1, 3) as x",
+      "select list_extract([date '1970-01-02'], 1) as x",
+      "select typeof(list_sort([2, 1])) as x"
+    )
+  }
+
+  test("should type list aggregates by their input") {
+    check(
+      "select array_agg(d) as x from (values (date '1970-01-02'), (date '1970-01-03')) t(d)",
+      "select list(d order by d desc) as x from (values (date '1970-01-02'), (date '1970-01-03')) t(d)",
+      "select g, list(d) as x from (values (1, date '1970-01-02'), (1, date '1970-01-03'), (2, null)) t(g, d) group by g order by g",
+      "select list(d) over (order by d) as x from (values (date '1970-01-02'), (date '1970-01-03')) t(d)",
+      "select array_agg(x) as x from (values ([1]), ([2])) t(x)"
+    )
+  }
+
+  test("should reject list functions over values that can't be lists") {
+    rejects(
+      "select list_concat([1], ['a']) as x",
+      "select list_concat([[1]], [['a']]) as x",
+      "select list_concat([1], [[1]]) as x",
+      "select list_extract(1, 1) as x"
     )
   }
 

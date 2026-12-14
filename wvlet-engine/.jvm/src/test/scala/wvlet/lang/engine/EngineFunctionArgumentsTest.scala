@@ -406,7 +406,8 @@ class EngineFunctionArgumentsTest extends UniTest:
       s"list_slice(${keys}, 4, 1, o_orderkey % 3 - 3)",
       s"list_slice(${keys}, o_orderkey % 9 - 4, o_custkey % 9 - 4, o_orderkey % 2 + 1)",
       s"list_slice(${keys}, o_orderkey % 9 - 4, o_custkey % 9 - 4)",
-      s"array_length(${keys}, 1)"
+      s"array_length(${keys}, 1)",
+      "trunc(list_extract(list_value(o_totalprice), 1), 2)"
     )
   do
     test(s"give DuckDB's values of ${call}") {
@@ -414,13 +415,12 @@ class EngineFunctionArgumentsTest extends UniTest:
     }
 
   for (call, message) <- Seq(
-      "trunc(o_totalprice, cast(o_orderkey as integer))"    -> "constant",
-      "trunc(o_totalprice, 1.5)"                            -> "integer",
-      s"list_sort(${keys}, o_orderstatus)"                  -> "constant",
-      s"list_sort(${keys}, 'up')"                           -> "Unrecognized",
-      s"list_reverse_sort(${keys}, 'desc')"                 -> "Unrecognized",
-      s"list_slice(${keys}, 1, 2, 1.5)"                     -> "integer",
-      "trunc(list_extract(list_value(o_totalprice), 1), 2)" -> "cast"
+      "trunc(o_totalprice, cast(o_orderkey as integer))" -> "constant",
+      "trunc(o_totalprice, 1.5)"                         -> "integer",
+      s"list_sort(${keys}, o_orderstatus)"               -> "constant",
+      s"list_sort(${keys}, 'up')"                        -> "Unrecognized",
+      s"list_reverse_sort(${keys}, 'desc')"              -> "Unrecognized",
+      s"list_slice(${keys}, 1, 2, 1.5)"                  -> "integer"
     )
   do
     test(s"reject ${call} over zero rows too") {
