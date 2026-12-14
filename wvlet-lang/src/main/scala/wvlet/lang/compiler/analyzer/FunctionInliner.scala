@@ -510,6 +510,26 @@ object FunctionInliner extends ContextLogSupport:
             )
     }
 
+  /** Fail on a FILTER, DISTINCT, or ORDER BY of a call whose expansion would drop it */
+  private def rejectDroppedModifiers(f: FunctionApply, name: String)(using Context): Unit =
+    val dropped =
+      if f.filter.isDefined then
+        Some("FILTER")
+      else if f.args.exists(_.isDistinct) then
+        Some("DISTINCT")
+      else if f.args.exists(_.orderBy.nonEmpty) then
+        Some("ORDER BY")
+      else
+        None
+    dropped.foreach { what =>
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${what} is not supported in the function ${name}",
+          SourceLocator.locationOf(f)
+        )
+    }
+
   /** A call of a user-defined scalar function */
   private def hostFunctionCall(f: FunctionApply, m: MethodSymbolInfo)(using
       context: Context
@@ -523,13 +543,11 @@ object FunctionInliner extends ContextLogSupport:
           s"${name} is a table function, which returns rows: call it with `apply ${name}(...)`",
           SourceLocator.locationOf(f)
         )
-    if f.window.isDefined || f.filter.isDefined then
+    if f.window.isDefined then
       throw StatusCode
         .INVALID_ARGUMENT
-        .newException(
-          s"User-defined function ${name} takes no window or filter",
-          SourceLocator.locationOf(f)
-        )
+        .newException(s"User-defined function ${name} takes no window", SourceLocator.locationOf(f))
+    rejectDroppedModifiers(f, name)
     UserFunctionCall(
       name,
       hostFunctionArgs(name, m, f.args, f),
@@ -765,13 +783,7 @@ object FunctionInliner extends ContextLogSupport:
         // rules assign the return type declared by the def to the FunctionApply node
         f
       case m: MethodSymbolInfo =>
-        if f.filter.isDefined then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(
-              s"FILTER is not supported in the function ${m.name.name}",
-              SourceLocator.locationOf(f)
-            )
+        rejectDroppedModifiers(f, m.name.name)
         val functionArgTypes = m.ft.args
         val paramNames       = functionArgTypes.map(_.name)
         val varArgs          =
