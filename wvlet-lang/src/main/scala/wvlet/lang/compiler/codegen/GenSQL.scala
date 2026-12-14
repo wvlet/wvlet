@@ -951,10 +951,72 @@ object GenSQL extends Phase("generate-sql"):
           i
 
   /**
+    * A model parameter can't be named like a column of the input it is read over: a name in the
+    * body would be both. Over an input of unknown schema (`sql"..."`, a table missing from the
+    * catalog) the name is the parameter
+    */
+  private def checkParameterColumns(r: Relation)(using ctx: Context): Unit =
+    def isParameter(name: String): Boolean = ctx
+      .scope
+      .lookupSymbol(Name.termName(name))
+      .map(_.symbolInfo)
+      .exists {
+        case v: ValSymbolInfo =>
+          v.isModelArgument && !v.dataType.isInstanceOf[wvlet.lang.model.RelationType]
+        case _ =>
+          false
+      }
+    // An aggregate after group by reads the grouped rows' columns, not only the keys
+    def columnsOf(c: Relation): Seq[String] =
+      c match
+        case g: GroupBy =>
+          g.relationType.fields.map(_.name.name) ++ columnsOf(g.child)
+        case _ =>
+          c.relationType.fields.map(_.name.name)
+    def check(plan: Relation): Unit = plan.traverse { case p: Relation =>
+      val columns =
+        p.children
+          .collect { case c: Relation =>
+            columnsOf(c)
+          }
+          .flatten
+          .toSet
+      def walk(e: Any, hidden: Set[String]): Unit =
+        e match
+          case i: Identifier =>
+            val name = i.leafName
+            if columns.contains(name) && !hidden.contains(name) && isParameter(name) then
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Model parameter '${name}' is also the name of a column of its input. Rename the parameter, e.g. to '${name}_arg'",
+                  SourceLocator.locationOf(i)
+                )
+          case d: DotRef =>
+            walk(d.qualifier, hidden)
+          case l: LambdaExpr =>
+            walk(l.body, hidden ++ l.args.map(_.leafName))
+          case _: Relation =>
+          // traverse reaches the plans in expressions
+          case e: Expression =>
+            e.productIterator.foreach(walk(_, hidden))
+          case o: Option[?] =>
+            o.foreach(walk(_, hidden))
+          case s: Iterable[?] =>
+            s.foreach(walk(_, hidden))
+          case _ =>
+      if columns.nonEmpty then
+        p.childExpressions.foreach(walk(_, Set.empty))
+    }
+    check(r)
+  end checkParameterColumns
+
+  /**
     * Replace identifiers bound to val symbols in the current context with their expressions, and
     * evaluate backquote interpolations
     */
   private def substituteContextBindings(r: Relation)(using ctx: Context): Relation =
+    checkParameterColumns(r)
     // First, collect all table val identifiers that appear as qualifiers in DotRef expressions
     // These should not be replaced with their literal values
     val tableRefQualifiers = scala.collection.mutable.Set.empty[String]

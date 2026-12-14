@@ -1610,7 +1610,7 @@
     {"symbol": "value", "completing": true, "column": "untyped", "result": "symbol"},
     {"symbol": "value", "completing": true, "column": "typed", "result": "symbol"},
     {"symbol": "argument", "completing": false, "column": "none", "result": "symbol"},
-    {"symbol": "argument", "completing": false, "column": "untyped", "result": "symbol"},
+    {"symbol": "argument", "completing": false, "column": "untyped", "result": "column"},
     {"symbol": "argument", "completing": false, "column": "typed", "result": "column"},
     {"symbol": "argument", "completing": true, "column": "none", "result": "symbol"},
     {"symbol": "argument", "completing": true, "column": "untyped", "result": "symbol"},

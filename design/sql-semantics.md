@@ -43,6 +43,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | `ulid_string()` | 7 | A new value per row and per lambda element |
 | A date or a timestamp `+` a string, in flow | 4, 7 | A compile-time error with a hint (`1.days`, `'1 day':duration`, or `d::string + 'x'`), not a concatenation; Trino rejects `date + varchar`, and DuckDB reads the string as an interval. In SQL, `--strict` reports it |
 | A window in a sort key over computed columns: flow `select 10 - v as v \| order by sum(v) over ()` | 1, 7 | Flow reads the computed `v` (the projection opens a nested block); SQL's own `ORDER BY` over its SELECT reads the input's `v`, as SQL does |
+| A model parameter named like a column of the input it is read over: `model m(s: string) = { from t select s }` | 4, 7 | A compile-time error that asks to rename the parameter. Over an input of unknown schema (`sql"..."`, a table missing from the catalog), the name is the parameter. A column, of any type, never takes the type of a parameter of a model that reads its model |
 | An error in a row that CASE, AND, OR, COALESCE, or if() excludes | 1 | Doesn't fail the query: a guarded part counts only the rows that reach it. AND / OR in a projection don't fail either, where DuckDB evaluates both sides |
 | `x // 0` and `x % 0` of integers and decimals, and `x // 0.0` of doubles | 1 | An error, as in DuckDB, PostgreSQL, and Trino; `/` of doubles gives an infinity or NaN |
 | INTEGER `+ - * // %` INTEGER | 1 | INTEGER, failing past 32 bits; with a BIGINT operand, BIGINT |
