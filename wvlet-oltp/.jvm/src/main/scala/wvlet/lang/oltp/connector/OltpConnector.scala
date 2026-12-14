@@ -71,7 +71,7 @@ object OltpConnectorFactory extends ConnectorFactory:
               "statements) or `ddl`"
           )
       )
-    val tables = OltpConnector.translate(PgSchema.parse(ddl))
+    val tables      = OltpConnector.translate(PgSchema.parse(ddl))
     val storeConfig = OltpConfig().withIsolation(
       property("isolation")
         .map { v =>
