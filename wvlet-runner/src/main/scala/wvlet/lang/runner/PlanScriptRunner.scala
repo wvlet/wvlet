@@ -16,6 +16,7 @@ package wvlet.lang.runner
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
@@ -110,7 +111,12 @@ class PlanScriptRunner(
       queryProgressMonitor: QueryProgressMonitor
   ): QueryResult =
     precompile
-    val newUnit = CompilationUnit.fromWvletString(request.query)
+    val newUnit =
+      try
+        QueryLanguage.unitOf(request.query, QueryLanguage.ofRequest(request.language))
+      catch
+        case NonFatal(e) =>
+          return ErrorResult(e)
     try
       queryProgressMonitor.startCompile(newUnit)
       val compileResult = compiler.compileSingleUnit(contextUnit = newUnit)
@@ -135,6 +141,13 @@ class PlanScriptRunner(
     end try
 
   end runStatement
+
+  override def runStatementInto(request: QueryRequest, sink: ResultSink)(using
+      queryProgressMonitor: QueryProgressMonitor
+  ): QueryResult =
+    executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Consumed(sink))
+    try runStatement(request)
+    finally executor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
   override def displayOutput(
       query: String,

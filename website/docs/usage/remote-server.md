@@ -197,6 +197,30 @@ The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendA
 
 Each user lists, reads, and cancels only their own queries; an org admin sees the org's, and a server admin sees all. Another user's query id answers "not found".
 
+## Native query protocol
+
+Clients that read large results, such as drivers and SDKs, use the native query protocol instead of `getQueryInfo`. Results come as [Apache Arrow](https://arrow.apache.org/) record batches, so any Arrow library decodes them, and the client fetches several batches at once. A small result needs one request.
+
+Every request is a `POST` with the same bearer token as the RPC API:
+
+1. `POST /v1/statement` with a JSON body: `query`, and optionally `language` (`wvlet`, `sql`, or `auto`), `sessionId` (so `use` statements persist across queries), `profile`, `requestId` (a [ULID](https://github.com/ulid/spec); resubmitting it returns the same query), and `waitMillis` (default 1000). The answer carries the query id in `X-Wvlet-Query-Id` and a secret slug in `X-Wvlet-Slug`, which the later requests need.
+2. `POST /v1/statement/<id>/<slug>/batch/<n>?wait=<ms>` for each batch `n`, starting at 0, or at 1 when the submit's answer held batch 0.
+3. `POST /v1/statement/<id>/<slug>/close` once the rows are read, or `…/cancel` to stop the query.
+
+| Status | Meaning |
+| --- | --- |
+| 200 | A batch: an Arrow IPC stream (`application/vnd.apache.arrow.stream`) |
+| 202 | The batch isn't ready yet; ask again |
+| 204 | Past the last batch (`X-Wvlet-Batch-Count` and `X-Wvlet-Row-Count` give the totals), or a statement without a table result |
+| 400, 401, 403, 429, 500 | The query or the request failed: a JSON body `{"code": ..., "message": ...}` |
+| 410 | No such query for this user and slug, or its result expired or was closed |
+
+- Once the query finishes, each batch answer also carries `X-Wvlet-Batch-Count` and `X-Wvlet-Row-Count`. When the submit's answer holds every batch, the server keeps nothing, and the client needs no other request.
+- `X-Wvlet-Crc32c` is the CRC32C of the body. A client should reject a batch whose checksum differs.
+- Each column's Wvlet type is in the Arrow field metadata `wvlet.type`. Lists, maps, and structs come as JSON text, marked with `wvlet.json`.
+- The server drops a result 10 minutes after its last fetch, and when the query leaves the query history.
+- Queries on DuckDB, Trino, and other engines return at most 1,000,000 rows. A result cut there has `X-Wvlet-Truncated: true`.
+
 ## Authentication
 
 To require a bearer token for all query (RPC) requests, start the server with a token. Prefer the environment variable so the secret stays out of the process list:

@@ -20,6 +20,7 @@ import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.engine.WvletEngineSession
+import wvlet.lang.embedded.QueryLanguage
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.query.QueryProgressMonitor
@@ -209,10 +210,11 @@ class WvletScriptRunner(
   // A cached plan runs only for a whole-text statement, and without an access policy: a policy is
   // refreshed and checked at every compile
   private def mayUsePlanCache(request: QueryRequest): Boolean =
-    config.planCache && config.accessControl.isAllowAll && request.linePosition.isEmpty && (
-      request.querySelection == QuerySelection.Single ||
-        request.querySelection == QuerySelection.All
-    )
+    config.planCache && config.accessControl.isAllowAll && request.linePosition.isEmpty &&
+      request.language.forall(_.equalsIgnoreCase("wvlet")) && (
+        request.querySelection == QuerySelection.Single ||
+          request.querySelection == QuerySelection.All
+      )
 
   override def runStatement(request: QueryRequest)(using
       queryProgressMonitor: QueryProgressMonitor
@@ -221,7 +223,14 @@ class WvletScriptRunner(
     // The compiler must not be used concurrently with the background warm-up compilation
     awaitPrecompile()
     val cached  = shape.flatMap(plans.cachedUnitOf)
-    val newUnit = cached.map(_._1).getOrElse(CompilationUnit.fromWvletString(request.query))
+    val newUnit =
+      try
+        cached
+          .map(_._1)
+          .getOrElse(QueryLanguage.unitOf(request.query, QueryLanguage.ofRequest(request.language)))
+      catch
+        case NonFatal(e) =>
+          return ErrorResult(e)
     units = newUnit :: units
 
     try
@@ -263,6 +272,13 @@ class WvletScriptRunner(
     end try
 
   end runStatement
+
+  override def runStatementInto(request: QueryRequest, sink: ResultSink)(using
+      queryProgressMonitor: QueryProgressMonitor
+  ): QueryResult =
+    queryExecutor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Consumed(sink))
+    try runStatement(request)
+    finally queryExecutor.setFinalQueryOutput(PlanExecutor.FinalQueryOutput.Display)
 
   /**
     * Print the query result to stdout, using `less` for results wider than the terminal in

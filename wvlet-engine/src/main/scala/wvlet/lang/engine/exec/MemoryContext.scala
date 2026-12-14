@@ -88,7 +88,7 @@ final class MemoryPool(
     * Count (or with a negative value, return) bytes held outside any query, such as a cluster
     * worker's buffered exchange pages, so that the pool's total includes them
     */
-  private[engine] def holdOutsideQueries(bytes: Long): Unit = add(bytes)
+  def holdOutsideQueries(bytes: Long): Unit = add(bytes)
 
   /** Add (or with a negative value, return) bytes; returns whether the pool is over capacity */
   private[exec] def add(bytes: Long): Boolean =

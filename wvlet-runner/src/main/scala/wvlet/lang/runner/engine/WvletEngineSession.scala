@@ -86,6 +86,8 @@ import wvlet.lang.engine.catalog.RemoteText
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.lang.runner.ConsumedRows
+import wvlet.lang.runner.ResultSink
 import wvlet.lang.runner.SpooledRows
 import wvlet.lang.runner.StreamedRows
 import wvlet.lang.runner.TableRows
@@ -1849,6 +1851,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   ): SpooledRows =
     val result = guarded(queryEngine.executeSpooled(pinReads(r), memoryBudgetBytes, directory))
     SpooledRows(EngineTableRows.schemaOf(result.schema), result)
+
+  /** Execute a query relation, handing its batches to `sink` as the engine produces them */
+  def executeInto(r: Relation, sink: ResultSink)(using ctx: Context): ConsumedRows =
+    var schema: Schema | Null = null
+    guarded(
+      queryEngine.executeInto(pinReads(r)) { (s, next) =>
+        schema = s
+        sink.consume(s, next)
+      }
+    )
+    ConsumedRows(EngineTableRows.schemaOf(schema.nn))
 
   /**
     * Start a query relation for one reader that pulls its rows as the engine produces them,
