@@ -242,6 +242,19 @@ object RowFns:
       val tryCast = bool(p(0))
       a => JsonPath.validated(str(a(0)), tryCast)
     },
+    // Each text element of a list, at any depth, to JSON once it parses
+    "json_list_cast" -> { p =>
+      val tryCast            = bool(p(0))
+      def check(v: Any): Any =
+        v match
+          case null =>
+            null
+          case s: Seq[?] =>
+            s.map(check)
+          case x =>
+            JsonPath.validated(str(x), tryCast)
+      a => check(a(0))
+    },
     "concat_strings" -> (p => concatStrings(seq[PType](p(0)).toArray)),
     "to_list"        -> (_ => x => x.toList),
     // A FLOAT (REAL) value: the double rounded to 32 bits, as stored in double vectors

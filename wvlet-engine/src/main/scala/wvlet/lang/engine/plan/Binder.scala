@@ -1038,15 +1038,21 @@ class Binder(
         PType.AnyT
       else
         levels.foldLeft(target)((t, _) => PType.ListT(t))
-    RowFns("list_cast", Seq(child), listType)(
-      "list_cast",
-      levels.map(_.toLong),
-      from,
-      target,
-      range.map(_.name).getOrElse(""),
-      c.tryCast,
-      isVariant(c.expr)
-    )
+    val cast =
+      RowFns("list_cast", Seq(child), listType)(
+        "list_cast",
+        levels.map(_.toLong),
+        from,
+        target,
+        range.map(_.name).getOrElse(""),
+        c.tryCast,
+        isVariant(c.expr)
+      )
+    // Text elements cast to JSON are kept once they parse, as DuckDB
+    if elem == DataType.JsonType && from == PType.Str then
+      RowFns("json_list_cast", Seq(cast), listType)("json_list_cast", c.tryCast)
+    else
+      cast
 
   end listCast
 
