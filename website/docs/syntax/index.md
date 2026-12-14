@@ -13,7 +13,7 @@ import {querySyntaxAnchors} from '@site/src/components/MovedAnchors/syntaxAnchor
 
 A Wvlet query reads a table and passes it down through a list of operators, one per line, in the order the data flows. Once you know three rules, you can read any Wvlet query from top to bottom: each operator returns a table, each line sees only the line above, and you can stop at any line to look at what it holds.
 
-This page explains those rules. The pages after it in the Language section build on them one topic at a time.
+This page explains those rules. The pages after it in the Language section build on them one topic at a time. To look up an operator by name, use the [Syntax Cheat Sheet](./query-syntax.md).
 
 ```wvlet run
 from nation
@@ -110,6 +110,7 @@ agg _.count as nations
 
 The Language section covers one topic per page, in this order:
 
+- [Syntax Cheat Sheet](./query-syntax.md): every operator and statement on one page, with its SQL equivalent.
 - [Rows and Columns](./rows-and-columns.md): read tables and files, filter rows, and add, drop, rename, and reorder columns.
 - [Expressions and Types](./expressions.md): literals, quoting, casts, NULL, conditions, arrays, structs, lambdas, and durations.
 - [Grouping and Aggregation](./aggregation.md): `group by`, `agg`, filtering groups, and `pivot`.
@@ -120,7 +121,6 @@ The Language section covers one topic per page, in this order:
 - [Statements and Scripts](./statements.md): statements, comments, `for` loops, catalog commands, and [tests](./test-syntax.md).
 - [Graphs](./graphs.md) and [Intervals](./intervals.md): unify linked ids with [`connected_components`](./connected-components.md), walk hierarchies with [`reachable`](./reachable.md), and count or merge overlapping intervals.
 - [Standard Library Functions](./stdlib.md): a tour of the functions you call on values, such as `name.upper` or `price.round(2)`, with the [full reference](./stdlib-reference.md) and the [function list in the playground](pathname:///playground/#functions), where you can browse, search, and run each example in your browser. [User-Defined Functions](./user-defined-functions.md) add your own.
-- [Operator Index](./query-syntax.md): every operator and statement on one page, with its SQL equivalent.
 
 Other sections build on the language:
 

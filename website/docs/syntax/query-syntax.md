@@ -1,15 +1,16 @@
 ---
-sidebar_label: Operator Index
-title: Operator index
+sidebar_label: Syntax Cheat Sheet
+title: Syntax cheat sheet
 description: "Every Wvlet operator and statement on one page: from, where, select, add, group by, agg, join, concat, order by, limit, table writes, and catalog commands, with the SQL equivalent of each and a link to the page that explains it."
 ---
 
 import MovedAnchors from '@site/src/components/MovedAnchors';
 import {querySyntaxAnchors} from '@site/src/components/MovedAnchors/syntaxAnchors';
+import HighlightInlineCode from '@site/src/components/HighlightInlineCode';
 
 <MovedAnchors to="/docs/syntax/rows-and-columns" anchors={querySyntaxAnchors} />
 
-# Operator index
+# Syntax cheat sheet
 
 This page lists every Wvlet operator and statement, with its SQL equivalent, so you can look one up by name. Each entry links to the page that explains it with examples. To learn how operators fit together, start with [How a Wvlet query works](./index.md).
 
@@ -21,6 +22,8 @@ where n_regionkey = 1
 add n_name.length as name_len
 order by name_len desc
 ```
+
+<HighlightInlineCode className="wv-cheat-sheet">
 
 ## At a glance
 
@@ -213,3 +216,5 @@ Native statements for schemas, tables, and views; see [Managing Tables and Schem
 | `-- comment`, `--- doc ---` | Comments and documentation comments | [Statements and Scripts](./statements.md#write-comments) |
 
 [Expressions and Types](./expressions.md) lists the expression syntax: literals, quoting, casts, conditions, arrays, structs, and lambdas.
+
+</HighlightInlineCode>

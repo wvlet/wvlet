@@ -232,9 +232,9 @@ const config: Config = {
           label: 'Documentation',
         },
         {
-          href: '/docs/syntax/',
+          to: '/docs/syntax/query-syntax',
           position: 'left',
-          label: 'Syntax',
+          label: 'Cheat Sheet',
         },
         {
           to: '/docs/for-ai-agents',

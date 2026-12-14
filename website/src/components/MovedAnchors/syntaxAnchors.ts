@@ -1,6 +1,6 @@
 /**
  * Where the sections of the old Query Syntax page (/docs/syntax/query-syntax) moved when the
- * Language docs were split into topic pages. Old ids that still exist on the operator index stay
+ * Language docs were split into topic pages. Old ids that still exist on the syntax cheat sheet stay
  * there; MovedAnchors sends the others to these pages.
  */
 const RC = '/docs/syntax/rows-and-columns';

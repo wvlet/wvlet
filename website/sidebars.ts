@@ -28,6 +28,7 @@ const sidebars: SidebarsConfig = {
       label: 'Language',
       link: {type: 'doc', id: 'syntax/index'},
       items: [
+        'syntax/query-syntax',
         'syntax/rows-and-columns',
         'syntax/expressions',
         'syntax/aggregation',
@@ -61,7 +62,6 @@ const sidebars: SidebarsConfig = {
           link: {type: 'doc', id: 'syntax/user-defined-functions'},
           items: ['syntax/udf-security'],
         },
-        'syntax/query-syntax',
       ],
     },
     {

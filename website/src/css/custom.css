@@ -245,3 +245,18 @@ html.plugin-docs .markdown > h2 {
   color: hsl(var(--wv-ink-2)) !important;
   border-radius: 4px;
 }
+
+/* The syntax cheat sheet (docs/syntax/query-syntax.md): compact tables for scanning */
+.wv-cheat-sheet table {
+  font-size: 0.9rem;
+}
+
+.wv-cheat-sheet th,
+.wv-cheat-sheet td {
+  padding: 0.3rem 0.65rem;
+  line-height: 1.45;
+}
+
+.wv-cheat-sheet td code {
+  white-space: nowrap;
+}
