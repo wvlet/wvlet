@@ -260,11 +260,6 @@ private[engine] object TypeCasts:
     Set(
       "blob",
       "bytea",
-      "bit",
-      "bitstring",
-      "bignum",
-      "varint",
-      "enum",
       "union",
       "list",
       "timestamp_s",
