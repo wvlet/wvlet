@@ -24,7 +24,7 @@ jobs:
           java-version: '25'
       - uses: ./.github/actions/sbt-cache
       - name: Fixed seeds and floors
-        run: ./sbt "engineJVM/testOnly *GeneratedQueryTest *MetamorphicOracleTest"
+        run: ./sbt "engineJVM/testOnly *GeneratedQueryTest *MetamorphicOracleTest *RuleAblationTest"
         env:
           WVLET_DIFF_FULL: '1'
       - name: Keep the report of the fixed seeds
