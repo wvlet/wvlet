@@ -21,6 +21,7 @@ import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.PType
 import wvlet.uni.test.fuzz.Reduce
 import wvlet.uni.test.check.Shrink
@@ -153,8 +154,11 @@ class DifferentialRunner(
     "tables"
   )
 
-  private val engine      = WvletEngine()
-  private def newCompiler = Compiler(
+  private val defaultEngine = WvletEngine()
+  private var engine        = defaultEngine
+  // Engines with other optimizer options, over the same tables
+  private val otherEngines = collection.mutable.LinkedHashMap.empty[OptimizerOptions, WvletEngine]
+  private def newCompiler  = Compiler(
     CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
   )
 
@@ -170,6 +174,46 @@ class DifferentialRunner(
     val d = Database(conn, dir.toAbsolutePath, s"db${databases}", tables)
     d.parquet.foreach((name, path) => engine.catalog.registerParquet(d.tableName(name), path))
     d
+
+  /** The optimizer options of the engine's default runs */
+  def defaultOptimizer: OptimizerOptions = defaultEngine.optimizer
+
+  /** Run `body` with the engine planning by `options` instead of the default ones */
+  def withOptimizer[A](options: OptimizerOptions)(body: => A): A =
+    val e = otherEngines.getOrElseUpdate(
+      options, {
+        if otherEngines.size >= 64 then
+          otherEngines.remove(otherEngines.head._1)
+        // Shares the default engine's catalog, so it reads the same tables
+        defaultEngine.withOptimizer(options)
+      }
+    )
+    engine = e
+    try body
+    finally engine = defaultEngine
+
+  /** The optimizer rules that fire when the engine plans `q` by `route` (flow or sql) */
+  def firedRules(q: Query, route: Route, storage: Storage): Either[String, Map[String, Int]] =
+    val unit = text(fault(q), route, storage).map(t =>
+      route match
+        case Route.Flow =>
+          CompilationUnit.fromWvletString(t)
+        case _ =>
+          CompilationUnit.fromSqlString(t)
+    )
+    unit match
+      case None =>
+        Left("no form")
+      case Some(u) =>
+        try
+          compiled(u) { rel =>
+            val stages = engine.planStages(rel)
+            stages.close()
+            Right(stages.firedRules)
+          }
+        catch
+          case e: Exception =>
+            Left(messageOf(e))
 
   def withTables[A](tables: Map[String, Vector[EdgeRow]])(body: => A): A =
     val saved = db.tables
