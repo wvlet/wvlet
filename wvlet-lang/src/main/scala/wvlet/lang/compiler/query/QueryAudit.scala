@@ -8,9 +8,12 @@ package wvlet.lang.compiler.query
   */
 case class QueryAudit(user: String, queryId: String):
   /**
-    * `wvlet:user=<user>,query_id=<id>`, with `%`, `,`, `=` and non-printable-ASCII percent-encoded
+    * `wvlet:user=<user>,wvlet:query_id=<id>`, with `%`, `,`, `=` and non-printable-ASCII
+    * percent-encoded. Each comma-separated part keeps the prefix, since Trino splits client tags on
+    * commas
     */
-  def text: String = s"wvlet:user=${QueryAudit.encode(user)},query_id=${QueryAudit.encode(queryId)}"
+  def text: String =
+    s"wvlet:user=${QueryAudit.encode(user)},wvlet:query_id=${QueryAudit.encode(queryId)}"
 
 object QueryAudit:
   private val ambient = ThreadLocal[QueryAudit]()

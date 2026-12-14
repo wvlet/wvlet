@@ -132,7 +132,7 @@ class SnowflakeConnector(val config: SnowflakeConfig, workEnv: WorkEnv)
 
     DBConnection(
       JdbcDriver.snowflake.connect(jdbcUrl, config.jdbcProperties),
-      SnowflakeConnector.tagStatement
+      SnowflakeConnector.setQueryTag
     )
 
   override def close(): Unit = Control.closeResources(newConnection)
@@ -195,7 +195,8 @@ object SnowflakeConnector extends LogSupport:
     * `ALTER SESSION`: the connector shares one connection across Wvlet sessions. The driver loads
     * in its own class loader, so `setParameter` is called reflectively
     */
-  private[connector] def tagStatement(stmt: java.sql.Statement): Unit = setQueryTag(stmt)
+  @volatile
+  private var tagFailureLogged = false
 
   private[connector] def setQueryTag(stmt: AnyRef): Unit = QueryAudit
     .current
@@ -207,7 +208,9 @@ object SnowflakeConnector extends LogSupport:
           .invoke(stmt, "QUERY_TAG", audit.text)
       catch
         case NonFatal(e) =>
-          warn(s"Failed to set QUERY_TAG on a Snowflake statement: ${e}")
+          if !tagFailureLogged then
+            tagFailureLogged = true
+            warn(s"Failed to set QUERY_TAG on Snowflake statements: ${e}")
     }
 
 end SnowflakeConnector

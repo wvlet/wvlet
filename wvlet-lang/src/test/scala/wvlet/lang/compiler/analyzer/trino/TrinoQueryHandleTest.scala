@@ -138,7 +138,7 @@ class TrinoQueryHandleTest extends UniTest:
     client
       .requests
       .foreach { r =>
-        r.header("X-Trino-Client-Tags") shouldBe Some("wvlet:user=alice,query_id=q1")
+        r.header("X-Trino-Client-Tags") shouldBe Some("wvlet:user=alice,wvlet:query_id=q1")
         r.header("X-Trino-Source") shouldBe Some(trinoConfig.source)
       }
   }

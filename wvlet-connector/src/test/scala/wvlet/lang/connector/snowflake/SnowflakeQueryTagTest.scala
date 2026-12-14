@@ -16,7 +16,7 @@ class SnowflakeQueryTagTest extends UniTest:
     QueryAudit.withCurrent(Some(QueryAudit("alice,admin", "q1"))) {
       SnowflakeConnector.setQueryTag(stmt)
     }
-    stmt.parameters shouldBe Map("QUERY_TAG" -> "wvlet:user=alice%2Cadmin,query_id=q1")
+    stmt.parameters shouldBe Map("QUERY_TAG" -> "wvlet:user=alice%2Cadmin,wvlet:query_id=q1")
   }
 
   test("should leave statements outside a server query untagged") {
