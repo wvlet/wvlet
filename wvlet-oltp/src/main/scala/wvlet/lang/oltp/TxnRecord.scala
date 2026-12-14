@@ -127,16 +127,21 @@ object TxnRecordCodec:
       end if
 
   /** Every record of `a`, failing on anything but whole records */
-  def decodeAll(a: Array[Byte]): IndexedSeq[TxnRecord] =
-    val out = IndexedSeq.newBuilder[TxnRecord]
-    var pos = 0
-    while pos < a.length do
-      decode(a, pos, a.length) match
-        case Decoded.Record(r, size) =>
-          out += r
-          pos += size
-        case other =>
-          throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"At byte ${pos}: ${other}")
-    out.result()
+  def decodeAll(a: Array[Byte]): IndexedSeq[TxnRecord] = decodeIterator(a).toIndexedSeq
+
+  /** [[decodeAll]] decoding one record per step, failing at the first that isn't whole */
+  def decodeIterator(a: Array[Byte]): Iterator[TxnRecord] =
+    new Iterator[TxnRecord]:
+      private var pos                = 0
+      override def hasNext: Boolean  = pos < a.length
+      override def next(): TxnRecord =
+        if !hasNext then
+          throw java.util.NoSuchElementException("No more records")
+        decode(a, pos, a.length) match
+          case Decoded.Record(r, size) =>
+            pos += size
+            r
+          case other =>
+            throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"At byte ${pos}: ${other}")
 
 end TxnRecordCodec

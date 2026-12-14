@@ -119,9 +119,16 @@ class LogArchive(val store: ObjectStore, val root: ObjectUri):
             throw StatusCode
               .CORRUPTED_LOG_RECORD
               .newException(s"The archive at ${root} has no segment at version ${next}")
-          val rs = decodeAll(store.get(segmentUri(firsts(i))), segmentUri(firsts(i)))
-          next = rs.last.version + 1
-          rs.iterator.filter(r => r.version >= from && r.version <= until)
+          val uri = segmentUri(firsts(i))
+          val rs  = TxnRecordCodec.decodeIterator(store.get(uri))
+          if !rs.hasNext then
+            throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${uri} is empty")
+          rs.map { r =>
+              next = r.version + 1
+              r
+            }
+            .dropWhile(_.version < from)
+            .takeWhile(_.version <= until)
         }
         .++ {
           // Evaluated once the segments are read

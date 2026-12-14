@@ -128,28 +128,54 @@ class OltpStore(
     * [[pin]] at `from` prevents, and with `CORRUPTED_LOG_RECORD` when the archive holds it but
     * misses a later version.
     */
-  def changes(from: Long, to: Long): IndexedSeq[TxnRecord] =
+  def changes(from: Long, to: Long): IndexedSeq[TxnRecord] = changeFeed(from, to).toIndexedSeq
+
+  /**
+    * [[changes]] as it reads them: the log and the archive are read one segment at a time, so a
+    * subscriber that folds the records holds none of them. The same failures surface while the
+    * iterator is consumed, at the record where the range breaks.
+    */
+  def changeFeed(from: Long, to: Long): Iterator[TxnRecord] =
     if from < 0 || to < from || to > applied then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"No changes from ${from} to ${to} (the latest version is ${applied})")
     if from == to then
-      IndexedSeq.empty
+      Iterator.empty
     else
-      def expired = StatusCode
+      def expired(v: Long) = StatusCode
         .VERSION_EXPIRED
-        .newException(s"The log no longer holds version ${from + 1}")
-      val records =
+        .newException(s"The log no longer holds version ${v}")
+      def guarded[A](v: Long)(body: => A): A =
         try
-          log.readFrom(from + 1, to).toIndexedSeq
+          body
         catch
           case e: java.io.IOException =>
             throw StatusCode
               .VERSION_EXPIRED
-              .newException(s"The log no longer holds version ${from + 1}", e)
-      if records.headOption.forall(_.version != from + 1) || records.size != to - from then
-        throw expired
-      records
+              .newException(s"The log no longer holds version ${v}", e)
+      val records = guarded(from + 1)(log.readFrom(from + 1, to))
+      // Iterator.to would shadow `to` inside the iterator
+      val last = to
+      new Iterator[TxnRecord]:
+        private var want              = from + 1
+        override def hasNext: Boolean =
+          want <= last && {
+            if !guarded(want)(records.hasNext) then
+              throw expired(want)
+            true
+          }
+        override def next(): TxnRecord =
+          if !hasNext then
+            throw java.util.NoSuchElementException(s"The changes end at ${last}")
+          val r = guarded(want)(records.next())
+          if r.version != want then
+            throw expired(want)
+          want += 1
+          r
+    end if
+
+  end changeFeed
 
   /**
     * Pins `version` under `name`: the log keeps every record after it until the pin moves or is

@@ -53,6 +53,22 @@ class MirrorCatchUpTest extends UniTest:
     }
   }
 
+  test("should stream a step's records and fail at a gap part-way, before committing it") {
+    lagging("catch-up-gap") { (s, sub) =>
+      // Version 8 is the second record of the step from 6 to 8
+      s.keepArchived(_ != 8)
+      val feed = s.store.changeFeed(6, 8)
+      feed.next().version shouldBe 7L
+      intercept[WvletLangException](feed.next()).statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
+      intercept[WvletLangException](sub.cut()).statusCode shouldBe StatusCode.CORRUPTED_LOG_RECORD
+      sub.version shouldBe Some(6L)
+      s.store.pinned.get(sub.pinName) shouldBe Some(6L)
+      s.keepArchived(_ => true)
+      s.store.changeFeed(2, 9).map(_.version).toSeq shouldBe (3L to 9L)
+      sub.cut() shouldBe Some(9L)
+    }
+  }
+
   test("should re-seed when the archive starts after the mirror's version") {
     lagging("catch-up-expired") { (s, sub) =>
       s.keepArchived(_ > 4)

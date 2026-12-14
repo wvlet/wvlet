@@ -177,7 +177,7 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
     // A mirror read at `from` is already past a cut below it, and a mirror whose every table is at
     // `to` or past it has nothing to commit
     to >= from && !config.tables.forall(versionOf(_).exists(_ >= to)) && {
-      val changes = netChanges(store.changes(from, to))
+      val changes = netChanges(store.changeFeed(from, to))
       commit(to) {
         config
           .tables
@@ -252,9 +252,9 @@ class MirrorSubscriber(store: OltpStore, warehouse: LogWarehouse, val config: Mi
         warn(s"The cut at ${to} of ${config.sourceId} has an unknown result: ${e.getMessage}")
         false
 
-  // The last write of each key, per table
+  // The last write of each key, per table, folded as the records stream in
   private def netChanges(
-      records: IndexedSeq[TxnRecord]
+      records: Iterator[TxnRecord]
   ): Map[String, mutable.LinkedHashMap[Bytes, Option[Bytes]]] =
     val out = mutable.LinkedHashMap.empty[String, mutable.LinkedHashMap[Bytes, Option[Bytes]]]
     records.foreach { r =>
