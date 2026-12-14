@@ -542,6 +542,8 @@ class FlowExecutor(
 
             // Checked when the stage runs, so a revoked grant stops the next stage
             AccessCheck.checkStage(ls.stage, stageNames)
+            ls.activateTargets
+              .foreach(spec => AccessCheck.checkSink(spec.target, spec.params, ls.stage.span))
             // A wait operator delays the materialization of this stage
             ls.waitMillis
               .foreach { delay =>
@@ -616,7 +618,6 @@ class FlowExecutor(
             ls.activateTargets
               .foreach { spec =>
                 beat(attemptKey)
-                AccessCheck.checkSink(spec.target, spec.params, ls.stage.span)
                 activationSinks.find(_.name == spec.target) match
                   case Some(sink) =>
                     workEnv.info(

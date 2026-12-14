@@ -161,9 +161,9 @@ object AccessCheck extends Phase("access-check"):
 
   /**
     * Check an activation or notification target of a flow run, as the context's principal: a `file`
-    * sink writing a local path needs an admin, `webhook` sends what the run read, and any other
-    * target (a profile connector or an installed sink) needs `usage` on the connection of its name.
-    * A no-op without a policy
+    * sink needs an admin, `webhook` sends what the run read, and any other target (a profile
+    * connector or an installed sink) needs `usage` on the connection of its name. A no-op without a
+    * policy
     */
   def checkSink(target: String, params: Map[String, String], span: Span)(using ctx: Context): Unit =
     if ctx.global.isAccessControlled then
@@ -274,7 +274,8 @@ object AccessCheck extends Phase("access-check"):
       target match
         case "webhook" =>
         case "file"    =>
-          params.get("path").filterNot(isRemotePath).foreach(p => requireAdmin(s"write ${p}", span))
+          // Local or remote, the file is written with the server's own credentials
+          requireAdmin(s"write ${params.getOrElse("path", "a file")}", span)
         case other =>
           require(SecurableObject.connection(other), Privilege.usage, span)
 

@@ -289,7 +289,9 @@ class ProjectFlowRunsTest extends UniTest:
     }
   }
 
-  test("deny an activation to a local file unless the run-as principal is an admin") {
+  test(
+    "deny an activation to a file before the stage runs unless the run-as principal is an admin"
+  ) {
     withPolicyEnv(acmePolicy) { env =>
       val out  = Files.createTempDirectory("wvlet-project-sink").resolve("out.csv")
       val flow =

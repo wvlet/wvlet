@@ -579,7 +579,8 @@ Runs are managed with `wvlet flow session` subcommands:
 A server runs the flows of [deployed projects](./model-pipelines.md#deploy). With an [access policy](../usage/remote-server.md#access-control), each run executes as the project's `runAs` user (else its owner) and is checked when each stage runs:
 
 - Each stage needs `run_job` on the user's org, `usage` on the connection of `stage s in <connector>`, and the grants its body needs: `read` for the tables it reads (in `wait until` sensors too), and `write`, `append`, or `create` for `save to` and `append to`.
-- `activate('file', ...)` to a local path needs a server admin, `activate('webhook', ...)` needs nothing more, and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.
+- `activate('file', ...)` needs a server admin, `activate('webhook', ...)` needs nothing more, and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.
+- Grants to groups apply when the access policy lists the user in the group; groups from the identity provider don't reach these runs.
 - A denied stage fails with `PERMISSION_DENIED`, without retries, and the error stays in the run's history. Revoking a grant stops the next stage that needs it.
 
 ### Flow runs in the web UI

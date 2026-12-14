@@ -143,19 +143,22 @@ class ProjectFlowRuns(
 
   /**
     * The principal the runs of a project revision execute as: the revision's `runAs`, else the user
-    * owning the project, else the revision's deployer, in the org of the principal that deployed
-    * it. The admin when the server has no access policy
+    * owning the project (the deployer when it is one of several owners), else the revision's
+    * deployer, in the org of the principal that deployed it. The admin when the server has no
+    * access policy
     */
   def runAsOf(project: String, revision: Int): Principal =
     if accessControl.isAllowAll then
       Principal.admin
     else
       val stored = projects.readRevision(project, revision)
-      val owner  = accessControl
+      val owners = accessControl
         .listGrants(Some(SecurableObject.project(project)))
-        .collectFirst { case Grant(Privilege.ownership, _, Grantee.User(user)) =>
+        .collect { case Grant(Privilege.ownership, _, Grantee.User(user)) =>
           user
         }
+      // Of several owners, the deployer if it is one, else the first by name
+      val owner = stored.deployer.filter(owners.contains).orElse(owners.sorted.headOption)
       stored.runAs.orElse(owner).orElse(stored.deployer) match
         case Some(user) =>
           Principal(user, org = stored.org)
@@ -187,7 +190,7 @@ class ProjectFlowRuns(
     val compiled         = compile(project)
     invalidRequestOnError(compiled.find(flowName))
     val runId = ULID.newULIDString
-    launch(() => compiled, flowName, args, run = FlowRunOptions().withRunId(runId))
+    launch(project, () => compiled, flowName, args, run = FlowRunOptions().withRunId(runId))
     (compiled, flowName, runId)
 
   /** Resume a run of a project with the revision the run recorded */
@@ -196,7 +199,7 @@ class ProjectFlowRuns(
     authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
     val compiled = compile(project, record.revision)
     invalidRequestOnError(compiled.find(record.flowName))
-    launch(() => compiled, record.flowName, Nil, resumeFrom = Some(record))
+    launch(project, () => compiled, record.flowName, Nil, resumeFrom = Some(record))
     compiled
 
   /** Ask for the cancellation of a run of a project */
@@ -211,6 +214,7 @@ class ProjectFlowRuns(
 
   // `compiled` is called in the background task, so a scheduled run compiles off the ticker thread
   private def launch(
+      project: String,
       compiled: () => CompiledRevision,
       flowName: String,
       args: List[FunctionArg],
@@ -235,7 +239,7 @@ class ProjectFlowRuns(
       }
     catch
       case e: Throwable =>
-        warn(s"Run of flow '${flowName}' failed: ${e.getMessage}", e)
+        warn(s"Run of flow '${flowName}' of ${project} failed: ${e.getMessage}", e)
   }
 
   /** Reload a project's schedules from its active revision, in the background */
@@ -309,6 +313,7 @@ class ProjectFlowRuns(
         authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
         // Compiled again for each run: the run-as principal and its grants may have changed
         launch(
+          project,
           () => compile(project, Some(c.revision)),
           flowName,
           Nil,
