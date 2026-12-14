@@ -279,12 +279,20 @@ object DateTimeFunctions:
                 else
                   1L
               pos += 1
-              set(readInt(2)) { hh =>
+              // As in DuckDB: +HH, +HHMM, or +HH:MM, each part of exactly two digits
+              def twoDigits: Option[Int] =
+                if pos + 1 < s.length && s.charAt(pos).isDigit && s.charAt(pos + 1).isDigit then
+                  pos += 2
+                  Some(s.substring(pos - 2, pos).toInt)
+                else
+                  None
+              set(twoDigits) { hh =>
                 var mm = 0
                 if pos < s.length && s.charAt(pos) == ':' then
                   pos += 1
-                if pos < s.length && s.charAt(pos).isDigit then
-                  set(readInt(2))(mm = _)
+                  set(twoDigits)(mm = _)
+                else if pos < s.length && s.charAt(pos).isDigit then
+                  set(twoDigits)(mm = _)
                 offsetSec = Some(sign * (hh * 3600L + mm * 60L))
               }
             else

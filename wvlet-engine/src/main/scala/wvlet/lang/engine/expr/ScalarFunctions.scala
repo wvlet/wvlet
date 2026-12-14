@@ -1524,22 +1524,68 @@ object ScalarFunctions:
       fn("isoyear", args, PType.Int64)(a => DateTimeFunctions.isoYear(toMicros(t, a(0))))
     }
     def strptimeFn(name: String, failAsNull: Boolean): Unit =
+      def emptyFormat = StatusCode
+        .INVALID_ARGUMENT
+        .newException("Failed to parse format specifier \"\": empty format string")
+      def emptyList = StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${name} format list must not be empty")
+      // One format, or a list of formats tried in order (DuckDB): the first that parses wins
+      def formatsOf(v: Any): Seq[String] =
+        val fs =
+          v match
+            case f: String =>
+              Seq(f)
+            case xs: Seq[?] =>
+              xs.collect { case f: String =>
+                f
+              }
+            case xs: Array[?] =>
+              xs.toSeq
+                .collect { case f: String =>
+                  f
+                }
+            case other =>
+              Seq(other.toString)
+        if fs.isEmpty then
+          throw emptyList
+        if fs.exists(_.isEmpty) then
+          throw emptyFormat
+        fs
       reg(name)(exactly(2)) { args =>
+        val listed = maybeList(args(1))
         // The result type depends on the format: a format with a zone gives an instant
         val out =
           args(1) match
-            case Const(f: String, _) if DateTimeFunctions.hasZone(f) =>
-              PType.TimestampTz
+            case Const(null, _) =>
+              PType.Timestamp
+            case Const(v, _) =>
+              val zones = formatsOf(v).map(DateTimeFunctions.hasZone).distinct
+              if zones.size > 1 then
+                throw StatusCode
+                  .NOT_IMPLEMENTED
+                  .newException(
+                    s"${name} with formats both with and without a time zone is not supported by the wvlet engine yet"
+                  )
+              if zones.head then
+                PType.TimestampTz
+              else
+                PType.Timestamp
             case _ =>
               PType.Timestamp
-        fn(name, Seq(str(args(0)), str(args(1))), out) { a =>
-          val s      = a(0).asInstanceOf[String]
-          val format = a(1).asInstanceOf[String]
-          if out == PType.Timestamp && DateTimeFunctions.hasZone(format) then
+        val formatArg =
+          if listed then
+            args(1)
+          else
+            str(args(1))
+        fn(name, Seq(str(args(0)), formatArg), out) { a =>
+          val s       = a(0).asInstanceOf[String]
+          val formats = formatsOf(a(1))
+          if out == PType.Timestamp && formats.exists(DateTimeFunctions.hasZone) then
             throw StatusCode
               .INVALID_ARGUMENT
               .newException(s"${name} with a time zone specifier requires a constant format")
-          DateTimeFunctions.strptime(s, format) match
+          formats.iterator.flatMap(f => DateTimeFunctions.strptime(s, f)).nextOption() match
             case Some(v) =>
               v
             case None if failAsNull =>
@@ -1548,10 +1594,12 @@ object ScalarFunctions:
               throw StatusCode
                 .INVALID_ARGUMENT
                 .newException(
-                  s"Could not parse string \"${s}\" according to format specifier \"${format}\""
+                  s"Could not parse string \"${s}\" according to format specifier \"${formats
+                      .mkString(", ")}\""
                 )
         }
       }
+    end strptimeFn
     strptimeFn("strptime", failAsNull = false)
     strptimeFn("try_strptime", failAsNull = true)
     reg("now")(exactly(0)) { args =>
