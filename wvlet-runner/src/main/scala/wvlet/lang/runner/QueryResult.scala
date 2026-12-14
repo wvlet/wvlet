@@ -318,3 +318,20 @@ class StreamedRows(val schema: RelationType, stream: EngineQueryStream)
   override def toString: String = "rows (streamed)"
 
 end StreamedRows
+
+/**
+  * Takes the batches of a statement's last query from the in-process engine as they come
+  * ([[PlanExecutor.FinalQueryOutput.Consumed]]), e.g. the server's native protocol, which encodes
+  * them for its clients while the query runs
+  */
+trait ResultSink:
+  /**
+    * Read the query's output with `next`, which returns null after the last batch. Called once, on
+    * the query's thread, while the query runs; the batches are valid only during the call
+    */
+  def consume(schema: Schema, next: () => Batch | Null): Unit
+
+/** The result of a query whose rows went to a [[ResultSink]] */
+class ConsumedRows(val schema: RelationType) extends QueryResult:
+  // Printing must not read the rows, which the sink took
+  override def toString: String = "rows (consumed)"

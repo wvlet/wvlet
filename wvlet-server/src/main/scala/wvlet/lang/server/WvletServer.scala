@@ -30,6 +30,7 @@ import wvlet.uni.auth.AuthFilter
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control.withResource
 import wvlet.uni.io.IO
+import wvlet.uni.io.IOPath
 import wvlet.uni.design.{Design, Session}
 import wvlet.uni.http.rpc.{RPCRoute, RPCRouter}
 import wvlet.uni.http.{
@@ -399,7 +400,7 @@ object WvletServer extends LogSupport:
       rpc
         .handle(request)
         .flatMap { resp =>
-          if resp.status == HttpStatus.NotFound_404 then
+          if resp.status == HttpStatus.NotFound_404 && !StatementHandler.handles(request.path) then
             Rx.single(staticContentApi.serve(request.path))
           else
             Rx.single(resp)
@@ -565,7 +566,9 @@ object WvletServer extends LogSupport:
         JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
         QueryIdGenerator(),
         memoryPool,
-        access
+        access,
+        // Disposable: a restarted server has no query to serve them for
+        IOPath.of(resolvedConf.workEnv.targetFolder, "results")
       )
     }
 
@@ -638,7 +641,14 @@ object WvletServer extends LogSupport:
         )
         if authenticators.nonEmpty then
           info(s"RPC requests need a bearer token: ${authenticators.mkString(", ")}")
-        val handler = withStaticFallback(withAuthentication(rpc, authenticators), staticApi)
+        val statements         = StatementHandler(session.build[QueryService])
+        val api: RxHttpHandler =
+          request =>
+            if StatementHandler.handles(request.path) then
+              statements.handle(request)
+            else
+              rpc.handle(request)
+        val handler = withStaticFallback(withAuthentication(api, authenticators), staticApi)
         httpServerConfig(port, handler, resolvedConf.host).start()
       }
       .onShutdown(_.stop())

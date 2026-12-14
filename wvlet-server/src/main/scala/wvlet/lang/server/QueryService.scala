@@ -22,14 +22,18 @@ import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QueryStatus.QUEUED
 import wvlet.lang.api.v1.query.QuerySummary
 import wvlet.lang.engine.exec.MemoryPool
+import wvlet.lang.runner.ConsumedRows
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ThreadUtil
 import wvlet.uni.util.ULID
 
+import java.nio.charset.StandardCharsets.UTF_8
 import java.time.Duration
 import java.time.Instant
 import java.util.Locale
@@ -69,7 +73,13 @@ class QueryService(
     listener: QueryEventListener,
     idGenerator: QueryIdGenerator,
     val memoryPool: MemoryPool = MemoryPool.process,
-    access: AccessControl = AccessControl.allowAll
+    access: AccessControl = AccessControl.allowAll,
+    // Where native-protocol results past their memory budget go, one folder per query. Deleted at
+    // start and close, so no two services may share it
+    resultFolder: IOPath = IOPath.of(
+      FileSystem.tempDirectory.path,
+      s"wvlet-results-${ULID.newULIDString}"
+    )
 ) extends LogSupport
     with AutoCloseable:
 
@@ -93,7 +103,9 @@ class QueryService(
       principal: Principal,
       sessionKey: SessionKey,
       createdAt: Instant,
-      recorder: QueryRecorder
+      recorder: QueryRecorder,
+      // The result of a query submitted over the native protocol
+      native: Option[NativeResult]
   ):
     // For the list's case-insensitive text filter, computed once per query
     lazy val lowerQuery: String = shownQuery.toLowerCase(Locale.ROOT)
@@ -105,6 +117,21 @@ class QueryService(
     config.maxRunningQueries,
     ThreadUtil.newDaemonThreadFactory("wvlet-query-service")
   )
+
+  private val idleSweeper: ScheduledExecutorService =
+    val t = Executors.newSingleThreadScheduledExecutor(
+      ThreadUtil.newDaemonThreadFactory("wvlet-result-sweeper")
+    )
+    val period          = config.resultIdleTimeout.toMillis.min(60000L).max(100L)
+    val sweep: Runnable =
+      () =>
+        try
+          sweepIdleResults(System.currentTimeMillis())
+        catch
+          case NonFatal(e) =>
+            warn(s"Sweeping idle results failed: ${e.getMessage}", e)
+    t.scheduleWithFixedDelay(sweep, period, period, TimeUnit.MILLISECONDS)
+    t
 
   // Checks the pool's low-memory killer: reservations check it too, but a query that holds its
   // memory without reserving more never does
@@ -154,12 +181,18 @@ class QueryService(
   // Admitted, but not yet in `queued` while their CREATED event goes out
   private var admitting = 0
 
+  // Results of an earlier run of the server have no query to serve them for
+  FileSystem.deleteRecursively(resultFolder)
+
   override def close(): Unit =
     killerTimer.foreach(_.shutdownNow())
+    idleSweeper.shutdownNow()
     workers.shutdownNow()
     // Let interrupted workers report their completion before the listener closes
     workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
     listener.close()
+    submittedMap.values().forEach(_.native.foreach(_.drop()))
+    FileSystem.deleteRecursively(resultFolder)
 
   /** Current running, queued, and kept finished query counts */
   def stats: QueryServiceStats = lock.synchronized {
@@ -173,6 +206,27 @@ class QueryService(
     *   RESOURCE_EXHAUSTED if `maxQueuedQueries` queries are already waiting
     */
   def enqueue(request: QueryRequest, principal: Principal = Principal.admin): QueryResponse =
+    admit(request, principal, native = false)._1
+
+  /**
+    * Admit a query of the native protocol: its last query's rows go to a [[NativeResult]], read
+    * with [[nativeResult]]. A resubmitted request id returns the query and result it started
+    */
+  def enqueueNative(request: QueryRequest, principal: Principal): (String, NativeResult) =
+    val (response, native) = admit(request, principal, native = true)
+    native match
+      case Some(n) =>
+        (response.queryId, n)
+      case None =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Request ${request.requestId} was submitted without the native protocol")
+
+  private def admit(
+      request: QueryRequest,
+      principal: Principal,
+      native: Boolean
+  ): (QueryResponse, Option[NativeResult]) =
     val now        = Instant.now()
     val requestKey = (principal, request.requestId)
     val admitted   = lock.synchronized {
@@ -204,7 +258,15 @@ class QueryService(
             principal,
             sessionKeyOf(request, principal),
             now,
-            QueryRecorder()
+            QueryRecorder(),
+            Option.when(native)(
+              NativeResult(
+                NativeResult.newSlug(),
+                resultFolder / queryId,
+                config.resultMemoryPerQuery,
+                memoryPool
+              )
+            )
           )
           nextSeq += 1
           submittedMap.put(queryId, s)
@@ -218,7 +280,10 @@ class QueryService(
 
     admitted match
       case Left(existing) =>
-        QueryResponse(queryId = existing, requestId = request.requestId)
+        (
+          QueryResponse(queryId = existing, requestId = request.requestId),
+          Option(submittedMap.get(existing)).flatMap(_.native)
+        )
       case Right((s, info)) =>
         // CREATED goes out before the query can be dispatched, so listeners see events in order.
         // A cancel landing in between marks it CANCELED; the worker then skips it and reports
@@ -229,9 +294,47 @@ class QueryService(
           queued.put(s.queryId, s)
           dispatch()
         }
-        QueryResponse(queryId = s.queryId, requestId = request.requestId)
+        (QueryResponse(queryId = s.queryId, requestId = request.requestId), s.native)
 
-  end enqueue
+  end admit
+
+  /**
+    * The native-protocol result of a query `viewer` may see, when `slug` is its slug. Anything else
+    * is None alike, so a guess learns nothing
+    */
+  def nativeResult(queryId: String, slug: String, viewer: Principal): Option[NativeResult] = Option(
+    submittedMap.get(queryId)
+  ).filter(s => canSee(viewer, s.principal))
+    .flatMap(_.native)
+    .filter(n => java.security.MessageDigest.isEqual(n.slug.getBytes(UTF_8), slug.getBytes(UTF_8)))
+
+  /** The status of a kept query */
+  def statusOf(queryId: String): QueryStatus = infoOf(queryId).status
+
+  /**
+    * Drop a native-protocol result, cancelling its query first while it hasn't finished, so an
+    * abandoned result frees its worker and its session
+    */
+  def closeNative(result: NativeResult, queryId: String, viewer: Principal): Unit =
+    if !statusOf(queryId).isFinished then
+      cancel(queryId, viewer)
+    result.drop()
+
+  // Native results no fetch came for within the idle timeout: their queries stop, their batches go
+  private def sweepIdleResults(nowMillis: Long): Unit =
+    val timeout = config.resultIdleTimeout.toMillis
+    submittedMap
+      .values()
+      .forEach { s =>
+        s.native
+          .filter(n => !n.isDropped && n.isIdle(nowMillis, timeout))
+          .foreach { n =>
+            debug(s"Dropping the idle result of query ${s.queryId}")
+            if !queryMap.get(s.queryId).status.isFinished then
+              cancel(s.queryId, Principal.admin)
+            n.drop()
+          }
+      }
 
   def fetchNext(request: QueryInfoRequest, viewer: Principal = Principal.admin): QueryInfo =
     trace(s"Fetching query info: ${request}")
@@ -272,6 +375,9 @@ class QueryService(
           info.copy(pageToken = "2", status = QueryStatus.CANCELED, completedAt = Some(now))
         )
       }
+    Option(submittedMap.get(queryId))
+      .flatMap(_.native)
+      .foreach(_.drop(Some(StatusCode.QUERY_CANCELLED -> s"Query ${queryId} was cancelled")))
     dropped match
       case Some(s) =>
         // Never dispatched, so no worker reports its completion
@@ -494,13 +600,26 @@ class QueryService(
   /** Drop finished queries past the retention or the count limit; the caller holds `lock` */
   private def evictFinished(now: Instant): Unit =
     val cutoff = now.minusMillis(config.finishedQueryRetention.toMillis)
-    while finished.nonEmpty &&
-      (finished.size > config.maxFinishedQueries || finished.head._2.isBefore(cutoff))
-    do
-      val (queryId, _) = finished.dequeue()
-      queryMap.remove(queryId)
-      submittedMap.remove(queryId)
-      requestOf.remove(queryId).foreach(requestIndex.remove)
+    while finished.nonEmpty && finished.head._2.isBefore(cutoff) do
+      evict(finished.dequeue()._1)
+    // The count limit skips results a client may still be reading; they expire another way
+    def reading(queryId: String): Boolean = Option(submittedMap.get(queryId))
+      .flatMap(_.native)
+      .exists(!_.isDropped)
+    var excess = finished.size - config.maxFinishedQueries
+    while excess > 0 do
+      finished.dequeueFirst(e => !reading(e._1)) match
+        case Some((queryId, _)) =>
+          evict(queryId)
+          excess -= 1
+        case None =>
+          excess = 0
+
+  private def evict(queryId: String): Unit =
+    Option(submittedMap.get(queryId)).flatMap(_.native).foreach(_.drop())
+    queryMap.remove(queryId)
+    submittedMap.remove(queryId)
+    requestOf.remove(queryId).foreach(requestIndex.remove)
 
   private def runQuery(s: Submitted): Unit =
     val queryId = s.queryId
@@ -523,48 +642,76 @@ class QueryService(
       // The recorder collects the SQL, engine plans, and memory of the query's statements;
       // statements sent to Snowflake and Trino carry the user and query id
       QueryAudit.withCurrent(Some(QueryAudit(s.principal.user, queryId))) {
-        runner.runStatement(request)(using s.recorder)
+        s.native match
+          case Some(n) =>
+            runner.runStatementInto(request, n.sink(config.resultBatchBytes))(using s.recorder)
+          case None =>
+            runner.runStatement(request)(using s.recorder)
       }
     }
-    if queryResult.isSuccess then
-      val preview = queryResult.toPrettyBox()
-      // The final tabular result (row count already bounded by the runner's row limit /
-      // request.maxRows); test and command outcomes have no tabular shape
-      val result = lastTableRows(queryResult).map(toApiResult)
-      complete(queryId)(
-        _.copy(
-          pageToken = "2",
-          status = QueryStatus.FINISHED,
-          completedAt = Some(Instant.now()),
-          result = result,
-          preview = Some(preview)
-        )
-      )
-    else
-      failQuery(queryId, queryResult.getAllErrors)
+    s.native match
+      case Some(n) if queryResult.isSuccess =>
+        finishNative(queryId, n, queryResult)
+      case _ if queryResult.isSuccess =>
+        finishRows(queryId, queryResult)
+      case _ =>
+        failQuery(queryId, queryResult.getAllErrors)
 
   end runQuery
 
+  private def finishRows(queryId: String, queryResult: QueryResult): Unit =
+    val preview = queryResult.toPrettyBox()
+    // The final tabular result (row count already bounded by the runner's row limit /
+    // request.maxRows); test and command outcomes have no tabular shape
+    val result = lastTableRows(queryResult).map(toApiResult)
+    complete(queryId)(
+      _.copy(
+        pageToken = "2",
+        status = QueryStatus.FINISHED,
+        completedAt = Some(Instant.now()),
+        result = result,
+        preview = Some(preview)
+      )
+    )
+
+  // The last query's rows went to the sink, or come as rows from another engine
+  private def finishNative(queryId: String, n: NativeResult, queryResult: QueryResult): Unit =
+    val last = lastResultOf(queryResult)
+    last match
+      case Some(t: TableRows) =>
+        n.storeRows(t, config.resultBatchBytes, isTruncated = t.isTruncated)
+      case _ =>
+        ()
+    n.finish()
+    val result = last.map {
+      case t: TableRows =>
+        toApiResult(t).copy(rows = Seq.empty)
+      case c: ConsumedRows =>
+        ApiQueryResult(
+          schema = c.schema.fields.map(f => Column(f.name.name, f.dataType.typeDescription)).toSeq,
+          rows = Seq.empty,
+          actualTotalRows = Some(n.rowCount.min(Int.MaxValue).toInt)
+        )
+    }
+    complete(queryId)(
+      _.copy(
+        pageToken = "2",
+        status = QueryStatus.FINISHED,
+        completedAt = Some(Instant.now()),
+        result = result,
+        preview = Some(last.map(_ => "(rows sent over the native protocol)").getOrElse(""))
+      )
+    )
+
+  end finishNative
+
   private def failQuery(queryId: String, errors: Seq[Throwable]): Unit =
-    val errorReport: List[QueryError] =
-      errors
-        .map {
-          case e: WvletLangException =>
-            QueryError(
-              e.statusCode,
-              UrlRedaction.redact(e.getMessage),
-              e.sourceLocation.copy(codeLineAt = UrlRedaction.redact(e.sourceLocation.codeLineAt)),
-              Some(e).filterNot(UrlRedaction.quotesSecret)
-            )
-          case other: Throwable =>
-            QueryError(
-              StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
-              UrlRedaction.redact(other.getMessage),
-              SourceLocation.NoSourceLocation,
-              Some(other).filterNot(UrlRedaction.quotesSecret)
-            )
-        }
-        .toList
+    val errorReport: List[QueryError] = errorReportOf(errors)
+    errorReport
+      .headOption
+      .foreach(e =>
+        Option(submittedMap.get(queryId)).flatMap(_.native).foreach(_.fail(e.statusCode, e.message))
+      )
     complete(queryId)(
       _.copy(
         pageToken = "2",
@@ -579,6 +726,26 @@ class QueryService(
     )
 
   end failQuery
+
+  private def errorReportOf(errors: Seq[Throwable]): List[QueryError] =
+    errors
+      .map {
+        case e: WvletLangException =>
+          QueryError(
+            e.statusCode,
+            UrlRedaction.redact(e.getMessage),
+            e.sourceLocation.copy(codeLineAt = UrlRedaction.redact(e.sourceLocation.codeLineAt)),
+            Some(e).filterNot(UrlRedaction.quotesSecret)
+          )
+        case other: Throwable =>
+          QueryError(
+            StatusCode.NON_RETRYABLE_INTERNAL_ERROR,
+            UrlRedaction.redact(other.getMessage),
+            SourceLocation.NoSourceLocation,
+            Some(other).filterNot(UrlRedaction.quotesSecret)
+          )
+      }
+      .toList
 
   private def event(
       eventType: QueryEventType,
@@ -622,6 +789,20 @@ class QueryService(
     catch
       case NonFatal(ex) =>
         warn(s"Query event listener failed on ${e.eventType} of ${e.queryId}: ${ex.getMessage}")
+
+  // The last tabular result: rows, or rows a sink took
+  private def lastResultOf(r: QueryResult): Option[TableRows | ConsumedRows] =
+    r match
+      case t: TableRows =>
+        Some(t)
+      case c: ConsumedRows =>
+        Some(c)
+      case l: QueryResultList =>
+        l.list.reverseIterator.flatMap(x => lastResultOf(x)).nextOption()
+      case p: PlanResult =>
+        lastResultOf(p.result)
+      case _ =>
+        None
 
   private def lastTableRows(r: QueryResult): Option[TableRows] =
     r match

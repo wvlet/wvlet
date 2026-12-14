@@ -107,6 +107,8 @@ enum StatusCode(statusType: StatusType):
   // An exchange page between distributed tasks failed its checksum, is truncated, or has another
   // codec version
   case CORRUPTED_EXCHANGE_PAGE extends StatusCode(StatusType.InternalError)
+  // A result batch of the native query protocol failed its checksum or is truncated
+  case CORRUPTED_RESULT_BATCH extends StatusCode(StatusType.InternalError)
   // An OLTP log writer whose epoch a newer writer took; it can't acknowledge commits any more
   case LOG_FENCED extends StatusCode(StatusType.InternalError)
 

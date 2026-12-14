@@ -40,6 +40,15 @@ trait ScriptRunner extends AutoCloseable:
   ): QueryResult
 
   /**
+    * [[runStatement]] that hands every row of the statement's last query to `sink` while it runs on
+    * the in-process engine, returning [[ConsumedRows]] for it. A last query on another engine
+    * returns at most the request's `maxRows` as [[TableRows]]
+    */
+  def runStatementInto(request: QueryRequest, sink: ResultSink)(using
+      queryProgressMonitor: QueryProgressMonitor
+  ): QueryResult
+
+  /**
     * Print the query result to stdout, paging results wider than the terminal in interactive mode
     *
     * @param terminalWidth

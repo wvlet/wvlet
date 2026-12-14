@@ -25,6 +25,15 @@ import scala.concurrent.duration.*
   * @param lowMemoryKillerDelay
   *   How long the memory pool may stay over its capacity, with more than one query running, before
   *   the query holding the most memory fails with RESOURCE_EXHAUSTED; None never kills
+  * @param resultMemoryPerQuery
+  *   Bytes of encoded result batches a native-protocol query keeps in memory; the rest go to spill
+  *   files
+  * @param resultBatchBytes
+  *   The size a native-protocol result batch is cut at
+  * @param resultIdleTimeout
+  *   How long a native-protocol result is kept without a fetch
+  * @param resultRowCap
+  *   The rows a native-protocol query on an engine other than the in-process one returns at most
   */
 case class QueryManagerConfig(
     maxRunningQueries: Int = QueryManagerConfig.defaultMaxRunningQueries,
@@ -33,7 +42,11 @@ case class QueryManagerConfig(
     maxFinishedQueries: Int = 1000,
     memoryPoolSize: Option[Long] = None,
     maxQueryMemory: Option[Long] = None,
-    lowMemoryKillerDelay: Option[FiniteDuration] = Some(5.seconds)
+    lowMemoryKillerDelay: Option[FiniteDuration] = Some(5.seconds),
+    resultMemoryPerQuery: Long = 64L * 1024 * 1024,
+    resultBatchBytes: Long = 4L * 1024 * 1024,
+    resultIdleTimeout: FiniteDuration = 10.minutes,
+    resultRowCap: Int = 1000000
 ):
   require(maxRunningQueries >= 1, s"maxRunningQueries must be >= 1: ${maxRunningQueries}")
   require(maxQueuedQueries >= 1, s"maxQueuedQueries must be >= 1: ${maxQueuedQueries}")
@@ -59,6 +72,11 @@ case class QueryManagerConfig(
   )
 
   def noLowMemoryKiller(): QueryManagerConfig = copy(lowMemoryKillerDelay = None)
+
+  def withResultMemoryPerQuery(bytes: Long): QueryManagerConfig = copy(resultMemoryPerQuery = bytes)
+  def withResultBatchBytes(bytes: Long): QueryManagerConfig     = copy(resultBatchBytes = bytes)
+  def withResultIdleTimeout(d: FiniteDuration): QueryManagerConfig = copy(resultIdleTimeout = d)
+  def withResultRowCap(rows: Int): QueryManagerConfig              = copy(resultRowCap = rows)
 
   /** The memory pool these limits describe, for the server's engines and admission */
   def newMemoryPool(): MemoryPool = MemoryPool(

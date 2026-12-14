@@ -116,6 +116,11 @@ class QueryExecutor(
     (finalQueryOutput, needsExactTotal) match
       case (s: FinalQueryOutput.Spooled, false) =>
         withFinalSpool(s)(executeQueryAllRows(plan))
+      case (FinalQueryOutput.Consumed(sink), false) =>
+        // Other engines return at most the row limit, as rows
+        finalSink = Some(sink)
+        try executeQuery(plan)
+        finally finalSink = None
       case (FinalQueryOutput.Head(n), false) =>
         val savedConfig = config
         config = config.copy(rowLimit = n)
@@ -123,6 +128,9 @@ class QueryExecutor(
         finally config = savedConfig
       case _ =>
         super.executeFinalQuery(plan)
+
+  // The sink of the final query, taken by the query when it runs on the wvlet engine
+  private var finalSink: Option[ResultSink] = None
 
   private def withFinalSpool[A](s: PlanExecutor.FinalQueryOutput.Spooled)(body: => A): A =
     finalSpool = Some(s)
@@ -2213,10 +2221,14 @@ class QueryExecutor(
       case (q: Relation, Some(session)) =>
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         val spool = finalSpool
+        val sink  = finalSink
         finalSpool = None
+        finalSink = None
         sending(TestedError.Sent.Engine) {
-          spool match
-            case Some(PlanExecutor.FinalQueryOutput.Spooled(budget, dir)) =>
+          (spool, sink) match
+            case (_, Some(sink)) =>
+              session.executeInto(q, sink)
+            case (Some(PlanExecutor.FinalQueryOutput.Spooled(budget, dir)), _) =>
               val rows = session.executeSpooled(q, budget, dir)
               spooledResults += rows
               rows

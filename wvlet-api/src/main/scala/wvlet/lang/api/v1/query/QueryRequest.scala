@@ -19,7 +19,9 @@ case class QueryRequest(
     sessionId: Option[String] = None,
     // Client-chosen id: resubmitting a request with the same id returns the query it already
     // started instead of running it again (safe retries)
-    requestId: ULID = ULID.newULID
+    requestId: ULID = ULID.newULID,
+    // `wvlet` (when unset), `sql`, or `auto` (SQL or Wvlet, detected from the text)
+    language: Option[String] = None
 ):
   def queryLine: String =
     val lines = query.split("\n")
@@ -32,3 +34,5 @@ case class QueryRequest(
       lines(line)
     else
       ""
+
+end QueryRequest

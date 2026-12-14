@@ -82,10 +82,19 @@ class PlanExecutor(
           spooledResults += rows
           rows
         }
+      case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) if !needsExactTotal =>
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          session.executeInto(session.runProcedures(q), sink)
+        }
+      case (FinalQueryOutput.Consumed(_), _, _) =>
+        executeQuery(plan)
       case (FinalQueryOutput.Head(n), _, _) if !needsExactTotal =>
         executeQuery(plan, n)
       case _ =>
         executeQueryAllRows(plan)
+
+  end executeFinalQuery
 
   /** Set the maximum number of rows a query returns */
   def setRowLimit(limit: Int): PlanExecutor =
@@ -258,3 +267,9 @@ object PlanExecutor:
 
     /** All rows, pulled from the running query by one reader ([[StreamedRows]]) */
     case Streamed
+
+    /**
+      * All rows of an in-process engine query, handed to `sink` while the query runs
+      * ([[ConsumedRows]]). Queries on other engines return at most the row limit, as [[Display]]
+      */
+    case Consumed(sink: ResultSink)

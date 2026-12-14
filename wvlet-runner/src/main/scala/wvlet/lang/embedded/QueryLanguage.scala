@@ -13,6 +13,9 @@
  */
 package wvlet.lang.embedded
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.CompilationUnit
+
 /** The language of a query text given to [[WvletEmbed.query]] */
 enum QueryLanguage:
   /** Wvlet statements */
@@ -30,3 +33,33 @@ enum QueryLanguage:
 object QueryLanguage:
   /** The language named `name` (`wvlet`, `sql`, or `auto`, in any case) */
   def of(name: String): Option[QueryLanguage] = values.find(_.toString.equalsIgnoreCase(name))
+
+  /** The language a request names (`QueryRequest.language`): Wvlet when unset */
+  def ofRequest(language: Option[String]): QueryLanguage = language
+    .filter(_.nonEmpty)
+    .map(l =>
+      of(l).getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Unknown query language: ${l}. Use auto, sql, or wvlet")
+      )
+    )
+    .getOrElse(Wvlet)
+
+  /**
+    * A new compilation unit of `text` in `language`. For [[Auto]] the text is parsed to pick the
+    * language, and a parse failure of both languages is thrown
+    */
+  def unitOf(text: String, language: QueryLanguage): CompilationUnit =
+    language match
+      case Wvlet =>
+        CompilationUnit.fromWvletString(text)
+      case Sql =>
+        CompilationUnit.fromSqlString(text)
+      case Auto =>
+        if WvletEmbed.parse(text, Auto)._1.sourceFile.isSQL then
+          CompilationUnit.fromSqlString(text)
+        else
+          CompilationUnit.fromWvletString(text)
+
+end QueryLanguage

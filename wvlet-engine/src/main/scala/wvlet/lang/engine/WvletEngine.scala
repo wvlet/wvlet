@@ -471,6 +471,22 @@ class WvletEngine(
         throw e
 
   /**
+    * Run a query relation, handing its output to `consume` as it is produced: `consume` reads the
+    * query's batches with the function it is given, which returns null after the last one, and the
+    * query ends when `consume` returns. Used by readers that encode results while the query runs
+    * (the server's native protocol)
+    */
+  def executeInto(
+      r: Relation
+  )(consume: (Schema, () => Batch | Null) => Unit)(using ctx: Context): Unit =
+    runQuery(r) { (op, memory) =>
+      lazy val planText = op.explain()
+      debug(s"[physical plan]\n${planText}")
+      ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
+      consume(op.schema, () => op.next())
+    }
+
+  /**
     * Plan and start a query relation for a reader that pulls its batches one at a time (the
     * embedded engine's streaming cursors), returning once the first batch is ready. The query stays
     * open until its last batch, a failure, or [[EngineQueryStream.close]]
