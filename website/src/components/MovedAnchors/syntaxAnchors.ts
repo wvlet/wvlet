@@ -1,6 +1,6 @@
 /**
  * Where the sections of the old Query Syntax page (/docs/syntax/query-syntax) moved when the
- * Language docs were split into topic pages. Old ids that still exist on the operator index stay
+ * Language docs were split into topic pages. Old ids that still exist on the Syntax page stay
  * there; MovedAnchors sends the others to these pages.
  */
 const RC = '/docs/syntax/rows-and-columns';
@@ -9,8 +9,8 @@ const AG = '/docs/syntax/aggregation';
 const JO = '/docs/syntax/joins';
 const DM = '/docs/syntax/data-models';
 const ST = '/docs/syntax/statements';
-const IX = '/docs/syntax/query-syntax';
-const HOW = '/docs/syntax';
+const IX = '/docs/syntax';
+const HOW = '/docs/syntax/how-queries-work';
 
 export const querySyntaxAnchors: Record<string, string> = {
   'quick-navigation': IX,
@@ -113,4 +113,19 @@ export const dataModelsAnchors: Record<string, string> = {
   'traits-method-interfaces': '/docs/syntax/types#traits-method-interfaces',
   'table-vs-trait-vs-type': '/docs/syntax/types#table-vs-trait-vs-type',
   'composing-declarations-with-mixins': '/docs/syntax/types#composing-declarations-with-mixins',
+};
+
+/**
+ * Ids on /docs/syntax: the Syntax page took over that URL from How a Wvlet query works, whose
+ * sections moved to /docs/syntax/how-queries-work, and /docs/syntax/query-syntax redirects here.
+ */
+export const syntaxIndexAnchors: Record<string, string> = {
+  ...querySyntaxAnchors,
+  'how-a-wvlet-query-works': HOW,
+  'every-operator-takes-a-table-and-returns-a-table': HOW,
+  'each-line-sees-only-the-line-above': HOW,
+  'look-at-any-line-with-describe': HOW,
+  'write-operators-in-lower-case-one-step-per-line': HOW,
+  'current-input': HOW,
+  'where-to-go-next': HOW,
 };

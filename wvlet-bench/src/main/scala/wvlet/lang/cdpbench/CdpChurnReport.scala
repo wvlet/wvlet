@@ -308,7 +308,59 @@ object CdpChurnReport:
           )
       ).mkString("", "\n", "\n")
     )
+    Files.writeString(dir.resolve("churn.md"), markdown(rows))
     p
+
+  end write
+
+  /** `churn.md`: the cells as a table, and what each strategy's break-even lifetime says */
+  private def markdown(rows: Seq[CdpChurnCell]): String =
+    val md = StringBuilder()
+    md ++= "# cdp-bench churn\n\n"
+    md ++= "Per sweep cell and strategy: the stream audiences added during the run, and the ms " +
+      "spent on rule changes, backfills, the whole prep, and probes. Cost per audience is " +
+      "approximate (see Reading the churn report in spec/cdp-bench/REFERENCE.md). " +
+      "Break-even: the shortest lifetime from which every stream audience costs less than " +
+      "under B.\n\n"
+    md ++=
+      "| fixture | interval | audiences | complexity | churn | probes | strategy | epochs | stream " +
+        "audiences | rules ms | backfill ms | prep ms | probes ms | cost per audience ms | " +
+        "break-even |\n|---|---|---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|\n"
+    rows.foreach { r =>
+      md ++=
+        f"| ${r.fixtureId} | ${CdpBenchSweep.label(r.intervalSec)} | ${r.audiences} | ${r
+            .complexity} | ${r.churn} | ${r.probes} | ${r.strategy} | ${r.epochs} | ${r
+            .streamAudiences} | ${r.rulesMs}%.0f | ${r.backfillMs}%.0f | ${r.prepMs}%.0f | ${r
+            .probesMs}%.0f | ${r.costPerAudienceMs}%.0f | ${r
+            .breakEvenSec
+            .fold("")(CdpBenchSweep.label)} |\n"
+    }
+    val withB = rows
+      .filter(r => r.streamAudiences > 0 && r.strategy != CdpStrategy.baseline.name)
+      .filter(r =>
+        rows.exists(b =>
+          b.strategy == CdpStrategy.baseline.name && b.streamAudiences > 0 &&
+            b.fixtureId == r.fixtureId && b.intervalSec == r.intervalSec &&
+            b.audiences == r.audiences && b.complexity == r.complexity && b.churn == r.churn &&
+            b.probes == r.probes
+        )
+      )
+    if withB.nonEmpty then
+      md ++= "\n## Break-even\n\n"
+      withB.foreach { r =>
+        val cell =
+          s"${r.strategy} at ${CdpBenchSweep.label(r.intervalSec)}, ${r.churn} churn, probes ${r
+              .probes}"
+        val verdict =
+          r.breakEvenSec
+            .fold("no lifetime pays off; B costs less for the longest-lived audiences")(sec =>
+              s"audiences that live ${CdpBenchSweep.label(sec)} or longer cost less than under B"
+            )
+        md ++= s"- ${cell}: ${verdict}.\n"
+      }
+    md.result()
+
+  end markdown
 
   /** The rows of a `churn_cells.tsv`; none when it doesn't exist */
   def read(path: Path): Seq[CdpChurnCell] =

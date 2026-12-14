@@ -49,7 +49,7 @@ order by n_regionkey, rn
 
 SQL needs a subquery or a `QUALIFY` clause for this. In Wvlet, a `where` on the next line filters the result, as it does after any operator.
 
-The [standard library](./stdlib.md#window-functions) lists the window functions, such as `rank()`, `dense_rank()`, `ntile(n)`, `lag`, `lead`, and `first_value`.
+The [standard library](./stdlib.md#window) lists the window functions, such as `rank()`, `dense_rank()`, `ntile(n)`, `lag`, `lead`, and `first_value`.
 
 ## Choose the frame
 

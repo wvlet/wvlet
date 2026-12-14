@@ -344,12 +344,6 @@ LIKE and regular expressions	error/test_try_constant_regex.test	54	the engine ac
 LIKE and regular expressions	function/string/regex_extract.test	157	the engine accepts what must fail	5bd4dc1ddaa1	1
 LIKE and regular expressions	function/string/regex_extract.test	85	the engine accepts what must fail	c5d26c2b0475	1
 LIKE and regular expressions	function/string/regex_extract_all.test	539	the engine accepts what must fail	6fa37d32b3b7	1
-LIKE and regular expressions	function/string/test_like_escape.test	130	the engine accepts what must fail	40ca3763db73	1
-LIKE and regular expressions	function/string/test_like_escape.test	135	the engine accepts what must fail	c845ff93f316	1
-LIKE and regular expressions	function/string/test_like_escape.test	147	the engine accepts what must fail	5e4c3a114468	1
-LIKE and regular expressions	function/string/test_like_escape.test	152	the engine accepts what must fail	60e7fc49d1bc	1
-LIKE and regular expressions	function/string/test_like_escape.test	18	the engine accepts what must fail	289a516d4369	1
-LIKE and regular expressions	function/string/test_like_escape.test	22	the engine accepts what must fail	87a4c6fc3239	1
 LIKE and regular expressions	peg_parser/fuzzer/new_parser_failure_0076.test	75	the engine accepts what must fail	49efe6cdb608	1
 DuckDB departs from standard SQL	catalog/case_insensitive_using.test	71	rows differ	e308272c5a0c	1
 DuckDB departs from standard SQL	join/inner/test_using_chain.test	25	rows differ	900c8bc157f5	1
@@ -499,8 +493,6 @@ UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	362	the e
 UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
 UBIGINT is read as a signed number	types/hugeint/test_hugeint_to_floating_rounding.test	7	rows differ	c7109ef7455c	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
-UBIGINT is read as a signed number	types/unsigned/test_unsigned_arithmetic.test	62	the engine accepts what must fail	b24d07302daf	1
-UBIGINT is read as a signed number	types/unsigned/test_unsigned_arithmetic.test	67	the engine accepts what must fail	22b49a285922	1
 UUID is kept as text	cast/cast_error_logical_types.test	5	the engine accepts what must fail	53940f7b0bbe	1
 UUID is kept as text	function/generic/hash_func.test	19	rows differ	c1d5dcd637c0	1
 UUID is kept as text	json/test_json_cast.test	200	same values, other class	4bc600937d80	1
@@ -731,13 +723,6 @@ dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	f922e70f3fd7	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	fa0ad6d0ccf4	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	79	the engine accepts what must fail	39aa62d82818	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	126	rows differ	e977233c4e2f	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	140	rows differ	719b78a65f67	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	154	rows differ	71a9a4f6d47d	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	209	the engine accepts what must fail	d8b82e3066fa	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	70	rows differ	cd24b43ac810	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	84	rows differ	08093d1ba411	1
-dates and timestamps: limits, infinity and BC	sql_export/range_frames.test	98	rows differ	168c511d3d7c	1
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
@@ -842,11 +827,6 @@ integer arithmetic does not overflow	overflow/test_overflow.test	92	the engine a
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	4f940f4a5e58	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	199	the engine accepts what must fail	5a04d318486f	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	20	the engine accepts what must fail	d4be2458ea25	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	35	the engine accepts what must fail	1a59479c829b	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	41	the engine accepts what must fail	59491482886c	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_arithmetic.test	56	the engine accepts what must fail	720cc4daad64	1
-integer arithmetic does not overflow	types/unsigned/test_unsigned_conversion.test	149	the engine accepts what must fail	d8fa1a13a972	1
 intervals: equal intervals compare by parts	optimizer/constant_function_zonemap_pruning.test	143	rows differ	0051ce9e516a	1
 intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	19	rows differ	723988da9ec1	1
 intervals: equal intervals compare by parts	types/interval/test_interval_ops.test	28	rows differ	219eeb65a5b8	1
@@ -1024,7 +1004,7 @@ typeof prints other names	sql_export/call_values.test	102	rows differ	f34fe36b7f
 typeof prints other names	sql_export/call_values.test	125	rows differ	1e3c7e3b35b6	2
 typeof prints other names	sql_export/call_values.test	148	rows differ	cbca4160b0d6	2
 typeof prints other names	sql_export/call_values.test	171	rows differ	6573f74a5144	2
-typeof prints other names	sql_export/constant_values.test	5	rows differ	b78a07d5ecfc	1
+typeof prints other names	sql_export/constant_values.test	5	rows differ	9032f701a1ad	1
 typeof prints other names	sql_export/function_result_types.test	21	rows differ	420ae7363fec	1
 typeof prints other names	sql_export/icu_datepart_roundtrip.test	65	rows differ	7d79c48c6284	1
 typeof prints other names	sql_export/json_ordering.test	13	rows differ	2255f3cc4b01	1
@@ -1074,8 +1054,8 @@ typeof prints other names	types/numeric/float_precision.test	16	rows differ	4728
 typeof prints other names	types/numeric/float_precision.test	21	rows differ	c773529fb342	1
 typeof prints other names	types/numeric/float_precision.test	26	rows differ	ee44b27de3e1	1
 typeof prints other names	types/numeric/float_precision.test	6	rows differ	fb786ce5ae0a	1
-typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	198b2e8f5fcf	1
-typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	c0ece6b82420	1
+typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	4cfb180410a2	1
+typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	b0cc04dddc10	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	6	rows differ	e210cc03868c	1
 typeof prints other names	types/struct/test_tuple.test	12	rows differ	97f0dc85f5bb	1
 typeof prints other names	types/struct/test_tuple.test	34	rows differ	307215a24fee	1

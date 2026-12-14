@@ -16,7 +16,7 @@ order by name_len desc
 limit 3
 ```
 
-Each operator works on the result of the line above, as [How a Wvlet query works](./index.md) explains.
+Each operator works on the result of the line above, as [How a Wvlet query works](./how-queries-work.md) explains.
 
 ## Read data with from
 
