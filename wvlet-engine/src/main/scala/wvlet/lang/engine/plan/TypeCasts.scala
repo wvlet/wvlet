@@ -221,6 +221,8 @@ private[engine] object TypeCasts:
         notSupported("TIME", otherEngineHint)
       case _ if unsupportedTypeNames.contains(name) =>
         notSupported(name.toUpperCase, otherEngineHint)
+      case _ if name == "any" =>
+        throw StatusCode.INVALID_ARGUMENT.newException("Type with name ANY does not exist")
       // One letter before a string is a prefix such as E'...', B'...', or X'...'
       case g: DataType.GenericType
           if !(literal && g.typeName.name.length == 1) &&

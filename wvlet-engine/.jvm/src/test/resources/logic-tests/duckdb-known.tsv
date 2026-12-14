@@ -660,10 +660,6 @@ structs and maps: printing, order and access	function/struct/struct_extract_null
 structs and maps: printing, order and access	projection/select_struct_star.test	15	rows differ	b56084513fb3	1
 structs and maps: printing, order and access	types/struct/struct_case_insensitivity.test	18	rows differ	479242547ef7	1
 structs and maps: printing, order and access	types/type_constructor_error_location.test	30	the engine accepts what must fail	21fd62ef203c	1
-syntax errors are accepted	aggregate/aggregate_state_export/to_aggregate_state_errors.test	118	the engine accepts what must fail	d274f16ea4ec	1
-syntax errors are accepted	function/generic/hash_func.test	9	the engine accepts what must fail	1e371e095ce0	1
-syntax errors are accepted	parser/parser_rewrites_method_chain.test	175	the engine accepts what must fail	50cb8e4236e5	1
-syntax errors are accepted	parser/parser_rewrites_method_chain.test	180	the engine accepts what must fail	54fb2c90ad0d	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
