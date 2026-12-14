@@ -282,6 +282,7 @@ class LogDatabaseTest extends UniTest:
         Seq(Seq("wvlet", "main"), Seq("mydb", "main"), Seq("mydb", "system"))
       rows(e, "show schemas in mydb") shouldBe Seq(Seq("mydb", "main"), Seq("mydb", "system"))
       val relations = Seq(
+        "changesets",
         "columns",
         "commits",
         "dropped_tables",

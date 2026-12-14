@@ -241,6 +241,30 @@ class CatalogTruncationTest extends UniTest:
     LogCatalogCheck.run(storage).issues shouldBe Nil
   }
 
+  test("should list a branch's changesets after its parent truncated the batches it forked from") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 6 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.createBranch("dev", Some(4))
+    c.onBranch("dev").commit(Seq(AddFiles(a, 1, Seq(file(storage, "d1", 50)))))
+    for n <- 7 to 12 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.expire(keepLast(2), later)
+    logSeqs(storage).head shouldBe 4
+    val dev  = LogCatalog.open(storage, branch = "dev")
+    val rows =
+      LogChangesets
+        .table(dev, dev.latest, "changesets", "main")
+        .scan(wvlet.lang.engine.catalog.ScanSpec())
+        .flatMap(b => (0 until b.size).map(i => (b.column(0).get(i), b.column(1).get(i))))
+        .toSeq
+    rows.map(_._1) shouldBe (dev.head to 1L by -1).toSeq
+    rows.filter(_._2 != null).map(_._1.asInstanceOf[Long]).min shouldBe 4L
+  }
+
   test("should keep a branch's truncation marks with its own log") {
     val storage = newStorage()
     val c       = LogCatalog.create(storage)

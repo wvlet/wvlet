@@ -33,6 +33,14 @@ leaving an undefined result. `apply_count`: a successful apply adds each row's n
 count, so applying the delta to a table equal to the query's old result gives the query's new
 result: an incremental refresh equals a full rebuild (`refresh_correct`). `apply_some`: the apply
 fails only when some row's count would go below zero.
+
+The change feed of a table (`changes`) reads the same diff per transaction, each against the
+files live before it, those of earlier transactions of its batch included (`txChange`). The
+changes of a sequence of transactions carry the rows at `a` to the rows at `b`
+(`changes_compose`) and sum to the one diff of the two versions (`changes_net`); a compaction
+contributes nothing (`rewrite_change_zero`); consolidating each transaction on its own keeps the
+sum (`consolidate_each`); and pairing a transaction's deletes and inserts of one key into updates
+keeps its Z-set and pairs one to one (`pairByKey_weight`, `pairByKey_one_to_one`).
 -/
 
 namespace Wvlet.Incremental
@@ -482,6 +490,209 @@ theorem apply_some (t : List α) (z : ZSet α) (h : ∀ b, 0 ≤ (t.count b : In
     exact h a
 
 end Apply
+
+section Changes
+
+variable {α : Type} [DecidableEq α]
+
+/--
+The change of one transaction: the rows of the files it added with +1, and of the files it
+retired with −1, taken against the files live before it (`before`, which includes the earlier
+transactions of its batch) and after it.
+-/
+def txChange (before after : List (File α)) : ZSet α :=
+  change (rowsOf (added before after)) (rowsOf (retired before after))
+
+/-- Two file sets a diff can compare: ids unique in each, and a shared id is the same file. -/
+def Comparable (before after : List (File α)) : Prop :=
+  (ids before).Nodup ∧ (ids after).Nodup ∧ ∀ f ∈ before, ∀ g ∈ after, f.id = g.id → f = g
+
+private theorem weight_change_count (xs ys : List α) (b : α) :
+    weight b (change xs ys) = (xs.count b : Int) - ys.count b := by
+  simp only [change, weight_append, weight_neg, weight_ofBag]; omega
+
+/-- One transaction's change carries the rows before it to the rows after it. -/
+theorem txChange_correct (before after : List (File α)) (h : Comparable before after) (b : α) :
+    ((rowsOf after).count b : Int) = (rowsOf before).count b + weight b (txChange before after) := by
+  obtain ⟨hb, hk⟩ := diff_split before after h.1 h.2.1 h.2.2
+  rw [txChange, weight_change_count, hb.count_eq, hk.count_eq, List.count_append,
+    List.count_append]
+  omega
+
+/--
+The changes of a sequence of transactions, in commit order: the states are the live files before
+the first transaction and after each one, so each change is taken against the state the earlier
+transactions left, those of its own batch included.
+-/
+def changesOf : List (List (File α)) → List (ZSet α)
+  | s :: t :: rest => txChange s t :: changesOf (t :: rest)
+  | _ => []
+
+/-- Every two consecutive states of a sequence are comparable. -/
+def Steps : List (List (File α)) → Prop
+  | s :: t :: rest => Comparable s t ∧ Steps (t :: rest)
+  | _ => True
+
+/-- The rows of the last state of a sequence (`[]` for an empty one). -/
+def lastRows (states : List (List (File α))) : List α := rowsOf (states.getLastD [])
+
+/--
+Per-transaction changes compose: the sum of the changes of the transactions after version `a`,
+applied to the rows at `a`, gives the rows at `b`. This extends `diff_split` from one diff to a
+sequence, as group commit applies several transactions per version.
+-/
+theorem changes_compose (s : List (File α)) (rest : List (List (File α)))
+    (h : Steps (s :: rest)) (b : α) :
+    ((lastRows (s :: rest)).count b : Int) =
+      (rowsOf s).count b + weight b (changesOf (s :: rest)).flatten := by
+  induction rest generalizing s with
+  | nil => simp [lastRows, changesOf, weight]
+  | cons t rest ih =>
+    simp only [Steps] at h
+    have hl : lastRows (s :: t :: rest) = lastRows (t :: rest) := by
+      simp [lastRows]
+    rw [hl, ih t h.2, changesOf, List.flatten_cons, weight_append, txChange_correct s t h.1 b]
+    omega
+
+/--
+The net form: the changes of every transaction from `a` to `b`, summed, have the weights of the
+one file diff of the two versions.
+-/
+theorem changes_net (s : List (File α)) (rest : List (List (File α)))
+    (h : Steps (s :: rest)) (hn : Comparable s ((s :: rest).getLastD []))
+    (b : α) :
+    weight b (changesOf (s :: rest)).flatten = weight b (txChange s ((s :: rest).getLastD [])) := by
+  have h₁ := changes_compose s rest h b
+  have h₂ := txChange_correct s _ hn b
+  simp only [lastRows] at h₁
+  omega
+
+/--
+A compaction's change is empty: when the files a transaction added hold exactly the rows of the
+files it retired, every row's weight is 0, so the feed skips reading them.
+-/
+theorem rewrite_change_zero (before after : List (File α))
+    (h : (rowsOf (added before after)).Perm (rowsOf (retired before after))) (b : α) :
+    weight b (txChange before after) = 0 := by
+  rw [txChange, weight_change_count, h.count_eq]; omega
+
+/-- Consolidating each transaction's change on its own keeps the sum of the changes. -/
+theorem consolidate_each (zs : List (ZSet α)) (b : α) :
+    weight b (zs.map consolidate).flatten = weight b zs.flatten := by
+  induction zs with
+  | nil => rfl
+  | cons z zs ih =>
+    simp only [List.map_cons, List.flatten_cons, weight_append, weight_consolidate, ih]
+
+end Changes
+
+section Pairing
+
+variable {α κ : Type} [DecidableEq α] [DecidableEq κ]
+
+/-- The kind of a changed row, as `changes` labels it. -/
+inductive ChangeKind where
+  | insert
+  | delete
+  | updateBefore
+  | updateAfter
+  deriving DecidableEq
+
+/-- The weight a labeled row carries: inserts and update images after +1, the rest −1. -/
+def ChangeKind.sign : ChangeKind → Int
+  | .insert | .updateAfter => 1
+  | .delete | .updateBefore => -1
+
+/-- The Z-set of labeled rows. -/
+def labeledZ (rows : List (α × ChangeKind)) : ZSet α := rows.map fun r => (r.1, r.2.sign)
+
+/-- The rows of a list whose key is `c`. -/
+def withKey (key : α → κ) (c : κ) (xs : List α) : Nat := xs.countP fun a => key a = c
+
+/--
+Pairs one transaction's deleted rows `dels` and inserted rows `ins` (after consolidation) by key:
+a key with exactly one deleted and one inserted row is an update, as `update_before` and
+`update_after`; every other row stays a delete or an insert, so a key that isn't unique pairs
+nothing.
+-/
+def pairByKey (key : α → κ) (dels ins : List α) : List (α × ChangeKind) :=
+  let paired (a : α) := withKey key (key a) dels = 1 ∧ withKey key (key a) ins = 1
+  dels.map (fun a => (a, if paired a then .updateBefore else .delete)) ++
+    ins.map (fun a => (a, if paired a then .updateAfter else .insert))
+
+/-- Pairing keeps the Z-set: each row keeps its weight, only its label changes. -/
+theorem pairByKey_weight (key : α → κ) (dels ins : List α) (b : α) :
+    weight b (labeledZ (pairByKey key dels ins)) = weight b (change ins dels) := by
+  have hd : labeledZ (dels.map (fun a => (a, if withKey key (key a) dels = 1 ∧
+      withKey key (key a) ins = 1 then ChangeKind.updateBefore else .delete))) =
+      neg (ofBag dels) := by
+    simp only [labeledZ, neg, ofBag, List.map_map]
+    congr 1; funext a; simp only [Function.comp_apply]; split <;> rfl
+  have hi : labeledZ (ins.map (fun a => (a, if withKey key (key a) dels = 1 ∧
+      withKey key (key a) ins = 1 then ChangeKind.updateAfter else .insert))) = ofBag ins := by
+    simp only [labeledZ, ofBag, List.map_map]
+    congr 1; funext a; simp only [Function.comp_apply]; split <;> rfl
+  simp only [pairByKey, labeledZ, List.map_append] at hd hi ⊢
+  rw [weight_append, hd, hi, change, weight_append]; omega
+
+/-- The rows of a key `c` labeled `k`. -/
+def labeled (key : α → κ) (c : κ) (k : ChangeKind) (rows : List (α × ChangeKind)) : Nat :=
+  rows.countP fun r => key r.1 = c ∧ r.2 = k
+
+omit [DecidableEq α] in
+private theorem countP_label (key : α → κ) (c : κ) (xs : List α) (lab : α → ChangeKind)
+    (L k : ChangeKind) (hl : ∀ a, key a = c → lab a = L) :
+    (xs.map fun a => (a, lab a)).countP (fun r => key r.1 = c ∧ r.2 = k) =
+      if L = k then withKey key c xs else 0 := by
+  induction xs with
+  | nil => simp [withKey]
+  | cons a xs ih =>
+    simp only [List.map_cons, List.countP_cons, ih, withKey]
+    by_cases hc : key a = c
+    · rw [hl a hc]; by_cases hk : L = k <;> simp [hc, hk]
+    · simp [hc]
+
+omit [DecidableEq α] in
+/--
+Updates pair one to one: for every key, the transaction has as many `update_before` rows as
+`update_after` rows, and at most one of each.
+-/
+theorem pairByKey_one_to_one (key : α → κ) (dels ins : List α) (c : κ) :
+    labeled key c .updateBefore (pairByKey key dels ins) =
+        labeled key c .updateAfter (pairByKey key dels ins) ∧
+      labeled key c .updateBefore (pairByKey key dels ins) ≤ 1 := by
+  let p := withKey key c dels = 1 ∧ withKey key c ins = 1
+  have hq : ∀ a, key a = c → ((withKey key (key a) dels = 1 ∧ withKey key (key a) ins = 1) ↔ p) :=
+    fun a h => by rw [h]
+  simp only [labeled, pairByKey, List.countP_append]
+  by_cases hp : p
+  · have hb : ∀ a, key a = c → (if withKey key (key a) dels = 1 ∧ withKey key (key a) ins = 1
+        then ChangeKind.updateBefore else .delete) = .updateBefore :=
+      fun a h => by have h' := (hq a h).mpr hp; simp only [h', and_self, ite_true]
+    have ha : ∀ a, key a = c → (if withKey key (key a) dels = 1 ∧ withKey key (key a) ins = 1
+        then ChangeKind.updateAfter else .insert) = .updateAfter :=
+      fun a h => by have h' := (hq a h).mpr hp; simp only [h', and_self, ite_true]
+    rw [countP_label key c dels _ _ _ hb, countP_label key c ins _ _ _ ha,
+      countP_label key c dels _ _ _ hb, countP_label key c ins _ _ _ ha]
+    obtain ⟨h1, h2⟩ := hp
+    simp [h1, h2]
+  · have hb : ∀ a, key a = c → (if withKey key (key a) dels = 1 ∧ withKey key (key a) ins = 1
+        then ChangeKind.updateBefore else .delete) = .delete :=
+      fun a h => by
+        have h' : ¬(withKey key (key a) dels = 1 ∧ withKey key (key a) ins = 1) :=
+          fun h' => hp ((hq a h).mp h')
+        simp only [h', ite_false]
+    have ha : ∀ a, key a = c → (if withKey key (key a) dels = 1 ∧ withKey key (key a) ins = 1
+        then ChangeKind.updateAfter else .insert) = .insert :=
+      fun a h => by
+        have h' : ¬(withKey key (key a) dels = 1 ∧ withKey key (key a) ins = 1) :=
+          fun h' => hp ((hq a h).mp h')
+        simp only [h', ite_false]
+    rw [countP_label key c dels _ _ _ hb, countP_label key c ins _ _ _ ha,
+      countP_label key c dels _ _ _ hb, countP_label key c ins _ _ _ ha]
+    simp
+
+end Pairing
 
 section Refresh
 

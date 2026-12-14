@@ -120,11 +120,12 @@ In SQL files, write `FOR VERSION AS OF`:
 select * from orders FOR VERSION AS OF 120
 ```
 
-To find a version, read the database's own catalog. `tables`, `schemas`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, `commits`, and `dropped_tables` take `at version` too; `catalogs`, `branches`, and `roots` always show the current state:
+To find a version, read the database's own catalog. `tables`, `schemas`, `columns`, `partitions`, `partition_stats`, `partition_sets`, `partition_set_stats`, `snapshots`, `commits`, `changesets`, and `dropped_tables` take `at version` too; `catalogs`, `branches`, and `roots` always show the current state:
 
 | Table | Lists |
 | --- | --- |
 | `system.commits` | Commits: `version`, `author`, `kind`, and `time_millis` |
+| `system.changesets` | One row per committed transaction, newest first: `version`, `tx_ordinal` (its order within the version), `tx_id`, `author`, `time`, and `relations`, the tables, schemas, and snapshots it changed as `[id, name, kind, change]` (see [Changesets](#changesets)) |
 | `system.tables` | Tables, with each one's `schema`, latest `version`, and `row_count` |
 | `system.schemas` | [Schemas](#schemas), by `schema_id` (null for `main`) and `name` |
 | `system.columns` | Columns of each table |
@@ -143,6 +144,20 @@ from system.commits
 order by version desc
 limit 5
 ```
+
+### Changesets
+
+Each committed transaction is a changeset. Several transactions can commit at one version when writers commit at the same time, so `tx_ordinal` orders them within it, in the order they were applied. `system.changesets` shows what each one did:
+
+```wvlet
+from system.changesets
+select version, tx_ordinal, author, relations
+limit 10
+```
+
+- `change` in `relations` is `create`, `drop`, `rename`, `alter` (a schema change), `append`, `delete`, `update` (rows deleted and added in one transaction), `replace` (every row replaced or removed, as `save to` and `truncate` do), `rewrite` ([merging small files](#rewrite-files), which keeps the rows), `restore` (a [restore](#restore)), or `properties`, as `show versions` names them, joined by commas when a transaction did several to one table.
+- `message` and `merge_from` are null for now.
+- For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal` and `relations` are null.
 
 ## Snapshots and clones
 
