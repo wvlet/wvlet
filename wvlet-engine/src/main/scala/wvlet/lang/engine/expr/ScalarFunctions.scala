@@ -1412,7 +1412,7 @@ object ScalarFunctions:
       CaseWhen(Seq(args(0) -> args(1)), Some(args(2)), t)
     }
     reg("typeof")(exactly(1)) { args =>
-      Const(args.head.ptype.name, PType.Str)
+      Const(sqlTypeName(args.head.ptype), PType.Str)
     }
 
     // ---- dates ----
@@ -1919,6 +1919,36 @@ object ScalarFunctions:
     m.result()
 
   end registry
+
+  /** DuckDB's name of the type `t`, as typeof prints it */
+  def sqlTypeName(t: PType): String =
+    t match
+      case PType.Bool =>
+        "BOOLEAN"
+      case PType.Int32 =>
+        "INTEGER"
+      case PType.Int64 =>
+        "BIGINT"
+      case PType.Float64 =>
+        "DOUBLE"
+      case PType.Str =>
+        "VARCHAR"
+      case PType.Date =>
+        "DATE"
+      case PType.Timestamp =>
+        "TIMESTAMP"
+      case PType.TimestampTz =>
+        "TIMESTAMP WITH TIME ZONE"
+      case PType.IntervalT =>
+        "INTERVAL"
+      case PType.Null =>
+        "\"NULL\""
+      case PType.Decimal(p, s) =>
+        s"DECIMAL(${p},${s})"
+      case PType.ListT(e) =>
+        s"${sqlTypeName(e)}[]"
+      case PType.AnyT =>
+        t.name
 
 end ScalarFunctions
 

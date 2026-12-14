@@ -1433,7 +1433,7 @@ class Binder(
         planner.windowRef(this, w)
       case f: FunctionApply
           if functionName(f) == "typeof" && f.args.size == 1 && isFloat32(f.args.head.value) =>
-        Const("float", PType.Str)
+        Const("FLOAT", PType.Str)
       case f: FunctionApply
           if Set("round", "floor", "ceil", "ceiling").contains(functionName(f).toLowerCase) &&
             f.args.nonEmpty && unsignedRange(f.args.head.value).exists(_.name == "uhugeint") =>

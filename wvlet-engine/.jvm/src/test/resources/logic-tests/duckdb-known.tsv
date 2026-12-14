@@ -360,7 +360,7 @@ a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	th
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	176	rows differ	f3df54bb7689	1
 a list, struct or map cast to text prints as Scala does	copy/parquet/parquet_shredding_unsupported_types.test	41	rows differ	73ef0c87183b	1
-a list, struct or map cast to text prints as Scala does	json/test_json_empty_object.test	42	rows differ	5215efb7f192	1
+a list, struct or map cast to text prints as Scala does	json/test_json_empty_object.test	42	rows differ	d7726ed04a98	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	10	rows differ	d04acd873ce4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	15	rows differ	3d95711dbda4	1
 a list, struct or map cast to text prints as Scala does	optimizer/remove_unused_columns_nested_struct_cast.test	28	rows differ	7fb776b0a285	1
@@ -669,7 +669,6 @@ lists: printing, contains, position, concat and order	types/nested/map/map_from_
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	297	rows differ	551d7cd732df	1
 lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	13	rows differ	6a0cb1798b38	1
 lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	40	the engine accepts what must fail	3ad25096d063	1
-min and max ignore or misplace NaN; comparisons of negated NaN	types/float/nan_aggregate.test	48	rows differ	db6c36c65ad8	1
 min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	10	rows differ	59173f94c8eb	1
 min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	rows differ	091db2201fad	1
 min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	same values, other class	0b50561f9658	1
@@ -729,133 +728,79 @@ text positions: negative, past the end, code points, graphemes	types/nested/list
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	61	rows differ	d89a2079f75b	1
 text positions: negative, past the end, code points, graphemes	types/nested/map/test_map_vector_types.test	80	same values, other class	91c798a8d0e9	1
 time zones	sql_export/icu_datepart_roundtrip.test	136	rows differ	16f6f4188419	2
-typeof prints other names	aggregate/aggregates/approx_quantile_decimal_scalar.test	16	rows differ	80e5ae3ac272	1
-typeof prints other names	aggregate/aggregates/approx_quantile_decimal_scalar.test	21	rows differ	18db14fbea47	1
-typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	15	rows differ	313d1cd125a6	1
-typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	26	rows differ	1fcd952a7984	1
-typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	31	rows differ	05b7632b2294	1
-typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	36	rows differ	44abd0a84e74	1
-typeof prints other names	aggregate/aggregates/test_approx_quantile_decimal.test	41	rows differ	daac8cebda85	1
-typeof prints other names	binder/integer_literal_binding.test	22	rows differ	56c838859a34	1
-typeof prints other names	binder/integer_literal_binding.test	27	rows differ	90b8930d93c7	1
-typeof prints other names	binder/integer_literal_binding.test	33	rows differ	b6ffe9a7df80	1
-typeof prints other names	binder/integer_literal_binding.test	38	rows differ	39b596e31f80	1
+typeof prints other names	binder/integer_literal_binding.test	22	rows differ	71a816fd4591	1
 typeof prints other names	collate/collate_distinct_aggregate.test	62	rows differ	528216157206	1
-typeof prints other names	copy/parquet/writer/parquet_write_booleans.test	28	rows differ	b06459668d5f	1
-typeof prints other names	copy/parquet/writer/parquet_write_date.test	24	rows differ	8cbc480788ce	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	194df394479d	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	50da0ecd407a	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	58bde0d54cb7	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	f49ba7b0162d	1
-typeof prints other names	copy/parquet/writer/parquet_write_timestamp.test	35	rows differ	6eb69d709bc9	1
-typeof prints other names	copy/parquet/writer/parquet_write_timestamp.test	73	rows differ	ae29628b8179	1
+typeof prints other names	copy/parquet/writer/parquet_write_timestamp.test	73	rows differ	807a1b050af3	1
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	14a277f647ef	1
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	80061f731dc8	1
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	97ce31cdfa09	1
 typeof prints other names	copy/parquet/writer/parquet_write_unsigned.test	67	rows differ	e94246087795	1
 typeof prints other names	create/create_table_with_arraybounds.test	52	rows differ	ffa0fa1066a5	1
-typeof prints other names	function/blob/test_concat_blob.test	22	rows differ	fc00db3d675e	1
-typeof prints other names	function/generic/null_constant_return_type.test	147	rows differ	0059de0df883	1
-typeof prints other names	function/generic/null_constant_return_type.test	209	rows differ	093385769d0c	1
-typeof prints other names	function/generic/null_constant_return_type.test	86	rows differ	6fde707c8944	1
-typeof prints other names	function/generic/test_resolve_types.test	16	rows differ	516e9751427e	1
-typeof prints other names	function/generic/test_resolve_types.test	22	rows differ	f7ce98fb5fe6	1
+typeof prints other names	function/generic/null_constant_return_type.test	147	rows differ	1f5e8a36a6b7	1
+typeof prints other names	function/generic/null_constant_return_type.test	86	rows differ	7252fef38142	1
+typeof prints other names	function/generic/test_resolve_types.test	22	rows differ	7aa87f562951	1
 typeof prints other names	function/list/list_sort_typed_null.test	30	rows differ	e7386c80ebe9	1
-typeof prints other names	function/numeric/decimal_mod.test	32	rows differ	c9e19742506e	1
-typeof prints other names	function/numeric/round_null_beyond_width.test	90	rows differ	cbca48286f3a	1
-typeof prints other names	function/numeric/round_null_beyond_width.test	95	rows differ	fad89ddaffc5	1
-typeof prints other names	function/numeric/test_round_even.test	114	rows differ	6df55bfdae2e	1
+typeof prints other names	function/numeric/test_round_even.test	114	rows differ	4122d80a08f4	1
 typeof prints other names	function/struct/struct_extract_null_struct.test	15	rows differ	6b6a22e9cc7d	1
 typeof prints other names	function/struct/struct_extract_null_struct.test	5	rows differ	927f6bfe3347	1
-typeof prints other names	function/timestamp/test_try_strptime_special.test	36	rows differ	827a05bb8196	1
-typeof prints other names	optimizer/expression/test_float_identity.test	129	rows differ	4db201e646bf	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	37	rows differ	a693a4549576	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	43	rows differ	09e403438ad6	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	49	rows differ	202238a82f32	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	55	rows differ	d7fb4b1e311c	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	61	rows differ	d7ed1b1a453b	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	67	rows differ	a591c416f16e	1
-typeof prints other names	parser/bare_column_alias.test	30	rows differ	2d8fa08ac43f	1
-typeof prints other names	parser/custom_prefix_operator.test	125	rows differ	b23fe8a676a8	1
-typeof prints other names	parser/digit_separators.test	284	rows differ	7db696e0125c	1
-typeof prints other names	parser/negative_integer_literal_types.test	16	rows differ	b8e0a1326aab	1
-typeof prints other names	parser/negative_integer_literal_types.test	21	rows differ	fa0b88d16006	1
-typeof prints other names	parser/negative_integer_literal_types.test	26	rows differ	9fe36bfb515b	1
-typeof prints other names	parser/negative_integer_literal_types.test	31	rows differ	30a7e0716abe	1
-typeof prints other names	parser/negative_integer_literal_types.test	36	rows differ	75911f9d7237	1
-typeof prints other names	parser/negative_integer_literal_types.test	51	rows differ	b85147db3484	1
-typeof prints other names	parser/negative_integer_literal_types.test	56	rows differ	8316ca873b34	1
-typeof prints other names	parser/negative_integer_literal_types.test	6	rows differ	ac57dd3be264	1
-typeof prints other names	parser/negative_integer_literal_types.test	61	rows differ	84b9e8ce810f	1
-typeof prints other names	parser/reject_accidental_type_syntax.test	11	rows differ	a2fa9e241a7e	1
-typeof prints other names	peg_parser/binary_type.test	11	rows differ	cdb11f20286f	1
+typeof prints other names	function/timestamp/test_try_strptime_special.test	36	rows differ	bb2d7370e91d	1
+typeof prints other names	optimizer/expression/test_negation_limits.test	37	rows differ	dabff1458b0b	1
+typeof prints other names	optimizer/expression/test_negation_limits.test	49	rows differ	0b18c6e0da2c	1
+typeof prints other names	optimizer/expression/test_negation_limits.test	55	rows differ	51a9daae81c8	1
+typeof prints other names	optimizer/expression/test_negation_limits.test	61	rows differ	8d84b1773b80	1
+typeof prints other names	optimizer/expression/test_negation_limits.test	67	rows differ	32cb953d45aa	1
+typeof prints other names	parser/negative_integer_literal_types.test	31	rows differ	2eb177805f38	1
+typeof prints other names	parser/reject_accidental_type_syntax.test	11	rows differ	3db67c6ee802	1
+typeof prints other names	peg_parser/binary_type.test	11	rows differ	66466abdd955	1
 typeof prints other names	show_select/test_summarize_temporal_ns.test	23	rows differ	e1afe278fd05	1
 typeof prints other names	show_select/test_summarize_temporal_ns.test	28	rows differ	99eaef771025	1
 typeof prints other names	show_select/test_summarize_temporal_ns.test	33	rows differ	a11f5f237094	1
-typeof prints other names	sql_export/aggregate_literals.test	24	rows differ	f26a525ee0f1	1
-typeof prints other names	sql_export/aggregate_results.test	41	rows differ	1e484c387887	1
-typeof prints other names	sql_export/aggregate_results.test	59	rows differ	eab58c9a4ed0	2
-typeof prints other names	sql_export/aggregate_results.test	64	rows differ	e1f2feafa1f0	2
-typeof prints other names	sql_export/call_values.test	102	rows differ	f34fe36b7f2d	2
-typeof prints other names	sql_export/call_values.test	125	rows differ	1e3c7e3b35b6	2
-typeof prints other names	sql_export/call_values.test	148	rows differ	cbca4160b0d6	2
-typeof prints other names	sql_export/call_values.test	171	rows differ	6573f74a5144	2
-typeof prints other names	sql_export/constant_values.test	5	rows differ	9032f701a1ad	1
-typeof prints other names	sql_export/function_result_types.test	21	rows differ	420ae7363fec	1
-typeof prints other names	sql_export/icu_datepart_roundtrip.test	65	rows differ	7d79c48c6284	1
-typeof prints other names	sql_export/json_ordering.test	13	rows differ	2255f3cc4b01	1
-typeof prints other names	sql_export/statement_verification.test	103	rows differ	f8b058fffe56	1
-typeof prints other names	types/decimal/decimal_aggregates.test	5	rows differ	1858995ef85c	1
-typeof prints other names	types/decimal/decimal_arithmetic.test	128	rows differ	4ee2061afa5d	1
-typeof prints other names	types/decimal/decimal_overflow_table.test	44	rows differ	f377003cb2c1	1
-typeof prints other names	types/decimal/decimal_promotion.test	14	rows differ	f57678919cce	1
-typeof prints other names	types/decimal/decimal_promotion.test	21	rows differ	0d0cb93fa6ff	1
-typeof prints other names	types/decimal/decimal_promotion.test	6	rows differ	cdd68a790243	1
-typeof prints other names	types/decimal/large_decimal_constants.test	14	rows differ	f6a28ff8f05d	1
-typeof prints other names	types/decimal/test_decimal.test	6	rows differ	92778b817730	1
-typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	c1fa90f262fd	1
-typeof prints other names	types/decimal/test_decimal_ops.test	338	rows differ	8962ebef291a	1
-typeof prints other names	types/decimal/test_decimal_ops.test	346	rows differ	27fe3788859f	1
-typeof prints other names	types/enum/test_alter_enum.test	71	rows differ	4c71dbcea745	1
-typeof prints other names	types/hugeint/test_hugeint_conversion.test	211	rows differ	ed0513d0c979	1
-typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	6410d53fa427	1
-typeof prints other names	types/nested/array/array_simple.test	80	rows differ	3e7ab8ee04d0	1
+typeof prints other names	sql_export/aggregate_literals.test	24	rows differ	8756485f4d15	1
+typeof prints other names	sql_export/aggregate_results.test	41	rows differ	d58da86c8ef0	1
+typeof prints other names	sql_export/call_values.test	102	rows differ	6d5d72415059	2
+typeof prints other names	sql_export/call_values.test	125	rows differ	0ea8f94b665b	2
+typeof prints other names	sql_export/call_values.test	148	rows differ	ad85b467e9d3	2
+typeof prints other names	sql_export/call_values.test	171	rows differ	41823f9c94ac	2
+typeof prints other names	sql_export/constant_values.test	5	rows differ	85abf8c0e32d	1
+typeof prints other names	sql_export/icu_datepart_roundtrip.test	65	rows differ	28e9eabaa9f9	1
+typeof prints other names	sql_export/json_ordering.test	13	rows differ	ac4606a3d077	1
+typeof prints other names	sql_export/statement_verification.test	103	rows differ	2326c3471a29	1
+typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	95402bb79eeb	1
+typeof prints other names	types/hugeint/test_hugeint_conversion.test	211	rows differ	faffac15db9e	1
+typeof prints other names	types/hugeint/test_hugeint_to_floating_rounding.test	90	rows differ	2c445319c592	1
+typeof prints other names	types/nested/array/array_simple.test	80	rows differ	e20c37b258df	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	14	rows differ	a960c2503f5f	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	19	rows differ	41ead7e256a1	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	39	rows differ	f6e546ee6c95	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	4	rows differ	aa0b1e8c8b0f	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	50	rows differ	b3a580ea8ba2	1
 typeof prints other names	types/nested/map/test_null_map_interaction.test	9	rows differ	a1a643d81e6f	1
-typeof prints other names	types/numeric/combinations/usmallint_combinations.test	12	rows differ	dd1b0412367d	1
-typeof prints other names	types/numeric/combinations/usmallint_combinations.test	18	rows differ	93d1d36f8f7d	1
-typeof prints other names	types/numeric/combinations/usmallint_combinations.test	24	rows differ	93d1d36f8f7d	1
-typeof prints other names	types/numeric/combinations/usmallint_combinations.test	30	rows differ	a5782bf40c63	1
-typeof prints other names	types/numeric/combinations/usmallint_combinations.test	6	rows differ	28766c28fdfb	1
-typeof prints other names	types/numeric/combinations/utinyint_combinations.test	12	rows differ	a44434d30bea	1
-typeof prints other names	types/numeric/combinations/utinyint_combinations.test	18	rows differ	0787f442a34e	1
-typeof prints other names	types/numeric/combinations/utinyint_combinations.test	24	rows differ	101697040ff3	1
-typeof prints other names	types/numeric/combinations/utinyint_combinations.test	30	rows differ	cc35220a23fb	1
-typeof prints other names	types/numeric/combinations/utinyint_combinations.test	6	rows differ	ffdd05c1f4f2	1
+typeof prints other names	types/numeric/combinations/usmallint_combinations.test	18	rows differ	cdf22d41260d	1
+typeof prints other names	types/numeric/combinations/usmallint_combinations.test	24	rows differ	cdf22d41260d	1
+typeof prints other names	types/numeric/combinations/utinyint_combinations.test	12	rows differ	5b311c82f4c7	1
+typeof prints other names	types/numeric/combinations/utinyint_combinations.test	18	rows differ	cebe9b548686	1
+typeof prints other names	types/numeric/combinations/utinyint_combinations.test	24	rows differ	26e94ebc272f	1
+typeof prints other names	types/numeric/combinations/utinyint_combinations.test	6	rows differ	049a2b142781	1
 typeof prints other names	types/numeric/float_precision.test	11	rows differ	2a794b3d14d8	1
 typeof prints other names	types/numeric/float_precision.test	16	rows differ	4728e30a0210	1
 typeof prints other names	types/numeric/float_precision.test	21	rows differ	c773529fb342	1
 typeof prints other names	types/numeric/float_precision.test	26	rows differ	ee44b27de3e1	1
-typeof prints other names	types/numeric/float_precision.test	6	rows differ	fb786ce5ae0a	1
-typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	4cfb180410a2	1
-typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	b0cc04dddc10	1
-typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	6	rows differ	e210cc03868c	1
-typeof prints other names	types/struct/test_tuple.test	12	rows differ	97f0dc85f5bb	1
-typeof prints other names	types/struct/test_tuple.test	34	rows differ	307215a24fee	1
+typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	644d091b3897	1
+typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	0fd617a7664a	1
+typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	6	rows differ	ed66fcf0f3e7	1
+typeof prints other names	types/struct/test_tuple.test	12	rows differ	d28a57dd0ef3	1
 typeof prints other names	types/struct/test_tuple.test	70	rows differ	b1f5a9da55ca	1
-typeof prints other names	types/test_typeof.test	4	rows differ	056c574ab3dc	1
 typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	32	rows differ	e7bd537aef4e	1
 typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	37	rows differ	4b94bca6b65e	1
 typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	10	rows differ	8a9071b2b029	1
 typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	20	rows differ	39aeea56ecea	1
 typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	40	rows differ	776cf9eff408	1
-typeof prints other names	types/timestamp/timestamptz_ns_timestamptz_comparison.test	49	rows differ	30993f0a9530	1
-typeof prints other names	types/type_constructors.test	38	rows differ	710fae238185	1
-typeof prints other names	types/uhugeint/test_uhugeint_conversion.test	194	rows differ	ed0513d0c979	1
+typeof prints other names	types/timestamp/timestamptz_ns_timestamptz_comparison.test	49	rows differ	ae9f6924a465	1
+typeof prints other names	types/uhugeint/test_uhugeint_conversion.test	194	rows differ	faffac15db9e	1
 types of columns	copy/parquet/writer/parquet_write_timestamp.test	53	same values, other class	d5273067c8eb	1
 types of columns	function/string/test_repeat.test	6	same values, other class	9ae2c1ab9099	1
 types of columns	sql_export/pushed_column_paths.test	10	same values, other class	b4fb0ad8cf85	1
