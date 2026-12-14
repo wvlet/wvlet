@@ -1357,8 +1357,20 @@ object ScalarFunctions:
     reg("random")(exactly(0)) { _ =>
       RowFn("random", Nil, PType.Float64, _ => scala.util.Random.nextDouble(), nullSafe = true)
     }
-    reg("greatest")(atLeast(1)) { args =>
+    // The arguments' common type; known types without one fail, as DuckDB's binder does
+    def comparableType(args: Seq[VExpr]): PType =
       val t = commonType(args)
+      if t == PType.AnyT then
+        args.map(_.ptype).filter(p => p != PType.AnyT && p != PType.Null).distinct match
+          case Seq(a, b, _*) if args.forall(_.ptype != PType.AnyT) =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Cannot combine types of ${sqlTypeName(a)} and ${sqlTypeName(b)}")
+          case _ =>
+      t
+
+    reg("greatest")(atLeast(1)) { args =>
+      val t = comparableType(args)
       nullSafeFn(
         "greatest",
         args.map(a =>
@@ -1381,7 +1393,7 @@ object ScalarFunctions:
       }
     }
     reg("least")(atLeast(1)) { args =>
-      val t = commonType(args)
+      val t = comparableType(args)
       nullSafeFn(
         "least",
         args.map(a =>

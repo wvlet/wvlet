@@ -195,6 +195,17 @@ private[engine] object TypeCasts:
       invalidParams("takes at most one parameter, its length")
     if integerNames.contains(name) && t.typeParams.nonEmpty then
       invalidParams("takes no parameters")
+    // DuckDB reads FLOAT(p) as REAL up to 24 bits and as DOUBLE up to 53
+    if name == "float" then
+      t.typeParams match
+        case List(DataType.IntConstant(p)) if p < 1 =>
+          invalidParams(s"(${p}) needs a precision of at least 1 bit")
+        case List(DataType.IntConstant(p)) if p > 53 =>
+          invalidParams(s"(${p}) needs a precision of less than 54 bits")
+        case Nil | List(DataType.IntConstant(_)) =>
+          ()
+        case _ =>
+          invalidParams("takes one integer parameter, its precision in bits")
     t match
       case DataType.DecimalType(DataType.IntConstant(p), _)
           if p < 1 || p > PType.MaxDecimalPrecision =>

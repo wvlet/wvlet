@@ -54,6 +54,36 @@ class EngineIntegerTextCastConformanceTest extends UniTest:
     )
   }
 
+  test("text exponents are 16-bit integers, as DuckDB reads them") {
+    check(
+      "select '1e-100000'::int as x",
+      "select '0e32768'::int as x",
+      "select '1e-32769'::decimal(4, 1) as x",
+      "select '1e-32768'::int as a, '0e32767'::bigint as b, '1e-0000001'::int as c",
+      "select try_cast('1e-100000' as int) as x"
+    )
+  }
+
+  test("integer division and FLOAT precisions fail where DuckDB fails") {
+    check(
+      "select (-9223372036854775808)::BIGINT // (-1)::BIGINT as x",
+      "select (-2147483648)::INT // (-1)::INT as x",
+      "select (-9223372036854775808)::BIGINT % (-1)::BIGINT as x",
+      "select cast(NULL as FLOAT(0)) as x",
+      "select cast(NULL as FLOAT(54)) as x",
+      "select cast(NULL as FLOAT(1.5)) as x",
+      "select cast(1 as FLOAT(53)) as a, cast(1 as FLOAT(1)) as b"
+    )
+  }
+
+  test("LEAST and GREATEST fail for types without a common one") {
+    check(
+      "select least(DATE '1992-01-01', 'hello', 123) as x",
+      "select greatest(DATE '1992-01-01', 123) as x",
+      "select least(1, NULL) as a, greatest(1, '2') as b, least(true, 1) as c"
+    )
+  }
+
   test("hexadecimal and binary text casts to integers") {
     check(
       "select '0x10'::int as a, '0b1010'::bigint as b, '0x1_0'::int as c",

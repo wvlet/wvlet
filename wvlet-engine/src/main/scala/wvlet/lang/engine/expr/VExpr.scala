@@ -1443,6 +1443,10 @@ object Kernels:
                   resultNulls(i) = true
                 else if mod then
                   o(i) = a(i) % b(i)
+                else if a(i) == Long.MinValue && b(i) == -1L then
+                  throw StatusCode
+                    .INVALID_ARGUMENT
+                    .newException(s"Overflow in division of ${a(i)} // ${b(i)}")
                 else
                   o(i) = a(i) / b(i)
               i += 1
