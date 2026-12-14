@@ -356,8 +356,6 @@ DuckDB departs from standard SQL	join/inner/test_using_chain.test	25	rows differ
 DuckDB departs from standard SQL	join/inner/test_using_chain.test	68	rows differ	38fc02e79f27	1
 DuckDB departs from standard SQL	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
-ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/first_last_alloc_reuse.test	56	rows differ	bb988dd2da81	1
-ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/test_first_last_any_ordered.test	11	rows differ	8bf610e3349a	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/test_first_last_any_ordered.test	31	rows differ	bdd008c864f7	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	aggregate/aggregates/test_first_last_any_ordered.test	71	rows differ	bdd008c864f7	1
 ORDER BY inside first, arg_min and quantiles; NULLs they skip	parser/parser_rewrites_method_chain.test	282	rows differ	2c298f6ab29a	1
