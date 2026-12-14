@@ -345,6 +345,11 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       if size < f.data.length then
         mutate(s"truncate ${path}")(f.data = f.data.take(size.toInt))
 
+    override def preallocate(size: Long): Unit =
+      check(true)
+      if size > f.data.length then
+        mutate(s"preallocate ${path}")(f.data = java.util.Arrays.copyOf(f.data, size.toInt))
+
     override def sync(): Unit = datasync()
 
     override def datasync(): Unit =
