@@ -83,8 +83,15 @@ class EngineConformance(
       q: Relation,
       target: WvletEngine = engine,
       ordered: Boolean = false
-  )(using Context): Unit =
-    val r = compare(name, q, target, ordered)
+  )(using Context): Unit = check(compare(name, q, target, ordered), name)
+
+  /** Fail unless the SQL query returns the same rows on the engine as on DuckDB */
+  def assertSqlMatches(sql: String, ordered: Boolean = false): Unit = check(
+    compareSql(sql, ordered),
+    sql
+  )
+
+  private def check(r: ConformanceResult, name: String): Unit =
     debug(r.message)
     if !r.matched || r.message.startsWith("skipped") then
       throw AssertionError(s"${r.message}\n${name}")
@@ -157,9 +164,25 @@ class EngineConformance(
     * [[compare]] does. A query that does not compile is reported as unmatched, with a message
     * starting with "compile error"
     */
-  def compareQuery(query: String, ordered: Boolean = false): ConformanceResult =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = queryCompiler.compileSingleUnit(unit)
+  def compareQuery(query: String, ordered: Boolean = false): ConformanceResult = compareUnit(
+    query,
+    CompilationUnit.fromWvletString(query),
+    ordered
+  )
+
+  /** Compile one SQL query and compare its rows on the engine with DuckDB's, as [[compareQuery]] */
+  def compareSql(sql: String, ordered: Boolean = false): ConformanceResult = compareUnit(
+    sql,
+    CompilationUnit.fromSqlString(sql),
+    ordered
+  )
+
+  private def compareUnit(
+      query: String,
+      unit: CompilationUnit,
+      ordered: Boolean
+  ): ConformanceResult =
+    val r = queryCompiler.compileSingleUnit(unit)
     if r.hasFailures then
       ConformanceResult(
         query,
@@ -175,9 +198,15 @@ class EngineConformance(
           compare(query, GenSQL.expand(rel, summon[Context]), ordered = ordered)
 
   /** The rows of a single-query Wvlet source on this conformance's engine */
-  def engineRows(query: String): Seq[IndexedSeq[Any]] =
-    val unit = CompilationUnit.fromWvletString(query)
-    val r    = queryCompiler.compileSingleUnit(unit)
+  def engineRows(query: String): Seq[IndexedSeq[Any]] = rowsOf(
+    CompilationUnit.fromWvletString(query)
+  )
+
+  /** The rows of a single SQL query on this conformance's engine */
+  def engineSqlRows(sql: String): Seq[IndexedSeq[Any]] = rowsOf(CompilationUnit.fromSqlString(sql))
+
+  private def rowsOf(unit: CompilationUnit): Seq[IndexedSeq[Any]] =
+    val r = queryCompiler.compileSingleUnit(unit)
     if r.hasFailures then
       throw IllegalArgumentException(r.failureReport.map(_._2).mkString)
     given Context = r.context
