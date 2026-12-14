@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -212,7 +212,7 @@ object SqlGenerator:
+           !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder && scopeSafe
+         case FoldOp.Window(partitioned, windowOrderSafe) =>
+           !hasSelect && !hasGroup && !hasHaving &&
+-          (!hasWhere || partitioned) &&
++          (!hasWhere || true) &&
+           (!windowOrder || windowOrderSafe)
+         case FoldOp.DistinctWindow(partitioned) =>
+           !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder &&

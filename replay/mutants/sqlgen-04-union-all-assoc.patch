@@ -1,0 +1,11 @@
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -643,7 +643,7 @@ object SqlGenerator:
+         !s.isInstanceOf[Intersect]
+       // UNION ALL is associative, as long as the set operations it starts with are too
+       case Some(u: SetOperation) =>
+-        isUnionAll(u) && isUnionAll(s) && bindsAfter(u.children.head, s)
++        isUnionAll(s) && bindsAfter(u.children.head, s)
+       case _ =>
+         false
+ 
