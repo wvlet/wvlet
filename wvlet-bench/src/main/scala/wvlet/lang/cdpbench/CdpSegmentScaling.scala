@@ -157,9 +157,49 @@ object CdpSegmentScaling:
           }
       ).mkString("", "\n", "\n")
     )
+    Files.writeString(dir.resolve("segment_scaling.md"), markdown(sorted, slopes))
     path
 
   end write
+
+  /** `segment_scaling.md`: the cells and the growth exponents as tables */
+  private def markdown(
+      rows: Seq[CdpSegmentScalingRow],
+      slopes: Map[(String, Long, String, String), (Option[Double], Option[Double])]
+  ): String =
+    def fmt(v: Option[Double]): String = v.map(x => f"${x}%.2f").getOrElse("n/a")
+    val md                             = StringBuilder()
+    md ++= "# cdp-bench segment scaling\n\n"
+    md ++=
+      "Median ms per epoch of segmentation (the audience flows; for B also its segment queries) " +
+        "and of the statistics step, by number of audiences. The exponent is the slope of log " +
+        "time over log audiences: 1 is linear growth, 2 quadratic.\n"
+    rows
+      .groupBy(r => (r.fixtureId, r.intervalSec))
+      .toSeq
+      .sortBy(_._1)
+      .foreach { case ((f, i), rs) =>
+        md ++= s"\n## ${f}, interval ${CdpBenchSweep.label(i)}\n\n"
+        md ++=
+          "| strategy | complexity | audiences | segmentation ms | statistics ms | compile ms | " +
+            "query chars |\n|---|---|---:|---:|---:|---:|---:|\n"
+        rs.foreach { r =>
+          md ++=
+            f"| ${r.strategy} | ${r.complexity} | ${r.audiences} | ${r.segmentationMs}%.0f | ${r
+                .statisticsMs}%.0f | ${r.compileMs}%.0f | ${r.queryChars} |\n"
+        }
+        md ++= "\n| strategy | complexity | segmentation exponent | statistics exponent |\n"
+        md ++= "|---|---|---:|---:|\n"
+        rs.map(r => (r.strategy, r.complexity))
+          .distinct
+          .foreach { (s, c) =>
+            val (seg, stats) = slopes((f, i, s, c))
+            md ++= s"| ${s} | ${c} | ${fmt(seg)} | ${fmt(stats)} |\n"
+          }
+      }
+    md.result()
+
+  end markdown
 
   /** The rows of a `segment_cells.tsv`, or none when the file is missing */
   def read(path: Path): Seq[CdpSegmentScalingRow] =

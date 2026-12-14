@@ -136,7 +136,14 @@ object CdpBenchSweep:
           )
         else
           writeSummary(sweepId, params, opts.strategies, cells.result())
-      log(f"${name}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${path}")
+      val report =
+        if churnAxes then
+          path.resolveSibling("churn.md")
+        else if segment then
+          path.resolveSibling("segment_scaling.md")
+        else
+          path
+      log(f"${name}: ${cell.run.epochs} epochs in ${cell.wallSec}%.0f s; ${report}")
     end for
     path
 
