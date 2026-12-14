@@ -344,12 +344,6 @@ LIKE and regular expressions	error/test_try_constant_regex.test	54	the engine ac
 LIKE and regular expressions	function/string/regex_extract.test	157	the engine accepts what must fail	5bd4dc1ddaa1	1
 LIKE and regular expressions	function/string/regex_extract.test	85	the engine accepts what must fail	c5d26c2b0475	1
 LIKE and regular expressions	function/string/regex_extract_all.test	539	the engine accepts what must fail	6fa37d32b3b7	1
-LIKE and regular expressions	function/string/test_like_escape.test	130	the engine accepts what must fail	40ca3763db73	1
-LIKE and regular expressions	function/string/test_like_escape.test	135	the engine accepts what must fail	c845ff93f316	1
-LIKE and regular expressions	function/string/test_like_escape.test	147	the engine accepts what must fail	5e4c3a114468	1
-LIKE and regular expressions	function/string/test_like_escape.test	152	the engine accepts what must fail	60e7fc49d1bc	1
-LIKE and regular expressions	function/string/test_like_escape.test	18	the engine accepts what must fail	289a516d4369	1
-LIKE and regular expressions	function/string/test_like_escape.test	22	the engine accepts what must fail	87a4c6fc3239	1
 LIKE and regular expressions	peg_parser/fuzzer/new_parser_failure_0076.test	75	the engine accepts what must fail	49efe6cdb608	1
 DuckDB departs from standard SQL	catalog/case_insensitive_using.test	71	rows differ	e308272c5a0c	1
 DuckDB departs from standard SQL	join/inner/test_using_chain.test	25	rows differ	900c8bc157f5	1

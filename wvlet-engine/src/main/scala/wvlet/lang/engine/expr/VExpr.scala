@@ -949,6 +949,7 @@ end LikeExpr
 object LikeMatcher:
   def compile(pattern: String, caseInsensitive: Boolean, escape: Option[Char]): String => Boolean =
     val hasEscape = escape.isDefined
+    escape.foreach(checkTrailingEscape(pattern, _))
     // Fast paths for prefix/suffix/contains patterns
     if !hasEscape && !caseInsensitive && !pattern.contains('_') then
       val parts = pattern.split("%", -1)
@@ -1011,6 +1012,21 @@ object LikeMatcher:
     (s: String) => re.matcher(s).matches()
 
   end compile
+
+  /** A pattern can't end with an escape that escapes nothing, as in DuckDB */
+  private def checkTrailingEscape(pattern: String, escape: Char): Unit =
+    var i = 0
+    while i < pattern.length do
+      if pattern.charAt(i) == escape then
+        if i + 1 == pattern.length then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"LIKE pattern '${pattern}' must not end with its escape character '${escape}'"
+            )
+        i += 2
+      else
+        i += 1
 
 end LikeMatcher
 

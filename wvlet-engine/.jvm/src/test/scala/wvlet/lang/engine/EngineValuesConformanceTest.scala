@@ -54,6 +54,18 @@ class EngineValuesConformanceTest extends UniTest:
     )
   }
 
+  test("LIKE fails on a pattern that ends with its escape character") {
+    check(
+      "select 'a' like 'a!' escape '!' as b",
+      "select 'a' not like 'a!' escape '!' as b",
+      "select 'a' ilike 'A!' escape '!' as b",
+      "select a like p escape '!' as b from (values ('a', 'a!')) t(a, p)",
+      // An escaped escape character is a literal one
+      "select 'a!' like 'a!!' escape '!' as b",
+      "select 'a!b' like 'a!!b' escape '!' as b"
+    )
+  }
+
   test("IS TRUE and IS FALSE of a number") {
     check(
       "select 42 is true as a, 42 is not true as b, 0 is false as c, 0 is not false as d, 2.5 is true as e",
