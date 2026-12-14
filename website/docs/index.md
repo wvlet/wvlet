@@ -1,36 +1,225 @@
 ---
-description: "Wvlet is a flow-style query language with its own columnar query engine that also compiles to SQL for DuckDB, Trino, Snowflake, and Hive. Start here for installation, query syntax, and usage guides."
+description: "Wvlet is a flow-style query language with its own columnar query engine that also compiles to SQL for DuckDB, Trino, Snowflake, and Hive. Start here for the mental model, installation, and a map of the docs."
 sidebar_label: Introduction
 sidebar_position: 1
 title: Introduction
 ---
 
+import MovedAnchors from '@site/src/components/MovedAnchors';
+
+<MovedAnchors
+  to="/docs/"
+  anchors={{
+    'features': '/docs/#what-wvlet-adds-to-sql',
+    'flow-style-query': '/docs/#write-the-steps-in-the-order-they-run',
+    'dual-syntax-support-sql-and-wvlet': '/docs/#where-queries-run',
+    'column-level-operators': '/docs/#change-one-column-without-listing-the-others',
+    'chaining-function-calls': '/docs/#chain-function-calls-with-dots',
+    'functional-data-modeling': '/docs/#reuse-queries-as-models',
+    'flow-orchestration-experimental': '/docs/#orchestrate-flows-experimental',
+    'managing-queries-as-a-reusable-module': '/docs/#manage-queries-as-a-module',
+    'incremental-processing': '/docs/#build-models-into-tables-incrementally',
+    'traditional-sql-limitations': '/docs/#sqls-syntax-doesnt-follow-the-data-flow',
+    'modern-sql-challenges': '/docs/#sql-lacks-tools-for-managing-many-queries',
+  }}
+/>
+
 # Introduction
 
-Wvlet (pronounced as weave-let) is a flow-style query language with its own columnar query engine. Queries start from a table and pipe it through operators in the order data flows. You choose where they run:
+Wvlet (pronounced as weave-let) is a flow-style query language with its own columnar query engine. You write a query in the order the data flows: start from a table, then pass it through one operator per line. The same query runs on the in-process Wvlet engine, with no database to set up, or compiles to SQL for DuckDB, Trino, Snowflake, or Hive.
 
-- **The Wvlet engine**, in-process on the JVM, Node.js, web browsers, or as a native binary. It is the default of `wvlet run` and the `wvlet` shell (REPL), reads Parquet, Iceberg, JSON, and CSV files with no database to set up, and saves results as files or [Iceberg tables](./engines/wvlet-engine-tables.md#iceberg-tables). It runs all 22 TPC-H and 99 TPC-DS queries. See [Wvlet Engine](./engines/wvlet-engine.md).
+## How a Wvlet query reads
+
+A Wvlet query reads from top to bottom, like a UNIX pipe. This one counts the 1994 shipments of each shipping mode:
+
+```wvlet run
+-- Start with a table scan
+from tpch.tiny.lineitem
+-- Keep the rows of 1994
+where l_shipdate >= '1994-01-01'::date
+where l_shipdate < '1995-01-01'::date
+-- Make one group per shipping mode
+group by l_shipmode
+-- Count the rows of each group
+agg _.count as cnt
+```
+
+Three rules explain every Wvlet query:
+
+- **Each operator takes a table and returns a table.** `where` returns fewer rows, `group by` returns one row per group, and `agg` adds columns to each group. Any operator can follow any other.
+- **Each line sees only the line above.** A line works on the columns that the line before it returns, not on the original table.
+- **You can stop at any line.** Remove the last lines, or add `describe`, to see the rows or the columns at that point. This is how you build and debug a query one step at a time.
+
+[How a Wvlet query works](./syntax/how-queries-work.md) explains these rules in detail. The examples on this page query the TPC-H tables that every Wvlet engine session can read as `tpch.tiny.<table>` (see the [Quick Start](./syntax/quick-start.md)). Click **Run** to run one in your browser.
+
+## Where queries run
+
+You choose where a query runs:
+
+- **The Wvlet engine** runs in-process on the JVM, Node.js, web browsers, or as a native binary. It is the default of `wvlet run` and the `wvlet` shell (REPL), reads Parquet, Iceberg, JSON, and CSV files with no database to set up, and saves results as files or [Iceberg tables](./engines/wvlet-engine-tables.md#iceberg-tables). It runs all 22 TPC-H and 99 TPC-DS queries. See [Wvlet Engine](./engines/wvlet-engine.md).
 - **[Connectors](./connectors/)**: Wvlet compiles the same query to the SQL dialect of [DuckDB](./engines/duckdb.md), [Trino](./engines/trino.md), [Snowflake](./engines/snowflake.md), or Hive, so it runs where your data already lives.
 
-Wvlet reads SQL too: `.sql` files go through the same compiler as `.wv` files, and `wvlet to_wvlet` converts existing SQL into flow-style queries, so you can adopt Wvlet one query at a time. See [Coming from SQL](./syntax/coming-from-sql.md). To embed Wvlet in your own application, see [Language Bindings](./bindings/).
+Wvlet reads SQL too. `.sql` files go through the same compiler as `.wv` files and have the same features, including running on the Wvlet engine. `wvlet to_wvlet` converts existing SQL into flow-style queries, so you can adopt Wvlet one query at a time. See [Coming from SQL](./syntax/coming-from-sql.md). To embed Wvlet in your own application, see [Language Bindings](./bindings/).
 
-## Documentation Overview
+## Documentation overview
 
 The sidebar follows the order in which most people use Wvlet:
 
 - **Get Started**: [install](./usage/install) `wvlet` and run the [Quick Start](./syntax/quick-start.md) on built-in sample data.
-- **Language**: the [Syntax](./syntax/index.md) page listing every operator, [how a query works](./syntax/how-queries-work.md), then one page per topic in reading order, and the standard library.
+- **Language**: the [Syntax](./syntax/index.md) page listing every operator, [how a query works](./syntax/how-queries-work.md), then one page per topic in reading order, and the [standard library](./syntax/stdlib.md).
 - **Tables and Databases**: query files, save results as [tables and files](./engines/wvlet-engine-tables.md), and keep versioned databases.
-- **Pipelines**: define [models](./syntax/data-models.md), [build them](./syntax/model-pipelines.md) in dependency order, and schedule [flows](./syntax/flow.md).
+- **Pipelines**: [choose between models, builds, and flows](./syntax/pipelines.md), define [models](./syntax/data-models.md), [build them](./syntax/model-pipelines.md) in dependency order, and schedule [flows](./syntax/flow.md).
 - **Connectors**: run the same queries on [DuckDB, Trino, or Snowflake](./connectors/), or join tables across them.
 - **Tools and Integrations**: the CLI, VS Code, and [language bindings](./bindings/).
 - **Internals**: how the [Wvlet engine](./engines/wvlet-engine.md) and compiler work, and how to [build Wvlet](./development/build.md).
 
+## What Wvlet adds to SQL
+
+Each section below shows one thing that is shorter or safer to write in Wvlet than in SQL, with a link to the page that explains it.
+
+### Write the steps in the order they run
+
+The query above starts with `from` and adds steps in the order they run. You can add an operator to the end, or comment out the last lines, without rewriting the query. To learn the operators, see [Syntax](./syntax) and the [Design Philosophy](./development/design).
+
+### Change one column without listing the others
+
+Column-level operators change only the columns they name, and every other column passes through:
+
+```wvlet run
+from tpch.tiny.lineitem
+-- Add a new column
+add l_quantity * l_extendedprice as revenue
+-- Rename a column
+rename l_shipdate as ship_date
+-- Exclude a column
+exclude l_comment
+-- Move columns to the left
+shift l_orderkey, revenue, ship_date
+limit 5
+```
+
+In SQL, the same query enumerates every column in each query stage:
+
+```sql
+select * from
+  (select l_orderkey, revenue, ship_date, l_partkey, l_suppkey, l_linenumber, l_quantity, l_extendedprice, l_discount, l_tax, l_returnflag, l_linestatus, l_commitdate, l_receiptdate, l_shipinstruct, l_shipmode from
+    (select l_orderkey, l_partkey, l_suppkey, l_linenumber, l_quantity, l_extendedprice, l_discount, l_tax, l_returnflag, l_linestatus, ship_date, l_commitdate, l_receiptdate, l_shipinstruct, l_shipmode, revenue from
+      (select l_orderkey, l_partkey, l_suppkey, l_linenumber, l_quantity, l_extendedprice, l_discount, l_tax, l_returnflag, l_linestatus, l_shipdate as ship_date, l_commitdate, l_receiptdate, l_shipinstruct, l_shipmode, l_comment, revenue from
+        (select *, l_quantity * l_extendedprice as revenue from lineitem))))
+limit 5
+```
+
+See [Rows and columns](./syntax/rows-and-columns.md).
+
+### Chain function calls with dots
+
+Call a function on a value with a dot, and chain the calls from left to right:
+
+```wvlet run
+from tpch.tiny.lineitem
+group by l_shipmode
+agg _.count, l_quantity.sum.round(0)
+```
+
+In SQL, every function call is nested in parentheses, which takes more cursor and eye movement to write and read:
+
+```sql
+-- You need to wrap each function call with parentheses (More cursor movements!)
+select l_shipmode, count(*), round(sum(l_quantity), 0)
+from lineitem
+group by l_shipmode
+```
+
+See the [Standard Library](./syntax/stdlib.md).
+
+### Reuse queries as models
+
+A model is a named query that can take parameters, like a function that returns a table. See [Data Models](./syntax/data-models.md) for models, functions, and table declarations:
+
+```wvlet run
+model customers_in(nation_id: long) = {
+  from tpch.tiny.customer
+  where c_nationkey = nation_id
+}
+
+-- Call the model, and join it with another table
+from customers_in(1) as c
+join tpch.tiny.nation as n on c.c_nationkey = n.n_nationkey
+select c.c_name, n.n_name
+limit 3
+```
+
+When the query compiles to SQL, the call is replaced with the model's query, and `nation_id` with the value you pass, `1`.
+
+### Manage queries as a module
+
+Queries saved as `.wv` files in a local folder work as a module. Models defined in one file can be referenced from other files in the same folder, and `package` / `import` organize them into namespaces:
+
+```wvlet
+-- lib/persons.wv
+package example
+
+model adults = {
+  from persons
+  where age >= 18
+}
+```
+
+```wvlet
+-- report.wv
+import example.*
+
+from adults
+```
+
+Modules resolve from the local project folder. To share models across projects, such as one pipeline template run for many tenants, keep the shared `.wv` files in the same repository or vendor them in (a copy or a git submodule), and pass per-tenant settings as model parameters.
+
+### Build models into tables, incrementally
+
+Mark models with `with { materialized: 'table' }` and run `wvlet build` to persist them in dependency order, like a dbt project. See [Model Pipelines](./syntax/model-pipelines).
+
+Mark a model with `materialized: 'incremental'`, and `wvlet build` keeps its table up to date by applying only what changed in its sources since the last build. You write only the model's query, with no watermark columns or `is_incremental()` filters:
+
+```wvlet
+model daily_sales with { materialized: 'incremental' } = {
+  from orders
+  where status = 'paid'
+  group by order_date
+  agg amount.sum as total
+}
+```
+
+When rows are appended to `orders`, the build updates the totals of only the days the new paid orders fall on. When `orders` is unchanged, the build skips the model:
+
+```
+flow build (run: ...):
+  stage daily_sales: success (attempts: 1), incremental (4 changes)
+```
+
+Scans, filters, projections, `concat`, inner joins, aggregations, and `distinct` are refreshed incrementally; other queries are rebuilt, and the build says why. See [Incremental models](./syntax/model-pipelines#incremental-models).
+
+### Orchestrate flows (experimental)
+
+Organize queries into data pipelines with `flow` and `stage` constructs, including retries, timeouts, scheduling, sensors, and failure notifications:
+
+```wvlet
+flow daily_report with {
+  schedule: cron('0 2 * * *')  -- 2 AM daily
+  concurrency: 1
+} = {
+  stage extract = from raw_events | where event_date = current_date
+  stage load = from extract | append to daily_summary
+  stage fallback if extract.failed = from backup_events | append to daily_summary
+}
+```
+
+Flow orchestration is experimental. See [Flows](./syntax/flow) for details, and share syntax feedback on [this tracking issue](https://github.com/wvlet/wvlet/issues/2021).
+
 ## Why Wvlet?
 
-Wvlet queries (saved as .wv files) provide an intuitive way to describe data processing pipelines. The Wvlet engine runs them directly, or the compiler turns them into SQL query sequences for a SQL engine.
+Wvlet queries (saved as .wv files) describe data processing pipelines in the order they run. The Wvlet engine runs them directly, or the compiler turns them into SQL query sequences for a SQL engine.
 
-### Traditional SQL Limitations
+### SQL's syntax doesn't follow the data flow
 
 SQL's syntax often does not match the semantic order of data processing. Here is an example cited from _[A Critique of Modern SQL And A Proposal Towards A Simple and Expressive Query Language (CIDR '24)](https://www.cidrdb.org/cidr2024/papers/p48-neumann.pdf)_:
 
@@ -38,10 +227,9 @@ SQL's syntax often does not match the semantic order of data processing. Here is
 ![semantic-order](./img/sql-semantic-order.png)
 </center>
 
-
 In SQL, the syntactic order of `SELECT ...` statements does not align with the actual data flow inside SQL engines.
 
-Wvlet addresses this problem by starting queries with `from ...` (table scan statement), and then streamlining results through subsequent processing operators like `where`, `group by`, and `select`. This approach resembles passing table values through [a UNIX pipe](https://en.wikipedia.org/wiki/Pipeline_(Unix)):
+Wvlet starts queries with `from ...` (a table scan), then passes the rows through later operators such as `where`, `group by`, and `select`. This resembles passing table values through [a UNIX pipe](https://en.wikipedia.org/wiki/Pipeline_(Unix)):
 
 ```wvlet
 -- Starts from table scan
@@ -57,11 +245,13 @@ where (conditions for groups)
 select c1, c2, ...
 order by (ordering columns...)
 ```
-This flow-style syntax allows for creating complex queries in a natural order and adding operators for testing or debugging data in the middle of the query. Google's SQL has also adopted this flow-style by introducing the pipe syntax to simplify writing SQL queries: _[SQL Has Problems. We Can Fix Them: Pipe Syntax In SQL (VLDB 2024)](https://research.google/pubs/sql-has-problems-we-can-fix-them-pipe-syntax-in-sql/)_.
 
-### Modern SQL Challenges
+This flow-style syntax lets you write complex queries in a natural order, and add operators in the middle of a query to test or debug its data. Google's SQL has adopted the same flow style with its pipe syntax: _[SQL Has Problems. We Can Fix Them: Pipe Syntax In SQL (VLDB 2024)](https://research.google/pubs/sql-has-problems-we-can-fix-them-pipe-syntax-in-sql/)_.
+
+### SQL lacks tools for managing many queries
 
 The SQL standard (e.g., SQL-92) lacks essential features for managing multiple queries, such as:
+
 - Reusing and generating queries
 - Multi-query optimization, like incremental processing and pipeline execution
 - Debugging or testing capabilities
@@ -74,7 +264,7 @@ For more on Wvlet's motivation and design, see the presentation slides at Trino 
 <iframe class="speakerdeck-iframe" frameborder="0" src="https://speakerdeck.com/player/4148a46ee4f24fb0816d1207439cbd33" title="Wvlet: A New Flow-Style Query Language For Functional Data Modeling and Interactive Data Analysis - Trino Summit 2024" allowfullscreen="true" ></iframe>
 </center>
 
-### One Size Doesn't Fit All
+### One size doesn't fit all
 
 No single engine fits every workload. An in-process columnar engine suits local files and applications, a GPU suits heavy joins and aggregations, and a warehouse suits data that already lives there. Wvlet keeps one language across these choices, so each workload can run where it runs best:
 
@@ -117,215 +307,3 @@ flowchart LR
 - __Wvlet Engine__: Optimizes the logical plan and executes it on columnar data in the same process.
 - __SQL Generator__: Turns the logical plan into SQL statements in the target engine's dialect.
 - [__Standard Library__](./syntax/stdlib.md): Provides common data type definitions with convenient operators while handling differences between SQL dialects.
-
-## Features
-
-The examples below query the TPC-H tables that every Wvlet engine session can read as `tpch.tiny.<table>` (see the [Quick Start](./syntax/quick-start.md)), and show results from the Wvlet engine.
-
-### Flow-Style Query
-
-Wvlet queries are written in a flow-style, allowing for a natural description of data processing pipelines. For more details, see the following documents:
-
-- [Query Syntax](./syntax)
-- [Design Philosophy](./development/design)
-
-Example Wvlet Query:
-```wvlet
--- Starting with table scan
-from tpch.tiny.lineitem
--- Filtering rows
-where l_shipdate >= '1994-01-01'::date
--- Apply further filtering
-where l_shipdate < '1995-01-01'::date
--- Grouping rows
-group by l_shipmode
--- Processing grouped rows
-agg _.count as cnt
-
-┌────────────┬──────┐
-│ l_shipmode │ cnt  │
-│   string   │ long │
-├────────────┼──────┤
-│ SHIP       │ 1325 │
-│ AIR        │ 1313 │
-│ TRUCK      │ 1314 │
-│ REG AIR    │ 1315 │
-│ RAIL       │ 1334 │
-│ FOB        │ 1285 │
-│ MAIL       │ 1250 │
-├────────────┴──────┤
-│ 7 rows            │
-└───────────────────┘
-```
-
-#### Dual-Syntax Support: SQL and Wvlet
-
-Wvlet supports SQL syntax for compatibility with existing SQL queries. You can write SQL queries in `.sql` files and use the same features as Wvlet queries, including running them on the Wvlet engine. `wvlet to_wvlet` converts a SQL query into the flow-style syntax; see [Coming from SQL](./syntax/coming-from-sql.md).
-
-### Column-Level Operators
-
-Wvlet provides column-level operators to process selected columns efficiently.
-
-Example:
-```wvlet
-from tpch.tiny.lineitem
--- Add a new column
-add l_quantity * l_extendedprice as revenue
--- Rename a column
-rename l_shipdate as ship_date
--- Exclude a column
-exclude l_comment
--- Reorder columns
-shift l_orderkey, revenue, ship_date
-limit 5;
-
-┌────────────┬───────────────┬────────────┬───────────┬───────────┬──────────────┬───────>
-│ l_orderkey │    revenue    │ ship_date  │ l_partkey │ l_suppkey │ l_linenumber │  l_qua>
-│    long    │ decimal(30,4) │    date    │   long    │   long    │     long     │ decima>
-├────────────┼───────────────┼────────────┼───────────┼───────────┼──────────────┼───────>
-│          1 │  1300848.6400 │ 1995-08-09 │      1369 │        84 │            1 │       >
-│          1 │  1033318.4000 │ 1995-09-11 │      1108 │        81 │            2 │       >
-│          2 │     5089.4800 │ 1997-09-15 │       372 │        73 │            1 │       >
-│          2 │  2869534.0800 │ 1997-09-10 │       726 │        27 │            2 │       >
-│          2 │  1478184.9600 │ 1997-08-13 │       543 │        34 │            3 │       >
-├────────────┴───────────────┴────────────┴───────────┴───────────┴──────────────┴───────>
-│ 5 rows                                                                                 >
-└────────────────────────────────────────────────────────────────────────────────────────>
-```
-
-If you write the same query in SQL, all column names must be enumerated in each query stage:
-
-```sql
-select * from
-  (select l_orderkey, revenue, ship_date, l_partkey, l_suppkey, l_linenumber, l_quantity, l_extendedprice, l_discount, l_tax, l_returnflag, l_linestatus, l_commitdate, l_receiptdate, l_shipinstruct, l_shipmode from
-    (select l_orderkey, l_partkey, l_suppkey, l_linenumber, l_quantity, l_extendedprice, l_discount, l_tax, l_returnflag, l_linestatus, ship_date, l_commitdate, l_receiptdate, l_shipinstruct, l_shipmode, revenue from
-      (select l_orderkey, l_partkey, l_suppkey, l_linenumber, l_quantity, l_extendedprice, l_discount, l_tax, l_returnflag, l_linestatus, l_shipdate as ship_date, l_commitdate, l_receiptdate, l_shipinstruct, l_shipmode, l_comment, revenue from
-        (select *, l_quantity * l_extendedprice as revenue from lineitem))))
-limit 5
-```
-
-### Chaining Function Calls
-
-Wvlet supports dot-notation for chaining function calls.
-
-Example:
-```wvlet
-from tpch.tiny.lineitem
-group by l_shipmode
-agg _.count, l_quantity.sum.round(0);
-
-┌────────────┬──────────────┬──────────────────────────┐
-│ l_shipmode │ count_star() │ round(sum(l_quantity),0) │
-│   string   │     long     │      decimal(38,0)       │
-├────────────┼──────────────┼──────────────────────────┤
-│ FOB        │         8601 │                   217830 │
-│ REG AIR    │         8648 │                   218602 │
-│ SHIP       │         8648 │                   220957 │
-│ TRUCK      │         8570 │                   217851 │
-│ RAIL       │         8592 │                   219992 │
-│ AIR        │         8632 │                   221346 │
-│ MAIL       │         8569 │                   218011 │
-├────────────┴──────────────┴──────────────────────────┤
-│ 7 rows                                               │
-└──────────────────────────────────────────────────────┘
-```
-
-In SQL, every function call needs to be nested with parentheses, which require more cursor and eye movements to write the query:
-```sql
--- You need to wrap each function call with parentheses (More cursor movements!)
-select l_shipmode, count(*), round(sum(l_quantity), 0)
-from lineitem
-group by l_shipmode
-```
-
-### Functional Data Modeling
-
-Define reusable data models that take parameters. See [Data Models](./syntax/data-models.md) for models, functions, and table declarations.
-
-Example: 
-```wvlet
-model lookup(person_id: int) = {
-  from persons
-  where id = ${person_id}
-}
-```
-
-Calling this model:
-```wvlet
-from lookup(1)
-
--- In the compiled SQL, ${person_id} will be replaced with the given input 1:
-select * from persons
-where id = 1
-```
-
-Composing the model with another table:
-```wvlet
-from lookup(1) as p
-join address_table 
-  on p.id = address_table.person_id
-```
-
-### Flow Orchestration (Experimental)
-
-Organize queries into data pipelines with `flow` and `stage` constructs, including retries, timeouts, scheduling, sensors, and failure notifications:
-
-```wvlet
-flow daily_report with {
-  schedule: cron('0 2 * * *')  -- 2 AM daily
-  concurrency: 1
-} = {
-  stage extract = from raw_events | where event_date = current_date
-  stage load = from extract | append to daily_summary
-  stage fallback if extract.failed = from backup_events | append to daily_summary
-}
-```
-
-Flow orchestration is experimental — see [Flow & Stage Syntax](./syntax/flow) for details, and share syntax feedback on [this tracking issue](https://github.com/wvlet/wvlet/issues/2021).
-
-### Managing Queries As A Reusable Module
-
-Queries saved as `.wv` files in a local folder work as a module. Models defined in one file can be referenced from other files in the same folder, and `package` / `import` organize them into namespaces:
-
-```wvlet
--- lib/persons.wv
-package example
-
-model adults = {
-  from persons
-  where age >= 18
-}
-```
-
-```wvlet
--- report.wv
-import example.*
-
-from adults
-```
-
-Mark models with `with { materialized: 'table' }` and run `wvlet build` to persist them in dependency order, like a dbt project. See [Model Pipelines](./syntax/model-pipelines).
-
-Modules resolve from the local project folder. To share models across projects, such as one pipeline template run for many tenants, keep the shared `.wv` files in the same repository or vendor them in (a copy or a git submodule), and pass per-tenant settings as model parameters.
-
-### Incremental Processing
-
-Mark a model with `materialized: 'incremental'`, and `wvlet build` keeps its table up to date by applying only what changed in its sources since the last build. You write only the model's query, with no watermark columns or `is_incremental()` filters:
-
-```wvlet
-model daily_sales with { materialized: 'incremental' } = {
-  from orders
-  where status = 'paid'
-  group by order_date
-  agg amount.sum as total
-}
-```
-
-When rows are appended to `orders`, the build updates the totals of only the days the new paid orders fall on. When `orders` is unchanged, the build skips the model:
-
-```
-flow build (run: ...):
-  stage daily_sales: success (attempts: 1), incremental (4 changes)
-```
-
-Scans, filters, projections, `concat`, inner joins, aggregations, and `distinct` are refreshed incrementally; other queries are rebuilt, and the build says why. See [Incremental models](./syntax/model-pipelines#incremental-models).

@@ -3,11 +3,26 @@ description: "A hands-on Wvlet tutorial: start the wvlet shell, query the built-
 sidebar_position: 1
 ---
 
+import MovedAnchors from '@site/src/components/MovedAnchors';
+
+<MovedAnchors
+  to="/docs/syntax/quick-start"
+  anchors={{
+    'a-walk-through-example': '/docs/syntax/quick-start#run-your-first-queries',
+    'writing-queries': '/docs/syntax/quick-start#write-a-query-one-line-at-a-time',
+    'exploring-data': '/docs/syntax/quick-start#look-inside-a-query',
+    'reusing-queries': '/docs/syntax/quick-start#reuse-queries',
+    'saving-queries-in-wv-files': '/docs/syntax/quick-start#save-queries-in-wv-files',
+  }}
+/>
+
 # Quick Start
 
-## A Walk-Through Example
+This tutorial takes about ten minutes. You run queries on built-in sample data, look at a table's columns and rows in the middle of a query, and save a query to reuse it. By the end, you can read and write the flow-style queries that the rest of these docs use.
 
-Let's start with a simple example. If you haven't installed the `wvlet` command, [install Wvlet](../usage/install.md) first. `wvlet` with no arguments starts an [interactive shell](../usage/repl.md) that runs queries on the in-process [Wvlet engine](../engines/wvlet-engine.md), so there is no database to set up.
+## Run your first queries
+
+If you haven't installed the `wvlet` command, [install Wvlet](../usage/install.md) first. `wvlet` with no arguments starts an [interactive shell](../usage/repl.md) that runs queries on the in-process [Wvlet engine](../engines/wvlet-engine.md), so there is no database to set up.
 
 Every Wvlet engine session can read a generated [TPC-H benchmark](https://www.tpc.org/tpch/) data set as `tpch.<scale>.<table>`. This tutorial uses the smallest one, `tpch.tiny` (scale factor 0.01). Rows are generated in memory while a query reads them, so nothing is written to disk. See [Built-in tpch and tpcds catalogs](../engines/wvlet-engine-sample-data.md) for larger scale factors and the TPC-DS tables.
 
@@ -61,11 +76,13 @@ select c_name, c_address
 limit 5
 ```
 
-## Writing Queries
+## Write a query one line at a time
+
+Each line of a query usually holds one [relational operator](./how-queries-work.md), which takes the table from the line above and returns a new table. So you can read a query from top to bottom, and grow it by adding a line at the end.
 
 ### One-Liner Queries
 
-In Wvlet, each query line often matches a single [relational operator](./how-queries-work.md), which processes a given input table and returns a new table. Newlines, however, are not mandatory. You can fit the whole query within a single line, which is convenient for quick data exploration:
+Newlines, however, are not mandatory. You can fit the whole query within a single line, which is convenient for quick data exploration:
 
 ```wvlet run
 from tpch.tiny.customer where c_mktsegment = 'HOUSEHOLD' limit 5
@@ -85,7 +102,9 @@ agg _.count as customer_count
 
 Comments in Wvlet start with `--` and continue to the end of the line.
 
-## Exploring Data
+## Look inside a query
+
+Because every line returns a table, you can stop at any line and look at its columns or its rows. This is the fastest way to find a mistake in a long query.
 
 ### Describing Table Schema
 
@@ -173,7 +192,7 @@ from tpch.tiny.customer
 select c_custkey, c_name, c_nationkey
 ```
 
-## Reusing Queries
+## Reuse queries
 
 In Wvlet, you can name a query using the `select as` operator, and refer to the named query result in the subsequent queries:
 
@@ -195,9 +214,9 @@ from domestic_customer
 limit 5
 ```
 
-Unlike SQL views, which are registered to the system catalog, named queries are available only in the current scope (e.g., the current Wvlet shell session).
+Unlike SQL views, which are registered to the system catalog, named queries are available only in the current scope (e.g., the current Wvlet shell session). See [Naming and reusing queries](./data-models.md) for `val`, `with`, and models.
 
-## Saving Queries in .wv Files
+## Save queries in .wv files
 
 If you want to reuse the query in other sessions or share it with others, you can save the query to a file with the `.wv` extension:
 

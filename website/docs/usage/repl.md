@@ -6,7 +6,9 @@ sidebar_position: 2
 
 # Interactive Shell
 
-Run `wvlet` with no arguments on a terminal (or `wvlet repl`) to launch an interactive query editor for the console. In the shell, you can write SQL queries, run them, and see the results interactively. The shell comes with every [distribution](install.md): npm and the JVM CLI, where `wv` is an alias of `wvlet repl`.
+The interactive shell is where you explore data: write a query, run it, look at the result, and refine the query line by line. Run `wvlet` with no arguments on a terminal (or `wvlet repl`) to start it. The shell comes with every [distribution](install.md): npm and the JVM CLI, where `wv` is an alias of `wvlet repl`.
+
+Type a query at the `wv>` prompt and end it with `;` to run it. A result that doesn't fit the screen opens in a `less`-style pager: use the arrow and page keys to move, and `q` to return to the prompt. While you write a query, `ctrl-j ctrl-d` shows the columns at the cursor's line and `ctrl-j ctrl-t` shows its rows, so you can check each step before you add the next one; see [Shortcut Keys](#shortcut-keys) and the [Quick Start](../syntax/quick-start.md#look-inside-a-query).
 
 ![wvlet shell](/img/demo.gif)
 

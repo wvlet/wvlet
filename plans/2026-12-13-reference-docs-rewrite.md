@@ -80,3 +80,9 @@ Lane: **Standard**. It restructures the user-facing docs, and the order and dept
 - Keep `query-syntax.md` as the single page and reorder it: a 2,100-line page cannot teach one idea at a time.
 - Teaching chapters with a separate thin reference: splits each fact across two pages, and edge cases drift from the text that introduces them.
 - A separate book next to the reference (#3213): rejected by the user.
+
+## Preferences learned
+
+- Context: operator list page. Chose: call it "Cheat Sheet" and add a navbar item. User chose: plain name "Syntax", made the Language section's index page, no extra navbar item. Principle: name pages for what readers look for; one entry point per page.
+- Context: stdlib function list layout. Chose: a custom table layout. User chose: follow the playground's function list design, which is already well designed. Principle: reuse a design that already works in the product.
+- Context: stdlib tour and generated stdlib reference. Chose: keep two pages. User chose: merge them into one page. Principle: don't split one lookup task across two pages readers can't tell apart.

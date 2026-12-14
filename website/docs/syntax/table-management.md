@@ -1,35 +1,142 @@
+---
+description: "Write query results to tables with save to and append to, insert or update by key, delete and update rows, declare a table's columns and constraints, change columns with reshape, and manage schemas, views, and attached databases."
+---
+
 # Managing Tables and Schemas
 
-Create, write, change, and drop schemas, tables, and views with Wvlet statements. The same statements run on the [Wvlet engine](../engines/wvlet-engine.md) and compile to the SQL of each connector, so scripts don't need `execute sql"..."` for catalog work. For a walkthrough of files and tables on the Wvlet engine, start with [Tables and Files](../engines/wvlet-engine-tables.md).
+A query reads tables. The statements on this page change them: write a query's result to a table, add or replace rows, declare the columns a table must have, change those columns later, and organize tables into schemas. Use them when a result should outlive the query, such as a cleaned table that later queries read or a daily job that adds new rows.
 
-## Schemas
-
-Create or drop a schema (a namespace for tables). Modifiers such as `if not exists` follow the name:
+The same statements run on the [Wvlet engine](../engines/wvlet-engine.md) and compile to the SQL of each connector, so scripts don't need `execute sql"..."` for catalog work. For where tables and files live on the Wvlet engine, start with [Tables and Files](../engines/wvlet-engine-tables.md).
 
 ```wvlet
-create schema staging
-create schema staging if not exists
+-- Create a table from a query, replacing any earlier table of that name
+from [[1, 'alice', 'active'], [2, 'bob', 'active']] as t(id, name, status)
+save to users;
 
-drop schema staging
-drop schema staging if exists
+-- Insert or update rows by key
+from [[2, 'bob', 'dormant'], [3, 'carol', 'active']] as t(id, name, status)
+append to users on id;
+
+from users
+order by id
 ```
 
-`in '<uri>'` gives a schema a storage location, and `with key: value` options set engine properties. Both become schema properties on engines that have them, such as Trino's `WITH (location = ...)`. Engines without them, such as DuckDB, reject the statement:
+Read it as three statements, separated by `;`:
+
+1. `save to users` writes the two rows as a new table `users`.
+2. `append to users on id` updates the row whose `id` already exists (bob) and inserts the other (carol).
+3. `from users` reads the table back.
+
+Running the script again gives the same three rows: `save to` replaces the table, and the keyed append updates rows instead of adding copies.
+
+## Write query results to tables
+
+A write is a query whose last line says where its rows go. Two statements cover most work:
+
+- `save to t` replaces the table `t` with the query's rows, creating it if it is missing.
+- `append to t` adds the query's rows to `t`, creating it if it is missing.
+
+Because `save to` replaces, re-running a script gives the same table. Use `append to` when each run brings new rows, such as one day's events.
+
+Both statements have two forms that compile to the same statement. The flow form ends a query, which suits interactive work: you look at the rows first, then add the last line.
 
 ```wvlet
-create schema sales in 's3://bucket/sales/' if not exists
-create schema sales in 's3://bucket/sales/' with owner: 'etl'
+from orders
+where amount > 0
+save to cleansed_orders
 ```
 
-To drop a schema with the tables it holds, add `cascade: true`:
+The block form names the target first, so a pipeline script shows what each statement writes before its query:
 
 ```wvlet
-drop schema staging if exists with cascade: true
+save to cleansed_orders {
+  from orders
+  where amount > 0
+}
+
+append to events(id, name) {
+  from staged_events
+}
 ```
+
+`append to` matches columns by position, or by the names you list, as in `append to events(id, name)`.
+
+### Write files and Iceberg tables
+
+Give `save to` and `append to` a quoted path to write a file or an Iceberg table instead of a table: `save to 'out/orders.parquet'`. See [Save results](../engines/wvlet-engine-tables.md#save-results) for examples and [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for every option.
+
+### Seed a table once {#seeding-a-table-once}
+
+`save to` replaces the table by default. With `if not exists`, the statement does nothing when the table exists, so running the script again never overwrites or duplicates data:
+
+```wvlet
+save to calendar if not exists {
+  from date_dimension_source
+}
+```
+
+### Automatic table creation
+
+Writing to a missing table creates it, so most pipelines need no `create table`. When a [`table` declaration](#declare-a-tables-columns) is in scope, the new table gets the declared column types, not the types of the first query:
+
+```wvlet
+table events = {
+  id: long
+  name: string
+}
+
+-- In an empty database: creates events with (id: long, name: string), then inserts the rows
+append to events {
+  from [[1, 'click'], [2, 'view']] as t(id, name)
+}
+```
+
+[What each statement does](#what-each-statement-does) lists the result for a missing and an existing table.
+
+## Insert or update rows by key {#keyed-append-insert-or-update}
+
+`append to ... on <keys>` inserts or updates. A row whose key columns match an existing row replaces that row's other columns, and the other rows are inserted. Plain `append to` only inserts.
+
+Use it when a source can send the same row twice, such as a daily export that repeats yesterday's changes. Re-running the write leaves one row per key, as the example at the top of this page shows. Both forms work:
+
+```wvlet
+from staged_users
+append to users on user_id
+
+append to metrics on date, metric_name {
+  from daily_metrics
+}
+```
+
+`append to ... on` matches columns by name, not by position. A row with a NULL key is always inserted. Connectors run it as `MERGE INTO`.
+
+## Delete rows
+
+Select the rows with `from` and `where`, then end with `delete`:
+
+```wvlet
+from users
+where deleted_at < current_date() - '1 year':duration
+delete
+```
+
+`delete` removes every row that the query above it selects. Because the query is an ordinary query, you can run it without `delete` first to check the rows.
+
+## Update rows
+
+`update` follows the same pattern as `delete`: select the rows with `where`, then set the new values. The input must be filters over one table.
+
+```wvlet
+from users
+where last_login < current_date() - '1 year':duration
+update status = 'dormant', updated_at = now()
+```
+
+The Wvlet engine doesn't run `update` yet. Use a [keyed `append to`](#keyed-append-insert-or-update), or run the statement on a connector such as DuckDB.
 
 ## Declare a table's columns
 
-A `table` declaration lists a table's columns with the same `name: type` notation as `type` definitions. A declaration changes nothing in the database. It only gives the compiler the columns for type checking, so you can keep declarations in shared files that other scripts `import`:
+A `table` declaration lists a table's columns with the same `name: type` notation as `type` definitions. A declaration changes nothing in the database. It gives the compiler the columns for type checking, and it tells writes which columns and types to create. Keep declarations in shared files that other scripts `import`:
 
 ```wvlet
 table users = {
@@ -41,7 +148,26 @@ table users = {
 
 ### Column defaults
 
-`= expr` after a column's type gives it a default. The default becomes a `DEFAULT` clause in the `CREATE TABLE` of `create table` and of a table that `append to` creates, so an insert that omits the column gets the default:
+`= expr` after a column's type gives it a default. An insert that omits the column gets the default:
+
+```wvlet
+table signups = {
+  id: int primary key
+  email: string not null
+  status: string = 'active'
+}
+
+create or replace table signups;
+
+-- status gets its default
+append to signups (id, email) {
+  from [[1, 'a@example.com'], [2, 'b@example.com']] as t(id, email)
+};
+
+from signups
+```
+
+The default becomes a `DEFAULT` clause in the `CREATE TABLE` of `create table` and of a table that `append to` creates. Another example, with an expression as the default:
 
 ```wvlet
 table users = {
@@ -59,11 +185,9 @@ append to users (id, name) {
 }
 ```
 
-A column reused through `like` or `extends` keeps its default. Engines whose `CREATE TABLE` has no `DEFAULT` clause, such as Trino, reject a create with column defaults at compile time instead of dropping them.
-
 ### Column constraints
 
-`primary key`, `unique`, and `not null` after a column's type declare constraints, and the engine enforces them on every write:
+`primary key`, `unique`, and `not null` after a column's type declare constraints, and the engine enforces them on every write. Declare them when a mistake upstream, such as a duplicate id, should stop the write instead of reaching later queries:
 
 ```wvlet
 table users = {
@@ -74,9 +198,7 @@ table users = {
 }
 ```
 
-Constraints go into the `CREATE TABLE` the same way defaults do, and `like` and `extends` keep them. Engines without column constraints in `CREATE TABLE`, such as Trino, reject the create at compile time.
-
-A [keyed `append to ... on <keys>`](#keyed-append-insert-or-update) needs no declared constraints. Declare them when you want the engine to enforce the keys that your pipeline assumes.
+Constraints go into the `CREATE TABLE` the same way defaults do. A [keyed `append to ... on <keys>`](#keyed-append-insert-or-update) needs no declared constraints. Declare them when you want the engine to enforce the keys that your pipeline assumes.
 
 ### Reuse columns with `like`
 
@@ -113,10 +235,7 @@ from events
 where _.is_recent
 ```
 
-- Columns from parents come first, in the order of the parent list.
-- A column that two parents give with the same type appears once. The same name with different types is a compile-time error.
-- `create table` and creation on write make all the columns.
-- One declaration can't use both `extends` and `like`.
+The [Reference](#extends-and-like) lists how parents combine.
 
 ### Bind a declaration to a location
 
@@ -137,7 +256,7 @@ create table analytics.events if not exists
 
 ### Row methods
 
-A declaration can hold `def` members: expressions over the table's columns that queries can call. A method works on a scan of the table and on a model that has the table's type (`model all_users: users = { ... }`):
+A declaration can hold `def` members: expressions over the table's columns that queries can call. Name a rule once, such as what counts as an active user, and every query uses the same rule. A method works on a scan of the table and on a model that has the table's type (`model all_users: users = { ... }`):
 
 ```wvlet
 table users = {
@@ -154,7 +273,7 @@ where _.is_active
 
 ## Create and drop tables
 
-`create table` makes a declared table in the database. It takes nothing after the table name, because the columns come from the `table` declaration. It follows SQL's rules:
+`create table` makes a declared table in the database, empty. It takes nothing after the table name, because the columns come from the `table` declaration. It follows SQL's rules:
 
 ```wvlet
 create table users                  -- an error if the table exists
@@ -175,110 +294,9 @@ Most pipelines don't need `create table`: `save to` and `append to` create a dec
 On the Wvlet engine, `drop table` of a warehouse table deletes its folder. See [Keep tables across sessions](../engines/wvlet-engine-tables.md#persistent-tables) for the operations that delete data.
 :::
 
-## Write query results to tables
-
-`save to` and `append to` have two forms that compile to the same statement. The flow form ends a query, which suits interactive work:
-
-```wvlet
-from orders
-where amount > 0
-save to cleansed_orders
-```
-
-The block form names the target first, so a pipeline script shows what each statement writes before its query:
-
-```wvlet
-save to cleansed_orders {
-  from orders
-  where amount > 0
-}
-
-append to events(id, name) {
-  from staged_events
-}
-```
-
-### Write files and Iceberg tables
-
-Give `save to` and `append to` a quoted path to write a file or an Iceberg table instead of a table: `save to 'out/orders.parquet'`. See [Save results](../engines/wvlet-engine-tables.md#save-results) for examples and [File formats and options](../engines/wvlet-engine-tables-reference.md#file-formats-and-options) for every option.
-
-### Seed a table once {#seeding-a-table-once}
-
-`save to` replaces the table by default. With `if not exists`, the statement does nothing when the table exists, so running the script again never overwrites or duplicates data:
-
-```wvlet
-save to calendar if not exists {
-  from date_dimension_source
-}
-```
-
-### Automatic table creation
-
-Writing to a missing table creates it. `save to` always creates or replaces the table. `append to` creates a missing table before it inserts rows. When a `table` declaration is in scope, the new table gets the declared column types, not the types of the first query:
-
-```wvlet
-table events = {
-  id: long
-  name: string
-}
-
--- In an empty database: creates events with (id: long, name: string), then inserts the rows
-append to events {
-  from [[1, 'click'], [2, 'view']] as t(id, name)
-}
-```
-
-| Statement | Table missing | Table exists |
-|-----------|---------------|--------------|
-| `save to t` | Created from the query | Replaced with the new query result |
-| `save to t if not exists` | Created from the query | Nothing happens (seed once) |
-| `append to t` | Created (with the declared columns, if any), then rows inserted | Rows are appended |
-| `create table t` | Created from the declaration | Error (as in SQL) |
-| `create table t if not exists` | Created from the declaration | Nothing happens |
-| `create or replace table t` | Created from the declaration | Dropped and recreated empty |
-
-## Delete rows
-
-Select the rows with `from` and `where`, then end with `delete`:
-
-```wvlet
-from users
-where deleted_at < current_date() - '1 year':duration
-delete
-```
-
-`delete` removes every row that the query above it selects. Run the query without `delete` first to check the rows.
-
-## Update rows
-
-`update` follows the same pattern as `delete`: select the rows with `where`, then set the new values. The input must be filters over one table.
-
-```wvlet
-from users
-where last_login < current_date() - '1 year':duration
-update status = 'dormant', updated_at = now()
-```
-
-The Wvlet engine doesn't run `update` yet. Use a keyed `append to`, or run the statement on a connector such as DuckDB.
-
-## Keyed append (insert or update) {#keyed-append-insert-or-update}
-
-`append to ... on <keys>` inserts or updates. A row whose key columns match an existing row replaces that row's other columns, and the other rows are inserted. Plain `append to` only inserts. Both the flow and block forms work, and connectors run it as `MERGE INTO`:
-
-```wvlet
-from staged_users
-append to users on user_id
-
-append to metrics on date, metric_name {
-  from daily_metrics
-}
-```
-
-`append to ... on` matches columns by name. A row with a NULL key is always inserted.
-
 ## Change a table's columns
 
-`reshape` changes a table's columns with the column operators of queries (`add`, `rename ... as`, `exclude`, and `cast ... as`) in a block. SQL's `alter table` works too. The operations run in order, one `ALTER TABLE` statement each:
+`reshape` changes a table's columns and keeps its rows. It uses the column operators of queries (`add`, `rename ... as`, `exclude`, and `cast ... as`) in a block, so changing a table reads like changing a query's output. SQL's `alter table` works too.
 
 ```wvlet
 reshape users {
@@ -289,7 +307,9 @@ reshape users {
 }
 ```
 
-You can run a `reshape` again safely: `add` does nothing when the column exists with that type, `exclude` when the column is gone, and `cast` when the column has the target type.
+The operations run in order, one `ALTER TABLE` statement each. Existing rows keep their values. An added column is NULL in them, unless it has a default.
+
+You can run a `reshape` again safely: `add` does nothing when the column exists with that type, `exclude` when the column is gone, and `cast` when the column has the target type. A migration script can keep its `reshape` blocks and run them on every deploy.
 
 `set` and `drop` change a column's `not null` constraint and default, with the syntax of column declarations (`active: boolean not null = true`):
 
@@ -302,16 +322,38 @@ reshape users {
 }
 ```
 
-- Existing rows keep their values. An added column is NULL in them, unless it has a default.
-- `set c not null` fails when an existing row has a NULL in `c`.
-- On the Wvlet engine, a column in a key can't be excluded.
-- When a `table` declaration and the database differ, [`wvlet catalog diff`](../usage/catalog-import.md#detecting-schema-drift) writes the `reshape` block that makes them match.
+When a `table` declaration and the database differ, [`wvlet catalog diff`](../usage/catalog-import.md#detecting-schema-drift) writes the `reshape` block that makes them match.
 
 ## Rename tables and schemas
 
 ```wvlet
 rename table users to customers
 rename schema staging to archive
+```
+
+## Schemas
+
+A schema is a namespace for tables, such as `staging` or `marts`. Create or drop one. Modifiers such as `if not exists` follow the name:
+
+```wvlet
+create schema staging
+create schema staging if not exists
+
+drop schema staging
+drop schema staging if exists
+```
+
+`in '<uri>'` gives a schema a storage location, and `with key: value` options set engine properties. Engines without schema properties, such as DuckDB, reject them; see [Engine support](#engine-support):
+
+```wvlet
+create schema sales in 's3://bucket/sales/' if not exists
+create schema sales in 's3://bucket/sales/' with owner: 'etl'
+```
+
+To drop a schema with the tables it holds, add `cascade: true`:
+
+```wvlet
+drop schema staging if exists with cascade: true
 ```
 
 ## Views
@@ -338,10 +380,7 @@ The Wvlet engine doesn't run views yet. Run them on a connector such as DuckDB o
 
 ## Attach other databases
 
-`import database '<path>' as <name>` opens another database under an alias, so its tables are addressable as `<name>.<table>`. What the path can name depends on the engine:
-
-- On the Wvlet engine, the path is the folder of an [L-Store database](../engines/wvlet-engine-lstore.md#databases), local or on S3, GCS, or Azure.
-- On DuckDB, the path is a database file, or a URI whose scheme selects the engine, such as `postgres://`.
+`import database '<path>' as <name>` opens another database under an alias, so its tables are addressable as `<name>.<table>`. Use it to read an archive or another team's database next to your own:
 
 ```wvlet
 -- Attach a local DuckDB file
@@ -357,7 +396,66 @@ import database 'postgres://host/mydb' as pg
 import database 'archive.duckdb' as archive with read_only: true
 ```
 
+`import` names a database, and `use` switches to it: after the import, `use archive` makes `archive` the current database on the Wvlet engine. [Attaching databases](#attaching-databases) lists what the path can name on each engine.
+
+## Reference
+
+### What each statement does
+
+| Statement | Table missing | Table exists |
+|-----------|---------------|--------------|
+| `save to t` | Created from the query | Replaced with the new query result |
+| `save to t if not exists` | Created from the query | Nothing happens (seed once) |
+| `append to t` | Created (with the declared columns, if any), then rows inserted | Rows are appended |
+| `append to t on k` | Created, then rows inserted | Rows with a matching `k` are replaced, other rows are inserted |
+| `create table t` | Created from the declaration | Error (as in SQL) |
+| `create table t if not exists` | Created from the declaration | Nothing happens |
+| `create or replace table t` | Created from the declaration | Dropped and recreated empty |
+
+- `save to` always creates or replaces the table. `append to` creates a missing table before it inserts rows.
+- `append to t` matches columns by position, or by the names in `append to t (c1, c2)`. `append to t on k` matches columns by name. A row with a NULL key is always inserted. Connectors run a keyed append as `MERGE INTO`.
+- `update` takes filters over one table as its input.
+
+### Engine support
+
+| Feature | Wvlet engine | Connectors |
+| --- | --- | --- |
+| Column defaults and constraints in `create table` | Yes, enforced on every write | Engines whose `CREATE TABLE` has no `DEFAULT` clause or column constraints, such as Trino, reject the create at compile time instead of dropping them |
+| `update` | Not yet: use a keyed `append to` | Yes, such as DuckDB |
+| Views | Not yet | Yes, such as DuckDB and Trino |
+
+- `create schema ... in '<uri>'` and its `with` options become schema properties on engines that have them, such as Trino's `WITH (location = ...)`. Engines without them, such as DuckDB, reject the statement.
+- On the Wvlet engine, `drop table` of a warehouse table deletes the table's folder.
+
+### Declarations
+
+- A declaration changes nothing in the database. `create table`, `save to`, and `append to` use it to create a missing table.
+- A column reused through `like` or `extends` keeps its default and constraints.
+- A method (`def`) works on a scan of the table and on a model that has the table's type.
+
+### extends and like {#extends-and-like}
+
+- Columns from parents come first, in the order of the parent list, then the declaration's own columns.
+- A column that two parents give with the same type appears once. The same name with different types is a compile-time error.
+- `create table` and creation on write make all the columns.
+- One declaration can't use both `extends` and `like`.
+
+### reshape
+
+- The operations run in order, one `ALTER TABLE` statement each.
+- `add` does nothing when the column exists with that type, `exclude` when the column is gone, and `cast` when the column has the target type.
+- `set c not null` fails when an existing row has a NULL in `c`.
+- On the Wvlet engine, a column in a key can't be excluded.
+- An added column is NULL in existing rows, unless it has a default.
+
+### Attaching databases
+
+What the path of `import database` can name depends on the engine:
+
+- On the Wvlet engine, the path is the folder of an [L-Store database](../engines/wvlet-engine-lstore.md#databases), local or on S3, GCS, or Azure.
+- On DuckDB, the path is a database file, or a URI whose scheme selects the engine, such as `postgres://`. Options pass through to the engine (`read_only: true` becomes `READ_ONLY`), and `engine: '<name>'` overrides the engine that the path selects.
+
+Naming:
+
 - Without `as`, the alias is the last part of the path without its database file extension: `'archive.duckdb'` is `archive`. A URI or name that gives no plain name needs `as`.
 - `import '<path>' as <name>` is the short form, and `use '<path>' as <name>` is the older spelling. The Wvlet formatter prints `import database`.
-- `import` names a database, and `use` switches to it: after the import, `use archive` makes `archive` the current database on the Wvlet engine.
-- On DuckDB, options pass through to the engine (`read_only: true` becomes `READ_ONLY`), and `engine: '<name>'` overrides the engine that the path selects.

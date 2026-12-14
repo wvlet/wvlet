@@ -172,7 +172,7 @@ from my_model
 limit 10
 ```
 
-A model body can read other models, so you can build larger models from smaller ones. Wvlet finds models and functions defined in `.wv` files in the working folder (`-w`), so a model defined in one file can be read from another. Use `package` and `import` to organize them into namespaces; see [Managing Queries As A Reusable Module](../index.md#managing-queries-as-a-reusable-module).
+A model body can read other models, so you can build larger models from smaller ones. Wvlet finds models and functions defined in `.wv` files in the working folder (`-w`), so a model defined in one file can be read from another. Use `package` and `import` to organize them into namespaces; see [Managing Queries As A Reusable Module](../index.md#manage-queries-as-a-module).
 
 ### Document a model
 
