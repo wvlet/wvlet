@@ -582,6 +582,11 @@ class SltRunnerTest extends UniTest:
     ) shouldBe List("default_null_order" -> false)
     DuckDBDialect.settings("SET TimeZone = 'UTC+8'") shouldBe List("timezone" -> false)
     DuckDBDialect.settings("SET TimeZone = 'UTC'") shouldBe List("timezone" -> true)
+    // The engine rejects expressions past DuckDB's default depth only
+    DuckDBDialect.settings("SET max_expression_depth=100") shouldBe
+      List("max_expression_depth" -> false)
+    DuckDBDialect.settings("SET max_expression_depth TO 1000;") shouldBe
+      List("max_expression_depth" -> true)
     // The file differs, and the engine's type too
     val three = "query I\nSELECT 1\n----\n7\n"
     duckdb(three).map(_.takeWhile(_ != ':')) shouldBe List("only the file differs")
