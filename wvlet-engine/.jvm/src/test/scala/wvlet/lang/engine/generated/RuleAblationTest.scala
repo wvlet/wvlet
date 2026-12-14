@@ -66,9 +66,10 @@ class RuleAblationTest extends UniTest:
   test("hold for seed 2087, sorted by a double key that is 4.9E-324 next to 0.0") {
     val q = QueryGenerator.fromSeed(2087)
     for route <- routes do
-      val o = RuleAblation.check(runner, q, route, Storage.Parquet)
-      if o.isFailure then
-        fail(s"${route.label}: ${o}")
+      RuleAblation.check(runner, q, route, Storage.Parquet) match
+        case AblationOutcome.Holds(_) =>
+        case o                        =>
+          fail(s"${route.label}: ${o}")
   }
 
   test("return the same rows with the fired rules turned off") {

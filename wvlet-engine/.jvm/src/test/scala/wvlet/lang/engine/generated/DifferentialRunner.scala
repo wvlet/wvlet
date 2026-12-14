@@ -576,8 +576,6 @@ object DifferentialRunner:
     v match
       case d: Double =>
         floatKey(d)
-      case f: Float =>
-        floatKey(f.toDouble)
       // A double that exactDoubles already wrote as text
       case s: String if s.startsWith("double ") =>
         s.stripPrefix("double ").toDoubleOption.map(floatKey).getOrElse(s)
