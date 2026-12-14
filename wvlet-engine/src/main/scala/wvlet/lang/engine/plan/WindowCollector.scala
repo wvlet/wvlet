@@ -34,7 +34,7 @@ class WindowCollector(
   private val calls = mutable.ArrayBuffer.from(known)
   // How many times a call of each signature over a volatile function was bound in this pass:
   // each such call has its own draws, so the n-th binding maps to the n-th registered call
-  private val volatileSeen = mutable.Map.empty[Any, Int]
+  private val volatileSeen = mutable.Map.empty[ExprId, Int]
 
   /** The collector after the first pass: binding an unknown call fails */
   def frozen: WindowCollector = WindowCollector(input, true, calls.toIndexedSeq)
@@ -58,11 +58,11 @@ class WindowCollector(
     val i    =
       if (call.args ++ call.partitionBy ++ call.orderBy.map(_.expr)).exists(RowFn.callsVolatile)
       then
-        val n = volatileSeen.getOrElse(call.sig, 0)
-        volatileSeen(call.sig) = n + 1
-        calls.indices.filter(calls(_).sig == call.sig).lift(n).getOrElse(-1)
+        val n = volatileSeen.getOrElse(call.id, 0)
+        volatileSeen(call.id) = n + 1
+        calls.indices.filter(calls(_).id == call.id).lift(n).getOrElse(-1)
       else
-        calls.indexWhere(_.sig == call.sig)
+        calls.indexWhere(_.id == call.id)
     val idx =
       if i >= 0 then
         i
