@@ -162,6 +162,8 @@ object ValueOps:
             throw castError(s, "decimal")
       case b: BigDecimal =>
         b.bigDecimal
+      case b: BigInt =>
+        JBigDecimal(b.bigInteger)
       case b: Boolean =>
         if b then
           JBigDecimal.ONE
@@ -697,9 +699,10 @@ object ValueOps:
       case _ =>
         a.toString.compareTo(b.toString)
 
+  // A nested UBIGINT read from Parquet is a BigInt
   private def isNumber(x: Any): Boolean =
     x match
-      case _: Int | _: Long | _: Double | _: JBigDecimal =>
+      case _: Int | _: Long | _: Double | _: JBigDecimal | _: BigInt =>
         true
       case _ =>
         false

@@ -484,6 +484,7 @@ column types of nested elements	types/nested/map/test_map_subscript_where.test	3
 column types of nested elements	types/nested/map/test_map_subscript_where.test	49	same values, other class	1cc91f22a916	1
 column types of nested elements	types/nested/map/test_map_vector_types.test	66	same values, other class	fdca9a13bab2	1
 column types of nested elements	types/nested/map/test_map_vector_types.test	73	same values, other class	5a46f333401d	1
+column types of nested elements	types/nested/struct/struct_aggregates_types.test	25	same values, other class	0b50561f9658	2
 column types of nested elements	types/struct/nested_structs.test	21	same values, other class	7b1b3bf66e99	1
 column types of nested elements	types/struct/nested_structs.test	35	same values, other class	7b1b3bf66e99	1
 column types of nested elements	types/struct/struct_case_insensitivity.test	23	same values, other class	4a5e5aa5fd93	1
@@ -652,9 +653,6 @@ lists: printing, contains, position, concat and order	types/nested/map/map_from_
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	297	rows differ	551d7cd732df	1
 lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	13	rows differ	6a0cb1798b38	1
 lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	40	the engine accepts what must fail	3ad25096d063	1
-min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	10	rows differ	59173f94c8eb	1
-min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	rows differ	091db2201fad	1
-min, max and ORDER BY compare structs and lists as text	types/nested/struct/struct_aggregates_types.test	25	same values, other class	0b50561f9658	1
 other	cast/double_to_varchar_shortest.test	39	rows differ	9d430041f5b5	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
 other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1
