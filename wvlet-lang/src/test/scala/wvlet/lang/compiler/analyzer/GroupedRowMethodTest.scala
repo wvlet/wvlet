@@ -98,6 +98,17 @@ class GroupedRowMethodTest extends UniTest:
     sql("group by k\nagg n.max as a\norder by a desc") shouldContain "order by a desc"
   }
 
+  test("resolve a row method of a column of negative literals") {
+    val negative       = "from [['a', -5], ['a', 3]] as t(k, n)\ngroup by k\n"
+    val (unit, result) = compile(
+      s"${negative}agg n.abs.sum as a\norder by n.abs.sum",
+      DBType.DuckDB
+    )
+    val q = GenSQL.generateSQL(unit)(using result.context)
+    q shouldContain "sum(abs(n)) as a"
+    q shouldContain "order by sum(abs(n))"
+  }
+
   test("resolve methods in a selection or a filter of groups") {
     sql("group by k\nselect k, n.abs.sum as a") shouldContain "sum(abs(n)) as a"
     sql("group by k\nwhere n.abs.sum > 5\nagg _.count as c") shouldContain "sum(abs(n)) > 5"

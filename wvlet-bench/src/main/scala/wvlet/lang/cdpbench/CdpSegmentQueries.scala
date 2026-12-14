@@ -24,7 +24,7 @@ import wvlet.lang.api.StatusCode
   * `windowMode` sets the time window of an events condition: `cutoff` counts events in `(cutoff -
   * window, cutoff]` (the policy), and `truncated` truncates the cutoff to the window's unit (a day,
   * hour, or minute, the largest that divides the window) and counts events in `[end - window,
-  * end)`. See spec/cdp-bench/README.md
+  * end)`. See spec/cdp-bench/REFERENCE.md
   */
 object CdpSegmentQueries:
   /** The time-window semantics of events conditions */

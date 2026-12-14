@@ -442,7 +442,7 @@ object CdpGenTargets:
   private val airship =
     "Airship 2025 mobile app push notification benchmarks (median opt-in 49-60%, median direct open 3.1-3.4%): https://growth.airship.com/rs/313-QPJ-195/images/Airship-2025-Push-Notification-Benchmarks-EN.pdf"
 
-  private val assumption = "assumption of the cdp-bench model (spec/cdp-bench/README.md)"
+  private val assumption = "assumption of the cdp-bench model (spec/cdp-bench/REFERENCE.md)"
 
   /** The targets, checked at [[calibrationScale]] by `CdpGenTest` */
   val targets: Seq[CdpGenTarget] = Seq(

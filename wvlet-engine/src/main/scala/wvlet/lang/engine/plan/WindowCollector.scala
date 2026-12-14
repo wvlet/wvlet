@@ -152,6 +152,19 @@ class WindowCollector(
               Some(n)
         FrameSpec(fr.frameType == FrameType.RowsFrame, bound(fr.start), bound(fr.end))
       }
+    frame
+      .filter(_.valueOffsets)
+      .foreach { _ =>
+        if orderBy.size != 1 then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("A RANGE frame with an offset must have exactly one ORDER BY expression")
+        val t = orderBy.head.expr.ptype
+        if !(t.isNumeric || t == PType.Date) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"A RANGE frame with an offset can't order by ${t}")
+      }
     WindowCall(
       fname,
       args,

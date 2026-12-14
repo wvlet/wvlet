@@ -21,7 +21,7 @@ package wvlet.lang.cdpbench
   * change counts the changed segment at once and appends without a dedupe, so a rule change and a
   * build in the same period can count a segment twice for one build and not at all for the next.
   * The `L*` strategies count every segment in one pass (`cdp_insert_statistics`) and replace the
-  * changed segment's row on a rule change. See spec/cdp-bench/README.md
+  * changed segment's row on a rule change. See spec/cdp-bench/REFERENCE.md
   */
 object CdpInsertStatistics:
   /** The dedupe period after a build */

@@ -739,7 +739,8 @@ end ArithmeticBinaryExpr
 
 case class ArithmeticUnaryExpr(sign: Sign, child: Expression, span: Span)
     extends ArithmeticExpression
-    with UnaryExpression
+    with UnaryExpression:
+  override protected def structuralType: DataType = child.dataType
 
 enum Sign(val symbol: String):
   case NoSign   extends Sign("")

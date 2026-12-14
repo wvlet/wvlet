@@ -20,7 +20,7 @@ import wvlet.lang.api.StatusCode
   * the profile events of `eventSource` and `eventType` (`""` for any) in the last `windowSec`
   * seconds, or ever when 0. `function` is `count`, `sum` (of `amount`, in cents), `first_time`,
   * `last_time`, `most_frequent`, or `distinct_count`; the last two read `field`. See
-  * spec/cdp-bench/README.md
+  * spec/cdp-bench/REFERENCE.md
   */
 case class CdpAttributeDef(
     attribute: String,
