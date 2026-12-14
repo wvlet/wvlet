@@ -98,12 +98,11 @@ object SltFloors:
   )
 
   val sqliteAccepted: Map[String, Int] = Map(
-    "the file follows another rule"            -> 453844,
-    "the file follows both rules in one query" -> 7,
-    "a cast to integer truncates in the file"  -> 1,
-    "FLOAT8 is an unknown type"                -> 727,
-    "INT overflow"                             -> 4,
-    "-0.0 is not 0"                            -> 3
+    "the file follows another rule"           -> 453897,
+    "a cast to integer truncates in the file" -> 1,
+    "FLOAT8 is an unknown type"               -> 727,
+    "INT overflow"                            -> 4,
+    "-0.0 is not 0"                           -> 3
   )
 
   val sqliteSample: Map[String, Int] = Map(

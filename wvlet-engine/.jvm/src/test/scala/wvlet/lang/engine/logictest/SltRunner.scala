@@ -129,6 +129,12 @@ trait SltDialect:
     */
   def typeRule(sql: String): Option[(String, (Char, Option[String]) => Boolean)]
 
+  /**
+    * Rules of the file's database for values that no DuckDB setting follows: their names, and the
+    * query rewritten for DuckDB to follow them
+    */
+  def valueRules(sql: String): List[(String, String)] = Nil
+
   /** Whether the session that DuckDB needs has what a file requires */
   def provides(requirement: String): Boolean
 
@@ -912,24 +918,28 @@ class SltRunner(
     private def ruleOf(q: Query, sql: String): Option[String] =
       val types   = dialect.typeRule(q.sql).toList
       val choices = Nil :: dialect.rules.map(List(_))
+      val values  = dialect.valueRules(sql)
       val tried   =
         for
+          value    <- (None :: values.map(Some(_))).iterator
           typed    <- List(Nil, types).distinct
           settings <- choices
-          if typed.nonEmpty || settings.nonEmpty
+          if typed.nonEmpty || settings.nonEmpty || value.nonEmpty
         yield
           settings.foreach((_, on, _) => DuckDB.execute(conn, on))
           val explains =
             try
-              duckdb(sql) match
+              duckdb(value.map(_._2).getOrElse(sql)) match
                 case Ran.Ok(rows) =>
                   compare(q, rows).isEmpty &&
                   classDiffers(q, rows, (l, c) => typed.exists(_._2(l, c))).isEmpty
                 case _ =>
                   false
             finally settings.foreach((_, _, off) => DuckDB.execute(conn, off))
-          Option.when(explains)((settings.map(_._1) ++ typed.map(_._1)).mkString(", "))
-      tried.flatten.headOption
+          Option.when(explains)(
+            (settings.map(_._1) ++ value.map(_._1) ++ typed.map(_._1)).distinct.mkString(", ")
+          )
+      tried.flatten.nextOption()
 
     /** Columns whose values JDBC gives no text for, left out */
     private def masked(r: Rows, types: Seq[String]): Rows = r.copy(rows =
@@ -1158,6 +1168,72 @@ object SqliteFlowDialect extends SqliteFiles("sqlite-flow"):
     ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
   )
 
+object SqliteFiles:
+  private val NullIfCall = "(?i)\\bNULLIF\\s*\\(".r
+
+  // An integer literal next to an arithmetic operator, so ORDER BY 1 stays a position
+  val ArithmeticInt =
+    "(?<=[-+*/]\\s{0,8})(?<![\\w.])\\d+(?![\\w.])|(?<![\\w.])\\d+(?![\\w.])(?=\\s*[-+*/])".r
+
+  /** Integer literals of arithmetic outside quotes, as BIGINT */
+  def bigintLiterals(sql: String): String = sql
+    .split("'", -1)
+    .zipWithIndex
+    .map((part, i) =>
+      if i % 2 == 1 then
+        part
+      else
+        ArithmeticInt.replaceAllIn(part, m => s"CAST(${m.matched} AS BIGINT)")
+    )
+    .mkString("'")
+
+  /** `NULLIF(a, b)` rewritten as `NULLIF(a + COALESCE(0 * b, 0), b)`, inner calls first */
+  def commonTypeNullIf(sql: String): String =
+    NullIfCall.findFirstMatchIn(sql) match
+      case None =>
+        sql
+      case Some(m) =>
+        val open = m.end - 1
+        argsOf(sql, open) match
+          case Some((List(a, b), close)) =>
+            val (x, y) = (commonTypeNullIf(a), commonTypeNullIf(b))
+            sql.substring(0, m.start) + s"NULLIF((${x}) + COALESCE(0 * (${y}), 0), ${y})" +
+              commonTypeNullIf(sql.substring(close + 1))
+          case _ =>
+            sql.substring(0, m.end) + commonTypeNullIf(sql.substring(m.end))
+
+  // The top-level arguments of the call whose parenthesis is at `open`, and its closing one
+  private def argsOf(sql: String, open: Int): Option[(List[String], Int)] =
+    val args  = List.newBuilder[String]
+    var depth = 0
+    var start = open + 1
+    var i     = open
+    var quote = false
+    while i < sql.length do
+      val c = sql.charAt(i)
+      if quote then
+        if c == '\'' then
+          quote = false
+      else
+        c match
+          case '\'' =>
+            quote = true
+          case '(' =>
+            depth += 1
+          case ')' =>
+            depth -= 1
+            if depth == 0 then
+              args += sql.substring(start, i)
+              return Some((args.result(), i))
+          case ',' if depth == 1 =>
+            args += sql.substring(start, i)
+            start = i + 1
+          case _ =>
+      i += 1
+    None
+
+end SqliteFiles
+
 sealed abstract class SqliteFiles(val name: String) extends SltDialect:
   def suffixes: Seq[String] = Seq(".slt")
   def format: SltFormat     = SltFormat.Sqlite
@@ -1188,8 +1264,29 @@ sealed abstract class SqliteFiles(val name: String) extends SltDialect:
     )
 
   def rules: List[(String, String, String)] = List(
-    ("integers divide as integers", "set integer_division = true", "set integer_division = false")
+    (
+      "integers divide as integers, and by zero give NULL",
+      "set integer_division = true; set error_on_division_by_zero = false",
+      "set integer_division = false; set error_on_division_by_zero = true"
+    )
   )
+
+  // NULLIF(a, b) as a + COALESCE(0 * b, 0): a's value, of the common type of a and b. SQLite's
+  // integers have 64 bits, where DuckDB's integer literals overflow past 32
+  override def valueRules(sql: String): List[(String, String)] =
+    val nullIf =
+      Option.when(NullIf.findFirstIn(sql).isDefined)(
+        ("NULLIF has the common type of its arguments", SqliteFiles.commonTypeNullIf)
+      )
+    val wide =
+      Option.when(SqliteFiles.ArithmeticInt.findFirstIn(sql).isDefined)(
+        ("integers have 64 bits", SqliteFiles.bigintLiterals)
+      )
+    List(nullIf.toList, wide.toList, nullIf.toList ++ wide.toList)
+      .filter(_.nonEmpty)
+      .distinct
+      .map(rs => (rs.map(_._1).mkString(", "), rs.foldLeft(sql)((q, r) => r._2(q))))
+      .filter(_._2 != sql)
 
   def classes(letter: Char): Set[String] =
     letter match

@@ -234,9 +234,11 @@ class SltRunnerTest extends UniTest:
             o.label
         }
         .mkString
-    query("SELECT a / 2 FROM t1", "0\n1\n1") shouldBe "integers divide as integers"
+    query("SELECT a / 2 FROM t1", "0\n1\n1") shouldBe
+      "integers divide as integers, and by zero give NULL"
     // The values are the same, but not the type
-    query("SELECT a / 1 FROM t1 WHERE a = 1", "1") shouldBe "integers divide as integers"
+    query("SELECT a / 1 FROM t1 WHERE a = 1", "1") shouldBe
+      "integers divide as integers, and by zero give NULL"
     run(s"${table}query R rowsort\nSELECT NULLIF(a, 2.5) FROM t1 WHERE a = 1\n----\n1\n") shouldBe
       List(
         SltOutcome.OnlyFileDiffers(
