@@ -16,6 +16,7 @@ package wvlet.lang.oltp
 import wvlet.lang.api.StatusCode
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.io.CRC32
 import wvlet.uni.util.ULID
 
@@ -40,13 +41,15 @@ case class Checkpoint(version: Long, horizon: Long, runs: IndexedSeq[RunRef])
 
 /**
   * The checkpoints and published runs of a store under `root`: `runs/<name>` and
-  * `checkpoints/<version>`. Every object is created once with put-if-absent and never changed, so a
-  * replica can fetch any part of a run at any time and read the same bytes.
+  * `checkpoints/<version>`. Every such object is created once with put-if-absent and never changed,
+  * so a replica can fetch any part of a run at any time and read the same bytes, until [[collect]]
+  * deletes it. `checkpoints/latest` holds the newest version, so [[latest]] needs no listing.
   */
 class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
   import CheckpointStore.*
 
   private def checkpointUri(v: Long): ObjectUri = root.resolve(f"checkpoints/${v}%020d")
+  private val latestUri: ObjectUri              = root.resolve("checkpoints/latest")
 
   /** The object of the run named `name` */
   def runUri(name: String): ObjectUri = root.resolve(s"runs/${name}")
@@ -68,23 +71,73 @@ class CheckpointStore(val store: ObjectStore, val root: ObjectUri):
     RunRef(n, run.bytes.length, maxVersion, run.firstKey, run.lastKey)
 
   /**
-    * Publishes `c`. Returns false when a checkpoint at its version exists already, which holds the
-    * same versions and is as good.
+    * Publishes `c` and points `checkpoints/latest` at it. Returns false when a checkpoint at its
+    * version exists already, which holds the same versions and is as good.
     */
   def publish(c: Checkpoint): Boolean =
-    store.putIfAbsent(checkpointUri(c.version), encode(c)).isDefined
+    val created = store.putIfAbsent(checkpointUri(c.version), encode(c)).isDefined
+    store.put(latestUri, ByteBuffer.allocate(8).putLong(c.version).array())
+    created
 
-  /** The checkpoint with the newest version, if any */
-  def latest: Option[Checkpoint] = store
-    .list(root.resolve("checkpoints/"))
-    .flatMap(i => i.uri.key.split('/').last.toLongOption)
-    .maxOption
-    .map(read)
+  /**
+    * The checkpoint with the newest version, if any. It reads the `latest` pointer and lists the
+    * checkpoints only when the pointer is missing or names a collected checkpoint.
+    */
+  def latest: Option[Checkpoint] =
+    val pointed =
+      if store.head(latestUri).isEmpty then
+        None
+      else
+        val b = store.get(latestUri)
+        if b.length == 8 then
+          readOption(ByteBuffer.wrap(b).getLong())
+        else
+          None
+    pointed.orElse(versions.lastOption.flatMap(readOption))
+
+  /** The versions of the published checkpoints, oldest first */
+  def versions: IndexedSeq[Long] =
+    store
+      .list(root.resolve("checkpoints/"))
+      .flatMap(i => i.uri.key.split('/').last.toLongOption)
+      .sorted
+      .toIndexedSeq
 
   /** The checkpoint at version `v` */
   def read(v: Long): Checkpoint = decode(checkpointUri(v).toString, store.get(checkpointUri(v)))
 
+  /** The checkpoint at version `v`, or None once collected */
+  def readOption(v: Long): Option[Checkpoint] =
+    try
+      Some(read(v))
+    catch
+      case e: StorageException if e.isNotFound =>
+        None
+
+  /** The names of the published runs */
+  def runNames: Seq[String] = store
+    .list(root.resolve("runs/"))
+    .map(_.uri.key.split('/').last)
+    .filter(_.nonEmpty)
+
+  /**
+    * Deletes every checkpoint below `floor` but the newest, then every run no remaining checkpoint
+    * names (`Checkpoints.lean`, `collect`). Checkpoints go first, so a remaining checkpoint never
+    * names a deleted run. Called by one thread, the store's flush thread, between publishes.
+    */
+  def collect(floor: Long): CollectedObjects =
+    val vs      = versions
+    val dropped = vs.dropRight(1).filter(_ < floor)
+    dropped.foreach(v => store.delete(checkpointUri(v)))
+    val named = vs.filterNot(dropped.contains).flatMap(readOption).flatMap(_.runs.map(_.name)).toSet
+    val runs  = runNames.filterNot(named.contains)
+    runs.foreach(n => store.delete(runUri(n)))
+    CollectedObjects(dropped, runs)
+
 end CheckpointStore
+
+/** What one [[CheckpointStore.collect]] deleted */
+case class CollectedObjects(checkpoints: Seq[Long], runs: Seq[String])
 
 /**
   * Publishes a store's runs and checkpoints to `checkpoints`, uploading each run once. Called by

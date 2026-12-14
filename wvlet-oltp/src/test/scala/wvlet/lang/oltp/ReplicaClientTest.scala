@@ -147,8 +147,8 @@ class ReplicaClientTest extends UniTest:
       (0 until 30).foreach(b => v = put(s.store, b * 100, b * 100 + 100, s"v${b}"))
       checkpointAt(s.checkpoints, 5)
       val remote = RemoteStore(s"http://127.0.0.1:${s.server.localPort}")
-      remote.tail(1, 10, 0) shouldBe None
-      remote.tail(v, 10, 0).map(_.records.map(_.version)) shouldBe Some(IndexedSeq(v))
+      remote.tail(1, 10, 0).records shouldBe None
+      remote.tail(v, 10, 0).records.map(_.map(_.version)) shouldBe Some(IndexedSeq(v))
       remote.close()
       val client = s.connect()
       try
