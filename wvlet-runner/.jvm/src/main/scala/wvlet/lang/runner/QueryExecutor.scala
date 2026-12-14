@@ -498,7 +498,7 @@ class QueryExecutor(
       case None =>
         // SQL engines run each statement on a connection of their own, so a block there holds
         // only OLTP transactions, and its other writes fail (checkOnlyKeyedWrites)
-        val keyed = KeyedBlock()
+        val keyed = KeyedBlock(onlyKeyedWrites = true)
         keyedBlock = Some(keyed)
         try
           if body() && !block.rollback then
@@ -508,17 +508,17 @@ class QueryExecutor(
           keyed.rollback()
 
   /**
-    * Fails a write that isn't to an OLTP table inside a `transaction { … }` block while a SQL
-    * engine is active: the engine can't hold a transaction across the block's statements
+    * Fails a write that isn't to an OLTP table inside a `transaction { … }` block that started
+    * while a SQL engine was active: the engine can't hold a transaction across its statements
     */
   private def checkOnlyKeyedWrites(what: String): Unit =
-    if keyedBlock.isDefined && activeEngineSession.isEmpty then
+    if keyedBlock.exists(_.onlyKeyedWrites) then
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
-          s"A transaction block on ${activeEngine.name} writes only OLTP tables, but this one " +
-            s"runs ${what}: compile it to SQL (BEGIN TRANSACTION ... COMMIT) to write " +
-            s"${activeEngine.name} tables in one transaction"
+          s"A transaction block started on ${activeEngine.name} writes only OLTP tables, but " +
+            s"this one runs ${what}: write other tables in a block on the in-process wvlet " +
+            "engine with an L-Store database, or in SQL (BEGIN TRANSACTION ... COMMIT)"
         )
 
   /**
@@ -527,7 +527,7 @@ class QueryExecutor(
     * the block sees its own writes and commits them at its end. A conflict fails the block with
     * `COMMIT_CONFLICT`; unlike L-Store blocks, it isn't re-run
     */
-  private class KeyedBlock:
+  private class KeyedBlock(val onlyKeyedWrites: Boolean = false):
     private val txns    = scala.collection.mutable.LinkedHashMap.empty[String, KeyedTransaction]
     private val written = scala.collection.mutable.LinkedHashSet.empty[String]
 
