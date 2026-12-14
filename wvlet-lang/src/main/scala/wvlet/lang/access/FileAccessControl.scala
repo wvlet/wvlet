@@ -30,7 +30,7 @@ case class GrantEntry(privilege: String, on: String, to: String):
     Privilege.parse(privilege),
     SecurableObject.parse(on),
     Grantee.parse(to)
-  )
+  ).validate()
 
 /** The JSON shape of an access policy file */
 case class AccessPolicyFile(

@@ -496,9 +496,9 @@ object WvletServer extends LogSupport:
       profile
 
   /** Deployed projects: their revisions, and the runs and schedules of their flows */
-  private def projectDesign(projectsDir: String): Design = Design
+  private def projectDesign(projectsDir: String, access: AccessControl): Design = Design
     .newSilentDesign
-    .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
+    .bindInstance[ProjectAuthorizer](ProjectAuthorizer.of(access))
     .bindProvider[ProjectAuthorizer, ProjectStore] { (authorizer: ProjectAuthorizer) =>
       ProjectStore(projectsDir, authorizer)
     }
@@ -600,7 +600,7 @@ object WvletServer extends LogSupport:
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
       .bindImpl[TaskApi, TaskApiImpl]
-      .add(projectDesign(resolvedConf.resolvedProjectsDir))
+      .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
       // Durable by default: queued and in-flight attempts survive a server restart
       .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
         val queue = TaskQueue(ItemStores.forWorkEnv(workEnv))
@@ -620,15 +620,16 @@ object WvletServer extends LogSupport:
         val projectApi  = session.build[ProjectApi]
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
-        // Server files, flows, projects, and the worker protocol have no grants yet
+        // Server files, flows, and the worker protocol have no grants yet. Projects check their
+        // grants per call (ProjectAuthorizer)
         val adminOnly = Seq(
           RPCRouter.of[FileApi](fileApi),
           RPCRouter.of[FlowApi](flowApi),
-          RPCRouter.of[TaskApi](taskApi),
-          RPCRouter.of[ProjectApi](projectApi)
+          RPCRouter.of[TaskApi](taskApi)
         )
         val rpc = MultiRpcHandler(
-          RPCRouter.of[FrontendApi](frontendApi) +: adminOnly,
+          Seq(RPCRouter.of[FrontendApi](frontendApi), RPCRouter.of[ProjectApi](projectApi)) ++
+            adminOnly,
           adminOnly,
           access.isAdmin
         )

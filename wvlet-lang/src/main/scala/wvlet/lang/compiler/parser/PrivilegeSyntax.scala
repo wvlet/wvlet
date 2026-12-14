@@ -22,7 +22,15 @@ import wvlet.lang.api.WvletLangException
 /** The words of `grant`, `revoke`, and `show grants`, shared by the Wvlet and SQL parsers */
 object PrivilegeSyntax:
   /** Object kinds after `on`; `database` is read as `catalog` */
-  val objectKinds: Set[String] = Set("catalog", "database", "schema", "table", "connection")
+  val objectKinds: Set[String] = Set(
+    "catalog",
+    "database",
+    "schema",
+    "table",
+    "connection",
+    "org",
+    "project"
+  )
 
   val granteeKinds: Set[String] = Set("user", "group", "org")
 

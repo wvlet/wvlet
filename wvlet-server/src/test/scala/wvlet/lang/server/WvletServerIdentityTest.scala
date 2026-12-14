@@ -116,6 +116,15 @@ class WvletServerIdentityTest extends WvletDITest:
     listed(bobKey) shouldContain b
   }
 
+  test("fail queries of users whose org has no run_job") {
+    val id = submit(eveKey)
+    awaitStatus(eveKey, id) shouldBe QueryStatus.FAILED
+    withRpc(Some(eveKey))(_.FrontendApi.getQueryDetail(QueryDetailRequest(id)))
+      .errors
+      .map(_.message)
+      .mkString shouldContain "run_job on org initech"
+  }
+
   test("let only server admins choose a profile") {
     val id =
       withRpc(Some(aliceKey))(
@@ -130,11 +139,11 @@ class WvletServerIdentityTest extends WvletDITest:
       .mkString shouldContain "Only server admins"
   }
 
-  test("keep server files, flows, projects, and workers to server admins") {
+  test("keep server files, flows, and workers to server admins, and list only granted projects") {
     withRpc(Some(aliceKey)) { rpc =>
       intercept[Exception](rpc.FileApi.listFiles(FileRequest("."))).getMessage shouldContain
         "server admins"
-      intercept[Exception](rpc.ProjectApi.listProjects).getMessage shouldContain "server admins"
+      rpc.ProjectApi.listProjects shouldBe Nil
     }
     withRpc(Some(rootKey))(_.FileApi.listFiles(FileRequest(".")))
   }
@@ -145,6 +154,7 @@ object WvletServerIdentityTest:
   val aliceKey = "alice-key-0123456789"
   val bobKey   = "bob-key-0123456789"
   val carolKey = "carol-key-0123456789"
+  val eveKey   = "eve-key-0123456789"
   val daveKey  = "dave-key-0123456789"
   val rootKey  = "root-key-0123456789"
 
@@ -167,13 +177,17 @@ object WvletServerIdentityTest:
       key(bobKey, "bob@example.com", "acme"),
       key(carolKey, "carol@example.com", "acme"),
       key(daveKey, "dave@example.com", "globex"),
+      key(eveKey, "eve@example.com", "initech"),
       key(rootKey, "root", "acme", admin = true)
     ).mkString("""{"keys": [""", ",\n", "]}")
   )
 
   val policyFile: String = write(
     "access.json",
-    """{"orgAdmins": {"acme": ["carol@example.com"]}, "grants": []}"""
+    """{"orgAdmins": {"acme": ["carol@example.com"]}, "grants": [
+      {"privilege": "run_job", "on": "org acme", "to": "org acme"},
+      {"privilege": "run_job", "on": "org globex", "to": "org globex"}
+    ]}"""
   )
 
 end WvletServerIdentityTest

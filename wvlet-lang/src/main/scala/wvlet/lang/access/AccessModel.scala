@@ -52,14 +52,36 @@ enum Privilege:
     append,
     write,
     create,
-    ownership
+    ownership,
+    run_job,
+    trigger,
+    deploy
 
   /** Whether holding this privilege also allows `other` on the same object */
   def implies(other: Privilege): Boolean =
     this == other || this == Privilege.ownership ||
       (this == Privilege.write && other == Privilege.append) ||
+      (this == Privilege.deploy && other == Privilege.trigger) ||
       // Any grant on an object lets its holder see the object
       other == Privilege.usage
+
+  /** The object kinds this privilege can be granted on */
+  def objectKinds: Set[String] =
+    this match
+      case Privilege.usage =>
+        Set("catalog", "schema", "connection", "project")
+      case Privilege.read | Privilege.append | Privilege.write =>
+        Set("catalog", "schema", "table")
+      case Privilege.create =>
+        Set("org", "catalog", "schema")
+      case Privilege.ownership =>
+        SecurableObject.kinds
+      case Privilege.run_job =>
+        Set("org")
+      case Privilege.trigger | Privilege.deploy =>
+        Set("project")
+
+end Privilege
 
 object Privilege:
   /** Parse a privilege name, accepting the SQL keywords `select` and `insert` as aliases */
@@ -92,6 +114,8 @@ enum SecurableObject:
   case Schema(catalog: String, schema: String)
   case Table(catalog: String, schema: String, table: String)
   case Connection(connection: String)
+  case Org(org: String)
+  case Project(project: String)
 
   /** The object kind, as written in `grant ... on <kind> <name>` */
   def kind: String =
@@ -104,6 +128,10 @@ enum SecurableObject:
         "table"
       case _: Connection =>
         "connection"
+      case _: Org =>
+        "org"
+      case _: Project =>
+        "project"
 
   def fullName: String =
     this match
@@ -115,6 +143,10 @@ enum SecurableObject:
         s"${c}.${s}.${t}"
       case Connection(c) =>
         c
+      case Org(o) =>
+        o
+      case Project(p) =>
+        p
 
   /** This object and the objects containing it, innermost first */
   def selfAndAncestors: List[SecurableObject] =
@@ -139,10 +171,15 @@ end SecurableObject
 object SecurableObject:
   private def norm(s: String): String = s.toLowerCase
 
+  /** Every object kind, as written after `on` */
+  val kinds: Set[String] = Set("catalog", "schema", "table", "connection", "org", "project")
+
   def catalog(c: String): SecurableObject                     = Catalog(norm(c))
   def schema(c: String, s: String): SecurableObject           = Schema(norm(c), norm(s))
   def table(c: String, s: String, t: String): SecurableObject = Table(norm(c), norm(s), norm(t))
   def connection(name: String): SecurableObject               = Connection(norm(name))
+  def org(name: String): SecurableObject                      = Org(norm(name))
+  def project(name: String): SecurableObject                  = Project(norm(name))
 
   /**
     * Parse `<kind> <name>`, e.g. `schema sales.analytics`. `database` is an alias of `catalog`, as
@@ -153,7 +190,7 @@ object SecurableObject:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Invalid object: '${text}'. Use catalog <c>, schema <c>.<s>, table <c>.<s>.<t>, or connection <name>"
+          s"Invalid object: '${text}'. Use catalog <c>, schema <c>.<s>, table <c>.<s>.<t>, connection <name>, org <name>, or project <name>"
         )
     text.trim.split("\\s+", 2).toList match
       case kind :: name :: Nil =>
@@ -172,6 +209,10 @@ object SecurableObject:
         Some(table(c, s, t))
       case ("connection", c :: Nil) =>
         Some(connection(c))
+      case ("org", o :: Nil) =>
+        Some(org(o))
+      case ("project", p :: Nil) =>
+        Some(project(p))
       case _ =>
         None
 
@@ -231,3 +272,17 @@ object Grantee:
 /** A privilege on an object given to a grantee */
 case class Grant(privilege: Privilege, obj: SecurableObject, grantee: Grantee):
   override def toString: String = s"${privilege} on ${obj} to ${grantee}"
+
+  /** Fail with INVALID_ARGUMENT unless the privilege can be granted on the object's kind */
+  def validate(): Grant =
+    if !privilege.objectKinds.contains(obj.kind) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"${privilege} can't be granted on ${obj.kind} ${obj.fullName}; it applies to ${privilege
+              .objectKinds
+              .toList
+              .sorted
+              .mkString(", ")}"
+        )
+    this

@@ -104,7 +104,11 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
     { "privilege": "usage", "on": "catalog sales", "to": "org acme" },
     { "privilege": "read", "on": "schema sales.analytics", "to": "group analysts" },
     { "privilege": "write", "on": "table sales.analytics.daily", "to": "user alice@example.com" },
-    { "privilege": "usage", "on": "connection duckdb", "to": "user etl-bot" }
+    { "privilege": "usage", "on": "connection duckdb", "to": "user etl-bot" },
+    // Running queries uses the server's compute and needs run_job on the user's org
+    { "privilege": "run_job", "on": "org acme", "to": "org acme" },
+    // Creating projects with wvlet deploy
+    { "privilege": "create", "on": "org acme", "to": "user alice@example.com" }
   ]
 }
 ```
@@ -114,6 +118,9 @@ wvlet server --access-policy access.json
 ```
 
 - Privileges: `usage` shows a catalog, schema, or connection; `read` reads rows; `append` adds rows; `write` also updates, deletes, and replaces them; `create` makes schemas and tables under a catalog or schema; `ownership` allows everything, including drops. `select` and `insert` are accepted as `read` and `append`, and `database` as `catalog`.
+- Running a query needs `run_job` on the user's org, apart from data grants, since every query uses the server's compute. Without it, a user can still `show`, `describe`, and `use` what `usage` shows. A user without an org runs queries only as an admin. An org admin (`orgAdmins`) owns the org: it has `run_job` and `create` there and grants them.
+- [Projects](../syntax/model-pipelines.md#deploy) have their own privileges. `create` on an org lets a user deploy a new project, and the first deployer owns it. `deploy` on a project pushes new revisions and rolls back; `trigger` starts its flows (`deploy` implies it); any grant on a project lists it and its revisions. Changing a project's `runAs` needs `ownership`, and setting it to another user than yourself needs an admin of your org.
+- A privilege granted on an object it doesn't apply to, such as `run_job` on a catalog, fails with `INVALID_ARGUMENT`.
 - A grant on a catalog or schema covers what is inside it, including tables created later. `usage` is the exception: it shows only the object it is granted on, so a user can see a catalog and only some of its schemas. Any other privilege on an object also shows that object.
 - Catalogs and schemas a user can't see are absent: `show` statements skip them, and a query that names them fails with "not found". A visible table without `read` fails with `PERMISSION_DENIED`.
 - Raw SQL (`sql"…"`) and table functions need `usage` on the connection, since Wvlet can't check what the SQL reads. Local file paths need an admin.
@@ -123,6 +130,8 @@ Grant and revoke with statements instead of editing the file. They change the po
 
 ```wvlet
 grant read, append on schema sales.analytics to group analysts
+grant run_job on org acme to group analysts
+grant deploy on project finance_etl to user 'ci-finance'
 revoke write on table sales.analytics.daily from user 'alice@example.com'
 -- The grants on an object, the grants to a grantee, or your own grants
 show grants on catalog sales
@@ -130,7 +139,7 @@ show grants to group analysts
 show grants
 ```
 
-- Objects are `catalog` (or `database`), `schema`, `table`, and `connection`. Unqualified names use the current catalog and schema. Grantees are `user`, `group`, and `org`; quote names such as email addresses.
+- Objects are `catalog` (or `database`), `schema`, `table`, `connection`, `org`, and `project`. Unqualified names use the current catalog and schema. Grantees are `user`, `group`, and `org`; quote names such as email addresses.
 - `grant`, `revoke`, and `show grants on` need `ownership` on the object, or an admin. `show grants to` a group or org needs membership in it.
 - SQL files take `GRANT SELECT ON orders TO alice` too: the object kind defaults to `table` and the grantee to `user`.
 - Writing grants rewrites the file, so its comments are dropped.
@@ -217,4 +226,4 @@ wvlet server --api-keys api-keys.json --oidc-issuer https://idp.example.com --oi
 - Claims map to the user: `--oidc-user-claim` (default `email`, then `sub`; a token whose `email_verified` is false is refused), `--oidc-groups-claim` (default `groups`, a list), and the org from `--oidc-org-claim` or a fixed `--oidc-org`. Admins come from the access policy's `admins`.
 - Clients send the API key or token as the bearer token, like the static token: the profile's `token` property, or the web UI's token prompt. Provider tokens expire, so paste a fresh one when requests start failing with an authentication error.
 - `--host <address>` listens beyond loopback (default `127.0.0.1`) and needs API keys or OIDC. Put the server behind a TLS-terminating proxy.
-- Each user gets their own sessions, even when two clients send the same session id. Only server admins may pick another profile, browse server files, or use flows, projects, and remote workers; other users get `PERMISSION_DENIED` there.
+- Each user gets their own sessions, even when two clients send the same session id. Only server admins may pick another profile, browse server files, or use flows and remote workers; other users get `PERMISSION_DENIED` there. Projects check their [grants](#access-control) on every call.

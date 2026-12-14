@@ -57,7 +57,8 @@ class AccessCheckTest extends UniTest:
       "usage on schema sales.raw to group ops",
       "read on table sales.analytics.daily to group ops",
       "usage on schema sales.analytics to group ops",
-      "read on schema sales.analytics to user carol"
+      "read on schema sales.analytics to user carol",
+      "run_job on org acme to org acme"
     ).map(grantOf)
   )
 
@@ -66,9 +67,9 @@ class AccessCheckTest extends UniTest:
     val Array(on, to) = rest.trim.stripPrefix("on ").split(" to ")
     Grant(Privilege.parse(priv), SecurableObject.parse(on), Grantee.parse(to))
 
-  private val alice = Principal("alice")
-  private val bob   = Principal("bob")
-  private val carol = Principal("carol")
+  private val alice = Principal("alice", org = Some("acme"))
+  private val bob   = Principal("bob", org = Some("acme"))
+  private val carol = Principal("carol", org = Some("acme"))
 
   private def newCompiler(
       principal: Principal,
@@ -317,6 +318,55 @@ class AccessCheckTest extends UniTest:
     val mine = sqlOf(newCompiler(bob), "show grants")
     mine shouldContain "sales.raw"
     mine shouldNotContain "analysts"
+  }
+
+  test("should need run_job on the org to run a query, but not to browse") {
+    val dave = Principal("dave", Set("analysts"), Some("globex"))
+    val e    = failure(newCompiler(dave), "from daily")
+    e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+    e.getMessage shouldContain "run_job on org globex"
+    // Showing objects is not a job
+    sqlOf(newCompiler(dave), "show tables") shouldContain "daily"
+    // Without an org, only admins run jobs
+    failure(newCompiler(Principal("erin", Set("analysts"))), "from daily").getMessage shouldContain
+      "an org with run_job"
+    val ac = InMemoryAccessControl(policy.withGrant(grantOf("run_job on org globex to user dave")))
+    sqlOf(newCompiler(dave, ac), "from daily") shouldContain "daily"
+  }
+
+  test("should let an org admin own the org") {
+    val ac   = InMemoryAccessControl(policy.copy(orgAdmins = Map("globex" -> Set("dave"))))
+    val dave = Principal("dave", Set("analysts"), Some("globex"))
+    sqlOf(newCompiler(dave, ac), "from daily") shouldContain "daily"
+    privilegeCommand(planOf(newCompiler(dave, ac), "grant run_job on org globex to group analysts"))
+      .target shouldBe Some(SecurableObject.org("globex"))
+    failure(newCompiler(dave, ac), "grant run_job on org acme to user dave").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+  }
+
+  test("should grant project privileges, deploy implying trigger") {
+    val ac = InMemoryAccessControl(policy)
+    ac.grant(grantOf("deploy on project finance_etl to user alice"))
+    val p = SecurableObject.project("finance_etl")
+    ac.check(alice, p, Privilege.trigger) shouldBe true
+    ac.check(alice, p, Privilege.usage) shouldBe true
+    ac.check(alice, p, Privilege.ownership) shouldBe false
+    ac.check(bob, p, Privilege.trigger) shouldBe false
+    privilegeCommand(
+      planOf(newCompiler(Principal.admin), "grant trigger on project finance_etl to group ops")
+    ).target shouldBe Some(p)
+  }
+
+  test("should reject a privilege on an object kind it doesn't apply to") {
+    Seq(
+      "grant run_job on catalog sales to user bob",
+      "grant deploy on schema analytics to user bob",
+      "grant read on project finance_etl to user bob"
+    ).foreach { q =>
+      val e = intercept[WvletLangException](planOf(newCompiler(Principal.admin), q))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain "can't be granted on"
+    }
   }
 
   test("should parse database as an alias of catalog") {

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.api.v1.project
 
+import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.router.RxRouter
 import wvlet.uni.http.router.RxRouterProvider
 
@@ -26,25 +27,31 @@ trait ProjectApi:
   import ProjectApi.*
 
   /** Begin a deploy: validates the manifest and the file list, and returns the deploy id */
-  def startDeploy(request: DeployStartRequest): DeployStartResponse
+  def startDeploy(request: DeployStartRequest, attributes: RequestAttributes): DeployStartResponse
 
   /** Upload a part of one file of a started deploy, at the given byte offset */
-  def uploadChunk(request: DeployChunkRequest): DeployChunkResponse
+  def uploadChunk(request: DeployChunkRequest, attributes: RequestAttributes): DeployChunkResponse
 
   /**
     * Verify every file's size and SHA-256, store the files as the project's next revision, and
     * activate it unless `activate` is false
     */
-  def finishDeploy(request: DeployFinishRequest): ProjectRevisionInfo
+  def finishDeploy(request: DeployFinishRequest, attributes: RequestAttributes): ProjectRevisionInfo
 
   /** The deployed projects, by name */
-  def listProjects: List[ProjectInfo]
+  def listProjects(attributes: RequestAttributes): List[ProjectInfo]
 
   /** A project's revisions, newest first */
-  def listRevisions(request: ProjectRequest): List[ProjectRevisionInfo]
+  def listRevisions(
+      request: ProjectRequest,
+      attributes: RequestAttributes
+  ): List[ProjectRevisionInfo]
 
   /** Make a stored revision the active one, e.g. to roll back to an older revision */
-  def activateRevision(request: ActivateRevisionRequest): ProjectRevisionInfo
+  def activateRevision(
+      request: ActivateRevisionRequest,
+      attributes: RequestAttributes
+  ): ProjectRevisionInfo
 
 end ProjectApi
 

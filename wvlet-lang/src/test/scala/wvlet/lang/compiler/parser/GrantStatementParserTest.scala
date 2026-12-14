@@ -47,6 +47,30 @@ class GrantStatementParserTest extends UniTest:
     }
   }
 
+  test("should parse grants on orgs and projects") {
+    wv("grant run_job on org acme to org acme") shouldMatch { case g: GrantPrivileges =>
+      g.privileges shouldBe List(Privilege.run_job)
+      g.objectKind shouldBe "org"
+      g.objectName.fullName shouldBe "acme"
+    }
+    wv("grant deploy, trigger on project finance_etl to user 'ci-finance'") shouldMatch {
+      case g: GrantPrivileges =>
+        g.privileges shouldBe List(Privilege.deploy, Privilege.trigger)
+        g.objectKind shouldBe "project"
+        g.grantee shouldBe Grantee.User("ci-finance")
+    }
+  }
+
+  test("should end a query at a grant or revoke on the next line") {
+    val plan = WvletParser(
+      CompilationUnit.fromWvletString(
+        "show grants to group analysts\ngrant run_job on org acme to org acme\nfrom t\nrevoke read on table t from user a"
+      )
+    ).parse()
+    statements(plan).map(_.getClass.getSimpleName) shouldBe
+      List("Query", "GrantPrivileges", "Query", "RevokePrivileges")
+  }
+
   test("should read database as catalog and quoted grantee names") {
     wv("revoke usage on database sales from user 'alice@example.com'") shouldMatch {
       case r: RevokePrivileges =>

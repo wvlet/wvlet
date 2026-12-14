@@ -49,7 +49,14 @@ object WvletParser:
     * They are plain identifiers everywhere else, but a bare occurrence after a query terminates the
     * query block instead of being read as a partial query application
     */
-  val statementHeadSoftKeywords: Set[String] = Set("table", "trait", "reshape", "restore")
+  val statementHeadSoftKeywords: Set[String] = Set(
+    "table",
+    "trait",
+    "reshape",
+    "restore",
+    "grant",
+    "revoke"
+  )
 
   /**
     * Soft keyword that applies a partial query or a built-in operator to the rows so far (`apply
@@ -1881,7 +1888,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       throw StatusCode
         .SYNTAX_ERROR
         .newException(
-          s"Expected catalog, database, schema, table, or connection, but found '${k.str}'",
+          s"Expected catalog, database, schema, table, connection, org, or project, but found '${k
+              .str}'",
           k.sourceLocation
         )
     (PrivilegeSyntax.objectKind(k.str), qualifiedId())
