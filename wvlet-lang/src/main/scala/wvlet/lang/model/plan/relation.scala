@@ -298,7 +298,15 @@ case class Distinct(child: Project, span: Span) extends FilteringRelation with A
   override def selectItems: List[Attribute] = child.selectItems
   override def toString: String             = s"Distinct(${child})"
 
-case class Sort(child: Relation, orderBy: List[SortItem], span: Span) extends FilteringRelation:
+/**
+  * Order the rows.
+  * @param readsInput
+  *   Made by SQL's ORDER BY over its own SELECT: a name inside a sort key other than a bare output
+  *   name reads the SELECT's input, as in SQL. A flow `order by` reads the rows before it, so its
+  *   keys read the computed columns
+  */
+case class Sort(child: Relation, orderBy: List[SortItem], span: Span, readsInput: Boolean = false)
+    extends FilteringRelation:
   override def toString: String = s"Sort[${orderBy.mkString(", ")}](${child})"
 
 case class Limit(child: Relation, limit: LongLiteral, span: Span) extends FilteringRelation:

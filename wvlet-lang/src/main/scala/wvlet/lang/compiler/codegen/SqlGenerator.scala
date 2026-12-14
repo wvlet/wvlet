@@ -101,7 +101,8 @@ object SqlGenerator:
     /**
       * A projection (`select` and other column-level operators)
       * @param scopeSafe
-      *   No WHERE conjunct of the block names a column this projection computes or renames
+      *   No WHERE conjunct of the block names a column this projection computes or renames, nor
+      *   does a window in a sort key of a flow `order by`, which SQL would read from the input
       */
     case Project(scopeSafe: Boolean)
 
@@ -112,8 +113,10 @@ object SqlGenerator:
       * A projection whose select list has window functions
       * @param partitioned
       *   Every WHERE conjunct of the block keeps or drops whole partitions of every window
+      * @param windowOrderSafe
+      *   No window in a sort key of a flow `order by` names a column the select list computes
       */
-    case Window(partitioned: Boolean)
+    case Window(partitioned: Boolean, windowOrderSafe: Boolean = true)
 
     /** `select distinct` whose select list has window functions, as [[Window]] */
     case DistinctWindow(partitioned: Boolean)
@@ -170,6 +173,7 @@ object SqlGenerator:
       having: List[Filter] = Nil,
       orderBy: List[SortItem] = Nil,
       windowOrder: Boolean = false,
+      orderReadsInput: Boolean = false,
       limit: Option[Expression] = None,
       offset: Option[Expression] = None,
       partitionOptions: List[PartitionWriteOption] = Nil
@@ -206,8 +210,10 @@ object SqlGenerator:
           !hasSelect && !hasGroup && !hasHaving && scopeSafe
         case FoldOp.Distinct(scopeSafe) =>
           !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder && scopeSafe
-        case FoldOp.Window(partitioned) =>
-          !hasSelect && !hasGroup && !hasHaving && (!hasWhere || partitioned)
+        case FoldOp.Window(partitioned, windowOrderSafe) =>
+          !hasSelect && !hasGroup && !hasHaving &&
+          (!hasWhere || partitioned) &&
+          (!windowOrder || windowOrderSafe)
         case FoldOp.DistinctWindow(partitioned) =>
           !hasSelect && !isDistinct && !hasGroup && !hasHaving && !windowOrder &&
           (!hasWhere || partitioned)
@@ -452,6 +458,77 @@ object SqlGenerator:
           }
       case _ =>
         None
+
+  /**
+    * The sort key `e` of a flow `order by` with the columns that the select list `items` computes
+    * or renames written out, so that it reads them where SQL would read the input columns: SQL
+    * resolves the names inside an ORDER BY expression, such as a window, against the input of the
+    * SELECT
+    */
+  def readComputedColumns(e: Expression, items: List[Attribute]): Expression =
+    val computed: Map[String, Expression] =
+      items
+        .collect {
+          case item: SingleColumn if !passesThrough(item) =>
+            outputName(item).map(_.toLowerCase -> item.expr)
+          case item: Alias =>
+            outputName(item).map(_.toLowerCase -> item.expr)
+        }
+        .flatten
+        .toMap
+    if computed.isEmpty then
+      e
+    else
+      // Names that don't read a column of the select list: a field name, a lambda's variables, or
+      // a name inside a subquery
+      val owned                    = java.util.IdentityHashMap[Expression, Unit]()
+      def own(x: Expression): Unit = x
+        .collectExpressions { case _: Identifier =>
+          true
+        }
+        .foreach(owned.put(_, ()))
+      def ownPlan(r: LogicalPlan): Unit = r.traverseExpressions { case id: Identifier =>
+        owned.put(id, ())
+      }
+      e.traverseExpressions {
+        case d: DotRef =>
+          own(d.name)
+        case l: LambdaExpr =>
+          val vars = l.args.map(_.leafName.toLowerCase).toSet
+          l.args.foreach(owned.put(_, ()))
+          l.body
+            .collectExpressions { case id: Identifier =>
+              vars.contains(id.leafName.toLowerCase)
+            }
+            .foreach(owned.put(_, ()))
+        case q: SubQueryExpression =>
+          ownPlan(q.query)
+        case r: InRelation =>
+          ownPlan(r.in)
+        case r: NotInRelation =>
+          ownPlan(r.in)
+        case r: TupleInRelation =>
+          ownPlan(r.in)
+        case r: TupleNotInRelation =>
+          ownPlan(r.in)
+      }
+      // Bottom-up, so that a written-out column isn't read again (`10 - v as v`)
+      e.transformUpExpression {
+        case id: Identifier
+            if !owned.containsKey(id) && computed.contains(id.leafName.toLowerCase) =>
+          val value = computed(id.leafName.toLowerCase)
+          if hasWindow(value) then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"order by a window over the window column ${id.leafName}: compute the sort " +
+                  "key in a select first"
+              )
+          ParenthesizedExpression(value, id.span)
+      }
+    end if
+
+  end readComputedColumns
 
   /**
     * Whether `e` can move across the select list `items` without changing what its names refer to:
@@ -1266,7 +1343,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case l: Limit if block.accepts(FoldOp.Limit) =>
         relation(l.child, block.copy(limit = Some(l.limit)))
       case s: Sort if block.accepts(sortOp(s, block)) =>
-        relation(s.child, block.copy(orderBy = s.orderBy, windowOrder = computesWindows(s)))
+        relation(
+          s.child,
+          block.copy(
+            orderBy = s.orderBy,
+            windowOrder = computesWindows(s),
+            orderReadsInput = s.readsInput
+          )
+        )
       case h: PartitioningHint =>
         // Generate CLUSTER BY, DISTRIBUTE BY, SORT BY clauses only for Hive
         if dbType == DBType.Hive then
@@ -1341,9 +1425,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: Selection =>
         val op =
           if s.selectItems.exists(hasWindow) then
-            FoldOp.Window(whereOnPartitions(block, s.selectItems))
+            FoldOp.Window(
+              whereOnPartitions(block, s.selectItems),
+              windowOrderScopeSafe(block, s.selectItems)
+            )
           else
-            FoldOp.Project(whereScopeSafe(block, s.selectItems))
+            FoldOp.Project(
+              whereScopeSafe(block, s.selectItems) && windowOrderScopeSafe(block, s.selectItems)
+            )
         if block.accepts(op) then
           relation(s.child, block.copy(selectItems = s.selectItems))
         else
@@ -2206,6 +2295,15 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def whereScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean = block
     .whereFilter
     .forall(f => scopeSafe(f.filterExpr, items))
+
+  /**
+    * Whether a projection with `items` may join `block` under its flow `order by`: SQL reads the
+    * names inside a window of a sort key from the input of the SELECT, while the flow reads the
+    * projection's output. SQL's own ORDER BY means the input
+    */
+  private def windowOrderScopeSafe(block: SQLBlock, items: List[Attribute]): Boolean =
+    block.orderReadsInput || !block.windowOrder ||
+      block.orderBy.forall(k => !hasWindow(k.sortKey) || scopeSafe(k.sortKey, items))
 
   /**
     * Whether every WHERE conjunct of `block` can move below a projection with `items`, because it

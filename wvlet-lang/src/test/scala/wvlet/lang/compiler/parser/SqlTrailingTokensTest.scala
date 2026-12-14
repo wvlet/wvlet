@@ -109,7 +109,7 @@ class SqlTrailingTokensTest extends UniTest:
         "select 1 as x union all select 2 as x union all (select 3 as x) order by x limit 1"
       )
     do
-      query(sql) shouldMatch { case Limit(Sort(_: Union, _, _), _, _) =>
+      query(sql) shouldMatch { case Limit(Sort(_: Union, _, _, _), _, _) =>
       }
   }
 

@@ -1163,7 +1163,7 @@ class Planner(
       s.having.foreach(h => r = Filter(r, h.filterExpr, h.span))
     r = Project(r, s.selectItems, s.span)
     if s.orderBy.nonEmpty then
-      r = Sort(r, s.orderBy.toList, s.span)
+      r = Sort(r, s.orderBy.toList, s.span, readsInput = true)
     s.limit
       .foreach {
         case l: LongLiteral =>

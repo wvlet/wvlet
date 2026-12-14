@@ -121,7 +121,7 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/ModelBuild/Traces.lean`, `ModelBuildTraces.lean` | — | exports the model build conformance fixture |
 | `WvletFormal/SqlFold/Model.lean` | pipeline operators over a list of rows (filter, projection, `select distinct`, `dedup`, group by, aggregation, sort, limit, offset, and select lists and sort keys with window functions); one SELECT block in SQL clause order; `accepts` and `fold`, which mirror `SQLBlock.accepts` and `SqlGenerator.relation` | — |
 | `WvletFormal/SqlFold/Sound.lean` | — | `fold_sound`: evaluating the nested blocks `fold` builds gives exactly the rows of running the pipeline, provided the scope flags it relies on are truthful (`Scoped`); `merge_sound`: each accepted operator's clause computes the operator; `fold_shapes`: the exported shape-level fold decides as `fold` does; filters commute with sorting (`filter_sortBy`) and duplicate elimination (`filter_dedup`) |
-| `WvletFormal/SqlFold/Necessity.lean` | — | for each refusal that guards rows (LIMIT or OFFSET under WHERE, GROUP BY, HAVING, DISTINCT, ORDER BY; LIMIT under OFFSET; ORDER BY under GROUP BY or a renaming projection; a projection under a filter it renames or a grouping; `dedup` under a projection; a grouping under WHERE; a windowed select list under WHERE or over LIMIT, OFFSET or an order it reads; a windowed sort key under WHERE or over duplicate elimination), a block and rows where merging anyway changes the result |
+| `WvletFormal/SqlFold/Necessity.lean` | — | for each refusal that guards rows (LIMIT or OFFSET under WHERE, GROUP BY, HAVING, DISTINCT, ORDER BY; LIMIT under OFFSET; ORDER BY under GROUP BY or a renaming projection; a projection under a filter it renames or a grouping; `dedup` under a projection; a grouping under WHERE; a windowed select list under WHERE or over LIMIT, OFFSET or an order it reads; a windowed sort key under WHERE or over duplicate elimination; a projection under a windowed sort key that reads a column it computes), a block and rows where merging anyway changes the result |
 | `WvletFormal/SqlFold/Traces.lean`, `SqlFoldTraces.lean` | — | exports the SQL block folding conformance fixture |
 | `WvletFormal/Rewrite/Value.lean` | SQL values with NULL, static types, `Tri` (Kleene three-valued logic, kept independent of the rules for reuse), `ite3` (`if` / `CASE WHEN`) | `Tri` laws (double negation, commutativity, associativity, De Morgan) |
 | `WvletFormal/Rewrite/Expr.lean` | the expression shapes `RewriteExpr` touches, their Typer types, and one evaluator: Wvlet meaning for string `+`, `s"..."`, and the `if(...)` call; engine meaning for `concat`, `coalesce`, `IfExpr`, and `cast`, where an `Engine` says whether `concat` skips NULLs (DuckDB) or returns NULL (Trino, Snowflake, Hive), and whether it accepts non-strings | — |
@@ -455,8 +455,11 @@ The model proves today's behavior. These are left for follow-ups:
   that a window doesn't follow the order of its input (`hasInputOrderedWindow`). The last one is
   checked only on DuckDB: elsewhere `order by x | select row_number() over ()` stays in one block,
   since a nested ORDER BY would give the window no order either.
-- A window in a sort key sees the projected row in the model, but SQL resolves its names to the
-  input: `select 10 - v as v | order by sum(v) over ()` still folds, and sorts by the input's `v`.
+- A window in a sort key reorders the rows before SELECT, as SQL reads its names from the input,
+  so a projection that computes a name it reads opens a nested block. A windowed select list has no
+  column map in the model, so `accepts` refuses it under such a sort key on the generator's flag. An aggregation's select list
+  is opaque, so `agg v.sum as v | order by sum(v) over ()` still folds, and DuckDB rejects the SQL.
+  SQL's own ORDER BY (a Sort that `SqlParser` marks `readsInput`) means the input and folds.
 - Operators outside the model (joins, set operations, pivot, sampling) always
   start a SELECT block of their own.
 

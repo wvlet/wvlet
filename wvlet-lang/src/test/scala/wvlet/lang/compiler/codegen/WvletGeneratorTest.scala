@@ -190,6 +190,13 @@ class WvletGeneratorTest extends UniTest:
     }.statusCode shouldBe wvlet.lang.api.StatusCode.NOT_IMPLEMENTED
   }
 
+  test("should not convert ORDER BY with a window over a computed column") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      fromSql("select 10 - v as v from t order by sum(v) over (), id")
+    }.statusCode shouldBe wvlet.lang.api.StatusCode.NOT_IMPLEMENTED
+    fromSql("select v, id from t order by sum(v) over (), id") shouldContain "order by"
+  }
+
   test("should preserve names of named function arguments") {
     val printed = print("""from t
         |select approx_percentile(price, percentile = 0.95)""".stripMargin)

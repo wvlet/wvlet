@@ -2154,7 +2154,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             }
             .foreach(l => unexpected(l, s"ORDER term out of range - should be between 1 and ${n}"))
         }
-        Sort(input, items, spanFrom(t))
+        Sort(input, items, spanFrom(t), readsInput = true)
       case _ =>
         input
 

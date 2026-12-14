@@ -70,7 +70,8 @@ inductive Op (R : Type) where
   /-- `select distinct` with window functions. -/
   | distinctWindow (w : List R → List R) (partitioned : Bool)
   /-- `order by` a key with window functions, which reorders the rows by values computed from all
-  of them; `safe`: as for `sort`. -/
+  of them; `safe`: the key names no column the nearest later projection computes or renames, nor
+  one the projection before it computes, which SQL would read from that projection's input. -/
   | sortWindow (o : List R → List R) (safe : Bool)
   | limit (n : Nat)
   | offset (n : Nat)
@@ -142,8 +143,9 @@ structure Block (R : Type) where
   lim : Option Nat := none
   /-- A select list with window functions. -/
   win : Option (List R → List R) := none
-  /-- An ORDER BY with window functions. SQL computes them before DISTINCT. -/
-  ordWin : Option (List R → List R) := none
+  /-- An ORDER BY with window functions, and its `safe` flag. SQL computes them over the rows
+  before SELECT, so the names in them read the input of the select list. -/
+  ordWin : Option ((List R → List R) × Bool) := none
 
 /-- Which clauses a block holds, as `SQLBlock` exposes them. -/
 structure Shape where
@@ -161,6 +163,8 @@ structure Shape where
   window : Bool := false
   /-- A sort key has window functions. -/
   windowOrder : Bool := false
+  /-- The window sort keys name no column that a projection joining the block computes. -/
+  windowOrderSafe : Bool := true
   deriving DecidableEq, Repr
 
 def allWhere {R : Type} : List ((R → Bool) × Bool) → R → Bool
@@ -187,14 +191,13 @@ def Block.shape {R : Type} (b : Block R) : Shape where
   limit := b.lim.isSome
   window := b.win.isSome
   windowOrder := b.ordWin.isSome
+  windowOrderSafe := match b.ordWin with
+    | some (_, safe) => safe
+    | none => true
 
-/-- The clauses after SELECT: DISTINCT, ORDER BY, OFFSET, LIMIT. The window functions of the sort
-keys see the rows before DISTINCT. -/
+/-- The clauses after SELECT: DISTINCT, ORDER BY, OFFSET, LIMIT. -/
 def Block.finish {R : Type} [DecidableEq R] (b : Block R) (zs : List R) : List R :=
-  let z0 := match b.ordWin with
-    | none => zs
-    | some o => o zs
-  let z1 := if b.dist then dedup z0 else z0
+  let z1 := if b.dist then dedup zs else zs
   let z2 := match b.ord with
     | none => z1
     | some k => sortBy k z1
@@ -205,7 +208,8 @@ def Block.finish {R : Type} [DecidableEq R] (b : Block R) (zs : List R) : List R
   | none => z3
   | some n => z3.take n
 
-/-- The clauses up to SELECT: WHERE, GROUP BY, HAVING, SELECT. -/
+/-- The clauses up to SELECT: WHERE, GROUP BY, HAVING, SELECT. The window functions of the sort
+keys reorder the rows before SELECT computes its columns, as SQL reads their names there. -/
 def Block.select {R : Type} (b : Block R) (xs : List R) : List R :=
   let x1 := xs.filter (allWhere b.wh)
   let x2 := match b.grp with
@@ -215,9 +219,12 @@ def Block.select {R : Type} (b : Block R) (xs : List R) : List R :=
   let x4 := match b.win with
     | none => x3
     | some w => w x3
+  let x5 := match b.ordWin with
+    | none => x4
+    | some (o, _) => o x4
   match b.sel with
-  | none => x4
-  | some f => x4.map f
+  | none => x5
+  | some f => x5.map f
 
 /-- Evaluate one SELECT block over its FROM source. -/
 def Block.eval {R : Type} [DecidableEq R] (b : Block R) (xs : List R) : List R :=
@@ -239,7 +246,7 @@ def Block.add {R : Type} (b : Block R) : Op R → Block R
   | .sort k _ => { b with ord := some k }
   | .window w _ => { b with win := some w }
   | .distinctWindow w _ => { b with win := some w, dist := true }
-  | .sortWindow o _ => { b with ordWin := some o }
+  | .sortWindow o s => { b with ordWin := some (o, s) }
   | .limit n => { b with lim := some n }
   | .offset n => { b with off := some n }
 
@@ -254,7 +261,7 @@ def Shape.add (s : Shape) : Kind → Shape
   | .sort _ => { s with orderBy := true }
   | .window _ => { s with select := true, window := true }
   | .distinctWindow _ => { s with select := true, window := true, distinct := true }
-  | .sortWindow _ => { s with orderBy := true, windowOrder := true }
+  | .sortWindow safe => { s with orderBy := true, windowOrder := true, windowOrderSafe := safe }
   | .limit => { s with limit := true }
   | .offset => { s with offset := true }
 
@@ -273,13 +280,16 @@ def accepts (s : Shape) : Kind → Bool
   | .having => !s.where_ && !s.group
   | .group => !s.where_ && !s.group
   | .agg => !s.where_ && !s.group && !s.select
-  | .project => !s.select && !s.group && !s.having && (!s.where_ || s.whereSafe)
+  | .project =>
+    !s.select && !s.group && !s.having && (!s.where_ || s.whereSafe) &&
+      (!s.windowOrder || s.windowOrderSafe)
   | .distinct =>
     !s.select && !s.distinct && !s.group && !s.having && !s.windowOrder &&
       (!s.where_ || s.whereSafe)
   | .dedup => !s.select && !s.distinct && !s.group && !s.having && !s.windowOrder
   | .window partitioned =>
-    !s.select && !s.group && !s.having && (!s.where_ || (s.whereSafe && partitioned))
+    !s.select && !s.group && !s.having && (!s.where_ || (s.whereSafe && partitioned)) &&
+      (!s.windowOrder || s.windowOrderSafe)
   | .distinctWindow partitioned =>
     !s.select && !s.distinct && !s.group && !s.having && !s.windowOrder &&
       (!s.where_ || (s.whereSafe && partitioned))
@@ -311,7 +321,10 @@ def foldShapes (s : Shape) : List Kind → List Shape
 
 /-- The scope flags a merge relies on are truthful. -/
 def Block.scopeOk {R : Type} (b : Block R) : Op R → Prop
-  | .project f | .distinct f =>
+  | .project f =>
+    (∀ q ∈ b.wh, q.2 = true → ∀ r, q.1 (f r) = q.1 r) ∧
+      (∀ o, b.ordWin = some (o, true) → ∀ l, o (l.map f) = (o l).map f)
+  | .distinct f =>
     ∀ q ∈ b.wh, q.2 = true → ∀ r, q.1 (f r) = q.1 r
   | .window w true | .distinctWindow w true =>
     ∀ q ∈ b.wh, q.2 = true → ∀ l, (w l).filter q.1 = w (l.filter q.1)

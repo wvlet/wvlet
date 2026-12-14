@@ -229,7 +229,7 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
   | project f =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
       Bool.or_eq_true, Bool.or_eq_false_iff] at ha
-    obtain ⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hg⟩, hh⟩, hws⟩ := ha
+    obtain ⟨⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hg⟩, hh⟩, hws⟩, hord⟩ := ha
     have hsel := none_of_isSome hsel
     have hwin := none_of_isSome hwin
     have hg := none_of_isSome hg
@@ -240,14 +240,23 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
       rcases hws with hw | hw
       · have := empty_wh (b := ⟨wh, none, aggSel, [], none, dist, ord, off, lim, none, ordWin⟩) hw
         simp_all
-      · exact hs q hq (safe_of_allSafe wh hw q hq)
+      · exact hs.1 q hq (safe_of_allSafe wh hw q hq)
     have hmap : (xs.map f).filter (allWhere wh) = (xs.filter (allWhere wh)).map f := by
       rw [List.filter_map]
       congr 2
       funext r
       exact allWhere_map wh f hsafe r
-    simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allHaving_nil,
-      filter_true', hmap]
+    cases ordWin with
+    | none =>
+      simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allHaving_nil,
+        filter_true', hmap]
+    | some p =>
+      obtain ⟨o, safe⟩ := p
+      have hsafe' : safe = true := by simpa using hord
+      subst hsafe'
+      have hc := hs.2 o rfl (xs.filter (allWhere wh))
+      simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allHaving_nil,
+        filter_true', hmap, hc]
   | distinct f =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
       Bool.or_eq_true, Bool.or_eq_false_iff] at ha
@@ -327,7 +336,7 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
   | window w part =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
       Bool.or_eq_true, Bool.or_eq_false_iff] at ha
-    obtain ⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hg⟩, hh⟩, hw⟩ := ha
+    obtain ⟨⟨⟨⟨⟨⟨hsel, _⟩, hwin⟩, hg⟩, hh⟩, hw⟩, _⟩ := ha
     have hh := empty_hav (b := ⟨wh, grp, aggSel, hav, sel, dist, ord, off, lim, win, ordWin⟩) hh
     have hsel := none_of_isSome hsel
     have hwin := none_of_isSome hwin

@@ -51,7 +51,8 @@ def shapeJson (s : Shape) : String :=
   jobj [("where", jbool s.where_), ("whereSafe", jbool s.whereSafe), ("group", jbool s.group),
     ("having", jbool s.having), ("select", jbool s.select), ("distinct", jbool s.distinct),
     ("orderBy", jbool s.orderBy), ("offset", jbool s.offset), ("limit", jbool s.limit),
-    ("window", jbool s.window), ("windowOrder", jbool s.windowOrder)]
+    ("window", jbool s.window), ("windowOrder", jbool s.windowOrder),
+    ("windowOrderSafe", jbool s.windowOrderSafe)]
 
 /-- One fold step: the shapes a block can move to. -/
 def successors (s : Shape) : List Shape :=
