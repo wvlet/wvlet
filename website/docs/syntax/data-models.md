@@ -114,7 +114,26 @@ In a function call, `x = v` names an argument only when the called `def` declare
 
 ## Sharing Models Across Files
 
-Wvlet finds models and functions defined in `.wv` files in the working directory (`-w`), so a model defined in one file can be referenced from another. Use `package` and `import` to organize them into namespaces; see [Managing Queries As A Reusable Module](../index.md#managing-queries-as-a-reusable-module).
+Wvlet finds models and functions defined in `.wv` files in the working directory (`-w`), so a model defined in one file can be referenced from another. Use `package` and `import` to organize them into namespaces:
+
+```wvlet
+-- lib/persons.wv
+package example
+
+model adults = {
+  from persons
+  where age >= 18
+}
+```
+
+```wvlet
+-- report.wv
+import example.*
+
+from adults
+```
+
+Modules resolve from the local project folder. To share models across projects, such as one pipeline template run for many tenants, keep the shared `.wv` files in the same repository or vendor them in (a copy or a git submodule), and pass per-tenant settings as model parameters.
 
 ## Declaring Table Schemas
 

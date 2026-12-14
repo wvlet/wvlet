@@ -10,7 +10,7 @@ import TabItem from '@theme/TabItem';
 
 A Wvlet query starts from a table and applies one operator per line, in the order the data flows. Most operators map to a SQL clause, so SQL users can read a query on sight. Chaining operators works like chaining calls on a [pandas DataFrame](https://pandas.pydata.org/docs/user_guide).
 
-This page lists every operator and expression. For a guided tour, start with the [Quick Start](./quick-start.md).
+This page lists every operator and expression. To learn the language step by step, read [the Wvlet Book](../book/index.md).
 
 ## Quick Navigation
 
@@ -2129,4 +2129,4 @@ The `current_date()` returns today's date, while `current_timestamp()` returns t
 SQL calls a length of time an `interval` (`interval '30' day`); Wvlet calls it a `duration` and writes `'30 days':duration`. Generated SQL uses `INTERVAL` for every engine, and SQL `INTERVAL` columns show up as type `duration`.
 :::
 
-This reference guide provides a comprehensive overview of Wvlet's query syntax. For hands-on examples and tutorials, check out the [Quick Start](./quick-start.md) guide.
+This reference guide provides a comprehensive overview of Wvlet's query syntax. For a guided introduction, read [the Wvlet Book](../book/index.md).

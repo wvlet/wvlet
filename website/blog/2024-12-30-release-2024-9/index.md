@@ -61,7 +61,7 @@ Wvlet has redesigned SQL in various ways to match the syntax with the natural da
 
 Notably, Wvlet enhances SQL with [test syntax](https://wvlet.org/wvlet/docs/syntax/test-syntax), leveraging test expressions to verify Wvlet's functionality through [Wvlet queries with test expressions](https://github.com/wvlet/wvlet/tree/main/spec/basic).
 
-- [Wvlet - Quick Start](/docs/syntax/quick-start)
+- [Wvlet - Quick Start](/docs/book/getting-started)
 - [Query Syntax](/docs/syntax/)
 
 For more details on the query syntax, refer to the following [presentation slides](https://speakerdeck.com/xerial/wvlet-a-new-flow-style-query-language-for-functional-data-modeling-and-interactive-data-analysis-trino-summit-2024) from [Trino Summit 2024](https://trino.io/blog/2024/12/18/trino-summit-2024-quick-recap.html):

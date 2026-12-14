@@ -70,7 +70,7 @@ It runs the same command lines on the in-process [Wvlet engine](../engines/wvlet
 
 ## Quick Start
 
-After installing Wvlet, follow the [Quick Start](../syntax/quick-start.md) to run your first queries.
+After installing Wvlet, follow the [Getting started](../book/getting-started.md) chapter of the Wvlet Book to run your first queries.
 
 
 ## Language SDKs

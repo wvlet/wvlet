@@ -53,6 +53,7 @@ const docRedirects = [
   {from: '/docs/usage/trino', to: '/docs/engines/trino'},
   {from: '/docs/usage/snowflake', to: '/docs/engines/snowflake'},
   {from: '/docs/engines', to: '/docs/connectors'},
+  {from: '/docs/syntax/quick-start', to: '/docs/book/first-analysis'},
 ];
 
 // Site-wide structured data for search engines and AI search.
@@ -232,9 +233,14 @@ const config: Config = {
           label: 'Documentation',
         },
         {
-          href: '/docs/syntax/',
+          to: '/docs/book/',
           position: 'left',
-          label: 'Syntax',
+          label: 'Book',
+        },
+        {
+          to: '/docs/syntax/',
+          position: 'left',
+          label: 'Reference',
         },
         {
           to: '/docs/for-ai-agents',
@@ -269,6 +275,10 @@ const config: Config = {
             {
               label: 'Documentation',
               to: '/docs/',
+            },
+            {
+              label: 'The Wvlet Book',
+              to: '/docs/book/',
             },
             {
               href: 'https://github.com/wvlet/wvlet/releases',
