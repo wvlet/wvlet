@@ -498,7 +498,9 @@ object or an admin and change the policy file, never the backend. `show grants o
 `ownership`, `show grants to <grantee>` membership, and bare `show grants` lists your own. Without
 a policy they fail with `NOT_IMPLEMENTED`, except SQL `show grants [on [table] t]`, which passes
 through to Trino. SQL: `GRANT SELECT ON t TO alice` (object kind defaults to `table`, grantee to
-`user`).
+`user`). A deployed project's flows run as its `runAs` (else its owner): each stage, sensor,
+`save`/`append`, and activation is checked against that user's grants and `run_job` when it runs,
+and a denied stage fails with `PERMISSION_DENIED`.
 
 ## Reserved keywords
 

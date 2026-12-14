@@ -499,6 +499,7 @@ object WvletServer extends LogSupport:
   private def projectDesign(projectsDir: String, access: AccessControl): Design = Design
     .newSilentDesign
     .bindInstance[ProjectAuthorizer](ProjectAuthorizer.of(access))
+    .bindInstance[AccessControl](access)
     .bindProvider[ProjectAuthorizer, ProjectStore] { (authorizer: ProjectAuthorizer) =>
       ProjectStore(projectsDir, authorizer)
     }

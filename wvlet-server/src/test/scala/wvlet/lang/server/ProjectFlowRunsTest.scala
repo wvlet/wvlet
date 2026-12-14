@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.access.*
 import wvlet.lang.api.v1.flow.FlowApi.*
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
@@ -43,17 +44,29 @@ class ProjectFlowRunsTest extends UniTest:
       api.close()
       runs.close()
 
-  private def withEnv[U](body: Env => U): U =
+  private def withEnv[U](body: Env => U): U = withPolicyEnv(AccessControl.allowAll)(body)
+
+  private def withPolicyEnv[U](access: AccessControl)(body: Env => U): U =
     val work = Files.createTempDirectory("wvlet-project-runs-work")
     // A .wv file keeps the work folder's target/ in the temp folder
     Files.writeString(work.resolve("local.wv"), orders + flowFile("local_flow"))
     val workEnv    = WorkEnv(work.toString)
     val authorizer = RecordingAuthorizer()
-    val projects   = ProjectStore(work.resolve(".wvlet/projects").toString, authorizer)
-    val profile    = Profile.defaultDuckDBProfile
-    val threads    = ThreadManager()
-    val queue      = TaskQueue(InMemoryItemStore())
-    val runs       = ProjectFlowRuns(projects, authorizer, workEnv, profile, threads, queue)
+    val projects   = ProjectStore(
+      work.resolve(".wvlet/projects").toString,
+      if access.isAllowAll then
+        authorizer
+      else
+        // Policy projects get their owner from the authorizer, as on a server
+        new ProjectAuthorizer:
+          private val grants                                    = GrantProjectAuthorizer(access)
+          override def authorize(a: ProjectAccess)              = grants.authorize(a)
+          override def projectCreated(p: String, by: Principal) = grants.projectCreated(p, by)
+    )
+    val profile = Profile.defaultDuckDBProfile
+    val threads = ThreadManager()
+    val queue   = TaskQueue(InMemoryItemStore())
+    val runs    = ProjectFlowRuns(projects, authorizer, workEnv, profile, threads, queue, access)
     val env = Env(projects, runs, FlowApiImpl(workEnv, profile, threads, queue, runs), authorizer)
     try
       body(env)
@@ -64,8 +77,9 @@ class ProjectFlowRunsTest extends UniTest:
   private def deploy(
       env: Env,
       files: Map[String, String],
-      manifest: String = """{ "name": "sales" }"""
-  ) = ProjectTestDeploy.deploy(env.projects, manifest, files)
+      manifest: String = """{ "name": "sales" }""",
+      principal: Principal = Principal.admin
+  ) = ProjectTestDeploy.deploy(env.projects, manifest, files, principal = principal)
 
   private def awaitTerminal(env: Env, runId: String): FlowRunDetail =
     val deadline = System.currentTimeMillis() + 60000
@@ -197,6 +211,100 @@ class ProjectFlowRunsTest extends UniTest:
       // A revision that doesn't compile schedules nothing
       deploy(env, Map("orders.wv" -> "flow broken = {"))
       awaitCondition(env.runs.scheduledFlows.get("sales").contains(Nil))
+    }
+  }
+
+  private val alice = Principal("alice", org = Some("acme"))
+  private val carol = Principal("carol", org = Some("acme"))
+
+  // alice administers acme, carol may create its projects, and acme's members may run jobs
+  private def acmePolicy: InMemoryAccessControl = InMemoryAccessControl(
+    AccessPolicy(
+      orgAdmins = Map("acme" -> Set("alice")),
+      grants = Seq(
+        Grant(Privilege.create, SecurableObject.org("acme"), Grantee.User("alice")),
+        Grant(Privilege.create, SecurableObject.org("acme"), Grantee.User("carol")),
+        Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme"))
+      )
+    )
+  )
+
+  private def stageErrors(detail: FlowRunDetail): String = detail
+    .stages
+    .flatMap(_.error)
+    .mkString("\n")
+
+  test("run a project's flows as its owner, and stop the next run once run_job is revoked") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      deploy(env, Map("orders.wv" -> (orders + flowFile("daily"))), principal = carol)
+      env.runs.runAsOf("sales", 1) shouldBe carol
+      val first = env.api.startRun(FlowStartRequest("daily", Some("sales")))
+      awaitTerminal(env, first.runId).run.state shouldBe FlowRunRecord.STATE_SUCCESS
+
+      access.revoke(Grant(Privilege.run_job, SecurableObject.org("acme"), Grantee.Org("acme")))
+      val second = env.api.startRun(FlowStartRequest("daily", Some("sales")))
+      val denied = awaitTerminal(env, second.runId)
+      denied.run.state shouldBe FlowRunRecord.STATE_FAILED
+      stageErrors(denied) shouldContain "user carol may not start jobs"
+      // A denial is not retried
+      denied.stages.map(_.attempts).max shouldBe 1
+    }
+  }
+
+  test("check a stage's save against the grants of the revision's runAs") {
+    val access = acmePolicy
+    withPolicyEnv(access) { env =>
+      val flow =
+        s"""flow export = {
+                    |  stage saved = from orders | save to sales_export
+                    |}
+                    |""".stripMargin
+      deploy(
+        env,
+        Map("orders.wv" -> (orders + flow)),
+        """{ "name": "sales", "runAs": "bob" }""",
+        principal = alice
+      )
+      env.runs.runAsOf("sales", 1) shouldBe Principal("bob", org = Some("acme"))
+      val denied = awaitTerminal(
+        env,
+        env.api.startRun(FlowStartRequest("export", Some("sales"))).runId
+      )
+      denied.run.state shouldBe FlowRunRecord.STATE_FAILED
+      stageErrors(denied) shouldContain "user bob"
+
+      access.grantAll(
+        Seq(
+          Grant(Privilege.usage, SecurableObject.catalog("memory"), Grantee.User("bob")),
+          Grant(Privilege.create, SecurableObject.schema("memory", "main"), Grantee.User("bob"))
+        )
+      )
+      val saved = awaitTerminal(
+        env,
+        env.api.startRun(FlowStartRequest("export", Some("sales"))).runId
+      )
+      stageErrors(saved) shouldBe ""
+      saved.run.state shouldBe FlowRunRecord.STATE_SUCCESS
+    }
+  }
+
+  test("deny an activation to a local file unless the run-as principal is an admin") {
+    withPolicyEnv(acmePolicy) { env =>
+      val out  = Files.createTempDirectory("wvlet-project-sink").resolve("out.csv")
+      val flow =
+        s"""flow export = {
+                    |  stage out = from orders | activate('file', path: '${out}')
+                    |}
+                    |""".stripMargin
+      deploy(env, Map("orders.wv" -> (orders + flow)), principal = carol)
+      val denied = awaitTerminal(
+        env,
+        env.api.startRun(FlowStartRequest("export", Some("sales"))).runId
+      )
+      denied.run.state shouldBe FlowRunRecord.STATE_FAILED
+      stageErrors(denied) shouldContain s"user carol may not write ${out}"
+      Files.exists(out) shouldBe false
     }
   }
 

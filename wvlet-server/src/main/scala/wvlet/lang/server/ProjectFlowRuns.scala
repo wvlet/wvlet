@@ -13,6 +13,12 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Grant
+import wvlet.lang.access.Grantee
+import wvlet.lang.access.Principal
+import wvlet.lang.access.Privilege
+import wvlet.lang.access.SecurableObject
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
@@ -48,7 +54,10 @@ import scala.util.control.NonFatal
   * [[FlowScheduler]] per project, reloaded whenever a deploy or rollback activates a revision.
   *
   * Revision folders are never written. Run records go to `<projects-dir>/.runs/`, and in-process
-  * engine tables to `<projects-dir>/<name>/lstore/`, both durable unlike the server's `target/`
+  * engine tables to `<projects-dir>/<name>/lstore/`, both durable unlike the server's `target/`.
+  *
+  * Under an access policy, every run compiles and executes as the revision's run-as principal
+  * ([[runAsOf]]), and each of its stages is checked against that principal's grants when it runs
   */
 class ProjectFlowRuns(
     projects: ProjectStore,
@@ -56,7 +65,8 @@ class ProjectFlowRuns(
     workEnv: WorkEnv,
     profile: Profile,
     threadManager: ThreadManager,
-    taskQueue: TaskQueue
+    taskQueue: TaskQueue,
+    accessControl: AccessControl
 ) extends AutoCloseable
     with LogSupport:
   import ProjectFlowRuns.*
@@ -104,8 +114,8 @@ class ProjectFlowRuns(
     store.close()
 
   /**
-    * Compile a revision of a project, by default its active one. Compile errors of other files are
-    * kept in the result; the revision must exist
+    * Compile a revision of a project, by default its active one, as the revision's run-as
+    * principal. Compile errors of other files are kept in the result; the revision must exist
     */
   def compile(project: String, revision: Option[Int] = None): CompiledRevision =
     if !WvletProject.isValidName(project) then
@@ -122,8 +132,40 @@ class ProjectFlowRuns(
       throw ServiceStatus.NOT_FOUND_U5.newException(s"Project '${project}' has no revision ${rev}")
     val manifest = WvletProject.of(folder.path)
     // No profile: the server's -w data files are not the project's, so they are not typed
-    val loaded = FlowRunLauncher.loadFlows(folder.path, workEnv)
-    CompiledRevision(project, rev, loaded, profileFor(project, manifest))
+    val principal = runAsOf(project, rev)
+    val loaded    = FlowRunLauncher.loadFlows(
+      folder.path,
+      workEnv,
+      principal = principal,
+      accessControl = accessControl
+    )
+    CompiledRevision(project, rev, loaded, profileFor(project, manifest), principal)
+
+  /**
+    * The principal the runs of a project revision execute as: the revision's `runAs`, else the user
+    * owning the project, else the revision's deployer, in the org of the principal that deployed
+    * it. The admin when the server has no access policy
+    */
+  def runAsOf(project: String, revision: Int): Principal =
+    if accessControl.isAllowAll then
+      Principal.admin
+    else
+      val stored = projects.readRevision(project, revision)
+      val owner  = accessControl
+        .listGrants(Some(SecurableObject.project(project)))
+        .collectFirst { case Grant(Privilege.ownership, _, Grantee.User(user)) =>
+          user
+        }
+      stored.runAs.orElse(owner).orElse(stored.deployer) match
+        case Some(user) =>
+          Principal(user, org = stored.org)
+        case None =>
+          throw ServiceStatus
+            .PERMISSION_DENIED_U14
+            .newException(
+              s"${project} revision ${revision} has no principal to run as: set runAs in its " +
+                "wvlet.json"
+            )
 
   /**
     * The server's profile for a project's runs: the manifest's `target` over the default engine's
@@ -145,7 +187,7 @@ class ProjectFlowRuns(
     val compiled         = compile(project)
     invalidRequestOnError(compiled.find(flowName))
     val runId = ULID.newULIDString
-    launch(compiled, flowName, args, run = FlowRunOptions().withRunId(runId))
+    launch(() => compiled, flowName, args, run = FlowRunOptions().withRunId(runId))
     (compiled, flowName, runId)
 
   /** Resume a run of a project with the revision the run recorded */
@@ -154,7 +196,7 @@ class ProjectFlowRuns(
     authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
     val compiled = compile(project, record.revision)
     invalidRequestOnError(compiled.find(record.flowName))
-    launch(compiled, record.flowName, Nil, resumeFrom = Some(record))
+    launch(() => compiled, record.flowName, Nil, resumeFrom = Some(record))
     compiled
 
   /** Ask for the cancellation of a run of a project */
@@ -167,35 +209,33 @@ class ProjectFlowRuns(
     import scala.jdk.CollectionConverters.*
     schedules.asScala.view.mapValues(_.scheduler.scheduledFlows.map(_.name)).toMap
 
+  // `compiled` is called in the background task, so a scheduled run compiles off the ticker thread
   private def launch(
-      compiled: CompiledRevision,
+      compiled: () => CompiledRevision,
       flowName: String,
       args: List[FunctionArg],
       resumeFrom: Option[FlowRunRecord] = None,
       run: FlowRunOptions = FlowRunOptions()
   ): Unit = threadManager.runBackgroundTask { () =>
     try
+      val c = compiled()
       // A dedicated store instance: the run outlives the call that started it
       Control.withResource(FlowRunStore.inFolder(runsFolder)) { runStore =>
         FlowRunLauncher.execute(
-          compiled.loaded,
+          c.loaded,
           flowName,
-          compiled.profile,
+          c.profile,
           workEnv,
           runStore,
           resumeFrom = resumeFrom,
           args = args,
           taskQueue = Some(taskQueue),
-          run = run.withProject(compiled.project).withRevision(compiled.revision)
+          run = run.withProject(c.project).withRevision(c.revision)
         )
       }
     catch
       case e: Throwable =>
-        warn(
-          s"Run of flow '${flowName}' of ${compiled.project} revision ${compiled
-              .revision} failed: ${e.getMessage}",
-          e
-        )
+        warn(s"Run of flow '${flowName}' failed: ${e.getMessage}", e)
   }
 
   /** Reload a project's schedules from its active revision, in the background */
@@ -267,7 +307,13 @@ class ProjectFlowRuns(
     Option(schedules.get(project)).flatMap(_.compiled.get()) match
       case Some(c) =>
         authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
-        launch(c, flowName, Nil, run = FlowRunOptions().withRunTime(fireTime))
+        // Compiled again for each run: the run-as principal and its grants may have changed
+        launch(
+          () => compile(project, Some(c.revision)),
+          flowName,
+          Nil,
+          run = FlowRunOptions().withRunTime(fireTime)
+        )
       case None =>
         warn(s"Skipping scheduled flow ${flowName} of ${project}: no compiled revision")
 
@@ -297,6 +343,12 @@ object ProjectFlowRuns:
       case e: WvletLangException =>
         throw ServiceStatus.INVALID_REQUEST_U1.newException(e.getMessage, e)
 
-/** A compiled revision of a deployed project, with the profile its runs use */
-case class CompiledRevision(project: String, revision: Int, loaded: LoadedFlows, profile: Profile):
+/** A compiled revision of a deployed project, with the profile and the principal its runs use */
+case class CompiledRevision(
+    project: String,
+    revision: Int,
+    loaded: LoadedFlows,
+    profile: Profile,
+    principal: Principal = Principal.admin
+):
   def find(flowName: String) = loaded.find(flowName)
