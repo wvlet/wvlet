@@ -133,6 +133,24 @@ class LogWarehouse(
   /** The catalog version that reads of this statement see */
   def pinnedSeq: Long = synchronized(pinned)
 
+  /**
+    * A warehouse with the same settings over this one's catalog, with its own transaction block and
+    * pinned version, so another thread can commit through it while this one has a block open
+    */
+  def sibling(): LogWarehouse =
+    new LogWarehouse(
+      root,
+      catalog,
+      defaultSchema,
+      alias,
+      schemaKeys,
+      nestedSchemas,
+      maxInlineFileBytes,
+      compactionBytes,
+      expiryBytes,
+      expiryFiles
+    )
+
   private val withSchemas = nestedSchemas && !schemaKeys
 
   /** The engine table key of catalog table `name` of schema `schema` (None: `main`) */

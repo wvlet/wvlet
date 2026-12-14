@@ -42,7 +42,8 @@ object MirrorFixture:
   val even: MirrorTable = table("even", "a/")
   val odd: MirrorTable  = table("odd", "b/")
 
-  val config: MirrorConfig = MirrorConfig("src", Seq(even, odd))
+  // Compactions run in line, so a test sees each one right after its cut
+  val config: MirrorConfig = MirrorConfig("src", Seq(even, odd)).withBackgroundCompaction(false)
 
   /** The OLTP key of key k */
   def keyOf(k: Long): Bytes =

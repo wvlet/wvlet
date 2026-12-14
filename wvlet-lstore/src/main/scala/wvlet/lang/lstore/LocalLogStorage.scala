@@ -15,6 +15,7 @@ package wvlet.lang.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOOperationException
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import wvlet.uni.io.NoSuchFileException
@@ -56,6 +57,10 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
     catch
       case _: NoSuchFileException =>
         None
+      case _: IOOperationException if fs.isFile(target) =>
+        // Scala Native's uni names a failed open by checking the file afterwards, so a batch
+        // committed in between reads as another error
+        Some(fs.readBytes(target))
 
   override def readChunks(path: String, chunkSize: Int): Option[Iterator[Array[Byte]]] =
     LogStorage.checkPath(path)
