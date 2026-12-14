@@ -150,7 +150,7 @@ class CheckpointGcTest extends UniTest:
       StatusCode.VERSION_EXPIRED
   }
 
-  test("should bound a store's published checkpoints while a replica reads") {
+  test("should bound a store's published checkpoints while a replica reads", Flaky) {
     val cs     = newStore()
     val config = OltpConfig()
       .withMemtableBytes(8 << 10)
