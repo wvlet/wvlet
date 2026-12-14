@@ -1686,6 +1686,8 @@ class Binder(
         case (t: PType.StructT, Const(k: String, _)) if t.field(k).isDefined =>
           val (n, ft) = t.field(k).get
           RowFns(s"field_${n}", Seq(arr), ft)("struct_field", n)
+        case (t: PType.StructT, Const(k: String, _)) =>
+          throw missingStructField(k, t)
         case _ =>
           RowFns("array_access", Seq(arr, idx), element)("element_at")
 
@@ -1818,12 +1820,22 @@ class Binder(
     * The field of a struct (or the value of a map key). A value of another type has no fields, e.g.
     * a call of an unknown method `s.foo` that the compiler left as is
     */
+  /** A field the struct type doesn't have, as DuckDB reports it */
+  private def missingStructField(name: String, t: PType.StructT): Exception = StatusCode
+    .INVALID_ARGUMENT
+    .newException(
+      s"""Could not find key "${name}" in struct. Candidate entries: """ +
+        t.fields.map((n, _) => s""""${n}"""").mkString(", ")
+    )
+
   private def structField(e: VExpr, name: String): VExpr =
     def fail(typeName: String) = throw RowFns.fieldError(name, typeName)
     e.ptype match
       case t: PType.StructT if t.field(name).isDefined =>
         val (n, ft) = t.field(name).get
         RowFns(s"field_${n}", Seq(e), ft)("struct_field", n)
+      case t: PType.StructT =>
+        throw missingStructField(name, t)
       case PType.MapT(_, v) =>
         RowFns(s"field_${name}", Seq(e), v)("struct_field", name)
       case PType.AnyT | PType.Null | _: PType.ListT | _: PType.StructT | _: PType.MapT =>
