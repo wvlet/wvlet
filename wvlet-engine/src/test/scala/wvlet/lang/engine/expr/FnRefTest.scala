@@ -63,7 +63,7 @@ class FnRefTest extends UniTest:
     ScalarFunctions.lookup("lpad", args) match
       case Some(r: RowFn) =>
         val again = r.copy(f = FnRef.resolve(r.ref))
-        again.sig shouldBe r.sig
+        again.display shouldBe r.display
         evalRow(again, "ab", 5L, "*") shouldBe evalRow(r, "ab", 5L, "*")
       case other =>
         fail(s"Not a row function: ${other}")
@@ -73,7 +73,7 @@ class FnRefTest extends UniTest:
     val r = RowFns("struct", Seq(s, s), PType.AnyT, nullSafe = true)("struct", Seq("a", "b"))
     r.ref shouldBe FnRef.Named("struct", List(Seq("a", "b")))
     val again = r.copy(f = FnRef.resolve(r.ref))
-    again.sig shouldBe r.sig
+    again.display shouldBe r.display
     evalRow(again, "x", "y") shouldBe Map("a" -> "x", "b" -> "y")
 
     val iv  = Interval(1, 2, 0L)
@@ -82,7 +82,7 @@ class FnRefTest extends UniTest:
         "add_interval",
         iv
       )
-    add.copy(f = FnRef.resolve(add.ref)).sig shouldBe add.sig
+    add.copy(f = FnRef.resolve(add.ref)).display shouldBe add.display
   }
 
   test("should make lambda calls over lists of their bound bodies") {
@@ -94,7 +94,7 @@ class FnRefTest extends UniTest:
     def common(name: String)   = Seq(name, PType.AnyT, s"text-${name}", false, false)
     def again(r: RowFn): RowFn =
       val x = r.copy(f = FnRef.resolve(r.ref))
-      x.sig shouldBe r.sig
+      x.display shouldBe r.display
       x
     val transform =
       RowFns("list_transform", Seq(xs), PType.AnyT)(

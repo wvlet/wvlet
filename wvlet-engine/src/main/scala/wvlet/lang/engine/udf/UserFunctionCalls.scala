@@ -74,7 +74,7 @@ case class UserFunctionExpr(fn: UserScalarFunction, args: Seq[VExpr], ptype: PTy
 
   def id: ExprId = ExprId.of("udf", ptype, fn.name, args, hasValue = fn.deterministic)
 
-  def sig: String = s"${fn.name}(${args.map(_.sig).mkString(",")})"
+  def display: String = s"${fn.name}(${args.map(_.display).mkString(",")})"
 
   def eval(b: Batch): Vec =
     val vs  = UserFunctionCalls.argsOf(args, b)
@@ -93,7 +93,7 @@ class UserTableFunctionOp(
 ) extends Operator:
   override def children: Seq[Operator] = Seq(child)
 
-  override protected def details = s"${fn.name}(${args.map(_.sig).mkString(", ")})"
+  override protected def details = s"${fn.name}(${args.map(_.display).mkString(", ")})"
 
   private val types = schema.types.takeRight(fn.columns.size)
 

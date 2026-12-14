@@ -1080,7 +1080,7 @@ private[plan] object TwoPhaseAgg:
     val partials             = mutable.ArrayBuffer.empty[AggCall]
     val sources              = IndexedSeq.newBuilder[IndexedSeq[Int]]
     def add(c: AggCall): Int =
-      // Matched with ==, not by sig, which leaves out RowFn closures
+      // Matched with ==
       val i =
         if shared then
           partials.indexOf(c)

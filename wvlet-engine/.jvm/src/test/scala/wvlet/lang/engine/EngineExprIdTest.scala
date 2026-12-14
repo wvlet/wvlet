@@ -108,7 +108,7 @@ class EngineExprIdTest extends UniTest:
                 a.collect { case e: VExpr =>
                     e
                   }
-                  .map(e => (e, e.sig))
+                  .map(e => (e, e.display))
                   .distinctBy((e, sig) => (e, sig, e.id))
                   .toIndexedSeq
               for

@@ -190,7 +190,7 @@ class FilterOp(val child: Operator, val cond: VExpr, val keep: Array[Int] = null
 
   override def children: Seq[Operator] = Seq(child)
   override protected def details       =
-    s"(${cond.sig}${
+    s"(${cond.display}${
         if keep == null then
           ""
         else
@@ -245,7 +245,7 @@ end FilterOp
 class ProjectOp(val child: Operator, val exprs: IndexedSeq[VExpr], val schema: Schema)
     extends Operator:
   override def children: Seq[Operator] = Seq(child)
-  override protected def details       = s"(${exprs.map(_.sig).mkString(", ")})"
+  override protected def details       = s"(${exprs.map(_.display).mkString(", ")})"
 
   /**
     * Whether columns of a deferred input pass through deferred, and expressions over them compute

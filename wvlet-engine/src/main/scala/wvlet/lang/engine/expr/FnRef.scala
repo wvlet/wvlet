@@ -44,7 +44,7 @@ enum FnRef:
         if read.isEmpty then
           ""
         else
-          read.map(i => s"${i}=${args(i).sig}").mkString("[", ",", "]")
+          read.map(i => s"${i}=${args(i).display}").mkString("[", ",", "]")
       case _ =>
         ""
 

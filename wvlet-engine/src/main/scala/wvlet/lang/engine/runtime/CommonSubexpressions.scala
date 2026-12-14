@@ -37,7 +37,7 @@ import scala.util.control.NonFatal
   *     only in a later CASE branch or COALESCE argument, or, when it can fail, in the right side of
   *     an AND / OR), so that sharing never evaluates what the expressions would have skipped.
   *   - Volatile functions (`random()`) are never shared. Expressions are matched with `==`, not by
-  *     [[VExpr.sig]]: a closure equals itself only.
+  *     [[VExpr.display]]: a closure equals itself only.
   */
 object CommonSubexpressions:
   /** The most subexpressions shared over one operator */
@@ -46,7 +46,7 @@ object CommonSubexpressions:
   /** A shared subexpression while they are chosen: resolved to a column position at the end */
   private[engine] case class SharedRef(k: Int, ptype: PType) extends VExpr:
     def eval(b: Batch): Vec = throw IllegalStateException(s"Unresolved shared expression ${k}")
-    def sig: String         = s"shared${k}"
+    def display: String     = s"shared${k}"
     def id: ExprId          = ExprId.of("shared", ptype, k)
     override def isConstant: Boolean = false
 

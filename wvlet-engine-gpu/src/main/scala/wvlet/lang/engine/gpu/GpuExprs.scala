@@ -411,7 +411,7 @@ object GpuExprs:
       case other =>
         throw StatusCode
           .NOT_IMPLEMENTED
-          .newException(s"Unsupported expression on the GPU: ${other.sig}")
+          .newException(s"Unsupported expression on the GPU: ${other.display}")
 
   /**
     * Evaluate the predicate `e` as a BOOL8 column. With `ast`, its conjuncts that compare

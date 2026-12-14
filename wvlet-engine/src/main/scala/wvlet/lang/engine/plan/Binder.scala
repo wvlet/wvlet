@@ -153,7 +153,7 @@ class AggContext(
 
   def outputSchema: Schema = Schema(
     keys.indices.map(i => Field(keyNames(i), keys(i).ptype)) ++
-      calls.map(c => Field(c.sig, c.ptype))
+      calls.map(c => Field(c.display, c.ptype))
   )
 
 end AggContext

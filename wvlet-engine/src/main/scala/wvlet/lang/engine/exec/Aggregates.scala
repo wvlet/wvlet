@@ -86,13 +86,13 @@ case class AggCall(
   /** The aggregated value arguments, without the ORDER BY keys */
   def valueArgs: Seq[VExpr] = args.dropRight(order.size)
 
-  def sig: String =
+  def display: String =
     s"agg:${name}(${
         if distinct then
           "distinct "
         else
           ""
-      }${valueArgs.map(_.sig).mkString(",")}${
+      }${valueArgs.map(_.display).mkString(",")}${
         if order.isEmpty then
           ""
         else
@@ -100,7 +100,7 @@ case class AggCall(
             .takeRight(order.size)
             .zip(order)
             .map((k, d) =>
-              s"${k.sig}${
+              s"${k.display}${
                   if d.ascending then
                     ""
                   else
@@ -113,7 +113,7 @@ case class AggCall(
                 }"
             )
             .mkString(" order by ", ",", "")
-      })${filter.map(f => s" filter ${f.sig}").getOrElse("")}"
+      })${filter.map(f => s" filter ${f.display}").getOrElse("")}"
 
   def newAccumulator(): Accumulator =
     val vs  = valueArgs.map(_.ptype)

@@ -18,8 +18,8 @@ import wvlet.lang.engine.vector.Vec
 import scala.collection.mutable
 
 /**
-  * The pairs of expressions on which [[VExpr.sig]], `==`, and [[VExpr.id]] disagree, counted by the
-  * field that explains them. A pair that no listed field explains is a failure
+  * The pairs of expressions on which [[VExpr.display]], `==`, and [[VExpr.id]] disagree, counted by
+  * the field that explains them. A pair that no listed field explains is a failure
   */
 class IdDisagreements:
   import IdDisagreements.*
@@ -28,7 +28,7 @@ class IdDisagreements:
   private val unexplained = mutable.ArrayBuffer.empty[String]
   var compared: Long      = 0L
 
-  def add(a: VExpr, b: VExpr): Unit = add(a, a.sig, b, b.sig)
+  def add(a: VExpr, b: VExpr): Unit = add(a, a.display, b, b.display)
 
   /** Compare a and b, whose signatures are `sa` and `sb` */
   def add(a: VExpr, sa: String, b: VExpr, sb: String): Unit =
@@ -65,7 +65,7 @@ class IdDisagreements:
           val k = s"${what}: ${d} (${reasons(d)})"
           counts(k) = counts.getOrElse(k, 0) + 1
         case None =>
-          unexplained += s"${what}: ${a.sig} / ${b.sig} differ in ${differences(a, b)}"
+          unexplained += s"${what}: ${a.display} / ${b.display} differ in ${differences(a, b)}"
 
   /** Each disagreement once: what disagrees, the reason, and the number of pairs */
   def summary: Seq[String] = counts.iterator.map((k, n) => s"${n} pairs ${k}").toSeq

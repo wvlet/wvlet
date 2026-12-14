@@ -45,12 +45,12 @@ case class WindowCall(
     args ++ partitionBy ++ orderBy
   )
 
-  def sig: String =
-    s"win:${name}(${args.map(_.sig).mkString(",")}) over(${partitionBy
-        .map(_.sig)
+  def display: String =
+    s"win:${name}(${args.map(_.display).mkString(",")}) over(${partitionBy
+        .map(_.display)
         .mkString(",")};${orderBy
         .map(k =>
-          s"${k.expr.sig}${
+          s"${k.expr.display}${
               if k.ascending then
                 ""
               else
@@ -168,7 +168,7 @@ class WindowOp(
         ", streamed"
       else
         ""
-    s"(${calls.map(_.sig).mkString(", ")}${top}${streamed})"
+    s"(${calls.map(_.display).mkString(", ")}${top}${streamed})"
 
   def next(): Batch =
     if result == null then
@@ -1014,8 +1014,7 @@ object WindowOp:
 
   /**
     * The indexes of `calls`, grouped by equal PARTITION BY and ORDER BY in the order of each
-    * group's first call; one group per call unless `share`. Expressions are compared with `==`, not
-    * `sig`: the signature of a row function leaves out its closure
+    * group's first call; one group per call unless `share`. Expressions are compared with `==`
     */
   def callGroups(calls: IndexedSeq[WindowCall], share: Boolean): Seq[IndexedSeq[Int]] =
     if !share then

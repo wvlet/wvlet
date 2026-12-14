@@ -68,7 +68,7 @@ class PartitionedAggOp(
   override def name: String            = s"PartitionedAgg[parallelism=${runner.parallelism}]"
   override def children: Seq[Operator] = Seq(child)
   override protected def details       =
-    s"(keys=[${keys.map(_.sig).mkString(", ")}], aggs=[${aggs.map(_.sig).mkString(", ")}])"
+    s"(keys=[${keys.map(_.display).mkString(", ")}], aggs=[${aggs.map(_.display).mkString(", ")}])"
 
   private var result: Iterator[Batch] = null
 

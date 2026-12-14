@@ -62,8 +62,9 @@ class MergeJoinOp(
   override def name: String = s"MergeJoin[${kind}]"
 
   override def details: String =
-    val keys = s"${leftKeys.map(_.sig).mkString(",")} = ${rightKeys.map(_.sig).mkString(",")}"
-    residual.fold(s"(${keys})")(r => s"(${keys}, ${r.sig})")
+    val keys =
+      s"${leftKeys.map(_.display).mkString(",")} = ${rightKeys.map(_.display).mkString(",")}"
+    residual.fold(s"(${keys})")(r => s"(${keys}, ${r.display})")
 
   private val probeOnly = kind.outputsProbeOnly
   // Pairs need checking beyond the first key
@@ -472,7 +473,7 @@ object MergeJoinOp:
               .UNEXPECTED_STATE
               .newException(
                 s"The ${label} input of a merge join is not sorted on ${keys(0)
-                    .sig}: ${v} after ${last}"
+                    .display}: ${v} after ${last}"
               )
           last = v
           j += 1

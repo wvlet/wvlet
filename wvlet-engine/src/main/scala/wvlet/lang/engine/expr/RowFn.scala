@@ -84,7 +84,7 @@ case class RowFn private[expr] (
     val params = (name, FnRef.idKey(ref, f), nullSafe, elementType)
     ExprId.of("fn", ptype, params, args, hasValue = !isVolatile && !readsContext)
 
-  def sig: String         = s"${name}${key}(${args.map(_.sig).mkString(",")})"
+  def display: String     = s"${name}${key}(${args.map(_.display).mkString(",")})"
   def eval(b: Batch): Vec =
     val vs  = args.map(_.eval(b)).toArray
     val out = VecBuilder(ptype, b.size)

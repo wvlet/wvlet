@@ -50,7 +50,7 @@ class ConnectedComponentsOp(
     else
       "ConnectedComponents"
 
-  override protected def details = s"(${src.sig}, ${dst.sig})"
+  override protected def details = s"(${src.display}, ${dst.display})"
 
   def withChild(c: Operator): ConnectedComponentsOp = ConnectedComponentsOp(
     c,

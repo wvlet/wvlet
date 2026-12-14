@@ -109,10 +109,13 @@ private[distributed] class FragmentReader(
       throw StatusCode.UNEXPECTED_STATE.newException(s"A batch of ${n} rows read ${rows.size}")
     rows
 
-  private def bexpr(): BExpr              = BExpr(expr())
-  private def bexprs(): IndexedSeq[BExpr] = seq(bexpr())
-  private def counts(): Map[String, Int]  = seq((str(), int())).toMap
-  private def orderKey(): OrderKey        = OrderKey(bexpr(), bool(), bool())
+  private def bexpr(): BExpr                        = BExpr(expr())
+  private def bexprs(): IndexedSeq[BExpr]           = seq(bexpr())
+  private def counts(cond: BExpr): Map[ExprId, Int] =
+    val subs = LiteralCountPositions.subConditions(cond.expr)
+    seq((int(), int())).map((i, n) => subs(i).id -> n).toMap
+
+  private def orderKey(): OrderKey = OrderKey(bexpr(), bool(), bool())
 
   private def source(): TableSource =
     int() match
@@ -185,7 +188,9 @@ private[distributed] class FragmentReader(
       case T.Values =>
         P.Values(columns(), batch())
       case T.Filter =>
-        P.Filter(plan(), bexpr(), counts())
+        val child = plan()
+        val cond  = bexpr()
+        P.Filter(child, cond, counts(cond))
       case T.Project =>
         P.Project(plan(), bexprs(), columns())
       case T.Sort =>
@@ -228,7 +233,13 @@ private[distributed] class FragmentReader(
           AsOfOp.fromOrdinal(int())
         )
       case T.InnerJoins =>
-        P.InnerJoins(seq(plan()), seq(JoinCondition(bexpr(), counts())))
+        P.InnerJoins(
+          seq(plan()),
+          seq {
+            val cond = bexpr()
+            JoinCondition(cond, counts(cond))
+          }
+        )
       case T.Union =>
         P.Union(seq(plan()), columns())
       case T.SetOp =>

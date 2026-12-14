@@ -36,7 +36,7 @@ class UnnestOp(
   /** The same operator over another input */
   def withChild(c: Operator): UnnestOp = UnnestOp(c, lists, keepInput, schema, outer)
 
-  override protected def details = s"(${lists.map(_.sig).mkString(", ")})"
+  override protected def details = s"(${lists.map(_.display).mkString(", ")})"
 
   private val elementTypes = schema.types.takeRight(lists.size)
 

@@ -13,6 +13,10 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.expr.AndExpr
+import wvlet.lang.engine.expr.ExprId
+import wvlet.lang.engine.expr.OrExpr
+import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.vector.PType
 
 /** Tags of the kinds of values a fragment holds, shared by its writer and reader */
@@ -116,3 +120,23 @@ private[distributed] object FragmentTags:
   )
 
 end FragmentTags
+
+/**
+  * Literal counts by the pre-order position of each `and`/`or` sub-condition of their condition: a
+  * count's key is an [[ExprId]], which never leaves the process
+  */
+private[distributed] object LiteralCountPositions:
+  def subConditions(e: VExpr): IndexedSeq[VExpr] =
+    val b                    = IndexedSeq.newBuilder[VExpr]
+    def loop(e: VExpr): Unit =
+      b += e
+      e match
+        case AndExpr(l, r) =>
+          loop(l)
+          loop(r)
+        case OrExpr(l, r) =>
+          loop(l)
+          loop(r)
+        case _ =>
+    loop(e)
+    b.result()

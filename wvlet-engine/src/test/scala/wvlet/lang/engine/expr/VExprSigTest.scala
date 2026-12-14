@@ -17,8 +17,8 @@ import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
 /**
-  * FactorOr and PushDownFilters match conditions by `VExpr.sig`, so expressions with different
-  * values need different signatures, also when a literal's text looks like signature syntax
+  * Expressions with different values print different `VExpr.display` text, also when a literal's
+  * text looks like display syntax, so that plans tell them apart (no decision reads the text)
   */
 class VExprSigTest extends UniTest:
   private val s                    = ColRef(0, PType.Str, "s")
@@ -26,32 +26,33 @@ class VExprSigTest extends UniTest:
   private def coalesce(xs: VExpr*) = Coalesce(s +: xs, PType.Str)
 
   test("tell a string literal from a typed NULL") {
-    str("null").sig shouldNotBe Const(null, PType.Str).sig
-    Const(null, PType.Str).sig shouldBe "lit(null:string)"
+    str("null").display shouldNotBe Const(null, PType.Str).display
+    Const(null, PType.Str).display shouldBe "lit(null:string)"
   }
 
   test("tell a literal that prints like an argument list from the arguments") {
-    coalesce(str("x:string),lit(y")).sig shouldNotBe coalesce(str("x"), str("y")).sig
-    coalesce(str("x,y")).sig shouldNotBe coalesce(str("x"), str("y")).sig
+    coalesce(str("x:string),lit(y")).display shouldNotBe coalesce(str("x"), str("y")).display
+    coalesce(str("x,y")).display shouldNotBe coalesce(str("x"), str("y")).display
   }
 
   test("keep plain literals as they print") {
-    str("x").sig shouldBe "lit(x:string)"
-    str("it's").sig shouldBe "lit('it''s':string)"
-    Const(1, PType.Int32).sig shouldBe "lit(1:int)"
+    str("x").display shouldBe "lit(x:string)"
+    str("it's").display shouldBe "lit('it''s':string)"
+    Const(1, PType.Int32).display shouldBe "lit(1:int)"
   }
 
   test("tell lists of values apart") {
-    Const(List("a, b"), PType.AnyT).sig shouldNotBe Const(List("a", "b"), PType.AnyT).sig
-    Const(List("[a]"), PType.AnyT).sig shouldNotBe Const(List(List("a")), PType.AnyT).sig
+    Const(List("a, b"), PType.AnyT).display shouldNotBe Const(List("a", "b"), PType.AnyT).display
+    Const(List("[a]"), PType.AnyT).display shouldNotBe Const(List(List("a")), PType.AnyT).display
   }
 
   test("tell like patterns with different escape characters apart") {
     val esc   = LikeExpr(s, "a!%", negate = false, escape = Some('!'))
     val plain = LikeExpr(s, "a!%", negate = false)
-    esc.sig shouldNotBe plain.sig
-    plain.sig shouldBe "like(#0,a!%,false,false)"
-    LikeExpr(s, "x,true", negate = false).sig shouldNotBe LikeExpr(s, "x", negate = true).sig
+    esc.display shouldNotBe plain.display
+    plain.display shouldBe "like(#0,a!%,false,false)"
+    LikeExpr(s, "x,true", negate = false).display shouldNotBe
+      LikeExpr(s, "x", negate = true).display
   }
 
 end VExprSigTest

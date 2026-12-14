@@ -73,7 +73,7 @@ class EngineDynamicLambdaTest extends UniTest:
     // The lambda is bound per row, and its id reads the body bound with Any
     val fns = collect.found.asScala.toList
     fns.nonEmpty shouldBe true
-    fns.filterNot(LambdaFns.isKeyed).map(_.sig) shouldBe Nil
+    fns.filterNot(LambdaFns.isKeyed).map(_.display) shouldBe Nil
     rows.map(_.map(_.asInstanceOf[Number].doubleValue).toSeq)
 
   private val keys = (1 to 25).map(k => Seq(k.toDouble, 1.0)).toList

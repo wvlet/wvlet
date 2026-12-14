@@ -131,7 +131,7 @@ private[engine] object LambdaFns:
     * this object and its parameters, once per element types. Its [[ExprId]] reads the lambda's text
     * and the body bound once for the first of `keyTypes` it binds for, so that two bindings of one
     * call match, and a subquery's rows or a scope tell equal texts apart. If it binds for none, the
-    * function equals only itself. `==` and `sig` read the text
+    * function equals only itself. `==` and `display` read the text
     */
   def perElementType[K](
       name: String,

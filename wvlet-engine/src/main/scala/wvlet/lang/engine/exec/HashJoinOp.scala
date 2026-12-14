@@ -945,8 +945,10 @@ class HashJoinOp(
   // `hashed` marks `join_direct_index` disabled, as `eager` marks `late_gather`. Whether a build
   // actually uses a direct index depends on its key range, known only once it is built
   override protected def details =
-    s"(${leftKeys.map(_.sig).mkString(",")} = ${rightKeys.map(_.sig).mkString(",")}${residual
-        .map(r => s", residual=${r.sig}")
+    s"(${leftKeys.map(_.display).mkString(",")} = ${rightKeys
+        .map(_.display)
+        .mkString(",")}${residual
+        .map(r => s", residual=${r.display}")
         .getOrElse("")}${BuildExclusions.tag(exclude)}${Operator.eagerTag(lateGather)}${
         if directIndex then
           ""

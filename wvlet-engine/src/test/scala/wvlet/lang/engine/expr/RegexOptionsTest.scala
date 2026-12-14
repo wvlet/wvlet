@@ -106,11 +106,11 @@ class RegexOptionsTest extends UniTest:
   test("tell options apart in signatures") {
     val s    = ColRef(0, PType.Str, "s")
     val sigs = Seq("", "i", "l", "s", "il").map(o =>
-      lookup("regexp_matches", Seq(s, const("a"), const(o))).sig
+      lookup("regexp_matches", Seq(s, const("a"), const(o))).display
     )
     sigs.distinct.size shouldBe sigs.size
     // Also when the options are an expression
-    val cast = lookup("regexp_matches", Seq(s, const("a"), CastExpr(const("i"), PType.Str))).sig
+    val cast = lookup("regexp_matches", Seq(s, const("a"), CastExpr(const("i"), PType.Str))).display
     cast shouldBe sigs(1)
   }
 

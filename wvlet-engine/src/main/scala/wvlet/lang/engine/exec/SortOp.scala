@@ -45,7 +45,7 @@ class SortOp(
   override protected def details =
     s"(${keys
         .map(k =>
-          s"${k.expr.sig}${
+          s"${k.expr.display}${
               if k.ascending then
                 ""
               else

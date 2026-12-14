@@ -63,7 +63,7 @@ class SpilledBuildTest extends UniTest:
   private class HookKey(hook: () => Unit) extends VExpr:
     private var ran         = false
     def ptype: PType        = key.ptype
-    def sig: String         = key.sig
+    def display: String     = key.display
     def id: ExprId          = key.id
     def eval(b: Batch): Vec =
       if !ran then
@@ -240,7 +240,7 @@ class SpilledBuildTest extends UniTest:
         made = true
       key.ptype
 
-    def sig: String         = key.sig
+    def display: String     = key.display
     def id: ExprId          = key.id
     def eval(b: Batch): Vec =
       if made then
