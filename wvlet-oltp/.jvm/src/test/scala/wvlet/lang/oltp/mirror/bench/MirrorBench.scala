@@ -45,8 +45,9 @@ import scala.collection.mutable.ArrayBuffer
   * commit: the time from its commit until a cut makes it visible in L-Store. Cuts are merge-on-read
   * unless `--cow`; a table whose delete files hold more than `--compact-at` of its rows (`none`:
   * never) is compacted on the subscriber's thread, or after the cut with `--inline-compaction`,
-  * timed apart from the cut. It reports the live delete files after each cut, and at the end a full
-  * scan's time, then compacts every delete file in and scans again.
+  * timed apart from the cut (a background compaction that commits during a cut counts toward its
+  * L-Store commits). It reports the live delete files after each cut, and at the end a full scan's
+  * time, then compacts every delete file in and scans again.
   *
   * `./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.mirror.bench.MirrorBench --clients=16"`
   */

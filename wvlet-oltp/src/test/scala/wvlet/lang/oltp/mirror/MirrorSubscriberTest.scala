@@ -25,6 +25,7 @@ import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class MirrorSubscriberTest extends UniTest:
@@ -174,7 +175,7 @@ class MirrorSubscriberTest extends UniTest:
       (_, _) =>
         runs.incrementAndGet()
         started.countDown()
-        release.await()
+        release.await(1, TimeUnit.MINUTES)
     def deleteFiles = Seq("even", "odd").flatMap(t =>
       w.catalog.latest.tableNamed(t).toSeq.flatMap((id, _) => w.catalog.latest.deleteFiles(id))
     )
@@ -184,7 +185,7 @@ class MirrorSubscriberTest extends UniTest:
       commit(store, Seq(2L -> Some(200L), 3L -> None))
       sub.cut() shouldBe Some(2L)
       // The compaction thread holds after its first compaction, and cuts still land
-      started.await()
+      started.await(1, TimeUnit.MINUTES) shouldBe true
       (3L to 12L).foreach { v =>
         commit(store, Seq(v * 3 -> Some(v), (v * 5) % 40 -> None))
         sub.cut() shouldBe Some(v)
