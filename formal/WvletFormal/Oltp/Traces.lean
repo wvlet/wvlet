@@ -41,8 +41,9 @@ and log entries are natural numbers.
 - `checkpoints`: published checkpoints and runs under replica leases and collection
   (`Checkpoints.gstep`): whether each step applies, and the published checkpoint versions and
   sorted run names after it (`reads_published`). The cases are hand-written (keep the newest, a
-  lease, a switch, the grace bound, shared runs, rejected leases and attaches) and, for a replica
-  leasing each of four checkpoints, collections keeping one to three of the newest.
+  lease, a switch, a read still running after a switch, the grace bound, shared runs, rejected
+  leases and attaches) and, for a replica leasing each of four checkpoints, collections keeping
+  one to three of the newest.
 -/
 import WvletFormal.Oltp.Commit
 import WvletFormal.Oltp.Replica
@@ -542,6 +543,7 @@ def jgstep : GStep → String
   | .publish v rs => jobj [("publish", jarr [toString v, jnats rs])]
   | .lease r v => jobj [("lease", jnats [r, v])]
   | .attach r v => jobj [("attach", jnats [r, v])]
+  | .release r v => jobj [("release", jnats [r, v])]
   | .expire r => jobj [("expire", toString r)]
   | .collect keep bound => jobj [("collect", jnats [keep, bound])]
 
@@ -569,7 +571,10 @@ def ckptScenarios : List (String × List GStep) :=
         .expire 0, .collect 1 100]),
     ("a switch keeps both checkpoints until the lease moves",
       [.publish 1 [1], .lease 0 1, .attach 0 1, .publish 2 [1, 2], .attach 0 2, .collect 1 100,
-        .lease 0 2, .collect 1 100, .publish 3 [3], .collect 1 100]),
+        .release 0 1, .lease 0 2, .collect 1 100, .publish 3 [3], .collect 1 100]),
+    ("a read still running on the old checkpoint holds the lease after a switch",
+      [.publish 1 [1], .lease 0 1, .attach 0 1, .publish 2 [2], .attach 0 2, .lease 0 2,
+        .collect 1 100, .release 0 1, .lease 0 2, .collect 1 100]),
     ("a lease past the checkpoint a replica reads is rejected",
       [.publish 1 [1], .lease 0 1, .attach 0 1, .publish 2 [2], .lease 0 2, .collect 1 100]),
     ("attaching to a collected checkpoint or below the lease is rejected",
@@ -590,7 +595,7 @@ def ckptGenerated : List (String × List GStep) :=
     (s!"a replica leasing checkpoint {v}, keeping the newest {keep}",
       [.publish 1 [1], .publish 2 [1, 2], .publish 3 [3], .publish 4 [3, 4], .lease 0 v,
         .attach 0 v, .collect keep 100, .publish 5 [5], .collect keep 100, .attach 0 5,
-        .collect keep 100, .lease 0 5, .collect keep 100])
+        .collect keep 100, .release 0 v, .lease 0 5, .collect keep 100])
 
 def fixture : String :=
   let commits := (commitScenarios ++ commitGenerated).map fun (n, w, ts) => commitJson n w ts

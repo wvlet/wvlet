@@ -33,6 +33,10 @@ import java.util.concurrent.TimeUnit
   *   - [[holdLease]] sets until when the store keeps its checkpoint for this replica; after that,
   *     reads fail with `VERSION_EXPIRED`, since the store may have deleted its runs
   *     (`Checkpoints.lean`). A replica that never holds a lease reads without that limit.
+  *   - A read keeps the checkpoint it started on until it ends, even across a switch:
+  *     [[leasedCheckpoint]], which the lease names, stays at or below it. A point read ends when
+  *     [[get]] returns; a [[scan]] iterator reads lazily, so it holds its checkpoint only while it
+  *     is consumed inside [[reading]], as a [[Transaction]] does.
   *
   * One thread offers batches and switches checkpoints; any thread reads.
   *
@@ -52,7 +56,9 @@ class ClientReplica(
   require(start.horizon <= start.version, s"Checkpoint ${start.version} has a later horizon")
 
   private val snapshots = SnapshotTracker()
-  private val progress  = Object()
+  // The number of reads in flight on each checkpoint version with runs; one without runs needs no lease
+  private val pins     = scala.collection.mutable.TreeMap.empty[Long, Int]
+  private val progress = Object()
 
   // System.nanoTime() until which the store keeps this replica's checkpoint; MaxValue for no limit
   @volatile
@@ -86,6 +92,15 @@ class ClientReplica(
 
   /** The version of the checkpoint the replica reads */
   def checkpointVersion: Long = view.checkpoint
+
+  /**
+    * The oldest checkpoint a read may still use: the current one, or an older one a read in flight
+    * started on. A read that starts later uses the current checkpoint or a newer one, so a lease
+    * renewed at this version covers every read.
+    */
+  def leasedCheckpoint: Long = pins.synchronized {
+    pins.headOption.fold(view.checkpoint)(_._1.min(view.checkpoint))
+  }
 
   /** The number of runs in the checkpoint the replica reads */
   def checkpointRuns: Int = view.runs.size
@@ -197,10 +212,33 @@ class ClientReplica(
         snapshots.close(rv)
         throw e
 
-  override def get(key: Bytes, v: Long): Option[Bytes] =
+  // Reads the view under the pins' lock, so a lease computed meanwhile is at or below its checkpoint
+  private def pin(): View = pins.synchronized {
     val s = view
-    checkReadable(s, v)
-    LsmStore.getFrom(s.sources, key, v)
+    if s.runs.nonEmpty then
+      pins.updateWith(s.checkpoint)(n => Some(n.getOrElse(0) + 1))
+    s
+  }
+
+  private def unpin(s: View): Unit =
+    if s.runs.nonEmpty then
+      pins.synchronized {
+        pins.updateWith(s.checkpoint)(_.map(_ - 1).filter(_ > 0))
+      }
+
+  /** Runs `body` with the current checkpoint kept in [[leasedCheckpoint]] until it returns */
+  override private[oltp] def reading[A](body: => A): A =
+    val s = pin()
+    try body
+    finally unpin(s)
+
+  override def get(key: Bytes, v: Long): Option[Bytes] =
+    val s = pin()
+    try
+      checkReadable(s, v)
+      LsmStore.getFrom(s.sources, key, v)
+    finally
+      unpin(s)
 
   override def scan(range: KeyRange, v: Long): Iterator[(Bytes, Bytes)] =
     val s = view

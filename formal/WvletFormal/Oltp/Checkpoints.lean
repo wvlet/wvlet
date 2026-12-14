@@ -5,9 +5,10 @@ Collection of the checkpoints and runs a store published for its client replicas
 (plans/2026-12-13-oltp-checkpoint-gc.md).
 
 The store publishes checkpoints to object storage, each naming the runs it reads, and later deletes
-old ones. A client replica reads the runs of one checkpoint. Before it reads a checkpoint it holds a
-lease at or below that checkpoint's version (`attach`), and while it reads one its lease stays at or
-below it (`lease`). Collection keeps every checkpoint at or above the oldest lease and every run a
+old ones. A client replica reads the runs of the checkpoints it attached to: the current one, and an
+older one while a read that started before a switch still runs (`release` ends it). Before it reads
+a checkpoint it holds a lease at or below that checkpoint's version (`attach`), and while it reads
+any its lease stays at or below it (`lease`). Collection keeps every checkpoint at or above the oldest lease and every run a
 kept checkpoint names.
 
 - `collect_keeps`: collection keeps every checkpoint at or above its floor and every run they name.
@@ -29,7 +30,7 @@ structure Ckpt where
   runs : List Nat
 deriving DecidableEq, Repr
 
-/-- Published checkpoints and runs, the store's leases, and the checkpoint each replica reads. -/
+/-- Published checkpoints and runs, the store's leases, and the checkpoints each replica reads. -/
 structure GState where
   ckpts : List Ckpt
   runs : List Nat
@@ -38,13 +39,14 @@ structure GState where
 
 /--
 A step: publish a checkpoint with its runs, renew replica r's lease at version v, let replica r
-read the checkpoint at v, expire replica r's lease, or collect keeping the newest `keep`
+read the checkpoint at v, end replica r's reads of v, expire replica r's lease, or collect keeping the newest `keep`
 checkpoints and every one at or above `bound` (those superseded within the grace period).
 -/
 inductive GStep where
   | publish (v : Nat) (rs : List Nat)
   | lease (r v : Nat)
   | attach (r v : Nat)
+  | release (r v : Nat)
   | expire (r : Nat)
   | collect (keep bound : Nat)
 
@@ -64,7 +66,8 @@ def collect (s : GState) (keep bound : Nat) : GState :=
 
 /--
 Publishing needs a version newer than every checkpoint. A lease must not pass the checkpoint the
-replica reads. A replica reads only a published checkpoint at or above its lease.
+replica reads. A replica reads only a published checkpoint at or above its lease, and keeps reading
+the checkpoints it attached to before until it releases them.
 -/
 def gstep (s : GState) : GStep → Option GState
   | .publish v rs =>
@@ -77,8 +80,9 @@ def gstep (s : GState) : GStep → Option GState
     else none
   | .attach r v =>
     if s.ckpts.any (fun c => decide (c.ver = v)) ∧ s.leases.any (fun l => decide (l.1 = r ∧ l.2 ≤ v))
-    then some { s with reading := (r, v) :: s.reading.filter fun p => decide (p.1 ≠ r) }
+    then some { s with reading := (r, v) :: s.reading }
     else none
+  | .release r v => some { s with reading := s.reading.filter fun p => decide (p ≠ (r, v)) }
   | .expire r =>
     some { s with leases := s.leases.filter (fun l => decide (l.1 ≠ r)),
                   reading := s.reading.filter fun p => decide (p.1 ≠ r) }
@@ -184,8 +188,12 @@ theorem gstep_inv (s s' : GState) (a : GStep) (hs : GInv s) (h : gstep s a = som
         refine ⟨⟨c, hc1, hc2⟩, l.2, ?_, hl2.2⟩
         rw [← hl2.1]
         exact hl1
-      · exact hr p (List.mem_filter.mp hp).1
+      · exact hr p hp
     · cases h
+  | release r v =>
+    simp only [gstep] at h
+    cases h
+    exact ⟨hw, fun p hp => hr p (List.mem_filter.mp hp).1⟩
   | expire r =>
     simp only [gstep] at h
     cases h
