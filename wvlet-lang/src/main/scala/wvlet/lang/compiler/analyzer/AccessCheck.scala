@@ -22,6 +22,7 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.Name
@@ -224,6 +225,8 @@ object AccessCheck extends Phase("access-check"):
     // Models being expanded on the current path, to stop at a recursive reference
     private var modelPath = List.empty[String]
     private var lenient   = false
+    // The connector a model body is pinned to (`model m in <connector>`)
+    private var pinnedConnection = Option.empty[String]
 
     private def require(obj: SecurableObject, privilege: Privilege, span: Span): Boolean =
       if ac.check(principal, obj, privilege) then
@@ -243,11 +246,90 @@ object AccessCheck extends Phase("access-check"):
       val name = connector.getOrElse(g.defaultConnectionName.getOrElse(ctx.catalog.catalogName))
       require(SecurableObject.connection(name), Privilege.usage, span)
 
-    private def readTable(s: TableScan): Unit = readObject(qualify(s.name), s.name, s.span)
+    private def readTable(s: TableScan): Unit =
+      val obj        = qualify(s.name)
+      val connection = s
+        .connectorName
+        .orElse {
+          obj match
+            case SecurableObject.Table(c, _, _) if isEngineCatalog(c) =>
+              None
+            case _ =>
+              Some(activeConnection)
+        }
+      readObject(obj, s.name, s.span, connection)
+
+    private def activeConnection: String = pinnedConnection
+      .orElse(g.defaultConnectionName)
+      .getOrElse(ctx.catalog.catalogName)
+
+    // A database imported on the in-process engine, by its alias or its catalog name
+    private def isEngineCatalog(name: String): Boolean = g
+      .connectorCatalogs
+      .exists { (alias, e) =>
+        e.site == CatalogSite.Engine &&
+        (alias.equalsIgnoreCase(name) || e.catalog.catalogName.equalsIgnoreCase(name))
+      }
+
+    // The connection a name is sent to: its connector prefix, else the active connection. None
+    // for databases imported on the engine, which no connection serves
+    private def connectionOf(q: NameExpr): Option[String] =
+      q.fullName.split("\\.").toList match
+        case first :: rest if rest.nonEmpty && ctx.connectorCatalog(first).isDefined =>
+          Option.when(!ctx.isEngineDatabase(first))(first)
+        case _ =>
+          Some(activeConnection)
+
+    // Whether the connection serves the object's catalog; a catalog it doesn't serve is absent
+    private def isServed(obj: SecurableObject, connection: Option[String]): Boolean =
+      g.isAdmin ||
+        connection.forall { conn =>
+          obj match
+            case SecurableObject.Catalog(c) =>
+              g.serves(conn, c)
+            case SecurableObject.Schema(c, _) =>
+              g.serves(conn, c)
+            case SecurableObject.Table(c, _, _) =>
+              g.serves(conn, c)
+            case _: SecurableObject.Connection =>
+              true
+        }
+
+    private def notFound(obj: SecurableObject, span: Span): Throwable =
+      val code =
+        obj match
+          case _: SecurableObject.Catalog =>
+            StatusCode.CATALOG_NOT_FOUND
+          case _: SecurableObject.Schema =>
+            StatusCode.SCHEMA_NOT_FOUND
+          case _ =>
+            StatusCode.TABLE_NOT_FOUND
+      val kind = obj.kind.capitalize
+      code.newException(s"${kind} ${obj.fullName} is not found", ctx.sourceLocationAt(span))
+
+    private def requireServed(obj: SecurableObject, connection: Option[String], span: Span): Unit =
+      if !isServed(obj, connection) && !lenient then
+        throw notFound(obj, span)
+
+    /** The table a name in a statement targets, which its connection must serve */
+    private def targetOf(q: NameExpr): (Option[Catalog], SecurableObject) =
+      val t = targetTable(q)
+      requireServed(t._2, connectionOf(q), q.span)
+      t
+
+    private def schemaTarget(q: NameExpr): SecurableObject =
+      val obj = schemaOf(q)
+      requireServed(obj, connectionOf(q), q.span)
+      obj
 
     // Hidden objects are not found, so that names don't leak; visible ones need `read`
-    private def readObject(obj: SecurableObject, name: TableName, span: Span): Unit =
-      if !ac.isVisible(principal, obj) then
+    private def readObject(
+        obj: SecurableObject,
+        name: TableName,
+        span: Span,
+        connection: Option[String]
+    ): Unit =
+      if !isServed(obj, connection) || !ac.isVisible(principal, obj) then
         if !lenient then
           throw StatusCode
             .TABLE_NOT_FOUND
@@ -259,7 +341,12 @@ object AccessCheck extends Phase("access-check"):
       if r.name.nameParts.size > 3 then
         requireAdmin(s"read ${r.name.fullName}", r.span)
       else
-        readObject(targetTable(r.name)._2, TableName.parse(r.name.fullName), r.span)
+        readObject(
+          targetTable(r.name)._2,
+          TableName.parse(r.name.fullName),
+          r.span,
+          connectionOf(r.name)
+        )
 
     /** Check the statements of a unit: definitions leniently, the rest strictly */
     def checkStatements(plan: LogicalPlan): Unit =
@@ -363,7 +450,7 @@ object AccessCheck extends Phase("access-check"):
                 .createMaterializedView | ShowType.stats | ShowType.versions | ShowType.branches =>
             requireVisibleTable(s.inExpr, s.span)
           case ShowType.createSchema =>
-            if !ac.isVisible(principal, schemaOf(s.inExpr)) && !lenient then
+            if !ac.isVisible(principal, schemaTarget(s.inExpr)) && !lenient then
               throw StatusCode
                 .SCHEMA_NOT_FOUND
                 .newException(
@@ -394,7 +481,7 @@ object AccessCheck extends Phase("access-check"):
     private def requireVisibleTable(name: NameExpr, span: Span): Unit =
       if name.nameParts.size > 3 then
         requireAdmin(s"use ${name.fullName}", span)
-      else if !ac.isVisible(principal, targetTable(name)._2) && !lenient then
+      else if !ac.isVisible(principal, targetOf(name)._2) && !lenient then
         throw StatusCode
           .TABLE_NOT_FOUND
           .newException(s"Table ${name.fullName} is not found", ctx.sourceLocationAt(span))
@@ -411,19 +498,22 @@ object AccessCheck extends Phase("access-check"):
             sym.symbolInfo
             sym.tree match
               case md: ModelDef =>
-                val bodyCtx = m
+                val pinned = m
                   .connector
                   .orElse(md.connector.map(_.fullName))
+                  .filter(ctx.connectorCatalog(_).isDefined)
+                val bodyCtx = pinned
                   .flatMap(ctx.connectorCatalog)
                   .map(ctx.withPinnedCatalog)
                   .getOrElse(ctx)
-                Checker(using bodyCtx).inherit(this, key).visit(md.child)
+                Checker(using bodyCtx).inherit(this, key, pinned).visit(md.child)
               case _ =>
           }
 
-    private def inherit(parent: Checker, model: String): Checker =
+    private def inherit(parent: Checker, model: String, pinned: Option[String]): Checker =
       lenient = parent.lenient
       modelPath = model :: parent.modelPath
+      pinnedConnection = pinned.orElse(parent.pinnedConnection)
       this
 
     private def checkPath(path: String, span: Span): Unit =
@@ -479,7 +569,7 @@ object AccessCheck extends Phase("access-check"):
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
-          val (cat, obj) = targetTable(q)
+          val (cat, obj) = targetOf(q)
           obj match
             case t @ SecurableObject.Table(c, s, name) =>
               // A table in a catalog the compiler can't look into may exist: check it as existing
@@ -496,12 +586,12 @@ object AccessCheck extends Phase("access-check"):
         case q: QualifiedName if q.nameParts.size > 3 =>
           requireAdmin(s"write ${q.fullName}", span)
         case q: QualifiedName =>
-          require(targetTable(q)._2, privilege, span)
+          require(targetOf(q)._2, privilege, span)
 
     private def checkDDL(d: DDL): Unit =
       d match
         case c: CreateTable =>
-          val (cat, t) = targetTable(c.table)
+          val (cat, t) = targetOf(c.table)
           t match
             case SecurableObject.Table(cn, s, name) =>
               if c.replace && cat.forall(_.findTable(s, name).isDefined) then
@@ -510,27 +600,27 @@ object AccessCheck extends Phase("access-check"):
                 require(SecurableObject.schema(cn, s), Privilege.create, c.span)
             case _ =>
         case d: DropTable =>
-          require(targetTable(d.table)._2, Privilege.ownership, d.span)
+          require(targetOf(d.table)._2, Privilege.ownership, d.span)
         case d: DropView =>
-          require(targetTable(d.viewName)._2, Privilege.ownership, d.span)
+          require(targetOf(d.viewName)._2, Privilege.ownership, d.span)
         case a: AlterTable =>
-          require(targetTable(a.table)._2, Privilege.ownership, a.span)
+          require(targetOf(a.table)._2, Privilege.ownership, a.span)
         case r: RestoreTable =>
-          require(targetTable(r.table)._2, Privilege.ownership, r.span)
+          require(targetOf(r.table)._2, Privilege.ownership, r.span)
         case c: CloneTable =>
-          require(targetTable(c.source)._2, Privilege.read, c.span)
-          targetTable(c.table)._2 match
+          require(targetOf(c.source)._2, Privilege.read, c.span)
+          targetOf(c.table)._2 match
             case SecurableObject.Table(cn, s, _) =>
               require(SecurableObject.schema(cn, s), Privilege.create, c.span)
             case _ =>
         case c: CreateSchema =>
-          val obj = schemaOf(c.schema)
+          val obj = schemaTarget(c.schema)
           obj match
             case SecurableObject.Schema(cn, _) =>
               require(SecurableObject.catalog(cn), Privilege.create, c.span)
             case _ =>
         case d: DropSchema =>
-          require(schemaOf(d.schema), Privilege.ownership, d.span)
+          require(schemaTarget(d.schema), Privilege.ownership, d.span)
         case u: UseBranch =>
           require(SecurableObject.catalog(ctx.catalog.catalogName), Privilege.usage, u.span)
         case _: TableDef | _: AlterVariable =>
@@ -540,10 +630,17 @@ object AccessCheck extends Phase("access-check"):
 
     private def checkCommand(c: Command): Unit =
       c match
+        case u: UseSchema
+            if !u.explicit &&
+              ctx
+                .connectorCatalog(u.schema.fullName.split("\\.").head)
+                .exists(_.site == CatalogSite.Connector) =>
+          // `use <connector>[.<catalog>].<schema>` switches the connection, as `use connector`
+          checkUseConnector(u.schema, u.span)
         case u: UseSchema =>
           // Resolving a hidden schema fails as not found when the statement runs; this check
           // makes `use` of a visible schema without usage fail here too
-          val obj = schemaOf(u.schema)
+          val obj = schemaTarget(u.schema)
           if !ac.isVisible(principal, obj) && !lenient then
             throw StatusCode
               .SCHEMA_NOT_FOUND
@@ -553,7 +650,8 @@ object AccessCheck extends Phase("access-check"):
               )
         case u: UseDatabase =>
           val obj = SecurableObject.catalog(u.name.fullName)
-          if !ac.isVisible(principal, obj) && !lenient then
+          if (!isServed(obj, Some(activeConnection)) || !ac.isVisible(principal, obj)) && !lenient
+          then
             throw StatusCode
               .CATALOG_NOT_FOUND
               .newException(
@@ -561,23 +659,34 @@ object AccessCheck extends Phase("access-check"):
                 ctx.sourceLocationAt(u.span)
               )
         case u: UseConnector =>
-          ctx
-            .connectorCatalog(u.connector.fullName)
-            .foreach { entry =>
-              val obj = SecurableObject.catalog(entry.catalog.catalogName)
-              if !ac.isVisible(principal, obj) && !lenient then
-                throw StatusCode
-                  .CATALOG_NOT_FOUND
-                  .newException(
-                    s"Connector ${u.connector.fullName} is not found",
-                    ctx.sourceLocationAt(u.span)
-                  )
-            }
+          checkUseConnector(u.connector, u.span)
         case e: ExecuteExpr =>
           requireConnection(None, e.span)
         case p: PrivilegeCommand =>
           require(securableObject(p.objectKind, p.objectName), Privilege.ownership, p.span)
         case _ =>
+
+    // `use <connector>`, `use <connector>.<schema>`, or `use <connector>.<catalog>.<schema>`: the
+    // catalog must be one the connection serves, and the catalog or schema visible
+    private def checkUseConnector(name: NameExpr, span: Span): Unit =
+      val parts = name.fullName.split("\\.").toList
+      ctx
+        .connectorCatalog(parts.head)
+        .foreach { entry =>
+          val connection = Option.when(entry.site == CatalogSite.Connector)(parts.head)
+          val obj        =
+            parts match
+              case _ :: c :: sc :: Nil =>
+                SecurableObject.schema(c, sc)
+              case _ :: sc :: Nil =>
+                SecurableObject.schema(entry.catalog.catalogName, sc)
+              case _ =>
+                SecurableObject.catalog(entry.catalog.catalogName)
+          if (!isServed(obj, connection) || !ac.isVisible(principal, obj)) && !lenient then
+            throw StatusCode
+              .CATALOG_NOT_FOUND
+              .newException(s"Connector ${name.fullName} is not found", ctx.sourceLocationAt(span))
+        }
 
   end Checker
 
@@ -708,7 +817,8 @@ object AccessCheck extends Phase("access-check"):
     val g     = ctx.global
     val names =
       (ctx.catalog.catalogName +: g.connectorCatalogs.values.map(_.catalog.catalogName).toSeq)
-        .distinct
+        .concat(g.servedCatalogNames)
+        .distinctBy(_.toLowerCase)
     names.filter(c => g.accessControl.isVisible(g.principal, SecurableObject.catalog(c))).sorted
 
   // A relation of the given string rows with the columns `show` returns, filtered by its pattern

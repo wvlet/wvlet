@@ -140,6 +140,37 @@ show grants
 The static `--auth-token` makes every holder an admin, so grants restrict only users who sign in with an [API key or an identity provider token](#users-and-sign-in).
 :::
 
+### Snowflake and Trino connections
+
+The server reaches Snowflake and Trino through the connectors of its profile, each with one service credential. Wvlet checks every user's grants before a query leaves the server; Snowflake and Trino see only the service credential, so its own privileges are the ceiling of what any user can reach.
+
+- Each Snowflake or Trino connector serves its `catalog` and the catalogs its `catalogs` property lists: Snowflake databases or Trino catalogs. Other catalogs the credential reaches are absent to users who aren't admins, even when a grant names them.
+- Under `--access-policy`, two connectors can't serve the same catalog name, so a grant on a catalog means one connection. The server fails to start otherwise.
+- System schemas need grants like any schema: `information_schema` under a granted catalog is covered by a grant on that catalog, while Snowflake's `snowflake` database (`account_usage`) and Trino's `system` catalog must be listed in `catalogs` and granted.
+- `usage` on a connection lets raw SQL reach everything its credential reaches, past the grants on its catalogs: Snowflake SQL can name tables through `IDENTIFIER()`, `EXECUTE IMMEDIATE`, procedures, and `information_schema`. Grant it like admin access. `use <connector>` makes raw SQL reach that connector.
+
+```json title='~/.wvlet/profiles.json'
+{
+  "profiles": [{
+    "name": "default",
+    "connectors": [
+      { "name": "sales", "type": "snowflake", "host": "myorg-myaccount", "user": "WVLET_SVC",
+        "catalog": "SALES", "schema": "PUBLIC",
+        "properties": { "warehouse": "WVLET_WH", "role": "WVLET_SALES",
+                        "private_key_file": "/etc/wvlet/sales.p8", "catalogs": ["SALES_STAGE"] } },
+      { "name": "lake", "type": "trino", "host": "trino.example.com", "catalog": "hive", "schema": "default",
+        "properties": { "catalogs": ["iceberg"] } }
+    ]
+  }]
+}
+```
+
+Give each credential no more than the catalogs it serves:
+
+- **Snowflake:** a service user with key-pair authentication and one role per Wvlet connector, granted `USAGE` on its warehouse and databases, and only the privileges Wvlet users may hold there (for example `SELECT` on schemas, and `INSERT` only where users write). Don't use `ACCOUNTADMIN`, `SYSADMIN`, or a role that inherits them, and leave `IMPORTED PRIVILEGES` on the `SNOWFLAKE` database out unless `account_usage` is served.
+- **Trino:** a user whose Trino access control allows only the served catalogs, with write access only where Wvlet users write.
+- Wvlet grants are not copied into Snowflake or Trino roles; revoke a user in the access policy, not in the backend.
+
 ## Monitoring API
 
 The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendApi/<method>` with a JSON `{"request": {...}}` body) reports what it runs; the [web UI](./ui.md) polls it about once a second:

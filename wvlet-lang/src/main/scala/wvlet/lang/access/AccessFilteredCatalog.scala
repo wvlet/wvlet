@@ -24,16 +24,21 @@ import wvlet.lang.model.plan.TablePin
   * A [[Catalog]] that shows a principal only the schemas and tables it has `usage` on. Hidden
   * objects are absent: lookups return None and listings skip them, so name resolution reports them
   * as not found, exactly like objects that don't exist
+  *
+  * @param served
+  *   false for a catalog its connection doesn't serve, which shows nothing to non-admins
   */
 class AccessFilteredCatalog(
     val underlying: Catalog,
     principal: Principal,
-    accessControl: AccessControl
+    accessControl: AccessControl,
+    served: Boolean = true
 ) extends Catalog:
   override def catalogName: String = underlying.catalogName
   override def dbType: DBType      = underlying.dbType
 
-  private def visible(obj: SecurableObject): Boolean = accessControl.isVisible(principal, obj)
+  private def visible(obj: SecurableObject): Boolean =
+    (served || accessControl.isAdmin(principal)) && accessControl.isVisible(principal, obj)
 
   private def schemaVisible(catalog: String, schema: String): Boolean = visible(
     SecurableObject.schema(catalog, schema)

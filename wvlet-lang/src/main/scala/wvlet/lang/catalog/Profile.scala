@@ -44,6 +44,23 @@ case class ConnectorConfig(
 ):
   def dbType: DBType = DBType.fromString(`type`)
 
+  /**
+    * The catalogs the `catalogs` property lists, as a list or a comma-separated string: the other
+    * catalogs this connection serves under an access policy
+    */
+  def listedCatalogs: Seq[String] =
+    val names =
+      properties.get("catalogs") match
+        case Some(s: String) =>
+          s.split(",").toSeq
+        case Some(xs: Iterable[?]) =>
+          xs.map(_.toString).toSeq
+        case Some(other) =>
+          Seq(other.toString)
+        case None =>
+          Nil
+    names.map(_.trim).filter(_.nonEmpty)
+
   def withName(name: String): ConnectorConfig          = copy(name = name)
   def withType(connectorType: String): ConnectorConfig = copy(`type` = connectorType)
   def withDefault(default: Boolean): ConnectorConfig   = copy(default = default)
@@ -117,6 +134,45 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
     this
 
   end checkConnectorNames
+
+  /**
+    * The catalogs each Snowflake or Trino connector serves under an access policy, by connector
+    * name: its configured catalog and those its `catalogs` property lists (Snowflake databases or
+    * Trino catalogs). One service credential reaches more catalogs than these; the rest are absent
+    * to non-admins
+    */
+  def servedCatalogs: Map[String, Set[String]] =
+    connectors
+      .filter(c => c.dbType == DBType.Trino || c.dbType == DBType.Snowflake)
+      // A connector without a catalog is registered under its own name (ConnectorCatalogs.register)
+      .map(c =>
+        c.name -> (c.listedCatalogs :+ c.catalog.getOrElse(c.name)).map(_.toLowerCase).toSet
+      )
+      .toMap
+
+  /**
+    * Reject two Snowflake or Trino connectors serving the same catalog name, so that a grant on a
+    * catalog reaches one connection. Checked when a server starts with an access policy. Returns
+    * this profile
+    */
+  def checkServedCatalogs(): Profile =
+    servedCatalogs
+      .toSeq
+      .flatMap((conn, catalogs) => catalogs.map(_ -> conn))
+      .groupMap(_._1)(_._2)
+      .collectFirst {
+        case (catalog, conns) if conns.size > 1 =>
+          (catalog, conns.sorted)
+      }
+      .foreach { (catalog, conns) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connectors ${conns.mkString(", ")} of profile '${name}' both serve catalog " +
+              s"'${catalog}': a catalog must belong to one connection under an access policy"
+          )
+      }
+    this
 
   def withName(name: String): Profile                           = copy(name = name)
   def withConnectors(connectors: Seq[ConnectorConfig]): Profile = copy(connectors = connectors)

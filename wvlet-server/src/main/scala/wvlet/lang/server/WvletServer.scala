@@ -586,15 +586,18 @@ object WvletServer extends LogSupport:
     val resolvedConf = config.copy(port = port)
     val queryConfig  = resolvedConf.queryManagerConfig
     val access       = resolvedConf.loadAccessControl()
+    val profile      = profileOf(resolvedConf)
     if !access.isAllowAll then
       info(s"Queries are checked against the access policy ${resolvedConf.accessPolicy.get}")
+      // A catalog grant must name one connection
+      profile.checkServedCatalogs()
     val authenticators = resolvedConf.loadAuthenticators()
     resolvedConf.checkAuthentication(authenticators, access)
     Design
       .newSilentDesign
       .bindInstance[WvletServerConfig](resolvedConf)
       .bindInstance[WorkEnv](resolvedConf.workEnv)
-      .bindInstance[Profile](profileOf(resolvedConf))
+      .bindInstance[Profile](profile)
       .add(queryDesign(resolvedConf, queryConfig, access))
       .bindImpl[FrontendApi, FrontendApiImpl]
       .bindImpl[FileApi, FileApiImpl]
