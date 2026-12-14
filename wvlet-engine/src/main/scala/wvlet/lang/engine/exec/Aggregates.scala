@@ -125,7 +125,7 @@ case class AggCall(
         DistinctAccumulator(acc)
       else
         acc
-    if order.isEmpty || acc.isInstanceOf[Aggregates.Quantile] then
+    if order.isEmpty then
       a
     else
       OrderedAccumulator(a, vs, order)

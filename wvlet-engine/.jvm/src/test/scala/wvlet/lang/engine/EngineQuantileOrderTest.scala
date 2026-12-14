@@ -49,7 +49,9 @@ class EngineQuantileOrderTest extends UniTest:
       s"SELECT quantile_disc(x, 0.25 ORDER BY y) FROM ${t}",
       s"SELECT quantile_disc(x, 0.25 ORDER BY x DESC, y DESC) FROM ${t}",
       s"SELECT quantile(x, 0.25 ORDER BY x DESC) FROM ${t}",
-      "SELECT median(x ORDER BY x DESC) FROM (VALUES ('a'), ('b'), ('c'), ('d')) t(x)"
+      "SELECT median(x ORDER BY x DESC) FROM (VALUES ('a'), ('b'), ('c'), ('d')) t(x)",
+      "SELECT quantile_disc(DISTINCT x, 0.5 ORDER BY y) FROM (VALUES (1, 1), (1, 2), (5, 3), (9, 4)) t(x, y)",
+      "SELECT quantile_disc(DISTINCT x, 0.5 ORDER BY y DESC) FROM (VALUES (1, 1), (1, 2), (5, 3), (9, 4)) t(x, y)"
     ).foreach(sameAsDuckDB)
   }
 
