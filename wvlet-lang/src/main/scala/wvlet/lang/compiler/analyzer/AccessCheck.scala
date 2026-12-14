@@ -133,6 +133,7 @@ object AccessCheck extends Phase("access-check"):
         if !g.isCheckedTable(name) then
           val obj = qualify(name)
           if !g.accessControl.check(g.principal, obj, Privilege.read) then
+            g.accessAudit.decided(g.principal, obj, Privilege.read, false)
             throw denied(obj, Privilege.read, span)
           else if g.isAdmin then
             warn(s"The access check did not see the scan of ${obj}")
@@ -280,12 +281,23 @@ object AccessCheck extends Phase("access-check"):
           require(SecurableObject.connection(other), Privilege.usage, span)
 
     private def require(obj: SecurableObject, privilege: Privilege, span: Span): Boolean =
-      if ac.check(principal, obj, privilege) then
+      val allowed = ac.check(principal, obj, privilege)
+      if !lenient then
+        g.accessAudit.decided(principal, obj, privilege, allowed)
+      if allowed then
         true
       else if lenient then
         false
       else
         throw denied(obj, privilege, span)
+
+    // A hidden object, or one its connection doesn't serve, in a statement that runs: reported
+    // as a denied `usage`, then not found
+    private def hiddenStrictly(obj: SecurableObject, served: Boolean = true): Boolean =
+      !lenient && (!served || !ac.isVisible(principal, obj)) && {
+        g.accessAudit.decided(principal, obj, Privilege.usage, false)
+        true
+      }
 
     private def requireAdmin(what: String, span: Span): Unit =
       if !g.isAdmin && !lenient then
@@ -359,7 +371,7 @@ object AccessCheck extends Phase("access-check"):
       code.newException(s"${kind} ${obj.fullName} is not found", ctx.sourceLocationAt(span))
 
     private def requireServed(obj: SecurableObject, connection: Option[String], span: Span): Unit =
-      if !isServed(obj, connection) && !lenient then
+      if hiddenStrictly(obj, isServed(obj, connection)) then
         throw notFound(obj, span)
 
     /** The table a name in a statement targets, which its connection must serve */
@@ -382,6 +394,7 @@ object AccessCheck extends Phase("access-check"):
     ): Unit =
       if !isServed(obj, connection) || !ac.isVisible(principal, obj) then
         if !lenient then
+          g.accessAudit.decided(principal, obj, Privilege.usage, false)
           throw StatusCode
             .TABLE_NOT_FOUND
             .newException(s"Table ${name.fullName} is not found", ctx.sourceLocationAt(span))
@@ -537,7 +550,7 @@ object AccessCheck extends Phase("access-check"):
                 .createMaterializedView | ShowType.stats | ShowType.versions | ShowType.branches =>
             requireVisibleTable(s.inExpr, s.span)
           case ShowType.createSchema =>
-            if !ac.isVisible(principal, schemaTarget(s.inExpr)) && !lenient then
+            if hiddenStrictly(schemaTarget(s.inExpr)) then
               throw StatusCode
                 .SCHEMA_NOT_FOUND
                 .newException(
@@ -568,7 +581,7 @@ object AccessCheck extends Phase("access-check"):
     private def requireVisibleTable(name: NameExpr, span: Span): Unit =
       if name.nameParts.size > 3 then
         requireAdmin(s"use ${name.fullName}", span)
-      else if !ac.isVisible(principal, targetOf(name)._2) && !lenient then
+      else if hiddenStrictly(targetOf(name)._2) then
         throw StatusCode
           .TABLE_NOT_FOUND
           .newException(s"Table ${name.fullName} is not found", ctx.sourceLocationAt(span))
@@ -728,7 +741,7 @@ object AccessCheck extends Phase("access-check"):
           // Resolving a hidden schema fails as not found when the statement runs; this check
           // makes `use` of a visible schema without usage fail here too
           val obj = schemaTarget(u.schema)
-          if !ac.isVisible(principal, obj) && !lenient then
+          if hiddenStrictly(obj) then
             throw StatusCode
               .SCHEMA_NOT_FOUND
               .newException(
@@ -737,8 +750,7 @@ object AccessCheck extends Phase("access-check"):
               )
         case u: UseDatabase =>
           val obj = SecurableObject.catalog(u.name.fullName)
-          if (!isServed(obj, Some(activeConnection)) || !ac.isVisible(principal, obj)) && !lenient
-          then
+          if hiddenStrictly(obj, isServed(obj, Some(activeConnection))) then
             throw StatusCode
               .CATALOG_NOT_FOUND
               .newException(
@@ -781,7 +793,7 @@ object AccessCheck extends Phase("access-check"):
                 SecurableObject.schema(entry.catalog.catalogName, sc)
               case _ =>
                 SecurableObject.catalog(entry.catalog.catalogName)
-          if (!isServed(obj, connection) || !ac.isVisible(principal, obj)) && !lenient then
+          if hiddenStrictly(obj, isServed(obj, connection)) then
             throw StatusCode
               .CATALOG_NOT_FOUND
               .newException(s"Connector ${name.fullName} is not found", ctx.sourceLocationAt(span))

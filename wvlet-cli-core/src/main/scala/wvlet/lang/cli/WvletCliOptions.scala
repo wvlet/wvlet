@@ -365,9 +365,10 @@ case class WvletBuildOption(
 end WvletBuildOption
 
 /**
-  * The wvlet server of `wvlet deploy` and `wvlet project`: `--server <url>` with the token from
-  * `WVLET_SERVER_TOKEN`, else the profile's wvlet-server connector (host, port, and `token`, as
-  * `wvlet run -t wvlet` reads them). Tokens never come from flags
+  * The wvlet server of `wvlet deploy`, `wvlet project`, and `wvlet login`: `--server <url>` with
+  * the token from `WVLET_SERVER_TOKEN`, else the profile's wvlet-server connector (host, port, and
+  * `token`, as `wvlet run -t wvlet` reads them). Without a token, the saved `wvlet login` of that
+  * server is used. Tokens never come from flags
   */
 case class WvletProjectServerOption(
     @option(prefix = "-w", description = "Project folder (default: the nearest wvlet.json upward)")
@@ -394,6 +395,14 @@ case class WvletProjectServerOption(
 
   /** The server's URL and bearer token */
   def endpoint: (String, Option[String]) =
+    val (url, token) = configured
+    (url, token.orElse(ServerLogin.savedToken(url)))
+
+  /** The server's URL */
+  def baseUri: String = configured._1
+
+  // The URL and the token of the environment (--server) or the profile, without a saved sign-in
+  private def configured: (String, Option[String]) =
     server match
       case Some(url) =>
         (url.stripSuffix("/"), sys.env.get(WvletProjectServerOption.TokenEnv).filter(_.nonEmpty))

@@ -172,6 +172,28 @@ trait WvletCliCommands extends LogSupport:
     WvletProjectCommand.deploy(server, opt)
   }
 
+  @command(description = "Sign in to a wvlet server with its identity provider")
+  def login(server: WvletProjectServerOption): Unit = handleCommand {
+    val url = server.baseUri
+    val me  = ServerLogin.login(url, msg => println(msg))
+    println(s"Signed in to ${url} as ${WvletCliCommands.describe(me)}")
+  }
+
+  @command(description = "Forget the sign-in to a wvlet server")
+  def logout(server: WvletProjectServerOption): Unit = handleCommand {
+    val url = server.baseUri
+    if ServerLogin.logout(url) then
+      println(s"Signed out of ${url}")
+    else
+      println(s"Not signed in to ${url}")
+  }
+
+  @command(description = "Show who a wvlet server takes you for")
+  def whoami(server: WvletProjectServerOption): Unit = handleCommand {
+    val (url, token) = server.endpoint
+    println(WvletCliCommands.describe(ServerLogin.whoAmI(url, token)))
+  }
+
   /**
     * Reject build options this distribution doesn't support, before compiling (also for --dry-run)
     */
@@ -250,6 +272,19 @@ trait WvletCliCommands extends LogSupport:
 end WvletCliCommands
 
 object WvletCliCommands:
+  /** `alice@example.com (org acme, groups analysts, server admin)` */
+  def describe(me: wvlet.lang.api.v1.access.AccessApi.WhoAmI): String =
+    val details =
+      List(
+        me.org.map(o => s"org ${o}"),
+        Option.when(me.groups.nonEmpty)(s"groups ${me.groups.mkString(", ")}"),
+        Option.when(me.serverAdmin)("server admin"),
+        Option.when(me.orgAdmin && !me.serverAdmin)("org admin")
+      ).flatten
+    if details.isEmpty then
+      me.user
+    else
+      s"${me.user} (${details.mkString(", ")})"
 
   /**
     * `wvlet` with no arguments on an interactive terminal opens the REPL, like `duckdb` or
@@ -295,9 +330,10 @@ object WvletCliCommands:
           throw StatusCode
             .INVALID_ARGUMENT
             .newException("Specify either --file or a query argument")
-    val client = WvletStatementClient(
-      baseUri = serverBaseUri(engine),
-      token = engine.properties.get("token").map(_.toString),
+    val baseUri = serverBaseUri(engine)
+    val client  = WvletStatementClient(
+      baseUri = baseUri,
+      token = engine.properties.get("token").map(_.toString).orElse(ServerLogin.savedToken(baseUri)),
       // The server resolves this name in ITS profiles.json; unset runs on the server default
       profile = engine.properties.get("remoteProfile").map(_.toString)
     )
