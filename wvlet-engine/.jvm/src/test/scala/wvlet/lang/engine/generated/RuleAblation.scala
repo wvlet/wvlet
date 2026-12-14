@@ -117,7 +117,7 @@ object RuleAblation:
       if order.isEmpty then
         config
       else
-        config.withOrderedBy[Seq[Any]](r => order.map(r))
+        config.withOrderedBy[Seq[Any]](DifferentialRunner.orderKey(order))
     )
 
   def check(runner: DifferentialRunner, q: Query, route: Route, storage: Storage): AblationOutcome =

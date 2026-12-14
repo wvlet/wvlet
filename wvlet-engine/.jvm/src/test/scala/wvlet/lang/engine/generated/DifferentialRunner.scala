@@ -565,6 +565,33 @@ class DifferentialRunner(
 end DifferentialRunner
 
 object DifferentialRunner:
+  /**
+    * The ORDER BY key of a row at the `order` columns, compared exactly. ResultCompare compares
+    * numbers within its tolerance, which merges distinct keys (4.9E-324 and 0.0) and reports a
+    * sorted result as unsorted. As in SQL, -0.0 and 0.0 are one key, and so is every NaN
+    */
+  def orderKey(order: Seq[Int]): Seq[Any] => Seq[Any] = r => order.map(i => exactKey(r(i)))
+
+  private def exactKey(v: Any): Any =
+    v match
+      case d: Double =>
+        floatKey(d)
+      case f: Float =>
+        floatKey(f.toDouble)
+      // A double that exactDoubles already wrote as text
+      case s: String if s.startsWith("double ") =>
+        s.stripPrefix("double ").toDoubleOption.map(floatKey).getOrElse(s)
+      case other =>
+        other
+
+  private def floatKey(d: Double): String =
+    if d.isNaN then
+      "float NaN"
+    else if d.isInfinite then
+      s"float ${d}"
+    else
+      s"float ${java.math.BigDecimal(d).stripTrailingZeros()}"
+
   /** Run `body` on a thread that is interrupted at the deadline */
   def timed(timeoutMillis: Long)(onTimeout: () => Unit)(body: => Ran): Ran =
     val result = AtomicReference[Ran](Ran.TimedOut)
@@ -761,7 +788,7 @@ object DifferentialRunner:
               if order.isEmpty then
                 config
               else
-                config.withOrderedBy[Seq[Any]](r => order.map(r))
+                config.withOrderedBy[Seq[Any]](orderKey(order))
             )
             diff match
               case Some(m) =>
