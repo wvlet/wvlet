@@ -85,6 +85,8 @@ limit 5
 - `group by c_name` keeps the grouping key, and `agg` adds aggregates to it, so you don't repeat the key in a `select`.
 - `_.count` counts the rows of each group, the same as `count(*)`.
 
+[Grouping and aggregation](./aggregation.md) and [Combining tables](./joins.md) explain these operators in detail.
+
 ## SQL to Wvlet
 
 | SQL | Wvlet |
@@ -107,6 +109,8 @@ limit 5
 | `CASE WHEN c THEN a ELSE b END` | `if c then a else b` |
 | `VALUES (1, 'a'), (2, 'b')` | `val t(id, name) = [[1, 'a'], [2, 'b']]` then `from t` |
 
+For casts, `CASE`, and other expressions, see [Expressions and types](./expressions.md).
+
 ## Change columns without listing them all
 
 In SQL, changing one column means listing every column you keep. Wvlet has an operator for each change, and the other columns pass through:
@@ -120,6 +124,6 @@ where region = 1
 ```
 
 - `add` appends a column, `exclude` drops one, and `rename` renames one.
-- A `where` after `rename` uses the new name.
+- A `where` after `rename` uses the new name, because each line sees only the columns of the line above. See [Rows and columns](./rows-and-columns.md).
 
 See [Syntax](./index.md) for every operator, and the playground's [Coming from SQL](pathname:///playground/#example=03_sql/01_sql_to_wvlet.sql) page for more SQL queries next to their Wvlet form.

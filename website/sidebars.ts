@@ -79,6 +79,7 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Pipelines',
+      link: {type: 'doc', id: 'syntax/pipelines'},
       items: ['syntax/model-pipelines', 'syntax/flow'],
     },
     {

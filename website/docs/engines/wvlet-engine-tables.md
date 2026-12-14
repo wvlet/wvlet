@@ -7,13 +7,27 @@ description: "Query Parquet, Iceberg, JSON, and CSV files in place, name them as
 
 Wvlet queries your files where they are, with no database to install and nothing to load first. You can save results as files, as open [Apache Iceberg](https://iceberg.apache.org/) tables that DuckDB, Spark, Trino, and pyiceberg read, or as tables in a versioned database folder. These queries run on the in-process [Wvlet engine](wvlet-engine.md), the default of `wvlet run` and the shell.
 
-This page covers the common tasks. The other pages of this section go deeper:
+## Where a table lives
+
+Every query starts with `from`, and the name or path after it says where the data lives. There are three places, and one query can read from more than one:
+
+| Where | You write | Lasts | Choose it when |
+| --- | --- | --- | --- |
+| **A file or folder** (Parquet, Iceberg, JSON, CSV), local or remote | `from 'data/orders.parquet'` | As long as the file | The data already exists as files, or you want results other tools can open |
+| **A table the Wvlet engine keeps** | `from orders` | The session, or across sessions in a [database folder](#persistent-tables) | Later queries build on the result: append, update, or delete rows, or read earlier versions |
+| **A table in a connector's database** (DuckDB, Trino, Snowflake) | `from orders` with that connector's profile | As long as that database keeps it | The data already lives in a database; see [Connectors](../connectors/index.md) |
+
+- Start with files. They need no setup, and most data tools can read them.
+- Save to a named table when later queries build on the result. A session table is gone when the session ends. A [database folder](#persistent-tables) keeps it across sessions, along with its earlier versions.
+- Use a connector when the data is already in a database. The same write statements ([Managing Tables and Schemas](../syntax/table-management.md)) compile to that database's SQL.
+
+The rest of this page follows that order: query files, name them, save results, keep tables, and declare their columns. The other pages of this section go deeper:
 
 | Page | Read it to |
 | --- | --- |
 | [Save Tables in a Database](../usage/databases.md) | Try a versioned database in five minutes |
 | [L-Store](wvlet-engine-lstore.md) | Use versions, snapshots, branches, and transactions, and run a database |
-| [Managing Tables and Schemas](../syntax/table-management.md) | Look up the statements that create, write, change, and drop tables |
+| [Managing Tables and Schemas](../syntax/table-management.md) | Create, write, change, and drop tables, with every statement's options |
 | [Table Keys](wvlet-engine-table-keys.md) | Declare the keys of Parquet files for faster joins |
 | [Sample Data](wvlet-engine-sample-data.md) | Query TPC-H and TPC-DS tables with no files |
 | [Table and File Reference](wvlet-engine-tables-reference.md) | Look up connector properties, file formats, remote access, and Iceberg support |

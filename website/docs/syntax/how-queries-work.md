@@ -73,7 +73,7 @@ select n_name, n_regionkey
 describe
 ```
 
-In the [`wvlet` shell](../usage/repl.md), you don't need to type it. Put the cursor on a line and press `ctrl-j ctrl-d` to describe the query up to that line, or `ctrl-j ctrl-t` to run it and see the rows. The [Quick Start](./quick-start.md#exploring-data) walks through both.
+In the [`wvlet` shell](../usage/repl.md), you don't need to type it. Put the cursor on a line and press `ctrl-j ctrl-d` to describe the query up to that line, or `ctrl-j ctrl-t` to run it and see the rows. The [Quick Start](./quick-start.md#look-inside-a-query) walks through both.
 
 ## Write operators in lower case, one step per line
 
@@ -121,7 +121,7 @@ Other sections build on the language:
 
 - [Managing Tables and Schemas](./table-management.md): create, write, change, and drop tables and views.
 - [Model Pipelines](./model-pipelines.md): build a folder of models in dependency order, like a dbt project, including incremental models.
-- [Flow & Stage Syntax](./flow.md): run stages in dependency order, with retries, timeouts, and schedules (experimental).
+- [Flows](./flow.md): run stages in dependency order, with retries, timeouts, and schedules (experimental).
 
 If you are new to Wvlet, the [Quick Start](./quick-start.md) is a hands-on tour. If you know SQL, [Coming from SQL](./coming-from-sql.md) maps each SQL clause to its operator.
 
