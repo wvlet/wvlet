@@ -130,10 +130,10 @@ trait SltDialect:
   def typeRule(sql: String): Option[(String, (Char, Option[String]) => Boolean)]
 
   /**
-    * A rule of the file's database for values that no DuckDB setting follows: its name, and the
-    * query rewritten for DuckDB to follow it
+    * Rules of the file's database for values that no DuckDB setting follows: their names, and the
+    * query rewritten for DuckDB to follow them
     */
-  def valueRule(sql: String): Option[(String, String)] = None
+  def valueRules(sql: String): List[(String, String)] = Nil
 
   /** Whether the session that DuckDB needs has what a file requires */
   def provides(requirement: String): Boolean
@@ -918,7 +918,7 @@ class SltRunner(
     private def ruleOf(q: Query, sql: String): Option[String] =
       val types   = dialect.typeRule(q.sql).toList
       val choices = Nil :: dialect.rules.map(List(_))
-      val values  = dialect.valueRule(sql).toList
+      val values  = dialect.valueRules(sql)
       val tried   =
         for
           value    <- None :: values.map(Some(_))
@@ -1171,6 +1171,22 @@ object SqliteFlowDialect extends SqliteFiles("sqlite-flow"):
 object SqliteFiles:
   private val NullIfCall = "(?i)\\bNULLIF\\s*\\(".r
 
+  // An integer literal next to an arithmetic operator, so ORDER BY 1 stays a position
+  val ArithmeticInt =
+    "(?<=[-+*/]\\s{0,8})(?<![\\w.])\\d+(?![\\w.])|(?<![\\w.])\\d+(?![\\w.])(?=\\s*[-+*/])".r
+
+  /** Integer literals of arithmetic outside quotes, as BIGINT */
+  def bigintLiterals(sql: String): String = sql
+    .split("'", -1)
+    .zipWithIndex
+    .map((part, i) =>
+      if i % 2 == 1 then
+        part
+      else
+        ArithmeticInt.replaceAllIn(part, m => s"CAST(${m.matched} AS BIGINT)")
+    )
+    .mkString("'")
+
   /** `NULLIF(a, b)` rewritten as `NULLIF(a + COALESCE(0 * b, 0), b)`, inner calls first */
   def commonTypeNullIf(sql: String): String =
     NullIfCall.findFirstMatchIn(sql) match
@@ -1248,14 +1264,28 @@ sealed abstract class SqliteFiles(val name: String) extends SltDialect:
     )
 
   def rules: List[(String, String, String)] = List(
-    ("integers divide as integers", "set integer_division = true", "set integer_division = false")
+    (
+      "integers divide as integers",
+      "set integer_division = true; set error_on_division_by_zero = false",
+      "set integer_division = false; set error_on_division_by_zero = true"
+    )
   )
 
-  // NULLIF(a, b) as a + COALESCE(0 * b, 0): a's value, of the common type of a and b
-  override def valueRule(sql: String): Option[(String, String)] =
-    Option.when(NullIf.findFirstIn(sql).isDefined)(
-      ("NULLIF has the common type of its arguments", SqliteFiles.commonTypeNullIf(sql))
-    )
+  // NULLIF(a, b) as a + COALESCE(0 * b, 0): a's value, of the common type of a and b. SQLite's
+  // integers have 64 bits, where DuckDB's integer literals overflow past 32
+  override def valueRules(sql: String): List[(String, String)] =
+    val nullIf =
+      Option.when(NullIf.findFirstIn(sql).isDefined)(
+        ("NULLIF has the common type of its arguments", SqliteFiles.commonTypeNullIf)
+      )
+    val wide =
+      Option.when(SqliteFiles.ArithmeticInt.findFirstIn(sql).isDefined)(
+        ("integers have 64 bits", SqliteFiles.bigintLiterals)
+      )
+    List(nullIf.toList, wide.toList, nullIf.toList ++ wide.toList)
+      .filter(_.nonEmpty)
+      .distinct
+      .map(rs => (rs.map(_._1).mkString(", "), rs.foldLeft(sql)((q, r) => r._2(q))))
 
   def classes(letter: Char): Set[String] =
     letter match
