@@ -27,16 +27,30 @@ import java.nio.file.StandardOpenOption
   * second process, such as a `PgServerMain` next to a Wvlet process, would run a second sequencer
   * over the same log. Uses java.nio file locks, which the JVM and Scala Native's javalib both
   * provide; uni has no file lock yet.
+  *
+  * Folders held in this process are also tracked here, checked before any file is opened: on Scala
+  * Native the lock is a POSIX record lock, which a second lock in the same process doesn't conflict
+  * with, and which closing any descriptor of the file drops.
   */
-class StoreLock private (lock: FileLock):
+class StoreLock private (key: String, lock: FileLock):
+  private var released = false
+
   /** Releases the lock and closes its file */
-  def release(): Unit =
-    try
-      if lock.isValid then
-        lock.release()
-    finally lock.channel().close()
+  def release(): Unit = StoreLock.synchronized {
+    if !released then
+      released = true
+      try
+        if lock.isValid then
+          lock.release()
+      finally
+        try lock.channel().close()
+        finally StoreLock.held -= key
+  }
 
 object StoreLock:
+  // Store folders this process holds, by real path
+  private val held = scala.collection.mutable.Set.empty[String]
+
   /**
     * Locks the store folder at `path`, creating it when missing
     *
@@ -46,6 +60,21 @@ object StoreLock:
   def acquire(path: String): StoreLock =
     val dir = Paths.get(path)
     Files.createDirectories(dir)
+    val key = dir.toRealPath().toString
+    synchronized {
+      if !held.add(key) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"The OLTP store at ${path} is already open in this process")
+    }
+    try
+      lockFile(dir, path, key)
+    catch
+      case e: Throwable =>
+        synchronized(held -= key)
+        throw e
+
+  private def lockFile(dir: java.nio.file.Path, path: String, key: String): StoreLock =
     val channel = FileChannel.open(
       dir.resolve("LOCK"),
       StandardOpenOption.CREATE,
@@ -64,7 +93,7 @@ object StoreLock:
           fail(s"Can't lock the OLTP store at ${path}: ${e.getMessage}", e)
     if lock == null then
       fail(s"The OLTP store at ${path} is open in another process")
-    StoreLock(lock)
+    StoreLock(key, lock)
 
   /** Runs `body` with the lock on `path` held, releasing it when `body` fails */
   def openWith[A](path: String)(body: => A): (A, StoreLock) =
