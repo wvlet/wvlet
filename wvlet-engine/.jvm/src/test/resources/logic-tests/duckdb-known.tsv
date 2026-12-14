@@ -229,7 +229,6 @@ BLOB is kept as text	types/blob/test_blob_try_cast.test	59	the engine accepts wh
 BLOB is kept as text	types/blob/test_blob_try_cast.test	6	rows differ	720a0198b17d	1
 BLOB is kept as text	types/blob/test_blob_try_cast.test	63	the engine accepts what must fail	46efb6c1500a	1
 BLOB is kept as text	types/blob/test_blob_try_cast.test	67	same values, other class	3ae3af5e13e4	1
-BLOB is kept as text	types/map/map_cast.test	46	rows differ	73c3f72b6d56	1
 BLOB is kept as text	types/nested/map/map_from_entries/data_types.test	157	rows differ	230c7e14e793	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	11	rows differ	a21fa099ffdb	1
 DATE plus INTERVAL and date_trunc of DATE give DATE	function/date/date_trunc_stats_out_of_range.test	16	rows differ	3f6b2173019c	1
@@ -284,25 +283,7 @@ GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	16	rows d
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	25	the engine accepts what must fail	17f5d42b0aa4	1
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	30	the engine accepts what must fail	2b16154f9425	1
 GEOMETRY is an unknown type	types/geo/geometry_try_cast_malformed.test	5	rows differ	b2570e8aeffb	1
-JSON functions and casts	cast/string_to_struct_cast.test	456	rows differ	b28ae4f9e67b	1
-JSON functions and casts	cast/string_to_struct_cast.test	488	rows differ	3e73cf450510	1
-JSON functions and casts	json/scalar/json_nested_casts.test	110	rows differ	f7cfda37a70e	1
-JSON functions and casts	json/scalar/json_nested_casts.test	130	rows differ	234534d32224	1
-JSON functions and casts	json/scalar/json_nested_casts.test	136	the engine accepts what must fail	bd3d7e462dfc	1
-JSON functions and casts	json/scalar/json_nested_casts.test	146	the engine accepts what must fail	31f5fcfe1b73	1
-JSON functions and casts	json/scalar/json_nested_casts.test	152	rows differ	9bf30abf849e	1
-JSON functions and casts	json/scalar/json_nested_casts.test	163	rows differ	e1d59155b834	1
-JSON functions and casts	json/scalar/json_nested_casts.test	169	rows differ	a81610925036	1
-JSON functions and casts	json/scalar/json_nested_casts.test	59	rows differ	51ddd969186a	1
-JSON functions and casts	json/scalar/json_nested_casts.test	71	rows differ	c9276c9a0ae8	1
 JSON functions and casts	json/scalar/json_nested_casts.test	93	rows differ	0e439e54fc12	1
-JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	12	rows differ	78501c06ad4b	1
-JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	17	rows differ	f3fe668886c8	1
-JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	47	rows differ	1143e8f79d35	1
-JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	53	rows differ	716915d28b54	1
-JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	58	rows differ	d8b1f9e62ba8	1
-JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	65	the engine accepts what must fail	3bf7820f113f	1
-JSON functions and casts	json/scalar/json_to_map_invalid_keys.test	7	the engine accepts what must fail	4520ec89a0a5	1
 JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b7e6b7d3	1
 JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52	rows differ	a26f40823ece	1
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
@@ -534,13 +515,6 @@ UUID is kept as text	types/uuid/test_uuid_cast.test	6	same values, other class	d
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	16	rows differ	5068ee2ed98c	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	57	rows differ	1138a644d89a	1
 UUID is kept as text	types/uuid/test_uuid_uhugeint_cast.test	73	the engine accepts what must fail	d2dd3bd99019	1
-VARIANT is an unknown type	cast/string_to_struct_variant_child.test	13	rows differ	df41a629c08b	1
-VARIANT is an unknown type	cast/string_to_struct_variant_child.test	18	rows differ	6f7b98880b8b	1
-VARIANT is an unknown type	cast/string_to_struct_variant_child.test	23	rows differ	037830efb5e5	1
-VARIANT is an unknown type	cast/string_to_struct_variant_child.test	35	rows differ	cb6ae21b449c	1
-VARIANT is an unknown type	cast/string_to_struct_variant_child.test	48	rows differ	d14558c5214c	1
-VARIANT is an unknown type	cast/string_to_struct_variant_child.test	58	rows differ	4481d988ab70	1
-VARIANT is an unknown type	cast/string_to_struct_variant_child.test	8	rows differ	1c1c286e87bf	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	136	rows differ	a034401397b7	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	161	rows differ	fc1616ce28ee	1
 VARIANT is an unknown type	function/variant/variant_cast_roundtrip.test	181	rows differ	b10cdada0724	1
@@ -552,8 +526,6 @@ VARIANT is an unknown type	function/variant/variant_extract.test	80	the engine a
 VARIANT is an unknown type	json/test_json_cast.test	250	same values, other class	2c7fcf3ef9d1	1
 VARIANT is an unknown type	storage/types/variant/index_fetch.test	10	same values, other class	f3326a053d63	1
 VARIANT is an unknown type	storage/types/variant/update.test	13	same values, other class	ea71fc86708f	1
-VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	115	rows differ	3c0d8af72186	1
-VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	177	rows differ	47a8393fc4b6	1
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	197	same values, other class	e7721eb780df	1
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	206	same values, other class	069895dba472	1
 VARIANT is an unknown type	types/variant/implicit_cast_from_variant.test	215	same values, other class	9ed91c280a73	1
@@ -566,8 +538,6 @@ VARIANT is an unknown type	types/variant/json_cast.test	19	rows differ	b159a3faa
 VARIANT is an unknown type	types/variant/json_cast.test	70	same values, other class	0f5b9c82ecbc	1
 VARIANT is an unknown type	types/variant/json_cast.test	80	rows differ	761f29c9dd5a	1
 VARIANT is an unknown type	types/variant/json_cast.test	9	rows differ	99453f41feca	1
-VARIANT is an unknown type	types/variant/map_extract_variant_values.test	13	rows differ	4f9af6d048b1	1
-VARIANT is an unknown type	types/variant/try_cast_from_variant.test	9	rows differ	1c3ddc144848	1
 VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	18	rows differ	8c17327eee11	1
 VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	31	rows differ	9cd86e20e2e8	1
 VARIANT is an unknown type	types/variant/variant_cast_type_null.test	109	the engine accepts what must fail	a49d3d267c1f	1
@@ -581,8 +551,6 @@ VARIANT is an unknown type	types/variant/variant_casts.test	14	same values, othe
 VARIANT is an unknown type	types/variant/variant_casts.test	19	same values, other class	d47ca9c7cf1f	1
 VARIANT is an unknown type	types/variant/variant_casts.test	29	same values, other class	5d9da0b3de42	1
 VARIANT is an unknown type	types/variant/variant_casts.test	9	same values, other class	191e681bad26	1
-VARIANT is an unknown type	types/variant/variant_to_map_cast.test	50	rows differ	937998ea7a29	1
-VARIANT is an unknown type	types/variant/variant_to_map_cast.test	67	the engine accepts what must fail	f8e6517324c4	1
 VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	9c7389fe4d49	1
 a cast of text to INTERVAL keeps the text	function/generic/hash_func.test	19	rows differ	6deb99494466	1
 a cast of text to INTERVAL keeps the text	types/interval/interval_try_cast.test	50	rows differ	07186394d23b	1
@@ -617,83 +585,6 @@ aggregates: first, last, any_value, quantile and others	aggregate/aggregates/tes
 aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
 an ambiguous column is accepted	projection/select_struct_star.test	42	the engine accepts what must fail	e02a4b27f876	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_escapes.test	160	rows differ	54c784cc0bbd	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	10	rows differ	2dba84935daa	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	15	rows differ	400f6f5bc653	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	20	rows differ	52374d6be85c	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	25	rows differ	09fe0902cb47	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	33	the engine accepts what must fail	29470eb8b8a6	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	38	rows differ	f4d350bb4f44	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	44	rows differ	4233d79b61b7	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	49	rows differ	a58e05fa077a	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	5	rows differ	a9167f5e43b3	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_invalid_entries.test	58	the engine accepts what must fail	a6ebbb003439	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_null_keys.test	13	rows differ	47127d1f7bea	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_null_keys.test	18	the engine accepts what must fail	96c0070e9215	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_null_keys.test	23	rows differ	130c7638b964	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_map_null_keys.test	30	rows differ	effb241eb3d2	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	109	rows differ	74d5f825e6f8	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	117	rows differ	40f456852413	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	122	rows differ	69f2bc303fe9	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	127	rows differ	03f085d3c9ca	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	13	rows differ	4d39a5ebb0c1	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	136	rows differ	9c5157d0cf31	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	141	rows differ	69d1311e61c0	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	146	rows differ	0ec3e0dfbba6	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	160	rows differ	7965fc486270	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	174	rows differ	4ca85d925b5e	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	179	rows differ	046e7869c48b	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	18	rows differ	eff950ae3df2	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	185	rows differ	39663d0bd095	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	191	rows differ	c756d4b47a90	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	197	rows differ	4775f1386740	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	202	the engine accepts what must fail	fe1b6b5399f8	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	216	rows differ	4e4e96888615	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	221	rows differ	38f6c9fad3f7	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	226	rows differ	430ff6c1325b	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	23	rows differ	b3f3f607985e	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	234	rows differ	2bcd536626d9	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	239	rows differ	63b81b437023	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	244	rows differ	fd521b896197	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	254	rows differ	f23893929de2	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	259	rows differ	60b2f0c4db91	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	264	rows differ	96ee7691fc73	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	269	rows differ	1d9713f198ac	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	277	rows differ	43e79864afb6	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	282	rows differ	510ddd54ae20	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	287	rows differ	c9ff441b35d6	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	292	rows differ	0a3ef7a340b9	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	303	rows differ	fff81dcabb15	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	316	the engine accepts what must fail	24fb39f7936c	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	321	the engine accepts what must fail	5f4db7ff70b2	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	326	the engine accepts what must fail	c625b76f1e00	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	33	rows differ	12646c474faf	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	331	the engine accepts what must fail	1393c2ea8929	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	336	the engine accepts what must fail	9309674b3f18	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	341	the engine accepts what must fail	1ef7d15e9357	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	346	the engine accepts what must fail	aff845cf1f4e	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	351	the engine accepts what must fail	634e6678d252	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	356	the engine accepts what must fail	a823ded8a182	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	361	the engine accepts what must fail	444d4467ca7d	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	366	the engine accepts what must fail	7f2e8083d552	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	371	the engine accepts what must fail	25c1da788a82	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	378	the engine accepts what must fail	f3a85c46f57a	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	383	the engine accepts what must fail	14d3b9d1629c	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	42	rows differ	eaf2556d917f	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	47	rows differ	5a4d68ab1cf8	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	52	rows differ	448587293c32	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	57	rows differ	788aa733d867	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	71	rows differ	4e889254d702	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	8	rows differ	01d6adac9f70	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/string_to_struct_cast.test	95	rows differ	6bf12a97f74b	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	10	the engine accepts what must fail	83e6f5235948	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	15	rows differ	3f8c2874d1c9	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	21	rows differ	0d04e660296d	1
-casts of text to STRUCT, MAP or LIST keep the text	cast/struct_from_string_duplicate_keys.test	5	the engine accepts what must fail	8ca526764d86	1
-casts of text to STRUCT, MAP or LIST keep the text	json/test_json_cast.test	220	rows differ	2c125b9b3f2e	1
-casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	36	the engine accepts what must fail	f19c4ee214c0	1
-casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	41	rows differ	d14261d0e7f7	1
-casts of text to STRUCT, MAP or LIST keep the text	types/map/map_cast.test	5	rows differ	35d9403969a4	1
 casts of text to wide and unsigned integers keep the text	cast/cast_error_location.test	77	the engine accepts what must fail	3f7030132ffe	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_strptime.test	139	rows differ	d3608355bd32	1
@@ -708,21 +599,7 @@ dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	r
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	94	rows differ	c8807da567b1	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	af9106dd31f3	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_offset_boundaries.test	5	rows differ	6906a209f6b9	1
-casts to narrow and unsigned integers are not checked	cast/cast_error_location.test	6	the engine accepts what must fail	37908effb56c	1
 casts to narrow and unsigned integers are not checked	cast/string_to_integer_exponent_cast.test	259	the engine accepts what must fail	343c13258243	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	113	the engine accepts what must fail	977309c3596f	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	119	rows differ	ec11aafb6e7c	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	13	the engine accepts what must fail	6bcb4254c0b3	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	131	the engine accepts what must fail	aecbc48b19a5	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	149	the engine accepts what must fail	88a4d50c99b4	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	25	the engine accepts what must fail	5d2a3df96dc7	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	31	rows differ	18ba00db22bb	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	43	rows differ	aed87fcf3ee1	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	49	rows differ	0b6dc054ab91	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	55	rows differ	6d3271dc2c25	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	61	the engine accepts what must fail	c8299b734990	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	67	the engine accepts what must fail	6f1d33cd6eaa	1
-casts to narrow and unsigned integers are not checked	cast/struct_cast_can_throw.test	96	the engine accepts what must fail	0a042d839b92	1
 casts to narrow and unsigned integers are not checked	function/generic/test_barrier.test	48	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	function/list/lambdas/reduce_initial.test	560	the engine accepts what must fail	4dbacfdf06e1	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_mod_min_negative_one.test	25	the engine accepts what must fail	49eae7cf4e47	1
@@ -734,17 +611,12 @@ casts to narrow and unsigned integers are not checked	function/numeric/test_type
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	140	the engine accepts what must fail	017f03ee03fc	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	35	the engine accepts what must fail	5154ad24b48d	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	70	the engine accepts what must fail	b599625b4f99	1
-casts to narrow and unsigned integers are not checked	optimizer/pushdown_extract_reapplied.test	64	the engine accepts what must fail	2b2829061874	1
 casts to narrow and unsigned integers are not checked	optimizer/secure_view_pushdown.test	154	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	161	rows differ	19179d7b6773	1
 casts to narrow and unsigned integers are not checked	types/list/mix_numeric_types.test	51	rows differ	b7a506b0c9b0	1
-casts to narrow and unsigned integers are not checked	types/map/map_cast.test	16	rows differ	5cdd2d903cf7	1
-casts to narrow and unsigned integers are not checked	types/map/map_cast.test	21	rows differ	a929fc75d9b4	1
 casts to narrow and unsigned integers are not checked	types/numeric/float_precision.test	47	the engine accepts what must fail	7ab3a9df6dd0	1
 casts to narrow and unsigned integers are not checked	types/numeric/float_precision.test	52	the engine accepts what must fail	f387759a74a7	1
 casts to narrow and unsigned integers are not checked	types/numeric/hugeint_try_cast.test	154	rows differ	6e4db71a3ddd	1
-casts to narrow and unsigned integers are not checked	types/struct/struct_cast.test	102	rows differ	2fc5336f3153	1
-casts to narrow and unsigned integers are not checked	types/struct/struct_cast.test	81	rows differ	2d34f524d2af	1
 collations are ignored	collate/collate_struct_minmax.test	26	rows differ	95e9c699cfac	1
 collations are ignored	collate/collate_struct_minmax.test	31	rows differ	a5a8ee88caac	1
 collations are ignored	collate/collate_struct_minmax.test	36	rows differ	5d9c123d8961	1
@@ -778,11 +650,6 @@ column types of nested elements	optimizer/pushdown_extract_multiple_filters.test
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	56	same values, other class	65fab15bc081	1
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	61	same values, other class	c459b30b6556	1
 column types of nested elements	optimizer/pushdown_extract_multiple_filters.test	66	same values, other class	0d7cfa3955ab	1
-column types of nested elements	optimizer/pushdown_extract_reapplied.test	106	same values, other class	80d7b7b07ec3	1
-column types of nested elements	optimizer/pushdown_extract_reapplied.test	17	same values, other class	cbef814eba60	1
-column types of nested elements	optimizer/pushdown_extract_reapplied.test	24	same values, other class	95da3d8c9a8c	1
-column types of nested elements	optimizer/pushdown_extract_reapplied.test	36	same values, other class	3b6ca73952f4	1
-column types of nested elements	optimizer/pushdown_extract_reapplied.test	73	same values, other class	1f35c97a097a	1
 column types of nested elements	order/test_order_unnest.test	25	same values, other class	d0ca3f8b7a89	1
 column types of nested elements	table_function/postgres_setof_compatibility.test	121	same values, other class	71a29bc630e0	1
 column types of nested elements	types/list/list_indexing.test	19	same values, other class	6f32ea6ba2c4	1
@@ -1071,7 +938,6 @@ strftime and strptime specifiers	function/timestamp/test_try_strptime.test	322	r
 strftime and strptime specifiers	function/timestamp/test_try_strptime.test	337	rows differ	211414196654	1
 strftime and strptime specifiers	function/timestamp/test_try_strptime.test	352	rows differ	6903d67e866e	1
 string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	bb767443e963	1
-structs and maps: printing, order and access	cast/struct_from_string_duplicate_keys.test	27	rows differ	8513a88e2132	1
 structs and maps: printing, order and access	function/struct/struct_extract_null_struct.test	26	the engine accepts what must fail	92f12340087c	1
 structs and maps: printing, order and access	projection/select_struct_star.test	15	rows differ	b56084513fb3	1
 structs and maps: printing, order and access	types/struct/struct_case_insensitivity.test	18	rows differ	479242547ef7	1
@@ -1082,7 +948,6 @@ syntax errors are accepted	aggregate/aggregate_state_export/to_aggregate_state_e
 syntax errors are accepted	function/generic/hash_func.test	9	the engine accepts what must fail	1e371e095ce0	1
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	175	the engine accepts what must fail	50cb8e4236e5	1
 syntax errors are accepted	parser/parser_rewrites_method_chain.test	180	the engine accepts what must fail	54fb2c90ad0d	1
-syntax errors are accepted	types/struct/empty_struct.test	35	the engine accepts what must fail	14ded1e36226	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
@@ -1222,7 +1087,6 @@ typeof prints other names	types/numeric/float_precision.test	6	rows differ	e190e
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	198b2e8f5fcf	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows differ	c0ece6b82420	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	6	rows differ	e210cc03868c	1
-typeof prints other names	types/struct/empty_struct.test	29	rows differ	0cc37eb3c18b	1
 typeof prints other names	types/struct/test_tuple.test	12	rows differ	97f0dc85f5bb	1
 typeof prints other names	types/struct/test_tuple.test	34	rows differ	307215a24fee	1
 typeof prints other names	types/struct/test_tuple.test	70	rows differ	b1f5a9da55ca	1
