@@ -255,7 +255,8 @@ private[engine] object TypeCasts:
     "bignum",
     "varint",
     "enum",
-    "geometry"
+    "geometry",
+    "union"
   )
 
   /** DuckDB's other type names, which the engine doesn't support yet but must not call unknown */
@@ -263,7 +264,6 @@ private[engine] object TypeCasts:
     Set(
       "blob",
       "bytea",
-      "union",
       "list",
       "timestamp_s",
       "timestamp_ms",
