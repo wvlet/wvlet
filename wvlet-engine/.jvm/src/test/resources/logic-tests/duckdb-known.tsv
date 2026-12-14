@@ -644,13 +644,8 @@ intervals: months, days and fractions	window/test_window_interval.test	17	rows d
 intervals: months, days and fractions	window/test_window_interval.test	25	rows differ	d15dc8dede33	1
 intervals: months, days and fractions	window/test_window_interval.test	9	rows differ	3c2e9cd8d3cb	1
 lists: printing, contains, position, concat and order	function/array/array_value_size_mismatch.test	5	the engine accepts what must fail	a330e669e25a	1
-lists: printing, contains, position, concat and order	function/list/array_to_string.test	20	rows differ	46e02ae5283f	1
-lists: printing, contains, position, concat and order	function/list/cardinality_list.test	56	the engine accepts what must fail	cec37fe12b38	1
 lists: printing, contains, position, concat and order	function/list/lambdas/lambda_aggregate_reference.test	40	same values, other class	6b21229fa175	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	d8a809148546	1
-lists: printing, contains, position, concat and order	types/list/list_concat_null.test	58	rows differ	20c0adc6518c	1
-lists: printing, contains, position, concat and order	types/list/list_concat_null.test	63	rows differ	9cee2bdb3933	1
-lists: printing, contains, position, concat and order	types/nested/array/array_invalid.test	29	the engine accepts what must fail	37596a841aeb	1
 lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	99	the engine accepts what must fail	fa1f346dd3d2	1
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	177	rows differ	22d407a58f78	1
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	257	rows differ	4e4d56cfee8a	1
