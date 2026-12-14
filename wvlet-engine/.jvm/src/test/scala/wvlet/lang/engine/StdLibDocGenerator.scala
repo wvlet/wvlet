@@ -45,9 +45,30 @@ object StdLibDocGenerator extends LogSupport:
     else
       s"`${oneLine(s)}`"
 
-  // A JSX string attribute, as a JS string literal
-  private def attr(s: String): String =
-    "{\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"}"
+  // A JS string literal, for JSX attributes
+  private def jsString(s: String): String =
+    "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+  private def attr(s: String): String = s"{${jsString(s)}}"
+
+  // What follows the name in an entry's heading, without the receiver type: `(pattern: string): string`
+  private def headingRest(e: StdLibEntry): String =
+    val call =
+      if e.isTopLevel then
+        e.signature
+      else
+        e.signature.drop(e.signature.indexOf('.') + 1)
+    call.drop(e.name.length)
+
+  // The types a member function is called on; `T` in a heading stands for them
+  private def receiverText(e: StdLibEntry): Option[String] =
+    Option.when(!e.isTopLevel) {
+      val types = e.receivers.mkString(", ")
+      if "\\bT\\b".r.findFirstIn(headingRest(e)).isDefined then
+        s"T: ${types}"
+      else
+        types
+    }
 
   /**
     * The page text. Throws when an example fails to run, so the freshness test also checks that
@@ -64,11 +85,12 @@ object StdLibDocGenerator extends LogSupport:
           ""
 
     val sb = StringBuilder()
-    sb ++= s"""---
+    sb ++=
+      s"""---
          |sidebar_label: Stdlib Reference
          |---
          |
-         |import StdlibFn from '@site/src/components/StdlibFn';
+         |import StdlibFn, {StdlibIndex, StdlibMeta} from '@site/src/components/StdlibFn';
          |
          |# Standard Library Reference
          |
@@ -80,10 +102,10 @@ object StdLibDocGenerator extends LogSupport:
          |receiver type (`string.upper` is called as `name.upper`, `numeric.round(decimal: int)` as
          |`price.round(2)`). See [Standard Library Functions](stdlib.md) for a guided tour.
          |
-         |A function defined on several types shows its receiver as `T` and lists the types
-         |(`T.abs: T` for T in int, long, ...). Example results are computed by running each example
+         |Each function shows the types it is called on; when there are several, its signature writes
+         |the receiver as `T` (`abs: T` on T: int, long, ...). Example results are computed by running each example
          |on the [Wvlet engine](../engines/wvlet-engine.md); try them in the
-         |[Playground](https://wvlet.org/wvlet/playground/). A function marked with engines is
+         |[Playground](https://wvlet.org/wvlet/playground/). A function marked "Only on" is
          |specialized for those engines only; the others have a single dialect-neutral definition
          |that serves every supported engine (DuckDB, Trino, Hive, Snowflake, and BigQuery).
          |
@@ -111,25 +133,49 @@ object StdLibDocGenerator extends LogSupport:
               List(e) :: acc
           }
           .reverse
-      groups.foreach { group =>
-        val head  = group.head
-        val attrs =
-          List(
-            Option.when(head.engines.nonEmpty)(s"engines=${attr(head.engines)}"),
-            head.typeParam.map(t => s"types=${attr(t)}")
-          ).flatten
-        sb ++= s"\n<StdlibFn${attrs.map(" " + _).mkString}>\n\n"
-        sb ++= group.map(e => code(e.signature)).mkString("", "<br/>", "\n")
-        if head.description.nonEmpty then
-          sb ++= s"\n${prose(head.description)}\n"
-        val examples = group.flatMap(_.examples).distinct
-        if examples.nonEmpty then
-          sb ++= "\n"
-          examples.foreach { x =>
-            sb ++= s"- ${code(x)} → ${code(resultOf(x))}\n"
-          }
-        sb ++= "\n</StdlibFn>\n"
-      }
+      val ids =
+        groups.foldLeft(List.empty[String]) { (acc, g) =>
+          val base = s"${sec.category.id}-${g.head.name}"
+          val id   =
+            Iterator
+              .from(1)
+              .map(i =>
+                if i == 1 then
+                  base
+                else
+                  s"${base}-${i}"
+              )
+              .find(!acc.contains(_))
+              .get
+          acc :+ id
+        }
+      val chips = groups
+        .zip(ids)
+        .flatMap((g, id) => g.map(e => s"[${jsString(id)}, ${jsString(oneLine(e.label))}]"))
+      sb ++= s"\n<StdlibIndex items={[${chips.mkString(", ")}]} />\n"
+      groups
+        .zip(ids)
+        .foreach { (group, id) =>
+          val head = group.head
+          sb ++= s"\n<StdlibFn id=${attr(id)}>\n\n"
+          sb ++= group.map(e => code(e.name + headingRest(e))).distinct.mkString("", "<br/>", "\n")
+          if head.description.nonEmpty then
+            sb ++= s"\n${prose(head.description)}\n"
+          val meta =
+            List(
+              receiverText(head).map(t => s"on=${attr(t)}"),
+              Option.when(head.engines.nonEmpty)(s"engines=${attr(head.engines)}")
+            ).flatten
+          if meta.nonEmpty then
+            sb ++= s"\n<StdlibMeta ${meta.mkString(" ")} />\n"
+          val examples = group.flatMap(_.examples).distinct
+          if examples.nonEmpty then
+            sb ++= "\n"
+            examples.foreach { x =>
+              sb ++= s"- ${code(x)} → ${code(resultOf(x))}\n"
+            }
+          sb ++= "\n</StdlibFn>\n"
+        }
     }
 
     val failed = failures.result()

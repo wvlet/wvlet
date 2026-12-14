@@ -2,7 +2,7 @@
 sidebar_label: Stdlib Reference
 ---
 
-import StdlibFn from '@site/src/components/StdlibFn';
+import StdlibFn, {StdlibIndex, StdlibMeta} from '@site/src/components/StdlibFn';
 
 # Standard Library Reference
 
@@ -14,10 +14,10 @@ its sources and grouped by purpose. Call a function with dot syntax on a value o
 receiver type (`string.upper` is called as `name.upper`, `numeric.round(decimal: int)` as
 `price.round(2)`). See [Standard Library Functions](stdlib.md) for a guided tour.
 
-A function defined on several types shows its receiver as `T` and lists the types
-(`T.abs: T` for T in int, long, ...). Example results are computed by running each example
+Each function shows the types it is called on; when there are several, its signature writes
+the receiver as `T` (`abs: T` on T: int, long, ...). Example results are computed by running each example
 on the [Wvlet engine](../engines/wvlet-engine.md); try them in the
-[Playground](https://wvlet.org/wvlet/playground/). A function marked with engines is
+[Playground](https://wvlet.org/wvlet/playground/). A function marked "Only on" is
 specialized for those engines only; the others have a single dialect-neutral definition
 that serves every supported engine (DuckDB, Trino, Hive, Snowflake, and BigQuery).
 
@@ -42,206 +42,252 @@ that serves every supported engine (DuckDB, Trino, Hive, Snowflake, and BigQuery
 
 Functions of string values.
 
-<StdlibFn>
+<StdlibIndex items={[["text-length", "length"], ["text-upper", "upper"], ["text-lower", "lower"], ["text-trim", "trim"], ["text-ltrim", "ltrim"], ["text-rtrim", "rtrim"], ["text-reverse", "reverse"], ["text-concat", "concat(other)"], ["text-replace", "replace(search, replacement)"], ["text-lpad", "lpad(length, pad)"], ["text-rpad", "rpad(length, pad)"], ["text-strpos", "strpos(substr)"], ["text-substring", "substring(start)"], ["text-substring", "substring(start, length)"], ["text-translate", "translate(source, target)"], ["text-contains", "contains(substr)"], ["text-split", "split(separator)"], ["text-octet_length", "octet_length"], ["text-normalize", "normalize"], ["text-hamming_distance", "hamming_distance(other)"], ["text-jaro_winkler_similarity", "jaro_winkler_similarity(other)"], ["text-levenshtein", "levenshtein(other)"], ["text-format", "format(a)"], ["text-format", "format(a, b)"], ["text-format", "format(a, b, c)"], ["text-format", "format(a, b, c, d)"], ["text-format", "format(a, b, c, d, e)"]]} />
 
-`string.length: int`
+<StdlibFn id={"text-length"}>
+
+`length: int`
 
 Number of characters in the string
+
+<StdlibMeta on={"string"} />
 
 - `'San Francisco'.length` → `13`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-upper"}>
 
-`string.upper: string`
+`upper: string`
+
+<StdlibMeta on={"string"} />
 
 - `'tokyo'.upper` → `'TOKYO'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-lower"}>
 
-`string.lower: string`
+`lower: string`
+
+<StdlibMeta on={"string"} />
 
 - `'Ada.Lovelace@Example.com'.lower` → `'ada.lovelace@example.com'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-trim"}>
 
-`string.trim: string`
+`trim: string`
+
+<StdlibMeta on={"string"} />
 
 - `'  blue whale  '.trim` → `'blue whale'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-ltrim"}>
 
-`string.ltrim: string`
+`ltrim: string`
+
+<StdlibMeta on={"string"} />
 
 - `'   42.50'.ltrim` → `'42.50'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-rtrim"}>
 
-`string.rtrim: string`
+`rtrim: string`
+
+<StdlibMeta on={"string"} />
 
 - `'Dear Grace,  '.rtrim` → `'Dear Grace,'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-reverse"}>
 
-`string.reverse: string`
+`reverse: string`
+
+<StdlibMeta on={"string"} />
 
 - `'stressed'.reverse` → `'desserts'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-concat"}>
 
-`string.concat(other: string): string`
+`concat(other: string): string`
 
 Concatenate the given string after this string
+
+<StdlibMeta on={"string"} />
 
 - `'sun'.concat('flower')` → `'sunflower'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-replace"}>
 
-`string.replace(search: string, replacement: string): string`
+`replace(search: string, replacement: string): string`
 
 Replace all occurrences of the search string with the replacement string
+
+<StdlibMeta on={"string"} />
 
 - `'a-b-c'.replace('-', '/')` → `'a/b/c'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-lpad"}>
 
-`string.lpad(length: int, pad: string): string`
+`lpad(length: int, pad: string): string`
 
 Pad the string to the given length by prepending (lpad) or appending (rpad) the pad string
+
+<StdlibMeta on={"string"} />
 
 - `'42'.lpad(5, '0')` → `'00042'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-rpad"}>
 
-`string.rpad(length: int, pad: string): string`
+`rpad(length: int, pad: string): string`
+
+<StdlibMeta on={"string"} />
 
 - `'ab'.rpad(5, '.')` → `'ab...'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-strpos"}>
 
-`string.strpos(substr: string): int`
+`strpos(substr: string): int`
 
 1-origin position of the first occurrence of the substring (0 if not found)
+
+<StdlibMeta on={"string"} />
 
 - `'ada@example.com'.strpos('@')` → `4`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-substring"}>
 
-`string.substring(start: int): string`<br/>`string.substring(start: int, length: int): string`
+`substring(start: int): string`<br/>`substring(start: int, length: int): string`
 
 Substring from the 1-origin start position (to the end, or of the given length)
+
+<StdlibMeta on={"string"} />
 
 - `'ORD-20417'.substring(5)` → `'20417'`
 - `'2024-03-15'.substring(6, 2)` → `'03'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"text-translate"}>
 
-`string.translate(source: string, target: string): string`
+`translate(source: string, target: string): string`
 
 Replace each character of `source` with the character at the same position in `target`; characters of `source` with no counterpart in `target` are removed
+
+<StdlibMeta on={"string"} />
 
 - `'2024-03-15'.translate('-', '/')` → `'2024/03/15'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"text-contains"}>
 
-`string.contains(substr: string): boolean`
+`contains(substr: string): boolean`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'dark chocolate cake'.contains('chocolate')` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"text-split"}>
 
-`string.split(separator: string): array[string]`
+`split(separator: string): array[string]`
 
 Split the string by the separator into an array of strings
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'a,b,c'.split(',')` → `['a', 'b', 'c']`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"text-octet_length"}>
 
-`string.octet_length: int`
+`octet_length: int`
 
 Number of bytes in the UTF-8 encoding of the string
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'é'.octet_length` → `2`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, bigquery"}>
+<StdlibFn id={"text-normalize"}>
 
-`string.normalize: string`
+`normalize: string`
 
 Unicode NFC normalization
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, bigquery"} />
 
 - `'Café'.normalize.length` → `4`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"text-hamming_distance"}>
 
-`string.hamming_distance(other: string): int`
+`hamming_distance(other: string): int`
 
 Number of positions with different characters; the strings must have the same length
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'karolin'.hamming_distance('kathrin')` → `3`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb"}>
+<StdlibFn id={"text-jaro_winkler_similarity"}>
 
-`string.jaro_winkler_similarity(other: string): double`
+`jaro_winkler_similarity(other: string): double`
 
 Jaro-Winkler similarity from 0 (different) to 1 (equal); case-sensitive
+
+<StdlibMeta on={"string"} engines={"duckdb"} />
 
 - `'martha'.jaro_winkler_similarity('marhta')` → `0.961111`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"text-levenshtein"}>
 
-`string.levenshtein(other: string): int`
+`levenshtein(other: string): int`
 
 Edit distance between two strings
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'kitten'.levenshtein('sitting')` → `3`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, bigquery"}>
+<StdlibFn id={"text-format"}>
 
-`string.format(a: any): string`<br/>`string.format(a: any, b: any): string`<br/>`string.format(a: any, b: any, c: any): string`<br/>`string.format(a: any, b: any, c: any, d: any): string`<br/>`string.format(a: any, b: any, c: any, d: any, e: any): string`
+`format(a: any): string`<br/>`format(a: any, b: any): string`<br/>`format(a: any, b: any, c: any): string`<br/>`format(a: any, b: any, c: any, d: any): string`<br/>`format(a: any, b: any, c: any, d: any, e: any): string`
 
 printf-style formatting with this string as the format. Each specifier takes the next argument: %s text, %d an int or long, %f a double or decimal; %% is a literal %. Use %-10s or %10s to pad, %05d to zero-pad, %+d for a sign, and %.2f for decimal places. Rounding of %f differs slightly by engine, and other specifiers are engine-specific. A NULL argument gives NULL. Up to 5 arguments
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, bigquery"} />
 
 - `'Hello, %s!'.format('Ada')` → `'Hello, Ada!'`
 - `'%05d'.format(42)` → `'00042'`
@@ -258,77 +304,95 @@ printf-style formatting with this string as the format. Each specifier takes the
 
 Match strings against `like` patterns, prefixes, and regular expressions.
 
-<StdlibFn>
+<StdlibIndex items={[["pattern-matching-like", "like(pattern)"], ["pattern-matching-regexp_extract", "regexp_extract(pattern)"], ["pattern-matching-regexp_extract", "regexp_extract(pattern, group_index)"], ["pattern-matching-starts_with", "starts_with(prefix)"], ["pattern-matching-regexp_like", "regexp_like(pattern)"], ["pattern-matching-regexp_replace", "regexp_replace(pattern, replacement)"], ["pattern-matching-ends_with", "ends_with(suffix)"], ["pattern-matching-regexp_extract_all", "regexp_extract_all(pattern)"], ["pattern-matching-regexp_extract_all", "regexp_extract_all(pattern, group_index)"], ["pattern-matching-regexp_split", "regexp_split(pattern)"]]} />
 
-`string.like(pattern: string): boolean`
+<StdlibFn id={"pattern-matching-like"}>
+
+`like(pattern: string): boolean`
+
+<StdlibMeta on={"string"} />
 
 - `'report-2024.csv'.like('report-%.csv')` → `true`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"pattern-matching-regexp_extract"}>
 
-`string.regexp_extract(pattern: string): string`<br/>`string.regexp_extract(pattern: string, group_index: int): string`
+`regexp_extract(pattern: string): string`<br/>`regexp_extract(pattern: string, group_index: int): string`
 
 Extract the first substring matching the regular expression (the whole match, or the given capture group). NULL when the pattern does not match; an empty match is ''
+
+<StdlibMeta on={"string"} />
 
 - `from [['order-123']] as t(s) select s.regexp_extract('[0-9]+')` → `'123'`
 - `from [['key=value']] as t(s) select s.regexp_extract('([a-z]+)=([a-z]+)', 2)` → `'value'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"pattern-matching-starts_with"}>
 
-`string.starts_with(prefix: string): boolean`
+`starts_with(prefix: string): boolean`
+
+<StdlibMeta on={"string"} />
 
 - `'https://example.com'.starts_with('https://')` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"pattern-matching-regexp_like"}>
 
-`string.regexp_like(pattern: string): boolean`
+`regexp_like(pattern: string): boolean`
 
 Snowflake's REGEXP_LIKE matches the entire string, so use REGEXP_INSTR for the partial-match semantics of the other engines
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'abc123'.regexp_like('^[a-z]+[0-9]+$')` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"pattern-matching-regexp_replace"}>
 
-`string.regexp_replace(pattern: string, replacement: string): string`
+`regexp_replace(pattern: string, replacement: string): string`
 
 Replace every substring matching the regular expression with the replacement
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'a1b22c333'.regexp_replace('[0-9]+', '#')` → `'a#b#c#'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"pattern-matching-ends_with"}>
 
-`string.ends_with(suffix: string): boolean`
+`ends_with(suffix: string): boolean`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'holiday.jpg'.ends_with('.jpg')` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake"}>
+<StdlibFn id={"pattern-matching-regexp_extract_all"}>
 
-`string.regexp_extract_all(pattern: string): array[string]`<br/>`string.regexp_extract_all(pattern: string, group_index: int): array[string]`
+`regexp_extract_all(pattern: string): array[string]`<br/>`regexp_extract_all(pattern: string, group_index: int): array[string]`
 
 All matches of the regular expression (the whole match, or the given capture group)
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, snowflake"} />
 
 - `'a1b22c333'.regexp_extract_all('[0-9]+')` → `['1', '22', '333']`
 - `'a=1, b=2'.regexp_extract_all('([a-z])=([0-9])', 1)` → `['a', 'b']`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"pattern-matching-regexp_split"}>
 
-`string.regexp_split(pattern: string): array[string]`
+`regexp_split(pattern: string): array[string]`
 
 Split the string around matches of the regular expression, keeping empty strings
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'a1b22c'.regexp_split('[0-9]+')` → `['a', 'b', 'c']`
 
@@ -338,308 +402,382 @@ Split the string around matches of the regular expression, keeping empty strings
 
 Arithmetic, rounding, and math functions of numeric values (int, long, float, double, decimal).
 
-<StdlibFn>
+<StdlibIndex items={[["numeric-round", "round(decimal)"], ["numeric-sqrt", "sqrt"], ["numeric-cbrt", "cbrt"], ["numeric-exp", "exp"], ["numeric-ln", "ln"], ["numeric-log10", "log10"], ["numeric-log2", "log2"], ["numeric-power", "power(exponent)"], ["numeric-sign", "sign"], ["numeric-sinh", "sinh"], ["numeric-cosh", "cosh"], ["numeric-tanh", "tanh"], ["numeric-asinh", "asinh"], ["numeric-acosh", "acosh"], ["numeric-atanh", "atanh"], ["numeric-cot", "cot"], ["numeric-round_half_even", "round_half_even"], ["numeric-round_half_even", "round_half_even(decimal)"], ["numeric-abs", "abs"], ["numeric-ceil", "ceil"], ["numeric-floor", "floor"], ["numeric-mod", "mod(divisor)"], ["numeric-gcd", "gcd(other)"], ["numeric-lcm", "lcm(other)"], ["numeric-factorial", "factorial"], ["numeric-is_nan", "is_nan"], ["numeric-is_finite", "is_finite"], ["numeric-is_infinite", "is_infinite"], ["numeric-degrees", "degrees"], ["numeric-radians", "radians"], ["numeric-sin", "sin"], ["numeric-cos", "cos"], ["numeric-tan", "tan"], ["numeric-asin", "asin"], ["numeric-acos", "acos"], ["numeric-atan", "atan"], ["numeric-truncate", "truncate"]]} />
 
-`numeric.round(decimal: int): double`
+<StdlibFn id={"numeric-round"}>
+
+`round(decimal: int): double`
 
 Round to the given number of decimal places
+
+<StdlibMeta on={"numeric"} />
 
 - `3.14159.round(2)` → `3.14`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-sqrt"}>
 
-`numeric.sqrt: double`
+`sqrt: double`
+
+<StdlibMeta on={"numeric"} />
 
 - `16.sqrt` → `4.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-cbrt"}>
 
-`numeric.cbrt: double`
+`cbrt: double`
+
+<StdlibMeta on={"numeric"} />
 
 - `27.cbrt` → `3.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-exp"}>
 
-`numeric.exp: double`
+`exp: double`
+
+<StdlibMeta on={"numeric"} />
 
 - `1.exp` → `2.718282`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-ln"}>
 
-`numeric.ln: double`
+`ln: double`
+
+<StdlibMeta on={"numeric"} />
 
 - `1.ln` → `0.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-log10"}>
 
-`numeric.log10: double`
+`log10: double`
+
+<StdlibMeta on={"numeric"} />
 
 - `1000.log10` → `3.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-log2"}>
 
-`numeric.log2: double`
+`log2: double`
+
+<StdlibMeta on={"numeric"} />
 
 - `8.log2` → `3.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-power"}>
 
-`numeric.power(exponent: double): double`
+`power(exponent: double): double`
+
+<StdlibMeta on={"numeric"} />
 
 - `2.power(10)` → `1024.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-sign"}>
 
-`numeric.sign: int`
+`sign: int`
+
+<StdlibMeta on={"numeric"} />
 
 - `(-5).sign` → `-1`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-sinh"}>
 
-`numeric.sinh: double`
+`sinh: double`
 
 Hyperbolic sine, cosine, and tangent
+
+<StdlibMeta on={"numeric"} />
 
 - `1.0.sinh` → `1.175201`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-cosh"}>
 
-`numeric.cosh: double`
+`cosh: double`
+
+<StdlibMeta on={"numeric"} />
 
 - `1.0.cosh` → `1.543081`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-tanh"}>
 
-`numeric.tanh: double`
+`tanh: double`
+
+<StdlibMeta on={"numeric"} />
 
 - `1.0.tanh` → `0.761594`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-asinh"}>
 
-`numeric.asinh: double`
+`asinh: double`
 
 Inverse hyperbolic sine, cosine (NaN below 1), and tangent (NaN outside -1..1, infinite at -1 and 1)
+
+<StdlibMeta on={"numeric"} />
 
 - `1.0.asinh` → `0.881374`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"numeric-acosh"}>
 
-`numeric.acosh: double`
+`acosh: double`
+
+<StdlibMeta on={"numeric"} engines={"duckdb, trino, snowflake, bigquery"} />
 
 - `2.0.acosh` → `1.316958`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"numeric-atanh"}>
 
-`numeric.atanh: double`
+`atanh: double`
+
+<StdlibMeta on={"numeric"} engines={"duckdb, trino, snowflake, bigquery"} />
 
 - `0.5.atanh` → `0.549306`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-cot"}>
 
-`numeric.cot: double`
+`cot: double`
 
 Cotangent (1 / tan)
+
+<StdlibMeta on={"numeric"} />
 
 - `1.0.cot` → `0.642093`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, hive"}>
+<StdlibFn id={"numeric-round_half_even"}>
 
-`numeric.round_half_even: double`<br/>`numeric.round_half_even(decimal: int): double`
+`round_half_even: double`<br/>`round_half_even(decimal: int): double`
 
 Round to an integer, or to the given number of decimal places, rounding ties to the even neighbor (banker's rounding)
+
+<StdlibMeta on={"numeric"} engines={"duckdb, hive"} />
 
 - `2.5.round_half_even` → `2`
 - `2.345.round_half_even(2)` → `2.34`
 
 </StdlibFn>
 
-<StdlibFn types={"int, long, float, real, double, decimal"}>
+<StdlibFn id={"numeric-abs"}>
 
-`T.abs: T`
+`abs: T`
+
+<StdlibMeta on={"T: int, long, float, real, double, decimal"} />
 
 - `from [[-5]] as t(x) select x.abs` → `5`
 - `(-3.5).abs` → `3.5`
 
 </StdlibFn>
 
-<StdlibFn types={"int, long, float, real, double, decimal"}>
+<StdlibFn id={"numeric-ceil"}>
 
-`T.ceil: T`
+`ceil: T`
+
+<StdlibMeta on={"T: int, long, float, real, double, decimal"} />
 
 - `3.2.ceil` → `4`
 
 </StdlibFn>
 
-<StdlibFn types={"int, long, float, real, double, decimal"}>
+<StdlibFn id={"numeric-floor"}>
 
-`T.floor: T`
+`floor: T`
+
+<StdlibMeta on={"T: int, long, float, real, double, decimal"} />
 
 - `3.8.floor` → `3`
 
 </StdlibFn>
 
-<StdlibFn types={"int, long, decimal"}>
+<StdlibFn id={"numeric-mod"}>
 
-`T.mod(divisor: T): T`
+`mod(divisor: T): T`
+
+<StdlibMeta on={"T: int, long, decimal"} />
 
 - `17.mod(5)` → `2`
 - `10.5.mod(3)` → `1.5`
 
 </StdlibFn>
 
-<StdlibFn engines={"int: duckdb; long: duckdb"}>
+<StdlibFn id={"numeric-gcd"}>
 
-`int.gcd(other: long): long`
+`gcd(other: long): long`
 
 Greatest common divisor and least common multiple (non-negative; 0 when both are 0)
+
+<StdlibMeta on={"int, long"} engines={"int: duckdb; long: duckdb"} />
 
 - `12.gcd(18)` → `6`
 
 </StdlibFn>
 
-<StdlibFn engines={"int: duckdb; long: duckdb"}>
+<StdlibFn id={"numeric-lcm"}>
 
-`int.lcm(other: long): long`
+`lcm(other: long): long`
+
+<StdlibMeta on={"int, long"} engines={"int: duckdb; long: duckdb"} />
 
 - `4.lcm(6)` → `12`
 
 </StdlibFn>
 
-<StdlibFn engines={"int: duckdb; long: duckdb"}>
+<StdlibFn id={"numeric-factorial"}>
 
-`int.factorial: long`
+`factorial: long`
 
 n! for n in 0..20 (an error for negative n or when the result exceeds a long)
+
+<StdlibMeta on={"int, long"} engines={"int: duckdb; long: duckdb"} />
 
 - `5.factorial` → `120`
 
 </StdlibFn>
 
-<StdlibFn engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} types={"float, double"}>
+<StdlibFn id={"numeric-is_nan"}>
 
-`T.is_nan: boolean`
+`is_nan: boolean`
+
+<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} />
 
 - `0.0.to_double.is_nan` → `false`
 
 </StdlibFn>
 
-<StdlibFn engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} types={"float, double"}>
+<StdlibFn id={"numeric-is_finite"}>
 
-`T.is_finite: boolean`
+`is_finite: boolean`
+
+<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} />
 
 - `1.0.to_double.is_finite` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} types={"float, double"}>
+<StdlibFn id={"numeric-is_infinite"}>
 
-`T.is_infinite: boolean`
+`is_infinite: boolean`
+
+<StdlibMeta on={"float, double"} engines={"float: duckdb, trino, bigquery; double: duckdb, trino, bigquery"} />
 
 - `1.0.to_double.is_infinite` → `false`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-degrees"}>
 
-`double.degrees: double`
+`degrees: double`
+
+<StdlibMeta on={"double"} />
 
 - `3.141592653589793.to_double.degrees` → `180.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-radians"}>
 
-`double.radians: double`
+`radians: double`
+
+<StdlibMeta on={"double"} />
 
 - `180.0.to_double.radians` → `3.141593`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-sin"}>
 
-`double.sin: double`
+`sin: double`
+
+<StdlibMeta on={"double"} />
 
 - `0.0.to_double.sin` → `0.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-cos"}>
 
-`double.cos: double`
+`cos: double`
+
+<StdlibMeta on={"double"} />
 
 - `0.0.to_double.cos` → `1.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-tan"}>
 
-`double.tan: double`
+`tan: double`
+
+<StdlibMeta on={"double"} />
 
 - `0.0.to_double.tan` → `0.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-asin"}>
 
-`double.asin: double`
+`asin: double`
+
+<StdlibMeta on={"double"} />
 
 - `1.0.to_double.asin` → `1.570796`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-acos"}>
 
-`double.acos: double`
+`acos: double`
+
+<StdlibMeta on={"double"} />
 
 - `1.0.to_double.acos` → `0.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"numeric-atan"}>
 
-`double.atan: double`
+`atan: double`
+
+<StdlibMeta on={"double"} />
 
 - `1.0.to_double.atan` → `0.785398`
 
 </StdlibFn>
 
-<StdlibFn engines={"double: duckdb, trino, hive, snowflake, bigquery; decimal: duckdb, trino, hive, snowflake, bigquery"} types={"double, decimal"}>
+<StdlibFn id={"numeric-truncate"}>
 
-`T.truncate: T`
+`truncate: T`
 
 Drop the fractional part of this value
+
+<StdlibMeta on={"T: double, decimal"} engines={"double: duckdb, trino, hive, snowflake, bigquery; decimal: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `(-3.7).truncate` → `-3`
 
@@ -649,340 +787,420 @@ Drop the fractional part of this value
 
 Extract parts of dates and timestamps, shift and truncate them, and format them as text.
 
-<StdlibFn engines={"numeric: duckdb, trino, snowflake, bigquery; int: duckdb, trino, hive, snowflake, bigquery; long: duckdb, trino, hive, snowflake, bigquery"} types={"numeric, int, long"}>
+<StdlibIndex items={[["date-time-from_unixtime", "from_unixtime"], ["date-time-within", "within(duration)"], ["date-time-td_time_string", "td_time_string(format)"], ["date-time-td_interval", "td_interval(duration)"], ["date-time-try_to_timestamp", "try_to_timestamp(format)"], ["date-time-extract", "extract(field)"], ["date-time-year", "year"], ["date-time-month", "month"], ["date-time-day", "day"], ["date-time-quarter", "quarter"], ["date-time-week", "week"], ["date-time-truncate_to", "truncate_to(unit)"], ["date-time-diff_days", "diff_days(other)"], ["date-time-diff_months", "diff_months(other)"], ["date-time-diff_years", "diff_years(other)"], ["date-time-day_of_week", "day_of_week"], ["date-time-day_of_year", "day_of_year"], ["date-time-add_days", "add_days(n)"], ["date-time-add_months", "add_months(n)"], ["date-time-add_years", "add_years(n)"], ["date-time-format", "format(pattern)"], ["date-time-last_day", "last_day"], ["date-time-day_name", "day_name"], ["date-time-month_name", "month_name"], ["date-time-iso_year", "iso_year"], ["date-time-hour", "hour"], ["date-time-minute", "minute"], ["date-time-second", "second"], ["date-time-diff_seconds", "diff_seconds(other)"], ["date-time-diff_minutes", "diff_minutes(other)"], ["date-time-diff_hours", "diff_hours(other)"], ["date-time-add_seconds", "add_seconds(n)"], ["date-time-add_minutes", "add_minutes(n)"], ["date-time-add_hours", "add_hours(n)"], ["date-time-to_unixtime", "to_unixtime"], ["date-time-to_time_zone", "to_time_zone(zone)"], ["date-time-from_time_zone", "from_time_zone(zone)"], ["date-time-current_date", "current_date"], ["date-time-current_timestamp", "current_timestamp"]]} />
 
-`T.from_unixtime: timestamp`
+<StdlibFn id={"date-time-from_unixtime"}>
+
+`from_unixtime: timestamp`
 
 Interpret this value as unix epoch seconds (in UTC), keeping the fraction to the microsecond (to the millisecond on Trino, whose from_unixtime(double) is a timestamp(3))
+
+<StdlibMeta on={"numeric, int, long"} engines={"numeric: duckdb, trino, snowflake, bigquery; int: duckdb, trino, hive, snowflake, bigquery; long: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `1710498645.from_unixtime` → `2024-03-15 10:30:45`
 
 </StdlibFn>
 
-<StdlibFn engines={"td_trino"}>
+<StdlibFn id={"date-time-within"}>
 
-`long.within(duration: string): boolean`
+`within(duration: string): boolean`
 
-</StdlibFn>
-
-<StdlibFn engines={"td_trino, td_hive"}>
-
-`long.td_time_string(format: string): string`
+<StdlibMeta on={"long"} engines={"td_trino"} />
 
 </StdlibFn>
 
-<StdlibFn engines={"td_hive"}>
+<StdlibFn id={"date-time-td_time_string"}>
 
-`long.td_interval(duration: string): boolean`
+`td_time_string(format: string): string`
+
+<StdlibMeta on={"long"} engines={"td_trino, td_hive"} />
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, bigquery"}>
+<StdlibFn id={"date-time-td_interval"}>
 
-`string.try_to_timestamp(format: string): timestamp`
+`td_interval(duration: string): boolean`
+
+<StdlibMeta on={"long"} engines={"td_hive"} />
+
+</StdlibFn>
+
+<StdlibFn id={"date-time-try_to_timestamp"}>
+
+`try_to_timestamp(format: string): timestamp`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, bigquery"} />
 
 - `'2024/03/15'.try_to_timestamp('%Y/%m/%d')` → `2024-03-15 00:00:00`
 
 </StdlibFn>
 
-<StdlibFn types={"date, timestamp"}>
+<StdlibFn id={"date-time-extract"}>
 
-`T.extract(field: string): int`
+`extract(field: string): int`
+
+<StdlibMeta on={"date, timestamp"} />
 
 - `'2024-03-15'.to_date.extract('dow')` → `5`
 - `'2024-03-15 10:30:45'.to_timestamp.extract('hour')` → `10`
 
 </StdlibFn>
 
-<StdlibFn types={"date, timestamp"}>
+<StdlibFn id={"date-time-year"}>
 
-`T.year: int`
+`year: int`
+
+<StdlibMeta on={"date, timestamp"} />
 
 - `'2024-03-15'.to_date.year` → `2024`
 - `'2024-03-15 10:30:45'.to_timestamp.year` → `2024`
 
 </StdlibFn>
 
-<StdlibFn types={"date, timestamp"}>
+<StdlibFn id={"date-time-month"}>
 
-`T.month: int`
+`month: int`
+
+<StdlibMeta on={"date, timestamp"} />
 
 - `'2024-03-15'.to_date.month` → `3`
 
 </StdlibFn>
 
-<StdlibFn types={"date, timestamp"}>
+<StdlibFn id={"date-time-day"}>
 
-`T.day: int`
+`day: int`
+
+<StdlibMeta on={"date, timestamp"} />
 
 - `'2024-03-15'.to_date.day` → `15`
 
 </StdlibFn>
 
-<StdlibFn types={"date, timestamp"}>
+<StdlibFn id={"date-time-quarter"}>
 
-`T.quarter: int`
+`quarter: int`
+
+<StdlibMeta on={"date, timestamp"} />
 
 - `'2024-03-15'.to_date.quarter` → `1`
 
 </StdlibFn>
 
-<StdlibFn types={"date, timestamp"}>
+<StdlibFn id={"date-time-week"}>
 
-`T.week: int`
+`week: int`
+
+<StdlibMeta on={"date, timestamp"} />
 
 - `'2024-03-15'.to_date.week` → `11`
 
 </StdlibFn>
 
-<StdlibFn types={"date, timestamp"}>
+<StdlibFn id={"date-time-truncate_to"}>
 
-`T.truncate_to(unit: string): T`
+`truncate_to(unit: string): T`
 
 Truncate to the given unit ('year', 'quarter', 'month', 'week', 'day')
+
+<StdlibMeta on={"T: date, timestamp"} />
 
 - `'2024-03-15'.to_date.truncate_to('month')` → `2024-03-01`
 - `'2024-03-15 10:30:45'.to_timestamp.truncate_to('hour')` → `2024-03-15 10:00:00`
 
 </StdlibFn>
 
-<StdlibFn types={"date, timestamp"}>
+<StdlibFn id={"date-time-diff_days"}>
 
-`T.diff_days(other: T): long`
+`diff_days(other: T): long`
 
 Difference between this and the other date, in the given unit
+
+<StdlibMeta on={"T: date, timestamp"} />
 
 - `'2024-03-15'.to_date.diff_days('2024-03-25'.to_date)` → `10`
 - `'2024-03-15 10:00:00'.to_timestamp.diff_days('2024-03-18 09:00:00'.to_timestamp)` → `3`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"date-time-diff_months"}>
 
-`date.diff_months(other: date): long`
+`diff_months(other: date): long`
+
+<StdlibMeta on={"date"} />
 
 - `'2024-03-15'.to_date.diff_months('2024-06-15'.to_date)` → `3`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"date-time-diff_years"}>
 
-`date.diff_years(other: date): long`
+`diff_years(other: date): long`
+
+<StdlibMeta on={"date"} />
 
 - `'2020-03-15'.to_date.diff_years('2024-03-15'.to_date)` → `4`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-day_of_week"}>
 
-`T.day_of_week: int`
+`day_of_week: int`
 
 ISO day of week (1 = Monday, 7 = Sunday) and day of year
+
+<StdlibMeta on={"date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15'.to_date.day_of_week` → `5`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-day_of_year"}>
 
-`T.day_of_year: int`
+`day_of_year: int`
+
+<StdlibMeta on={"date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15'.to_date.day_of_year` → `75`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-add_days"}>
 
-`T.add_days(n: int): T`
+`add_days(n: int): T`
+
+<StdlibMeta on={"T: date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15'.to_date.add_days(20)` → `2024-04-04`
 - `'2024-03-15 10:30:45'.to_timestamp.add_days(1)` → `2024-03-16 10:30:45`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, snowflake"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-add_months"}>
 
-`T.add_months(n: int): T`
+`add_months(n: int): T`
+
+<StdlibMeta on={"T: date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, snowflake"} />
 
 - `'2024-01-31'.to_date.add_months(1)` → `2024-02-29`
 - `'2024-03-15 10:30:45'.to_timestamp.add_months(1)` → `2024-04-15 10:30:45`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, snowflake"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-add_years"}>
 
-`T.add_years(n: int): T`
+`add_years(n: int): T`
+
+<StdlibMeta on={"T: date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, snowflake"} />
 
 - `'2024-02-29'.to_date.add_years(1)` → `2025-02-28`
 - `'2024-03-15 10:30:45'.to_timestamp.add_years(1)` → `2025-03-15 10:30:45`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-format"}>
 
-`T.format(pattern: string): string`
+`format(pattern: string): string`
 
 Format the date with a strftime-style pattern (e.g. '%Y-%m-%d')
+
+<StdlibMeta on={"date, timestamp"} engines={"date: duckdb, trino, hive, snowflake, bigquery; timestamp: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15'.to_date.format('%Y/%m/%d')` → `'2024/03/15'`
 - `'2024-03-15 10:30:45'.to_timestamp.format('%Y-%m-%d %H:%M')` → `'2024-03-15 10:30'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"date-time-last_day"}>
 
-`date.last_day: date`
+`last_day: date`
 
 The last day of the month of this date
+
+<StdlibMeta on={"date"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-02-10'.to_date.last_day` → `2024-02-29`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, hive, bigquery; timestamp: duckdb, trino, hive, bigquery"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-day_name"}>
 
-`T.day_name: string`
+`day_name: string`
 
 Full English day and month names ('Monday', 'January')
+
+<StdlibMeta on={"date, timestamp"} engines={"date: duckdb, trino, hive, bigquery; timestamp: duckdb, trino, hive, bigquery"} />
 
 - `'2024-03-15'.to_date.day_name` → `'Friday'`
 - `'2024-03-15 10:30:45'.to_timestamp.day_name` → `'Friday'`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, hive, bigquery; timestamp: duckdb, trino, hive, bigquery"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-month_name"}>
 
-`T.month_name: string`
+`month_name: string`
+
+<StdlibMeta on={"date, timestamp"} engines={"date: duckdb, trino, hive, bigquery; timestamp: duckdb, trino, hive, bigquery"} />
 
 - `'2024-03-15'.to_date.month_name` → `'March'`
 
 </StdlibFn>
 
-<StdlibFn engines={"date: duckdb, trino, snowflake, bigquery; timestamp: duckdb, trino, snowflake, bigquery"} types={"date, timestamp"}>
+<StdlibFn id={"date-time-iso_year"}>
 
-`T.iso_year: int`
+`iso_year: int`
 
 ISO-8601 week-numbering year: the year of the Thursday of this date's ISO week
+
+<StdlibMeta on={"date, timestamp"} engines={"date: duckdb, trino, snowflake, bigquery; timestamp: duckdb, trino, snowflake, bigquery"} />
 
 - `'2024-12-30'.to_date.iso_year` → `2025`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"date-time-hour"}>
 
-`timestamp.hour: int`
+`hour: int`
+
+<StdlibMeta on={"timestamp"} />
 
 - `'2024-03-15 10:30:45'.to_timestamp.hour` → `10`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"date-time-minute"}>
 
-`timestamp.minute: int`
+`minute: int`
+
+<StdlibMeta on={"timestamp"} />
 
 - `'2024-03-15 10:30:45'.to_timestamp.minute` → `30`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"date-time-second"}>
 
-`timestamp.second: int`
+`second: int`
+
+<StdlibMeta on={"timestamp"} />
 
 - `'2024-03-15 10:30:45'.to_timestamp.second` → `45`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"date-time-diff_seconds"}>
 
-`timestamp.diff_seconds(other: timestamp): long`
+`diff_seconds(other: timestamp): long`
 
 Difference between this and the other timestamp, in the given unit
+
+<StdlibMeta on={"timestamp"} />
 
 - `'2024-03-15 10:30:00'.to_timestamp.diff_seconds('2024-03-15 10:31:30'.to_timestamp)` → `90`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"date-time-diff_minutes"}>
 
-`timestamp.diff_minutes(other: timestamp): long`
+`diff_minutes(other: timestamp): long`
+
+<StdlibMeta on={"timestamp"} />
 
 - `'2024-03-15 10:30:00'.to_timestamp.diff_minutes('2024-03-15 12:00:00'.to_timestamp)` → `90`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"date-time-diff_hours"}>
 
-`timestamp.diff_hours(other: timestamp): long`
+`diff_hours(other: timestamp): long`
+
+<StdlibMeta on={"timestamp"} />
 
 - `'2024-03-15 10:30:45'.to_timestamp.diff_hours('2024-03-15 13:30:45'.to_timestamp)` → `3`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"date-time-add_seconds"}>
 
-`timestamp.add_seconds(n: int): timestamp`
+`add_seconds(n: int): timestamp`
 
 Timestamp arithmetic via unix epoch seconds (Hive has no timestamp interval functions)
+
+<StdlibMeta on={"timestamp"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15 10:30:45'.to_timestamp.add_seconds(30)` → `2024-03-15 10:31:15`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"date-time-add_minutes"}>
 
-`timestamp.add_minutes(n: int): timestamp`
+`add_minutes(n: int): timestamp`
+
+<StdlibMeta on={"timestamp"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15 10:30:45'.to_timestamp.add_minutes(45)` → `2024-03-15 11:15:45`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"date-time-add_hours"}>
 
-`timestamp.add_hours(n: int): timestamp`
+`add_hours(n: int): timestamp`
+
+<StdlibMeta on={"timestamp"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15 10:30:45'.to_timestamp.add_hours(3)` → `2024-03-15 13:30:45`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"date-time-to_unixtime"}>
 
-`timestamp.to_unixtime: long`
+`to_unixtime: long`
 
 Unix epoch seconds of this timestamp, floored to a whole second
+
+<StdlibMeta on={"timestamp"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15 10:30:45'.to_timestamp.to_unixtime` → `1710498645`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"date-time-to_time_zone"}>
 
-`timestamp.to_time_zone(zone: string): timestamp`
+`to_time_zone(zone: string): timestamp`
 
 This UTC wall-clock time as wall-clock time in the zone (e.g. 'Asia/Tokyo'), and the inverse
+
+<StdlibMeta on={"timestamp"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15 10:00:00'.to_timestamp.to_time_zone('Asia/Tokyo')` → `2024-03-15 19:00:00`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"date-time-from_time_zone"}>
 
-`timestamp.from_time_zone(zone: string): timestamp`
+`from_time_zone(zone: string): timestamp`
+
+<StdlibMeta on={"timestamp"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'2024-03-15 19:00:00'.to_timestamp.from_time_zone('Asia/Tokyo')` → `2024-03-15 10:00:00`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"date-time-current_date"}>
 
 `current_date: date`
 
 current_date / current_timestamp: today's date and the current time, in UTC (stdlib timestamps are UTC wall-clock times). Written without parentheses
 
+<StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
+
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"date-time-current_timestamp"}>
 
 `current_timestamp: timestamp`
+
+<StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
 
 </StdlibFn>
 
@@ -990,251 +1208,321 @@ current_date / current_timestamp: today's date and the current time, in UTC (std
 
 Data sizes, elapsed times, and counts: give a number a unit, show it as readable text, convert it, and read it from text.
 
-<StdlibFn>
+<StdlibIndex items={[["units-bytes", "bytes"], ["units-kilobytes", "kilobytes"], ["units-megabytes", "megabytes"], ["units-gigabytes", "gigabytes"], ["units-terabytes", "terabytes"], ["units-petabytes", "petabytes"], ["units-nanos", "nanos"], ["units-micros", "micros"], ["units-millis", "millis"], ["units-seconds", "seconds"], ["units-minutes", "minutes"], ["units-hours", "hours"], ["units-days", "days"], ["units-pretty_count", "pretty_count"], ["units-to_data_size", "to_data_size"], ["units-try_to_data_size", "try_to_data_size"], ["units-to_duration", "to_duration"], ["units-try_to_duration", "try_to_duration"], ["units-to_count", "to_count"], ["units-try_to_count", "try_to_count"], ["units-to_bytes", "to_bytes"], ["units-to_kilobytes", "to_kilobytes"], ["units-to_megabytes", "to_megabytes"], ["units-to_gigabytes", "to_gigabytes"], ["units-to_terabytes", "to_terabytes"], ["units-to_petabytes", "to_petabytes"], ["units-to_nanos", "to_nanos"], ["units-to_micros", "to_micros"], ["units-to_millis", "to_millis"], ["units-to_seconds", "to_seconds"], ["units-to_minutes", "to_minutes"], ["units-to_hours", "to_hours"], ["units-to_days", "to_days"], ["units-pretty", "pretty"]]} />
 
-`numeric.bytes: data_size`
+<StdlibFn id={"units-bytes"}>
+
+`bytes: data_size`
 
 Read this number as a data size in the given unit (of 1024s)
+
+<StdlibMeta on={"numeric"} />
 
 - `1073741824.bytes.pretty` → `'1GB'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-kilobytes"}>
 
-`numeric.kilobytes: data_size`
+`kilobytes: data_size`
 
-</StdlibFn>
-
-<StdlibFn>
-
-`numeric.megabytes: data_size`
+<StdlibMeta on={"numeric"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-megabytes"}>
 
-`numeric.gigabytes: data_size`
+`megabytes: data_size`
 
-</StdlibFn>
-
-<StdlibFn>
-
-`numeric.terabytes: data_size`
+<StdlibMeta on={"numeric"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-gigabytes"}>
 
-`numeric.petabytes: data_size`
+`gigabytes: data_size`
+
+<StdlibMeta on={"numeric"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-terabytes"}>
 
-`numeric.nanos: duration`
+`terabytes: data_size`
+
+<StdlibMeta on={"numeric"} />
+
+</StdlibFn>
+
+<StdlibFn id={"units-petabytes"}>
+
+`petabytes: data_size`
+
+<StdlibMeta on={"numeric"} />
+
+</StdlibFn>
+
+<StdlibFn id={"units-nanos"}>
+
+`nanos: duration`
 
 Read this number as an elapsed time in the given unit
 
-</StdlibFn>
-
-<StdlibFn>
-
-`numeric.micros: duration`
+<StdlibMeta on={"numeric"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-micros"}>
 
-`numeric.millis: duration`
+`micros: duration`
+
+<StdlibMeta on={"numeric"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-millis"}>
 
-`numeric.seconds: duration`
+`millis: duration`
+
+<StdlibMeta on={"numeric"} />
+
+</StdlibFn>
+
+<StdlibFn id={"units-seconds"}>
+
+`seconds: duration`
+
+<StdlibMeta on={"numeric"} />
 
 - `5400.seconds.pretty` → `'1.50h'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-minutes"}>
 
-`numeric.minutes: duration`
+`minutes: duration`
 
-</StdlibFn>
-
-<StdlibFn>
-
-`numeric.hours: duration`
+<StdlibMeta on={"numeric"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-hours"}>
 
-`numeric.days: duration`
+`hours: duration`
+
+<StdlibMeta on={"numeric"} />
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"units-days"}>
 
-`numeric.pretty_count: string`
+`days: duration`
+
+<StdlibMeta on={"numeric"} />
+
+</StdlibFn>
+
+<StdlibFn id={"units-pretty_count"}>
+
+`pretty_count: string`
 
 Human-readable text of a count in thousands (K), millions (M), billions (B), trillions (T), or quadrillions (Q), with two decimals unless the value is whole
+
+<StdlibMeta on={"numeric"} engines={"duckdb, trino"} />
 
 - `1500000.pretty_count` → `'1.50M'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"units-to_data_size"}>
 
-`string.to_data_size: data_size`
+`to_data_size: data_size`
 
 Read text such as 2.5GB or 10 kB as a data size, and text without a unit as bytes. Units are case-sensitive. Other text is an error, and NULL in the try_ form
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'2.5GB'.to_data_size.to_megabytes` → `2560.0`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"units-try_to_data_size"}>
 
-`string.try_to_data_size: data_size`
+`try_to_data_size: data_size`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'5 apples'.try_to_data_size` → `null`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"units-to_duration"}>
 
-`string.to_duration: duration`
+`to_duration: duration`
 
 Read text such as 2.5h or 10 ms as an elapsed time; the unit is required. Other text is an error, and NULL in the try_ form
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'1.5h'.to_duration.to_minutes` → `90.0`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"units-try_to_duration"}>
 
-`string.try_to_duration: duration`
+`try_to_duration: duration`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'5 apples'.try_to_duration` → `null`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"units-to_count"}>
 
-`string.to_count: long`
+`to_count: long`
 
 Read text such as 1.5M or 1,234 as a number, rounding to an integer. Other text is an error, and NULL in the try_ form
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'1.5M'.to_count` → `1500000`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"units-try_to_count"}>
 
-`string.try_to_count: long`
+`try_to_count: long`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'5 apples'.try_to_count` → `null`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_bytes"}>
 
-`data_size.to_bytes: long`
+`to_bytes: long`
 
 Convert this size to a number of bytes (dropping a fraction) or of a larger unit of 1024s
+
+<StdlibMeta on={"data_size"} />
 
 - `'2.5GB'.to_data_size.to_bytes` → `2684354560`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_kilobytes"}>
 
-`data_size.to_kilobytes: double`
+`to_kilobytes: double`
 
-</StdlibFn>
-
-<StdlibFn>
-
-`data_size.to_megabytes: double`
+<StdlibMeta on={"data_size"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_megabytes"}>
 
-`data_size.to_gigabytes: double`
+`to_megabytes: double`
+
+<StdlibMeta on={"data_size"} />
+
+</StdlibFn>
+
+<StdlibFn id={"units-to_gigabytes"}>
+
+`to_gigabytes: double`
+
+<StdlibMeta on={"data_size"} />
 
 - `2560.megabytes.to_gigabytes` → `2.5`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_terabytes"}>
 
-`data_size.to_terabytes: double`
+`to_terabytes: double`
 
-</StdlibFn>
-
-<StdlibFn>
-
-`data_size.to_petabytes: double`
+<StdlibMeta on={"data_size"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_petabytes"}>
 
-`duration.to_nanos: double`
+`to_petabytes: double`
+
+<StdlibMeta on={"data_size"} />
+
+</StdlibFn>
+
+<StdlibFn id={"units-to_nanos"}>
+
+`to_nanos: double`
 
 Convert this elapsed time to a number of the given unit
 
-</StdlibFn>
-
-<StdlibFn>
-
-`duration.to_micros: double`
+<StdlibMeta on={"duration"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_micros"}>
 
-`duration.to_millis: double`
+`to_micros: double`
+
+<StdlibMeta on={"duration"} />
+
+</StdlibFn>
+
+<StdlibFn id={"units-to_millis"}>
+
+`to_millis: double`
+
+<StdlibMeta on={"duration"} />
 
 - `1.5.seconds.to_millis` → `1500.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_seconds"}>
 
-`duration.to_seconds: double`
+`to_seconds: double`
+
+<StdlibMeta on={"duration"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_minutes"}>
 
-`duration.to_minutes: double`
+`to_minutes: double`
+
+<StdlibMeta on={"duration"} />
 
 - `'2.5h'.to_duration.to_minutes` → `150.0`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"units-to_hours"}>
 
-`duration.to_hours: double`
+`to_hours: double`
 
-</StdlibFn>
-
-<StdlibFn>
-
-`duration.to_days: double`
+<StdlibMeta on={"duration"} />
 
 </StdlibFn>
 
-<StdlibFn engines={"data_size: duckdb, trino; duration: duckdb, trino"} types={"data_size, duration"}>
+<StdlibFn id={"units-to_days"}>
 
-`T.pretty: string`
+`to_days: double`
+
+<StdlibMeta on={"duration"} />
+
+</StdlibFn>
+
+<StdlibFn id={"units-pretty"}>
+
+`pretty: string`
 
 Human-readable text in the largest unit that fits (B, kB, MB, GB, TB, PB; 1kB is 1024 bytes), with two decimals unless the value is whole
+
+<StdlibMeta on={"data_size, duration"} engines={"data_size: duckdb, trino; duration: duckdb, trino"} />
 
 - `1536000.bytes.pretty` → `'1.46MB'`
 - `1500.millis.pretty` → `'1.50s'`
@@ -1245,11 +1533,15 @@ Human-readable text in the largest unit that fits (B, kB, MB, GB, TB, PB; 1kB is
 
 Cast a value to another type.
 
-<StdlibFn engines={"timestamp: duckdb, trino, hive, snowflake, bigquery"} types={"any, int, long, float, real, double, decimal, boolean, timestamp, null"}>
+<StdlibIndex items={[["conversion-to_string", "to_string"], ["conversion-to_int", "to_int"], ["conversion-to_long", "to_long"], ["conversion-to_float", "to_float"], ["conversion-to_double", "to_double"], ["conversion-to_boolean", "to_boolean"], ["conversion-to_date", "to_date"], ["conversion-to_timestamp", "to_timestamp"], ["conversion-type_of", "type_of"], ["conversion-to_timestamp-2", "to_timestamp(format)"]]} />
 
-`T.to_string: string`
+<StdlibFn id={"conversion-to_string"}>
+
+`to_string: string`
 
 Hive rejects `varchar` without a length in casts; its string type is `string`
+
+<StdlibMeta on={"any, int, long, float, real, double, decimal, boolean, timestamp, null"} engines={"timestamp: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `42.to_string` → `'42'`
 - `3.5.to_string` → `'3.5'`
@@ -1258,11 +1550,13 @@ Hive rejects `varchar` without a length in casts; its string type is `string`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"conversion-to_int"}>
 
-`any.to_int: int`
+`to_int: int`
 
 Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
+
+<StdlibMeta on={"any, int, long, float, real, double, decimal, boolean, string, null"} />
 
 - `'42'.to_int` → `42`
 - `3.7.to_int` → `3`
@@ -1270,79 +1564,95 @@ Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"conversion-to_long"}>
 
-`any.to_long: long`
+`to_long: long`
 
 Truncate toward zero (2.5 -> 2, -2.5 -> -2); use round to round
+
+<StdlibMeta on={"any, int, long, float, real, double, decimal, boolean, string, null"} />
 
 - `'42'.to_long` → `42`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"conversion-to_float"}>
 
-`any.to_float: float`
+`to_float: float`
+
+<StdlibMeta on={"any, int, long, float, real, double, decimal, string, null"} />
 
 - `'1.5'.to_float` → `1.5`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"conversion-to_double"}>
 
-`any.to_double: double`
+`to_double: double`
+
+<StdlibMeta on={"any, int, long, float, real, double, decimal, string, null"} />
 
 - `42.to_double` → `42.0`
 - `'3.14'.to_double` → `3.14`
 
 </StdlibFn>
 
-<StdlibFn types={"any, int, long, float, real, double, decimal, string, null"}>
+<StdlibFn id={"conversion-to_boolean"}>
 
-`T.to_boolean: boolean`
+`to_boolean: boolean`
 
 Non-zero is true, NaN included
+
+<StdlibMeta on={"any, int, long, float, real, double, decimal, string, null"} />
 
 - `'true'.to_boolean` → `true`
 
 </StdlibFn>
 
-<StdlibFn types={"any, string, timestamp, null"}>
+<StdlibFn id={"conversion-to_date"}>
 
-`T.to_date: date`
+`to_date: date`
 
 Cast to the SQL date type
+
+<StdlibMeta on={"any, string, timestamp, null"} />
 
 - `'2024-03-15'.to_date` → `2024-03-15`
 - `'2024-03-15 10:30:45'.to_timestamp.to_date` → `2024-03-15`
 
 </StdlibFn>
 
-<StdlibFn types={"any, string, null"}>
+<StdlibFn id={"conversion-to_timestamp"}>
 
-`T.to_timestamp: timestamp`
+`to_timestamp: timestamp`
 
 Cast to the SQL timestamp type
+
+<StdlibMeta on={"any, string, null"} />
 
 - `'2024-03-15 10:30:00'.to_timestamp` → `2024-03-15 10:30:00`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"conversion-type_of"}>
 
-`any.type_of: string`
+`type_of: string`
 
 Name of the runtime type of this value
+
+<StdlibMeta on={"any"} />
 
 - `'2024-03-15'.type_of` → `'string'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, bigquery"}>
+<StdlibFn id={"conversion-to_timestamp-2"}>
 
-`string.to_timestamp(format: string): timestamp`
+`to_timestamp(format: string): timestamp`
 
 Parse the string as a timestamp with strftime codes (e.g. '%Y-%m-%d %H:%M:%S'); the whole string must match. try_to_timestamp returns NULL where to_timestamp fails
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, bigquery"} />
 
 - `'2024/03/15 10:30'.to_timestamp('%Y/%m/%d %H:%M')` → `2024-03-15 10:30:00`
 
@@ -1352,66 +1662,82 @@ Parse the string as a timestamp with strftime codes (e.g. '%Y-%m-%d %H:%M:%S'); 
 
 Range and set membership tests, and functions that handle null values.
 
-<StdlibFn>
+<StdlibIndex items={[["comparison-is_null", "is_null"], ["comparison-is_not_null", "is_not_null"], ["comparison-or_else", "or_else(other)"], ["comparison-null_if", "null_if(v)"], ["comparison-in", "in(v)"], ["comparison-not_in", "not_in(v)"], ["comparison-between", "between(l, r)"]]} />
 
-`any.is_null: boolean`
+<StdlibFn id={"comparison-is_null"}>
+
+`is_null: boolean`
 
 True if this value is null
+
+<StdlibMeta on={"any"} />
 
 - `from [[1], [null]] as t(x) select x.is_null` → `false, true`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"comparison-is_not_null"}>
 
-`any.is_not_null: boolean`
+`is_not_null: boolean`
+
+<StdlibMeta on={"any"} />
 
 - `from [[1], [null]] as t(x) select x.is_not_null` → `true, false`
 
 </StdlibFn>
 
-<StdlibFn types={"any, int, long, float, real, double, decimal, boolean, string, date, timestamp"}>
+<StdlibFn id={"comparison-or_else"}>
 
-`T.or_else(other: T): T`
+`or_else(other: T): T`
 
 Return the other value if this value is null
+
+<StdlibMeta on={"T: any, int, long, float, real, double, decimal, boolean, string, date, timestamp"} />
 
 - `from [[1], [null]] as t(x) select x.or_else(0)` → `1, 0`
 - `from [['a'], [null]] as t(s) select s.or_else('-')` → `'a', '-'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"comparison-null_if"}>
 
-`any.null_if(v: any): any`
+`null_if(v: any): any`
 
 Return null if this value equals the given value
+
+<StdlibMeta on={"any"} />
 
 - `from [[0], [5]] as t(x) select x.null_if(0)` → `null, 5`
 
 </StdlibFn>
 
-<StdlibFn types={"numeric, string"}>
+<StdlibFn id={"comparison-in"}>
 
-`T.in(v: any*): boolean`
+`in(v: any*): boolean`
+
+<StdlibMeta on={"numeric, string"} />
 
 - `2.in(1, 2, 3)` → `true`
 - `'b'.in('a', 'b', 'c')` → `true`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"comparison-not_in"}>
 
-`numeric.not_in(v: any*): boolean`
+`not_in(v: any*): boolean`
+
+<StdlibMeta on={"numeric, string"} />
 
 - `5.not_in(1, 2, 3)` → `true`
 - `'d'.not_in('a', 'b', 'c')` → `true`
 
 </StdlibFn>
 
-<StdlibFn types={"int, long, float, real, double, decimal, date, timestamp"}>
+<StdlibFn id={"comparison-between"}>
 
-`T.between(l: T, r: T): boolean`
+`between(l: T, r: T): boolean`
+
+<StdlibMeta on={"T: int, long, float, real, double, decimal, date, timestamp"} />
 
 - `5.between(1, 10)` → `true`
 - `'2024-03-15'.to_date.between('2024-01-01'.to_date, '2024-12-31'.to_date)` → `true`
@@ -1422,201 +1748,249 @@ Return null if this value equals the given value
 
 Aggregate the values of a column after `group by`, or of the whole table with `agg`.
 
-<StdlibFn>
+<StdlibIndex items={[["aggregate-count", "count"], ["aggregate-count_distinct", "count_distinct"], ["aggregate-count_if", "count_if(cond)"], ["aggregate-count_approx_distinct", "count_approx_distinct"], ["aggregate-arbitrary", "arbitrary"], ["aggregate-any", "any"], ["aggregate-min", "min"], ["aggregate-max", "max"], ["aggregate-min_by", "min_by(expr)"], ["aggregate-max_by", "max_by(expr)"], ["aggregate-map_agg", "map_agg(value)"], ["aggregate-to_array", "to_array"], ["aggregate-to_array-2", "to_array(order_by)"], ["aggregate-bool_and", "bool_and"], ["aggregate-bool_or", "bool_or"], ["aggregate-string_agg", "string_agg(separator)"], ["aggregate-sum", "sum"], ["aggregate-avg", "avg"], ["aggregate-median", "median"], ["aggregate-bit_and", "bit_and"], ["aggregate-bit_or", "bit_or"], ["aggregate-bit_xor", "bit_xor"], ["aggregate-approx_quantile", "approx_quantile(pos)"]]} />
 
-`array.count: int`
+<StdlibFn id={"aggregate-count"}>
+
+`count: int`
 
 The values that are not NULL. `_.count` counts rows
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [null]] as t(x) agg x.count` → `2`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-count_distinct"}>
 
-`array.count_distinct: int`
+`count_distinct: int`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [2]] as t(x) agg x.count_distinct` → `2`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-count_if"}>
 
-`array.count_if(cond: boolean): int`
+`count_if(cond: boolean): int`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3]] as t(x) agg x.count_if(x > 1)` → `2`
 
 </StdlibFn>
 
-<StdlibFn engines={"trino, duckdb, snowflake, bigquery"}>
+<StdlibFn id={"aggregate-count_approx_distinct"}>
 
-`array.count_approx_distinct: int`
+`count_approx_distinct: int`
 
 Fast and memory-efficient approximate counting of distinct elements
+
+<StdlibMeta on={"array"} engines={"trino, duckdb, snowflake, bigquery"} />
 
 - `from [[1], [2], [2]] as t(x) agg x.count_approx_distinct` → `2`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-arbitrary"}>
 
-`array.arbitrary: A`
+`arbitrary: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[7], [7]] as t(x) agg x.arbitrary` → `7`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-any"}>
 
-`array.any: A`
+`any: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[7], [7]] as t(x) agg x.any` → `7`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-min"}>
 
-`array.min: A`
+`min: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[3], [1], [2]] as t(x) agg x.min` → `1`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-max"}>
 
-`array.max: A`
+`max: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[3], [1], [2]] as t(x) agg x.max` → `3`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-min_by"}>
 
-`array.min_by(expr: sql): A`
+`min_by(expr: sql): A`
+
+<StdlibMeta on={"array"} />
 
 - `from [['a', 3], ['b', 1]] as t(name, score) agg name.min_by(score)` → `'b'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-max_by"}>
 
-`array.max_by(expr: sql): A`
+`max_by(expr: sql): A`
+
+<StdlibMeta on={"array"} />
 
 - `from [['a', 3], ['b', 1]] as t(name, score) agg name.max_by(score)` → `'a'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"aggregate-map_agg"}>
 
-`array.map_agg(value: sql): map[A,any]`
+`map_agg(value: sql): map[A,any]`
 
 Map each grouped key (this column) to the value of the same row, e.g. key.map_agg(value). Rows with a NULL key are skipped; NULL values are kept; a group with no key gives NULL. Keys must be unique: a duplicate is an error on DuckDB and the engine, while Trino keeps one value. Use a column as the key: DuckDB's variant repeats the key expression
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
 
 - `from [['a', 1], ['b', 2]] as t(k, v) agg k.map_agg(v)` → `{'a': 1, 'b': 2}`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-to_array"}>
 
-`array.to_array: array[A]`
+`to_array: array[A]`
 
 Collect the values in ascending order of the given key, e.g. item.to_array(ts). Rows with equal keys may come in any order
+
+<StdlibMeta on={"array"} />
 
 - `from [['a', 1], ['a', 2], ['b', 3]] as t(g, x) group by g agg x.to_array order by g` → `('a', [1, 2]), ('b', [3])`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"aggregate-to_array-2"}>
 
-`array.to_array(order_by: sql): array[A]`
+`to_array(order_by: sql): array[A]`
 
 Collect the values in ascending order of the given key, e.g. item.to_array(ts). Rows with equal keys may come in any order
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake, bigquery"} />
 
 - `from [['b', 2], ['a', 1]] as t(s, k) agg s.to_array(k)` → `['a', 'b']`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-bool_and"}>
 
-`array.bool_and: boolean`
+`bool_and: boolean`
 
 Aggregate boolean values of a grouped column
+
+<StdlibMeta on={"array"} />
 
 - `from [[true], [false]] as t(b) agg b.bool_and` → `false`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-bool_or"}>
 
-`array.bool_or: boolean`
+`bool_or: boolean`
+
+<StdlibMeta on={"array"} />
 
 - `from [[true], [false]] as t(b) agg b.bool_or` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"aggregate-string_agg"}>
 
-`array.string_agg(separator: string): string`
+`string_agg(separator: string): string`
 
 Concatenate grouped string values with the separator
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `from [['a'], ['b']] as t(s) agg s.string_agg(',')` → `'a,b'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-sum"}>
 
-`array.sum: A`
+`sum: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3]] as t(x) agg x.sum` → `6`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-avg"}>
 
-`array.avg: A`
+`avg: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3], [4]] as t(x) agg x.avg` → `2.5`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"aggregate-median"}>
 
-`array.median: A`
+`median: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [10]] as t(x) agg x.median` → `2.0`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"aggregate-bit_and"}>
 
-`array.bit_and: A`
+`bit_and: A`
 
 Bitwise AND / OR / XOR of the integer values
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake, bigquery"} />
 
 - `from [[12], [10]] as t(x) agg x.bit_and` → `8`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"aggregate-bit_or"}>
 
-`array.bit_or: A`
+`bit_or: A`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake, bigquery"} />
 
 - `from [[12], [10]] as t(x) agg x.bit_or` → `14`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"aggregate-bit_xor"}>
 
-`array.bit_xor: A`
+`bit_xor: A`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake, bigquery"} />
 
 - `from [[12], [10]] as t(x) agg x.bit_xor` → `6`
 
 </StdlibFn>
 
-<StdlibFn engines={"trino, duckdb, hive, snowflake, bigquery"}>
+<StdlibFn id={"aggregate-approx_quantile"}>
 
-`array.approx_quantile(pos: double): A`
+`approx_quantile(pos: double): A`
+
+<StdlibMeta on={"array"} engines={"trino, duckdb, hive, snowflake, bigquery"} />
 
 - `from [[1], [2], [3], [4], [5]] as t(x) agg x.approx_quantile(0.5)` → `3`
 
@@ -1626,131 +2000,163 @@ Bitwise AND / OR / XOR of the integer values
 
 Variance, correlation, and regression of a column's values, used like other aggregates.
 
-<StdlibFn>
+<StdlibIndex items={[["statistical-aggregate-variance", "variance"], ["statistical-aggregate-stddev", "stddev"], ["statistical-aggregate-stddev_pop", "stddev_pop"], ["statistical-aggregate-stddev_samp", "stddev_samp"], ["statistical-aggregate-var_pop", "var_pop"], ["statistical-aggregate-var_samp", "var_samp"], ["statistical-aggregate-corr", "corr(x)"], ["statistical-aggregate-covar_pop", "covar_pop(x)"], ["statistical-aggregate-covar_samp", "covar_samp(x)"], ["statistical-aggregate-regr_slope", "regr_slope(x)"], ["statistical-aggregate-regr_intercept", "regr_intercept(x)"], ["statistical-aggregate-regr_r2", "regr_r2(x)"], ["statistical-aggregate-regr_count", "regr_count(x)"], ["statistical-aggregate-kurtosis", "kurtosis"], ["statistical-aggregate-skewness", "skewness"]]} />
 
-`array.variance: A`
+<StdlibFn id={"statistical-aggregate-variance"}>
+
+`variance: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3], [4]] as t(x) agg x.variance` → `1.666667`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"statistical-aggregate-stddev"}>
 
-`array.stddev: A`
+`stddev: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3], [4]] as t(x) agg x.stddev` → `1.290994`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"statistical-aggregate-stddev_pop"}>
 
-`array.stddev_pop: A`
+`stddev_pop: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3], [4]] as t(x) agg x.stddev_pop` → `1.118034`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"statistical-aggregate-stddev_samp"}>
 
-`array.stddev_samp: A`
+`stddev_samp: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3], [4]] as t(x) agg x.stddev_samp` → `1.290994`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"statistical-aggregate-var_pop"}>
 
-`array.var_pop: A`
+`var_pop: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3], [4]] as t(x) agg x.var_pop` → `1.25`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"statistical-aggregate-var_samp"}>
 
-`array.var_samp: A`
+`var_samp: A`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1], [2], [3], [4]] as t(x) agg x.var_samp` → `1.666667`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"statistical-aggregate-corr"}>
 
-`array.corr(x: sql): double`
+`corr(x: sql): double`
 
 Correlation and covariance of (this, x) pairs, skipping pairs with a NULL
+
+<StdlibMeta on={"array"} />
 
 - `from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.corr(x)` → `0.993399`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"statistical-aggregate-covar_pop"}>
 
-`array.covar_pop(x: sql): double`
+`covar_pop(x: sql): double`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.covar_pop(x)` → `1.666667`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"statistical-aggregate-covar_samp"}>
 
-`array.covar_samp(x: sql): double`
+`covar_samp(x: sql): double`
+
+<StdlibMeta on={"array"} />
 
 - `from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.covar_samp(x)` → `2.5`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake"}>
+<StdlibFn id={"statistical-aggregate-regr_slope"}>
 
-`array.regr_slope(x: sql): double`
+`regr_slope(x: sql): double`
 
 Least-squares line of this (dependent) over x (independent), skipping pairs with a NULL
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake"} />
 
 - `from [[1, 2], [2, 4], [3, 6]] as t(x, y) agg y.regr_slope(x)` → `2.0`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake"}>
+<StdlibFn id={"statistical-aggregate-regr_intercept"}>
 
-`array.regr_intercept(x: sql): double`
+`regr_intercept(x: sql): double`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake"} />
 
 - `from [[1, 3], [2, 5], [3, 7]] as t(x, y) agg y.regr_intercept(x)` → `1.0`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, hive, snowflake"}>
+<StdlibFn id={"statistical-aggregate-regr_r2"}>
 
-`array.regr_r2(x: sql): double`
+`regr_r2(x: sql): double`
 
 Coefficient of determination of the line, and the number of non-NULL pairs
+
+<StdlibMeta on={"array"} engines={"duckdb, hive, snowflake"} />
 
 - `from [[1, 2], [2, 4], [3, 7]] as t(x, y) agg y.regr_r2(x)` → `0.986842`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, hive, snowflake"}>
+<StdlibFn id={"statistical-aggregate-regr_count"}>
 
-`array.regr_count(x: sql): long`
+`regr_count(x: sql): long`
+
+<StdlibMeta on={"array"} engines={"duckdb, hive, snowflake"} />
 
 - `from [[1, 2], [2, null], [3, 7]] as t(x, y) agg y.regr_count(x)` → `2`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake"}>
+<StdlibFn id={"statistical-aggregate-kurtosis"}>
 
-`array.kurtosis: double`
+`kurtosis: double`
 
 Sample excess kurtosis (NULL for fewer than 4 values) and sample skewness (fewer than 3)
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake"} />
 
 - `from [[1], [2], [3], [10]] as t(x) agg x.kurtosis` → `3.228`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake"}>
+<StdlibFn id={"statistical-aggregate-skewness"}>
 
-`array.skewness: double`
+`skewness: double`
 
 Trino's skewness is the population form: apply the sample correction
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake"} />
 
 - `from [[1], [2], [3], [10]] as t(x) agg x.skewness` → `1.763633`
 
@@ -1760,11 +2166,15 @@ Trino's skewness is the population form: apply the sample correction
 
 Ranking and offset functions, used with an `over(...)` clause.
 
-<StdlibFn>
+<StdlibIndex items={[["window-lag", "lag"], ["window-lag", "lag(offset)"], ["window-lag", "lag(offset, default)"], ["window-lead", "lead"], ["window-lead", "lead(offset)"], ["window-lead", "lead(offset, default)"], ["window-first_value", "first_value"], ["window-last_value", "last_value"], ["window-nth_value", "nth_value(n)"], ["window-row_number", "row_number"], ["window-rank", "rank"], ["window-dense_rank", "dense_rank"], ["window-percent_rank", "percent_rank"], ["window-cume_dist", "cume_dist"], ["window-ntile", "ntile(n)"]]} />
 
-`array.lag: A`<br/>`array.lag(offset: int): A`<br/>`array.lag(offset: int, default: any): A`
+<StdlibFn id={"window-lag"}>
+
+`lag: A`<br/>`lag(offset: int): A`<br/>`lag(offset: int, default: any): A`
 
 Value of the column at a preceding row of the window
+
+<StdlibMeta on={"array"} />
 
 - `from [[10], [20], [30]] as t(x) select x.lag over (order by x)` → `null, 10, 20`
 - `from [[10], [20], [30]] as t(x) select x.lag(2) over (order by x)` → `null, null, 10`
@@ -1772,11 +2182,13 @@ Value of the column at a preceding row of the window
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-lead"}>
 
-`array.lead: A`<br/>`array.lead(offset: int): A`<br/>`array.lead(offset: int, default: any): A`
+`lead: A`<br/>`lead(offset: int): A`<br/>`lead(offset: int, default: any): A`
 
 Value of the column at a following row of the window
+
+<StdlibMeta on={"array"} />
 
 - `from [[10], [20], [30]] as t(x) select x.lead over (order by x)` → `20, 30, null`
 - `from [[10], [20], [30]] as t(x) select x.lead(2) over (order by x)` → `30, null, null`
@@ -1784,37 +2196,43 @@ Value of the column at a following row of the window
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-first_value"}>
 
-`array.first_value: A`
+`first_value: A`
 
 First value of the window
+
+<StdlibMeta on={"array"} />
 
 - `from [[10], [20], [30]] as t(x) select x.first_value over (order by x)` → `10, 10, 10`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-last_value"}>
 
-`array.last_value: A`
+`last_value: A`
 
 Last value of the window
+
+<StdlibMeta on={"array"} />
 
 - `from [[10], [20], [30]] as t(x) select x.last_value over (order by x rows [,])` → `30, 30, 30`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-nth_value"}>
 
-`array.nth_value(n: int): A`
+`nth_value(n: int): A`
 
 Value at the n-th row (1-origin) of the window
+
+<StdlibMeta on={"array"} />
 
 - `from [[10], [20], [30]] as t(x) select x.nth_value(2) over (order by x)` → `null, 20, 20`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-row_number"}>
 
 `row_number: long`
 
@@ -1824,7 +2242,7 @@ Sequential row number within the window (1, 2, 3, ...)
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-rank"}>
 
 `rank: long`
 
@@ -1834,7 +2252,7 @@ Rank with gaps after ties (1, 1, 3, ...)
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-dense_rank"}>
 
 `dense_rank: long`
 
@@ -1844,7 +2262,7 @@ Rank without gaps after ties (1, 1, 2, ...)
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-percent_rank"}>
 
 `percent_rank: double`
 
@@ -1854,7 +2272,7 @@ Relative rank in [0, 1]: (rank - 1) / (rows - 1)
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-cume_dist"}>
 
 `cume_dist: double`
 
@@ -1864,7 +2282,7 @@ Cumulative distribution in (0, 1]: rows preceding or peer / rows
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"window-ntile"}>
 
 `ntile(n: int): long`
 
@@ -1878,221 +2296,271 @@ Bucket number when the window is divided into n groups
 
 Functions of array values.
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibIndex items={[["array-length", "length"], ["array-size", "size"], ["array-get", "get(index)"], ["array-exclude", "exclude(arr)"], ["array-exists", "exists"], ["array-not_exists", "not_exists"], ["array-contains", "contains(elem)"], ["array-mk_string", "mk_string"], ["array-mk_string-2", "mk_string(separator)"], ["array-distinct", "distinct"], ["array-flatten", "flatten"], ["array-sort", "sort"], ["array-reverse", "reverse"], ["array-index_of", "index_of(elem)"], ["array-concat", "concat(other)"], ["array-transform", "transform(f)"], ["array-filter", "filter(f)"], ["array-reduce", "reduce(f)"], ["array-reduce-2", "reduce(init, f)"], ["array-exists-2", "exists(f)"], ["array-forall", "forall(f)"], ["array-zip_with", "zip_with(other, f)"], ["array-range", "range(start, stop)"], ["array-range-2", "range(start, stop, step)"]]} />
 
-`array.length: int`
+<StdlibFn id={"array-length"}>
+
+`length: int`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `[1, 2, 3].length` → `3`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"array-size"}>
 
-`array.size: int`
+`size: int`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `[1, 2, 3].size` → `3`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"array-get"}>
 
-`array.get(index: int): A`
+`get(index: int): A`
 
 Hive and Snowflake arrays are 0-indexed, so shift the 1-origin index
+
+<StdlibMeta on={"array"} />
 
 - `['a', 'b', 'c'].get(2)` → `'b'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-exclude"}>
 
-`array.exclude(arr: sql): array[A]`
+`exclude(arr: sql): array[A]`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
 
 - `[1, 2, 3, 4].exclude([2, 4])` → `[1, 3]`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"array-exists"}>
 
-`array.exists: boolean`
+`exists: boolean`
 
 True if the lambda is true for some element, e.g. [1, 5].exists(x -> x > 3). False for an empty array. When no element gives true and some give NULL, the result is NULL, as SQL `or`
 
-</StdlibFn>
-
-<StdlibFn>
-
-`array.not_exists: boolean`
+<StdlibMeta on={"array"} />
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"array-not_exists"}>
 
-`array.contains(elem: A): boolean`
+`not_exists: boolean`
+
+<StdlibMeta on={"array"} />
+
+</StdlibFn>
+
+<StdlibFn id={"array-contains"}>
+
+`contains(elem: A): boolean`
 
 True if the array contains the given element
+
+<StdlibMeta on={"array"} />
 
 - `[1, 2, 3].contains(2)` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"array-mk_string"}>
 
-`array.mk_string: string`
+`mk_string: string`
 
 Concatenate the array elements into a string without a separator
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `['a', 'b', 'c'].mk_string` → `'abc'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"array-mk_string-2"}>
 
-`array.mk_string(separator: string): string`
+`mk_string(separator: string): string`
 
 Concatenate the array elements into a string with the separator
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `['a', 'b', 'c'].mk_string(', ')` → `'a, b, c'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"array-distinct"}>
 
-`array.distinct: array[A]`
+`distinct: array[A]`
 
 Remove duplicate elements
+
+<StdlibMeta on={"array"} />
 
 - `[3, 1, 3, 2].distinct.sort` → `[1, 2, 3]`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"array-flatten"}>
 
-`array.flatten: array[A]`
+`flatten: array[A]`
 
 Flatten an array of arrays into a single array
 
+<StdlibMeta on={"array"} />
+
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake"}>
+<StdlibFn id={"array-sort"}>
 
-`array.sort: array[A]`
+`sort: array[A]`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, hive, snowflake"} />
 
 - `[3, 1, 2].sort` → `[1, 2, 3]`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"array-reverse"}>
 
-`array.reverse: array[A]`
+`reverse: array[A]`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake, bigquery"} />
 
 - `[1, 2, 3].reverse` → `[3, 2, 1]`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake"}>
+<StdlibFn id={"array-index_of"}>
 
-`array.index_of(elem: A): int`
+`index_of(elem: A): int`
 
 1-origin position of the first occurrence of the element (0 if not found)
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake"} />
 
 - `['a', 'b', 'c'].index_of('b')` → `2`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"array-concat"}>
 
-`array.concat(other: any): array[A]`
+`concat(other: any): array[A]`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, snowflake, bigquery"} />
 
 - `[1, 2].concat([3, 4])` → `[1, 2, 3, 4]`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-transform"}>
 
-`array.transform(f: sql): array[any]`
+`transform(f: sql): array[any]`
 
 Apply the lambda to each element
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
 
 - `[1, 2, 3].transform(x -> x * 10)` → `[10, 20, 30]`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-filter"}>
 
-`array.filter(f: sql): array[A]`
+`filter(f: sql): array[A]`
 
 Keep the elements for which the lambda returns true
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
 
 - `[1, 2, 3, 4].filter(x -> x % 2 = 0)` → `[2, 4]`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-reduce"}>
 
-`array.reduce(f: sql): A`
+`reduce(f: sql): A`
 
 Fold the elements from the first one with a two-argument lambda (acc, x) -> ..., e.g. [1, 2, 3].reduce((a, b) -> a + b) = 6. An empty array is an error
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
 
 - `[1, 2, 3, 4].reduce((a, b) -> a + b)` → `10`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-reduce-2"}>
 
-`array.reduce(init: any, f: sql): any`
+`reduce(init: any, f: sql): any`
 
 Fold the elements from an initial value with (acc, x) -> ..., e.g. [1, 2, 3].reduce(10, (acc, x) -> acc + x) = 16. An empty array gives the initial value
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
 
 - `[1, 2, 3].reduce(100, (acc, x) -> acc + x)` → `106`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-exists-2"}>
 
-`array.exists(f: sql): boolean`
+`exists(f: sql): boolean`
 
 True if the lambda is true for some element, e.g. [1, 5].exists(x -> x > 3). False for an empty array. When no element gives true and some give NULL, the result is NULL, as SQL `or`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
 
 - `[1, 2, 3].exists(x -> x > 2)` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-forall"}>
 
-`array.forall(f: sql): boolean`
+`forall(f: sql): boolean`
 
 True if the lambda is true for every element, e.g. [1, 5].forall(x -> x > 0). True for an empty array. When no element gives false and some give NULL, the result is NULL, as SQL `and`
+
+<StdlibMeta on={"array"} engines={"duckdb, trino"} />
 
 - `[1, 2, 3].forall(x -> x > 0)` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, wvlet"}>
+<StdlibFn id={"array-zip_with"}>
 
-`array.zip_with(other: any, f: sql): array[any]`
+`zip_with(other: any, f: sql): array[any]`
 
 Combine the elements at the same position with a two-argument lambda, e.g. [1, 2].zip_with([10, 20], (x, y) -> x + y) = [11, 22]. The shorter array is padded with NULL, and a NULL array gives NULL
+
+<StdlibMeta on={"array"} engines={"duckdb, trino, wvlet"} />
 
 - `[1, 2].zip_with([10, 20], (a, b) -> a + b)` → `[11, 22]`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-range"}>
 
 `range(start: long, stop: long): array[long]`
 
 Integers from start (inclusive) to stop (exclusive), e.g. range(1, 4) = [1, 2, 3]. An empty array when stop \<= start. Trino limits a range to 10000 elements
 
+<StdlibMeta engines={"duckdb, trino"} />
+
 - `range(1, 5)` → `[1, 2, 3, 4]`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"array-range-2"}>
 
 `range(start: long, stop: long, step: long): array[long]`
 
 Integers from start (inclusive) to stop (exclusive) in increments of step, e.g. range(0, 10, 3) = [0, 3, 6, 9] and range(3, 0, -1) = [3, 2, 1]. A step of 0 is an error on DuckDB and yields an empty array on Trino
+
+<StdlibMeta engines={"duckdb, trino"} />
 
 - `range(0, 10, 3)` → `[0, 3, 6, 9]`
 
@@ -2102,47 +2570,59 @@ Integers from start (inclusive) to stop (exclusive) in increments of step, e.g. 
 
 Functions of map values.
 
-<StdlibFn>
+<StdlibIndex items={[["map-size", "size"], ["map-keys", "keys"], ["map-values", "values"], ["map-contains_key", "contains_key(key)"], ["map-get", "get(key)"]]} />
 
-`map.size: int`
+<StdlibFn id={"map-size"}>
+
+`size: int`
 
 Number of entries in the map
+
+<StdlibMeta on={"map"} />
 
 - `map {"a": 1, "b": 2}.size` → `2`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"map-keys"}>
 
-`map.keys: array[K]`
+`keys: array[K]`
+
+<StdlibMeta on={"map"} />
 
 - `map {"a": 1, "b": 2}.keys` → `['a', 'b']`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"map-values"}>
 
-`map.values: array[V]`
+`values: array[V]`
+
+<StdlibMeta on={"map"} />
 
 - `map {"a": 1, "b": 2}.values` → `[1, 2]`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"map-contains_key"}>
 
-`map.contains_key(key: K): boolean`
+`contains_key(key: K): boolean`
 
 True if the map contains the given key
+
+<StdlibMeta on={"map"} />
 
 - `map {"a": 1, "b": 2}.contains_key("a")` → `true`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake"}>
+<StdlibFn id={"map-get"}>
 
-`map.get(key: K): V`
+`get(key: K): V`
 
 The value for the given key, or null if the key is absent
+
+<StdlibMeta on={"map"} engines={"duckdb, trino, hive, snowflake"} />
 
 - `map {"a": 1, "b": 2}.get("b")` → `2`
 
@@ -2152,28 +2632,36 @@ The value for the given key, or null if the key is absent
 
 Read values from JSON text and convert values to JSON.
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibIndex items={[["json-to_json", "to_json"], ["json-json_extract", "json_extract(path)"], ["json-json_extract_string", "json_extract_string(path)"]]} />
 
-`any.to_json: json`
+<StdlibFn id={"json-to_json"}>
+
+`to_json: json`
+
+<StdlibMeta on={"any"} engines={"duckdb, trino"} />
 
 </StdlibFn>
 
-<StdlibFn engines={"string: duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"json-json_extract"}>
 
-`string.json_extract(path: string): json`
+`json_extract(path: string): json`
 
 Extract the JSON value at the JSONPath expression (e.g. '$.store.book')
+
+<StdlibMeta on={"string, json"} engines={"string: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `from [['{"a": {"b": 1}}']] as t(j) select j.json_extract('$.a')` → `'{"b":1}'`
 - `from [['{"a": [1, 2]}']] as t(j) select j.json_extract('$.a').json_extract('$[1]')` → `'2'`
 
 </StdlibFn>
 
-<StdlibFn engines={"string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino"}>
+<StdlibFn id={"json-json_extract_string"}>
 
-`string.json_extract_string(path: string): string`
+`json_extract_string(path: string): string`
 
 Extract the value at the JSONPath expression as a plain string
+
+<StdlibMeta on={"string, json"} engines={"string: duckdb, trino, hive, snowflake, bigquery; json: duckdb, trino"} />
 
 - `'{"name": "Ada", "age": 36}'.json_extract_string('$.name')` → `'Ada'`
 - `from [['{"a": {"b": "x"}}']] as t(j) select j.json_extract('$.a').json_extract_string('$.b')` → `'x'`
@@ -2184,115 +2672,141 @@ Extract the value at the JSONPath expression as a plain string
 
 Hash and encode values, and generate unique identifiers.
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibIndex items={[["encoding-md5", "md5"], ["encoding-sha256", "sha256"], ["encoding-sha1", "sha1"], ["encoding-to_base64", "to_base64"], ["encoding-from_base64", "from_base64"], ["encoding-to_hex", "to_hex"], ["encoding-from_hex", "from_hex"], ["encoding-to_uuid", "to_uuid"], ["encoding-url_encode", "url_encode"], ["encoding-url_decode", "url_decode"], ["encoding-from_base62", "from_base62"], ["encoding-to_base62", "to_base62"], ["encoding-ulid_string", "ulid_string"], ["encoding-uuid", "uuid"], ["encoding-uuidv7", "uuidv7"], ["encoding-nanoid", "nanoid"], ["encoding-nanoid", "nanoid(size)"], ["encoding-nanoid", "nanoid(size, alphabet)"]]} />
 
-`string.md5: string`
+<StdlibFn id={"encoding-md5"}>
+
+`md5: string`
 
 Hex-encoded digest strings
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'ada@example.com'.md5` → `'3e3417d7ef77d5932a6734b916515ed5'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"encoding-sha256"}>
 
-`string.sha256: string`
+`sha256: string`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'ada@example.com'.sha256` → `'b5fc85e55755f9e0d030a10ab4429b6b2944855f9a0d60077fe832becbc41d72'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"encoding-sha1"}>
 
-`string.sha1: string`
+`sha1: string`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'ada@example.com'.sha1` → `'3ca93ad87e0bb737e653b66ad67731e86bbc050f'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"encoding-to_base64"}>
 
-`string.to_base64: string`
+`to_base64: string`
 
 Base64 and lowercase hex encodings of the string's UTF-8 bytes, and their inverses
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'ada:secret'.to_base64` → `'YWRhOnNlY3JldA=='`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"encoding-from_base64"}>
 
-`string.from_base64: string`
+`from_base64: string`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'SGVsbG8='.from_base64` → `'Hello'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"encoding-to_hex"}>
 
-`string.to_hex: string`
+`to_hex: string`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'Hello'.to_hex` → `'48656c6c6f'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, hive, snowflake, bigquery"}>
+<StdlibFn id={"encoding-from_hex"}>
 
-`string.from_hex: string`
+`from_hex: string`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'48656C6C6F'.from_hex` → `'Hello'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, wvlet"}>
+<StdlibFn id={"encoding-to_uuid"}>
 
-`string.to_uuid: uuid`
+`to_uuid: uuid`
 
 The string as a UUID in lowercase text. An invalid UUID is an error
+
+<StdlibMeta on={"string"} engines={"duckdb, trino, wvlet"} />
 
 - `'019078E5-3F6A-7B1C-8D4E-2F9A0B1C3D5E'.to_uuid` → `'019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"encoding-url_encode"}>
 
-`string.url_encode: string`
+`url_encode: string`
 
 Percent-encode the UTF-8 bytes except A-Z a-z 0-9 - _ . ~ (a space becomes %20), and decode it
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'a b&c'.url_encode` → `'a%20b%26c'`
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino"}>
+<StdlibFn id={"encoding-url_decode"}>
 
-`string.url_decode: string`
+`url_decode: string`
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
 
 - `'a%20b%26c'.url_decode` → `'a b&c'`
 
 </StdlibFn>
 
-<StdlibFn engines={"wvlet"}>
+<StdlibFn id={"encoding-from_base62"}>
 
-`string.from_base62: uuid`
+`from_base62: uuid`
 
 The UUID of a 22-character Base62 text made by uuid.to_base62
+
+<StdlibMeta on={"string"} engines={"wvlet"} />
 
 - `'7n42DGM5Tflk9n8mt7Fhc7'.from_base62` → `'ffffffff-ffff-ffff-ffff-ffffffffffff'`
 
 </StdlibFn>
 
-<StdlibFn engines={"wvlet"}>
+<StdlibFn id={"encoding-to_base62"}>
 
-`uuid.to_base62: string`
+`to_base62: string`
 
 A 22-character Base62 text (0-9 A-Z a-z) of the UUID. It is URL-safe and sorts as the UUID does, so ids of uuidv7 stay in time order
+
+<StdlibMeta on={"uuid"} engines={"wvlet"} />
 
 - `'019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e'.to_uuid.to_base62` → `'02x10lcwnYZPsMW6pk8mK6'`
 
 </StdlibFn>
 
-<StdlibFn>
+<StdlibFn id={"encoding-ulid_string"}>
 
 `ulid_string: string`
 
@@ -2300,26 +2814,32 @@ Generate a new ULID
 
 </StdlibFn>
 
-<StdlibFn engines={"duckdb, trino, snowflake, bigquery"}>
+<StdlibFn id={"encoding-uuid"}>
 
 `uuid: uuid`
 
 uuid(): a random version-4 UUID as a lowercase string, e.g. 'f47ac10b-58cc-4372-a567-0e02b2c3d479'. A new value for every row
 
+<StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
+
 </StdlibFn>
 
-<StdlibFn engines={"duckdb"}>
+<StdlibFn id={"encoding-uuidv7"}>
 
 `uuidv7: uuid`
 
 A time-ordered version-7 UUID (RFC 9562) as a lowercase string. A new value for every row, and ids sort by their creation time
 
+<StdlibMeta engines={"duckdb"} />
+
 </StdlibFn>
 
-<StdlibFn engines={"wvlet"}>
+<StdlibFn id={"encoding-nanoid"}>
 
 `nanoid: string`<br/>`nanoid(size: int): string`<br/>`nanoid(size: int, alphabet: string): string`
 
 A random, URL-safe id from A-Z a-z 0-9 _ - with 21 characters, or with the given size and alphabet. A new value for every row
+
+<StdlibMeta engines={"wvlet"} />
 
 </StdlibFn>

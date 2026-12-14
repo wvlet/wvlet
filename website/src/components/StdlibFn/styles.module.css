@@ -1,97 +1,77 @@
-/* One stdlib function: signatures, description, then examples with their results. */
-.fn {
-  border-top: 1px solid hsl(var(--wv-line));
-  padding: 0.6rem 0 0.5rem;
-}
+/* Follows the playground's Functions page (.pg-docs__* in wvlet-ui-playground/index.css) */
 
-.meta {
+.chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem;
-  margin: 0.35rem 0 0.1rem;
-  font-size: 0.75rem;
+  gap: 4px 6px;
+  margin: 0.6rem 0 1rem;
 }
 
-.engines,
-.types {
+.chip {
   border: 1px solid hsl(var(--wv-line));
-  border-radius: 999px;
-  padding: 0.05rem 0.55rem;
+  border-radius: 4px;
+  padding: 1px 8px;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.78rem;
+}
+
+.chip:hover {
+  border-color: var(--ifm-color-primary);
+  text-decoration: none;
+}
+
+.chipName {
+  color: var(--wv-code-function);
+}
+
+.chipArgs {
   color: hsl(var(--wv-ink-2));
-  white-space: nowrap;
 }
 
-.engines::before {
-  content: 'engines: ';
+/* One function: signatures, description, the types it is on, then its examples */
+.fn {
+  border-top: 1px solid hsl(var(--wv-line));
+  padding: 1rem 0 0.25rem;
+  scroll-margin-top: calc(var(--ifm-navbar-height) + 0.5rem);
 }
 
-.types code {
-  background: none;
-  border: none;
-  padding: 0;
-  font-size: 100%;
-}
-
-.body > p {
+.fn > p {
   margin: 0 0 0.4rem;
 }
 
-/* The signatures */
-.body > p:first-child {
-  line-height: 1.7;
+.fn > p:first-child {
+  line-height: 1.8;
 }
 
-.body > p:first-child code {
+.fn > p:first-child code {
   background: none;
   border: none;
   padding: 0;
-  font-size: 0.95rem;
+  font-size: 1rem;
   font-weight: 600;
 }
 
-/* The description */
-.body > p:not(:first-child) {
+.meta {
   color: hsl(var(--wv-ink-2));
-  font-size: 0.92rem;
+  font-size: 0.82rem;
 }
 
-/* Wide screens: signature and description on the left, examples on the right */
-@media (min-width: 997px) {
-  .body {
-    display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-    column-gap: 1.2rem;
-    align-items: start;
-  }
-
-  .body > p {
-    grid-column: 1;
-  }
-
-  .body > ul {
-    grid-column: 2;
-    grid-row: 1 / span 4;
-    margin-top: 0 !important;
-  }
-}
-
-/* The examples: one per line, example -> result */
-.body > ul {
+.fn > ul {
   list-style: none;
-  margin: 0.3rem 0 0;
-  padding: 0.35rem 0.7rem;
-  border-radius: 0.4rem;
+  margin: 0.5rem 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
   background: var(--wv-code-bg);
   font-size: 0.88rem;
   color: hsl(var(--wv-ink-2));
 }
 
-.body > ul > li {
+.fn > ul > li {
   margin: 0.15rem 0;
   overflow-wrap: anywhere;
 }
 
-.body > ul code {
+.fn > ul code {
   background: none;
   border: none;
   padding: 0;

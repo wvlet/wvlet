@@ -232,6 +232,11 @@ const config: Config = {
           label: 'Documentation',
         },
         {
+          href: '/docs/syntax/',
+          position: 'left',
+          label: 'Syntax',
+        },
+        {
           to: '/docs/syntax/query-syntax',
           position: 'left',
           label: 'Cheat Sheet',
