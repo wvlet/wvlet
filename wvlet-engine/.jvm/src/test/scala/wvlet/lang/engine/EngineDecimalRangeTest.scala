@@ -84,4 +84,16 @@ class EngineDecimalRangeTest extends UniTest:
     )
   }
 
+  test("a DECIMAL type wider than 38 digits is an error") {
+    fails(
+      "width must be between 1 and 38",
+      "width must be between 1 and 38",
+      "select '0.1'::decimal(40) as x",
+      "select null::decimal(99) as x",
+      "select cast(1 as numeric(39, 2)) as x",
+      "select [1]::decimal(40, 1)[] as x"
+    )
+    check("select 1::decimal(38, 2) as x")
+  }
+
 end EngineDecimalRangeTest

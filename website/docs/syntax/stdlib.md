@@ -206,7 +206,7 @@ On map values, such as `map {"a": 1, "b": 2}`:
 ## Aggregation Functions
 
 After `group by`, a column reference represents the group's values, and these
-aggregation functions apply (see also [Aggregation](query-syntax.md#group-by)):
+aggregation functions apply (see also [Aggregation](aggregation.md)):
 
 | Function | Description |
 |----------|-------------|
