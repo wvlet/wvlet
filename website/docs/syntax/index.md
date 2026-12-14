@@ -30,32 +30,32 @@ order by name_len desc
 | Operator | Description | SQL equivalent | Example |
 | --- | --- | --- | --- |
 | **Data sources** | | | |
-| `from` | Read data from a table or file | `SELECT * FROM` | `from customers` |
-| `with` | Define a reusable subquery | `WITH ... AS` | `with t as { from users }` |
-| `show tables` | List available tables | `SHOW TABLES` | `show tables` |
+| [`from`](./rows-and-columns.md#read-data-with-from) | Read data from a table or file | `SELECT * FROM` | `from customers` |
+| [`with`](./data-models.md#name-a-subquery-with-with) | Define a reusable subquery | `WITH ... AS` | `with t as { from users }` |
+| [`show tables`](./statements.md#list-tables-schemas-and-catalogs) | List available tables | `SHOW TABLES` | `show tables` |
 | **Filtering and selection** | | | |
-| `where` | Filter rows | `WHERE` | `where age > 21` |
-| `select` | Choose columns | `SELECT` | `select name, age` |
-| `limit` | Limit row count | `LIMIT` | `limit 10` |
-| `sample` | Random sampling | `TABLESAMPLE` | `sample 1000` |
+| [`where`](./rows-and-columns.md#keep-rows-with-where) | Filter rows | `WHERE` | `where age > 21` |
+| [`select`](./rows-and-columns.md#select) | Choose columns | `SELECT` | `select name, age` |
+| [`limit`](./rows-and-columns.md#sort-and-limit-rows) | Limit row count | `LIMIT` | `limit 10` |
+| [`sample`](./rows-and-columns.md#sample-rows) | Random sampling | `TABLESAMPLE` | `sample 1000` |
 | **Column operations** | | | |
-| `add` | Add new columns | `SELECT *, expr AS` | `add price * 0.9 as discounted` |
-| `exclude` | Remove columns | - | `exclude password` |
-| `rename` | Rename columns | `AS` | `rename user_id as id` |
-| `shift` | Reorder columns | - | `shift name, email` |
+| [`add`](./rows-and-columns.md#add) | Add new columns | `SELECT *, expr AS` | `add price * 0.9 as discounted` |
+| [`exclude`](./rows-and-columns.md#exclude-rename-and-shift) | Remove columns | - | `exclude password` |
+| [`rename`](./rows-and-columns.md#exclude-rename-and-shift) | Rename columns | `AS` | `rename user_id as id` |
+| [`shift`](./rows-and-columns.md#exclude-rename-and-shift) | Reorder columns | - | `shift name, email` |
 | **Aggregation** | | | |
-| `group by` | Group rows | `GROUP BY` | `group by category` |
-| `agg` | Add aggregations | `SELECT agg_func()` | `agg _.count, revenue.sum` |
-| `pivot` | Pivot table | `PIVOT` | `pivot on month` |
+| [`group by`](./aggregation.md#group-by-keeps-the-keys-agg-adds-to-them) | Group rows | `GROUP BY` | `group by category` |
+| [`agg`](./aggregation.md#group-by-keeps-the-keys-agg-adds-to-them) | Add aggregations | `SELECT agg_func()` | `agg _.count, revenue.sum` |
+| [`pivot`](./aggregation.md#turn-values-into-columns-with-pivot) | Pivot table | `PIVOT` | `pivot on month` |
 | **Joining data** | | | |
-| `join` | Inner join | `JOIN` | `join orders on id = user_id` |
-| `left join` | Left outer join | `LEFT JOIN` | `left join orders on ...` |
-| `concat` | Union all | `UNION ALL` | `concat { from archive }` |
+| [`join`](./joins.md#inner-join) | Inner join | `JOIN` | `join orders on id = user_id` |
+| [`left join`](./joins.md#left-join) | Left outer join | `LEFT JOIN` | `left join orders on ...` |
+| [`concat`](./joins.md#stack-rows-with-concat) | Union all | `UNION ALL` | `concat { from archive }` |
 | **Transformation** | | | |
-| `order by` | Sort rows | `ORDER BY` | `order by created_at desc` |
-| `dedup` | Remove duplicates | `DISTINCT` | `dedup` |
-| `unnest` | Expand arrays | `UNNEST` | `unnest(tags)` |
-| `apply` | Apply a query fragment or a built-in operator | - | `apply reachable(src, dst)` |
+| [`order by`](./rows-and-columns.md#sort-and-limit-rows) | Sort rows | `ORDER BY` | `order by created_at desc` |
+| [`dedup`](./rows-and-columns.md#remove-duplicate-rows-with-dedup) | Remove duplicates | `DISTINCT` | `dedup` |
+| [`unnest`](./unnest.md) | Expand arrays | `UNNEST` | `unnest(tags)` |
+| [`apply`](./data-models.md#functions-and-query-fragments) | Apply a query fragment or a built-in operator | - | `apply reachable(src, dst)` |
 
 ## Read data
 
@@ -78,7 +78,7 @@ order by name_len desc
 | [`show schemas`](./statements.md#list-tables-schemas-and-catalogs) | List all schemas in the catalog | `SHOW SCHEMAS` |
 | [`show schemas in catalog`](./statements.md#list-tables-schemas-and-catalogs) | List schemas in a specific catalog | `SHOW SCHEMAS IN catalog` |
 | [`show catalogs`](./statements.md#list-tables-schemas-and-catalogs) | List all available catalogs | `SHOW CATALOGS` |
-| `show models` | List all available models | - |
+| [`show models`](./statements.md#list-tables-schemas-and-catalogs) | List all available models | - |
 | [`describe table`](./statements.md#inspect-a-query) | Show a table's or query's schema | `DESCRIBE table` |
 
 ## Filter and select rows
@@ -87,8 +87,8 @@ order by name_len desc
 | --- | --- | --- |
 | [`where condition`](./rows-and-columns.md#keep-rows-with-where) | Filter rows by condition | `WHERE condition` |
 | [`select col1, col2`](./rows-and-columns.md#select) | Select specific columns | `SELECT col1, col2` |
-| `select *` | Select all columns | `SELECT *` |
-| `select distinct cols` | Select unique values | `SELECT DISTINCT cols` |
+| [`select *`](./rows-and-columns.md#select) | Select all columns | `SELECT *` |
+| [`select distinct cols`](./rows-and-columns.md#select) | Select unique values | `SELECT DISTINCT cols` |
 | [`limit n`](./rows-and-columns.md#sort-and-limit-rows) | Limit to n rows | `LIMIT n` |
 | [`sample n`](./rows-and-columns.md#sample-rows) | Random sample of n rows | `TABLESAMPLE` |
 | [`sample n%`](./rows-and-columns.md#sample-rows) | Random sample percentage | `TABLESAMPLE n PERCENT` |
@@ -107,7 +107,7 @@ These operators change columns without changing the number of rows.
 | [`exclude col1, col2`](./rows-and-columns.md#exclude-rename-and-shift) | Remove specific columns | - |
 | [`rename old as new`](./rows-and-columns.md#exclude-rename-and-shift) | Rename columns | `old AS new` |
 | [`shift col1, col2`](./rows-and-columns.md#exclude-rename-and-shift) | Move columns to the left | - |
-| `shift to right cols` | Move columns to the right | - |
+| [`shift to right cols`](./rows-and-columns.md#exclude-rename-and-shift) | Move columns to the right | - |
 
 ## Group and aggregate
 
@@ -164,7 +164,7 @@ The [standard library](./stdlib.md#aggregation-functions) lists the rest.
 | [`debug { query }`](./statements.md#inspect-a-query) | Debug intermediate results | Debugging |
 | [`describe`](./statements.md#inspect-a-query) | Show query schema | Understanding output columns |
 | [`explain query`](./statements.md#inspect-a-query) | Show logical plan | Query optimization |
-| `explain sql"..."` | Explain raw SQL | SQL debugging |
+| [`explain sql"..."`](./statements.md#inspect-a-query) | Explain raw SQL | SQL debugging |
 | [`\| function(args)`](./data-models.md#functions-and-query-fragments) | Apply a table function or query fragment | Custom transformations |
 
 ## Write data
@@ -173,14 +173,14 @@ These operators save or change data. Each also has a block form that leads with 
 
 | Operator | Description | Notes |
 | --- | --- | --- |
-| `save to table` | Create a new table | Overwrites if exists |
-| `save to table if not exists` | Seed a table once | No-op when the table exists |
-| `save to 'file.parquet'` | Save to a file | Supports various formats |
-| `save as view name` | Create or replace a view | Exports the query to SQL consumers |
-| `append to table` | Append to an existing table | Creates the table if missing (declared shape wins) |
-| `append to table on keys` | Insert-or-update by key | Lowered to `MERGE INTO` |
-| `update col = expr, ...` | Update matching rows | From the source table, like `delete` |
-| `delete` | Delete matching rows | From the source table |
+| [`save to table`](./table-management.md#write-query-results-to-tables) | Create a new table | Overwrites if exists |
+| [`save to table if not exists`](./table-management.md#seeding-a-table-once) | Seed a table once | No-op when the table exists |
+| [`save to 'file.parquet'`](./table-management.md#write-files-and-iceberg-tables) | Save to a file | Supports various formats |
+| [`save as view name`](./table-management.md#views) | Create or replace a view | Exports the query to SQL consumers |
+| [`append to table`](./table-management.md#write-query-results-to-tables) | Append to an existing table | Creates the table if missing (declared shape wins) |
+| [`append to table on keys`](./table-management.md#keyed-append-insert-or-update) | Insert-or-update by key | Lowered to `MERGE INTO` |
+| [`update col = expr, ...`](./table-management.md#update-rows) | Update matching rows | From the source table, like `delete` |
+| [`delete`](./table-management.md#delete-rows) | Delete matching rows | From the source table |
 
 ## Manage tables and schemas
 
@@ -188,17 +188,17 @@ Native statements for schemas, tables, and views; see [Managing Tables and Schem
 
 | Statement | Description |
 | --- | --- |
-| `table users = { id: int, ... }` | Declare a table shape (side-effect-free; used for type checking and auto-creation); see [Declaring Types](types.md) |
-| `trait ip_address extends string = { def ... }` | Declare a method interface attached to a type; see [Declaring Types](types.md#traits-method-interfaces) |
-| `table backup like users` | Declare a second table with the same columns |
-| `create schema s [in 'uri'] [if not exists] [with k: v]` / `drop schema s [if exists] [with cascade: true]` | Schema lifecycle, locations, and engine options |
-| `create table t` / `... if not exists` / `create or replace table t` | SQL-equivalent table creation from a declaration |
-| `drop table t [if exists]` / `truncate t` | Remove a table / delete all rows |
-| `reshape t { add c: type / rename a as b / exclude c / set or drop c not null / set c = value / drop c default }` | Evolve a table's columns |
-| `rename table a to b` / `rename schema a to b` | Rename catalog objects |
-| `drop view v [if exists]` | Remove a view |
-| `import database 'file.duckdb' as name` | Attach an external database under an alias (`use '...' as name` is the older spelling) |
-| `use connector c` / `use schema s` / `use database name` / `use device gpu` | Switch the current connector, schema, imported database, or device (the last two on the [Wvlet engine](../engines/wvlet-engine-tables.md)); bare `use x` is a shorthand, an error when x names more than one of a device, an imported database, and a connector |
+| [`table users = { id: int, ... }`](./types.md#declaring-table-schemas) | Declare a table shape (side-effect-free; used for type checking and auto-creation) |
+| [`trait ip_address extends string = { def ... }`](./types.md#traits-method-interfaces) | Declare a method interface attached to a type |
+| [`table backup like users`](./table-management.md#reuse-columns-with-like) | Declare a second table with the same columns |
+| [`create schema s [in 'uri'] [if not exists] [with k: v]`](./table-management.md#schemas) / [`drop schema s [if exists] [with cascade: true]`](./table-management.md#schemas) | Schema lifecycle, locations, and engine options |
+| [`create table t`](./table-management.md#create-and-drop-tables) / [`... if not exists`](./table-management.md#create-and-drop-tables) / [`create or replace table t`](./table-management.md#create-and-drop-tables) | SQL-equivalent table creation from a declaration |
+| [`drop table t [if exists]`](./table-management.md#create-and-drop-tables) / [`truncate t`](./table-management.md#create-and-drop-tables) | Remove a table / delete all rows |
+| [`reshape t { add c: type / rename a as b / exclude c / set or drop c not null / set c = value / drop c default }`](./table-management.md#change-a-tables-columns) | Evolve a table's columns |
+| [`rename table a to b`](./table-management.md#rename-tables-and-schemas) / [`rename schema a to b`](./table-management.md#rename-tables-and-schemas) | Rename catalog objects |
+| [`drop view v [if exists]`](./table-management.md#views) | Remove a view |
+| [`import database 'file.duckdb' as name`](./table-management.md#attach-other-databases) | Attach an external database under an alias (`use '...' as name` is the older spelling) |
+| [`use connector c`](../connectors/index.md#use-several-connectors) / [`use schema s`](../connectors/index.md#use-several-connectors) / [`use database name`](../connectors/index.md#use-several-connectors) / [`use device gpu`](../connectors/index.md#use-several-connectors) | Switch the current connector, schema, imported database, or device (the last two on the [Wvlet engine](../engines/wvlet-engine-tables.md)); bare `use x` is a shorthand, an error when x names more than one of a device, an imported database, and a connector |
 
 ## Define and script
 
