@@ -14,6 +14,13 @@ Not goals:
 - streaming SQL over changes beyond what incremental models already do
 - CDC from external databases into L-Store (the OLTP mirror already brings `wvlet-oltp` in)
 
+## Decisions
+
+- **2026-12-14:**
+  - The CLI writes flat JSON lines by default: one object per changed row, holding the row's columns and the `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time` columns. Flat rows are what queries, agents, and `jq` read most easily.
+  - Debezium-style envelopes are `--format debezium`, and the default for the Kafka sink, since Kafka Connect sinks read them.
+  - `max_lag` defaults to 7 days (the retention default) and can be set per subscription. The user was unsure; since lag counts only unconsumed changes, a caught-up consumer never goes stale, so the default rarely matters.
+
 ## Survey
 
 - **Delta Lake Change Data Feed** ([CDF](https://docs.delta.io/latest/delta-change-data-feed.html), [protocol](https://github.com/delta-io/delta/blob/master/PROTOCOL.md)) is enabled per table (`delta.enableChangeDataFeed`). It adds `_change_type` (`insert`, `update_preimage`, `update_postimage`, `delete`), `_commit_version`, and `_commit_timestamp`. UPDATE, DELETE, and MERGE write change files under `_change_data/`. A version with `cdc` actions is read only from them; other versions are read from `add` / `remove` as inserts and deletes. A range across a non-additive schema change fails.
@@ -106,7 +113,7 @@ How each operation contributes, for a transaction at version `v`. "Before the tr
   - `create subscription etl on orders, customers [max_lag 3 days]` and `drop subscription etl`.
   - `show subscriptions`.
 - The query engine evaluates `changes` like any table function, so filters, projections, and joins over changes work, and `save to` / `append to` writes them out.
-- CLI: `wvlet changes <db> <table> --from <v> | --subscription <s> [--follow] [--format jsonl|debezium]`. It writes JSON lines, or Debezium-style envelopes (`before`, `after`, `op`, `source`, `ts_ms`) so existing sinks can read them. `--follow` keeps waiting and advances the cursor after each batch it wrote.
+- CLI: `wvlet changes <db> <table> --from <v> | --subscription <s> [--follow] [--format jsonl|debezium]`. It writes flat JSON lines by default (decided), or Debezium-style envelopes (`before`, `after`, `op`, `source`, `ts_ms`) so existing sinks can read them. `--follow` keeps waiting and advances the cursor after each batch it wrote.
 - Sinks: a later phase adds `--to kafka://…` and webhooks in `wvlet server`. Each is a consumer loop over the same feed.
 
 ### Incremental models on the feed
@@ -168,7 +175,5 @@ Extend `formal/WvletFormal/Incremental/ZSet.lean` and `LogCatalog/DeleteFiles.le
 
 ## Open questions
 
-1. Default `max_lag` for subscriptions: the retention default (7 days), or required when creating one?
-2. Should `changes` on a range with a schema change fail (phase 1), or split into per-schema segments?
-3. Debezium envelope as the default CLI format, or plain JSON lines?
-4. Where should Kafka/webhook sinks run: `wvlet server` only, or also as a `wvlet changes --follow --to` client loop?
+1. Should `changes` on a range with a schema change fail (phase 1), or split into per-schema segments?
+2. Where should Kafka/webhook sinks run: `wvlet server` only, or also as a `wvlet changes --follow --to` client loop?

@@ -24,6 +24,10 @@ Not goals:
 - **2026-12-07:** the first workload is agent and ETL outputs, and the format lands before format 1.0.
 - **2026-12-14:** the concept is a git-like file system named **workspace**. It covers trees and history, working-copy sync, merges, and line-level merges of text. This replaces the earlier "volume" draft and reverses "branches are never merged" (R5 of the 2026-12-01 plan) for workspaces. See Merges for how far the reversal goes and why branch logs stay linear.
 - **2026-12-14 (later):** design for agent drives like Vercel Drives and for source code like Scion: keep workspaces and source code in L-Store workspaces, and sync them to GitHub periodically. Change data capture is planned alongside, as changesets ([2026-12-14-lstore-changesets.md](2026-12-14-lstore-changesets.md)).
+- **2026-12-14 (answers):**
+  - GitHub export writes one git commit per changeset, with checkpoints squashed, so git history, blame, and bisect follow L-Store's commits one to one.
+  - Whether `main` takes direct commits is a per-workspace option, not a fixed rule. Engineering (source) workspaces use agent branches and merges; document workspaces mostly commit to `main`.
+  - Mount checkpoints default to 30 seconds of quiet, plus unmount and `wvlet workspace checkpoint`. The user was unsure, so this default is open to change (`--checkpoint manual` turns timed checkpoints off).
 
 ## Survey
 
@@ -266,6 +270,7 @@ Agents and CI work through statements and APIs, with no working copy (Scion's "e
 - `revert changeset <version>[.<tx>]`: a commit that applies the inverse of a changeset's path changes, as a three-way merge whose base is the changeset's version, ours the head, and theirs the version before it. It commits under `NoPathChangeSince(<head read>)` for the paths it writes, so a later change to a path line-merges, and a conflict stages.
 - `cherry-pick changeset <version>[.<tx>] [from branch b]`: applies one changeset's path changes, by reference.
 - Revert, cherry-pick, and restore name objects of old versions. `ReusesObjects` accepts a source version only within the grace period, so when the object is not live at a recent version, these operations copy it to a fresh object path instead. They use a server-side copy where the store has one (S3 CopyObject, GCS rewrite, Azure Copy Blob), so no bytes pass through the client.
+- **Branch policy (per workspace).** The property `workspace.main_commits` is `direct` (the default, for document workspaces, where people and agents mostly commit to `main`) or `merges` (for engineering workspaces: `main` takes only commits with a `MergeFrom`, so work arrives through agent branches and review). Commit validation enforces it on the workspace's `PutFiles` / `DeleteFiles` on `main`, a rule the phase 1 format PR adds to the spec. `wvlet workspace create --template source` sets `merges` and forever retention.
 - **Optimistic mode** for agent fleets. By default, a commit that conflicts fails. With `merge … on conflict agent`, the conflicts stage, and an agent hook (`wvlet.merge.resolver`, a command or webhook) gets the conflict records and resolves them; tests in the same transaction gate the commit. Scion's experience is that at agent scale, agents fix conflicts faster than a merge queue serializes them.
 
 ### Mounts (agent drives)
@@ -275,7 +280,7 @@ A sandbox works in a directory. A mount gives it one, backed by a workspace bran
 - `wvlet workspace mount <db>/<ws> [--branch b | --at v | --snapshot s] <dir>` starts a local daemon (`wvlet workspace daemon`):
   - It checks out the version into a local cache folder, lazily: it fetches packs and large files on first read (the working copy's `--lazy`).
   - It watches the folder for changes.
-  - It commits **checkpoints** to the branch: every N seconds of quiet (default 30), on `wvlet workspace checkpoint`, and on unmount.
+  - It commits **checkpoints** to the branch: after 30 seconds of quiet by default (`--checkpoint <duration> | manual`), on `wvlet workspace checkpoint`, and on unmount. A sandbox can be killed at any time, so the default favors losing at most a few seconds of edits over fewer commits.
   - A checkpoint is a commit without `CommitMessage`. The git export squashes checkpoints into the next commit that has a message.
 - `--at` and `--snapshot` mount read-only, as Vercel's snapshot mounts do.
 - **One writer per branch, by convention.** As Vercel forks a drive per agent, `mount --fork <name>` creates a branch from the given one and mounts it read-write. Two writers on one branch can't lose each other's edits, since checkpoints commit under `NoPathChangeSince`, but the daemon never merges with no one watching:
@@ -298,7 +303,7 @@ A repository can live in a workspace. Agents work on it through branches, mounts
   - **The remote is the export cursor.** The sync walks the remote branch's first-parent history back to the newest commit with a `Wvlet-Changeset` trailer of this database and branch id, and exports the changesets after it. A crash between a push and any local bookkeeping then re-reads the pushed trailer instead of exporting again.
   - A subscription from the changesets plan only pins retention and wakes the sync; it is advanced after the push and never decides what to export. The `$git` table records exports after the push as a lookup index, rebuilt from trailers if it lags.
   - It skips changesets that are imports (their `Git-Commit` trailer), and squashes checkpoints.
-  - It writes one git commit per remaining changeset, with author, time, and message. A merge commit whose source was an import becomes a git merge commit with the imported sha as its second parent, so GitHub sees a real merge.
+  - It writes one git commit per remaining changeset (decided), with author, time, and message. Checkpoints, which have no message, fold into the next changeset that has one, and a trailing run of checkpoints exports as one commit titled with their count. A merge commit whose source was an import becomes a git merge commit with the imported sha as its second parent, so GitHub sees a real merge.
   - Two writers are offered:
     - `git fast-import` into a local bare mirror, then `git push`.
     - The GitHub Git Database API (blobs, trees with `base_tree`, commits, refs), which needs no clone, so it runs in a sandbox. It uploads only changed blobs ([git database API](https://docs.github.com/en/rest/guides/using-the-rest-api-to-interact-with-your-git-database)). A commit of N files costs about N + 3 write requests, and GitHub's secondary limits allow about 80 content-creating requests a minute ([rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)), so large commits go through fast-import and push.
@@ -445,8 +450,5 @@ Extend `formal/WvletFormal/LogCatalog` before each phase's code:
 1. Table merges: is "one-sided takes, appends union, otherwise conflict" enough, or should row-level merges for keyed tables follow later?
 2. Format 1.0: wait for phase 4 to settle `MergeFrom`, or ship 1.0 with phase 1's operations and allow a post-1.0 change?
 3. Local commits in a working copy (offline, several commits pushed later), or commit-is-push only?
-4. GitHub sync: export one git commit per changeset (checkpoints squashed), or one per sync round?
-5. Should a source workspace's `main` accept direct commits from agents, or only merges from agent branches (a protected branch rule)?
-6. Mount checkpoint interval: 30 seconds of quiet by default, or only explicit checkpoints and unmount?
-7. A word-level merge for prose markdown, or line-level only?
-8. A read-only S3-compatible endpoint in `wvlet server` later, or presigned URLs only?
+4. A word-level merge for prose markdown, or line-level only?
+5. A read-only S3-compatible endpoint in `wvlet server` later, or presigned URLs only?
