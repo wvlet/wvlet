@@ -1372,8 +1372,10 @@ class Binder(
       case c: Contains =>
         ScalarFunctions.lookup("contains", Seq(bind(c.left), bind(c.right))).get
       case i: IfExpr =>
-        val t = PType.commonValue(bind(i.onTrue).ptype, bind(i.onFalse).ptype)
-        CaseWhen(Seq(bind(i.cond) -> bind(i.onTrue)), Some(bind(i.onFalse)), resultType(t))
+        val onTrue  = bind(i.onTrue)
+        val onFalse = bind(i.onFalse)
+        val t       = PType.commonValue(onTrue.ptype, onFalse.ptype)
+        CaseWhen(Seq(bind(i.cond) -> onTrue), Some(onFalse), resultType(t))
       case c: CaseExpr =>
         bindCase(c)
       case s: InterpolatedString if isSqlTemplate(s) =>
