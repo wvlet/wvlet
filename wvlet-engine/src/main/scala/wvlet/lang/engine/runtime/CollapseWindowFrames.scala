@@ -99,7 +99,9 @@ object CollapseWindowFrames extends Pass:
       None
     else if single && rowValue.isDefinedAt(c) then
       rowValue(c)
-    else if currentRow || (single && c.frame.forall(f => !f.rows || holdsCurrent(f))) then
+    else if currentRow ||
+      (single && c.frame.forall(f => !f.valueOffsets && (!f.rows || holdsCurrent(f))))
+    then
       frameValue(c)
     else
       None
