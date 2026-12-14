@@ -62,6 +62,19 @@ class EngineNestedCastTest extends UniTest:
       "Map keys must be unique"
   }
 
+  test("a MAP can't be cast to a STRUCT") {
+    for q <- Seq(
+        "select cast(MAP{'a':1} as STRUCT(a INT)) x",
+        "select cast([MAP{'a':1}] as STRUCT(a INT)[]) x",
+        "select cast(m as STRUCT(a INT)) x from (select MAP{'a':1} as m)"
+      )
+    do
+      val (d, e) = results(q)
+      d shouldContain "Unimplemented type for cast"
+      e shouldContain "A value of type"
+    check("select try_cast(MAP{'a':1} as STRUCT(a INT)) x")
+  }
+
   test("a TRY_CAST of a VARIANT to a list is NULL when any element fails") {
     check(
       "select try_cast([['bad'], ['2']]::variant as INTEGER[][]) x",
