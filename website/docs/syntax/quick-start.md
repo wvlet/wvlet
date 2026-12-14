@@ -65,7 +65,7 @@ limit 5
 
 ### One-Liner Queries
 
-In Wvlet, each query line often matches a single [relational operator](./), which processes a given input table and returns a new table. Newlines, however, are not mandatory. You can fit the whole query within a single line, which is convenient for quick data exploration:
+In Wvlet, each query line often matches a single [relational operator](./how-queries-work.md), which processes a given input table and returns a new table. Newlines, however, are not mandatory. You can fit the whole query within a single line, which is convenient for quick data exploration:
 
 ```wvlet run
 from tpch.tiny.customer where c_mktsegment = 'HOUSEHOLD' limit 5
@@ -221,7 +221,7 @@ You can also define reusable data models and functions that accept parameters. W
 
 ## Next Steps
 
-- [How a Wvlet query works](./index.md) starts the Language section, which explains each operator in turn, and the [Syntax Cheat Sheet](./query-syntax.md) lists them all.
+- [How a Wvlet query works](./how-queries-work.md) starts the Language section, which explains each operator in turn, and [Syntax](./index.md) lists them all.
 - [Save Tables in a Database](../usage/databases.md) keeps results as versioned tables in a folder, with the `wvlet` CLI.
 - [Tables and Files](../engines/wvlet-engine-tables.md) shows how to query your own Parquet, CSV, JSON, and Iceberg files, save results, and keep tables across sessions.
 - [DuckDB](../engines/duckdb.md), [Trino](../engines/trino.md), and [Snowflake](../engines/snowflake.md) show how to run the same queries on a SQL engine.

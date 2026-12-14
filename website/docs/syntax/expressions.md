@@ -318,7 +318,7 @@ The [duration reference](#duration-reference) lists the units, engine difference
 
 | Syntax | Meaning |
 | --- | --- |
-| `_` | The input of the current line; see [Refer to the current input](./index.md#current-input) |
+| `_` | The input of the current line; see [Refer to the current input](./how-queries-work.md#current-input) |
 | `_1`, `_2`, ... | The grouping keys of the preceding `group by`, from 1; see [Grouping and Aggregation](./aggregation.md#refer-to-grouping-keys) |
 | `1`, `2`, ... in `order by` | A column by its position, from 1 |
 | `agg_func(expr) over (partition by ... order by ...)` | A [window function](./window.md), with SQL's window syntax |

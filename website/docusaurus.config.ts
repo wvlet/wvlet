@@ -53,6 +53,7 @@ const docRedirects = [
   {from: '/docs/usage/trino', to: '/docs/engines/trino'},
   {from: '/docs/usage/snowflake', to: '/docs/engines/snowflake'},
   {from: '/docs/engines', to: '/docs/connectors'},
+  {from: '/docs/syntax/query-syntax', to: '/docs/syntax/'},
 ];
 
 // Site-wide structured data for search engines and AI search.
@@ -235,11 +236,6 @@ const config: Config = {
           href: '/docs/syntax/',
           position: 'left',
           label: 'Syntax',
-        },
-        {
-          to: '/docs/syntax/query-syntax',
-          position: 'left',
-          label: 'Cheat Sheet',
         },
         {
           to: '/docs/for-ai-agents',

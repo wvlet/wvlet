@@ -246,17 +246,19 @@ html.plugin-docs .markdown > h2 {
   border-radius: 4px;
 }
 
-/* The syntax cheat sheet (docs/syntax/query-syntax.md): compact tables for scanning */
-.wv-cheat-sheet table {
+/* The Syntax page (docs/syntax/index.md): compact tables for scanning */
+.wv-syntax-tables table {
   font-size: 0.9rem;
 }
 
-.wv-cheat-sheet th,
-.wv-cheat-sheet td {
+.wv-syntax-tables th,
+.wv-syntax-tables td {
   padding: 0.3rem 0.65rem;
   line-height: 1.45;
 }
 
-.wv-cheat-sheet td code {
+/* Keep each navbar item on one line */
+.navbar__item,
+.navbar__link {
   white-space: nowrap;
 }

@@ -122,4 +122,4 @@ where region = 1
 - `add` appends a column, `exclude` drops one, and `rename` renames one.
 - A `where` after `rename` uses the new name.
 
-See the [Syntax Cheat Sheet](./query-syntax.md) for every operator, and the playground's [Coming from SQL](pathname:///playground/#example=03_sql/01_sql_to_wvlet.sql) page for more SQL queries next to their Wvlet form.
+See [Syntax](./index.md) for every operator, and the playground's [Coming from SQL](pathname:///playground/#example=03_sql/01_sql_to_wvlet.sql) page for more SQL queries next to their Wvlet form.

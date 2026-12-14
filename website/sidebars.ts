@@ -26,9 +26,9 @@ const sidebars: SidebarsConfig = {
     {
       type: 'category',
       label: 'Language',
-      link: {type: 'doc', id: 'syntax/index'},
       items: [
-        'syntax/query-syntax',
+        'syntax/index',
+        'syntax/how-queries-work',
         'syntax/rows-and-columns',
         'syntax/expressions',
         'syntax/aggregation',

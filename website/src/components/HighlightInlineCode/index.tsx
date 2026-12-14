@@ -9,7 +9,7 @@ export function useInlineHighlight(): boolean {
 
 /**
  * Colors the inline code spans of its children as Wvlet, for reference pages whose tables and
- * lists are mostly code, such as the syntax cheat sheet and the stdlib reference.
+ * lists are mostly code, such as the Syntax page and the stdlib reference.
  */
 export default function HighlightInlineCode({
   className,

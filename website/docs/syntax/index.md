@@ -1,19 +1,20 @@
 ---
-description: "How a Wvlet query works: a table flows down through one operator per line, each line sees only the columns of the line above, and describe shows the schema at any line."
-sidebar_label: How Queries Work
-title: How a Wvlet query works
+sidebar_label: Syntax
+title: Syntax
+description: "Every Wvlet operator and statement on one page: from, where, select, add, group by, agg, join, concat, order by, limit, table writes, and catalog commands, with the SQL equivalent of each and a link to the page that explains it."
 ---
 
 import MovedAnchors from '@site/src/components/MovedAnchors';
-import {querySyntaxAnchors} from '@site/src/components/MovedAnchors/syntaxAnchors';
+import {syntaxIndexAnchors} from '@site/src/components/MovedAnchors/syntaxAnchors';
+import HighlightInlineCode from '@site/src/components/HighlightInlineCode';
 
-<MovedAnchors to="/docs/syntax/query-syntax" anchors={querySyntaxAnchors} />
+<MovedAnchors to="/docs/syntax/rows-and-columns" anchors={syntaxIndexAnchors} />
 
-# How a Wvlet query works
+# Syntax
 
-A Wvlet query reads a table and passes it down through a list of operators, one per line, in the order the data flows. Once you know three rules, you can read any Wvlet query from top to bottom: each operator returns a table, each line sees only the line above, and you can stop at any line to look at what it holds.
+This page lists every Wvlet operator and statement, with its SQL equivalent, so you can look one up by name. Each entry links to the page that explains it with examples. To learn how operators fit together, start with [How a Wvlet query works](./how-queries-work.md).
 
-This page explains those rules. The pages after it in the Language section build on them one topic at a time. To look up an operator by name, use the [Syntax Cheat Sheet](./query-syntax.md).
+A Wvlet query starts from a table and applies one operator per line, in the order the data flows. Most operators map to a SQL clause, so SQL users can read a query on sight. Chaining operators works like chaining calls on a [pandas DataFrame](https://pandas.pydata.org/docs/user_guide). Operator keywords are lower case.
 
 ```wvlet run
 from nation
@@ -22,112 +23,198 @@ add n_name.length as name_len
 order by name_len desc
 ```
 
-Read it as four steps:
+<HighlightInlineCode className="wv-syntax-tables">
 
-1. `from nation` reads the `nation` table.
-2. `where n_regionkey = 1` keeps the nations in region 1.
-3. `add n_name.length as name_len` adds a column with the length of each name.
-4. `order by name_len desc` sorts the rows, longest name first.
+## At a glance
 
-## Every operator takes a table and returns a table
+| Operator | Description | SQL equivalent | Example |
+| --- | --- | --- | --- |
+| **Data sources** | | | |
+| `from` | Read data from a table or file | `SELECT * FROM` | `from customers` |
+| `with` | Define a reusable subquery | `WITH ... AS` | `with t as { from users }` |
+| `show tables` | List available tables | `SHOW TABLES` | `show tables` |
+| **Filtering and selection** | | | |
+| `where` | Filter rows | `WHERE` | `where age > 21` |
+| `select` | Choose columns | `SELECT` | `select name, age` |
+| `limit` | Limit row count | `LIMIT` | `limit 10` |
+| `sample` | Random sampling | `TABLESAMPLE` | `sample 1000` |
+| **Column operations** | | | |
+| `add` | Add new columns | `SELECT *, expr AS` | `add price * 0.9 as discounted` |
+| `exclude` | Remove columns | - | `exclude password` |
+| `rename` | Rename columns | `AS` | `rename user_id as id` |
+| `shift` | Reorder columns | - | `shift name, email` |
+| **Aggregation** | | | |
+| `group by` | Group rows | `GROUP BY` | `group by category` |
+| `agg` | Add aggregations | `SELECT agg_func()` | `agg _.count, revenue.sum` |
+| `pivot` | Pivot table | `PIVOT` | `pivot on month` |
+| **Joining data** | | | |
+| `join` | Inner join | `JOIN` | `join orders on id = user_id` |
+| `left join` | Left outer join | `LEFT JOIN` | `left join orders on ...` |
+| `concat` | Union all | `UNION ALL` | `concat { from archive }` |
+| **Transformation** | | | |
+| `order by` | Sort rows | `ORDER BY` | `order by created_at desc` |
+| `dedup` | Remove duplicates | `DISTINCT` | `dedup` |
+| `unnest` | Expand arrays | `UNNEST` | `unnest(tags)` |
 
-`from` starts a query by producing a table, called a relation. Every operator after it takes the relation from the line above and returns a new one. `where` returns fewer rows. `add` returns one more column. `group by` returns one row per group.
+## Read data
 
-Because every operator returns a relation, any operator can follow any other. You add steps to the end of a query, and you can remove the last steps to see an earlier result. SQL fixes the order of its clauses (`SELECT ... FROM ... WHERE ... GROUP BY ... HAVING ... ORDER BY ... LIMIT`). Wvlet has no fixed order, so you write the steps in the order you want them to run:
+| Operator | Description | SQL equivalent |
+| --- | --- | --- |
+| [`from table`](./rows-and-columns.md#read-data-with-from) | Read from a table | `SELECT * FROM table` |
+| [`from 'file.parquet'`](./rows-and-columns.md#read-files) | Read from a file | - |
+| [`from 'query.wv'`](./data-models.md#save-a-query-in-a-wv-file) | Read the result of a saved query | - |
+| [`from [[...]]`](./rows-and-columns.md#read-inline-rows) | Read from inline values | `VALUES (...)` |
+| [`with alias as { query }`](./data-models.md#name-a-subquery-with-with) | Define a reusable subquery | `WITH alias AS (query)` |
+| [`from sql"..."`](./rows-and-columns.md#read-the-result-of-raw-sql) | Execute raw SQL | - |
+| [`from sql"..." in connector`](./data-models.md#run-a-model-on-a-connector) | Send raw SQL to a connector of the profile | - |
 
-```wvlet
-from ...         -- Scan the input data
-where ...        -- Apply filtering conditions
-where ...        -- [optional] Apply more filtering conditions
-add   ... as ... -- Add new columns
-group by ...     -- Group rows by the given columns
-agg ...          -- Add group aggregation expressions, such as _.count and amount.sum
-where ...        -- Apply filtering conditions for groups (HAVING clause in SQL)
-exclude ...      -- Remove columns from the output
-shift ...        -- Shift the column position to the left
-select ...       -- Select columns to output
-order by ...     -- Sort the rows by the given columns
-limit ...        -- Limit the number of rows to output
-```
+## List the catalog
 
-A query needs a `from` to read data, but it doesn't need a `select`. Without one, the query returns every column of the last line.
+| Operator | Description | SQL equivalent |
+| --- | --- | --- |
+| [`show tables`](./statements.md#list-tables-schemas-and-catalogs) | List all tables in the current schema | `SHOW TABLES` |
+| [`show tables in schema`](./statements.md#list-tables-schemas-and-catalogs) | List tables in a specific schema | `SHOW TABLES IN schema` |
+| [`show schemas`](./statements.md#list-tables-schemas-and-catalogs) | List all schemas in the catalog | `SHOW SCHEMAS` |
+| [`show schemas in catalog`](./statements.md#list-tables-schemas-and-catalogs) | List schemas in a specific catalog | `SHOW SCHEMAS IN catalog` |
+| [`show catalogs`](./statements.md#list-tables-schemas-and-catalogs) | List all available catalogs | `SHOW CATALOGS` |
+| `show models` | List all available models | - |
+| [`describe table`](./statements.md#inspect-a-query) | Show a table's or query's schema | `DESCRIBE table` |
 
-## Each line sees only the line above
+## Filter and select rows
 
-An operator reads the columns of the relation it receives, not the columns of the original table. After `rename`, the next line uses the new name. After `exclude`, the column is gone:
+| Operator | Description | SQL equivalent |
+| --- | --- | --- |
+| [`where condition`](./rows-and-columns.md#keep-rows-with-where) | Filter rows by condition | `WHERE condition` |
+| [`select col1, col2`](./rows-and-columns.md#select) | Select specific columns | `SELECT col1, col2` |
+| `select *` | Select all columns | `SELECT *` |
+| `select distinct cols` | Select unique values | `SELECT DISTINCT cols` |
+| [`limit n`](./rows-and-columns.md#sort-and-limit-rows) | Limit to n rows | `LIMIT n` |
+| [`sample n`](./rows-and-columns.md#sample-rows) | Random sample of n rows | `TABLESAMPLE` |
+| [`sample n%`](./rows-and-columns.md#sample-rows) | Random sample percentage | `TABLESAMPLE n PERCENT` |
+| [`sample rendezvous(n%) by keys`](./rows-and-columns.md#rendezvous-sampling) | Sample the rows of n% of the key values, consistently across relations | `WHERE hash(seed, keys) < ...` |
+| [`sample rendezvous(k) by keys`](./rows-and-columns.md#at-most-k-rows-per-key) | At most k rows per key value (user-contribution bounding) | `row_number() OVER (PARTITION BY keys ...) <= k` |
+| [`exists { subquery }`](./expressions.md#conditions) | Check if a subquery has results | `EXISTS (subquery)` |
 
-```wvlet run
-from nation
-rename n_name as name
-where name like 'U%'
-select name
-```
+## Change columns
 
-If a later line uses `n_name` after the `rename`, or `n_comment` after `exclude n_comment`, the query fails with a "Column not found" error that lists the columns that line can see. When a query fails this way, look at the line above the error and check which columns it returns.
+These operators change columns without changing the number of rows.
 
-The same rule explains a `where` that follows `agg`. After `group by` and `agg`, the relation holds one row per group. A `where` at that point filters groups, the same as SQL's `HAVING`. See [Grouping and Aggregation](./aggregation.md).
+| Operator | Description | SQL equivalent |
+| --- | --- | --- |
+| [`add expr as name`](./rows-and-columns.md#add) | Add a column to the right | `SELECT *, expr AS name` |
+| [`add to left expr as name`](./rows-and-columns.md#add) | Add a column to the left | `SELECT expr AS name, *` |
+| [`exclude col1, col2`](./rows-and-columns.md#exclude-rename-and-shift) | Remove specific columns | - |
+| [`rename old as new`](./rows-and-columns.md#exclude-rename-and-shift) | Rename columns | `old AS new` |
+| [`shift col1, col2`](./rows-and-columns.md#exclude-rename-and-shift) | Move columns to the left | - |
+| `shift to right cols` | Move columns to the right | - |
 
-## Look at any line with describe
+## Group and aggregate
 
-`describe` is an operator too. It returns the column names and types of the relation it receives, so you can put it after any line to see what that line holds:
+| Operator | Description | SQL equivalent |
+| --- | --- | --- |
+| [`group by cols`](./aggregation.md) | Group rows by columns | `GROUP BY cols` |
+| [`agg expr1, expr2`](./aggregation.md) | Add aggregation expressions | `SELECT agg_func(...)` |
+| `where` after `agg` | [Filter groups](./aggregation.md#filter-groups-with-where-after-agg) | `HAVING` |
+| [`count`](./aggregation.md#count-rows-with-count) | Count all rows | `SELECT COUNT(*)` |
+| [`pivot on col`](./aggregation.md#turn-values-into-columns-with-pivot) | Pivot table on column values | `PIVOT` |
+| [`unpivot val for col in (...)`](./aggregation.md#turn-columns-into-rows-with-unpivot) | Unpivot columns to rows | `UNPIVOT` |
 
-```wvlet run
-from nation
-where n_regionkey = 1
-select n_name, n_regionkey
-describe
-```
+Common aggregation functions, used in `agg` after `group by`:
 
-In the [`wvlet` shell](../usage/repl.md), you don't need to type it. Put the cursor on a line and press `ctrl-j ctrl-d` to describe the query up to that line, or `ctrl-j ctrl-t` to run it and see the rows. The [Quick Start](./quick-start.md#exploring-data) walks through both.
+- `_.count`: count rows in the group
+- `column.sum`: sum of column values
+- `column.avg`: average of column values
+- `column.min` / `column.max`: min and max values
+- `column.count_distinct`: count distinct values
+- `column.to_array`: collect values into an array
+- `column.max_by(other)` / `column.min_by(other)`: value of `column` at the max or min of `other`
 
-## Write operators in lower case, one step per line
+The [standard library](./stdlib.md#aggregation-functions) lists the rest.
 
-Operator keywords are lower case: `from`, `where`, `group by`. A line break between operators is optional, so a short query fits on one line:
+## Combine tables
 
-```wvlet run
-from nation where n_regionkey = 1 limit 3
-```
+| Operator | Description | SQL equivalent |
+| --- | --- | --- |
+| [`join table on condition`](./joins.md#inner-join) | Inner join | `JOIN table ON condition` |
+| [`left join table on condition`](./joins.md#left-join) | Left outer join | `LEFT JOIN table ON condition` |
+| [`right join table on condition`](./joins.md#right-join) | Right outer join | `RIGHT JOIN table ON condition` |
+| [`cross join table`](./joins.md#cross-join) | Cartesian product | `CROSS JOIN table` |
+| [`asof join`](./asof-join.md) | Time-based join | - |
+| [`concat { query }`](./joins.md#stack-rows-with-concat) | Union all results | `UNION ALL` |
+| [`intersect { query }`](./joins.md#compare-rows-with-intersect-and-except) | Set intersection | `INTERSECT` |
+| [`except { query }`](./joins.md#compare-rows-with-intersect-and-except) | Set difference | `EXCEPT` |
 
-Put each operator on its own line when the query grows, so you can add a comment to each step. When one line holds several operators, `|` can separate them. `|` is required after a line that ends with a trailing comma:
+## Sort and transform rows
 
-```wvlet run
-from nation
-select n_name, n_regionkey,
-| count
-```
+| Operator | Description | SQL equivalent |
+| --- | --- | --- |
+| [`order by col desc`](./rows-and-columns.md#sort-and-limit-rows) | Sort descending | `ORDER BY col DESC` |
+| [`order by col asc`](./rows-and-columns.md#sort-and-limit-rows) | Sort ascending | `ORDER BY col ASC` |
+| [`dedup`](./rows-and-columns.md#remove-duplicate-rows-with-dedup) | Remove duplicate rows | `SELECT DISTINCT *` |
+| [`unnest(array_col)`](./unnest.md) | Expand an array to rows | `UNNEST(array_col)` |
+| [`connected_components(src, dst)`](./connected-components.md) | Group linked ids into components | `WITH RECURSIVE` (DuckDB) |
+| [`reachable(src, dst)`](./reachable.md) | Every node downstream of each node, with its depth | `WITH RECURSIVE` |
+| [`interval_depth(start, end)`](./intervals.md) | Number of open intervals at each start or end | Window running sum |
+| [`interval_merge(start, end)`](./intervals.md) | Merge overlapping intervals into covered ranges | Window gaps-and-islands |
+| [`agg_func(expr) over (...)`](./window.md) | Window function | `OVER (...)` |
 
-## Refer to the current input with `_` {#current-input}
+## Test and debug
 
-An underscore `_` stands for the relation the line receives. `_.count` counts its rows, and `_.price` reads its `price` column when a plain name would be unclear. After `group by`, `_` is the rows of each group, so `_.count` counts the rows of each group:
+| Operator | Description | Use case |
+| --- | --- | --- |
+| [`test condition`](./test-syntax.md) | Assert test conditions | Testing queries |
+| [`debug { query }`](./statements.md#inspect-a-query) | Debug intermediate results | Debugging |
+| [`describe`](./statements.md#inspect-a-query) | Show query schema | Understanding output columns |
+| [`explain query`](./statements.md#inspect-a-query) | Show logical plan | Query optimization |
+| `explain sql"..."` | Explain raw SQL | SQL debugging |
+| [`\| function(args)`](./data-models.md#functions-and-query-fragments) | Apply a table function or query fragment | Custom transformations |
 
-```wvlet run
-from nation
-group by n_regionkey
-agg _.count as nations
-```
+## Write data
 
-## Where to go next
+These operators save or change data. Each also has a block form that leads with the effect (`save to t { query }`); see [Managing Tables and Schemas](table-management.md).
 
-The Language section covers one topic per page, in this order:
+| Operator | Description | Notes |
+| --- | --- | --- |
+| `save to table` | Create a new table | Overwrites if exists |
+| `save to table if not exists` | Seed a table once | No-op when the table exists |
+| `save to 'file.parquet'` | Save to a file | Supports various formats |
+| `save as view name` | Create or replace a view | Exports the query to SQL consumers |
+| `append to table` | Append to an existing table | Creates the table if missing (declared shape wins) |
+| `append to table on keys` | Insert-or-update by key | Lowered to `MERGE INTO` |
+| `update col = expr, ...` | Update matching rows | From the source table, like `delete` |
+| `delete` | Delete matching rows | From the source table |
 
-- [Syntax Cheat Sheet](./query-syntax.md): every operator and statement on one page, with its SQL equivalent.
-- [Rows and Columns](./rows-and-columns.md): read tables and files, filter rows, and add, drop, rename, and reorder columns.
-- [Expressions and Types](./expressions.md): literals, quoting, casts, NULL, conditions, arrays, structs, lambdas, and durations.
-- [Grouping and Aggregation](./aggregation.md): `group by`, `agg`, filtering groups, and `pivot`.
-- [Combining Tables](./joins.md): joins and set operations, with [AsOf Join](./asof-join.md) and [Unnest](./unnest.md).
-- [Window Functions](./window.md): running totals and rankings that keep every input row.
-- [Naming and Reusing Queries](./data-models.md): `val`, `with`, saved queries, models, and functions.
-- [Declaring Types](./types.md): `table`, `trait`, and `type` declarations.
-- [Statements and Scripts](./statements.md): statements, comments, `for` loops, catalog commands, and [tests](./test-syntax.md).
-- [Graphs](./graphs.md) and [Intervals](./intervals.md): unify linked ids with [`connected_components`](./connected-components.md), walk hierarchies with [`reachable`](./reachable.md), and count or merge overlapping intervals.
-- [Standard Library Functions](./stdlib.md): a tour of the functions you call on values, such as `name.upper` or `price.round(2)`, with the [full reference](./stdlib-reference.md) and the [function list in the playground](pathname:///playground/#functions), where you can browse, search, and run each example in your browser. [User-Defined Functions](./user-defined-functions.md) add your own.
+## Manage tables and schemas
 
-Other sections build on the language:
+Native statements for schemas, tables, and views; see [Managing Tables and Schemas](table-management.md) for the full guide.
 
-- [Managing Tables and Schemas](./table-management.md): create, write, change, and drop tables and views.
-- [Model Pipelines](./model-pipelines.md): build a folder of models in dependency order, like a dbt project, including incremental models.
-- [Flow & Stage Syntax](./flow.md): run stages in dependency order, with retries, timeouts, and schedules (experimental).
+| Statement | Description |
+| --- | --- |
+| `table users = { id: int, ... }` | Declare a table shape (side-effect-free; used for type checking and auto-creation); see [Declaring Types](types.md) |
+| `trait ip_address extends string = { def ... }` | Declare a method interface attached to a type; see [Declaring Types](types.md#traits-method-interfaces) |
+| `table backup like users` | Declare a second table with the same columns |
+| `create schema s [in 'uri'] [if not exists] [with k: v]` / `drop schema s [if exists] [with cascade: true]` | Schema lifecycle, locations, and engine options |
+| `create table t` / `... if not exists` / `create or replace table t` | SQL-equivalent table creation from a declaration |
+| `drop table t [if exists]` / `truncate t` | Remove a table / delete all rows |
+| `reshape t { add c: type / rename a as b / exclude c / set or drop c not null / set c = value / drop c default }` | Evolve a table's columns |
+| `rename table a to b` / `rename schema a to b` | Rename catalog objects |
+| `drop view v [if exists]` | Remove a view |
+| `import database 'file.duckdb' as name` | Attach an external database under an alias (`use '...' as name` is the older spelling) |
+| `use connector c` / `use schema s` / `use database name` / `use device gpu` | Switch the current connector, schema, imported database, or device (the last two on the [Wvlet engine](../engines/wvlet-engine-tables.md)); bare `use x` is a shorthand, an error when x names more than one of a device, an imported database, and a connector |
 
-If you are new to Wvlet, the [Quick Start](./quick-start.md) is a hands-on tour. If you know SQL, [Coming from SQL](./coming-from-sql.md) maps each SQL clause to its operator.
+## Define and script
 
-For contributors, the [language grammar](../development/grammar.md) describes the Wvlet parser, and the [SQL grammar](../development/sql-grammar.md) describes the SQL that Wvlet's SQL parser accepts.
+| Statement | Description | See |
+| --- | --- | --- |
+| `val name = expr` | Name a value | [Naming and Reusing Queries](./data-models.md#name-a-value-or-a-table-with-val) |
+| `val t(a, b) = [[...], ...]` | Name a table of constant rows | [Naming and Reusing Queries](./data-models.md#name-a-value-or-a-table-with-val) |
+| `select as name` | Name a query result for the session | [Naming and Reusing Queries](./data-models.md#name-a-result-with-select-as) |
+| `model name(params) = { query }` | Define a reusable query | [Naming and Reusing Queries](./data-models.md#define-a-model) |
+| `def name(params) = expr` | Define a function or query fragment | [Functions and query fragments](./data-models.md#functions-and-query-fragments) |
+| `apply name(args)` | Apply a query fragment | [Functions and query fragments](./data-models.md#functions-and-query-fragments) |
+| `for x in values { ... }` | Repeat statements once per value | [Statements and Scripts](./statements.md#for-loops) |
+| `-- comment`, `--- doc ---` | Comments and documentation comments | [Statements and Scripts](./statements.md#write-comments) |
+
+[Expressions and Types](./expressions.md) lists the expression syntax: literals, quoting, casts, conditions, arrays, structs, and lambdas.
+
+</HighlightInlineCode>
