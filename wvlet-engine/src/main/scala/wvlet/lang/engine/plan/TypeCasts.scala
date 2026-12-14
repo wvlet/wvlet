@@ -208,6 +208,8 @@ private[engine] object TypeCasts:
         notSupported("TIME", otherEngineHint)
       case other if other.typeName.name.equalsIgnoreCase("time") =>
         notSupported("TIME", otherEngineHint)
+      case _ if unsupportedTypeNames.contains(name) =>
+        notSupported(name.toUpperCase, otherEngineHint)
       // One letter before a string is a prefix such as E'...', B'...', or X'...'
       case g: DataType.GenericType
           if !(literal && g.typeName.name.length == 1) &&
@@ -246,16 +248,21 @@ private[engine] object TypeCasts:
     "record"
   )
 
+  /** Types a cast would keep untyped, so that the value kept its own type: fail instead */
+  private val unsupportedTypeNames: Set[String] = Set(
+    "bit",
+    "bitstring",
+    "bignum",
+    "varint",
+    "enum",
+    "geometry"
+  )
+
   /** DuckDB's other type names, which the engine doesn't support yet but must not call unknown */
   private val otherTypeNames: Set[String] =
     Set(
       "blob",
       "bytea",
-      "bit",
-      "bitstring",
-      "bignum",
-      "varint",
-      "enum",
       "union",
       "list",
       "timestamp_s",
