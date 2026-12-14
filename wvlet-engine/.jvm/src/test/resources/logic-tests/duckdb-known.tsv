@@ -715,7 +715,6 @@ text positions: negative, past the end, code points, graphemes	types/nested/list
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	56	rows differ	3f90a602cc39	1
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	61	rows differ	d89a2079f75b	1
 text positions: negative, past the end, code points, graphemes	types/nested/map/test_map_vector_types.test	80	same values, other class	91c798a8d0e9	1
-time zones	sql_export/icu_datepart_roundtrip.test	136	rows differ	16f6f4188419	2
 typeof prints other names	binder/integer_literal_binding.test	22	rows differ	71a816fd4591	1
 typeof prints other names	collate/collate_distinct_aggregate.test	62	rows differ	528216157206	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	194df394479d	1
@@ -754,7 +753,6 @@ typeof prints other names	sql_export/call_values.test	125	rows differ	0ea8f94b66
 typeof prints other names	sql_export/call_values.test	148	rows differ	ad85b467e9d3	2
 typeof prints other names	sql_export/call_values.test	171	rows differ	41823f9c94ac	2
 typeof prints other names	sql_export/constant_values.test	5	rows differ	85abf8c0e32d	1
-typeof prints other names	sql_export/icu_datepart_roundtrip.test	65	rows differ	28e9eabaa9f9	1
 typeof prints other names	sql_export/json_ordering.test	13	rows differ	ac4606a3d077	1
 typeof prints other names	sql_export/statement_verification.test	103	rows differ	2326c3471a29	1
 typeof prints other names	types/decimal/test_decimal_ops.test	316	rows differ	95402bb79eeb	1
