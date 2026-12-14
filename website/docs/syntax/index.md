@@ -55,6 +55,7 @@ order by name_len desc
 | `order by` | Sort rows | `ORDER BY` | `order by created_at desc` |
 | `dedup` | Remove duplicates | `DISTINCT` | `dedup` |
 | `unnest` | Expand arrays | `UNNEST` | `unnest(tags)` |
+| `apply` | Apply a query fragment or a built-in operator | - | `apply reachable(src, dst)` |
 
 ## Read data
 
@@ -152,10 +153,7 @@ The [standard library](./stdlib.md#aggregation-functions) lists the rest.
 | [`order by col asc`](./rows-and-columns.md#sort-and-limit-rows) | Sort ascending | `ORDER BY col ASC` |
 | [`dedup`](./rows-and-columns.md#remove-duplicate-rows-with-dedup) | Remove duplicate rows | `SELECT DISTINCT *` |
 | [`unnest(array_col)`](./unnest.md) | Expand an array to rows | `UNNEST(array_col)` |
-| [`connected_components(src, dst)`](./connected-components.md) | Group linked ids into components | `WITH RECURSIVE` (DuckDB) |
-| [`reachable(src, dst)`](./reachable.md) | Every node downstream of each node, with its depth | `WITH RECURSIVE` |
-| [`interval_depth(start, end)`](./intervals.md) | Number of open intervals at each start or end | Window running sum |
-| [`interval_merge(start, end)`](./intervals.md) | Merge overlapping intervals into covered ranges | Window gaps-and-islands |
+| [`apply name(args)`](./data-models.md#functions-and-query-fragments) | Apply a query fragment, or a built-in operator such as the [graph](./graphs.md) and [interval](./intervals.md) operators | - |
 | [`agg_func(expr) over (...)`](./window.md) | Window function | `OVER (...)` |
 
 ## Test and debug
