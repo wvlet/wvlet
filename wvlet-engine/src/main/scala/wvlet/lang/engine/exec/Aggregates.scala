@@ -1046,7 +1046,8 @@ object Aggregates:
       var i = 0
       while i < n do
         val key = k.get(i)
-        if key != null then
+        // As in DuckDB, rows with a NULL value or key are skipped (arg_min_null keeps them)
+        if key != null && !v.isNull(i) then
           val g   = groups(i)
           val cur = keys(g)
           if cur == null || (
@@ -1061,6 +1062,8 @@ object Aggregates:
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(ptype, values.take(numGroups).toSeq)
+
+  end ByKey
 
   final class BoolAgg(isAnd: Boolean) extends ObjAccumulator:
     def ptype: PType                                               = PType.Bool

@@ -2149,7 +2149,7 @@ Largest value
 
 `min_by(expr: sql): A`
 
-Value of this column at the row where the given expression is smallest
+Value of this column at the row where the given expression is smallest, skipping rows where either is NULL
 
 <StdlibMeta on={"array"} />
 
@@ -2161,7 +2161,7 @@ Value of this column at the row where the given expression is smallest
 
 `max_by(expr: sql): A`
 
-Value of this column at the row where the given expression is largest
+Value of this column at the row where the given expression is largest, skipping rows where either is NULL
 
 <StdlibMeta on={"array"} />
 

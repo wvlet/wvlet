@@ -243,7 +243,7 @@ The most common aggregate functions:
 - `column.min` / `column.max`: min and max values
 - `column.count_distinct`: count distinct values
 - `column.to_array`: collect values into an array
-- `column.max_by(other)` / `column.min_by(other)`: value of `column` at the max or min of `other`
+- `column.max_by(other)` / `column.min_by(other)`: value of `column` at the max or min of `other`, skipping rows where either is NULL
 
 ```wvlet
 val sales(store_id, amount, product) = [

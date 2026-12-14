@@ -924,6 +924,13 @@ class WindowOp(
         null
     if objs == null then
       eligibleNonNull()
+    if isBy then
+      val x = args(0).gather(rows, size)
+      var k = 0
+      while k < size do
+        if x.isNull(k) then
+          eligible(k) = false
+        k += 1
 
     // Whether row a strictly beats row b
     def beats(a: Int, b: Int): Boolean =
