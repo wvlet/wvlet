@@ -19,6 +19,8 @@ import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.Committer
 import wvlet.lang.lstore.Follower
+import wvlet.lang.lstore.LogBatch
+import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogRootCodec
@@ -161,6 +163,28 @@ class LogCatalog private (
 
   /** The catalog at its latest seq */
   def latest: CatalogView = CatalogView(relations, head)
+
+  /**
+    * The batches of seqs `from` to `to` of this branch (its parent's up to its fork), read in
+    * parallel windows. A missing batch, as truncation below the horizon leaves, is
+    * `UNEXPECTED_STATE`
+    */
+  def batches(from: Long, to: Long): Seq[(Long, LogBatch)] = (from to to)
+    .grouped(LogCatalog.batchWindow)
+    .flatMap { seqs =>
+      readAll
+        .get(seqs.map(LogStorage.logPath))
+        .zip(seqs)
+        .map { (bytes, seq) =>
+          val b = bytes.getOrElse(
+            throw StatusCode
+              .UNEXPECTED_STATE
+              .newException(s"Log batch ${seq} is missing; it may have been truncated")
+          )
+          seq -> LogBatchCodec.decode(b)
+        }
+    }
+    .toSeq
 
   /** A transaction of `ops`, which [[commit]] or [[commitAll]] submit */
   def transaction(
@@ -458,6 +482,9 @@ object LogCatalog:
   private[lstore] def unmarked(p: LogProtocol): Boolean = p.lists(Set(LogFeature.LogTruncation))
 
   val metadataPath = LogProtocol.path
+
+  /** How many batches [[LogCatalog.batches]] reads at once */
+  val batchWindow: Int = 64
 
   /** Runs independent storage requests, such as an object store's deletes, on the task runner */
   val parallelCalls: ParallelCalls =

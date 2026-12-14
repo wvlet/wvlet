@@ -723,14 +723,17 @@ class LogWarehouse(
       else
         CatalogExpiry.checkRetained(c, None, seq, s"${alias.getOrElse(root)}.system.${name}")
         c.at(seq)
-    LogSystemTables.table(
-      name,
-      view,
-      as,
-      c.root,
-      LogSystemTables.droppedRows(c, view.seq, defaultSchema),
-      defaultSchema
-    )
+    if name.equalsIgnoreCase("changesets") then
+      Some(LogChangesets.table(c, view, as, defaultSchema))
+    else
+      LogSystemTables.table(
+        name,
+        view,
+        as,
+        c.root,
+        LogSystemTables.droppedRows(c, view.seq, defaultSchema),
+        defaultSchema
+      )
 
   /** `show versions in <key>`: the versions that changed the table, as of this statement */
   def versionsTable(key: String, as: String): MemTable =
@@ -752,14 +755,17 @@ class LogWarehouse(
   def systemTableOnBranch(name: String, branch: String, as: String): Option[MemTable] =
     val c    = catalog.onBranch(branch)
     val view = c.latest
-    LogSystemTables.table(
-      name,
-      view,
-      as,
-      c.root,
-      LogSystemTables.droppedRows(c, view.seq, defaultSchema),
-      defaultSchema
-    )
+    if name.equalsIgnoreCase("changesets") then
+      Some(LogChangesets.table(c, view, as, defaultSchema))
+    else
+      LogSystemTables.table(
+        name,
+        view,
+        as,
+        c.root,
+        LogSystemTables.droppedRows(c, view.seq, defaultSchema),
+        defaultSchema
+      )
 
   // ---- Writes: each is one transaction ----
 

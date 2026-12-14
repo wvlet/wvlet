@@ -373,7 +373,7 @@ from orders at version 120                 -- read a table as of a version
 create snapshot month_close                -- name the current version
 from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
-from system.commits                        -- also system.tables, schemas, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
+from system.commits                        -- also system.changesets (one row per transaction), system.tables, schemas, columns, partitions, partition_stats, partition_sets, partition_set_stats, snapshots, roots, dropped_tables
 call compact_catalog()                     -- compact the catalog now (call prod.compact_catalog() for an imported one; compact() is a deprecated alias)
 call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 32 MB) into sorted ones; no table: every table
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one; 'sales.orders' writes iceberg/sales.orders/); call drop_iceberg_export('orders') removes it

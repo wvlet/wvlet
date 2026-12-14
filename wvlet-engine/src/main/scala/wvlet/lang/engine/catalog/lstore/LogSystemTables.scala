@@ -25,11 +25,12 @@ import java.time.LocalDate
 /**
   * The catalog's own relations, queryable as `system.<name>` (`prod.system.<name>` for an attached
   * database): `tables`, `schemas`, `columns`, `partitions`, `partition_sets`, `snapshots`, and
-  * `commits`, read at one catalog version, and the views `partition_stats` and
-  * `partition_set_stats` of the column statistics of each data file and each partition set.
-  * `partitions` lists every data file, inline or in a partition set. `roots` lists the partition
-  * sets of the catalog's latest root, which holds the statistics of compacted files and changes no
-  * other relation. `dropped_tables` lists the dropped tables `restore table` can still restore
+  * `commits`, read at one catalog version, `changesets` (one row per transaction, see
+  * [[LogChangesets]]), and the views `partition_stats` and `partition_set_stats` of the column
+  * statistics of each data file and each partition set. `partitions` lists every data file, inline
+  * or in a partition set. `roots` lists the partition sets of the catalog's latest root, which
+  * holds the statistics of compacted files and changes no other relation. `dropped_tables` lists
+  * the dropped tables `restore table` can still restore
   */
 object LogSystemTables:
   private def schemaOf(columns: (String, PType)*): Schema = Schema(
@@ -119,7 +120,8 @@ object LogSystemTables:
         "row_count"        -> PType.Int64,
         "restorable_until" -> PType.TimestampTz
       ),
-    "commits" ->
+    "changesets" -> LogChangesets.schema,
+    "commits"    ->
       schemaOf(
         "tx_id"       -> PType.Str,
         "version"     -> PType.Int64,
