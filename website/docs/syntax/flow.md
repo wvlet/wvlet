@@ -574,6 +574,15 @@ Runs are managed with `wvlet flow session` subcommands:
 - `wvlet flow session resume <run_id>`: re-run a failed or cancelled run from its first non-successful stage, reusing the materialized tables of stages that already succeeded. The run's recorded arguments and `run_time`/`run_date` are re-bound automatically, so a parameterized or backfilled run resumes with exactly the values of its original invocation.
 - `wvlet flow session clean`: delete terminal run records and drop their run-scoped `__wv_flow_*` tables. With `--stale`, also remove running records whose liveness lease expired (crashed runs).
 
+### Flows of deployed projects
+
+A server runs the flows of [deployed projects](./model-pipelines.md#deploy). With an [access policy](../usage/remote-server.md#access-control), each run executes as the project's `runAs` user (else its owner) and is checked when each stage runs:
+
+- Each stage needs `run_job` on the user's org, `usage` on the connection of `stage s in <connector>`, and the grants its body needs: `read` for the tables it reads (in `wait until` sensors too), and `write`, `append`, or `create` for `save to` and `append to`.
+- `activate('file', ...)` needs a server admin, `activate('webhook', ...)` needs nothing more, and any other target needs `usage` on the connection of its name. The same rules apply to `on_failure:`, `on_success:`, and `on_finish:` hooks, which skip a denied target with a warning.
+- Grants to groups apply when the access policy lists the user in the group; groups from the identity provider don't reach these runs.
+- A denied stage fails with `PERMISSION_DENIED`, without retries, and the error stays in the run's history. Revoking a grant stops the next stage that needs it.
+
 ### Flow runs in the web UI
 
 `wvlet server -w <folder>` serves a **Flow Runs** page next to the query editor: recent runs with state badges, per-run stage states, attempts, and errors, and a flow-name filter. The page reads the same run store as the `wvlet flow session` commands, so runs triggered from the CLI or a scheduler daemon on the same working folder appear as they happen, and the list auto-refreshes while a run is in flight.

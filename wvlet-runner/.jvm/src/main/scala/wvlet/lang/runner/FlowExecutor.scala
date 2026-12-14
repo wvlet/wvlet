@@ -23,6 +23,8 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.analyzer.AccessCheck
+import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.transform.FlowParams
@@ -347,6 +349,9 @@ class FlowExecutor(
           .map(millis => java.time.Instant.ofEpochMilli(millis).atZone(zoneId))
       )
       .getOrElse(ZonedDateTime.now(zoneId))
+    // Under an access policy, each run sees the grants as they are when it starts
+    if ctx.global.isAccessControlled then
+      ctx.global.accessControl.refresh()
     val paramBindings = FlowParams.bind(flow, effectiveArgs)
     val bindings      = FlowExecutor.runTimeBindings(resolvedRunTime) ++ paramBindings
     executeInternal(
@@ -448,7 +453,13 @@ class FlowExecutor(
 
     // Stages materialize into run-scoped tables so that concurrent runs and real tables with the
     // same name never collide
-    def tableFor(stageName: String): String = FlowExecutor.stageTableName(runId, stageName)
+    def tableFor(stageName: String): String =
+      val table = FlowExecutor.stageTableName(runId, stageName)
+      // Stage bodies read the run tables of earlier stages, which the run created itself
+      AccessCheck.allowOwnTable(
+        TableName.parse(DoubleQuotedIdentifier(table, Span.NoSpan).fullName)
+      )
+      table
 
     // In-flight attempt tracking, keyed by (stage, attempt). Worker threads register their
     // active SQL statement while it executes; the scheduler thread cancels statements and
@@ -529,6 +540,10 @@ class FlowExecutor(
                 Thread.sleep((deadline - System.currentTimeMillis()).max(1L).min(maxSlice))
                 beat(attemptKey)
 
+            // Checked when the stage runs, so a revoked grant stops the next stage
+            AccessCheck.checkStage(ls.stage, stageNames)
+            ls.activateTargets
+              .foreach(spec => AccessCheck.checkSink(spec.target, spec.params, ls.stage.span))
             // A wait operator delays the materialization of this stage
             ls.waitMillis
               .foreach { delay =>
@@ -1165,7 +1180,8 @@ class FlowExecutor(
                       val nonRetryable =
                         e match
                           case we: WvletLangException =>
-                            we.statusCode == StatusCode.NOT_IMPLEMENTED
+                            we.statusCode == StatusCode.NOT_IMPLEMENTED ||
+                            we.statusCode == StatusCode.PERMISSION_DENIED
                           case _ =>
                             false
                       // A cancelled run does not retry: the stage ends as cancelled
@@ -1321,6 +1337,7 @@ class FlowExecutor(
         )
         hooks.foreach { spec =>
           try
+            AccessCheck.checkSink(spec.target, spec.params, flow.span)
             activationSinks.find(_.name == spec.target) match
               case Some(sink) =>
                 workEnv.info(

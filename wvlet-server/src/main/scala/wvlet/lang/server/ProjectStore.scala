@@ -37,6 +37,9 @@ import scala.util.control.NonFatal
   *
   * @param manifest
   *   The text of the revision's `wvlet.json`
+  * @param org
+  *   The org of the principal that deployed it, which the project's runs belong to. Absent for
+  *   revisions deployed by a principal without an org, and by older servers
   */
 case class StoredRevision(
     project: String,
@@ -47,7 +50,8 @@ case class StoredRevision(
     gitCommit: Option[String] = None,
     deployer: Option[String] = None,
     message: Option[String] = None,
-    runAs: Option[String] = None
+    runAs: Option[String] = None,
+    org: Option[String] = None
 ):
   def totalBytes: Long = files.map(_.size).sum
 
@@ -239,7 +243,8 @@ class ProjectStore(
           gitCommit = deploy.request.gitCommit,
           deployer = deploy.deployer,
           message = deploy.request.message,
-          runAs = deploy.runAs
+          runAs = deploy.runAs,
+          org = principal.org
         )
         FileSystem.writeString(
           deploy.stagingDir.resolve(WvletProject.ManifestFileName),

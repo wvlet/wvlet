@@ -19,6 +19,7 @@ Grants on catalogs, schemas, tables, and connections, checked in the compiler so
 
 - **Jobs need `run_job`.** Every top-level statement except `show`, `describe`, `use`, grants, and definitions needs `run_job` on the principal's org (`AccessControl.canRunJobs`), checked after its data checks so hidden objects stay not found. A principal without an org needs an admin. An org admin owns its org object (`AccessPolicy.check`). Checked in the compiler, so local and embedded use (the admin) are unchanged.
 - **Privileges apply to kinds.** `Privilege.objectKinds` lists the kinds each privilege can be granted on; `Grant.validate` rejects the others in `grant` statements; a policy file's such grants are dropped with a warning (`AccessPolicyFile.validGrants`), so a file that loaded before still loads.
+- **Flow runs are checked per stage.** A flow compiles leniently like any definition; `FlowExecutor` calls `AccessCheck.checkStage` on each stage attempt before it runs (`usage` on its `in <connector>`, its body strictly, so sensors and `save`/`append` too, then `run_job`), and `AccessCheck.checkSink` before each activation and notification hook (`file` needs an admin, since it writes with the server's credentials, `webhook` passes, any other target needs `usage` on the connection of its name). Names of the flow's stages and its run-scoped tables are the run's own (`allowOwnTable`), so the scan assertion passes them. A denial fails the attempt with `PERMISSION_DENIED` and is not retried; a denied hook is logged and skipped. Each run calls `refresh()` once, so a revoked grant stops the next stage.
 - **Projects** are a securable object without an org segment (like `--projects-dir`), with case-sensitive names, as their folders are. `GrantProjectAuthorizer` maps `ProjectAction`s to grants (see [server](server.md#projects)).
 
 ## Adding a plan node
@@ -27,4 +28,6 @@ A new relation or statement that reads a table, file, or connection, or changes 
 
 ## Not yet
 
-- Runs of a project's flows as its run-as principal, with per-run checks ([plan](../plans/2026-12-14-jobs-and-flows-access.md), PR 2), and `FlowApi` for non-admins with run-history visibility (PR 3).
+- `FlowApi` for non-admins with run-history visibility ([plan](../plans/2026-12-14-jobs-and-flows-access.md), PR 3).
+- Groups from the identity provider for flow runs: the run-as principal carries only the policy's `groups`.
+- An org for projects deployed by the static-token admin, which has none: their runs need a `runAs` that is a policy admin.

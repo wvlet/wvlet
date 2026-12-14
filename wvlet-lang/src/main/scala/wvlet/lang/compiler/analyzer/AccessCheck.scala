@@ -150,6 +150,30 @@ object AccessCheck extends Phase("access-check"):
           verify(TableName.parse(r.name.fullName), r.span)
       }
 
+  /**
+    * Check a stage of a flow run before it runs, as the context's principal: `usage` on the
+    * connection it runs in, its body strictly (reads, `wait until` sensors, saves), then `run_job`.
+    * Names of the flow's stages read its own run tables. A no-op without a policy
+    */
+  def checkStage(stage: StageDef, stageNames: Set[String])(using ctx: Context): Unit =
+    if ctx.global.isAccessControlled then
+      Checker().checkStage(stage, stageNames)
+
+  /**
+    * Check an activation or notification target of a flow run, as the context's principal: a `file`
+    * sink needs an admin, `webhook` sends what the run read, and any other target (a profile
+    * connector or an installed sink) needs `usage` on the connection of its name. A no-op without a
+    * policy
+    */
+  def checkSink(target: String, params: Map[String, String], span: Span)(using ctx: Context): Unit =
+    if ctx.global.isAccessControlled then
+      Checker().checkSink(target, params, span)
+
+  /** Let the run read and write a table it created itself, such as a flow's run-scoped tables */
+  def allowOwnTable(name: TableName)(using ctx: Context): Unit =
+    if ctx.global.isAccessControlled then
+      ctx.global.addCheckedTable(name)
+
   private def denied(obj: SecurableObject, privilege: Privilege, span: Span)(using
       ctx: Context
   ): Throwable = StatusCode
@@ -232,6 +256,28 @@ object AccessCheck extends Phase("access-check"):
     private var lenient   = false
     // The connector a model body is pinned to (`model m in <connector>`)
     private var pinnedConnection = Option.empty[String]
+    // The stages of the flow whose stage is being checked: their names read run tables
+    private var flowStages = Set.empty[String]
+
+    def checkStage(stage: StageDef, stageNames: Set[String]): Unit =
+      flowStages = stageNames
+      stage
+        .engine
+        .foreach { e =>
+          require(SecurableObject.connection(e.leafName), Privilege.usage, e.span)
+          pinnedConnection = Some(e.leafName)
+        }
+      stage.body.foreach(visit)
+      requireRunJob(stage.span)
+
+    def checkSink(target: String, params: Map[String, String], span: Span): Unit =
+      target match
+        case "webhook" =>
+        case "file"    =>
+          // Local or remote, the file is written with the server's own credentials
+          requireAdmin(s"write ${params.getOrElse("path", "a file")}", span)
+        case other =>
+          require(SecurableObject.connection(other), Privilege.usage, span)
 
     private def require(obj: SecurableObject, privilege: Privilege, span: Span): Boolean =
       if ac.check(principal, obj, privilege) then
@@ -343,7 +389,9 @@ object AccessCheck extends Phase("access-check"):
         g.addCheckedTable(name)
 
     private def readRef(r: TableRef): Unit =
-      if r.name.nameParts.size > 3 then
+      if flowStages.contains(r.name.fullName) then
+        ()
+      else if r.name.nameParts.size > 3 then
         requireAdmin(s"read ${r.name.fullName}", r.span)
       else
         readObject(
@@ -422,6 +470,11 @@ object AccessCheck extends Phase("access-check"):
           // A name the catalogs don't know is sent to the backend as written, so it is checked
           // like a table: hidden when its schema isn't visible, and read otherwise
           readRef(r)
+          false
+        case m: FlowMerge =>
+          // A merge source that isn't a stage is read as a table at run time
+          m.sources
+            .foreach(src => readRef(TableRef(UnquotedIdentifier(src.fullName, src.span), src.span)))
           false
         case f: FileScan =>
           checkPath(f.path.unquotedValue, f.span)

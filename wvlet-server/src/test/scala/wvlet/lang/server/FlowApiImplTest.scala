@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.access.AccessControl
 import wvlet.lang.runner.activity.InMemoryItemStore
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.api.v1.flow.FlowApi
@@ -105,6 +106,7 @@ class FlowApiImplTest extends WvletDITest:
       .bindInstance[TaskQueue](TaskQueue(InMemoryItemStore()))
       .bindInstance[ProjectStore](ProjectStore(s"${workDir}/.wvlet/projects"))
       .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
+      .bindInstance[AccessControl](AccessControl.allowAll)
 
   test("return the stage graph of the work folder's flows") {
     val graph = dep[FlowApi].getFlowGraph(FlowApi.FlowGraphRequest())

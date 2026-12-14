@@ -282,7 +282,7 @@ The server runs a project's flows from its active revision:
 - `wvlet project run <flow>` starts one run of a flow of the active revision. Pass arguments as a flow call: `wvlet project run "daily(segment = 'a')"`. The command returns once the run has started; follow it in the server's web UI.
 - Each run records its project and revision. Resuming a failed run reruns the revision it ran, even after a newer deploy or a rollback.
 - Runs write into the `target` catalog and schema of the revision's `wvlet.json`, which win over the server's `--catalog` and `--schema`. Tables of the in-process wvlet engine without their own storage go to an L-Store database of the project under the server's `--projects-dir`, so projects don't share tables by accident.
-- Flows run as the server for now; `runAs` is recorded but not applied until the server authenticates users.
+- With an access policy, each run of a project's flow runs as the active revision's `runAs`, else the project's owner, in the org of the user who deployed it. Every stage, `wait until` sensor, `save`/`append`, and activation is checked against that user's grants when it runs, and the run needs `run_job` on the org. A denied stage fails with `PERMISSION_DENIED` in the run's history, so revoking a grant stops the next run. Without a policy, flows run as the server.
 - The server doesn't apply `keep_runs:` to project runs yet, and runs of different projects don't satisfy each other's `depends on`.
 
 ## Migrating from dbt

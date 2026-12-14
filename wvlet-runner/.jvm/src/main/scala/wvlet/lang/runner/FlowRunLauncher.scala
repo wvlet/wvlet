@@ -15,6 +15,8 @@ package wvlet.lang.runner
 
 import wvlet.lang.runner.activity.ItemStore
 import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
@@ -87,14 +89,18 @@ object FlowRunLauncher extends LogSupport:
 
   /**
     * Compile all .wv files in the work folder and collect flow definitions. With the `profile` that
-    * will run them, the in-process wvlet engine types the data files they read
+    * will run them, the in-process wvlet engine types the data files they read. Runs of the result
+    * execute as `principal`, each stage checked against its grants in `accessControl` when it runs
     */
   def loadFlows(
       workFolder: String,
       workEnv: WorkEnv,
-      profile: Option[Profile] = None
+      profile: Option[Profile] = None,
+      principal: Principal = Principal.admin,
+      accessControl: AccessControl = AccessControl.allowAll
   ): LoadedFlows =
     val compiler = Compiler(CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv))
+    compiler.setAccessControl(principal, accessControl)
     if profile.exists(p => WvletEngineSession.isInProcess(p.defaultEngine)) then
       WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path)
     val compileResult = compiler.compile()
