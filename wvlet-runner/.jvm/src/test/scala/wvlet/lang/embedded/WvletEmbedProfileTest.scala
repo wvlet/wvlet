@@ -88,6 +88,18 @@ class WvletEmbedProfileTest extends UniTest:
     rows("from app.accounts where id = 2 select balance") shouldBe IndexedSeq(IndexedSeq(207L))
   }
 
+  test("should read the connector's tables through models and save them to engine tables") {
+    engine.query("model rich = { from app.accounts where balance >= 207 select id, name }")
+    rows("from rich order by id select name") shouldBe IndexedSeq(IndexedSeq("b"), IndexedSeq("c"))
+    rows("from rich select count(*) as n") shouldBe IndexedSeq(IndexedSeq(2L))
+    engine.query("from app.accounts where id <= 2 select id, name save to saved_accounts")
+    rows("from saved_accounts order by id select name") shouldBe
+      IndexedSeq(IndexedSeq("a"), IndexedSeq("b"))
+    engine.query("from rich save to saved_rich")
+    rows("from saved_rich order by id select id") shouldBe
+      IndexedSeq(IndexedSeq(2L), IndexedSeq(3L))
+  }
+
   test("should empty the plan cache on a SQL statement other than a query") {
     rows("from app.accounts where id = 1 select name") shouldBe IndexedSeq(IndexedSeq("a"))
     val hits = engine.cachedPlanHits

@@ -142,6 +142,29 @@ class OltpSourceQueryTest extends UniTest:
         fail(s"Unexpected engine connector: ${other}")
   }
 
+  test("should read OLTP tables through a model") {
+    rows("""model rich = {
+        |  from app.accounts where balance >= 200 select id, name
+        |}
+        |from rich select name order by name""".stripMargin) shouldBe Seq("bob", "carol", "dave")
+    rows("""model by_id(k: long) = {
+        |  from app.accounts where id = k select name
+        |}
+        |from by_id(3)""".stripMargin) shouldBe Seq("carol")
+  }
+
+  test("should save rows read from an OLTP table") {
+    run("from app.accounts where balance >= 300 select id, name save to oltp_saved")
+    rows("from oltp_saved select name order by name") shouldBe Seq("carol", "dave")
+    run("from app.accounts where id = 1 select id, name append to oltp_saved")
+    rows("from oltp_saved select count(*) as n") shouldBe Seq("3")
+    provider.getConnector(engine) match
+      case w: WvletEngineConnector =>
+        w.session.tableNames.filter(_.startsWith("__wv_src_")) shouldBe Nil
+      case other =>
+        fail(s"Unexpected engine connector: ${other}")
+  }
+
   test("should derive key bounds only from literals of the key's type") {
     val stock = KeyedTable(
       "stock",
