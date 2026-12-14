@@ -58,7 +58,12 @@ class EngineDoubleTextTest extends UniTest:
         "1e21",
         "2.5e-5",
         "0.1",
-        "-0.0"
+        "-0.0",
+        "0.0005",
+        "0.001",
+        "-12.5",
+        "9999999.5",
+        "1e7 + 0.5"
       ).map(x => s"SELECT CAST(${x}::DOUBLE AS VARCHAR)")*
     )
   }
@@ -76,7 +81,16 @@ class EngineDoubleTextTest extends UniTest:
         "NaN",
         "+nan",
         " inf ",
-        "infinit"
+        "infinit",
+        "+-inf",
+        "-+inf",
+        "--inf",
+        "-+nan",
+        "+-infinity",
+        "+-1",
+        "-+1",
+        "0.0005",
+        "-12.5"
       ).map(x => s"SELECT TRY_CAST('${x}' AS DOUBLE)")*
     )
   }
