@@ -666,6 +666,7 @@ class EngineOptimizerToggleTest extends UniTest:
     * TPC-DS plans of the golden scales: spec/basic has plans that some of them change
     */
   private val changesOtherPlans: Set[Optimization] = Set(
+    Optimization.KeyRangeScans,
     Optimization.CollapseWindowFrames,
     Optimization.WindowPartitionFilters,
     Optimization.WindowSemiJoins,

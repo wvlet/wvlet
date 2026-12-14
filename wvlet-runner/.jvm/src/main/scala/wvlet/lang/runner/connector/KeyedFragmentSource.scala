@@ -388,7 +388,9 @@ class KeyedFragmentSource(
 
   override def takesKeyRanges: Boolean = true
 
-  override def canFilterOn(column: String): Boolean = table.key.exists(_.equalsIgnoreCase(column))
+  override def canFilterOn(column: String): Boolean = (table.key ++ table.indexes).exists(
+    _.equalsIgnoreCase(column)
+  )
 
   // The rows of each access read so far: scans of a table read twice may read different ranges
   private val rowsOf = scala.collection.mutable.Map.empty[KeyAccess, IndexedSeq[Array[Any]]]

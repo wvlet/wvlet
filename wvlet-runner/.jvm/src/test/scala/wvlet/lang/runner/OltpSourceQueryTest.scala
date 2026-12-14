@@ -256,7 +256,11 @@ class OltpSourceQueryTest extends UniTest:
       // Point gets of an int and a text key column
       """from app.stock join app.accounts on stock.w_id = accounts.id
         |where stock.w_id in (1, 2) and stock.item = 'a'
-        |select stock.qty order by stock.qty""".stripMargin -> Seq("10", "20")
+        |select stock.qty order by stock.qty""".stripMargin -> Seq("10", "20"),
+      // An index lookup
+      """from app.stock join app.accounts on stock.w_id = accounts.id
+        |where accounts.name = 'alice' and stock.item < 'b'
+        |select stock.item order by stock.item""".stripMargin -> Seq("a", "ab")
     )
     val session =
       provider.getConnector(engine) match
