@@ -389,16 +389,11 @@ theorem merge_sound (b : Block R) (op : Op R) (ha : accepts b.shape op.kind = tr
       have hs' : s = true := by simpa using hsel
       subst hs'
       first
-        | have hk := hs.1 _ rfl
-          have hw := hs.2 _ rfl
-          simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
-            allHaving_nil, filter_true', Bool.false_eq_true, ite_false, hk, hw]
-        | have hk := hs.1 _ rfl
-          simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
-            allHaving_nil, filter_true', Bool.false_eq_true, ite_false, hk]
         | have hw := hs.2 _ rfl
           simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
             allHaving_nil, filter_true', Bool.false_eq_true, ite_false, hw]
+        | simp only [Block.add, Block.eval, Block.select, Block.finish, Op.step, allWhere_nil,
+            allHaving_nil, filter_true', Bool.false_eq_true, ite_false]
   | limit n =>
     simp only [accepts, Block.shape, Op.kind, Bool.and_eq_true, Bool.not_eq_true',
       Bool.or_eq_false_iff] at ha
