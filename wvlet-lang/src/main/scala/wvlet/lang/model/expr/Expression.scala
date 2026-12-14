@@ -67,6 +67,16 @@ trait Expression extends SyntaxTreeNode with LogSupport:
       case _ =>
         false
 
+  /** `f` applied to each element, in a loop that adds few frames per level of a deep expression */
+  private def mapElements(f: Any => AnyRef): IndexedSeq[AnyRef] =
+    val n    = productArity
+    val args = Array.ofDim[AnyRef](n)
+    var i    = 0
+    while i < n do
+      args(i) = f(productElement(i))
+      i += 1
+    scala.collection.immutable.ArraySeq.unsafeWrapArray(args)
+
   def transformPlan(rule: PartialFunction[LogicalPlan, LogicalPlan]): Expression =
     def recursiveTransform(arg: Any): AnyRef =
       arg match
@@ -83,7 +93,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         case null =>
           null
 
-    val newArgs = productIterator.map(recursiveTransform).toSeq
+    val newArgs = mapElements(recursiveTransform)
     copyInstance(newArgs)
 
   /**
@@ -113,7 +123,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         case null =>
           null
 
-    val newArgs = productIterator.map(iter).toIndexedSeq
+    val newArgs = mapElements(iter)
     if changed then
       copyInstance(newArgs)
     else
@@ -140,7 +150,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         case null =>
           null
 
-    val newArgs = productIterator.map(iter).toIndexedSeq
+    val newArgs = mapElements(iter)
     if changed then
       copyInstance(newArgs)
     else
@@ -214,7 +224,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
     val newExpr: Expression = rule.applyOrElse(this, identity[Expression])
 
     // Next, apply the rule to child nodes
-    val newArgs = newExpr.productIterator.map(recursiveTransform).toIndexedSeq
+    val newArgs = newExpr.mapElements(recursiveTransform)
     if changed then
       newExpr.copyInstance(newArgs)
     else
@@ -255,7 +265,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
           null
 
     // Apply the rule first to child nodes
-    val newArgs = productIterator.map(iter).toIndexedSeq
+    val newArgs = mapElements(iter)
     val newExpr =
       if changed then
         copyInstance(newArgs)
@@ -300,7 +310,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
           other
         case null =>
           null
-    val newArgs = productIterator.map(iter).toIndexedSeq
+    val newArgs = mapElements(iter)
     if changed then
       copyInstance(newArgs)
     else
@@ -336,7 +346,7 @@ trait Expression extends SyntaxTreeNode with LogSupport:
         case null =>
           null
 
-    val newArgs = productIterator.map(iterOnce).toIndexedSeq
+    val newArgs = mapElements(iterOnce)
     if changed then
       copyInstance(newArgs)
     else
