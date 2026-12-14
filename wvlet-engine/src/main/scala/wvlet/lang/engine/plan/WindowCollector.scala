@@ -55,14 +55,15 @@ class WindowCollector(
 
   def ref(binder: Binder, e: Expression): VExpr =
     val call = toCall(binder, e)
+    val id   = call.id
     val i    =
       if (call.args ++ call.partitionBy ++ call.orderBy.map(_.expr)).exists(RowFn.callsVolatile)
       then
-        val n = volatileSeen.getOrElse(call.id, 0)
-        volatileSeen(call.id) = n + 1
-        calls.indices.filter(calls(_).id == call.id).lift(n).getOrElse(-1)
+        val n = volatileSeen.getOrElse(id, 0)
+        volatileSeen(id) = n + 1
+        calls.indices.filter(calls(_).id == id).lift(n).getOrElse(-1)
       else
-        calls.indexWhere(_.id == call.id)
+        calls.indexWhere(_.id == id)
     val idx =
       if i >= 0 then
         i
