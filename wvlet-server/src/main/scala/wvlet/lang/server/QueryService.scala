@@ -118,6 +118,21 @@ class QueryService(
     ThreadUtil.newDaemonThreadFactory("wvlet-query-service")
   )
 
+  private val idleSweeper: ScheduledExecutorService =
+    val t = Executors.newSingleThreadScheduledExecutor(
+      ThreadUtil.newDaemonThreadFactory("wvlet-result-sweeper")
+    )
+    val period          = config.resultIdleTimeout.toMillis.min(60000L).max(100L)
+    val sweep: Runnable =
+      () =>
+        try
+          sweepIdleResults(System.currentTimeMillis())
+        catch
+          case NonFatal(e) =>
+            warn(s"Sweeping idle results failed: ${e.getMessage}", e)
+    t.scheduleWithFixedDelay(sweep, period, period, TimeUnit.MILLISECONDS)
+    t
+
   // Checks the pool's low-memory killer: reservations check it too, but a query that holds its
   // memory without reserving more never does
   private val killerTimer: Option[ScheduledExecutorService] = memoryPool
@@ -171,6 +186,7 @@ class QueryService(
 
   override def close(): Unit =
     killerTimer.foreach(_.shutdownNow())
+    idleSweeper.shutdownNow()
     workers.shutdownNow()
     // Let interrupted workers report their completion before the listener closes
     workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
@@ -359,7 +375,9 @@ class QueryService(
           info.copy(pageToken = "2", status = QueryStatus.CANCELED, completedAt = Some(now))
         )
       }
-    Option(submittedMap.get(queryId)).flatMap(_.native).foreach(_.drop())
+    Option(submittedMap.get(queryId))
+      .flatMap(_.native)
+      .foreach(_.drop(Some(StatusCode.QUERY_CANCELLED -> s"Query ${queryId} was cancelled")))
     dropped match
       case Some(s) =>
         // Never dispatched, so no worker reports its completion
@@ -581,7 +599,6 @@ class QueryService(
 
   /** Drop finished queries past the retention or the count limit; the caller holds `lock` */
   private def evictFinished(now: Instant): Unit =
-    sweepIdleResults(now.toEpochMilli)
     val cutoff = now.minusMillis(config.finishedQueryRetention.toMillis)
     while finished.nonEmpty && finished.head._2.isBefore(cutoff) do
       evict(finished.dequeue()._1)
@@ -673,7 +690,7 @@ class QueryService(
         ApiQueryResult(
           schema = c.schema.fields.map(f => Column(f.name.name, f.dataType.typeDescription)).toSeq,
           rows = Seq.empty,
-          actualTotalRows = Some(n.rowCount.toInt)
+          actualTotalRows = Some(n.rowCount.min(Int.MaxValue).toInt)
         )
     }
     complete(queryId)(

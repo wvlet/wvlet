@@ -195,6 +195,14 @@ class StatementHandlerTest extends UniTest:
     post(P.closePath(id, slug), as = Some(bob)).statusCode shouldBe 410
   }
 
+  test("should answer readers of a cancelled query with the cancellation") {
+    val (id, slug) = idAndSlug(submit("from unnest(range(0, 20000)) as t(i)"))
+    engineService.cancel(id, alice)
+    val r = fetch(id, slug, 1)
+    r.statusCode shouldBe 400
+    r.header(P.ErrorCodeHeader) shouldBe Some("QUERY_CANCELLED")
+  }
+
   test("should refuse other methods and requests without an identity") {
     handler.answer(Request.get(P.BasePath)).statusCode shouldBe 405
     post(P.BasePath, """{"query": "select 1"}""", as = None).statusCode shouldBe 401
@@ -211,7 +219,7 @@ class StatementHandlerTest extends UniTest:
   test("should drop a result no one fetched within the idle timeout") {
     val service = newService(
       ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
-      small.withResultIdleTimeout(0.millis)
+      small.withResultIdleTimeout(500.millis)
     )
     try
       val h               = StatementHandler(service)
@@ -225,13 +233,8 @@ class StatementHandlerTest extends UniTest:
       )
       val (id, slug) = idAndSlug(first)
       ask(Request.post(P.batchPath(id, slug, 1))).statusCode shouldBe 200
-      Thread.sleep(5)
-      // A new submission sweeps idle results
-      ask(
-        Request
-          .post(P.BasePath)
-          .withJsonContent("""{"query": "from [[2]] as t(a)", "waitMillis": 30000}""")
-      )
+      // The sweeper runs every 500 ms
+      Thread.sleep(2000)
       ask(Request.post(P.batchPath(id, slug, 1))).statusCode shouldBe 410
     finally
       service.close()

@@ -44,9 +44,13 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
   private var state: State = State.Open
   private var totalRows    = 0L
   private var truncated    = false
+  // Why the result was dropped, when fetches should answer that instead of "expired"
+  private var dropCause: Option[(StatusCode, String)] = None
 
   @volatile
   private var lastAccessMillis = System.currentTimeMillis()
+
+  private val readers = java.util.concurrent.atomic.AtomicInteger(0)
 
   /** The rows stored so far */
   def rowCount: Long = synchronized(totalRows)
@@ -54,9 +58,9 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
   /** Whether the result is dropped: closed, cancelled, or expired */
   def isDropped: Boolean = synchronized(state == State.Dropped)
 
-  /** Whether no fetch has come for `timeoutMillis` */
+  /** Whether no fetch is waiting and none has come for `timeoutMillis` */
   def isIdle(nowMillis: Long, timeoutMillis: Long): Boolean =
-    nowMillis - lastAccessMillis > timeoutMillis
+    readers.get() == 0 && nowMillis - lastAccessMillis > timeoutMillis
 
   /** A sink writing the query's engine batches into this result, in batches of `batchBytes` */
   def sink(batchBytes: Long): ResultSink =
@@ -109,9 +113,13 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
         Stored.Spilled(path, rows, crc)
     synchronized {
       if state == State.Dropped then
-        // Dropped while writing: the files go with the folder, the memory here
-        if inMemory then
-          release(bytes.length)
+        // drop() already released this batch's memory, and may have deleted the folder before
+        // this file was written
+        stored match
+          case Stored.Spilled(path, _, _) =>
+            FileSystem.delete(path)
+          case _ =>
+            ()
         throw StatusCode.QUERY_CANCELLED.newException("The query's result was closed")
       batches += stored
       totalRows += rows
@@ -135,9 +143,11 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
   }
 
   /** Drop the batches, their memory, and their files; later fetches answer "expired" */
-  def drop(): Unit =
+  def drop(cause: Option[(StatusCode, String)] = None): Unit =
     val wasDropped = synchronized {
       val was = state == State.Dropped
+      if !was then
+        dropCause = cause
       state = State.Dropped
       batches.clear()
       release(memoryBytes)
@@ -160,7 +170,14 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
     * request
     */
   def await(index: Int, waitMillis: Long, settle: Boolean = false): Answer =
-    lastAccessMillis = System.currentTimeMillis()
+    readers.incrementAndGet()
+    try
+      awaitAnswer(index, waitMillis, settle)
+    finally
+      lastAccessMillis = System.currentTimeMillis()
+      readers.decrementAndGet()
+
+  private def awaitAnswer(index: Int, waitMillis: Long, settle: Boolean): Answer =
     val deadline         = System.nanoTime() + waitMillis * 1000000L
     val (stored, answer) = synchronized {
       var remaining = deadline - System.nanoTime()
@@ -180,10 +197,9 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
             case State.Failed(code, message) =>
               Answer.Failed(code, message)
             case State.Dropped =>
-              Answer.Expired
+              dropCause.fold(Answer.Expired)(Answer.Failed(_, _))
         (None, a)
     }
-    lastAccessMillis = System.currentTimeMillis()
     stored match
       case Some(s) =>
         val bytes =
@@ -207,7 +223,7 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
       case None =>
         answer
 
-  end await
+  end awaitAnswer
 
 end NativeResult
 

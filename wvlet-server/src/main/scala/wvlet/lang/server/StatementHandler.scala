@@ -167,7 +167,7 @@ class StatementHandler(queryService: QueryService) extends RxHttpHandler with Lo
       case b: NativeResult.Answer.Batch if b.batchCount.contains(1) =>
         // The whole result goes out now; nothing is left to fetch or close
         result.drop()
-      case _: NativeResult.Answer.End =>
+      case _: NativeResult.Answer.End | _: NativeResult.Answer.Failed =>
         result.drop()
       case _ =>
         ()

@@ -325,12 +325,19 @@ class StatementResult private[connector] (
       case None =>
         if prefetcher == null then
           prefetcher = client.newPrefetcher()
-        // Keep `prefetch` fetches running ahead of the reader
-        while pending.size < prefetch do
+        // Keep `prefetch` fetches running ahead of the reader, up to the last batch once known
+        val end = last.batchCount.getOrElse(Int.MaxValue)
+        while pending.size < prefetch && nextIndex + pending.size <= end do
           val i = nextIndex + pending.size
           pending.enqueue(i -> prefetcher.nn.start(() => client.fetch(queryId, slug, i)))
         val (_, p) = pending.dequeue()
-        val a      = p.get()
+        val a      =
+          try
+            p.get()
+          catch
+            case e: Throwable =>
+              close()
+              throw e
         nextIndex += 1
         last = a
         if a.body.isEmpty then
