@@ -162,6 +162,9 @@ object PType:
         Int64
       case DataType.FloatType | DataType.RealType | DataType.DoubleType =>
         Float64
+      // FLOAT(p), whose precision TypeCasts checks
+      case t if t.typeName.name.equalsIgnoreCase("float") =>
+        Float64
       case d: DataType.DecimalType =>
         (d.precision, d.scale) match
           case (DataType.IntConstant(p), DataType.IntConstant(s)) =>

@@ -85,7 +85,7 @@ object ValueOps:
         catch
           case _: NumberFormatException =>
             try
-              toLong(JBigDecimal(t))
+              toLong(exactText(t))
             catch
               case _: NumberFormatException =>
                 radixInteger(s) match
@@ -144,6 +144,16 @@ object ValueOps:
       case other =>
         throw castError(other, "double")
 
+  private val textExponent = "[eE]([+-]?[0-9]+)$".r.unanchored
+
+  /** The exact number of a text; DuckDB reads its exponent as a 16-bit integer */
+  private def exactText(t: String): JBigDecimal =
+    t match
+      case textExponent(e) if !BigInt(e.stripPrefix("+")).isValidShort =>
+        throw NumberFormatException(s"The exponent of ${t} is out of range")
+      case _ =>
+        JBigDecimal(t)
+
   def toBigDecimal(v: Any): JBigDecimal =
     v match
       case b: JBigDecimal =>
@@ -156,7 +166,7 @@ object ValueOps:
         JBigDecimal(java.lang.Double.toString(d))
       case s: String =>
         try
-          JBigDecimal(s.trim)
+          exactText(s.trim)
         catch
           case _: NumberFormatException =>
             throw castError(s, "decimal")

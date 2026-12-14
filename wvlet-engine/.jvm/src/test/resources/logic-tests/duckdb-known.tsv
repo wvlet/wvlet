@@ -346,7 +346,6 @@ a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	59
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow_table.test	39	the engine accepts what must fail	d01479528c1d	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_promotion.test	50	the engine accepts what must fail	7084e6c5d4be	1
 a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal_ops.test	357	the engine accepts what must fail	c5bd5072eb13	1
-a cast to a narrow DECIMAL is not checked	types/numeric/float_precision.test	68	the engine accepts what must fail	8700e3771a72	1
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 a list, struct or map cast to text prints as Scala does	aggregate/aggregates/test_histogram.test	176	rows differ	f3df54bb7689	1
@@ -380,11 +379,8 @@ dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	r
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	94	rows differ	c8807da567b1	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_limits.test	68	the engine accepts what must fail	af9106dd31f3	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/timestamp/timestamp_offset_boundaries.test	5	rows differ	6906a209f6b9	1
-casts to narrow and unsigned integers are not checked	cast/string_to_integer_exponent_cast.test	259	the engine accepts what must fail	343c13258243	1
 casts to narrow and unsigned integers are not checked	function/generic/test_barrier.test	48	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	function/list/lambdas/reduce_initial.test	560	the engine accepts what must fail	4dbacfdf06e1	1
-casts to narrow and unsigned integers are not checked	function/numeric/test_mod_min_negative_one.test	25	the engine accepts what must fail	49eae7cf4e47	1
-casts to narrow and unsigned integers are not checked	function/numeric/test_modulo_min_by_minus_one.test	17	the engine accepts what must fail	49eae7cf4e47	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	69	the engine accepts what must fail	b860fa3cf19e	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	77	the engine accepts what must fail	6b1827e9cec1	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	81	the engine accepts what must fail	b094473daa82	1
@@ -395,8 +391,6 @@ casts to narrow and unsigned integers are not checked	function/numeric/test_type
 casts to narrow and unsigned integers are not checked	optimizer/secure_view_pushdown.test	154	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	161	rows differ	19179d7b6773	1
 casts to narrow and unsigned integers are not checked	types/list/mix_numeric_types.test	51	rows differ	b7a506b0c9b0	1
-casts to narrow and unsigned integers are not checked	types/numeric/float_precision.test	47	the engine accepts what must fail	7ab3a9df6dd0	1
-casts to narrow and unsigned integers are not checked	types/numeric/float_precision.test	52	the engine accepts what must fail	f387759a74a7	1
 casts to narrow and unsigned integers are not checked	types/numeric/hugeint_try_cast.test	154	rows differ	6e4db71a3ddd	1
 collations are ignored	collate/collate_struct_minmax.test	26	rows differ	95e9c699cfac	1
 collations are ignored	collate/collate_struct_minmax.test	31	rows differ	a5a8ee88caac	1
@@ -575,7 +569,6 @@ integer arithmetic does not overflow	function/numeric/test_unary.test	54	the eng
 integer arithmetic does not overflow	function/numeric/test_unary.test	58	the engine accepts what must fail	b224e06678f9	1
 integer arithmetic does not overflow	function/numeric/test_unary.test	62	the engine accepts what must fail	2579a5d0e153	1
 integer arithmetic does not overflow	function/operator/test_division_overflow.test	14	the engine accepts what must fail	779b10743eb3	1
-integer arithmetic does not overflow	function/operator/test_division_overflow.test	32	the engine accepts what must fail	15930bcef4b9	1
 integer arithmetic does not overflow	function/operator/test_division_overflow.test	5	the engine accepts what must fail	9da07d72e8bd	1
 integer arithmetic does not overflow	function/string/test_substring.test	259	the engine accepts what must fail	a21fc3d65baf	1
 integer arithmetic does not overflow	function/string/test_substring.test	264	the engine accepts what must fail	e423ec592801	1
@@ -752,8 +745,8 @@ typeof prints other names	types/numeric/combinations/utinyint_combinations.test	
 typeof prints other names	types/numeric/combinations/utinyint_combinations.test	18	rows differ	cebe9b548686	1
 typeof prints other names	types/numeric/combinations/utinyint_combinations.test	24	rows differ	26e94ebc272f	1
 typeof prints other names	types/numeric/combinations/utinyint_combinations.test	6	rows differ	049a2b142781	1
-typeof prints other names	types/numeric/float_precision.test	11	rows differ	2a794b3d14d8	1
-typeof prints other names	types/numeric/float_precision.test	16	rows differ	4728e30a0210	1
+typeof prints other names	types/numeric/float_precision.test	11	rows differ	8e9fe517e1d9	1
+typeof prints other names	types/numeric/float_precision.test	16	rows differ	1e14be3052a5	1
 typeof prints other names	types/numeric/float_precision.test	21	rows differ	c773529fb342	1
 typeof prints other names	types/numeric/float_precision.test	26	rows differ	ee44b27de3e1	1
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	11	rows differ	644d091b3897	1
