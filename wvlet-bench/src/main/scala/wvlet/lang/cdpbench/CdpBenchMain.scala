@@ -129,7 +129,7 @@ class CdpBenchMain:
 
   @command(description = "Show the commands", isDefault = true)
   def help: Unit = println(
-    "Usage: cdp-bench <generate|sweep|report|unify-report|graph> [options] (--help for options)"
+    "Usage: cdp-bench <run|generate|sweep|report|unify-report|graph> [options] (--help for options)"
   )
 
   @command(description = "Generate a dataset under --root (reused when it exists)")
@@ -138,6 +138,67 @@ class CdpBenchMain:
     dataset.root,
     log
   )
+
+  @command(description =
+    "Run the strategies over the tiny fixture or a generated dataset once, checked against " +
+      "L0, and keep the databases"
+  )
+  def run(
+      dataset: CdpDatasetOption,
+      @option(
+        prefix = "--fixture",
+        description =
+          "tiny (default): six 30-minute epochs of the hand-written fixture; generated: " +
+            "the dataset of the dataset options"
+      )
+      fixture: String = "tiny",
+      @option(
+        prefix = "--strategies",
+        description = "Comma list of strategies besides L0 (default L1,B)"
+      )
+      strategies: String = "L1,B",
+      @option(prefix = "--interval", description = "Epoch interval of a generated dataset (1h)")
+      interval: String = "1h",
+      @option(prefix = "--epochs", description = "Most epochs (generated dataset: 24)")
+      epochs: Option[Int] = None
+  ): Unit =
+    requireSpecDir()
+    val run =
+      fixture match
+        case "tiny" =>
+          CdpBenchArm.tinyRun
+        case "generated" =>
+          val sec  = CdpBenchSweep.durationSec(interval)
+          val dir  = CdpBenchGenerate.ensureDataset(dataset.params, dataset.root, log)
+          val base = CdpBenchArm.generatedRun(
+            dir,
+            intervalSec = sec,
+            windowSec = CdpBenchSweep.WindowSec,
+            waitSec = math.max(3600L, sec),
+            capSec = Some(CdpBenchSweep.CapSec)
+          )
+          base.withEpochs(math.min(base.epochs, 24))
+        case other =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"--fixture takes tiny or generated, not ${other}")
+    val limited = epochs.fold(run)(n => run.withEpochs(math.min(run.epochs, n)))
+    if limited.epochs < 1 then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"no epochs to run: --epochs ${epochs.getOrElse("")}, interval ${CdpBenchSweep.label(
+              limited.intervalSec
+            )}"
+        )
+    val path = CdpBenchRun.run(
+      limited,
+      CdpBenchSweep.strategiesNamed(CdpBenchMain.list(strategies)),
+      log
+    )
+    log(s"Summary: ${path}")
+
+  end run
 
   @command(description =
     "Run every strategy over a dataset at each interval, checked against L0 every epoch"
@@ -158,7 +219,7 @@ class CdpBenchMain:
       strategies: Option[String] = None,
       @option(
         prefix = "--audiences",
-        description = "Comma list of audience counts (default 7, the base)"
+        description = "Comma list of audience counts (default: the base audiences)"
       )
       audiences: String = CdpAudienceRules.baseCount.toString,
       @option(

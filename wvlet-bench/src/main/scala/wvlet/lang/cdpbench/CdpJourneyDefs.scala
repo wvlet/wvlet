@@ -75,7 +75,7 @@ case class CdpJourneyDef(
     salt: String = ""
 )
 
-/** The journey definitions strategy `B`'s tick evaluates. See spec/cdp-bench/README.md */
+/** The journey definitions strategy `B`'s tick evaluates. See spec/cdp-bench/REFERENCE.md */
 object CdpJourneyDefs:
   val stepKinds: Seq[String] = Seq(
     "wait_duration",

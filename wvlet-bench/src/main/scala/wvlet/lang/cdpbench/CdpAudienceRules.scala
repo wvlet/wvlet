@@ -29,7 +29,7 @@ import wvlet.lang.api.StatusCode
   * when `attribute` is `""`, else of a product whose current `attribute` is `value`), `campaign`
   * (as `events`, counting only events whose campaign's current `attribute`, `campaign_id`,
   * `objective`, or `category`, is `value`), or `audience` (a member of `ref`); `negate` flips the
-  * condition. See spec/cdp-bench/README.md
+  * condition. See spec/cdp-bench/REFERENCE.md
   */
 case class CdpAudienceRule(
     audience: String,
