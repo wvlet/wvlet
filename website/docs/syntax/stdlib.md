@@ -1,4 +1,8 @@
+import HighlightInlineCode from '@site/src/components/HighlightInlineCode';
+
 # Standard Library Functions
+
+<HighlightInlineCode>
 
 Wvlet has a standard library of functions that you call with dot syntax on column values, such as `name.upper` or `price.round(2)`. They run on the [Wvlet engine](../engines/wvlet-engine.md#functions). When you compile a query for a database such as DuckDB, Trino, Hive, Snowflake, or BigQuery, Wvlet writes each function in that database's SQL, so the same query runs on each of them.
 
@@ -293,3 +297,5 @@ Pattern strings stay engine-specific even when Wvlet maps the function name:
 - Snowflake's JSON paths omit the leading `$.`.
 
 On the Wvlet engine, a call must name a standard library function or a function that the engine implements. Any other name fails with `FUNCTION_NOT_FOUND` when the query compiles. When you compile for DuckDB or Trino, their own functions are bundled with the standard library, so calls such as `bit_count(x)` type-check offline and pass through to the generated SQL. For other databases, or for user-defined functions of a database, import its function catalog with [`wvlet catalog import`](../usage/catalog-import.md).
+
+</HighlightInlineCode>

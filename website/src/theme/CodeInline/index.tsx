@@ -11,19 +11,26 @@ type Token = {types: string[]; content: string; empty?: boolean};
 
 /**
  * The Wvlet grammar leaves names plain. In short spans such as signatures, a name after `.` is a
- * method call and a name after a single `:` is a type, so color them that way.
+ * method call, a name after a single `:` is a type, and a leading name before a single `:` is the
+ * function of a signature (`length: int`), so color them that way.
  */
 function refine(line: Token[]): Token[] {
+  const isName = (t: Token) =>
+    (t.types.includes('plain') || t.types.length === 0) &&
+    /^[A-Za-z_][A-Za-z0-9_]*$/.test(t.content.trim());
+  const isColon = (t?: Token) => t !== undefined && t.content.trim() === ':';
+  const solid = line.filter((t) => t.content.trim() !== '');
   let prev = '';
   return line.map((token) => {
-    const text = token.content;
+    const text = token.content.trim();
     let t = token;
-    if (token.types.includes('plain') || token.types.length === 0) {
-      const m = /^[A-Za-z_][A-Za-z0-9_]*$/.exec(text.trim());
-      if (m && prev === '.') t = {...token, types: ['function']};
-      else if (m && prev === ':') t = {...token, types: ['variable']};
+    if (isName(token)) {
+      const k = solid.indexOf(token);
+      if (prev === '.') t = {...token, types: ['function']};
+      else if (prev === ':') t = {...token, types: ['variable']};
+      else if (k === 0 && isColon(solid[1])) t = {...token, types: ['function']};
     }
-    if (text.trim() !== '') prev = text.trim().slice(-1) === ':' && text.trim() !== '::' ? ':' : text.trim().slice(-1);
+    if (text !== '') prev = text.slice(-1) === ':' && text !== '::' ? ':' : text.slice(-1);
     return t;
   });
 }
