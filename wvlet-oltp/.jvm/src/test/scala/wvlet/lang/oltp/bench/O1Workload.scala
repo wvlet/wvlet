@@ -104,7 +104,7 @@ class O1Workload(
             .toIndexedSeq
         O1Txn.NewOrder(w, d, c, lines)
       else
-        O1Txn.Payment(w, d, c, rnd.nextLong(100, 500001), rnd.nextLong(Long.MaxValue))
+        O1Txn.Payment(w, d, c, rnd.nextLong(100, 500001), rnd.nextLong(O1Widths.historyIds))
     else
       val k = zipf.nextScrambled(rnd)
       if rnd.nextDouble() < readFraction then
@@ -182,8 +182,13 @@ end O1Workload
 case class O1Widths(key: Int, warehouse: Int, district: Int, customer: Int, item: Int):
   val quantity: Int  = 2
   val amount: Int    = 6
-  val history: Int   = 19
+  val history: Int   = 18
   val lineCount: Int = 2
+
+object O1Widths:
+  // 18 digits: the plan cache's probe changes each digit of a shape's first statement (8 to 9), and
+  // a 19-digit id past Long.MaxValue would make the Payment shape uncacheable for that client
+  val historyIds: Long = 1000000000000000000L
 
 object O1Workload:
   val districts: Int   = 10
