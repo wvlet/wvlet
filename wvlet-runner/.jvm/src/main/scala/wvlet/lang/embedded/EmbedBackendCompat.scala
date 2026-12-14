@@ -84,8 +84,8 @@ private class QueryExecutorBackend(workEnv: WorkEnv, profile: Profile) extends E
       hit   <- p.cachedUnitOf(shape)
     yield hit
 
-  override def remember(text: String, unit: CompilationUnit, rootContext: Context): Unit = plans
-    .foreach(_.remember(StatementShape.of(text), unit, rootContext))
+  override def remember(text: Option[String], unit: CompilationUnit, rootContext: Context): Unit =
+    plans.foreach(_.remember(text.flatMap(StatementShape.of), unit, rootContext))
 
   override def clearPlans(): Unit = plans.foreach(_.clear())
 

@@ -48,8 +48,11 @@ private[lang] trait EmbedBackend extends AutoCloseable:
   /** A unit of `text` with a cached plan bound, and its root context */
   def cachedUnitOf(text: String): Option[(CompilationUnit, Context)] = None
 
-  /** Offer a compiled Wvlet statement to the plan cache */
-  def remember(text: String, unit: CompilationUnit, rootContext: Context): Unit = ()
+  /**
+    * Offer a compiled statement to the plan cache. Without `text` (SQL) nothing is cached, but a
+    * statement other than a query still empties the cache
+    */
+  def remember(text: Option[String], unit: CompilationUnit, rootContext: Context): Unit = ()
 
   /** Empty the plan cache, when names may mean something else */
   def clearPlans(): Unit = ()

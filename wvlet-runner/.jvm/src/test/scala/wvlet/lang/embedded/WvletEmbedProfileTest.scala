@@ -88,6 +88,14 @@ class WvletEmbedProfileTest extends UniTest:
     rows("from app.accounts where id = 2 select balance") shouldBe IndexedSeq(IndexedSeq(207L))
   }
 
+  test("should empty the plan cache on a SQL statement other than a query") {
+    rows("from app.accounts where id = 1 select name") shouldBe IndexedSeq(IndexedSeq("a"))
+    val hits = engine.cachedPlanHits
+    engine.query("use main", QueryLanguage.Sql)
+    rows("from app.accounts where id = 2 select name") shouldBe IndexedSeq(IndexedSeq("b"))
+    engine.cachedPlanHits shouldBe hits
+  }
+
   test("should spool the last query's rows, and return them to a streaming cursor") {
     val c = engine.openQuery("from app.accounts order by id select id", stream = true)
     try c.toList.map(_.head) shouldBe List(1L, 2L, 3L, 10L)

@@ -359,10 +359,9 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
       val compileResult = compileWithDefinitions(unit)
       // A broken earlier definition fails only the queries that use it
       compileResult.reportErrorsInContextUnit
-      if !unit.sourceFile.isSQL then
-        backend.remember(text, unit, compileResult.context)
-        // The cache compiles another unit to check how literals bind
-        compileResult.context.global.setContextUnit(Some(unit))
+      backend.remember(Option.when(!unit.sourceFile.isSQL)(text), unit, compileResult.context)
+      // The cache compiles another unit to check how literals bind
+      compileResult.context.global.setContextUnit(Some(unit))
       val ctx = compileResult
         .context
         .global
