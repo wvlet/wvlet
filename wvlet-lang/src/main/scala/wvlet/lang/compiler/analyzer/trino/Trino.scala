@@ -4,6 +4,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.connector.QueryHandle
 import wvlet.lang.compiler.connector.QueryResult
 import wvlet.lang.compiler.connector.SqlConnector
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType
 import wvlet.uni.http.Http
@@ -53,11 +54,13 @@ object Trino extends LogSupport:
       progressMonitor: QueryProgressMonitor = QueryProgressMonitor.noOp
   ): TrinoQueryHandle =
     val client = Http.client.withBaseUri(config.baseUri).newSyncClient
+    // Captured here: later pages may be read on engine threads
+    val audit = QueryAudit.current
     try
-      val resp = sendOrThrow(client, withTrinoHeaders(startRequest(sql), config))
+      val resp = sendOrThrow(client, withTrinoHeaders(startRequest(sql), config, audit))
       val json = parseBody(resp)
       checkError(json)
-      val handle = TrinoQueryHandle(client, config, progressMonitor)
+      val handle = TrinoQueryHandle(client, config, progressMonitor, audit)
       handle.consume(json)
       handle
     catch
@@ -89,10 +92,18 @@ object Trino extends LogSupport:
   /**
     * Re-apply `X-Trino-*` headers on every request. Some gateways (e.g. Treasure Data's Presto
     * front-end) inspect the user header on every request to route to the right backend; omitting it
-    * on follow-up GETs / DELETEs fails with `PERMISSION_DENIED`.
+    * on follow-up GETs / DELETEs fails with `PERMISSION_DENIED`. With `audit`,
+    * `X-Trino-Client-Tags` names the Wvlet user and query the statement runs for.
     */
-  private[trino] def withTrinoHeaders(req: Request, config: TrinoConfig): Request =
-    val base = req.setHeader("X-Trino-User", config.user).setHeader("X-Trino-Source", config.source)
+  private[trino] def withTrinoHeaders(
+      req: Request,
+      config: TrinoConfig,
+      audit: Option[QueryAudit] = None
+  ): Request =
+    val headers = req
+      .setHeader("X-Trino-User", config.user)
+      .setHeader("X-Trino-Source", config.source)
+    val base        = audit.foldLeft(headers)((r, a) => r.setHeader("X-Trino-Client-Tags", a.text))
     val withCatalog = config.catalog.foldLeft(base)((r, c) => r.setHeader("X-Trino-Catalog", c))
     val withSchema = config.schema.foldLeft(withCatalog)((r, s) => r.setHeader("X-Trino-Schema", s))
     authorizationHeader(config).foldLeft(withSchema)((r, v) => r.setHeader("Authorization", v))

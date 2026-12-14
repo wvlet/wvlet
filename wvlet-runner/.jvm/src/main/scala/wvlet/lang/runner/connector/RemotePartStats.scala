@@ -14,6 +14,7 @@
 package wvlet.lang.runner.connector
 
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.connector.DBConnector
 import wvlet.uni.json.JSON
@@ -94,10 +95,11 @@ class RemotePartStats(
     val started                        = System.nanoTime()
     val future: Future[RemoteEstimate] = RemotePartStats
       .pool
-      .submit(
+      .submit {
+        val task = QueryAudit.inherit(() => fetch(db, sql, cancel))
         new Callable[RemoteEstimate]:
-          def call(): RemoteEstimate = fetch(db, sql, cancel)
-      )
+          def call(): RemoteEstimate = task()
+      }
     lazy val result: RemoteEstimate =
       val left = timeout.toNanos - (System.nanoTime() - started)
       try

@@ -62,8 +62,17 @@ enum QueryScope:
     InQuery,
     InExpr
 
-case class DBConnection(jdbcConnection: Connection) extends AutoCloseable:
-  def createStatement(): Statement             = jdbcConnection.createStatement()
+/**
+  * A JDBC connection of a connector. `prepare` runs on each statement it creates, before the
+  * statement runs (Snowflake tags it with the query's [[wvlet.lang.compiler.query.QueryAudit]])
+  */
+case class DBConnection(jdbcConnection: Connection, prepare: Statement => Unit = _ => ())
+    extends AutoCloseable:
+  def createStatement(): Statement =
+    val stmt = jdbcConnection.createStatement()
+    prepare(stmt)
+    stmt
+
   def getMetaData(): java.sql.DatabaseMetaData = jdbcConnection.getMetaData()
   def close(): Unit                            = jdbcConnection.close()
 

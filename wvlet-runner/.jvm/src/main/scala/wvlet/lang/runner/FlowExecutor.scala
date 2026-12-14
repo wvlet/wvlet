@@ -18,6 +18,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.StageState
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
@@ -707,8 +708,10 @@ class FlowExecutor(
         else
           pendingCounts += 1
           countPool.submit(
-            new Runnable:
-              override def run(): Unit = eventQueue.put(RowsCounted(runId, ls.name, rowsOf(ls)))
+            QueryAudit.inherit(
+              new Runnable:
+                override def run(): Unit = eventQueue.put(RowsCounted(runId, ls.name, rowsOf(ls)))
+            )
           )
 
     def rowsCounted(countedRun: String, stage: String, rows: Option[Long]): Unit =
@@ -922,23 +925,25 @@ class FlowExecutor(
       runningCount += 1
       workEnv.info(s"Running stage ${name} (attempt ${attempt}/${stageConfig.retries + 1})")
       val future = workerPool.submit(
-        new Runnable:
-          override def run(): Unit =
-            val result =
-              try
-                runBody(ls, tableFor(name), (name, attempt))
-                AttemptResult(ls, attempt, None, finishedAtMillis = System.currentTimeMillis())
-              catch
-                case NonFatal(e) =>
-                  AttemptResult(ls, attempt, Some(e))
-                case e: InterruptedException =>
-                  throw e
-                case e: Throwable =>
-                  // A fatal error (e.g. OutOfMemoryError) fails the attempt; unreported, the
-                  // scheduler would wait for its result forever
-                  workEnv.error(s"Stage ${name} failed with ${e}")
-                  AttemptResult(ls, attempt, Some(e))
-            eventQueue.put(result)
+        QueryAudit.inherit(
+          new Runnable:
+            override def run(): Unit =
+              val result =
+                try
+                  runBody(ls, tableFor(name), (name, attempt))
+                  AttemptResult(ls, attempt, None, finishedAtMillis = System.currentTimeMillis())
+                catch
+                  case NonFatal(e) =>
+                    AttemptResult(ls, attempt, Some(e))
+                  case e: InterruptedException =>
+                    throw e
+                  case e: Throwable =>
+                    // A fatal error (e.g. OutOfMemoryError) fails the attempt; unreported, the
+                    // scheduler would wait for its result forever
+                    workEnv.error(s"Stage ${name} failed with ${e}")
+                    AttemptResult(ls, attempt, Some(e))
+              eventQueue.put(result)
+        )
       )
       activeFutures.put((name, attempt), future)
       beat((name, attempt))

@@ -5,6 +5,7 @@ import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryInfoRequest
 import wvlet.lang.api.v1.frontend.FrontendApi.QueryResponse
 import wvlet.lang.api.v1.query.Column
@@ -519,8 +520,11 @@ class QueryService(
     // to the same runner
     val runner      = sessions.runnerFor(request.sessionId, request.profile, s.principal)
     val queryResult = runner.synchronized {
-      // The recorder collects the SQL, engine plans, and memory of the query's statements
-      runner.runStatement(request)(using s.recorder)
+      // The recorder collects the SQL, engine plans, and memory of the query's statements;
+      // statements sent to Snowflake and Trino carry the user and query id
+      QueryAudit.withCurrent(Some(QueryAudit(s.principal.user, queryId))) {
+        runner.runStatement(request)(using s.recorder)
+      }
     }
     if queryResult.isSuccess then
       val preview = queryResult.toPrettyBox()
