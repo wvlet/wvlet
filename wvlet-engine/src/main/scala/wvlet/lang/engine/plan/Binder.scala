@@ -1011,6 +1011,82 @@ class Binder(
           case scala.util.control.NonFatal(_) =>
             false
 
+  /**
+    * The unsigned type (UTINYINT to UHUGEINT) of `e`, which DuckDB's arithmetic keeps: of two
+    * unsigned operands the wider, and of one with an integer literal that fits, its type
+    */
+  private def unsignedRange(e: Expression): Option[TypeCasts.IntegerRange] = unsignedRanges
+    .computeIfAbsent(e, _ => unsignedRangeOf(e))
+
+  private val unsignedRanges = java
+    .util
+    .IdentityHashMap[Expression, Option[TypeCasts.IntegerRange]]()
+
+  private def unsignedRangeOf(e: Expression): Option[TypeCasts.IntegerRange] =
+    e match
+      case p: ParenthesizedExpression =>
+        unsignedRange(p.child)
+      case c: Cast =>
+        TypeCasts.unsignedRange(c.castType)
+      case a: ArithmeticBinaryExpr if a.exprType != BinaryExprType.Divide =>
+        (unsignedRange(a.left), unsignedRange(a.right)) match
+          case (Some(l), Some(r)) =>
+            Some(
+              if l.max.compareTo(r.max) >= 0 then
+                l
+              else
+                r
+            )
+          case (Some(u), None) if fitsUnsigned(a.right, u) =>
+            Some(u)
+          case (None, Some(u)) if fitsUnsigned(a.left, u) =>
+            Some(u)
+          case _ =>
+            None
+      case u: ArithmeticUnaryExpr =>
+        unsignedRange(u.child)
+      case _: Identifier | _: DotRef =>
+        try
+          TypeCasts.unsignedRange(e.dataType)
+        catch
+          case scala.util.control.NonFatal(_) =>
+            None
+      case _ =>
+        None
+
+  private def fitsUnsigned(e: Expression, u: TypeCasts.IntegerRange): Boolean =
+    e match
+      case p: ParenthesizedExpression =>
+        fitsUnsigned(p.child, u)
+      case l: LongLiteral =>
+        l.value >= 0 && JBigDecimal.valueOf(l.value).compareTo(u.max) <= 0
+      case d: DecimalLiteral if d.value.forall(_.isDigit) =>
+        JBigDecimal(d.value).compareTo(u.max) <= 0
+      case _ =>
+        false
+
+  /** A UHUGEINT with a signed integer, which DuckDB computes in DOUBLE */
+  private def isUhugeintWithSigned(a: ArithmeticBinaryExpr, l: VExpr, r: VExpr): Boolean =
+    def uhugeint(e: Expression)             = unsignedRange(e).exists(_.name == "uhugeint")
+    def wideLiteral(e: Expression): Boolean =
+      e match
+        case p: ParenthesizedExpression =>
+          wideLiteral(p.child)
+        case u: ArithmeticUnaryExpr =>
+          wideLiteral(u.child)
+        case d: DecimalLiteral =>
+          d.value.forall(_.isDigit)
+        case _ =>
+          false
+    def signed(e: Expression, v: VExpr) =
+      unsignedRange(e).isEmpty &&
+        (v.ptype == PType.Int32 || v.ptype == PType.Int64 || wideLiteral(e))
+    (uhugeint(a.left) && signed(a.right, r)) || (uhugeint(a.right) && signed(a.left, l))
+
+  /** `v` failing past the unsigned type `u`, as DuckDB's unsigned arithmetic does */
+  private def unsignedChecked(v: VExpr, u: TypeCasts.IntegerRange): VExpr =
+    RowFns(s"unsigned_${u.name}", Seq(v), u.ptype)("integer_range_cast", u.name, v.ptype, false)
+
   private def castTo(e: VExpr, t: PType): VExpr =
     if e.ptype == t then
       e
@@ -1168,7 +1244,18 @@ class Binder(
               CastExpr(child, t, c.tryCast, checked = mayNarrow(child.ptype, t))
         end match
       case a: ArithmeticBinaryExpr =>
-        bindArith(a.exprType, bind(a.left), bind(a.right))
+        val l = bind(a.left)
+        val r = bind(a.right)
+        unsignedRange(a) match
+          case Some(u) =>
+            unsignedChecked(bindArith(a.exprType, l, r), u)
+          case None if isUhugeintWithSigned(a, l, r) =>
+            // No integer type holds both: DuckDB computes in DOUBLE
+            bindArith(a.exprType, castTo(l, PType.Float64), castTo(r, PType.Float64))
+          case None =>
+            bindArith(a.exprType, l, r)
+      case u: ArithmeticUnaryExpr if u.sign == Sign.Negative && unsignedRange(u).nonEmpty =>
+        unsignedChecked(Negate(bind(u.child)), unsignedRange(u).get)
       case u: ArithmeticUnaryExpr =>
         val child = bind(u.child)
         u.sign match
@@ -1288,6 +1375,16 @@ class Binder(
       case f: FunctionApply
           if functionName(f) == "typeof" && f.args.size == 1 && isFloat32(f.args.head.value) =>
         Const("float", PType.Str)
+      case f: FunctionApply
+          if Set("round", "floor", "ceil", "ceiling").contains(functionName(f).toLowerCase) &&
+            f.args.nonEmpty && unsignedRange(f.args.head.value).exists(_.name == "uhugeint") =>
+        // DuckDB rounds a UHUGEINT as a DOUBLE
+        val x = f.args.head
+        bindFunction(
+          f.copy(args =
+            x.copy(value = Cast(x.value, DataType.DoubleType, span = x.span)) :: f.args.tail
+          )
+        )
       case f: FunctionApply =>
         bindFunction(f)
       case a: ArrayConstructor =>

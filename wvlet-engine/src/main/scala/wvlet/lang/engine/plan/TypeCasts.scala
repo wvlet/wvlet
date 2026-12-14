@@ -152,6 +152,9 @@ private[engine] object TypeCasts:
       case other =>
         other
 
+  /** The range of the unsigned integer type `t` (UTINYINT to UHUGEINT) */
+  def unsignedRange(t: DataType): Option[IntegerRange] = integerRange(t).filter(_.min.signum == 0)
+
   def integerRange(t: DataType): Option[IntegerRange] =
     t match
       case DataType.ByteType =>
