@@ -1,0 +1,189 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.oltp
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.lstore.MemoryObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.test.UniTest
+
+class CheckpointGcTest extends UniTest:
+  private def k(i: Int): Bytes = Bytes(f"key-${i}%05d")
+
+  private def newStore(): CheckpointStore = CheckpointStore(
+    MemoryObjectStore(),
+    ObjectUri("test", "gc")
+  )
+
+  /** Publishes checkpoint v with one new run holding key 0 = "v<v>" */
+  private def publish(cs: CheckpointStore, v: Long): Checkpoint =
+    val ref = cs.publishRun(Iterator(Versioned(k(0), v, Some(Bytes(s"v${v}")))), v)
+    val c   = Checkpoint(v, v, IndexedSeq(ref))
+    cs.publish(c)
+    c
+
+  private class Clock(var t: Long = 0L):
+    def now(): Long = t
+
+  private def collector(
+      cs: CheckpointStore,
+      clock: Clock,
+      retention: CheckpointRetention = CheckpointRetention()
+        .withLeaseMillis(100)
+        .withGraceMillis(1000)
+  ): CheckpointCollector = CheckpointCollector(
+    cs,
+    retention,
+    CheckpointLeases(retention.leaseMillis, clock.now),
+    clock.now
+  )
+
+  test("should find the latest checkpoint through the pointer, and by listing without it") {
+    val cs = newStore()
+    cs.latest shouldBe None
+    publish(cs, 3)
+    publish(cs, 7)
+    cs.latest.map(_.version) shouldBe Some(7L)
+    cs.store.delete(cs.root.resolve("checkpoints/latest"))
+    cs.latest.map(_.version) shouldBe Some(7L)
+    cs.versions shouldBe IndexedSeq(3L, 7L)
+  }
+
+  test("should keep the newest checkpoints once the grace period passed") {
+    val cs    = newStore()
+    val clock = Clock()
+    val gc    = collector(cs, clock)
+    (1 to 5).foreach(v => publish(cs, v))
+    // Leases are not ready yet: a restarted store waits for replicas to report
+    gc.collect() shouldBe CollectedObjects(Nil, Nil)
+    clock.t = 200
+    gc.collect().checkpoints shouldBe Nil
+    cs.versions shouldBe (1L to 5L)
+    clock.t = 1200
+    val c = gc.collect()
+    c.checkpoints shouldBe Seq(1L, 2L, 3L)
+    c.runs.size shouldBe 3
+    cs.versions shouldBe IndexedSeq(4L, 5L)
+    cs.runNames.size shouldBe 2
+  }
+
+  test("should keep every checkpoint at or above a live lease") {
+    val cs    = newStore()
+    val clock = Clock(1000)
+    val gc    = collector(cs, clock, CheckpointRetention().withLeaseMillis(100).withGraceMillis(0))
+    (1 to 5).foreach(v => publish(cs, v))
+    clock.t = 1100
+    gc.leases.renew("a", 2)
+    gc.collect().checkpoints shouldBe Seq(1L)
+    cs.versions shouldBe IndexedSeq(2L, 3L, 4L, 5L)
+    // The lease ends when the replica stops reporting
+    clock.t = 1300
+    gc.collect().checkpoints shouldBe Seq(2L, 3L)
+    cs.versions shouldBe IndexedSeq(4L, 5L)
+  }
+
+  test("should sweep runs no checkpoint names") {
+    val cs    = newStore()
+    val clock = Clock()
+    val gc    = collector(cs, clock)
+    publish(cs, 1)
+    cs.publishRun(Iterator(Versioned(k(1), 1, None)), 1)
+    cs.runNames.size shouldBe 2
+    clock.t = 200
+    gc.collect().runs.size shouldBe 1
+    cs.runNames shouldBe cs.latest.get.runs.map(_.name)
+  }
+
+  test("should keep nothing extra with collection turned off") {
+    val cs    = newStore()
+    val clock = Clock()
+    val gc    = collector(cs, clock, CheckpointRetention().withLeaseMillis(0).noCollection())
+    (1 to 5).foreach(v => publish(cs, v))
+    gc.collect() shouldBe CollectedObjects(Nil, Nil)
+    cs.versions.size shouldBe 5
+  }
+
+  test("should fail a read of a collected run as an expired version") {
+    val cs      = newStore()
+    val c       = publish(cs, 1)
+    val replica = ClientReplica(cs, c)
+    cs.store.delete(cs.runUri(c.runs.head.name))
+    intercept[WvletLangException](replica.get(k(0), 1)).statusCode shouldBe
+      StatusCode.VERSION_EXPIRED
+  }
+
+  test("should stop reading once the replica's lease may have ended") {
+    val cs      = newStore()
+    val replica = ClientReplica(cs, publish(cs, 1))
+    replica.get(k(0), 1) shouldBe Some(Bytes("v1"))
+    replica.holdLease(System.nanoTime() + 60_000_000_000L)
+    replica.get(k(0), 1) shouldBe Some(Bytes("v1"))
+    replica.holdLease(System.nanoTime() - 1)
+    replica.leaseExpired shouldBe true
+    intercept[WvletLangException](replica.get(k(0), 1)).statusCode shouldBe
+      StatusCode.VERSION_EXPIRED
+  }
+
+  test("should bound a store's published checkpoints while a replica reads") {
+    val cs     = newStore()
+    val config = OltpConfig()
+      .withMemtableBytes(8 << 10)
+      .withCheckpointRetention(
+        CheckpointRetention().withKeepCheckpoints(2).withLeaseMillis(300).withGraceMillis(0)
+      )
+    val store  = OltpStore.inMemory(config, checkpoints = Some(cs))
+    val server = ReplicaServer.start(store)
+    try
+      def put(b: Int): Long =
+        val t = store.begin()
+        (0 until 100).foreach(i => t.put(k(b * 100 + i), Bytes(s"v${b}")))
+        t.commit()
+      put(0)
+      val client = ReplicaClient(
+        RemoteStore(s"http://127.0.0.1:${server.localPort}"),
+        cs,
+        waitMillis = 50,
+        checkpointLookMillis = 100
+      )
+      try
+        // A transaction on the replica keeps reading while the store publishes and collects
+        val txn = client.replica.begin()
+        var v   = 0L
+        (1 until 60).foreach(b => v = put(b))
+        Thread.sleep(800)
+        (1 until 30).foreach(b => v = put(b))
+        txn.get(k(0)) shouldBe Some(Bytes("v0"))
+        txn.get(k(150)) shouldBe None
+        txn.close()
+        client.replica.waitFor(v, 10000) shouldBe true
+        val deadline = System.currentTimeMillis() + 10000
+        while cs.versions.size > 3 && System.currentTimeMillis() < deadline do
+          put(0)
+          Thread.sleep(50)
+        (cs.versions.size <= 3) shouldBe true
+        val named = cs.versions.flatMap(cs.readOption).flatMap(_.runs.map(_.name)).toSet
+        cs.runNames.toSet shouldBe named
+        val after = client.replica.begin()
+        after.get(k(2950)) shouldBe Some(Bytes("v29"))
+        after.close()
+      finally
+        client.close()
+    finally
+      server.stop()
+      store.close()
+    end try
+  }
+
+end CheckpointGcTest

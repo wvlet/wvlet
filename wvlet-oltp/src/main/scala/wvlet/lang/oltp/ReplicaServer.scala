@@ -32,10 +32,12 @@ import java.nio.ByteBuffer
   * The HTTP protocol between a store and its client replicas. Every request is a POST with its
   * numbers in the query:
   *
-  *   - `/replica/tail?from=v&max=n&wait=ms`: a tag (1 byte: 0 for records, 1 when the store no
-  *     longer holds `v`), the store's current version (8 bytes), then up to `n` committed records
-  *     from version `v` on, framed as in [[TxnRecordCodec]]. It waits up to `wait` ms for a record
-  *     when `v` is not committed yet.
+  *   - `/replica/tail?from=v&max=n&wait=ms&replica=id&ckpt=c`: a tag (1 byte: 0 for records, 1 when
+  *     the store no longer holds `v`), the store's current version (8 bytes), the lease period in
+  *     ms (8 bytes), then up to `n` committed records from version `v` on, framed as in
+  *     [[TxnRecordCodec]]. It waits up to `wait` ms for a record when `v` is not committed yet.
+  *     With `replica` and `ckpt`, it first renews that replica's lease on checkpoints at or above
+  *     `c` ([[CheckpointLeases]]).
   *   - `/replica/commit` with a [[CommitRequest]] in the body: the version (8 bytes), or 409
   *     Conflict with the reason.
   */
@@ -133,21 +135,23 @@ object ReplicaServer extends LogSupport:
     try
       req.path match
         case "/replica/tail" =>
-          val from = num("from")
-          val max  = num("max", Some(10000)).toInt.max(1)
-          val wait = num("wait", Some(0)).min(maxWaitMillis)
+          val from   = num("from")
+          val max    = num("max", Some(10000)).toInt.max(1)
+          val wait   = num("wait", Some(0)).min(maxWaitMillis)
+          val leases = store.checkpointLeases
+          req.getQueryParam("replica").foreach(id => leases.renew(id, num("ckpt")))
           store.waitFor(from, wait)
           val current = store.currentVersion
           store.tailFrom(from, max) match
             case Some(records) =>
-              val buf = ByteBuffer.allocate(9 + records.map(TxnRecordCodec.encodedSize).sum)
-              buf.put(0.toByte).putLong(current)
+              val buf = ByteBuffer.allocate(17 + records.map(TxnRecordCodec.encodedSize).sum)
+              buf.put(0.toByte).putLong(current).putLong(leases.leaseMillis)
               records.foreach(TxnRecordCodec.encode(_, buf))
               Response.ok.withBytesContent(buf.array())
             case None =>
-              Response
-                .ok
-                .withBytesContent(ByteBuffer.allocate(9).put(1.toByte).putLong(current).array())
+              val buf = ByteBuffer.allocate(17)
+              buf.put(1.toByte).putLong(current).putLong(leases.leaseMillis)
+              Response.ok.withBytesContent(buf.array())
         case "/replica/commit" =>
           val v = store.commit(ReplicaWire.decodeRequest(req.content.toContentBytes))
           Response.ok.withBytesContent(ByteBuffer.allocate(8).putLong(v).array())
@@ -159,13 +163,17 @@ object ReplicaServer extends LogSupport:
       case e: Throwable =>
         warn(s"Replica request ${req.path} failed: ${e.getMessage}")
         Response(HttpStatus.InternalServerError_500).withTextContent(String.valueOf(e.getMessage))
+    end try
 
   end handle
 
 end ReplicaServer
 
-/** A tail batch: the store's current version and records from the requested version on */
-case class TailBatch(storeVersion: Long, records: IndexedSeq[TxnRecord])
+/**
+  * A tail answer: the store's current version, its lease period, and the records from the requested
+  * version on, or None when the store no longer holds that version
+  */
+case class TailBatch(storeVersion: Long, leaseMillis: Long, records: Option[IndexedSeq[TxnRecord]])
 
 /** The client side of [[ReplicaServer]] at `baseUri` */
 class RemoteStore(baseUri: String, timeoutMillis: Long = 30000) extends AutoCloseable:
@@ -179,15 +187,26 @@ class RemoteStore(baseUri: String, timeoutMillis: Long = 30000) extends AutoClos
       .noRetry
       .newSyncClient
 
-  /** Records from version `from` on, waiting up to `waitMillis` for one; None when gone */
-  def tail(from: Long, max: Int, waitMillis: Long): Option[TailBatch] =
-    send(Request.post(s"/replica/tail?from=${from}&max=${max}&wait=${waitMillis}")) match
+  /**
+    * Records from version `from` on, waiting up to `waitMillis` for one. With `lease` (a replica id
+    * and a checkpoint version), it renews that replica's lease first.
+    */
+  def tail(
+      from: Long,
+      max: Int,
+      waitMillis: Long,
+      lease: Option[(String, Long)] = None
+  ): TailBatch =
+    val leaseParams = lease.map((id, c) => s"&replica=${id}&ckpt=${c}").getOrElse("")
+    send(
+      Request.post(s"/replica/tail?from=${from}&max=${max}&wait=${waitMillis}${leaseParams}")
+    ) match
       case Right(body) =>
-        val b = ByteBuffer.wrap(body)
-        if b.get() == 0 then
-          Some(TailBatch(b.getLong(), TxnRecordCodec.decodeAll(body.drop(9))))
-        else
-          None
+        val b       = ByteBuffer.wrap(body)
+        val hasRecs = b.get() == 0
+        val current = b.getLong()
+        val lease   = b.getLong()
+        TailBatch(current, lease, Option.when(hasRecs)(TxnRecordCodec.decodeAll(body.drop(17))))
       case Left((status, msg)) =>
         throw failed(status, msg)
 

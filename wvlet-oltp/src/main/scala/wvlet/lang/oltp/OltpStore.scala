@@ -36,8 +36,9 @@ import scala.collection.mutable
   * compacts the runs.
   *
   * With `checkpoints`, the background thread also publishes the runs and a [[Checkpoint]] after
-  * each flush or compaction, so client replicas can start without the whole database. Commits never
-  * wait for it.
+  * each flush or compaction, so client replicas can start without the whole database, and then
+  * deletes the checkpoints and runs no replica needs ([[CheckpointCollector]]). Commits never wait
+  * for it.
   */
 class OltpStore(
     val config: OltpConfig,
@@ -77,6 +78,13 @@ class OltpStore(
   private val tail      = mutable.ArrayDeque.empty[TxnRecord]
   private val progress  = Object()
   private val publisher = checkpoints.map(CheckpointPublisher(_))
+
+  /** The client replicas' leases on checkpoints, renewed by their tail requests */
+  val checkpointLeases: CheckpointLeases = CheckpointLeases(config.checkpointRetention.leaseMillis)
+
+  private val collector = checkpoints.map(
+    CheckpointCollector(_, config.checkpointRetention, checkpointLeases)
+  )
 
   private val commitCount = AtomicLong(0)
   private val groupCount  = AtomicLong(0)
@@ -403,10 +411,11 @@ class OltpStore(
     try
       val s = lsm.current
       p.publish(s, horizon.min(s.flushedVersion))
+      collector.foreach(_.collect())
     catch
       case e: Throwable =>
-        // The next flush publishes again
-        warn(s"Could not publish a checkpoint: ${e.getMessage}")
+        // The next flush publishes and collects again
+        warn(s"Could not publish or collect checkpoints: ${e.getMessage}")
   }
 
   override def close(): Unit =

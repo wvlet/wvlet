@@ -14,12 +14,16 @@
 package wvlet.lang.oltp
 
 import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ULID
 
 /**
   * A [[ClientReplica]] connected to a store: it starts from the latest published checkpoint, and a
-  * thread follows the store's tail over HTTP ([[ReplicaServer]]). When the store no longer holds
-  * the next version, or the tail in memory grows past `maxTailBytes`, it moves to the latest
-  * checkpoint. Commits go to the store and return once the replica applied them.
+  * thread follows the store's tail over HTTP ([[ReplicaServer]]). Every tail request renews the
+  * replica's lease on the checkpoint it reads, so the store keeps that checkpoint and its runs
+  * (`Checkpoints.lean`). The replica moves to the latest checkpoint when the store no longer holds
+  * the next version, when the tail in memory grows past `maxTailBytes`, and at least every
+  * `checkpointLookMillis`, so its lease doesn't hold old checkpoints for long. Commits go to the
+  * store and return once the replica applied them.
   *
   * @param batchRecords
   *   the most records one tail request returns
@@ -33,27 +37,45 @@ class ReplicaClient(
     maxTailBytes: Long = 64L << 20,
     batchRecords: Int = 10000,
     waitMillis: Long = 1000,
-    isolation: Isolation = Isolation.SSI
+    isolation: Isolation = Isolation.SSI,
+    checkpointLookMillis: Long = 10000
 ) extends AutoCloseable
     with LogSupport:
 
+  /** The id this replica's lease goes by */
+  val id: String = ULID.newULIDString
+
+  private val empty = Checkpoint(0, 0, IndexedSeq.empty)
+
+  /**
+    * Leases the latest checkpoint, then reads it again: one still there after the lease is kept
+    * from then on, while one collected in between is replaced by the then-latest
+    */
+  private def leaseLatest(): (Checkpoint, Long, TailBatch) =
+    var leased = Option.empty[(Checkpoint, Long, TailBatch)]
+    while leased.isEmpty do
+      val c    = checkpoints.latest.getOrElse(empty)
+      val sent = System.nanoTime()
+      val ans  = store.tail(c.version + 1, 1, 0, Some(id -> c.version))
+      if c.runs.isEmpty || checkpoints.readOption(c.version).isDefined then
+        leased = Some((c, sent, ans))
+    leased.get
+
+  private val (start, startSent, startAnswer) = leaseLatest()
+
   /** The replica reads are served from */
-  val replica: ClientReplica = ClientReplica(
-    checkpoints,
-    checkpoints.latest.getOrElse(Checkpoint(0, 0, IndexedSeq.empty)),
-    cache,
-    store.commit,
-    isolation
-  )
+  val replica: ClientReplica = ClientReplica(checkpoints, start, cache, store.commit, isolation)
+
+  holdLease(startSent, startAnswer)
 
   @volatile
-  private var storeVersion: Long = replica.appliedVersion
+  private var storeVersion: Long = startAnswer.storeVersion
 
   @volatile
   private var running = true
 
   // When the follower last looked for a newer checkpoint
-  private var lastLook = 0L
+  private var lastLook = System.currentTimeMillis()
 
   @volatile
   private var failure: Option[Throwable] = None
@@ -62,15 +84,34 @@ class ReplicaClient(
   follower.setDaemon(true)
   follower.start()
 
+  // The replica stops reading a tenth of the lease before the store, which counts from later, drops it
+  private def holdLease(sentNanos: Long, ans: TailBatch): Unit = replica.holdLease(
+    sentNanos + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(ans.leaseMillis * 9 / 10)
+  )
+
   private def follow(): Unit =
     while running do
       try
-        store.tail(replica.appliedVersion + 1, batchRecords, waitMillis) match
-          case Some(batch) =>
-            storeVersion = storeVersion.max(batch.storeVersion)
-            if !replica.offer(batch.records) then
+        val c          = replica.checkpointVersion
+        val runs       = replica.checkpointRuns
+        val wasExpired = replica.leaseExpired
+        val sent       = System.nanoTime()
+        val batch = store.tail(replica.appliedVersion + 1, batchRecords, waitMillis, Some(id -> c))
+        // After a lapse the store may have collected the checkpoint: hold the lease only once it
+        // is still there, else move to the latest one, which the renewed lease keeps
+        if !wasExpired || runs == 0 || checkpoints.readOption(c).isDefined then
+          holdLease(sent, batch)
+        else
+          lastLook = 0L
+          moveToLatest()
+        storeVersion = storeVersion.max(batch.storeVersion)
+        batch.records match
+          case Some(records) =>
+            if !replica.offer(records) then
               catchUp()
-            else if replica.tailBytes > maxTailBytes then
+            else if replica.tailBytes > maxTailBytes ||
+              System.currentTimeMillis() - lastLook >= checkpointLookMillis
+            then
               moveToLatest()
           case None =>
             catchUp()
@@ -88,7 +129,10 @@ class ReplicaClient(
     if !moveToLatest() then
       Thread.sleep(waitMillis.min(1000))
 
-  /** Moves to the latest checkpoint when newer; looks it up at most once a second */
+  /**
+    * Moves to the latest checkpoint when newer; looks it up at most once a second. The lease names
+    * the current checkpoint, which is older, so the store keeps the latest too.
+    */
   private def moveToLatest(): Boolean =
     val now = System.currentTimeMillis()
     if now - lastLook < 1000 then
