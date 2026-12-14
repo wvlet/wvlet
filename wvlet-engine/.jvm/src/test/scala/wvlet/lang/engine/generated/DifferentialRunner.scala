@@ -186,6 +186,9 @@ class DifferentialRunner(
 
   def duckdb(sql: String): Ran = DifferentialRunner.duckdb(conn, sql, timeoutMillis)
 
+  /** The rows of `q` on DuckDB, not cached */
+  def onDuckDB(q: Query): Ran = duckdb(oracle(q))
+
   def expected(q: Query): Ran =
     val sql = oracle(q)
     oracleRows match

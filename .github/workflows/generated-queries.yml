@@ -24,7 +24,7 @@ jobs:
           java-version: '25'
       - uses: ./.github/actions/sbt-cache
       - name: Fixed seeds and floors
-        run: ./sbt "engineJVM/testOnly *GeneratedQueryTest"
+        run: ./sbt "engineJVM/testOnly *GeneratedQueryTest *MetamorphicOracleTest"
         env:
           WVLET_DIFF_FULL: '1'
       - name: Keep the report of the fixed seeds
@@ -36,6 +36,11 @@ jobs:
         env:
           # Half of them are of SharingGenerator
           WVLET_DIFF_CASES: '20000'
+      - name: Fresh seeds of TLP and NoREC
+        if: ${{ !cancelled() }}
+        run: ./sbt "engineJVM/testOnly *MetamorphicOracleTest"
+        env:
+          WVLET_DIFF_CASES: '5000'
       - uses: actions/upload-artifact@v7
         if: always()
         with:
