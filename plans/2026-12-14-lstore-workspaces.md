@@ -5,7 +5,7 @@ Exploration and plan only. It follows [2026-12-05-lstore-reliability.md](2026-12
 ## Goals
 
 - A database holds **workspaces**: versioned trees of files (markdown, JSON, images, PDFs, run outputs) next to its tables, with git's working model: commits with messages, history and diffs per path, branches, merges with line-level merges of text, and a local folder that syncs with a branch.
-- A file commit can include table writes in the same version. An agent or a `wvlet build` can publish "the table and the report made from it" atomically, and `at version` reads both as they were.
+- A file commit can include table writes in the same version when both live in one database, so an agent or a `wvlet build` can publish "the table and the report made from it" atomically. This is supported, not the typical setup: tables and file-based workspaces usually live in separate L-Store databases (see Decisions).
 - Workspaces reuse what L-Store already does for any file: durable put before commit, CRC checks and `wvlet catalog check`, versions, snapshots, branches, `restore`, retention, expiry, orphan removal, and S3/GCS/Azure without LIST on open, catch-up, or commit. There is no server.
 - Bytes go straight between the client and the object store. L-Store records only entries and never proxies file contents.
 - Queries can list workspaces and read file contents, so derived tables (frontmatter, links, extracted text, embeddings) are built from files and kept in step with them.
@@ -24,6 +24,10 @@ Not goals:
 - **2026-12-07:** the first workload is agent and ETL outputs, and the format lands before format 1.0.
 - **2026-12-14:** the concept is a git-like file system named **workspace**. It covers trees and history, working-copy sync, merges, and line-level merges of text. This replaces the earlier "volume" draft and reverses "branches are never merged" (R5 of the 2026-12-01 plan) for workspaces. See Merges for how far the reversal goes and why branch logs stay linear.
 - **2026-12-14 (later):** design for agent drives like Vercel Drives and for source code like Scion: keep workspaces and source code in L-Store workspaces, and sync them to GitHub periodically. Change data capture is planned alongside, as changesets ([2026-12-14-lstore-changesets.md](2026-12-14-lstore-changesets.md)).
+- **2026-12-14 (on merging this plan):** tables and workspaces don't need to share a database. The typical setup is one L-Store database for tables and another for file-based workspaces. One database may still hold both, but the design doesn't depend on it:
+  - Merges, rebases, and the GitHub sync work on workspace-only databases first. Table merge rules come later (phase 8).
+  - Two-phase deletion applies only to databases that list `workspaces`, so table databases keep today's expiry.
+  - Agent and ETL outputs go to a workspace database next to the table database they came from. Their consistency comes from recording the table database's version in the commit's metadata, not from one commit.
 - **2026-12-14 (answers):**
   - GitHub export writes one git commit per changeset, with checkpoints squashed, so git history, blame, and bisect follow L-Store's commits one to one.
   - Whether `main` takes direct commits is a per-workspace option, not a fixed rule. Engineering (source) workspaces use agent branches and merges; document workspaces mostly commit to `main`.
@@ -244,7 +248,7 @@ R5 is reversed for workspaces, but each branch's log stays linear:
   | A file on one side is a folder on the other | A conflict |
 
 - **Text:** a file merges as text when its content type is `text/*` (or JSON, YAML, CSV, or markdown) and it is valid UTF-8 without NUL, up to 16 MB. Line endings are kept, and conflict markers follow git (`<<<<<<< ours`, `=======`, `>>>>>>> theirs`, with `|||||||` base in diff3 style). The differ is pure Scala on every platform (histogram diff, as git's `--diff-algorithm=histogram`), with no Java-only libraries.
-- **Tables in a merge**, since branches cover the whole database:
+- **Tables in a merge** (deferred to phase 8, since workspaces usually live in their own database; until then, a merge whose branches changed a table fails and names it). The rules, since branches cover the whole database:
   - A table changed on one side only takes that side's state, by reference: schema, data files, and partition sets.
   - Delete files can't be taken by reference. A delete file hides rows dated before its own seq, and data files re-added by the merge date from the merge's seq, so a re-added delete file would no longer hide them, and deleted rows would come back. A taken table with live delete files instead gets those delete files applied: the merge rewrites the data files they hit, without the hidden rows, as a compaction that applies delete files does. `restore table` has the same gap today (`NOT_IMPLEMENTED` with delete files).
   - Appends on one side combine with appends or a `rewrite_files` compaction on the other, at the same schema version: the merge adds the appended files to the target. A compaction changes no rows, and appends commute with it, as the format's conflict rules already say.
@@ -364,7 +368,7 @@ Names are provisional. Before 1.0, Wvlet syntax changes without compatibility fo
 
 ### Workloads, in order
 
-1. **Agent and ETL outputs** (decided 2026-12-07): reports, charts, JSON results, and run logs written by `wvlet build` or an agent next to the tables they came from. Needs phases 1–2.
+1. **Agent and ETL outputs** (decided 2026-12-07; usually in a workspace database beside the table database): reports, charts, JSON results, and run logs written by `wvlet build` or an agent next to the tables they came from. Needs phases 1–2.
 2. **Document workspaces:** markdown notes, items, and guides edited by people and agents, such as a Treasure Work workspace. Agents work on branches, and users merge them. Needs the working copy (phase 3) and merges (phase 4).
 3. **Agent drives:** sandboxes mounting forked branches, with checkpoints. Needs mounts (phase 5) and pack objects (phase 1).
 4. **Source code synced with GitHub:** agents working on repositories through server-side operations, synced both ways. Needs merges, the changesets feed, and the git bridge (phase 6).
@@ -377,11 +381,11 @@ Names are provisional. Before 1.0, Wvlet syntax changes without compatibility fo
 | 1 | Format and Lean: reader feature `workspaces`, all five operations including `MergeFrom` (so the format is complete for 1.0), entries with pack offsets, `NoPathChangeSince`, `ReusesObjects`, reuse by reference with two-phase deletion of every object, relations and segments, the state hash, and golden database `workspaces-1`; the `LogWarehouse` workspace API; packing on write; expiry, orphans, and `check` | lands before format 1.0 |
 | 2 | Access: `create/drop workspace`, `from <workspace>`, `files(...)`, `read_text` / `read_bytes`, `put` / `remove`, `system.workspace_files` and `system.workspace_log`, `show log` / `show diff` on the changesets feed, presigned GET URLs, and a non-sync `wvlet workspace` CLI (ls, get, put, rm, log, diff); website docs, `for-ai-agents.md`, and the bundled skill | 1, changesets phase 4 |
 | 3 | Working copy: clone, status, diff, commit, pull, checkout, and `.wvletignore`; the line differ and diff3, used by `pull` against the folder's own branch | 2 |
-| 4 | Merges and server-side operations: merge base over the merge DAG, three-way per path and line-level, table rules, conflicts in staging, `system.merge_conflicts`, resolve and abort, and base pinning in retention; `rebase`, `revert`, `cherry-pick`; the optimistic mode with a resolver hook; `system.workspace_blame` | 1, 3 |
+| 4 | Merges and server-side operations: merge base over the merge DAG, three-way per path and line-level (workspaces only), conflicts in staging, `system.merge_conflicts`, resolve and abort, and base pinning in retention; `rebase`, `revert`, `cherry-pick`; the optimistic mode with a resolver hook; `system.workspace_blame` | 1, 3 |
 | 5 | Mounts: the daemon (watch, checkpoint, lazy fetch), read-only snapshot mounts, `--fork`, cache drives, `repack`; Treasure Work workspaces on a workspace, with agent branches and review-then-merge | 3, 4 |
 | 6 | Git bridge: import and export with trailers and the `$git` table, fast-import and the GitHub Git Database API, `wvlet workspace sync` with `--every` and `--follow`, LFS pointers; then `git-remote-wvlet` | 4, changesets phase 3 |
 | 7 | Scale: root partition sets per workspace sorted by path, lazy prefix loading, lazy history for forever-retained workspaces, and bulk import as a partition set; measured at 10^5–10^7 entries and 10^5 commits, locally and on S3 | 1, a workload that needs it |
-| 8 | Optional: inlined small files; presigned PUTs and a commit endpoint in `wvlet server`; a FUSE or NFS mount front end; recursive merge bases | 5, server work |
+| 8 | Table merge rules (one-sided takes, appends, applied delete files) for databases holding both tables and workspaces. Optional: inlined small files; presigned PUTs and a commit endpoint in `wvlet server`; a FUSE or NFS mount front end; recursive merge bases | 5, server work |
 
 Each phase gets its own plan note when it starts, and updates `design/lstore-format.md` and `design/engine.md` in its PR. Check origin/main's operation tags before coding phase 1, since parallel L-Store PRs have taken the same tag before.
 
@@ -425,7 +429,7 @@ Extend `formal/WvletFormal/LogCatalog` before each phase's code:
 - **Format 1.0 timing.** Putting all five operations in phase 1 keeps 1.0 complete, but merge semantics may still change while phase 4 is built. If they do, either 1.0 waits for phase 4, or `MergeFrom` moves to a post-1.0 feature.
 - **Line-merge quality.** Markdown with long paragraphs (one line per paragraph, as this repo writes) merges coarsely. A paragraph edited on both sides conflicts even when the edits don't overlap. A word-level merge for prose is a later option.
 - **Working-copy correctness.** mtime-based change detection, partial downloads, and interrupted commits are where git spent years. Keep the index simple, verify by sha256 before every commit, and test interruptions.
-- **Two-phase deletion delays reclaiming.** Every object, data files included, lives at least one more grace period (3 days) past its last reference once a database uses workspaces, which slows the storage relief that expiry gives `save to`-heavy pipelines. Mark files also add a maintenance path that `check` must understand.
+- **Two-phase deletion delays reclaiming** in databases that list `workspaces` (table-only databases are unaffected). Every object there, data files included, lives at least one more grace period (3 days) past its last reference once a database uses workspaces, which slows the storage relief that expiry gives `save to`-heavy pipelines. Mark files also add a maintenance path that `check` must understand.
 - **Memory.** Workspaces make 10^6 entries plausible much sooner than 10^6 table files (rewrite keeps a table at tens of files). Until phase 7, phase 1 must refuse or warn past a configured entry count.
 - **Sync loops and divergence.** Two-way sync with merges on both sides is where mirroring tools break. Trailers and the `$git` table are the identity, and a commit with either trailer is never re-exported or re-imported. First-parent import loses GitHub's internal merge structure, but keeps its contents.
 - **History kept forever.** A source workspace never expires versions, so in-memory history grows with commits (about 1.3 KB per commit measured for table history) until phase 7's lazy history lands. 10^5 commits is about 130 MB.
