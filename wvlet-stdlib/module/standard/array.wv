@@ -63,10 +63,10 @@ trait array[A] = {
   -- @example from [[3], [1], [2]] as t(x) agg x.max
   def max: A = sql"max(${this})"
 
-  -- Value of this column at the row where the given expression is smallest
+  -- Value of this column at the row where the given expression is smallest, skipping rows where either is NULL
   -- @example from [['a', 3], ['b', 1]] as t(name, score) agg name.min_by(score)
   def min_by(expr: sql): A = sql"min_by(${this}, ${expr})"
-  -- Value of this column at the row where the given expression is largest
+  -- Value of this column at the row where the given expression is largest, skipping rows where either is NULL
   -- @example from [['a', 3], ['b', 1]] as t(name, score) agg name.max_by(score)
   def max_by(expr: sql): A = sql"max_by(${this}, ${expr})"
 
