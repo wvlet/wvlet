@@ -372,12 +372,10 @@ class AccessCheckTest extends UniTest:
 
   test("should ignore policy file grants on kinds their privilege doesn't apply to") {
     AccessPolicyFile
-      .parse(
-        """{"grants": [
+      .parse("""{"grants": [
           {"privilege": "usage", "on": "table sales.analytics.daily", "to": "user bob"},
           {"privilege": "read", "on": "table sales.analytics.daily", "to": "user bob"}
-        ]}"""
-      )
+        ]}""")
       .grants
       .map(_.privilege) shouldBe Seq(Privilege.read)
   }
