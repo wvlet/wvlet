@@ -315,8 +315,6 @@ object ScalarFunctions:
         day - ValueOps.daysFromCivil(ymd._1, 1, 1) + 1L
       case "week" | "weeks" | "w" | "weekofyear" =>
         isoWeek(day)
-      case "epoch" =>
-        Math.floorDiv(micros, ValueOps.MicrosPerSecond)
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unsupported date part: ${other}")
     end match
@@ -1416,6 +1414,13 @@ object ScalarFunctions:
     }
 
     // ---- dates ----
+    // Seconds since the epoch with the fraction, a DOUBLE as in DuckDB
+    def epochSeconds(args: Seq[VExpr]): VExpr =
+      val t = args.head.ptype
+      if t == PType.IntervalT then
+        fn("epoch", args, PType.Float64)(a => Interval.epochSeconds(a(0).asInstanceOf[Interval]))
+      else
+        fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
     reg("date_part", "datepart")(exactly(2)) { args =>
       val part =
         args.head match
@@ -1427,6 +1432,8 @@ object ScalarFunctions:
               .newException("date_part requires a constant part name")
       val t = args(1).ptype
       part.toLowerCase match
+        case "epoch" =>
+          epochSeconds(Seq(args(1)))
         case "year" | "years" | "y" =>
           fn("date_part", Seq(args(1)), PType.Int64)(
             DateBucket("year")(a => datePart(part, t, a(0)))
@@ -1457,14 +1464,7 @@ object ScalarFunctions:
       "isodow",
       "weekofyear"
     ).foreach(part)
-    // Seconds since the epoch with the fraction, a DOUBLE as in DuckDB
-    reg("epoch")(exactly(1)) { args =>
-      val t = args.head.ptype
-      if t == PType.IntervalT then
-        fn("epoch", args, PType.Float64)(a => Interval.epochSeconds(a(0).asInstanceOf[Interval]))
-      else
-        fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
-    }
+    reg("epoch")(exactly(1))(epochSeconds)
     def toInterval(name: String, argType: PType)(f: Any => Interval): Unit =
       reg(name)(exactly(1)) { args =>
         val x = args.head
