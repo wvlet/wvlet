@@ -21,5 +21,4 @@ A new relation or statement that reads a table, file, or connection, or changes 
 
 ## Not yet
 
-- Per-user identity: the server runs every session as `Principal.admin` until authenticators land, so the policy restricts only embedders that set a principal.
 - Projects, `run_job`, and per-run checks of flows.
