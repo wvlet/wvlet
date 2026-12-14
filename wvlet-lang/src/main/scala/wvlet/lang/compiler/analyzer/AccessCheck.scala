@@ -225,6 +225,8 @@ object AccessCheck extends Phase("access-check"):
     // Models being expanded on the current path, to stop at a recursive reference
     private var modelPath = List.empty[String]
     private var lenient   = false
+    // The connector a model body is pinned to (`model m in <connector>`)
+    private var pinnedConnection = Option.empty[String]
 
     private def require(obj: SecurableObject, privilege: Privilege, span: Span): Boolean =
       if ac.check(principal, obj, privilege) then
@@ -257,8 +259,8 @@ object AccessCheck extends Phase("access-check"):
         }
       readObject(obj, s.name, s.span, connection)
 
-    private def activeConnection: String = g
-      .defaultConnectionName
+    private def activeConnection: String = pinnedConnection
+      .orElse(g.defaultConnectionName)
       .getOrElse(ctx.catalog.catalogName)
 
     // A database imported on the in-process engine, by its alias or its catalog name
@@ -496,19 +498,22 @@ object AccessCheck extends Phase("access-check"):
             sym.symbolInfo
             sym.tree match
               case md: ModelDef =>
-                val bodyCtx = m
+                val pinned = m
                   .connector
                   .orElse(md.connector.map(_.fullName))
+                  .filter(ctx.connectorCatalog(_).isDefined)
+                val bodyCtx = pinned
                   .flatMap(ctx.connectorCatalog)
                   .map(ctx.withPinnedCatalog)
                   .getOrElse(ctx)
-                Checker(using bodyCtx).inherit(this, key).visit(md.child)
+                Checker(using bodyCtx).inherit(this, key, pinned).visit(md.child)
               case _ =>
           }
 
-    private def inherit(parent: Checker, model: String): Checker =
+    private def inherit(parent: Checker, model: String, pinned: Option[String]): Checker =
       lenient = parent.lenient
       modelPath = model :: parent.modelPath
+      pinnedConnection = pinned.orElse(parent.pinnedConnection)
       this
 
     private def checkPath(path: String, span: Span): Unit =
@@ -626,7 +631,10 @@ object AccessCheck extends Phase("access-check"):
     private def checkCommand(c: Command): Unit =
       c match
         case u: UseSchema
-            if !u.explicit && ctx.connectorCatalog(u.schema.fullName.split("\\.").head).isDefined =>
+            if !u.explicit &&
+              ctx
+                .connectorCatalog(u.schema.fullName.split("\\.").head)
+                .exists(_.site == CatalogSite.Connector) =>
           // `use <connector>[.<catalog>].<schema>` switches the connection, as `use connector`
           checkUseConnector(u.schema, u.span)
         case u: UseSchema =>
@@ -664,9 +672,9 @@ object AccessCheck extends Phase("access-check"):
       val parts = name.fullName.split("\\.").toList
       ctx
         .connectorCatalog(parts.head)
-        .filter(_.site == CatalogSite.Connector)
         .foreach { entry =>
-          val obj =
+          val connection = Option.when(entry.site == CatalogSite.Connector)(parts.head)
+          val obj        =
             parts match
               case _ :: c :: sc :: Nil =>
                 SecurableObject.schema(c, sc)
@@ -674,7 +682,7 @@ object AccessCheck extends Phase("access-check"):
                 SecurableObject.schema(entry.catalog.catalogName, sc)
               case _ =>
                 SecurableObject.catalog(entry.catalog.catalogName)
-          if (!isServed(obj, Some(parts.head)) || !ac.isVisible(principal, obj)) && !lenient then
+          if (!isServed(obj, connection) || !ac.isVisible(principal, obj)) && !lenient then
             throw StatusCode
               .CATALOG_NOT_FOUND
               .newException(s"Connector ${name.fullName} is not found", ctx.sourceLocationAt(span))

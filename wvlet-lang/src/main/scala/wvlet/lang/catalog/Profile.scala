@@ -144,7 +144,10 @@ case class Profile(name: String, connectors: Seq[ConnectorConfig]):
   def servedCatalogs: Map[String, Set[String]] =
     connectors
       .filter(c => c.dbType == DBType.Trino || c.dbType == DBType.Snowflake)
-      .map(c => c.name -> (c.catalog.toSet ++ c.listedCatalogs).map(_.toLowerCase))
+      // A connector without a catalog is registered under its own name (ConnectorCatalogs.register)
+      .map(c =>
+        c.name -> (c.listedCatalogs :+ c.catalog.getOrElse(c.name)).map(_.toLowerCase).toSet
+      )
       .toMap
 
   /**

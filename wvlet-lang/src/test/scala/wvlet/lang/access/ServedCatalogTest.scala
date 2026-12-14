@@ -136,6 +136,15 @@ class ServedCatalogTest extends UniTest:
     intercept[WvletLangException](sqlOf(newCompiler(alice), "from tr.fin.analytics.daily"))
   }
 
+  test("should check a pinned model's body against its connector") {
+    sqlOf(newCompiler(alice), "model m in b = { from analytics.daily }\nfrom m") shouldContain
+      "daily"
+  }
+
+  test("should serve a connector's own name when it has no catalog") {
+    Profile("p", Seq(ConnectorConfig("tr", "trino"))).servedCatalogs shouldBe Map("tr" -> Set("tr"))
+  }
+
   test("should let admins reach any catalog") {
     sqlOf(newCompiler(Principal.admin), "from tr.secret.analytics.daily") shouldContain "secret"
     sqlOf(newCompiler(Principal.admin), "from fin.analytics.daily") shouldContain "fin"
