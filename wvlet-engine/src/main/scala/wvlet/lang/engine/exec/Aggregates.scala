@@ -1046,7 +1046,7 @@ object Aggregates:
       var i = 0
       while i < n do
         val key = k.get(i)
-        // As in DuckDB, rows with a NULL value or key are skipped (arg_min_null keeps them)
+        // As in DuckDB, rows with a NULL value or key are skipped
         if key != null && !v.isNull(i) then
           val g   = groups(i)
           val cur = keys(g)

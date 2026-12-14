@@ -845,7 +845,8 @@ class WindowOp(
     *
     * The winning rows are then fed to one accumulator of the aggregate, one group per row, so each
     * result is the per-frame accumulator's result over its winning row alone: the same value, NULLs
-    * included (a frame without a winner feeds nothing)
+    * included (a frame without a winner feeds nothing). For max_by / min_by, a row whose value
+    * (args(0)) is NULL can't win, as in DuckDB.
     */
   private def aggregateSlidingExtreme(
       c: WindowCall,
