@@ -551,8 +551,8 @@ object EngineConformance:
           Tagged("timestamptz", ValueOps.formatTimestampTz(v.asInstanceOf[Long]))
         case PType.IntervalT =>
           Tagged("interval", v.toString)
-        case l: PType.ListT =>
-          // Dates and timestamps in a typed list as the classes DuckDB's driver gives them
+        case l @ (_: PType.ListT | _: PType.StructT | _: PType.MapT) =>
+          // Dates and timestamps in typed lists, structs, and maps as DuckDB's driver gives them
           def element(x: Any, e: PType): Any =
             (e, x) match
               case (PType.Date, d: Int) =>
@@ -573,6 +573,11 @@ object EngineConformance:
                   )
               case (PType.ListT(inner), xs: Seq[?]) =>
                 xs.map(element(_, inner))
+              case (PType.StructT(fields), m: scala.collection.Map[?, ?]) =>
+                val src = m.asInstanceOf[scala.collection.Map[Any, Any]]
+                fields.map((n, ft) => n -> element(src.getOrElse(n, null), ft)).toMap
+              case (PType.MapT(kt, vt), m: scala.collection.Map[?, ?]) =>
+                m.map((k, x) => element(k, kt) -> element(x, vt)).toMap
               case _ =>
                 x
           Tagged("nested", nested(element(v, l)))

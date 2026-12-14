@@ -42,8 +42,10 @@ private[engine] object NestedCasts:
           t
         case ListOf(e) =>
           PType.ListT(e.ptype)
-        case _ =>
-          PType.AnyT
+        case MapOf(k, v) =>
+          PType.MapT(k.ptype, v.ptype)
+        case StructOf(ns, fs) =>
+          PType.StructT(ns.zip(fs.map(_.ptype)))
 
     def param: List[Any] =
       this match
@@ -118,6 +120,15 @@ private[engine] object NestedCasts:
         unsupported(dt.typeDescription)
       Shape.Scalar(pt, range.map(_.name).getOrElse(""))
 
+    // DuckDB's field names are case-insensitive, so a name may appear once
+    def structOf(fields: List[(String, Shape)]): Shape =
+      val seen = scala.collection.mutable.Set.empty[String]
+      fields.foreach { (n, _) =>
+        if !seen.add(n.toLowerCase) then
+          throw StatusCode.INVALID_ARGUMENT.newException(s"Duplicate field '${n}' in a STRUCT type")
+      }
+      Shape.StructOf(fields.map(_._1), fields.map(_._2))
+
     // The SQL parser keeps the parameters of MAP and STRUCT types as their text
     def fromText(text: String): Shape =
       val s = text.trim
@@ -130,7 +141,7 @@ private[engine] object NestedCasts:
             unsupported(s"the field '${f}'")
           f.substring(0, i) -> fromText(f.substring(i + 1))
         }
-        Shape.StructOf(fields.map(_._1), fields.map(_._2))
+        structOf(fields)
       else if isMapText(s) then
         splitTopLevel(s.substring(s.indexOf('(') + 1, s.length - 1)) match
           case List(k, v) =>
@@ -185,7 +196,7 @@ private[engine] object NestedCasts:
             }
           if fields.isEmpty then
             unsupported("an empty STRUCT")
-          Shape.StructOf(fields.map(_._1), fields.map(_._2))
+          structOf(fields.toList)
         case other =>
           scalar(other)
 

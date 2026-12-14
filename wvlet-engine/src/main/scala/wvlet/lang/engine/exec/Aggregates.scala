@@ -307,7 +307,7 @@ object Aggregates:
           case _ =>
             PType.AnyT
       case "histogram" =>
-        PType.AnyT
+        PType.MapT(argTypes.headOption.getOrElse(PType.Null), PType.Int64)
       case other =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported aggregate function: ${other}")
 
@@ -384,7 +384,7 @@ object Aggregates:
       case "mode" =>
         Mode(out)
       case "histogram" =>
-        Histogram()
+        Histogram(out)
       case "corr" =>
         CoMoments(CoMoments.Corr)
       case "covar_pop" =>
@@ -1165,8 +1165,8 @@ object Aggregates:
         )
     )
 
-  final class Histogram extends ObjAccumulator:
-    def ptype: PType                                               = PType.AnyT
+  /** The count of each value, as a map sorted by value as DuckDB's */
+  final class Histogram(val ptype: PType) extends ObjAccumulator:
     def update(groups: Array[Int], n: Int, args: Array[Vec]): Unit =
       val v = args(0)
       var i = 0
@@ -1188,7 +1188,7 @@ object Aggregates:
         i += 1
 
     def result(numGroups: Int): Vec = Vec.fromValues(
-      PType.AnyT,
+      ptype,
       values
         .take(numGroups)
         .toSeq
@@ -1196,7 +1196,15 @@ object Aggregates:
           if x == null then
             null
           else
-            x.asInstanceOf[mutable.LinkedHashMap[Any, Long]].toMap
+            scala
+              .collection
+              .immutable
+              .ListMap
+              .from(
+                x.asInstanceOf[mutable.LinkedHashMap[Any, Long]]
+                  .toSeq
+                  .sortWith((a, b) => ValueOps.compare(a._1, b._1) < 0)
+              )
         )
     )
 
