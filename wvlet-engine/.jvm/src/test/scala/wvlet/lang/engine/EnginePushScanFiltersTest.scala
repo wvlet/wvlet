@@ -15,9 +15,11 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
+import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.runtime.*
+import wvlet.lang.engine.vector.*
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.test.UniTest
 
@@ -119,6 +121,42 @@ class EnginePushScanFiltersTest extends UniTest:
         .stripMargin
     )
     plan shouldContain "Scan[orders](columns=o_orderkey,o_orderdate filter=Or("
+  }
+
+  test("give a keyed table's scan the filter on its key columns with key_range_scans") {
+    // A source that reads only the key range a filter implies, as an OLTP table does
+    val keyed =
+      new MemTable(
+        "keyed",
+        Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64))),
+        Seq(
+          Batch(
+            Array(
+              Vec.fromValues(PType.Int64, Seq(0L, 1L, 2L)),
+              Vec.fromValues(PType.Int64, Seq(5L, 6L, 7L))
+            ),
+            3
+          )
+        )
+      ):
+        override def takesKeyRanges: Boolean              = true
+        override def canFilterOn(column: String): Boolean = column == "k"
+    val e = WvletEngine(optimizer = options)
+    EngineTPCHBench
+      .tables
+      .foreach(t => e.catalog.registerParquet(t, s"spec/tpch/data/${t}.parquet"))
+    e.catalog.register(keyed)
+    // The filter reaches the scan only through the join, and only on the key column
+    val q =
+      """from keyed join region on keyed.v = region.r_regionkey
+        |where keyed.k between 1 and 2 and keyed.v > 5
+        |select r_name""".stripMargin
+    def keyedFilter(e: WvletEngine) = scans(runtimePlan(e, q))
+      .filter(_.source.name == "keyed")
+      .map(_.filter.map(_.toString))
+    keyedFilter(e) shouldBe Seq(Some("And(Compare(k,GtEq,1),Compare(k,LtEq,2))"))
+    keyedFilter(e.withOptimizer(options.withDisabled(Optimization.KeyRangeScans))) shouldBe
+      Seq(None)
   }
 
 end EnginePushScanFiltersTest

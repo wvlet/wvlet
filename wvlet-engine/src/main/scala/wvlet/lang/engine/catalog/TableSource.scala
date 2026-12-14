@@ -104,6 +104,13 @@ trait TableSource:
   def canFilterOn(column: String): Boolean = supportsFilter
 
   /**
+    * Whether `scan` reads only the key range or keys that `spec.filter` implies (an OLTP table), so
+    * that the filter directly over its scan reaches it, over the columns [[canFilterOn]] accepts,
+    * though it doesn't [[supportsFilter]] (`key_range_scans`). The engine still tests the rows
+    */
+  def takesKeyRanges: Boolean = false
+
+  /**
     * Whether `scan` returns only the rows matching `spec.rowFilter`, decoding the other columns
     * only for those rows. A source without it never gets a row filter
     */

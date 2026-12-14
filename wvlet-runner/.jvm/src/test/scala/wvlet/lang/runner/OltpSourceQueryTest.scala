@@ -21,6 +21,9 @@ import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.connector.KeyBound
 import wvlet.lang.connector.KeyBounds
 import wvlet.lang.connector.KeyedTable
@@ -29,7 +32,10 @@ import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.lang.runner.connector.KeyAccess
 import wvlet.lang.runner.connector.KeyFilters
+import wvlet.lang.runner.connector.KeyedFragmentSource
+import wvlet.lang.runner.connector.SharedKeyedTransaction
 import wvlet.lang.runner.engine.WvletEngineConnector
+import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
@@ -234,6 +240,75 @@ class OltpSourceQueryTest extends UniTest:
     // A key column left open reads a range instead
     keysOf("item in ('a', 'b')") shouldBe None
     keysOf("w_id = 1 and item = 'a'") shouldBe None
+  }
+
+  test("should narrow scans by the filters the engine pushes down to them") {
+    val queries = Seq(
+      // The filter is above the join, so only the engine's pushdown brings it to the scans
+      """from app.stock join app.accounts on stock.w_id = accounts.id
+        |where accounts.id between 1 and 1 and stock.item >= 'ab'
+        |select stock.item, accounts.name order by stock.item""".stripMargin ->
+        Seq("ab\talice", "b\talice"),
+      // A table read twice reads a range on each side
+      """from app.accounts as a join app.accounts as b on a.id = b.id + 1
+        |where a.id >= 3 and b.id <= 2
+        |select a.name as a_name, b.name as b_name""".stripMargin -> Seq("carol\tbob"),
+      // Point gets of an int and a text key column
+      """from app.stock join app.accounts on stock.w_id = accounts.id
+        |where stock.w_id in (1, 2) and stock.item = 'a'
+        |select stock.qty order by stock.qty""".stripMargin -> Seq("10", "20"),
+      // An index lookup
+      """from app.stock join app.accounts on stock.w_id = accounts.id
+        |where accounts.name = 'alice' and stock.item < 'b'
+        |select stock.item order by stock.item""".stripMargin -> Seq("a", "ab")
+    )
+    val session =
+      provider.getConnector(engine) match
+        case w: WvletEngineConnector =>
+          w.session
+        case other =>
+          fail(s"Expected the wvlet engine connector: ${other}")
+    queries.foreach((q, expected) => rows(q) shouldBe expected)
+    session.setOptimizer(OptimizerOptions.fromSystem().withDisabled(Optimization.KeyRangeScans))
+    try queries.foreach((q, expected) => rows(q) shouldBe expected)
+    finally session.setOptimizer(OptimizerOptions.fromSystem())
+  }
+
+  test("should read the key range or keys of the engine's scan filter") {
+    val stock    = store.table("stock").get
+    val accounts = store.table("accounts").get
+    val w        = ParquetFilter.col("w_id")
+    val item     = ParquetFilter.col("item")
+    val id       = ParquetFilter.col("id")
+    // Int key values arrive as longs
+    KeyFilters.accessOf(w >= 1L && w <= 3L, stock) shouldBe
+      KeyAccess.Range(KeyBounds(Nil, Some(KeyBound(1, true)), Some(KeyBound(3, true))))
+    KeyFilters.accessOf(w === 1L && item === "a", stock) shouldBe
+      KeyAccess.Range(KeyBounds(Seq(1, "a")))
+    // Text narrows only by equality
+    KeyFilters.accessOf(w === 1L && item > "a", stock) shouldBe KeyAccess.Range(KeyBounds(Seq(1)))
+    KeyFilters.accessOf(item === "a", stock) shouldBe KeyAccess.all
+    // `or` of equalities on the key reads point gets
+    KeyFilters.accessOf(id === 3L || id === 1L, accounts) shouldBe
+      KeyAccess.Keys(Seq(Seq(3L), Seq(1L)))
+    KeyFilters.accessOf(id === 3L || id > 1L, accounts) shouldBe KeyAccess.all
+    KeyFilters.accessOf(ParquetFilter.col("name") === "bob", accounts) shouldBe
+      KeyAccess.Index("name", "bob")
+    // Values of another type don't narrow
+    KeyFilters.accessOf(w === 4000000000L, stock) shouldBe KeyAccess.all
+    KeyFilters.accessOf(id === 1.0, accounts) shouldBe KeyAccess.all
+
+    // A scan reads only the rows of the access its filter implies
+    val txn    = SharedKeyedTransaction(store)
+    val source = KeyedFragmentSource("accounts", "app", accounts, txn, KeyAccess.all, None)
+    try
+      def scanned(filter: Option[ParquetFilter]): Int =
+        source.scan(ScanSpec(filter = filter)).map(_.size).sum
+      scanned(Some(id >= 2L && id < 4L)) shouldBe 2
+      scanned(Some(id === 4L || id === 1L)) shouldBe 2
+      scanned(None) shouldBe 4
+    finally
+      source.close()
   }
 
   test("should read the keys an in list names") {

@@ -63,6 +63,7 @@ final class BucketedSource(val inner: TableSource, val column: String, val bucke
   override def supportsRowFilter: Boolean                        = inner.supportsRowFilter
   override def canRowFilterOn(column: String): Boolean           = inner.canRowFilterOn(column)
   override def takesKeyFilters: Boolean                          = inner.takesKeyFilters
+  override def takesKeyRanges: Boolean                           = inner.takesKeyRanges
   override def takesStringKeys(column: String): Boolean          = inner.takesStringKeys(column)
   override def supportsKeySetRowGroups: Boolean                  = inner.supportsKeySetRowGroups
   override def columnRange(column: String): Option[(Long, Long)] = inner.columnRange(column)

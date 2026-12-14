@@ -159,6 +159,7 @@ final class SlicedSource(val inner: TableSource, slice: Int, of: Int, chunks: Op
   override def supportsRowFilter: Boolean               = inner.supportsRowFilter
   override def canRowFilterOn(column: String): Boolean  = inner.canRowFilterOn(column)
   override def takesKeyFilters: Boolean                 = inner.takesKeyFilters
+  override def takesKeyRanges: Boolean                  = inner.takesKeyRanges
   override def takesStringKeys(column: String): Boolean = inner.takesStringKeys(column)
   override def supportsKeySetRowGroups: Boolean         = inner.supportsKeySetRowGroups
   override def columnRange(column: String): Option[(Long, Long)] = inner.columnRange(column)
