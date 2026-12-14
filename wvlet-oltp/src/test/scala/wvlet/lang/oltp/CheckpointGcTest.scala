@@ -94,6 +94,20 @@ class CheckpointGcTest extends UniTest:
     cs.versions shouldBe IndexedSeq(4L, 5L)
   }
 
+  test("should refuse a lease below the floor a collection fixed") {
+    val clock  = Clock()
+    val leases = CheckpointLeases(100, clock.now)
+    leases.renew("a", 3) shouldBe true
+    leases.fixFloor(5) shouldBe 3L
+    leases.renew("b", 2) shouldBe false
+    leases.get("b") shouldBe None
+    leases.renew("a", 4) shouldBe true
+    clock.t = 200
+    leases.fixFloor(5) shouldBe 5L
+    leases.renew("a", 4) shouldBe false
+    leases.renew("a", 5) shouldBe true
+  }
+
   test("should sweep runs no checkpoint names") {
     val cs    = newStore()
     val clock = Clock()

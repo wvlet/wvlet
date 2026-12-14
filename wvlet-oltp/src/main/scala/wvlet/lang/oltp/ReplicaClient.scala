@@ -48,8 +48,9 @@ class ReplicaClient(
   private val empty = Checkpoint(0, 0, IndexedSeq.empty)
 
   /**
-    * Leases the latest checkpoint, then reads it again: one still there after the lease is kept
-    * from then on, while one collected in between is replaced by the then-latest
+    * Leases the latest checkpoint, then reads it again: one still there after the store took the
+    * lease is kept from then on, while one refused or collected in between is replaced by the
+    * then-latest
     */
   private def leaseLatest(): (Checkpoint, Long, TailBatch) =
     var leased = Option.empty[(Checkpoint, Long, TailBatch)]
@@ -57,7 +58,7 @@ class ReplicaClient(
       val c    = checkpoints.latest.getOrElse(empty)
       val sent = System.nanoTime()
       val ans  = store.tail(c.version + 1, 1, 0, Some(id -> c.version))
-      if c.runs.isEmpty || checkpoints.readOption(c.version).isDefined then
+      if c.runs.isEmpty || ans.leased && checkpoints.readOption(c.version).isDefined then
         leased = Some((c, sent, ans))
     leased.get
 
@@ -92,16 +93,18 @@ class ReplicaClient(
   private def follow(): Unit =
     while running do
       try
-        val c          = replica.checkpointVersion
-        val runs       = replica.checkpointRuns
-        val wasExpired = replica.leaseExpired
-        val sent       = System.nanoTime()
+        val c     = replica.checkpointVersion
+        val runs  = replica.checkpointRuns
+        val sent  = System.nanoTime()
         val batch = store.tail(replica.appliedVersion + 1, batchRecords, waitMillis, Some(id -> c))
+        // Unexpired once the answer is back, the store got the request while the lease was live.
         // After a lapse the store may have collected the checkpoint: hold the lease only once it
-        // is still there, else move to the latest one, which the renewed lease keeps
-        if !wasExpired || runs == 0 || checkpoints.readOption(c).isDefined then
+        // is still there, else move to the latest one, which a later renewal leases.
+        val lapsed = replica.leaseExpired
+        if runs == 0 || batch.leased && (!lapsed || checkpoints.readOption(c).isDefined) then
           holdLease(sent, batch)
         else
+          replica.holdLease(sent)
           lastLook = 0L
           moveToLatest()
         storeVersion = storeVersion.max(batch.storeVersion)

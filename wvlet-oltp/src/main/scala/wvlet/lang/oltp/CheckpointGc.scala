@@ -46,14 +46,27 @@ case class CheckpointRetention(
   * (`Checkpoints.lean`, `reads_published`). The table lives in memory, so a restarted store
   * collects nothing until one lease period passed and the replicas that still read reported again
   * ([[ready]]).
+  *
+  * Collection fixes its floor under the table's lock ([[fixFloor]]), and later renewals below that
+  * floor are refused, so a collection and a lease never interleave: the model's `collect` is one
+  * step.
   */
 class CheckpointLeases(val leaseMillis: Long, now: () => Long = () => System.currentTimeMillis()):
   private val startedAt = now()
   private val leases    = scala.collection.mutable.Map.empty[String, (Long, Long)]
+  // The floor of the latest collection; checkpoints below it may be deleted already
+  private var collectFloor = 0L
 
-  /** Records that `replica` may read checkpoints at or above `version` */
-  def renew(replica: String, version: Long): Unit = synchronized {
-    leases(replica) = (version, now())
+  /**
+    * Records that `replica` may read checkpoints at or above `version`. Returns false, recording
+    * nothing, when a collection may delete that checkpoint already.
+    */
+  def renew(replica: String, version: Long): Boolean = synchronized {
+    if version < collectFloor then
+      false
+    else
+      leases(replica) = (version, now())
+      true
   }
 
   /** Drops `replica`'s lease */
@@ -71,6 +84,17 @@ class CheckpointLeases(val leaseMillis: Long, now: () => Long = () => System.cur
   def floor: Option[Long] = synchronized {
     dropExpired()
     leases.values.map(_._1).minOption
+  }
+
+  /**
+    * Fixes a collection's floor: at or below `bound` and every live lease. Renewals below it are
+    * refused from now on.
+    */
+  def fixFloor(bound: Long): Long = synchronized {
+    dropExpired()
+    val f = leases.values.map(_._1).foldLeft(bound)(_ min _)
+    collectFloor = collectFloor.max(f)
+    f
   }
 
   /** Whether a lease period passed since the table started, so every reading replica is in it */
@@ -100,30 +124,32 @@ class CheckpointCollector(
 
   /** Deletes what no reader needs; does nothing until the leases are [[CheckpointLeases.ready]] */
   def collect(): CollectedObjects =
+    if !retention.collect || !leases.ready then
+      return CollectedObjects(Nil, Nil)
     val vs = checkpoints.versions
-    val t  = now()
+    if vs.isEmpty then
+      return CollectedObjects(Nil, Nil)
+    val t = now()
     vs.dropRight(1).foreach(v => supersededAt.getOrElseUpdate(v, t))
-    supersededAt.filterInPlace((v, _) => vs.contains(v))
-    if !retention.collect || !leases.ready || vs.isEmpty then
-      CollectedObjects(Nil, Nil)
-    else
-      val bound = vs.find(v => supersededAt.get(v).forall(t - _ < retention.graceMillis))
-      val floor = CheckpointCollector.floor(
+    val live = vs.toSet
+    supersededAt.filterInPlace((v, _) => live.contains(v))
+    val bound = vs.find(v => supersededAt.get(v).forall(t - _ < retention.graceMillis))
+    val floor = leases.fixFloor(
+      CheckpointCollector.floor(
         CheckpointCollector.newestKept(vs, retention.keepCheckpoints),
         bound.getOrElse(vs.last),
-        leases.floor
+        None
       )
-      // Runs left by a publish that failed or by an earlier process are swept once
-      if vs.head < floor || !swept then
-        swept = true
-        val c = checkpoints.collect(floor)
-        if c.checkpoints.nonEmpty || c.runs.nonEmpty then
-          debug(
-            s"Collected ${c.checkpoints.size} checkpoints and ${c.runs.size} runs below ${floor}"
-          )
-        c
-      else
-        CollectedObjects(Nil, Nil)
+    )
+    // Runs left by a publish that failed or by an earlier process are swept once
+    if vs.head < floor || !swept then
+      swept = true
+      val c = checkpoints.collect(floor)
+      if c.checkpoints.nonEmpty || c.runs.nonEmpty then
+        debug(s"Collected ${c.checkpoints.size} checkpoints and ${c.runs.size} runs below ${floor}")
+      c
+    else
+      CollectedObjects(Nil, Nil)
 
 end CheckpointCollector
 

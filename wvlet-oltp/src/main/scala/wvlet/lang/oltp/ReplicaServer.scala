@@ -34,10 +34,11 @@ import java.nio.ByteBuffer
   *
   *   - `/replica/tail?from=v&max=n&wait=ms&replica=id&ckpt=c`: a tag (1 byte: 0 for records, 1 when
   *     the store no longer holds `v`), the store's current version (8 bytes), the lease period in
-  *     ms (8 bytes), then up to `n` committed records from version `v` on, framed as in
-  *     [[TxnRecordCodec]]. It waits up to `wait` ms for a record when `v` is not committed yet.
-  *     With `replica` and `ckpt`, it first renews that replica's lease on checkpoints at or above
-  *     `c` ([[CheckpointLeases]]).
+  *     ms (8 bytes), whether it renewed the lease (1 byte), then up to `n` committed records from
+  *     version `v` on, framed as in [[TxnRecordCodec]]. It waits up to `wait` ms for a record when
+  *     `v` is not committed yet. With `replica` and `ckpt`, it first renews that replica's lease on
+  *     checkpoints at or above `c` ([[CheckpointLeases]]); it refuses when a collection may have
+  *     deleted `c`.
   *   - `/replica/commit` with a [[CommitRequest]] in the body: the version (8 bytes), or 409
   *     Conflict with the reason.
   */
@@ -139,18 +140,25 @@ object ReplicaServer extends LogSupport:
           val max    = num("max", Some(10000)).toInt.max(1)
           val wait   = num("wait", Some(0)).min(maxWaitMillis)
           val leases = store.checkpointLeases
-          req.getQueryParam("replica").foreach(id => leases.renew(id, num("ckpt")))
+          val leased = req.getQueryParam("replica").forall(id => leases.renew(id, num("ckpt")))
+          val flag   =
+            (
+              if leased then
+                1
+              else
+                0
+            ).toByte
           store.waitFor(from, wait)
           val current = store.currentVersion
           store.tailFrom(from, max) match
             case Some(records) =>
-              val buf = ByteBuffer.allocate(17 + records.map(TxnRecordCodec.encodedSize).sum)
-              buf.put(0.toByte).putLong(current).putLong(leases.leaseMillis)
+              val buf = ByteBuffer.allocate(18 + records.map(TxnRecordCodec.encodedSize).sum)
+              buf.put(0.toByte).putLong(current).putLong(leases.leaseMillis).put(flag)
               records.foreach(TxnRecordCodec.encode(_, buf))
               Response.ok.withBytesContent(buf.array())
             case None =>
-              val buf = ByteBuffer.allocate(17)
-              buf.put(1.toByte).putLong(current).putLong(leases.leaseMillis)
+              val buf = ByteBuffer.allocate(18)
+              buf.put(1.toByte).putLong(current).putLong(leases.leaseMillis).put(flag)
               Response.ok.withBytesContent(buf.array())
         case "/replica/commit" =>
           val v = store.commit(ReplicaWire.decodeRequest(req.content.toContentBytes))
@@ -170,10 +178,15 @@ object ReplicaServer extends LogSupport:
 end ReplicaServer
 
 /**
-  * A tail answer: the store's current version, its lease period, and the records from the requested
-  * version on, or None when the store no longer holds that version
+  * A tail answer: the store's current version, its lease period, whether it renewed the lease, and
+  * the records from the requested version on, or None when the store no longer holds that version
   */
-case class TailBatch(storeVersion: Long, leaseMillis: Long, records: Option[IndexedSeq[TxnRecord]])
+case class TailBatch(
+    storeVersion: Long,
+    leaseMillis: Long,
+    leased: Boolean,
+    records: Option[IndexedSeq[TxnRecord]]
+)
 
 /** The client side of [[ReplicaServer]] at `baseUri` */
 class RemoteStore(baseUri: String, timeoutMillis: Long = 30000) extends AutoCloseable:
@@ -206,7 +219,13 @@ class RemoteStore(baseUri: String, timeoutMillis: Long = 30000) extends AutoClos
         val hasRecs = b.get() == 0
         val current = b.getLong()
         val lease   = b.getLong()
-        TailBatch(current, lease, Option.when(hasRecs)(TxnRecordCodec.decodeAll(body.drop(17))))
+        val leased  = b.get() == 1
+        TailBatch(
+          current,
+          lease,
+          leased,
+          Option.when(hasRecs)(TxnRecordCodec.decodeAll(body.drop(18)))
+        )
       case Left((status, msg)) =>
         throw failed(status, msg)
 
