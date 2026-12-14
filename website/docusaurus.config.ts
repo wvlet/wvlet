@@ -43,6 +43,7 @@ function sidebarDocIds(items: unknown[]): string[] {
 }
 const llmsIncludeOrder = [
   'docs/for-ai-agents.md',
+  ...sidebarDocIds(sidebars.bookSidebar as unknown[]).map((id) => `docs/${id}.md`),
   ...sidebarDocIds(sidebars.tutorialSidebar as unknown[]).map((id) => `docs/${id}.md`),
 ];
 
@@ -53,7 +54,6 @@ const docRedirects = [
   {from: '/docs/usage/trino', to: '/docs/engines/trino'},
   {from: '/docs/usage/snowflake', to: '/docs/engines/snowflake'},
   {from: '/docs/engines', to: '/docs/connectors'},
-  {from: '/docs/syntax/quick-start', to: '/docs/book/first-analysis'},
 ];
 
 // Site-wide structured data for search engines and AI search.
@@ -233,14 +233,15 @@ const config: Config = {
           label: 'Documentation',
         },
         {
-          to: '/docs/book/',
+          type: 'docSidebar',
+          sidebarId: 'bookSidebar',
           position: 'left',
           label: 'Book',
         },
         {
-          to: '/docs/syntax/',
+          href: '/docs/syntax/',
           position: 'left',
-          label: 'Reference',
+          label: 'Syntax',
         },
         {
           to: '/docs/for-ai-agents',
@@ -275,10 +276,6 @@ const config: Config = {
             {
               label: 'Documentation',
               to: '/docs/',
-            },
-            {
-              label: 'The Wvlet Book',
-              to: '/docs/book/',
             },
             {
               href: 'https://github.com/wvlet/wvlet/releases',

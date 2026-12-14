@@ -3,19 +3,6 @@ description: "A hands-on Wvlet tutorial: answer which market segment brought in 
 sidebar_label: 2. A first analysis
 ---
 
-import MovedAnchors from '@site/src/components/MovedAnchors';
-
-<MovedAnchors map={{
-  'a-walk-through-example': '/docs/book/getting-started#run-a-query-in-the-shell',
-  'one-liner-queries': '/docs/book/thinking-in-flows#each-line-turns-a-table-into-a-table',
-  'adding-comments': '/docs/book/getting-started#run-a-query-from-a-file',
-  'describing-table-schema': '/docs/book/first-analysis#look-at-the-data',
-  'quick-schema-check': '/docs/book/first-analysis#check-any-line-in-the-shell',
-  'test-run-to-peek-data': '/docs/book/first-analysis#check-any-line-in-the-shell',
-  'reusing-queries': '/docs/book/first-analysis#name-a-result',
-  'saving-queries-in-wv-files': '/docs/book/first-analysis#save-the-query',
-}} />
-
 # A first analysis
 
 In this chapter, you answer one question about the TPC-H sample data: which market segment brought in the most revenue in 1995? You build the query one line at a time and run it after each line, so you always know what the query returns so far. Working this way is the habit that the rest of the book builds on.

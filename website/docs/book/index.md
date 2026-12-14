@@ -5,7 +5,7 @@ sidebar_label: About the book
 
 # The Wvlet Book
 
-This book teaches Wvlet from your first query to pipelines that rebuild tables on a schedule. Each chapter adds one idea and builds on the chapters before it, so read them in order the first time. Later, use the [reference](../syntax/index.md) to look up an operator or a function.
+This book teaches Wvlet from your first query to pipelines that rebuild tables on a schedule. Each chapter adds one idea and builds on the chapters before it, so read them in order the first time. Later, use the [documentation](../index.md), such as [Query syntax](../syntax/query-syntax.md) and the [standard library](../syntax/stdlib.md), to look up an operator, a function, or an option.
 
 ## Who this book is for
 
