@@ -59,6 +59,19 @@ class FileAccessControlTest extends UniTest:
     }
   }
 
+  test("should read org admins and keep them when grants rewrite the file") {
+    withPolicyFile("""{"orgAdmins": {"acme": ["carol"]}, "grants": []}""") { file =>
+      val ac    = FileAccessControl(file.toString)
+      val carol = Principal("carol").withOrg("acme")
+      ac.isOrgAdmin(carol) shouldBe true
+      ac.isOrgAdmin(Principal("carol").withOrg("globex")) shouldBe false
+      ac.isOrgAdmin(Principal("carol")) shouldBe false
+      ac.isAdmin(carol) shouldBe false
+      ac.grant(Grant(Privilege.read, sales, Grantee.User("alice")))
+      FileAccessControl(file.toString).isOrgAdmin(carol) shouldBe true
+    }
+  }
+
   test("should fail closed on a missing or invalid file") {
     intercept[WvletLangException](FileAccessControl("target/no-such-access.json"))
       .statusCode shouldBe StatusCode.FILE_NOT_FOUND

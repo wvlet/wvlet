@@ -97,6 +97,8 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 {
   // Server admins pass every check
   "admins": ["admin@example.com"],
+  // Org admins see and cancel their org's queries
+  "orgAdmins": { "acme": ["carol@example.com"] },
   "groups": { "analysts": ["alice@example.com", "bob@example.com"] },
   "grants": [
     { "privilege": "usage", "on": "catalog sales", "to": "org acme" },
@@ -135,7 +137,7 @@ show grants
 - Without `--access-policy`, these statements fail with `NOT_IMPLEMENTED`. In SQL, `show grants` and `show grants on [table] t` then pass through to Trino and list Trino's grants.
 
 :::caution
-Until per-user sign-in is available, everyone with the server's bearer token runs as an admin, so the grants don't restrict them yet.
+The static `--auth-token` makes every holder an admin, so grants restrict only users who sign in with an [API key or an identity provider token](#users-and-sign-in).
 :::
 
 ## Monitoring API
@@ -146,7 +148,7 @@ The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendA
 - `getQueryDetail` returns one query's full text, the SQL it sent to DuckDB or Trino, the in-process engine's physical plan of each statement, its errors, and memory: bytes held now and the peak of one statement. `memory.tracked` is false for queries on other engines, which the server does not count. Result rows stay in `getQueryInfo`.
 - `getClusterInfo` reports running, queued, and kept finished query counts against `--max-running-queries` / `--max-queued-queries`, the engine memory pool (held bytes, capacity, per-query limit, open queries, queries the low-memory killer failed), the load of query workers and engine task threads, the JVM heap, and the uptime.
 
-Every token holder can list every session's queries, including their text.
+Each user lists, reads, and cancels only their own queries; an org admin sees the org's, and a server admin sees all. Another user's query id answers "not found".
 
 ## Authentication
 
@@ -184,3 +186,35 @@ Clients supply the token through the profile's `token` property. Environment var
 ```
 
 The token is sent as an `Authorization: Bearer` header on every request. Requests without a valid token are rejected with an authentication error; the static Web UI assets remain reachable without a token. Always combine token authentication with HTTPS (for example, behind a TLS-terminating reverse proxy) so the token is not sent in clear text.
+
+### Users and sign-in
+
+The static token is one shared secret, and its holders are admins. To tell users apart, give each user or agent an API key, or accept tokens of your identity provider (OpenID Connect), and add an [access policy](#access-control). The server refuses to start with API keys or OIDC but no `--access-policy`, since every user could otherwise read everything.
+
+```bash
+wvlet server --api-keys api-keys.json --oidc-issuer https://idp.example.com --oidc-audience wvlet \
+  --access-policy access.json --host 0.0.0.0
+```
+
+- `--api-keys <file>` lists keys for service accounts and agents. The file holds only the SHA-256 of each key, so it can't be used to sign in:
+
+  ```bash
+  KEY=$(openssl rand -base64 32)                # give this to the user, once
+  printf %s "$KEY" | shasum -a 256 | cut -d' ' -f1   # store this in the file
+  ```
+
+  ```jsonc title='api-keys.json'
+  {
+    "keys": [
+      { "sha256": "9f86d0…", "user": "etl-bot", "groups": ["etl"], "org": "acme" },
+      // Remote workers and `wvlet deploy` need an admin key (or the static token)
+      { "sha256": "60303a…", "user": "ci", "admin": true }
+    ]
+  }
+  ```
+
+- `--oidc-issuer <url>` accepts ID or access tokens (JWTs) of that provider, exactly as its tokens carry it in `iss`; `--oidc-audience` is the `aud` they must carry, usually the client id. The server reads the provider's keys from its discovery document and checks the signature, issuer, audience, and expiry.
+- Claims map to the user: `--oidc-user-claim` (default `email`, then `sub`), `--oidc-groups-claim` (default `groups`, a list), and the org from `--oidc-org-claim` or a fixed `--oidc-org`. Admins come from the access policy's `admins`.
+- Clients send the API key or token as the bearer token, like the static token: the profile's `token` property, or the web UI's token prompt. Provider tokens expire, so paste a fresh one when requests start failing with an authentication error.
+- `--host <address>` listens beyond loopback (default `127.0.0.1`) and needs API keys or OIDC. Put the server behind a TLS-terminating proxy.
+- Each user gets their own sessions, even when two clients send the same session id. Only server admins may pick another profile, browse server files, or use flows, projects, and remote workers; other users get `PERMISSION_DENIED` there.

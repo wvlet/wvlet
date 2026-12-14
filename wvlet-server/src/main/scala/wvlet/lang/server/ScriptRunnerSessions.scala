@@ -13,6 +13,8 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.access.Principal
+
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
@@ -36,9 +38,10 @@ import scala.jdk.CollectionConverters.*
   * shared [[ConnectorProvider]], the background thread pool) stay shared; only the per-session
   * compilation and engine-selection state is isolated.
   *
-  * Requests without a session id share one default session, preserving the previous single-runner
-  * behavior. Sessions idle longer than the timeout are evicted on access; growth is bounded by the
-  * timeout since every live client keeps touching its own session.
+  * Sessions belong to a principal: the key includes it, so two users sending the same session id
+  * get separate runners, each compiling as its own principal. Requests without a session id share
+  * their principal's default session. Sessions idle longer than the timeout are evicted on access;
+  * growth is bounded by the timeout since every live client keeps touching its own session.
   */
 class ScriptRunnerSessions(
     workEnv: WorkEnv,
@@ -56,7 +59,7 @@ class ScriptRunnerSessions(
 
     def touch(): Unit = lastAccessMillis = System.currentTimeMillis()
 
-  private val sessions = ConcurrentHashMap[String, Entry]()
+  private val sessions = ConcurrentHashMap[SessionKey, Entry]()
 
   override def close(): Unit =
     sessions.values().asScala.foreach(e => e.runner.close())
@@ -67,7 +70,11 @@ class ScriptRunnerSessions(
     * the default session. A request naming a profile other than the server's default gets a runner
     * bound to that profile, isolated under a profile-qualified session key.
     */
-  def runnerFor(sessionId: Option[String], profileName: Option[String] = None): WvletScriptRunner =
+  def runnerFor(
+      sessionId: Option[String],
+      profileName: Option[String] = None,
+      principal: Principal = Principal.admin
+  ): WvletScriptRunner =
     evictIdleSessions()
     val requestedProfile = profileName.filter(_ != config.profile.name)
     val profile          =
@@ -75,13 +82,17 @@ class ScriptRunnerSessions(
         case None =>
           config.profile
         case Some(name) =>
+          // Another profile brings its own connectors and credentials
+          if !config.accessControl.isAdmin(principal) then
+            throw StatusCode
+              .PERMISSION_DENIED
+              .newException(s"Only server admins may choose a profile: ${name}")
           Profile
             .getProfile(name)
             .getOrElse {
               throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown profile: ${name}")
             }
-    val baseKey = sessionId.getOrElse(ScriptRunnerSessions.DefaultSessionKey)
-    val key     = requestedProfile.map(p => s"${baseKey}@${p}").getOrElse(baseKey)
+    val key = SessionKey.of(principal, sessionId, requestedProfile)
     // Create-or-touch atomically: compute and the eviction's computeIfPresent serialize on the
     // same key, so an entry can never be touched after eviction closed it
     val entry = sessions.compute(
@@ -89,29 +100,32 @@ class ScriptRunnerSessions(
       (k, existing) =>
         if existing == null then
           debug(s"Creating a new script-runner session: ${k}")
-          Entry(newRunner(profile))
+          Entry(newRunner(profile, principal))
         else
           existing.touch()
           existing
     )
     entry.runner
 
+  end runnerFor
+
   /** The number of live sessions (for monitoring and tests) */
   def sessionCount: Int = sessions.size()
 
-  private def newRunner(profile: Profile): WvletScriptRunner =
+  private def newRunner(profile: Profile, principal: Principal): WvletScriptRunner =
     val sessionConfig =
       if profile eq config.profile then
         // Session runners are created on demand by the first request, so a background source
         // pre-compilation would race that request's own compilation within one compiler
-        config.copy(precompileSourcePaths = false)
+        config.copy(precompileSourcePaths = false, principal = principal)
       else
         // A request-selected profile also drives the runner's default catalog/schema
         config.copy(
           precompileSourcePaths = false,
           profile = profile,
           catalog = profile.defaultEngine.catalog,
-          schema = profile.defaultEngine.schema
+          schema = profile.defaultEngine.schema,
+          principal = principal
         )
     WvletScriptRunner(
       workEnv,
@@ -131,8 +145,9 @@ class ScriptRunnerSessions(
       .keySet()
       .asScala
       .foreach { key =>
-        // The default session stays: it is the compatibility path for id-less clients
-        if key != ScriptRunnerSessions.DefaultSessionKey then
+        // The admin's default session stays: it is the compatibility path for id-less clients.
+        // Users' default sessions are evicted like others, so they don't pile up
+        if key != SessionKey.adminDefault then
           // Re-check the idle time inside computeIfPresent: it serializes with runnerFor's
           // compute on the same key, so a session touched concurrently is not evicted
           sessions.computeIfPresent(
@@ -150,6 +165,21 @@ class ScriptRunnerSessions(
       }
 
 end ScriptRunnerSessions
+
+/**
+  * What a script-runner session is keyed by: its principal, the client's session id (or the default
+  * one), and a profile other than the server's
+  */
+case class SessionKey(principal: Principal, sessionId: String, profile: Option[String]):
+  override def toString: String =
+    s"${principal.user}/${sessionId}${profile.map(p => s"@${p}").getOrElse("")}"
+
+object SessionKey:
+  def of(principal: Principal, sessionId: Option[String], profile: Option[String]): SessionKey =
+    SessionKey(principal, sessionId.getOrElse(ScriptRunnerSessions.DefaultSessionKey), profile)
+
+  /** The session of id-less requests on a server without authenticators */
+  val adminDefault: SessionKey = of(Principal.admin, None, None)
 
 object ScriptRunnerSessions:
   /** Session key of requests that carry no session id */

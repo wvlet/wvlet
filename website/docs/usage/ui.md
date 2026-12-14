@@ -34,7 +34,7 @@ Run-time bars compare a run with earlier runs of the same plan signature (querie
 - **Inspector**: click a row to see its timing, memory, errors, query text, engine plan, and generated SQL beside the list. The URL (`#/q/<query id>`) links to it.
 - **Editor**: **New query** (or `e`) opens a Wvlet editor below the list. Runs show up in the list, and their results appear next to the editor. The editor's runs share a session id per browser tab, so a `use` statement affects only that tab.
 
-With `--auth-token`, the UI asks for the token once and keeps it until the browser tab closes.
+With `--auth-token`, `--api-keys`, or `--oidc-issuer`, the UI asks for a token (the server token, your API key, or your identity provider token) once and keeps it until the browser tab closes. Users other than admins see only their own queries, and the flow and file views need an admin.
 
 ## Usage
 
