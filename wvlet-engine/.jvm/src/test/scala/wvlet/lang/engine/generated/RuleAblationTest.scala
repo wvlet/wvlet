@@ -63,6 +63,15 @@ class RuleAblationTest extends UniTest:
     RuleAblation.closure(Set("reorder_joins")) shouldContain "commute_left_joins"
   }
 
+  test("hold for seed 2087, sorted by a double key that is 4.9E-324 next to 0.0") {
+    val q = QueryGenerator.fromSeed(2087)
+    for route <- routes do
+      RuleAblation.check(runner, q, route, Storage.Parquet) match
+        case AblationOutcome.Holds(_) =>
+        case o                        =>
+          fail(s"${route.label}: ${o}")
+  }
+
   test("return the same rows with the fired rules turned off") {
     val counts   = mutable.TreeMap.empty[(String, String), Int]
     val rules    = mutable.TreeMap.empty[String, Int]
