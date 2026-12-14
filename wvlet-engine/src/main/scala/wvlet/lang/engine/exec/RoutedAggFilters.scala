@@ -34,15 +34,15 @@ final class RoutedAggFilters private (
     filters: Array[PerSharedDictEntry]
 ):
   // Members with the same FILTER (an avg split into a sum and a count) share one slot of rows
-  private val slotSigs: IndexedSeq[String]     = filters.map(_.sig).distinct.toIndexedSeq
-  private val slotOf: Array[Int]               = filters.map(f => slotSigs.indexOf(f.sig))
+  private val slotIds: IndexedSeq[ExprId]      = filters.map(_.id).distinct.toIndexedSeq
+  private val slotOf: Array[Int]               = filters.map(f => slotIds.indexOf(f.id))
   private val conds: Array[PerSharedDictEntry] =
-    slotSigs.map(sig => filters(filters.indexWhere(_.sig == sig))).toArray
+    slotIds.map(id => filters(filters.indexWhere(_.id == id))).toArray
 
   // Members with the same arguments share one evaluation of them per batch
-  private val argSigs: Array[String] = members.map(a => aggs(a).args.map(_.sig).mkString(","))
-  private val argSlot: Array[Int]    = argSigs.map(argSigs.indexOf(_))
-  private val argVecs                = new Array[Array[Vec]](members.length)
+  private val argIds: Array[Seq[ExprId]] = members.map(a => aggs(a).args.map(_.id).toSeq)
+  private val argSlot: Array[Int]        = argIds.map(argIds.indexOf(_))
+  private val argVecs                    = new Array[Array[Vec]](members.length)
 
   // The first shared dictionary seen, and for each of its codes (and NULL at dict.length) the
   // slot whose FILTER it passes (-1 for none); a null route when a code passes two FILTERs
@@ -154,7 +154,7 @@ final class RoutedAggFilters private (
         gs(t)(j) = groups(i)
         counts(t) = j + 1
       i += 1
-    // Arguments evaluated once per distinct signature: the members often aggregate one column
+    // Arguments evaluated once per distinct expression: the members often aggregate one column
     java.util.Arrays.fill(argVecs.asInstanceOf[Array[AnyRef]], null)
     def argsOf(m: Int): Array[Vec] =
       val a = argSlot(m)

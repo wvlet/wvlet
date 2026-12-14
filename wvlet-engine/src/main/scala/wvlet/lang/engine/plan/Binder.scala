@@ -138,7 +138,7 @@ class AggContext(
 
   def addCall(c: AggCall): VExpr =
     val i =
-      calls.indexWhere(_.sig == c.sig) match
+      calls.indexWhere(_.id == c.id) match
         case -1 =>
           calls += c
           calls.size - 1
@@ -856,7 +856,7 @@ class Binder(
   private def keyNameIsUnambiguous(a: AggContext, k: Int, name: String): Boolean = true
 
   private def matchKey(a: AggContext, x: VExpr): Option[Int] =
-    val i = a.keys.indexWhere(_.sig == x.sig)
+    val i = a.keys.indexWhere(_.id == x.id)
     Option.when(i >= 0)(i)
 
   /**
