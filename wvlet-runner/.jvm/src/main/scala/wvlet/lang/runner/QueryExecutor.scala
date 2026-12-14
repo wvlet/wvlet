@@ -634,6 +634,14 @@ class QueryExecutor(
 
   private def executeSaveOnActive(save0: Save)(using context: Context): QueryResult =
     checkOnlyKeyedWrites(s"a write to ${save0.targetName}")
+    save0 match
+      // A view would keep referring to staged tables, which are dropped after the statement
+      case v: CreateView =>
+        saveOnActive(v)
+      case _ =>
+        saveWithStagedSources(save0)
+
+  private def saveWithStagedSources(save0: Save)(using context: Context): QueryResult =
     val inlined = save0.transformChildren { case r: Relation =>
       withModelsInlined(r)
     }
