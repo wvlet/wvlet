@@ -409,16 +409,10 @@ object PgBench:
       Option(failure.get()).foreach(e => throw e)
       val all = Histogram()
       hists.foreach(all.merge)
-      val kinds = kindHists
-        .flatMap(_.toSeq)
-        .groupMapReduce(_._1)(_._2) { (a, b) =>
-          val m = Histogram()
-          m.merge(a)
-          m.merge(b)
-          m
-        }
+      val byKind = mutable.TreeMap.empty[String, Histogram]
+      kindHists.foreach(_.foreach((k, h) => byKind.getOrElseUpdate(k, Histogram()).merge(h)))
+      val kinds = byKind
         .toSeq
-        .sortBy(_._1)
         .map((k, h) =>
           KindResult(k, h.count, h.count / elapsed, h.percentile(0.5), h.percentile(0.99))
         )

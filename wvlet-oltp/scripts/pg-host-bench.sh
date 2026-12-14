@@ -4,9 +4,10 @@
 #
 #   PG_HOME=<root of an unpacked postgresql-16> wvlet-oltp/scripts/pg-host-bench.sh [phase...]
 #
-# Phases: build, kv, pgwire, mirror, analytics (default: all), and O1's o1 (pgwire, against
-# Postgres) and o1-inprocess (Wvlet statements against the keyed-table API, no Postgres). PG_HOME holds usr/lib/postgresql/16
-# and usr/lib/<arch>-linux-gnu/libpq.so.5; without root, unpack Ubuntu's packages there:
+# Phases: build, kv, pgwire, mirror, analytics (the default), and O1's o1 (pgwire, against
+# Postgres) and o1-inprocess (Wvlet statements against the keyed-table API, no Postgres), which
+# run only when named. PG_HOME holds usr/lib/postgresql/16 and usr/lib/<arch>-linux-gnu/libpq.so.5;
+# without root, unpack Ubuntu's packages there:
 #   apt-get download postgresql-16 postgresql-client-16 libpq5 && for f in *.deb; do dpkg -x $f "$PG_HOME"; done
 #
 # Each benchmark runs in its own JVM from the exported test classpath; for pgwire runs the OLTP
