@@ -142,7 +142,8 @@ class SegmentCommitLog(
       zeros
     else
       val target = end.max((end + preallocateBytes).min(segmentBytes))
-      writeZeros(h, end, target)
+      // The file ends at `end` here, so this zero-fills exactly [end, target)
+      h.preallocate(target)
       target
 
   override def readFrom(version: Long): Iterator[TxnRecord] = synchronized {
