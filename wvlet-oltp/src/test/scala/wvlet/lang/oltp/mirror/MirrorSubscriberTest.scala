@@ -24,6 +24,9 @@ import wvlet.lang.oltp.OltpTestDirs
 import wvlet.lang.oltp.SegmentCommitLog
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+
 class MirrorSubscriberTest extends UniTest:
   import MirrorFixture.*
 
@@ -156,6 +159,88 @@ class MirrorSubscriberTest extends UniTest:
       // The older files merged; the last cut's file is newer than every delete file
       w.catalog.latest.files(w.catalog.latest.tableNamed("even").get._1).size shouldBe 2
       rows(w) shouldBe storeRows(store, 3)
+    finally
+      store.close()
+  }
+
+  test("should cut while a background compaction runs, and compact after the last cut") {
+    val store   = OltpStore.inMemory()
+    val w       = newWarehouse("background")
+    val sub     = MirrorSubscriber(store, w, config.withCompactAt(0.0).withBackgroundCompaction())
+    val started = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    val runs    = AtomicInteger(0)
+    sub.onBackgroundCompaction =
+      (_, _) =>
+        runs.incrementAndGet()
+        started.countDown()
+        release.await()
+    def deleteFiles = Seq("even", "odd").flatMap(t =>
+      w.catalog.latest.tableNamed(t).toSeq.flatMap((id, _) => w.catalog.latest.deleteFiles(id))
+    )
+    try
+      commit(store, (0L until 40L).map(k => k -> Some(k)))
+      sub.cut() shouldBe Some(1L)
+      commit(store, Seq(2L -> Some(200L), 3L -> None))
+      sub.cut() shouldBe Some(2L)
+      // The compaction thread holds after its first compaction, and cuts still land
+      started.await()
+      (3L to 12L).foreach { v =>
+        commit(store, Seq(v * 3 -> Some(v), (v * 5) % 40 -> None))
+        sub.cut() shouldBe Some(v)
+        rows(w) shouldBe storeRows(store, v)
+      }
+      deleteFiles.nonEmpty shouldBe true
+      release.countDown()
+      sub.awaitCompaction()
+      // One more compaction ran after the cuts and retired every delete file
+      runs.get() shouldBe 2
+      deleteFiles shouldBe Nil
+      rows(w) shouldBe storeRows(store, 12)
+    finally
+      release.countDown()
+      sub.close()
+      store.close()
+  }
+
+  test("should keep every cut exact while compactions commit between them") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("race")
+    val sub   = MirrorSubscriber(store, w, config.withCompactAt(0.0).withBackgroundCompaction())
+    val runs  = AtomicInteger(0)
+    sub.onBackgroundCompaction = (_, _) => runs.incrementAndGet()
+    try
+      commit(store, (0L until 100L).map(k => k -> Some(k)))
+      sub.cut() shouldBe Some(1L)
+      (2L to 60L).foreach { v =>
+        commit(
+          store,
+          Seq((v * 7) % 100 -> Some(v), (v * 11) % 100 -> None, (v * 13) % 100 -> Some(v))
+        )
+        sub.cut() shouldBe Some(v)
+        rows(w) shouldBe storeRows(store, v)
+      }
+      sub.awaitCompaction()
+      (runs.get() > 0) shouldBe true
+      rows(w) shouldBe storeRows(store, 60)
+    finally
+      sub.close()
+      store.close()
+  }
+
+  test("should stop compacting once closed, and keep cutting") {
+    val store = OltpStore.inMemory()
+    val w     = newWarehouse("closed")
+    val sub   = MirrorSubscriber(store, w, config.withCompactAt(0.0).withBackgroundCompaction())
+    try
+      commit(store, (0L until 10L).map(k => k -> Some(k)))
+      sub.cut() shouldBe Some(1L)
+      sub.close()
+      commit(store, Seq(2L -> Some(20L)))
+      sub.cut() shouldBe Some(2L)
+      sub.awaitCompaction()
+      rows(w) shouldBe storeRows(store, 2)
+      w.catalog.latest.deleteFiles(w.catalog.latest.tableNamed("even").get._1).size shouldBe 1
     finally
       store.close()
   }

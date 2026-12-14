@@ -78,6 +78,9 @@ case class MirrorTable(
   * @param compactAt
   *   after a cut, a table whose delete files hold more rows than this fraction of its data files'
   *   rows is compacted, which retires its delete files; None never compacts
+  * @param backgroundCompaction
+  *   whether compactions run on the subscriber's own thread, so they never delay the next cut,
+  *   instead of in line after the cut
   */
 case class MirrorConfig(
     sourceId: String,
@@ -86,7 +89,8 @@ case class MirrorConfig(
     maxRetries: Int = 8,
     maxCatchUpVersions: Long = 1000000L,
     copyOnWrite: Boolean = false,
-    compactAt: Option[Double] = Some(0.2)
+    compactAt: Option[Double] = Some(0.2),
+    backgroundCompaction: Boolean = true
 ):
   require(maxCatchUpVersions > 0, s"maxCatchUpVersions must be positive: ${maxCatchUpVersions}")
   require(compactAt.forall(_ >= 0), s"compactAt must not be negative: ${compactAt}")
@@ -109,5 +113,8 @@ case class MirrorConfig(
   def withCopyOnWrite(enabled: Boolean = true): MirrorConfig = copy(copyOnWrite = enabled)
   def withCompactAt(fraction: Double): MirrorConfig          = copy(compactAt = Some(fraction))
   def noCompactAt(): MirrorConfig                            = copy(compactAt = None)
+  def withBackgroundCompaction(enabled: Boolean = true): MirrorConfig = copy(backgroundCompaction =
+    enabled
+  )
 
 end MirrorConfig

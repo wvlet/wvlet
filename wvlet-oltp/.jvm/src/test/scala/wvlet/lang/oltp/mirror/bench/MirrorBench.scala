@@ -43,8 +43,9 @@ import scala.collection.mutable.ArrayBuffer
   * subscriber cuts every `cutMillis` into an L-Store database on local disk. Reports the OLTP
   * commit rate, the cuts' time and versions, L-Store commits per cut, and the lag of each OLTP
   * commit: the time from its commit until a cut makes it visible in L-Store. Cuts are merge-on-read
-  * unless `--cow`; after each cut, a table whose delete files hold more than `--compact-at` of its
-  * rows (`none`: never) is compacted, timed apart from the cut. At the end, it reports a full
+  * unless `--cow`; a table whose delete files hold more than `--compact-at` of its rows (`none`:
+  * never) is compacted on the subscriber's thread, or after the cut with `--inline-compaction`,
+  * timed apart from the cut. It reports the live delete files after each cut, and at the end a full
   * scan's time, then compacts every delete file in and scans again.
   *
   * `./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.mirror.bench.MirrorBench --clients=16"`
@@ -57,7 +58,8 @@ object MirrorBench extends LogSupport:
       cutMillis: Int = 1000,
       dir: Option[String] = None,
       copyOnWrite: Boolean = false,
-      compactAt: Option[Double] = Some(0.2)
+      compactAt: Option[Double] = Some(0.2),
+      inlineCompaction: Boolean = false
   )
 
   def parse(args: Seq[String]): Options =
@@ -75,6 +77,8 @@ object MirrorBench extends LogSupport:
           o.copy(dir = Some(v))
         case Array("cow") =>
           o.copy(copyOnWrite = true)
+        case Array("inline-compaction") =>
+          o.copy(inlineCompaction = true)
         case Array("compact-at", "none") =>
           o.copy(compactAt = None)
         case Array("compact-at", v) =>
@@ -98,6 +102,8 @@ object MirrorBench extends LogSupport:
       compactions: Int,
       compactMillisP50: Long,
       compactMillisMax: Long,
+      liveDeleteFilesP50: Long,
+      liveDeleteFilesMax: Long,
       deleteFiles: Int,
       scanMillis: Long,
       compactedScanMillis: Long
@@ -111,13 +117,20 @@ object MirrorBench extends LogSupport:
           "merge-on-read"
       Seq(
         s"clients=${o.clients} seconds=${o.seconds} records=${o.records} cut-millis=${o
-            .cutMillis} " + s"${mode} compact-at=${o.compactAt.getOrElse("none")}",
+            .cutMillis} " + s"${mode} compact-at=${o.compactAt.getOrElse("none")} " +
+          s"compaction=${
+              if o.inlineCompaction then
+                "inline"
+              else
+                "background"
+            }",
         f"oltp commits=${commits} commits/s=${commitsPerSecond}%.0f",
         f"cuts=${cuts} lstore-commits/cut=${lstoreCommitsPerCut}%.2f " +
           f"versions/cut=${versionsPerCut}%.0f",
         s"  cut: p50=${cutMillisP50}ms p99=${cutMillisP99}ms",
         s"  lag: p50=${lagMillisP50}ms p99=${lagMillisP99}ms max=${lagMillisMax}ms",
         s"compactions=${compactions} p50=${compactMillisP50}ms max=${compactMillisMax}ms",
+        s"live delete files after a cut: p50=${liveDeleteFilesP50} max=${liveDeleteFilesMax}",
         s"full scan: ${scanMillis}ms with ${deleteFiles} delete files, " +
           s"${compactedScanMillis}ms after compacting them"
       ).mkString("\n")
@@ -152,10 +165,18 @@ object MirrorBench extends LogSupport:
       }
     val store  = OltpStore.inMemory(OltpConfig())
     val w      = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
-    val config = MirrorConfig("bench", Seq(table)).withCopyOnWrite(o.copyOnWrite)
-    // Cuts don't compact, so the bench times compactions apart
-    val sub       = MirrorSubscriber(store, w, config.noCompactAt())
-    val compactor = MirrorSubscriber(store, w, config.copy(compactAt = o.compactAt))
+    val config = MirrorConfig("bench", Seq(table))
+      .withCopyOnWrite(o.copyOnWrite)
+      .copy(compactAt = o.compactAt)
+    val compacts = ArrayBuffer.empty[Long]
+    // Inline, cuts don't compact, so the bench times compactions apart
+    val sub =
+      if o.inlineCompaction then
+        MirrorSubscriber(store, w, config.noCompactAt())
+      else
+        MirrorSubscriber(store, w, config)
+    val compactor = MirrorSubscriber(store, w, config.withBackgroundCompaction(false))
+    sub.onBackgroundCompaction = (_, millis) => compacts.synchronized(compacts += millis)
     try
       // Load, then the first cut seeds the mirror
       (0 until o.records)
@@ -196,7 +217,7 @@ object MirrorBench extends LogSupport:
       val versions  = ArrayBuffer.empty[Long]
       val lstore    = ArrayBuffer.empty[Long]
       val lags      = ArrayBuffer.empty[Long]
-      val compacts  = ArrayBuffer.empty[Long]
+      val live      = ArrayBuffer.empty[Long]
       var cursor    = sub.version.getOrElse(0L)
       val end       = start + o.seconds * 1000000000L
       while System.nanoTime() < end do
@@ -213,25 +234,24 @@ object MirrorBench extends LogSupport:
             committedAt.headMap(v, true).values().forEach(c => lags += (t1 - c) / 1000000)
             committedAt.headMap(v, true).clear()
             cursor = v
-            val c0 = System.nanoTime()
-            if compactor.compactIfDue().nonEmpty then
-              compacts += (System.nanoTime() - c0) / 1000000
+            live += liveDeleteFiles(w)
+            if o.inlineCompaction then
+              val c0 = System.nanoTime()
+              if compactor.compactIfDue().nonEmpty then
+                compacts += (System.nanoTime() - c0) / 1000000
           }
       running.set(false)
       writers.foreach(_.join())
+      sub.awaitCompaction()
       val elapsed = (System.nanoTime() - start) / 1e9
       w.refresh()
-      val deletes = w
-        .catalog
-        .latest
-        .tableNamed(table.name)
-        .toSeq
-        .flatMap((id, _) => w.catalog.latest.deleteFiles(id))
-      val scan = scanMillis(w, o.records)
+      val deletes = liveDeleteFiles(w)
+      val scan    = scanMillis(w, o.records)
       w.rewriteFiles(table.name, RewriteOptions().withDeleteCoverage(0.0))
       w.refresh()
       val compactedScan = scanMillis(w, o.records)
-      val cps           = compacts.toIndexedSeq.sorted
+      val cps           = compacts.synchronized(compacts.toIndexedSeq.sorted)
+      val lds           = live.toIndexedSeq.sorted
       val cs            = cutMillis.toIndexedSeq.sorted
       val ls            = lags.toIndexedSeq.sorted
       Result(
@@ -257,15 +277,22 @@ object MirrorBench extends LogSupport:
         cps.size,
         percentile(cps, 0.5),
         cps.lastOption.getOrElse(0L),
-        deletes.size,
+        percentile(lds, 0.5),
+        lds.lastOption.getOrElse(0L),
+        deletes,
         scan,
         compactedScan
       )
     finally
+      sub.close()
       store.close()
     end try
 
   end run
+
+  private def liveDeleteFiles(w: LogWarehouse): Int =
+    val view = w.catalog.latest
+    view.tableNamed(table.name).toSeq.map((id, _) => view.deleteFiles(id).size).sum
 
   // The best of 3 full scans of the mirrored table, which must hold every record
   private def scanMillis(w: LogWarehouse, records: Int): Long = (0 until 3)
