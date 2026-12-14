@@ -27,6 +27,11 @@ import wvlet.uni.http.HttpMethod
 import wvlet.uni.http.Request
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IO
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.JSONDouble
+import wvlet.uni.json.JSON.JSONLong
+import wvlet.uni.json.JSON.JSONObject
+import wvlet.uni.util.Base64
 import wvlet.uni.weaver.Weaver
 
 /**
@@ -123,17 +128,46 @@ class ServerLogin(credentialsDir: String):
   def savedToken(baseUri: String): Option[String] = savedClient(baseUri).map { saved =>
     val store = storeOf(saved, baseUri)
     try
+      // Refreshes when the access token is about to expire
       LoginCompat.await(store.accessToken)
-      store
-        .tokens
-        .flatMap(_.idToken)
-        .getOrElse(throw OAuthException(OAuthException.LoginRequired, "No ID token"))
+      val tokens = store.tokens
+      tokens.flatMap(_.idToken) match
+        case Some(id) if !expiresSoon(id, store.client.clock()) =>
+          id
+        case _ =>
+          // The ID token is what is sent, and it may expire before the access token
+          val rt = tokens
+            .flatMap(_.refreshToken)
+            .getOrElse(throw OAuthException(OAuthException.LoginRequired, "No refresh token"))
+          val fresh = LoginCompat.await(store.client.refresh(rt))
+          store.save(fresh.copy(refreshToken = fresh.refreshToken.orElse(Some(rt))))
+          fresh.idToken.getOrElse(throw OAuthException(OAuthException.LoginRequired, "No ID token"))
     catch
-      case e: OAuthException if e.error == OAuthException.LoginRequired =>
+      case e: OAuthException
+          if e.error == OAuthException.LoginRequired || e.error == "invalid_grant" =>
         throw StatusCode
           .UNAUTHENTICATED
           .newException(s"The sign-in to ${baseUri} expired; run wvlet login again")
   }
+
+  // Whether the JWT's `exp` is within a minute of `nowMillis` (or the token can't be read)
+  private def expiresSoon(jwt: String, nowMillis: Long): Boolean =
+    try
+      val payload = String(Base64.decodeUrl(jwt.split('.')(1)), "UTF-8")
+      JSON.parse(payload) match
+        case o: JSONObject =>
+          o.get("exp") match
+            case Some(n: JSONLong) =>
+              n.v * 1000 - nowMillis < ExpiryLeewayMillis
+            case Some(n: JSONDouble) =>
+              n.v * 1000 - nowMillis < ExpiryLeewayMillis
+            case _ =>
+              false
+        case _ =>
+          true
+    catch
+      case _: Exception =>
+        true
 
   /** The caller as the server at `baseUri` sees it */
   def whoAmI(baseUri: String, token: Option[String]): WhoAmI =
@@ -169,7 +203,12 @@ object ServerLogin extends ServerLogin(s"${IO.homeDirectory}/.wvlet/credentials"
   /** The provider's client a saved sign-in refreshes with. Holds no secrets */
   case class SavedClient(issuer: String, clientId: String, tokenEndpoint: String)
 
-  /** The file stem of a server's saved sign-in: `<host>_<port>`, from its base URI */
+  private val ExpiryLeewayMillis: Long = 60_000
+
+  /**
+    * The file stem of a server's saved sign-in: `<host>_<port>`, plus the base path when there is
+    * one, so servers sharing an origin keep separate sign-ins
+    */
   def credentialKey(baseUri: String): String =
     val rest    = baseUri.replaceFirst("^[a-zA-Z]+://", "").takeWhile(_ != '/')
     val defPort =
@@ -188,7 +227,12 @@ object ServerLogin extends ServerLogin(s"${IO.homeDirectory}/.wvlet/credentials"
           case Array(h) =>
             (h, "")
     val port = Option(p).filter(_.nonEmpty).getOrElse(defPort)
-    s"${h.toLowerCase}_${port}".replaceAll("[^a-zA-Z0-9._-]", "_")
+    val path = baseUri
+      .replaceFirst("^[a-zA-Z]+://", "")
+      .dropWhile(_ != '/')
+      .takeWhile(c => c != '?' && c != '#')
+      .stripSuffix("/")
+    s"${h.toLowerCase}_${port}${path}".replaceAll("[^a-zA-Z0-9._-]", "_")
 
 end ServerLogin
 

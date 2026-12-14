@@ -294,10 +294,11 @@ object AccessCheck extends Phase("access-check"):
     // A hidden object, or one its connection doesn't serve, in a statement that runs: reported
     // as a denied `usage`, then not found
     private def hiddenStrictly(obj: SecurableObject, served: Boolean = true): Boolean =
-      !lenient && (!served || !ac.isVisible(principal, obj)) && {
-        g.accessAudit.decided(principal, obj, Privilege.usage, false)
-        true
-      }
+      !lenient &&
+        (!served || !ac.isVisible(principal, obj)) && {
+          g.accessAudit.decided(principal, obj, Privilege.usage, false)
+          true
+        }
 
     private def requireAdmin(what: String, span: Span): Unit =
       if !g.isAdmin && !lenient then

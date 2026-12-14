@@ -31,7 +31,9 @@ class ServerLoginTest extends UniTest:
   test("name a server's saved sign-in by host and port") {
     ServerLogin.credentialKey("http://localhost:9090") shouldBe "localhost_9090"
     ServerLogin.credentialKey("https://Wvlet.Example.com/") shouldBe "wvlet.example.com_443"
-    ServerLogin.credentialKey("http://[::1]:8080/x") shouldBe "__1_8080"
+    ServerLogin.credentialKey("http://[::1]:8080") shouldBe "__1_8080"
+    ServerLogin.credentialKey("https://h/a") shouldBe "h_443_a"
+    ServerLogin.credentialKey("https://h/b/") shouldBe "h_443_b"
   }
 
   test("sign in with the device flow, send the ID token, refresh it, and sign out") {

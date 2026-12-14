@@ -76,7 +76,8 @@ class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.
           objectKind = obj.kind,
           objectName = obj.fullName,
           allowed = allowed,
-          queryId = current.map(_.queryId)
+          queryId = current.map(_.queryId),
+          serverAdmin = principal.isAdmin
         )
       )
 
@@ -100,7 +101,8 @@ class AccessAuditLog(folder: Option[String], val capacity: Int = AccessAuditLog.
           objectName = g.obj.fullName,
           allowed = true,
           queryId = queryId,
-          grantee = Some(g.grantee.toString)
+          grantee = Some(g.grantee.toString),
+          serverAdmin = principal.isAdmin
         )
       )
     }

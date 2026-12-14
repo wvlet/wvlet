@@ -125,6 +125,10 @@ class WvletServerAccessApiTest extends WvletDITest:
     withRpc(daveKey)(_.AccessApi.listAuditEvents(AuditEventListRequest()))
       .events
       .exists(_.org.contains("acme")) shouldBe false
+    // The server admin's own events are not the org's
+    withRpc(carolKey)(_.AccessApi.listAuditEvents(AuditEventListRequest()))
+      .events
+      .exists(_.user == "root") shouldBe false
   }
 
   test("record grants and revokes") {

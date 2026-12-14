@@ -139,6 +139,8 @@ object AccessApi extends RxRouterProvider:
     *   For decisions: whether the privilege was allowed. Grant changes are always true
     * @param grantee
     *   For grant changes: `user alice`, `group analysts`, or `org acme`
+    * @param serverAdmin
+    *   The user acted as a server admin, whose events org admins don't see
     */
   case class AuditEvent(
       seq: Long,
@@ -151,7 +153,8 @@ object AccessApi extends RxRouterProvider:
       objectName: String,
       allowed: Boolean,
       queryId: Option[String] = None,
-      grantee: Option[String] = None
+      grantee: Option[String] = None,
+      serverAdmin: Boolean = false
   )
 
   /** @param hasMore Older events remain in memory */

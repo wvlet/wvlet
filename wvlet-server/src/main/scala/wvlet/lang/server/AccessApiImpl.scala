@@ -100,7 +100,10 @@ class AccessApiImpl(access: AccessControl, audit: AccessAuditLog, projects: Proj
       if access.isAdmin(p) then
         _ => true
       else if access.isOrgAdmin(p) then
-        e => e.org.isDefined && e.org == p.org
+        // Server admins acting in the org may touch other orgs' objects
+        e =>
+          e.org.isDefined && e.org == p.org && !e.serverAdmin &&
+            !access.isAdmin(Principal(e.user, org = e.org))
       else
         e => e.user == p.user && e.org == p.org
     audit.list(request, visible)
