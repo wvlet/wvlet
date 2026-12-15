@@ -90,6 +90,7 @@ JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b5
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
 JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
+JSON is kept as text	json/issues/issue15038.test	49	same values, other class	1aec712f218d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
 JSON is kept as text	json/scalar/json_nested_casts.test	32	rows differ	5e9752831faf	1
 JSON is kept as text	json/scalar/json_nested_casts.test	99	same values, other class	3d9f9a0a7529	1
@@ -97,6 +98,14 @@ JSON is kept as text	json/scalar/json_nested_casts.test	115	same values, other c
 JSON is kept as text	json/scalar/json_nested_casts.test	125	same values, other class	e60b0f37e70e	1
 JSON is kept as text	json/scalar/json_nested_casts.test	221	same values, other class	67256e2dd4d6	1
 JSON is kept as text	json/scalar/test_json_create.test	8	same values, other class	b3b296060f26	1
+JSON is kept as text	json/scalar/test_json_create.test	25	same values, other class	6311e3da7a6c	1
+JSON is kept as text	json/scalar/test_json_create.test	36	same values, other class	1edec60fe4c4	1
+JSON is kept as text	json/scalar/test_json_decimal_no_integer_digits.test	8	same values, other class	a97f72210f8b	1
+JSON is kept as text	json/scalar/test_json_decimal_no_integer_digits.test	14	same values, other class	514c8f5a6180	1
+JSON is kept as text	json/scalar/test_json_decimal_no_integer_digits.test	20	same values, other class	3a6367ab5d7b	1
+JSON is kept as text	json/scalar/test_json_decimal_no_integer_digits.test	38	same values, other class	e5e29ea54cea	1
+JSON is kept as text	json/scalar/test_json_decimal_no_integer_digits.test	46	same values, other class	2eced1f3497b	1
+JSON is kept as text	json/scalar/test_json_extract.test	24	same values, other class	99552743a333	1
 JSON is kept as text	json/scalar/test_json_extract.test	116	same values, other class	237202bb5847	1
 JSON is kept as text	json/scalar/test_json_extract.test	14	same values, other class	5501589881d0	1
 JSON is kept as text	json/scalar/test_json_extract.test	19	same values, other class	b1e2f8fd27e0	1
@@ -372,6 +381,7 @@ dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	265	rows differ	a16d75ac184c	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	281	rows differ	01a2300596e8	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	289	rows differ	e4b49b3f9e57	1
+dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	92	rows differ	475388600c2d	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	87	rows differ	42d3e9e563f2	1
 decimal types, rounding and precision	aggregate/aggregates/test_median.test	62	rows differ	d18ea51c590d	1
@@ -577,3 +587,5 @@ types of columns	function/string/test_repeat.test	6	same values, other class	9ae
 types of columns	types/hugeint/test_hugeint_conversion.test	204	same values, other class	de3b15e04e03	1
 types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, other class	de3b15e04e03	1
 the file expects a newer DuckDB's rows	join/asof/test_asof_join_doubles.test	296	only the file differs	dbe430753123	1
+Parquet VARIANT groups are read untyped (item 2026-12-14-wvlet-correctness-parquet-variant-groups-read-untyped)	types/variant/try_cast_nested_list_writer.test	28	rows differ	30f2d895b0ce	1
+Parquet VARIANT groups are read untyped (item 2026-12-14-wvlet-correctness-parquet-variant-groups-read-untyped)	types/variant/try_cast_nested_list_writer.test	33	rows differ	16fc940423ff	1
