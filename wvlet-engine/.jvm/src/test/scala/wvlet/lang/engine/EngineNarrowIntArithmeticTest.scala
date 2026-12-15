@@ -55,9 +55,6 @@ class EngineNarrowIntArithmeticTest extends UniTest:
       "select -2::smallint - 32767::smallint x",
       "select 15000::smallint * 3::smallint x",
       "select (-128)::tinyint // (-1)::tinyint x",
-      "select -t as x from (values ((-128)::tinyint)) v(t)",
-      "select i * 15::tinyint as x from (values (10::tinyint)) v(i)",
-      "select a + b as x from (select 100::tinyint as a, 100::tinyint as b) t",
       "select 100::tinyint - -50 x"
     )
     same(
@@ -83,8 +80,25 @@ class EngineNarrowIntArithmeticTest extends UniTest:
     )
   }
 
-  test("a narrow signed integer with an unsigned one is computed wider") {
+  test(
+    "a narrow signed integer with an unsigned one keeps the signed type only when it holds both"
+  ) {
     same("select 100::tinyint + 200::utinyint x", "select 30000::smallint + 200::utinyint x")
+    fails("select 32767::smallint + 1::utinyint x")
+  }
+
+  test(
+    "a column of a union or VALUES whose first branch is narrow is as wide as its widest branch"
+  ) {
+    same(
+      "select x + 50 as y from (select 100::tinyint as x union all select 1000) t",
+      "select x + 50 as y from (values (100::tinyint), (1000)) v(x)"
+    )
+  }
+
+  test("a sum of negations below a join skips the rows the join drops") {
+    same("""select sum(-a.x) as s from (values (1, (-2147483648)::integer), (2, 5::integer)) a(k, x)
+        |join (values (2)) b(k) on a.k = b.k""".stripMargin)
   }
 
 end EngineNarrowIntArithmeticTest

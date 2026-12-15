@@ -1229,6 +1229,14 @@ class Binder(
               else
                 r
             )
+          case (Some(l), Some(r)) =>
+            // A signed type keeps an unsigned one only if it holds all of its values
+            val (s, u) =
+              if l.min.signum < 0 then
+                (l, r)
+              else
+                (r, l)
+            Option.when(s.max.compareTo(u.max) > 0)(s)
           case (Some(u), None) if literalFits(a.right, u) =>
             Some(u)
           case (None, Some(u)) if literalFits(a.left, u) =>
@@ -1237,9 +1245,10 @@ class Binder(
             None
       case u: ArithmeticUnaryExpr =>
         narrowRange(u.child)
+      // A column's TINYINT or SMALLINT may be only its first branch's, of a union or VALUES
       case _: Identifier | _: DotRef =>
         try
-          TypeCasts.narrowRange(e.dataType)
+          TypeCasts.narrowRange(e.dataType).filter(_.min.signum == 0)
         catch
           case scala.util.control.NonFatal(_) =>
             None

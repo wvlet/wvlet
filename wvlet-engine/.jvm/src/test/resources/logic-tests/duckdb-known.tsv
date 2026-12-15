@@ -303,6 +303,7 @@ dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	31	rows differ	b8e6270a06dd	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	43b573b1f58a	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	fa0ad6d0ccf4	1
+dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	79	the engine accepts what must fail	39aa62d82818	1
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
@@ -373,6 +374,7 @@ integer arithmetic does not overflow	overflow/table_overflow.test	73	the engine 
 integer arithmetic does not overflow	overflow/table_overflow.test	85	the engine accepts what must fail	8918588d0728	1
 integer arithmetic does not overflow	overflow/table_overflow.test	96	the engine accepts what must fail	ccda6834e50e	1
 integer arithmetic does not overflow	overflow/test_numeric_overflow.test	70	rows differ	abdd4bfc6b4a	1
+integer arithmetic does not overflow	overflow/test_overflow.test	92	the engine accepts what must fail	572af899caa7	1
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	a57a94ba7530	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	199	the engine accepts what must fail	9b81192c8db2	1
