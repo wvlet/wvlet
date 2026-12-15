@@ -52,10 +52,25 @@ class EngineStdlibArityTest extends UniTest:
       // A column named after the missing parameter must not feed it
       sql("SELECT range(3) FROM (SELECT 10 AS stop) t"),
       sql("SELECT generate_series(3)"),
+      sql("SELECT count(*), max(i) FROM unnest(range(500000)) t(i)"),
+
       // DuckDB's lpad needs a padding too
       sql("SELECT lpad('a', 3)"),
       sql("SELECT lpad('a', 3, '-')")
     )
+  }
+
+  test("should report a missing argument of a user definition instead of reading a column") {
+    val e = KnownDifferences.Entry(
+      "user def",
+      "",
+      KnownDifferences.Language.Flow,
+      "def add2(a: int, b: int): int = a + b\nfrom [[1, 10]] as t(x, b) select add2(1) as r",
+      "",
+      ""
+    )
+    val (_, g) = runner.results(e)
+    g shouldContain "Missing argument for parameter 'b'"
   }
 
 end EngineStdlibArityTest

@@ -245,14 +245,21 @@ object FunctionInliner extends ContextLogSupport:
         dialectCompatible(all, context)
       else
         all
-    // A definition with a parameter past the call's positional arguments and no default can't
-    // take the call: its body would read that parameter as a column. Named arguments are left to
-    // binding, which reports them; no arguments means a lookup by name only
+    // Definitions that the call's positional arguments fill (up to defaults) come first. When none
+    // does, a stdlib definition would read the missing parameter as a column, so the call stays as
+    // written; other definitions report the missing argument when bound, as do named arguments.
+    // No arguments may also be a lookup by name only, which keeps every definition
     val fitting =
-      if knownArgs.isEmpty || knownArgs.exists(_.name.isDefined) then
+      if knownArgs.exists(_.name.isDefined) then
         candidates
       else
-        candidates.filterNot(lacksArgument(_, knownArgs.size))
+        candidates.filterNot(lacksArgument(_, knownArgs.size)) match
+          case Nil if knownArgs.isEmpty =>
+            candidates
+          case Nil =>
+            candidates.filterNot(_.compilationUnit.isPreset)
+          case fit =>
+            fit
     fitting match
       case Nil =>
         None
@@ -851,6 +858,18 @@ object FunctionInliner extends ContextLogSupport:
           case (name, args) =>
             name -> ListExpr(args, args.head.span)
         }
+        paramNames
+          .find(p =>
+            !resolvedArgs.exists(_._1 == p) && !m.argDefaults.contains(p) && !varArgs.contains(p)
+          )
+          .foreach { p =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Missing argument for parameter '${p}' of ${m.name}",
+                SourceLocator.locationOf(f)
+              )
+          }
 
         // Resolve identifiers in the function body with the given function arguments
         val expr = inlineFunctionBody(f.base, m, resolvedArgs, activeFunctions)
