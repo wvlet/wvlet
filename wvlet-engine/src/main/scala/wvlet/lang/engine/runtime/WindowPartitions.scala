@@ -76,7 +76,7 @@ private[runtime] class WindowPartitions(w: RuntimePlan.Window):
         case r: ColRef =>
           ks.exists(k => injectiveIn(k).contains(r.index))
         case _ =>
-          ks.contains(e) ||
+          ks.exists(VExpr.equal(_, e)) ||
           bucketOf(e).exists((c, unit) =>
             ks.exists(k => bucketOf(k).exists((kc, ku) => kc == c && nests(ku, unit)))
           )

@@ -112,7 +112,7 @@ object AggregateWindows extends Pass:
       case (Some((a1, a2)), Some((b1, b2))) =>
         (a1 == b1 && a2 == b2) || (a1 == b2 && a2 == b1)
       case _ =>
-        a == b
+        VExpr.equal(a, b)
 
   /**
     * The leaves of an inner join tree (subplans without inner joins or filters on top) and its

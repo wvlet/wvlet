@@ -15,6 +15,7 @@ package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.exec.JoinKind
 import wvlet.lang.engine.expr.ColRef
+import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 
@@ -200,7 +201,7 @@ object GroupKeySemiJoins extends Pass:
   private def reduced(input: RuntimePlan, keys: IndexedSeq[BExpr]): Boolean =
     input match
       case Join(_, _, JoinKind.Semi, lk, _, _, _) =>
-        lk.exists(k => keys.exists(_.expr == k.expr))
+        lk.exists(k => keys.exists(x => VExpr.equal(x.expr, k.expr)))
       case _ =>
         false
 

@@ -309,7 +309,7 @@ object PushDownFilters extends Pass:
             // constant starts a partition), it isn't applied again above
             val implied = out.map(c => c -> parts.implied(c.expr))
             val exact   = implied.collect {
-              case (c, Seq(e)) if e == c.expr =>
+              case (c, Seq(e)) if VExpr.equal(e, c.expr) =>
                 c
             }
             val below = implied.flatMap(_._2).distinct.map(e => Conjunct(e, Map(e.id -> 1)))
@@ -440,8 +440,7 @@ object PushDownFilters extends Pass:
       */
     private def filter(p: RuntimePlan, conds: List[Conjunct]): RuntimePlan =
       // A deterministic conjunct the filter p already applies, or that comes twice, is dropped: a
-      // conjunct carried across join keys may repeat one. Two random() conjuncts both stay. The
-      // comparison is structural, since a signature omits what a RowFn closes over (tuple_in)
+      // conjunct carried across join keys may repeat one. Two random() conjuncts both stay
       val seen = mutable.ListBuffer.empty[VExpr]
       p match
         case Filter(_, cond, _) if enabled =>
@@ -449,8 +448,8 @@ object PushDownFilters extends Pass:
         case _ =>
       val kept = conds.filterNot { c =>
         val repeated =
-          enabled && isDeterministic(c.expr) && {
-            val r = seen.contains(c.expr)
+          enabled && {
+            val r = seen.exists(VExpr.equal(_, c.expr))
             if !r then
               seen += c.expr
             r
@@ -691,7 +690,6 @@ object PushDownFilters extends Pass:
       inputs: IndexedSeq[RuntimePlan]
   ): Seq[JoinCondition] =
     val inputIds = inputs.map(_.output.map(_.id).toSet)
-    // Compared structurally: a signature omits what a RowFn closes over (tuple_in)
     val existing = mutable.ListBuffer.from(conds.map(_.cond.expr))
     val added    = mutable.ListBuffer.empty[JoinCondition]
     conds.foreach { c =>
@@ -710,7 +708,7 @@ object PushDownFilters extends Pass:
               )
               if local.forall(_.nonEmpty) then
                 val e = local.map(_.reduce(AndExpr(_, _))).reduce(OrExpr(_, _))
-                if !existing.contains(e) then
+                if !existing.exists(VExpr.equal(_, e)) then
                   existing += e
                   added += JoinCondition(BExpr(e), c.literalCounts)
             }
@@ -752,8 +750,8 @@ object PushDownFilters extends Pass:
           .filter(isDeterministic)
           .map(c => JoinCondition(BExpr(c), f.literalCounts))
       }
-      // Conjuncts compare structurally: a signature omits what a RowFn closes over (tuple_in's
-      // subquery rows), so two readers' different conjuncts can share one
+      // Deterministic conjuncts compare by `==`, which tells row functions over other subquery
+      // rows apart (tuple_in), so two readers' different conjuncts can't share one
       val common    = branches.map(_.map(_.cond.expr).toSet).reduce(_ intersect _)
       val inAll     = branches.head.filter(c => common.contains(c.cond.expr))
       val columns   = branches.flatMap(_.flatMap(_.cond.refs)).distinct.sortBy(_.value)

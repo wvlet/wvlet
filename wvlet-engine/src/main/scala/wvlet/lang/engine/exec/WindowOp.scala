@@ -1014,21 +1014,24 @@ object WindowOp:
 
   /**
     * The indexes of `calls`, grouped by equal PARTITION BY and ORDER BY in the order of each
-    * group's first call; one group per call unless `share`. Expressions are compared with `==`
+    * group's first call; one group per call unless `share`. Keys are compared with `==`, and a call
+    * with a volatile key has a group of its own
     */
   def callGroups(calls: IndexedSeq[WindowCall], share: Boolean): Seq[IndexedSeq[Int]] =
     if !share then
       calls.indices.map(IndexedSeq(_))
     else
-      val groups = scala
-        .collection
-        .mutable
-        .LinkedHashMap
-        .empty[(Seq[VExpr], Seq[SortKey]), IndexedSeq[Int]]
+      val groups = scala.collection.mutable.LinkedHashMap.empty[Any, IndexedSeq[Int]]
       calls
         .indices
         .foreach { i =>
-          val key = (calls(i).partitionBy, calls(i).orderBy)
+          val c = calls(i)
+          // A call with volatile keys sorts its own rows: two of its evaluations may differ
+          val key =
+            if (c.partitionBy ++ c.orderBy.map(_.expr)).exists(RowFn.callsVolatile) then
+              i
+            else
+              (c.partitionBy, c.orderBy)
           groups(key) = groups.getOrElse(key, IndexedSeq.empty) :+ i
         }
       groups.values.toSeq
@@ -1342,8 +1345,12 @@ object WindowOp:
   ): Option[TopN] =
     val first                              = calls.headOption
     def sameWindow(c: WindowCall): Boolean = first.exists { f =>
-      // Not by signature, which omits what a RowFn closes over (the unit of date_trunc)
-      c.partitionBy == f.partitionBy && c.orderBy == f.orderBy
+      (c eq f) ||
+      c.partitionBy.corresponds(f.partitionBy)(VExpr.equal) &&
+      c.orderBy
+        .corresponds(f.orderBy)((a, b) =>
+          a.ascending == b.ascending && a.nullsFirst == b.nullsFirst && VExpr.equal(a.expr, b.expr)
+        )
     }
     val eligible =
       calls.nonEmpty &&
