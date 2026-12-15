@@ -120,7 +120,7 @@ object DisplayTextTest:
   /** Reads that don't print, by file and text, with the reason each can't merge expressions */
   private val allowed = Seq(
     // An aggregate's output column is named by its call for plans; columns bind by position
-    "plan/Binder.scala" -> "Field(c.display, c.ptype)"
+    "plan/Binder.scala" -> "Field(c.display, c.ptype, variant = passes)"
   )
 
   /**
