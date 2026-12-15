@@ -2553,6 +2553,13 @@ object EngineCatalog:
     new wvlet.lang.catalog.InMemoryCatalog(catalogName, Nil, dbType):
       override def findFileSchema(path: String): Option[DataType.SchemaType] = fileSchema(path)
 
+      override def builtInCatalogNames: Seq[String] = BenchmarkCatalogs.catalogNames
+
+      override def builtInCatalog(name: String): Option[Catalog] = BenchmarkCatalogs.catalog(
+        name,
+        this.dbType
+      )
+
       override def findTable(
           tableName: Catalog.TableName,
           defaultSchema: String

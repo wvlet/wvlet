@@ -106,6 +106,12 @@ class AccessFilteredCatalog(
   override def findFileSchema(path: String): Option[DataType.SchemaType] = underlying
     .findFileSchema(path)
 
+  override def builtInCatalogNames: Seq[String] = underlying.builtInCatalogNames
+
+  override def builtInCatalog(name: String): Option[Catalog] = underlying
+    .builtInCatalog(name)
+    .map(AccessFilteredCatalog(_, principal, accessControl, served))
+
   override def getTable(schemaName: String, tableName: String): Catalog.TableDef = findTable(
     schemaName,
     tableName
