@@ -32,7 +32,8 @@ class WvletChangesCommandTest extends UniTest:
     Array(
       "run",
       s"create database '${db}' as d\nfrom [[1, 'a'], [2, 'b']] as t(id, v)\n" +
-        "save to d.main.orders\nfrom [[3, 'c']] as t(id, v)\nappend to d.main.orders"
+        "save to d.main.orders\nfrom [[3, 'c']] as t(id, v)\nappend to d.main.orders\n" +
+        "from [[4]] as t(id)\nsave to d.main.`order`"
     )
   )
 
@@ -51,11 +52,15 @@ class WvletChangesCommandTest extends UniTest:
     output("changes", db, "orders", "--from", "2").trim shouldBe ""
   }
 
+  test("should read a table whose name is a keyword") {
+    output("changes", db, "order", "--from", "0").trim shouldContain "\"id\":4"
+  }
+
   test("should need --from and a plain table name") {
     intercept[WvletLangException](WvletMain.main(Array("changes", db, "orders")))
       .statusCode shouldBe StatusCode.INVALID_ARGUMENT
     intercept[WvletLangException](
-      WvletMain.main(Array("changes", db, "orders; drop", "--from", "0"))
+      WvletMain.main(Array("changes", db, "orders`; drop", "--from", "0"))
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
