@@ -102,12 +102,12 @@ class EngineNumericCastTest extends UniTest:
     }
 
   for q <- Seq(
-      "select cast('10:00:00' as time) x",
-      "select cast(timestamp '2024-01-01 10:00:00' as time) x",
-      "select time '10:00:00' x"
+      "select cast('10:00:00+01' as timetz) x",
+      "select cast('10:00:00' as time_ns) x",
+      "select timetz '10:00:00+01' x"
     )
   do
-    test(s"should report TIME as unsupported: ${q}") {
+    test(s"should report TIMETZ and TIME_NS as unsupported: ${q}") {
       statusOf(q) shouldBe StatusCode.NOT_IMPLEMENTED
     }
 

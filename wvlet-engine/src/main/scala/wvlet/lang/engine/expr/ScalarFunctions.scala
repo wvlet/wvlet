@@ -1592,6 +1592,10 @@ object ScalarFunctions:
       val t = args.head.ptype
       if t == PType.IntervalT then
         fn("epoch", args, PType.Float64)(a => Interval.epochSeconds(a(0).asInstanceOf[Interval]))
+      else if t == PType.TimeT then
+        fn("epoch", args, PType.Float64)(a =>
+          ValueOps.toLong(a(0)).toDouble / ValueOps.MicrosPerSecond
+        )
       else
         fn("epoch", args, PType.Float64)(a => toMicros(t, a(0)).toDouble / ValueOps.MicrosPerSecond)
     reg("date_part", "datepart")(exactly(2)) { args =>
@@ -1607,6 +1611,10 @@ object ScalarFunctions:
       part.toLowerCase match
         case "epoch" =>
           epochSeconds(Seq(args(1)))
+        case _ if t == PType.TimeT =>
+          fn("date_part", Seq(args(1)), PType.Int64)(a =>
+            DateTimeFunctions.timePart(part, ValueOps.toLong(a(0)))
+          )
         case "year" | "years" | "y" =>
           fn("date_part", Seq(args(1)), PType.Int64)(
             DateBucket("year")(a => datePart(part, t, a(0)))
@@ -1617,7 +1625,9 @@ object ScalarFunctions:
     def part(name: String): Unit =
       reg(name)(exactly(1)) { args =>
         val t = args.head.ptype
-        if name == "year" then
+        if t == PType.TimeT then
+          fn(name, args, PType.Int64)(a => DateTimeFunctions.timePart(name, ValueOps.toLong(a(0))))
+        else if name == "year" then
           fn(name, args, PType.Int64)(DateBucket("year")(a => datePart(name, t, a(0))))
         else
           fn(name, args, PType.Int64)(a => datePart(name, t, a(0)))
@@ -1798,6 +1808,10 @@ object ScalarFunctions:
         args(1).ptype match
           case PType.Str =>
             PType.Timestamp
+          case PType.TimeT =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException("No function matches date_trunc(VARCHAR, TIME)")
           case other =>
             other
       val in =
@@ -2247,6 +2261,8 @@ object ScalarFunctions:
         "TIMESTAMP"
       case PType.TimestampTz =>
         "TIMESTAMP WITH TIME ZONE"
+      case PType.TimeT =>
+        "TIME"
       case PType.IntervalT =>
         "INTERVAL"
       case PType.Null =>

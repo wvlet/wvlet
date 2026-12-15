@@ -860,17 +860,17 @@ class Binder(
     Option.when(i >= 0)(i)
 
   /**
-    * AVG, MEDIAN, and QUANTILE_CONT of dates and timestamps give a timestamp, as in DuckDB: AVG as
-    * an exact sum of micros over the count, the others interpolating micros
+    * AVG, MEDIAN, and QUANTILE_CONT of dates and timestamps give a timestamp, and of times a time,
+    * as in DuckDB: AVG as an exact sum of micros over the count, the others interpolating micros
     */
   private def temporalAggregate(c: AggCall, a: AggContext): VExpr =
     val name = c.name.toLowerCase
     c.args.headOption.map(_.ptype) match
-      case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz))
+      case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT))
           if Set("avg", "mean", "median", "quantile_cont").contains(name) =>
         val out =
-          if t == PType.TimestampTz then
-            PType.TimestampTz
+          if t == PType.TimestampTz || t == PType.TimeT then
+            t
           else
             PType.Timestamp
         val arg = c.args.head
@@ -1688,7 +1688,9 @@ class Binder(
               Negate(child)
         case _ =>
           child.ptype match
-            case t @ (PType.Str | PType.Bool | PType.Date | PType.Timestamp | PType.TimestampTz) =>
+            case t
+                if t == PType.Str || t == PType.Bool || t == PType.Date || t.isTimestamp ||
+                  t == PType.TimeT =>
               throw StatusCode
                 .INVALID_ARGUMENT
                 .newException(s"Unary + is not defined for a value of type ${t.name}")

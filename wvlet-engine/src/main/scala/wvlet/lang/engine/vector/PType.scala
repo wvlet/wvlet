@@ -47,7 +47,8 @@ sealed trait PType:
 
   /** A scalar that a text branch of a set operation turns into text, as DuckDB does */
   def isTextBranchPeer: Boolean =
-    isNumeric || isTimestamp || this == PType.Bool || this == PType.Date || this == PType.IntervalT
+    isNumeric || isTimestamp || this == PType.Bool || this == PType.Date ||
+      this == PType.IntervalT || this == PType.TimeT
 
   def isDecimal: Boolean = this.isInstanceOf[PType.Decimal]
 
@@ -85,6 +86,8 @@ sealed trait PType:
         DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
       case PType.IntervalT =>
         PType.IntervalDataType
+      case PType.TimeT =>
+        DataType.TimestampType(DataType.TimestampField.TIME, withTimeZone = false)
       case PType.Null =>
         DataType.NullType
       case PType.ListT(e) =>
@@ -125,6 +128,10 @@ object PType:
   /** An instant (TIMESTAMP WITH TIME ZONE), shown in the session time zone, UTC */
   case object TimestampTz extends PType:
     val name = "timestamptz"
+
+  /** A time of day (TIME): microseconds since midnight, from 0 to 24:00:00 */
+  case object TimeT extends PType:
+    val name = "time"
 
   /** An [[Interval]]: months, days, and microseconds, as DuckDB's INTERVAL */
   case object IntervalT extends PType:
@@ -210,6 +217,11 @@ object PType:
         Str
       case DataType.DateType =>
         Date
+      case t: DataType.TimestampType if t.field == DataType.TimestampField.TIME =>
+        if t.withTimeZone then
+          AnyT
+        else
+          TimeT
       case t: DataType.TimestampType if t.withTimeZone =>
         TimestampTz
       case _: DataType.TimestampType =>
@@ -279,6 +291,8 @@ object PType:
         x
       case (Str, Bool) | (Bool, Str) =>
         Bool
+      case (Str, TimeT) | (TimeT, Str) =>
+        TimeT
       case (Str, IntervalT) | (IntervalT, Str) =>
         IntervalT
       // Structs of one shape whose fields differ only by NULL, and maps likewise

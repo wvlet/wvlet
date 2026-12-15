@@ -135,7 +135,7 @@ full	types/nested	109
 full	types/numeric	126
 full	types/string	8
 full	types/struct	32
-full	types/time	1
+full	types/time	23
 full	types/timestamp	40
 full	types/uhugeint	10
 full	types/unsigned	78

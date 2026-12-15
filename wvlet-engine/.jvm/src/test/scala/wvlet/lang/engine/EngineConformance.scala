@@ -450,6 +450,8 @@ object EngineConformance:
             Math.addExact(Math.multiplyExact(i.getEpochSecond, 1000000L), i.getNano / 1000L)
           )
         )
+      case t: java.time.LocalTime =>
+        Tagged("time", ValueOps.formatTime(t.toNanoOfDay / 1000L))
       case b: java.lang.Boolean =>
         b.booleanValue()
       case s: String =>
@@ -554,6 +556,8 @@ object EngineConformance:
           Tagged("timestamp", ValueOps.formatTimestamp(v.asInstanceOf[Long]))
         case PType.TimestampTz =>
           Tagged("timestamptz", ValueOps.formatTimestampTz(v.asInstanceOf[Long]))
+        case PType.TimeT =>
+          Tagged("time", ValueOps.formatTime(v.asInstanceOf[Long]))
         case PType.IntervalT =>
           Tagged("interval", v.toString)
         case l @ (_: PType.ListT | _: PType.StructT | _: PType.MapT) =>
@@ -587,6 +591,8 @@ object EngineConformance:
                       .ofEpochSecond(Math.floorDiv(t, 1000000L), Math.floorMod(t, 1000000L) * 1000),
                     java.time.ZoneOffset.UTC
                   )
+              case (PType.TimeT, t: Long) =>
+                java.time.LocalTime.ofNanoOfDay(t * 1000L)
               case (PType.ListT(inner), xs: Seq[?]) =>
                 xs.map(element(_, inner))
               case (PType.StructT(fields), m: scala.collection.Map[?, ?]) =>
