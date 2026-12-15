@@ -390,10 +390,6 @@ def readCat (v : List (Row Id (Sch × String)) × List (Row Id Id) × List (Row 
     Cat :=
   ⟨read v.1 N, read v.2.1 N, read v.2.2 N⟩
 
-theorem applyBatchS_append {K V : Type} [DecidableEq K] (s : Snap K V) (a b : Batch K V) :
-    applyBatchS s (a ++ b) = applyBatchS (applyBatchS s a) b := by
-  simp [applyBatchS, List.foldl_append]
-
 theorem applyTx_lower (c : Cat) (seq tx ord : Nat) (ops : Tx) :
     applyTx c seq tx ord ops =
       ⟨applyBatchS c.tables (lowerTx seq tx ord ops).1,

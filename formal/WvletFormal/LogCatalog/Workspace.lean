@@ -21,9 +21,9 @@ Paths and visibility:
 - `npcs`: no operation after the base put or deleted a path a selector matches.
 - `npcs_stable`: when it holds, every matched path has the same entries at the head as at the base,
   so a writer that read those paths at the base reads the same at the head.
-- `npcs_exclusive`: a transaction that puts a path another transaction's condition matches makes that
-  condition fail once it commits after the base, so of two writers from one base that write a path
-  the other names, the later one is rejected.
+- `npcs_exclusive`: a transaction that puts or deletes a path another transaction's condition
+  matches makes that condition fail once it commits after the base, so of two writers from one base
+  that write a path the other names, the later one is rejected.
 
 Two-phase deletion with reuse by reference (`Hist`): one object's history, with every commit that
 adds an entry naming it (`Ref`), a mark pass, and a sweep pass. Each commit read the object live at
@@ -32,15 +32,16 @@ some batch time `s`: its own upload (`src = none`), or a version where an earlie
 (validation checks `ReusesObjects`' source batch time; staged uploads already have this rule). A
 pack object is an object: an entry names its pack whatever its offset, so the same history keeps it.
 - What the mark pass guarantees (`markOk`): an object an entry committed by the mark names at a
-  later version, or at a version retained at the mark, is not marked. A linear log's head at the
-  mark names every entry committed by then that a later version of that branch names, and a branch
-  forked after the mark forks from a retained version (`Horizon.lean`'s `pastOk`).
+  later version, or at a version retained at the mark, is not marked. It holds when the pass reads
+  every branch's head at the mark and every retained version: a linear log's head names every entry
+  committed by then that a later version of that branch names, and a branch forked after the mark
+  forks from a retained version. These are hypotheses here; the expiry code's traces check them.
 - Retention is monotone (`mono`): a version retained at the sweep and committed by the mark was
-  retained at the mark (`Expiry.lean`'s `keep_mono`).
+  retained at the mark, since floors only rise.
 - The sweep waits a grace period after the mark and sees no commit naming the object since the mark.
 - `swept_unnamed`: no version retained at the sweep, and no version after the mark (so no later
   commit, on any branch), names the swept object. `refs_before_mark`: every commit naming it landed
-  by the mark. `grace_needed`: without the grace rule, a writer that read the object at a version
+  by the mark. `grace_needed`: with every rule but the grace rule, a writer that read the object at a version
   the mark no longer retains names it after the sweep. Each (mark, sweep) pair is checked on its own, so concurrent passes stay safe.
 -/
 import WvletFormal.LogCatalog.Visibility
@@ -115,10 +116,8 @@ def opKey {K V : Type} : RelOp K V → K
   | .del k => k
   | .upd k _ => k
 
-theorem isPrefixOf_refl (p : Path) : p.isPrefixOf p = true := by
-  induction p with
-  | nil => rfl
-  | cons a p ih => simp [List.isPrefixOf, ih]
+theorem isPrefixOf_refl (p : Path) : p.isPrefixOf p = true :=
+  List.isPrefixOf_iff_prefix.mpr (List.prefix_refl _)
 
 theorem compat_ne {p q : Path} (h : compat p q = true) : p ≠ q := by
   intro hpq
@@ -148,10 +147,6 @@ theorem wf_upsert {s : Snap Path E} (p : Path) (v : E) (h : WF s)
   rcases hc x hx'.1 with he | he
   · simp [he] at hx'
   · exact he
-
-theorem applyBatchS_append (s : Snap Path E) (a b : Batch Path E) :
-    applyBatchS s (a ++ b) = applyBatchS (applyBatchS s a) b := by
-  simp [applyBatchS, List.foldl_append]
 
 theorem wf_puts (es : List (Path × E)) :
     ∀ (s : Snap Path E), WF s →
@@ -370,19 +365,34 @@ theorem put_changed (ops : List (WOp E)) (es : List (Path × E)) (hop : WOp.put 
     · right
       exact ih h _
 
-/-- A transaction `t1` committed after the base that puts a path the condition matches makes the
-condition of a later transaction fail. -/
-theorem npcs_exclusive (s : Snap Path E) (pre t1 post : List (WOp E)) (sels : List Sel)
-    (es : List (Path × E)) (hop : WOp.put es ∈ t1) (e : Path × E) (he : e ∈ es)
-    (hm : matchedBy sels e.1 = true) : npcs s (pre ++ t1 ++ post) sels = false := by
-  have hc : e.1 ∈ changed s (pre ++ t1 ++ post) :=
-    put_changed _ es (List.mem_append_left _ (List.mem_append_right _ hop)) e he s
+/-- A transaction `t1` committed after the base that changed a path the condition matches (put it,
+or deleted its entry) makes the condition of a later transaction fail. -/
+theorem npcs_exclusive (s : Snap Path E) (pre t1 post : List (WOp E)) (sels : List Sel) (p : Path)
+    (hc : p ∈ changed (applyWs s pre) t1) (hm : matchedBy sels p = true) :
+    npcs s (pre ++ t1 ++ post) sels = false := by
+  have hc' : p ∈ changed s (pre ++ t1 ++ post) := by
+    simp only [changed, lowerB_append, List.map_append, List.mem_append] at hc ⊢
+    exact Or.inl (Or.inr hc)
   simp only [npcs]
   apply Bool.eq_false_iff.mpr
   intro hall
-  have := List.all_eq_true.mp hall e.1 hc
+  have := List.all_eq_true.mp hall p hc'
   rw [hm] at this
   exact Bool.noConfusion this
+
+/-- So of two transactions from one base, the later fails when the earlier puts a path its
+condition matches. -/
+theorem npcs_exclusive_put (s : Snap Path E) (pre t1 post : List (WOp E)) (sels : List Sel)
+    (es : List (Path × E)) (hop : WOp.put es ∈ t1) (e : Path × E) (he : e ∈ es)
+    (hm : matchedBy sels e.1 = true) : npcs s (pre ++ t1 ++ post) sels = false :=
+  npcs_exclusive s pre t1 post sels e.1 (put_changed t1 es hop e he _) hm
+
+/-- A `DeleteFiles` deletes every live entry a selector matches, so each counts as changed. -/
+theorem del_changed (s : Snap Path E) (sels : List Sel) (x : Path × E) (hx : x ∈ s)
+    (hd : matchedBy sels x.1 = true) : x.1 ∈ changed s [WOp.del sels] := by
+  simp only [changed, lowerB, lowerW, List.append_nil, List.map_map, List.mem_map,
+    List.mem_filter]
+  exact ⟨x, ⟨hx, hd⟩, rfl⟩
 
 /-! ### Two-phase deletion with reuse by reference -/
 
@@ -474,31 +484,48 @@ theorem refs_before_mark (h : Hist) (ok : h.Ok) : ∀ r ∈ h.refs, r.t ≤ h.ma
       (Or.inr (Nat.lt_of_not_le hle))).elim
 
 /-- The grace rule is needed. Entry 0, committed at 5, is named up to version 9, which the mark no
-longer retains. A writer that read the object at 9 and commits at 20 passes the mark's contract and
-the sweep's check, and names the swept object; only the grace rule (20 ≤ 9 + grace) rejects it. -/
+longer retains. A writer that read the object at 9 and commits at 20 satisfies every rule but the
+grace rule (20 ≤ 9 + grace), and names the swept object after the mark. -/
+def graceCounter : Hist :=
+  { grace := 1, mark := 10, sweep := 11, refs := [⟨5, 5, none⟩, ⟨20, 9, some 0⟩],
+    named := fun i x => (i = 0 ∧ 5 ≤ x ∧ x ≤ 9) ∨ (i = 1 ∧ x = 20),
+    retM := fun x => 10 ≤ x, retW := fun x => 11 ≤ x }
+
 theorem grace_needed :
-    let h : Hist :=
-      { grace := 1, mark := 10, sweep := 11, refs := [⟨5, 5, none⟩, ⟨20, 9, some 0⟩],
-        named := fun i x => (i = 0 ∧ 5 ≤ x ∧ x ≤ 9) ∨ (i = 1 ∧ x = 20),
-        retM := fun x => 10 ≤ x, retW := fun x => 11 ≤ x }
-    (∀ i r x, h.refs[i]? = some r → h.named i x → r.t ≤ h.mark →
+    let h := graceCounter
+    (∀ i x, h.named i x → i < h.refs.length) ∧
+      (∀ i r, h.refs[i]? = some r → h.named i r.t) ∧
+      (∀ r ∈ h.refs, r.src = none → r.s ≤ h.mark) ∧
+      (∀ i r j, h.refs[i]? = some r → r.src = some j → j < i ∧ h.named j r.s) ∧
+      (∀ i r x, h.refs[i]? = some r → h.named i x → r.t ≤ h.mark →
         h.mark < x ∨ (x ≤ h.mark ∧ h.retM x) → False) ∧
+      (∀ x, h.retW x → x ≤ h.mark → h.retM x) ∧
+      h.mark + h.grace ≤ h.sweep ∧
       (∀ r ∈ h.refs, ¬ (h.mark < r.t ∧ r.t ≤ h.sweep)) ∧
-      h.named 1 20 ∧ h.mark < 20 ∧ ¬ (20 ≤ 9 + h.grace) := by
-  refine ⟨?_, ?_, Or.inr ⟨rfl, rfl⟩, by decide, by decide⟩
+      h.named 1 20 ∧ h.mark < 20 ∧ ¬ h.Ok := by
+  simp only [graceCounter]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, by decide, ?_, by simp, by decide, ?_⟩
+  · intro i x hn
+    simp only [List.length_cons, List.length_nil]
+    omega
+  · intro i r hr
+    rcases i with _ | _ | i <;> simp at hr <;> subst hr <;> simp
+  · intro r hr hs
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
+    rcases hr with rfl | rfl <;> simp_all
+  · intro i r j hr hj
+    rcases i with _ | _ | i <;> simp at hr <;> subst hr <;> simp at hj
+    subst hj
+    simp
   · intro i r x hr hn ht hx
-    rcases i with _ | _ | i
-    · simp only [List.getElem?_cons_zero, Option.some.injEq] at hr
-      subst hr
-      simp only at hn hx
-      omega
-    · simp only [List.getElem?_cons_succ, List.getElem?_cons_zero, Option.some.injEq] at hr
-      subst hr
-      simp only at ht
-      omega
-    · simp at hr
+    rcases i with _ | _ | i <;> simp at hr <;> subst hr <;> simp only at hn ht hx <;> omega
+  · intro x hw hx
+    omega
   · intro r hr
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
     rcases hr with rfl | rfl <;> simp
+  · intro ok
+    have := (ok.grace_ok ⟨20, 9, some 0⟩ (by simp)).2
+    simp at this
 
 end Wvlet.LogCatalog.Workspace
