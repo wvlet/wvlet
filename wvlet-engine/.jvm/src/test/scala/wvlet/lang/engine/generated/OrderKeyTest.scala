@@ -22,9 +22,9 @@ class OrderKeyTest extends UniTest:
     .diff(rows, rows, ResultCompareConfig().withOrderedBy[Seq[Any]](key))
 
   test("should keep 4.9E-324 and 0.0 apart in an ORDER BY key") {
-    // Sorted by (c4, w5): the value tolerance would merge the first and third keys
+    // Sorted by (c4, w5): the value tolerance must not merge the first and third keys
     val rows = Seq(Seq(0.0, 25), Seq(0.0, 55), Seq(4.9e-324, 25), Seq(4.9e-324, 55))
-    diff(rows, r => Seq(r(0), r(1))).getOrElse("") shouldContain "not in sort order"
+    diff(rows, r => Seq(r(0), r(1))) shouldBe None
     diff(rows, DifferentialRunner.orderKey(Seq(0, 1))) shouldBe None
   }
 
