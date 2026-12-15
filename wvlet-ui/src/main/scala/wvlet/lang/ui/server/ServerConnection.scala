@@ -92,7 +92,8 @@ class ServerConnection:
   def setToken(t: String): Unit =
     removeStored(RefreshKey)
     removeStored(KindKey)
-    useToken(Some(t.trim).filter(_.nonEmpty))
+    cancelRenewal()
+    useToken(Some(t.trim).filter(_.nonEmpty), newCaller = true)
 
   /**
     * Send the page to the identity provider. The current screen is kept, since the provider returns
@@ -121,7 +122,8 @@ class ServerConnection:
   def signOut(): Unit =
     removeStored(RefreshKey)
     removeStored(KindKey)
-    useToken(None)
+    cancelRenewal()
+    useToken(None, newCaller = true)
     identity   := None
     needsToken := true
 
@@ -162,7 +164,6 @@ class ServerConnection:
         if h.nonEmpty && h != dom.window.location.hash then
           dom.window.location.hash = h
       }
-      Page.current := Page.parse(dom.window.location.hash)
     }
     .recover { case e: Throwable =>
       signInError := Some(s"Sign-in failed: ${message(e)}")
@@ -170,7 +171,8 @@ class ServerConnection:
     }
     .run()
 
-  private def saveTokens(tokens: OAuthTokens): Unit =
+  // A refresh keeps the caller, so open views keep their state
+  private def saveTokens(tokens: OAuthTokens, newCaller: Boolean = true): Unit =
     tokens.idToken match
       case Some(id) =>
         tokens.refreshToken.orElse(stored(RefreshKey)) match
@@ -179,7 +181,7 @@ class ServerConnection:
           case None =>
             removeStored(RefreshKey)
         setStored(KindKey, ProviderKind)
-        useToken(Some(id))
+        useToken(Some(id), newCaller)
         scheduleRenewal()
         loadIdentity()
       case None =>
@@ -190,9 +192,12 @@ class ServerConnection:
     * Renew the ID token a minute before it expires: with the refresh token when there is one, else
     * by signing in again, which an identity provider session usually completes without a prompt
     */
-  private def scheduleRenewal(): Unit =
+  private def cancelRenewal(): Unit =
     expiryTimer.foreach(js.timers.clearTimeout)
     expiryTimer = None
+
+  private def scheduleRenewal(): Unit =
+    cancelRenewal()
     if signedInWithProvider then
       token
         .flatMap(expiresAtMillis)
@@ -202,12 +207,16 @@ class ServerConnection:
         }
 
   private def renew(): Unit =
+    if signedInWithProvider then
+      renewSignIn()
+
+  private def renewSignIn(): Unit =
     (loginConfig.get, stored(RefreshKey)) match
       case (Some(c), Some(refresh)) if c.clientId.nonEmpty =>
         OAuthClient
           .discover(c.issuer, c.clientId.get)
           .flatMap(_.refresh(refresh))
-          .map(saveTokens)
+          .map(t => saveTokens(t, newCaller = false))
           .recover { case _: Throwable =>
             signIn()
           }
@@ -217,7 +226,7 @@ class ServerConnection:
       case _ =>
         needsToken := true
 
-  private def useToken(t: Option[String]): Unit =
+  private def useToken(t: Option[String], newCaller: Boolean): Unit =
     token = t
     t match
       case Some(v) =>
@@ -226,7 +235,8 @@ class ServerConnection:
         removeStored(TokenKey)
     client = newClient(token)
     needsToken := false
-    session    := session.get + 1
+    if newCaller then
+      session := session.get + 1
 
   private def fetchLoginConfig(f: Option[LoginConfig] => Unit): Unit = dom
     .fetch(AccessApi.LoginConfigPath)

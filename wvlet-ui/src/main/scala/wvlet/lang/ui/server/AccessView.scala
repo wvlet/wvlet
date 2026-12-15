@@ -122,16 +122,7 @@ class AccessState(conn: ServerConnection):
       catalogsLoaded = true
       list("show catalogs", None)
     // A deep link (or the return from sign-in) opens the tree down to the selection
-    selected
-      .get
-      .foreach { o =>
-        o.ancestors
-          .foreach(a =>
-            if !expanded.get.contains(a) then
-              toggle(a)
-          )
-        loadEvents(o)
-      }
+    selected.get.foreach(openTo)
 
   end reload
 
@@ -143,25 +134,27 @@ class AccessState(conn: ServerConnection):
     else
       expanded := open + o
       if !loadedChildren.contains(o) then
-        loadedChildren += o
-        o.kind match
-          case "catalog" =>
-            list(s"show schemas in ${quoted(o)}", Some(o))
-          case "schema" =>
-            list(s"show tables in ${quoted(o)}", Some(o))
+        (o.kind, quoted(o)) match
+          case ("catalog", Some(q)) =>
+            loadedChildren += o
+            list(s"show schemas in ${q}", Some(o))
+          case ("schema", Some(q)) =>
+            loadedChildren += o
+            list(s"show tables in ${q}", Some(o))
           case _ =>
 
   def select(o: Option[AccessObject]): Unit =
     selected := o
-    o.foreach { x =>
-      x.ancestors
-        .foreach(a =>
-          if !expanded.get.contains(a) then
-            toggle(a)
-        )
-      loadEvents(x)
-    }
+    o.foreach(openTo)
     Page.go(Page.Access(o.map(_.key)))
+
+  private def openTo(o: AccessObject): Unit =
+    o.ancestors
+      .foreach(a =>
+        if !expanded.get.contains(a) then
+          toggle(a)
+      )
+    loadEvents(o)
 
   def loadEvents(o: AccessObject): Unit = conn
     .rpc
@@ -173,15 +166,23 @@ class AccessState(conn: ServerConnection):
     }
     .run()
 
-  private def quoted(o: AccessObject): String = o
-    .parts
-    .map(p => GrantStatement.quoteIdentifier(p).getOrElse(p))
-    .mkString(".")
+  // None for a name that can't be back-quoted; such objects aren't listed
+  private def quoted(o: AccessObject): Option[String] =
+    val qs = o.parts.map(GrantStatement.quoteIdentifier)
+    Option.when(qs.forall(_.isRight))(
+      qs.collect { case Right(q) =>
+          q
+        }
+        .mkString(".")
+    )
 
   // Hidden objects are absent from listings, so the tree shows what the caller may see
   private def list(statement: String, parent: Option[AccessObject]): Unit =
+    val session = conn.session.get
     runner.run(statement) {
-      case Right(info) =>
+      // A reply for the previous caller must not reach this caller's tree
+      case _ if conn.session.get != session =>
+      case Right(info)                      =>
         val names = info
           .result
           .toSeq
@@ -195,12 +196,13 @@ class AccessState(conn: ServerConnection):
             case None =>
               names.map(n => AccessObject("catalog", List(n)))
             case Some(p) if p.kind == "catalog" =>
-              names.map(n => AccessObject("schema", p.parts :+ n.split('.').last))
+              names.map(n => AccessObject("schema", p.parts :+ n))
             case Some(p) =>
-              names.map(n => AccessObject("table", p.parts :+ n.split('.').last))
+              names.map(n => AccessObject("table", p.parts :+ n))
         listed := (listed.get ++ objs).distinct
       case Left(_) =>
-      // A listing the backend can't answer leaves the tree to the policy's objects
+        // The tree keeps the policy's objects; opening the node again retries
+        parent.foreach(p => loadedChildren -= p)
     }
 
 end AccessState
@@ -242,7 +244,11 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
   private val form: RxVar[GrantForm]                             = Rx.variable(GrantForm())
 
   override def onMount(node: Any): Unit =
-    initial.flatMap(AccessObject.fromKey).foreach(o => state.select(Some(o)))
+    initial.flatMap(AccessObject.fromKey) match
+      case Some(o) =>
+        state.select(Some(o))
+      case None =>
+        state.selected := None
     state.reload()
 
   private def submit(statement: Either[String, String]): Unit =
@@ -527,9 +533,14 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
     .join(form, busy)
     .map { (f, isBusy) =>
       val privs     = ReachMap.privilegesFor(o.kind)
-      val privilege = Some(f.privilege).filter(privs.contains).getOrElse(privs.head)
-      val stmt      = GrantStatement.grant(privilege, o, GranteeRef(f.granteeKind, f.grantee))
-      val names     = ReachMap.grantees(ov).filter(_.kind == f.granteeKind).map(_.name)
+      val privilege = Some(f.privilege)
+        .filter(privs.contains)
+        .getOrElse(
+          // The least privilege that applies, never ownership by default
+          privs.filterNot(_ == "ownership").headOption.getOrElse(privs.head)
+        )
+      val stmt  = GrantStatement.grant(privilege, o, GranteeRef(f.granteeKind, f.grantee))
+      val names = ReachMap.grantees(ov).filter(_.kind == f.granteeKind).map(_.name)
       div(
         cls -> "wv-grant",
         div(
