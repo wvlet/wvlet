@@ -68,4 +68,11 @@ class EngineDecimal38OverflowTest extends UniTest:
     same(s"select ${n38} + 1 x")
   }
 
+  test("adding an exponent literal does not fail, as DuckDB reads it as a DOUBLE") {
+    val q      = s"select ${n38} + 2.5e1 x"
+    val (d, e) = results(q)
+    d.startsWith("error") shouldBe false
+    e.startsWith("error") shouldBe false
+  }
+
 end EngineDecimal38OverflowTest

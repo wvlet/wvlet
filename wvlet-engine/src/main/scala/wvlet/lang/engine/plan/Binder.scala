@@ -1736,7 +1736,7 @@ class Binder(
       case c: Cast =>
         c.castType.isInstanceOf[DataType.DecimalType]
       case d: DecimalLiteral =>
-        d.value.contains('.')
+        d.value.contains('.') && !d.value.exists(c => c == 'e' || c == 'E')
       case a: ArithmeticBinaryExpr =>
         declaredDecimal(a.left) || declaredDecimal(a.right)
       case u: ArithmeticUnaryExpr =>
