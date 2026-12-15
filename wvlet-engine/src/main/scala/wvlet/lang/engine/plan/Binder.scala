@@ -2034,6 +2034,14 @@ class Binder(
           ArithOp.Mod
     val addOrSub = aop == ArithOp.Add || aop == ArithOp.Sub
     (l.ptype, r.ptype) match
+      case (PType.TimeT, PType.IntervalT) if addOrSub =>
+        RowFns("time_add_interval", Seq(l, r), PType.TimeT)("time_add_interval", aop == ArithOp.Sub)
+      case (PType.IntervalT, PType.TimeT) if aop == ArithOp.Add =>
+        RowFns("time_add_interval", Seq(r, l), PType.TimeT)("time_add_interval", false)
+      case (PType.Date, PType.TimeT) if aop == ArithOp.Add =>
+        RowFns("date_add_time", Seq(l, r), PType.Timestamp)("date_add_time")
+      case (PType.TimeT, PType.Date) if aop == ArithOp.Add =>
+        RowFns("date_add_time", Seq(r, l), PType.Timestamp)("date_add_time")
       case (PType.IntervalT, PType.IntervalT) if addOrSub =>
         val sub = aop == ArithOp.Sub
         RowFns("interval_add", Seq(l, r), PType.IntervalT)("interval_add", sub)

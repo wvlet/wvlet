@@ -397,6 +397,30 @@ object RowFns:
       val sign = p(0).asInstanceOf[Int]
       KeyedFn(sign)(a => a(0).asInstanceOf[Int] + sign * ValueOps.toInt(a(1)))
     },
+    // DuckDB adds only an interval's time part to a TIME, wrapping around the day
+    "time_add_interval" -> { p =>
+      val sub = bool(p(0))
+      KeyedFn(sub) { a =>
+        val t      = a(0).asInstanceOf[Long]
+        val micros = a(1).asInstanceOf[Interval].micros
+        // DuckDB negates the interval to subtract it
+        if sub && micros == Long.MinValue then
+          throw StatusCode.INVALID_ARGUMENT.newException("Interval micros value out of range")
+        val d = Math.floorMod(micros, ValueOps.MicrosPerDay)
+        if sub then
+          Math.floorMod(t - d, ValueOps.MicrosPerDay)
+        else
+          Math.floorMod(t + d, ValueOps.MicrosPerDay)
+      }
+    },
+    "date_add_time" -> (
+      _ =>
+        a =>
+          Math.addExact(
+            Math.multiplyExact(a(0).asInstanceOf[Int].toLong, ValueOps.MicrosPerDay),
+            a(1).asInstanceOf[Long]
+          )
+    ),
     "date_diff_days" -> (_ => a => (a(0).asInstanceOf[Int] - a(1).asInstanceOf[Int]).toLong),
     "timestamp_diff" -> { p =>
       val lt = ptype(p(0))
