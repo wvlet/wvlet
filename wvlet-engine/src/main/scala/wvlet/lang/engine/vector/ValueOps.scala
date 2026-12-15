@@ -131,11 +131,7 @@ object ValueOps:
       case b: JBigDecimal =>
         b.doubleValue()
       case s: String =>
-        try
-          s.trim.toDouble
-        catch
-          case _: NumberFormatException =>
-            throw castError(s, "double")
+        parseDouble(s)
       case b: Boolean =>
         if b then
           1.0
@@ -317,6 +313,42 @@ object ValueOps:
       case _ =>
         false
 
+  /** Text as a double, reading DuckDB's `inf`, `infinity`, and `nan` with any case and sign */
+  def parseDouble(s: String): Double =
+    val t = s.trim
+    // DuckDB reads an optional + and then an optional -: '+-1' is -1, '-+1' fails
+    val plus =
+      if t.startsWith("+") then
+        1
+      else
+        0
+    val neg = t.startsWith("-", plus)
+    val off =
+      if neg then
+        plus + 1
+      else
+        plus
+    def is(word: String): Boolean =
+      t.length - off == word.length && t.regionMatches(true, off, word, 0, word.length)
+    if is("inf") || is("infinity") then
+      if neg then
+        Double.NegativeInfinity
+      else
+        Double.PositiveInfinity
+    else if is("nan") then
+      Double.NaN
+    else
+      try
+        if plus == 1 && neg then
+          t.substring(1).toDouble
+        else
+          t.toDouble
+      catch
+        case _: NumberFormatException =>
+          throw castError(s, "double")
+
+  end parseDouble
+
   def formatDouble(d: Double): String =
     if d.isNaN then
       "nan"
@@ -334,7 +366,52 @@ object ValueOps:
     else if d == math.rint(d) && math.abs(d) < 1e15 then
       s"${d.toLong}.0"
     else
-      java.lang.Double.toString(d)
+      val text = java.lang.Double.toString(d)
+      val abs  = math.abs(d)
+      if abs >= 1e-4 && abs < 1e16 && text.indexOf('.') >= 0 && text.indexOf('E') < 0 &&
+        text.indexOf('e') < 0
+      then
+        text
+      else
+        formatDoubleText(d, text)
+
+  /** DuckDB's form of `text`, the digits of `d`: fixed from 1e-4 to below 1e16, else 1e-07 */
+  private def formatDoubleText(d: Double, text: String): String =
+    val b   = JBigDecimal(text).stripTrailingZeros()
+    val exp = b.precision - b.scale - 1
+    if exp >= -4 && exp < 16 then
+      val t = b.toPlainString
+      if t.contains('.') then
+        t
+      else
+        s"${t}.0"
+    else
+      val digits   = b.unscaledValue.abs.toString
+      val mantissa =
+        if digits.length == 1 then
+          digits
+        else
+          s"${digits.head}.${digits.tail}"
+      val sign =
+        if d < 0 then
+          "-"
+        else
+          ""
+      val expSign =
+        if exp < 0 then
+          "-"
+        else
+          "+"
+      val expText = math.abs(exp).toString
+      val padded  =
+        if expText.length < 2 then
+          s"0${expText}"
+        else
+          expText
+      s"${sign}${mantissa}e${expSign}${padded}"
+    end if
+
+  end formatDoubleText
 
   /** Convert an engine value of type `from` into type `to` (SQL CAST semantics) */
   def cast(v: Any, from: PType, to: PType): Any =
