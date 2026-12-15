@@ -155,6 +155,35 @@ class TablePinSyntaxTest extends UniTest:
     }
   }
 
+  test("should parse changes() of a table as a read pinned to its changes") {
+    pinsOf(parse("from changes(orders, from: 120)")) shouldBe List(Some(TablePin.Changes(120)))
+    pinsOf(
+      parse("from changes(prod.main.orders, from: 1, to: 5, net: true, key: [id, k])")
+    ) shouldBe List(Some(TablePin.Changes(1, Some(5), net = true, key = Seq("id", "k"))))
+    pinsOf(parse("from changes(orders, from: 1, key: id)")) shouldBe
+      List(Some(TablePin.Changes(1, key = Seq("id"))))
+    for s <- Seq(
+        "from changes(orders, from: 120)",
+        "from changes(prod.main.orders, from: 1, to: 5, net: true, key: [id, k])"
+      )
+    do
+      print(s).trim shouldBe s
+    // A model or function named changes stays a call
+    parse("from changes(1, 2)").traverse { case t: TableRef =>
+      fail(s"Unexpected table reference: ${t}")
+    }
+    for bad <- Seq(
+        "from changes(orders, from: 'a')",
+        "from changes(orders, from: 1, net: 1)",
+        "from changes(orders, from: 1, key: a + b)",
+        "from changes(orders, from: 1, by: a)"
+      )
+    do
+      intercept[WvletLangException](parse(bad)).statusCode shouldBe StatusCode.SYNTAX_ERROR
+    intercept[WvletLangException](sql("from changes(orders, from: 1)", DBType.Trino))
+      .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should keep branch usable as a name") {
     statements("use branch") shouldMatch { case List(_: UseSchema) =>
     }

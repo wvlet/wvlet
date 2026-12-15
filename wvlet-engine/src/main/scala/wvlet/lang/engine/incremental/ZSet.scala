@@ -85,6 +85,42 @@ object ZSet:
     Iterator.fill(w.abs.toInt)(r)
   )
 
+  /**
+    * The rows of one transaction's consolidated change labeled as `changes` returns them: its
+    * deleted rows, then its inserted rows, with a key that has exactly one deleted and one inserted
+    * row an update (`update_before`, `update_after`). Without `key`, nothing pairs. Keys match by
+    * value, NULL equal to NULL (`pairByKey` in `ZSet.lean`)
+    */
+  def pairByKey(change: Seq[(Row, Long)], key: Option[Row => Row]): Seq[(Row, String)] =
+    val dels = copiesOf(change.filter(_._2 < 0))
+    val ins  = copiesOf(change.filter(_._2 > 0))
+    key match
+      case None =>
+        dels.map(_ -> "delete") ++ ins.map(_ -> "insert")
+      case Some(k) =>
+        def counts(rows: Seq[Row]): Map[Row, Int] =
+          rows.groupMapReduce(r => keyOf(k(r)))(_ => 1)(_ + _)
+        val (d, i)                  = (counts(dels), counts(ins))
+        def paired(r: Row): Boolean =
+          val c = keyOf(k(r))
+          d.getOrElse(c, 0) == 1 && i.getOrElse(c, 0) == 1
+        dels.map(r =>
+          r -> (
+            if paired(r) then
+              "update_before"
+            else
+              "delete"
+          )
+        ) ++
+          ins.map(r =>
+            r -> (
+              if paired(r) then
+                "update_after"
+              else
+                "insert"
+            )
+          )
+
 end ZSet
 
 /**

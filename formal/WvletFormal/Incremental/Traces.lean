@@ -28,6 +28,11 @@ rows that differ from the old result outside the key, a NULL key, a delete of a 
 doesn't hold, an insert of a key the table holds, and two inserts of one key. Each records the
 stored rows, the delete rows (only their keys match), the inserts, and the result or a failure.
 
+The changeset cases (`changes` of an L-Store table) give a table's live files before its first
+transaction and after each one. Each transaction's change is consolidated and its deletes and
+inserts paired by the key c0 (`pairByKey`); the fixture records the labeled rows of each
+transaction and the net change of the whole sequence.
+
 The window cases (`Window.lean`) move the time of a filter `c0 > t`, where `t` is the day of the
 month of `now()`, from `old` to `new`, with the sources unchanged: a filter on `s0`, the
 filter on one side of a join, the filter over a join, and the filter in a `union all`. The filter is
@@ -332,6 +337,63 @@ def windowJson (q : String × (List Row → List Row → List Row) × JQuery Nat
     ("old_rows", jrows (JQuery.eval oldEnv query)), ("new_rows", jrows (JQuery.eval newEnv query)),
     ("delta", jdelta (consolidate (change plus minus)))]
 
+/-- The rows of a Z-set with a negative weight, each as many times as its weight: the deletes. -/
+def negRows (z : ZSet Row) : List Row :=
+  z.flatMap fun (a, w) => if w < 0 then List.replicate w.natAbs a else []
+
+/-- The rows of a Z-set with a positive weight, each as many times as its weight: the inserts. -/
+def posRows (z : ZSet Row) : List Row :=
+  z.flatMap fun (a, w) => if w > 0 then List.replicate w.natAbs a else []
+
+def kindName : ChangeKind → String
+  | .insert => "insert"
+  | .delete => "delete"
+  | .updateBefore => "update_before"
+  | .updateAfter => "update_after"
+
+/-- One transaction's rows as `changes` labels them: its consolidated change, paired by key c0. -/
+def txLabeled (before after : List (File Row)) : List (Row × ChangeKind) :=
+  let z := consolidate (txChange before after)
+  pairByKey (col · 0) (negRows z) (posRows z)
+
+/--
+Changeset cases: the live files of a table before its first transaction and after each one. A
+copy-on-write delete (its kept rows cancel), an update by key, a key with two deleted rows (no
+pairing), a compaction then an append, a NULL key, a replace of other keys, and a duplicate row.
+-/
+def changesetCases : List (String × List (List (File Row))) :=
+  [("append_then_delete",
+      [[⟨1, [r (some 1) (some 10), r (some 2) (some 20)]⟩],
+       [⟨1, [r (some 1) (some 10), r (some 2) (some 20)]⟩, ⟨2, [r (some 3) (some 30)]⟩],
+       [⟨2, [r (some 3) (some 30)]⟩, ⟨3, [r (some 1) (some 10)]⟩]]),
+   ("update_by_key",
+      [[⟨1, [r (some 1) (some 10), r (some 2) (some 20)]⟩],
+       [⟨2, [r (some 1) (some 11), r (some 2) (some 20)]⟩]]),
+   ("key_not_unique",
+      [[⟨1, [r (some 1) (some 10), r (some 1) (some 12)]⟩],
+       [⟨2, [r (some 1) (some 11)]⟩]]),
+   ("compaction_then_append",
+      [[⟨1, [r (some 1) (some 10)]⟩, ⟨2, [r (some 2) (some 20)]⟩],
+       [⟨3, [r (some 1) (some 10), r (some 2) (some 20)]⟩],
+       [⟨3, [r (some 1) (some 10), r (some 2) (some 20)]⟩, ⟨4, [r (some 3) (some 30)]⟩]]),
+   ("null_key",
+      [[⟨1, [r none (some 1)]⟩], [⟨2, [r none (some 2)]⟩]]),
+   ("replace_other_keys",
+      [[⟨1, [r (some 1) (some 10), r (some 2) (some 20)]⟩],
+       [⟨2, [r (some 1) (some 10), r (some 3) (some 30)]⟩]]),
+   ("duplicate_row",
+      [[⟨1, [r (some 1) (some 10), r (some 1) (some 10)]⟩],
+       [⟨2, [r (some 1) (some 10)]⟩]])]
+
+def changesetJson (c : String × List (List (File Row))) : String :=
+  let (name, states) := c
+  let steps := states.zip states.tail
+  jobj [("changeset", jstr name), ("states", jarr (states.map jfiles)),
+    ("transactions", jarr (steps.map fun (b, a) =>
+      jarr ((txLabeled b a).map fun (row, k) =>
+        jobj [("row", jrow row), ("change", jstr (kindName k))]))),
+    ("net", jdelta (consolidate (txChange (states.headD []) (states.getLastD []))))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := changes.flatMap fun c =>
@@ -344,6 +406,9 @@ def fixture : String :=
   "\n  ],\n" ++
   "  \"window\": [\n" ++ ",\n".intercalate (windowQueries.flatMap (fun q =>
     windowMoves.map (fun m => "    " ++ windowJson q m))) ++
+  "\n  ],\n" ++
+  "  \"changesets\": [\n" ++
+  ",\n".intercalate (changesetCases.map (fun c => "    " ++ changesetJson c)) ++
   "\n  ]\n" ++
   "}\n"
 

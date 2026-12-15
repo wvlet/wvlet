@@ -2454,6 +2454,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         expr(t.sqlExpr)
       case Some(TablePin.AtVersion(v)) if dbType == DBType.Trino || dbType == DBType.Generic =>
         wl(expr(t.sqlExpr), "FOR VERSION AS OF", v.toString)
+      case Some(_: TablePin.Changes) =>
+        notSupported("changes() of an L-Store table")
       case Some(p) =>
         notSupported(s"Reading a table ${p.wvlet}")
 

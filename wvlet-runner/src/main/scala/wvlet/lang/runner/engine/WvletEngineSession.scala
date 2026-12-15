@@ -1067,8 +1067,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     MemTable(name, branchesSchema, Seq(LogSystemTables.batchOf(branchesSchema, rows)), Nil)
 
   /**
-    * The suffix of a pinned read's table key: the version a pin names, or the name of a branch,
-    * which never starts with a digit
+    * The suffix of a pinned read's table key: the version a pin names, the name of a branch, which
+    * never starts with a digit, or `changes:<from>:<to>:<net>:<key columns>` for `changes(t, ...)`,
+    * its `to` empty when the call names none
     */
   private def pinKey(w: LogWarehouse, pin: TablePin): String =
     pin match
@@ -1076,8 +1077,33 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         val name = b.toLowerCase
         LogBranches.checkName(name)
         name
+      case c: TablePin.Changes =>
+        val net =
+          if c.net then
+            1
+          else
+            0
+        s"${ChangesPin}${c.from}:${c.to.fold("")(_.toString)}:${net}:${c.key.mkString(",")}"
       case other =>
         w.seqOf(other).toString
+
+  private val ChangesPin = "changes:"
+
+  // The table of `changes(t, ...)` from the pin suffix pinKey made
+  private def changesOf(w: LogWarehouse, base: String, pin: String, as: String): TableSource =
+    pin.stripPrefix(ChangesPin).split(":", -1) match
+      case Array(from, to, net, key) =>
+        w.changesTable(
+          base,
+          from.toLong,
+          // Without `to`, the version this statement reads, decided when it runs
+          to.toLongOption.getOrElse(w.pinnedSeq),
+          net == "1",
+          key.split(",").toSeq.filter(_.nonEmpty),
+          as
+        )
+      case _ =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Invalid changes key: ${as}")
 
   /**
     * Tables made on demand, never registered: `<key>@<version>` or `<key>@<branch>` (a table at a
@@ -1100,6 +1126,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     else
       logOf(base).flatMap { w =>
         (systemRelation(base), pin.map(p => p.toLongOption.toLeft(p))) match
+          case (None, Some(Right(p))) if p.startsWith(ChangesPin) =>
+            Some(changesOf(w, base, p, key))
           case (Some(rel), Some(Right(branch))) =>
             w.systemTableOnBranch(rel, branch, key)
           case (Some(rel), version) =>
@@ -1125,6 +1153,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       val key                         = tableKey(name.fullName)
       val source: Option[TableSource] =
         pin match
+          // Typed by the table's columns at `to`; the changes are read when the statement runs
+          case Some(c: TablePin.Changes) =>
+            try
+              logOf(key).map(w =>
+                w.tableAtVersion(key, c.to.getOrElse(w.pinnedSeq), s"${key}@${pinKey(w, c)}")
+              )
+            catch
+              case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+                None
           // Databases and `use` of a script take effect when it runs, after it compiles; reads
           // they decide are left to pinReads
           case Some(p) =>
@@ -1161,8 +1198,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     */
   private def pinReads[P <: LogicalPlan](plan: P): P =
     def atVersion(fullName: String, leaf: String, pin: TablePin, span: Span): Relation =
-      val key = tableKey(fullName)
-      val w   = requireLog(key, s"${fullName} ${pin.wvlet}")
+      val key  = tableKey(fullName)
+      val what =
+        pin match
+          case c: TablePin.Changes =>
+            s"changes(${fullName}, ${c.args})"
+          case p =>
+            s"${fullName} ${p.wvlet}"
+      val w = requireLog(key, what)
       AliasedRelation(
         TableRef(DoubleQuotedIdentifier(s"${key}@${pinKey(w, pin)}", span), span),
         NameExpr.fromString(leaf, span),

@@ -260,6 +260,33 @@ class IncrementalConformanceTest extends UniTest:
     cases.size shouldBe 78
     arr(fixture("keyed")).size shouldBe 6
     arr(fixture("window")).size shouldBe 12
+    arr(fixture("changesets")).size shouldBe 7
+  }
+
+  // The changes of an L-Store table between versions: each transaction's file diff against the
+  // state the earlier ones left, consolidated and paired by the key c0, as `changes` labels them
+  arr(fixture("changesets")).foreach { c =>
+    val o    = obj(c)
+    val name = str(o("changeset"))
+    test(s"label each transaction of ${name} as the model's changes do") {
+      val states = arr(o("states")).map(files)
+      def txLabeled(before: Seq[(Long, Seq[ZSet.Row])], after: Seq[(Long, Seq[ZSet.Row])]) =
+        val diff   = FileDiff.of(before, after)
+        val change = ZSet.consolidate(diff.added.iterator.flatten, diff.retired.iterator.flatten)
+        ZSet.pairByKey(change, Some(r => IndexedSeq(r(0))))
+      val labeled  = states.zip(states.tail).map(txLabeled)
+      val expected = arr(o("transactions")).map(t =>
+        arr(t).map(x => row(obj(x)("row")) -> str(obj(x)("change")))
+      )
+      labeled.map(_.map((r, k) => show(r) -> k)) shouldBe
+        expected.map(_.map((r, k) => show(r) -> k))
+      val net = ZSet.consolidate(
+        FileDiff.of(states.head, states.last).added.iterator.flatten,
+        FileDiff.of(states.head, states.last).retired.iterator.flatten
+      )
+      net.map((r, w) => show(r) -> w) shouldBe
+        arr(o("net")).map(x => show(row(obj(x)("row"))) -> long(obj(x)("weight")))
+    }
   }
 
   cases.foreach { c =>
