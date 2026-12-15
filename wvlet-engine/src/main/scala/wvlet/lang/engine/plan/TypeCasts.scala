@@ -255,8 +255,13 @@ private[engine] object TypeCasts:
       u.ptype
     }
 
-  /** The range of the unsigned integer type `t` (UTINYINT to UHUGEINT) */
-  def unsignedRange(t: DataType): Option[IntegerRange] = integerRange(t).filter(_.min.signum == 0)
+  /**
+    * The range of `t` when it is narrower than the engine computes in: TINYINT, SMALLINT, or an
+    * unsigned type
+    */
+  def narrowRange(t: DataType): Option[IntegerRange] = integerRange(t).filter(r =>
+    r.min.signum == 0 || r.name == "tinyint" || r.name == "smallint"
+  )
 
   def integerRange(t: DataType): Option[IntegerRange] =
     t match
