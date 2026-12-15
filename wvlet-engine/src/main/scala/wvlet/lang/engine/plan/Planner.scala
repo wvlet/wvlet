@@ -1276,15 +1276,21 @@ class Planner(
       case attr =>
         val e = binder.bind(attr)
         exprs += e
-        val qualifiers =
+        val input =
           e match
             case c: ColRef
                 if c.index - binder.scope.offset >= 0 &&
                   c.index - binder.scope.offset < binder.scope.width =>
-              binder.scope.schema(c.index - binder.scope.offset).qualifiers
+              Some(binder.scope.schema(c.index - binder.scope.offset))
             case _ =>
-              Nil
-        fields += Field(nameOf(attr), e.ptype, qualifiers)
+              None
+        fields +=
+          Field(
+            nameOf(attr),
+            e.ptype,
+            input.map(_.qualifiers).getOrElse(Nil),
+            input.exists(_.variant)
+          )
     }
     (exprs.result(), oneInput(fields.result()))
 

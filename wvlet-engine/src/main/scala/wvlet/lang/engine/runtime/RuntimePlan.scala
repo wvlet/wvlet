@@ -39,9 +39,15 @@ import scala.collection.mutable
 case class ColumnId(value: Int):
   override def toString: String = s"#${value}"
 
-/** An output column of a runtime plan node */
-case class Column(id: ColumnId, name: String, ptype: PType, qualifiers: List[String] = Nil):
-  def toField: Field            = Field(name, ptype, qualifiers)
+/** An output column of a runtime plan node; `variant` as in [[Field]] */
+case class Column(
+    id: ColumnId,
+    name: String,
+    ptype: PType,
+    qualifiers: List[String] = Nil,
+    variant: Boolean = false
+):
+  def toField: Field            = Field(name, ptype, qualifiers, variant)
   override def toString: String = s"${name}${id}"
 
 /**
