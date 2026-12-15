@@ -466,6 +466,11 @@ class SltRunnerTest extends UniTest:
       "the engine accepts what must fail"
     last("statement error\nSELECT a FROM t1\n----\n") shouldBe
       "skipped: DuckDB accepts what its file says fails"
+    // A debug check's failure isn't about the query, even when the engine has its rows
+    last(
+      "statement ok\nSET threads=1\n\nstatement ok\nSET debug_verify_progress='error'\n\n" +
+        "statement error\nSELECT sum(i) FROM unnest(range(500000)) t(i)\n----\n"
+    ) shouldBe "skipped: DuckDB's progress check fails it, which isn't about the query"
     last(q) shouldBe "compared: "
     last(s"statement ok\nSET default_null_order = 'nulls_first'\n${q}") shouldBe
       "skipped: after setting default_null_order"

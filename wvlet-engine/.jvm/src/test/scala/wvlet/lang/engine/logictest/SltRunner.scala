@@ -690,6 +690,9 @@ class SltRunner(
           SltOutcome.Skipped(reason.get)
         case Ran.Failed(m, _) if m.startsWith("Out of Memory") =>
           SltOutcome.Skipped("DuckDB runs out of memory")
+        // debug_verify_progress fails a query whose operators don't report progress
+        case Ran.Failed(m, _) if m.contains("Progress verification failed") =>
+          SltOutcome.Skipped("DuckDB's progress check fails it, which isn't about the query")
         case Ran.Failed(m, _) =>
           runEngine(fault(sql)) match
             case Ran.Ok(rows) =>
