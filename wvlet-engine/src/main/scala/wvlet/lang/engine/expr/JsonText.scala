@@ -29,7 +29,7 @@ object JsonText:
     (v, ptype) match
       case (null, _) =>
         sb.append("null")
-      case (_, PType.Date | PType.Timestamp | PType.TimestampTz) =>
+      case (_, PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT) =>
         appendString(sb, ValueOps.toStr(v, ptype))
       case (_, PType.Int32 | PType.Int64) =>
         sb.append(ValueOps.toStr(v, ptype))

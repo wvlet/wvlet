@@ -2035,6 +2035,9 @@ object ParquetSource:
             PType.Date
           case (PhysicalType.INT32, Some(LogicalType.Integer(32, false))) =>
             PType.Int64
+          // A TIME adjusted to UTC is DuckDB's TIMETZ, which the engine lacks
+          case (PhysicalType.INT32, Some(LogicalType.Time(false, TimeUnit.MILLIS))) =>
+            PType.TimeT
           case (PhysicalType.INT32, Some(LogicalType.Time(_, _))) =>
             PType.AnyT
           case (PhysicalType.INT32, _) =>
@@ -2044,6 +2047,9 @@ object ParquetSource:
             PType.TimestampTz
           case (PhysicalType.INT64, Some(LogicalType.Timestamp(_, _))) =>
             PType.Timestamp
+          // TIME(NANOS) is DuckDB's TIME_NS, which the engine lacks
+          case (PhysicalType.INT64, Some(LogicalType.Time(false, TimeUnit.MICROS))) =>
+            PType.TimeT
           case (PhysicalType.INT64, Some(LogicalType.Time(_, _))) =>
             PType.AnyT
           // UINT64: a Long can't hold its upper half. DuckDB's UBIGINT, as casts type it
@@ -2117,6 +2123,10 @@ object ParquetSource:
         LongVec(d, Vec.mapIntToLong(x.values)(_.toLong), nulls)
       case (x: ColumnVector.LongColumn, PType.Int64) =>
         LongVec(PType.Int64, x.values, nulls)
+      case (x: ColumnVector.LongColumn, PType.TimeT) =>
+        LongVec(PType.TimeT, x.values, nulls)
+      case (x: ColumnVector.IntColumn, PType.TimeT) =>
+        LongVec(PType.TimeT, Vec.mapIntToLong(x.values)(_ * 1000L), nulls)
       case (x: ColumnVector.LongColumn, d: PType.Decimal) if isUnsignedLong(x.field) =>
         unsignedLongs(x, d, nulls)
       case (x: ColumnVector.LongColumn, d: PType.Decimal) =>
@@ -2351,6 +2361,8 @@ object ParquetSource:
         scala.collection.immutable.ListMap.from(m.map((k, x) => typed(k, kt) -> typed(x, vt)))
       case (xs: Seq[?], PType.ListT(e)) =>
         xs.map(typed(_, e))
+      case (t: java.time.LocalTime, PType.TimeT) =>
+        t.toNanoOfDay / 1000L
       case (d: java.time.LocalDate, PType.Date) =>
         d.toEpochDay.toInt
       case (i: java.time.Instant, PType.Timestamp | PType.TimestampTz) =>

@@ -898,7 +898,8 @@ class WindowOp(
             null
       else
         c.ptype match
-          case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz =>
+          case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz | PType
+                .TimeT =>
             v match
               case l: LongVec =>
                 l.values
@@ -1618,7 +1619,7 @@ object WindowOp:
           BoolLayout
         case PType.Int32 | PType.Date =>
           IntLayout
-        case PType.Int64 | PType.Timestamp | PType.TimestampTz =>
+        case PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT =>
           LongLayout
         case _: PType.Decimal =>
           DecimalLayout

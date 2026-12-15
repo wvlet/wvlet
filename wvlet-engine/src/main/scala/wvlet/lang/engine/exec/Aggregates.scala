@@ -232,7 +232,9 @@ object Aggregates:
         PType.Int64
       case "sum" | "sum_if" =>
         argTypes.headOption match
-          case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.Str)) =>
+          case Some(
+                t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT | PType.Str)
+              ) =>
             throw noMatch(name, t)
           case Some(PType.IntervalT) =>
             throw StatusCode
@@ -256,8 +258,9 @@ object Aggregates:
             t
           case Some(PType.Bool) =>
             throw noMatch(name, PType.Bool)
-          case Some(PType.Date) | Some(PType.Timestamp) | Some(PType.TimestampTz)
-              if name.toLowerCase == "median" =>
+          case Some(PType.Date) | Some(PType.Timestamp) | Some(PType.TimestampTz) | Some(
+                PType.TimeT
+              ) if name.toLowerCase == "median" =>
             argTypes.head
           case Some(PType.IntervalT) if Set("avg", "mean").contains(name.toLowerCase) =>
             PType.IntervalT
@@ -265,7 +268,7 @@ object Aggregates:
             throw StatusCode
               .NOT_IMPLEMENTED
               .newException(s"${name}(interval) is not supported; use ${name}(epoch(x)) instead")
-          case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz))
+          case Some(t @ (PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT))
               if !Set("avg", "mean", "quantile_cont", "median").contains(name.toLowerCase) =>
             throw noMatch(name, t)
           case Some(PType.Str) if !Set("quantile_cont", "median").contains(name.toLowerCase) =>
@@ -817,7 +820,8 @@ object Aggregates:
     private var objs: Array[Any]       = null
     private val mode: Int              =
       ptype match
-        case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz =>
+        case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz | PType
+              .TimeT =>
           0
         case PType.Float64 =>
           1
@@ -1610,7 +1614,7 @@ object Aggregates:
                 buf.sortWith((x, y) => ValueOps.compare(x, y) > 0)
               else
                 buf.sortWith((x, y) => ValueOps.compare(x, y) < 0)
-            if continuous && (ptype == PType.Timestamp || ptype == PType.TimestampTz) then
+            if continuous && (ptype.isTimestamp || ptype == PType.TimeT) then
               // Micros, interpolated exactly: doubles lose micros past year 2255
               val pos = BigDecimal(q) * (sorted.size - 1)
               val lo  = pos.setScale(0, BigDecimal.RoundingMode.FLOOR).toInt

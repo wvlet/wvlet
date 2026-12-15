@@ -318,8 +318,10 @@ private[engine] object TypeCasts:
       case _ =>
         ()
     t match
+      case ts: DataType.TimestampType if ts.field == TimestampField.TIME && ts.withTimeZone =>
+        notSupported("TIME WITH TIME ZONE", otherEngineHint)
       case ts: DataType.TimestampType if ts.field == TimestampField.TIME =>
-        notSupported("TIME", otherEngineHint)
+        ()
       case other if other.typeName.name.equalsIgnoreCase("time") =>
         notSupported("TIME", otherEngineHint)
       case _ if unsupportedTypeNames.contains(name) =>

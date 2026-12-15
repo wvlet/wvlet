@@ -263,6 +263,8 @@ object ValueOps:
         infinityText(v.asInstanceOf[Long], Long.MaxValue).getOrElse(
           formatTimestampTz(v.asInstanceOf[Long])
         )
+      case PType.TimeT =>
+        formatTime(v.asInstanceOf[Long])
       case PType.ListT(e) =>
         typedListText(v, e)
       case PType.StructT(fields) =>
@@ -425,6 +427,11 @@ object ValueOps:
       null
     else if from == to then
       v
+    // DuckDB casts a TIME only to text
+    else if from == PType.TimeT &&
+      (to.isNumeric || to == PType.Bool || to == PType.Date || to.isTimestamp)
+    then
+      throw castError(v, to.name)
     else
       to match
         case PType.ListT(e) =>
@@ -526,6 +533,14 @@ object ValueOps:
               v
             case _ =>
               throw castError(v, "timestamp with time zone")
+        case PType.TimeT =>
+          from match
+            case PType.Str =>
+              parseTimeOfDay(v.asInstanceOf[String])
+            case PType.Timestamp =>
+              Math.floorMod(v.asInstanceOf[Long], MicrosPerDay)
+            case _ =>
+              throw castError(v, "time")
         case PType.IntervalT =>
           from match
             case PType.Str =>
@@ -685,6 +700,84 @@ object ValueOps:
     else
       val f = pad(frac.toInt, 6).reverse.dropWhile(_ == '0').reverse
       s"${base}.${f}"
+
+  /** A time of day (TIME) as DuckDB prints it: `10:20:30`, `10:20:30.5`, up to `24:00:00` */
+  def formatTime(micros: Long): String =
+    val secs = micros / MicrosPerSecond
+    val frac = micros % MicrosPerSecond
+    val h    = pad((secs / 3600).toInt, 2)
+    val m    = pad((secs % 3600 / 60).toInt, 2)
+    val base = s"${h}:${m}:${pad((secs % 60).toInt, 2)}"
+    if frac == 0 then
+      base
+    else
+      s"${base}.${pad(frac.toInt, 6).reverse.dropWhile(_ == '0').reverse}"
+
+  /**
+    * Parse a TIME string as DuckDB does: `h:m`, `h:m:s`, or `h:m:s.f` up to `24:00:00`, with a
+    * trailing `:` or `.` allowed, and digits past the microseconds cut off. An offset (`Z`, `+05`,
+    * `+05:30`, `-0530`, `+05:30:15`, under 16 hours) is read and dropped; a zone name or other text
+    * after the time fails. Text that doesn't start with a time is read as a TIMESTAMP's
+    */
+  def parseTimeOfDay(s: String): Long =
+    val t = s.strip
+    if t.takeWhile(_ != ':').exists(c => !isAsciiDigit(c)) then
+      Math.floorMod(parseTimestamp(t), MicrosPerDay)
+    else
+      def fail = castError(s, "time")
+      val end  = t.indexWhere(c => !isAsciiDigit(c) && c != ':' && c != '.')
+      val time =
+        if end < 0 then
+          t
+        else
+          t.substring(0, end)
+      val rest =
+        if end < 0 then
+          ""
+        else
+          t.substring(end).strip
+      if rest.nonEmpty && rest != "Z" then
+        rest match
+          case TimeOffset(hh, _, _) if hh.toInt < 16 =>
+            ()
+          case _ =>
+            throw fail
+      def number(part: String, empty: Boolean): Int =
+        if part.isEmpty && empty then
+          0
+        else if part.isEmpty || part.length > 2 then
+          throw fail
+        else
+          part.toInt
+      val hms = time.split(":", -1)
+      if hms.length < 2 || hms.length > 3 then
+        throw fail
+      val h                 = number(hms(0), empty = false)
+      val m                 = number(hms(1), empty = hms.length == 2)
+      val (sec, fracMicros) =
+        if hms.length < 3 then
+          (0, 0L)
+        else
+          hms(2).indexOf('.') match
+            case -1 =>
+              (number(hms(2), empty = true), 0L)
+            case i =>
+              val digits = hms(2).substring(i + 1)
+              if digits.contains('.') then
+                throw fail
+              (number(hms(2).substring(0, i), empty = false), (digits + "000000").take(6).toLong)
+      if m > 59 || sec > 59 || h > 24 ||
+        h == 24 &&
+        (m > 0 || sec > 0 || fracMicros > 0)
+      then
+        throw fail
+      (h * 3600L + m * 60L + sec) * MicrosPerSecond + fracMicros
+    end if
+
+  end parseTimeOfDay
+
+  // An offset after a time: +05, +05:30, -0530, +05:30:15
+  private val TimeOffset = """[+-](\d{2})(:?\d{2})?(:?\d{2})?""".r
 
   /** Format an instant in the session time zone, UTC, as DuckDB does (`2024-01-01 01:00:00+00`) */
   def formatTimestampTz(micros: Long): String = s"${formatTimestamp(micros)}+00"
@@ -933,6 +1026,8 @@ object ValueOps:
           formatTimestamp(v.asInstanceOf[Long])
         case PType.TimestampTz =>
           formatTimestampTz(v.asInstanceOf[Long])
+        case PType.TimeT =>
+          formatTime(v.asInstanceOf[Long])
         case _: PType.Decimal =>
           v.asInstanceOf[JBigDecimal].toPlainString
         case PType.IntervalT =>
@@ -970,7 +1065,7 @@ object ValueOps:
     (e, x) match
       case (PType.Date, _: Int) =>
         true
-      case (PType.Timestamp | PType.TimestampTz, _: Long) =>
+      case (PType.Timestamp | PType.TimestampTz | PType.TimeT, _: Long) =>
         true
       case _ =>
         false

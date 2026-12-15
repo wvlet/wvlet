@@ -379,6 +379,8 @@ object DataFileWriter extends LogSupport:
           Some(LogicalType.Timestamp(true, TimeUnit.MICROS)),
           0
         )
+      case PType.TimeT =>
+        ParquetType.Primitive(PhysicalType.INT64, Some(LogicalType.Time(false, TimeUnit.MICROS)), 0)
       case PType.Decimal(p, s) =>
         ParquetType.decimal(p, s)
       case other =>
@@ -399,7 +401,7 @@ object DataFileWriter extends LogSupport:
         ColumnVector.BooleanColumn(field, b.values, nulls)
       case (PType.Int32 | PType.Date, i: IntVec) =>
         ColumnVector.IntColumn(field, i.values, nulls)
-      case (PType.Int64 | PType.Timestamp | PType.TimestampTz, l: LongVec) =>
+      case (PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT, l: LongVec) =>
         ColumnVector.LongColumn(field, l.values, nulls)
       case (PType.Float64, d: DoubleVec) =>
         ColumnVector.DoubleColumn(field, d.values, nulls)
@@ -422,7 +424,7 @@ object DataFileWriter extends LogSupport:
           ),
           nulls
         )
-      case (PType.Int64 | PType.Timestamp | PType.TimestampTz, _) =>
+      case (PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT, _) =>
         ColumnVector.LongColumn(
           field,
           Array.tabulate(n)(i =>

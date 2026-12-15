@@ -167,7 +167,7 @@ object Selection:
     def isPrimitive(t: PType): Boolean =
       t match
         case PType.Bool | PType.Int32 | PType.Int64 | PType.Float64 | PType.Date | PType.Timestamp |
-            PType.TimestampTz =>
+            PType.TimestampTz | PType.TimeT =>
           true
         case _ =>
           false

@@ -867,7 +867,7 @@ object GroupTable:
           DecimalStore(d)
         case PType.Int32 | PType.Date =>
           IntStore(t)
-        case PType.Int64 | PType.Timestamp | PType.TimestampTz =>
+        case PType.Int64 | PType.Timestamp | PType.TimestampTz | PType.TimeT =>
           LongStore(t)
         case PType.Float64 =>
           DoubleStore()

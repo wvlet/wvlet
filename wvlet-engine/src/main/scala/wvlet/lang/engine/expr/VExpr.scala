@@ -1374,7 +1374,7 @@ object Kernels:
     v match
       case i: IntVec if i.ptype == PType.Int32 =>
         IntVec(PType.Int32, Vec.mapInt(i.values)(-_), i.nulls)
-      case l: LongVec if !l.ptype.isTimestamp =>
+      case l: LongVec if !l.ptype.isTimestamp && l.ptype != PType.TimeT =>
         LongVec(l.ptype, Vec.mapLong(l.values)(-_), l.nulls)
       case d: DoubleVec =>
         DoubleVec(Vec.mapDouble(d.values)(-_), d.nulls)
