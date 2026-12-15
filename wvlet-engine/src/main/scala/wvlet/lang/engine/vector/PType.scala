@@ -328,8 +328,50 @@ object PType:
       // Lists of numbers widen as their elements do. An empty list's element is Null
       case (ListT(x), ListT(y)) if x == Null || y == Null || x.isNumeric && y.isNumeric =>
         ListT(common(x, y))
+      // Other elements widen as values do (a date to a timestamp, a boolean to a number)
+      case (ListT(x), ListT(y)) if !nestedConflict(a, b) && commonValue(x, y) != AnyT =>
+        ListT(commonValue(x, y))
       case _ =>
         AnyT
+
+  /**
+    * Whether lists, structs, or maps of types `a` and `b` have no common type, as DuckDB's binder
+    * finds: an element that is text beside a number, a date beside a number, or a list beside a
+    * struct. Unknown and NULL parts combine with anything
+    */
+  def nestedConflict(a: PType, b: PType): Boolean =
+    def nested(t: PType): Boolean =
+      t match
+        case _: (ListT | StructT | MapT) =>
+          true
+        case _ =>
+          false
+    def conflict(x: PType, y: PType): Boolean =
+      (x, y) match
+        case _ if x == y =>
+          false
+        case (Null | AnyT, _) | (_, Null | AnyT) =>
+          false
+        case (ListT(p), ListT(q)) =>
+          conflict(p, q)
+        case (MapT(xk, xv), MapT(yk, yv)) =>
+          conflict(xk, yk) || conflict(xv, yv)
+        case (StructT(xs), StructT(ys)) =>
+          xs.map(_._1) == ys.map(_._1) && xs.zip(ys).exists((p, q) => conflict(p._2, q._2))
+        case _ if nested(x) || nested(y) =>
+          true
+        // Only a text literal is read as another type; text inside a list isn't
+        case (Str, _) | (_, Str) =>
+          true
+        case (Bool, n) if n.isIntegral =>
+          false
+        case (n, Bool) if n.isIntegral =>
+          false
+        case _ =>
+          common(x, y) == AnyT
+    nested(a) && nested(b) && conflict(a, b)
+
+  end nestedConflict
 
   /**
     * The type of a column holding values of both types (CASE, COALESCE, VALUES, ...): [[common]],

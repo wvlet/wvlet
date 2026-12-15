@@ -145,4 +145,29 @@ class EngineListTypeTest extends UniTest:
     run(q)._2 shouldContain "not supported"
   }
 
+  test("should refuse lists, structs and maps without a common type, as DuckDB does") {
+    rejects(
+      "SELECT * FROM (VALUES ([1, 2]), ([]), (['a'])) lv(a)",
+      "SELECT * FROM (VALUES ([1]), (NULL), ([[1]])) v(a)",
+      "SELECT * FROM (VALUES ([1]), ([DATE '2024-01-01'])) v(a)",
+      "SELECT * FROM (VALUES ([1::BIGINT]), (['a'::VARCHAR])) v(a)",
+      "SELECT * FROM (VALUES (MAP {1: 'a'}), (MAP {'x': 'a'})) v(a)",
+      "SELECT CASE WHEN true THEN [1] ELSE ['a'] END",
+      "SELECT coalesce([1], ['a'])",
+      "SELECT [[1], ['a']]",
+      "SELECT * FROM (VALUES ([true]), ([1.5])) v(a)",
+      "SELECT if(true, [1], ['a'])"
+    )
+    check(
+      "SELECT * FROM (VALUES ([1]), ([1.5])) v(a)",
+      "SELECT * FROM (VALUES ([1]), ([NULL]), ([])) v(a)",
+      "SELECT * FROM (VALUES ([true]), ([1])) v(a)",
+      "SELECT * FROM (VALUES ([DATE '2024-01-01']), ([TIMESTAMP '2024-01-01 10:00'])) v(a)",
+      "SELECT * FROM (VALUES (['1']), (['a'])) v(a)",
+      "SELECT [[1], [true]]",
+      "SELECT [true] UNION ALL SELECT [1]",
+      "SELECT [DATE '2024-01-01'] UNION ALL SELECT [TIMESTAMP '2024-01-01 10:00']"
+    )
+  }
+
 end EngineListTypeTest

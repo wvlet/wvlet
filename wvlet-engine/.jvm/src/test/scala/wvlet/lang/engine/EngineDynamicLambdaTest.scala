@@ -61,7 +61,8 @@ class EngineDynamicLambdaTest extends UniTest:
   )
 
   // n + 1 for each nation key n (0 to 24)
-  private val dyn = "list_reduce(case when n < 0 then ['x'] else [n, 1] end, lambda a, b: a + b, 0)"
+  private val dyn =
+    "list_reduce(case when n < 0 then [[1], 1] else [n, 1] end, lambda a, b: a + b, 0)"
 
   private val input = "(select n_nationkey as n from nation) as t"
 

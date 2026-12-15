@@ -167,7 +167,7 @@ object ScalarFunctions:
     * list of decimals. Values of mixed kinds, such as structs beside numbers, make an untyped list
     */
   def typedList(name: String, vs: Seq[VExpr]): VExpr =
-    val element = vs.map(_.ptype).foldLeft(PType.Null: PType)(PType.commonValue)
+    val element = valueType(vs.map(_.ptype))
     if element == PType.AnyT then
       RowFns(name, vs, PType.AnyT, nullSafe = true)("to_list")
     else
@@ -285,8 +285,7 @@ object ScalarFunctions:
 
   /** A map of the keys `ks` to the values `vs`, each side widened to one type when it has one */
   def typedMap(ks: Seq[VExpr], vs: Seq[VExpr]): VExpr =
-    def common(xs: Seq[VExpr]): PType =
-      xs.map(_.ptype).foldLeft(PType.Null: PType)(PType.commonValue)
+    def common(xs: Seq[VExpr]): PType               = valueType(xs.map(_.ptype))
     val (kt, vt)                                    = (common(ks), common(vs))
     def widen(xs: Seq[VExpr], t: PType): Seq[VExpr] = xs.map {
       case x if x.ptype == t || t == PType.AnyT =>
@@ -359,10 +358,24 @@ object ScalarFunctions:
   private def nullSafeFn(name: String, args: Seq[VExpr], out: PType)(f: Array[Any] => Any): VExpr =
     RowFn(name, args, out, f, nullSafe = true)
 
-  private def commonType(args: Seq[VExpr]): PType = args
-    .map(_.ptype)
-    .reduceOption(PType.commonValue)
-    .getOrElse(PType.Null)
+  private def commonType(args: Seq[VExpr]): PType = valueType(args.map(_.ptype))
+
+  /**
+    * The type of a column holding values of the types `ts` ([[PType.commonValue]]). Lists, structs,
+    * or maps without a common type fail, as in DuckDB
+    */
+  def valueType(ts: Seq[PType]): PType =
+    ts.foldLeft(PType.Null: PType) { (a, b) =>
+      if PType.nestedConflict(a, b) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Cannot combine types ${sqlTypeName(a)} and ${sqlTypeName(
+                b
+              )} - an explicit cast is required"
+          )
+      PType.commonValue(a, b)
+    }
 
   /** `begin + len`, saturating at Long.MaxValue for a region running past every string */
   private[expr] def regionEnd(begin: Long, len: Long): Long =
@@ -1579,7 +1592,7 @@ object ScalarFunctions:
       }
     }
     reg("if", "iff")(exactly(3)) { args =>
-      val t = PType.commonValue(args(1).ptype, args(2).ptype)
+      val t = valueType(Seq(args(1).ptype, args(2).ptype))
       CaseWhen(Seq(args(0) -> args(1)), Some(args(2)), t)
     }
     reg("typeof")(exactly(1)) { args =>

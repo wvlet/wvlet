@@ -68,7 +68,7 @@ class EngineFnRefRebindTest extends UniTest:
     },
     "list_reduce(zip_with([n], [n], lambda x, y: x * y), lambda a, b: a + b, 0)" -> (n => n * n),
     // An element of a list of mixed lists isn't typed at plan time: the lambda binds on first use
-    "list_reduce([[n, 1], ['a']][1], lambda a, b: a + b, 0)" -> (_ + 1)
+    "list_reduce([[n, 1], [[1], 1]][1], lambda a, b: a + b, 0)" -> (_ + 1)
   )
 
   test("should make lambdas over lists again") {
