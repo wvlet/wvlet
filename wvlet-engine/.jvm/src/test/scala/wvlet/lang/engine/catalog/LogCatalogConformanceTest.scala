@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.lang.engine.catalog.lstore.BranchFloor
 import wvlet.lang.engine.catalog.lstore.CatalogExpiry
+import wvlet.lang.engine.catalog.lstore.CatalogCondition
 import wvlet.lang.engine.catalog.lstore.CatalogOp
 import wvlet.lang.engine.catalog.lstore.CatalogOrphans
 import wvlet.lang.engine.catalog.lstore.CatalogRoots
@@ -30,6 +31,7 @@ import wvlet.lang.engine.catalog.lstore.FileId
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.WorkspaceEntry
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
@@ -1185,6 +1187,68 @@ class LogCatalogConformanceTest extends UniTest:
           for pruning <- Seq(true, false) do
             (name, seq, pruning, visible(c, seq, pruning)) shouldBe
               (name, seq, pruning, pairs(step("rows")))
+      }
+    }
+  }
+
+  test("should commit and read every traced workspace run as the model does") {
+    val runs = section("workspaceRuns")
+    (runs.size > 50) shouldBe true
+    runs.foreach { run =>
+      val name    = str(run("name"))
+      val storage = MemoryLogStorage()
+      val catalog = LogCatalog.create(storage)
+      def commit(txId: String, ops: Seq[CatalogOp], conds: Seq[CatalogCondition]) =
+        catalog.commitAll(Seq(catalog.transaction(ops, conds, txId = txId))).head
+      commit("w0", Seq(CatalogOp.CreateWorkspace("w", Map.empty)), Nil)
+      val w = catalog.latest.tableId("w").get
+      // A trace entry's tag is its size, so a read tells which put it came from
+      def puts(txId: String, v: JSONValue): CatalogOp = CatalogOp.PutFiles(
+        w,
+        arr(v)
+          .zipWithIndex
+          .map { (e, k) =>
+            val Seq(p, tag) = arr(e)
+            str(p) -> WorkspaceEntry(s"workspaces/w/${txId}-${k}", num(tag), 0L, "0" * 64)
+          }
+      )
+      // Model version v is seq v + 1: the workspace is created at seq 1
+      var seq   = 1L
+      val steps = arr(run("steps"))
+        .zipWithIndex
+        .map { (s, i) =>
+          val step   = obj(s)
+          val op     = obj(step("step"))
+          val txId   = s"t${i}"
+          val paths  = op.get("paths").map(arr(_).map(str)).getOrElse(Nil)
+          val result =
+            str(op("kind")) match
+              case "put" =>
+                commit(txId, Seq(puts(txId, op("entries"))), Nil)
+              case "delete" =>
+                commit(txId, Seq(CatalogOp.DeleteFiles(w, paths)), Nil)
+              case _ =>
+                commit(
+                  txId,
+                  Seq(puts(txId, op("entries"))),
+                  Seq(CatalogCondition.NoPathChangeSince(w, num(op("base")) + 1, paths))
+                )
+          val accepted = result.isInstanceOf[CommitResult.Committed]
+          if accepted then
+            seq += 1
+          (accepted, step, seq)
+        }
+      catalog.compact()
+      val follower = LogCatalog.open(storage)
+      steps.foreach { (accepted, step, seq) =>
+        (name, seq, accepted) shouldBe (name, seq, bool(step("ok")))
+        val expected = arr(step("entries")).map { e =>
+          val Seq(p, tag) = arr(e)
+          (str(p), num(tag))
+        }
+        for c <- Seq(catalog, follower) do
+          (name, seq, c.at(seq).entries(w).map((p, e) => (p, e.bytes)).toList) shouldBe
+            (name, seq, expected)
       }
     }
   }

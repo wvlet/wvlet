@@ -54,6 +54,7 @@ import WvletFormal.LogCatalog.Schema
 import WvletFormal.LogCatalog.Rewrite
 import WvletFormal.LogCatalog.DeleteFiles
 import WvletFormal.LogCatalog.Horizon
+import WvletFormal.LogCatalog.Workspace
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -586,6 +587,82 @@ def horizonJson : Nat × List Nat × Nat → String
     jobj [("horizon", toString h), ("pins", jarr (pins.map toString)), ("seq", toString n),
       ("ok", toString (Horizon.pastOk h pins n))]
 
+/-! ### Workspaces -/
+
+/-- A step of one workspace's run: a put of entries (path, tag), a delete of selectors, or a put
+under `NoPathChangeSince(base, selectors)`, where version `base` is the state after `base` accepted
+steps. A selector ending in `/` names a folder, and `/` the whole workspace. -/
+inductive WStep where
+  | put (es : List (String × Nat))
+  | del (sels : List String)
+  | guarded (base : Nat) (sels : List String) (es : List (String × Nat))
+
+def toPath (p : String) : Workspace.Path := p.splitOn "/"
+
+def toSel (s : String) : Workspace.Sel :=
+  if s == "/" then .under []
+  else if s.endsWith "/" then .under (toPath (String.ofList s.toList.dropLast))
+  else .path (toPath s)
+
+def putOp (es : List (String × Nat)) : Workspace.WOp Nat := .put (es.map fun (p, t) => (toPath p, t))
+
+def jentries (s : Snap Workspace.Path Nat) : String :=
+  let es := (s.map fun (p, t) => ("/".intercalate p, t)).mergeSort
+    (fun a b => a.1 < b.1 || a.1 == b.1)
+  jarr (es.map fun (p, t) => jarr [jstr p, toString t])
+
+def jwstep : WStep → String
+  | .put es => jobj [("kind", jstr "put"),
+      ("entries", jarr (es.map fun (p, t) => jarr [jstr p, toString t]))]
+  | .del sels => jobj [("kind", jstr "delete"), ("paths", jarr (sels.map jstr))]
+  | .guarded b sels es => jobj [("kind", jstr "guarded"), ("base", toString b),
+      ("paths", jarr (sels.map jstr)),
+      ("entries", jarr (es.map fun (p, t) => jarr [jstr p, toString t]))]
+
+/-- Each step applied in turn: whether it commits, and the entries after it. `hist` holds the state
+at each version, oldest first, and `log` the operation each accepted step committed. -/
+def wsSteps (hist : List (Snap Workspace.Path Nat)) (log : List (Workspace.WOp Nat)) :
+    List WStep → List String
+  | [] => []
+  | st :: rest =>
+    let s := hist.getLast?.getD []
+    let (op, cond) : Workspace.WOp Nat × Bool := match st with
+      | .put es => (putOp es, true)
+      | .del sels => (.del (sels.map toSel), true)
+      | .guarded b sels es =>
+        (putOp es, Workspace.npcs (hist.getD b []) (log.drop b) (sels.map toSel))
+    let ok := cond && Workspace.valid s op
+    let s' := if ok then Workspace.applyW s op else s
+    jobj [("step", jwstep st), ("ok", toString ok), ("entries", jentries s')] ::
+      (if ok then wsSteps (hist ++ [s']) (log ++ [op]) rest else wsSteps hist log rest)
+
+def wsCaseJson (name : String) (steps : List WStep) : String :=
+  jobj [("name", jstr name), ("steps", jarr (wsSteps [[]] [] steps))]
+
+open WStep in
+def wsScenarios : List (String × List WStep) :=
+  [("a put replaces the entry at its path",
+      [put [("a", 1), ("b/c", 2)], put [("a", 3)]]),
+    ("a path is never a folder of another entry",
+      [put [("a/b", 1)], put [("a", 2)], put [("a/b/c", 3)], put [("x", 4), ("x/y", 5)]]),
+    ("a delete of a missing path or an empty folder fails",
+      [put [("a", 1), ("d/x", 2)], del ["b"], del ["e/"], del ["d/", "d/x"], del ["/"]]),
+    ("a guarded put fails when a path it names changed after its base",
+      [put [("a", 1), ("d/x", 2)], put [("d/x", 3)], guarded 1 ["d/x"] [("d/x", 4)],
+        guarded 1 ["a", "e/"] [("a", 5)], guarded 2 ["d/"] [("d/y", 6)]]),
+    ("a delete is a path change",
+      [put [("a", 1), ("b", 2)], del ["b"], guarded 1 ["b"] [("b", 3)],
+        guarded 1 ["/"] [("c", 4)]])]
+
+/-- From a put of `a` and `d/x`, every pair of these steps. -/
+def wsGenerated : List (String × List WStep) :=
+  let base := [WStep.put [("a", 1), ("d/x", 2)]]
+  let alphabet : List WStep :=
+    [.put [("a", 3)], .put [("d", 4)], .put [("d/y", 5)], .put [("a/z", 6)], .del ["a"],
+      .del ["d/"], .del ["/"], .guarded 1 ["a"] [("a", 7)], .guarded 1 ["d/"] [("d/y", 8)]]
+  alphabet.zipIdx.flatMap fun (a, i) => alphabet.zipIdx.map fun (b, j) =>
+    (s!"generated {i}, then {j}", base ++ [a, b])
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated ++ nsGenerated).map fun (n, b) => caseJson n b
@@ -609,7 +686,10 @@ def fixture : String :=
     ",\n".intercalate ((deleteScenarios ++ deleteGenerated).map fun (n, ops) =>
       "    " ++ deleteCaseJson n ops) ++ "\n  ],\n" ++
   "  \"horizon\": [\n" ++
-    ",\n".intercalate (horizonCases.map fun c => "    " ++ horizonJson c) ++ "\n  ]\n" ++
+    ",\n".intercalate (horizonCases.map fun c => "    " ++ horizonJson c) ++ "\n  ],\n" ++
+  "  \"workspaceRuns\": [\n" ++
+    ",\n".intercalate ((wsScenarios ++ wsGenerated).map fun (n, steps) =>
+      "    " ++ wsCaseJson n steps) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces

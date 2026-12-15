@@ -339,21 +339,77 @@ object CatalogSegments:
 
   private val horizons = Codec[String, Long](_.horizons, StringValue(_), str, LongValue(_), long)
 
+  private val workspaces = Codec[LogId, WorkspaceRow](
+    _.workspaces,
+    CatalogCodec.id,
+    CatalogCodec.toId,
+    w =>
+      ArrayValue(
+        Seq(
+          StringValue(w.name),
+          CatalogCodec.pairs(w.properties.toSeq),
+          opt(w.schema)(CatalogCodec.id)
+        )
+      ),
+    v =>
+      fields(v, 3, "workspace") match
+        case Seq(StringValue(n), ArrayValue(props), s) =>
+          WorkspaceRow(
+            n,
+            CatalogCodec.toPairs(props).toMap,
+            Option.when(s != NullValue)(CatalogCodec.toId(s))
+          )
+        case _ =>
+          bad("workspace", v)
+  )
+
+  // A workspace path key: `[workspace id, logical path]`
+  private def pathKey(k: (LogId, String)): LogValue = ArrayValue(
+    Seq(CatalogCodec.id(k._1), StringValue(k._2))
+  )
+
+  private def toPathKey(v: LogValue): (LogId, String) =
+    fields(v, 2, "workspace path") match
+      case Seq(w, p) =>
+        (CatalogCodec.toId(w), str(p))
+
+  private val workspaceFiles = Codec[(LogId, String), WorkspaceEntry](
+    _.workspaceFiles,
+    pathKey,
+    toPathKey,
+    CatalogCodec.entry,
+    CatalogCodec.toEntry
+  )
+
+  private val pathChanges = Codec[(LogId, String), Long](
+    _.pathChanges,
+    pathKey,
+    toPathKey,
+    LongValue(_),
+    long
+  )
+
   // Every relation by its segment name; the order is the order of a segment's payload
   private val codecs: Seq[(String, Codec[?, ?])] = Seq(
-    "names"          -> names,
-    "tables"         -> tables,
-    "columns"        -> columns,
-    "partitions"     -> partitions,
-    "partition_sets" -> partitionSets,
-    "tombstones"     -> tombstones,
-    "set_tombstones" -> setTombstones,
-    "changes"        -> changes,
-    "snapshots"      -> snapshots,
-    "commits"        -> commits,
-    "horizon"        -> horizons,
-    "schemas"        -> schemas
+    "names"           -> names,
+    "tables"          -> tables,
+    "columns"         -> columns,
+    "partitions"      -> partitions,
+    "partition_sets"  -> partitionSets,
+    "tombstones"      -> tombstones,
+    "set_tombstones"  -> setTombstones,
+    "changes"         -> changes,
+    "snapshots"       -> snapshots,
+    "commits"         -> commits,
+    "horizon"         -> horizons,
+    "schemas"         -> schemas,
+    "workspaces"      -> workspaces,
+    "workspace_files" -> workspaceFiles,
+    "path_changes"    -> pathChanges
   )
+
+  // Relations of features builds before them don't know: left out of a segment while empty
+  private val optionalRelations = Set("schemas", "workspaces", "workspace_files", "path_changes")
 
   // The relations of the `relations` segment; `files` segments hold the per-table ones
   private val shared = Seq(
@@ -365,7 +421,10 @@ object CatalogSegments:
     "changes",
     "snapshots",
     "horizon",
-    "schemas"
+    "schemas",
+    "workspaces",
+    "workspace_files",
+    "path_changes"
   )
 
   // ---- Versions as of a seq ----
@@ -475,7 +534,7 @@ object CatalogSegments:
           n -> entries(codec, codec.relation(relations).entries, seq, pruning.keep)
         )
         // Builds before schemas don't know the relation: leave it out while it has no rows
-        .filter((n, es) => n != "schemas" || es.nonEmpty)
+        .filter((n, es) => !optionalRelations.contains(n) || es.nonEmpty)
     )
     val prevFull = prev
       .flatMap(r => r.full.map(r.seq -> _))

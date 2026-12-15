@@ -288,6 +288,9 @@ object LogCatalogModelTest:
         case _: CreateSchema | _: DropSchema | _: RenameSchema =>
           // Schemas are checked by LogCatalogConformanceTest against the Lean model
           throw IllegalStateException("This model doesn't generate schema operations")
+        case _: CreateWorkspace | _: PutFiles | _: DeleteFiles | _: CommitMessage =>
+          // Workspaces are checked by LogCatalogWorkspacesTest and LogCatalogConformanceTest
+          throw IllegalStateException("This model doesn't generate workspace operations")
         case CreateTable(name, cols, _) =>
           Option.when(nameFree(name) && cols.map(_.name).distinct.size == cols.size) {
             val id = LogId(seq, tx, ord)
@@ -453,6 +456,8 @@ object LogCatalogModelTest:
               files
                 .getOrElse(t, Map.empty)
                 .forall((f, p) => f.seq <= base || !CatalogSemantics.mayMatch(p.file, pred))
+            case _: NoPathChangeSince | _: ReusesObjects =>
+              throw IllegalStateException("This model doesn't generate workspace conditions")
           }
 
   end NState

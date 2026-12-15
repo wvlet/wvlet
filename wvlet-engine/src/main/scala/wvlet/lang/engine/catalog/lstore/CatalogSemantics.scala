@@ -20,9 +20,13 @@ import wvlet.lang.lstore.CommitRules
 import wvlet.lang.lstore.LogApplier
 import wvlet.lang.lstore.LogBatch
 import wvlet.lang.lstore.LogBatchCodec
+import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTransaction
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
+
+import java.nio.charset.StandardCharsets
+import scala.collection.immutable.TreeMap
 
 /** A catalog state that operations write: the relations at a seq, or a commit's overlay */
 private[lstore] trait CatalogStore extends CatalogReader:
@@ -38,6 +42,8 @@ private[lstore] trait CatalogStore extends CatalogReader:
   def setSnapshot(name: String, row: SnapshotRow): Unit
   def addCommit(txId: String, row: CommitRow): Unit
   def setHorizon(h: Long): Unit
+  def setWorkspace(id: LogId, row: Option[WorkspaceRow]): Unit
+  def setEntry(id: LogId, path: String, entry: Option[WorkspaceEntry], at: Long): Unit
 
 /** Writes the relations at `seq` while the applier replays its batch; reads see those writes */
 private class RelationStore(relations: CatalogRelations, seq: Long)
@@ -107,12 +113,53 @@ private class RelationStore(relations: CatalogRelations, seq: Long)
     .horizons
     .upsert(CatalogRelations.horizonKey, h, seq)
 
+  override def setWorkspace(id: LogId, row: Option[WorkspaceRow]): Unit =
+    row match
+      case Some(r) =>
+        relations.workspaces.upsert(id, r, seq)
+      case None =>
+        relations.workspaces.remove(id, seq)
+
+  override def setEntry(id: LogId, path: String, entry: Option[WorkspaceEntry], at: Long): Unit =
+    entry match
+      case Some(e) =>
+        relations.workspaceFiles.upsert((id, path), e, seq)
+      case None =>
+        relations.workspaceFiles.remove((id, path), seq)
+    relations.pathChanges.upsert((id, path), at, seq)
+
 end RelationStore
 
 /**
   * The state a commit validates against: a view at the base seq plus the changes of the
   * transactions accepted before, kept as small immutable deltas so that a trial is cheap to fork
   */
+private object Overlay:
+  /**
+    * Merges a sorted base with a sorted delta of the same keys, where a delta value replaces the
+    * base's and `None` removes it
+    */
+  def merge[V](
+      base: Iterator[(String, V)],
+      delta: Iterator[(String, Option[V])]
+  ): Iterator[(String, V)] =
+    val b = base.buffered
+    val d = delta.buffered
+    Iterator
+      .continually {
+        if !b.hasNext && !d.hasNext then
+          None
+        else if !d.hasNext || b.hasNext && b.head._1 < d.head._1 then
+          Some(Some(b.next()))
+        else
+          if b.hasNext && b.head._1 == d.head._1 then
+            b.next()
+          val (k, v) = d.next()
+          Some(v.map(k -> _))
+      }
+      .takeWhile(_.isDefined)
+      .flatMap(_.get)
+
 private class Overlay(base: CatalogView) extends CatalogStore:
   private var names     = Map.empty[(Option[LogId], String), Option[LogId]]
   private var tables    = Map.empty[LogId, Option[TableRow]]
@@ -126,6 +173,9 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   private var snapshots = Map.empty[String, SnapshotRow]
   private var txIds     = Set.empty[String]
   private var horizon_  = Option.empty[Long]
+  private var wss       = Map.empty[LogId, Option[WorkspaceRow]]
+  // Per workspace: the entry (None: deleted) and the seq of each path changed
+  private var paths = Map.empty[LogId, TreeMap[String, (Option[WorkspaceEntry], Long)]]
 
   def fork(): Overlay =
     val o = Overlay(base)
@@ -141,6 +191,8 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     o.snapshots = snapshots
     o.txIds = txIds
     o.horizon_ = horizon_
+    o.wss = wss
+    o.paths = paths
     o
 
   override def tableId(schema: Option[LogId], name: String): Option[LogId] = names.getOrElse(
@@ -169,7 +221,28 @@ private class Overlay(base: CatalogView) extends CatalogStore:
 
   override def hasTables(id: LogId): Boolean =
     tables.exists((_, row) => row.exists(_.schema.contains(id))) ||
-      base.tables.exists((t, row) => row.schema.contains(id) && !tables.contains(t))
+      base.tables.exists((t, row) => row.schema.contains(id) && !tables.contains(t)) ||
+      wss.exists((_, row) => row.exists(_.schema.contains(id))) ||
+      base.workspaces.exists((w, row) => row.schema.contains(id) && !wss.contains(w))
+
+  override def workspace(id: LogId): Option[WorkspaceRow] = wss.getOrElse(id, base.workspace(id))
+
+  override def entries(id: LogId, from: String): Iterator[(String, WorkspaceEntry)] =
+    paths.get(id) match
+      case None =>
+        base.entries(id, from)
+      case Some(delta) =>
+        Overlay.merge(base.entries(id, from), delta.iteratorFrom(from).map((p, c) => p -> c._1))
+
+  override def pathChanges(id: LogId, from: String): Iterator[(String, Long)] =
+    paths.get(id) match
+      case None =>
+        base.pathChanges(id, from)
+      case Some(delta) =>
+        Overlay.merge(
+          base.pathChanges(id, from),
+          delta.iteratorFrom(from).map((p, c) => p -> Some(c._2))
+        )
 
   override def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)] = columns.getOrElse(
     (id, version),
@@ -246,6 +319,14 @@ private class Overlay(base: CatalogView) extends CatalogStore:
 
   override def retireSet(id: LogId, pointer: LogId): Unit = retired += ((id, pointer))
 
+  override def setWorkspace(id: LogId, row: Option[WorkspaceRow]): Unit = wss += id -> row
+
+  override def setEntry(id: LogId, path: String, entry: Option[WorkspaceEntry], at: Long): Unit =
+    paths += id -> (
+      paths.getOrElse(id, TreeMap.empty[String, (Option[WorkspaceEntry], Long)]) +
+        (path -> (entry, at))
+    )
+
 end Overlay
 
 /**
@@ -300,24 +381,100 @@ object CatalogSemantics:
   def checkConditions(
       store: CatalogReader,
       tx: LogTransaction,
-      mirrors: Boolean = true
+      mirrors: Boolean = true,
+      now: Long = System.currentTimeMillis()
   ): Option[String] =
     if store.committed(tx.txId) then
       Some(s"transaction ${tx.txId} is already committed")
     else
-      tx.conditions
-        .map(CatalogCodec.decode)
+      val conditions = tx.conditions.map(CatalogCodec.decode)
+      conditions
         .iterator
-        .flatMap(check(store, _, tx))
+        .flatMap(check(store, _, tx, now))
         .nextOption()
+        .orElse(checkWorkspaceTx(tx, conditions))
         .orElse(
           Option
             .when(mirrors || OltpMirror.recordsSource(tx))(tx)
             .flatMap(OltpMirror.check(store, _))
         )
 
-  private def check(store: CatalogReader, c: CatalogCondition, tx: LogTransaction): Option[String] =
+  /**
+    * The transaction-wide rules of workspaces: at most one `CommitMessage`, of at most
+    * [[maxMessageBytes]], and every object an entry names that the transaction didn't upload (its
+    * name doesn't start with the transaction id) listed in a `ReusesObjects`
+    */
+  private def checkWorkspaceTx(
+      tx: LogTransaction,
+      conditions: Seq[CatalogCondition]
+  ): Option[String] =
+    val ops      = tx.operations.filter(CatalogCodec.isWorkspaceOp).map(CatalogCodec.decode)
+    val messages = ops.collect { case CommitMessage(m) =>
+      m
+    }
+    val reused =
+      conditions
+        .flatMap {
+          case r: ReusesObjects =>
+            r.objects
+          case _ =>
+            Nil
+        }
+        .toSet
+    if messages.size > 1 then
+      Some("a transaction has at most one commit message")
+    else if messages.exists(m => utf8Bytes(m) > maxMessageBytes) then
+      Some(s"the commit message is over ${maxMessageBytes} bytes")
+    else
+      ops
+        .iterator
+        .flatMap {
+          case PutFiles(_, files) =>
+            files.map(_._2.objectPath)
+          case _ =>
+            Nil
+        }
+        .find(o => !o.split("/").last.startsWith(s"${tx.txId}-") && !reused.contains(o))
+        .map(o => s"object '${o}' isn't uploaded by transaction ${tx.txId} nor listed as reused")
+
+  end checkWorkspaceTx
+
+  private def check(
+      store: CatalogReader,
+      c: CatalogCondition,
+      tx: LogTransaction,
+      now: Long
+  ): Option[String] =
     c match
+      case NoPathChangeSince(w, base, paths) =>
+        if store.workspace(w).isEmpty then
+          Some(s"workspace ${w} doesn't exist")
+        else
+          paths
+            .iterator
+            .flatMap { p =>
+              val changes =
+                if p == "/" then
+                  store.pathChanges(w, "")
+                else if p.endsWith("/") then
+                  store.pathChanges(w, p).takeWhile(_._1.startsWith(p))
+                else
+                  store.pathChanges(w, p).take(1).filter(_._1 == p)
+              changes.find(_._2 > base)
+            }
+            .nextOption()
+            .map((p, s) =>
+              s"the entry at '${p}' of workspace ${w} changed at seq ${s}, after ${base}"
+            )
+      case ReusesObjects(_, _, time, _) =>
+        if now - time > reuseWindowMillis then
+          Some(
+            s"the reused objects were read at ${time}, over ${reuseWindowMillis} ms before ${now}"
+          )
+        else if time - now > maxClockSkewMillis then
+          Some(s"the reused objects were read at ${time}, after the committer's clock ${now}")
+        else
+          None
       case NoFileChangeSince(t, base) =>
         lost(store, t).orElse(
           fileChangeSince(store, t, base).map(s =>
@@ -488,6 +645,115 @@ object CatalogSemantics:
     * Why a partition set path can't be in the catalog: it must be a Parquet file under
     * `partition_sets/`
     */
+  /** The longest logical path of a workspace entry, in UTF-8 bytes: the S3 key limit */
+  val maxLogicalPathBytes = 1024
+
+  /** The longest commit message, in UTF-8 bytes */
+  val maxMessageBytes = 64 * 1024
+
+  /** The most bytes of an entry's user metadata, keys and values in UTF-8 */
+  val maxMetadataBytes = 2048
+
+  /**
+    * How old a `ReusesObjects` source may be at validation: half the grace period, so a reuse
+    * commits long before a sweep a grace period after the mark (`Workspace.lean`, `swept_unnamed`)
+    */
+  val reuseWindowMillis: Long = LogStorage.GraceMillis / 2
+
+  /** How far a `ReusesObjects` source time may be ahead of the committer's clock */
+  val maxClockSkewMillis: Long = 60 * 1000L
+
+  private def utf8Bytes(s: String): Int = s.getBytes(StandardCharsets.UTF_8).length
+
+  /**
+    * Why a logical path can't name a workspace entry: `/`-separated segments, none empty, `.`, or
+    * `..`, with no NUL or backslash, at most [[maxLogicalPathBytes]]
+    */
+  def checkLogicalPath(path: String): Option[String] =
+    val segments = path.split("/", -1)
+    if path.isEmpty || utf8Bytes(path) > maxLogicalPathBytes || path.contains('\u0000') ||
+      path.contains('\\') || segments.exists(s => s.isEmpty || s == "." || s == "..")
+    then
+      Some(s"invalid workspace path '${path}'")
+    else
+      None
+
+  private def checkEntry(path: String, e: WorkspaceEntry): Option[String] = checkLogicalPath(path)
+    .orElse(checkFilePath(e.objectPath))
+    .orElse(
+      Option.when(!e.objectPath.startsWith("workspaces/"))(
+        s"invalid object path '${e.objectPath}': it must be under workspaces/"
+      )
+    )
+    .orElse(
+      Option.when(e.bytes < 0 || e.offset.exists(_ < 0))(
+        s"the entry at '${path}' has a negative size"
+      )
+    )
+    .orElse(
+      Option.when(e.crc32 < 0 || e.crc32 > 0xffffffffL)(
+        s"the entry at '${path}' has an invalid CRC32"
+      )
+    )
+    .orElse(
+      Option.when(
+        e.sha256.length != 64 || !e.sha256.forall(c => c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
+      )(s"the entry at '${path}' has an invalid SHA-256")
+    )
+    .orElse(
+      Option.when(e.mode != WorkspaceEntry.FileMode && e.mode != WorkspaceEntry.ExecutableMode)(
+        s"the entry at '${path}' has an unknown mode '${e.mode}'"
+      )
+    )
+    .orElse(
+      Option.when(
+        e.metadata.map(_._1).distinct.size != e.metadata.size ||
+          e.metadata.map((k, v) => utf8Bytes(k) + utf8Bytes(v)).sum > maxMetadataBytes
+      )(s"the entry at '${path}' has repeated or over ${maxMetadataBytes} bytes of metadata")
+    )
+
+  private def distinctPaths(paths: Seq[String]): Either[String, Unit] = paths
+    .diff(paths.distinct)
+    .headOption
+    .map(p => s"the path '${p}' repeats")
+    .toLeft(())
+
+  // The folders `path` is under: `a` and `a/b` for `a/b/c`
+  private def folders(path: String): Seq[String] =
+    val segments = path.split("/").toSeq
+    (1 until segments.size).map(n => segments.take(n).mkString("/"))
+
+  private def under(store: CatalogReader, id: LogId, folder: String): Iterator[String] = store
+    .entries(id, folder)
+    .map(_._1)
+    .takeWhile(_.startsWith(folder))
+
+  // A path is never also a folder of another entry, live or put by the same operation
+  private def folderClash(
+      store: CatalogReader,
+      id: LogId,
+      path: String,
+      puts: Seq[(String, WorkspaceEntry)]
+  ): Option[String] =
+    val put = puts.map(_._1).toSet
+    folders(path)
+      .find(f => put.contains(f) || store.entry(id, f).isDefined)
+      .map(f => s"'${f}' is a file, so '${path}' can't be under it")
+      .orElse(
+        (puts.map(_._1).find(_.startsWith(path + "/")) ++ under(store, id, path + "/").nextOption())
+          .headOption
+          .map(q => s"'${path}' is a folder of '${q}', so it can't be a file")
+      )
+
+  // The live paths a `DeleteFiles` path matches: the path, or every path under a folder `p/`
+  private def matchedPaths(store: CatalogReader, id: LogId, p: String): Seq[String] =
+    if p == "/" then
+      store.entries(id).map(_._1).toSeq
+    else if p.endsWith("/") then
+      under(store, id, p).toSeq
+    else
+      store.entry(id, p).map(_ => p).toSeq
+
   def checkPartitionSetPath(path: String): Option[String] = checkFilePath(path).orElse(
     Option.when(!path.startsWith("partition_sets/") || !path.endsWith(".parquet"))(
       s"invalid partition set path '${path}': it must be a Parquet file under partition_sets/"
@@ -589,7 +855,22 @@ object CatalogSemantics:
       if name.isEmpty then
         Left("the name is empty")
       else
-        store.tableId(schema, name).map(id => s"table ${id} has the name '${name}'").toLeft(())
+        store
+          .tableId(schema, name)
+          .map { id =>
+            val kind =
+              if store.workspace(id).isDefined then
+                "workspace"
+              else
+                "table"
+            s"${kind} ${id} has the name '${name}'"
+          }
+          .toLeft(())
+
+    // A visible workspace, which the relation operations take in place of a table
+    def liveWorkspace(t: LogId): Option[(LogId, WorkspaceRow)] = resolve(t)
+      .toOption
+      .flatMap(id => store.workspace(id).map(id -> _))
 
     def schemaOf(schema: Option[LogId]): Either[String, Option[LogId]] =
       schema match
@@ -646,12 +927,28 @@ object CatalogSemantics:
               cols.zipWithIndex.map((c, i) => i -> ColumnRow(c.name, c.dataType))
             )
             touch(id, files = true)
+        case DropTable(t) if liveWorkspace(t).isDefined =>
+          val (id, row) = liveWorkspace(t).get
+          store.setWorkspace(id, None)
+          store.setName((row.schema, row.name), None)
+          touch(id, files = false)
+          Right(())
         case DropTable(t) =>
           live(t).map { (id, row) =>
             store.setTable(id, None)
             store.setName((row.schema, row.name), None)
             touch(id, files = false)
           }
+        case RenameTable(t, name, schema) if liveWorkspace(t).isDefined =>
+          val (id, row) = liveWorkspace(t).get
+          for
+            sch <- schemaOf(schema)
+            _   <- free(sch, name)
+          yield
+            store.setName((row.schema, row.name), None)
+            store.setName((sch, name), Some(id))
+            store.setWorkspace(id, Some(row.copy(name = name, schema = sch)))
+            touch(id, files = false)
         case RenameTable(t, name, schema) =>
           for
             (id, row) <- live(t)
@@ -869,7 +1166,9 @@ object CatalogSemantics:
             _ <- readable(at)
             _ <-
               t match
-                case Some(id) if id.isRelative || store.past(at).table(id).isEmpty =>
+                case Some(id)
+                    if id.isRelative ||
+                      store.past(at).table(id).isEmpty && store.past(at).workspace(id).isEmpty =>
                   Left(s"table ${id} doesn't exist at seq ${at}")
                 case _ =>
                   Right(())
@@ -909,11 +1208,43 @@ object CatalogSemantics:
             )
             store.setColumns(id, p.schemaVersion, store.past(forkSeq).schema(parent))
             touch(id, files = true)
+        case SetProperties(t, props) if liveWorkspace(t).isDefined =>
+          val (id, row) = liveWorkspace(t).get
+          store.setWorkspace(id, Some(row.copy(properties = row.properties ++ props)))
+          touch(id, files = false)
+          Right(())
         case SetProperties(t, props) =>
           live(t).map { (id, row) =>
             store.setTable(id, Some(row.copy(properties = row.properties ++ props)))
             touch(id, files = false)
           }
+        case RestoreTable(t, name, at, schema)
+            if resolve(t)
+              .toOption
+              .exists(id => at >= 1 && store.past(at).workspace(id).isDefined) =>
+          // A workspace's entries stay through a drop, so a restore changes only its row
+          for
+            id  <- resolve(t)
+            sch <- schemaOf(schema)
+            _   <- Either.cond(at < seq, (), s"seq ${at} isn't committed")
+            _   <- readable(at)
+            p <- store.past(at).workspace(id).toRight(s"workspace ${id} doesn't exist at seq ${at}")
+            cur = store.workspace(id)
+            _ <-
+              if cur.isDefined then
+                Right(())
+              else
+                store.change(id).fold(Right(()))(c => readable(c.lastChangeSeq - 1))
+            _ <-
+              if cur.exists(c => c.name == name && c.schema == sch) then
+                Right(())
+              else
+                free(sch, name)
+          yield
+            cur.foreach(c => store.setName((c.schema, c.name), None))
+            store.setName((sch, name), Some(id))
+            store.setWorkspace(id, Some(p.copy(name = name, schema = sch)))
+            touch(id, files = false)
         case RestoreTable(t, name, at, schema) =>
           for
             id  <- resolve(t)
@@ -958,6 +1289,55 @@ object CatalogSemantics:
               )
             )
             touch(id, files = false)
+        case CreateWorkspace(name, props, schema) =>
+          for
+            sch <- schemaOf(schema)
+            _   <- free(sch, name)
+          yield
+            val id = LogId(seq, tx, ord)
+            store.setName((sch, name), Some(id))
+            store.setWorkspace(id, Some(WorkspaceRow(name, props, sch)))
+            touch(id, files = true)
+        case PutFiles(w, files) =>
+          for
+            id <- resolve(w).flatMap(id =>
+              store.workspace(id).map(_ => id).toRight(s"workspace ${id} doesn't exist")
+            )
+            _ <- files.iterator.flatMap((p, e) => checkEntry(p, e)).nextOption().toLeft(())
+            _ <- distinctPaths(files.map(_._1))
+            _ <- files
+              .iterator
+              .flatMap((p, _) => folderClash(store, id, p, files))
+              .nextOption()
+              .toLeft(())
+          yield
+            files.foreach((p, e) => store.setEntry(id, p, Some(e), seq))
+            touch(id, files = true)
+        case DeleteFiles(w, paths) =>
+          for
+            id <- resolve(w).flatMap(id =>
+              store.workspace(id).map(_ => id).toRight(s"workspace ${id} doesn't exist")
+            )
+            _ <- paths
+              .iterator
+              .flatMap(p => checkLogicalPath(p.stripSuffix("/")).filter(_ => p != "/"))
+              .nextOption()
+              .toLeft(())
+            // Every path matches against the state before the operation, as in
+            // `WvletFormal/LogCatalog/Workspace.lean`
+            matched <-
+              val each = paths.map(p => p -> matchedPaths(store, id, p))
+              each
+                .collectFirst {
+                  case (p, m) if m.isEmpty =>
+                    s"workspace ${id} has no entry at '${p}'"
+                }
+                .toLeft(each.flatMap(_._2).distinct)
+          yield
+            matched.foreach(p => store.setEntry(id, p, None, seq))
+            touch(id, files = true)
+        case CommitMessage(_) =>
+          Right(())
         case SetHorizon(h) =>
           for
             _ <- Either.cond(
@@ -1102,7 +1482,9 @@ private[lstore] class CatalogRules(
     writable: LogTransaction => Option[String] = _ => None,
     // Whether the database lists `oltp_mirror`, so it may have mirrored tables; read after
     // `writable`, which refreshes the protocol when a commit under a newer one landed
-    mirrors: () => Boolean = () => true
+    mirrors: () => Boolean = () => true,
+    // The time `ReusesObjects` sources are checked against
+    clock: () => Long = () => System.currentTimeMillis()
 ) extends CommitRules:
   private var cachedBase = -1L
   private var cachedTxs  = Vector.empty[LogTransaction]
@@ -1116,7 +1498,7 @@ private[lstore] class CatalogRules(
     // A failure to re-apply an accepted transaction is a broken invariant: it stops the committer
     val overlay = overlayFor(baseSeq, earlier)
     try
-      writable(tx).orElse(CatalogSemantics.checkConditions(overlay, tx, mirrors())) match
+      writable(tx).orElse(CatalogSemantics.checkConditions(overlay, tx, mirrors(), clock())) match
         case Some(reason) =>
           Some(reason)
         case None =>
