@@ -372,7 +372,8 @@ object AccessCheck extends Phase("access-check"):
       code.newException(s"${kind} ${obj.fullName} is not found", ctx.sourceLocationAt(span))
 
     private def requireServed(obj: SecurableObject, connection: Option[String], span: Span): Unit =
-      if hiddenStrictly(obj, isServed(obj, connection)) then
+      if !lenient && !isServed(obj, connection) then
+        g.accessAudit.decided(principal, obj, Privilege.usage, false)
         throw notFound(obj, span)
 
     /** The table a name in a statement targets, which its connection must serve */

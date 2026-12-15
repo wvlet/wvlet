@@ -333,7 +333,11 @@ object WvletCliCommands:
     val baseUri = serverBaseUri(engine)
     val client  = WvletStatementClient(
       baseUri = baseUri,
-      token = engine.properties.get("token").map(_.toString).orElse(ServerLogin.savedToken(baseUri)),
+      token = engine
+        .properties
+        .get("token")
+        .map(_.toString)
+        .orElse(ServerLogin.savedToken(baseUri)),
       // The server resolves this name in ITS profiles.json; unset runs on the server default
       profile = engine.properties.get("remoteProfile").map(_.toString)
     )
