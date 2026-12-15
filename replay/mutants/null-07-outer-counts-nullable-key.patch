@@ -1,12 +1,12 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/DependentGroupKeys.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/DependentGroupKeys.scala
-@@ -307,8 +307,7 @@
-           .uniqueKeys
+@@ -310,8 +310,7 @@ object DependentGroupKeys extends Pass:
            .exists { k =>
              val kp = k.map(c => names.indexOf(c.toLowerCase))
--            k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos) &&
+             k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos) &&
+-            kp.forall(i => EqualKeys.isExact(s.source.schema(i).ptype)) &&
 -            (nullsMatchNothing || kp.forall(i => s.source.noNulls(s.source.schema(i).name)))
-+            k.nonEmpty && kp.forall(_ >= 0) && kp.toSet.subsetOf(pos)
++            kp.forall(i => EqualKeys.isExact(s.source.schema(i).ptype))
            }
        case Filter(child, _, _) =>
          uniqueOn(child, cols, nullsMatchNothing)
