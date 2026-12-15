@@ -52,7 +52,6 @@ object DateTimeFunctions:
   /** ISO day of week, 1 = Monday through 7 = Sunday */
   private def isoDow(day: Int): Int = Math.floorMod(day + 3, 7) + 1
 
-  /** The full English day name (Monday, ...) */
   /** A part of a time of day; 24:00:00 is hour 24, as DuckDB extracts it */
   def timePart(part: String, micros: Long): Long =
     val seconds = micros / ValueOps.MicrosPerSecond
@@ -71,6 +70,7 @@ object DateTimeFunctions:
         val unit = other.toUpperCase
         throw StatusCode.INVALID_ARGUMENT.newException(s"time units ${unit} not recognized")
 
+  /** The full English day name (Monday, ...) */
   def dayName(micros: Long): String = dayNames(isoDow(dayOf(micros)) - 1)
 
   /** The full English month name (January, ...) */

@@ -2035,9 +2035,9 @@ object ParquetSource:
             PType.Date
           case (PhysicalType.INT32, Some(LogicalType.Integer(32, false))) =>
             PType.Int64
-          // A TIME adjusted to UTC is DuckDB's TIMETZ, which the engine lacks
           case (PhysicalType.INT32, Some(LogicalType.Time(false, TimeUnit.MILLIS))) =>
             PType.TimeT
+          // A TIME adjusted to UTC is DuckDB's TIMETZ, which the engine lacks
           case (PhysicalType.INT32, Some(LogicalType.Time(_, _))) =>
             PType.AnyT
           case (PhysicalType.INT32, _) =>
@@ -2047,9 +2047,9 @@ object ParquetSource:
             PType.TimestampTz
           case (PhysicalType.INT64, Some(LogicalType.Timestamp(_, _))) =>
             PType.Timestamp
-          // TIME(NANOS) is DuckDB's TIME_NS, which the engine lacks
           case (PhysicalType.INT64, Some(LogicalType.Time(false, TimeUnit.MICROS))) =>
             PType.TimeT
+          // TIME(NANOS) is DuckDB's TIME_NS, which the engine lacks
           case (PhysicalType.INT64, Some(LogicalType.Time(_, _))) =>
             PType.AnyT
           // UINT64: a Long can't hold its upper half. DuckDB's UBIGINT, as casts type it

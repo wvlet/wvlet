@@ -140,4 +140,20 @@ class EngineTimeTypeTest extends UniTest:
     )
   }
 
+  test("should fail a cast of an infinite TIMESTAMP to TIME, as DuckDB does") {
+    val path = Files.createTempDirectory("wvlet-time").resolve("inf.parquet")
+    val c    = DriverManager.getConnection("jdbc:duckdb:")
+    try c
+        .createStatement()
+        .execute(s"""copy (select 'infinity'::timestamp ts union all select '-infinity'::timestamp)
+             |  to '${path}' (format parquet)""".stripMargin)
+    finally c.close()
+    Seq(s"SELECT max(ts)::TIME FROM '${path}'", s"SELECT min(ts)::TIME FROM '${path}'").foreach {
+      q =>
+        val (d, e) = results(q)
+        d shouldContain "error:"
+        e shouldContain "error:"
+    }
+  }
+
 end EngineTimeTypeTest

@@ -452,8 +452,6 @@ object EngineConformance:
         )
       case t: java.time.LocalTime =>
         Tagged("time", ValueOps.formatTime(t.toNanoOfDay / 1000L))
-      case t: java.sql.Time =>
-        Tagged("time", ValueOps.formatTime(t.toLocalTime.toNanoOfDay / 1000L))
       case b: java.lang.Boolean =>
         b.booleanValue()
       case s: String =>

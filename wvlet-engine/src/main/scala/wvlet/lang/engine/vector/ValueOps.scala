@@ -538,7 +538,10 @@ object ValueOps:
             case PType.Str =>
               parseTimeOfDay(v.asInstanceOf[String])
             case PType.Timestamp =>
-              Math.floorMod(v.asInstanceOf[Long], MicrosPerDay)
+              val micros = v.asInstanceOf[Long]
+              if infinityText(micros, Long.MaxValue).isDefined then
+                throw castError(v, "time")
+              Math.floorMod(micros, MicrosPerDay)
             case _ =>
               throw castError(v, "time")
         case PType.IntervalT =>
@@ -689,17 +692,7 @@ object ValueOps:
   def formatTimestamp(micros: Long): String =
     val day  = Math.floorDiv(micros, MicrosPerDay)
     val rest = Math.floorMod(micros, MicrosPerDay)
-    val secs = rest / MicrosPerSecond
-    val frac = rest   % MicrosPerSecond
-    val hh   = (secs / 3600).toInt
-    val mm   = ((secs % 3600) / 60).toInt
-    val ss   = (secs  % 60).toInt
-    val base = s"${formatDate(day.toInt)} ${pad(hh, 2)}:${pad(mm, 2)}:${pad(ss, 2)}"
-    if frac == 0 then
-      base
-    else
-      val f = pad(frac.toInt, 6).reverse.dropWhile(_ == '0').reverse
-      s"${base}.${f}"
+    s"${formatDate(day.toInt)} ${formatTime(rest)}"
 
   /** A time of day (TIME) as DuckDB prints it: `10:20:30`, `10:20:30.5`, up to `24:00:00` */
   def formatTime(micros: Long): String =
