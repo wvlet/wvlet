@@ -177,10 +177,6 @@ TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.test	29	rows differ	ce69d9b9a328	1
 TIMETZ, TIME_NS and TIME values are kept as text	upsert/upsert_conflict_key_type.test	301	rows differ	c94e625a1de6	1
 UBIGINT is read as a signed number	function/numeric/test_round_integers.test	73	the engine accepts what must fail	5c278d40393a	1
-UBIGINT is read as a signed number	overflow/integer_overflow.test	159	the engine accepts what must fail	29f9c2f7e508	1
-UBIGINT is read as a signed number	overflow/integer_overflow.test	18	the engine accepts what must fail	a364758c5ae9	1
-UBIGINT is read as a signed number	overflow/integer_overflow.test	79	the engine accepts what must fail	a6886b5d36ff	1
-UBIGINT is read as a signed number	overflow/integer_overflow.test	87	the engine accepts what must fail	c3246c5b9c94	1
 UBIGINT is read as a signed number	overflow/table_overflow.test	38	the engine accepts what must fail	6f1351ac4db9	1
 UBIGINT is read as a signed number	overflow/table_overflow.test	50	the engine accepts what must fail	5b4c33d8fe32	1
 UBIGINT is read as a signed number	overflow/table_overflow.test	56	the engine accepts what must fail	9e5542a50d6b	1
@@ -306,8 +302,6 @@ dates and timestamps: limits, infinity and BC	function/date/strftime_iso_year_ra
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	21	the engine accepts what must fail	b00bea704171	1
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	31	rows differ	b8e6270a06dd	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	43b573b1f58a	1
-dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	d44ba198532c	1
-dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	f922e70f3fd7	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	15	the engine accepts what must fail	fa0ad6d0ccf4	1
 dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation_limits.test	79	the engine accepts what must fail	39aa62d82818	1
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
@@ -363,10 +357,6 @@ integer arithmetic does not overflow	aggregate/aggregates/test_kurtosis.test	30	
 integer arithmetic does not overflow	aggregate/aggregates/test_skewness.test	37	the engine accepts what must fail	fb8b92886c60	1
 integer arithmetic does not overflow	function/numeric/test_unary.test	50	the engine accepts what must fail	999184fec6fc	1
 integer arithmetic does not overflow	function/numeric/test_unary.test	54	the engine accepts what must fail	b1162c6cf763	1
-integer arithmetic does not overflow	function/numeric/test_unary.test	58	the engine accepts what must fail	b224e06678f9	1
-integer arithmetic does not overflow	function/numeric/test_unary.test	62	the engine accepts what must fail	2579a5d0e153	1
-integer arithmetic does not overflow	function/operator/test_division_overflow.test	14	the engine accepts what must fail	779b10743eb3	1
-integer arithmetic does not overflow	function/operator/test_division_overflow.test	5	the engine accepts what must fail	9da07d72e8bd	1
 integer arithmetic does not overflow	function/string/test_substring.test	259	the engine accepts what must fail	a21fc3d65baf	1
 integer arithmetic does not overflow	function/string/test_substring.test	264	the engine accepts what must fail	e423ec592801	1
 integer arithmetic does not overflow	function/string/test_substring.test	269	the engine accepts what must fail	6db0acf0d31b	1
@@ -374,19 +364,9 @@ integer arithmetic does not overflow	function/string/test_substring.test	280	the
 integer arithmetic does not overflow	function/string/test_substring.test	285	the engine accepts what must fail	167df8aa6668	1
 integer arithmetic does not overflow	function/string/test_substring.test	290	the engine accepts what must fail	0d133123f2cc	1
 integer arithmetic does not overflow	function/struct/struct_extract_null_struct.test	36	the engine accepts what must fail	5f6c68588b8e	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	10	the engine accepts what must fail	c2ce368f12d6	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	104	the engine accepts what must fail	16b1308f7d40	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	148	the engine accepts what must fail	b7acebaed23f	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	168	the engine accepts what must fail	03e9aaf3e885	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	179	the engine accepts what must fail	22c3b2b11ffe	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	27	the engine accepts what must fail	87f449eb1e57	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	35	the engine accepts what must fail	e436b0e3b0f7	1
-integer arithmetic does not overflow	overflow/integer_overflow.test	96	the engine accepts what must fail	ad6dd88c4961	1
 integer arithmetic does not overflow	overflow/table_overflow.test	109	the engine accepts what must fail	ec5d7d5ee9d5	1
 integer arithmetic does not overflow	overflow/table_overflow.test	119	the engine accepts what must fail	58b409a8c691	1
 integer arithmetic does not overflow	overflow/table_overflow.test	129	the engine accepts what must fail	5b1a6c635d38	1
-integer arithmetic does not overflow	overflow/table_overflow.test	140	the engine accepts what must fail	06334802143d	1
-integer arithmetic does not overflow	overflow/table_overflow.test	172	the engine accepts what must fail	c33e8dfa3f75	1
 integer arithmetic does not overflow	overflow/table_overflow.test	196	the engine accepts what must fail	b97275de6be5	1
 integer arithmetic does not overflow	overflow/table_overflow.test	20	the engine accepts what must fail	f2e5a5ba7f35	1
 integer arithmetic does not overflow	overflow/table_overflow.test	68	the engine accepts what must fail	a3ff77527836	1
@@ -394,12 +374,6 @@ integer arithmetic does not overflow	overflow/table_overflow.test	73	the engine 
 integer arithmetic does not overflow	overflow/table_overflow.test	85	the engine accepts what must fail	8918588d0728	1
 integer arithmetic does not overflow	overflow/table_overflow.test	96	the engine accepts what must fail	ccda6834e50e	1
 integer arithmetic does not overflow	overflow/test_numeric_overflow.test	70	rows differ	abdd4bfc6b4a	1
-integer arithmetic does not overflow	overflow/test_overflow.test	42	the engine accepts what must fail	4a9f5010f78f	1
-integer arithmetic does not overflow	overflow/test_overflow.test	65	the engine accepts what must fail	1feddc5a7297	1
-integer arithmetic does not overflow	overflow/test_overflow.test	70	the engine accepts what must fail	996019015417	1
-integer arithmetic does not overflow	overflow/test_overflow.test	76	the engine accepts what must fail	f06aedf2f2a5	1
-integer arithmetic does not overflow	overflow/test_overflow.test	81	the engine accepts what must fail	420547075ffd	1
-integer arithmetic does not overflow	overflow/test_overflow.test	86	the engine accepts what must fail	26214c1b3152	1
 integer arithmetic does not overflow	overflow/test_overflow.test	92	the engine accepts what must fail	572af899caa7	1
 integer arithmetic does not overflow	types/decimal/decimal_arithmetic.test	177	the engine accepts what must fail	e4b0e96dc74c	1
 integer arithmetic does not overflow	types/nested/list/test_list_extract.test	194	the engine accepts what must fail	a57a94ba7530	1
@@ -473,10 +447,6 @@ typeof prints other names	function/list/list_sort_typed_null.test	30	rows differ
 typeof prints other names	function/numeric/test_round_even.test	114	rows differ	4122d80a08f4	1
 typeof prints other names	function/struct/struct_extract_null_struct.test	15	rows differ	6b6a22e9cc7d	1
 typeof prints other names	function/timestamp/test_try_strptime_special.test	36	rows differ	bb2d7370e91d	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	37	rows differ	dabff1458b0b	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	49	rows differ	0b18c6e0da2c	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	55	rows differ	51a9daae81c8	1
-typeof prints other names	optimizer/expression/test_negation_limits.test	61	rows differ	8d84b1773b80	1
 typeof prints other names	optimizer/expression/test_negation_limits.test	67	rows differ	32cb953d45aa	1
 typeof prints other names	parser/negative_integer_literal_types.test	31	rows differ	2eb177805f38	1
 typeof prints other names	parser/reject_accidental_type_syntax.test	11	rows differ	3db67c6ee802	1

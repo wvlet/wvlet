@@ -213,8 +213,8 @@ object EagerAggregation extends Pass:
   /**
     * Whether `e` can't fail on any row: the partial aggregation evaluates the calls on rows of A
     * that the join would drop, as DuckDB's PARTIAL_AGGREGATE_PUSHDOWN checks too. Columns,
-    * constants, `+`, `-`, `*`, negation, division by a nonzero constant, and casts that widen a
-    * number
+    * constants, `+`, `-`, `*`, negation of a non-integer, division by a nonzero constant, and casts
+    * that widen a number
     */
   private def mayOverflow(t: PType): Boolean =
     t match
@@ -229,7 +229,7 @@ object EagerAggregation extends Pass:
     e match
       case _: ColRef | _: Const =>
         true
-      case Negate(child) =>
+      case Negate(child) if child.ptype != PType.Int32 && child.ptype != PType.Int64 =>
         safe(child)
       // INTEGER arithmetic fails past 32 bits, and decimals past 38 digits
       case Arith(ArithOp.Add | ArithOp.Sub | ArithOp.Mul, l, r, t) if !mayOverflow(t) =>

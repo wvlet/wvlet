@@ -1373,8 +1373,11 @@ object Kernels:
   def negate(v: Vec): Vec =
     v match
       case i: IntVec if i.ptype == PType.Int32 =>
+        negationOverflow(i.values.length, i.nulls, j => i.values(j) == Int.MinValue)
         IntVec(PType.Int32, Vec.mapInt(i.values)(-_), i.nulls)
       case l: LongVec if !l.ptype.isTimestamp && l.ptype != PType.TimeT =>
+        if l.ptype == PType.Int64 then
+          negationOverflow(l.values.length, l.nulls, j => l.values(j) == Long.MinValue)
         LongVec(l.ptype, Vec.mapLong(l.values)(-_), l.nulls)
       case d: DoubleVec =>
         DoubleVec(Vec.mapDouble(d.values)(-_), d.nulls)
@@ -1392,6 +1395,14 @@ object Kernels:
         )
       case other =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Cannot negate ${other.ptype}")
+
+  /** Fail when a non-NULL value is its type's minimum, which has no negation */
+  private def negationOverflow(n: Int, nulls: Array[Boolean], isMin: Int => Boolean): Unit =
+    var i = 0
+    while i < n do
+      if isMin(i) && (nulls == null || !nulls(i)) then
+        throw ArithmeticException("Overflow in negation of numeric value")
+      i += 1
 
   /** The error of `//` or `%` by zero, as DuckDB reports it */
   private def divisionByZero(): Nothing =
