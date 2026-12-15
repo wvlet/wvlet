@@ -76,6 +76,12 @@ object LogFeature:
     */
   val DeleteFiles: LogFeature = LogFeature("delete_files", reader = true)
 
+  /**
+    * Workspaces: operations `CreateWorkspace`, `PutFiles`, `DeleteFiles`, and `CommitMessage` (tags
+    * 19–22) and conditions `NoPathChangeSince` and `ReusesObjects` (tags 3–4)
+    */
+  val Workspaces: LogFeature = LogFeature("workspaces", reader = true)
+
   def isValidName(name: String): Boolean =
     name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
 
@@ -215,7 +221,8 @@ object LogProtocol:
       LogFeature.LogTruncation,
       LogFeature.OltpMirror,
       LogFeature.Schemas,
-      LogFeature.DeleteFiles
+      LogFeature.DeleteFiles,
+      LogFeature.Workspaces
     ),
     requiredBy =
       tx =>

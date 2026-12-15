@@ -101,6 +101,34 @@ case class PartitionSet(
   */
 case class ColumnRange(columnId: Int, lo: LogValue, hi: LogValue)
 
+/**
+  * A file of a workspace, at a logical path: its bytes are the object at `objectPath` (relative to
+  * the database root, under `workspaces/`), or `bytes` bytes at `offset` of that object when it is
+  * a pack. `crc32` and `sha256` (hex) are of the file's own bytes. `mode` is `file` or
+  * `executable`, and `metadata` holds small user pairs, sorted by key
+  */
+case class WorkspaceEntry(
+    objectPath: String,
+    bytes: Long,
+    crc32: Long,
+    sha256: String,
+    contentType: Option[String] = None,
+    mode: String = WorkspaceEntry.FileMode,
+    metadata: Seq[(String, String)] = Seq.empty,
+    offset: Option[Long] = None
+)
+
+object WorkspaceEntry:
+  val FileMode       = "file"
+  val ExecutableMode = "executable"
+
+/** A row of `system.workspaces`: a versioned tree of files, named like a table in its schema */
+case class WorkspaceRow(
+    name: String,
+    properties: Map[String, String] = Map.empty,
+    schema: Option[LogId] = None
+)
+
 /** A catalog operation: a change to the catalog's relations, validated at commit */
 enum CatalogOp:
   /** A new table named `name` in `schema` (`None`: the implicit `main`), with schema version 1 */
@@ -179,6 +207,20 @@ enum CatalogOp:
     */
   case AddDeletes(table: LogId, schemaVersion: Int, keys: Seq[Int], file: DataFile)
 
+  /** A new workspace named `name` in `schema`, sharing the namespace of the schema's tables */
+  case CreateWorkspace(name: String, properties: Map[String, String], schema: Option[LogId] = None)
+
+  /** Puts files at logical paths of the workspace, replacing the entries already there */
+  case PutFiles(workspace: LogId, files: Seq[(String, WorkspaceEntry)])
+
+  /**
+    * Deletes the entries at logical paths of the workspace; a path ending in `/` deletes a folder
+    */
+  case DeleteFiles(workspace: LogId, paths: Seq[String])
+
+  /** The transaction's commit message */
+  case CommitMessage(message: String)
+
   /**
     * Moves the log's horizon to `horizon`: no read of a version below it may start, unless the
     * version is a snapshot's. Roots prune what only such reads see, and log batches below it can be
@@ -224,6 +266,14 @@ enum CatalogOp:
         "rename_schema"
       case _: AddDeletes =>
         "add_deletes"
+      case _: CreateWorkspace =>
+        "create_workspace"
+      case _: PutFiles =>
+        "put_files"
+      case _: DeleteFiles =>
+        "delete_files"
+      case _: CommitMessage =>
+        "commit_message"
 
 end CatalogOp
 
@@ -241,6 +291,25 @@ enum CatalogCondition:
     * `delete`)
     */
   case NoMatchingFileSince(table: LogId, base: Long, predicate: Seq[ColumnRange])
+
+  /**
+    * No entry of the workspace at `paths` (a path ending in `/`: under that folder) was put or
+    * deleted after `base`: the compare-and-swap of working copies and agents
+    */
+  case NoPathChangeSince(workspace: LogId, base: Long, paths: Seq[String])
+
+  /**
+    * The transaction's entries name `objects`, which it didn't upload: the writer found them live
+    * at seq `sourceSeq`, committed at `sourceTimeMillis`, of branch `sourceBranch`. Validation
+    * rejects a source older than [[CatalogSemantics.reuseWindowMillis]], so two-phase deletion
+    * never sweeps an object a later commit names
+    */
+  case ReusesObjects(
+      sourceBranch: String,
+      sourceSeq: Long,
+      sourceTimeMillis: Long,
+      objects: Seq[String]
+  )
 
 /** A row of `system.tables` */
 case class TableRow(

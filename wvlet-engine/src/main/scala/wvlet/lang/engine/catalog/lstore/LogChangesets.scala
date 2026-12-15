@@ -87,8 +87,17 @@ object LogChangesets:
           o.copy(schema = idOf(o.schema))
         case o: RenameSchema =>
           o.copy(schema = idOf(o.schema))
+        case o: PutFiles =>
+          o.copy(workspace = idOf(o.workspace))
+        case o: DeleteFiles =>
+          o.copy(workspace = idOf(o.workspace))
         case other =>
           other
+
+    /** The transaction's `CommitMessage`, if any */
+    def message: Option[String] = operations.collectFirst { case CommitMessage(m) =>
+      m
+    }
 
   end Changeset
 
@@ -125,7 +134,7 @@ object LogChangesets:
         c.tx.txId,
         c.tx.author,
         c.batch.timeMillis * 1000L,
-        null,
+        c.message.orNull,
         null,
         relations(view, c, defaultSchema)
       )
@@ -147,9 +156,10 @@ object LogChangesets:
 
   /**
     * The relations a changeset changed: `[relation id, name, kind, change]` per relation, in the
-    * order the transaction first names them. `kind` is `table`, `schema`, or `snapshot`; a table's
-    * changes are joined by commas, with an append and a delete in one transaction shown as
-    * `update`, and one that retires every file as `replace`, as `show versions` names them
+    * order the transaction first names them. `kind` is `table`, `workspace`, `schema`, or
+    * `snapshot`; a table's changes are joined by commas, with an append and a delete in one
+    * transaction shown as `update`, and one that retires every file as `replace`, as
+    * `show versions` names them
     */
   def relations(view: CatalogView, c: Changeset, defaultSchema: String): Seq[Seq[String]] =
     val after     = view.past(c.seq)
@@ -165,7 +175,12 @@ object LogChangesets:
     val entries = ops
       .zipWithIndex
       .flatMap { (op, ord) =>
-        def table(id: LogId, change: String) = Some(("table", id, change))
+        // A relation operation names a workspace or a table
+        def table(id: LogId, change: String) =
+          if after.workspace(id).orElse(before.workspace(id)).isDefined then
+            Some(("workspace", id, change))
+          else
+            Some(("table", id, change))
         op match
           case _: CreateTable =>
             table(LogId(c.seq, c.ordinal, ord), "create")
@@ -203,6 +218,12 @@ object LogChangesets:
             Some(("schema", s, "drop"))
           case RenameSchema(s, _) =>
             Some(("schema", s, "rename"))
+          case _: CreateWorkspace =>
+            Some(("workspace", LogId(c.seq, c.ordinal, ord), "create"))
+          case PutFiles(w, _) =>
+            Some(("workspace", w, "put"))
+          case DeleteFiles(w, _) =>
+            Some(("workspace", w, "delete"))
           case _ =>
             None
         end match
@@ -226,8 +247,20 @@ object LogChangesets:
               t.name
         }
         .orNull
-    def schemaName(id: LogId): String = after.schemaName(id).orElse(before.schemaName(id)).orNull
-    val groups                        = entries.groupBy(e => (e._1, e._2))
+    def schemaName(id: LogId): String    = after.schemaName(id).orElse(before.schemaName(id)).orNull
+    def workspaceName(id: LogId): String =
+      after
+        .workspace(id)
+        .orElse(before.workspace(id))
+        .map { w =>
+          w.schema.flatMap(s => after.schemaName(s).orElse(before.schemaName(s))) match
+            case Some(s) if s != defaultSchema =>
+              s"${s}.${w.name}"
+            case _ =>
+              w.name
+        }
+        .orNull
+    val groups = entries.groupBy(e => (e._1, e._2))
     entries
       .map(e => (e._1, e._2))
       .distinct
@@ -247,6 +280,8 @@ object LogChangesets:
               tableName(id)
             case "schema" =>
               schemaName(id)
+            case "workspace" =>
+              workspaceName(id)
             case _ =>
               snapshotNames.get(id).orNull
         Seq(id.toString, name, kind, merged.mkString(","))

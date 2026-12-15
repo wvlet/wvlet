@@ -19,11 +19,11 @@ import wvlet.lang.lstore.LogValue.*
 
 /**
   * A hash of what reads see at one version of a catalog: every table with its schema and
-  * properties, every live file with its entry and statistics, and the snapshots. A table with
-  * delete files adds them with their key columns, and the seq each data file's rows date from. It
-  * is the same on the JVM, Node.js, and Native for the same log, and the same with or without a
-  * root, since a root never changes a read. 64-bit FNV-1a over a canonical MessagePack encoding, as
-  * 16 hex digits
+  * properties, every live file with its entry and statistics, the snapshots, and every workspace
+  * with its properties and entries. A table with delete files adds them with their key columns, and
+  * the seq each data file's rows date from. It is the same on the JVM, Node.js, and Native for the
+  * same log, and the same with or without a root, since a root never changes a read. 64-bit FNV-1a
+  * over a canonical MessagePack encoding, as 16 hex digits
   */
 object CatalogStateHash:
   def of(view: CatalogView): String =
@@ -91,9 +91,31 @@ object CatalogStateHash:
       .schemaRows
       .sortBy(_._1)
       .map((id, name) => ArrayValue(Seq(CatalogCodec.id(id), StringValue(name))))
+    // Workspaces with their entries, only when any exists, after the schemas (empty or not)
+    val workspaces = view
+      .workspaces
+      .toSeq
+      .sortBy(_._1)
+      .map { (id, w) =>
+        ArrayValue(
+          Seq(
+            CatalogCodec.id(id),
+            StringValue(w.name),
+            w.schema.map(CatalogCodec.id).getOrElse(NullValue),
+            ArrayValue(
+              w.properties
+                .toSeq
+                .sorted
+                .map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))
+            ),
+            ArrayValue(view.entries(id).map((p, e) => CatalogCodec.workspaceEntry(p, e)).toSeq)
+          )
+        )
+      }
     val state =
       Seq(ArrayValue(tables), ArrayValue(snapshots)) ++
-        Option.when(schemas.nonEmpty)(ArrayValue(schemas))
+        Option.when(schemas.nonEmpty || workspaces.nonEmpty)(ArrayValue(schemas)) ++
+        Option.when(workspaces.nonEmpty)(ArrayValue(workspaces))
     hex(fnv1a(LogBatchCodec.encodeValue(ArrayValue(state))))
 
   end of

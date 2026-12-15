@@ -122,7 +122,8 @@ object OltpMirror:
       case RestoreTable(t, _, _, _) =>
         Some(t)
       case _: CreateTable | _: DropTable | _: CreateSnapshot | _: CloneTable | _: RewriteFiles |
-          _: SetHorizon | _: CreateSchema | _: DropSchema | _: RenameSchema =>
+          _: SetHorizon | _: CreateSchema | _: DropSchema | _: RenameSchema | _: CreateWorkspace |
+          _: PutFiles | _: DeleteFiles | _: CommitMessage =>
         None
 
 end OltpMirror

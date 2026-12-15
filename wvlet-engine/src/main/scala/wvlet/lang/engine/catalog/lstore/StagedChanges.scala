@@ -135,8 +135,14 @@ class StagedChanges private (
         RewriteFiles(ref(t), files.map(ref), added, since)
       case AddDeletes(t, v, keys, file) =>
         AddDeletes(ref(t), v, keys, file)
-      case SetHorizon(_) | CreateSchema(_) =>
+      case SetHorizon(_) | CreateSchema(_) | CommitMessage(_) =>
         op
+      case CreateWorkspace(name, props, schema) =>
+        CreateWorkspace(name, props, schema.map(ref))
+      case PutFiles(w, files) =>
+        PutFiles(ref(w), files)
+      case DeleteFiles(w, paths) =>
+        DeleteFiles(ref(w), paths)
       case DropSchema(s) =>
         DropSchema(ref(s))
       case RenameSchema(s, name) =>
@@ -194,6 +200,10 @@ class StagedChanges private (
         NoFileChangeSince(ref(t), b)
       case NoMatchingFileSince(t, b, p) =>
         NoMatchingFileSince(ref(t), b, p)
+      case NoPathChangeSince(w, b, p) =>
+        NoPathChangeSince(ref(w), b, p)
+      case r: ReusesObjects =>
+        r
 
   /**
     * Adds files: an `append to`, which survives every concurrent change but a drop. `files` is the
@@ -313,6 +323,10 @@ class StagedChanges private (
         t.isRelative
       case NoMatchingFileSince(t, _, _) =>
         t.isRelative
+      case NoPathChangeSince(w, _, _) =>
+        w.isRelative
+      case _: ReusesObjects =>
+        false
 
   // The staged changeset as a one-transaction batch: the batch id holds the branch, and its time
   // the base version

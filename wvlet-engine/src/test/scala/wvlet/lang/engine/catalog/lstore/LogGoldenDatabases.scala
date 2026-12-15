@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableAlteration
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LocalLogStorage
@@ -26,6 +27,7 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 
 import java.math.BigDecimal as JBigDecimal
+import java.nio.charset.StandardCharsets
 
 /**
   * The golden L-Store databases under `spec/lstore/` (`design/lstore-format.md`): how the current
@@ -53,7 +55,8 @@ object LogGoldenDatabases:
     "format-1-retention-hint-truncated",
     "oltp-mirror-1",
     "schemas-1",
-    "delete-files-1"
+    "delete-files-1",
+    "workspaces-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -102,7 +105,11 @@ object LogGoldenDatabases:
     * renamed and an empty one dropped, a clone into a schema, and a schema of branch dev's own.
     * Then delete files (reader feature `delete_files`): keyed upserts that write a delete file and
     * a data file each, a compaction by delete coverage that applies them and retires a fully
-    * applied one, and upserts before and after a full root that holds the live delete files
+    * applied one, and upserts before and after a full root that holds the live delete files. Then
+    * workspaces (reader feature `workspaces`): puts, a replace, deletes by path and folder, packed
+    * entries, a copy that reuses an object, a commit under `NoPathChangeSince` with a message, a
+    * snapshot, a rename, a drop and a restore, a workspace in a schema, puts on branch dev, and a
+    * full root after them
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -390,6 +397,123 @@ object LogGoldenDatabases:
     c.compact(stateHash = true)
     upsert(Seq(1L), Seq(Seq(1L, 12L)))
 
+    // Workspaces (reader feature `workspaces`)
+    def wsCommit(
+        cat: LogCatalog,
+        txId: String,
+        ops: Seq[CatalogOp],
+        conditions: Seq[CatalogCondition] = Nil
+    ): Long =
+      cat.commitAll(Seq(cat.transaction(ops, conditions, txId = txId))).head match
+        case CommitResult.Committed(seq) =>
+          seq
+        case other =>
+          throw IllegalStateException(s"${ops} didn't commit: ${other}")
+    def entryOf(path: String, b: Array[Byte], contentType: String): WorkspaceEntry = WorkspaceEntry(
+      path,
+      b.length,
+      PartitionSets.checksum(b),
+      Encoding.sha256(b),
+      Some(contentType)
+    )
+    // Uploads `text` as object `k` of transaction `txId`, durably before the commit names it
+    def upload(txId: String, k: String, text: String): WorkspaceEntry =
+      val bytes = text.getBytes(StandardCharsets.UTF_8)
+      val path  = s"workspaces/docs/${txId}-${k}"
+      c.database.put(path, bytes)
+      entryOf(path, bytes, "text/markdown")
+    wsCommit(c, "ws1", Seq(CatalogOp.CreateWorkspace("docs", Map("owner" -> "golden"))))
+    val docs = c.latest.tableId("docs").get
+    wsCommit(
+      c,
+      "ws2",
+      Seq(
+        CatalogOp.PutFiles(
+          docs,
+          Seq(
+            "README.md"  -> upload("ws2", "0.md", "# Docs\n"),
+            "notes/a.md" -> upload("ws2", "1.md", "a\n"),
+            "notes/b.md" -> upload("ws2", "2.md", "b\n"),
+            "bin/run.sh" ->
+              upload("ws2", "3.sh", "echo run\n").copy(
+                contentType = Some("text/x-shellscript"),
+                mode = WorkspaceEntry.ExecutableMode,
+                metadata = Seq("author" -> "golden")
+              )
+          )
+        ),
+        CatalogOp.CommitMessage("Add docs")
+      )
+    )
+    // Two small files packed into one object, read by offset
+    c.database.put("workspaces/docs/ws3-pack-0", "x\ny\n".getBytes(StandardCharsets.UTF_8))
+    def packed(off: Long, text: String): WorkspaceEntry = entryOf(
+      "workspaces/docs/ws3-pack-0",
+      text.getBytes(StandardCharsets.UTF_8),
+      "text/plain"
+    ).copy(offset = Some(off))
+    val base = wsCommit(
+      c,
+      "ws3",
+      Seq(
+        CatalogOp.PutFiles(
+          docs,
+          Seq("data/x.txt" -> packed(0, "x\n"), "data/y.txt" -> packed(2, "y\n"))
+        )
+      )
+    )
+    wsCommit(
+      c,
+      "ws4",
+      Seq(
+        CatalogOp.PutFiles(docs, Seq("README.md" -> upload("ws4", "0.md", "# Docs v2\n"))),
+        CatalogOp.CommitMessage("Update the readme")
+      ),
+      Seq(CatalogCondition.NoPathChangeSince(docs, base, Seq("README.md")))
+    )
+    committed(c, Seq(CatalogOp.CreateSnapshot("docs_v4", Some(docs), c.head)))
+    // A copy names the same object, by reference
+    val copied = c.latest.entry(docs, "notes/a.md").get
+    wsCommit(
+      c,
+      "ws5",
+      Seq(
+        CatalogOp.PutFiles(docs, Seq("archive/a.md" -> copied)),
+        CatalogOp.DeleteFiles(docs, Seq("notes/"))
+      ),
+      Seq(
+        CatalogCondition.ReusesObjects(
+          LogBranches.Main,
+          c.head,
+          System.currentTimeMillis(),
+          Seq(copied.objectPath)
+        )
+      )
+    )
+    wsCommit(c, "ws6", Seq(CatalogOp.DeleteFiles(docs, Seq("data/y.txt"))))
+    committed(c, Seq(CatalogOp.RenameTable(docs, "documents")))
+    val beforeDocsDrop = c.head
+    committed(c, Seq(CatalogOp.DropTable(docs)))
+    committed(c, Seq(CatalogOp.RestoreTable(docs, "docs", beforeDocsDrop)))
+    wsCommit(
+      c,
+      "ws7",
+      Seq(CatalogOp.CreateWorkspace("reports", Map.empty, Some(schemaId(c, "crm"))))
+    )
+    val dev = c.onBranch("dev")
+    wsCommit(dev, "ws8", Seq(CatalogOp.CreateWorkspace("scratch", Map.empty)))
+    wsCommit(
+      dev,
+      "ws9",
+      Seq(
+        CatalogOp.PutFiles(
+          dev.latest.tableId("scratch").get,
+          Seq("todo.md" -> upload("ws9", "0.md", "- [ ] review\n"))
+        )
+      )
+    )
+    c.compact(stateHash = true)
+
   end write
 
   private def committed(c: LogCatalog, ops: Seq[CatalogOp]): Unit =
@@ -511,6 +635,34 @@ object LogGoldenDatabases:
                       .map(f => s"${f.name}:${f.ptype.name}")
                       .mkString(", ")}\n"
                 rows(t).foreach(r => out ++= s"      ${r}\n")
+            }
+          // Older golden databases have no workspaces, and their descriptions no workspace lines
+          view
+            .workspaces
+            .toSeq
+            .sortBy(_._2.name)
+            .foreach { (id, ws) =>
+              val name =
+                ws.schema
+                  .fold(ws.name)(s => s"${view.schemaName(s).getOrElse(s.toString)}.${ws.name}")
+              out ++= s"    workspace ${name} ${id}\n"
+              view
+                .entries(id)
+                .foreach { (p, e) =>
+                  val text = w
+                    .catalog
+                    .database
+                    .read(e.objectPath)
+                    .map { all =>
+                      val off = e.offset.getOrElse(0L).toInt
+                      String(all.slice(off, off + e.bytes.toInt), StandardCharsets.UTF_8).trim
+                    }
+                    .getOrElse("missing")
+                  val at = e.offset.fold("")(o => s"@${o}")
+                  out ++=
+                    s"      ${p} ${e.objectPath}${at} ${e.bytes} ${e.crc32} ${e.sha256} ${e
+                        .mode} ${text}\n"
+                }
             }
         end if
       }

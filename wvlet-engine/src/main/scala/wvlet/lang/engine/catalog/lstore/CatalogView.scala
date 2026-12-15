@@ -77,7 +77,11 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   val commits       = LogRelation[String, CommitRow]("system.commits")
   val schemas       = LogRelation[LogId, String]("system.schemas")
   // The log's horizon (`SetHorizon`), under the one key `CatalogRelations.horizonKey`
-  val horizons = LogRelation[String, Long]("horizon")
+  val horizons       = LogRelation[String, Long]("horizon")
+  val workspaces     = LogRelation[LogId, WorkspaceRow]("system.workspaces")
+  val workspaceFiles = LogRelation[(LogId, String), WorkspaceEntry]("system.workspace_files")
+  // The seq of the last put or delete at each path of a workspace (`NoPathChangeSince`)
+  val pathChanges = LogRelation[(LogId, String), Long]("path_changes")
 
   @volatile
   private var adopted: Option[CatalogRoot] = None
@@ -150,8 +154,25 @@ trait CatalogReader:
   /** Every visible schema, by id */
   def schemaRows: Seq[(LogId, String)]
 
-  /** Whether a visible table is in schema `id` */
+  /** Whether a visible table or workspace is in schema `id` */
   def hasTables(id: LogId): Boolean
+
+  /** Visible workspace `id` */
+  def workspace(id: LogId): Option[WorkspaceRow]
+
+  /** The workspace's entries at logical paths at or after `from`, in path order */
+  def entries(id: LogId, from: String = ""): Iterator[(String, WorkspaceEntry)]
+
+  /** The seq of the last put or delete at each path of the workspace at or after `from` */
+  def pathChanges(id: LogId, from: String): Iterator[(String, Long)]
+
+  /** The workspace's entry at `path` */
+  def entry(id: LogId, path: String): Option[WorkspaceEntry] = entries(id, path)
+    .nextOption()
+    .collect {
+      case (p, e) if p == path =>
+        e
+    }
 
   /** The columns of the table's own schema `version`, by column id */
   def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)]
@@ -403,7 +424,33 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
 
   override def schemaName(id: LogId): Option[String] = relations.schemas.at(seq).lookup(id)
   override def schemaRows: Seq[(LogId, String)]      = relations.schemas.at(seq).scan().toSeq
-  override def hasTables(id: LogId): Boolean         = tables.exists(_._2.schema.contains(id))
+  override def hasTables(id: LogId): Boolean         =
+    tables.exists(_._2.schema.contains(id)) || workspaces.exists(_._2.schema.contains(id))
+
+  override def workspace(id: LogId): Option[WorkspaceRow] = relations.workspaces.at(seq).lookup(id)
+
+  override def entries(id: LogId, from: String): Iterator[(String, WorkspaceEntry)] = relations
+    .workspaceFiles
+    .at(seq)
+    .scanFrom((id, from))
+    .takeWhile((k, _) => k._1 == id)
+    .map((k, e) => k._2 -> e)
+
+  override def pathChanges(id: LogId, from: String): Iterator[(String, Long)] = relations
+    .pathChanges
+    .at(seq)
+    .scanFrom((id, from))
+    .takeWhile((k, _) => k._1 == id)
+    .map((k, s) => k._2 -> s)
+
+  /** `system.workspaces` */
+  def workspaces: Iterator[(LogId, WorkspaceRow)] = relations.workspaces.at(seq).scan()
+
+  /** `system.workspace_files` */
+  def workspaceFiles: Iterator[((LogId, String), WorkspaceEntry)] = relations
+    .workspaceFiles
+    .at(seq)
+    .scan()
 
   override def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)] =
     relations

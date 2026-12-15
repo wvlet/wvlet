@@ -46,10 +46,16 @@ object CatalogCodec:
     val DropSchema         = 16
     val RenameSchema       = 17
     val AddDeletes         = 18
+    val CreateWorkspace    = 19
+    val PutFiles           = 20
+    val DeleteFiles        = 21
+    val CommitMessage      = 22
 
   private object CondTag:
     val NoFileChangeSince   = 1
     val NoMatchingFileSince = 2
+    val NoPathChangeSince   = 3
+    val ReusesObjects       = 4
 
   /** The format feature a commit of `op` needs, if any */
   def featureOf(op: LogOperation): Option[LogFeature] =
@@ -66,6 +72,8 @@ object CatalogCodec:
         Some(LogFeature.LogTruncation)
       case OpTag.CreateSchema | OpTag.DropSchema | OpTag.RenameSchema =>
         Some(LogFeature.Schemas)
+      case OpTag.CreateWorkspace | OpTag.PutFiles | OpTag.DeleteFiles | OpTag.CommitMessage =>
+        Some(LogFeature.Workspaces)
       case _ =>
         None
 
@@ -90,10 +98,11 @@ object CatalogCodec:
         case _ =>
           false
       }
-    if keepsFiles then
-      Set(LogFeature.ColumnIds)
-    else
-      Set.empty
+    val workspaceConditions = tx
+      .conditions
+      .exists(c => c.tag == CondTag.NoPathChangeSince || c.tag == CondTag.ReusesObjects)
+    Set(LogFeature.ColumnIds).filter(_ => keepsFiles) ++
+      Set(LogFeature.Workspaces).filter(_ => workspaceConditions)
 
   /** Whether `op` adds data or delete files: `AddFiles`, `AttachPartitionSet`, or `AddDeletes` */
   def addsFiles(op: LogOperation): Boolean =
@@ -122,6 +131,10 @@ object CatalogCodec:
           t
       }
       .toSet
+
+  /** Whether `op` is a `PutFiles` or a `CommitMessage`, which the transaction-wide rules check */
+  def isWorkspaceOp(op: LogOperation): Boolean =
+    op.tag == OpTag.PutFiles || op.tag == OpTag.CommitMessage
 
   /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
   def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles
@@ -229,6 +242,20 @@ object CatalogCodec:
         LogOperation(OpTag.RenameSchema, Seq(id(schema), StringValue(name)))
       case SetHorizon(h) =>
         LogOperation(OpTag.SetHorizon, Seq(LongValue(h)))
+      case CreateWorkspace(name, props, schema) =>
+        LogOperation(
+          OpTag.CreateWorkspace,
+          withSchema(Seq(StringValue(name), pairs(props.toSeq)), schema)
+        )
+      case PutFiles(ws, files) =>
+        LogOperation(
+          OpTag.PutFiles,
+          Seq(id(ws), ArrayValue(files.map((p, e) => workspaceEntry(p, e))))
+        )
+      case DeleteFiles(ws, paths) =>
+        LogOperation(OpTag.DeleteFiles, Seq(id(ws), ArrayValue(paths.map(StringValue(_)))))
+      case CommitMessage(message) =>
+        LogOperation(OpTag.CommitMessage, Seq(StringValue(message)))
       case SetProperties(t, props) =>
         LogOperation(
           OpTag.SetProperties,
@@ -346,6 +373,15 @@ object CatalogCodec:
         RenameSchema(toId(s), name)
       case (OpTag.SetHorizon, Seq(LongValue(h))) =>
         SetHorizon(h)
+      case (OpTag.CreateWorkspace, Seq(StringValue(name), ArrayValue(props), schema*))
+          if schema.size <= 1 =>
+        CreateWorkspace(name, toPairs(props).toMap, toSchema(schema))
+      case (OpTag.PutFiles, Seq(ws, ArrayValue(files))) =>
+        PutFiles(toId(ws), files.map(toWorkspaceEntry))
+      case (OpTag.DeleteFiles, Seq(ws, ArrayValue(paths))) =>
+        DeleteFiles(toId(ws), strings(paths))
+      case (OpTag.CommitMessage, Seq(StringValue(message))) =>
+        CommitMessage(message)
       case (OpTag.SetProperties, Seq(t, ArrayValue(props))) =>
         SetProperties(
           toId(t),
@@ -377,6 +413,21 @@ object CatalogCodec:
             ArrayValue(predicate.map(r => ArrayValue(Seq(LongValue(r.columnId), r.lo, r.hi))))
           )
         )
+      case NoPathChangeSince(ws, base, paths) =>
+        LogCondition(
+          CondTag.NoPathChangeSince,
+          Seq(id(ws), LongValue(base), ArrayValue(paths.map(StringValue(_))))
+        )
+      case ReusesObjects(branch, seq, time, objects) =>
+        LogCondition(
+          CondTag.ReusesObjects,
+          Seq(
+            StringValue(branch),
+            LongValue(seq),
+            LongValue(time),
+            ArrayValue(objects.map(StringValue(_)))
+          )
+        )
 
   def decode(c: LogCondition): CatalogCondition =
     (c.tag, c.fields) match
@@ -393,8 +444,107 @@ object CatalogCodec:
               unsupported(s"catalog condition ${c}")
           }
         )
+      case (CondTag.NoPathChangeSince, Seq(ws, LongValue(base), ArrayValue(paths))) =>
+        NoPathChangeSince(toId(ws), base, strings(paths))
+      case (
+            CondTag.ReusesObjects,
+            Seq(StringValue(branch), LongValue(seq), LongValue(time), ArrayValue(objects))
+          ) =>
+        ReusesObjects(branch, seq, time, strings(objects))
       case _ =>
         unsupported(s"catalog condition ${c}")
+
+  private def pairs(kvs: Seq[(String, String)]): LogValue = ArrayValue(
+    kvs.sortBy(_._1).map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))
+  )
+
+  private def toPairs(vs: Seq[LogValue]): Seq[(String, String)] = vs.map {
+    case ArrayValue(Seq(StringValue(k), StringValue(v))) =>
+      k -> v
+    case other =>
+      unsupported(s"key-value pair ${other}")
+  }
+
+  private def strings(vs: Seq[LogValue]): Seq[String] = vs.map {
+    case StringValue(v) =>
+      v
+    case other =>
+      unsupported(s"string ${other}")
+  }
+
+  private def optString(v: Option[String]): LogValue = v.map(StringValue(_)).getOrElse(NullValue)
+
+  /**
+    * `[logical path, object path, bytes, crc32, sha256, content type or nil, mode, [[key,
+    * value]...], offset or nil]`
+    */
+  private[lstore] def workspaceEntry(path: String, e: WorkspaceEntry): LogValue = ArrayValue(
+    StringValue(path) +: entryFields(e)
+  )
+
+  private[lstore] def toWorkspaceEntry(v: LogValue): (String, WorkspaceEntry) =
+    v match
+      case ArrayValue(StringValue(path) +: rest) =>
+        path -> toEntry(ArrayValue(rest))
+      case other =>
+        unsupported(s"workspace entry ${other}")
+
+  /** An entry without its logical path, as full roots key it */
+  private[lstore] def entry(e: WorkspaceEntry): LogValue = ArrayValue(entryFields(e))
+
+  private def entryFields(e: WorkspaceEntry): Seq[LogValue] = Seq(
+    StringValue(e.objectPath),
+    LongValue(e.bytes),
+    LongValue(e.crc32),
+    StringValue(e.sha256),
+    optString(e.contentType),
+    StringValue(e.mode),
+    pairs(e.metadata),
+    e.offset.map(LongValue(_)).getOrElse(NullValue)
+  )
+
+  private[lstore] def toEntry(v: LogValue): WorkspaceEntry =
+    v match
+      case ArrayValue(
+            Seq(
+              StringValue(obj),
+              LongValue(bytes),
+              LongValue(crc),
+              StringValue(sha),
+              contentType,
+              StringValue(mode),
+              ArrayValue(meta),
+              offset
+            )
+          ) =>
+        WorkspaceEntry(
+          obj,
+          bytes,
+          crc,
+          sha,
+          contentType match
+            case StringValue(t) =>
+              Some(t)
+            case NullValue =>
+              None
+            case other =>
+              unsupported(s"content type ${other}")
+          ,
+          mode,
+          toPairs(meta),
+          offset match
+            case LongValue(o) =>
+              Some(o)
+            case NullValue =>
+              None
+            case other =>
+              unsupported(s"offset ${other}")
+        )
+      case other =>
+        unsupported(s"workspace entry ${other}")
+
+  private[lstore] def pairsValue(kvs: Seq[(String, String)]): LogValue       = pairs(kvs)
+  private[lstore] def toPairsValue(vs: Seq[LogValue]): Seq[(String, String)] = toPairs(vs)
 
   private def unsupported(what: String): Nothing =
     throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Unknown ${what}")
