@@ -326,7 +326,6 @@ functions without such arguments are accepted	function/list/list_distinct.test	4
 functions without such arguments are accepted	function/string/test_contains.test	135	the engine accepts what must fail	308421e33275	1
 functions without such arguments are accepted	parser/function_chaining.test	17	the engine accepts what must fail	43a2a1e045e7	1
 functions without such arguments are accepted	peg_parser/fuzzer/new_parser_failure_0076.test	60	the engine accepts what must fail	4f1c65362dce	1
-functions without such arguments are accepted	types/nested/list/array.test	44	the engine accepts what must fail	358849294439	1
 hash() returns other values	function/generic/hash_func.test	19	rows differ	0bddb647477f	1
 hash() returns other values	function/generic/hash_func.test	19	rows differ	1066932972f8	1
 hash() returns other values	function/generic/hash_func.test	19	rows differ	3d2743c70c59	1
@@ -400,7 +399,6 @@ intervals: months, days and fractions	optimizer/monotone_preimage_tz.test	29	row
 lists: printing, contains, position, concat and order	function/array/array_value_size_mismatch.test	5	the engine accepts what must fail	a330e669e25a	1
 lists: printing, contains, position, concat and order	function/list/lambdas/lambda_aggregate_reference.test	40	same values, other class	6b21229fa175	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	39c1d0caaadb	1
-lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	99	the engine accepts what must fail	fa1f346dd3d2	1
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	cc6581a3317c	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
 other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1

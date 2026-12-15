@@ -953,7 +953,7 @@ class Planner(
         .getOrElse(s"col${i}")
     }
     val types = (0 until width).map { i =>
-      val t = rows.map(_(i).ptype).reduceOption(PType.commonValue).getOrElse(PType.Null)
+      val t = ScalarFunctions.valueType(rows.map(_(i).ptype))
       if t == PType.Null then
         PType.Int32
       else

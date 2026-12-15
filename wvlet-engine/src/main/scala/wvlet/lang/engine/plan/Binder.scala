@@ -1604,7 +1604,7 @@ class Binder(
 
   private def bindMultiSource(m: MultiSourceColumn): VExpr =
     val bound = m.inputs.map(bindExpr)
-    Coalesce(bound, bound.map(_.ptype).reduce(PType.commonValue))
+    Coalesce(bound, ScalarFunctions.valueType(bound.map(_.ptype)))
 
   private def decimalConst(d: DecimalLiteral): VExpr =
     val v = JBigDecimal(d.value)
@@ -1748,7 +1748,7 @@ class Binder(
   private def bindIf(i: IfExpr): VExpr =
     val onTrue  = bind(i.onTrue)
     val onFalse = bind(i.onFalse)
-    val t       = PType.commonValue(onTrue.ptype, onFalse.ptype)
+    val t       = ScalarFunctions.valueType(Seq(onTrue.ptype, onFalse.ptype))
     CaseWhen(Seq(bind(i.cond) -> onTrue), Some(onFalse), resultType(t))
 
   private def bindInterpolation(s: InterpolatedString): VExpr =
@@ -2538,7 +2538,7 @@ class Binder(
         cond -> bind(w.result)
       }
     val elseExpr = c.elseClause.map(bind)
-    val t        = (whens.map(_._2.ptype) ++ elseExpr.map(_.ptype)).reduce(PType.commonValue)
+    val t        = ScalarFunctions.valueType(whens.map(_._2.ptype) ++ elseExpr.map(_.ptype))
     CaseWhen(whens, elseExpr, resultType(t))
 
   private def bindFunction(f: FunctionApply): VExpr =
