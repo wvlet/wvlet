@@ -181,16 +181,16 @@ class ProjectFlowRuns(
     )
 
   /**
-    * Start a run of a flow of the project's active revision for `principal`, who needs `trigger`.
-    * Compiles before returning, so an unknown flow fails the call; the run executes in the
-    * background
+    * Start a run of a flow of the project's active revision for `principal`, who needs
+    * [[authorizeTrigger]]. Compiles before returning, so an unknown flow fails the call; the run
+    * executes in the background
     */
   def startRun(
       project: String,
       flowCall: String,
       principal: Principal
   ): (CompiledRevision, String, String) =
-    authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger, principal = principal))
+    authorizeTrigger(project, principal)
     val (flowName, args) = invalidRequestOnError(FlowRunLauncher.parseFlowCall(flowCall))
     val compiled         = compile(project)
     invalidRequestOnError(compiled.find(flowName))
@@ -207,21 +207,31 @@ class ProjectFlowRuns(
     launch(project, () => compiled, record.flowName, Nil, resumeFrom = Some(record))
     compiled
 
-  /** Check that `principal` may resume or cancel a run of a project: `trigger` on the project */
+  /** Check that `principal` may resume or cancel a run of a project (see [[authorizeTrigger]]) */
   def authorizeTrigger(record: FlowRunRecord, principal: Principal): Unit = record
     .project
-    .foreach(p =>
-      authorizer.authorize(ProjectAccess(p, ProjectAction.Trigger, principal = principal))
-    )
+    .foreach(authorizeTrigger(_, principal))
 
   /**
-    * Whether `principal` may see a project's runs and flows: `trigger` on the project (implied by
-    * `deploy` and `ownership`), an admin of the org that deployed it, or a server admin
+    * Check that `principal` may start, resume, or cancel runs of a project: `trigger` on it
+    * (implied by `deploy` and `ownership`), or an admin of the org that deployed it. Runs still
+    * execute as the project's run-as principal
+    */
+  def authorizeTrigger(project: String, principal: Principal): Unit =
+    if !isOrgAdminOf(project, principal) then
+      authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger, principal = principal))
+
+  /**
+    * Whether `principal` may see a project's runs and flows: any grant on the project (`usage`,
+    * `trigger`, `deploy`, or `ownership`), an admin of the org that deployed it, or a server admin
     */
   def canSee(project: String, principal: Principal): Boolean =
     accessControl.isAdmin(principal) ||
-      accessControl.check(principal, SecurableObject.project(project), Privilege.trigger) ||
-      accessControl.isOrgAdmin(principal) &&
+      accessControl.check(principal, SecurableObject.project(project), Privilege.usage) ||
+      isOrgAdminOf(project, principal)
+
+  private def isOrgAdminOf(project: String, principal: Principal): Boolean =
+    accessControl.isOrgAdmin(principal) &&
       principal.org.exists(org => projects.orgOf(project).exists(_.equalsIgnoreCase(org)))
 
   /** The projects with scheduled flows, and the names of those flows */

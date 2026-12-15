@@ -480,7 +480,7 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
     div(
       cls -> "wv-priv__name",
       span(cls -> "wv-mono", row.privilege),
-      span(cls -> "wv-priv__hint", privilegeHint(row.privilege))
+      span(cls -> "wv-priv__hint", privilegeHint(row.privilege, o.kind))
     ),
     div(
       cls -> "wv-priv__holders",
@@ -810,8 +810,10 @@ object AccessView:
       grantee: String = ""
   )
 
-  def privilegeHint(p: String): String =
+  def privilegeHint(p: String, kind: String): String =
     p match
+      case "usage" if kind == "project" =>
+        "sees it and its runs"
       case "ownership" =>
         "grants and revokes; all privileges"
       case "usage" =>

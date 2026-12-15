@@ -75,7 +75,7 @@ class WvletServerFlowAccessTest extends WvletDITest:
 
   test("show a project's runs to its owner, grantees, org admins, and server admins") {
     val id = runId
-    Seq(aliceKey, carolKey, daveKey, rootKey).foreach { key =>
+    Seq(aliceKey, carolKey, daveKey, frankKey, rootKey).foreach { key =>
       runIds(key) shouldContain id
       withRpc(key) { rpc =>
         rpc.FlowApi.getRun(FlowRunRequest(id)).run.project shouldBe Some("acme_etl")
@@ -99,17 +99,44 @@ class WvletServerFlowAccessTest extends WvletDITest:
     }
   }
 
-  test("start runs only with trigger on the project") {
+  test("start runs with trigger on the project or as an admin of its org") {
     runId
-    withRpc(daveKey)(
-      _.FlowApi.startRun(FlowStartRequest("daily", Some("acme_etl"))).accepted shouldBe true
-    )
-    // Carol administers the org and sees its runs, but holds no trigger on the project
-    Seq(bobKey, carolKey).foreach { key =>
+    // Carol administers the org that deployed the project and holds no grant on it
+    Seq(daveKey, carolKey).foreach { key =>
+      withRpc(key)(
+        _.FlowApi.startRun(FlowStartRequest("daily", Some("acme_etl"))).accepted shouldBe true
+      )
+    }
+    // Eve administers another org
+    Seq(bobKey, eveKey).foreach { key =>
       withRpc(key) { rpc =>
         statusOf(rpc.FlowApi.startRun(FlowStartRequest("daily", Some("acme_etl")))) shouldContain
           "trigger"
       }
+    }
+  }
+
+  test("let an org admin resume and cancel its org's runs") {
+    val id = runId
+    withRpc(carolKey) { rpc =>
+      rpc.FlowApi.cancelRun(FlowRunRequest(id)).runId shouldBe id
+      // A running run can't be resumed, so wait for the cancel or the run to finish
+      val deadline = System.currentTimeMillis() + 60000
+      while rpc.FlowApi.getRun(FlowRunRequest(id)).run.state == "running" &&
+        System.currentTimeMillis() < deadline
+      do
+        Thread.sleep(50)
+      rpc.FlowApi.resumeRun(FlowRunRequest(id)).runId shouldBe id
+    }
+  }
+
+  test("let usage on a project see its runs but not start, resume, or cancel them") {
+    val id = runId
+    withRpc(frankKey) { rpc =>
+      statusOf(rpc.FlowApi.startRun(FlowStartRequest("daily", Some("acme_etl")))) shouldContain
+        "trigger"
+      statusOf(rpc.FlowApi.cancelRun(FlowRunRequest(id))) shouldContain "trigger"
+      statusOf(rpc.FlowApi.resumeRun(FlowRunRequest(id))) shouldContain "trigger"
     }
   }
 
@@ -129,6 +156,7 @@ object WvletServerFlowAccessTest:
   val carolKey = "carol-key-0123456789"
   val daveKey  = "dave-key-0123456789"
   val eveKey   = "eve-key-0123456789"
+  val frankKey = "frank-key-0123456789"
   val rootKey  = "root-key-0123456789"
 
   val dir: IOPath = IOPath.parse(FileSystem.createTempDirectory("wvlet-flow-access-test").toString)
@@ -151,17 +179,19 @@ object WvletServerFlowAccessTest:
       key(carolKey, "carol@example.com", "acme"),
       key(daveKey, "dave@example.com", "globex"),
       key(eveKey, "eve@example.com", "globex"),
+      key(frankKey, "frank@example.com", "acme"),
       key(rootKey, "root", "acme", admin = true)
     ).mkString("""{"keys": [""", ",\n", "]}")
   )
 
-  // Carol administers acme; Dave of another org may trigger the project
+  // Carol administers acme; Dave of another org may trigger the project; Frank may only see it
   val policyFile: String = write(
     "access.json",
     """{"orgAdmins": {"acme": ["carol@example.com"], "globex": ["eve@example.com"]}, "grants": [
       {"privilege": "run_job", "on": "org acme", "to": "org acme"},
       {"privilege": "create", "on": "org acme", "to": "user alice@example.com"},
-      {"privilege": "trigger", "on": "project acme_etl", "to": "user dave@example.com"}
+      {"privilege": "trigger", "on": "project acme_etl", "to": "user dave@example.com"},
+      {"privilege": "usage", "on": "project acme_etl", "to": "user frank@example.com"}
     ]}"""
   )
 
