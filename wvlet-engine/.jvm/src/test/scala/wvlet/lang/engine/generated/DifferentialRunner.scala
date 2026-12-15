@@ -647,11 +647,15 @@ object DifferentialRunner:
     // Not shorter: the paths in a message differ in length by machine
     .take(2000)
 
+  private val ListSuffix = "(.*)\\[\\d*\\]".r
+
+  /** A fixed-size ARRAY (`INTEGER[3]`) is of the class of a list */
   private def duckdbClass(name: String): Option[String] =
-    if name.endsWith("[]") then
-      duckdbClass(name.stripSuffix("[]")).map(e => s"${e}[]")
-    else
-      scalarClass(name)
+    name match
+      case ListSuffix(element) =>
+        duckdbClass(element).map(e => s"${e}[]")
+      case _ =>
+        scalarClass(name)
 
   private def scalarClass(name: String): Option[String] =
     name.takeWhile(_ != '(').toUpperCase match
@@ -729,11 +733,17 @@ object DifferentialRunner:
         .collectFirst {
           case ((Some(x), None), i) =>
             s"column ${i + 1} is of type ${x}, but the engine doesn't type it"
-          // A hugeint may come back as a decimal: the engine has no hugeint
-          case ((Some(x), Some(y)), i)
-              if x != y && !(x == "hugeint" && (y == "integer" || y == "decimal")) =>
+          case ((Some(x), Some(y)), i) if !sameClass(x, y) =>
             s"column ${i + 1} is of type ${x}, but got ${y}"
         }
+
+  /** A hugeint, also in a list, may come back as an integer or decimal: the engine has none */
+  private def sameClass(duckdb: String, engine: String): Boolean =
+    duckdb == engine ||
+      duckdb == "hugeint" &&
+      (engine == "integer" || engine == "decimal") ||
+      duckdb.endsWith("[]") &&
+      engine.endsWith("[]") && sameClass(duckdb.stripSuffix("[]"), engine.stripSuffix("[]"))
 
   /** Integers and decimals of one value are equal only where the engine stands in for a hugeint */
   private def widen(r: Seq[Any], other: Seq[Option[String]], mine: Seq[Option[String]]): Seq[Any] =

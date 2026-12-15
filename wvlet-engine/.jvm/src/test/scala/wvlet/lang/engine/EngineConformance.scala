@@ -571,6 +571,17 @@ object EngineConformance:
                         java.time.ZoneOffset.UTC
                       )
                   )
+              case (PType.TimestampTz, t: Long) =>
+                java
+                  .time
+                  .OffsetDateTime
+                  .ofInstant(
+                    java
+                      .time
+                      .Instant
+                      .ofEpochSecond(Math.floorDiv(t, 1000000L), Math.floorMod(t, 1000000L) * 1000),
+                    java.time.ZoneOffset.UTC
+                  )
               case (PType.ListT(inner), xs: Seq[?]) =>
                 xs.map(element(_, inner))
               case (PType.StructT(fields), m: scala.collection.Map[?, ?]) =>
