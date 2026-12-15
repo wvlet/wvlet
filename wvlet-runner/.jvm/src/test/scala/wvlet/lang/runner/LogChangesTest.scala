@@ -111,6 +111,24 @@ class LogChangesTest extends UniTest:
     }
   }
 
+  test("should cancel rows a transaction appends and then deletes") {
+    withOrders { e =>
+      e.query(
+        "transaction {\n  from [[5, 'e']] as t(id, v)\n  append to prod.main.orders\n" +
+          "  from prod.main.orders\n  where id = 5\n  delete\n}"
+      )
+      e.query("from changes(prod.main.orders, from: 4)\nselect id, _change").rows shouldBe Nil
+    }
+  }
+
+  test("should follow a table renamed after from") {
+    withOrders { e =>
+      e.query("rename table prod.main.orders to prod.main.orders2")
+      e.query("from changes(prod.main.orders2, from: 2)\nselect id, _change, _version")
+        .rows shouldBe Seq(Seq(2L, "delete", 3L), Seq(1L, "delete", 4L), Seq(1L, "insert", 4L))
+    }
+  }
+
   test("should need an L-Store table") {
     val e = WvletEmbed.open(".")
     try

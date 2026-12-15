@@ -89,13 +89,20 @@ object LogTableChanges:
                   .zipWithIndex
                   .map((f, n) => FileId(c.seq, c.ordinal, ord, n) -> PartitionRow(f, schemaVersion))
               )
-            case AttachPartitionSet(`id`, _, _) =>
+            case AttachPartitionSet(`id`, schemaVersion, set) =>
               add(
                 ord,
                 catalog
-                  .at(c.seq)
-                  .files(id)
-                  .filter((f, _) => f.seq == c.seq && f.tx == c.ordinal && f.op == ord)
+                  .relations
+                  .setSource
+                  .rows(PartitionSetRow(set, schemaVersion), Nil)
+                  .map((n, p) => FileId(c.seq, c.ordinal, ord, n) -> p)
+              )
+            // A clone made after `from` starts with the rows it inherits
+            case _: CloneTable if LogId(c.seq, c.ordinal, ord) == id =>
+              add(
+                ord,
+                catalog.at(c.seq).files(id).filterNot((f, _) => f.seq == c.seq && f.tx == c.ordinal)
               )
             case RetireFiles(`id`, fs) =>
               retired ++= fs.flatMap(f => live.remove(f).map(f -> _))
@@ -165,23 +172,36 @@ class LogChangesTable(
   override def estimatedRows: Option[Long] = None
 
   def scan(spec: ScanSpec): Iterator[Batch] =
-    val all = parts.iterator.flatMap(scanPart)
-    spec.columns match
-      case None =>
-        all
-      case Some(cols) =>
-        val idx = cols.map(c => schema.names.indexOf(c)).toArray
-        all.map(_.select(idx))
+    val names = spec.columns.getOrElse(schema.names)
+    parts.iterator.flatMap(scanPart(_, names))
 
-  private def scanPart(p: ChangePart): Iterator[Batch] =
+  // The part's rows with columns `names`; streamed files read only the table columns among them
+  private def scanPart(p: ChangePart, names: Seq[String]): Iterator[Batch] =
+    val read = names.filter(base.names.contains).distinct
+    // A batch keeps its row count only with a column, so read one when none is asked for
+    val readCols =
+      if read.isEmpty then
+        base.names.take(1)
+      else
+        read
+    val values = changeFields.map(_.name).zip(null +: p.values).toMap
     def withChange(t: TableSource, change: String): Iterator[Batch] = t
-      .scan(ScanSpec())
+      .scan(ScanSpec(columns = Some(readCols)))
       .filter(_.size > 0)
       .map { b =>
-        val extra = (change +: p.values)
-          .zip(changeFields)
-          .map((v, f) => Vec.fromValues(f.ptype, Seq.fill(b.size)(v)))
-        Batch((0 until base.size).map(b.column).toArray ++ extra, b.size)
+        val cols = names.map { n =>
+          readCols.indexOf(n) match
+            case -1 =>
+              val v =
+                if n == "_change" then
+                  change
+                else
+                  values(n)
+              Vec.fromValues(schema(schema.names.indexOf(n)).ptype, Seq.fill(b.size)(v))
+            case i =>
+              b.column(i)
+        }
+        Batch(cols.toArray, b.size)
       }
     (p.inserts, p.deletes) match
       case (Some(i), None) =>
@@ -200,7 +220,8 @@ class LogChangesTable(
         if rows.isEmpty then
           Iterator.empty
         else
-          Iterator.single(ZSet.batchOf(schema, rows))
+          val idx = names.map(schema.names.indexOf).toArray
+          Iterator.single(ZSet.batchOf(schema, rows).select(idx))
       case (None, None) =>
         Iterator.empty
 

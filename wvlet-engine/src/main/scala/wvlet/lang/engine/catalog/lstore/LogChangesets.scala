@@ -52,6 +52,13 @@ object LogChangesets:
       else
         id
 
+    /** The absolute id of file `f`: one of this transaction's own files has seq 0 */
+    def fileOf(f: FileId): FileId =
+      if f.seq == 0 then
+        FileId(seq, ordinal, f.op, f.n)
+      else
+        f
+
     private def resolve(op: CatalogOp): CatalogOp =
       op match
         case o: DropTable =>
@@ -65,7 +72,7 @@ object LogChangesets:
         case o: AttachPartitionSet =>
           o.copy(table = idOf(o.table))
         case o: RetireFiles =>
-          o.copy(table = idOf(o.table))
+          o.copy(table = idOf(o.table), files = o.files.map(fileOf))
         case o: RetireAll =>
           o.copy(table = idOf(o.table))
         case o: SetProperties =>
@@ -73,7 +80,7 @@ object LogChangesets:
         case o: RestoreTable =>
           o.copy(table = idOf(o.table))
         case o: RewriteFiles =>
-          o.copy(table = idOf(o.table))
+          o.copy(table = idOf(o.table), files = o.files.map(fileOf))
         case o: AddDeletes =>
           o.copy(table = idOf(o.table))
         case o: DropSchema =>

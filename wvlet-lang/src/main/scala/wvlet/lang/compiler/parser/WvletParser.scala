@@ -4650,7 +4650,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         )
         def column(e: Expression): String =
           e match
-            case n: NameExpr if n.nameParts.size == 1 =>
+            // `:`, `,`, and `@` delimit the engine's key of the read
+            case n: NameExpr if n.nameParts.size == 1 && !n.leafName.exists(":,@".contains(_)) =>
               n.leafName
             case other =>
               throw StatusCode

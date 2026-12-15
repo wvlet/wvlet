@@ -1069,7 +1069,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /**
     * The suffix of a pinned read's table key: the version a pin names, the name of a branch, which
     * never starts with a digit, or `changes:<from>:<to>:<net>:<key columns>` for `changes(t, ...)`,
-    * its `to` the statement's version when the call names none
+    * its `to` empty when the call names none
     */
   private def pinKey(w: LogWarehouse, pin: TablePin): String =
     pin match
@@ -1083,7 +1083,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             1
           else
             0
-        s"${ChangesPin}${c.from}:${c.to.getOrElse(w.pinnedSeq)}:${net}:${c.key.mkString(",")}"
+        s"${ChangesPin}${c.from}:${c.to.fold("")(_.toString)}:${net}:${c.key.mkString(",")}"
       case other =>
         w.seqOf(other).toString
 
@@ -1096,7 +1096,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         w.changesTable(
           base,
           from.toLong,
-          to.toLong,
+          // Without `to`, the version this statement reads, decided when it runs
+          to.toLongOption.getOrElse(w.pinnedSeq),
           net == "1",
           key.split(",").toSeq.filter(_.nonEmpty),
           as

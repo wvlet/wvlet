@@ -76,7 +76,7 @@ object RelationRefResolver extends ContextLogSupport:
   // `changes(t, ...)` has the change columns after the table's
   private def withChanges(pin: TablePin)(tbl: Catalog.TableDef): Catalog.TableDef =
     pin match
-      case _: TablePin.Changes if !tbl.columns.exists(_.name == "_change") =>
+      case _: TablePin.Changes =>
         tbl.copy(columns =
           tbl.columns ++ TablePin.changeColumns.map((n, t) => Catalog.TableColumn(n, t))
         )

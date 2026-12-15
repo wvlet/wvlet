@@ -517,17 +517,13 @@ class LogWarehouse(
       throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${to}: ${key}")
     )
     val old = catalog.at(from)
-    // A table created after `from` starts empty, so its first rows are inserts
-    val oldRow =
-      lookup(old, key) match
-        case Some((oldId, r)) if oldId == id =>
-          Some(r)
-        case Some(_) =>
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(s"changes() can't follow ${name}: it was replaced after version ${from}")
-        case None =>
-          None
+    // The table by id, whatever its name then; one created after `from` starts empty, so its
+    // first rows are inserts
+    val oldRow = old.table(id)
+    if oldRow.isEmpty && lookup(old, key).nonEmpty then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"changes() can't follow ${name}: it was replaced after version ${from}")
     val start =
       if oldRow.isEmpty then
         Nil
@@ -538,8 +534,16 @@ class LogWarehouse(
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(s"changes() can't read ${name} yet: it has delete files")
-    val table    = tableAt(now, id, row, Some(as))
-    val columns  = table.schema.names
+    val table   = tableAt(now, id, row, Some(as))
+    val columns = table.schema.names
+    LogTableChanges
+      .changeFields
+      .find(f => columns.exists(_.equalsIgnoreCase(f.name)))
+      .foreach { f =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(s"changes() can't read ${name}: its column ${f.name} is a change column")
+      }
     val declared =
       table.uniqueKeys match
         case Seq(k) =>
