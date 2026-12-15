@@ -61,6 +61,11 @@ class ReachMapTest extends UniTest:
     ReachMap.privilegesFor("project") shouldBe List("ownership", "usage", "deploy", "trigger")
   }
 
+  test("should say that usage on a project shows its runs") {
+    AccessView.privilegeHint("usage", "project") shouldBe "sees it and its runs"
+    AccessView.privilegeHint("usage", "catalog") shouldBe "sees the object (not what's inside)"
+  }
+
   test("should build the tree from listings and the policy's objects") {
     val tree = ReachMap.tree(overview, Seq(hr)).map(n => (n.obj.name, n.depth, n.grantCount))
     tree shouldBe

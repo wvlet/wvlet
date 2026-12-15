@@ -493,8 +493,8 @@ Privileges: `usage`, `read`, `append`, `write`, `create`, `ownership` (`all priv
 `table`, `connection`, `org`, `project`; unqualified names use the current catalog and schema.
 `run_job` (on an org) is needed to run any query or statement other than `show`, `describe`, `use`,
 and grants; `create` on an org creates projects; `deploy` (implies `trigger`) and `trigger` are
-granted on projects; `trigger` starts, resumes, and cancels a project's runs, which only holders of
-`trigger`, `deploy`, or `ownership`, the deploying org's admins, and server admins see. A privilege on a kind it doesn't apply to fails with `INVALID_ARGUMENT`. Grantees: `user`,
+granted on projects; `trigger` starts, resumes, and cancels a project's runs, as do the deploying
+org's admins; any grant on a project (`usage` included) shows its runs. A privilege on a kind it doesn't apply to fails with `INVALID_ARGUMENT`. Grantees: `user`,
 `group`, `org`; quote names that aren't identifiers. `grant` and `revoke` need `ownership` on the
 object or an admin and change the policy file, never the backend. `show grants on <object>` needs
 `ownership`, `show grants to <grantee>` membership, and bare `show grants` lists your own. Without

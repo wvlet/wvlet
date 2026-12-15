@@ -46,6 +46,7 @@ import wvlet.uni.util.ULID
   * Each call runs as the request's principal: runs of projects it can't see
   * ([[ProjectFlowRuns.canSee]]) and of the work folder, unless it is a server admin, are hidden as
   * not found, and starting, resuming, or cancelling a project's run needs `trigger` on the project
+  * or an admin of the org that deployed it ([[ProjectFlowRuns.authorizeTrigger]])
   */
 class FlowApiImpl(
     workEnv: WorkEnv,
