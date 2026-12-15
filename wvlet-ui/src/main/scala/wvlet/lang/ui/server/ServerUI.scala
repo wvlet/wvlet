@@ -256,22 +256,13 @@ class ServerUI(conn: ServerConnection) extends Polling:
           span(
             cls -> "wv-who__text",
             span(cls -> "wv-who__user", titleAttr -> w.user, w.user),
-            span(
-              cls -> "wv-who__org",
-              Seq(
-                w.org.map(o => s"org ${o}"),
-                if w.serverAdmin then
-                  Some("server admin")
-                else if w.orgAdmin then
-                  Some("org admin")
-                else
-                  None
-              ).flatten.mkString(" · ") match
-                case "" =>
-                  "no org"
-                case t =>
-                  t
-            )
+            span(cls -> "wv-who__org", w.org.map(o => s"org ${o}").getOrElse("no org")),
+            if w.serverAdmin then
+              span(cls -> "wv-who__role", "server admin")
+            else if w.orgAdmin then
+              span(cls -> "wv-who__role", "org admin")
+            else
+              span()
           ),
           if conn.hasToken then
             button(

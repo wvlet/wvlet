@@ -2522,6 +2522,13 @@ button.wv-live {
     white-space: nowrap;
 }
 
+.wv-who__role {
+    color: var(--wv-ok);
+    font: 600 10.5px var(--uni-font-mono);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+}
+
 .wv-who__out, .wv-token__switch {
     border: 0;
     background: none;
@@ -3165,6 +3172,14 @@ button.wv-live {
     }
 
     .wv-who {
+        flex: none;
+        margin: 0 0 0 8px;
+        padding: 2px 4px;
+        border: 0;
+        background: none;
+    }
+
+    .wv-who__text {
         display: none;
     }
 }

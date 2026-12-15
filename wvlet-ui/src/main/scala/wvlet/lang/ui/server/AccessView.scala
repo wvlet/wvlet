@@ -121,7 +121,19 @@ class AccessState(conn: ServerConnection):
     if !catalogsLoaded then
       catalogsLoaded = true
       list("show catalogs", None)
-    selected.get.foreach(loadEvents)
+    // A deep link (or the return from sign-in) opens the tree down to the selection
+    selected
+      .get
+      .foreach { o =>
+        o.ancestors
+          .foreach(a =>
+            if !expanded.get.contains(a) then
+              toggle(a)
+          )
+        loadEvents(o)
+      }
+
+  end reload
 
   /** Open a tree node, listing its schemas or tables the first time */
   def toggle(o: AccessObject): Unit =
@@ -473,7 +485,10 @@ class AccessView(conn: ServerConnection, state: AccessState, initial: Option[Str
           .grants
           .map { s =>
             val g = s.grantee
-            if s.inherited || !canGrant then
+            // Owners can't revoke their own ownership here, so one click can't lock them out
+            val ownOwnership =
+              !who.serverAdmin && row.privilege == "ownership" && g == GranteeRef("user", who.user)
+            if s.inherited || !canGrant || ownOwnership then
               Chips.chip(g, s.from)
             else if confirm.contains((row.privilege, g)) then
               span(
