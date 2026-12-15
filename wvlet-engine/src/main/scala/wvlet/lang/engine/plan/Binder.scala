@@ -1973,6 +1973,13 @@ class Binder(
               else
                 l.ptype
             )
+          case (PType.Str, _) | (_, PType.Str) if aop == ArithOp.Add && planner.sqlNames =>
+            throw StatusCode
+              .TYPE_ERROR
+              .newException(
+                s"No operator + for ${l.ptype.name} and ${r.ptype.name} in SQL: " +
+                  "cast the text, or concatenate with concat()"
+              )
           case (PType.Str, _) | (_, PType.Str) if aop == ArithOp.Add =>
             // Wvlet string concatenation: NULL is an empty string
             RowFns("string_concat", Seq(l, r), PType.Str, nullSafe = true)(

@@ -566,7 +566,6 @@ s[i] of a string is NULL	types/nested/map/test_map_subscript.test	101	rows diffe
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	71	the engine accepts what must fail	2fdad8b57b4b	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	96	rows differ	add04bacde4e	1
 sampling, random and approximate functions	aggregate/aggregates/test_approximate_distinct_count.test	59	rows differ	4ae20df0cf84	1
-set operations	setops/test_union_type_cast.test	37	same values, other class	d88d70a833b4	1
 string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	bb767443e963	1
 structs and maps: printing, order and access	function/struct/struct_extract_null_struct.test	26	the engine accepts what must fail	92f12340087c	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1

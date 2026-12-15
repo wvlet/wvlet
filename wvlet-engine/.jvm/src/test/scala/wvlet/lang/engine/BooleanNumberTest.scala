@@ -210,7 +210,7 @@ class BooleanNumberTest extends UniTest:
     "select true as x intersect select 1" -> (Seq("(exact,1,integer)"), Some("integer")),
     "select case when id = 1 then p else i end as x from t where id < 3" ->
       (Seq("(exact,1,integer)", "(exact,1,integer)"), Some("integer")),
-    "select x + 1 as y from (select 1 as x union all select cast('2' as varchar)) s" ->
+    "select cast(x as integer) + 1 as y from (select 1 as x union all select cast('2' as varchar)) s" ->
       (Seq("(exact,2,integer)", "(exact,3,integer)"), Some("integer")),
     "select try_cast(true as decimal(4,4)) is null as x" -> (Seq("boolean true"), Some("boolean")),
     "select p < cast(0.5 as decimal(38,38)) as x from t where id < 3" ->
