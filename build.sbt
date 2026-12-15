@@ -17,7 +17,7 @@ val SNOWFLAKE_JDBC_VERSION = "4.4.2"
 // SHA-256 of the driver jars on Maven Central, checked by `wvlet install`. Update with the
 // versions: JdbcDriverTest fails until they match
 val DUCKDB_JDBC_SHA256    = "3f55cea5cac918c8b4f0519be019f2323fffbdc482dfcd5f73f54189ba9ad5ce"
-val SNOWFLAKE_JDBC_SHA256 = "cb225d78ac10336669797dfef8588cffb7e3dae689f14120935831b1f6ba2709"
+val SNOWFLAKE_JDBC_SHA256 = "8dcc192a7d5452f29c49a21d2f4e347ec3591fb138345ce9a00f15cafb67d2f8"
 val CAFFEINE_VERSION      = "3.3.1"
 val CUDF_VERSION          = "26.12.0"
 // A cudf jar to compile wvlet-engine-gpu against instead of the CUDF_CLASSIFIER build, e.g. one
