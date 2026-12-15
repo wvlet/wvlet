@@ -315,10 +315,11 @@ Signed in to https://wvlet.example.com as alice@example.com (org acme, groups an
 - `wvlet whoami` shows the user, groups, org, and admin role the server sees. `wvlet logout` deletes the saved tokens. When the provider refuses a refresh, commands fail with "run wvlet login again".
 - Clients send the OIDC ID token, whose audience is the client id. Request the `offline_access` scope at the provider to get refresh tokens.
 - The npm build of the CLI can use a saved sign-in but can't run `wvlet login` or refresh it; use the JVM or native CLI.
+- The [web UI](./ui.md) signs in with the same client in the browser (authorization code with PKCE). Allow that grant for the client and register the UI's address, e.g. `https://wvlet.example.com/`, as a redirect URI.
 
 ### Audit log
 
 With `--access-policy`, the server records each access decision of a query that runs: the user, the object, the privilege, whether it was allowed, and the query id, once per object and privilege in a query. Grants and revokes are recorded too. Hidden objects a query names count as a denied `usage`; listings that skip hidden objects are not recorded.
 
 - Events are appended as JSON lines to `<target>/logs/access-events-yyyy-MM-dd.jsonl`, one file per UTC day, next to the query events.
-- The server keeps the latest 10,000 events in memory for `AccessApi.listAuditEvents`. Server admins see all of them, org admins their org's, and other users their own.
+- The server keeps the latest 10,000 events in memory for `AccessApi.listAuditEvents` and the web UI's **Access** › **Audit log**. Server admins see all of them, org admins their org's, and other users their own.
