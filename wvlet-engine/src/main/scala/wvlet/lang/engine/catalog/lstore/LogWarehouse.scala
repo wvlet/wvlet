@@ -639,19 +639,22 @@ class LogWarehouse(
     def toggled(hiddenNow: Boolean) = t
       .toggled
       .map(fp => fp -> (() => ToggledRows(before(fp)(), after(fp)(), hiddenNow): RowFilter))
+    // Without delete files anywhere, a plain LogTable keeps statistics and file checks
+    val plain = t.beforeDels.isEmpty && t.afterDels.isEmpty && view.deleteFiles(id).isEmpty
     def side(
         as: String,
         visible: Seq[(FileId, PartitionRow)],
-        dels: Seq[(FileId, PartitionRow)],
+        withDels: ((FileId, PartitionRow)) => () => AppliedDeletes,
         more: Seq[((FileId, PartitionRow), () => RowFilter)]
     ): Option[WarehouseTable] =
       if visible.isEmpty && more.isEmpty then
         None
+      else if plain then
+        Some(tableAt(view, id, row, Some(as), Some(visible)))
       else
-        val withDels = applied(dels)
-        val entries  = visible.map(fp => fp -> (withDels(fp): () => RowFilter)) ++ more
-        val files    = entries.map(_._1)
-        val schema   = Schema(
+        val entries = visible.map(fp => fp -> (withDels(fp): () => RowFilter)) ++ more
+        val files   = entries.map(_._1)
+        val schema  = Schema(
           view
             .schema(id)
             .map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType)))
@@ -674,8 +677,8 @@ class LogWarehouse(
           )
         )
     (
-      side(insertsAs, t.added, t.afterDels, toggled(false)),
-      side(deletesAs, t.retired, t.beforeDels, toggled(true))
+      side(insertsAs, t.added, after, toggled(false)),
+      side(deletesAs, t.retired, before, toggled(true))
     )
 
   end changeSides
@@ -719,12 +722,8 @@ class LogWarehouse(
                 val bytes = (fs: Seq[(FileId, PartitionRow)]) => fs.map(_._2.file.bytes).sum
                 val rows  = (fs: Seq[(FileId, PartitionRow)]) => fs.map(_._2.file.rows).sum
                 // Rows a delete file newly hides or un-hides may be on either side
-                val toggledRows = rows(t.toggled)
-                val delBytes    =
-                  if t.toggled.isEmpty && wasDels.isEmpty && liveDels.isEmpty then
-                    0L
-                  else
-                    bytes((wasDels ++ liveDels).distinctBy(_._1))
+                val toggledRows      = rows(t.toggled)
+                val delBytes         = bytes((wasDels ++ liveDels).distinctBy(_._1))
                 val empty            = (as: String) => tableAt(now, id, row, Some(as), Some(Nil))
                 val (added, retired) = changeSides(now, id, row, addedAs, retiredAs, t, pruning)
                 Right(
