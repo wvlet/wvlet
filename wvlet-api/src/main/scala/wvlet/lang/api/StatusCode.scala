@@ -111,6 +111,8 @@ enum StatusCode(statusType: StatusType):
   case CORRUPTED_RESULT_BATCH extends StatusCode(StatusType.InternalError)
   // An OLTP log writer whose epoch a newer writer took; it can't acknowledge commits any more
   case LOG_FENCED extends StatusCode(StatusType.InternalError)
+  // A server job that was queued or running when the server stopped; it is not run again
+  case SERVER_RESTARTED extends StatusCode(StatusType.InternalError)
 
   case RESOURCE_EXHAUSTED extends StatusCode(StatusType.ResourceExhausted)
 

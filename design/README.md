@@ -17,6 +17,7 @@ Area contracts and the gates that guard them. Start with [`ARCHITECTURE.md`](../
 | [User-defined functions](udf.md) | Host-registered functions: declaration, opacity in the optimizer, `UdfPolicy`, `UDF_ERROR` |
 | [Access control](access-control.md) | Principals, grants, the compile-time access check, hiding, the scan assertion |
 | [Server](server.md) | Query lifecycle, sessions, and the planned query manager |
+| [Jobs](jobs.md) | The job model, fenced state changes, the durable job store and its `wvlet_server` mirror, retention |
 | [Connectors](connectors.md) | Connector modules, registration, test dependencies |
 | [Distributed execution](distributed.md) | Plan fragments, exchange pages and the pull protocol, durability levels, task commit, leases, re-planning |
 | [OLTP engine](oltp.md) | The log-as-database store: commit path, epochs, replicas, the L-Store mirror, the simulator |

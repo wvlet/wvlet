@@ -355,6 +355,8 @@ wvlet server [options]
 | `--access-policy <file>` | Check queries against the grants in this access policy file (default: none). See [Access control](./remote-server.md#access-control) |
 | `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
 | `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |
+| `--jobs-dir <folder>` | Folder of the job store and its job history database (default: `.wvlet/jobs` in the server's work folder). See [Job history](./remote-server.md#job-history) |
+| `--job-retention <duration>` | How long finished jobs stay in the job history, e.g. `30d` or `12h` (default: `90d`) |
 
 **Examples:**
 

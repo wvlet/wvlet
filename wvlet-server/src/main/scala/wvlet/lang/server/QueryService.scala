@@ -346,11 +346,11 @@ class QueryService(
     * Whether `viewer` may see and cancel queries of `owner`: their own, their org's for an org
     * admin, and all for a server admin
     */
-  def canSee(viewer: Principal, owner: Principal): Boolean =
-    access.isAdmin(viewer) ||
-      // A user named like the admin principal doesn't see the admin's queries
-      (viewer.user == owner.user && viewer.org == owner.org && viewer.isAdmin == owner.isAdmin) ||
-      (viewer.org.isDefined && viewer.org == owner.org && access.isOrgAdmin(viewer))
+  def canSee(viewer: Principal, owner: Principal): Boolean = QueryService.canSee(
+    access,
+    viewer,
+    owner
+  )
 
   // Others' queries answer "not found", so their ids don't leak
   private def requireVisible(queryId: String, viewer: Principal): Unit =
@@ -787,7 +787,9 @@ class QueryService(
       errorMessage = info.errors.headOption.map(_.message),
       query = query,
       user = Some(s.principal.user),
-      org = s.principal.org
+      org = s.principal.org,
+      native = s.native.isDefined,
+      admin = s.principal.isAdmin
     )
 
   end event
@@ -836,5 +838,16 @@ class QueryService(
 end QueryService
 
 object QueryService:
+
+  /**
+    * Whether `viewer` may see queries and jobs of `owner` under `access`: their own, their org's
+    * for an org admin, and all for a server admin
+    */
+  def canSee(access: AccessControl, viewer: Principal, owner: Principal): Boolean =
+    access.isAdmin(viewer) ||
+      // A user named like the admin principal doesn't see the admin's queries
+      (viewer.user == owner.user && viewer.org == owner.org && viewer.isAdmin == owner.isAdmin) ||
+      (viewer.org.isDefined && viewer.org == owner.org && access.isOrgAdmin(viewer))
+
   /** How often the low-memory killer's timer checks the pool */
   val KillerCheckMillis: Long = 500L

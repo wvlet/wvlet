@@ -1,0 +1,33 @@
+# Jobs
+
+A job is the unit of work the server runs on someone's behalf. [`JobStore`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobStore.scala) keeps the durable record of every job; the plan and its later phases (queues, flow runs, resource-aware admission, remote targets) are in [plans/2026-12-14-job-queues.md](../plans/2026-12-14-job-queues.md). The API types are in [`JobApi`](../wvlet-api/src/main/scala/wvlet/lang/api/v1/job/JobApi.scala).
+
+## Model
+
+- Kinds: `query` (RPC `submitQuery`), `statement` (`POST /v1/statement`), `flow_run`. Today only queries and statements become jobs; their job id is the query id. Flow runs stay in `FlowRunStore` and outside `--max-running-queries` until they become jobs.
+- States: `QUEUED → RUNNING → FINISHED | FAILED | CANCELED`, a queued job may end without running, and `LOST` is for a running job whose runner stopped without a result. A finished job never changes again.
+- Every state change is a fenced transaction (`JobWrite`): it applies only to the job's current `attemptId` and only along those edges, so a late, repeated, or stale report is a no-op (the `TaskQueue` rule). Don't add a write that changes a job without checking both.
+- A job records `queue` (`default` for now), `target` (`local`: this server's process), and a `JobSpec` that is self-contained: the statement, profile, session, project, revision, flow, and run-as principal. A future target runs a whole job outside the server (a container per job on AWS Lambda, ECS, or Kubernetes) from the spec alone, leasing and heartbeating its attempt through `JobApi` as activity workers do through `TaskApi`. Keep in-memory server state (session `use`, result slugs) out of the spec's contract.
+
+## Recording
+
+- [`JobRecorder`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobRecorder.scala) is a `QueryEventListener`: CREATED creates the job with a new attempt, STARTED and COMPLETED move it. Admission, limits, and query state stay in `QueryService`; the job store doesn't gate anything yet.
+- Writes go through one writer thread, several events per transaction, so a query never waits for the store's sync. Events are enqueued with `offer`: `onEvent` runs on query workers whose interrupt flag a cancel may have set, and a blocking `put` would throw there and lose the worker. A server crash may drop the newest unsynced changes; the restart rule below covers them.
+- On start, `failInterrupted` ends every unfinished query and statement as `FAILED` with `SERVER_RESTARTED`: they depend on in-memory sessions and result slugs, so they are never re-run.
+
+## Storage
+
+- `--jobs-dir` (default `<work>/.wvlet/jobs`, durable server state like `--projects-dir`, never under the disposable `target/`): `store/` (the OLTP store), `wvlet_server/` (its L-Store mirror), `format.json`, and `LOCK`. One process opens a folder; `WvletServer.testDesign` gives each test server its own.
+- OLTP keys: `j/<id>` the job row (JSON of `JobInfo`), `e/<id>/<seq>` its events, `c/<descending created millis><id>` the newest-first list index, `a/<id>` the unfinished jobs. A job id may not contain `/`.
+- `format.json` records `JobStore.FormatVersion`. A change to the keys, the row encoding, or the mirrored schemas bumps it. A store of another version, or one that fails to open, moves with its mirror to `unreadable-<time>/` and an empty store starts: the mirror can't follow a new store (`oltp_mirror` rejects a cut at or below its version), so they move together. Losing queued flow runs this way is accepted before 1.0.
+- The mirror (`MirrorSubscriber`, source `wvlet_server.jobs`) cuts every 5 s and at close into tables `jobs` (current row per job) and `job_events` (one row per change, keyed `<id>/<seq>`). Its database is named `wvlet_server` because `system.*` is reserved by the engine. A mirror that fails to open only warns; the store still records.
+- Retention: a sweep (at start, then hourly) deletes finished jobs created before `--job-retention` (default 90 days) with their events; the mirror carries the deletes. Unfinished jobs are kept.
+
+## Access
+
+- `JobApi.getJob` and `listJobs` use the `listQueries` rule (`QueryService.canSee`): own jobs, the org's for an org admin, all for a server admin. Hidden jobs answer NOT_FOUND like missing ones.
+- The mirror database holds every user's jobs and grants have no row filters, so only server admins should read it (`import database '<jobs-dir>/wvlet_server' as wvlet_server`).
+
+## Tests
+
+- [`JobStoreTest`](../wvlet-server/src/test/scala/wvlet/lang/server/job/JobStoreTest.scala) covers fencing, paging, visibility, restart, retention, the mirror, moving aside, and the lock; [`JobRecorderTest`](../wvlet-server/src/test/scala/wvlet/lang/server/job/JobRecorderTest.scala) the path from `QueryService`: `./sbt "server/testOnly *JobStoreTest *JobRecorderTest"`.

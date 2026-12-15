@@ -1,0 +1,227 @@
+package wvlet.lang.server.job
+
+import wvlet.lang.access.AccessControl
+import wvlet.lang.access.Principal
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobListRequest
+import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.server.auth.Authenticator
+import wvlet.uni.http.RequestAttributes
+import wvlet.uni.http.ServiceException
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.test.UniTest
+
+import java.time.Duration
+import java.time.Instant
+
+class JobStoreTest extends UniTest:
+  private val base = IOPath.of("target", "job-store-test")
+  FileSystem.createDirectoryIfNotExists(base)
+
+  private def newConfig(): JobStoreConfig = JobStoreConfig(
+    FileSystem.createTempDirectory("jobs", Some(base)).toString
+  )
+
+  private def withStore[A](config: JobStoreConfig = newConfig())(body: JobStore => A): A =
+    val store = JobStore.open(config)
+    try body(store)
+    finally store.close()
+
+  private val t0 = Instant.parse("2026-12-01T00:00:00Z")
+
+  private def job(
+      id: String,
+      createdAt: Instant = t0,
+      user: String = "alice",
+      org: Option[String] = Some("a"),
+      kind: JobKind = JobKind.QUERY
+  ): JobInfo = JobInfo(
+    jobId = id,
+    kind = kind,
+    state = JobState.QUEUED,
+    queue = JobRecorder.DefaultQueue,
+    target = JobRecorder.LocalTarget,
+    attemptId = s"${id}-a1",
+    ownerUser = user,
+    ownerOrg = org,
+    createdAt = createdAt
+  )
+
+  test("should move a job QUEUED, RUNNING, FINISHED and fence stale reports") {
+    withStore() { s =>
+      s.write(Seq(JobWrite.Create(job("q1")))) shouldBe Seq(true)
+      // The id exists already
+      s.write(Seq(JobWrite.Create(job("q1")))) shouldBe Seq(false)
+      // Another attempt is rejected
+      s.write(Seq(JobWrite.Start("q1", "other", t0))) shouldBe Seq(false)
+      s.write(Seq(JobWrite.Start("q1", "q1-a1", t0.plusSeconds(1)))) shouldBe Seq(true)
+      s.write(Seq(JobWrite.Start("q1", "q1-a1", t0.plusSeconds(1)))) shouldBe Seq(false)
+      s.write(
+        Seq(
+          JobWrite.Finish("q1", "q1-a1", JobState.FINISHED, t0.plusSeconds(2), resultRows = Some(3))
+        )
+      ) shouldBe Seq(true)
+      // A finished job doesn't change again
+      s.write(Seq(JobWrite.Finish("q1", "q1-a1", JobState.FAILED, t0.plusSeconds(3)))) shouldBe
+        Seq(false)
+      val j = s.get("q1").get
+      j.state shouldBe JobState.FINISHED
+      j.startedAt shouldBe Some(t0.plusSeconds(1))
+      j.finishedAt shouldBe Some(t0.plusSeconds(2))
+      j.resultRows shouldBe Some(3L)
+      s.events("q1").map(e => e.seq -> e.state) shouldBe
+        Seq(0L -> JobState.QUEUED, 1L -> JobState.RUNNING, 2L -> JobState.FINISHED)
+      s.active() shouldBe Nil
+      s.get("missing") shouldBe None
+    }
+  }
+
+  test("should list jobs newest first, page by page, with filters") {
+    withStore() { s =>
+      s.write((0 until 5).map(i => JobWrite.Create(job(s"q${i}", t0.plusSeconds(i)))))
+      s.write(Seq(JobWrite.Start("q3", "q3-a1", t0)))
+      val all = JobListRequest(limit = 2)
+      val p1  = s.list(all, _ => true)
+      p1.jobs.map(_.jobId) shouldBe Seq("q4", "q3")
+      val p2 = s.list(all.copy(pageToken = p1.nextPageToken), _ => true)
+      p2.jobs.map(_.jobId) shouldBe Seq("q2", "q1")
+      val p3 = s.list(all.copy(pageToken = p2.nextPageToken), _ => true)
+      p3.jobs.map(_.jobId) shouldBe Seq("q0")
+      p3.nextPageToken shouldBe None
+
+      s.list(JobListRequest(states = Seq(JobState.RUNNING)), _ => true).jobs.map(_.jobId) shouldBe
+        Seq("q3")
+      s.list(JobListRequest(createdAfter = Some(t0.plusSeconds(2))), _ => true)
+        .jobs
+        .map(_.jobId) shouldBe Seq("q4", "q3")
+      s.list(JobListRequest(createdBefore = Some(t0.plusSeconds(1))), _ => true)
+        .jobs
+        .map(_.jobId) shouldBe Seq("q0")
+      s.list(JobListRequest(), _.jobId != "q4").jobs.map(_.jobId) shouldBe
+        Seq("q3", "q2", "q1", "q0")
+    }
+  }
+
+  test("should show callers their own jobs only, and all to an admin") {
+    withStore() { s =>
+      s.write(
+        Seq(
+          JobWrite.Create(job("mine", user = "alice")),
+          JobWrite.Create(job("bobs", user = "bob")),
+          JobWrite.Create(job("admins", user = "admin", org = None).copy(ownerAdmin = true))
+        )
+      )
+      val api              = JobApiImpl(s, AccessControl.allowAll)
+      def as(p: Principal) = RequestAttributes.empty.updated(Authenticator.identity, p)
+      val alice            = as(Principal("alice", org = Some("a")))
+      // A user named like the admin isn't the admin
+      val fakeAdmin = as(Principal("admin"))
+      api.listJobs(JobListRequest(), alice).jobs.map(_.jobId) shouldBe Seq("mine")
+      api.listJobs(JobListRequest(), fakeAdmin).jobs shouldBe Nil
+      api.listJobs(JobListRequest(), as(Principal.admin)).jobs.size shouldBe 3
+      api.getJob(JobRequest("mine"), alice).ownerUser shouldBe "alice"
+      val e = intercept[ServiceException](api.getJob(JobRequest("bobs"), alice))
+      e.getMessage shouldContain "not found"
+    }
+  }
+
+  test("should fail the queries a stopped server left queued or running") {
+    val config = newConfig()
+    withStore(config) { s =>
+      s.write(
+        Seq(
+          JobWrite.Create(job("queued")),
+          JobWrite.Create(job("running", kind = JobKind.STATEMENT)),
+          JobWrite.Create(job("done")),
+          JobWrite.Start("running", "running-a1", t0),
+          JobWrite.Finish("done", "done-a1", JobState.CANCELED, t0)
+        )
+      )
+    }
+    withStore(config) { s =>
+      s.movedAside shouldBe None
+      s.failInterrupted(t0.plusSeconds(10)) shouldBe 2
+      Seq("queued", "running").foreach { id =>
+        val j = s.get(id).get
+        j.state shouldBe JobState.FAILED
+        j.statusCode shouldBe Some(StatusCode.SERVER_RESTARTED.name)
+      }
+      s.get("done").get.state shouldBe JobState.CANCELED
+      s.failInterrupted(t0.plusSeconds(20)) shouldBe 0
+    }
+  }
+
+  test("should delete finished jobs past the retention, with their events") {
+    withStore(newConfig().withRetention(Duration.ofDays(1))) { s =>
+      val old = t0.minus(Duration.ofDays(3))
+      s.write(
+        Seq(
+          JobWrite.Create(job("old", old)),
+          JobWrite.Finish("old", "old-a1", JobState.FINISHED, old),
+          JobWrite.Create(job("old-running", old)),
+          JobWrite.Create(job("new", t0))
+        )
+      )
+      s.sweep(t0) shouldBe 1
+      s.get("old") shouldBe None
+      s.events("old") shouldBe Nil
+      s.get("old-running").map(_.state) shouldBe Some(JobState.QUEUED)
+      s.get("new").isDefined shouldBe true
+      s.sweep(t0) shouldBe 0
+    }
+  }
+
+  test("should mirror jobs and their events into the wvlet_server database") {
+    withStore() { s =>
+      s.write(
+        Seq(
+          JobWrite.Create(job("q1")),
+          JobWrite.Start("q1", "q1-a1", t0),
+          JobWrite.Finish("q1", "q1-a1", JobState.FAILED, t0, Some("X"), Some("boom")),
+          JobWrite.Create(job("q2", kind = JobKind.STATEMENT))
+        )
+      )
+      s.cut() shouldBe Some(s.version)
+      val w = new LogWarehouse(s.mirrorPath, LogWarehouse.open(s.mirrorPath))
+      def rows(table: String): Seq[IndexedSeq[Any]] =
+        w.refresh()
+        w.table(table)
+          .scan(ScanSpec())
+          .flatMap(b => (0 until b.size).map(i => (0 until b.numColumns).map(b.column(_).get(i))))
+          .toSeq
+      val jobs = rows("jobs").map(r => (r(0), r(1), r(2), r(21))).sortBy(_._1.toString)
+      jobs shouldBe Seq(("q1", "query", "FAILED", "boom"), ("q2", "statement", "QUEUED", null))
+      rows("job_events").map(r => r(0).toString).sorted shouldBe Seq("q1/0", "q1/1", "q1/2", "q2/0")
+    }
+  }
+
+  test("should move a store of another format aside and start an empty one") {
+    val config = newConfig()
+    withStore(config)(_.write(Seq(JobWrite.Create(job("q1")))))
+    FileSystem.writeString(IOPath.parse(config.dir) / "format.json", """{"version":999}""")
+    withStore(config) { s =>
+      s.movedAside.isDefined shouldBe true
+      s.get("q1") shouldBe None
+      FileSystem.exists(IOPath.parse(s.movedAside.get) / "store") shouldBe true
+      s.write(Seq(JobWrite.Create(job("q2")))) shouldBe Seq(true)
+    }
+    // The new store reads back as the current format
+    withStore(config)(_.movedAside shouldBe None)
+  }
+
+  test("should refuse a second open of the same folder") {
+    val config = newConfig()
+    withStore(config) { _ =>
+      val e = intercept[WvletLangException](JobStore.open(config))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    }
+  }
+
+end JobStoreTest

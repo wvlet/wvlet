@@ -32,7 +32,13 @@ import wvlet.uni.auth.AuthFilter
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.control.Control.withResource
 import wvlet.uni.io.IO
+import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.lang.api.v1.job.JobApi
+import wvlet.lang.server.job.JobApiImpl
+import wvlet.lang.server.job.JobRecorder
+import wvlet.lang.server.job.JobStore
+import wvlet.lang.server.job.JobStoreConfig
 import wvlet.uni.design.{Design, Session}
 import wvlet.uni.http.rpc.{RPCRoute, RPCRouter}
 import wvlet.uni.http.{
@@ -185,7 +191,18 @@ case class WvletServerConfig(
       description =
         "Folder of deployed project revisions (durable server state). default: <work>/.wvlet/projects"
     )
-    projectsDir: Option[String] = None
+    projectsDir: Option[String] = None,
+    @option(
+      prefix = "--jobs-dir",
+      description =
+        "Folder of the job store and its job history database (durable server state). default: <work>/.wvlet/jobs"
+    )
+    jobsDir: Option[String] = None,
+    @option(
+      prefix = "--job-retention",
+      description = "How long finished jobs stay in the job history (e.g. 30d, 12h). default:90d"
+    )
+    jobRetention: Option[String] = None
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -223,6 +240,14 @@ case class WvletServerConfig(
     // Not under targetFolder: without .wv files it is a cache folder, and target/ is disposable
     s"${workDir.stripSuffix("/")}/.wvlet/projects"
   )
+
+  /** The folder of the job store */
+  def resolvedJobsDir: String = jobsDir.getOrElse(s"${workDir.stripSuffix("/")}/.wvlet/jobs")
+
+  /** Where the job store lives and how long it keeps finished jobs */
+  def jobStoreConfig: JobStoreConfig =
+    val c = JobStoreConfig(resolvedJobsDir)
+    jobRetention.fold(c)(r => c.withRetention(WvletServerConfig.parseRetention(r)))
 
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
@@ -294,6 +319,23 @@ case class WvletServerConfig(
         )
 
 end WvletServerConfig
+
+object WvletServerConfig:
+  /** A positive retention such as `90d` or `12h` */
+  def parseRetention(s: String): java.time.Duration =
+    val d =
+      try
+        scala.concurrent.duration.Duration(s.trim)
+      catch
+        case _: IllegalArgumentException =>
+          scala.concurrent.duration.Duration.Undefined
+    d match
+      case f: scala.concurrent.duration.FiniteDuration if f.toMillis > 0 =>
+        java.time.Duration.ofMillis(f.toMillis)
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Invalid job retention: ${s} (use e.g. 90d or 12h)")
 
 object WvletServer extends LogSupport:
 
@@ -611,7 +653,15 @@ object WvletServer extends LogSupport:
     }
     // Explicit provider: the config, listener, and id generator have no DI bindings. Events go
     // to JSON lines next to the server log
-    .bindProvider { (sessions: ScriptRunnerSessions) =>
+    // Durable server state: a restart marks the queries it interrupted as failed
+    .bindProvider[WvletServerConfig, JobStore] { (conf: WvletServerConfig) =>
+      val store = JobStore.open(conf.jobStoreConfig)
+      store.failInterrupted(java.time.Instant.now())
+      store.start()
+      store
+    }
+    .onShutdown(_.close())
+    .bindProvider { (sessions: ScriptRunnerSessions, jobs: JobStore) =>
       // Set when the service starts, not when the design is built: every in-process engine the
       // sessions create from now on shares the server's pool
       val memoryPool = queryConfig.newMemoryPool()
@@ -620,7 +670,10 @@ object WvletServer extends LogSupport:
       QueryService(
         sessions,
         queryConfig,
-        JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
+        QueryEventListener.all(
+          JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
+          JobRecorder(jobs)
+        ),
         QueryIdGenerator(),
         memoryPool,
         access,
@@ -668,6 +721,7 @@ object WvletServer extends LogSupport:
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
       .bindImpl[TaskApi, TaskApiImpl]
+      .bindImpl[JobApi, JobApiImpl]
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
       // Durable by default: queued and in-flight attempts survive a server restart
       .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
@@ -687,6 +741,7 @@ object WvletServer extends LogSupport:
         val taskApi     = session.build[TaskApi]
         val projectApi  = session.build[ProjectApi]
         val accessApi   = AccessApiImpl(access, audit, session.build[ProjectStore])
+        val jobApi      = session.build[JobApi]
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
         // Server files and the worker protocol have no grants yet. Projects and their flow runs
@@ -697,7 +752,8 @@ object WvletServer extends LogSupport:
             RPCRouter.of[FrontendApi](frontendApi),
             RPCRouter.of[ProjectApi](projectApi),
             RPCRouter.of[FlowApi](flowApi),
-            RPCRouter.of[AccessApi](accessApi)
+            RPCRouter.of[AccessApi](accessApi),
+            RPCRouter.of[JobApi](jobApi)
           ) ++ adminOnly,
           adminOnly,
           access.isAdmin
@@ -721,21 +777,31 @@ object WvletServer extends LogSupport:
 
   end design
 
+  private def newTestJobsDir(): String =
+    val base = IOPath.of("target", "test-jobs")
+    FileSystem.createDirectoryIfNotExists(base)
+    FileSystem.createTempDirectory("jobs", Some(base)).toString
+
   // Bind port = 0 so the design's unusedPortFrom helper acquires whichever local
   // port the OS hands back — same effect the dropped airframe IOUtil.unusedPort had.
   def testDesign: Design = testDesign(WvletServerConfig(port = 0))
 
-  def testDesign(config: WvletServerConfig): Design = design(config.copy(port = 0)).bindProvider {
-    (server: HttpServer) =>
-      // Force the JVM HTTP channel factory before constructing the client.
-      // HttpCompat (which auto-registers the factory) is package-private, so we
-      // can't trigger its static init from outside wvlet.uni.http. Calling
-      // setDefaultChannelFactory directly is idempotent and matches what
-      // HttpCompat would do.
-      Http.setDefaultChannelFactory(JVMHttpChannelFactory)
-      FrontendRPC.newRPCSyncClient(
-        Http.client.withBaseUri(s"http://localhost:${server.localPort}").newSyncClient
-      )
+  def testDesign(config: WvletServerConfig): Design = design(
+    config.copy(
+      port = 0,
+      // One job store per server: a store folder is locked by the server that opens it
+      jobsDir = config.jobsDir.orElse(Some(newTestJobsDir()))
+    )
+  ).bindProvider { (server: HttpServer) =>
+    // Force the JVM HTTP channel factory before constructing the client.
+    // HttpCompat (which auto-registers the factory) is package-private, so we
+    // can't trigger its static init from outside wvlet.uni.http. Calling
+    // setDefaultChannelFactory directly is idempotent and matches what
+    // HttpCompat would do.
+    Http.setDefaultChannelFactory(JVMHttpChannelFactory)
+    FrontendRPC.newRPCSyncClient(
+      Http.client.withBaseUri(s"http://localhost:${server.localPort}").newSyncClient
+    )
   }
 
 end WvletServer
