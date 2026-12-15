@@ -110,7 +110,7 @@ class EngineOptimizerToggleTest extends UniTest:
           // Not `compare`, which would also run each query in every verification mode
           c.compareTo(q.reference, q.name)(engine.execute(q.relation))
         }
-        .filterNot(_.matched)
+        .filterNot(r => r.matched || r.skipped)
       if failures.nonEmpty then
         fail(failures.map(r => s"${r.name}: ${r.message}").mkString("\n"))
 

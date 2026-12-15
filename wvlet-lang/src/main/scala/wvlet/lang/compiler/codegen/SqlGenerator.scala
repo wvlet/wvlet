@@ -419,9 +419,19 @@ object SqlGenerator:
             w.frame
         w.copy(orderBy = keys, frame = frame)
     val rule: PartialFunction[Expression, Expression] = {
-      case w: WindowApply if !(sorted(w.base, w.window) eq w.window) =>
+      case w: WindowApply
+          if !(
+            sorted(w.base, w.window) eq w.window
+          ) =>
         w.copy(window = sorted(w.base, w.window))
-      case f: FunctionApply if f.window.exists(w => !(sorted(f.base, w) eq w)) =>
+      case f: FunctionApply
+          if f
+            .window
+            .exists(w =>
+              !(
+                sorted(f.base, w) eq w
+              )
+            ) =>
         f.copy(window = f.window.map(sorted(f.base, _)))
     }
     // Not into subqueries, whose windows read rows of their own
@@ -705,7 +715,9 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             else
               "COMMIT"
           concat(
-            (text("BEGIN TRANSACTION") :: t.body.map(iter)) :+ text(end),
+            (
+              text("BEGIN TRANSACTION") :: t.body.map(iter)
+            ) :+ text(end),
             text(";") + linebreak
           )
         case other =>
@@ -733,7 +745,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     */
   private def connectedComponents(c: ConnectedComponents)(using sc: SyntaxContext): Doc =
     // The Wvlet dialect's SQL is DuckDB's: the engine runs the operator itself
-    if !(dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet) then
+    if !(
+        dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet
+      )
+    then
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
@@ -784,7 +799,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
     */
   private def reachable(r: Reachable)(using sc: SyntaxContext): Doc =
     val keyed = dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet
-    if !keyed && !(dbType == DBType.Trino || dbType == DBType.Snowflake) then
+    if !keyed && !(
+        dbType == DBType.Trino || dbType == DBType.Snowflake
+      )
+    then
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(
@@ -1420,7 +1438,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           nestedSelect(c, block)
       case s: Selection if isAggregation(s) =>
         aggregation(s, block, s, block, accepted = block.accepts(FoldOp.Agg))
-      case s: Selection if !(sortedWindows(s) eq s) =>
+      case s: Selection
+          if !(
+            sortedWindows(s) eq s
+          ) =>
         relation(sortedWindows(s), block)
       case s: Selection =>
         val op =
@@ -2338,11 +2359,19 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       // Lower case, as the engine writes ULIDs
       val alphabet                    = "'0123456789abcdefghjkmnpqrstvwxyz'"
       def char(index: String): String = s"substr(${alphabet}, ${index} + 1, 1)"
-      val time                        = (9 to 0 by -1).map { k =>
-        char(s"cast((${millis} ${div} ${BigInt(32).pow(k)}) % 32 as integer)")
-      }
-      val random = (1 to 16).map(_ => char("cast(floor(random() * 32) as integer)"))
-      (time ++ random).mkString("(", " || ", ")")
+      val time                        =
+        (
+          9 to 0 by -1
+        ).map { k =>
+          char(s"cast((${millis} ${div} ${BigInt(32).pow(k)}) % 32 as integer)")
+        }
+      val random =
+        (
+          1 to 16
+        ).map(_ => char("cast(floor(random() * 32) as integer)"))
+      (
+        time ++ random
+      ).mkString("(", " || ", ")")
 
     dbType match
       case DBType.Wvlet | DBType.InMemory =>
@@ -2359,6 +2388,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             s"ulid_string has no per-row form on ${other}",
             ctx.sourceLocationAt(n.span)
           )
+
+  end ulidSql
 
   private def sortOp(s: Sort, block: SQLBlock): FoldOp =
     // Only DuckDB keeps the order of a subquery. Elsewhere a nested ORDER BY would give the windows
@@ -3216,16 +3247,20 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           else
             "cast"
 
+        // The wvlet engine and the in-memory catalog follow DuckDB, which runs their SQL
+        val duckTypes =
+          dbType == DBType.DuckDB || dbType == DBType.InMemory ||
+            dbType == DBType.Wvlet
         def formatTypeForDB(t: DataType): String =
           val generic = t.sqlExpr
           dbType match
             // DuckDB's list and array types, nested ones too: INT[], VARCHAR[3], INT[][]
-            case DBType.DuckDB if t.isInstanceOf[DataType.ArrayType] =>
+            case _ if duckTypes && t.isInstanceOf[DataType.ArrayType] =>
               s"${formatTypeForDB(t.asInstanceOf[DataType.ArrayType].elemType)}[]"
-            case DBType.DuckDB if t.isInstanceOf[DataType.FixedSizeArrayType] =>
+            case _ if duckTypes && t.isInstanceOf[DataType.FixedSizeArrayType] =>
               val a = t.asInstanceOf[DataType.FixedSizeArrayType]
               s"${formatTypeForDB(a.elemType)}[${a.size}]"
-            case DBType.DuckDB =>
+            case _ if duckTypes =>
               // Convert row(...) to struct(...), and array(T) to T[]
               val rowToStruct = generic.replaceAll("(?i)\\brow\\(", "struct(")
               // Use regex for a more robust array type conversion
@@ -3245,7 +3280,10 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
           wl(text(castKeyword) + paren(wl(expr(c.child), "as", text(formatTypeForDB(c.castType)))))
         )
       case c: Collate =>
-        if !(dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet) then
+        if !(
+            dbType == DBType.DuckDB || dbType == DBType.InMemory || dbType == DBType.Wvlet
+          )
+        then
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(

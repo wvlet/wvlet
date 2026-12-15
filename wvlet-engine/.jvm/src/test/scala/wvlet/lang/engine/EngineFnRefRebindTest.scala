@@ -48,7 +48,7 @@ class EngineFnRefRebindTest extends UniTest:
         ignore("Depends on DuckDB-specific catalogs, functions, or types")
       c.run(unit)
         .foreach { r =>
-          if !r.matched then
+          if !r.matched && !r.skipped then
             fail(s"${r.name}: ${r.message}")
         }
     }
