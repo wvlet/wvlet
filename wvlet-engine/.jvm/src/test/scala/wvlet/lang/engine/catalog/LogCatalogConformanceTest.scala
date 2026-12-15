@@ -1101,13 +1101,14 @@ class LogCatalogConformanceTest extends UniTest:
                   Nil,
                   0
                 )
+              // A plain retire, which the committer checks as a compaction's (the compaction
+              // case replays the RewriteFiles form)
               case "retire" =>
                 (
                   Seq(
-                    CatalogOp.RewriteFiles(
+                    CatalogOp.RetireFiles(
                       table,
-                      ids(op("rm")).map(i => delIds.getOrElse(i, FileId(i, 0, 9, 0))),
-                      -1
+                      ids(op("rm")).map(i => delIds.getOrElse(i, FileId(i, 0, 9, 0)))
                     )
                   ),
                   Nil,

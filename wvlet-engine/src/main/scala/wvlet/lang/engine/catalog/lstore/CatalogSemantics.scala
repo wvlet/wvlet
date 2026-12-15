@@ -743,7 +743,25 @@ object CatalogSemantics:
             store.setPartitionSet(id, LogId(seq, tx, ord), Some(PartitionSetRow(e, version)))
             touch(id, files = true)
         case RetireFiles(t, fileIds) =>
-          live(t).flatMap((id, _) => retire(id, fileIds).map(_ => touch(id, files = true)))
+          live(t).flatMap { (id, _) =>
+            val deletes = store.deleteFiles(id).map(_._1).toSet
+            for
+              _ <- retire(id, fileIds)
+              // A retired delete file must not un-hide rows, as for `RewriteFiles`: a compaction
+              // that read before the retire would drop them (`DeleteFiles.lean`, `retire`)
+              _ <- stillHiding(
+                id,
+                fileIds
+                  .map(f =>
+                    if f.seq == 0 then
+                      FileId(seq, tx, f.op, f.n)
+                    else
+                      f
+                  )
+                  .filter(deletes.contains)
+              )
+            yield touch(id, files = true)
+          }
         case RewriteFiles(t, fileIds, added, applied) =>
           for
             (id, _) <- live(t)

@@ -31,38 +31,88 @@ import scala.collection.mutable
 class DeleteKeys(val columns: Seq[String], val keys: java.util.HashSet[Any]):
   def size: Int = keys.size
 
+/** Which rows of a data file a scan keeps, by the values of the key columns it reads */
+trait RowFilter:
+  /** Whether it keeps every row */
+  def isEmpty: Boolean
+
+  /** The key columns the filter reads */
+  def columns: Seq[String]
+
+  /** The rows of `b` (with the columns `names`) it keeps; `b` when it keeps all */
+  def filter(b: Batch, names: Seq[String]): Batch
+
+  /** The same filter reading key column `c` as `to(c)` */
+  def renamed(to: String => String): RowFilter
+
 /**
   * The delete files that apply to one data file, grouped by their key columns. A row is deleted
   * when its key columns equal a key of one of them
   */
-case class AppliedDeletes(groups: Seq[(Seq[String], Seq[DeleteKeys])]):
+case class AppliedDeletes(groups: Seq[(Seq[String], Seq[DeleteKeys])]) extends RowFilter:
   def isEmpty: Boolean = groups.isEmpty
 
-  /** The key columns the filter reads */
   def columns: Seq[String] = groups.flatMap(_._1).distinct
 
-  /** The rows of `b` (with the columns `names`) that no delete file hides; `b` when none is */
+  def renamed(to: String => String): AppliedDeletes = AppliedDeletes(
+    groups.map((cs, ks) => (cs.map(to), ks))
+  )
+
+  /** Whether each row of `b` (with the columns `names`) is hidden */
+  def hidden(b: Batch, names: Seq[String]): Array[Boolean] =
+    val out = Array.fill(b.size)(false)
+    groups.foreach { (cols, sets) =>
+      val vecs = cols.map(c => b.column(names.indexOf(c))).toArray
+      var i    = 0
+      while i < b.size do
+        if !out(i) then
+          val k = AppliedDeletes.keyOf(vecs, i)
+          if k != null && sets.exists(_.keys.contains(k)) then
+            out(i) = true
+        i += 1
+    }
+    out
+
   def filter(b: Batch, names: Seq[String]): Batch =
     if b.size == 0 || groups.isEmpty then
       b
     else
-      val keep  = Array.fill(b.size)(true)
-      var drops = 0
-      groups.foreach { (cols, sets) =>
-        val vecs = cols.map(c => b.column(names.indexOf(c))).toArray
-        var i    = 0
-        while i < b.size do
-          if keep(i) then
-            val k = AppliedDeletes.keyOf(vecs, i)
-            if k != null && sets.exists(_.keys.contains(k)) then
-              keep(i) = false
-              drops += 1
-          i += 1
-      }
-      if drops == 0 then
+      val hide = hidden(b, names)
+      if !hide.contains(true) then
         b
       else
-        b.filter(keep)
+        b.filter(hide.map(!_))
+
+end AppliedDeletes
+
+/**
+  * The rows of a data file whose visibility a transaction changed, from the delete files `before`
+  * to `after`: with `hiddenNow`, the rows `after` hides and `before` doesn't (deletes), else the
+  * rows `before` hides and `after` doesn't (inserts), as `hiddenBy` in `DeleteFiles.lean`
+  */
+case class ToggledRows(before: AppliedDeletes, after: AppliedDeletes, hiddenNow: Boolean)
+    extends RowFilter:
+  def isEmpty: Boolean                           = false
+  def columns: Seq[String]                       = (before.columns ++ after.columns).distinct
+  def renamed(to: String => String): ToggledRows = ToggledRows(
+    before.renamed(to),
+    after.renamed(to),
+    hiddenNow
+  )
+
+  def filter(b: Batch, names: Seq[String]): Batch =
+    if b.size == 0 then
+      b
+    else
+      val (hb, ha) = (before.hidden(b, names), after.hidden(b, names))
+      b.filter(
+        Array.tabulate(b.size)(i =>
+          if hiddenNow then
+            !hb(i) && ha(i)
+          else
+            hb(i) && !ha(i)
+        )
+      )
 
 object AppliedDeletes:
   val none: AppliedDeletes = AppliedDeletes(Nil)
@@ -149,8 +199,8 @@ object LogDeletes:
         )
   }
 
-  /** Scans `source` with the key columns `applied` reads, and leaves out the rows it hides */
-  def scan(source: TableSource, spec: ScanSpec, applied: AppliedDeletes): Iterator[Batch] =
+  /** Scans `source` with the key columns `applied` reads, and keeps the rows it keeps */
+  def scan(source: TableSource, spec: ScanSpec, applied: RowFilter): Iterator[Batch] =
     if applied.isEmpty then
       source.scan(spec)
     else
@@ -158,7 +208,7 @@ object LogDeletes:
       val extra   = applied.columns.filterNot(c => wanted.exists(_.equalsIgnoreCase(c)))
       val names   = wanted ++ extra
       val keyAt   = applied.columns.map(c => c -> names.find(_.equalsIgnoreCase(c)).get).toMap
-      val renamed = AppliedDeletes(applied.groups.map((cs, ks) => (cs.map(keyAt), ks)))
+      val renamed = applied.renamed(keyAt)
       source
         .scan(spec.copy(columns = Some(names)))
         .map { b =>
@@ -172,7 +222,7 @@ object LogDeletes:
 end LogDeletes
 
 /** One data file of an L-Store table, with the delete files that apply to it */
-class DeletedLogPart(base: TableSource & WarehousePart, applied: () => AppliedDeletes)
+class DeletedLogPart(base: TableSource & WarehousePart, applied: () => RowFilter)
     extends WarehousePart:
   override def name: String                          = base.name
   override def schema: Schema                        = base.schema
