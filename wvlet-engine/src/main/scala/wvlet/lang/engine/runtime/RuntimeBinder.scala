@@ -76,7 +76,13 @@ import scala.util.control.NonFatal
 class RuntimeBinder(planner: Planner):
   private var lastId = 0
 
-  private def newColumn(f: Field): Column = Column(newColumnId(), f.name, f.ptype, f.qualifiers)
+  private def newColumn(f: Field): Column = Column(
+    newColumnId(),
+    f.name,
+    f.ptype,
+    f.qualifiers,
+    f.variant
+  )
 
   /** The id of a new column, unique within the query, for the optimizer's new columns too */
   def newColumnId(): ColumnId =

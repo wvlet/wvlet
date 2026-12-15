@@ -97,7 +97,6 @@ JSON is kept as text	json/scalar/json_nested_casts.test	115	same values, other c
 JSON is kept as text	json/scalar/json_nested_casts.test	125	same values, other class	e60b0f37e70e	1
 JSON is kept as text	json/scalar/json_nested_casts.test	221	same values, other class	67256e2dd4d6	1
 JSON is kept as text	json/scalar/test_json_create.test	8	same values, other class	b3b296060f26	1
-JSON is kept as text	json/scalar/test_json_create.test	25	same values, other class	6311e3da7a6c	1
 JSON is kept as text	json/scalar/test_json_create.test	36	same values, other class	1edec60fe4c4	1
 JSON is kept as text	json/scalar/test_json_decimal_no_integer_digits.test	8	same values, other class	a97f72210f8b	1
 JSON is kept as text	json/scalar/test_json_decimal_no_integer_digits.test	14	same values, other class	514c8f5a6180	1
@@ -575,5 +574,3 @@ types of columns	function/string/test_repeat.test	6	same values, other class	9ae
 types of columns	types/hugeint/test_hugeint_conversion.test	204	same values, other class	de3b15e04e03	1
 types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, other class	de3b15e04e03	1
 the file expects a newer DuckDB's rows	join/asof/test_asof_join_doubles.test	296	only the file differs	dbe430753123	1
-Parquet VARIANT groups are read untyped (item 2026-12-14-wvlet-correctness-parquet-variant-groups-read-untyped)	types/variant/try_cast_nested_list_writer.test	28	rows differ	30f2d895b0ce	1
-Parquet VARIANT groups are read untyped (item 2026-12-14-wvlet-correctness-parquet-variant-groups-read-untyped)	types/variant/try_cast_nested_list_writer.test	33	rows differ	16fc940423ff	1

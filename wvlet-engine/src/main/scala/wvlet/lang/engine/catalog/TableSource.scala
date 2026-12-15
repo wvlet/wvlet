@@ -909,7 +909,17 @@ class ParquetSource(
 
   /** The columns, from the first file's footer */
   protected def readSchema: Schema = Schema(
-    parquetSchema.fields.map(f => Field(f.name, ParquetSource.columnPtypeOf(f), List(name)))
+    parquetSchema
+      .fields
+      .map { f =>
+        val variant =
+          f match
+            case g: ParquetField.Group =>
+              g.logicalType.contains(LogicalType.Variant)
+            case _ =>
+              false
+        Field(f.name, ParquetSource.columnPtypeOf(f), List(name), variant)
+      }
   )
 
   /** The top-level columns' names and types, those of nested columns included */

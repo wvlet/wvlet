@@ -1140,12 +1140,27 @@ class Binder(
       case _ =>
         compare(op, left, right)
 
+  /** Whether `t.c` names a table column of VARIANT values */
+  private def variantColumn(d: DotRef): Boolean =
+    d.qualifier match
+      case q: Identifier if !subst.contains(q.leafName) =>
+        scope.find(Some(q.leafName), d.name.leafName).exists(_._2.variant)
+      case _ =>
+        false
+
   /** Whether `e` is a VARIANT value, whose TRY_CAST to a nested type is NULL when any part fails */
   private def isVariant(e: Expression): Boolean =
     def variant(t: DataType): Boolean = t.typeName.name.equalsIgnoreCase("variant")
     e match
       case c: Cast =>
         variant(c.castType)
+      case p: ParenthesizedExpression =>
+        isVariant(p.child)
+      case i: Identifier
+          if !subst.contains(i.leafName) && scope.find(None, i.leafName).exists(_._2.variant) =>
+        true
+      case d: DotRef if variantColumn(d) =>
+        true
       case _ =>
         try
           variant(e.dataType)
