@@ -297,8 +297,8 @@ casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/times
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_try_strptime.test	139	rows differ	7ecdd5ddef63	1
 dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	132	rows differ	6c76b1b4c65e	1
 dates and timestamps: limits, infinity and BC	aggregate/aggregates/test_avg_timestamp_infinity.test	73	rows differ	6c76b1b4c65e	1
-dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	120	rows differ	187e77e614dc	1
-casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	130	rows differ	a2abaf0af46c	1
+dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	120	rows differ	4ae6d4189892	1
+casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	130	rows differ	c5fa537ad963	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	types/date/date_try_cast.test	151	rows differ	05c0680232ec	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	56	rows differ	4df71258ccb3	1
 dates and timestamps: limits, infinity and BC	types/date/date_try_cast.test	84	rows differ	c0c04402420d	1
@@ -347,9 +347,9 @@ column types of nested elements	types/variant/variant_cast_parent_path_order.tes
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	25	same values, other class	9ad3b542fc62	1
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	31	same values, other class	4312ab97bd28	1
 concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	70	the engine accepts what must fail	447f817f14bd	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	2e790206b045	1
+dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	8cb1d20e2e63	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	f93c8872b125	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	2e188511d2fa	1
+dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	2da26d4b9f6f	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	78c07d7566c8	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	161	rows differ	d1832142380d	3
 dates and timestamps: limits, infinity and BC	function/date/strftime_iso_year_range.test	15	rows differ	05e397d2e48f	1
@@ -363,13 +363,8 @@ dates and timestamps: limits, infinity and BC	optimizer/expression/test_negation
 dates and timestamps: limits, infinity and BC	types/date/date_limits.test	140	the engine accepts what must fail	a79a959314dc	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	31	rows differ	ef55031c5814	1
 dates and timestamps: limits, infinity and BC	types/date/test_bc_dates.test	67	rows differ	b330e6c69b39	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	114	rows differ	c26832f642a4	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	172	rows differ	7fb22c14bcce	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	182	rows differ	0797ca6cdca8	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	182	rows differ	42c1c4fc8d23	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	182	rows differ	59d7586bf0a2	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	209	rows differ	340d891fc017	1
-dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	265	rows differ	a16d75ac184c	1
+dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	265	rows differ	177ceb295d7f	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	281	rows differ	01a2300596e8	1
 dates and timestamps: limits, infinity and BC	types/timestamp/test_infinite_time.test	289	rows differ	e4b49b3f9e57	1
 dates and timestamps: limits, infinity and BC	types/timestamp/timestamp_try_cast.test	102	rows differ	dcf8f2f69328	1
