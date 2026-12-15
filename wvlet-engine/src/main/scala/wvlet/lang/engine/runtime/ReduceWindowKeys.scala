@@ -73,9 +73,9 @@ object ReduceWindowKeys extends Pass:
       case _ =>
         node
 
-  private def shared(calls: Seq[WindowFunction]): Set[VExpr] = calls
-    .map(_.partitionBy.map(_.expr).toSet)
-    .reduce(_ intersect _)
+  private def shared(calls: Seq[WindowFunction]): Seq[VExpr] =
+    val keys = calls.map(_.partitionBy.map(_.expr))
+    keys.head.filter(k => keys.tail.forall(_.exists(VExpr.equal(_, k))))
 
   private class Keys(child: RuntimePlan):
     private val constant   = constants(child)
@@ -92,7 +92,8 @@ object ReduceWindowKeys extends Pass:
             }
             .toSet
         val refs = BExpr(e).refs
-        known.contains(e) || refs.forall(r => cols.contains(r) || constant.contains(r)) ||
+        known.exists(VExpr.equal(_, e)) ||
+        refs.forall(r => cols.contains(r) || constant.contains(r)) ||
         (refs.nonEmpty && below.exists(_.determines(cols ++ constant, refs)))
       }
 

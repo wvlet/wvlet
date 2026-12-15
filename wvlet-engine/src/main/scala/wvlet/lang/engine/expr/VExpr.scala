@@ -38,6 +38,14 @@ trait VExpr extends Identified:
 
 object VExpr:
   /**
+    * Whether `a` and `b` are equal (`==`) and call nothing volatile. A volatile expression
+    * (`random()`) equals none, not even itself: two evaluations may differ, so it is never dropped
+    * as a repeat or shared. `==` compares row functions' closures by reference, so it doesn't merge
+    * calls over other subquery rows
+    */
+  def equal(a: VExpr, b: VExpr): Boolean = a == b && !RowFn.callsVolatile(a)
+
+  /**
     * A constant of a known type as display text: as is, or quoted SQL-style when its text could
     * read as NULL, an empty value, or more than one value or expression (`'x:string),lit(y'`
     * against `'x', 'y'`), so that plans tell different values apart. A value whose type doesn't

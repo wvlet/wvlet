@@ -323,6 +323,25 @@ class ExprIdTest extends UniTest:
     Seq(a.id, key.id, window.id, agg.id, frame.id).distinct.size shouldBe 5
   }
 
+  test("match equal deterministic expressions only, for passes that compare with ==") {
+    val random = ScalarFunctions.lookup("random", Nil).get
+    val r      = Compare(CmpOp.Lt, random, Const(0.5, PType.Float64))
+    VExpr.equal(r, r) shouldBe false
+    VExpr.equal(CastExpr(r, PType.Str), CastExpr(r, PType.Str)) shouldBe false
+    val c = Compare(CmpOp.Lt, col(PType.Float64), Const(0.5, PType.Float64))
+    VExpr.equal(c, Compare(CmpOp.Lt, col(PType.Float64), Const(0.5, PType.Float64))) shouldBe true
+    // A closure over subquery rows equals only itself, as `==` compares it by reference
+    def lambda = RowFn(
+      "list_transform",
+      Seq(col(PType.AnyT)),
+      PType.AnyT,
+      KeyedFn.ofLambda("y", isVolatile = false, readsContext = true)(a => a(0))
+    )
+    val l = lambda
+    VExpr.equal(l, l) shouldBe true
+    VExpr.equal(l, lambda) shouldBe false
+  }
+
   test("have no value id for volatile expressions and what holds them") {
     def random                = ScalarFunctions.lookup("random", Nil).get
     def lambda(rows: Boolean) = RowFn(
