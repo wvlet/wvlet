@@ -169,6 +169,9 @@ trait FlowStageRunner:
   *   dependencies and run slots count only that project's runs
   * @param revision
   *   The project revision the flow was compiled from, recorded on every run
+  * @param auditUser
+  *   The user a run started outside a query runs for: statements sent to external engines carry
+  *   `QueryAudit(auditUser, runId)` unless the caller's thread already has an audit
   */
 class FlowExecutor(
     connector: Connector,
@@ -188,7 +191,8 @@ class FlowExecutor(
     taskQueue: Option[TaskQueue] = None,
     itemStore: Option[ItemStore] = None,
     project: Option[String] = None,
-    revision: Option[Int] = None
+    revision: Option[Int] = None,
+    auditUser: Option[String] = None
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -360,7 +364,8 @@ class FlowExecutor(
       jumpDepth = 0,
       runArgs = FlowExecutor.renderBindings(paramBindings),
       runTimeMillis = resolvedRunTime.toInstant.toEpochMilli,
-      newRunId = runId
+      newRunId = runId,
+      callerAudit = QueryAudit.current
     )
 
   end execute
@@ -375,15 +380,31 @@ class FlowExecutor(
           .FLOW_NOT_FOUND
           .newException(s"Flow '${name}' referenced by a -> jump is not found")
 
+  // The caller's audit (a `run flow` statement's query) wins; otherwise each run, jumps included,
+  // is tagged with its own run id
   private def executeInternal(
       flow: FlowDef,
       resumeFrom: Option[FlowRunRecord],
       jumpDepth: Int,
       runArgs: Map[String, String],
       runTimeMillis: Long,
-      newRunId: Option[String] = None
+      newRunId: Option[String] = None,
+      callerAudit: Option[QueryAudit] = None
   )(using ctx: Context): FlowExecutionResult =
-    val runId     = resumeFrom.map(_.runId).orElse(newRunId).getOrElse(ULID.newULIDString)
+    val runId = resumeFrom.map(_.runId).orElse(newRunId).getOrElse(ULID.newULIDString)
+    QueryAudit.withCurrent(callerAudit.orElse(auditUser.map(QueryAudit(_, runId)))) {
+      runInternal(flow, resumeFrom, jumpDepth, runArgs, runTimeMillis, runId, callerAudit)
+    }
+
+  private def runInternal(
+      flow: FlowDef,
+      resumeFrom: Option[FlowRunRecord],
+      jumpDepth: Int,
+      runArgs: Map[String, String],
+      runTimeMillis: Long,
+      runId: String,
+      callerAudit: Option[QueryAudit]
+  )(using ctx: Context): FlowExecutionResult =
     val startedAt = System.currentTimeMillis()
     workEnv.info(s"Executing flow ${flow.name.name} (run: ${runId})")
 
@@ -1290,13 +1311,14 @@ class FlowExecutor(
               resumeFrom = None,
               jumpDepth = jumpDepth + 1,
               runArgs = FlowExecutor.renderBindings(paramBindings),
-              runTimeMillis = jumpRunTime.toInstant.toEpochMilli
+              runTimeMillis = jumpRunTime.toInstant.toEpochMilli,
+              callerAudit = callerAudit
             )
         }
 
     result
 
-  end executeInternal
+  end runInternal
 
   /**
     * Fire the flow-level notification hooks (`on_failure:` / `on_success:` / `on_finish:`) of a

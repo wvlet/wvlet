@@ -198,6 +198,8 @@ Every statement a server query sends to Snowflake or Trino names the Wvlet user 
 - **Snowflake:** the statement's `QUERY_TAG`, in the `QUERY_TAG` column of `QUERY_HISTORY`.
 - **Trino:** the client tags `wvlet:user=<user>` and `wvlet:query_id=<query id>`, shown with each query's session in the Trino web UI and passed to event listeners and resource group selectors.
 
+A flow run that the server starts outside a query, from the flow API, the web UI, or a project schedule, uses the same tag with the user the run executes as (a project's run-as principal) and the flow run id in place of the query id.
+
 The tag records identity only: Snowflake and Trino still authorize the service credential.
 
 ## Monitoring API
