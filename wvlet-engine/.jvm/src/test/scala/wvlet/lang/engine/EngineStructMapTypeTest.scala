@@ -113,4 +113,47 @@ class EngineStructMapTypeTest extends UniTest:
     )
   }
 
+  test("list_concat widens the struct and map elements of its lists, as DuckDB") {
+    flow(
+      "select list_concat([{a: 1}], [{a: 2.5}]) as l" ->
+        "select list_concat([{'a': 1}], [{'a': 2.5}]) l",
+      "select list_concat([{a: 1}], [{b: 2}]) as l" ->
+        "select list_concat([{'a': 1}], [{'b': 2}]) l",
+      "select list_concat([{a: 1, b: 2}], [{a: 3}]) as l" ->
+        "select list_concat([{'a': 1, 'b': 2}], [{'a': 3}]) l",
+      "select list_concat([{d: '2020-01-01'::date}], [{d: '2020-01-01 01:00:00'::timestamp}]) as l" ->
+        "select list_concat([{'d': date '2020-01-01'}], [{'d': timestamp '2020-01-01 01:00:00'}]) l",
+      "select list_concat([{a: 1}], [{A: 2.5}]) as l" ->
+        "select list_concat([{'a': 1}], [{'A': 2.5}]) l",
+      "select list_concat([{a: [1]}], [{a: [2.5]}]) as l" ->
+        "select list_concat([{'a': [1]}], [{'a': [2.5]}]) l",
+      "select typeof(list_concat([{a: 1}], [{b: 2}])) as t" ->
+        "select typeof(list_concat([{'a': 1}], [{'b': 2}])) t"
+    )
+    sql(
+      "select list_concat([MAP{'a':1}], [MAP{'b':2.5}]) l",
+      "select typeof(list_concat([MAP{'a':1}], [MAP{'b':2.5}])) t",
+      "select list_concat([MAP{'a':date '2020-01-01'}], [MAP{'b':timestamp '2020-01-01 01:00:00'}]) l"
+    )
+    for q <- Seq(
+        "select list_concat([MAP{'a':1}], [MAP{1:2}]) l",
+        "select list_concat([MAP{'a':1}], [MAP{'b':'x'}]) l"
+      )
+    do
+      val (d, e) = runner.results(KnownDifferences.Entry("t", "", Language.Sql, q, "", "", Some(q)))
+      (d.startsWith("error:") && e.startsWith("error:")) shouldBe true
+    val (d, e) = runner.results(
+      KnownDifferences.Entry(
+        "t",
+        "",
+        Language.Flow,
+        "select list_concat([{a: 1}], [{a: 'x'}]) as l",
+        "",
+        "",
+        Some("select list_concat([{'a': 1}], [{'a': 'x'}]) l")
+      )
+    )
+    (d.startsWith("error:") && e.startsWith("error:")) shouldBe true
+  }
+
 end EngineStructMapTypeTest
