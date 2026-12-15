@@ -589,8 +589,9 @@ object MorselOp:
 
     def release(): Unit =
       if done.compareAndSet(false, true) then
-        budget.release(bytes)
+        // The reverse of acquiring, so that a query never counts more than the budget holds
         memory.addScanBytes(-bytes)
+        budget.release(bytes)
 
   private enum Item:
     /**
