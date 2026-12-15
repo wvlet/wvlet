@@ -695,7 +695,7 @@ lazy val cli = project
     packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
   // oltp.jvm only registers the `oltp` connector at runtime; main code never references it
-  .dependsOn(server, cliCore.jvm, oltp.jvm)
+  .dependsOn(server, cliCore.jvm, oltp.jvm, testUtil % Test)
 
 /**
   * Shared test helpers that wrap uni-test (e.g., AirSpec-DI-style `initDesign` + per-test
