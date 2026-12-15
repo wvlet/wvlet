@@ -13,6 +13,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.planner.ExecutionPlanner
+import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.expr.LongLiteral
@@ -224,6 +225,36 @@ class FlowExecutorTest extends UniTest:
       stageRunner = Some(runner)
     )
     result.stageResults.map(_.state) shouldBe List(StageState.Success, StageState.Success)
+  }
+
+  private def auditsOfStages(caller: Option[QueryAudit]): (String, List[Option[QueryAudit]]) =
+    val audits = java.util.concurrent.ConcurrentLinkedQueue[Option[QueryAudit]]()
+    val runner =
+      new FlowStageRunner:
+        override def run(stage: StageDef, targetTable: String)(using Context): Unit = audits.add(
+          QueryAudit.current
+        )
+    val (flow, ctx) = compileFlow("""flow AuditFlow = {
+        |  stage a = from [[1]] as t(id)
+        |  stage b = from a | select *
+        |}""".stripMargin)
+    val result =
+      QueryAudit.withCurrent(caller) {
+        FlowExecutor(connector, workEnv, stageRunner = Some(runner), auditUser = Some("svc-etl"))
+          .execute(flow)(using ctx)
+      }
+    import scala.jdk.CollectionConverters.*
+    (result.runId, audits.asScala.toList)
+
+  test("tag the statements of a run started outside a query with its user and run id") {
+    val (runId, audits) = auditsOfStages(caller = None)
+    audits shouldBe List.fill(2)(Some(QueryAudit("svc-etl", runId)))
+  }
+
+  test("keep the audit of the query that started a run") {
+    val caller      = QueryAudit("alice", "q1")
+    val (_, audits) = auditsOfStages(caller = Some(caller))
+    audits shouldBe List.fill(2)(Some(caller))
   }
 
   test("fail a stage whose body throws a fatal error instead of waiting for it forever") {

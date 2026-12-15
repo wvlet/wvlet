@@ -193,7 +193,7 @@ class FlowApiImpl(
                 .revision} in the background"
         )
       case _ =>
-        launchWorkFolderRun(r.flowName, r.runId, resumeFrom = Some(r))
+        launchWorkFolderRun(r.flowName, r.runId, principal, resumeFrom = Some(r))
         FlowRunActionResult(
           runId = r.runId,
           accepted = true,
@@ -220,7 +220,13 @@ class FlowApiImpl(
         requireWorkFolderAdmin(principal)
         val (flowName, args) = invalidRequestOnError(FlowRunLauncher.parseFlowCall(request.flow))
         val runId            = ULID.newULIDString
-        launchWorkFolderRun(flowName, runId, args = args, run = FlowRunOptions().withRunId(runId))
+        launchWorkFolderRun(
+          flowName,
+          runId,
+          principal,
+          args = args,
+          run = FlowRunOptions().withRunId(runId)
+        )
         FlowRunActionResult(
           runId = runId,
           accepted = true,
@@ -248,11 +254,13 @@ class FlowApiImpl(
 
   /**
     * Run a flow of the work folder in the background. It compiles first, so unknown flows and
-    * compile errors fail the call instead of the run (an RPC must not block for a whole flow)
+    * compile errors fail the call instead of the run (an RPC must not block for a whole flow). Its
+    * statements to external engines are tagged with `principal`'s user and the run id
     */
   private def launchWorkFolderRun(
       flowName: String,
       runId: String,
+      principal: Principal,
       resumeFrom: Option[FlowRunRecord] = None,
       args: List[wvlet.lang.model.expr.FunctionArg] = Nil,
       run: FlowRunOptions = FlowRunOptions()
@@ -277,7 +285,7 @@ class FlowApiImpl(
             args = args,
             // Activity stages dispatch to the workers polling this server
             taskQueue = Some(taskQueue),
-            run = run
+            run = run.withAuditUser(principal.user)
           )
         }
       catch

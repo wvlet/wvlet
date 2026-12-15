@@ -251,7 +251,7 @@ class ProjectFlowRuns(
           resumeFrom = resumeFrom,
           args = args,
           taskQueue = Some(taskQueue),
-          run = run.withProject(c.project).withRevision(c.revision)
+          run = run.withProject(c.project).withRevision(c.revision).withAuditUser(c.principal.user)
         )
       }
     catch

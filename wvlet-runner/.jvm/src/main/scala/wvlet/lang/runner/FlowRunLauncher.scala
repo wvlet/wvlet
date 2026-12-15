@@ -248,7 +248,8 @@ object FlowRunLauncher extends LogSupport:
         taskQueue = taskQueue,
         itemStore = itemStore,
         project = run.project,
-        revision = run.revision
+        revision = run.revision,
+        auditUser = run.auditUser
       )
       val result =
         try
@@ -278,12 +279,16 @@ end FlowRunLauncher
   *   The deployed project the flow was compiled from
   * @param revision
   *   The project revision the flow was compiled from
+  * @param auditUser
+  *   The user the run executes as, tagged with the run id on statements sent to external engines
+  *   when the run is not started by a query
   */
 case class FlowRunOptions(
     runTime: Option[ZonedDateTime] = None,
     runId: Option[String] = None,
     project: Option[String] = None,
-    revision: Option[Int] = None
+    revision: Option[Int] = None,
+    auditUser: Option[String] = None
 ):
   def withRunTime(t: ZonedDateTime): FlowRunOptions = copy(runTime = Some(t))
   def noRunTime(): FlowRunOptions                   = copy(runTime = None)
@@ -293,3 +298,5 @@ case class FlowRunOptions(
   def noProject(): FlowRunOptions                   = copy(project = None)
   def withRevision(n: Int): FlowRunOptions          = copy(revision = Some(n))
   def noRevision(): FlowRunOptions                  = copy(revision = None)
+  def withAuditUser(user: String): FlowRunOptions   = copy(auditUser = Some(user))
+  def noAuditUser(): FlowRunOptions                 = copy(auditUser = None)
