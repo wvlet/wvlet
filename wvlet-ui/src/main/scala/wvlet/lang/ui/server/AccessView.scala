@@ -810,7 +810,7 @@ object AccessView:
       grantee: String = ""
   )
 
-  def privilegeHint(p: String, kind: String = ""): String =
+  def privilegeHint(p: String, kind: String): String =
     p match
       case "usage" if kind == "project" =>
         "sees it and its runs"

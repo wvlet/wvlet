@@ -66,7 +66,8 @@ case class ProjectAccess(
 
 /**
   * The call point of project grants: every [[ProjectApiImpl]] call asks it before reading or
-  * storing anything, and every run of a project's flow asks for [[ProjectAction.Trigger]]. An
+  * storing anything, and every run of a project's flow asks for [[ProjectAction.Trigger]], except a
+  * call by an admin of the org that deployed the project ([[ProjectFlowRuns.authorizeTrigger]]). An
   * implementation throws a PERMISSION_DENIED `ServiceException` to deny
   */
 trait ProjectAuthorizer:
