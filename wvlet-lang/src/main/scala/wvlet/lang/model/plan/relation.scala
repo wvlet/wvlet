@@ -201,6 +201,14 @@ enum TablePin:
   case AtSnapshot(name: String)
   case AtBranch(name: String)
 
+  /**
+    * The row changes of the table in versions `from` + 1 to `to` (the statement's version when
+    * None), `changes(t, from: 120)`: each transaction's rows, or with `net` their sum, with the
+    * change columns [[TablePin.changeColumns]] after the table's. `key` names the columns that pair
+    * deletes and inserts into updates
+    */
+  case Changes(from: Long, to: Option[Long] = None, net: Boolean = false, key: Seq[String] = Nil)
+
   /** The Wvlet spelling, e.g. `at version 120` */
   def wvlet: String =
     this match
@@ -210,6 +218,37 @@ enum TablePin:
         s"at snapshot ${n}"
       case AtBranch(n) =>
         s"at branch ${n}"
+      case c: Changes =>
+        s"changes(${c.args})"
+
+end TablePin
+
+object TablePin:
+  /** The columns `changes(t, ...)` adds after the table's own */
+  val changeColumns: Seq[(String, DataType)] = Seq(
+    "_change"     -> DataType.StringType,
+    "_version"    -> DataType.LongType,
+    "_tx_ordinal" -> DataType.LongType,
+    "_tx_id"      -> DataType.StringType,
+    "_author"     -> DataType.StringType,
+    "_time"       -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+  )
+
+  extension (c: Changes)
+    /** The arguments after the table, e.g. `from: 120, net: true` */
+    def args: String =
+      val key =
+        c.key match
+          case Seq() =>
+            Nil
+          case Seq(k) =>
+            Seq(s"key: ${k}")
+          case ks =>
+            Seq(s"key: [${ks.mkString(", ")}]")
+      (
+        Seq(s"from: ${c.from}") ++ c.to.map(t => s"to: ${t}") ++ Option.when(c.net)("net: true") ++
+          key
+      ).mkString(", ")
 
 /**
   * Reference to a table structured data (tables or other query results)

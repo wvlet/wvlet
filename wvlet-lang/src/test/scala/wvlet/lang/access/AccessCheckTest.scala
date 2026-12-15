@@ -127,6 +127,14 @@ class AccessCheckTest extends UniTest:
     e.getMessage shouldContain "sales.raw.events"
   }
 
+  test("should check changes() of a table as a read of the table") {
+    failure(newCompiler(bob), "from changes(raw.events, from: 1)").statusCode shouldBe
+      StatusCode.PERMISSION_DENIED
+    // A reader passes the check; DuckDB then has no changes() to run it with
+    failure(newCompiler(alice), "from changes(daily, from: 1)").statusCode shouldBe
+      StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should check tables in joins and subqueries") {
     val ok = sqlOf(newCompiler(bob), "from daily")
     ok shouldContain "daily"

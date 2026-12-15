@@ -3843,7 +3843,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             consume(WvletToken.L_PAREN)
             val args = functionArgs(isNamed = true)
             consume(WvletToken.R_PAREN)
-            TableFunctionCall(tableOrFunctionName, args, spanFrom(t.span))
+            changesOf(tableOrFunctionName, args, spanFrom(t.span)).getOrElse(
+              TableFunctionCall(tableOrFunctionName, args, spanFrom(t.span))
+            )
           case _ =>
             val pin = tablePin(branches = true)
             TableRef(tableOrFunctionName, spanFrom(t.span), pin)
@@ -4596,6 +4598,84 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     *   true where `x = v` always names an argument (table functions and flows). Otherwise it is a
     *   comparison, unless the called definition turns out to have a parameter x
     */
+  /**
+    * `changes(t, from: 120[, to: 130][, net: true][, key: [c1, c2]])`: the row changes of table
+    * `t`, a read of `t` pinned to [[TablePin.Changes]]. None when the call isn't one, such as a
+    * model or function named `changes` called without a table and `from:`
+    */
+  private def changesOf(
+      name: QualifiedName,
+      args: List[FunctionArg],
+      span: Span
+  ): Option[TableRef] =
+    def named(n: String) = args.find(_.name.exists(_.name.equalsIgnoreCase(n)))
+    (name.fullName.equalsIgnoreCase("changes"), args.headOption, named("from")) match
+      case (true, Some(FunctionArg(None, table: QualifiedName, _, _, _, _)), Some(from)) =>
+        def version(a: FunctionArg): Long =
+          a.value match
+            case l: LongLiteral =>
+              l.value
+            case other =>
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"changes() takes a version number for ${a.name.get.name}, not ${other}",
+                  other.sourceLocationOfCompilationUnit
+                )
+        val known = Set("from", "to", "net", "key")
+        args
+          .tail
+          .find(a => a.name.forall(n => !known(n.name.toLowerCase)))
+          .foreach { a =>
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(
+                "changes() takes a table, then from:, to:, net:, and key:",
+                a.sourceLocationOfCompilationUnit
+              )
+          }
+        val net = named("net").exists(
+          _.value match
+            case _: TrueLiteral =>
+              true
+            case _: FalseLiteral =>
+              false
+            case other =>
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"changes() takes true or false for net, not ${other}",
+                  other.sourceLocationOfCompilationUnit
+                )
+        )
+        def column(e: Expression): String =
+          e match
+            case n: NameExpr if n.nameParts.size == 1 =>
+              n.leafName
+            case other =>
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"changes() takes column names for key, not ${other}",
+                  other.sourceLocationOfCompilationUnit
+                )
+        val key = named("key")
+          .toSeq
+          .flatMap(
+            _.value match
+              case a: ArrayConstructor =>
+                a.values.map(column)
+              case other =>
+                Seq(column(other))
+          )
+        val pin = TablePin.Changes(version(from), named("to").map(version), net, key)
+        Some(TableRef(table, span, Some(pin)))
+      case _ =>
+        None
+    end match
+
+  end changesOf
+
   def functionArgs(isNamed: Boolean = false): List[FunctionArg] =
     val t = scanner.lookAhead()
     t.token match
@@ -4617,6 +4697,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.DISTINCT =>
         consume(WvletToken.DISTINCT)
         functionArg(isNamed, isDistinct = true)
+      case id
+          if isNamed &&
+            (id.isIdentifier || id == WvletToken.FROM || id == WvletToken.TO) &&
+            scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.COLON) =>
+        // `x: v` names an argument of a table function call; `from` and `to` may be names here
+        val name = consumeToken()
+        consume(WvletToken.COLON)
+        FunctionArg(Some(Name.termName(name.str)), expression(), isDistinct, Nil, spanFrom(t))
       case id if id.isIdentifier =>
         // `x is null` is also parsed as Eq, but doesn't name an argument
         val hasName = scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.EQ)
@@ -4637,6 +4725,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             FunctionArg(None, e, isDistinct, Nil, spanFrom(t))
       case _ =>
         FunctionArg(None, expression(), isDistinct, Nil, spanFrom(t))
+    end match
   }
 
   /**

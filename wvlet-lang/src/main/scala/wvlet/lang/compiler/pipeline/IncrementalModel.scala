@@ -376,6 +376,9 @@ object IncrementalSources:
     pin match
       case Some(p @ (TablePin.AtSnapshot(_) | TablePin.AtBranch(_))) =>
         Some(s"reads ${name} ${p.wvlet}")
+      // Without `to`, the changes grow with the table
+      case Some(c: TablePin.Changes) if c.to.isEmpty =>
+        Some(s"reads changes(${name}, ${c.args})")
       case _ =>
         None
 

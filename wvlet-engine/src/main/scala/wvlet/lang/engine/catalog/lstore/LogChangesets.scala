@@ -96,17 +96,22 @@ object LogChangesets:
     }
 
   /**
+    * The first version whose batch `catalog` still keeps, as of `view`. Truncation deletes batches
+    * below the latest horizon, which a pinned view may not know yet. A branch reads its parent's
+    * batches up to its fork, which the parent keeps only from the branch's floor
+    */
+  def firstKept(catalog: LogCatalog, view: CatalogView): Long =
+    val parentKept = catalog.branchInfo.fold(1L)(b => catalog.floor.floor min (b.forkSeq + 1))
+    Seq(view.horizon, catalog.latest.horizon, parentKept, 1L).max
+
+  /**
     * `system.changesets` of `view`, newest first. Versions at or above the latest horizon come from
     * the batches, with each transaction's relations; below it, from the commit rows the catalog
     * keeps, whose `tx_ordinal` and `relations` are null
     */
   def table(catalog: LogCatalog, view: CatalogView, as: String, defaultSchema: String): MemTable =
-    // Truncation deletes batches below the latest horizon, which a pinned view may not know yet. A
-    // branch reads its parent's batches up to its fork, which the parent keeps only from the
-    // branch's floor
-    val parentKept = catalog.branchInfo.fold(1L)(b => catalog.floor.floor min (b.forkSeq + 1))
-    val first      = Seq(view.horizon, catalog.latest.horizon, parentKept, 1L).max
-    val kept       = read(catalog, first - 1, view.seq).map { c =>
+    val first = firstKept(catalog, view)
+    val kept  = read(catalog, first - 1, view.seq).map { c =>
       Seq(
         c.seq,
         c.ordinal.toLong,

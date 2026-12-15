@@ -479,6 +479,8 @@ class LogWarehouse(
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(s"at branch ${name} names a branch, not a version")
+      case c: TablePin.Changes =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"${c.wvlet} names changes, not a version")
 
   /** Table `key` as of version `seq`, named `as` in the engine catalog */
   def tableAtVersion(key: String, seq: Long, as: String): WarehouseTable =
@@ -487,6 +489,115 @@ class LogWarehouse(
       CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
     )
     tableIn(view, key, as, s"at version ${seq}")
+
+  /**
+    * The row changes of table `key` in versions `from` + 1 to `to` (`changes(t, from: a, to: b)`),
+    * named `as`: each transaction's rows in commit order, or with `net` their sum. Deletes and
+    * inserts of one key become updates, by `keyColumns` or else the table's only declared key
+    */
+  def changesTable(
+      key: String,
+      from: Long,
+      to: Long,
+      net: Boolean,
+      keyColumns: Seq[String],
+      as: String
+  ): LogChangesTable =
+    val head = catalog.head
+    if from < 0 || from > to || to > head then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"changes() reads versions after from up to to, with 0 <= from <= to <= ${head}: " +
+            s"from ${from}, to ${to}"
+        )
+    val name      = nameOf(key)
+    val now       = catalog.at(to)
+    val (id, row) = lookup(now, key).getOrElse(
+      throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found at version ${to}: ${key}")
+    )
+    val old = catalog.at(from)
+    // A table created after `from` starts empty, so its first rows are inserts
+    val oldRow =
+      lookup(old, key) match
+        case Some((oldId, r)) if oldId == id =>
+          Some(r)
+        case Some(_) =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"changes() can't follow ${name}: it was replaced after version ${from}")
+        case None =>
+          None
+    val start =
+      if oldRow.isEmpty then
+        Nil
+      else
+        old.files(id)
+    CatalogExpiry.checkRetained(catalog, Some(id), from, name)
+    if old.deleteFiles(id).nonEmpty || now.deleteFiles(id).nonEmpty then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"changes() can't read ${name} yet: it has delete files")
+    val table    = tableAt(now, id, row, Some(as))
+    val columns  = table.schema.names
+    val declared =
+      table.uniqueKeys match
+        case Seq(k) =>
+          k
+        case _ =>
+          Nil
+    val keyIdx =
+      (
+        if keyColumns.nonEmpty then
+          keyColumns
+        else
+          declared
+      ).map { c =>
+        columns.indexWhere(_.equalsIgnoreCase(c)) match
+          case -1 =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"changes() key column ${c} is not a column of ${name}")
+          case i =>
+            i
+      }
+    def read(fs: Seq[(FileId, PartitionRow)]): Option[WarehouseTable] =
+      Option.when(fs.nonEmpty)(tableAt(now, id, row, Some(as), Some(fs)))
+    val parts =
+      if net then
+        if oldRow.exists(_.schemaVersion != row.schemaVersion) then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"changes() can't follow ${name}: its schema changed after ${from}")
+        val diff = FileDiff.of(start.map(f => f._1 -> f), now.files(id).map(f => f._1 -> f))
+        Seq(
+          LogTableChanges.ChangePart(
+            LogTableChanges.netValues,
+            read(diff.added),
+            read(diff.retired)
+          )
+        )
+      else
+        val first = LogChangesets.firstKept(catalog, catalog.latest)
+        if from + 1 < first then
+          throw StatusCode
+            .VERSION_EXPIRED
+            .newException(
+              s"The log entries of ${name} before version ${first} have expired; " +
+                s"changes() needs a from of at least ${first - 1}, or net: true"
+            )
+        LogTableChanges
+          .txFiles(catalog, id, start, LogChangesets.read(catalog, from, to), name)
+          .map(t =>
+            LogTableChanges.ChangePart(
+              LogTableChanges.txValues(t.c),
+              read(t.added),
+              read(t.retired)
+            )
+          )
+    LogChangesTable(as, table.schema, parts, keyIdx)
+
+  end changesTable
 
   /**
     * The file diff of table `key` from version `from` to the version the next statement reads (with

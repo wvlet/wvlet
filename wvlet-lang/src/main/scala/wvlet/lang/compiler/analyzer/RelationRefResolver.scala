@@ -15,6 +15,7 @@ package wvlet.lang.compiler.analyzer
 
 import wvlet.lang.api.Span
 import wvlet.lang.catalog.Catalog.TableName
+import wvlet.lang.catalog.Catalog
 import wvlet.lang.compiler.CatalogSite
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.ContextLogSupport
@@ -72,12 +73,22 @@ object RelationRefResolver extends ContextLogSupport:
       case None =>
         resolveUnpinned(ref, resolveAsTable)
 
+  // `changes(t, ...)` has the change columns after the table's
+  private def withChanges(pin: TablePin)(tbl: Catalog.TableDef): Catalog.TableDef =
+    pin match
+      case _: TablePin.Changes if !tbl.columns.exists(_.name == "_change") =>
+        tbl.copy(columns =
+          tbl.columns ++ TablePin.changeColumns.map((n, t) => Catalog.TableColumn(n, t))
+        )
+      case _ =>
+        tbl
+
   private def resolveAt(ref: TableRef, pin: TablePin, context: Context): Relation =
     if nameParts(ref.name).length > 3 then
       ref
     else
       val tableName = TableName.parse(ref.name.fullName)
-      context.catalog.findTableAt(tableName, context.defaultSchema, pin) match
+      context.catalog.findTableAt(tableName, context.defaultSchema, pin).map(withChanges(pin)) match
         case Some(tbl) =>
           // A catalog may name the version's table on its own (e.g. `t@120`); the reference keeps
           // its name for column qualifiers

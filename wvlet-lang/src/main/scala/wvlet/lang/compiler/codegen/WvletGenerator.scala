@@ -1691,13 +1691,21 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
   private def tableInput(e: TableInput)(using sc: SyntaxContext): Doc =
     e match
       case t: TableRef =>
-        nameExpr(t.name) + pinDoc(t.pin)
+        pinned(nameExpr(t.name), t.pin)
       case t: TableScan =>
-        nameExpr(t.name.toExpr) + pinDoc(t.pin)
+        pinned(nameExpr(t.name.toExpr), t.pin)
       case r: RawSQL =>
         expr(r.sqlExpr) + r.connector.map(c => ws + text("in") + ws + text(c)).getOrElse(empty)
       case other =>
         expr(e.sqlExpr)
+
+  // `changes(t, from: 120)` wraps the table; other pins follow it
+  private def pinned(table: Doc, pin: Option[TablePin]): Doc =
+    pin match
+      case Some(c: TablePin.Changes) =>
+        text("changes") + paren(table + text(", ") + text(c.args))
+      case _ =>
+        table + pinDoc(pin)
 
   private def pinDoc(pin: Option[TablePin]): Doc =
     pin match
