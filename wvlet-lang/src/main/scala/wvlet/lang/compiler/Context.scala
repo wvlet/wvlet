@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.AccessFilteredCatalog
 import wvlet.lang.access.Principal
@@ -119,17 +120,24 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // allows everything, and the compiler then skips access checks altogether
   private var accessPrincipal: Principal  = Principal.admin
   private var accessPolicy: AccessControl = AccessControl.allowAll
+  private var audit: AccessAudit          = AccessAudit.none
 
   def principal: Principal         = accessPrincipal
   def accessControl: AccessControl = accessPolicy
+  def accessAudit: AccessAudit     = audit
 
   /** Whether a policy other than allow-all is configured, so statements are checked */
   def isAccessControlled: Boolean = !accessPolicy.isAllowAll
   def isAdmin: Boolean            = accessPolicy.isAdmin(accessPrincipal)
 
-  def setAccessControl(principal: Principal, accessControl: AccessControl): Unit =
+  def setAccessControl(
+      principal: Principal,
+      accessControl: AccessControl,
+      accessAudit: AccessAudit = AccessAudit.none
+  ): Unit =
     accessPrincipal = principal
     accessPolicy = accessControl
+    audit = accessAudit
     filteredCatalogs.synchronized(filteredCatalogs.clear())
     checkedTables.synchronized(checkedTables.clear())
 

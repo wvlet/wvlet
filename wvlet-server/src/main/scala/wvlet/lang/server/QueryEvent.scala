@@ -79,29 +79,43 @@ object QueryEventListener:
   * file per UTC day.
   */
 class JsonLinesQueryEventLogger(folder: String) extends QueryEventListener with LogSupport:
-  private val weaver  = Weaver.of[QueryEvent]
-  private val dayFmt  = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC)
-  private var day     = ""
-  private var current = Option.empty[BufferedWriter]
-  private var closed  = false
+  private val weaver = Weaver.of[QueryEvent]
+  private val out    = DailyJsonLines(folder, "query-events")
 
-  /** The file today's events go to */
-  def fileOf(at: Instant): File = File(folder, s"query-events-${dayFmt.format(at)}.jsonl")
+  /** The file the events of `at`'s day go to */
+  def fileOf(at: Instant): File = out.fileOf(at)
 
   override def onEvent(event: QueryEvent): Unit =
     debug(
       s"Query ${event.queryId} ${event.eventType}: ${event.status}" +
         event.errorMessage.map(m => s" (${m})").getOrElse("")
     )
-    val line = weaver.toJson(event)
-    synchronized {
-      // Events of queries still finishing at shutdown are dropped, not written to a reopened file
-      if !closed then
-        val w = writerFor(Instant.now())
-        w.write(line)
-        w.newLine()
-        w.flush()
-    }
+    out.append(weaver.toJson(event))
+
+  override def close(): Unit = out.close()
+
+end JsonLinesQueryEventLogger
+
+/**
+  * Appends lines to `<folder>/<prefix>-yyyy-MM-dd.jsonl`, starting a new file per UTC day. Lines
+  * appended after [[close]] are dropped, so events still arriving at shutdown don't reopen a file.
+  */
+class DailyJsonLines(folder: String, prefix: String) extends AutoCloseable with LogSupport:
+  private val dayFmt  = DateTimeFormatter.ofPattern("yyyy-MM-dd").withZone(ZoneOffset.UTC)
+  private var day     = ""
+  private var current = Option.empty[BufferedWriter]
+  private var closed  = false
+
+  /** The file the lines of `at`'s day go to */
+  def fileOf(at: Instant): File = File(folder, s"${prefix}-${dayFmt.format(at)}.jsonl")
+
+  def append(line: String): Unit = synchronized {
+    if !closed then
+      val w = writerFor(Instant.now())
+      w.write(line)
+      w.newLine()
+      w.flush()
+  }
 
   private def writerFor(now: Instant): BufferedWriter =
     val today = dayFmt.format(now)
@@ -124,7 +138,7 @@ class JsonLinesQueryEventLogger(folder: String) extends QueryEventListener with 
       w.close()
     catch
       case NonFatal(e) =>
-        warn(s"Failed to close the query event log: ${e.getMessage}")
+        warn(s"Failed to close ${prefix} log: ${e.getMessage}")
 
   override def close(): Unit = synchronized {
     closed = true
@@ -132,4 +146,4 @@ class JsonLinesQueryEventLogger(folder: String) extends QueryEventListener with 
     current = None
   }
 
-end JsonLinesQueryEventLogger
+end DailyJsonLines

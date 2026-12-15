@@ -13,6 +13,7 @@
  */
 package wvlet.lang.compiler
 
+import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
@@ -159,8 +160,11 @@ class Compiler(
     * Run statements as `principal` under `accessControl`: objects it lacks `usage` on are not
     * found, and statements touching objects it lacks a privilege on fail with PERMISSION_DENIED
     */
-  def setAccessControl(principal: Principal, accessControl: AccessControl): Unit = globalContext
-    .setAccessControl(principal, accessControl)
+  def setAccessControl(
+      principal: Principal,
+      accessControl: AccessControl,
+      accessAudit: AccessAudit = AccessAudit.none
+  ): Unit = globalContext.setAccessControl(principal, accessControl, accessAudit)
 
   /** The connection raw SQL reaches, named in access checks for `usage` on a connection */
   def setDefaultConnectionName(name: String): Unit =

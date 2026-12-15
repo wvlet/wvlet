@@ -288,6 +288,37 @@ wvlet server --api-keys api-keys.json --oidc-issuer https://idp.example.com --oi
 
 - `--oidc-issuer <url>` accepts ID or access tokens (JWTs) of that provider, exactly as its tokens carry it in `iss`; `--oidc-audience` is the `aud` they must carry, usually the client id. The server reads the provider's keys from its discovery document and checks the signature, issuer, audience, and expiry.
 - Claims map to the user: `--oidc-user-claim` (default `email`, then `sub`; a token whose `email_verified` is false is refused), `--oidc-groups-claim` (default `groups`, a list), and the org from `--oidc-org-claim` or a fixed `--oidc-org`. Admins come from the access policy's `admins`.
-- Clients send the API key or token as the bearer token, like the static token: the profile's `token` property, or the web UI's token prompt. Provider tokens expire, so paste a fresh one when requests start failing with an authentication error.
+- Clients send the API key or token as the bearer token, like the static token: the profile's `token` property, or the web UI's token prompt. To let people sign in instead of pasting provider tokens, see [Signing in](#signing-in).
 - `--host <address>` listens beyond loopback (default `127.0.0.1`) and needs API keys or OIDC. Put the server behind a TLS-terminating proxy.
 - Each user gets their own sessions, even when two clients send the same session id. Only server admins may pick another profile, browse server files, use the flows of the server's working folder, or run remote workers; other users get `PERMISSION_DENIED` there. Projects and their flow runs check their [grants](#access-control) on every call.
+
+### Signing in
+
+With a public OAuth client registered at the identity provider, users sign in with `wvlet login` instead of pasting tokens:
+
+```bash
+wvlet server --oidc-issuer https://idp.example.com --oidc-client-id wvlet \
+  --access-policy access.json --host 0.0.0.0
+```
+
+```bash
+$ wvlet login --server https://wvlet.example.com
+Open https://idp.example.com/activate
+and enter the code WDJB-MJHT
+Signed in to https://wvlet.example.com as alice@example.com (org acme, groups analysts)
+```
+
+- `--oidc-client-id` names a public client (no secret) that allows the device authorization grant. `--oidc-cli-client-id` names a separate one for `wvlet login` when the provider keeps native apps apart; it defaults to `--oidc-client-id`. Tokens issued for either client are accepted, so `--oidc-audience` is optional with them.
+- Okta, Microsoft Entra ID, Auth0, and Keycloak offer such clients. Google's device flow needs a client secret, so Google users keep using API keys.
+- The server publishes the issuer and client ids at `GET /v1/auth/login-config` without a token, so clients need only its URL. It holds no secrets.
+- `wvlet login` saves the tokens under `~/.wvlet/credentials/` (readable by you only) and refreshes them before they expire. `wvlet run -t wvlet`, `wvlet deploy`, and `wvlet project` send them when neither `WVLET_SERVER_TOKEN` (with `--server`) nor the profile's `token` is set. `-p <profile>` picks the server from a profile's wvlet connector, as for `wvlet deploy`.
+- `wvlet whoami` shows the user, groups, org, and admin role the server sees. `wvlet logout` deletes the saved tokens. When the provider refuses a refresh, commands fail with "run wvlet login again".
+- Clients send the OIDC ID token, whose audience is the client id. Request the `offline_access` scope at the provider to get refresh tokens.
+- The npm build of the CLI can use a saved sign-in but can't run `wvlet login` or refresh it; use the JVM or native CLI.
+
+### Audit log
+
+With `--access-policy`, the server records each access decision of a query that runs: the user, the object, the privilege, whether it was allowed, and the query id, once per object and privilege in a query. Grants and revokes are recorded too. Hidden objects a query names count as a denied `usage`; listings that skip hidden objects are not recorded.
+
+- Events are appended as JSON lines to `<target>/logs/access-events-yyyy-MM-dd.jsonl`, one file per UTC day, next to the query events.
+- The server keeps the latest 10,000 events in memory for `AccessApi.listAuditEvents`. Server admins see all of them, org admins their org's, and other users their own.

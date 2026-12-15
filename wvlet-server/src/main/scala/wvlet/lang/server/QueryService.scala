@@ -79,7 +79,8 @@ class QueryService(
     resultFolder: IOPath = IOPath.of(
       FileSystem.tempDirectory.path,
       s"wvlet-results-${ULID.newULIDString}"
-    )
+    ),
+    audit: Option[AccessAuditLog] = None
 ) extends LogSupport
     with AutoCloseable:
 
@@ -640,13 +641,21 @@ class QueryService(
     val runner      = sessions.runnerFor(request.sessionId, request.profile, s.principal)
     val queryResult = runner.synchronized {
       // The recorder collects the SQL, engine plans, and memory of the query's statements;
-      // statements sent to Snowflake and Trino carry the user and query id
+      // statements sent to Snowflake and Trino carry the user and query id, and access
+      // decisions are attributed to this query in the audit log
       QueryAudit.withCurrent(Some(QueryAudit(s.principal.user, queryId))) {
-        s.native match
-          case Some(n) =>
-            runner.runStatementInto(request, n.sink(config.resultBatchBytes))(using s.recorder)
+        val run =
+          () =>
+            s.native match
+              case Some(n) =>
+                runner.runStatementInto(request, n.sink(config.resultBatchBytes))(using s.recorder)
+              case None =>
+                runner.runStatement(request)(using s.recorder)
+        audit match
+          case Some(log) =>
+            log.withQuery(queryId)(run())
           case None =>
-            runner.runStatement(request)(using s.recorder)
+            run()
       }
     }
     s.native match

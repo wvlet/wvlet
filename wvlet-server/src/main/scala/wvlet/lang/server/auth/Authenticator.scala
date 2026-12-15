@@ -219,8 +219,15 @@ class OidcAuthenticator(verifier: JwksVerifier, mapping: OidcClaimMapping) exten
 
 object OidcAuthenticator:
   /** An authenticator for tokens of `issuer` issued for `audience` (the client id, usually) */
-  def apply(issuer: String, audience: String, mapping: OidcClaimMapping): OidcAuthenticator =
-    new OidcAuthenticator(Oidc.verifier(issuer).withAudience(audience), mapping)
+  def apply(issuer: String, audience: String, mapping: OidcClaimMapping): OidcAuthenticator = apply(
+    issuer,
+    Seq(audience),
+    mapping
+  )
+
+  /** An authenticator for tokens of `issuer` issued for any of `audiences` */
+  def apply(issuer: String, audiences: Seq[String], mapping: OidcClaimMapping): OidcAuthenticator =
+    new OidcAuthenticator(Oidc.verifier(issuer).withAudience(audiences*), mapping)
 
   // A compact JWS has three dot-separated parts
   private def looksLikeJwt(token: String): Boolean = token.count(_ == '.') == 2

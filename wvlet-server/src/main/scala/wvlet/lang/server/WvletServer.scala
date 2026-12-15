@@ -3,6 +3,8 @@ package wvlet.lang.server
 import wvlet.lang.api.{StatusCode, UrlRedaction}
 import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
 import wvlet.lang.compiler.udf.UdfPolicy
+import wvlet.lang.api.v1.access.AccessApi
+import wvlet.lang.api.v1.access.AccessApi.LoginConfig
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.frontend.{FileApi, FrontendApi, FrontendRPC}
 import wvlet.lang.api.v1.project.ProjectApi
@@ -48,6 +50,7 @@ import wvlet.uni.http.{
   ServiceStatus
 }
 import wvlet.uni.log.LogSupport
+import wvlet.uni.weaver.Weaver
 import wvlet.uni.rx.Rx
 
 import scala.util.Try
@@ -105,6 +108,18 @@ case class WvletServerConfig(
       description = "The audience (aud) OIDC tokens must carry, usually the client id"
     )
     oidcAudience: Option[String] = None,
+    @option(
+      prefix = "--oidc-client-id",
+      description =
+        "The public OAuth client (no secret) of browser sign-in; its ID tokens are accepted"
+    )
+    oidcClientId: Option[String] = None,
+    @option(
+      prefix = "--oidc-cli-client-id",
+      description =
+        "The public OAuth client of `wvlet login` (device flow). default: --oidc-client-id"
+    )
+    oidcCliClientId: Option[String] = None,
     @option(
       prefix = "--oidc-user-claim",
       description = "The token claim naming the user; sub if a token lacks it. default:email"
@@ -212,6 +227,24 @@ case class WvletServerConfig(
   /** The effective bearer token: the explicit option, else the WVLET_SERVER_TOKEN env variable */
   def resolvedAuthToken: Option[String] = authToken.orElse(sys.env.get("WVLET_SERVER_TOKEN"))
 
+  /** The audiences accepted in OIDC tokens: `--oidc-audience` and the sign-in clients */
+  def oidcAudiences: Seq[String] =
+    (oidcAudience.toSeq ++ oidcClientId.toSeq ++ oidcCliClientId.toSeq).distinct
+
+  /** How clients sign in, when the server has an issuer and a sign-in client */
+  def loginConfig: Option[LoginConfig] =
+    for
+      issuer <- oidcIssuer
+      if oidcClientId.isDefined || oidcCliClientId.isDefined
+    yield LoginConfig(
+      issuer = issuer,
+      clientId = oidcClientId,
+      cliClientId = oidcCliClientId.orElse(oidcClientId)
+    )
+
+  /** The folder of the access audit log */
+  def accessEventLogFolder: String = queryEventLogFolder
+
   /** How OIDC token claims map to principals */
   def oidcClaimMapping: OidcClaimMapping = OidcClaimMapping(
     userClaim = oidcUserClaim,
@@ -226,12 +259,14 @@ case class WvletServerConfig(
     */
   def loadAuthenticators(): Seq[Authenticator] =
     val oidc = oidcIssuer.map { issuer =>
-      val audience = oidcAudience.getOrElse {
+      if oidcAudiences.isEmpty then
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException("--oidc-issuer needs --oidc-audience, the client id tokens are issued for")
-      }
-      OidcAuthenticator(issuer, audience, oidcClaimMapping)
+          .newException(
+            "--oidc-issuer needs --oidc-audience or --oidc-client-id, the client id tokens are " +
+              "issued for"
+          )
+      OidcAuthenticator(issuer, oidcAudiences, oidcClaimMapping)
     }
     resolvedAuthToken.map(StaticTokenAuthenticator(_)).toSeq ++
       apiKeys.map(ApiKeyAuthenticator.load).toSeq ++ oidc.toSeq
@@ -385,6 +420,25 @@ object WvletServer extends LogSupport:
               resp
           }
 
+  /**
+    * Serve [[LoginConfig]] by GET at [[AccessApi.LoginConfigPath]], before authentication: it holds
+    * no secrets, and clients read it to sign in. A server without sign-in answers 404
+    */
+  private[server] def withLoginConfig(
+      handler: RxHttpHandler,
+      config: Option[LoginConfig]
+  ): RxHttpHandler =
+    val json = config.map(c => Weaver.of[LoginConfig].toJson(c))
+    request =>
+      if request.path == AccessApi.LoginConfigPath && request.method == HttpMethod.GET then
+        json match
+          case Some(body) =>
+            Rx.single(Response.ok.withJsonContent(body).setHeader("Cache-Control", "no-store"))
+          case None =>
+            Rx.single(Response.notFound)
+      else
+        handler.handle(request)
+
   /** Whether `host` is a loopback address, which only this machine can reach */
   def isLoopback(host: String): Boolean =
     host == "localhost" || host == "::1" || host == "[::1]" || host.startsWith("127.")
@@ -514,7 +568,8 @@ object WvletServer extends LogSupport:
   private def queryDesign(
       resolvedConf: WvletServerConfig,
       queryConfig: QueryManagerConfig,
-      access: AccessControl
+      access: AccessControl,
+      audit: AccessAuditLog
   ): Design = Design
     .newSilentDesign
     .bindProvider[Profile, WvletScriptRunnerConfig] { (profile: Profile) =>
@@ -525,7 +580,8 @@ object WvletServer extends LogSupport:
         schema = profile.defaultEngine.schema,
         // Each session runs as the principal of its requests (ScriptRunnerSessions.runnerFor)
         principal = Principal.admin,
-        accessControl = access
+        accessControl = access,
+        accessAudit = audit
       )
     }
     // Explicit provider: ConnectorProvider's `factories` parameter has a default the DI layer
@@ -569,7 +625,8 @@ object WvletServer extends LogSupport:
         memoryPool,
         access,
         // Disposable: a restarted server has no query to serve them for
-        IOPath.of(resolvedConf.workEnv.targetFolder, "results")
+        IOPath.of(resolvedConf.workEnv.targetFolder, "results"),
+        Some(audit)
       )
     }
 
@@ -597,12 +654,16 @@ object WvletServer extends LogSupport:
       profile.checkServedCatalogs()
     val authenticators = resolvedConf.loadAuthenticators()
     resolvedConf.checkAuthentication(authenticators, access)
+    // Without a policy nothing is checked, so there is nothing to audit
+    val audit = AccessAuditLog(Option.when(!access.isAllowAll)(resolvedConf.accessEventLogFolder))
     Design
       .newSilentDesign
       .bindInstance[WvletServerConfig](resolvedConf)
       .bindInstance[WorkEnv](resolvedConf.workEnv)
       .bindInstance[Profile](profile)
-      .add(queryDesign(resolvedConf, queryConfig, access))
+      .bindInstance[AccessAuditLog](audit)
+      .onShutdown(_.close())
+      .add(queryDesign(resolvedConf, queryConfig, access, audit))
       .bindImpl[FrontendApi, FrontendApiImpl]
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
@@ -625,6 +686,7 @@ object WvletServer extends LogSupport:
         val flowApi     = session.build[FlowApi]
         val taskApi     = session.build[TaskApi]
         val projectApi  = session.build[ProjectApi]
+        val accessApi   = AccessApiImpl(access, audit, session.build[ProjectStore])
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
         // Server files and the worker protocol have no grants yet. Projects and their flow runs
@@ -634,7 +696,8 @@ object WvletServer extends LogSupport:
           Seq(
             RPCRouter.of[FrontendApi](frontendApi),
             RPCRouter.of[ProjectApi](projectApi),
-            RPCRouter.of[FlowApi](flowApi)
+            RPCRouter.of[FlowApi](flowApi),
+            RPCRouter.of[AccessApi](accessApi)
           ) ++ adminOnly,
           adminOnly,
           access.isAdmin
@@ -648,7 +711,10 @@ object WvletServer extends LogSupport:
               statements.handle(request)
             else
               rpc.handle(request)
-        val handler = withStaticFallback(withAuthentication(api, authenticators), staticApi)
+        val handler = withLoginConfig(
+          withStaticFallback(withAuthentication(api, authenticators), staticApi),
+          resolvedConf.loginConfig
+        )
         httpServerConfig(port, handler, resolvedConf.host).start()
       }
       .onShutdown(_.stop())

@@ -155,9 +155,41 @@ object AuthenticatorTest:
         bytes
     )
 
-  /** An OpenID provider on loopback: discovery, a JWKS with one RSA key, and token signing */
+  /**
+    * An OpenID provider on loopback: discovery, a JWKS with one RSA key, and token signing. Its
+    * device authorization endpoint approves at once: the first poll of the token endpoint gets an
+    * ID token for [[deviceClaims]], expiring in [[tokenLifetimeSeconds]]
+    */
   class FakeIdp(server: HttpServer, privateKey: RSAPrivateCrtKey):
     def issuer: String = s"http://127.0.0.1:${server.localPort}"
+
+    @volatile
+    var deviceClaims: String = """"email":"alice@example.com""""
+
+    @volatile
+    var tokenLifetimeSeconds: Long = 3600
+
+    val refreshes = java.util.concurrent.atomic.AtomicInteger(0)
+
+    private[auth] def tokenResponse(form: Map[String, String]): Response =
+      form.get("grant_type") match
+        case Some("urn:ietf:params:oauth:grant-type:device_code")
+            if form.get("device_code").contains("dc-1") =>
+          tokens(form.getOrElse("client_id", ""), "rt-1")
+        case Some("refresh_token") if form.get("refresh_token").exists(_.startsWith("rt-")) =>
+          val n = refreshes.incrementAndGet()
+          tokens(form.getOrElse("client_id", ""), s"rt-${n + 1}")
+        case _ =>
+          Response.badRequest.withJsonContent("""{"error":"invalid_grant"}""")
+
+    private def tokens(clientId: String, refreshToken: String): Response =
+      val id = token(deviceClaims, audience = clientId, expiresIn = tokenLifetimeSeconds)
+      Response
+        .ok
+        .withJsonContent(
+          s"""{"access_token":"at-opaque","token_type":"Bearer","expires_in":${tokenLifetimeSeconds},""" +
+            s""""refresh_token":"${refreshToken}","id_token":"${id}"}"""
+        )
 
     def token(
         claims: String,
@@ -188,8 +220,9 @@ object AuthenticatorTest:
       s"""{"keys":[{"kty":"RSA","use":"sig","alg":"RS256","kid":"k1","n":"${unsigned(
           publicKey.getModulus
         )}","e":"${unsigned(publicKey.getPublicExponent)}"}]}"""
-    var issuer = ""
-    val server = Http
+    var issuer          = ""
+    var idpRef: FakeIdp = null
+    val server          = Http
       .server
       .withName("fake-idp")
       .withPort(0)
@@ -197,8 +230,31 @@ object AuthenticatorTest:
         request.path match
           case "/.well-known/openid-configuration" =>
             Rx.single(
-              Response.ok.withJsonContent(s"""{"issuer":"${issuer}","jwks_uri":"${issuer}/keys"}""")
+              Response
+                .ok
+                .withJsonContent(
+                  s"""{"issuer":"${issuer}","jwks_uri":"${issuer}/keys",""" +
+                    s""""token_endpoint":"${issuer}/token",""" +
+                    s""""device_authorization_endpoint":"${issuer}/device"}"""
+                )
             )
+          case "/device" =>
+            Rx.single(
+              Response
+                .ok
+                .withJsonContent(
+                  s"""{"device_code":"dc-1","user_code":"WVLT-0001",""" +
+                    s""""verification_uri":"${issuer}/activate","expires_in":600,"interval":1}"""
+                )
+            )
+          case "/token" =>
+            val form = wvlet
+              .uni
+              .http
+              .Request
+              .parseQueryString(request.content.asString.getOrElse(""))
+              .map((k, vs) => k -> vs.headOption.getOrElse(""))
+            Rx.single(idpRef.tokenResponse(form))
           case "/keys" =>
             Rx.single(Response.ok.withJsonContent(jwks))
           case _ =>
@@ -208,6 +264,7 @@ object AuthenticatorTest:
     try
       val idp = FakeIdp(server, privateKey)
       issuer = idp.issuer
+      idpRef = idp
       body(idp)
     finally
       server.stop()

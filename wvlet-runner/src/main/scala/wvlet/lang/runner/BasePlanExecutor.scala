@@ -93,8 +93,10 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
     p match
       case _: GrantPrivileges =>
         g.accessControl.grantAll(grants)
+        g.accessAudit.changed(g.principal, isGrant = true, grants)
       case _: RevokePrivileges =>
         g.accessControl.revokeAll(grants)
+        g.accessAudit.changed(g.principal, isGrant = false, grants)
     QueryResult.empty
 
   /**

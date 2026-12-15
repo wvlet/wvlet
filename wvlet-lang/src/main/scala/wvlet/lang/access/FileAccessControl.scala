@@ -121,6 +121,8 @@ class FileAccessControl(val path: String) extends AccessControl with LogSupport:
 
   def policy: AccessPolicy = loaded._1
 
+  override def policySnapshot: Option[AccessPolicy] = Some(policy)
+
   // The modification time and size: either changes on an edit, also within one mtime tick
   private def modifiedAt: (Option[java.time.Instant], Long) =
     val info = FileSystem.info(ioPath)

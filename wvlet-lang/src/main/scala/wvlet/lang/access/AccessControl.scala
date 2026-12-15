@@ -27,6 +27,12 @@ trait AccessControl:
     */
   def isAllowAll: Boolean = false
 
+  /**
+    * The whole policy (admins, groups, org admins, and grants) for admin views, when this access
+    * control keeps one; None for one that answers checks only
+    */
+  def policySnapshot: Option[AccessPolicy] = None
+
   /** Pick up changes made outside this process, e.g. an edited policy file. Called per compile */
   def refresh(): Unit = ()
 
@@ -172,6 +178,8 @@ class InMemoryAccessControl(initial: AccessPolicy) extends AccessControl:
 
   def currentPolicy: AccessPolicy = policy
 
+  override def policySnapshot: Option[AccessPolicy] = Some(policy)
+
   override def isAdmin(principal: Principal): Boolean    = policy.isAdmin(principal)
   override def isOrgAdmin(principal: Principal): Boolean = policy.isOrgAdmin(principal)
 
@@ -194,6 +202,8 @@ class InMemoryAccessControl(initial: AccessPolicy) extends AccessControl:
   override def revoke(g: Grant): Unit = synchronized {
     policy = policy.withoutGrant(g)
   }
+
+end InMemoryAccessControl
 
 /**
   * Creates an [[AccessControl]] from a policy location, e.g. the path of an access policy file. An

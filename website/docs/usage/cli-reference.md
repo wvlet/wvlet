@@ -283,7 +283,7 @@ wvlet deploy --server <url> [options]
 | Option | Description |
 |--------|-------------|
 | `-w <folder>` | Project folder (default `.`: the nearest folder at or above the current folder that holds a `wvlet.json`). Its `wvlet.json` must have a `name` |
-| `--server <url>` | The wvlet server, e.g. `http://localhost:9090`. Its bearer token is read from `WVLET_SERVER_TOKEN` |
+| `--server <url>` | The wvlet server, e.g. `http://localhost:9090`. Its bearer token is read from `WVLET_SERVER_TOKEN`, else from a [`wvlet login`](#wvlet-login) |
 | `-p, --profile <name>` | Without `--server`: a profile whose connector is a wvlet server (`"type": "wvlet"` with `host`, `port`, and `token`) |
 | `--commit <sha>` | Git commit to record (default: `GITHUB_SHA`, `CI_COMMIT_SHA`, or `git rev-parse HEAD`) |
 | `--deployer <name>` | Deployer to record (default: `GITHUB_ACTOR`, `GITLAB_USER_LOGIN`, or `USER`) |
@@ -300,6 +300,18 @@ List the projects deployed to a wvlet server and their revisions, roll back, and
 | `wvlet project revisions` | The project's revisions, newest first: number (`*` marks the active one), time, commit, deployer, `runAs`, files, message |
 | `wvlet project rollback <revision>` | Make an older (or any stored) revision active; the server's schedules switch to it |
 | `wvlet project run <flow>` | Start a run of a flow of the active revision on the server and print its run id; `<flow>` is a name or a flow call like `"daily(segment = 'a')"` |
+
+### `wvlet login`
+
+Sign in to a wvlet server with its identity provider: the command prints a URL and a code to approve in the browser, then saves the tokens under `~/.wvlet/credentials/` and refreshes them as needed. `wvlet run -t wvlet`, `wvlet deploy`, and `wvlet project` send them when no other token is set. See [Signing in](./remote-server.md#signing-in).
+
+```bash
+wvlet login --server https://wvlet.example.com    # or -p <profile>
+wvlet whoami --server https://wvlet.example.com   # the user, groups, org, and role the server sees
+wvlet logout --server https://wvlet.example.com   # delete the saved tokens
+```
+
+The npm CLI can use a saved sign-in but can't run `wvlet login`.
 
 ### `wvlet import dbt`
 

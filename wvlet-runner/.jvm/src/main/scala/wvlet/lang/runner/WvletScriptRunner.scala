@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner
 
+import wvlet.lang.access.AccessAudit
 import wvlet.lang.access.AccessControl
 import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
@@ -50,6 +51,8 @@ case class WvletScriptRunnerConfig(
     // allows everything, and nothing is checked
     principal: Principal = Principal.admin,
     accessControl: AccessControl = AccessControl.allowAll,
+    // Where the access decisions of statements that run are reported
+    accessAudit: AccessAudit = AccessAudit.none,
     // Run statements that differ from an earlier one only in literal values on its cached plan
     planCache: Boolean = true
 ):
@@ -58,7 +61,13 @@ case class WvletScriptRunnerConfig(
     accessControl = accessControl
   )
 
+  def withAccessAudit(accessAudit: AccessAudit): WvletScriptRunnerConfig = copy(accessAudit =
+    accessAudit
+  )
+
   def withPlanCache(enabled: Boolean): WvletScriptRunnerConfig = copy(planCache = enabled)
+
+end WvletScriptRunnerConfig
 
 class WvletScriptRunner(
     workEnv: WorkEnv,
@@ -116,7 +125,7 @@ class WvletScriptRunner(
         c.setDefaultSchema(schema)
       }
 
-    c.setAccessControl(config.principal, config.accessControl)
+    c.setAccessControl(config.principal, config.accessControl, config.accessAudit)
     // Raw SQL reaches the default engine's connection
     c.setDefaultConnectionName(defaultEngine.name)
     // `--catalog` serves through the default engine's connection too
