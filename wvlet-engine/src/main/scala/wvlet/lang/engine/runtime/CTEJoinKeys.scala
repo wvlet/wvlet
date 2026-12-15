@@ -319,7 +319,7 @@ object CTEJoinKeys:
           else
             val body  = cte.body.output
             val extra = (columns.size to position).map(i =>
-              Column(newId(), body(i).name, body(i).ptype)
+              Column(newId(), body(i).name, body(i).ptype, variant = body(i).variant)
             )
             inputs(k) = CTERef(cte, columns ++ extra)
             extra.last

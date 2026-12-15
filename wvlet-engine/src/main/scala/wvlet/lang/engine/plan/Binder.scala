@@ -152,11 +152,35 @@ class AggContext(
   def fresh: AggContext = AggContext(input, keyNames, keys, groupingId, strict, keySources)
 
   def outputSchema: Schema = Schema(
-    keys.indices.map(i => Field(keyNames(i), keys(i).ptype)) ++
-      calls.map(c => Field(c.display, c.ptype))
+    keys.indices.map(i => Field(keyNames(i), keys(i).ptype, variant = variantInput(keys(i)))) ++
+      calls.map { c =>
+        val passes =
+          AggContext.passThrough.contains(c.name) && c.args.headOption.exists(variantInput)
+        Field(c.display, c.ptype, variant = passes)
+      }
   )
 
+  /** Whether `e`, bound over the aggregated rows, reads a key or call of VARIANT values */
+  def variantAt(e: VExpr): Boolean =
+    e match
+      case ColRef(i, _, _) =>
+        outputSchema.fields.lift(i).exists(_.variant)
+      case _ =>
+        false
+
+  /** Whether `e` reads an input column of VARIANT values as is */
+  private def variantInput(e: VExpr): Boolean =
+    e match
+      case ColRef(i, _, _) if i - input.offset >= 0 && i - input.offset < input.width =>
+        input.schema(i - input.offset).variant
+      case _ =>
+        false
+
 end AggContext
+
+object AggContext:
+  /** Aggregates whose result is one of their argument's values */
+  val passThrough: Set[String] = Set("arbitrary", "any_value", "first", "last", "min", "max")
 
 object Binder:
   /**
@@ -1140,11 +1164,17 @@ class Binder(
       case _ =>
         compare(op, left, right)
 
-  /** Whether `t.c` names a table column of VARIANT values */
-  private def variantColumn(d: DotRef): Boolean =
-    d.qualifier match
-      case q: Identifier if !subst.contains(q.leafName) =>
-        scope.find(Some(q.leafName), d.name.leafName).exists(_._2.variant)
+  /** Whether `e` names a column of `in` that holds VARIANT values */
+  private def variantColumn(in: BindScope, e: Expression): Boolean =
+    e match
+      case i: Identifier if !subst.contains(i.leafName) =>
+        in.find(None, i.leafName).exists(_._2.variant)
+      case d: DotRef =>
+        d.qualifier match
+          case q: Identifier if !subst.contains(q.leafName) =>
+            in.find(Some(q.leafName), d.name.leafName).exists(_._2.variant)
+          case _ =>
+            false
       case _ =>
         false
 
@@ -1156,10 +1186,11 @@ class Binder(
         variant(c.castType)
       case p: ParenthesizedExpression =>
         isVariant(p.child)
-      case i: Identifier
-          if !subst.contains(i.leafName) && scope.find(None, i.leafName).exists(_._2.variant) =>
+      case _ if variantColumn(scope, e) =>
         true
-      case d: DotRef if variantColumn(d) =>
+      case f: FunctionApply
+          if f.args.size == 1 && AggContext.passThrough.contains(functionName(f)) &&
+            agg.exists(a => variantColumn(a.input, f.args.head.value)) =>
         true
       case _ =>
         try
