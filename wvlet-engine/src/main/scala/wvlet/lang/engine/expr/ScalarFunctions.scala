@@ -2183,7 +2183,8 @@ object ScalarFunctions:
     // ---- hashing ----
     reg("hash")(atLeast(1)) { args =>
       // DuckDB's hash() returns a UBIGINT
-      fn("hash", args, PType.Decimal(20, 0)) { a =>
+      // NULL arguments hash too, as in DuckDB
+      nullSafeFn("hash", args, PType.Decimal(20, 0)) { a =>
         val h = DuckDBHash.hashAll(a)
         JBigDecimal(java.lang.Long.toUnsignedString(h))
       }
