@@ -1035,10 +1035,12 @@ sealed trait SetOperation extends Relation with LogSupport:
   def toSQLOp: String
   def toWvOp: String
 
-  override lazy val relationType: RelationType = children
-    .headOption
-    .map(_.relationType)
-    .getOrElse(UnresolvedRelationType(RelationType.newRelationTypeName))
+  override lazy val relationType: RelationType =
+    children.map(_.relationType) match
+      case Nil =>
+        UnresolvedRelationType(RelationType.newRelationTypeName)
+      case head :: rest =>
+        SetOperation.mergeTypes(head, rest)
 
 //  override def outputAttributes: Seq[Attribute] = mergeOutputAttributes
 //  protected def mergeOutputAttributes: Seq[Attribute] =
@@ -1096,6 +1098,57 @@ sealed trait SetOperation extends Relation with LogSupport:
 //    }
 //
 //  end mergeOutputAttributes
+
+end SetOperation
+
+object SetOperation:
+  /**
+    * The type of a set operation over branches of types `head` and `rest`: the names of `head`, and
+    * per column a text type when a branch is text beside numbers, booleans, dates, timestamps, or
+    * durations, as in DuckDB, or else the first type that isn't NULL
+    */
+  def mergeTypes(head: RelationType, rest: List[RelationType]): RelationType =
+    val fields = head.fields
+    val others = rest.map(_.fields.toIndexedSeq)
+    // An open branch's known columns aren't its columns by position, and a rebuilt type isn't open
+    if fields.isEmpty || head.hasUnknownColumns || rest.exists(_.hasUnknownColumns) ||
+      !others.forall(_.size == fields.size)
+    then
+      head
+    else
+      val merged = fields
+        .zipWithIndex
+        .map { (c, i) =>
+          c.copy(dataType = mergeColumn(c.dataType :: others.map(_(i).dataType)))
+        }
+      if merged == fields then
+        head
+      else
+        SchemaType(None, head.typeName, merged)
+
+  private def mergeColumn(types: List[DataType]): DataType =
+    def isText(t: DataType): Boolean =
+      t match
+        case StringType | _: VarcharType | _: CharType =>
+          true
+        case _ =>
+          false
+    def isTextPeer(t: DataType): Boolean =
+      t match
+        case NullType | BooleanType | DateType | DurationType | _: TimestampType =>
+          true
+        case _ =>
+          isText(t) || t.isNumeric
+    val head = types.head
+    // Text branches alone (or with NULLs) keep the head's type below
+    if types.exists(isText) && types.forall(isTextPeer) &&
+      !types.forall(t => isText(t) || t == NullType)
+    then
+      StringType
+    else if head == NullType then
+      types.find(_ != NullType).getOrElse(head)
+    else
+      head
 
 end SetOperation
 
