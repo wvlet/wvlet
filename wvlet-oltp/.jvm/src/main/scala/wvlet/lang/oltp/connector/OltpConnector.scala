@@ -36,11 +36,11 @@ import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.OltpStore
 import wvlet.lang.oltp.StoreLock
 import wvlet.lang.oltp.Transaction
-import wvlet.lang.oltp.pg.PgCodec
-import wvlet.lang.oltp.pg.PgError
-import wvlet.lang.oltp.pg.PgSchema
-import wvlet.lang.oltp.pg.PgTable
-import wvlet.lang.oltp.pg.PgType
+import wvlet.lang.oltp.table.TableCodec
+import wvlet.lang.oltp.table.TableError
+import wvlet.lang.oltp.table.TableDdl
+import wvlet.lang.oltp.table.OltpTable
+import wvlet.lang.oltp.table.ColumnType
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 
@@ -71,7 +71,7 @@ object OltpConnectorFactory extends ConnectorFactory:
               "statements) or `ddl`"
           )
       )
-    val tables      = OltpConnector.translate(PgSchema.parse(ddl))
+    val tables      = OltpConnector.translate(TableDdl.parse(ddl))
     val storeConfig = OltpConfig().withIsolation(
       property("isolation")
         .map { v =>
@@ -106,21 +106,21 @@ end OltpConnectorFactory
 class OltpConnector(
     val name: String,
     store: OltpStore,
-    pgTables: Seq[PgTable],
+    oltpTables: Seq[OltpTable],
     lock: Option[StoreLock]
 ) extends Connector:
   override def connectorType: String = "oltp"
 
-  private val byName: Map[String, PgTable] = pgTables.map(t => t.name.toLowerCase -> t).toMap
+  private val byName: Map[String, OltpTable] = oltpTables.map(t => t.name.toLowerCase -> t).toMap
 
-  private def pgTable(table: String): PgTable = byName.getOrElse(
+  private def oltpTable(table: String): OltpTable = byName.getOrElse(
     table.toLowerCase,
     throw StatusCode
       .TABLE_NOT_FOUND
       .newException(s"OLTP connector '${name}' has no table '${table}'")
   )
 
-  private val keyed: Seq[KeyedTable] = pgTables.map { t =>
+  private val keyed: Seq[KeyedTable] = oltpTables.map { t =>
     KeyedTable(
       t.name,
       t.columns.map(c => c.name -> OltpConnector.dataTypeOf(c.tpe)),
@@ -152,7 +152,7 @@ class OltpConnector(
         }
 
       override def scan(table: String): Seq[String] =
-        val t   = pgTable(table)
+        val t   = oltpTable(table)
         val txn = OltpTransaction(store.begin())
         try
           txn
@@ -173,7 +173,7 @@ class OltpConnector(
 
     override def scan(table: String, bounds: KeyBounds): Iterator[Array[Any]] = OltpConnector
       .checked {
-        val t             = pgTable(table)
+        val t             = oltpTable(table)
         val (from, until) = t.keyRange(
           bounds.prefix,
           bounds.lower.map(b => (b.value, b.inclusive)),
@@ -185,7 +185,7 @@ class OltpConnector(
 
     override def lookup(table: String, column: String, value: Any): Iterator[Array[Any]] =
       OltpConnector.checked {
-        val t = pgTable(table)
+        val t = oltpTable(table)
         val i = t
           .columnIndex(column)
           .filter(t.indexOf.contains)
@@ -199,14 +199,14 @@ class OltpConnector(
           .iterator
           .flatMap { v =>
             t.indexOf(i)
-              .lookup(tx, PgCodec.indexValue(tpe, v))
+              .lookup(tx, TableCodec.indexValue(tpe, v))
               .iterator
               .flatMap(pk => t.table.get(tx, pk).map(t.decodeRow(pk, _)))
           }
       }
 
     override def put(table: String, row: Array[Any]): Unit = OltpConnector.checked {
-      val t      = pgTable(table)
+      val t      = oltpTable(table)
       val values = Array.tabulate[Any](t.columns.size)(i => t.columns(i).tpe.coerce(row(i)))
       t.keyIndexes
         .find(values(_) == null)
@@ -219,17 +219,17 @@ class OltpConnector(
     }
 
     override def get(table: String, key: Seq[Any]): Option[Array[Any]] = OltpConnector.checked {
-      val t  = pgTable(table)
+      val t  = oltpTable(table)
       val pk = keyOf(t, key)
       t.table.get(tx, pk).map(t.decodeRow(pk, _))
     }
 
     override def delete(table: String, key: Seq[Any]): Unit = OltpConnector.checked {
-      val t = pgTable(table)
+      val t = oltpTable(table)
       t.table.delete(tx, keyOf(t, key))
     }
 
-    private def keyOf(t: PgTable, key: Seq[Any]) =
+    private def keyOf(t: OltpTable, key: Seq[Any]) =
       if key.size != t.keyTypes.size then
         throw StatusCode
           .INVALID_ARGUMENT
@@ -248,27 +248,27 @@ end OltpConnector
 
 object OltpConnector:
   /** The engine-neutral column type of a stored type */
-  def dataTypeOf(tpe: PgType): DataType =
+  def dataTypeOf(tpe: ColumnType): DataType =
     tpe match
-      case PgType.Int8 =>
+      case ColumnType.Int8 =>
         DataType.LongType
-      case PgType.Int4 =>
+      case ColumnType.Int4 =>
         DataType.IntType
-      case PgType.Float8 =>
+      case ColumnType.Float8 =>
         DataType.DoubleType
-      case PgType.Bool =>
+      case ColumnType.Bool =>
         DataType.BooleanType
-      case PgType.Text =>
+      case ColumnType.Text =>
         DataType.StringType
 
-  private[connector] def translate(tables: => Seq[PgTable]): Seq[PgTable] = checked(tables)
+  private[connector] def translate(tables: => Seq[OltpTable]): Seq[OltpTable] = checked(tables)
 
   /** Runs `body`, reporting the table layer's errors as Wvlet errors */
   private def checked[A](body: => A): A =
     try
       body
     catch
-      case e: PgError =>
+      case e: TableError =>
         throw StatusCode.INVALID_ARGUMENT.newException(e.getMessage, e)
       case e: IllegalArgumentException =>
         throw StatusCode.INVALID_ARGUMENT.newException(e.getMessage, e)

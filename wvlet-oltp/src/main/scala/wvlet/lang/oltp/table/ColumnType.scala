@@ -11,22 +11,22 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.oltp.pg
+package wvlet.lang.oltp.table
 
 /**
-  * A column type and its PostgreSQL type OID. Values are Scala `Long`, `Int`, `Double`, `Boolean`,
+  * A column type, named as in PostgreSQL DDL. Values are Scala `Long`, `Int`, `Double`, `Boolean`,
   * and `String`, with null for SQL NULL.
   */
-enum PgType(val oid: Int, val typlen: Int, val sqlName: String):
-  case Int8   extends PgType(20, 8, "bigint")
-  case Int4   extends PgType(23, 4, "integer")
-  case Float8 extends PgType(701, 8, "double precision")
-  case Bool   extends PgType(16, 1, "boolean")
-  case Text   extends PgType(25, -1, "text")
+enum ColumnType(val sqlName: String):
+  case Int8   extends ColumnType("bigint")
+  case Int4   extends ColumnType("integer")
+  case Float8 extends ColumnType("double precision")
+  case Bool   extends ColumnType("boolean")
+  case Text   extends ColumnType("text")
 
   /** The value of a text-format parameter or literal */
   def parseText(s: String): Any =
-    def invalid = PgError(
+    def invalid = TableError(
       SqlState.InvalidTextRepresentation,
       s"invalid input syntax for type ${sqlName}: \"${s}\""
     )
@@ -35,7 +35,7 @@ enum PgType(val oid: Int, val typlen: Int, val sqlName: String):
       case Int8 =>
         t.toLongOption.getOrElse(throw invalid)
       case Int4 =>
-        t.toLongOption.map(PgType.toInt).getOrElse(throw invalid)
+        t.toLongOption.map(ColumnType.toInt).getOrElse(throw invalid)
       case Float8 =>
         t.toLowerCase match
           case "nan" =>
@@ -63,7 +63,7 @@ enum PgType(val oid: Int, val typlen: Int, val sqlName: String):
   def formatText(v: Any): String =
     this match
       case Float8 =>
-        PgType.formatDouble(v.asInstanceOf[Double])
+        ColumnType.formatDouble(v.asInstanceOf[Double])
       case Bool =>
         if v.asInstanceOf[Boolean] then
           "t"
@@ -74,9 +74,9 @@ enum PgType(val oid: Int, val typlen: Int, val sqlName: String):
 
   /** `v` as a value of this type, as an assignment to a column of this type converts it */
   def coerce(v: Any): Any =
-    def mismatch = PgError(
+    def mismatch = TableError(
       SqlState.DatatypeMismatch,
-      s"${PgType.typeNameOf(v)} can't be assigned to type ${sqlName}"
+      s"${ColumnType.typeNameOf(v)} can't be assigned to type ${sqlName}"
     )
     if v == null then
       null
@@ -89,7 +89,7 @@ enum PgType(val oid: Int, val typlen: Int, val sqlName: String):
             case i: Int =>
               i.toLong
             case d: Double =>
-              PgType.roundToLong(d)
+              ColumnType.roundToLong(d)
             case s: String =>
               parseText(s)
             case _ =>
@@ -99,9 +99,9 @@ enum PgType(val oid: Int, val typlen: Int, val sqlName: String):
             case i: Int =>
               i
             case l: Long =>
-              PgType.toInt(l)
+              ColumnType.toInt(l)
             case d: Double =>
-              PgType.toInt(PgType.roundToLong(d))
+              ColumnType.toInt(ColumnType.roundToLong(d))
             case s: String =>
               parseText(s)
             case _ =>
@@ -131,16 +131,16 @@ enum PgType(val oid: Int, val typlen: Int, val sqlName: String):
             case s: String =>
               s
             case other =>
-              PgType.ofValue(other).formatText(other)
+              ColumnType.ofValue(other).formatText(other)
     end if
 
   end coerce
 
-end PgType
+end ColumnType
 
-object PgType:
+object ColumnType:
   /** The type named `name`, accepting PostgreSQL's aliases */
-  def of(name: String): Option[PgType] =
+  def of(name: String): Option[ColumnType] =
     name.trim.toLowerCase.replaceAll("\\s+", " ") match
       case "bigint" | "int8" | "long" =>
         Some(Int8)
@@ -156,7 +156,7 @@ object PgType:
         None
 
   /** The type of a non-null value */
-  private[pg] def ofValue(v: Any): PgType =
+  private[table] def ofValue(v: Any): ColumnType =
     v match
       case _: Long =>
         Int8
@@ -171,18 +171,18 @@ object PgType:
 
   private def typeNameOf(v: Any): String = ofValue(v).sqlName
 
-  private[pg] def toInt(l: Long): Int =
+  private[table] def toInt(l: Long): Int =
     if l < Int.MinValue || l > Int.MaxValue then
-      throw PgError(SqlState.NumericValueOutOfRange, "integer out of range")
+      throw TableError(SqlState.NumericValueOutOfRange, "integer out of range")
     l.toInt
 
-  private[pg] def roundToLong(d: Double): Long =
+  private[table] def roundToLong(d: Double): Long =
     if d.isNaN || d.isInfinite || math.abs(d) >= 9.223372036854775807e18 then
-      throw PgError(SqlState.NumericValueOutOfRange, "bigint out of range")
+      throw TableError(SqlState.NumericValueOutOfRange, "bigint out of range")
     math.rint(d).toLong
 
   /** The shortest decimal that reads back as `d`, in PostgreSQL's notation (`1e+300`, `0.5`) */
-  private[pg] def formatDouble(d: Double): String =
+  private[table] def formatDouble(d: Double): String =
     if d.isNaN then
       "NaN"
     else if d.isInfinite then
@@ -219,4 +219,4 @@ object PgType:
             f"+${exp}%02d"
         s"${sign}${mantissa}e${e}"
 
-end PgType
+end ColumnType
