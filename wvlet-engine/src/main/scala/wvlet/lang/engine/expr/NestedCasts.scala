@@ -115,7 +115,10 @@ private[engine] object NestedCasts:
     def scalar(dt: DataType): Shape =
       TypeCasts.checkSupported(dt, otherEngineHint)
       val range = TypeCasts.integerRange(dt)
-      val pt    = range.map(_.ptype).getOrElse(PType.fromDataType(dt))
+      val pt    = range
+        .map(_.ptype)
+        .orElse(TypeCasts.elementType(dt, otherEngineHint))
+        .getOrElse(PType.fromDataType(dt))
       if dt == DataType.JsonType || pt == PType.AnyT || pt == PType.Null then
         unsupported(dt.typeDescription)
       Shape.Scalar(pt, range.map(_.name).getOrElse(""))

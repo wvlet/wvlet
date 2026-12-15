@@ -89,9 +89,6 @@ JSON functions and casts	json/scalar/test_json_decimal_no_integer_digits.test	52
 JSON functions and casts	json/scalar/test_json_value.test	28	rows differ	8c040b550529	1
 JSON functions and casts	json/scalar/test_json_value.test	33	rows differ	491e533d2980	1
 JSON functions and casts	json/test_json_cast.test	133	same values, other class	e8e401e0eecc	1
-JSON functions and casts	json/test_json_cast.test	63	same values, other class	24ce15e67964	1
-JSON functions and casts	json/test_json_cast.test	68	same values, other class	9bbfa1e570d9	1
-JSON functions and casts	json/test_json_cast.test	78	same values, other class	04a3390f1dd8	1
 JSON is kept as text	json/issues/internal_issue391.test	10	same values, other class	50a7f53cc58d	1
 JSON is kept as text	json/issues/issue15038.test	61	same values, other class	6b5e5dcc3315	1
 JSON is kept as text	json/scalar/json_nested_casts.test	32	rows differ	5e9752831faf	1
@@ -150,28 +147,9 @@ DuckDB departs from standard SQL	join/inner/test_using_chain.test	25	rows differ
 DuckDB departs from standard SQL	join/inner/test_using_chain.test	68	rows differ	38fc02e79f27	1
 DuckDB departs from standard SQL	join/pushdown/pushdown_generated_columns.test	16	rows differ	400f6a2f19fd	1
 NaN, -0.0 and infinity	window/test_boundary_expr.test	96	rows differ	a2b666325d54	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/common_operator_coverage.test	14	rows differ	82385d3d1dec	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/common_operator_coverage.test	24	rows differ	1df7343696e5	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	e24e7975572f	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	251	rows differ	3988afe2735f	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	154	rows differ	639185412a9f	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	161	rows differ	4f6aa7431f21	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	184	rows differ	2ab0b4b43bc5	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	189	rows differ	ef33736bcf39	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	19	rows differ	60e01d3f7531	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	198	the engine accepts what must fail	2debf136f2d6	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	24	rows differ	48caad86be28	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	34	rows differ	e6f87a088d40	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	39	the engine accepts what must fail	74065618706b	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	44	the engine accepts what must fail	dfb363238667	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	49	the engine accepts what must fail	17f7d4f7b3a2	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	54	the engine accepts what must fail	2debf136f2d6	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	59	the engine accepts what must fail	434ce1229370	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	64	the engine accepts what must fail	32d34cf06c72	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	69	the engine accepts what must fail	e582993f02ab	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	74	the engine accepts what must fail	37eb03089506	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	9	rows differ	d88bced219bd	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	copy/parquet/writer/parquet_write_timestamp.test	68	same values, other class	f93a94291177	1
+TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	246	rows differ	c76611b16310	1
+TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/test_string_cast.test	251	rows differ	3801b83c2a32	1
+TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	cast/timestamp_casts.test	154	rows differ	9904f3cf660b	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	0b0b28a85efd	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	3094ae50753d	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/date_trunc_fixed_overflow.test	7	the engine accepts what must fail	61eabec82a3a	1
@@ -183,43 +161,10 @@ TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	f
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/test_timestamp_lower_bound.test	26	the engine accepts what must fail	22ccf9b75139	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	function/timestamp/test_timestamp_lower_bound.test	36	rows differ	76349dba8eb7	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	parser/reject_accidental_type_syntax.test	6	the engine accepts what must fail	66af023f6ab1	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	timezone/test_icu_casts.test	62	rows differ	e717992baebe	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	timezone/test_icu_casts.test	75	the engine accepts what must fail	17f7d4f7b3a2	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	timezone/test_icu_parse_time_zone_per_row.test	18	rows differ	f184ec927f9b	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	10	rows differ	7b0c46f1018f	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	15	rows differ	d773ccd3bfd8	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	36	rows differ	0158f19a7970	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	41	rows differ	a633814a5dba	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	46	rows differ	1e34487bb72a	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	5	rows differ	4d283473f855	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	51	rows differ	4758c3f7ce07	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	68	rows differ	e618fc2840ec	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/alternative_timestamp_casts.test	78	rows differ	5ec6f62dc925	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_round_to_lower_precision_overflow.test	10	the engine accepts what must fail	376dc9ee5778	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_round_to_lower_precision_overflow.test	15	rows differ	a8b560b8ebd1	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_round_to_lower_precision_overflow.test	20	rows differ	f2cf66dc9447	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_round_to_lower_precision_overflow.test	25	rows differ	467824d0c920	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_round_to_lower_precision_overflow.test	36	rows differ	cdceea727b38	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_round_to_lower_precision_overflow.test	42	the engine accepts what must fail	9611d4659742	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_round_to_lower_precision_overflow.test	5	the engine accepts what must fail	4d31155deedc	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_round_to_lower_precision_overflow.test	53	rows differ	a5bf135d15b0	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_types.test	242	rows differ	1a19f5f53527	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_types.test	42	the engine accepts what must fail	a79019acf1d5	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_types.test	46	rows differ	2620dbcd5fbf	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_types.test	74	the engine accepts what must fail	77d30f40275c	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_types.test	80	rows differ	015d0571ab63	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/test_timestamp_types.test	86	rows differ	0ac1cd4fdb73	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ms_timestamptz_mixing.test	15	rows differ	d14311841c77	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ms_timestamptz_mixing.test	35	rows differ	553307b9a662	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_lower_bound.test	33	the engine accepts what must fail	3ae04b921480	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_precision.test	30	rows differ	1fcb87c53e29	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_precision.test	30	rows differ	8e17849db00b	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_precision.test	49	same values, other class	058591a60f33	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_precision.test	49	same values, other class	41fc540d71c8	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_precision.test	71	the engine accepts what must fail	c572d47fbcc8	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_round_out_of_range.test	15	rows differ	3bc35c412a71	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_round_out_of_range.test	20	rows differ	0757e3b6c638	1
-TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_round_out_of_range.test	5	the engine accepts what must fail	4d31155deedc	1
+TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	timezone/test_icu_parse_time_zone_per_row.test	18	rows differ	1953fb3de9b8	1
+TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	12	rows differ	f39d397af736	1
+TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	337	the engine accepts what must fail	2a4e2d95535a	1
+TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	342	the engine accepts what must fail	7387d63bb106	1
 TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_any_value.test	131	rows differ	0fe6c611f5b9	1
 TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_any_value.test	136	rows differ	99d7df0625ce	1
 TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_any_value.test	146	rows differ	08b152e61ee2	1
@@ -231,20 +176,12 @@ TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_last.
 TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_last.test	124	rows differ	080e473bd16e	1
 TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_last.test	129	rows differ	27e3515c3c7d	1
 TIMETZ, TIME_NS and TIME values are kept as text	cast/common_operator_coverage.test	31	rows differ	d4693c151441	1
-TIMETZ, TIME_NS and TIME values are kept as text	cast/timestamp_casts.test	114	the engine accepts what must fail	a0b4785967b4	1
-TIMETZ, TIME_NS and TIME values are kept as text	cast/timestamp_casts.test	140	rows differ	0024931c1a82	1
-TIMETZ, TIME_NS and TIME values are kept as text	cast/timestamp_casts.test	94	the engine accepts what must fail	3e87a57f8e22	1
 TIMETZ, TIME_NS and TIME values are kept as text	function/generic/hash_func.test	19	rows differ	dc27ad69f337	1
 TIMETZ, TIME_NS and TIME values are kept as text	json/test_json_cast.test	179	rows differ	dcbb0b446e2f	1
 TIMETZ, TIME_NS and TIME values are kept as text	json/test_json_cast.test	185	rows differ	0792c9bb0f1b	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time.test	11	same values, other class	10168779836b	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time.test	20	rows differ	4b64539b661c	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	344	rows differ	e61599e78788	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	349	rows differ	c572580be4bb	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	356	rows differ	c0cf5e1d698c	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	361	rows differ	dd4414827571	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	366	rows differ	11b7f17611d2	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	371	rows differ	60d2d486d705	1
+TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	361	rows differ	5321dfd4501d	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	6	same values, other class	0998b1f6d868	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	11	rows differ	2e06c25f3a94	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	16	rows differ	26be664b6652	1
@@ -323,15 +260,13 @@ VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	31	rows di
 VARIANT is an unknown type	types/variant/variant_cast_type_null.test	109	the engine accepts what must fail	a49d3d267c1f	1
 VARIANT is an unknown type	types/variant/variant_cast_type_null.test	138	same values, other class	72d60841b3f0	1
 VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	14	rows differ	d9fd4fe3bec4	1
-VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	14	rows differ	dd5e59fcf462	1
 VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	21	the engine accepts what must fail	d8542a248186	1
 VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	9	the engine accepts what must fail	11d1f5381857	1
-VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	9	the engine accepts what must fail	ab8d9f89016b	1
 VARIANT is an unknown type	types/variant/variant_casts.test	14	same values, other class	6a745ede7ef5	1
 VARIANT is an unknown type	types/variant/variant_casts.test	19	same values, other class	d47ca9c7cf1f	1
 VARIANT is an unknown type	types/variant/variant_casts.test	29	same values, other class	5d9da0b3de42	1
 VARIANT is an unknown type	types/variant/variant_casts.test	9	same values, other class	191e681bad26	1
-VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	9c7389fe4d49	1
+VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	26fb909ffd46	1
 a cast of text to INTERVAL keeps the text	function/generic/hash_func.test	19	rows differ	6deb99494466	1
 a cast to a narrow DECIMAL is not checked	function/generic/test_resolve_types.test	27	the engine accepts what must fail	ed9630a34ec9	1
 a cast to a narrow DECIMAL is not checked	function/generic/test_resolve_types.test	6	the engine accepts what must fail	86aed260d6ec	1
@@ -406,7 +341,6 @@ column types of nested elements	types/list/nested_list_extract.test	107	same val
 column types of nested elements	types/list/nested_list_extract.test	27	same values, other class	3a357a0563bf	1
 column types of nested elements	types/list/nested_list_extract.test	55	same values, other class	2ac1577b4052	1
 column types of nested elements	types/list/unnest_null_empty.test	104	same values, other class	e67bf369a944	1
-column types of nested elements	types/nested/map/test_map_subscript.test	153	same values, other class	cfb0d7fed8d8	1
 column types of nested elements	types/nested/map/test_map_vector_types.test	66	same values, other class	fdca9a13bab2	1
 column types of nested elements	types/nested/map/test_map_vector_types.test	73	same values, other class	5a46f333401d	1
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	19	same values, other class	6beab0d21491	1
@@ -414,9 +348,9 @@ column types of nested elements	types/variant/variant_cast_parent_path_order.tes
 column types of nested elements	types/variant/variant_cast_parent_path_order.test	31	same values, other class	4312ab97bd28	1
 concat, concat_ws and repeat print a list as Scala does	function/string/test_concat_ws.test	70	the engine accepts what must fail	447f817f14bd	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	2e790206b045	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	ba7d33db15db	1
+dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	143	rows differ	f93c8872b125	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	2e188511d2fa	1
-dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	97d6456e5d49	1
+dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	155	rows differ	78c07d7566c8	1
 dates and timestamps: limits, infinity and BC	function/date/date_part_stats.test	161	rows differ	d1832142380d	3
 dates and timestamps: limits, infinity and BC	function/date/strftime_iso_year_range.test	15	rows differ	05e397d2e48f	1
 dates and timestamps: limits, infinity and BC	function/timestamp/test_timestamp_lower_bound.test	21	the engine accepts what must fail	b00bea704171	1
@@ -478,6 +412,7 @@ hash() returns other values	function/generic/hash_func.test	73	rows differ	747c2
 hash() returns other values	function/generic/hash_func.test	95	rows differ	887592836bb8	1
 hash() returns other values	sql_export/call_values.test	181	rows differ	73b10ebd4a9e	1
 information_schema lists nothing	table_function/information_schema.test	14	rows differ	ce89876feae7	1
+information_schema lists nothing	table_function/test_information_schema_columns.test	1038	rows differ	4ef89a70f01b	1
 integer arithmetic does not overflow	aggregate/aggregates/test_kurtosis.test	30	the engine accepts what must fail	52a3139eb9a0	1
 integer arithmetic does not overflow	aggregate/aggregates/test_skewness.test	37	the engine accepts what must fail	fb8b92886c60	1
 integer arithmetic does not overflow	function/numeric/test_unary.test	50	the engine accepts what must fail	999184fec6fc	1
@@ -547,7 +482,7 @@ lists: printing, contains, position, concat and order	function/list/lambdas/lamb
 lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	39c1d0caaadb	1
 lists: printing, contains, position, concat and order	types/nested/list/test_scalar_list.test	99	the engine accepts what must fail	fa1f346dd3d2	1
 lists: printing, contains, position, concat and order	types/nested/map/map_from_entries/data_types.test	257	rows differ	f94514737a14	1
-lists: printing, contains, position, concat and order	types/struct/struct_case_insensitivity.test	40	the engine accepts what must fail	3ad25096d063	1
+lists: printing, contains, position, concat and order	function/list/list_distinct.test	133	rows differ	cc6581a3317c	1
 other	cast/test_string_cast.test	246	rows differ	6f0ea44e93fe	1
 other	cast/test_string_cast.test	246	rows differ	c86c3bef6ef6	1
 other	parser/digit_separators.test	23	rows differ	2ee474564f7d	1
@@ -567,7 +502,6 @@ s[i] of a string is NULL	types/nested/map/test_map_subscript.test	71	the engine 
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	96	rows differ	add04bacde4e	1
 sampling, random and approximate functions	aggregate/aggregates/test_approximate_distinct_count.test	59	rows differ	4ae20df0cf84	1
 string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	bb767443e963	1
-structs and maps: printing, order and access	function/struct/struct_extract_null_struct.test	26	the engine accepts what must fail	92f12340087c	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
@@ -603,8 +537,8 @@ typeof prints other names	parser/negative_integer_literal_types.test	31	rows dif
 typeof prints other names	parser/reject_accidental_type_syntax.test	11	rows differ	3db67c6ee802	1
 typeof prints other names	peg_parser/binary_type.test	11	rows differ	66466abdd955	1
 typeof prints other names	show_select/test_summarize_temporal_ns.test	23	rows differ	e1afe278fd05	1
-typeof prints other names	show_select/test_summarize_temporal_ns.test	28	rows differ	99eaef771025	1
-typeof prints other names	show_select/test_summarize_temporal_ns.test	33	rows differ	a11f5f237094	1
+typeof prints other names	show_select/test_summarize_temporal_ns.test	28	rows differ	c3bcc36870cd	1
+typeof prints other names	show_select/test_summarize_temporal_ns.test	33	rows differ	ebe7c383f47b	1
 typeof prints other names	sql_export/aggregate_literals.test	24	rows differ	8756485f4d15	1
 typeof prints other names	sql_export/aggregate_results.test	41	rows differ	d58da86c8ef0	1
 typeof prints other names	sql_export/call_values.test	102	rows differ	6d5d72415059	2
@@ -634,18 +568,12 @@ typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	16	rows 
 typeof prints other names	types/numeric/ubigint_arithmetic_casting.test	6	rows differ	ed66fcf0f3e7	1
 typeof prints other names	types/struct/test_tuple.test	12	rows differ	d28a57dd0ef3	1
 typeof prints other names	types/struct/test_tuple.test	70	rows differ	b1f5a9da55ca	1
-typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	32	rows differ	e7bd537aef4e	1
-typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	37	rows differ	4b94bca6b65e	1
-typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	10	rows differ	8a9071b2b029	1
-typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	20	rows differ	39aeea56ecea	1
-typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	40	rows differ	776cf9eff408	1
+typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	32	rows differ	b652c2a4e39c	1
+typeof prints other names	types/timestamp/test_timestamp_auto_casting.test	37	rows differ	d0e54d758c43	1
+typeof prints other names	types/timestamp/timestamp_ms_timestamptz_mixing.test	40	rows differ	58282e663496	1
 typeof prints other names	types/timestamp/timestamptz_ns_timestamptz_comparison.test	49	rows differ	ae9f6924a465	1
 typeof prints other names	types/uhugeint/test_uhugeint_conversion.test	194	rows differ	faffac15db9e	1
-types of columns	copy/parquet/writer/parquet_write_timestamp.test	53	same values, other class	d5273067c8eb	1
 types of columns	function/string/test_repeat.test	6	same values, other class	9ae2c1ab9099	1
-types of columns	types/date/date_implicit_cast.test	13	same values, other class	65f16248387d	1
 types of columns	types/hugeint/test_hugeint_conversion.test	204	same values, other class	de3b15e04e03	1
 types of columns	types/uhugeint/test_uhugeint_conversion.test	187	same values, other class	de3b15e04e03	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_aggregate_types_scalar.test	114	same values, other class	988311b3e585	1
-avg and sum of dates and timestamps	aggregate/aggregates/test_avg.test	127	same values, other class	8f685cb200cb	1
 the file expects a newer DuckDB's rows	join/asof/test_asof_join_doubles.test	296	only the file differs	dbe430753123	1
