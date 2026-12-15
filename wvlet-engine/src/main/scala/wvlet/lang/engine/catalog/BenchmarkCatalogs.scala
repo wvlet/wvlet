@@ -132,8 +132,8 @@ object BenchmarkCatalogs:
     )
 
   /**
-    * A read-only compile-time view of a built-in benchmark catalog, listing the schemas and tables
-    * `show` lists, or None when `name` isn't one
+    * A compile-time view of a built-in benchmark catalog for listing the schemas and tables `show`
+    * lists, or None when `name` isn't one
     */
   def catalog(name: String, dbType: DBType): Option[Catalog] = Option
     .when(isBenchmark(name))(name.toLowerCase)
