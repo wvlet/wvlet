@@ -76,6 +76,17 @@ The server runs a bounded number of queries at once and queues the rest; a clien
 wvlet server --port 9090 --max-running-queries 4 --max-queued-queries 100 --max-query-memory 2GB
 ```
 
+## Job history
+
+Every query and native-protocol statement the server runs is a job, recorded in a job store under `--jobs-dir` (default: `.wvlet/jobs` in the server's work folder). Unlike the query list, which keeps finished queries for an hour, the job history survives restarts.
+
+- A job has the query's id, a kind (`query` or `statement`), an owner, a queue (`default` for now), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`.
+- When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again.
+- `JobApi.getJob` and `JobApi.listJobs` read the history with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
+- Finished jobs are deleted after `--job-retention` (default: `90d`).
+- The history is also an L-Store database at `<jobs-dir>/wvlet_server`, with tables `jobs` (one row per job) and `job_events` (one row per state change), updated every few seconds. A server admin can query it: `import database '.wvlet/jobs/wvlet_server' as wvlet_server`, then `from wvlet_server.jobs where state = 'FAILED'`. It holds every user's jobs, so don't grant it to others unless they may see them all.
+- Back up `--jobs-dir` with the server's other state. A server that can't read the store (for example, one written by a newer release) moves it to `<jobs-dir>/unreadable-<time>/` and starts an empty one.
+
 ## Remote files
 
 A server reads no remote file (`https://`, `s3://`) by default, since its queries come from others and would use the server's network and AWS credentials. `--allow-remote <prefix>` (repeatable) allows the paths under a prefix:

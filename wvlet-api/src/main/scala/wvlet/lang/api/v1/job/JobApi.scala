@@ -1,0 +1,157 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.api.v1.job
+
+import wvlet.uni.http.RequestAttributes
+import wvlet.uni.http.router.RxRouter
+import wvlet.uni.http.router.RxRouterProvider
+
+import java.time.Instant
+
+/** What a job runs. `label` is the name stored in the job history */
+enum JobKind(val label: String):
+  /** A query submitted over the RPC API (`submitQuery`) */
+  case QUERY extends JobKind("query")
+
+  /** A statement of the native query protocol (`POST /v1/statement`) */
+  case STATEMENT extends JobKind("statement")
+
+  /** A run of a flow: started, resumed, or fired by a schedule */
+  case FLOW_RUN extends JobKind("flow_run")
+
+object JobKind:
+  def fromLabel(label: String): Option[JobKind] = values.find(_.label == label)
+
+/**
+  * The state of a job. A job moves QUEUED → RUNNING → FINISHED | FAILED | CANCELED; a queued job
+  * may also end FAILED or CANCELED without running. LOST marks a running job whose runner stopped
+  * without reporting a result; it is never retried by itself.
+  */
+enum JobState(val isFinished: Boolean):
+  case QUEUED   extends JobState(isFinished = false)
+  case RUNNING  extends JobState(isFinished = false)
+  case FINISHED extends JobState(isFinished = true)
+  case FAILED   extends JobState(isFinished = true)
+  case CANCELED extends JobState(isFinished = true)
+  case LOST     extends JobState(isFinished = true)
+
+object JobState:
+  def fromName(name: String): Option[JobState] = values.find(_.toString == name)
+
+/**
+  * What a job runs, complete enough for a runner outside the server (a container launched per job)
+  * to run it without the server's in-memory state.
+  *
+  * @param statement
+  *   the query or statement text, for `query` and `statement` jobs
+  * @param language
+  *   the statement's language (`wvlet`, `sql`, or `auto`), when the client chose one
+  * @param project
+  *   the deployed project of a flow run
+  * @param revision
+  *   the project revision a flow run compiles
+  * @param flow
+  *   the flow a flow run runs
+  * @param runAsUser
+  *   the principal the job runs as
+  * @param runAsOrg
+  *   that principal's org
+  */
+case class JobSpec(
+    statement: Option[String] = None,
+    language: Option[String] = None,
+    profile: Option[String] = None,
+    sessionId: Option[String] = None,
+    project: Option[String] = None,
+    revision: Option[Int] = None,
+    flow: Option[String] = None,
+    runAsUser: String = "",
+    runAsOrg: Option[String] = None
+)
+
+/**
+  * A job as the job store holds it.
+  *
+  * @param jobId
+  *   the job's id; for queries and statements, the query id
+  * @param queue
+  *   the queue the job was admitted through
+  * @param target
+  *   the execution target that runs it (`local`: this server's process)
+  * @param attemptId
+  *   the current attempt; a state change naming another attempt is rejected
+  * @param ownerAdmin
+  *   whether the owner is a server admin principal, for the visibility rule
+  * @param statusCode
+  *   the error code of a FAILED or CANCELED job
+  */
+case class JobInfo(
+    jobId: String,
+    kind: JobKind,
+    state: JobState,
+    queue: String,
+    target: String,
+    attemptId: String,
+    ownerUser: String,
+    ownerOrg: Option[String] = None,
+    ownerAdmin: Boolean = false,
+    requestId: Option[String] = None,
+    spec: JobSpec = JobSpec(),
+    createdAt: Instant,
+    startedAt: Option[Instant] = None,
+    finishedAt: Option[Instant] = None,
+    statusCode: Option[String] = None,
+    error: Option[String] = None,
+    resultRows: Option[Long] = None
+)
+
+/** Which job [[JobApi.getJob]] reads */
+case class JobRequest(jobId: String)
+
+/**
+  * Filters of [[JobApi.listJobs]]. `pageToken` is the `nextPageToken` of the previous page
+  */
+case class JobListRequest(
+    kinds: Seq[JobKind] = Nil,
+    states: Seq[JobState] = Nil,
+    queue: Option[String] = None,
+    createdAfter: Option[Instant] = None,
+    createdBefore: Option[Instant] = None,
+    pageToken: Option[String] = None,
+    limit: Int = JobListRequest.DefaultLimit
+)
+
+object JobListRequest:
+  val DefaultLimit: Int = 100
+  val MaxLimit: Int     = 1000
+
+case class JobList(jobs: Seq[JobInfo], nextPageToken: Option[String] = None)
+
+/**
+  * Jobs the server ran or runs, from its durable job store. A caller sees its own jobs, its org's
+  * as an org admin, and every job as a server admin; others' jobs answer "not found". The
+  * `attributes` are filled by the server with the caller's identity; clients leave them out
+  */
+trait JobApi:
+  /** One job. Fails with NOT_FOUND for an unknown, expired, or hidden job */
+  def getJob(request: JobRequest, attributes: RequestAttributes = RequestAttributes.empty): JobInfo
+
+  /** Jobs matching the filters, newest first, one page at a time */
+  def listJobs(
+      request: JobListRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): JobList
+
+object JobApi extends RxRouterProvider:
+  override def router: RxRouter = RxRouter.of[JobApi]

@@ -39,6 +39,10 @@ enum QueryEventType:
   *   Rows of the final tabular result, on a FINISHED query that returns one
   * @param hasMoreRows
   *   The query stopped early: its result has more than `resultRows` rows
+  * @param native
+  *   The query came over the native protocol (`POST /v1/statement`)
+  * @param admin
+  *   The user is a server admin principal
   */
 case class QueryEvent(
     eventType: QueryEventType,
@@ -58,7 +62,9 @@ case class QueryEvent(
     errorMessage: Option[String] = None,
     query: Option[String] = None,
     user: Option[String] = None,
-    org: Option[String] = None
+    org: Option[String] = None,
+    native: Boolean = false,
+    admin: Boolean = false
 )
 
 /**
@@ -73,6 +79,28 @@ trait QueryEventListener extends AutoCloseable:
 object QueryEventListener:
   /** Drops every event */
   val noOp: QueryEventListener = (_: QueryEvent) => ()
+
+  /**
+    * Sends each event to every listener in order. One listener's failure is logged and doesn't keep
+    * the event from the others
+    */
+  def all(listeners: QueryEventListener*): QueryEventListener =
+    new QueryEventListener with LogSupport:
+      override def onEvent(event: QueryEvent): Unit = listeners.foreach { l =>
+        try
+          l.onEvent(event)
+        catch
+          case NonFatal(e) =>
+            warn(s"Query event listener failed on ${event.eventType}: ${e.getMessage}")
+      }
+
+      override def close(): Unit = listeners.foreach { l =>
+        try
+          l.close()
+        catch
+          case NonFatal(e) =>
+            warn(s"Query event listener failed to close: ${e.getMessage}")
+      }
 
 /**
   * Appends each event as one JSON line to `<folder>/query-events-yyyy-MM-dd.jsonl`, starting a new

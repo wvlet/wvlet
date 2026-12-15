@@ -1,0 +1,636 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server.job
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobList
+import wvlet.lang.api.v1.job.JobListRequest
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.vector.Field
+import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
+import wvlet.lang.oltp.Bytes
+import wvlet.lang.oltp.OltpStore
+import wvlet.lang.oltp.StoreLock
+import wvlet.lang.oltp.Transaction
+import wvlet.lang.oltp.mirror.MirrorConfig
+import wvlet.lang.oltp.mirror.MirrorSubscriber
+import wvlet.lang.oltp.mirror.MirrorTable
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ThreadUtil
+import wvlet.uni.weaver.Weaver
+
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import scala.util.control.NonFatal
+
+/**
+  * Settings of a [[JobStore]].
+  *
+  * @param dir
+  *   the store's folder (durable server state, `<work>/.wvlet/jobs` by default)
+  * @param retention
+  *   how long finished jobs are kept, counted from their creation
+  * @param mirrorInterval
+  *   how often new job changes are mirrored into the `wvlet_server` L-Store database
+  * @param sweepInterval
+  *   how often expired jobs are deleted
+  */
+case class JobStoreConfig(
+    dir: String,
+    retention: Duration = JobStoreConfig.DefaultRetention,
+    mirrorInterval: Duration = Duration.ofSeconds(5),
+    sweepInterval: Duration = Duration.ofHours(1)
+):
+  def withDir(d: String): JobStoreConfig              = copy(dir = d)
+  def withRetention(d: Duration): JobStoreConfig      = copy(retention = d)
+  def withMirrorInterval(d: Duration): JobStoreConfig = copy(mirrorInterval = d)
+  def withSweepInterval(d: Duration): JobStoreConfig  = copy(sweepInterval = d)
+
+object JobStoreConfig:
+  val DefaultRetention: Duration = Duration.ofDays(90)
+
+/** A change to the job store, applied by [[JobStore.write]] */
+enum JobWrite:
+  /** Records a new job; rejected when the id exists */
+  case Create(job: JobInfo)
+
+  /** QUEUED → RUNNING, for the job's current attempt only */
+  case Start(jobId: String, attemptId: String, at: Instant)
+
+  /** Ends a job that isn't finished, for its current attempt only */
+  case Finish(
+      jobId: String,
+      attemptId: String,
+      state: JobState,
+      at: Instant,
+      statusCode: Option[String] = None,
+      error: Option[String] = None,
+      resultRows: Option[Long] = None
+  )
+
+/** One state change of a job, as `job_events` holds it */
+case class JobEvent(
+    jobId: String,
+    seq: Long,
+    at: Instant,
+    state: JobState,
+    attemptId: String,
+    statusCode: Option[String] = None,
+    message: Option[String] = None
+)
+
+/**
+  * The server's durable job store: an OLTP store in `<dir>/store`, mirrored into the L-Store
+  * database `<dir>/wvlet_server` (tables `jobs`, the current row per job, and `job_events`, its
+  * state changes).
+  *
+  *   - Every state change is a fenced transaction: it applies only to the job's current attempt and
+  *     only along QUEUED → RUNNING → finished, so a late or repeated report changes nothing.
+  *   - `<dir>/format.json` records [[JobStore.FormatVersion]]. A store of another version, or one
+  *     that fails to open, moves aside with its mirror to `<dir>/unreadable-<time>/`, and an empty
+  *     store starts.
+  *   - One process owns the folder (`<dir>/LOCK`).
+  */
+class JobStore private (
+    val config: JobStoreConfig,
+    store: OltpStore,
+    lock: StoreLock,
+    mirror: Option[MirrorSubscriber],
+    val movedAside: Option[String]
+) extends AutoCloseable
+    with LogSupport:
+  import JobStore.*
+
+  private val timers: ScheduledExecutorService = Executors.newScheduledThreadPool(
+    1,
+    ThreadUtil.newDaemonThreadFactory("wvlet-job-store")
+  )
+
+  @volatile
+  private var closed = false
+
+  /** The L-Store database the jobs are mirrored into */
+  def mirrorPath: String = s"${config.dir}/${MirrorDatabase}"
+
+  /** Starts the mirror and retention timers */
+  def start(): Unit =
+    val m = config.mirrorInterval.toMillis.max(10L)
+    timers.scheduleWithFixedDelay(() => quietly("mirror")(cut()), m, m, TimeUnit.MILLISECONDS)
+    val s = config.sweepInterval.toMillis.max(10L)
+    timers.scheduleWithFixedDelay(
+      () => quietly("retention sweep")(sweep(Instant.now())),
+      0,
+      s,
+      TimeUnit.MILLISECONDS
+    )
+
+  private def quietly(what: String)(body: => Unit): Unit =
+    try
+      body
+    catch
+      case NonFatal(e) =>
+        warn(s"Job store ${what} failed: ${e.getMessage}")
+
+  /**
+    * Applies `writes` in one transaction, in order, and returns whether each one applied. A write
+    * that the job's state or attempt rejects is skipped; the others still apply
+    */
+  def write(writes: Seq[JobWrite]): Seq[Boolean] = withTransaction { tx =>
+    writes.map(applyWrite(tx, _))
+  }
+
+  private def applyWrite(tx: Transaction, w: JobWrite): Boolean =
+    w match
+      case JobWrite.Create(job) =>
+        checkId(job.jobId)
+        if tx.get(rowKey(job.jobId)).isDefined then
+          false
+        else
+          tx.put(indexKey(job), Bytes.empty)
+          put(tx, job, None)
+          true
+      case JobWrite.Start(jobId, attemptId, at) =>
+        update(tx, jobId, attemptId) { j =>
+          Option.when(j.state == JobState.QUEUED)(
+            j.copy(state = JobState.RUNNING, startedAt = Some(at))
+          )
+        }
+      case JobWrite.Finish(jobId, attemptId, state, at, code, error, rows) =>
+        require(state.isFinished, s"Not a final state: ${state}")
+        update(tx, jobId, attemptId) { j =>
+          Option.when(!j.state.isFinished)(
+            j.copy(
+              state = state,
+              finishedAt = Some(at),
+              statusCode = code,
+              error = error,
+              resultRows = rows
+            )
+          )
+        }
+
+  private def update(tx: Transaction, jobId: String, attemptId: String)(
+      f: JobInfo => Option[JobInfo]
+  ): Boolean =
+    readJob(tx, jobId).filter(_.attemptId == attemptId).flatMap(f) match
+      case Some(next) =>
+        put(tx, next, next.error)
+        true
+      case None =>
+        false
+
+  // Writes the job's row, its active-job entry, and an event of its new state
+  private def put(tx: Transaction, job: JobInfo, message: Option[String]): Unit =
+    tx.put(rowKey(job.jobId), Bytes(jobWeaver.toJson(job)))
+    if job.state.isFinished then
+      tx.delete(activeKey(job.jobId))
+    else
+      tx.put(activeKey(job.jobId), Bytes.empty)
+    val seq = tx.scanPrefix(eventPrefix(job.jobId)).size.toLong
+    val at  = job.finishedAt.orElse(job.startedAt).getOrElse(job.createdAt)
+    val e   = JobEvent(job.jobId, seq, at, job.state, job.attemptId, job.statusCode, message)
+    tx.put(eventKey(job.jobId, seq), Bytes(eventWeaver.toJson(e)))
+
+  /** The job `jobId`, if the store holds it */
+  def get(jobId: String): Option[JobInfo] = reading(readJob(_, jobId))
+
+  /** The state changes of job `jobId`, oldest first */
+  def events(jobId: String): Seq[JobEvent] = reading { tx =>
+    tx.scanPrefix(eventPrefix(jobId)).map((_, v) => eventWeaver.fromJson(v.utf8))
+  }
+
+  /**
+    * The jobs matching `request` that `visible` accepts, newest first. The page token names the
+    * last job of the page, so pages stay stable while jobs arrive
+    */
+  def list(request: JobListRequest, visible: JobInfo => Boolean): JobList =
+    val limit = request.limit.max(1).min(JobListRequest.MaxLimit)
+    val start = request
+      .pageToken
+      .map(t => successor(parseToken(t)))
+      .orElse(request.createdBefore.map(olderThan))
+      .getOrElse(IndexPrefix)
+    val until = request
+      .createdAfter
+      .map(a => IndexPrefix ++ Bytes.ofLong(descending(a)))
+      .orElse(Bytes.prefixEnd(IndexPrefix))
+    reading { tx =>
+      val out      = IndexedSeq.newBuilder[JobInfo]
+      var n        = 0
+      var scanned  = 0
+      var from     = start
+      var lastKey  = Option.empty[Bytes]
+      var finished = false
+      // A page reads at most MaxListScan jobs, so a filter that matches few jobs doesn't read the
+      // whole history per call: the page then ends early with a token to continue from
+      while !finished && n < limit && scanned < MaxListScan do
+        val page = tx.scan(from, until, ListScanBatch)
+        page.foreach { (k, _) =>
+          if n < limit && scanned < MaxListScan then
+            scanned += 1
+            lastKey = Some(k)
+            readJob(tx, jobIdOfIndex(k))
+              .filter(j => matches(request, j) && visible(j))
+              .foreach { j =>
+                out += j
+                n += 1
+              }
+        }
+        if page.size < ListScanBatch then
+          finished = true
+        else
+          from = successor(page.last._1)
+      val next = lastKey.filter(_ => !finished || n == limit).map(tokenOf)
+      JobList(out.result(), next)
+    }
+
+  end list
+
+  private def matches(r: JobListRequest, j: JobInfo): Boolean =
+    (r.kinds.isEmpty || r.kinds.contains(j.kind)) &&
+      (r.states.isEmpty || r.states.contains(j.state)) && r.queue.forall(_ == j.queue)
+
+  /** Jobs that are not finished, such as those a stopped server left */
+  def active(): Seq[JobInfo] = reading { tx =>
+    tx.scanPrefix(ActivePrefix).flatMap((k, _) => readJob(tx, k.slice(2, k.length).utf8))
+  }
+
+  /**
+    * Ends the queued and running queries and statements a previous server process left: they depend
+    * on its in-memory sessions and results, so they are FAILED with SERVER_RESTARTED, not run
+    * again. Returns how many were ended
+    */
+  def failInterrupted(at: Instant): Int =
+    val left = active().filter(j => j.kind == JobKind.QUERY || j.kind == JobKind.STATEMENT)
+    if left.nonEmpty then
+      write(
+        left.map(j =>
+          JobWrite.Finish(
+            j.jobId,
+            j.attemptId,
+            JobState.FAILED,
+            at,
+            Some(StatusCode.SERVER_RESTARTED.name),
+            Some("The server restarted before the job finished")
+          )
+        )
+      )
+      info(s"Marked ${left.size} jobs of the previous server process as failed")
+    left.size
+
+  /**
+    * Deletes finished jobs created before `now` minus the retention, with their events. The mirror
+    * carries the deletes into `wvlet_server`. Returns how many were deleted
+    */
+  def sweep(now: Instant): Int =
+    val cutoff  = now.minus(config.retention)
+    var from    = olderThan(cutoff)
+    var deleted = 0
+    var more    = true
+    while more && !closed do
+      val (scanned, n) = withTransaction { tx =>
+        val page = tx.scan(from, Bytes.prefixEnd(IndexPrefix), SweepBatch)
+        var n    = 0
+        page.foreach { (k, _) =>
+          val jobId = jobIdOfIndex(k)
+          // A job still active is kept until it ends
+          if !readJob(tx, jobId).exists(!_.state.isFinished) then
+            tx.delete(k)
+            tx.delete(rowKey(jobId))
+            tx.delete(activeKey(jobId))
+            tx.scanPrefix(eventPrefix(jobId)).foreach((ek, _) => tx.delete(ek))
+            n += 1
+        }
+        (page, n)
+      }
+      deleted += n
+      more = scanned.size == SweepBatch
+      scanned.lastOption.foreach(e => from = successor(e._1))
+    if deleted > 0 then
+      info(s"Deleted ${deleted} jobs older than ${config.retention}")
+    deleted
+
+  end sweep
+
+  /** Mirrors the job changes not yet in `wvlet_server`; the version mirrored, if any */
+  def cut(): Option[Long] = mirror.flatMap(_.cut())
+
+  /** The OLTP version of the newest change */
+  def version: Long = store.currentVersion
+
+  override def close(): Unit =
+    if !closed then
+      closed = true
+      // Not shutdownNow: a running cut or sweep finishes, and close's own cut never overlaps it
+      timers.shutdown()
+      if !timers.awaitTermination(60, TimeUnit.SECONDS) then
+        warn("A job store mirror cut or sweep is still running at close")
+      try
+        quietly("mirror")(cut())
+        mirror.foreach(_.close())
+      finally
+        try store.close()
+        finally lock.release()
+
+  private def readJob(tx: Transaction, jobId: String): Option[JobInfo] = tx
+    .get(rowKey(jobId))
+    .map(v => jobWeaver.fromJson(v.utf8))
+
+  private def reading[A](body: Transaction => A): A =
+    val tx = store.begin()
+    try body(tx)
+    finally tx.rollback()
+
+  private def withTransaction[A](body: Transaction => A): A =
+    var attempt = 0
+    while true do
+      val tx = store.begin()
+      try
+        val result = body(tx)
+        tx.commit()
+        return result
+      catch
+        case e: WvletLangException
+            if e.statusCode == StatusCode.COMMIT_CONFLICT && attempt < MaxRetries =>
+          attempt += 1
+          tx.rollback()
+        case e: Throwable =>
+          tx.rollback()
+          throw e
+    throw IllegalStateException("unreachable")
+
+end JobStore
+
+object JobStore extends LogSupport:
+  /** The version of the store's layout and row encoding; another version moves the store aside */
+  val FormatVersion: Int = 1
+
+  /** The folder name of the L-Store database the jobs are mirrored into */
+  val MirrorDatabase: String = "wvlet_server"
+
+  /** The OLTP source id of the mirror */
+  val SourceId: String = "wvlet_server.jobs"
+
+  private val MaxRetries     = 8
+  private val ListScanBatch  = 256
+  private val MaxListScan    = 10000
+  private val SweepBatch     = 500
+  private val RowPrefix      = Bytes("j/")
+  private val EventPrefix    = Bytes("e/")
+  private val IndexPrefix    = Bytes("c/")
+  private val ActivePrefix   = Bytes("a/")
+  private val jobWeaver      = Weaver.of[JobInfo]
+  private val eventWeaver    = Weaver.of[JobEvent]
+  private val formatWeaver   = Weaver.of[StoreFormat]
+  private val asideTimestamp = DateTimeFormatter
+    .ofPattern("yyyyMMdd_HHmmss_SSS")
+    .withZone(ZoneOffset.UTC)
+
+  private case class StoreFormat(version: Int)
+
+  private def checkId(jobId: String): Unit =
+    if jobId.isEmpty || jobId.contains('/') then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid job id: ${jobId}")
+
+  private def rowKey(jobId: String): Bytes    = RowPrefix ++ Bytes(jobId)
+  private def activeKey(jobId: String): Bytes = ActivePrefix ++ Bytes(jobId)
+
+  // Newest first: the index key orders by the creation time, descending
+  private def descending(at: Instant): Long = Long.MaxValue - at.toEpochMilli.max(0L)
+
+  private def indexKey(job: JobInfo): Bytes =
+    IndexPrefix ++ Bytes.ofLong(descending(job.createdAt)) ++ Bytes(job.jobId)
+
+  private def jobIdOfIndex(k: Bytes): String = k.slice(IndexPrefix.length + 8, k.length).utf8
+
+  private def eventPrefix(jobId: String): Bytes = EventPrefix ++ Bytes(jobId) ++ Bytes("/")
+
+  private def eventKey(jobId: String, seq: Long): Bytes = eventPrefix(jobId) ++ Bytes.ofLong(seq)
+
+  // The first index key of the jobs created before `at`
+  private def olderThan(at: Instant): Bytes =
+    val k = IndexPrefix ++ Bytes.ofLong(descending(at))
+    Bytes.prefixEnd(k).getOrElse(k)
+
+  // The smallest key after `k`
+  private def successor(k: Bytes): Bytes = k ++ Bytes(Array[Byte](0))
+
+  private def tokenOf(indexKey: Bytes): String = java
+    .util
+    .HexFormat
+    .of()
+    .formatHex(indexKey.slice(IndexPrefix.length, indexKey.length).toArray)
+
+  private def parseToken(token: String): Bytes =
+    try
+      IndexPrefix ++ Bytes(java.util.HexFormat.of().parseHex(token))
+    catch
+      case e: IllegalArgumentException =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid page token: ${token}", e)
+
+  private def micros(at: Instant): Long = at.toEpochMilli * 1000L
+
+  /** The `jobs` table of `wvlet_server`: one row per job */
+  val jobsSchema: Schema = Schema(
+    IndexedSeq(
+      Field("job_id", PType.Str),
+      Field("kind", PType.Str),
+      Field("state", PType.Str),
+      Field("queue", PType.Str),
+      Field("target", PType.Str),
+      Field("attempt_id", PType.Str),
+      Field("owner_user", PType.Str),
+      Field("owner_org", PType.Str),
+      Field("owner_admin", PType.Bool),
+      Field("request_id", PType.Str),
+      Field("session_id", PType.Str),
+      Field("profile", PType.Str),
+      Field("statement", PType.Str),
+      Field("language", PType.Str),
+      Field("project", PType.Str),
+      Field("revision", PType.Int64),
+      Field("flow", PType.Str),
+      Field("created_at", PType.TimestampTz),
+      Field("started_at", PType.TimestampTz),
+      Field("finished_at", PType.TimestampTz),
+      Field("status_code", PType.Str),
+      Field("error", PType.Str),
+      Field("result_rows", PType.Int64)
+    )
+  )
+
+  /** The `job_events` table of `wvlet_server`: one row per state change */
+  val jobEventsSchema: Schema = Schema(
+    IndexedSeq(
+      Field("event_id", PType.Str),
+      Field("job_id", PType.Str),
+      Field("seq", PType.Int64),
+      Field("at", PType.TimestampTz),
+      Field("state", PType.Str),
+      Field("attempt_id", PType.Str),
+      Field("status_code", PType.Str),
+      Field("message", PType.Str)
+    )
+  )
+
+  private def orNull[A](o: Option[A]): Any = o.getOrElse(null)
+
+  private val jobsTable = MirrorTable(
+    "jobs",
+    RowPrefix,
+    jobsSchema,
+    "job_id",
+    pk => pk.utf8,
+    (_, v) =>
+      val j = jobWeaver.fromJson(v.utf8)
+      IndexedSeq(
+        j.jobId,
+        j.kind.label,
+        j.state.toString,
+        j.queue,
+        j.target,
+        j.attemptId,
+        j.ownerUser,
+        orNull(j.ownerOrg),
+        j.ownerAdmin,
+        orNull(j.requestId),
+        orNull(j.spec.sessionId),
+        orNull(j.spec.profile),
+        orNull(j.spec.statement),
+        orNull(j.spec.language),
+        orNull(j.spec.project),
+        orNull(j.spec.revision.map(_.toLong)),
+        orNull(j.spec.flow),
+        micros(j.createdAt),
+        orNull(j.startedAt.map(micros)),
+        orNull(j.finishedAt.map(micros)),
+        orNull(j.statusCode),
+        orNull(j.error),
+        orNull(j.resultRows)
+      )
+  )
+
+  // An event's primary key is the job id, '/', and the 8-byte sequence number
+  private def eventIdOf(pk: Bytes): String =
+    s"${pk.slice(0, pk.length - 9).utf8}/${Bytes.readLong(pk, pk.length - 8)}"
+
+  private val jobEventsTable = MirrorTable(
+    "job_events",
+    EventPrefix,
+    jobEventsSchema,
+    "event_id",
+    eventIdOf,
+    (pk, v) =>
+      val e = eventWeaver.fromJson(v.utf8)
+      IndexedSeq(
+        eventIdOf(pk),
+        e.jobId,
+        e.seq,
+        micros(e.at),
+        e.state.toString,
+        e.attemptId,
+        orNull(e.statusCode),
+        orNull(e.message)
+      )
+  )
+
+  /** The mirror of the store's tables into `wvlet_server` */
+  val mirrorConfig: MirrorConfig = MirrorConfig(SourceId, Seq(jobsTable, jobEventsTable))
+    .withAuthor("wvlet-server")
+
+  /**
+    * Opens the store in `config.dir`, creating it when missing, and holds its lock until
+    * [[JobStore.close]]. Call [[JobStore.start]] to run the mirror and retention timers
+    */
+  def open(config: JobStoreConfig): JobStore =
+    val dir = IOPath.parse(config.dir)
+    FileSystem.createDirectoryIfNotExists(dir)
+    val (opened, lock) =
+      StoreLock.openWith(config.dir) {
+        val aside =
+          readFormat(dir) match
+            case Some(v) if v == FormatVersion =>
+              None
+            case None if !FileSystem.exists(dir / "store") =>
+              None
+            case other =>
+              Some(
+                moveAside(
+                  dir,
+                  s"format version ${other.map(_.toString).getOrElse("unknown")}, " +
+                    s"this build reads ${FormatVersion}"
+                )
+              )
+        val (store, aside2) =
+          try
+            (OltpStore.open(dir / "store"), aside)
+          catch
+            case NonFatal(e) =>
+              val moved = moveAside(dir, s"it failed to open: ${e.getMessage}")
+              (OltpStore.open(dir / "store"), aside.orElse(Some(moved)))
+        FileSystem.writeString(dir / "format.json", formatWeaver.toJson(StoreFormat(FormatVersion)))
+        (store, aside2)
+      }
+    val (store, aside) = opened
+    val mirror         =
+      try
+        val root = s"${config.dir}/${MirrorDatabase}"
+        val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+        val m    = MirrorSubscriber(store, w, mirrorConfig)
+        m.resume()
+        Some(m)
+      catch
+        case NonFatal(e) =>
+          warn(s"Job history won't be mirrored into ${MirrorDatabase}: ${e.getMessage}")
+          None
+    JobStore(config, store, lock, mirror, aside)
+
+  end open
+
+  private def readFormat(dir: IOPath): Option[Int] =
+    val f = dir / "format.json"
+    if FileSystem.exists(f) then
+      try
+        Some(formatWeaver.fromJson(FileSystem.readString(f)).version)
+      catch
+        case NonFatal(_) =>
+          Some(-1)
+    else
+      None
+
+  // Moves the OLTP store and its mirror to unreadable-<time>/, and returns that folder
+  private def moveAside(dir: IOPath, reason: String): String =
+    val aside = dir / s"unreadable-${asideTimestamp.format(Instant.now())}"
+    FileSystem.createDirectoryIfNotExists(aside)
+    Seq("store", MirrorDatabase, "format.json").foreach { name =>
+      val p = dir / name
+      if FileSystem.exists(p) then
+        FileSystem.move(p, aside / name)
+    }
+    warn(s"Moved the job store aside to ${aside} (${reason}); starting an empty one")
+    aside.toString
+
+end JobStore
