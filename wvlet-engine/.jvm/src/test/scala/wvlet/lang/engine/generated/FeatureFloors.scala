@@ -195,6 +195,7 @@ nullif 342
 or 668
 order by 1150
 piped set operation 42
+random 149
 rank over default frame 39
 regexp_extract 28
 regexp_matches 148

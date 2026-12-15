@@ -101,9 +101,19 @@ object QueryGenerator:
   /** The first seeds of [[NaNBuilder]] */
   def nanSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 3 + 20L * i)
 
+  /**
+    * Another one in ten adds `random()` in correlated scalar subqueries
+    * ([[SharingGenerator.volatile]])
+    */
+  def isVolatile(seed: Long): Boolean = seed >= BaseSeeds && seed % 20 == 5
+
+  /** The first seeds of [[SharingGenerator.volatile]] */
+  def volatileSeeds(n: Int): Seq[Long] = (0 until n).map(i => BaseSeeds + 5 + 20L * i)
+
   /** Whether [[Builder]] alone makes the seed's query */
   def isBase(seed: Long): Boolean =
-    !isSharing(seed) && !isCorrelated(seed) && !isAggregated(seed) && !isNaNShaped(seed)
+    !isSharing(seed) && !isCorrelated(seed) && !isAggregated(seed) && !isNaNShaped(seed) &&
+      !isVolatile(seed)
 
   def fromSeed(seed: Long): Query =
     // Mix the seed, since the first draws of neighboring Random seeds are close
@@ -117,6 +127,8 @@ object QueryGenerator:
         SharingGenerator.aggregated
       else if isNaNShaped(seed) then
         nanShaped
+      else if isVolatile(seed) then
+        SharingGenerator.volatile
       else if rng.nextInt(8) == 0 then
         failing
       else

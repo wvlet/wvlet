@@ -66,7 +66,8 @@ class GeneratedQueryTest extends UniTest:
             (QuickSeeds, QuickSharing, QuickCorrelated)
         (0 until base).map(_.toLong) ++ QueryGenerator.sharingSeeds(sharing) ++
           QueryGenerator.correlatedSeeds(correlated) ++
-          QueryGenerator.aggregatedSeeds(correlated) ++ QueryGenerator.nanSeeds(correlated)
+          QueryGenerator.aggregatedSeeds(correlated) ++ QueryGenerator.nanSeeds(correlated) ++
+          QueryGenerator.volatileSeeds(correlated)
 
   private val damagedSeeds = seeds.filter(QueryGenerator.isBase)
 

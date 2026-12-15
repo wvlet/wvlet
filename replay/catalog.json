@@ -186,7 +186,8 @@
   "bugs/2713-volatile-value-over-no-rows": {
     "own": [
       "ScalarSubqueryEmptyTest: evaluate a volatile"
-    ]
+    ],
+    "generated": "found by SharingGenerator.volatile (seeds with seed % 20 == 5)"
   },
   "bugs/2714-flow-is-null-item": {
     "own": [
@@ -196,6 +197,7 @@
   "bugs/2714-activate-is-null": {
     "own": [
       "IsNullItemTest: read `x is null` as a test in an activate"
-    ]
+    ],
+    "generated": "not generated: activate is a statement without rows to compare with DuckDB, and the bug is how the parser reads `x = y` in its arguments; IsNullItemTest covers it"
   }
 }
