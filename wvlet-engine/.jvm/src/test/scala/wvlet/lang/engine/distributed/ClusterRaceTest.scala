@@ -24,6 +24,8 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** [[RaceOp]]: a query run on the local engine and a cluster at once (`distributed_race_local`) */
@@ -82,20 +84,28 @@ class ClusterRaceTest extends UniTest:
     val cluster = LocalCluster(e, options)
     try
       val expected = rows(engine(), "q3")
-      val started  = AtomicBoolean(false)
+      val started  = CountDownLatch(1)
       // Every cluster task stalls, so the local side finishes first
       cluster.setOnTaskStart { (_, _, _, _) =>
-        started.set(true)
+        started.countDown()
         Thread.sleep(200)
       }
       val remote = clusterOp(e, cluster)
-      val local  =
+      val q3     =
         withQuery("q3")(q => e.noAccelerator().physicalPlan(GenSQL.expand(q, summon[Context])))
+      // Under load the local side could finish before a cluster task starts: it waits for one
+      val local =
+        new Operator:
+          def schema: Schema = q3.schema
+          def next(): Batch  =
+            started.await(10, TimeUnit.SECONDS)
+            q3.next()
+          override def close(): Unit = q3.close()
       val race = RaceOp(local, remote)
       val out  = QueryToken.asQuery(_ => race.drain())
       race.winner shouldBe ExecutionMode.Local
       strings(race.schema, out) shouldBe expected
-      started.get() shouldBe true
+      started.getCount shouldBe 0
       awaitDropped(cluster)
     finally
       cluster.close()
