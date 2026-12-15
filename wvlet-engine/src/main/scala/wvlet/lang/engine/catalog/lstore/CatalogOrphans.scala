@@ -165,7 +165,19 @@ object CatalogOrphans extends LogSupport:
     // One at a time from the oldest, so every record left has all the later ones: a reader that
     // starts from `retention-latest` reads on from the record it names until one is missing
     staleRecords_.map(_._1).sorted.foreach(p => storage.deleteAll(Seq(p)))
-    val (dropped, droppedBytes) = removeDropped(storage, branchFiles, branches, listed, cutoff)
+    // A dropped branch's commits stay a reuse source for half the grace period, so its folder,
+    // which holds sweeps back, stays a whole one
+    val workspaceCutoff         = now - graceMillis.max(LogStorage.GraceMillis)
+    val (dropped, droppedBytes) = removeDropped(
+      storage,
+      branchFiles,
+      branches,
+      listed,
+      if workspaces then
+        workspaceCutoff
+      else
+        cutoff
+    )
 
     val objects =
       Option.when(workspaces)(
@@ -177,7 +189,8 @@ object CatalogOrphans extends LogSupport:
           isStagedObject(_, openTx),
           p => listed.get(p).flatten.map(_.size).getOrElse(0L),
           now,
-          cutoff
+          workspaceCutoff,
+          droppedFolders(branchFiles, branches).nonEmpty
         )
       )
 
@@ -298,15 +311,13 @@ object CatalogOrphans extends LogSupport:
     * Marks the folder of each dropped branch, and removes those marked before the grace period.
     * Returns the branches removed with their file count, and their bytes
     */
-  private def removeDropped(
-      storage: LogStorage,
+  // The files of each branch folder no live branch has: dropped branches not yet removed
+  private def droppedFolders(
       branchFiles: Seq[String],
-      branches: Seq[LogBranch],
-      listed: collection.Map[String, Option[LogFileInfo]],
-      cutoff: Long
-  ): ((Int, Int), Long) =
-    val live    = branches.map(b => LogBranches.folder(b.name, b.id)).toSet
-    val folders = branchFiles
+      branches: Seq[LogBranch]
+  ): Map[String, Seq[String]] =
+    val live = branches.map(b => LogBranches.folder(b.name, b.id)).toSet
+    branchFiles
       .flatMap { p =>
         p.split('/') match
           case parts if parts.length >= 4 =>
@@ -316,6 +327,15 @@ object CatalogOrphans extends LogSupport:
       }
       .groupMap(_._1)(_._2)
       .filterNot((f, _) => live.contains(f))
+
+  private def removeDropped(
+      storage: LogStorage,
+      branchFiles: Seq[String],
+      branches: Seq[LogBranch],
+      listed: collection.Map[String, Option[LogFileInfo]],
+      cutoff: Long
+  ): ((Int, Int), Long) =
+    val folders = droppedFolders(branchFiles, branches)
     var removed = 0
     var files   = 0
     var bytes   = 0L

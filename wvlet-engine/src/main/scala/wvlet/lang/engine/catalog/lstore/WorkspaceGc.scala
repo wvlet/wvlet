@@ -21,8 +21,10 @@ import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
 import wvlet.uni.json.JSON.JSONValue
+import wvlet.uni.log.LogSupport
 
 import java.nio.charset.StandardCharsets
+import scala.util.control.NonFatal
 
 /**
   * A mark of workspace objects no retained version named at `time`, when each branch (by retention
@@ -84,7 +86,7 @@ end WorkspaceMark
   * commit may name an object another version named only within half the grace period of reading it
   * (`ReusesObjects`), so a sweep never deletes an object a commit can still name.
   */
-object WorkspaceGc:
+object WorkspaceGc extends LogSupport:
   val Folder     = "workspaces/"
   val MarkFolder = "gc/marks/"
 
@@ -158,7 +160,8 @@ object WorkspaceGc:
       staged: String => Boolean,
       size: String => Long,
       now: Long,
-      cutoff: Long
+      cutoff: Long,
+      droppedBranches: Boolean
   ): Result =
     val branches = live.map(b => (b, b.head))
     val heads    = branches.map((b, h) => b.retentionKey -> h).toMap
@@ -166,16 +169,30 @@ object WorkspaceGc:
     val marks    = storage
       .list(MarkFolder, limit = Int.MaxValue)
       .flatMap(p => markNumber(p).map(n => (p, n)))
-      .flatMap((p, n) => storage.read(p).map(b => (p, n, WorkspaceMark.decode(b))))
-    val (due, pending) = marks.partition(_._3.time <= cutoff)
+      .flatMap { (p, n) =>
+        try
+          storage.read(p).map(b => (p, n, WorkspaceMark.decode(b)))
+        catch
+          // `check` reports it; its objects are marked again
+          case NonFatal(e) =>
+            warn(s"Skipping workspace mark ${p}: ${e.getMessage}")
+            None
+      }
+    // A branch dropped after a mark may have named its objects, which no live branch shows
+    val (due, pending) = marks.partition(m => !droppedBranches && m._3.time <= cutoff)
+    val named          = collection.mutable.HashMap.empty[(String, Long), Set[String]]
     val swept          = collection.mutable.Set.empty[String]
     var sweptBytes     = 0L
     due
       .sortBy(_._2)
       .foreach { (p, _, mark) =>
-        val named =
-          branches.flatMap((b, _) => namedAfter(b, mark.heads.getOrElse(b.retentionKey, 0L))).toSet
-        val gone  = mark.paths.filterNot(o => keep.contains(o) || named.contains(o) || staged(o))
+        val after = branches.map { (b, _) =>
+          val from = mark.heads.getOrElse(b.retentionKey, 0L)
+          named.getOrElseUpdate((b.retentionKey, from), namedAfter(b, from))
+        }
+        val gone = mark
+          .paths
+          .filterNot(o => keep.contains(o) || after.exists(_.contains(o)) || staged(o))
         val bytes = gone.map(size).sum
         storage.deleteAll(gone)
         // The mark goes after its objects, so an interrupted pass sweeps them again

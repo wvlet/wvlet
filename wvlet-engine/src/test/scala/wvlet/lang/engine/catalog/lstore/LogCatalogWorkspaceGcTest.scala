@@ -129,6 +129,46 @@ class LogCatalogWorkspaceGcTest extends UniTest:
       .flatMap(_.paths) shouldBe Seq("workspaces/w/crashed-0")
   }
 
+  test("should hold sweeps back while a dropped branch's folder remains") {
+    val (storage, c, w) = withDocs()
+    commit(c, "t1", Seq(PutFiles(w, Seq("a.md" -> upload(storage, "t1", "one")))))
+    commit(c, "t2", Seq(DeleteFiles(w, Seq("a.md"))))
+    val first = afterGrace
+    c.expire(keepLast1, now = first).orphans.workspaces shouldBe
+      Some(WorkspaceGc.Result(marked = 1))
+    // A branch that may have named the object after the mark, dropped before the sweep
+    c.createBranch("exp")
+    commit(c.onBranch("exp"), "t3", Seq(CommitMessage("on exp")))
+    c.dropBranch("exp")
+    c.removeOrphans(now = first + 4 * day).workspaces shouldBe Some(WorkspaceGc.Result())
+    objects(storage) shouldBe Seq("workspaces/w/t1-0")
+    // Its folder goes a grace period after the drop is seen, then the mark is swept
+    c.removeOrphans(now = first + 8 * day).branches shouldBe 1
+    c.removeOrphans(now = first + 8 * day).workspaces shouldBe
+      Some(WorkspaceGc.Result(swept = 1, sweptBytes = 3))
+  }
+
+  test("should sweep no sooner than the grace period with a shorter one given") {
+    val (storage, c, w) = withDocs()
+    commit(c, "t1", Seq(PutFiles(w, Seq("a.md" -> upload(storage, "t1", "one")))))
+    commit(c, "t2", Seq(DeleteFiles(w, Seq("a.md"))))
+    val first = afterGrace
+    c.expire(keepLast1, now = first)
+    c.removeOrphans(now = first + 3600 * 1000L, graceMillis = 60 * 1000L).workspaces shouldBe
+      Some(WorkspaceGc.Result())
+    objects(storage) shouldBe Seq("workspaces/w/t1-0")
+  }
+
+  test("should skip an unreadable mark, and check should report it") {
+    val (storage, c, w) = withDocs()
+    upload(storage, "crashed", "lost")
+    storage.put(WorkspaceGc.markPath(1), "{".getBytes(StandardCharsets.UTF_8))
+    c.removeOrphans(now = afterGrace).workspaces shouldBe Some(WorkspaceGc.Result(marked = 1))
+    storage.list(WorkspaceGc.MarkFolder) shouldBe
+      Seq(WorkspaceGc.markPath(1), WorkspaceGc.markPath(2))
+    LogCatalogCheck.run(storage).issues.map(_.kind) shouldBe Seq("workspace_mark")
+  }
+
   test("should report a missing or changed workspace object in check") {
     val (storage, c, w) = withDocs()
     commit(

@@ -147,7 +147,8 @@ object LogCatalogCheck:
           checkBranch(database, storage, name, first, issues, files, sets)
         }
         .unzip
-    val expired = expiredPaths(database, replays)
+    val retention = RetentionRecord.latest(database)
+    val expired   = expiredPaths(retention, replays)
     sets
       .values
       .foreach { (s, version) =>
@@ -176,7 +177,7 @@ object LogCatalogCheck:
           .filterNot(i => i.detail == "is missing" && expired(f.path))
           .foreach(issues += _)
       )
-    checkWorkspaces(database, replays, issues)
+    checkWorkspaces(database, retention._2, replays, issues)
     CatalogCheck(checked, records.size, files.size, sets.size, issues.result())
 
   end run
@@ -185,11 +186,11 @@ object LogCatalogCheck:
   // in it match the entry's size, CRC32, and SHA-256; every workspace mark can be read
   private def checkWorkspaces(
       database: LogStorage,
+      retention: RetentionRecord,
       replays: Seq[Option[LogCatalog]],
       issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
   ): Unit =
-    val retention = RetentionRecord.latest(database)._2
-    val entries   = mutable.LinkedHashMap.empty[String, mutable.Set[WorkspaceEntry]]
+    val entries = mutable.LinkedHashMap.empty[String, mutable.Set[WorkspaceEntry]]
     replays
       .flatten
       .foreach { c =>
@@ -243,10 +244,10 @@ object LogCatalogCheck:
   // Whether a path is one expiry may have deleted: no retained version of any branch (replayed
   // by checkBranch) reads it
   private def expiredPaths(
-      database: LogStorage,
+      latest: (Long, RetentionRecord),
       replays: Seq[Option[LogCatalog]]
   ): String => Boolean =
-    val (records, retention) = RetentionRecord.latest(database)
+    val (records, retention) = latest
     if records == 0 then
       _ => false
     else
