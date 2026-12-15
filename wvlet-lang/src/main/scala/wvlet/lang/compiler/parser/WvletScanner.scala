@@ -118,10 +118,8 @@ class WvletScanner(sourceFile: SourceFile, config: ScannerConfig = ScannerConfig
         getOperator()
       case '-' =>
         scanHyphen()
-      case '0' =>
-        scanZero()
-      case '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' =>
-        getNumber(base = 10)
+      case '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' =>
+        getNumber()
       case '.' =>
         scanDot()
       case '{' =>

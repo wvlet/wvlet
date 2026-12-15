@@ -345,29 +345,11 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     else
       getOperatorRest()
 
-  protected def scanZero(): Unit =
-    var base: Int                = 10
-    def fetchLeadingZero(): Unit =
-      putChar(ch)
-      nextChar()
-      ch match
-        case 'x' | 'X' =>
-          base = 16
-          putChar(ch)
-          nextChar()
-        case _ =>
-          base = 10
-      if base != 10 && !isNumberSeparator(ch) && digit2int(ch, base) < 0 then
-        reportError("invalid literal number", offset)
-
-    fetchLeadingZero()
-    getNumber(base)
-
   protected def scanDot(): Unit =
     val next = lookAheadChar()
     if '0' <= next && next <= '9' then
       // .01, .1, .123, etc.
-      getNumber(10)
+      getNumber()
     else
       nextChar()
       putChar('.')
@@ -427,14 +409,14 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       case _ =>
         finishNamedToken()
 
-  protected def getNumber(base: Int): Unit =
-    while isNumberSeparator(ch) || digit2int(ch, base) >= 0 do
+  protected def getNumber(): Unit =
+    while isNumberSeparator(ch) || ('0' <= ch && ch <= '9') do
       putChar(ch)
       nextChar()
     checkNoTrailingNumberSeparator()
     var tokenType = tokenTypeInfo.integerLiteral
 
-    if base == 10 && ch == '.' then
+    if ch == '.' then
       val nextCh = lookAheadChar()
       if '0' <= nextCh && nextCh <= '9' then
         putChar(ch)
@@ -445,8 +427,7 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
     else
       (ch: @switch) match
         case 'e' | 'E' | 'f' | 'F' | 'd' | 'D' =>
-          if base == 10 then
-            tokenType = getFraction()
+          tokenType = getFraction()
         case 'l' | 'L' =>
           nextChar()
           tokenType = tokenTypeInfo.longLiteral
