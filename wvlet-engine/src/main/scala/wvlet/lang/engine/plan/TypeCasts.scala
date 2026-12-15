@@ -372,7 +372,9 @@ private[engine] object TypeCasts:
     "varint",
     "enum",
     "geometry",
-    "union"
+    "union",
+    "timetz",
+    "time_ns"
   )
 
   /** DuckDB's other type names, which the engine doesn't support yet but must not call unknown */
@@ -385,8 +387,6 @@ private[engine] object TypeCasts:
       "timestamp_ms",
       "timestamp_ns",
       "timestamp_us",
-      "timetz",
-      "time_ns",
       "variant",
       "tuple",
       "type",

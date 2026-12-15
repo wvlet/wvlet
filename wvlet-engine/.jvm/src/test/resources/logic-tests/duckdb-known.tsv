@@ -172,48 +172,9 @@ TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	t
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	12	rows differ	f39d397af736	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	337	the engine accepts what must fail	2a4e2d95535a	1
 TIMESTAMP_S, _MS and _NS and TIMESTAMPTZ_NS are read as numbers or other units	types/timestamp/timestamp_ns_interval_add.test	342	the engine accepts what must fail	7387d63bb106	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_any_value.test	131	rows differ	0fe6c611f5b9	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_any_value.test	136	rows differ	99d7df0625ce	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_any_value.test	146	rows differ	08b152e61ee2	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_any_value.test	151	rows differ	758d9db5780b	1
 TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_approx_quantile_timetz.test	18	rows differ	464688735797	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_approx_quantile_timetz.test	5	rows differ	b308c0bd5d31	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_last.test	109	rows differ	fe2943288146	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_last.test	114	rows differ	4bce6a7581f3	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_last.test	124	rows differ	080e473bd16e	1
-TIMETZ, TIME_NS and TIME values are kept as text	aggregate/aggregates/test_last.test	129	rows differ	27e3515c3c7d	1
-TIMETZ, TIME_NS and TIME values are kept as text	cast/common_operator_coverage.test	31	rows differ	d4693c151441	1
-TIMETZ, TIME_NS and TIME values are kept as text	function/generic/hash_func.test	19	rows differ	dc27ad69f337	1
-TIMETZ, TIME_NS and TIME values are kept as text	json/test_json_cast.test	179	rows differ	dcbb0b446e2f	1
-TIMETZ, TIME_NS and TIME values are kept as text	json/test_json_cast.test	185	rows differ	0792c9bb0f1b	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time.test	11	same values, other class	10168779836b	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time.test	20	rows differ	4b64539b661c	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	361	rows differ	5321dfd4501d	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_ns.test	6	same values, other class	0998b1f6d868	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	11	rows differ	2e06c25f3a94	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	16	rows differ	26be664b6652	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	21	rows differ	677ed6795b28	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	26	rows differ	7b5199a188c1	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	267	the engine accepts what must fail	ca0302714924	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	272	the engine accepts what must fail	2b5d61ed4838	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	277	the engine accepts what must fail	d241b0e5d838	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	282	the engine accepts what must fail	1e0d3131d8d3	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	287	the engine accepts what must fail	c2d5e6d9505c	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	292	the engine accepts what must fail	42764c88933c	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	297	the engine accepts what must fail	b75bc87b32e5	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	31	rows differ	576bd5c16cee	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	36	rows differ	5bc35a8c4c07	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	41	rows differ	c433edbb8b75	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	47	rows differ	212521ba8580	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz.test	5	rows differ	c757f56617c9	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz_collate.test	32	rows differ	19a5e7e961e2	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz_collate.test	52	rows differ	2aeb7f9d0e06	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz_collate.test	57	rows differ	5e7b1e92f203	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/test_time_tz_collate.test	67	rows differ	23a0e1c395ad	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/time_beyond_day.test	10	the engine accepts what must fail	725e9ea92e7d	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/time_cast_trailing_text.test	10	the engine accepts what must fail	77ceaaae191a	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/time_cast_trailing_text.test	16	the engine accepts what must fail	ab7803856ddf	1
-TIMETZ, TIME_NS and TIME values are kept as text	types/time/time_cast_trailing_text.test	21	the engine accepts what must fail	55eff4be0270	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.test	14	rows differ	102f163bede3	1
 TIMETZ, TIME_NS and TIME values are kept as text	types/time/timetz_minmax_order.test	29	rows differ	ce69d9b9a328	1
 TIMETZ, TIME_NS and TIME values are kept as text	upsert/upsert_conflict_key_type.test	301	rows differ	c94e625a1de6	1
@@ -266,9 +227,6 @@ VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	18	rows di
 VARIANT is an unknown type	types/variant/variant_cast_stats_json.test	31	rows differ	9cd86e20e2e8	1
 VARIANT is an unknown type	types/variant/variant_cast_type_null.test	109	the engine accepts what must fail	a49d3d267c1f	1
 VARIANT is an unknown type	types/variant/variant_cast_type_null.test	138	same values, other class	72d60841b3f0	1
-VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	14	rows differ	d9fd4fe3bec4	1
-VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	21	the engine accepts what must fail	d8542a248186	1
-VARIANT is an unknown type	types/variant/variant_cast_tz_from_string.test	9	the engine accepts what must fail	11d1f5381857	1
 VARIANT is an unknown type	types/variant/variant_casts.test	14	same values, other class	6a745ede7ef5	1
 VARIANT is an unknown type	types/variant/variant_casts.test	19	same values, other class	d47ca9c7cf1f	1
 VARIANT is an unknown type	types/variant/variant_casts.test	29	same values, other class	5d9da0b3de42	1
@@ -533,7 +491,6 @@ typeof prints other names	optimizer/expression/test_negation_limits.test	67	rows
 typeof prints other names	parser/negative_integer_literal_types.test	31	rows differ	2eb177805f38	1
 typeof prints other names	parser/reject_accidental_type_syntax.test	11	rows differ	3db67c6ee802	1
 typeof prints other names	peg_parser/binary_type.test	11	rows differ	66466abdd955	1
-typeof prints other names	show_select/test_summarize_temporal_ns.test	23	rows differ	e1afe278fd05	1
 typeof prints other names	show_select/test_summarize_temporal_ns.test	28	rows differ	c3bcc36870cd	1
 typeof prints other names	show_select/test_summarize_temporal_ns.test	33	rows differ	ebe7c383f47b	1
 typeof prints other names	sql_export/aggregate_literals.test	24	rows differ	8756485f4d15	1
