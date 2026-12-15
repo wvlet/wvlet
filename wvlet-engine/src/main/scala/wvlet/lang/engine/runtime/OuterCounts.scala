@@ -127,7 +127,7 @@ private[runtime] object OuterCounts:
       groups: IndexedSeq[Column],
       newId: () => ColumnId
   ): RuntimePlan =
-    val keyCols = groups.map(c => Column(newId(), c.name, c.ptype, c.qualifiers))
+    val keyCols = groups.map(c => c.copy(id = newId()))
     val m       = groups.map(_.id).zip(keyCols).toMap
     val counts  = a.calls.map(c => Column(newId(), "__count", c.ptype))
     val pre     = Aggregate(in, groups.map(BExpr.ref), a.calls, keyCols ++ counts)

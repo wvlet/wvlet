@@ -374,7 +374,7 @@ object EagerAggregation extends Pass:
     if groups.isEmpty || !reduces || !EqualKeys.mergeable(groups, a.keys ++ exprs) then
       None
     else
-      val keyCols     = groups.map(c => Column(newId(), c.name, c.ptype, c.qualifiers))
+      val keyCols     = groups.map(c => c.copy(id = newId()))
       val m           = groups.map(_.id).zip(keyCols).toMap
       val calls       = a.calls.zip(a.columns.drop(a.keys.size)).zipWithIndex
       val partials    = calls.filter((_, i) => eagerCalls.contains(i))
@@ -468,7 +468,7 @@ object EagerAggregation extends Pass:
               e
           }
           Option.when(partialGroups.exists(_ * MinLookupReduction <= xRows)) {
-            val keyCols  = groups.map(c => Column(newId(), c.name, c.ptype, c.qualifiers))
+            val keyCols  = groups.map(c => c.copy(id = newId()))
             val calls    = a.calls.zip(a.columns.drop(a.keys.size))
             val partials = calls.map((c, out) => Column(newId(), out.name, c.ptype))
             val byId     = x.output.map(c => c.id -> c).toMap

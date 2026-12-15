@@ -428,7 +428,7 @@ object AggregateWindows extends Pass:
     if calls.exists(_.exists(_.isEmpty)) then
       return None
     val callCols = agg.columns.drop(agg.keys.size)
-    val winCols  = callCols.map(c => Column(newId(), c.name, c.ptype, c.qualifiers))
+    val winCols  = callCols.map(c => c.copy(id = newId()))
     val window   = Window(
       o,
       agg
