@@ -603,8 +603,13 @@ case class Query(
           case E.Scalar(q, _) =>
             out ++= q.features
           case _ =>
+        out ++= Query.nanShape(e)
       }
     )
+    body match
+      case Body.Aggregate(_, aggs, _) =>
+        out ++= aggs.flatMap((_, a) => Query.nanShape(a))
+      case _ =>
     out.result()
 
   end features
@@ -726,6 +731,34 @@ case class Query(
 end Query
 
 object Query:
+  /**
+    * The NaN shapes that only [[QueryGenerator.NaNBuilder]] makes, as features of their own, so
+    * that their floors don't move the others'
+    */
+  def nanShape(e: E): Option[String] =
+    e match
+      case E.In(_, vs, _) if vs.exists(KnownDifferences.inListAvoids) =>
+        Some("NaN in list")
+      case E.InQuery(c: E.Col, _, _) if holdsNaN(c) =>
+        Some("in subquery of doubles")
+      case E.Window(f @ ("min" | "max"), List(c: E.Col), _, _, _, _, _) if holdsNaN(c) =>
+        Some(s"${f} window over doubles")
+      case _ =>
+        None
+
+  /** As [[nanShape]], for an aggregate */
+  def nanShape(a: Agg): Option[String] =
+    (a.fn, a.arg) match
+      case ("min" | "max", Some(c: E.Col)) if holdsNaN(c) =>
+        Some(s"${a.fn} over doubles")
+      case ("count", Some(c: E.Col)) if a.distinct && holdsNaN(c) =>
+        Some("count distinct over doubles")
+      case _ =>
+        None
+
+  /** The column of the edge tables with NaN: a derived column of another name may not hold it */
+  def holdsNaN(c: E.Col): Boolean = c.name == "d" && c.t == T.Float64
+
   def ons(s: Source): List[E] =
     s match
       case Source.Join(_, l, r, on) =>
