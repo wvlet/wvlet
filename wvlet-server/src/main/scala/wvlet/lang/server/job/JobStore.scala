@@ -240,29 +240,31 @@ class JobStore private (
     reading { tx =>
       val out      = IndexedSeq.newBuilder[JobInfo]
       var n        = 0
+      var scanned  = 0
       var from     = start
       var lastKey  = Option.empty[Bytes]
       var finished = false
-      while !finished && n < limit do
+      // A page reads at most MaxListScan jobs, so a filter that matches few jobs doesn't read the
+      // whole history per call: the page then ends early with a token to continue from
+      while !finished && n < limit && scanned < MaxListScan do
         val page = tx.scan(from, until, ListScanBatch)
         page.foreach { (k, _) =>
-          if n < limit then
+          if n < limit && scanned < MaxListScan then
+            scanned += 1
+            lastKey = Some(k)
             readJob(tx, jobIdOfIndex(k))
               .filter(j => matches(request, j) && visible(j))
               .foreach { j =>
                 out += j
                 n += 1
-                lastKey = Some(k)
               }
         }
         if page.size < ListScanBatch then
           finished = true
         else
           from = successor(page.last._1)
-      val jobs = out.result()
-      // A full page may have more after it
-      val next = lastKey.filter(_ => jobs.size == limit).map(tokenOf)
-      JobList(jobs, next)
+      val next = lastKey.filter(_ => !finished || n == limit).map(tokenOf)
+      JobList(out.result(), next)
     }
 
   end list
@@ -328,7 +330,7 @@ class JobStore private (
       more = scanned.size == SweepBatch
       scanned.lastOption.foreach(e => from = successor(e._1))
     if deleted > 0 then
-      info(s"Deleted ${deleted} jobs older than ${config.retention.toDays} days")
+      info(s"Deleted ${deleted} jobs older than ${config.retention}")
     deleted
 
   end sweep
@@ -342,8 +344,10 @@ class JobStore private (
   override def close(): Unit =
     if !closed then
       closed = true
-      timers.shutdownNow()
-      timers.awaitTermination(5, TimeUnit.SECONDS)
+      // Not shutdownNow: a running cut or sweep finishes, and close's own cut never overlaps it
+      timers.shutdown()
+      if !timers.awaitTermination(60, TimeUnit.SECONDS) then
+        warn("A job store mirror cut or sweep is still running at close")
       try
         quietly("mirror")(cut())
         mirror.foreach(_.close())
@@ -392,6 +396,7 @@ object JobStore extends LogSupport:
 
   private val MaxRetries     = 8
   private val ListScanBatch  = 256
+  private val MaxListScan    = 10000
   private val SweepBatch     = 500
   private val RowPrefix      = Bytes("j/")
   private val EventPrefix    = Bytes("e/")

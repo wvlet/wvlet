@@ -94,7 +94,13 @@ object QueryEventListener:
             warn(s"Query event listener failed on ${event.eventType}: ${e.getMessage}")
       }
 
-      override def close(): Unit = listeners.foreach(_.close())
+      override def close(): Unit = listeners.foreach { l =>
+        try
+          l.close()
+        catch
+          case NonFatal(e) =>
+            warn(s"Query event listener failed to close: ${e.getMessage}")
+      }
 
 /**
   * Appends each event as one JSON line to `<folder>/query-events-yyyy-MM-dd.jsonl`, starting a new

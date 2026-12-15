@@ -651,8 +651,6 @@ object WvletServer extends LogSupport:
           ScriptRunnerSessions.DefaultIdleTimeout
         )
     }
-    // Explicit provider: the config, listener, and id generator have no DI bindings. Events go
-    // to JSON lines next to the server log
     // Durable server state: a restart marks the queries it interrupted as failed
     .bindProvider[WvletServerConfig, JobStore] { (conf: WvletServerConfig) =>
       val store = JobStore.open(conf.jobStoreConfig)
@@ -661,6 +659,8 @@ object WvletServer extends LogSupport:
       store
     }
     .onShutdown(_.close())
+    // Explicit provider: the config, listener, and id generator have no DI bindings. Events go
+    // to JSON lines next to the server log and to the job store
     .bindProvider { (sessions: ScriptRunnerSessions, jobs: JobStore) =>
       // Set when the service starts, not when the design is built: every in-process engine the
       // sessions create from now on shares the server's pool
