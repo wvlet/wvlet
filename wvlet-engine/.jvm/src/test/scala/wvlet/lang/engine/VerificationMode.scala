@@ -157,7 +157,8 @@ object VerificationMode:
     FairCoordinators,
     BoundScanDecode,
     BoundNestedLoops,
-    BoundHashJoins
+    BoundHashJoins,
+    SpillPartOutput
   )
 
   private val toggles = Optimization.values.toSeq.filterNot(keptOn.contains)

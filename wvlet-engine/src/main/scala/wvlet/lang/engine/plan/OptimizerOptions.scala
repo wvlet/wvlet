@@ -1757,6 +1757,14 @@ enum Optimization(val name: String):
   case BoundHashJoins extends Optimization("bound_hash_joins")
 
   /**
+    * A morsel part's output, queued until read (up to twice the parallelism of parts), counts in
+    * the query's memory, and what passes the query's spill threshold goes to a spill file. Without
+    * it, a wide join of TPC-DS SF0.1 (catalog_sales with inventory, every column) ran out of a 2 GB
+    * heap with 22 MB tracked. Changes no plan
+    */
+  case SpillPartOutput extends Optimization("spill_part_output")
+
+  /**
     * In a distributed query ([[wvlet.lang.engine.distributed.StageCutter]]), an inner, left, semi,
     * anti, or cross join whose right input is estimated small reads that input broadcast to every
     * task, and its left input stays in its stage, instead of hashing both inputs by the keys

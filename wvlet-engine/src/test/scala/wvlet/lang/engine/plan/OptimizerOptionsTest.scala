@@ -257,6 +257,7 @@ class OptimizerOptionsTest extends UniTest:
         "spilled_routing_remix",
         "filter_spilled_groups",
         "bound_hash_joins",
+        "spill_part_output",
         "distributed_broadcast_joins",
         "distributed_partial_aggregation",
         "distributed_partial_limits",

@@ -520,6 +520,8 @@ class EngineOptimizerToggleTest extends UniTest:
       "Changes which thread encodes a spilled shared result, not the plan",
     // ScanDecodeBudgetTest checks that the flag lets every part run at once
     Optimization.BoundScanDecode -> "Changes how many scan parts decode at once, not the plan",
+    // PartOutputSpillTest checks the rows with and without the flag
+    Optimization.SpillPartOutput -> "Changes whether part outputs count and spill, not the plan",
     // EngineConcurrentJoinBuildsTest checks the order of the builds
     Optimization.BreakerBuildsFirst -> "Changes the order in which join builds run, not the plan",
     // RowKeyFilterTest checks the bitmap past MaxKeys
