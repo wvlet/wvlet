@@ -13,7 +13,7 @@
  */
 package wvlet.lang.oltp.pg
 
-/** The SQLSTATE codes this front end reports, as PostgreSQL defines them */
+/** SQLSTATE codes, as PostgreSQL defines them, of errors in table DDL and values */
 enum SqlState(val code: String):
   case Warning                    extends SqlState("01000")
   case FeatureNotSupported        extends SqlState("0A000")
@@ -41,8 +41,8 @@ enum SqlState(val code: String):
   case InternalError              extends SqlState("XX000")
 
 /**
-  * An error sent to the client as an ErrorResponse. The wire contract is the SQLSTATE, which
-  * drivers and retry loops match on, so this carries one instead of a StatusCode.
+  * An error in table DDL or a value, with its SQLSTATE. `OltpConnector` turns it into a
+  * WvletLangException.
   */
 class PgError(val state: SqlState, message: String, val severity: String = "ERROR")
     extends Exception(message)

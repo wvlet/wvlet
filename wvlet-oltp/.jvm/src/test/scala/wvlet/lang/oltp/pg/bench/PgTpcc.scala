@@ -22,10 +22,10 @@ import java.sql.ResultSet
 import scala.collection.mutable
 
 /**
-  * TPC-C NewOrder and Payment as SQL over JDBC, the same statements against the OLTP front end and
-  * PostgreSQL. They stay inside the front end's subset: point selects, inserts, and updates by the
-  * full primary key, with no CASE or RETURNING, so NewOrder reads each district and stock row and
-  * then writes it, as the usual TPC-C implementations do.
+  * TPC-C NewOrder and Payment as SQL over JDBC against PostgreSQL. The statements are the ones the
+  * O1 results were measured with: point selects, inserts, and updates by the full primary key, with
+  * no CASE or RETURNING, so NewOrder reads each district and stock row and then writes it, as the
+  * usual TPC-C implementations do.
   */
 class PgTpcc(c: Connection):
   private val prepared = mutable.HashMap.empty[String, PreparedStatement]

@@ -4,14 +4,12 @@
 #
 #   PG_HOME=<root of an unpacked postgresql-16> wvlet-oltp/scripts/pg-host-bench.sh [phase...]
 #
-# Phases: build, kv, pgwire, mirror, analytics (the default), and O1's o1 (pgwire, against
-# Postgres) and o1-inprocess (Wvlet statements against the keyed-table API, no Postgres), which
-# run only when named. PG_HOME holds usr/lib/postgresql/16 and usr/lib/<arch>-linux-gnu/libpq.so.5;
-# without root, unpack Ubuntu's packages there:
+# Phases: build, kv, mirror, analytics (the default), and O1's o1-inprocess (Wvlet statements
+# against the keyed-table API, no Postgres), which runs only when named. PG_HOME holds
+# usr/lib/postgresql/16 and usr/lib/<arch>-linux-gnu/libpq.so.5; without root, unpack Ubuntu's packages there:
 #   apt-get download postgresql-16 postgresql-client-16 libpq5 && for f in *.deb; do dpkg -x $f "$PG_HOME"; done
 #
-# Each benchmark runs in its own JVM from the exported test classpath; for pgwire runs the OLTP
-# front end (PgServerMain) runs in another JVM, so both servers sit behind a socket. Results go
+# Each benchmark runs in its own JVM from the exported test classpath. Results go
 # to target/oltp-host-bench/results.log, Postgres's non-default settings to settings.log. The
 # Postgres data folder is deleted at exit.
 set -euo pipefail
@@ -28,7 +26,6 @@ mkdir -p "${out}" "${work}"
 results="${out}/results.log"
 
 PG_PORT=${PG_PORT:-55433}
-OLTP_PORT=${OLTP_PORT:-55434}
 CLIENTS=${CLIENTS:-"1 16 64"}
 ISOS=${ISOS:-"si ssi"}
 SECONDS_PER_RUN=${SECONDS_PER_RUN:-30}
@@ -101,16 +98,7 @@ pg_stop() {
   rm -f "${work}/pg.log"
 }
 
-server_pid=""
-server_stop() {
-  if [[ -n "${server_pid}" ]]; then
-    kill "${server_pid}" 2>/dev/null || true
-    wait "${server_pid}" 2>/dev/null || true
-    server_pid=""
-  fi
-  rm -rf "${work}/oltp-store"
-}
-trap 'server_stop; pg_stop' EXIT
+trap 'pg_stop' EXIT
 
 kv() { # KV API: YCSB-A, YCSB-B, TPC-C on Postgres and on the durable OLTP store
   pg_start
@@ -123,65 +111,6 @@ kv() { # KV API: YCSB-A, YCSB-B, TPC-C on Postgres and on the durable OLTP store
         bench wvlet.lang.oltp.bench.OltpBench --target=oltp-disk --dir="${work}/oltp-disk" \
           --replica=false ${common}
         rm -rf "${work}/oltp-disk"
-      done
-    done
-  done
-  pg_stop
-}
-
-server_start() { # a durable OLTP front end in its own JVM, on an empty store; tpcc: O1's tables
-  local iso=$1 workload=${2:-}
-  if [[ "${workload}" == "tpcc" ]]; then
-    "${JAVA}" -cp "$(cat "${out}/classpath")" wvlet.lang.oltp.bench.O1Schema > "${work}/pgbench.sql"
-  else
-    printf '%s\n' "create table pgbench_accounts (aid bigint primary key, bid integer," \
-      "abalance integer, filler text);" > "${work}/pgbench.sql"
-  fi
-  rm -rf "${work}/oltp-store"
-  # Run java directly (not in a function) so that $! is the server's JVM
-  "${JAVA}" ${JVM_OPTS} -cp "$(cat "${out}/classpath")" wvlet.lang.oltp.pg.PgServerMain --schema="${work}/pgbench.sql" \
-    --dir="${work}/oltp-store" --port="${OLTP_PORT}" --iso="${iso}" > "${work}/server.log" 2>&1 &
-  server_pid=$!
-  for _ in $(seq 1 120); do
-    if (echo > "/dev/tcp/127.0.0.1/${OLTP_PORT}") 2> /dev/null; then return 0; fi
-    sleep 0.5
-  done
-  echo "PgServerMain did not start" >&2
-  cat "${work}/server.log" >&2
-  return 1
-}
-
-pgwire() { # pgbench-style and YCSB over the wire, both servers in their own processes
-  pg_start
-  for iso in ${ISOS}; do
-    for w in select update ycsb-a ycsb-b; do
-      for c in ${CLIENTS}; do
-        common="--workload=${w} --iso=${iso} --clients=${c} --seconds=${SECONDS_PER_RUN} --warmup=${WARMUP} --scale=10"
-        bench wvlet.lang.oltp.pg.bench.PgBench --target=postgres --url="${PG_URL}" ${common}
-        server_start "${iso}"
-        bench wvlet.lang.oltp.pg.bench.PgBench --target=remote \
-          --url="jdbc:postgresql://127.0.0.1:${OLTP_PORT}/oltp" ${common}
-        server_stop
-      done
-    done
-  done
-  pg_stop
-}
-
-o1() { # O1 over pgwire: the OLTP front end (its own JVM) and Postgres, the same JDBC driver and SQL
-  pg_start
-  for rep in $(seq 1 "${REPEATS}"); do
-    for iso in ${ISOS}; do
-      for w in ycsb-a ycsb-b tpcc; do
-        for c in ${CLIENTS}; do
-          common="--workload=${w} --iso=${iso} --clients=${c} --seconds=${SECONDS_PER_RUN} --warmup=${WARMUP} --scale=10"
-          log "o1 rep=${rep}"
-          bench wvlet.lang.oltp.pg.bench.PgBench --target=postgres --url="${PG_URL}" ${common}
-          server_start "${iso}" "${w}"
-          bench wvlet.lang.oltp.pg.bench.PgBench --target=remote \
-            --url="jdbc:postgresql://127.0.0.1:${OLTP_PORT}/oltp" ${common}
-          server_stop
-        done
       done
     done
   done
@@ -239,7 +168,7 @@ analytics() { # O2: analytic queries over the mirror vs the OLTP snapshot at the
 }
 
 phases=("$@")
-if [[ ${#phases[@]} -eq 0 ]]; then phases=(build kv pgwire mirror analytics); fi
+if [[ ${#phases[@]} -eq 0 ]]; then phases=(build kv mirror analytics); fi
 log "host=$(hostname) arch=$(uname -m) cpus=$(nproc) commit=$(git rev-parse --short HEAD 2>/dev/null || cat REVISION 2>/dev/null || echo unknown) phases=${phases[*]}"
 for p in "${phases[@]}"; do
   "${p}"

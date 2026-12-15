@@ -35,8 +35,7 @@ import scala.collection.mutable
 /**
   * The in-process part of O1: OLTP transactions written in Wvlet, run through the runner (the path
   * of the CLI, REPL, and server) with its plan cache, against the same transactions through the
-  * OLTP connector's keyed-table API, in one JVM. The comparison with PostgreSQL runs over pgwire in
-  * `PgBench`. Run on a bench machine, for example:
+  * OLTP connector's keyed-table API, in one JVM. Run on a bench machine, for example:
   *
   * {{{
   * ./sbt "runnerJVM/Test/runMain wvlet.lang.runner.bench.O1Bench --target=wvlet --workload=tpcc --clients=16 --dir=target/o1"
