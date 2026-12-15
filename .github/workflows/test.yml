@@ -264,8 +264,8 @@ jobs:
     env:
       # Each test program links the code it reaches, and the programs reaching the engine are the
       # largest, so each shard links two of them. Together they must list nativeProjects.
-      NATIVE_LANG: apiNative clientNative lstoreNative langNative engineNative
-      NATIVE_APPS: oltpNative runnerNative cliCoreNative wvc
+      NATIVE_LANG: apiNative clientNative lstoreNative langNative engineNative wvc
+      NATIVE_APPS: oltpNative runnerNative cliCoreNative
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
