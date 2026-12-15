@@ -134,6 +134,21 @@ wvlet catalog export-iceberg data/prod orders
 wvlet catalog export-iceberg data/prod orders --at 120
 ```
 
+### `wvlet changes`
+
+Print an L-Store table's row changes after version `--from`, up to `--to` (default: the latest), as JSON lines: one line per changed row, with the table's columns and `_change`, `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time`. It runs `from changes(<table>, from: <v>)` on the database, so the rows are the ones that query returns. A table outside schema `main` is `sales.orders`. `--profile` names the AWS profile of an `s3://` database. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#row-changes).
+
+```bash
+wvlet changes data/prod orders --from 120
+wvlet changes data/prod orders --from 120 --to 130 > changes.jsonl
+```
+
+A line looks like this:
+
+```json
+{"id":3,"v":"c","_change":"insert","_version":121,"_tx_ordinal":0,"_tx_id":"01m9w16hf5w9j6fw8g73pzvj61","_author":"wvlet","_time":"2026-12-15 05:00:58.755+00"}
+```
+
 ### `wvlet catalog check`
 
 Check an L-Store database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#check).

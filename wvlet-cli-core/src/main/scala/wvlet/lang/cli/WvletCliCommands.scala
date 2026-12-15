@@ -214,6 +214,37 @@ trait WvletCliCommands extends LogSupport:
     runQuery(opt, runOpt)
   }
 
+  @command(description =
+    "Write an L-Store table's row changes after a version as JSON lines, one transaction at a time"
+  )
+  def changes(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The table: orders, or sales.orders in schema sales")
+      table: String,
+      @option(prefix = "--from", description = "The last version you already have: read after it")
+      from: Option[Long] = None,
+      @option(prefix = "--to", description = "The last version to read (default: the latest)")
+      to: Option[Long] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = handleCommand {
+    val start = from.getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "wvlet changes needs --from <version>: find one with show versions in <table>"
+        )
+    )
+    val query  = WvletCliCommands.changesQuery(database, table, start, to, profile)
+    val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
+    WvletCliCommands.throwFirstError(result)
+    WvletCliCommands
+      .lastTableRows(result)
+      .filter(_.rows.nonEmpty)
+      .foreach(t => println(t.toJsonLines))
+  }
+
   private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
     val result = execute(opt, runOpt)
     val output =
@@ -240,14 +271,7 @@ trait WvletCliCommands extends LogSupport:
     if output.nonEmpty && !output.endsWith("\n") then
       println()
     // Surface test failures and execution errors as a non-zero exit after showing all results
-    WvletCliCommands
-      .firstError(result)
-      .foreach {
-        case e: wvlet.lang.api.WvletLangException =>
-          throw e
-        case e =>
-          throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage, e)
-      }
+    WvletCliCommands.throwFirstError(result)
 
   end runQuery
 
@@ -388,6 +412,37 @@ object WvletCliCommands:
         firstError(p.result)
       case other =>
         other.getError
+
+  /**
+    * The query `wvlet changes` runs: import the database at `database` (with the AWS `profile`) and
+    * read `changes(table, from: from[, to: to])`
+    */
+  def changesQuery(
+      database: String,
+      table: String,
+      from: Long,
+      to: Option[Long],
+      profile: Option[String]
+  ): String =
+    // A single-quoted string takes '' for a quote, and a backquoted name any name without `
+    def quoted(s: String) = s"'${s.replace("'", "''")}'"
+    if table.isEmpty || table.contains('`') || table.split("\\.", -1).exists(_.isEmpty) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"wvlet changes takes a table name such as orders or sales.orders: ${table}")
+    val name        = table.split("\\.").map(p => s"`${p}`").mkString(".")
+    val withProfile = profile.fold("")(p => s" with profile: ${quoted(p)}")
+    val range       = s"from: ${from}" + to.fold("")(t => s", to: ${t}")
+    s"import database ${quoted(database)} as changes_db${withProfile}\n" +
+      s"from changes(changes_db.${name}, ${range})"
+
+  /** Throws the first error of a result, as a [[wvlet.lang.api.WvletLangException]] */
+  def throwFirstError(r: QueryResult): Unit = firstError(r).foreach {
+    case e: wvlet.lang.api.WvletLangException =>
+      throw e
+    case e =>
+      throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage, e)
+  }
 
   /** The last table in a (possibly nested) query result */
   def lastTableRows(r: QueryResult): Option[TableRows] =
