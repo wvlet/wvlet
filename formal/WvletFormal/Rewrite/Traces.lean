@@ -132,7 +132,7 @@ def cases : List Expr :=
 
 def caseJson (e : Expr) : String :=
   let rw := phase e
-  jobj [("input", jexpr e), ("rewritten", jexpr rw),
+  jobj [("input", jexpr e), ("rewritten", jexpr rw), ("sqlRewritten", jexpr (sqlPhase e)),
     ("duckdb", jarr (rows.map fun r => jresult (eval .duckdb r.toRow e)))]
 
 def rowJson (r : TraceRow) : String := jobj [("s", jvalue r.s), ("n", jvalue r.n), ("b", jvalue r.b)]

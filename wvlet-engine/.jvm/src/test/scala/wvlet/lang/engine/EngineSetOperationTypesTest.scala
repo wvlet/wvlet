@@ -97,6 +97,11 @@ class EngineSetOperationTypesTest extends UniTest:
     check(
       sql("SELECT x + 1 FROM (SELECT 1 AS x UNION ALL SELECT '2'::VARCHAR) s"),
       sql("SELECT sum(x) FROM (SELECT 1 AS x UNION ALL SELECT '2'::VARCHAR) s"),
+      sql("SELECT '1' + 1"),
+      sql("SELECT 1 + '1'::VARCHAR"),
+      sql("SELECT '1'::VARCHAR + 1"),
+      sql("SELECT 'a' + 'b'"),
+      sql("SELECT x + 1 FROM (SELECT '1' AS x) t"),
       flow(
         "from [[1]] as t(x) concat { from [['x']] as t(x) }",
         "SELECT 1 AS x UNION ALL SELECT 'x'"

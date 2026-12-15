@@ -196,7 +196,7 @@ object TyperRules:
       op.tpe = unaryType(op.child.tpe)
       op
     case op: ArithmeticBinaryExpr =>
-      op.tpe = arithmeticType(op.exprType, op.left.tpe, op.right.tpe)
+      op.tpe = arithmeticType(op.exprType, op.left.tpe, op.right.tpe, ctx.compilationUnit.isSQL)
       op
     case op: Eq =>
       op.tpe = equalityType(op.left.tpe, op.right.tpe)
@@ -236,7 +236,12 @@ object TyperRules:
     * Lean model proves that the result does not depend on operand order, except for subtraction and
     * division, and that numeric arithmetic types as [[TypeInference.unify]]
     */
-  def arithmeticType(op: BinaryExprType, leftTpe: Type, rightTpe: Type): Type =
+  def arithmeticType(
+      op: BinaryExprType,
+      leftTpe: Type,
+      rightTpe: Type,
+      sql: Boolean = false
+  ): Type =
     (op, leftTpe, rightTpe) match
       // Propagate operand errors
       case (_, e: ErrorType, _) =>
@@ -247,6 +252,11 @@ object TyperRules:
       // symbol rather than a value type) - defer
       case _ if isDeferredOperand(leftTpe) || isDeferredOperand(rightTpe) =>
         NoType
+      // SQL's + has no string concatenation, as in DuckDB
+      case (BinaryExprType.Add, StringType, _) | (BinaryExprType.Add, _, StringType) if sql =>
+        ErrorType(
+          s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}: cast the text, or concatenate with concat()"
+        )
       // A date or a timestamp takes an interval or days, never a string to concatenate
       case (BinaryExprType.Add, l, StringType) if isInstant(l) =>
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
@@ -270,7 +280,7 @@ object TyperRules:
         d
       case (_, l, d: DecimalType) if isNumericOrNull(l) =>
         d
-      // String concatenation for Add: a string operand absorbs the other side, which is
+      // A flow's string concatenation for Add: a string operand absorbs the other side, which is
       // coerced to string (see RewriteExpr.RewriteStringConcat)
       case (BinaryExprType.Add, StringType, _) | (BinaryExprType.Add, _, StringType) =>
         StringType

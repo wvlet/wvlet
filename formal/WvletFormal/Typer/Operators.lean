@@ -141,6 +141,13 @@ def arith (op : ArithOp) (l r : Operand) : Operand :=
   else if op = .add && (l.isInstant && r = ty string || l = ty string && r.isInstant) then ty error
   else (temporal op l r).getD (arithValue op l r)
 
+/-- `TyperRules.arithmeticType` in a SQL unit (`sql`) or a flow: SQL's `+` has no string
+concatenation, as in DuckDB, so a string side is a type error once both operands are typed. -/
+def arithIn (sql : Bool) (op : ArithOp) (l r : Operand) : Operand :=
+  if sql && op = .add && !(l.isDeferred || r.isDeferred) && (l = ty string || r = ty string) then
+    ty error
+  else arith op l r
+
 /-- `TyperRules.equalityType`: `=` and `!=` accept any operands. -/
 def equality (_ _ : Operand) : Operand := ty boolean
 
@@ -195,6 +202,15 @@ theorem arith_comm (op : ArithOp) (l r : Operand) (h : op ≠ .subtract) (h' : o
       cases decide (r = ty string) <;> rfl
   simp only [arith, hs, Bool.or_comm l.isError, Bool.or_comm l.isDeferred, arithValue_comm,
     temporal_comm op l r h h']
+
+theorem arithIn_comm (sql : Bool) (op : ArithOp) (l r : Operand) (h : op ≠ .subtract)
+    (h' : op ≠ .divide) : arithIn sql op l r = arithIn sql op r l := by
+  simp only [arithIn, Bool.or_comm l.isDeferred, Bool.or_comm (decide (l = ty string)),
+    arith_comm op l r h h']
+
+/-- A flow types `+` as before: only a SQL unit loses string concatenation. -/
+theorem arithIn_flow (op : ArithOp) (l r : Operand) : arithIn false op l r = arith op l r := by
+  simp [arithIn]
 
 theorem equality_comm (l r : Operand) : equality l r = equality r l := rfl
 

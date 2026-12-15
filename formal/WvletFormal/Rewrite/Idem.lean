@@ -354,4 +354,44 @@ theorem phase_idem (e : Expr) : phase (phase e) = phase e := by
     bottomUp_id (fun _ h => interpRule_of_not_fires h) _ i,
     bottomUp_id (fun _ h => ifRule_of_not_fires h) _ f]
 
+/-- After the SQL phase, no `s"..."` and no `if(...)` call is left; a string `+` may stay. -/
+theorem sqlPhase_clean (e : Expr) : Clean interpFires (sqlPhase e) ∧ Clean ifFires (sqlPhase e) := by
+  have i1 : Clean interpFires (bottomUp interpRule e) :=
+    bottomUp_establishes (fun x h => by
+      cases x with
+      | interp pfx ps =>
+        simp only [interpRule]
+        split
+        · exact clean_foldParts interpFires_helpers h
+        · rename_i hp; exact ⟨by simpa [interpFires] using hp, h⟩
+      | _ => exact (clean_iff _).mpr ⟨rfl, h⟩) _
+  refine ⟨?_, ?_⟩
+  · exact bottomUp_preserves interpFires_shallow typeOf_ifRule
+      (fun x hx => clean_ifRule interpFires_helpers ((clean_iff x).mp hx).2
+        ((clean_iff x).mp hx).1) _ i1
+  · exact bottomUp_establishes (fun x h => by
+      match x with
+      | .call f (.cons c (.cons t .nil)) =>
+        simp only [ifRule]
+        split
+        · exact ⟨rfl, h.1, h.2.1, rfl⟩
+        · rename_i hf; exact ⟨by simp [ifFires, hf], h⟩
+      | .call f (.cons c (.cons t (.cons e .nil))) =>
+        simp only [ifRule]
+        split
+        · exact ⟨rfl, h.1, h.2.1, h.2.2.1⟩
+        · rename_i hf; exact ⟨by simp [ifFires, hf], h⟩
+      | .call _ .nil | .call _ (.cons _ .nil)
+      | .call _ (.cons _ (.cons _ (.cons _ (.cons _ _)))) =>
+        exact (clean_iff _).mpr ⟨by simp [ifRule, ifFires, Args.length], h⟩
+      | .lit _ | .col _ _ | .add _ _ | .interp _ _ | .part _ | .ifExpr _ _ _ | .cast _ =>
+        exact (clean_iff _).mpr ⟨rfl, h⟩) _
+
+/-- Running the SQL phase again changes nothing. -/
+theorem sqlPhase_idem (e : Expr) : sqlPhase (sqlPhase e) = sqlPhase e := by
+  obtain ⟨i, f⟩ := sqlPhase_clean e
+  unfold sqlPhase at i f ⊢
+  rw [bottomUp_id (fun _ h => interpRule_of_not_fires h) _ i,
+    bottomUp_id (fun _ h => ifRule_of_not_fires h) _ f]
+
 end Wvlet.Rewrite

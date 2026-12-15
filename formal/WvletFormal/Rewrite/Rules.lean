@@ -95,6 +95,11 @@ bottom-up pass. -/
 def phase (e : Expr) : Expr :=
   bottomUp ifRule (bottomUp interpRule (bottomUp concatRule e))
 
+/-- The phase in a SQL unit: SQL's `+` has no string concatenation, as in DuckDB, so
+`RewriteStringConcat` doesn't run and a string `+` stays for the engine to reject. -/
+def sqlPhase (e : Expr) : Expr :=
+  bottomUp ifRule (bottomUp interpRule e)
+
 /-! The rules as they shipped before this model (kept to state the findings). -/
 
 namespace Legacy
@@ -120,6 +125,11 @@ def interpRule : Expr → Expr
 
 def phase (e : Expr) : Expr :=
   bottomUp ifRule (bottomUp interpRule (bottomUp concatRule e))
+
+/-- The phase in a SQL unit: SQL's `+` has no string concatenation, as in DuckDB, so
+`RewriteStringConcat` doesn't run and a string `+` stays for the engine to reject. -/
+def sqlPhase (e : Expr) : Expr :=
+  bottomUp ifRule (bottomUp interpRule e)
 
 end Legacy
 

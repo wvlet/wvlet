@@ -81,7 +81,6 @@ FLOAT is computed as DOUBLE	function/numeric/test_round_double_exact_midpoint.te
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	14	rows differ	c94ecdf74b88	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	19	rows differ	11bcb537a4ac	1
 FLOAT is computed as DOUBLE	function/numeric/test_trunc_precision.test	39	rows differ	38b11873655f	1
-FLOAT is computed as DOUBLE	function/numeric/test_type_resolution.test	175	the engine accepts what must fail	cc6ddee688f6	1
 FLOAT is computed as DOUBLE	types/decimal/test_empty_dec.test	17	same values, other class	f2ac4770fecd	1
 GEOMETRY is an unknown type	types/geo/geometry_crs.test	43	rows differ	dcd3d4ad68cd	1
 JSON functions and casts	json/scalar/test_json_create.test	382	rows differ	be59b7e6b7d3	1
@@ -300,7 +299,6 @@ aggregates: first, last, any_value, quantile and others	aggregate/aggregates/tes
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	98	same values, other class	1f8fbbcde560	1
 aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
-casts of text to wide and unsigned integers keep the text	cast/cast_error_location.test	77	the engine accepts what must fail	3f7030132ffe	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_strptime.test	139	rows differ	d3608355bd32	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_try_strptime.test	139	rows differ	7ecdd5ddef63	1
@@ -319,10 +317,6 @@ casts to narrow and unsigned integers are not checked	function/list/lambdas/redu
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	69	the engine accepts what must fail	b860fa3cf19e	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	77	the engine accepts what must fail	6b1827e9cec1	1
 casts to narrow and unsigned integers are not checked	function/numeric/test_round_integers.test	81	the engine accepts what must fail	b094473daa82	1
-casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	105	the engine accepts what must fail	c7c5aa4ff1d2	1
-casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	140	the engine accepts what must fail	017f03ee03fc	1
-casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	35	the engine accepts what must fail	5154ad24b48d	1
-casts to narrow and unsigned integers are not checked	function/numeric/test_type_resolution.test	70	the engine accepts what must fail	b599625b4f99	1
 casts to narrow and unsigned integers are not checked	optimizer/secure_view_pushdown.test	154	the engine accepts what must fail	a92f06c71e93	1
 casts to narrow and unsigned integers are not checked	types/hugeint/test_hugeint_cast_from_floating_bounds.test	161	rows differ	19179d7b6773	1
 casts to narrow and unsigned integers are not checked	types/list/mix_numeric_types.test	51	rows differ	b7a506b0c9b0	1
@@ -393,7 +387,6 @@ decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows di
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
 functions without such arguments are accepted	function/list/list_distinct.test	48	the engine accepts what must fail	bb6e1a51ca8a	1
-functions without such arguments are accepted	function/numeric/test_type_resolution.test	210	the engine accepts what must fail	3fa920705c11	1
 functions without such arguments are accepted	function/string/test_contains.test	135	the engine accepts what must fail	308421e33275	1
 functions without such arguments are accepted	parser/function_chaining.test	17	the engine accepts what must fail	43a2a1e045e7	1
 functions without such arguments are accepted	peg_parser/fuzzer/new_parser_failure_0076.test	60	the engine accepts what must fail	4f1c65362dce	1

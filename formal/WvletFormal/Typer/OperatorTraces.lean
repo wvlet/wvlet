@@ -66,10 +66,12 @@ def pairCases (f : Operand → Operand → Operand) : List String :=
     jobj [("left", jstr (name a)), ("right", jstr (name b)), ("result", jstr (name (f a b)))]
 
 def arithmeticCases : List String :=
-  ops.flatMap fun (op, sym) =>
-    pairs.map fun (a, b) =>
-      jobj [("op", jstr sym), ("left", jstr (name a)), ("right", jstr (name b)),
-        ("result", jstr (name (arith op a b)))]
+  [false, true].flatMap fun sql =>
+    ops.flatMap fun (op, sym) =>
+      pairs.map fun (a, b) =>
+        jobj [("unit", jstr (if sql then "sql" else "flow")), ("op", jstr sym),
+          ("left", jstr (name a)), ("right", jstr (name b)),
+          ("result", jstr (name (arithIn sql op a b)))]
 
 def unaryCases : List String :=
   domain.map fun a => jobj [("operand", jstr (name a)), ("result", jstr (name (unary a)))]
