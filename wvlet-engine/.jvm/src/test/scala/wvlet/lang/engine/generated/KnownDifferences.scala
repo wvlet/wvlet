@@ -40,9 +40,9 @@ object KnownDifferences:
 
   import Language.*
 
-  // The engine now gives DuckDB's rows for NaN in IN lists, COUNT DISTINCT, MIN, and MAX. These
-  // rules stay until the fixed seeds' feature floors are moved: without them the seeds make other
-  // queries, and some floors fall by a few (2026-11-29-wvlet-correctness-nan-min-max)
+  // Not differences any more: the engine gives DuckDB's rows for these NaN shapes, and the seeds
+  // of QueryGenerator.nanShaped test them. The other seeds keep avoiding them so that their queries,
+  // and the feature floors over them, stay the same
 
   /** As [[inListAvoids]], for the values of a subquery */
   def inQueryAvoids(c: E.Col): Boolean = c.t == T.Float64 && c.name != "f"
