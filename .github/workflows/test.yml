@@ -77,10 +77,20 @@ jobs:
       - name: scalafmt
         run: ./sbt "scalafmtCheckAll; scalafmtSbtCheck"
   test_scala_3:
-    name: Scala 3
+    name: Scala 3 (${{ matrix.shard }})
     needs: changes
     if: ${{ needs.changes.outputs.src == 'true' }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [engine, engine-io, others]
+    env:
+      # engine-io runs these engine packages, engine runs the rest of the engine, and others
+      # runs every JVM project's tests outside wvlet.lang.engine
+      ENGINE_IO: >-
+        wvlet.lang.engine.distributed.* wvlet.lang.engine.catalog.* wvlet.lang.engine.exec.*
+        wvlet.lang.engine.logictest.* wvlet.lang.engine.generated.*
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -90,23 +100,35 @@ jobs:
       - uses: ./.github/actions/sbt-cache
       - name: Scala 3.x test
         # daily-tests.yml runs the tests tagged Integration
-        run: ./sbt "projectJVM/testOnly * -- --exclude-tags integration"
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -f
+          case "$SHARD" in
+            engine-io) selection="engineJVM/testOnly ${ENGINE_IO}" ;;
+            engine) selection="engineJVM/testOnly * $(printf -- '-%s ' ${ENGINE_IO})" ;;
+            others) selection="projectJVM/testOnly * -wvlet.lang.engine.*" ;;
+          esac
+          ./sbt "${selection} -- --exclude-tags integration"
       - name: Read the cudf version
+        if: ${{ matrix.shard == 'engine' }}
         id: cudf
         run: |
           version=$(sed -nE 's/^val CUDF_VERSION *= *"([^"]+)".*/\1/p' build.sbt)
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Cache the cudf classes
+        if: ${{ matrix.shard == 'engine' }}
         id: cudf-cache
         uses: actions/cache@v6
         with:
           path: target/cudf-classes.jar
           key: cudf-classes-cuda13-${{ steps.cudf.outputs.version }}-${{ hashFiles('.github/scripts/cudf-classes.sh') }}
       - name: Download cudf and drop its native libraries
-        if: steps.cudf-cache.outputs.cache-hit != 'true'
+        if: ${{ matrix.shard == 'engine' && steps.cudf-cache.outputs.cache-hit != 'true' }}
         run: .github/scripts/cudf-classes.sh target/cudf-classes.jar
       - name: GPU module test
+        if: ${{ matrix.shard == 'engine' }}
         # Without a GPU: compiles the module, and checks that the plans of spec/tpch still offload
         env:
           CUDF_JAR: target/cudf-classes.jar
@@ -117,7 +139,7 @@ jobs:
         if: always() # always run even if the previous step fails
         with:
           report_paths: '**/target/test-reports/TEST-*.xml'
-          check_name: Test Report Scala 3.x
+          check_name: Test Report Scala 3.x (${{ matrix.shard }})
           annotate_only: true
           detailed_summary: true
   test_doc_examples:

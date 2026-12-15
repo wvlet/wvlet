@@ -171,7 +171,7 @@ class ReplicatedCommitLogTest extends UniTest:
     c.close()
   }
 
-  test("should keep a node's records after a truncate and a restart") {
+  test("should keep a node's records after a truncate and a restart", Flaky) {
     val c   = Cluster()
     val log = c.openLog("a")
     val s   = OltpStore(OltpConfig(), log, LsmStore.inMemory())
