@@ -152,6 +152,109 @@ private[engine] object TypeCasts:
       case other =>
         other
 
+  /**
+    * DuckDB's TIMESTAMP_S, _MS, _US, _NS, and TIMESTAMPTZ_NS, held as the engine's microseconds:
+    * rounded to `unit` microseconds, and within the range of nanoseconds when `nanos`
+    */
+  final case class TimestampUnit(name: String, ptype: PType, unit: Long, nanos: Boolean):
+    /** The non-NULL value `v` of type `from`; a value out of the range is NULL for a try_cast */
+    def cast(v: Any, from: PType, tryCast: Boolean): Any =
+      if nanos && from == PType.Str && SubMicros.findFirstIn(v.toString).nonEmpty then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"The wvlet engine holds no nanoseconds, so it can't cast '${v}' to ${name.toUpperCase}"
+          )
+      // A value of unknown type, such as a VARIANT's, may be a DATE's days or a TIMESTAMP's
+      // microseconds: don't guess which
+      if from == PType.AnyT && !v.isInstanceOf[String] then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"A cast of a value of unknown type to ${name.toUpperCase} is not supported by the " +
+              "wvlet engine yet"
+          )
+      // The value's own errors, which a try_cast turns into NULL
+      try
+        val m = ValueOps.cast(v, from, ptype).asInstanceOf[Long]
+        if nanos && (m < -MaxNanosMicros || m > MaxNanosMicros) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("Could not convert Timestamp to higher precision.")
+        // Half away from zero, as DuckDB rounds, within the range of TIMESTAMP
+        val a = m.abs
+        val q =
+          a / unit + (
+            if a % unit >= (unit + 1) / 2 then
+              1
+            else
+              0
+          )
+        if q > MaxTimestampMicros / unit then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"The timestamp can't be cast to the destination type ${name.toUpperCase}"
+            )
+        if m < 0 then
+          -q * unit
+        else
+          q * unit
+      catch
+        case _: WvletLangException if tryCast =>
+          null
+
+    end cast
+
+  end TimestampUnit
+
+  // A fraction of a second with a nonzero digit past the microseconds
+  private val SubMicros = """\.\d{6}\d*[1-9]""".r
+
+  // The latest TIMESTAMP, 294247-01-10 04:00:54.775806; the next value is DuckDB's infinity
+  private val MaxTimestampMicros = Long.MaxValue - 1
+
+  // Nanoseconds of a 64-bit integer, in whole microseconds
+  private val MaxNanosMicros = Long.MaxValue / 1000
+
+  private val timestampUnits: Map[String, TimestampUnit] =
+    Seq(
+      TimestampUnit("timestamp_s", PType.Timestamp, 1000000L, nanos = false),
+      TimestampUnit("timestamp_ms", PType.Timestamp, 1000L, nanos = false),
+      TimestampUnit("timestamp_us", PType.Timestamp, 1L, nanos = false),
+      TimestampUnit("timestamp_ns", PType.Timestamp, 1L, nanos = true),
+      TimestampUnit("timestamptz_ns", PType.TimestampTz, 1L, nanos = true)
+    ).map(u => u.name -> u).toMap
+
+  /** The unit of DuckDB's timestamp type `t` of a unit other than microseconds */
+  def timestampUnit(t: DataType): Option[TimestampUnit] =
+    t match
+      // DuckDB rounds a precision up to 0, 3, 6, or 9 digits, and any greater one down to 9
+      case DataType.TimestampType(TimestampField.TIMESTAMP, false, Some(DataType.IntConstant(p))) =>
+        if p == 0 then
+          timestampUnits.get("timestamp_s")
+        else if p <= 3 then
+          timestampUnits.get("timestamp_ms")
+        else if p <= 6 then
+          timestampUnits.get("timestamp_us")
+        else
+          timestampUnits.get("timestamp_ns")
+      case _ =>
+        timestampUnits.get(t.typeName.name.toLowerCase)
+
+  def timestampUnitNamed(name: String): TimestampUnit = timestampUnits(name)
+
+  /**
+    * The engine type of `t` as an element of a list, struct, or map. Elements aren't rounded to a
+    * unit or checked for the range of nanoseconds yet, so such a type is not supported
+    */
+  def elementType(t: DataType, otherEngineHint: String => String): Option[PType] = timestampUnit(t)
+    .map { u =>
+      if u.unit != 1 || u.nanos then
+        notSupported(s"${u.name.toUpperCase} elements", otherEngineHint)
+      u.ptype
+    }
+
   /** The range of the unsigned integer type `t` (UTINYINT to UHUGEINT) */
   def unsignedRange(t: DataType): Option[IntegerRange] = integerRange(t).filter(_.min.signum == 0)
 

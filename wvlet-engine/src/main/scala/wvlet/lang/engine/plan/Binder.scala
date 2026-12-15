@@ -986,8 +986,11 @@ class Binder(
     val elem = TypeCasts.listElement(c.castType)
     TypeCasts.checkSupported(elem, planner.otherEngineHint)
     val range  = TypeCasts.integerRange(elem)
-    val target = range.map(_.ptype).getOrElse(PType.fromDataType(elem))
-    val child  = bind(c.expr)
+    val target = range
+      .map(_.ptype)
+      .orElse(TypeCasts.elementType(elem, planner.otherEngineHint))
+      .getOrElse(PType.fromDataType(elem))
+    val child = bind(c.expr)
     // The type of the elements as bound, as a DATE element is held as an Int
     def common(ts: Seq[PType]): PType =
       ts.filter(_ != PType.Null).distinct match
@@ -1554,14 +1557,19 @@ class Binder(
 
   private def genericConst(g: GenericLiteral): VExpr =
     TypeCasts.checkSupported(g.literalType, planner.otherEngineHint, literal = true)
-    val t = PType.fromDataType(g.literalType)
-    Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
+    TypeCasts.timestampUnit(g.literalType) match
+      case Some(u) =>
+        Const(u.cast(g.value.unquotedValue, PType.Str, tryCast = false), u.ptype)
+      case None =>
+        val t = PType.fromDataType(g.literalType)
+        Const(ValueOps.cast(g.value.unquotedValue, PType.Str, t), t)
 
   private def bindPlainCast(c: Cast): VExpr =
     val child = bind(c.expr)
     val range = TypeCasts.integerRange(c.castType)
+    val unit  = TypeCasts.timestampUnit(c.castType)
     TypeCasts.checkSupported(c.castType, planner.otherEngineHint)
-    val t = range.map(_.ptype).getOrElse(PType.fromDataType(c.castType))
+    val t = range.map(_.ptype).orElse(unit.map(_.ptype)).getOrElse(PType.fromDataType(c.castType))
     if t == PType.Null && child.ptype != PType.Null then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -1596,6 +1604,30 @@ class Binder(
               Const(r.cast(v, from, c.tryCast), t)
             catch
               case _: WvletLangException | _: ArithmeticException =>
+                f
+          case _ =>
+            f
+      case _ if unit.nonEmpty =>
+        val u = unit.get
+        val f =
+          RowFns(
+            s"${
+                if c.tryCast then
+                  "try_"
+                else
+                  ""
+              }cast_${u.name}",
+            Seq(child),
+            t
+          )("timestamp_unit_cast", u.name, child.ptype, c.tryCast)
+        child match
+          case Const(null, _) =>
+            Const(null, t)
+          case Const(v, from) =>
+            try
+              Const(u.cast(v, from, c.tryCast), t)
+            catch
+              case _: WvletLangException =>
                 f
           case _ =>
             f

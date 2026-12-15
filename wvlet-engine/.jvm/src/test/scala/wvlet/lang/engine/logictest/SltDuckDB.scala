@@ -279,8 +279,11 @@ object DuckDBDialect extends SltDialect:
           "integer"
         case "ubigint" | "uhugeint" =>
           "hugeint"
-        case "timestamp with time zone" =>
+        case "timestamp with time zone" | "timestamptz_ns" =>
           "timestamptz"
+        // The engine holds these as microseconds, rounded to the unit
+        case "timestamp_s" | "timestamp_ms" | "timestamp_ns" =>
+          "timestamp"
         case c =>
           c
     // The elements of a list by the same names

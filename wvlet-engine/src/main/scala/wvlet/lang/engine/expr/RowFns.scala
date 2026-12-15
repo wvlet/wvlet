@@ -236,6 +236,12 @@ object RowFns:
       val tryCast = bool(p(2))
       args => r.cast(args(0), from, tryCast)
     },
+    "timestamp_unit_cast" -> { p =>
+      val u       = TypeCasts.timestampUnitNamed(str(p(0)))
+      val from    = ptype(p(1))
+      val tryCast = bool(p(2))
+      args => u.cast(args(0), from, tryCast)
+    },
     "interval_negate" -> (_ => a => a(0).asInstanceOf[Interval].negate),
     // Text to JSON: the text, once it parses
     "json_cast" -> { p =>
