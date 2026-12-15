@@ -235,31 +235,17 @@ object LogChangesets:
           LogId(c.seq, c.ordinal, ord) -> name
         }
         .toMap
+    def qualified(schema: Option[LogId], name: String): String =
+      schema.flatMap(s => after.schemaName(s).orElse(before.schemaName(s))) match
+        case Some(s) if s != defaultSchema =>
+          s"${s}.${name}"
+        case _ =>
+          name
     def tableName(id: LogId): String =
-      after
-        .table(id)
-        .orElse(before.table(id))
-        .map { t =>
-          t.schema.flatMap(s => after.schemaName(s).orElse(before.schemaName(s))) match
-            case Some(s) if s != defaultSchema =>
-              s"${s}.${t.name}"
-            case _ =>
-              t.name
-        }
-        .orNull
+      after.table(id).orElse(before.table(id)).map(t => qualified(t.schema, t.name)).orNull
     def schemaName(id: LogId): String    = after.schemaName(id).orElse(before.schemaName(id)).orNull
     def workspaceName(id: LogId): String =
-      after
-        .workspace(id)
-        .orElse(before.workspace(id))
-        .map { w =>
-          w.schema.flatMap(s => after.schemaName(s).orElse(before.schemaName(s))) match
-            case Some(s) if s != defaultSchema =>
-              s"${s}.${w.name}"
-            case _ =>
-              w.name
-        }
-        .orNull
+      after.workspace(id).orElse(before.workspace(id)).map(w => qualified(w.schema, w.name)).orNull
     val groups = entries.groupBy(e => (e._1, e._2))
     entries
       .map(e => (e._1, e._2))

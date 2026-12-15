@@ -26,6 +26,7 @@ import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 
 import java.nio.charset.StandardCharsets
+import scala.collection.immutable.TreeMap
 
 /** A catalog state that operations write: the relations at a seq, or a commit's overlay */
 private[lstore] trait CatalogStore extends CatalogReader:
@@ -133,6 +134,32 @@ end RelationStore
   * The state a commit validates against: a view at the base seq plus the changes of the
   * transactions accepted before, kept as small immutable deltas so that a trial is cheap to fork
   */
+private object Overlay:
+  /**
+    * Merges a sorted base with a sorted delta of the same keys, where a delta value replaces the
+    * base's and `None` removes it
+    */
+  def merge[V](
+      base: Iterator[(String, V)],
+      delta: Iterator[(String, Option[V])]
+  ): Iterator[(String, V)] =
+    val b = base.buffered
+    val d = delta.buffered
+    Iterator
+      .continually {
+        if !b.hasNext && !d.hasNext then
+          None
+        else if !d.hasNext || b.hasNext && b.head._1 < d.head._1 then
+          Some(Some(b.next()))
+        else
+          if b.hasNext && b.head._1 == d.head._1 then
+            b.next()
+          val (k, v) = d.next()
+          Some(v.map(k -> _))
+      }
+      .takeWhile(_.isDefined)
+      .flatMap(_.get)
+
 private class Overlay(base: CatalogView) extends CatalogStore:
   private var names     = Map.empty[(Option[LogId], String), Option[LogId]]
   private var tables    = Map.empty[LogId, Option[TableRow]]
@@ -148,7 +175,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   private var horizon_  = Option.empty[Long]
   private var wss       = Map.empty[LogId, Option[WorkspaceRow]]
   // Per workspace: the entry (None: deleted) and the seq of each path changed
-  private var paths = Map.empty[LogId, Map[String, (Option[WorkspaceEntry], Long)]]
+  private var paths = Map.empty[LogId, TreeMap[String, (Option[WorkspaceEntry], Long)]]
 
   def fork(): Overlay =
     val o = Overlay(base)
@@ -205,28 +232,17 @@ private class Overlay(base: CatalogView) extends CatalogStore:
       case None =>
         base.entries(id, from)
       case Some(delta) =>
-        val kept  = base.entries(id, from).filterNot((p, _) => delta.contains(p))
-        val added = delta
-          .iterator
-          .collect {
-            case (p, (Some(e), _)) if p >= from =>
-              p -> e
-          }
-        (kept ++ added).toSeq.sortBy(_._1).iterator
+        Overlay.merge(base.entries(id, from), delta.iteratorFrom(from).map((p, c) => p -> c._1))
 
   override def pathChanges(id: LogId, from: String): Iterator[(String, Long)] =
     paths.get(id) match
       case None =>
         base.pathChanges(id, from)
       case Some(delta) =>
-        val kept  = base.pathChanges(id, from).filterNot((p, _) => delta.contains(p))
-        val added = delta
-          .iterator
-          .collect {
-            case (p, (_, s)) if p >= from =>
-              p -> s
-          }
-        (kept ++ added).toSeq.sortBy(_._1).iterator
+        Overlay.merge(
+          base.pathChanges(id, from),
+          delta.iteratorFrom(from).map((p, c) => p -> Some(c._2))
+        )
 
   override def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)] = columns.getOrElse(
     (id, version),
@@ -306,7 +322,10 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   override def setWorkspace(id: LogId, row: Option[WorkspaceRow]): Unit = wss += id -> row
 
   override def setEntry(id: LogId, path: String, entry: Option[WorkspaceEntry], at: Long): Unit =
-    paths += id -> (paths.getOrElse(id, Map.empty) + (path -> (entry, at)))
+    paths += id -> (
+      paths.getOrElse(id, TreeMap.empty[String, (Option[WorkspaceEntry], Long)]) +
+        (path -> (entry, at))
+    )
 
 end Overlay
 
@@ -448,9 +467,14 @@ object CatalogSemantics:
               s"the entry at '${p}' of workspace ${w} changed at seq ${s}, after ${base}"
             )
       case ReusesObjects(_, _, time, _) =>
-        Option.when(now - time > reuseWindowMillis)(
-          s"the reused objects were read at ${time}, over ${reuseWindowMillis} ms before ${now}"
-        )
+        if now - time > reuseWindowMillis then
+          Some(
+            s"the reused objects were read at ${time}, over ${reuseWindowMillis} ms before ${now}"
+          )
+        else if time - now > maxClockSkewMillis then
+          Some(s"the reused objects were read at ${time}, after the committer's clock ${now}")
+        else
+          None
       case NoFileChangeSince(t, base) =>
         lost(store, t).orElse(
           fileChangeSince(store, t, base).map(s =>
@@ -636,6 +660,9 @@ object CatalogSemantics:
     */
   val reuseWindowMillis: Long = LogStorage.GraceMillis / 2
 
+  /** How far a `ReusesObjects` source time may be ahead of the committer's clock */
+  val maxClockSkewMillis: Long = 60 * 1000L
+
   private def utf8Bytes(s: String): Int = s.getBytes(StandardCharsets.UTF_8).length
 
   /**
@@ -670,7 +697,7 @@ object CatalogSemantics:
     )
     .orElse(
       Option.when(
-        e.sha256.length != 64 || !e.sha256.forall(c => c.isDigit || c >= 'a' && c <= 'f')
+        e.sha256.length != 64 || !e.sha256.forall(c => c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
       )(s"the entry at '${path}' has an invalid SHA-256")
     )
     .orElse(
@@ -1280,18 +1307,14 @@ object CatalogSemantics:
               .toLeft(())
             // Every path matches against the state before the operation, as in
             // `WvletFormal/LogCatalog/Workspace.lean`
-            matched <- paths
-              .map { p =>
-                val m = matchedPaths(store, id, p)
-                if m.isEmpty then
-                  Left(s"workspace ${id} has no entry at '${p}'")
-                else
-                  Right(m)
-              }
-              .collectFirst { case Left(e) =>
-                e
-              }
-              .toLeft(paths.flatMap(p => matchedPaths(store, id, p)).distinct)
+            matched <-
+              val each = paths.map(p => p -> matchedPaths(store, id, p))
+              each
+                .collectFirst {
+                  case (p, m) if m.isEmpty =>
+                    s"workspace ${id} has no entry at '${p}'"
+                }
+                .toLeft(each.flatMap(_._2).distinct)
           yield
             matched.foreach(p => store.setEntry(id, p, None, seq))
             touch(id, files = true)

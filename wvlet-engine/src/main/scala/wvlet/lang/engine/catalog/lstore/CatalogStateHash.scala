@@ -102,12 +102,7 @@ object CatalogStateHash:
             CatalogCodec.id(id),
             StringValue(w.name),
             w.schema.map(CatalogCodec.id).getOrElse(NullValue),
-            ArrayValue(
-              w.properties
-                .toSeq
-                .sorted
-                .map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))
-            ),
+            CatalogCodec.pairs(w.properties.toSeq),
             ArrayValue(view.entries(id).map((p, e) => CatalogCodec.workspaceEntry(p, e)).toSeq)
           )
         )

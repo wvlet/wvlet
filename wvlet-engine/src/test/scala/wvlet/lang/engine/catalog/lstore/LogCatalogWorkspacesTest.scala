@@ -161,6 +161,10 @@ class LogCatalogWorkspacesTest extends UniTest:
     conflict(
       commit(c, "t3", copy, Seq(ReusesObjects("main", 2, old, Seq("workspaces/w/t1-0"))))
     ) shouldContain "reused objects were read"
+    val ahead = now + CatalogSemantics.maxClockSkewMillis + 60000L
+    conflict(
+      commit(c, "t3b", copy, Seq(ReusesObjects("main", 2, ahead, Seq("workspaces/w/t1-0"))))
+    ) shouldContain "after the committer's clock"
     committed(commit(c, "t4", copy, Seq(ReusesObjects("main", 2, now, Seq("workspaces/w/t1-0")))))
     c.latest.entry(w, "b.md").map(_.objectPath) shouldBe Some("workspaces/w/t1-0")
   }

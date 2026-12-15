@@ -454,11 +454,11 @@ object CatalogCodec:
       case _ =>
         unsupported(s"catalog condition ${c}")
 
-  private def pairs(kvs: Seq[(String, String)]): LogValue = ArrayValue(
+  private[lstore] def pairs(kvs: Seq[(String, String)]): LogValue = ArrayValue(
     kvs.sortBy(_._1).map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))
   )
 
-  private def toPairs(vs: Seq[LogValue]): Seq[(String, String)] = vs.map {
+  private[lstore] def toPairs(vs: Seq[LogValue]): Seq[(String, String)] = vs.map {
     case ArrayValue(Seq(StringValue(k), StringValue(v))) =>
       k -> v
     case other =>
@@ -542,9 +542,6 @@ object CatalogCodec:
         )
       case other =>
         unsupported(s"workspace entry ${other}")
-
-  private[lstore] def pairsValue(kvs: Seq[(String, String)]): LogValue       = pairs(kvs)
-  private[lstore] def toPairsValue(vs: Seq[LogValue]): Seq[(String, String)] = toPairs(vs)
 
   private def unsupported(what: String): Nothing =
     throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Unknown ${what}")

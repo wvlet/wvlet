@@ -347,7 +347,7 @@ object CatalogSegments:
       ArrayValue(
         Seq(
           StringValue(w.name),
-          CatalogCodec.pairsValue(w.properties.toSeq),
+          CatalogCodec.pairs(w.properties.toSeq),
           opt(w.schema)(CatalogCodec.id)
         )
       ),
@@ -356,7 +356,7 @@ object CatalogSegments:
         case Seq(StringValue(n), ArrayValue(props), s) =>
           WorkspaceRow(
             n,
-            CatalogCodec.toPairsValue(props).toMap,
+            CatalogCodec.toPairs(props).toMap,
             Option.when(s != NullValue)(CatalogCodec.toId(s))
           )
         case _ =>
