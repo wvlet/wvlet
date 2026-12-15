@@ -204,6 +204,19 @@ object ScalarFunctions:
           Some(b)
         case (PType.ListT(x), PType.ListT(y)) =>
           widen(x, y).map(PType.ListT(_))
+        case (PType.MapT(ak, av), PType.MapT(bk, bv)) =>
+          for
+            k <- widen(ak, bk)
+            v <- widen(av, bv)
+          yield PType.MapT(k, v)
+        // As DuckDB, the fields of both by name, those of one struct only kept as NULL in the other
+        case (a: PType.StructT, b: PType.StructT) =>
+          val common = a
+            .fields
+            .map((n, t) => b.field(n).fold(Some(n -> t))((_, u) => widen(t, u).map(n -> _)))
+          Option
+            .when(common.forall(_.isDefined))(common.flatten)
+            .map(fs => PType.StructT(fs ++ b.fields.filter((n, _) => a.field(n).isEmpty)))
         case _ if a == PType.Str || b == PType.Str =>
           None
         case _ =>
@@ -213,12 +226,15 @@ object ScalarFunctions:
       t match
         case PType.ListT(e) =>
           hasUnknown(e)
-        case _: PType.StructT | _: PType.MapT =>
-          true
+        case PType.StructT(fields) =>
+          fields.exists((_, f) => hasUnknown(f))
+        case PType.MapT(k, v) =>
+          hasUnknown(k) || hasUnknown(v)
         case _ =>
           t == PType.AnyT
 
-    // Lists of unknown elements (structs, maps, untyped values) keep their values as they are
+    // Lists of unknown elements (untyped values, or structs and maps holding them) keep their
+    // values as they are
     if args.exists(a => a.ptype != PType.Null && !a.ptype.isInstanceOf[PType.ListT]) ||
       args.exists(a => hasUnknown(a.ptype))
     then

@@ -356,6 +356,39 @@ object ValueOps:
               xs.map(cast(_, f, e))
             case _ =>
               v
+        // A struct of fewer fields gains the others as NULL, as DuckDB widens structs. Values of
+        // a struct with a field the target lacks stay as they are
+        case to: PType.StructT =>
+          (v, from) match
+            case (m: Map[?, ?], PType.StructT(ff)) if ff.forall((n, _) => to.field(n).isDefined) =>
+              val src = m.asInstanceOf[Map[Any, Any]]
+              val st  = PType.StructT(ff)
+              scala
+                .collection
+                .immutable
+                .ListMap
+                .from(
+                  to.fields
+                    .map((n, t) =>
+                      st.field(n) match
+                        case Some((sn, sft)) =>
+                          n -> cast(src.getOrElse(sn, null), sft, t)
+                        case None =>
+                          n -> null
+                    )
+                )
+            case _ =>
+              v
+        case PType.MapT(kt, vt) =>
+          (v, from) match
+            case (m: Map[?, ?], PType.MapT(fk, fv)) =>
+              scala
+                .collection
+                .immutable
+                .VectorMap
+                .from(m.iterator.map((k, x) => cast(k, fk, kt) -> cast(x, fv, vt)))
+            case _ =>
+              v
         case PType.Bool =>
           toBoolean(v)
         case PType.Int32 =>
