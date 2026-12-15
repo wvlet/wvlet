@@ -37,6 +37,11 @@ object SharingGenerator:
     Sharing(p.rng).aggregated()
   }
 
+  /** Random values of correlated scalar subqueries: see [[Sharing.volatileScalars]] */
+  val volatile: Gen[Query] = Gen { p =>
+    Sharing(p.rng).volatileScalars()
+  }
+
   private class Sharing(random: Random) extends QueryGenerator.Builder(random):
     /** Flow has no FILTER, IS DISTINCT FROM, IGNORE NULLS, or try_cast: most queries do without */
     private val sqlOnly = chance(45)
@@ -973,6 +978,50 @@ object SharingGenerator:
       * scalars and in EXISTS. They return a row also over no rows. A correlation may compare the
       * outer column with a constant that the item has too
       */
+    /**
+      * The distinct values and the rows of a correlated scalar subquery that adds `random()` to
+      * `count(*)`: each outer row draws its own value, also where the subquery matches no row, so
+      * the two counts are equal
+      */
+    def volatileScalars(): Query =
+      val outer = table()
+      val s     = new Source.Table(pick(Seq("t1", "t2", "one", "none")), fresh("s"))
+      // On a unique key: DuckDB's optimizer runs the subquery once per distinct key, which would
+      // share one value among the rows of a key
+      val name  = "id"
+      val n     = E.Aggregated(Agg("count", None, distinct = false, T.Int64))
+      val value = E.Arith("+", E.Cast(n, T.Float64), E.Call("random", Nil, T.Float64), T.Float64)
+      val where =
+        E.Cmp("=", column(s, name), column(outer, name)) ::
+          List(atom(s.columns)).filter(_ => chance(40))
+      val sub = Query(
+        s,
+        Some(where.reduceLeft(E.And(_, _))),
+        Body.Select(List(fresh("c") -> value), false)
+      )
+      val v    = fresh("v")
+      val rows = Query(
+        outer,
+        Option.when(chance(30))(atom(outer.columns)),
+        Body.Select(List(v -> E.Scalar(sub, T.Float64)), false)
+      )
+      val q = new Source.Derived(rows, fresh("q"))
+      val c = E.Col(q.alias, v, T.Float64, Use.Any)
+      Query(
+        q,
+        None,
+        Body.Aggregate(
+          Nil,
+          List(
+            fresh("n") -> Agg("count", Some(c), distinct = true, T.Int64),
+            fresh("m") -> Agg("count", None, distinct = false, T.Int64)
+          ),
+          None
+        )
+      )
+
+    end volatileScalars
+
     def aggregated(): Query =
       val outer   = table()
       val t       = pick(Seq("t1", "t2", "one", "none"))
