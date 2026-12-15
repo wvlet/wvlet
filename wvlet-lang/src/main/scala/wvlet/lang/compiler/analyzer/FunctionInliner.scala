@@ -245,7 +245,22 @@ object FunctionInliner extends ContextLogSupport:
         dialectCompatible(all, context)
       else
         all
-    candidates match
+    // Definitions that the call's positional arguments fill (up to defaults) come first. When none
+    // does, a stdlib definition would read the missing parameter as a column, so the call stays as
+    // written; other definitions report the missing argument when bound, as do named arguments.
+    // No arguments may also be a lookup by name only, which keeps every definition
+    val fitting =
+      if knownArgs.exists(_.name.isDefined) then
+        candidates
+      else
+        candidates.filterNot(lacksArgument(_, knownArgs.size)) match
+          case Nil if knownArgs.isEmpty =>
+            candidates
+          case Nil =>
+            candidates.filterNot(_.compilationUnit.isPreset)
+          case fit =>
+            fit
+    fitting match
       case Nil =>
         None
       case single :: Nil =>
@@ -257,7 +272,7 @@ object FunctionInliner extends ContextLogSupport:
           if knownArgs.size == ftArgs.size then
             2
           else if hasVarArgs || knownArgs.size <= ftArgs.size then
-            // Fewer arguments than parameters may be filled by default values
+            // Fewer arguments than parameters, filled by default values
             1
           else
             0
@@ -268,6 +283,13 @@ object FunctionInliner extends ContextLogSupport:
         // equally ranked variants
         dialectPool.sortBy(m => (variantRank(m, context), -arityScore(m))).headOption
   end selectMethodVariant
+
+  /** Whether `m` has a parameter without a default past `count` positional arguments */
+  private def lacksArgument(m: MethodSymbolInfo, count: Int): Boolean = m
+    .ft
+    .args
+    .drop(count)
+    .exists(p => !m.argDefaults.contains(p.name) && !p.dataType.isInstanceOf[VarArgType])
 
   /**
     * Select the method definition for a bare member reference (a DotRef with no argument list, e.g.
@@ -836,6 +858,18 @@ object FunctionInliner extends ContextLogSupport:
           case (name, args) =>
             name -> ListExpr(args, args.head.span)
         }
+        paramNames
+          .find(p =>
+            !resolvedArgs.exists(_._1 == p) && !m.argDefaults.contains(p) && !varArgs.contains(p)
+          )
+          .foreach { p =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Missing argument for parameter '${p}' of ${m.name}",
+                SourceLocator.locationOf(f)
+              )
+          }
 
         // Resolve identifiers in the function body with the given function arguments
         val expr = inlineFunctionBody(f.base, m, resolvedArgs, activeFunctions)

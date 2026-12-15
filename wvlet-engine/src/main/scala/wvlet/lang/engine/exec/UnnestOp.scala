@@ -60,15 +60,18 @@ class UnnestOp(
       out = expand(in)
     out
 
-  private def elements(v: Any): Seq[Any] =
+  // Indexed, as expand reads each element by position: a List would make a long list quadratic
+  private def elements(v: Any): IndexedSeq[Any] =
     v match
       case null =>
-        Nil
-      case s: Seq[?] =>
+        IndexedSeq.empty
+      case s: IndexedSeq[?] =>
         s
+      case s: Seq[?] =>
+        s.toIndexedSeq
       case m: Map[?, ?] =>
         // DuckDB unnests maps as key/value structs
-        m.toSeq.map((k, x) => scala.collection.immutable.ListMap("key" -> k, "value" -> x))
+        m.toIndexedSeq.map((k, x) => scala.collection.immutable.ListMap("key" -> k, "value" -> x))
       case other =>
         throw wvlet
           .lang
