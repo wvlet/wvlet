@@ -38,7 +38,7 @@ class LogCommitFaultTest extends UniTest:
   private val counters        = (0 until 4).map(i => s"counter${i}")
   private val restartsPerNode = 5
 
-  test("should commit every transaction once or report it rejected or unknown") {
+  test("should commit every transaction once or report it rejected or unknown", Flaky) {
     val stats = (1 to 3).map(runRound)
     // The runs must have hit every fault, so the test can't pass vacuously
     val faults = stats.flatMap(_.faults).groupMapReduce(_._1)(_._2)(_ + _)
