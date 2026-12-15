@@ -31,6 +31,7 @@ import wvlet.lang.runner.ResultColumn
 import wvlet.lang.runner.compat.Pending
 import wvlet.lang.runner.compat.Prefetch
 import wvlet.lang.runner.compat.Prefetcher
+import wvlet.lang.runner.compat.Sleep
 import wvlet.uni.http.Http
 import wvlet.uni.http.HttpException
 import wvlet.uni.http.HttpMaxRetryException
@@ -119,14 +120,27 @@ class WvletStatementClient(
 
   private[connector] def fetch(queryId: String, slug: String, index: Int): BatchAnswer =
     var answer: BatchAnswer = null
+    var failures            = 0
     while answer == null do
-      val resp = send(
-        Request
-          .post(P.batchPath(queryId, slug, index))
-          .addQueryParam(P.WaitParam, fetchWaitMillis.toString)
-      )
+      val resp =
+        try
+          send(
+            Request
+              .post(P.batchPath(queryId, slug, index))
+              .addQueryParam(P.WaitParam, fetchWaitMillis.toString)
+          )
+        catch
+          // A fetch reads a stored batch, so it is safe to send again, e.g. after the server
+          // closed a pooled keep-alive connection under it
+          case e: WvletLangException
+              if e.getCause.isInstanceOf[WvletStatementClient.ConnectionFailure] &&
+                failures < WvletStatementClient.MaxFetchRetries =>
+            failures += 1
+            debug(s"Retrying batch ${index} of query ${queryId}: ${e.getMessage}")
+            Sleep.sleepMillis(100L * failures)
+            null
       // 202: the batch isn't there yet; ask again
-      if resp.statusCode != 202 then
+      if resp != null && resp.statusCode != 202 then
         answer = WvletStatementClient.answerOf(resp, index)
     answer
 
@@ -139,17 +153,28 @@ class WvletStatementClient(
     try
       http.send(req)
     catch
-      case e: HttpMaxRetryException =>
-        e.response
       case e: HttpException if e.response.isDefined =>
         e.response.get
+      case e: HttpMaxRetryException =>
+        e.getCause match
+          case h: HttpException if h.response.isDefined =>
+            h.response.get
+          case null =>
+            e.response
+          // A connection or read failure, which uni answers with a 500 of its own
+          case c =>
+            throw connectionFailure(req, c)
       case e: WvletLangException =>
         throw e
-      // A connection or read failure, which uni may also wrap as a 500 of its own or fail to
       case e: Exception =>
-        throw StatusCode
-          .INTERNAL_ERROR
-          .newException(s"Request to ${baseUri}${req.path} failed: ${e}", e)
+        throw connectionFailure(req, e)
+
+  private def connectionFailure(req: Request, cause: Throwable): WvletLangException = StatusCode
+    .INTERNAL_ERROR
+    .newException(
+      s"Request to ${baseUri}${req.path} failed: ${cause}",
+      WvletStatementClient.ConnectionFailure(cause)
+    )
 
 end WvletStatementClient
 
@@ -164,6 +189,11 @@ private[connector] case class BatchAnswer(
 )
 
 object WvletStatementClient:
+  /** The cause of a request that got no answer: the connection failed or closed mid-response */
+  private[connector] class ConnectionFailure(cause: Throwable) extends Exception(cause)
+
+  private[connector] val MaxFetchRetries = 3
+
   val DefaultPrefetch: Int         = 4
   val DefaultWaitMillis: Long      = 1000L
   val DefaultFetchWaitMillis: Long = 10000L
