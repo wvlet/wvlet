@@ -111,6 +111,16 @@ class EngineArithmeticConformanceTest extends UniTest:
     )
   }
 
+  test("ROUND of a negative number to zero keeps the sign, near a midpoint too") {
+    check(
+      "select round(-0.4::double)::varchar as x",
+      "select round(-0.49999999999999994::double)::varchar as x",
+      "select round(-4.9999999999999995e-11::double, 10)::varchar as x",
+      "select round(-4.0::double, -1)::varchar as x",
+      "select round(0.49999999999999994::double)::varchar as x"
+    )
+  }
+
   test("IN over an empty list is NULL for NULL") {
     check(
       "select a in () as x, not a in () as y from (values (1), (null)) as t(a)",
