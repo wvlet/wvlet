@@ -667,6 +667,22 @@ object ScalarFunctions:
       i += 1
     prev(b.length)
 
+  /**
+    * How many times repeat copies a value of `size` elements or characters: none for n <= 0, and an
+    * error past what a list or string holds, as DuckDB's "the result is too large"
+    */
+  private def repeatCount(size: Int, n: Long, what: String): Int =
+    if n <= 0 || size == 0 then
+      0
+    else if n > Int.MaxValue / size then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Cannot create a ${what} of size: '${size}' * '${n}', " + "the result is too large"
+        )
+    else
+      n.toInt
+
   private def outOfRange(name: String) = StatusCode
     .INVALID_ARGUMENT
     .newException(s"${name} value is out of range")
@@ -1033,17 +1049,19 @@ object ScalarFunctions:
       if maybeList(args(0)) then
         // A list repeats its elements: repeat([1, 2], 2) is [1, 2, 1, 2]
         fn("repeat", Seq(args(0), toLong(args(1))), args(0).ptype) { a =>
-          val n = math.max(0L, a(1).asInstanceOf[Long]).toInt
+          val n = a(1).asInstanceOf[Long]
           if isList(a(0)) then
             val xs = listOf(a(0))
-            Seq.fill(n)(xs).flatten
+            Seq.fill(repeatCount(xs.size, n, "list"))(xs).flatten
           else
-            ValueOps.untypedText(a(0)) * n
+            val s = ValueOps.untypedText(a(0))
+            s * repeatCount(s.length, n, "string")
         }
       else
-        fn("repeat", Seq(str(args(0)), toLong(args(1))), PType.Str)(a =>
-          a(0).asInstanceOf[String] * a(1).asInstanceOf[Long].toInt
-        )
+        fn("repeat", Seq(str(args(0)), toLong(args(1))), PType.Str) { a =>
+          val s = a(0).asInstanceOf[String]
+          s * repeatCount(s.length, a(1).asInstanceOf[Long], "string")
+        }
     }
     // As DuckDB, a NULL separator leaves the string whole
     reg("split", "string_split", "str_split")(exactly(2)) { args =>

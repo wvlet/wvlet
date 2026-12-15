@@ -90,4 +90,16 @@ class EngineListTextTest extends UniTest:
       run(q)._2 shouldContain "error"
   }
 
+  test("should fail a repeat past what a list or string holds, as DuckDB does") {
+    for q <- Seq(
+        "select repeat([1], 99999999999999999)",
+        "select repeat([1, 2, 3], 6148914691236517206)",
+        "select repeat('a', 99999999999999999)"
+      )
+    do
+      val (d, e) = run(q)
+      d shouldContain "error"
+      e shouldContain "Cannot create a"
+  }
+
 end EngineListTextTest
