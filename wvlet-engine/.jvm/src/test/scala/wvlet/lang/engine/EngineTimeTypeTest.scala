@@ -156,4 +156,31 @@ class EngineTimeTypeTest extends UniTest:
     }
   }
 
+  test("should add intervals to TIME around the day, and a TIME to a DATE, as DuckDB does") {
+    same(
+      "SELECT TIME '10:00' + INTERVAL 3 HOUR, TIME '23:00' + INTERVAL 2 HOUR",
+      "SELECT INTERVAL 2 HOUR + TIME '23:00', TIME '01:00' - INTERVAL 2 HOUR",
+      "SELECT TIME '10:00' + INTERVAL 1 DAY, TIME '10:00' + INTERVAL 1 MONTH",
+      "SELECT TIME '10:00' + INTERVAL '1 day 2 hours 30 minutes 1.5 seconds'",
+      "SELECT TIME '24:00:00' + INTERVAL 1 SECOND, TIME '24:00:00' + INTERVAL 0 SECOND",
+      "SELECT TIME '10:00' - INTERVAL '-25 hours', TIME '10:00' + INTERVAL '-1 day 1 hour'",
+      "SELECT TIME '10:00' + INTERVAL 30 MINUTE > TIME '10:15'",
+      "SELECT t + i FROM (VALUES (1, TIME '23:30', INTERVAL 1 HOUR), (2, NULL, INTERVAL 1 HOUR), " +
+        "(3, TIME '01:00', NULL), (4, TIME '00:00', INTERVAL '-1 microsecond')) v(k, t, i) ORDER BY k",
+      "SELECT DATE '2024-01-01' + TIME '10:00', TIME '10:00' + DATE '2024-01-01'",
+      "SELECT DATE '2024-01-01' + TIME '24:00:00', typeof(DATE '2024-01-01' + TIME '10:00')"
+    )
+    for q <- Seq(
+        "SELECT TIME '10:00' - TIME '09:30'",
+        "SELECT TIME '10:00' + 1",
+        "SELECT DATE '2024-01-01' - TIME '10:00'",
+        "SELECT TIME '12:00:00' - " +
+          "INTERVAL '-4611686018427387904 microseconds -4611686018427387904 microseconds'"
+      )
+    do
+      val (d, e) = results(q)
+      d shouldContain "error:"
+      e shouldContain "error:"
+  }
+
 end EngineTimeTypeTest
