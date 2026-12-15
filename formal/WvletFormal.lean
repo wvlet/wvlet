@@ -69,6 +69,7 @@ import WvletFormal.LogCatalog.FullRoots
 import WvletFormal.LogCatalog.Rewrite
 import WvletFormal.LogCatalog.Horizon
 import WvletFormal.LogCatalog.DeleteFiles
+import WvletFormal.LogCatalog.Workspace
 import WvletFormal.LogCatalog.Traces
 import WvletFormal.Federation.Split
 import WvletFormal.Federation.Cut
