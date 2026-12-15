@@ -54,4 +54,19 @@ class ValueOpsTest extends UniTest:
     ValueOps.toBoolean(java.math.BigDecimal("-0.5")) shouldBe true
   }
 
+  test("should print dates near the end of the DATE range without overflow") {
+    // As LocalDate.ofEpochDay(2147483646): DuckDB's largest finite date
+    ValueOps.formatDate(Int.MaxValue - 1) shouldBe "5881580-07-10"
+    ValueOps.civilFromDays(Int.MaxValue - 1) shouldBe (5881580, 7, 10)
+  }
+
+  test("should print DuckDB's infinite dates and timestamps as infinity") {
+    ValueOps.toStr(Int.MaxValue, PType.Date) shouldBe "infinity"
+    ValueOps.toStr(-Int.MaxValue, PType.Date) shouldBe "-infinity"
+    ValueOps.toStr(Long.MaxValue, PType.Timestamp) shouldBe "infinity"
+    ValueOps.toStr(-Long.MaxValue, PType.Timestamp) shouldBe "-infinity"
+    ValueOps.toStr(-Long.MaxValue, PType.TimestampTz) shouldBe "-infinity"
+    ValueOps.toStr(Long.MaxValue - 1, PType.Timestamp) shouldBe "294247-01-10 04:00:54.775806"
+  }
+
 end ValueOpsTest

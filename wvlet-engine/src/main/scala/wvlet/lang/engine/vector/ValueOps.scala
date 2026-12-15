@@ -252,11 +252,17 @@ object ValueOps:
       case PType.Int64 =>
         v.asInstanceOf[Long].toString
       case PType.Date =>
-        formatDate(v.asInstanceOf[Int])
+        infinityText(v.asInstanceOf[Int].toLong, Int.MaxValue).getOrElse(
+          formatDate(v.asInstanceOf[Int])
+        )
       case PType.Timestamp =>
-        formatTimestamp(v.asInstanceOf[Long])
+        infinityText(v.asInstanceOf[Long], Long.MaxValue).getOrElse(
+          formatTimestamp(v.asInstanceOf[Long])
+        )
       case PType.TimestampTz =>
-        formatTimestampTz(v.asInstanceOf[Long])
+        infinityText(v.asInstanceOf[Long], Long.MaxValue).getOrElse(
+          formatTimestampTz(v.asInstanceOf[Long])
+        )
       case PType.ListT(e) =>
         typedListText(v, e)
       case PType.StructT(fields) =>
@@ -560,7 +566,8 @@ object ValueOps:
 
   /** (year, month, day) of days since 1970-01-01 */
   def civilFromDays(days: Int): (Int, Int, Int) =
-    val z   = days + 719468
+    // In Long: the shift past 719468 days overflows an Int near DuckDB's infinite dates
+    val z   = days.toLong + 719468
     val era =
       (
         if z >= 0 then
@@ -580,14 +587,17 @@ object ValueOps:
       else
         mp - 9
     (
-      if m <= 2 then
-        y + 1
-      else
-        y
-      ,
-      m,
-      d
+      (
+        if m <= 2 then
+          y + 1
+        else
+          y
+      ).toInt,
+      m.toInt,
+      d.toInt
     )
+
+  end civilFromDays
 
   def isLeapYear(y: Int): Boolean = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
 
@@ -644,6 +654,18 @@ object ValueOps:
       s
     else
       ("0" * (width - s.length)) + s
+
+  /**
+    * DuckDB's text of its infinite dates and timestamps, which it stores as the largest value of
+    * the type and its negation (Parquet files keep them so)
+    */
+  private def infinityText(v: Long, max: Long): Option[String] =
+    if v == max then
+      Some("infinity")
+    else if v == -max then
+      Some("-infinity")
+    else
+      None
 
   def formatDate(days: Int): String =
     val (y, m, d) = civilFromDays(days)

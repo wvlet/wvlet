@@ -422,8 +422,9 @@ object EngineConformance:
         b
       case d: java.sql.Date =>
         Tagged("date", d.toString)
+      // LocalDate adds a '+' to years past 9999, which DuckDB and the engine don't print
       case d: java.time.LocalDate =>
-        Tagged("date", d.toString)
+        Tagged("date", d.toString.stripPrefix("+"))
       case t: java.sql.Timestamp =>
         Tagged("timestamp", t.toString.stripSuffix(".0"))
       case t: java.time.LocalDateTime =>
