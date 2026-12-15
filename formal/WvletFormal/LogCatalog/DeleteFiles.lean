@@ -44,6 +44,7 @@ catalog adds:
 -/
 import WvletFormal.LogCatalog.Pruning
 import WvletFormal.Oltp.Mirror
+import WvletFormal.Incremental.ZSet
 
 namespace Wvlet.LogCatalog.DeleteFiles
 
@@ -273,5 +274,222 @@ theorem prune_sound (dels : List (DelFile Int)) (f : DataFile Int Int) (lo hi : 
   have h2 := hd d hdm r.1 hmem
   simp only [disjoint, Bool.not_eq_false', Bool.or_eq_true, decide_eq_true_eq] at hk
   omega
+
+/-! ### The changes of a transaction on a table with delete files (`changes`, phase 2) -/
+
+section Changes
+
+open Wvlet.Incremental (ZSet weight ofBag neg weight_append weight_neg weight_ofBag)
+
+variable {K V : Type} [DecidableEq K] [DecidableEq V]
+
+/-- The rows of data file `f` that the delete files `after` hide and `before` don't. -/
+def hiddenBy (before after : List (DelFile K)) (f : DataFile K V) : List (K × V) :=
+  f.rows.filter fun r => !deleted before f.since r.1 && deleted after f.since r.1
+
+/--
+The change of a data file live both before and after a transaction, whose delete files change
+from `before` to `after`: the rows `after` newly hides with −1, and the rows it un-hides with +1.
+-/
+def keptChange (before after : List (DelFile K)) (f : DataFile K V) : ZSet (K × V) :=
+  neg (ofBag (hiddenBy before after f)) ++ ofBag (hiddenBy after before f)
+
+/--
+The change of one transaction on a table with delete files: the visible rows of the data files it
+added with +1, those of the data files it retired with −1 (each under the delete files live on its
+side), and the change of each data file it kept (`keptChange`).
+-/
+def layerChange (before after : List (DelFile K)) (kept added retired : List (DataFile K V)) :
+    ZSet (K × V) :=
+  ofBag (added.flatMap (visible after)) ++ neg (ofBag (retired.flatMap (visible before))) ++
+    kept.flatMap (keptChange before after)
+
+/-- A kept file's change carries its visible rows before the transaction to those after it. -/
+theorem keptChange_correct (before after : List (DelFile K)) (f : DataFile K V) (b : K × V) :
+    ((visible after f).count b : Int) =
+      (visible before f).count b + weight b (keptChange before after f) := by
+  obtain ⟨i, s, rows⟩ := f
+  simp only [visible, keptChange, hiddenBy, weight_append, weight_neg, weight_ofBag]
+  induction rows with
+  | nil => simp
+  | cons r rs ih =>
+    rw [List.filter_cons, List.filter_cons, List.filter_cons, List.filter_cons]
+    cases hb : deleted before s r.1 <;> cases ha : deleted after s r.1 <;>
+      by_cases hr : r = b <;> simp [hr] at ih ⊢ <;> omega
+
+theorem kept_flatMap (before after : List (DelFile K)) (fs : List (DataFile K V)) (b : K × V) :
+    ((fs.flatMap (visible after)).count b : Int) =
+      (fs.flatMap (visible before)).count b + weight b (fs.flatMap (keptChange before after)) := by
+  induction fs with
+  | nil => simp [weight]
+  | cons f fs ih =>
+    have := keptChange_correct before after f b
+    simp only [List.flatMap_cons, List.count_append, weight_append, Int.natCast_add]
+    omega
+
+/--
+A transaction's change carries the rows a reader sees before it to those after it, given the data
+files it kept, added, and retired.
+-/
+theorem layerChange_correct (before after : List (DelFile K))
+    (fs fs' kept added retired : List (DataFile K V))
+    (hb : fs.Perm (kept ++ retired)) (ha : fs'.Perm (kept ++ added)) (b : K × V) :
+    ((fs'.flatMap (visible after)).count b : Int) =
+      (fs.flatMap (visible before)).count b +
+        weight b (layerChange before after kept added retired) := by
+  rw [((ha.flatMap_right (visible after)).count_eq b),
+    ((hb.flatMap_right (visible before)).count_eq b)]
+  simp only [layerChange, List.flatMap_append, List.count_append, weight_append, weight_neg,
+    weight_ofBag, Int.natCast_add, kept_flatMap before after kept b]
+  omega
+
+/-- The same on the layers of a table: the change carries `view L` to `view L'`. -/
+theorem layerChange_view (L L' : Layers K V) (kept added retired : List (DataFile K V))
+    (hb : L.files.Perm (kept ++ retired)) (ha : L'.files.Perm (kept ++ added)) (b : K × V) :
+    ((view L').count b : Int) =
+      (view L).count b + weight b (layerChange L.dels L'.dels kept added retired) :=
+  layerChange_correct L.dels L'.dels L.files L'.files kept added retired hb ha b
+
+theorem deleted_append (a c : List (DelFile K)) (s : Nat) (k : K) :
+    deleted (a ++ c) s k = (deleted a s k || deleted c s k) := by
+  simp [deleted, List.any_append]
+
+omit [DecidableEq V] in
+/--
+`AddDeletes`: the rows a new delete file (or files `ds`) newly hides in a kept data file are
+exactly its rows visible before the transaction whose key `ds` deletes, dated before `ds`.
+-/
+theorem addDeletes_hides (dels ds : List (DelFile K)) (f : DataFile K V) :
+    hiddenBy dels (dels ++ ds) f =
+      f.rows.filter fun r => !deleted dels f.since r.1 && deleted ds f.since r.1 := by
+  simp only [hiddenBy, deleted_append]
+  apply List.filter_congr
+  intro r _
+  cases deleted dels f.since r.1 <;> simp
+
+omit [DecidableEq V] in
+/-- `AddDeletes` un-hides nothing. -/
+theorem addDeletes_unhides (dels ds : List (DelFile K)) (f : DataFile K V) :
+    hiddenBy (dels ++ ds) dels f = [] := by
+  simp only [hiddenBy, deleted_append, List.filter_eq_nil_iff]
+  intro r _
+  cases deleted dels f.since r.1 <;> simp
+
+theorem deleted_split (dels : List (DelFile K)) (keep : DelFile K → Bool) (s : Nat) (k : K) :
+    deleted dels s k =
+      (deleted (dels.filter keep) s k || deleted (dels.filter fun d => !keep d) s k) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [deleted, Bool.or_eq_true, List.any_eq_true, List.mem_filter, decide_eq_true_eq]
+  constructor
+  · rintro ⟨d, hd, h⟩
+    cases hk : keep d
+    · exact Or.inr ⟨d, ⟨hd, by simp [hk]⟩, h⟩
+    · exact Or.inl ⟨d, ⟨hd, hk⟩, h⟩
+  · rintro (⟨d, ⟨hd, _⟩, h⟩ | ⟨d, ⟨hd, _⟩, h⟩) <;> exact ⟨d, hd, h⟩
+
+omit [DecidableEq V] in
+/-- Retiring delete files hides nothing. -/
+theorem retireDels_hides (dels : List (DelFile K)) (keep : DelFile K → Bool) (f : DataFile K V) :
+    hiddenBy dels (dels.filter keep) f = [] := by
+  simp only [hiddenBy, List.filter_eq_nil_iff]
+  intro r _
+  rw [deleted_split dels keep f.since r.1]
+  cases deleted (dels.filter keep) f.since r.1 <;> simp
+
+omit [DecidableEq V] in
+/--
+Retiring the delete files that `keep` leaves out un-hides exactly the rows that one of them hid and
+none of the delete files that stay hides.
+-/
+theorem retireDels_unhides (dels : List (DelFile K)) (keep : DelFile K → Bool)
+    (f : DataFile K V) :
+    hiddenBy (dels.filter keep) dels f =
+      f.rows.filter fun r => !deleted (dels.filter keep) f.since r.1 &&
+        deleted (dels.filter fun d => !keep d) f.since r.1 := by
+  simp only [hiddenBy]
+  apply List.filter_congr
+  intro r _
+  rw [deleted_split dels keep f.since r.1]
+  cases deleted (dels.filter keep) f.since r.1 <;> simp
+
+/--
+Retiring delete files that hide nothing in data file `f` (each is dated at or before `f`'s rows, as
+the committer checks for a `RewriteFiles` that applied them) leaves `f` unchanged.
+-/
+theorem retire_applied_zero (dels : List (DelFile K)) (rm : DelFile K → Bool) (f : DataFile K V)
+    (h : ∀ d ∈ dels, rm d = true → d.seq ≤ f.since) (b : K × V) :
+    weight b (keptChange dels (dels.filter fun d => !rm d) f) = 0 := by
+  have hu : hiddenBy (dels.filter fun d => !rm d) dels f = [] := by
+    rw [retireDels_unhides, List.filter_eq_nil_iff]
+    intro r _
+    have : deleted (dels.filter fun d => rm d) f.since r.1 = false := by
+      rw [deleted_false_iff]
+      intro d hd hlt
+      have := h d (List.mem_filter.mp hd).1 (List.mem_filter.mp hd).2
+      omega
+    simp [this]
+  simp [keptChange, retireDels_hides, hu, ofBag, neg, weight]
+
+/--
+A compaction contributes nothing: when the visible rows of its output under the delete files live
+before it are those of its sources, counting the output as kept and skipping the sources gives the
+same change as counting the sources as retired and the output as added.
+-/
+theorem rewrite_skip (before after : List (DelFile K)) (kept added retired srcs : List (DataFile K V))
+    (out : DataFile K V) (hc : (visible before out).Perm (srcs.flatMap (visible before)))
+    (b : K × V) :
+    weight b (layerChange before after kept (added ++ [out]) (retired ++ srcs)) =
+      weight b (layerChange before after (kept ++ [out]) added retired) := by
+  have ho := keptChange_correct before after out b
+  simp only [layerChange, List.flatMap_append, List.flatMap_cons, List.flatMap_nil,
+    List.append_nil, weight_append, weight_neg, weight_ofBag, List.count_append, Int.natCast_add,
+    ← hc.count_eq] at ho ⊢
+  omega
+
+omit [DecidableEq V] in
+/--
+The compaction of `compact`, committed on `L` from base `b0` under L-Store's check, satisfies
+`rewrite_skip`'s condition: its output shows exactly its sources' rows under `L`'s delete files.
+-/
+theorem compact_skip (b0 L : Layers K V) (pick : DataFile K V → Bool) (hb : b0.Dated)
+    (hc : Compat b0 L pick) :
+    (visible L.dels (⟨L.seq + 1, compactSince b0 pick, (sources b0 pick).flatMap (visible b0.dels)⟩ :
+      DataFile K V)).Perm ((sources L pick).flatMap (visible L.dels)) := by
+  rw [compact_visible b0 L pick hb hc]
+
+/--
+The changes of a sequence of transactions: `rows` holds the rows a reader sees before the first and
+after each one, and `zs` each one's change.
+-/
+def Composes : List (List (K × V)) → List (ZSet (K × V)) → Prop
+  | [_], [] => True
+  | r :: r' :: rs, z :: zs => (∀ b, (r'.count b : Int) = r.count b + weight b z) ∧
+      Composes (r' :: rs) zs
+  | _, _ => False
+
+/--
+Per-transaction changes compose: each taken against the state the earlier transactions left (those
+of its own batch included), their sum carries the rows at `a` to the rows at `b`, so it equals the
+net change `layerChange` of the two versions' layers.
+-/
+theorem composes_sum (r : List (K × V)) (rs : List (List (K × V))) (zs : List (ZSet (K × V)))
+    (h : Composes (r :: rs) zs) (b : K × V) :
+    (((r :: rs).getLastD []).count b : Int) = r.count b + weight b zs.flatten := by
+  induction rs generalizing r zs with
+  | nil =>
+    cases zs with
+    | nil => simp [weight]
+    | cons z zs => simp [Composes] at h
+  | cons r' rs ih =>
+    cases zs with
+    | nil => simp [Composes] at h
+    | cons z zs =>
+      simp only [Composes] at h
+      have := ih r' zs h.2
+      simp only [List.getLastD_cons, List.flatten_cons, weight_append] at this ⊢
+      rw [this, h.1 b]
+      omega
+
+end Changes
 
 end Wvlet.LogCatalog.DeleteFiles

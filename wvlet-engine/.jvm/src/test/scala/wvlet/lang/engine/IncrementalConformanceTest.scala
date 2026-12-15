@@ -289,6 +289,107 @@ class IncrementalConformanceTest extends UniTest:
     }
   }
 
+  test("should replay every delete-file changeset case") {
+    arr(fixture("deleteChangesets")).size shouldBe 7
+  }
+
+  // The changes of an L-Store table with delete files: each transaction's added and retired data
+  // files under the delete files on their side, and the rows of kept files the delete files newly
+  // hide or un-hide, read with the filters `changes` reads them with
+  arr(fixture("deleteChangesets")).foreach { c =>
+    import wvlet.lang.engine.catalog.lstore.*
+    import wvlet.lang.engine.vector.Batch
+    import wvlet.lang.engine.vector.Vec
+    import wvlet.lang.lstore.LogValue
+    val o    = obj(c)
+    val name = str(o("changeset"))
+    test(s"label each transaction of ${name} with delete files as the model's layerChange does") {
+      def stats(ks: Seq[Long]) =
+        if ks.isEmpty then
+          Nil
+        else
+          Seq(ColumnStats(0, LogValue.LongValue(ks.min), LogValue.LongValue(ks.max), 0))
+      val rowsOf = scala.collection.mutable.Map.empty[String, Seq[ZSet.Row]]
+      val keysOf = scala.collection.mutable.Map.empty[String, Set[Any]]
+      type Layer = (Seq[(FileId, PartitionRow)], Seq[(FileId, PartitionRow)])
+      val layers: Seq[Layer] = arr(o("layers")).map { l =>
+        val lo    = obj(l)
+        val files = arr(lo("files")).map { f =>
+          val fo   = obj(f)
+          val id   = long(fo("id"))
+          val rs   = rows(fo("rows"))
+          val path = s"f${id}"
+          rowsOf(path) = rs
+          FileId(id, 0, 0, 0) ->
+            PartitionRow(
+              DataFile(path, rs.size, 1, stats(rs.map(_(0).asInstanceOf[Long]))),
+              1,
+              since = Some(long(fo("since")))
+            )
+        }
+        val dels = arr(lo("dels")).map { d =>
+          val dobj = obj(d)
+          val seq  = long(dobj("seq"))
+          val ks   = arr(dobj("keys")).map(long)
+          val path = s"d${seq}"
+          keysOf(path) = ks.toSet
+          FileId(seq, 0, 1, 0) ->
+            PartitionRow(DataFile(path, ks.size, 1, stats(ks)), 1, keys = Seq(0))
+        }
+        (files, dels)
+      }
+      def applied(dels: Seq[(FileId, PartitionRow)], fp: (FileId, PartitionRow)) =
+        val ds = LogDeletes.applying(fp._1, fp._2, dels, pruning = true)
+        AppliedDeletes(
+          Option
+            .when(ds.nonEmpty)(
+              Seq("c0") ->
+                ds.map { (_, dp) =>
+                  val set = java.util.HashSet[Any]()
+                  keysOf(dp.file.path).foreach(set.add)
+                  DeleteKeys(Seq("c0"), set)
+                }
+            )
+            .toSeq
+        )
+      def read(fp: (FileId, PartitionRow), filter: RowFilter): Seq[ZSet.Row] =
+        val rs = rowsOf(fp._2.file.path)
+        val b  = Batch(
+          Array(
+            Vec.fromValues(PType.Int64, rs.map(_(0))),
+            Vec.fromValues(PType.Int64, rs.map(_(1)))
+          ),
+          rs.size
+        )
+        ZSet.rowsOf(Seq(filter.filter(b, Seq("c0", "c1")))).toSeq
+      def change(a: Layer, b: Layer) =
+        val t       = LogTableChanges.netFiles(a._1, a._2, b._1, b._2, pruning = true)
+        val inserts =
+          t.added.flatMap(fp => read(fp, applied(t.afterDels, fp))) ++
+            t.toggled
+              .flatMap(fp =>
+                read(fp, ToggledRows(applied(t.beforeDels, fp), applied(t.afterDels, fp), false))
+              )
+        val deletes =
+          t.retired.flatMap(fp => read(fp, applied(t.beforeDels, fp))) ++
+            t.toggled
+              .flatMap(fp =>
+                read(fp, ToggledRows(applied(t.beforeDels, fp), applied(t.afterDels, fp), true))
+              )
+        ZSet.consolidate(inserts.iterator, deletes.iterator)
+      val labeled = layers
+        .zip(layers.tail)
+        .map((a, b) => ZSet.pairByKey(change(a, b), Some(r => IndexedSeq(r(0)))))
+      val expected = arr(o("transactions")).map(t =>
+        arr(t).map(x => row(obj(x)("row")) -> str(obj(x)("change")))
+      )
+      labeled.map(_.map((r, k) => show(r) -> k).sorted) shouldBe
+        expected.map(_.map((r, k) => show(r) -> k).sorted)
+      change(layers.head, layers.last).map((r, w) => show(r) -> w).sorted shouldBe
+        arr(o("net")).map(x => show(row(obj(x)("row"))) -> long(obj(x)("weight"))).sorted
+    }
+  }
+
   cases.foreach { c =>
     val change = str(c("change"))
     val query  = str(c("query"))

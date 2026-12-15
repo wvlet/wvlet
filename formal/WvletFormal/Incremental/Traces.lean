@@ -33,6 +33,12 @@ transaction and after each one. Each transaction's change is consolidated and it
 inserts paired by the key c0 (`pairByKey`); the fixture records the labeled rows of each
 transaction and the net change of the whole sequence.
 
+The delete-file changeset cases (`layerChange` in `LogCatalog/DeleteFiles.lean`) give a table's
+layers before its first transaction and after each one: its data files (id, the seq its rows date
+from, rows `[k, v]`) and delete files (seq, keys). Files of the same id are kept, the others added or
+retired; each transaction's change is consolidated and paired by k, and the fixture records the
+labeled rows of each transaction and the net change of the whole sequence.
+
 The window cases (`Window.lean`) move the time of a filter `c0 > t`, where `t` is the day of the
 month of `now()`, from `old` to `new`, with the sources unchanged: a filter on `s0`, the
 filter on one side of a join, the filter over a join, and the filter in a `union all`. The filter is
@@ -44,6 +50,7 @@ import WvletFormal.Incremental.Join
 import WvletFormal.Incremental.Aggregate
 import WvletFormal.Incremental.Keyed
 import WvletFormal.Incremental.Window
+import WvletFormal.LogCatalog.DeleteFiles
 
 namespace Wvlet.Incremental.Traces
 
@@ -394,6 +401,77 @@ def changesetJson (c : String × List (List (File Row))) : String :=
         jobj [("row", jrow row), ("change", jstr (kindName k))]))),
     ("net", jdelta (consolidate (txChange (states.headD []) (states.getLastD []))))]
 
+open Wvlet.Oltp.Mirror (DataFile DelFile Layers)
+
+/-- A data file's or a layer's rows as fixture rows. -/
+def lrows (rs : List (Int × Int)) : List Row := rs.map fun (k, v) => [some k, some v]
+
+/-- The data files of `L'` whose id `L` has, and the data files only one side has. -/
+def layerKept (L L' : Layers Int Int) : List (DataFile Int Int) :=
+  L'.files.filter fun f => L.files.any (·.id == f.id)
+
+def layerAdded (L L' : Layers Int Int) : List (DataFile Int Int) :=
+  L'.files.filter fun f => !L.files.any (·.id == f.id)
+
+def layerRetired (L L' : Layers Int Int) : List (DataFile Int Int) :=
+  L.files.filter fun f => !L'.files.any (·.id == f.id)
+
+/-- The change of one transaction from layers `L` to `L'`, as fixture rows. -/
+def layerZ (L L' : Layers Int Int) : ZSet Row :=
+  (Wvlet.LogCatalog.DeleteFiles.layerChange L.dels L'.dels (layerKept L L') (layerAdded L L')
+    (layerRetired L L')).map fun ((k, v), w) => ([some k, some v], w)
+
+def layerLabeled (L L' : Layers Int Int) : List (Row × ChangeKind) :=
+  let z := consolidate (layerZ L L')
+  pairByKey (col · 0) (negRows z) (posRows z)
+
+def df (id since : Nat) (rows : List (Int × Int)) : DataFile Int Int := ⟨id, since, rows⟩
+
+def dl (seq : Nat) (keys : List Int) : DelFile Int := ⟨seq, keys⟩
+
+/--
+Delete-file changeset cases: a keyed upsert (an update), a keyed delete, a delete file that hides a
+key an older one already hid, a compaction that applies and retires a delete file (nothing), a
+replace of a table with delete files, two transactions of one batch (a delete file and an append at
+the same seq, which it doesn't hide), and a delete file of keys outside a file's key range.
+-/
+def deleteCases : List (String × List (Layers Int Int)) :=
+  let base : Layers Int Int := ⟨[df 1 1 [(1, 10), (2, 20)]], [], 1⟩
+  [("upsert", [base, ⟨[df 1 1 [(1, 10), (2, 20)], df 2 2 [(1, 11)]], [dl 2 [1]], 2⟩]),
+   ("keyed_delete", [base, ⟨[df 1 1 [(1, 10), (2, 20)]], [dl 2 [2]], 2⟩]),
+   ("hidden_twice",
+      [base, ⟨[df 1 1 [(1, 10), (2, 20)], df 2 2 [(1, 11)]], [dl 2 [1]], 2⟩,
+       ⟨[df 1 1 [(1, 10), (2, 20)], df 2 2 [(1, 11)]], [dl 2 [1], dl 3 [1]], 3⟩]),
+   ("compaction_applies_deletes",
+      [⟨[df 1 1 [(1, 10), (2, 20)], df 2 2 [(1, 11)]], [dl 2 [1]], 2⟩,
+       ⟨[df 2 2 [(1, 11)], df 3 2 [(2, 20)]], [], 3⟩]),
+   ("replace_with_deletes",
+      [⟨[df 1 1 [(1, 10), (2, 20)], df 2 2 [(1, 11)]], [dl 2 [1]], 2⟩,
+       ⟨[df 3 3 [(3, 30)]], [], 3⟩]),
+   ("group_commit",
+      [base, ⟨[df 1 1 [(1, 10), (2, 20)]], [dl 2 [2]], 2⟩,
+       ⟨[df 1 1 [(1, 10), (2, 20)], df 2 2 [(2, 21)]], [dl 2 [2]], 2⟩]),
+   ("keys_outside_range",
+      [⟨[df 1 1 [(1, 10), (2, 20)], df 2 1 [(5, 50)]], [], 1⟩,
+       ⟨[df 1 1 [(1, 10), (2, 20)], df 2 1 [(5, 50)]], [dl 2 [5, 7]], 2⟩])]
+
+def jlayers (L : Layers Int Int) : String :=
+  jobj [("files", jarr (L.files.map fun f =>
+      jobj [("id", toString f.id), ("since", toString f.since), ("rows", jrows (lrows f.rows))])),
+    ("dels", jarr (L.dels.map fun d =>
+      jobj [("seq", toString d.seq), ("keys", jarr (d.keys.map toString))]))]
+
+def deleteJson (c : String × List (Layers Int Int)) : String :=
+  let (name, states) := c
+  let steps := states.zip states.tail
+  let first := states.headD ⟨[], [], 0⟩
+  let last := states.getLastD ⟨[], [], 0⟩
+  jobj [("changeset", jstr name), ("layers", jarr (states.map jlayers)),
+    ("transactions", jarr (steps.map fun (b, a) =>
+      jarr ((layerLabeled b a).map fun (row, k) =>
+        jobj [("row", jrow row), ("change", jstr (kindName k))]))),
+    ("net", jdelta (consolidate (layerZ first last)))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := changes.flatMap fun c =>
@@ -409,6 +487,9 @@ def fixture : String :=
   "\n  ],\n" ++
   "  \"changesets\": [\n" ++
   ",\n".intercalate (changesetCases.map (fun c => "    " ++ changesetJson c)) ++
+  "\n  ],\n" ++
+  "  \"deleteChangesets\": [\n" ++
+  ",\n".intercalate (deleteCases.map (fun c => "    " ++ deleteJson c)) ++
   "\n  ]\n" ++
   "}\n"
 

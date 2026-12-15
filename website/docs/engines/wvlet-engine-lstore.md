@@ -171,11 +171,12 @@ select order_id, status, _change, _version
 - Each row has the table's columns, then `_change` (`insert` or `delete`), `_version`, `_tx_ordinal`, `_tx_id`, `_author`, and `_time` of the transaction that made it.
 - `to: 130` stops at version 130; without it, `changes` reads up to the version the statement reads.
 - A copy-on-write `delete` rewrites a file, and the rows it keeps cancel out, so only the deleted rows appear. Merging small files ([`rewrite_files`](#rewrite-files)) changes no row and appears nowhere.
-- `key: [order_id]` (or `key: order_id`) pairs a deleted and an inserted row of one key in one transaction as `update_before` and `update_after`. Without `key`, a table with one declared key (`primary key` or `unique`) pairs by it.
+- `key: [order_id]` (or `key: order_id`) pairs a deleted and an inserted row of one key in one transaction as `update_before` and `update_after`. Without `key`, a table with one declared key (`primary key` or `unique`) pairs by it, and otherwise a keyed upsert (such as an OLTP mirror cut) pairs by the key of its delete files.
+- Tables with delete files work too: a keyed upsert's delete file shows as deletes of the older rows it hides, and merging files that applies delete files changes nothing.
 - `net: true` sums the whole range: each row that differs between the two versions once, with null transaction columns. It works even after expiry deleted the log entries in between.
 - A result is a table: filter, join, aggregate, or `save to` it like any other.
 - From a shell, [`wvlet changes <database> <table> --from <v>`](../usage/cli-reference.md#wvlet-changes) prints the same rows as JSON lines.
-- `changes` fails when the range holds what it can't follow yet: delete files (from `append to t on key`), a schema change, or a drop, replace, or restore of the table. A `from` older than the retention window fails with `VERSION_EXPIRED`, as does a `from` whose log entries expiry deleted (use `net: true`). It needs an L-Store table and the wvlet engine.
+- `changes` fails when the range holds what it can't follow yet: a schema change, or a drop, replace, or restore of the table. A `from` older than the retention window fails with `VERSION_EXPIRED`, as does a `from` whose log entries expiry deleted (use `net: true`). It needs an L-Store table and the wvlet engine.
 
 ## Snapshots and clones
 

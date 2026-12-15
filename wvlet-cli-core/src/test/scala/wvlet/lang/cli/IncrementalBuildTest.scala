@@ -260,6 +260,38 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     idsOf(dir, "inc_a_ids") shouldContain "[3, 5]"
   }
 
+  test("apply the changes of a source with delete files, as an OLTP mirror writes them") {
+    import wvlet.lang.engine.vector.*
+    val dir = project(linearModels)
+    build(dir)
+    val models = List("inc_a", "inc_a_ids")
+    // A merge-on-read cut, as the OLTP mirror commits one: a delete file of keys 1 and 2, then the
+    // new row of key 2, without rewriting the files that hold the old rows
+    val w      = LogWarehouse(s"${dir}/target/lstore/main")
+    val schema = Schema(IndexedSeq(Field("id", PType.Int64), Field("kind", PType.Str)))
+    w.upsertByKey(
+      "main.inc_events",
+      schema,
+      Seq("id"),
+      Seq(Batch(Array(Vec.fromValues(PType.Int64, Seq(1L, 2L))), 2)),
+      Seq(
+        Batch(Array(Vec.fromValues(PType.Int64, Seq(2L)), Vec.fromValues(PType.Str, Seq("a"))), 1)
+      )
+    )
+    val cut = build(dir, models)
+    actionOf(cut, "inc_a") shouldBe Some("incremental (2 changes)")
+    actionOf(cut, "inc_a_ids") shouldBe Some("incremental (2 changes)")
+    idsOf(dir, "inc_a") shouldContain "[2, 3]"
+
+    // A compaction that applies and retires the delete file keeps the rows
+    runOn(dir, "call d.rewrite_files('inc_events')")
+    actionOf(build(dir, models), "inc_a") shouldBe Some("incremental (0 changes)")
+
+    build(dir, models, fullRefresh = true)
+    idsOf(dir, "inc_a") shouldContain "[2, 3]"
+    idsOf(dir, "inc_a_ids") shouldContain "[2, 3]"
+  }
+
   test("delete one copy of a duplicated row by whole-row match") {
     val dir = project(linearModels)
     build(dir)

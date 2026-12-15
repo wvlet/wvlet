@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.incremental.FileDiff
 import wvlet.lang.engine.incremental.ZSet
 import wvlet.lang.engine.vector.*
 
@@ -24,8 +25,9 @@ import scala.collection.mutable
 /**
   * The row changes of an L-Store table between two versions (`changes(t, from: a, to: b)`): each
   * transaction's added files as inserts and its retired files as deletes, taken against the files
-  * the earlier transactions left (`txChange` and `changes_compose` in `ZSet.lean`). A compaction's
-  * files change no row and contribute nothing
+  * the earlier transactions left (`txChange` and `changes_compose` in `ZSet.lean`), and the rows
+  * its delete files newly hide or un-hide in the files it kept (`layerChange` in
+  * `DeleteFiles.lean`). A compaction's files change no row and contribute nothing
   */
 object LogTableChanges:
   import CatalogOp.*
@@ -41,26 +43,83 @@ object LogTableChanges:
     Field("_time", PType.TimestampTz)
   )
 
-  /** The files one transaction added to and retired from the table */
+  /**
+    * The files of one change (a transaction, or for the net form the whole range): the data files
+    * it added, read under the delete files `afterDels`; those it retired, read under `beforeDels`;
+    * and those live on both sides whose applying delete files changed (`toggled`), whose rows
+    * `afterDels` newly hides are deletes and whose rows it un-hides are inserts (`layerChange` in
+    * `DeleteFiles.lean`). `deleteKeys` holds the key column ids of the delete files it added
+    */
   case class TxFiles(
-      c: Changeset,
+      c: Option[Changeset],
       added: Seq[(FileId, PartitionRow)],
-      retired: Seq[(FileId, PartitionRow)]
-  )
+      retired: Seq[(FileId, PartitionRow)],
+      toggled: Seq[(FileId, PartitionRow)] = Nil,
+      beforeDels: Seq[(FileId, PartitionRow)] = Nil,
+      afterDels: Seq[(FileId, PartitionRow)] = Nil,
+      deleteKeys: Seq[Seq[Int]] = Nil
+  ):
+    def isEmpty: Boolean = added.isEmpty && retired.isEmpty && toggled.isEmpty
 
   /**
-    * The files each changeset of `changesets` added to and retired from table `id`, in commit
-    * order, starting from the live files `start`. Fails on a change `changes` can't follow: delete
-    * files, a schema change, a drop, or a restore of the table
+    * The data files of `candidates` whose applying delete files differ between `before` and
+    * `after`, pruned by key statistics with `pruning` as reads prune them
+    */
+  def toggledFiles(
+      candidates: Seq[(FileId, PartitionRow)],
+      before: Seq[(FileId, PartitionRow)],
+      after: Seq[(FileId, PartitionRow)],
+      pruning: Boolean
+  ): Seq[(FileId, PartitionRow)] =
+    if before.map(_._1) == after.map(_._1) then
+      Nil
+    else
+      candidates.filter((f, p) =>
+        LogDeletes.applying(f, p, before, pruning).map(_._1).toSet !=
+          LogDeletes.applying(f, p, after, pruning).map(_._1).toSet
+      )
+
+  /** The net change between the files and delete files of two versions */
+  def netFiles(
+      start: Seq[(FileId, PartitionRow)],
+      startDels: Seq[(FileId, PartitionRow)],
+      end: Seq[(FileId, PartitionRow)],
+      endDels: Seq[(FileId, PartitionRow)],
+      pruning: Boolean
+  ): TxFiles =
+    val diff  = FileDiff.of(start.map(f => f._1 -> f), end.map(f => f._1 -> f))
+    val gone  = diff.retired.map(_._1).toSet
+    val kept  = start.filterNot(f => gone(f._1))
+    val known = startDels.map(_._1).toSet
+    TxFiles(
+      None,
+      diff.added,
+      diff.retired,
+      toggledFiles(kept, startDels, endDels, pruning),
+      startDels,
+      endDels,
+      endDels.filterNot(d => known(d._1)).map(_._2.keys).distinct
+    )
+
+  /**
+    * The files each changeset of `changesets` added to, retired from, and toggled in table `id`, in
+    * commit order, starting from the live data files `start` and delete files `startDels`. Each is
+    * taken against the files the earlier ones left, those of its own batch included. A compaction
+    * (`RewriteFiles` and the add it names) contributes nothing of its own: its output stays live,
+    * dated as the committer dates it, so a delete file of the same transaction still hides its
+    * rows. Fails on a change `changes` can't follow: a schema change, a drop, or a restore
     */
   def txFiles(
       catalog: LogCatalog,
       id: LogId,
       start: Seq[(FileId, PartitionRow)],
+      startDels: Seq[(FileId, PartitionRow)],
       changesets: Seq[Changeset],
-      name: String
+      name: String,
+      pruning: Boolean
   ): Seq[TxFiles] =
     val live                                    = mutable.LinkedHashMap.from(start)
+    val dels                                    = mutable.LinkedHashMap.from(startDels)
     def unsupported(c: Changeset, what: String) = StatusCode
       .NOT_IMPLEMENTED
       .newException(s"changes() can't follow ${name} past version ${c.seq}: it ${what}")
@@ -72,11 +131,17 @@ object LogTableChanges:
             added
           }
           .toSet
-      val added   = Seq.newBuilder[(FileId, PartitionRow)]
-      val retired = Seq.newBuilder[(FileId, PartitionRow)]
+      val before    = dels.toSeq
+      val liveFirst = live.keySet.toSet
+      val added     = Seq.newBuilder[(FileId, PartitionRow)]
+      val retired   = Seq.newBuilder[(FileId, PartitionRow)]
+      val outputs   = mutable.Map.empty[Int, Seq[FileId]]
+      val keys      = Seq.newBuilder[Seq[Int]]
       def add(ord: Int, fs: Seq[(FileId, PartitionRow)]): Unit =
         live ++= fs
-        if !rewrite(ord) then
+        if rewrite(ord) then
+          outputs(ord) = fs.map(_._1)
+        else
           added ++= fs
       ops
         .zipWithIndex
@@ -98,21 +163,35 @@ object LogTableChanges:
                   .rows(PartitionSetRow(set, schemaVersion), Nil)
                   .map((n, p) => FileId(c.seq, c.ordinal, ord, n) -> p)
               )
-            // A clone made after `from` starts with the rows it inherits
+            // A clone made after `from` starts with the rows and delete files it inherits
             case _: CloneTable if LogId(c.seq, c.ordinal, ord) == id =>
-              add(
-                ord,
-                catalog.at(c.seq).files(id).filterNot((f, _) => f.seq == c.seq && f.tx == c.ordinal)
-              )
+              val view                 = catalog.at(c.seq)
+              def inherited(f: FileId) = !(f.seq == c.seq && f.tx == c.ordinal)
+              dels ++= view.deleteFiles(id).filter((f, _) => inherited(f))
+              add(ord, view.files(id).filter((f, _) => inherited(f)))
             case RetireFiles(`id`, fs) =>
-              retired ++= fs.flatMap(f => live.remove(f).map(f -> _))
+              fs.foreach { f =>
+                live.remove(f) match
+                  case Some(p) =>
+                    retired += f -> p
+                  case None =>
+                    dels.remove(f)
+              }
             case RetireAll(`id`) =>
               retired ++= live
               live.clear()
-            case RewriteFiles(`id`, fs, _, _) =>
-              fs.foreach(live.remove)
-            case AddDeletes(`id`, _, _, _) =>
-              throw unsupported(c, "adds delete files")
+              dels.clear()
+            case RewriteFiles(`id`, fs, out, applied) =>
+              // The output dates its rows as the committer dates them (`compactSince`)
+              val since = (fs.flatMap(f => live.get(f).map(_.sinceOf(f))) ++ applied).maxOption
+              fs.foreach(f => live.remove(f).orElse(dels.remove(f)))
+              outputs
+                .getOrElse(out, Nil)
+                .foreach(f => live.updateWith(f)(_.map(_.copy(since = Some(since.getOrElse(0L))))))
+            case AddDeletes(`id`, schemaVersion, columns, file) =>
+              dels += FileId(c.seq, c.ordinal, ord, 0) ->
+                PartitionRow(file, schemaVersion, keys = columns)
+              keys += columns
             case SetSchema(`id`, _, _) =>
               throw unsupported(c, "changes its schema")
             case DropTable(`id`) =>
@@ -121,8 +200,20 @@ object LogTableChanges:
               throw unsupported(c, "is restored")
             case _ =>
         }
-      val (a, r) = (added.result(), retired.result())
-      Option.when(a.nonEmpty || r.nonEmpty)(TxFiles(c, a, r))
+      val after = dels.toSeq
+      val kept  =
+        live.toSeq.filter((f, _) => liveFirst(f)) ++
+          outputs.values.flatten.flatMap(f => live.get(f).map(f -> _))
+      val tx = TxFiles(
+        Some(c),
+        added.result(),
+        retired.result(),
+        toggledFiles(kept, before, after, pruning),
+        before,
+        after,
+        keys.result().distinct
+      )
+      Option.when(!tx.isEmpty)(tx)
     }
     result
 
@@ -148,7 +239,8 @@ object LogTableChanges:
   case class ChangePart(
       values: Seq[Any],
       inserts: Option[TableSource],
-      deletes: Option[TableSource]
+      deletes: Option[TableSource],
+      key: Option[Seq[Int]] = None
   )
 
 end LogTableChanges
@@ -156,8 +248,8 @@ end LogTableChanges
 /**
   * The result of `changes`: the table's columns (`base`), then [[LogTableChanges.changeFields]],
   * one part after another. A part with only inserts or only deletes streams its files; one with
-  * both holds their rows to cancel the rows both sides share and pair updates by `key` (the
-  * positions of the key columns), as [[ZSet.pairByKey]] does
+  * both holds their rows to cancel the rows both sides share and pair updates by the part's key, or
+  * else `key` (the positions of the key columns), as [[ZSet.pairByKey]] does
   */
 class LogChangesTable(
     val name: String,
@@ -213,7 +305,8 @@ class LogChangesTable(
           ZSet.rowsOf(i.scan(ScanSpec()).toSeq),
           ZSet.rowsOf(d.scan(ScanSpec()).toSeq)
         )
-        val keyOf = Option.when(key.nonEmpty)((r: ZSet.Row) => key.map(r).toIndexedSeq)
+        val k     = p.key.getOrElse(key)
+        val keyOf = Option.when(k.nonEmpty)((r: ZSet.Row) => k.map(r).toIndexedSeq)
         val rows  = ZSet
           .pairByKey(change, keyOf)
           .map((r, label) => (r ++ (label +: p.values)).toIndexedSeq)

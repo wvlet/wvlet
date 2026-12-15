@@ -28,7 +28,6 @@ import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.engine.incremental.FileDiff
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.engine.plan.Optimization
@@ -524,16 +523,12 @@ class LogWarehouse(
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(s"changes() can't follow ${name}: it was replaced after version ${from}")
-    val start =
+    val (start, startDels) =
       if oldRow.isEmpty then
-        Nil
+        (Nil, Nil)
       else
-        old.files(id)
+        (old.files(id), old.deleteFiles(id))
     CatalogExpiry.checkRetained(catalog, Some(id), from, name)
-    if old.deleteFiles(id).nonEmpty || now.deleteFiles(id).nonEmpty then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(s"changes() can't read ${name} yet: it has delete files")
     val table   = tableAt(now, id, row, Some(as))
     val columns = table.schema.names
     LogTableChanges
@@ -565,22 +560,14 @@ class LogWarehouse(
           case i =>
             i
       }
-    def read(fs: Seq[(FileId, PartitionRow)]): Option[WarehouseTable] =
-      Option.when(fs.nonEmpty)(tableAt(now, id, row, Some(as), Some(fs)))
-    val parts =
+    val pruning = OptimizerOptions.fromSystem().isEnabled(Optimization.LStoreDeletePruning)
+    val txs     =
       if net then
         if oldRow.exists(_.schemaVersion != row.schemaVersion) then
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(s"changes() can't follow ${name}: its schema changed after ${from}")
-        val diff = FileDiff.of(start.map(f => f._1 -> f), now.files(id).map(f => f._1 -> f))
-        Seq(
-          LogTableChanges.ChangePart(
-            LogTableChanges.netValues,
-            read(diff.added),
-            read(diff.retired)
-          )
-        )
+        Seq(LogTableChanges.netFiles(start, startDels, now.files(id), now.deleteFiles(id), pruning))
       else
         val first = LogChangesets.firstKept(catalog, catalog.latest)
         if from + 1 < first then
@@ -590,18 +577,111 @@ class LogWarehouse(
               s"The log entries of ${name} before version ${first} have expired; " +
                 s"changes() needs a from of at least ${first - 1}, or net: true"
             )
-        LogTableChanges
-          .txFiles(catalog, id, start, LogChangesets.read(catalog, from, to), name)
-          .map(t =>
-            LogTableChanges.ChangePart(
-              LogTableChanges.txValues(t.c),
-              read(t.added),
-              read(t.retired)
-            )
+        LogTableChanges.txFiles(
+          catalog,
+          id,
+          start,
+          startDels,
+          LogChangesets.read(catalog, from, to),
+          name,
+          pruning
+        )
+    val parts = txs.map { t =>
+      val (inserts, deletes) = changeSides(now, id, row, as, as, t, pruning)
+      // Without a given or declared key, the key columns of the delete files the change added
+      val deleteKey = Option
+        .when(keyIdx.isEmpty)(t.deleteKeys)
+        .collect { case Seq(ids) =>
+          ids.map(i =>
+            now
+              .schema(id)
+              .find(_._1 == i)
+              .map(c => columns.indexWhere(_.equalsIgnoreCase(c._2.name)))
           )
+        }
+        .filter(ks => ks.forall(_.exists(_ >= 0)))
+        .map(_.flatten)
+      LogTableChanges.ChangePart(
+        t.c.map(LogTableChanges.txValues).getOrElse(LogTableChanges.netValues),
+        inserts,
+        deletes,
+        deleteKey
+      )
+    }
     LogChangesTable(as, table.schema, parts, keyIdx)
 
   end changesTable
+
+  /**
+    * The inserts and deletes of change `t` of table `id`: added data files under its delete files
+    * after it and the rows they un-hide in its toggled files, and retired data files under its
+    * delete files before it and the rows they newly hide in its toggled files
+    */
+  private def changeSides(
+      view: CatalogReader,
+      id: LogId,
+      row: TableRow,
+      insertsAs: String,
+      deletesAs: String,
+      t: LogTableChanges.TxFiles,
+      pruning: Boolean
+  ): (Option[WarehouseTable], Option[WarehouseTable]) =
+    def applied(
+        dels: Seq[(FileId, PartitionRow)]
+    ): ((FileId, PartitionRow)) => () => AppliedDeletes = deletesWith(
+      view,
+      id,
+      insertsAs,
+      dels,
+      pruning
+    ).getOrElse(_ => () => AppliedDeletes.none)
+    val (before, after)             = (applied(t.beforeDels), applied(t.afterDels))
+    def toggled(hiddenNow: Boolean) = t
+      .toggled
+      .map(fp => fp -> (() => ToggledRows(before(fp)(), after(fp)(), hiddenNow): RowFilter))
+    // Without delete files anywhere, a plain LogTable keeps statistics and file checks
+    val plain = t.beforeDels.isEmpty && t.afterDels.isEmpty && view.deleteFiles(id).isEmpty
+    def side(
+        as: String,
+        visible: Seq[(FileId, PartitionRow)],
+        withDels: ((FileId, PartitionRow)) => () => AppliedDeletes,
+        more: Seq[((FileId, PartitionRow), () => RowFilter)]
+    ): Option[WarehouseTable] =
+      if visible.isEmpty && more.isEmpty then
+        None
+      else if plain then
+        Some(tableAt(view, id, row, Some(as), Some(visible)))
+      else
+        val entries = visible.map(fp => fp -> (withDels(fp): () => RowFilter)) ++ more
+        val files   = entries.map(_._1)
+        val schema  = Schema(
+          view
+            .schema(id)
+            .map((_, c) => Field(c.name, LogWarehouse.ptypeOf(c.dataType)))
+            .toIndexedSeq
+        )
+        Some(
+          DeletedLogTable(
+            as,
+            location(id),
+            schema,
+            Nil,
+            row.properties,
+            files
+              .zip(partsOf(view, id, as, files))
+              .zip(entries.map(_._2))
+              .map { case ((_, part), filter) =>
+                DeletedLogPart(part, filter)
+              }
+              .toIndexedSeq
+          )
+        )
+    (
+      side(insertsAs, t.added, after, toggled(false)),
+      side(deletesAs, t.retired, before, toggled(true))
+    )
+
+  end changeSides
 
   /**
     * The file diff of table `key` from version `from` to the version the next statement reads (with
@@ -609,7 +689,9 @@ class LogWarehouse(
     * added files as table `addedAs`, and the table at version `from` as table `oldAs`. A
     * compaction's rewritten files are both retired and added, so their unchanged rows cancel. Left
     * gives why the diff can't follow the table: it was replaced by another table of the same name,
-    * its schema changed, either version has delete files, or version `from` has expired
+    * its schema changed, or version `from` has expired. With delete files, the added and retired
+    * tables also hold the rows delete files newly hid or un-hid in kept files, as the net form of
+    * `changes` reads them
     */
   def fileChanges(
       key: String,
@@ -628,25 +710,30 @@ class LogWarehouse(
           case Some((oldId, oldRow)) if oldId == id =>
             if oldRow.schemaVersion != row.schemaVersion then
               Left(s"the schema of ${key} changed")
-            else if now.deleteFiles(id).nonEmpty || old.deleteFiles(id).nonEmpty then
-              // A retired file's rows aren't the rows it removes when delete files hid some
-              Left(s"${key} has delete files")
             else
               try
                 CatalogExpiry.checkRetained(catalog, Some(id), from, nameOf(key))
-                val live  = now.files(id)
-                val was   = old.files(id)
-                val diff  = FileDiff.of(was.map(f => f._1 -> f), live.map(f => f._1 -> f))
+                val pruning = OptimizerOptions
+                  .fromSystem()
+                  .isEnabled(Optimization.LStoreDeletePruning)
+                val (live, liveDels) = (now.files(id), now.deleteFiles(id))
+                val (was, wasDels)   = (old.files(id), old.deleteFiles(id))
+                val t     = LogTableChanges.netFiles(was, wasDels, live, liveDels, pruning)
                 val bytes = (fs: Seq[(FileId, PartitionRow)]) => fs.map(_._2.file.bytes).sum
-                val (retired, added) = (diff.retired, diff.added)
+                val rows  = (fs: Seq[(FileId, PartitionRow)]) => fs.map(_._2.file.rows).sum
+                // Rows a delete file newly hides or un-hides may be on either side
+                val toggledRows      = rows(t.toggled)
+                val delBytes         = bytes((wasDels ++ liveDels).distinctBy(_._1))
+                val empty            = (as: String) => tableAt(now, id, row, Some(as), Some(Nil))
+                val (added, retired) = changeSides(now, id, row, addedAs, retiredAs, t, pruning)
                 Right(
                   LogWarehouse.FileChanges(
-                    added = tableAt(now, id, row, Some(addedAs), Some(added)),
-                    retired = tableAt(old, id, oldRow, Some(retiredAs), Some(retired)),
+                    added = added.getOrElse(empty(addedAs)),
+                    retired = retired.getOrElse(empty(retiredAs)),
                     old = tableAt(old, id, oldRow, Some(oldAs)),
-                    addedRows = added.map(_._2.file.rows).sum,
-                    retiredRows = retired.map(_._2.file.rows).sum,
-                    changedBytes = bytes(added) + bytes(retired),
+                    addedRows = rows(t.added) + toggledRows,
+                    retiredRows = rows(t.retired) + toggledRows,
+                    changedBytes = bytes(t.added) + bytes(t.retired) + bytes(t.toggled) + delBytes,
                     tableBytes = bytes(live),
                     oldBytes = bytes(was)
                   )
@@ -1766,10 +1853,23 @@ class LogWarehouse(
       view: CatalogReader,
       id: LogId,
       table: String
+  ): Option[((FileId, PartitionRow)) => () => AppliedDeletes] = deletesWith(
+    view,
+    id,
+    table,
+    view.deleteFiles(id),
+    OptimizerOptions.fromSystem().isEnabled(Optimization.LStoreDeletePruning)
+  )
+
+  /** As [[deletesOf]], with the delete files `deletes` live */
+  private def deletesWith(
+      view: CatalogReader,
+      id: LogId,
+      table: String,
+      deletes: Seq[(FileId, PartitionRow)],
+      pruning: Boolean
   ): Option[((FileId, PartitionRow)) => () => AppliedDeletes] =
-    val deletes = view.deleteFiles(id)
     Option.when(deletes.nonEmpty) {
-      val pruning   = OptimizerOptions.fromSystem().isEnabled(Optimization.LStoreDeletePruning)
       lazy val cols = view.schema(id).map((i, c) => LogColumn(i, c.name, c.dataType))
       (fp: (FileId, PartitionRow)) =>
         val ds = LogDeletes.applying(fp._1, fp._2, deletes, pruning)
@@ -1795,7 +1895,7 @@ class LogWarehouse(
           )
     }
 
-  end deletesOf
+  end deletesWith
 
   // The keys of a delete file, read by column id with the key columns' current types
   private def deleteKeysOf(

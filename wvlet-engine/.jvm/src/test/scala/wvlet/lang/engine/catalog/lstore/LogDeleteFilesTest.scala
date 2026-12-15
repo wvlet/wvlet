@@ -164,7 +164,7 @@ class LogDeleteFilesTest extends UniTest:
     scanned(LogWarehouse(root).table("t")) shouldBe Seq((1L, 11L), (2L, 20L))
   }
 
-  test("fail closed on an Iceberg export, a restore, and a file diff of a table with deletes") {
+  test("fail closed on an Iceberg export and a restore of a table with deletes") {
     val w = LogWarehouse(newRoot())
     w.replace("t", schema, rows((1, 10), (2, 20)))
     w.exportIceberg("t")
@@ -175,12 +175,24 @@ class LogDeleteFilesTest extends UniTest:
       StatusCode.NOT_IMPLEMENTED
     // A refresh of the following export stays at its version
     w.refreshIcebergExport("t") shouldBe Nil
-    w.fileChanges("t", exported, "a", "r", "o").isLeft shouldBe true
     val withDeletes = w.catalog.head
     w.rewriteFiles("t")
     w.refresh()
     intercept[WvletLangException](w.restoreTable("t", Some(withDeletes), Some("u")))
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("diff a table with delete files into the rows they hid and the rows added") {
+    val w    = upserted()
+    val from = w.catalog.head - 1
+    w.fileChanges("t", from, "a", "r", "o") match
+      case Right(fc) =>
+        scanned(fc.added) shouldBe Seq((1L, 11L))
+        scanned(fc.retired) shouldBe Seq((1L, 10L), (3L, 30L))
+        scanned(fc.old) shouldBe Seq((1L, 10L), (2L, 20L), (3L, 30L))
+        fc.retiredRows > 0 shouldBe true
+      case Left(reason) =>
+        fail(reason)
   }
 
   test("conflict with a copy-on-write delete that would write a deleted row back") {
@@ -246,11 +258,13 @@ class LogDeleteFilesTest extends UniTest:
     val w = upserted()
     val t = tableId(w)
     val d = w.catalog.latest.deleteFiles(t).head._1
-    w.catalog.commit(Seq(CatalogOp.RewriteFiles(t, Seq(d), -1))) match
-      case CommitResult.Conflict(reason) =>
-        reason shouldContain "still applies"
-      case other =>
-        fail(s"Expected a conflict: ${other}")
+    Seq(CatalogOp.RewriteFiles(t, Seq(d), -1), CatalogOp.RetireFiles(t, Seq(d))).foreach { op =>
+      w.catalog.commit(Seq(op)) match
+        case CommitResult.Conflict(reason) =>
+          reason shouldContain "still applies"
+        case other =>
+          fail(s"Expected a conflict: ${other}")
+    }
   }
 
   test("date a compacted file in a partition set from its rewrite, as an inline one") {

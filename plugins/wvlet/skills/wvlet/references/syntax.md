@@ -370,7 +370,7 @@ With a connector's `"lstore": "<folder>"`, every commit is a numbered version of
 ```wvlet
 show versions in orders                    -- versions that changed orders, newest first
 from orders at version 120                 -- read a table as of a version
-from changes(orders, from: 120)            -- rows inserted/deleted after version 120, per transaction (to: 130, net: true, key: [id])
+from changes(orders, from: 120)            -- rows inserted/deleted after version 120, per transaction (to: 130, net: true, key: [id]); delete files too
 create snapshot month_close                -- name the current version
 from orders at snapshot month_close
 create table orders_test clone orders at version 120  -- no data copied
