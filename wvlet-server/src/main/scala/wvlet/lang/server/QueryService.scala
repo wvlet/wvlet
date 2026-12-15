@@ -691,7 +691,6 @@ class QueryService(
         n.storeRows(t, config.resultBatchBytes, isTruncated = t.isTruncated)
       case _ =>
         ()
-    n.finish()
     val result = last.map {
       case t: TableRows =>
         toApiResult(t).copy(rows = Seq.empty)
@@ -702,15 +701,18 @@ class QueryService(
           actualTotalRows = Some(n.rowCount.min(Int.MaxValue).toInt)
         )
     }
-    complete(queryId)(
-      _.copy(
-        pageToken = "2",
-        status = QueryStatus.FINISHED,
-        completedAt = Some(Instant.now()),
-        result = result,
-        preview = Some(last.map(_ => "(rows sent over the native protocol)").getOrElse(""))
+    // Finish the result after the query's status, so a reader it wakes sees the query finished
+    try
+      complete(queryId)(
+        _.copy(
+          pageToken = "2",
+          status = QueryStatus.FINISHED,
+          completedAt = Some(Instant.now()),
+          result = result,
+          preview = Some(last.map(_ => "(rows sent over the native protocol)").getOrElse(""))
+        )
       )
-    )
+    finally n.finish()
 
   end finishNative
 
