@@ -57,9 +57,9 @@ flowchart LR
 
 ## Tables and keys
 
-Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`PgSchema`) and encoded by `PgCodec` (`wvlet.lang.oltp.pg`).
+Tables are declared with `CREATE TABLE`/`CREATE INDEX` DDL (`TableDdl`) and encoded by `TableCodec` (`wvlet.lang.oltp.table`).
 
-- A primary key may span several columns, and indexes cover one column outside it. A key of several columns escapes every column's encoding but the last (`PgCodec.compositeKey`), so keys can't collide and a leading part of the key is a byte prefix of the keys it starts; a range scan on that prefix depends on it. Single-column keys keep their plain encoding, so existing stores read the same.
+- A primary key may span several columns, and indexes cover one column outside it. A key of several columns escapes every column's encoding but the last (`TableCodec.compositeKey`), so keys can't collide and a leading part of the key is a byte prefix of the keys it starts; a range scan on that prefix depends on it. Single-column keys keep their plain encoding, so existing stores read the same.
 
 ## Language path
 

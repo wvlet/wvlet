@@ -1,11 +1,6 @@
-package wvlet.lang.oltp.pg.bench
+package wvlet.lang.oltp.bench
 
 import wvlet.lang.oltp.Isolation
-import wvlet.lang.oltp.bench.PostgresTarget
-import wvlet.lang.oltp.bench.Ycsb
-import wvlet.lang.oltp.bench.ZipfianGenerator
-
-import wvlet.lang.oltp.bench.O1Workload
 
 import java.sql.Connection
 import java.sql.DriverManager
@@ -21,7 +16,7 @@ import scala.collection.mutable
   * transactions/s and latency percentiles. For example:
   *
   * {{{
-  * OLTP_BENCH_PG_URL=jdbc:postgresql://127.0.0.1/bench ./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.pg.bench.PgBench --workload=select --clients=16"
+  * OLTP_BENCH_PG_URL=jdbc:postgresql://127.0.0.1/bench ./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.bench.PgBench --workload=select --clients=16"
   * }}}
   *
   * Options (`--name=value`):

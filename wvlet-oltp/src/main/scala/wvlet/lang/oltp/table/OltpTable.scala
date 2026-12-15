@@ -11,7 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.oltp.pg
+package wvlet.lang.oltp.table
 
 import wvlet.lang.oltp.Bytes
 import wvlet.lang.oltp.IndexedTable
@@ -20,10 +20,10 @@ import wvlet.lang.oltp.SecondaryIndex
 import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets.UTF_8
 
-/** A column of a [[PgTable]] */
-case class PgColumn(name: String, tpe: PgType):
-  def withName(n: String): PgColumn = copy(name = n)
-  def withType(t: PgType): PgColumn = copy(tpe = t)
+/** A column of a [[OltpTable]] */
+case class OltpColumn(name: String, tpe: ColumnType):
+  def withName(n: String): OltpColumn     = copy(name = n)
+  def withType(t: ColumnType): OltpColumn = copy(tpe = t)
 
 /**
   * An OLTP table: rows keyed by the `primaryKey` columns, in that order, with a secondary index on
@@ -32,12 +32,12 @@ case class PgColumn(name: String, tpe: PgType):
   * A row is stored under key `0x01 ++ escape(lower-case name) ++ key(primary key)` and an index
   * entry under `0x02 ++ escape(table) ++ escape(column)`, so tables served this way must not share
   * the store with other keys that start with 0x01 or 0x02. A key of several columns escapes every
-  * column but the last ([[PgCodec.compositeKey]]), so keys sort by column and a leading part of the
-  * key is a prefix of every key it starts.
+  * column but the last ([[TableCodec.compositeKey]]), so keys sort by column and a leading part of
+  * the key is a prefix of every key it starts.
   */
-case class PgTable(
+case class OltpTable(
     name: String,
-    columns: Seq[PgColumn],
+    columns: Seq[OltpColumn],
     primaryKey: Seq[String],
     indexes: Seq[String] = Nil
 ):
@@ -65,11 +65,11 @@ case class PgTable(
     s"Indexes of ${name} must name columns outside the primary key: ${indexes.mkString(", ")}"
   )
 
-  def withName(n: String): PgTable            = copy(name = n)
-  def withColumns(c: Seq[PgColumn]): PgTable  = copy(columns = c)
-  def withPrimaryKey(c: Seq[String]): PgTable = copy(primaryKey = c)
-  def withIndexes(c: Seq[String]): PgTable    = copy(indexes = c)
-  def noIndexes(): PgTable                    = copy(indexes = Nil)
+  def withName(n: String): OltpTable             = copy(name = n)
+  def withColumns(c: Seq[OltpColumn]): OltpTable = copy(columns = c)
+  def withPrimaryKey(c: Seq[String]): OltpTable  = copy(primaryKey = c)
+  def withIndexes(c: Seq[String]): OltpTable     = copy(indexes = c)
+  def noIndexes(): OltpTable                     = copy(indexes = Nil)
 
   /** The position of column `c`, if it is one */
   def columnIndex(c: String): Option[Int] = Some(find(c)).filter(_ >= 0)
@@ -83,7 +83,7 @@ case class PgTable(
   private[oltp] def isKeyColumn(i: Int): Boolean = isKey(i)
 
   /** The types of the primary key columns, in key order */
-  private[oltp] val keyTypes: IndexedSeq[PgType] = keyIndexes.map(columns(_).tpe)
+  private[oltp] val keyTypes: IndexedSeq[ColumnType] = keyIndexes.map(columns(_).tpe)
 
   /** Column positions with a secondary index, and the index of each */
   private[oltp] val indexOf: Map[Int, SecondaryIndex] =
@@ -93,7 +93,7 @@ case class PgTable(
         val i  = find(c)
         val ix = SecondaryIndex(
           Bytes(Array[Byte](2)) ++ tableName ++ SecondaryIndex.escape(Bytes(c.toLowerCase)),
-          row => PgCodec.indexValue(columns(i).tpe, decodeColumn(row, i))
+          row => TableCodec.indexValue(columns(i).tpe, decodeColumn(row, i))
         )
         i -> ix
       }
@@ -105,12 +105,12 @@ case class PgTable(
   )
 
   /** The primary key of non-null key values, given in key order */
-  private[oltp] def encodeKey(values: Seq[Any]): Bytes = PgCodec.compositeKey(keyTypes, values)
+  private[oltp] def encodeKey(values: Seq[Any]): Bytes = TableCodec.compositeKey(keyTypes, values)
 
   /** The primary key of a row given in column order, whose key columns are not null */
   private[oltp] def keyOfRow(row: Array[Any]): Bytes =
     if keyIndexes.size == 1 then
-      PgCodec.key(keyTypes(0), row(keyIndexes(0)))
+      TableCodec.key(keyTypes(0), row(keyIndexes(0)))
     else
       encodeKey(keyIndexes.map(row(_)))
 
@@ -118,19 +118,19 @@ case class PgTable(
   private[oltp] def decodeRow(pk: Bytes, row: Bytes): Array[Any] =
     val out = new Array[Any](columns.size)
     if keyIndexes.size == 1 then
-      out(keyIndexes(0)) = PgCodec.decodeKey(keyTypes(0), pk)
+      out(keyIndexes(0)) = TableCodec.decodeKey(keyTypes(0), pk)
     else
-      val values = PgCodec.decodeCompositeKey(keyTypes, pk)
+      val values = TableCodec.decodeCompositeKey(keyTypes, pk)
       var k      = 0
       while k < keyIndexes.size do
         out(keyIndexes(k)) = values(k)
         k += 1
-    PgCodec.decodeValues(row, columns, isKey, out)
+    TableCodec.decodeValues(row, columns, isKey, out)
     out
 
   private def decodeColumn(row: Bytes, i: Int): Any =
     val out = new Array[Any](columns.size)
-    PgCodec.decodeValues(row, columns, isKey, out)
+    TableCodec.decodeValues(row, columns, isKey, out)
     out(i)
 
   /**
@@ -150,7 +150,7 @@ case class PgTable(
       s"A range after every key column of ${name}"
     )
     def encoded(i: Int, v: Any): Bytes =
-      val k = PgCodec.key(keyTypes(i), keyTypes(i).coerce(v))
+      val k = TableCodec.key(keyTypes(i), keyTypes(i).coerce(v))
       if i < n - 1 then
         SecondaryIndex.escape(k)
       else
@@ -191,26 +191,26 @@ case class PgTable(
   end keyRange
 
   /** The stored value of a row: every column outside the primary key */
-  private[oltp] def encodeRow(values: Array[Any]): Bytes = PgCodec.encodeValues(
+  private[oltp] def encodeRow(values: Array[Any]): Bytes = TableCodec.encodeValues(
     values,
     columns,
     isKey
   )
 
-end PgTable
+end OltpTable
 
 /** The encodings of keys, index values, and rows */
-private[oltp] object PgCodec:
+private[oltp] object TableCodec:
   private val RowFormat: Byte = 1
 
   /** An order-preserving encoding of a non-null value */
-  def key(tpe: PgType, v: Any): Bytes =
+  def key(tpe: ColumnType, v: Any): Bytes =
     tpe match
-      case PgType.Int8 =>
+      case ColumnType.Int8 =>
         Bytes.ofLong(v.asInstanceOf[Long] ^ Long.MinValue)
-      case PgType.Int4 =>
+      case ColumnType.Int4 =>
         Bytes.ofLong(v.asInstanceOf[Int].toLong ^ Long.MinValue)
-      case PgType.Float8 =>
+      case ColumnType.Float8 =>
         // -0.0 equals 0.0 in SQL, so both encode as 0.0
         val bits = java.lang.Double.doubleToLongBits(v.asInstanceOf[Double] + 0.0)
         Bytes.ofLong(
@@ -219,7 +219,7 @@ private[oltp] object PgCodec:
           else
             bits ^ Long.MinValue
         )
-      case PgType.Bool =>
+      case ColumnType.Bool =>
         Bytes(
           Array[Byte](
             if v.asInstanceOf[Boolean] then
@@ -228,7 +228,7 @@ private[oltp] object PgCodec:
               0
           )
         )
-      case PgType.Text =>
+      case ColumnType.Text =>
         Bytes(v.asInstanceOf[String])
 
   /**
@@ -237,7 +237,7 @@ private[oltp] object PgCodec:
     * other, keys sort by their first value, then the next, and the key of leading values is a
     * prefix of every key they start. A key of one value is its [[key]] encoding.
     */
-  def compositeKey(types: IndexedSeq[PgType], values: Seq[Any]): Bytes =
+  def compositeKey(types: IndexedSeq[ColumnType], values: Seq[Any]): Bytes =
     val n = types.size
     if n == 1 then
       key(types(0), values.head)
@@ -263,7 +263,7 @@ private[oltp] object PgCodec:
       Bytes.wrap(out.toByteArray)
 
   /** The values of a key that [[compositeKey]] encoded, in key order */
-  def decodeCompositeKey(types: IndexedSeq[PgType], b: Bytes): IndexedSeq[Any] =
+  def decodeCompositeKey(types: IndexedSeq[ColumnType], b: Bytes): IndexedSeq[Any] =
     if types.size == 1 then
       IndexedSeq(decodeKey(types(0), b))
     else
@@ -279,13 +279,13 @@ private[oltp] object PgCodec:
             decodeKey(types(i), b.slice(pos, b.length))
         }
 
-  def decodeKey(tpe: PgType, b: Bytes): Any =
+  def decodeKey(tpe: ColumnType, b: Bytes): Any =
     tpe match
-      case PgType.Int8 =>
+      case ColumnType.Int8 =>
         Bytes.readLong(b, 0) ^ Long.MinValue
-      case PgType.Int4 =>
+      case ColumnType.Int4 =>
         (Bytes.readLong(b, 0) ^ Long.MinValue).toInt
-      case PgType.Float8 =>
+      case ColumnType.Float8 =>
         val n = Bytes.readLong(b, 0)
         java
           .lang
@@ -296,19 +296,19 @@ private[oltp] object PgCodec:
             else
               ~n
           )
-      case PgType.Bool =>
+      case ColumnType.Bool =>
         b(0) != 0
-      case PgType.Text =>
+      case ColumnType.Text =>
         b.utf8
 
   /** An indexed value: 0x00 for NULL, else 0x01 and the key encoding, so NULLs sort first */
-  def indexValue(tpe: PgType, v: Any): Bytes =
+  def indexValue(tpe: ColumnType, v: Any): Bytes =
     if v == null then
       Bytes(Array[Byte](0))
     else
       Bytes(Array[Byte](1)) ++ key(tpe, v)
 
-  def encodeValues(values: Array[Any], columns: Seq[PgColumn], isKey: Array[Boolean]): Bytes =
+  def encodeValues(values: Array[Any], columns: Seq[OltpColumn], isKey: Array[Boolean]): Bytes =
     val out = ByteArrayOutputStream(32)
     out.write(RowFormat)
     def long(n: Long): Unit =
@@ -325,20 +325,20 @@ private[oltp] object PgCodec:
         else
           out.write(1)
           columns(i).tpe match
-            case PgType.Int8 =>
+            case ColumnType.Int8 =>
               long(v.asInstanceOf[Long])
-            case PgType.Int4 =>
+            case ColumnType.Int4 =>
               long(v.asInstanceOf[Int].toLong)
-            case PgType.Float8 =>
+            case ColumnType.Float8 =>
               long(java.lang.Double.doubleToLongBits(v.asInstanceOf[Double]))
-            case PgType.Bool =>
+            case ColumnType.Bool =>
               out.write(
                 if v.asInstanceOf[Boolean] then
                   1
                 else
                   0
               )
-            case PgType.Text =>
+            case ColumnType.Text =>
               val s = v.asInstanceOf[String].getBytes(UTF_8)
               val n = s.length
               out.write(n >>> 24)
@@ -354,13 +354,13 @@ private[oltp] object PgCodec:
 
   def decodeValues(
       row: Bytes,
-      columns: Seq[PgColumn],
+      columns: Seq[OltpColumn],
       isKey: Array[Boolean],
       out: Array[Any]
   ): Unit =
     val a = row.unsafeArray
     if a.isEmpty || a(0) != RowFormat then
-      throw PgError(SqlState.InternalError, s"Unknown row format in ${row}")
+      throw TableError(SqlState.InternalError, s"Unknown row format in ${row}")
     var pos          = 1
     def long(): Long =
       var n = 0L
@@ -380,16 +380,16 @@ private[oltp] object PgCodec:
             null
           else
             columns(i).tpe match
-              case PgType.Int8 =>
+              case ColumnType.Int8 =>
                 long()
-              case PgType.Int4 =>
+              case ColumnType.Int4 =>
                 long().toInt
-              case PgType.Float8 =>
+              case ColumnType.Float8 =>
                 java.lang.Double.longBitsToDouble(long())
-              case PgType.Bool =>
+              case ColumnType.Bool =>
                 pos += 1
                 a(pos - 1) != 0
-              case PgType.Text =>
+              case ColumnType.Text =>
                 val n =
                   ((a(pos) & 0xff) << 24) |
                     ((a(pos + 1) & 0xff) << 16) |
@@ -403,4 +403,4 @@ private[oltp] object PgCodec:
 
   end decodeValues
 
-end PgCodec
+end TableCodec

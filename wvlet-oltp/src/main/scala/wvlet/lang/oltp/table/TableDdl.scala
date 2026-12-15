@@ -11,7 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.oltp.pg
+package wvlet.lang.oltp.table
 
 import scala.collection.mutable
 
@@ -27,12 +27,12 @@ import scala.collection.mutable
   * more columns. `not null` and `null` are accepted and ignored. An index covers one column outside
   * the primary key.
   */
-object PgSchema:
+object TableDdl:
   /**
     * Splits a query string into statements at semicolons outside quotes and comments. Blank
     * statements are dropped.
     */
-  private[pg] def split(sql: String): Seq[String] =
+  private[table] def split(sql: String): Seq[String] =
     val out                       = Seq.newBuilder[String]
     var start                     = 0
     var i                         = 0
@@ -115,27 +115,27 @@ object PgSchema:
         changed = true
     t
 
-  def parse(ddl: String): Seq[PgTable] =
-    val tables = mutable.LinkedHashMap.empty[String, PgTable]
+  def parse(ddl: String): Seq[OltpTable] =
+    val tables = mutable.LinkedHashMap.empty[String, OltpTable]
     split(ddl).foreach { stmt =>
       val p = Parser(tokens(stmt))
       p.statement() match
-        case t: PgTable =>
+        case t: OltpTable =>
           if tables.contains(t.name.toLowerCase) then
             throw error(s"table \"${t.name}\" is defined twice")
           tables(t.name.toLowerCase) = t
         case (table: String, column: String) =>
           val t = tables.getOrElse(
             table.toLowerCase,
-            throw PgError(SqlState.UndefinedTable, s"relation \"${table}\" does not exist")
+            throw TableError(SqlState.UndefinedTable, s"relation \"${table}\" does not exist")
           )
           if !t.columns.exists(_.name.equalsIgnoreCase(column)) then
-            throw PgError(
+            throw TableError(
               SqlState.UndefinedColumn,
               s"column \"${column}\" does not exist in table \"${table}\""
             )
           if t.primaryKey.exists(_.equalsIgnoreCase(column)) then
-            throw PgError(
+            throw TableError(
               SqlState.FeatureNotSupported,
               s"column \"${column}\" is in the primary key of \"${table}\", which can't be indexed"
             )
@@ -146,7 +146,7 @@ object PgSchema:
 
   end parse
 
-  private def error(msg: String) = PgError(SqlState.SyntaxError, msg)
+  private def error(msg: String) = TableError(SqlState.SyntaxError, msg)
 
   private val unsupportedConstraints = Set(
     "default",
@@ -239,7 +239,7 @@ object PgSchema:
       val n = name()
       if accept(".") then
         if n != "public" then
-          throw PgError(
+          throw TableError(
             SqlState.FeatureNotSupported,
             s"schema \"${n}\" is not supported; tables live in the public schema"
           )
@@ -261,7 +261,7 @@ object PgSchema:
         case Seq(n) =>
           n
         case _ =>
-          throw PgError(SqlState.FeatureNotSupported, "indexes over several columns")
+          throw TableError(SqlState.FeatureNotSupported, "indexes over several columns")
 
     private def parenthesizedNames(): Seq[String] =
       expect("(")
@@ -272,7 +272,7 @@ object PgSchema:
       expect(")")
       names.result()
 
-    def statement(): PgTable | (String, String) =
+    def statement(): OltpTable | (String, String) =
       expect("create")
       val r =
         next() match
@@ -281,9 +281,9 @@ object PgSchema:
           case "index" =>
             index()
           case "unique" =>
-            throw PgError(SqlState.FeatureNotSupported, "unique indexes are not supported")
+            throw TableError(SqlState.FeatureNotSupported, "unique indexes are not supported")
           case t =>
-            throw PgError(SqlState.FeatureNotSupported, s"create ${t} is not supported")
+            throw TableError(SqlState.FeatureNotSupported, s"create ${t} is not supported")
       if pos < ts.size then
         throw error(s"syntax error at or near \"${peek}\"")
       r
@@ -298,12 +298,12 @@ object PgSchema:
       val table = qualifiedName()
       (table, parenthesizedName())
 
-    private def table(): PgTable =
+    private def table(): OltpTable =
       if accept("if") then
         expect("not")
         expect("exists")
       val tableName = qualifiedName()
-      val columns   = Seq.newBuilder[PgColumn]
+      val columns   = Seq.newBuilder[OltpColumn]
       val keys      = Seq.newBuilder[Seq[String]]
       expect("(")
       var more = true
@@ -316,7 +316,7 @@ object PgSchema:
           val words = Seq.newBuilder[String]
           while !Set(",", ")", "primary", "not", "null", "").contains(peek) do
             if unsupportedConstraints.contains(peek) then
-              throw PgError(
+              throw TableError(
                 SqlState.FeatureNotSupported,
                 s"${peek} in column definitions is not supported"
               )
@@ -328,10 +328,10 @@ object PgSchema:
             else
               words += next()
           val typeName = words.result().mkString(" ")
-          val tpe      = PgType
+          val tpe      = ColumnType
             .of(typeName)
             .getOrElse(
-              throw PgError(
+              throw TableError(
                 SqlState.FeatureNotSupported,
                 s"type \"${typeName}\" of column ${col} is not supported; use bigint, " +
                   "integer, double precision, boolean, or text"
@@ -346,7 +346,7 @@ object PgSchema:
               expect("null")
             else if !accept("null") then
               attrs = false
-          columns += PgColumn(col, tpe)
+          columns += OltpColumn(col, tpe)
         end if
         more = accept(",")
       end while
@@ -356,7 +356,7 @@ object PgSchema:
           val cols = columns.result()
           k.find(c => !cols.exists(_.name.equalsIgnoreCase(c)))
             .foreach { c =>
-              throw PgError(
+              throw TableError(
                 SqlState.UndefinedColumn,
                 s"column \"${c}\" named in key does not exist"
               )
@@ -366,14 +366,14 @@ object PgSchema:
               c
             }
             .foreach { c =>
-              throw PgError(
+              throw TableError(
                 SqlState.DuplicateColumn,
                 s"column \"${c}\" appears twice in primary key constraint"
               )
             }
-          PgTable(tableName, cols, k)
+          OltpTable(tableName, cols, k)
         case Nil =>
-          throw PgError(SqlState.FeatureNotSupported, s"table ${tableName} needs a primary key")
+          throw TableError(SqlState.FeatureNotSupported, s"table ${tableName} needs a primary key")
         case _ =>
           throw error(s"multiple primary keys for table \"${tableName}\" are not allowed")
 
@@ -381,4 +381,4 @@ object PgSchema:
 
   end Parser
 
-end PgSchema
+end TableDdl

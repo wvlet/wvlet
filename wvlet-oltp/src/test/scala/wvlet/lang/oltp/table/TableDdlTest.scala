@@ -1,15 +1,15 @@
-package wvlet.lang.oltp.pg
+package wvlet.lang.oltp.table
 
 import wvlet.lang.oltp.Isolation
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
-class PgSchemaTest extends UniTest:
-  private def state(ddl: String): SqlState = intercept[PgError](PgSchema.parse(ddl)).state
+class TableDdlTest extends UniTest:
+  private def state(ddl: String): SqlState = intercept[TableError](TableDdl.parse(ddl)).state
 
   test("should read tables and indexes from PostgreSQL DDL") {
-    val tables = PgSchema.parse("""-- pgbench's accounts
+    val tables = TableDdl.parse("""-- pgbench's accounts
         |create table if not exists pgbench_accounts (
         |  aid bigint not null primary key,
         |  bid integer,
@@ -24,21 +24,21 @@ class PgSchemaTest extends UniTest:
         |""".stripMargin)
     tables shouldBe
       Seq(
-        PgTable(
+        OltpTable(
           "pgbench_accounts",
           Seq(
-            PgColumn("aid", PgType.Int8),
-            PgColumn("bid", PgType.Int4),
-            PgColumn("abalance", PgType.Int4),
-            PgColumn("rate", PgType.Float8),
-            PgColumn("filler", PgType.Text)
+            OltpColumn("aid", ColumnType.Int8),
+            OltpColumn("bid", ColumnType.Int4),
+            OltpColumn("abalance", ColumnType.Int4),
+            OltpColumn("rate", ColumnType.Float8),
+            OltpColumn("filler", ColumnType.Text)
           ),
           Seq("aid"),
           Seq("bid")
         ),
-        PgTable(
+        OltpTable(
           "Fl\"ags",
-          Seq(PgColumn("on_", PgType.Bool), PgColumn("id", PgType.Int8)),
+          Seq(OltpColumn("on_", ColumnType.Bool), OltpColumn("id", ColumnType.Int8)),
           Seq("id"),
           Seq("on_")
         )
@@ -46,17 +46,17 @@ class PgSchemaTest extends UniTest:
   }
 
   test("should read a primary key over several columns") {
-    PgSchema.parse(
+    TableDdl.parse(
       "create table stock (w_id int, i_id bigint, qty int, primary key (w_id, i_id)); " +
         "create index on stock (qty)"
     ) shouldBe
       Seq(
-        PgTable(
+        OltpTable(
           "stock",
           Seq(
-            PgColumn("w_id", PgType.Int4),
-            PgColumn("i_id", PgType.Int8),
-            PgColumn("qty", PgType.Int4)
+            OltpColumn("w_id", ColumnType.Int4),
+            OltpColumn("i_id", ColumnType.Int8),
+            OltpColumn("qty", ColumnType.Int4)
           ),
           Seq("w_id", "i_id"),
           Seq("qty")
@@ -64,7 +64,7 @@ class PgSchemaTest extends UniTest:
       )
   }
 
-  test("should reject what the front end can't serve") {
+  test("should reject DDL outside the supported subset") {
     state("create table t (id bigint)") shouldBe SqlState.FeatureNotSupported
     state("create table t (id bigint primary key, at timestamp)") shouldBe
       SqlState.FeatureNotSupported
@@ -92,11 +92,11 @@ class PgSchemaTest extends UniTest:
   }
 
   test("should split statements outside quotes and comments") {
-    PgSchema.split("select 1; select ';' -- ; x\n; /* ; */ select 2;") shouldBe
+    TableDdl.split("select 1; select ';' -- ; x\n; /* ; */ select 2;") shouldBe
       Seq("select 1", " select ';' -- ; x\n", " /* ; */ select 2")
-    PgSchema.split(" ; -- only a comment") shouldBe Nil
-    PgSchema.split("select 'it''s; fine'") shouldBe Seq("select 'it''s; fine'")
-    PgSchema.split("select E'a\\';b'; select 2") shouldBe Seq("select E'a\\';b'", " select 2")
+    TableDdl.split(" ; -- only a comment") shouldBe Nil
+    TableDdl.split("select 'it''s; fine'") shouldBe Seq("select 'it''s; fine'")
+    TableDdl.split("select E'a\\';b'; select 2") shouldBe Seq("select E'a\\';b'", " select 2")
   }
 
-end PgSchemaTest
+end TableDdlTest
