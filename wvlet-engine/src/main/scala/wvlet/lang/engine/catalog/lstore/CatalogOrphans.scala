@@ -28,13 +28,25 @@ import scala.util.control.NonFatal
   * The outcome of a garbage collection pass: orphan files and their bytes deleted, stale staged
   * changesets discarded, and dropped branches whose logs and roots were removed
   */
-case class Orphans(files: Int = 0, bytes: Long = 0L, staging: Int = 0, branches: Int = 0):
-  private[lstore] def fields: Seq[(String, JSONLong)] = Seq(
-    "orphan_files" -> JSONLong(files),
-    "orphan_bytes" -> JSONLong(bytes),
-    "staging"      -> JSONLong(staging),
-    "branches"     -> JSONLong(branches)
-  )
+case class Orphans(
+    files: Int = 0,
+    bytes: Long = 0L,
+    staging: Int = 0,
+    branches: Int = 0,
+    workspaces: Option[WorkspaceGc.Result] = None
+):
+  private[lstore] def fields: Seq[(String, JSONLong)] =
+    Seq(
+      "orphan_files" -> JSONLong(files),
+      "orphan_bytes" -> JSONLong(bytes),
+      "staging"      -> JSONLong(staging),
+      "branches"     -> JSONLong(branches)
+    ) ++
+      workspaces
+        .toSeq
+        .flatMap(w =>
+          Seq("objects_marked" -> JSONLong(w.marked), "objects_swept" -> JSONLong(w.swept))
+        )
 
   /** `{"orphan_files": 3, ...}`, the content of `call remove_orphans()` */
   def toJSON: String = JSONObject(fields).toJSON
@@ -78,14 +90,10 @@ object CatalogOrphans extends LogSupport:
 
     // List the candidates before reading what names them, so a file written in between is never
     // one; the grace period covers files written before the listing and named after it
-    val folders = IndexedSeq(
-      "staging/",
-      "data/",
-      "partition_sets/",
-      "segments/",
-      "branches/",
-      "root/"
-    )
+    val workspaces = c.protocol.readerFeatures.contains(LogFeature.Workspaces.name)
+    val folders    =
+      IndexedSeq("staging/", "data/", "partition_sets/", "segments/", "branches/", "root/") ++
+        Option.when(workspaces)(WorkspaceGc.Folder)
     val found = LogCatalog.parallelCalls(folders.size)(i => storage.listInfo(folders(i)).toList)
     found.foreach(listed ++= _)
     val paths       = folders.zip(found.map(_.map(_._1))).toMap
@@ -157,10 +165,43 @@ object CatalogOrphans extends LogSupport:
     // One at a time from the oldest, so every record left has all the later ones: a reader that
     // starts from `retention-latest` reads on from the record it names until one is missing
     staleRecords_.map(_._1).sorted.foreach(p => storage.deleteAll(Seq(p)))
-    val (dropped, droppedBytes) = removeDropped(storage, branchFiles, branches, listed, cutoff)
+    // A dropped branch's commits stay a reuse source for half the grace period, so its folder,
+    // which holds sweeps back, stays a whole one
+    val workspaceCutoff         = now - graceMillis.max(LogStorage.GraceMillis)
+    val (dropped, droppedBytes) = removeDropped(
+      storage,
+      branchFiles,
+      branches,
+      listed,
+      if workspaces then
+        workspaceCutoff
+      else
+        cutoff
+    )
+
+    val objects =
+      Option.when(workspaces)(
+        WorkspaceGc.collect(
+          storage,
+          live,
+          record,
+          paths(WorkspaceGc.Folder),
+          isStagedObject(_, openTx),
+          p => listed.get(p).flatten.map(_.size).getOrElse(0L),
+          now,
+          workspaceCutoff,
+          droppedFolders(branchFiles, branches).nonEmpty
+        )
+      )
 
     val deleted = files ++ exportOrphans ++ rootFiles_ ++ sets ++ staleRecords_
-    Orphans(deleted.size + dropped._2, deleted.map(_._2).sum + droppedBytes, stale.size, dropped._1)
+    Orphans(
+      deleted.size + dropped._2,
+      deleted.map(_._2).sum + droppedBytes,
+      stale.size,
+      dropped._1,
+      objects
+    )
 
   end remove
 
@@ -168,6 +209,11 @@ object CatalogOrphans extends LogSupport:
   private def setsOf(r: CatalogRoot): Set[String] =
     r.tables.values.flatMap(_.sets.map(_.set.path)).toSet ++
       r.full.toSeq.flatMap(_.segments.map(_.path))
+
+  // A workspace object an open transaction uploaded: `workspaces/.../<tx_id>-<k>`
+  private def isStagedObject(path: String, openTx: Set[String]): Boolean = openTx.contains(
+    path.substring(path.lastIndexOf('/') + 1).takeWhile(_ != '-')
+  )
 
   // A file a staged changeset still open wrote: `<tx_id>-<n>.parquet` in a table's folder, or any
   // file in the folder `<tx_id>.<op>` of a table it creates
@@ -265,15 +311,13 @@ object CatalogOrphans extends LogSupport:
     * Marks the folder of each dropped branch, and removes those marked before the grace period.
     * Returns the branches removed with their file count, and their bytes
     */
-  private def removeDropped(
-      storage: LogStorage,
+  // The files of each branch folder no live branch has: dropped branches not yet removed
+  private def droppedFolders(
       branchFiles: Seq[String],
-      branches: Seq[LogBranch],
-      listed: collection.Map[String, Option[LogFileInfo]],
-      cutoff: Long
-  ): ((Int, Int), Long) =
-    val live    = branches.map(b => LogBranches.folder(b.name, b.id)).toSet
-    val folders = branchFiles
+      branches: Seq[LogBranch]
+  ): Map[String, Seq[String]] =
+    val live = branches.map(b => LogBranches.folder(b.name, b.id)).toSet
+    branchFiles
       .flatMap { p =>
         p.split('/') match
           case parts if parts.length >= 4 =>
@@ -283,6 +327,15 @@ object CatalogOrphans extends LogSupport:
       }
       .groupMap(_._1)(_._2)
       .filterNot((f, _) => live.contains(f))
+
+  private def removeDropped(
+      storage: LogStorage,
+      branchFiles: Seq[String],
+      branches: Seq[LogBranch],
+      listed: collection.Map[String, Option[LogFileInfo]],
+      cutoff: Long
+  ): ((Int, Int), Long) =
+    val folders = droppedFolders(branchFiles, branches)
     var removed = 0
     var files   = 0
     var bytes   = 0L
