@@ -44,7 +44,12 @@ sealed trait PType:
         false
 
   def isIntegral: Boolean = this == PType.Int32 || this == PType.Int64
-  def isDecimal: Boolean  = this.isInstanceOf[PType.Decimal]
+
+  /** A scalar that a text branch of a set operation turns into text, as DuckDB does */
+  def isTextBranchPeer: Boolean =
+    isNumeric || isTimestamp || this == PType.Bool || this == PType.Date || this == PType.IntervalT
+
+  def isDecimal: Boolean = this.isInstanceOf[PType.Decimal]
 
   /** TIMESTAMP or TIMESTAMP WITH TIME ZONE: both hold microseconds since the epoch */
   def isTimestamp: Boolean = this == PType.Timestamp || this == PType.TimestampTz
@@ -333,6 +338,11 @@ object PType:
     */
   def setOperationValue(a: PType, b: PType): PType =
     (a, b) match
+      // A text branch makes the column text, and the other branches print as text, as in DuckDB
+      case (Str, y) if y.isTextBranchPeer =>
+        Str
+      case (x, Str) if x.isTextBranchPeer =>
+        Str
       // The boolean needs a digit for 1: decimal(1,1) beside it is decimal(2,1)
       case (Bool, d: Decimal) =>
         decimalUnion(d, Decimal(1, 0))

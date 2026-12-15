@@ -1598,7 +1598,12 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         consume(SqlToken.L_PAREN)
         val subQuery = query()
         consume(SqlToken.R_PAREN)
-        subQuery
+        subQuery match
+          // Kept apart from the enclosing chain, which types its branches together
+          case _: SetOperation =>
+            BracedRelation(subQuery, spanFrom(t))
+          case _ =>
+            subQuery
       case _ =>
         unexpected(t)
 

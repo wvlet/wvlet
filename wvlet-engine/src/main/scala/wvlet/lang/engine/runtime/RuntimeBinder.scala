@@ -222,17 +222,19 @@ class RuntimeBinder(planner: Planner):
       case j: Join =>
         join(j, Nil)
       case u: Union =>
-        val all = union(Seq(u.left, u.right))
-        if u.isDistinct then
-          RuntimePlan.Distinct(all)
-        else
-          all
+        setOperation(u) {
+          val all = union(Seq(u.left, u.right))
+          if u.isDistinct then
+            RuntimePlan.Distinct(all)
+          else
+            all
+        }
       case c: Concat =>
-        union(Seq(c.left, c.right))
+        setOperation(c)(union(Seq(c.left, c.right)))
       case i: Intersect =>
-        setOp(i.left, i.right, intersect = true, all = !i.isDistinct)
+        setOperation(i)(setOp(i.left, i.right, intersect = true, all = !i.isDistinct))
       case e: Except =>
-        setOp(e.left, e.right, intersect = false, all = !e.isDistinct)
+        setOperation(e)(setOp(e.left, e.right, intersect = false, all = !e.isDistinct))
       case s: Sample =>
         sample(s)
       case c: ConnectedComponents =>
@@ -434,18 +436,82 @@ class RuntimeBinder(planner: Planner):
 
   end rendezvousRows
 
-  /** The output columns of a set operation over `inputs`, as the planner builds its schema */
-  private def setOpColumns(inputs: Seq[RuntimePlan]): IndexedSeq[Column] = columnsOf(
-    planner.mergeSchemas(inputs.map(_.schema))
-  )
+  // The schema of the set-operation chain being bound, and its branches bound ahead in order
+  private var chainSchema: Schema | Null = null
+  private val chainBranches              = java.util.IdentityHashMap[Relation, List[RuntimePlan]]()
+
+  /** The kind of `r` that a chain merges with: UNION ALL or UNION; none for INTERSECT and EXCEPT */
+  private def chainKind(r: Relation): Option[Boolean] =
+    r match
+      case u: Union =>
+        Some(u.isDistinct)
+      case _: Concat =>
+        Some(false)
+      case _ =>
+        None
+
+  /**
+    * The branches of the chain `r`, left to right. As in DuckDB, a chain merges consecutive unions
+    * of one kind (UNION ALL or UNION); any other set operation, or one in parentheses, is a branch
+    * typed on its own: `(1.5 UNION 87) UNION 'text'` gives '87.0'
+    */
+  private def chainLeaves(r: SetOperation): Seq[Relation] =
+    val kind = chainKind(r)
+    r.children
+      .flatMap {
+        case s: SetOperation if kind.isDefined && chainKind(s) == kind =>
+          chainLeaves(s)
+        case other =>
+          Seq(other)
+      }
+
+  /**
+    * Bind the set operation `r`. At the top of a chain, its branches are bound first, and every
+    * operation of the chain takes their common schema, so each branch is cast to the chain's types
+    * at once, as in DuckDB: `true UNION ALL 1 UNION ALL 'x'` gives 'true', not '1'
+    */
+  private def setOperation(r: SetOperation)(body: => RuntimePlan): RuntimePlan =
+    if chainSchema != null then
+      body
+    else
+      val leaves = chainLeaves(r).map(l => l -> bind(l))
+      leaves
+        .reverseIterator
+        .foreach((l, p) => chainBranches.put(l, p :: chainBranches.getOrDefault(l, Nil)))
+      chainSchema = planner.mergeSchemas(leaves.map(_._2.schema))
+      try
+        body
+      finally
+        chainSchema = null
+        chainBranches.clear()
+
+  /** A branch of the chain being bound: its next plan bound ahead, else a set operation of it */
+  private def branch(r: Relation): RuntimePlan =
+    chainBranches.getOrDefault(r, Nil) match
+      case p :: rest =>
+        chainBranches.put(r, rest)
+        p
+      case Nil =>
+        bind(r)
+
+  /** The output columns of a set operation over `inputs`: the chain's schema, its names first */
+  private def setOpColumns(inputs: Seq[RuntimePlan]): IndexedSeq[Column] =
+    val merged = planner.mergeSchemas(inputs.map(_.schema))
+    val chain  = chainSchema
+    columnsOf(
+      if chain == null then
+        merged
+      else
+        Schema(merged.fields.zip(chain.fields).map((f, c) => Field(f.name, c.ptype)))
+    )
 
   private def union(rs: Seq[Relation]): RuntimePlan =
-    val inputs = rs.map(bind).toIndexedSeq
+    val inputs = rs.map(branch).toIndexedSeq
     RuntimePlan.Union(inputs, setOpColumns(inputs))
 
   private def setOp(l: Relation, r: Relation, intersect: Boolean, all: Boolean): RuntimePlan =
-    val left  = bind(l)
-    val right = bind(r)
+    val left  = branch(l)
+    val right = branch(r)
     RuntimePlan.SetOp(left, right, intersect, all, setOpColumns(Seq(left, right)))
 
   private def scan(src: wvlet.lang.engine.catalog.TableSource, alias: Option[String]): RuntimePlan =
