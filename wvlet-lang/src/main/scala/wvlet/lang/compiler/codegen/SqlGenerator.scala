@@ -632,6 +632,38 @@ object SqlGenerator:
       case _ =>
         false
 
+  /**
+    * The column positions of set operation branch `x` that `s` types as text while `x` doesn't, for
+    * Trino; empty elsewhere and when the columns aren't all known
+    */
+  private def textCasts(dbType: DBType, s: SetOperation, x: Relation): Set[Int] =
+    if dbType != DBType.Trino then
+      Set.empty
+    else
+      val merged = s.relationType
+      val own    = x.relationType
+      if merged.hasUnknownColumns || own.hasUnknownColumns ||
+        merged.fields.size != own.fields.size
+      then
+        Set.empty
+      else
+        merged
+          .fields
+          .zip(own.fields)
+          .zipWithIndex
+          .collect {
+            case ((m, o), i) if m.dataType == DataType.StringType && !isText(o.dataType) =>
+              i
+          }
+          .toSet
+
+  private def isText(t: DataType): Boolean =
+    t match
+      case DataType.StringType | _: DataType.VarcharType | _: DataType.CharType =>
+        true
+      case _ =>
+        false
+
   /** True if `x` can be the left input of `s` without parentheses */
   private def bindsFirst(x: Relation, s: SetOperation): Boolean =
     exposed(x) match
@@ -1561,8 +1593,32 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case s: SetOperation =>
         def setOperand(x: Relation, needsParens: Boolean): Doc =
           // Only the rule below puts an operand in parentheses, not the context of the operation
-          val d = query(x, SQLBlock())(using InStatement)
-          if !needsParens then
+          val d     = query(x, SQLBlock())(using InStatement)
+          val casts = SqlGenerator.textCasts(dbType, s, x)
+          if casts.nonEmpty then
+            // Trino doesn't cast set operation branches to a common text type as DuckDB does
+            // Columns by position: a branch's names may be missing or repeated
+            val fields = x.relationType.fields
+            val cols   = fields.indices.map(i => Expression.newIdentifier(s"_c${i}"))
+            val items  = fields
+              .zipWithIndex
+              .map { (f, i) =>
+                val out =
+                  if f.name.isEmpty then
+                    cols(i)
+                  else
+                    Expression.newIdentifier(f.name.name)
+                val c =
+                  if casts.contains(i) then
+                    Cast(cols(i), DataType.StringType, false, NoSpan)
+                  else
+                    cols(i)
+                wl(expr(c), "as", expr(out))
+              }
+            group(
+              wl("select", cl(items), "from", paren(d), "as", text("t") + paren(cl(cols.map(expr))))
+            )
+          else if !needsParens then
             d
           else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) then
             // Before Hive 4.0, an operand of a set operation can't be in parentheses (HIVE-27649),
@@ -1570,6 +1626,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             group(wl("select", "*", "from", paren(d), "as", "t"))
           else
             paren(d)
+          end if
+        end setOperand
         val rels: List[Doc] =
           s.children.map(SqlGenerator.unbraced) match
             case Nil =>

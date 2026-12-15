@@ -37,10 +37,10 @@ class SetOperationTypeTest extends UniTest:
       }
     }
 
-  private def fromWv(text: String): String =
+  private def fromWv(text: String, dbType: DBType = DBType.DuckDB): String =
     val unit     = CompilationUnit(SourceFile.fromString("q.wv", text))
     val compiler = Compiler(
-      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = DBType.DuckDB)
+      CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("target"), dbType = dbType)
     )
     val result = compiler.compileSingleUnit(unit)
     result.reportAllErrors
@@ -90,6 +90,15 @@ class SetOperationTypeTest extends UniTest:
     SetOperation.mergeTypes(open, List(schema(StringType))) shouldBeTheSameInstanceAs open
     val head = schema(IntType)
     SetOperation.mergeTypes(head, List(open)) shouldBeTheSameInstanceAs head
+  }
+
+  test("should cast a branch that isn't text to varchar for Trino only") {
+    val q     = "from [[1, 'a']] as t(x, y) concat { from [['2', 'b']] as t(x, y) }"
+    val trino = fromWv(q, DBType.Trino)
+    trino shouldContain "cast(_c0 as varchar) as x"
+    // The text branch and the column that is text on both sides stay as they are
+    (trino.split("cast\\(").size - 1, trino) shouldBe (1, trino)
+    fromWv(q).contains("cast(") shouldBe false
   }
 
 end SetOperationTypeTest
