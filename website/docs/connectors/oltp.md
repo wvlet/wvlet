@@ -59,7 +59,7 @@ The connector takes these keys under `properties`:
 Tables are named `<connector>.<table>`, such as `app.accounts`. Wvlet can't create or drop them yet: change the schema file instead.
 
 :::warning One process per folder
-Only one process can open a store folder at a time. A second `wvlet` process, or the PostgreSQL front end (`PgServerMain`), on the same `path` fails with an error that says the store is open in another process.
+Only one process can open a store folder at a time. A second `wvlet` process on the same `path` fails with an error that says the store is open in another process.
 :::
 
 ## Read by key

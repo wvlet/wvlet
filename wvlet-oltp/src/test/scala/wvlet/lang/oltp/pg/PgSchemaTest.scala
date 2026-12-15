@@ -91,27 +91,12 @@ class PgSchemaTest extends UniTest:
     state("create table t (id int primary key") shouldBe SqlState.SyntaxError
   }
 
-  test("should build the launcher's config from a schema file and options") {
-    val base = IOPath.of("target", "oltp-pg-test")
-    FileSystem.createDirectoryIfNotExists(base)
-    val file = FileSystem.createTempDirectory("schema", Some(base)).resolve("tables.sql")
-    FileSystem.writeString(file, "create table kv (k text primary key, v text);")
-    val o = PgServerMain.parse(
-      Seq(s"--schema=${file.path}", "--port=0", "--auth=md5", "--user=app")
-    )
-    val c = PgServerMain.config(o, Map("WVLET_PG_PASSWORD" -> "pw").get)
-    c.tables.map(_.name) shouldBe Seq("kv")
-    c.port shouldBe 0
-    c.auth match
-      case PgAuth.Md5(passwords) =>
-        passwords("app") shouldBe Some("pw")
-        passwords("other") shouldBe None
-      case other =>
-        fail(s"Unexpected auth ${other}")
-    intercept[IllegalArgumentException](PgServerMain.config(o, _ => None))
-    intercept[IllegalArgumentException](PgServerMain.parse(Seq("--nope=1")))
-    o.isolation shouldBe Isolation.SI
-    PgServerMain.parse(Seq("--iso=ssi")).isolation shouldBe Isolation.SSI
+  test("should split statements outside quotes and comments") {
+    PgSchema.split("select 1; select ';' -- ; x\n; /* ; */ select 2;") shouldBe
+      Seq("select 1", " select ';' -- ; x\n", " /* ; */ select 2")
+    PgSchema.split(" ; -- only a comment") shouldBe Nil
+    PgSchema.split("select 'it''s; fine'") shouldBe Seq("select 'it''s; fine'")
+    PgSchema.split("select E'a\\';b'; select 2") shouldBe Seq("select E'a\\';b'", " select 2")
   }
 
 end PgSchemaTest

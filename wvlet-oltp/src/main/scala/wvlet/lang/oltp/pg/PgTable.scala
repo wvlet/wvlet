@@ -26,9 +26,8 @@ case class PgColumn(name: String, tpe: PgType):
   def withType(t: PgType): PgColumn = copy(tpe = t)
 
 /**
-  * A table served over the wire: rows keyed by the `primaryKey` columns, in that order, with a
-  * secondary index on each column in `indexes`. Names match case-insensitively, as unquoted SQL
-  * names do.
+  * An OLTP table: rows keyed by the `primaryKey` columns, in that order, with a secondary index on
+  * each column in `indexes`. Names match case-insensitively, as unquoted SQL names do.
   *
   * A row is stored under key `0x01 ++ escape(lower-case name) ++ key(primary key)` and an index
   * entry under `0x02 ++ escape(table) ++ escape(column)`, so tables served this way must not share

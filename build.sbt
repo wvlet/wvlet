@@ -233,10 +233,10 @@ lazy val lstore = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(api)
 
-// OLTP engine (plans/2026-12-12-oltp-engine.md): a log-as-database key-value store, its batch
-// subscription into L-Store (wvlet.lang.oltp.mirror), and its PostgreSQL wire front end
-// (wvlet.lang.oltp.pg). File access goes through uni so it builds on Scala Native; no Scala.js,
-// which has no threads for the sequencer. The engine must not depend on it
+// OLTP engine (plans/2026-12-12-oltp-engine.md): a log-as-database key-value store and its batch
+// subscription into L-Store (wvlet.lang.oltp.mirror). File access goes through uni so it builds
+// on Scala Native; no Scala.js, which has no threads for the sequencer. The engine must not
+// depend on it
 lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   .crossType(CrossType.Pure)
   .in(file("wvlet-oltp"))
@@ -249,7 +249,7 @@ lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   )
   .jvmSettings(
     Test / fork := true,
-    // The Postgres baselines of the benchmarks and the JDBC tests in .jvm/src/test
+    // The Postgres baselines of the benchmarks in .jvm/src/test
     libraryDependencies += "org.postgresql" % "postgresql" % "42.7.15" % Test
   )
   .nativeSettings(uniNativeCurlLinking)

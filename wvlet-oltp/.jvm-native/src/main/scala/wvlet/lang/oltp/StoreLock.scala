@@ -20,8 +20,7 @@ import wvlet.uni.io.IOPath
 
 /**
   * The lock on an OLTP store folder (its `LOCK` file), held while one process has the store open: a
-  * second process, such as a `PgServerMain` next to a Wvlet process, would run a second sequencer
-  * over the same log.
+  * second process, such as a second Wvlet process, would run a second sequencer over the same log.
   */
 class StoreLock private (lock: FileLock):
   /** Releases the lock and closes its file */

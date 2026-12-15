@@ -1,16 +1,9 @@
 package wvlet.lang.oltp.pg.bench
 
 import wvlet.lang.oltp.Isolation
-import wvlet.lang.oltp.OltpConfig
 import wvlet.lang.oltp.bench.PostgresTarget
 import wvlet.lang.oltp.bench.Ycsb
 import wvlet.lang.oltp.bench.ZipfianGenerator
-import wvlet.lang.oltp.OltpStore
-import wvlet.lang.oltp.pg.PgSchema
-import wvlet.lang.oltp.pg.PgServer
-import wvlet.lang.oltp.pg.PgServerConfig
-import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
 
 import wvlet.lang.oltp.bench.O1Workload
 
@@ -24,26 +17,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 import scala.collection.mutable
 
 /**
-  * A pgbench-style benchmark over the PostgreSQL wire protocol: N JDBC clients run the same SQL
-  * against the OLTP front end or against PostgreSQL, and it reports transactions/s and latency
-  * percentiles. For example:
+  * A pgbench-style benchmark of PostgreSQL: N JDBC clients run the same SQL, and it reports
+  * transactions/s and latency percentiles. For example:
   *
   * {{{
-  * ./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.pg.bench.PgBench --target=oltp-memory --workload=select --clients=16"
+  * OLTP_BENCH_PG_URL=jdbc:postgresql://127.0.0.1/bench ./sbt "oltpJVM/Test/runMain wvlet.lang.oltp.pg.bench.PgBench --workload=select --clients=16"
   * }}}
   *
   * Options (`--name=value`):
-  *   - target: oltp-memory or oltp-disk (an in-process front end on a store in memory or in `dir`),
-  *     remote (an OLTP front end already serving `pgbench_accounts` at `url`, such as
-  *     `PgServerMain` in another process, on an empty store), or postgres (`url`, or
-  *     OLTP_BENCH_PG_URL, with `user` and `password`)
+  *   - url (or OLTP_BENCH_PG_URL), user, password: the PostgreSQL server; the run drops and
+  *     recreates the workload's tables
   *   - workload: select (pgbench -S: one point select by key, in autocommit), update (one
   *     transaction that adds to an account's `abalance` and reads it back), or ycsb-a / ycsb-b
   *     (autocommit point selects, 50% or 95%, and single-row updates of keys drawn from YCSB's
   *     scrambled zipfian distribution), or tpcc (TPC-C NewOrder and Payment, 45:43, over the tables
   *     of `O1Workload` with composite keys; see [[PgTpcc]] for the statements)
-  *   - iso: si (REPEATABLE READ, the default) or ssi (SERIALIZABLE), the isolation Postgres runs
-  *     at; the OLTP store's isolation is its own setting (`PgServerMain --iso`)
+  *   - iso: si (REPEATABLE READ, the default) or ssi (SERIALIZABLE)
   *   - scale (100,000 accounts each), clients, seconds, warmup (seconds)
   *   - warehouses, customers (per district), items: the TPC-C scale
   *   - mode: the driver's query mode, extended (the default) or simple
@@ -54,7 +43,6 @@ import scala.collection.mutable
   */
 object PgBench:
   case class Options(
-      target: String = "oltp-memory",
       workload: String = "select",
       scale: Int = 10,
       clients: Int = 16,
@@ -62,7 +50,6 @@ object PgBench:
       warmup: Int = 5,
       mode: String = "extended",
       isolation: Isolation = Isolation.SI,
-      dir: Option[String] = None,
       warehouses: Int = 4,
       customersPerDistrict: Int = 3000,
       items: Int = 100000,
@@ -91,8 +78,6 @@ object PgBench:
   def parse(args: Seq[String]): Options =
     args.foldLeft(Options()) { (o, arg) =>
       arg.stripPrefix("--").split("=", 2) match
-        case Array("target", v) =>
-          o.copy(target = v)
         case Array("workload", v) =>
           o.copy(workload = v)
         case Array("scale", v) =>
@@ -107,8 +92,6 @@ object PgBench:
           o.copy(mode = v)
         case Array("iso", v) =>
           o.copy(isolation = Isolation.valueOf(v.toUpperCase))
-        case Array("dir", v) =>
-          o.copy(dir = Some(v))
         case Array("warehouses", v) =>
           o.copy(warehouses = v.toInt)
         case Array("customers", v) =>
@@ -144,56 +127,22 @@ object PgBench:
     override def close(): Unit = onClose()
 
   private def newTarget(o: Options): Target =
-    def oltp(store: OltpStore): Target =
-      val server = PgServer.start(
-        store,
-        PgServerConfig().withPort(0).withTables(PgSchema.parse(o.schema)).withMaxConnections(1024)
+    val t = Target(
+      o.pgUrl.getOrElse(throw IllegalArgumentException("--url or OLTP_BENCH_PG_URL")),
+      o.pgUser,
+      o.pgPassword,
+      () => ()
+    )
+    val c = t.connect(o)
+    try
+      val st = c.createStatement()
+      (Seq("pgbench_accounts") ++ O1Workload.tables).foreach(t =>
+        st.execute(s"drop table if exists ${t}")
       )
-      Target(
-        s"jdbc:postgresql://127.0.0.1:${server.port}/oltp",
-        "bench",
-        "",
-        () =>
-          server.close()
-          store.close()
-      )
-    val config = OltpConfig().withIsolation(o.isolation)
-    o.target match
-      case "oltp-memory" =>
-        oltp(OltpStore.inMemory(config))
-      case "oltp-disk" =>
-        val base = IOPath.parse(o.dir.getOrElse("target/pgbench"))
-        FileSystem.createDirectoryIfNotExists(base)
-        oltp(OltpStore.open(FileSystem.createTempDirectory("store", Some(base)), config))
-      case "remote" =>
-        Target(
-          o.pgUrl.getOrElse(throw IllegalArgumentException("--url of the OLTP front end")),
-          o.pgUser,
-          o.pgPassword,
-          () => ()
-        )
-      case "postgres" =>
-        val t = Target(
-          o.pgUrl.getOrElse(throw IllegalArgumentException("--url or OLTP_BENCH_PG_URL")),
-          o.pgUser,
-          o.pgPassword,
-          () => ()
-        )
-        val c = t.connect(o)
-        try
-          val st = c.createStatement()
-          (Seq("pgbench_accounts") ++ O1Workload.tables).foreach(t =>
-            st.execute(s"drop table if exists ${t}")
-          )
-          o.schema.split(";").map(_.trim).filter(_.nonEmpty).foreach(st.execute)
-        finally
-          c.close()
-        t
-      case other =>
-        throw IllegalArgumentException(s"Unknown target: ${other}")
-    end match
-
-  end newTarget
+      o.schema.split(";").map(_.trim).filter(_.nonEmpty).foreach(st.execute)
+    finally
+      c.close()
+    t
 
   private def load(t: Target, o: Options): Unit =
     val c = t.connect(o)
@@ -270,8 +219,7 @@ object PgBench:
 
     def report: String = (
       Seq(
-        f"target=${o.target} workload=${o.workload} iso=${o.isolation} mode=${o.mode} " +
-          f"scale=${o.scale} " +
+        f"workload=${o.workload} iso=${o.isolation} mode=${o.mode} scale=${o.scale} " +
           f"clients=${o.clients} seconds=${o.seconds}: tps=${tps}%.0f p50=${p50}us p99=${p99}us " +
           f"retries=${retries} txns=${txns} abort-rate=${abortRate * 100}%.2f%%" +
           consistent.map(c => s" consistent=${c}").getOrElse("")
@@ -305,8 +253,7 @@ object PgBench:
               "update pgbench_accounts set abalance = abalance + ? where aid = ?"
             )
             val set = c.prepareStatement("update pgbench_accounts set abalance = ? where aid = ?")
-            if o.target == "postgres" then
-              c.setTransactionIsolation(PostgresTarget.jdbcLevel(o.isolation))
+            c.setTransactionIsolation(PostgresTarget.jdbcLevel(o.isolation))
             if o.workload == "update" || o.isTpcc then
               c.setAutoCommit(false)
             val tpccClient                   = Option.when(o.isTpcc)(PgTpcc(c))

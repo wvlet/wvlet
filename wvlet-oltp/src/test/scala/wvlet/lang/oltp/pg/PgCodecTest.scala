@@ -62,12 +62,6 @@ class PgCodecTest extends UniTest:
     intercept[PgError](PgType.Int4.coerce(1L << 40)).state shouldBe SqlState.NumericValueOutOfRange
   }
 
-  test("should compute md5 as RFC 1321 does") {
-    Md5.hex(Array.emptyByteArray) shouldBe "d41d8cd98f00b204e9800998ecf8427e"
-    Md5.hex("abc".getBytes("UTF-8")) shouldBe "900150983cd24fb0d6963f7d28e17f72"
-    Md5.hex(("a" * 1000).getBytes("UTF-8")) shouldBe "cabe45dcc9ae5b66ba86600cca6b8ba8"
-  }
-
   test("should keep index entries in step with rows") {
     val store = OltpStore.inMemory()
     try

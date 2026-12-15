@@ -50,8 +50,8 @@ class OltpConnectorFactories extends ConnectorFactoryProvider:
 
 /**
   * Creates `type: oltp` connectors. Properties:
-  *   - `schema`: a file of `create table` and `create index` statements (as `PgServerMain --schema`
-  *     takes), or `ddl`: the statements themselves
+  *   - `schema`: a file of `create table` and `create index` statements, or `ddl`: the statements
+  *     themselves
   *   - `path`: the store folder; without it the store is in memory
   *   - `isolation`: `ssi` (the default) or `si`
   */

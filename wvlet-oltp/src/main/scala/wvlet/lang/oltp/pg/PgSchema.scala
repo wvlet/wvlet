@@ -28,35 +28,120 @@ import scala.collection.mutable
   * the primary key.
   */
 object PgSchema:
+  /**
+    * Splits a query string into statements at semicolons outside quotes and comments. Blank
+    * statements are dropped.
+    */
+  private[pg] def split(sql: String): Seq[String] =
+    val out                       = Seq.newBuilder[String]
+    var start                     = 0
+    var i                         = 0
+    val n                         = sql.length
+    def skipQuoted(q: Char): Unit =
+      i += 1
+      var done = false
+      while !done && i < n do
+        if sql(i) == q then
+          if i + 1 < n && sql(i + 1) == q then
+            i += 2
+          else
+            i += 1
+            done = true
+        else
+          i += 1
+    while i < n do
+      sql(i) match
+        case 'e' | 'E'
+            if i + 1 < n && sql(i + 1) == '\'' &&
+              (i == 0 || !(sql(i - 1).isLetterOrDigit || sql(i - 1) == '_')) =>
+          // E'...' strings escape quotes with a backslash too
+          i += 2
+          var done = false
+          while !done && i < n do
+            sql(i) match
+              case '\\' =>
+                i += 2
+              case '\'' if i + 1 < n && sql(i + 1) == '\'' =>
+                i += 2
+              case '\'' =>
+                i += 1
+                done = true
+              case _ =>
+                i += 1
+        case '\'' | '"' =>
+          skipQuoted(sql(i))
+        case '-' if i + 1 < n && sql(i + 1) == '-' =>
+          while i < n && sql(i) != '\n' do
+            i += 1
+        case '/' if i + 1 < n && sql(i + 1) == '*' =>
+          val end = sql.indexOf("*/", i + 2)
+          i =
+            if end < 0 then
+              n
+            else
+              end + 2
+        case ';' =>
+          out += sql.substring(start, i)
+          i += 1
+          start = i
+        case _ =>
+          i += 1
+    end while
+    out += sql.substring(start)
+    out.result().filter(s => stripComments(s).nonEmpty)
+
+  end split
+
+  private def stripComments(s: String): String =
+    var t       = s.trim
+    var changed = true
+    while changed do
+      changed = false
+      if t.startsWith("--") then
+        val nl = t.indexOf('\n')
+        t =
+          if nl < 0 then
+            ""
+          else
+            t.substring(nl + 1).trim
+        changed = true
+      else if t.startsWith("/*") then
+        val end = t.indexOf("*/")
+        t =
+          if end < 0 then
+            ""
+          else
+            t.substring(end + 2).trim
+        changed = true
+    t
+
   def parse(ddl: String): Seq[PgTable] =
     val tables = mutable.LinkedHashMap.empty[String, PgTable]
-    PgSql
-      .split(ddl)
-      .foreach { stmt =>
-        val p = Parser(tokens(stmt))
-        p.statement() match
-          case t: PgTable =>
-            if tables.contains(t.name.toLowerCase) then
-              throw error(s"table \"${t.name}\" is defined twice")
-            tables(t.name.toLowerCase) = t
-          case (table: String, column: String) =>
-            val t = tables.getOrElse(
-              table.toLowerCase,
-              throw PgError(SqlState.UndefinedTable, s"relation \"${table}\" does not exist")
+    split(ddl).foreach { stmt =>
+      val p = Parser(tokens(stmt))
+      p.statement() match
+        case t: PgTable =>
+          if tables.contains(t.name.toLowerCase) then
+            throw error(s"table \"${t.name}\" is defined twice")
+          tables(t.name.toLowerCase) = t
+        case (table: String, column: String) =>
+          val t = tables.getOrElse(
+            table.toLowerCase,
+            throw PgError(SqlState.UndefinedTable, s"relation \"${table}\" does not exist")
+          )
+          if !t.columns.exists(_.name.equalsIgnoreCase(column)) then
+            throw PgError(
+              SqlState.UndefinedColumn,
+              s"column \"${column}\" does not exist in table \"${table}\""
             )
-            if !t.columns.exists(_.name.equalsIgnoreCase(column)) then
-              throw PgError(
-                SqlState.UndefinedColumn,
-                s"column \"${column}\" does not exist in table \"${table}\""
-              )
-            if t.primaryKey.exists(_.equalsIgnoreCase(column)) then
-              throw PgError(
-                SqlState.FeatureNotSupported,
-                s"column \"${column}\" is in the primary key of \"${table}\", which can't be indexed"
-              )
-            if !t.indexes.exists(_.equalsIgnoreCase(column)) then
-              tables(table.toLowerCase) = t.withIndexes(t.indexes :+ column)
-      }
+          if t.primaryKey.exists(_.equalsIgnoreCase(column)) then
+            throw PgError(
+              SqlState.FeatureNotSupported,
+              s"column \"${column}\" is in the primary key of \"${table}\", which can't be indexed"
+            )
+          if !t.indexes.exists(_.equalsIgnoreCase(column)) then
+            tables(table.toLowerCase) = t.withIndexes(t.indexes :+ column)
+    }
     tables.values.toSeq
 
   end parse

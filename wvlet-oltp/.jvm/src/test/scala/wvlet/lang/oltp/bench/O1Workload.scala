@@ -16,8 +16,8 @@ package wvlet.lang.oltp.bench
 import java.util.concurrent.ThreadLocalRandom
 
 /**
-  * One transaction of an O1 workload, run the same way by every O1 target (Wvlet, the keyed-table
-  * API, SQL over pgwire)
+  * One transaction of an O1 workload, run the same way by every O1 target (Wvlet and the
+  * keyed-table API)
   */
 enum O1Txn:
   /** YCSB: read the value of one record */
@@ -249,7 +249,3 @@ object O1Workload:
   )
 
 end O1Workload
-
-/** Prints the O1 tables' DDL, for `PgServerMain --schema` */
-object O1Schema:
-  def main(args: Array[String]): Unit = print(O1Workload.ddl)
