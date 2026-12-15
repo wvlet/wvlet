@@ -28,6 +28,8 @@ wvlet run -t wvlet --host wvlet.example.com --https "from orders limit 10"
 
 Each CLI invocation holds one server-side session, so multi-statement scripts keep their state — `use` statements and temporary tables work across statements within a run.
 
+The CLI reads results over the [native query protocol](#native-query-protocol). `--format csv` writes every row of the result, and the default box shows the first 10,000 rows.
+
 A profile entry can hold the connection settings so you only pass `-p`:
 
 ```jsonc title='~/.wvlet/profiles.json'

@@ -16,7 +16,8 @@ import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
-import wvlet.lang.runner.connector.WvletServerClient
+import wvlet.lang.runner.ErrorResult
+import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.skill.SkillOption
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
@@ -238,7 +239,11 @@ trait WvletCliCommands extends LogSupport:
     if engine.`type`.equalsIgnoreCase("wvlet") && engine.host.isDefined then
       // The server compiles and runs the ORIGINAL wvlet text with its own profile, catalogs, and
       // credentials: no local engine or compilation involved
-      WvletCliCommands.runOnRemoteServer(opt, engine)
+      WvletCliCommands.runOnRemoteServer(
+        opt,
+        engine,
+        allRows = runOpt.format.equalsIgnoreCase("csv")
+      )
     else
       runLocally(opt, profile, allRows = runOpt.format.equalsIgnoreCase("csv"))
 
@@ -271,10 +276,15 @@ object WvletCliCommands:
         false
 
   /**
-    * Send the query text to a wvlet server. Credentials come from the profile only (with ${ENV}
-    * interpolation), never from CLI flags.
+    * Send the query text to a wvlet server over its native query protocol, reading every row with
+    * `allRows` (CSV output) and up to [[RemoteDisplayRows]] otherwise. Credentials come from the
+    * profile only (with ${ENV} interpolation), never from CLI flags.
     */
-  def runOnRemoteServer(opt: WvletCliCompileOption, engine: ConnectorConfig): QueryResult =
+  def runOnRemoteServer(
+      opt: WvletCliCompileOption,
+      engine: ConnectorConfig,
+      allRows: Boolean = false
+  ): QueryResult =
     val query =
       (opt.file, opt.query) match
         case (Some(f), None) =>
@@ -285,16 +295,24 @@ object WvletCliCommands:
           throw StatusCode
             .INVALID_ARGUMENT
             .newException("Specify either --file or a query argument")
-    val client = WvletServerClient(
+    val client = WvletStatementClient(
       baseUri = serverBaseUri(engine),
+      token = engine.properties.get("token").map(_.toString),
       // The server resolves this name in ITS profiles.json; unset runs on the server default
-      profile = engine.properties.get("remoteProfile").map(_.toString),
-      token = engine.properties.get("token").map(_.toString)
+      profile = engine.properties.get("remoteProfile").map(_.toString)
     )
-    try client.runQuery(query)
-    finally client.close()
+    try
+      client.execute(query).toQueryResult(maxRows = Option.when(!allRows)(RemoteDisplayRows))
+    catch
+      case e: wvlet.lang.api.WvletLangException =>
+        ErrorResult(e)
+    finally
+      client.close()
 
   end runOnRemoteServer
+
+  /** The rows a remote query shows in a box: the server keeps the rest until the result closes */
+  val RemoteDisplayRows: Int = 10000
 
   /** The URL of the wvlet server a connector names: its host, port, and `useHttps` */
   def serverBaseUri(engine: ConnectorConfig): String =

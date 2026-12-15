@@ -19,7 +19,13 @@ import wvlet.lang.api.v1.query.StatementProtocol as P
 import wvlet.lang.api.v1.query.StatementError
 import wvlet.lang.api.v1.query.StatementRequest
 import wvlet.lang.engine.distributed.Crc32c
+import wvlet.lang.compiler.Name
+import wvlet.lang.model.DataType
+import wvlet.lang.model.DataType.NamedType
+import wvlet.lang.model.DataType.SchemaType
 import wvlet.lang.runner.DecodedRows
+import wvlet.lang.runner.QueryResult
+import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ResultArrow
 import wvlet.lang.runner.ResultColumn
 import wvlet.lang.runner.compat.Pending
@@ -34,7 +40,9 @@ import wvlet.uni.log.LogSupport
 import wvlet.uni.util.ULID
 import wvlet.uni.weaver.Weaver
 
+import scala.collection.immutable.ListMap
 import scala.collection.mutable
+import scala.util.Try
 import scala.util.control.NonFatal
 
 /**
@@ -298,6 +306,42 @@ class StatementResult private[connector] (
 
   /** The result's rows, by column position */
   def rows: Iterator[IndexedSeq[Any]] = batches.flatMap(_.rows)
+
+  /**
+    * Read the rows, at most `maxRows` when given, into a [[QueryResult]], and close the result. A
+    * statement without a table result gives [[QueryResult.empty]]
+    */
+  def toQueryResult(maxRows: Option[Int] = None): QueryResult =
+    try
+      val cs = columns
+      if cs.isEmpty then
+        QueryResult.empty
+      else
+        val it       = rows
+        val buffered = maxRows.fold(it.toIndexedSeq)(n => it.take(n).toIndexedSeq)
+        val more     = maxRows.isDefined && rowCount.fold(it.hasNext)(_ > buffered.size)
+        val fields   =
+          cs.map(c =>
+              NamedType(
+                Name.termName(c.name),
+                Try(DataType.parse(c.typeName)).getOrElse(DataType.AnyType)
+              )
+            )
+            .toList
+        val names = cs.map(_.name)
+        TableRows(
+          SchemaType(None, Name.NoTypeName, fields),
+          // Keyed by name on access, so a large result is held once
+          new IndexedSeq[ListMap[String, Any]]:
+            def length: Int                         = buffered.length
+            def apply(i: Int): ListMap[String, Any] = ListMap.from(names.zip(buffered(i)))
+          ,
+          rowCount.map(_.min(Int.MaxValue).toInt).getOrElse(buffered.size),
+          positionalRows = Some(buffered),
+          hasMoreRows = more || isTruncated
+        )
+    finally
+      close()
 
   /**
     * Stop the query on the server and drop its result. Safe to call from another thread while the
