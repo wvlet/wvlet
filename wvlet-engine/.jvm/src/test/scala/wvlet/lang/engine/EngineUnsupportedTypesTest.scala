@@ -22,7 +22,7 @@ class EngineUnsupportedTypesTest extends UniTest:
   private val runner          = DifferentialRunner()
   override def afterAll: Unit = runner.close()
 
-  test("should fail casts to BIGNUM, BIT, GEOMETRY, ENUM, and UNION") {
+  test("should fail casts to BIGNUM, BIT, GEOMETRY, ENUM, UNION, TIMETZ, and TIME_NS") {
     Seq(
       "SELECT 12::BIGNUM"                         -> "BIGNUM",
       "SELECT '101'::BIT"                         -> "BIT",
@@ -31,7 +31,11 @@ class EngineUnsupportedTypesTest extends UniTest:
       "SELECT 'x'::ENUM('a', 'b')"                -> "ENUM",
       "SELECT NULL::ENUM(1, 2)"                   -> "ENUM",
       "SELECT TRY_CAST(1 AS UNION(b VARCHAR))"    -> "UNION",
-      "SELECT CAST(1 AS UNION(a INT, b VARCHAR))" -> "UNION"
+      "SELECT CAST(1 AS UNION(a INT, b VARCHAR))" -> "UNION",
+      "SELECT '02:30:00+04'::TIMETZ"              -> "TIMETZ",
+      "SELECT TIMETZ '02:30:00'"                  -> "TIMETZ",
+      "SELECT '02:30:00>04'::TIMETZ"              -> "TIMETZ",
+      "SELECT TRY_CAST('12:00:00' AS TIME_NS)"    -> "TIME_NS"
     ).foreach { (q, name) =>
       val (_, e) = runner.results(
         KnownDifferences.Entry(q, "", KnownDifferences.Language.Sql, q, "", "")

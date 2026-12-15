@@ -58,7 +58,7 @@ full	function/operator	59
 full	function/string	546
 full	function/timestamp	81
 full	function/uuid	2
-full	function/variant	17
+full	function/variant	15
 full	generated_columns	1
 full	generated_columns/virtual	39
 full	index/art	220
@@ -135,7 +135,7 @@ full	types/nested	109
 full	types/numeric	126
 full	types/string	8
 full	types/struct	32
-full	types/time	5
+full	types/time	1
 full	types/timestamp	40
 full	types/uhugeint	10
 full	types/unsigned	78
@@ -166,7 +166,7 @@ sample	function/numeric	41
 sample	function/operator	26
 sample	function/string	79
 sample	function/timestamp	27
-sample	function/variant	16
+sample	function/variant	14
 sample	index/art	50
 sample	insert	9
 sample	join	19
