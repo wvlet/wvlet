@@ -355,7 +355,6 @@ aggregates: first, last, any_value, quantile and others	aggregate/aggregates/tes
 aggregates: first, last, any_value, quantile and others	aggregate/aggregates/test_last.test	98	same values, other class	1f8fbbcde560	1
 aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1
 an ambiguous column is accepted	binder/duplicate_alias.test	34	the engine accepts what must fail	adfcc48be755	1
-an ambiguous column is accepted	projection/select_struct_star.test	42	the engine accepts what must fail	e02a4b27f876	1
 casts of text to wide and unsigned integers keep the text	cast/cast_error_location.test	77	the engine accepts what must fail	3f7030132ffe	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/date/date_trunc_stats_out_of_range.test	21	the engine accepts what must fail	c72a14648f2e	1
 casts to DATE and TIMESTAMP accept malformed or out-of-range text	function/timestamp/test_strptime.test	139	rows differ	d3608355bd32	1
@@ -569,7 +568,6 @@ sampling, random and approximate functions	aggregate/aggregates/test_approximate
 set operations	setops/test_union_type_cast.test	37	same values, other class	d88d70a833b4	1
 string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	bb767443e963	1
 structs and maps: printing, order and access	function/struct/struct_extract_null_struct.test	26	the engine accepts what must fail	92f12340087c	1
-structs and maps: printing, order and access	projection/select_struct_star.test	15	rows differ	b56084513fb3	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1
