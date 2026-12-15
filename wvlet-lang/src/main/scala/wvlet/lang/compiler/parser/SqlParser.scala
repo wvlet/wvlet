@@ -3164,7 +3164,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
           val next = identifier()
           scanner.lookAhead().token match
             case SqlToken.L_PAREN =>
-              val sel  = DotRef(expr, next, DataType.UnknownType, spanFrom(t))
+              val sel =
+                expr match
+                  // As DuckDB: the schema of built-in functions comes before a column of its name
+                  case i: (UnquotedIdentifier | DoubleQuotedIdentifier)
+                      if SqlParser.FunctionSchemas(i.leafName.toLowerCase) =>
+                    next
+                  case _ =>
+                    DotRef(expr, next, DataType.UnknownType, spanFrom(t))
               val p    = consume(SqlToken.L_PAREN)
               val args = functionArgs()
               consume(SqlToken.R_PAREN)
@@ -4928,6 +4935,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 end SqlParser
 
 object SqlParser:
+  // DuckDB's schema of built-in functions (pg_catalog.f() chains over a column pg_catalog)
+  private val FunctionSchemas = Set("main")
+
   /** DuckDB's default `max_expression_depth`: deeper expressions are syntax errors */
   val maxExpressionDepth: Int = 1000
 
