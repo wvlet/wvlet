@@ -93,4 +93,31 @@ class EngineIntervalTextTest extends UniTest:
     }
   }
 
+  test("should read INTERVAL keys and fields of Parquet maps and structs") {
+    val path = Files.createTempDirectory("wvlet-interval").resolve("ik.parquet")
+    val c    = DriverManager.getConnection("jdbc:duckdb:")
+    try c
+        .createStatement()
+        .execute(s"""copy (select map_from_entries([(interval '1 day 01:00:00', 'x'),
+             |  (interval '366 days 01:00:00', 'y')]) m, {'iv': interval '3 days'} s,
+             |  [interval '2 hours'] l, {'iv': interval '3 days', 'u': 1::ubigint} su)
+             |  to '${path}' (format parquet)""".stripMargin)
+    finally c.close()
+    Seq(
+      s"SELECT m[interval '1 day 01:00:00'] FROM '${path}'",
+      s"SELECT m[('2022-01-02 01:00:00'::TIMESTAMP - '2021-01-01'::TIMESTAMP)] FROM '${path}'",
+      s"SELECT m[interval '2 days'] FROM '${path}'",
+      s"SELECT s.iv FROM '${path}'",
+      s"SELECT s.iv = interval '3 days' FROM '${path}'",
+      s"SELECT len(l) FROM '${path}'"
+    ).foreach { q =>
+      val (d, e) = results(q)
+      e shouldBe d
+    }
+    // The scan doesn't convert a struct with a UBIGINT field, so its INTERVAL stays untyped
+    val types = wvlet.lang.engine.catalog.ParquetSource("t", path.toString).columnDataTypes.toMap
+    types("s").toString shouldBe "record(iv:duration)"
+    types("su").toString shouldNotContain "duration"
+  }
+
 end EngineIntervalTextTest
