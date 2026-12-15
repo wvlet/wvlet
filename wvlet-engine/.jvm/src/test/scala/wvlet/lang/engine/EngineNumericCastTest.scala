@@ -182,7 +182,9 @@ class EngineNumericCastTest extends UniTest:
   }
 
   test("should reject a hexadecimal literal in the parser") {
-    intercept[Exception](SqlParser(CompilationUnit.fromSqlString("select 0xFF x")).parse())
+    intercept[NumberFormatException](
+      SqlParser(CompilationUnit.fromSqlString("select 0xFF x")).parse()
+    )
   }
 
   test("should print wide literals without underscores") {
