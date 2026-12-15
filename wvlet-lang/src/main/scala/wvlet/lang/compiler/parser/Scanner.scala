@@ -346,22 +346,10 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       getOperatorRest()
 
   protected def scanZero(): Unit =
-    var base: Int                = 10
-    def fetchLeadingZero(): Unit =
-      putChar(ch)
-      nextChar()
-      ch match
-        case 'x' | 'X' =>
-          base = 16
-          putChar(ch)
-          nextChar()
-        case _ =>
-          base = 10
-      if base != 10 && !isNumberSeparator(ch) && digit2int(ch, base) < 0 then
-        reportError("invalid literal number", offset)
-
-    fetchLeadingZero()
-    getNumber(base)
+    // No hexadecimal literals, as in DuckDB, which reads `0xFF` as `0 AS xFF`
+    putChar(ch)
+    nextChar()
+    getNumber(10)
 
   protected def scanDot(): Unit =
     val next = lookAheadChar()

@@ -181,10 +181,10 @@ class EngineNumericCastTest extends UniTest:
     sql("select 3.14159265358979323846264338327950288419716 > 3 x") shouldBe Seq(true)
   }
 
-  test("should reject a hexadecimal literal in the parser") {
-    intercept[NumberFormatException](
-      SqlParser(CompilationUnit.fromSqlString("select 0xFF x")).parse()
-    )
+  test("should read 0xFF as 0 aliased xFF, as DuckDB does") {
+    sql("select 0xFF") shouldBe Seq(0)
+    intercept[WvletLangException](SqlParser(CompilationUnit.fromSqlString("select 0xFF x")).parse())
+    intercept[WvletLangException](run(CompilationUnit.fromWvletString("select 0xFF as x")))
   }
 
   test("should print wide literals without underscores") {
