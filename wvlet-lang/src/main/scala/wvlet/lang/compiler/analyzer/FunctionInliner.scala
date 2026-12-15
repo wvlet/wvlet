@@ -245,7 +245,15 @@ object FunctionInliner extends ContextLogSupport:
         dialectCompatible(all, context)
       else
         all
-    candidates match
+    // A definition with a parameter past the call's positional arguments and no default can't
+    // take the call: its body would read that parameter as a column. Named arguments are left to
+    // binding, which reports them; no arguments means a lookup by name only
+    val fitting =
+      if knownArgs.isEmpty || knownArgs.exists(_.name.isDefined) then
+        candidates
+      else
+        candidates.filterNot(lacksArgument(_, knownArgs.size))
+    fitting match
       case Nil =>
         None
       case single :: Nil =>
@@ -257,7 +265,7 @@ object FunctionInliner extends ContextLogSupport:
           if knownArgs.size == ftArgs.size then
             2
           else if hasVarArgs || knownArgs.size <= ftArgs.size then
-            // Fewer arguments than parameters may be filled by default values
+            // Fewer arguments than parameters, filled by default values
             1
           else
             0
@@ -268,6 +276,13 @@ object FunctionInliner extends ContextLogSupport:
         // equally ranked variants
         dialectPool.sortBy(m => (variantRank(m, context), -arityScore(m))).headOption
   end selectMethodVariant
+
+  /** Whether `m` has a parameter without a default past `count` positional arguments */
+  private def lacksArgument(m: MethodSymbolInfo, count: Int): Boolean = m
+    .ft
+    .args
+    .drop(count)
+    .exists(p => !m.argDefaults.contains(p.name) && !p.dataType.isInstanceOf[VarArgType])
 
   /**
     * Select the method definition for a bare member reference (a DotRef with no argument list, e.g.
