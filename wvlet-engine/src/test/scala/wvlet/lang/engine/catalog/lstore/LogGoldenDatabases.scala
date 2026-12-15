@@ -56,7 +56,8 @@ object LogGoldenDatabases:
     "oltp-mirror-1",
     "schemas-1",
     "delete-files-1",
-    "workspaces-1"
+    "workspaces-1",
+    "workspaces-marks-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -109,7 +110,8 @@ object LogGoldenDatabases:
     * workspaces (reader feature `workspaces`): puts, a replace, deletes by path and folder, packed
     * entries, a copy that reuses an object, a commit under `NoPathChangeSince` with a message, a
     * snapshot, a rename, a drop and a restore, a workspace in a schema, puts on branch dev, and a
-    * full root after them
+    * full root after them. Then an upload no commit names, which a garbage collection pass marks
+    * (`gc/marks/<n>.json`)
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -513,6 +515,8 @@ object LogGoldenDatabases:
       )
     )
     c.compact(stateHash = true)
+    c.database.put("workspaces/docs/crashed-0.md", "lost\n".getBytes(StandardCharsets.UTF_8))
+    c.removeOrphans()
 
   end write
 
@@ -709,6 +713,15 @@ object LogGoldenDatabases:
               s"files ${e.files.size} missing ${missing} indexed ${indexed}\n"
         }
     }
+    // Older golden databases have no workspace marks, and their descriptions no mark lines
+    storage
+      .list(WorkspaceGc.MarkFolder, limit = Int.MaxValue)
+      .foreach { p =>
+        storage
+          .read(p)
+          .map(WorkspaceMark.decode)
+          .foreach(m => out ++= s"mark ${p} paths ${m.paths.mkString(", ")}\n")
+      }
     val check = w.checkNow()
     out ++=
       s"check records ${check.logRecords} data_files ${check.dataFiles} partition_sets ${check

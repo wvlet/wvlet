@@ -1,0 +1,201 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.lstore.LogStorage
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.JSONArray
+import wvlet.uni.json.JSON.JSONLong
+import wvlet.uni.json.JSON.JSONObject
+import wvlet.uni.json.JSON.JSONString
+import wvlet.uni.json.JSON.JSONValue
+
+import java.nio.charset.StandardCharsets
+
+/**
+  * A mark of workspace objects no retained version named at `time`, when each branch (by retention
+  * key) was at `heads`. A later pass sweeps them (see [[WorkspaceGc]])
+  */
+case class WorkspaceMark(time: Long, heads: Map[String, Long], paths: Seq[String]):
+  def encode: Array[Byte] = JSONObject(
+    Seq(
+      "time"  -> JSONLong(time),
+      "heads" -> JSONObject(heads.toSeq.sortBy(_._1).map((k, h) => k -> JSONLong(h))),
+      "paths" -> JSONArray(paths.sorted.map(JSONString(_)).toIndexedSeq)
+    )
+  ).toJSON.getBytes(StandardCharsets.UTF_8)
+
+object WorkspaceMark:
+  def decode(bytes: Array[Byte]): WorkspaceMark =
+    val text    = String(bytes, StandardCharsets.UTF_8)
+    def invalid = StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid workspace mark: ${text}")
+    def long(v: JSONValue): Long =
+      v match
+        case JSONLong(x) =>
+          x
+        case _ =>
+          throw invalid
+    JSON.parse(text) match
+      case JSONObject(fields) =>
+        val m     = fields.toMap
+        val heads =
+          m.get("heads") match
+            case Some(JSONObject(hs)) =>
+              hs.map((k, v) => k -> long(v)).toMap
+            case _ =>
+              throw invalid
+        val paths =
+          m.get("paths") match
+            case Some(JSONArray(ps)) =>
+              ps.map {
+                  case JSONString(p) =>
+                    p
+                  case _ =>
+                    throw invalid
+                }
+                .toSeq
+            case _ =>
+              throw invalid
+        WorkspaceMark(m.get("time").map(long).getOrElse(throw invalid), heads, paths)
+      case _ =>
+        throw invalid
+
+  end decode
+
+end WorkspaceMark
+
+/**
+  * Two-phase deletion of workspace objects, in databases that list feature `workspaces`
+  * (`WvletFormal/LogCatalog/Workspace.lean`, `swept_unnamed`). A pass marks the objects under
+  * `workspaces/` that no retained version of any branch names, and a pass at least one grace period
+  * later sweeps a marked object unless a retained version or a commit after the mark names it. A
+  * commit may name an object another version named only within half the grace period of reading it
+  * (`ReusesObjects`), so a sweep never deletes an object a commit can still name.
+  */
+object WorkspaceGc:
+  val Folder     = "workspaces/"
+  val MarkFolder = "gc/marks/"
+
+  def markPath(n: Long): String = f"${MarkFolder}${n}%020d.json"
+
+  private def markNumber(path: String): Option[Long] = Option
+    .when(path.startsWith(MarkFolder) && path.endsWith(".json"))(
+      path.stripPrefix(MarkFolder).stripSuffix(".json")
+    )
+    .flatMap(_.toLongOption)
+
+  /**
+    * The object paths the retained versions of branch `c` up to `head` name: the entries at the
+    * floor of each workspace, every entry version committed after it, and the entries at a named
+    * snapshot's version
+    */
+  def kept(c: LogCatalog, floor: BranchFloor, head: Long): Set[String] =
+    val relations = c.relations
+    val out       = collection.mutable.Set.empty[String]
+    relations
+      .workspaces
+      .entries
+      .foreach { (id, versions) =>
+        val ft = floor.of(id).min(head)
+        if versions.exists(_.removedSeq > ft) then
+          c.at(ft).entries(id).foreach((_, e) => out += e.objectPath)
+          relations
+            .workspaceFiles
+            .entriesFrom((id, ""))
+            .takeWhile(_._1._1 == id)
+            .foreach((_, vs) => vs.filter(_.addedSeq > ft).foreach(v => out += v.row.objectPath))
+      }
+    c.at(head)
+      .snapshots
+      .foreach { (_, s) =>
+        val view = c.at(s.seq)
+        s.table match
+          case Some(id) =>
+            view.entries(id).foreach((_, e) => out += e.objectPath)
+          case None =>
+            view
+              .workspaces
+              .foreach((id, _) => view.entries(id).foreach((_, e) => out += e.objectPath))
+      }
+    out.toSet
+
+  end kept
+
+  /** The object paths an entry version of branch `c` committed after `seq` names */
+  def namedAfter(c: LogCatalog, seq: Long): Set[String] =
+    c.relations
+      .workspaceFiles
+      .entries
+      .flatMap((_, vs) => vs.filter(_.addedSeq > seq).map(_.row.objectPath))
+      .toSet
+
+  /** The outcome of a pass: objects marked and swept, and their bytes when known */
+  case class Result(marked: Int = 0, swept: Int = 0, sweptBytes: Long = 0L)
+
+  /**
+    * Sweeps the objects of marks older than `cutoff`, then marks the objects among `objects` (a
+    * listing of [[Folder]] taken before the branches were read) that no retained version of the
+    * `live` branches names and no pending mark holds. `staged` tells an object an open transaction
+    * uploaded, `heads` the version each branch was read at, and `size` the size of a listed object
+    */
+  def collect(
+      storage: LogStorage,
+      live: Seq[LogCatalog],
+      record: RetentionRecord,
+      objects: Seq[String],
+      staged: String => Boolean,
+      size: String => Long,
+      now: Long,
+      cutoff: Long
+  ): Result =
+    val branches = live.map(b => (b, b.head))
+    val heads    = branches.map((b, h) => b.retentionKey -> h).toMap
+    val keep     = branches.flatMap((b, h) => kept(b, record.floorOf(b.retentionKey), h)).toSet
+    val marks    = storage
+      .list(MarkFolder, limit = Int.MaxValue)
+      .flatMap(p => markNumber(p).map(n => (p, n)))
+      .flatMap((p, n) => storage.read(p).map(b => (p, n, WorkspaceMark.decode(b))))
+    val (due, pending) = marks.partition(_._3.time <= cutoff)
+    val swept          = collection.mutable.Set.empty[String]
+    var sweptBytes     = 0L
+    due
+      .sortBy(_._2)
+      .foreach { (p, _, mark) =>
+        val named =
+          branches.flatMap((b, _) => namedAfter(b, mark.heads.getOrElse(b.retentionKey, 0L))).toSet
+        val gone  = mark.paths.filterNot(o => keep.contains(o) || named.contains(o) || staged(o))
+        val bytes = gone.map(size).sum
+        storage.deleteAll(gone)
+        // The mark goes after its objects, so an interrupted pass sweeps them again
+        storage.deleteAll(Seq(p))
+        swept ++= gone
+        sweptBytes += bytes
+      }
+    val held   = pending.flatMap(_._3.paths).toSet
+    val marks_ =
+      objects
+        .filterNot(o => keep.contains(o) || held.contains(o) || swept.contains(o) || staged(o))
+        .sorted
+    if marks_.nonEmpty then
+      val mark = WorkspaceMark(now, heads, marks_).encode
+      // The next number above every mark; a lost race takes the one after
+      var n = marks.map(_._2).maxOption.getOrElse(0L) + 1
+      while !storage.putIfAbsent(markPath(n), mark) do
+        n += 1
+    Result(marks_.size, swept.size, sweptBytes)
+
+  end collect
+
+end WorkspaceGc

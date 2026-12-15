@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.lstore.CatalogOp.AddFiles
 import wvlet.lang.engine.catalog.lstore.CatalogOp.AttachPartitionSet
+import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
@@ -175,9 +176,69 @@ object LogCatalogCheck:
           .filterNot(i => i.detail == "is missing" && expired(f.path))
           .foreach(issues += _)
       )
+    checkWorkspaces(database, replays, issues)
     CatalogCheck(checked, records.size, files.size, sets.size, issues.result())
 
   end run
+
+  // Every workspace object a retained version of any branch names exists, and each entry's bytes
+  // in it match the entry's size, CRC32, and SHA-256; every workspace mark can be read
+  private def checkWorkspaces(
+      database: LogStorage,
+      replays: Seq[Option[LogCatalog]],
+      issues: mutable.Builder[CheckIssue, Seq[CheckIssue]]
+  ): Unit =
+    val retention = RetentionRecord.latest(database)._2
+    val entries   = mutable.LinkedHashMap.empty[String, mutable.Set[WorkspaceEntry]]
+    replays
+      .flatten
+      .foreach { c =>
+        try
+          val kept = WorkspaceGc.kept(c, retention.floorOf(c.retentionKey), c.head)
+          c.relations
+            .workspaceFiles
+            .entries
+            .foreach((_, vs) =>
+              vs.map(_.row)
+                .filter(e => kept.contains(e.objectPath))
+                .foreach(e => entries.getOrElseUpdate(e.objectPath, mutable.Set.empty) += e)
+            )
+        catch
+          // A branch that can't be replayed is reported by checkBranch
+          case NonFatal(_) =>
+      }
+    entries.foreach { (path, es) =>
+      def issue(detail: String) = issues += CheckIssue("workspace_object", path, detail)
+      try
+        database.read(path) match
+          case None =>
+            issue("is missing")
+          case Some(bytes) =>
+            es.toSeq
+              .sortBy(_.offset)
+              .foreach { e =>
+                val off = e.offset.getOrElse(0L)
+                if off + e.bytes > bytes.length then
+                  issue(s"is ${bytes.length} bytes, but an entry reads ${e.bytes} at ${off}")
+                else
+                  val slice = bytes.slice(off.toInt, (off + e.bytes).toInt)
+                  if PartitionSets.checksum(slice) != e.crc32 || Encoding.sha256(slice) != e.sha256
+                  then
+                    issue(s"fails the checksum of the entry at offset ${off}")
+              }
+      catch
+        case NonFatal(e) =>
+          issue(s"can't be read: ${e.getMessage}")
+    }
+    listAll(database, WorkspaceGc.MarkFolder).foreach { p =>
+      try
+        database.read(p).foreach(WorkspaceMark.decode)
+      catch
+        case NonFatal(e) =>
+          issues += CheckIssue("workspace_mark", p, s"can't be read: ${e.getMessage}")
+    }
+
+  end checkWorkspaces
 
   // Whether a path is one expiry may have deleted: no retained version of any branch (replayed
   // by checkBranch) reads it
