@@ -129,8 +129,20 @@ private[engine] object TypeCasts:
   private val ranges: Map[String, IntegerRange] =
     canonical ++ rangeAliases.map((alias, name) => alias -> canonical(name))
 
+  /** DECIMAL(38, 0), which holds 38 digits, unlike a HUGEINT the engine holds in the same type */
+  val decimal38: IntegerRange = IntegerRange(
+    "decimal(38,0)",
+    JBigDecimal(digits38).negate(),
+    JBigDecimal(digits38),
+    wide
+  )
+
   /** The range of the integer type `name`, as [[IntegerRange.name]] names it */
-  def rangeNamed(name: String): IntegerRange = ranges(name)
+  def rangeNamed(name: String): IntegerRange =
+    if name == decimal38.name then
+      decimal38
+    else
+      ranges(name)
 
   /** The sizes of the list levels of a list type, outermost first, -1 for a list of any size */
   def listLevels(t: DataType): List[Int] =

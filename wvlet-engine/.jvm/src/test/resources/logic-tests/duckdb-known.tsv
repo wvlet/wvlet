@@ -179,8 +179,6 @@ UBIGINT is read as a signed number	overflow/table_overflow.test	38	the engine ac
 UBIGINT is read as a signed number	overflow/table_overflow.test	50	the engine accepts what must fail	5b4c33d8fe32	1
 UBIGINT is read as a signed number	overflow/table_overflow.test	56	the engine accepts what must fail	9e5542a50d6b	1
 UBIGINT is read as a signed number	types/decimal/decimal_promotion.test	55	the engine accepts what must fail	a882ba0f1c8f	1
-UBIGINT is read as a signed number	types/decimal/test_decimal_ops.test	362	the engine accepts what must fail	1c63add4b704	1
-UBIGINT is read as a signed number	types/hugeint/hugeint_multiply.test	303	the engine accepts what must fail	ecb842898f73	1
 UBIGINT is read as a signed number	types/numeric/uhugeint_try_cast.test	147	rows differ	c10787c4bc29	1
 UUID is kept as text	cast/cast_error_logical_types.test	5	the engine accepts what must fail	53940f7b0bbe	1
 UUID is kept as text	json/test_json_cast.test	200	same values, other class	4bc600937d80	1
@@ -223,17 +221,13 @@ VARIANT is an unknown type	types/variant/variant_casts.test	19	same values, othe
 VARIANT is an unknown type	types/variant/variant_casts.test	29	same values, other class	5d9da0b3de42	1
 VARIANT is an unknown type	types/variant/variant_casts.test	9	same values, other class	191e681bad26	1
 VARIANT is an unknown type	variant/variant_comparator.test	175	rows differ	26fb909ffd46	1
-a cast to a narrow DECIMAL is not checked	function/generic/test_resolve_types.test	27	the engine accepts what must fail	ed9630a34ec9	1
-a cast to a narrow DECIMAL is not checked	function/generic/test_resolve_types.test	6	the engine accepts what must fail	86aed260d6ec	1
 a cast to a narrow DECIMAL is not checked	function/list/lambdas/reduce_initial.test	499	the engine accepts what must fail	588ec28f6f20	1
 a cast to a narrow DECIMAL is not checked	function/list/list_contains.test	118	the engine accepts what must fail	f9a2f678f148	1
 a cast to a narrow DECIMAL is not checked	function/list/list_position.test	169	the engine accepts what must fail	9d8f15d6a2a9	1
-a cast to a narrow DECIMAL is not checked	function/numeric/test_round_even.test	120	the engine accepts what must fail	65d26b908dd4	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	54	the engine accepts what must fail	0ccc00d91c5f	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow.test	59	the engine accepts what must fail	9fdda9fb8939	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_overflow_table.test	39	the engine accepts what must fail	d01479528c1d	1
 a cast to a narrow DECIMAL is not checked	types/decimal/decimal_promotion.test	50	the engine accepts what must fail	7084e6c5d4be	1
-a cast to a narrow DECIMAL is not checked	types/decimal/test_decimal_ops.test	357	the engine accepts what must fail	c5bd5072eb13	1
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	32	the engine accepts what must fail	3c0fe8538bb0	2
 a glob's files may lack columns	copy/parquet/parquet_schema_evolution.test	36	the engine accepts what must fail	6ca7b109d18b	2
 aggregates: first, last, any_value, quantile and others	aggregate/distinct/rewrite/distinct_aggregate_rewrite_order_by_keys.test	63	rows differ	ca827874b287	1

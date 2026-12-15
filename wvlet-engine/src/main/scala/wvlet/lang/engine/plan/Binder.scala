@@ -1599,6 +1599,11 @@ class Binder(
             x.copy(value = Cast(x.value, DataType.DoubleType, span = x.span)) :: f.args.tail
           )
         )
+      case f: FunctionApply
+          if Set("round", "round_even", "roundbankers", "floor", "ceil", "ceiling").contains(
+            functionName(f)
+          ) && f.args.nonEmpty && declaredDecimal(f.args.head.value) =>
+        decimal38Checked(bindFunction(f))
       case f: FunctionApply =>
         bindFunction(f)
 
@@ -1715,8 +1720,36 @@ class Binder(
       case None if isUhugeintWithSigned(a, l, r) =>
         // No integer type holds both: DuckDB computes in DOUBLE
         bindArith(a.exprType, castTo(l, PType.Float64), castTo(r, PType.Float64))
+      case None if declaredDecimal(a.left) || declaredDecimal(a.right) =>
+        decimal38Checked(bindArith(a.exprType, l, r))
       case None =>
         bindArith(a.exprType, l, r)
+
+  /**
+    * Whether `e` is a DECIMAL by its own type (a cast, or a literal with a fraction), not an
+    * integer past BIGINT that the engine also holds as DECIMAL(38, 0)
+    */
+  private def declaredDecimal(e: Expression): Boolean =
+    e match
+      case p: ParenthesizedExpression =>
+        declaredDecimal(p.child)
+      case c: Cast =>
+        c.castType.isInstanceOf[DataType.DecimalType]
+      case d: DecimalLiteral =>
+        d.value.contains('.') && !d.value.exists(c => c == 'e' || c == 'E')
+      case a: ArithmeticBinaryExpr =>
+        declaredDecimal(a.left) || declaredDecimal(a.right)
+      case u: ArithmeticUnaryExpr =>
+        declaredDecimal(u.child)
+      case _ =>
+        false
+
+  /** `v` failing past 38 digits when it is a DECIMAL(38, 0), as DuckDB's decimals do */
+  private def decimal38Checked(v: VExpr): VExpr =
+    if v.ptype == TypeCasts.decimal38.ptype then
+      rangeChecked(v, TypeCasts.decimal38)
+    else
+      v
 
   private def bindUnary(u: ArithmeticUnaryExpr): VExpr =
     if u.sign == Sign.Negative && narrowRange(u).nonEmpty then
