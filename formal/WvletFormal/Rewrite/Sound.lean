@@ -486,4 +486,11 @@ theorem phase_eval (hrow : row.WellTyped) (hif : eng.hasIf = true) (e : Expr) :
     eval eng row (phase e) = eval eng row e :=
   (phase_sound hrow hif e).2
 
+/-- The SQL phase keeps the static type and the value of every expression, as `phase` does. -/
+theorem sqlPhase_sound (hrow : row.WellTyped) (hif : eng.hasIf = true) (e : Expr) :
+    Same eng row (sqlPhase e) e := by
+  obtain ⟨t2, e2⟩ := bottomUp_same (interpRule_sound (eng := eng) hrow) e
+  obtain ⟨t3, e3⟩ := bottomUp_same (ifRule_sound (row := row) hif) (bottomUp interpRule e)
+  exact ⟨t3.trans t2, e3.trans e2⟩
+
 end Wvlet.Rewrite

@@ -23,15 +23,28 @@ object RewriteExpr extends Phase("rewrite-expr"):
   def rewriteRules: List[ExpressionRewriteRule] =
     RewriteStringConcat :: RewriteStringInterpolation :: RewriteIfExpr :: Nil
 
+  /** The rules of a SQL unit, whose + has no string concatenation, as in DuckDB */
+  def sqlRewriteRules: List[ExpressionRewriteRule] =
+    RewriteStringInterpolation :: RewriteIfExpr :: Nil
+
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     val resolvedPlan = unit.resolvedPlan
-    val newPlan      = rewriteOnly(unit.resolvedPlan, context)
+    val newPlan      = rewriteOnly(unit.resolvedPlan, context, unit.isSQL)
     unit.resolvedPlan = newPlan
     unit
 
-  def rewriteOnly(plan: LogicalPlan, context: Context = Context.NoContext): LogicalPlan =
+  def rewriteOnly(
+      plan: LogicalPlan,
+      context: Context = Context.NoContext,
+      sql: Boolean = false
+  ): LogicalPlan =
+    val rules =
+      if sql then
+        sqlRewriteRules
+      else
+        rewriteRules
     val newPlan: LogicalPlan = plan.transformUp { case q: Query =>
-      RewriteRule.rewriteExpr(q, rewriteRules, context)
+      RewriteRule.rewriteExpr(q, rules, context)
     }
     newPlan
 
