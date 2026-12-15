@@ -28,8 +28,12 @@ import java.math.BigInteger
 import java.sql.Connection
 import java.sql.DriverManager
 
-/** One query compared between DuckDB and the engine */
-case class ConformanceResult(name: String, matched: Boolean, message: String)
+/**
+  * One query compared between DuckDB and the engine. A query DuckDB rejects is `skipped` and not
+  * `matched`: only a run over a whole spec folder, whose queries DuckDB may not support, accepts it
+  */
+case class ConformanceResult(name: String, matched: Boolean, message: String):
+  def skipped: Boolean = message.startsWith("skipped")
 
 /**
   * Runs the queries of .wv files on both DuckDB (via generated SQL) and the engine, and compares
@@ -216,9 +220,9 @@ class EngineConformance(
   /**
     * Compare one query's rows on `target` (this conformance's engine by default) with DuckDB's, as
     * multisets, or in order with `ordered` (for queries whose ORDER BY keys are a total order). A
-    * query DuckDB rejects is reported as matched, with a message starting with "skipped". With
-    * `WVLET_ENGINE_VERIFY=all`, the query must also return the same rows in every
-    * [[VerificationMode]]
+    * query DuckDB rejects is reported as unmatched, with a message starting with "skipped": a case
+    * that expects DuckDB to fail checks that message. With `WVLET_ENGINE_VERIFY=all`, the query
+    * must also return the same rows in every [[VerificationMode]]
     */
   def compare(name: String, q: Relation, target: WvletEngine = engine, ordered: Boolean = false)(
       using ctx: Context
@@ -246,10 +250,10 @@ class EngineConformance(
     val expected = reference.rows
     expected match
       case Left(e) =>
-        // Queries DuckDB itself rejects are not conformance targets
+        // Nothing was compared: a passing test must not rest on it
         ConformanceResult(
           name,
-          matched = true,
+          matched = false,
           s"skipped (DuckDB error: ${e.getMessage.take(120)})"
         )
       case Right(expectedResult) =>

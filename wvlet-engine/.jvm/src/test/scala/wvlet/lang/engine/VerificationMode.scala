@@ -321,7 +321,7 @@ class ModeVerifier(conformance: EngineConformance):
     */
   def failedByDefault(q: Relation, e: Throwable)(using Context): VerificationOutcome =
     val duck = conformance.compareResult("", q)(throw e)
-    if duck.matched && duck.message.startsWith("skipped") then
+    if duck.message.startsWith("skipped") then
       Skipped("DuckDB and the default mode reject it")
     else
       Failed(s"the default mode fails: ${e}")
@@ -373,12 +373,15 @@ class ModeVerifier(conformance: EngineConformance):
               Failed(s"differs from the default mode: ${d}")
             case None =>
               val duck = conformance.compareResult(name, q)(res)
-              if !duck.matched then
+              if duck.message.startsWith("skipped") then
+                if res.numRows == 0 then
+                  Empty
+                else
+                  ComparedToDefaultOnly
+              else if !duck.matched then
                 Failed(s"differs from DuckDB: ${duck.message}")
               else if res.numRows == 0 then
                 Empty
-              else if duck.message.startsWith("skipped") then
-                ComparedToDefaultOnly
               else
                 Compared
         catch

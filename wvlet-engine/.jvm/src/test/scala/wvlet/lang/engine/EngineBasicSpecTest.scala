@@ -40,7 +40,7 @@ class EngineBasicSpecTest extends UniTest:
         .run(unit)
         .foreach { r =>
           debug(s"${r.name}: ${r.message}")
-          if !r.matched then
+          if !r.matched && !r.skipped then
             fail(s"${r.name}: ${r.message}")
         }
     }
