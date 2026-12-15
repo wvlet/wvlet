@@ -896,7 +896,7 @@ object AccessCheck extends Phase("access-check"):
       case Some(n) if n.equalsIgnoreCase(ctx.catalog.catalogName) =>
         Some(ctx.catalog)
       case Some(n) =>
-        ctx.connectorCatalog(n).map(_.catalog)
+        ctx.connectorCatalog(n).map(_.catalog).orElse(ctx.catalog.builtInCatalog(n))
 
   private def visibleTables(s: Show)(using ctx: Context): Seq[String] =
     val (catalog, schema) =
@@ -936,6 +936,7 @@ object AccessCheck extends Phase("access-check"):
     val names =
       (ctx.catalog.catalogName +: g.connectorCatalogs.values.map(_.catalog.catalogName).toSeq)
         .concat(g.servedCatalogNames)
+        .concat(ctx.catalog.builtInCatalogNames)
         .distinctBy(_.toLowerCase)
     names.filter(c => g.accessControl.isVisible(g.principal, SecurableObject.catalog(c))).sorted
 

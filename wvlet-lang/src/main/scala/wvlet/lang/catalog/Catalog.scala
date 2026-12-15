@@ -76,6 +76,15 @@ trait Catalog extends LogSupport:
     */
   def findFileSchema(path: String): Option[SchemaType] = None
 
+  /**
+    * Names of other catalogs whose tables this catalog also resolves, e.g. the wvlet engine's
+    * built-in `tpch` and `tpcds`. None by default
+    */
+  def builtInCatalogNames: Seq[String] = Nil
+
+  /** The catalog of a name in [[builtInCatalogNames]], for listing its schemas and tables */
+  def builtInCatalog(name: String): Option[Catalog] = None
+
   def getTable(tableName: TableName): Option[Catalog.TableDef] =
     tableName.catalog match
       case c if c.isEmpty || c.exists(_ == catalogName) =>
