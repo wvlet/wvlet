@@ -214,6 +214,44 @@ trait WvletCliCommands extends LogSupport:
     runQuery(opt, runOpt)
   }
 
+  @command(description =
+    "Write an L-Store table's row changes after a version as JSON lines, one transaction at a time"
+  )
+  def changes(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The table: orders, or sales.orders in schema sales")
+      table: String,
+      @option(prefix = "--from", description = "The last version you already have: read after it")
+      from: Option[Long] = None,
+      @option(prefix = "--to", description = "The last version to read (default: the latest)")
+      to: Option[Long] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = handleCommand {
+    val start = from.getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "wvlet changes needs --from <version>: find one with show versions in <table>"
+        )
+    )
+    val query  = WvletCliCommands.changesQuery(database, table, start, to, profile)
+    val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
+    WvletCliCommands
+      .firstError(result)
+      .foreach {
+        case e: wvlet.lang.api.WvletLangException =>
+          throw e
+        case e =>
+          throw StatusCode.QUERY_EXECUTION_FAILURE.newException(e.getMessage, e)
+      }
+    WvletCliCommands
+      .lastTableRows(result)
+      .filter(_.rows.nonEmpty)
+      .foreach(t => println(t.toJsonLines))
+  }
+
   private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
     val result = execute(opt, runOpt)
     val output =
@@ -388,6 +426,30 @@ object WvletCliCommands:
         firstError(p.result)
       case other =>
         other.getError
+
+  /**
+    * The query `wvlet changes` runs: import the database at `database` (with the AWS `profile`) and
+    * read `changes(table, from: from[, to: to])`
+    */
+  def changesQuery(
+      database: String,
+      table: String,
+      from: Long,
+      to: Option[Long],
+      profile: Option[String]
+  ): String =
+    def quoted(s: String) =
+      if s.contains("'") then
+        throw StatusCode.INVALID_ARGUMENT.newException(s"wvlet changes can't take a quote: ${s}")
+      s"'${s}'"
+    if !table.split("\\.").forall(_.matches("[A-Za-z_][A-Za-z0-9_]*")) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"wvlet changes takes a table name such as orders or sales.orders: ${table}")
+    val withProfile = profile.fold("")(p => s" with profile: ${quoted(p)}")
+    val range       = s"from: ${from}" + to.fold("")(t => s", to: ${t}")
+    s"import database ${quoted(database)} as changes_db${withProfile}\n" +
+      s"from changes(changes_db.${table}, ${range})"
 
   /** The last table in a (possibly nested) query result */
   def lastTableRows(r: QueryResult): Option[TableRows] =
