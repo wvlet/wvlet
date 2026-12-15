@@ -120,7 +120,7 @@ class MorselOp(
   // Whether a build of the pipeline spilled, so `spillTails` replace `tails`
   private var spilling = false
   // The runs of a spill tail split by spilled partition, not submitted yet
-  private var pendingTails: Iterator[() => Seq[Batch]] = Iterator.empty
+  private var pendingTails: Iterator[() => MorselOp.PartOutput] = Iterator.empty
   // The stages of a spill tail over several spilled builds, not started yet
   private var pendingStages: Iterator[MorselOp.Stage] = Iterator.empty
   // Whether the spill tail runs in stages
@@ -136,6 +136,24 @@ class MorselOp(
   def withDecodeBudget(budget: ScanDecodeBudget): this.type =
     decodeBudget = budget
     this
+
+  // Whether part outputs past the query's spill threshold go to a file (`spill_part_output`)
+  private var spillOutput = true
+
+  /**
+    * Keep every part's output in memory, uncounted, instead of counting it and spilling what passes
+    * the query's spill threshold
+    */
+  def withoutSpilledOutput(): this.type =
+    spillOutput = false
+    this
+
+  /** Whether part outputs count and spill past the threshold (for tests) */
+  def spillsOutput: Boolean = spillOutput
+
+  /** How many part outputs went to a spill file (for tests) */
+  def spilledOutputs: Int        = spilledOutputCount.get()
+  private val spilledOutputCount = java.util.concurrent.atomic.AtomicInteger()
 
   /** The decode budget its parts are submitted within; null for none */
   def decodeBudgetOrNull: ScanDecodeBudget = decodeBudget
@@ -170,7 +188,7 @@ class MorselOp(
   private var tailTaskCount = 0
 
   /** The tail pipeline over an empty input, for the unmatched build rows in [from, until) */
-  private def runTail(t: Tail, from: Int, until: Int): Seq[Batch] =
+  private def runTail(t: Tail, from: Int, until: Int): MorselOp.PartOutput =
     val op = tailOp(t, from, until)
     try drainPart(op)
     finally op.close()
@@ -217,7 +235,7 @@ class MorselOp(
       return
     val runs = tails.flatMap(t => MorselOp.tailRanges(t, runner.parallelism).map((t, _)))
     if runs.size <= 1 then
-      current = runs.flatMap((t, r) => runTail(t, r._1, r._2)).iterator
+      current = runs.iterator.flatMap((t, r) => take(runTail(t, r._1, r._2)))
     else
       tailTaskCount = runs.size
       runs.foreach { case (t, (from, until)) =>
@@ -259,7 +277,7 @@ class MorselOp(
 
   private def segmentIndex(seg: Segment): Int = segments.indexWhere(_ eq seg)
 
-  private def runPart(seg: Segment, s: ScanSplits, k: Int): Seq[Batch] =
+  private def runPart(seg: Segment, s: ScanSplits, k: Int): MorselOp.PartOutput =
     queryMemory.checkKilled()
     val rows =
       if k < s.rows.size then
@@ -270,7 +288,7 @@ class MorselOp(
     val sc   = seg.scan
     val part = IteratorOp(sc.schema, () => src().map(sc.narrow), sc.name, rows)
     // A part's partial tables count while the part runs (20 parts hold one each), and return once
-    // it is drained, also on the calling thread. Its output batches, queued until read, don't count
+    // it is drained, also on the calling thread. Its output counts until read (see drainPart)
     val memory = queryMemory.child()
     val op     =
       PipelineStream.withCurrent(PipelineStream.part(segmentIndex(seg), k)) {
@@ -287,14 +305,91 @@ class MorselOp(
     * ([[MemoryContext.abandon]]) or was killed: a part probing a large join can run for seconds,
     * and the failed query's close waits for it
     */
-  private def drainPart(op: Operator): Seq[Batch] =
-    val b = Seq.newBuilder[Batch]
-    var x = op.next()
-    while x != null do
-      b += x.compact()
-      queryMemory.checkKilled()
-      x = op.next()
-    b.result()
+  private def drainPart(op: Operator): MorselOp.PartOutput =
+    if !spillOutput then
+      val b = Seq.newBuilder[Batch]
+      var x = op.next()
+      while x != null do
+        b += x.compact()
+        queryMemory.checkKilled()
+        x = op.next()
+      MorselOp.PartOutput(b.result(), null, null)
+    else
+      drainCounted(op)
+
+  /**
+    * The output of a part, reserved in a context of its own until read: up to 2 * parallelism parts
+    * queue theirs. Once the query passes its spill threshold, the rest goes to a spill file in
+    * blocks; without spilling, reserving fails at the query's limit
+    */
+  private def drainCounted(op: Operator): MorselOp.PartOutput =
+    val memory                 = queryMemory.child()
+    val head                   = Seq.newBuilder[Batch]
+    var file: SpillFile | Null = null
+    val pending                = mutable.ArrayBuffer.empty[Batch]
+    var pendingBytes           = 0L
+    def flush(): Unit          =
+      if pending.nonEmpty then
+        file.nn.append(Batch.concat(op.schema, pending.toSeq))
+        pending.clear()
+        pendingBytes = 0L
+    var headBytes = 0L
+    try
+      var x = op.next()
+      while x != null do
+        val c     = x.compact()
+        val bytes = MemoryContext.estimatedBytes(c)
+        if file == null && headBytes + bytes <= outputShare then
+          // Its share of the threshold stays in memory, so the window of parts holds at most about
+          // the threshold, and small outputs don't go to disk once a spilled build fills the query
+          memory.reserve(bytes)
+          head += c
+          headBytes += bytes
+        else if file == null && memory.tryReserve(bytes) then
+          head += c
+          headBytes += bytes
+        else
+          if file == null then
+            file = queryMemory.spillSpace.newFile(op.schema)
+            spilledOutputCount.incrementAndGet()
+          pending += c
+          pendingBytes += bytes
+          if pendingBytes >= MorselOp.SpillBlockBytes then
+            flush()
+        queryMemory.checkKilled()
+        x = op.next()
+      flush()
+      if file != null then
+        file.nn.finish()
+      MorselOp.PartOutput(head.result(), file, memory)
+    catch
+      case e: Throwable =>
+        memory.release()
+        if file != null then
+          file.nn.delete()
+        throw e
+    end try
+
+  end drainCounted
+
+  // The bytes of a part's output kept in memory even past the query's spill threshold
+  private def outputShare: Long =
+    if queryMemory.canSpill then
+      queryMemory.spillThresholdBytes / window
+    else
+      Long.MaxValue
+
+  // The part output being read; released once read, or on close
+  private var taken: MorselOp.PartOutput = null
+
+  /** The batches of a part's output, released once the last is read */
+  private def take(out: MorselOp.PartOutput): Iterator[Batch] =
+    taken = out
+    out.iterator ++
+      Iterator.unfold(()) { _ =>
+        out.release()
+        None
+      }
 
   /** Starts submitting the parts of seg */
   private def openParts(seg: Segment, s: ScanSplits): Unit =
@@ -425,7 +520,7 @@ class MorselOp(
           case Item.Task(h, last, grant) =>
             // Taken once it has ended: when the wait is interrupted, `close` waits for it too,
             // before it drops what the task reads
-            current = h.get().iterator
+            current = take(h.get())
             inFlight.dequeue()
             running -= 1
             if grant != null then
@@ -473,7 +568,7 @@ class MorselOp(
     tasks.foreach(_.handle.cancel())
     tasks.foreach { t =>
       try
-        t.handle.get()
+        t.handle.get().release()
       catch
         case _: Throwable =>
       finally
@@ -481,6 +576,9 @@ class MorselOp(
           t.grant.release()
     }
     inFlight.clear()
+    if taken != null then
+      taken.release()
+      taken = null
     opened.foreach(_.close())
     opened.clear()
     splits = null
@@ -593,12 +691,41 @@ object MorselOp:
         memory.addScanBytes(-bytes)
         budget.release(bytes)
 
+  // The bytes of a part output's spill block, as SpooledResult's
+  private val SpillBlockBytes = 4L << 20
+
+  /**
+    * A part's output: the batches kept in memory (reserved in `memory`), then those of `file`.
+    * [[release]] returns the reservation and deletes the file
+    */
+  final class PartOutput(head: Seq[Batch], file: SpillFile | Null, memory: MemoryContext | Null):
+    private val released = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** The batches in order; the file's decoded one block at a time */
+    def iterator: Iterator[Batch] =
+      val spilled =
+        if file == null then
+          Iterator.empty
+        else
+          Iterator(()).flatMap(_ => file.nn.read())
+      head.iterator ++ spilled
+
+    /** Idempotent */
+    def release(): Unit =
+      if released.compareAndSet(false, true) then
+        if memory != null then
+          memory.nn.release()
+        if file != null then
+          file.nn.delete()
+
+  end PartOutput
+
   private enum Item:
     /**
       * A part; `last`, when it is its segment's last part, the segment's splits; `grant`, its bytes
       * acquired from the decode budget (null for tails)
       */
-    case Task(handle: TaskRunner.Handle[Seq[Batch]], last: ScanSplits, grant: Grant)
+    case Task(handle: TaskRunner.Handle[PartOutput], last: ScanSplits, grant: Grant)
     case OnCaller(segment: Segment)
 
     /** A spill tail run, streamed on the calling thread */

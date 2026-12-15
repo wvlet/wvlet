@@ -278,6 +278,8 @@ trait PhysicalSteps:
       )
     if !enabled(Optimization.BoundScanDecode) then
       Planner.disableScanDecodeBudget(physical)
+    if !enabled(Optimization.SpillPartOutput) then
+      Planner.disableSpillPartOutput(physical)
     physical
 
   end optimizePhysical
@@ -656,5 +658,14 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(disableScanDecodeBudget)
     op.sharedInputs.foreach(disableScanDecodeBudget)
+
+  /** Keep morsel part outputs in memory, uncounted */
+  private[engine] def disableSpillPartOutput(op: Operator): Unit =
+    op match
+      case m: MorselOp =>
+        m.withoutSpilledOutput()
+      case _ =>
+    op.children.foreach(disableSpillPartOutput)
+    op.sharedInputs.foreach(disableSpillPartOutput)
 
 end PhysicalWalkers
