@@ -43,6 +43,12 @@ enum Page:
   /** Recorded flow runs */
   case Runs
 
+  /** Who holds which privilege on each object, with `selected` (`kind/name`) open */
+  case Access(selected: Option[String] = None)
+
+  /** Recent access decisions and grant changes */
+  case Audit
+
   /** The hash of this screen, e.g. `#/q/<id>` */
   def hash: String =
     this match
@@ -62,6 +68,12 @@ enum Page:
         s"#/q/${URIUtils.encodeURIComponent(id)}"
       case Runs =>
         "#/runs"
+      case Access(None) =>
+        "#/access"
+      case Access(Some(key)) =>
+        s"#/access/${key}"
+      case Audit =>
+        "#/access/audit"
 
 end Page
 
@@ -87,6 +99,12 @@ object Page:
         Explore
       case "runs" :: _ =>
         Runs
+      case "access" :: "audit" :: Nil =>
+        Audit
+      case "access" :: kind :: name :: _ =>
+        Access(Some(s"${kind}/${name}"))
+      case "access" :: _ =>
+        Access(None)
       case _ =>
         Pulse
 
@@ -113,7 +131,7 @@ object Page:
     */
   def go(r: Page): Unit =
     (current.get, r) match
-      case (Console(_), Console(_)) | (Agents(_), Agents(_)) =>
+      case (Console(_), Console(_)) | (Agents(_), Agents(_)) | (Access(_), Access(_)) =>
         if dom.window.location.hash != r.hash then
           dom.window.history.replaceState(null, "", r.hash)
       case _ =>

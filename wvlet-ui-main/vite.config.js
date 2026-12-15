@@ -32,7 +32,8 @@ export default defineConfig({
   server: {
     open: true,
     proxy: {
-      '^/wvlet.lang.api.v1*': 'http://127.0.0.1:9090'
+      '^/wvlet.lang.api.v1*': 'http://127.0.0.1:9090',
+      '^/v1/auth': 'http://127.0.0.1:9090'
     }
   },
   // Vite 8's default minifier (Rolldown's oxc-minify) drops the `if (!ok) throw ...` guard
