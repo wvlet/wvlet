@@ -1074,8 +1074,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   /**
     * The suffix of a pinned read's table key: the version a pin names, the name of a branch, which
-    * never starts with a digit, or `changes:<from>:<to>:<net>:<key columns>` for `changes(t, ...)`,
-    * its `to` empty when the call names none
+    * never starts with a digit, or `changes:<from>:<to>:<net>:<key columns>:<subscription>` for
+    * `changes(t, ...)`, its `to` empty when the call names none and its subscription empty unless
+    * `since` names one
     */
   private def pinKey(w: LogWarehouse, pin: TablePin): String =
     pin match
@@ -1089,6 +1090,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             1
           else
             0
+        c.since.foreach(LogSubscriptions.checkName)
         s"${ChangesPin}${c.from}:${c.to.fold("")(_.toString)}:${net}:${c.key.mkString(",")}:" +
           c.since.getOrElse("")
       case f: TablePin.Files =>
@@ -1136,16 +1138,18 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           as
         )
       case Array(from, to, net, key, since) =>
+        // Without `to`, the version this statement reads, decided when it runs
+        val end = to.toLongOption.getOrElse(w.pinnedSeq)
         w.changesTable(
           base,
-          // A subscription's cursor when the statement runs
+          // A subscription's cursor when the statement runs: past `end` (another consumer advanced
+          // it since), there is nothing to read
           if since.isEmpty then
             from.toLong
           else
-            w.subscriptionCursor(since, base)
+            w.subscriptionCursor(since, base).min(end)
           ,
-          // Without `to`, the version this statement reads, decided when it runs
-          to.toLongOption.getOrElse(w.pinnedSeq),
+          end,
           net == "1",
           key.split(",").toSeq.filter(_.nonEmpty),
           as

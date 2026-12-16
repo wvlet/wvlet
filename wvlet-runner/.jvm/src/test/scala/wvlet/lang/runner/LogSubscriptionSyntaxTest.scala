@@ -55,6 +55,8 @@ class LogSubscriptionSyntaxTest extends UniTest:
         .rows shouldBe Seq(Seq("etl", "orders", v.head(2), "live", 3L * 24 * 3600 * 1000))
       e.query("from prod.system.subscriptions\nselect name, lag_millis").rows shouldBe
         Seq(Seq("etl", 0L))
+      // A cursor past `to` reads nothing
+      e.query("from changes(orders, since: subscription 'etl', to: 1)").rows shouldBe Nil
     }
   }
 
@@ -64,6 +66,8 @@ class LogSubscriptionSyntaxTest extends UniTest:
       codeOf(e, "from changes(customers, since: subscription 'etl')") shouldBe
         StatusCode.INVALID_ARGUMENT
       codeOf(e, "create subscription etl") shouldBe StatusCode.SUBSCRIPTION_ALREADY_EXISTS
+      codeOf(e, "from changes(orders, since: subscription 'a:b')") shouldBe
+        StatusCode.INVALID_ARGUMENT
       codeOf(e, "advance subscription etl to version 100") shouldBe StatusCode.INVALID_ARGUMENT
       e.query("drop subscription etl")
       codeOf(e, "from changes(orders, since: subscription 'etl')") shouldBe
