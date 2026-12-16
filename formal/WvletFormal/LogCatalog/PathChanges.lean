@@ -10,7 +10,8 @@ with its entry before and after.
   path, so a repack or a put of the same bytes changes no path. `get s p` is the key of the entry at
   `p` in state `s`.
 - `chg a b p`: the change of path `p` from `a` to `b`, none when its key is the same. `diff a b`:
-  the changes of every path of either state, one per path (`diff_at`).
+  the changes of every path of either state (one per path when each state has one entry per path,
+  as `WF` states do); `diff_at`: the change it gives a path is `chg`.
 - `after f d`: the keys `f` read through the changes `d`, the new key where one names a path.
   `after_diff`: reading `a` through `diff a b` reads `b`.
 - `txDiffs s ts`: each transaction's changes against the state the earlier ones left (those of its
@@ -18,8 +19,9 @@ with its entry before and after.
 - `path_changes_compose`: the per-transaction changes, applied in order to the keys at `a`, give
   the keys at `b`.
 - `path_changes_net`: netting them per path (the first change's old entry, the last one's new
-  entry, dropped when their keys are equal), as `net: true` and `show diff` do, gives `diff a b`
-  path by path.
+  entry, dropped when their keys are equal) gives the same keys as `chg a b` path by path. Only the
+  keys agree: after a repack, the netted entries name intermediate objects, so `net: true` and
+  `show diff` compute the direct diff instead.
 -/
 import WvletFormal.LogCatalog.Workspace
 
