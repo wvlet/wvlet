@@ -1,0 +1,1423 @@
+branch main head 49
+  version 1 hash b3be6e60e390bc31
+    events id:long, name:string, score:double, flag:boolean
+      [1, alpha, 1.5, true]
+      [2, beta, -2.25, false]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
+  version 2 hash 9de4c081bad80371
+    events id:long, name:string, score:double, flag:boolean
+      [1, alpha, 1.5, true]
+      [2, beta, -2.25, false]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
+      [4, null, null, null]
+      [5, , 3.5, false]
+  version 3 hash 8c8143721b62dfed
+    events id:long, name:string, score:double, flag:boolean
+      [1, alpha, 1.5, true]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
+      [4, null, null, null]
+      [5, , 3.5, false]
+  version 4 hash cc53196b0ae8ee86
+    events id:long, name:string, score:double, flag:boolean
+      [1, alpha, 1.5, true]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true]
+      [4, null, null, null]
+      [5, , 3.5, false]
+    typed n:int, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 5 hash 98f7826a50c624a3
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    typed n:int, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 6 hash 520757ecfebb8eee
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 7 hash 18aaa664dce387c5
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 8 hash a3280ea7e3ecc02a
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 9 hash 26e852372bc7aa0c
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 10 hash d52ecf86332e5901
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 11 hash a744aeed76349562
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp2 id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 12 hash 26e852372bc7aa0c
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [-7, 1969-12-31, 1969-12-31 23:59:59.123456, null, -0.01, null]
+      [1, 2024-10-04, 2023-11-14 22:13:20.123456, 2023-11-14 22:13:20.123456+00, 12.50, 1.0000]
+  version 13 hash a8d8247313e12328
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 14 hash e9cd48a9f8d6e7f4
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+      [6, after_root, 6.5, true, tail]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 15 hash 043e448cdf77e8ef
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+      [6, after_root, 6.5, true, tail]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 16 hash 6fcdebe826e158c6
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 17 hash 6f0100dc45459f4b
+    events id:long, name:string, points:double, flag:boolean, memo:string, rank:int
+      [1, alpha, 1.5, true, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null, null]
+      [4, null, null, null, null, null]
+      [5, , 3.5, false, null, null]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 18 hash 3ca4048165360ab2
+    events id:long, name:string, points:double, flag:boolean, memo:string, rank:int
+      [1, alpha, 1.5, true, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null, null]
+      [4, null, null, null, null, null]
+      [5, , 3.5, false, null, null]
+      [7, ranked, 7.5, false, m, 3]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 19 hash b1b6c648dba3da51
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 20 hash 549c74befcb0c081
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 21 hash ade1fb33c7b1c67a
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 22 hash 4f01ee2809a9d9fe
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 23 hash 144d4d3cf74d2f7a
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 10]
+      [2, 20]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 24 hash 1636d0e6a86a7532
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 25 hash 851d80e739d5d99d
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 26 hash 727c653d3d0be34b
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 27 hash dfb39a5e0497207c
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    sales.orders id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 28 hash d4cf19876c5f9bfa
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    sales.orders id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 29 hash 70dfa2d87250e565
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 30 hash f36807df393a5f87
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 31 hash 6e4e195e0174afd9
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 32 hash 8999c65aa5954e01
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 33 hash 7e58487beded12ed
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 10]
+      [2, 20]
+      [3, 30]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 34 hash 3ca01f0b9e39f341
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 11]
+      [2, 20]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 35 hash 932a905bd3741f62
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 11]
+      [2, 21]
+      [4, 40]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 36 hash 42e88172eba9b455
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 11]
+      [2, 21]
+      [4, 40]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 37 hash fbadcd50551f42f8
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 11]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 38 hash ffde216df5d1c660
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 39 hash 397c960a6edb8182
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+  version 40 hash 99e93ec97cd2b421
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+  version 41 hash b10d5d880ea85727
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws2-0.md 7 83187399 b8c2322c9fb62341ee3069769f1e43c3272ec10c83d89a44529b519b97c9cae4 file # Docs
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+  version 42 hash 63a905f666ad9f4f
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+  version 43 hash a87e18db08df9ae0
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+      notes/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      notes/b.md workspaces/docs/ws2-2.md 2 4140298948 0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f file b
+  version 44 hash 48350915629a3773
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+      data/y.txt workspaces/docs/ws3-pack-0@2 2 1609644382 3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877 file y
+  version 45 hash 03536ff07a675e92
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+  version 46 hash 7421c5d44116727e
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace documents 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+  version 47 hash d90da6e8c5a97775
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+  version 48 hash 03536ff07a675e92
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+  version 49 hash beef744c8a2a4028
+    crm.events_copy id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    events id:long, name:string, points:double, memo:string, rank:long
+      [1, alpha, 1.5, null, null]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, null, null]
+      [4, null, null, null, null]
+      [5, , 3.5, null, null]
+      [7, ranked, 7.5, m, 3]
+      [8, widened, 8.5, last, 4]
+      [9, rewritten, 9.5, after, 5]
+    kv k:long, v:long
+      [1, 12]
+      [2, 21]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    oltp_items k:long, v:long
+      [1, 11]
+      [3, 30]
+    orders id:long, name:string, score:double, flag:boolean
+      [11, main order, 11.5, false]
+    orders_restored id:long, name:string, score:double, flag:boolean
+      [10, order, 10.5, true]
+    tmp_restored id:long
+      [7]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace docs 39.0.0
+      README.md workspaces/docs/ws4-0.md 10 3636544325 3ee6e15405fb44a9c9d5b4ead7c495d1fe7fb36b131d9014deb8038574084d6d file # Docs v2
+      archive/a.md workspaces/docs/ws2-1.md 2 3723141383 87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7 file a
+      bin/run.sh workspaces/docs/ws2-3.sh 9 2785315471 b77d933fde445bf412ac42dd2ad036f6154f99ddebc345b468c86bbe49744fb3 executable echo run
+      data/x.txt workspaces/docs/ws3-pack-0@0 2 1189742623 73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac file x
+    workspace crm.reports 49.0.0
+branch dev head 19
+  version 1 hash b3be6e60e390bc31
+  version 2 hash 9de4c081bad80371
+  version 3 hash 8c8143721b62dfed
+  version 4 hash cc53196b0ae8ee86
+  version 5 hash 98f7826a50c624a3
+  version 6 hash 520757ecfebb8eee
+  version 7 hash 18aaa664dce387c5
+  version 8 hash a3280ea7e3ecc02a
+  version 9 hash 26e852372bc7aa0c
+  version 10 hash d52ecf86332e5901
+  version 11 hash a744aeed76349562
+  version 12 hash 26e852372bc7aa0c
+  version 13 hash a8d8247313e12328
+  version 14 hash e9cd48a9f8d6e7f4
+  version 15 hash fb3b2d9b2d01ac4c
+  version 16 hash a3fa3adc08cb80b3
+  version 17 hash 51b912b0c4df50af
+  version 18 hash 50d2bd88abd7a956
+    workspace scratch 18.0.0
+  version 19 hash 61237ac83e800269
+    events id:long, name:string, points:double, flag:boolean, note:string
+      [1, alpha, 1.5, true, null]
+      [100, dev, 0.5, false, branch]
+      [3, gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg, 0.125, true, null]
+      [4, null, null, null, null]
+      [5, , 3.5, false, null]
+      [6, after_root, 6.5, true, tail]
+    logs seq:long, msg:string
+      [1, m1]
+      [2, m2]
+      [3, m3]
+      [4, m4]
+      [5, m5]
+      [6, m6]
+      [7, m7]
+      [8, m8]
+    only_dev id:long
+      [42]
+    typed n:long, d:date, ts:timestamp, tz:timestamptz, amount:decimal(10,2), big:decimal(30,4)
+      [9, 1970-01-02, 1970-01-01 00:00:00.123456, null, 0.00, 2.5000]
+    workspace scratch 18.0.0
+      todo.md workspaces/docs/ws9-0.md 13 1350293215 27ac1f083b7584f1eefdead0e0fae2da4bfe32df3b66962235632089d936823b file - [ ] review
+retention 7 days, 1 versions
+root 49 hash beef744c8a2a4028 full retired_files=15
+export main events table 1.0.0 version 22 follow true files 2 missing 0 indexed true
+export dev only_dev table 16.0.0 version 16 follow true files 1 missing 0 indexed true
+subscription main all_tables record 1 live version 49 tables [] max_lag_millis 259200000
+subscription main etl record 2 live version 49 tables [events] max_lag_millis 604800000
+subscription main old record 2 dropped version 49 tables [] max_lag_millis 604800000
+subscription main stalled record 2 stale version 49 tables [events] max_lag_millis 604800000
+subscription dev dev_feed record 1 live version 19 tables [] max_lag_millis 604800000
+mark gc/marks/00000000000000000001.json paths workspaces/docs/crashed-0.md
+check records 54 data_files 29 partition_sets 2 issues 0

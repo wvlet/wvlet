@@ -41,6 +41,13 @@ files and their rows. `partitionSetPruning` lists `mayMatch` of a pointer over t
 files (`PartitionSets.pointerFile`, proved never to skip a pointer holding a matching row) for each pair
 of the pruning grid's statistics and each range on column 0.
 
+`subscriptions` gives, for each partition-set run and each cursor (the operations applied at it),
+the floor an expiry pass records when the policy alone would retain only the last version
+(`Subscriptions.capFloor`) and the files it keeps, which `cap_keeps` proves hold every file
+`changes` from the cursor reads. `staleSubscriptions` lists whether a pass pins a subscription with
+or without a stale record, and whether a read that starts then succeeds (`Subscriptions.pinned`,
+`readOk`, `stale_read_keeps`).
+
 `horizon` lists, for horizons 0 to 5, pinned versions (none, a snapshot at 1, snapshots at 2 and 4),
 and past reads at versions 1 to 5, whether the horizon commit rule accepts the read
 (`Horizon.pastOk`, which `validate_root` proves makes validation the same on a pruned root).
@@ -56,6 +63,7 @@ import WvletFormal.LogCatalog.DeleteFiles
 import WvletFormal.LogCatalog.Horizon
 import WvletFormal.LogCatalog.Workspace
 import WvletFormal.LogCatalog.PathChanges
+import WvletFormal.LogCatalog.Subscriptions
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -266,6 +274,11 @@ def setCaseJson (name : String) (ops : List (PartitionSets.Op Unit)) : String :=
       jobj [("files", jarr ((Expiry.keepIds 2 ops (Expiry.dropFloor (d + 1) d true) []).eraseDups.map
           fun i => jarr [toString i.1, toString i.2])),
         ("restored", jids (PartitionSets.runS [] 2 (ops.take d)))]),
+    ("subscriptions", jarr ((List.range (ops.length + 1)).map fun c =>
+      let f := Subscriptions.capFloor 0 ops.length [c]
+      jobj [("cursor", toString c), ("floor", toString f),
+        ("files", jarr ((Expiry.keepIds 2 ops f []).eraseDups.map fun i =>
+          jarr [toString i.1, toString i.2]))])),
     ("restoredExpiry", let hs := ops.map Expiry.Ev.op ++ [.drop, .restore]
       jarr ((List.range (hs.length + 1)).map fun f =>
         jobj [("floor", toString f),
@@ -578,6 +591,16 @@ def deleteGenerated : List (String × List DeleteFiles.Op) :=
   alphabet.zipIdx.flatMap fun (a, i) => alphabet.zipIdx.map fun (b, j) =>
     (s!"generated {i}, then {j}", base ++ [a, b])
 
+/-- Stale records (none, or put at 5), and times of a pass or a read's start, with a grace of 3. -/
+def staleCases : List (Option Nat × Nat) :=
+  [none, some 5].flatMap fun m => (List.range 10).map fun t => (m, t)
+
+def staleJson : Option Nat × Nat → String
+  | (m, t) =>
+    jobj [("mark", m.elim "null" toString), ("grace", "3"), ("time", toString t),
+      ("pinned", toString (Subscriptions.pinned m 3 t)),
+      ("readOk", toString (Subscriptions.readOk m t))]
+
 /-- Horizons, pinned versions, and past reads of the horizon commit rule (`Horizon.pastOk`). -/
 def horizonCases : List (Nat × List Nat × Nat) :=
   (List.range 6).flatMap fun h => [[], [1], [2, 4]].flatMap fun pins =>
@@ -738,6 +761,8 @@ def fixture : String :=
       "    " ++ deleteCaseJson n ops) ++ "\n  ],\n" ++
   "  \"horizon\": [\n" ++
     ",\n".intercalate (horizonCases.map fun c => "    " ++ horizonJson c) ++ "\n  ],\n" ++
+  "  \"staleSubscriptions\": [\n" ++
+    ",\n".intercalate (staleCases.map fun c => "    " ++ staleJson c) ++ "\n  ],\n" ++
   "  \"workspaceRuns\": [\n" ++
     ",\n".intercalate ((wsScenarios ++ wsGenerated).map fun (n, steps) =>
       "    " ++ wsCaseJson n steps) ++ "\n  ],\n" ++

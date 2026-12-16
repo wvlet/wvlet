@@ -1,0 +1,511 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogStorage
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.JSONArray
+import wvlet.uni.json.JSON.JSONDouble
+import wvlet.uni.json.JSON.JSONLong
+import wvlet.uni.json.JSON.JSONObject
+import wvlet.uni.json.JSON.JSONString
+import wvlet.uni.json.JSON.JSONValue
+
+import java.nio.charset.StandardCharsets
+
+/** The state of a subscription record */
+enum SubscriptionState:
+  case live,
+    stale,
+    dropped
+
+/**
+  * A record of a subscription: a named cursor on a branch, the last version its consumer finished
+  * (`WvletFormal/LogCatalog/Subscriptions.lean`). Records are put at `subscriptions/<branch
+  * id>/<name>/<n>.json` with the next `n`, so the latest one is in force and every change (create,
+  * advance, stale, drop) is ordered against the others
+  *
+  * @param tables
+  *   The followed tables by id; empty for every table of the branch
+  * @param version
+  *   The last version the consumer finished; it never moves back
+  * @param timeMillis
+  *   When the record was put: for a stale record, when the subscription turned stale
+  */
+case class SubscriptionRecord(
+    name: String,
+    branch: String,
+    tables: Seq[LogId],
+    version: Long,
+    maxLagMillis: Long,
+    timeMillis: Long,
+    state: SubscriptionState = SubscriptionState.live
+):
+  def isLive: Boolean = state == SubscriptionState.live
+
+  /** Whether a follower of `table` reads it */
+  def follows(table: LogId): Boolean = tables.isEmpty || tables.contains(table)
+
+  /**
+    * Whether an expiry pass at `now` keeps the files a read from the cursor needs: while live, and
+    * for one grace period after the stale record, so reads that began before it finish
+    * (`Subscriptions.pinned`)
+    */
+  def pinned(now: Long, graceMillis: Long = LogStorage.GraceMillis): Boolean =
+    state match
+      case SubscriptionState.live =>
+        true
+      case SubscriptionState.stale =>
+        now < timeMillis + graceMillis
+      case SubscriptionState.dropped =>
+        false
+
+  def encode: Array[Byte] = JSONObject(
+    Seq(
+      "name"           -> JSONString(name),
+      "branch"         -> JSONString(branch),
+      "tables"         -> JSONArray(tables.map(t => JSONString(t.toString)).toIndexedSeq),
+      "version"        -> JSONLong(version),
+      "max_lag_millis" -> JSONLong(maxLagMillis),
+      "time"           -> JSONLong(timeMillis),
+      "state"          -> JSONString(state.toString)
+    )
+  ).toJSON.getBytes(StandardCharsets.UTF_8)
+
+end SubscriptionRecord
+
+/**
+  * Subscriptions of a database (`design/lstore-format.md`, Subscriptions). Writers put the next
+  * record of a name; readers that know record `n` read `n + 1`, `n + 2`, ... until one is missing,
+  * and list the name's folder only the first time
+  */
+object LogSubscriptions:
+  val folder = "subscriptions/"
+
+  /** The default `max_lag`: the default retention window */
+  val DefaultMaxLagMillis: Long = 7L * 24 * 3600 * 1000
+
+  private val NamePattern = "[a-z_][a-z0-9_]*".r
+
+  /** Checks that `name` is a valid subscription name: lowercase letters, digits, and `_` */
+  def checkName(name: String): Unit =
+    if !NamePattern.matches(name) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Invalid subscription name: ${name}: use lowercase letters, digits, and _, " +
+            "starting with a letter or _"
+        )
+
+  /** The folder of a branch's subscriptions: `main`, or the branch's id */
+  def branchFolder(c: LogCatalog): String =
+    val id =
+      if c.branchId.isEmpty then
+        LogBranches.Main
+      else
+        c.branchId
+    s"${folder}${id}/"
+
+  def path(c: LogCatalog, name: String, n: Long): String = path(branchFolder(c), name, n)
+
+  def path(branchFolder: String, name: String, n: Long): String =
+    f"${branchFolder}${name}/${n}%020d.json"
+
+  private def numberOf(p: String): Option[Long] = p
+    .split('/')
+    .lastOption
+    .map(_.stripSuffix(".json"))
+    .flatMap(_.toLongOption)
+
+  /**
+    * The latest record of `name` in `branchFolder` and its number, None when it has none. From
+    * `known`, it reads the numbers after it; otherwise, or when `known` was collected, it lists
+    */
+  def latest(
+      storage: LogStorage,
+      branchFolder: String,
+      name: String,
+      known: Option[(Long, SubscriptionRecord)] = None
+  ): Option[(Long, SubscriptionRecord)] =
+    def listed: Option[(Long, SubscriptionRecord)] = storage
+      .list(s"${branchFolder}${name}/", limit = Int.MaxValue)
+      .flatMap(numberOf)
+      .maxOption
+      .flatMap(n => storage.read(path(branchFolder, name, n)).map(b => n -> decode(b)))
+      .map(probe(storage, branchFolder, name, _))
+    known match
+      case Some(k) if storage.read(path(branchFolder, name, k._1)).isDefined =>
+        Some(probe(storage, branchFolder, name, k))
+      case _ =>
+        listed
+
+  // The latest record at or after `from`, reading the numbers after it until one is missing
+  private def probe(
+      storage: LogStorage,
+      branchFolder: String,
+      name: String,
+      from: (Long, SubscriptionRecord)
+  ): (Long, SubscriptionRecord) =
+    var current = from
+    var next    = storage.read(path(branchFolder, name, current._1 + 1))
+    while next.isDefined do
+      current = (current._1 + 1, decode(next.get))
+      next = storage.read(path(branchFolder, name, current._1 + 1))
+    current
+
+  /**
+    * The latest record of each subscription of the branch whose folder is `branchFolder`, with its
+    * number, by name; dropped ones included
+    */
+  def all(storage: LogStorage, branchFolder: String): Seq[(Long, SubscriptionRecord)] = latestOf(
+    storage,
+    storage.list(branchFolder, limit = Int.MaxValue)
+  ).getOrElse(branchFolder, Nil)
+
+  /**
+    * The latest record of each subscription of every branch, by branch folder, from one listing of
+    * `subscriptions/`
+    */
+  def byBranch(storage: LogStorage): Map[String, Seq[(Long, SubscriptionRecord)]] = latestOf(
+    storage,
+    storage.list(folder, limit = Int.MaxValue)
+  )
+
+  // The latest record of each (branch folder, name) among listed record paths
+  private def latestOf(
+      storage: LogStorage,
+      paths: Seq[String]
+  ): Map[String, Seq[(Long, SubscriptionRecord)]] =
+    paths
+      .flatMap { p =>
+        p.stripPrefix(folder).split('/') match
+          case Array(branch, name, file) =>
+            numberOf(file).map((s"${folder}${branch}/", name) -> _)
+          case _ =>
+            None
+      }
+      .groupMapReduce(_._1)(_._2)(_ max _)
+      .toSeq
+      .sortBy(_._1)
+      .flatMap { case ((branch, name), n) =>
+        storage
+          .read(path(branch, name, n))
+          .map(b => branch -> probe(storage, branch, name, n -> decode(b)))
+      }
+      .groupMap(_._1)(_._2)
+
+  /** The subscriptions of branch `c` that aren't dropped, by name */
+  def of(c: LogCatalog): Seq[SubscriptionRecord] = all(c.database, branchFolder(c))
+    .map(_._2)
+    .filter(_.state != SubscriptionState.dropped)
+
+  /**
+    * The live record of subscription `name` of branch `c`: fails with `SUBSCRIPTION_NOT_FOUND` when
+    * there is none or it was dropped, and `SUBSCRIPTION_EXPIRED` when it is stale
+    */
+  def live(
+      c: LogCatalog,
+      name: String,
+      known: Option[(Long, SubscriptionRecord)] = None
+  ): (Long, SubscriptionRecord) =
+    latest(c.database, branchFolder(c), name, known) match
+      case Some(r @ (_, s)) if s.isLive =>
+        r
+      case Some((_, s)) if s.state == SubscriptionState.stale =>
+        throw StatusCode
+          .SUBSCRIPTION_EXPIRED
+          .newException(
+            s"Subscription ${name} has expired: its consumer lagged more than " +
+              s"${RetentionPolicy.daysText(s.maxLagMillis / 86400000.0)} days behind at version " +
+              s"${s.version}. Drop and create it again, then rebuild what it fed"
+          )
+      case _ =>
+        throw StatusCode.SUBSCRIPTION_NOT_FOUND.newException(s"Subscription not found: ${name}")
+
+  /**
+    * Creates subscription `name` of branch `c` at its head, following `tables` (every table when
+    * empty). After putting the record, it puts the next retention record unchanged but for a tag:
+    * an expiry pass reads the subscriptions inside its own retention put, so either the pass sees
+    * the subscription, or the creator sees the pass's floors and starts again at the new head
+    * (`Subscriptions.create_sees`)
+    */
+  def create(
+      c: LogCatalog,
+      name: String,
+      tables: Seq[LogId],
+      maxLagMillis: Long = DefaultMaxLagMillis,
+      now: () => Long = () => System.currentTimeMillis()
+  ): SubscriptionRecord =
+    checkName(name)
+    if maxLagMillis <= 0 then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"max_lag must be positive: ${maxLagMillis} ms")
+    val storage                          = c.database
+    val dir                              = branchFolder(c)
+    var own: Option[Long]                = None
+    var done: Option[SubscriptionRecord] = None
+    while done.isEmpty do
+      val prev = latest(storage, dir, name)
+      (prev, own) match
+        case (Some((n, s)), None) if s.state != SubscriptionState.dropped =>
+          throw StatusCode
+            .SUBSCRIPTION_ALREADY_EXISTS
+            .newException(s"Subscription ${name} already exists")
+        case (Some((n, _)), Some(o)) if n != o =>
+          throw StatusCode
+            .SUBSCRIPTION_NOT_FOUND
+            .newException(s"Subscription ${name} changed while it was created")
+        case _ =>
+      val (m, retention) = RetentionRecord.latest(storage)
+      // Read after the retention record: no floor it records is above the head
+      val head   = c.head
+      val n      = prev.fold(1L)(_._1 + 1)
+      val record = SubscriptionRecord(
+        name,
+        c.branch,
+        tables.distinct.sorted,
+        head,
+        maxLagMillis,
+        now()
+      )
+      if storage.putOwnIfAbsent(path(dir, name, n), record.encode) then
+        own = Some(n)
+        val ordered =
+          try
+            RetentionRecord.putTagged(storage, m + 1, retention, path(dir, name, n))
+          catch
+            case e: Throwable =>
+              // Not ordered against expiry, which may have moved a floor past it: drop it, so
+              // creating it again starts over
+              try
+                storage.putOwnIfAbsent(
+                  path(dir, name, n + 1),
+                  record.copy(state = SubscriptionState.dropped, timeMillis = now()).encode
+                )
+              catch
+                case _: Throwable =>
+              throw e
+        if ordered then
+          done = Some(record)
+    end while
+    done.get
+
+  end create
+
+  /**
+    * Moves the cursor of subscription `name` of branch `c` to `version`, which must be at or after
+    * the current one and at most the head. Fails as [[live]] does when it is stale or gone
+    */
+  def advance(
+      c: LogCatalog,
+      name: String,
+      version: Long,
+      now: () => Long = () => System.currentTimeMillis()
+  ): SubscriptionRecord =
+    val storage = c.database
+    val dir     = branchFolder(c)
+    var known   = Option.empty[(Long, SubscriptionRecord)]
+    var done    = Option.empty[SubscriptionRecord]
+    while done.isEmpty do
+      val (n, s) = live(c, name, known)
+      if version < s.version || version > c.head then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Subscription ${name} can advance from version ${s.version} up to ${c
+                .head}, not to ${version}"
+          )
+      val next = s.copy(version = version, timeMillis = now())
+      if storage.putOwnIfAbsent(path(dir, name, n + 1), next.encode) then
+        done = Some(next)
+      else
+        known = Some((n, s))
+    done.get
+
+  end advance
+
+  /** Drops subscription `name` of branch `c`, stale or live */
+  def drop(c: LogCatalog, name: String, now: () => Long = () => System.currentTimeMillis()): Unit =
+    val storage = c.database
+    val dir     = branchFolder(c)
+    var done    = false
+    while !done do
+      latest(storage, dir, name) match
+        case Some((n, s)) if s.state != SubscriptionState.dropped =>
+          done = storage.putOwnIfAbsent(
+            path(dir, name, n + 1),
+            s.copy(state = SubscriptionState.dropped, timeMillis = now()).encode
+          )
+        case _ =>
+          throw StatusCode.SUBSCRIPTION_NOT_FOUND.newException(s"Subscription not found: ${name}")
+
+  /**
+    * Puts the stale record after record `n` of a subscription at `now`; false when another record
+    * landed first (an advance or a drop), which the next expiry pass sees
+    */
+  def markStale(
+      storage: LogStorage,
+      branchFolder: String,
+      n: Long,
+      s: SubscriptionRecord,
+      now: Long
+  ): Boolean = storage.putOwnIfAbsent(
+    path(branchFolder, s.name, n + 1),
+    s.copy(state = SubscriptionState.stale, timeMillis = now).encode
+  )
+
+  /**
+    * The first version of branch `c` after `s`'s cursor, up to `head`, that changes a table it
+    * follows (any commit when it follows every table), and that version's batch time; None when its
+    * consumer is caught up
+    */
+  def firstChange(
+      c: LogCatalog,
+      s: SubscriptionRecord,
+      head: Long,
+      times: Seq[(Long, Long)]
+  ): Option[(Long, Long)] =
+    val after     = times.filter(_._1 > s.version)
+    val relations = c.relations
+    // Commits that change no table (horizons, snapshots) don't make a consumer lag
+    val followed =
+      if s.tables.isEmpty then
+        relations.tables.entries.map(_._1).toSeq
+      else
+        s.tables
+    val changed =
+      followed
+        .flatMap { id =>
+          (
+            relations.changes.versions(id).map(_.addedSeq) ++
+              relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
+          ).filter(v => v > s.version && v <= head)
+        }
+        .minOption
+    changed.flatMap(v => after.find(_._1 >= v))
+
+  /** How far behind `s` lags at `now`, in milliseconds: 0 when caught up */
+  def lagMillis(
+      c: LogCatalog,
+      s: SubscriptionRecord,
+      head: Long,
+      times: Seq[(Long, Long)],
+      now: Long
+  ): Long = firstChange(c, s, head, times).fold(0L)((_, t) => (now - t).max(0L))
+
+  /**
+    * Deletes the records no reader needs once they are older than `cutoff`, returning their paths
+    * and sizes: each record whose next one is older than `cutoff` (oldest first, so the records
+    * after any one left are dense), every record of a subscription whose drop record is, and the
+    * records of branches whose folders aren't in `liveFolders`
+    */
+  def collect(storage: LogStorage, liveFolders: Set[String], cutoff: Long): Seq[(String, Long)] =
+    val byName =
+      storage
+        .listInfo(folder)
+        .flatMap { (p, info) =>
+          p.stripPrefix(folder).split('/') match
+            case Array(branch, name, file) =>
+              numberOf(file).map(n => (s"${folder}${branch}/", name) -> (n, p, info))
+            case _ =>
+              None
+        }
+        .groupMap(_._1)(_._2)
+    def old(info: Option[wvlet.lang.lstore.LogFileInfo]): Boolean = info.exists(
+      _.modifiedMillis < cutoff
+    )
+    val gone = byName
+      .toSeq
+      .sortBy(_._1)
+      .flatMap { case ((branch, name), records) =>
+        val sorted  = records.sortBy(_._1)
+        val last    = sorted.last
+        val dropped =
+          old(last._3) &&
+            storage.read(last._2).exists(b => decode(b).state == SubscriptionState.dropped)
+        if !liveFolders.contains(branch) then
+          sorted.filter(r => old(r._3))
+        else if dropped then
+          sorted
+        else
+          sorted
+            .zip(sorted.drop(1))
+            .collect {
+              case (r, next) if old(next._3) =>
+                r
+            }
+      }
+    gone.foreach((_, p, _) => storage.deleteAll(Seq(p)))
+    gone.map((_, p, info) => p -> info.fold(0L)(_.size))
+
+  end collect
+
+  def decode(bytes: Array[Byte]): SubscriptionRecord =
+    def invalid = StatusCode
+      .UNSUPPORTED_LOG_FORMAT
+      .newException(s"Invalid subscription record: ${String(bytes, StandardCharsets.UTF_8)}")
+    val m =
+      JSON.parse(String(bytes, StandardCharsets.UTF_8)) match
+        case JSONObject(e) =>
+          e.toMap
+        case _ =>
+          throw invalid
+    def str(k: String): String =
+      m.get(k) match
+        case Some(JSONString(s)) =>
+          s
+        case _ =>
+          throw invalid
+    def num(k: String): Long =
+      m.get(k) match
+        case Some(JSONLong(x)) =>
+          x
+        case Some(JSONDouble(x)) =>
+          x.toLong
+        case _ =>
+          throw invalid
+    def id(s: String): LogId =
+      s.split('.').flatMap(_.toLongOption) match
+        case Array(seq, tx, ord) =>
+          LogId(seq, tx.toInt, ord.toInt)
+        case _ =>
+          throw invalid
+    val tables =
+      m.get("tables") match
+        case Some(JSONArray(vs)) =>
+          vs.map {
+            case JSONString(s) =>
+              id(s)
+            case _ =>
+              throw invalid
+          }
+        case _ =>
+          throw invalid
+    val state = SubscriptionState.values.find(_.toString == str("state")).getOrElse(throw invalid)
+    SubscriptionRecord(
+      str("name"),
+      str("branch"),
+      tables,
+      num("version"),
+      num("max_lag_millis"),
+      num("time"),
+      state
+    )
+
+  end decode
+
+end LogSubscriptions
