@@ -113,6 +113,44 @@ case class CreateSnapshot(name: NameExpr, span: Span) extends DDL
   */
 case class CreateBranch(name: NameExpr, pin: Option[TablePin], span: Span) extends DDL
 
+/**
+  * A workspace of the current L-Store database, a versioned tree of files named like a table:
+  * `create workspace docs [if not exists] [with k: v]`
+  */
+case class CreateWorkspace(
+    name: NameExpr,
+    ifNotExists: Boolean,
+    options: List[SaveOption],
+    span: Span
+) extends DDL
+
+/** Drop a workspace and its entries: `drop workspace docs [if exists]` */
+case class DropWorkspace(name: NameExpr, ifExists: Boolean, span: Span) extends DDL
+
+/**
+  * Upload local files into a workspace as one commit: `put 'out' to docs/'runs/' [with message:
+  * '...']`. A glob or folder keeps the paths below its folder, under the target folder (a path
+  * ending in `/`, or the workspace itself); a target file path takes one file
+  */
+case class PutWorkspaceFiles(
+    source: StringLiteral,
+    workspace: NameExpr,
+    path: Option[StringLiteral],
+    options: List[SaveOption],
+    span: Span
+) extends DDL
+
+/**
+  * Delete paths and folders (ending in `/`; `'/'` for all) of a workspace as one commit:
+  * `remove docs/'a.md', docs/'tmp/' [with message: '...']`
+  */
+case class RemoveWorkspaceFiles(
+    workspace: NameExpr,
+    paths: List[StringLiteral],
+    options: List[SaveOption],
+    span: Span
+) extends DDL
+
 /** Read and write branch `name` of the current database for the session: `use branch exp` */
 case class UseBranch(name: NameExpr, span: Span) extends DDL
 

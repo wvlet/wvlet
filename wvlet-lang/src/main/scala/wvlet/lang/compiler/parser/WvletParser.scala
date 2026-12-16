@@ -1150,6 +1150,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.IDENTIFIER
           if t.str == "restore" && scanner.peekAhead(2).lift(1).exists(n => n.str == "table") =>
         restoreStatement()
+      case WvletToken.IDENTIFIER if isPutHead =>
+        putStatement()
+      case WvletToken.IDENTIFIER if isRemoveHead =>
+        removeStatement()
       case WvletToken.IDENTIFIER
           if t.str == "transaction" &&
             scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.L_BRACE) =>
@@ -1177,6 +1181,73 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         case _ =>
           None
     RestoreTable(name, pin, as, spanFrom(t))
+  }
+
+  // `put '<file>'`, which no query or expression starts with
+  private def isPutHead: Boolean =
+    val ts = scanner.peekAhead(2)
+    ts.headOption.exists(_.str == "put") && ts.lift(1).exists(_.token.isStringLiteral)
+
+  // `remove [<db>.<schema>.]<workspace>/'<path>'`
+  private def isRemoveHead: Boolean =
+    val ts = scanner.peekAhead(8)
+    var i  = 2
+    while ts.lift(i).exists(_.token == WvletToken.DOT) &&
+      ts.lift(i + 1).exists(_.token.isIdentifier)
+    do
+      i += 2
+    ts.headOption.exists(_.str == "remove") && ts.lift(1).exists(_.token.isIdentifier) &&
+    ts.lift(i).exists(_.token == WvletToken.DIV)
+
+  /**
+    * A workspace path, `docs/'notes/a.md'`, or the workspace itself, `docs`: the workspace name and
+    * the path after it
+    */
+  private def workspacePath(): (NameExpr, Option[StringLiteral]) =
+    val ws = qualifiedId()
+    scanner.lookAhead().token match
+      case WvletToken.DIV =>
+        consume(WvletToken.DIV)
+        (ws, Some(stringLiteral()))
+      case _ =>
+        (ws, None)
+
+  /** `put '<local file, folder, or glob>' to docs[/'<path>'] [with message: '...']` */
+  def putStatement(): PutWorkspaceFiles = node {
+    val t      = consume(WvletToken.IDENTIFIER)
+    val source = stringLiteral()
+    consume(WvletToken.TO)
+    val (ws, path) = workspacePath()
+    PutWorkspaceFiles(source, ws, path, commaOptions(), spanFrom(t))
+  }
+
+  /** `remove docs/'<path or folder/>'[, docs/'...'] [with message: '...']` */
+  def removeStatement(): RemoveWorkspaceFiles = node {
+    val t                                   = consume(WvletToken.IDENTIFIER)
+    def target(): (NameExpr, StringLiteral) =
+      val n = scanner.lookAhead()
+      workspacePath() match
+        case (ws, Some(p)) =>
+          (ws, p)
+        case (ws, None) =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"remove takes workspace paths: remove ${ws.fullName}/'<path>'",
+              n.sourceLocation
+            )
+    val first = target()
+    val rest  = List.newBuilder[(NameExpr, StringLiteral)]
+    while scanner.lookAhead().token == WvletToken.COMMA do
+      consume(WvletToken.COMMA)
+      val n    = scanner.lookAhead()
+      val next = target()
+      if next._1.fullName != first._1.fullName then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException("remove takes paths of one workspace", n.sourceLocation)
+      rest += next
+    RemoveWorkspaceFiles(first._1, (first :: rest.result()).map(_._2), commaOptions(), spanFrom(t))
   }
 
   /**
@@ -1553,6 +1624,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         val ifNotExists = ifNotExistsModifier()
         val options     = saveOptions()
         CreateDatabase(path, alias, ifNotExists, spanFrom(t), options)
+      case "workspace" if !replace =>
+        val name = qualifiedId()
+        CreateWorkspace(name, ifNotExistsModifier(), commaOptions(), spanFrom(t))
       case "snapshot" if !replace =>
         CreateSnapshot(identifierSingle(), spanFrom(t))
       case "branch" if !replace =>
@@ -1591,7 +1665,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           .SYNTAX_ERROR
           .newException(
             s"Unknown create target '${other}'. Expected 'schema', 'table', 'database', " +
-              "'snapshot', or 'branch'",
+              "'snapshot', 'branch', or 'workspace'",
             t.sourceLocation
           )
     end match
@@ -1638,11 +1712,15 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         DropView(name, ifExistsModifier(), spanFrom(t))
       case "branch" =>
         DropBranch(identifierSingle(), spanFrom(t))
+      case "workspace" =>
+        val name = qualifiedId()
+        DropWorkspace(name, ifExistsModifier(), spanFrom(t))
       case other =>
         throw StatusCode
           .SYNTAX_ERROR
           .newException(
-            s"Unknown drop target '${other}'. Expected 'schema', 'table', 'view', or 'branch'",
+            s"Unknown drop target '${other}'. Expected 'schema', 'table', 'view', 'branch', " +
+              "or 'workspace'",
             t.sourceLocation
           )
     end match
@@ -1911,6 +1989,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   def showExpr(): LogicalPlan = node {
     val t    = consume(WvletToken.SHOW)
     val name = identifier()
+    if name.leafName == "diff" then
+      showDiff(t)
+    else
+      showOf(t, name)
+  }
+
+  private def showOf(t: TokenData[WvletToken], name: QualifiedName): LogicalPlan =
     try
       ShowType.valueOf(name.leafName) match
         case ShowType.grants =>
@@ -1927,7 +2012,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
                 ShowGrants(None, NameExpr.EmptyName, None, spanFrom(t))
           Query(queryBlock(s), spanFrom(t))
         case ShowType.models | ShowType.tables | ShowType.schemas | ShowType.databases | ShowType
-              .columns | ShowType.versions =>
+              .columns | ShowType.versions | ShowType.log =>
           val inExpr: NameExpr =
             scanner.lookAhead().token match
               case WvletToken.IN =>
@@ -1938,6 +2023,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
                   .SYNTAX_ERROR
                   .newException(
                     "show versions needs a table: show versions in <table>",
+                    t.sourceLocation
+                  )
+              case _ if name.leafName == "log" =>
+                throw StatusCode
+                  .SYNTAX_ERROR
+                  .newException(
+                    "show log needs a workspace: show log in <workspace>",
                     t.sourceLocation
                   )
               case _ =>
@@ -1967,7 +2059,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           .SYNTAX_ERROR
           .newException(s"Unknown argument for show: ${name.leafName}", t.sourceLocation)
     end try
-  }
+
+  end showOf
 
   def executeExpr(): ExecuteExpr = node {
     val t    = consume(WvletToken.EXECUTE)
@@ -2620,6 +2713,27 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   }
   end query
 
+  /**
+    * `with k: v, k2: v2` of a workspace statement. Options continue only after a comma, so the next
+    * line's statement (`put 'a' to docs`) is never read as one
+    */
+  private def commaOptions(): List[SaveOption] =
+    if scanner.lookAhead().token != WvletToken.WITH then
+      Nil
+    else
+      consume(WvletToken.WITH)
+      def option(): SaveOption =
+        val key = identifierSingle()
+        consume(WvletToken.COLON)
+        val value = expression()
+        SaveOption(key, value, key.span.extendTo(value.span))
+      val options = List.newBuilder[SaveOption]
+      options += option()
+      while scanner.lookAhead().token == WvletToken.COMMA do
+        consume(WvletToken.COMMA)
+        options += option()
+      options.result()
+
   private def saveOptions(): List[SaveOption] =
     val t = scanner.lookAhead()
     t.token match
@@ -3073,6 +3187,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         CastAs(input, target, spanFrom(t))
       case WvletToken.IDENTIFIER if isExtendHead =>
         // A next `extend <name> as ...` statement ends the query
+        input
+      case WvletToken.IDENTIFIER if isPutHead || isRemoveHead =>
         input
       case id if id.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str) =>
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate
@@ -3843,9 +3959,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             consume(WvletToken.L_PAREN)
             val args = functionArgs(isNamed = true)
             consume(WvletToken.R_PAREN)
-            changesOf(tableOrFunctionName, args, spanFrom(t.span)).getOrElse(
-              TableFunctionCall(tableOrFunctionName, args, spanFrom(t.span))
-            )
+            changesOf(tableOrFunctionName, args, spanFrom(t.span))
+              .orElse(workspaceReadOf(tableOrFunctionName, args, spanFrom(t.span)))
+              .getOrElse(TableFunctionCall(tableOrFunctionName, args, spanFrom(t.span)))
           case _ =>
             val pin = tablePin(branches = true)
             TableRef(tableOrFunctionName, spanFrom(t.span), pin)
@@ -4592,6 +4708,84 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         expr
     end match
   }
+
+  /**
+    * `show diff in docs from version a [to version b]`: the net path changes of a workspace, read
+    * as `changes(docs, from: a, to: b, net: true)`
+    */
+  private def showDiff(t: TokenData[WvletToken]): LogicalPlan =
+    def expected(): Nothing =
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(
+          "Expected show diff in <workspace> from version <a> [to version <b>]",
+          t.sourceLocation
+        )
+    def versionAfter(word: WvletToken): Option[Long] =
+      if scanner.lookAhead().token != word then
+        None
+      else
+        consume(word)
+        val v = scanner.lookAhead()
+        if !(v.token == WvletToken.IDENTIFIER && v.str == "version") then
+          expected()
+        consume(WvletToken.IDENTIFIER)
+        expression() match
+          case l: LongLiteral =>
+            Some(l.value)
+          case _ =>
+            expected()
+    if scanner.lookAhead().token != WvletToken.IN then
+      expected()
+    consume(WvletToken.IN)
+    val ws   = qualifiedId()
+    val from = versionAfter(WvletToken.FROM).getOrElse(expected())
+    val to   = versionAfter(WvletToken.TO)
+    val ref  = TableRef(ws, spanFrom(t), Some(TablePin.Changes(from, to, net = true)))
+    Query(queryBlock(ref), spanFrom(t))
+
+  end showDiff
+
+  /**
+    * `files(docs[, '<glob>'])`, `read_text(docs[, '<glob>'])`, or `read_bytes(...)`: the entries of
+    * a workspace, a read of it pinned to [[TablePin.Files]]. None for another call
+    */
+  private def workspaceReadOf(
+      name: QualifiedName,
+      args: List[FunctionArg],
+      span: Span
+  ): Option[TableRef] =
+    val content =
+      name.fullName.toLowerCase match
+        case "files" =>
+          Some(None)
+        case "read_text" =>
+          Some(Some("text"))
+        case "read_bytes" =>
+          Some(Some("base64"))
+        case _ =>
+          None
+    (content, args) match
+      case (Some(c), FunctionArg(None, ws: QualifiedName, _, _, _, _) :: rest) =>
+        val glob =
+          rest match
+            case Nil =>
+              None
+            case FunctionArg(None, g: StringLiteral, _, _, _, _) :: Nil =>
+              Some(g.unquotedValue)
+            case other =>
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"${name.fullName}() takes a workspace and a glob: " +
+                    s"${name.fullName}(docs, '**/*.md')",
+                  other.head.sourceLocationOfCompilationUnit
+                )
+        Some(TableRef(ws, span, Some(TablePin.Files(glob, c))))
+      case _ =>
+        None
+
+  end workspaceReadOf
 
   /**
     * @param isNamed

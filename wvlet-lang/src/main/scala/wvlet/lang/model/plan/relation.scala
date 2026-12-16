@@ -209,6 +209,12 @@ enum TablePin:
     */
   case Changes(from: Long, to: Option[Long] = None, net: Boolean = false, key: Seq[String] = Nil)
 
+  /**
+    * The entries of a workspace whose paths match `glob` (all without one): `files(docs, '*.md')`,
+    * and with `content` (`text` or `base64`) their bytes too: `read_text(docs)`, `read_bytes(docs)`
+    */
+  case Files(glob: Option[String] = None, content: Option[String] = None)
+
   /** The Wvlet spelling, e.g. `at version 120` */
   def wvlet: String =
     this match
@@ -220,6 +226,8 @@ enum TablePin:
         s"at branch ${n}"
       case c: Changes =>
         s"changes(${c.args})"
+      case f: Files =>
+        f.function
 
 end TablePin
 
@@ -233,6 +241,17 @@ object TablePin:
     "_author"     -> DataType.StringType,
     "_time"       -> DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
   )
+
+  extension (f: Files)
+    /** The function that reads it: `files`, `read_text`, or `read_bytes` */
+    def function: String =
+      f.content match
+        case Some("text") =>
+          "read_text"
+        case Some(_) =>
+          "read_bytes"
+        case None =>
+          "files"
 
   extension (c: Changes)
     /** The arguments after the table, e.g. `from: 120, net: true` */
@@ -249,6 +268,8 @@ object TablePin:
         Seq(s"from: ${c.from}") ++ c.to.map(t => s"to: ${t}") ++ Option.when(c.net)("net: true") ++
           key
       ).mkString(", ")
+
+end TablePin
 
 /**
   * Reference to a table structured data (tables or other query results)
@@ -1481,6 +1502,7 @@ enum ShowType:
   case stats
   case branches
   case versions
+  case log
   case currentRoles
   case roleGrants
   case session
@@ -1570,6 +1592,26 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("change"), DataType.StringType),
             NamedType(Name.termName("row_count"), DataType.LongType),
             NamedType(Name.termName("author"), DataType.StringType)
+          )
+        )
+      case ShowType.log =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("workspace_commit"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("version"), DataType.LongType),
+            NamedType(Name.termName("tx_ordinal"), DataType.LongType),
+            NamedType(Name.termName("tx_id"), DataType.StringType),
+            NamedType(Name.termName("author"), DataType.StringType),
+            NamedType(
+              Name.termName("time"),
+              DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
+            ),
+            NamedType(Name.termName("message"), DataType.StringType),
+            NamedType(Name.termName("added"), DataType.LongType),
+            NamedType(Name.termName("modified"), DataType.LongType),
+            NamedType(Name.termName("deleted"), DataType.LongType),
+            NamedType(Name.termName("paths"), DataType.ArrayType(DataType.StringType))
           )
         )
       case ShowType.createView =>

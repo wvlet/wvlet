@@ -2158,6 +2158,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             notSupported("SHOW STATS FOR")
       case s: Show if s.showType == ShowType.versions =>
         notSupported("SHOW VERSIONS")
+      case s: Show if s.showType == ShowType.log =>
+        notSupported("SHOW LOG")
       case s: Show if s.showType == ShowType.branches =>
         dbType match
           case DBType.Trino =>
@@ -2545,6 +2547,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         wl(expr(t.sqlExpr), "FOR VERSION AS OF", v.toString)
       case Some(_: TablePin.Changes) =>
         notSupported("changes() of an L-Store table")
+      case Some(f: TablePin.Files) =>
+        notSupported(s"${f.function}() of an L-Store workspace")
       case Some(p) =>
         notSupported(s"Reading a table ${p.wvlet}")
 

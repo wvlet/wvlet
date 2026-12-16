@@ -1,0 +1,130 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.runner
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.embedded.WvletEmbed
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.test.UniTest
+
+/** Workspaces of an L-Store database through Wvlet statements: put, remove, reads, and history */
+class LogWorkspaceStatementsTest extends UniTest:
+  private def withDocs[A](body: (WvletEmbed, String) => A): A =
+    val e    = WvletEmbed.open(".")
+    val base = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
+    val src  = s"${base}-src"
+    FileSystem.writeString(IOPath.parse(s"${src}/a.md"), "# A")
+    FileSystem.writeString(IOPath.parse(s"${src}/notes/b.md"), "# B")
+    FileSystem.writeString(IOPath.parse(s"${src}/notes/c.json"), "{}")
+    FileSystem.writeString(IOPath.parse(s"${src}-other/[draft].md"), "d")
+    try
+      e.query(s"create database '${base}' as prod")
+      e.query("use prod")
+      e.query("create workspace docs")
+      body(e, src)
+    finally
+      e.close()
+
+  private def errorOf(e: WvletEmbed, q: String): WvletLangException = intercept[WvletLangException](
+    e.query(q).rows
+  )
+
+  test("should put a folder's files and list them") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}' to docs with message: 'first'")
+      e.query("from docs\nselect path, bytes, content_type, version").rows shouldBe
+        Seq(
+          Seq("a.md", 3L, "text/markdown", 2L),
+          Seq("notes/b.md", 3L, "text/markdown", 2L),
+          Seq("notes/c.json", 2L, "application/json", 2L)
+        )
+    }
+  }
+
+  test("should put a glob's matches under a target folder and one file at a path") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}/**/*.md' to docs/'md/'")
+      e.query(s"put '${src}/notes/c.json' to docs/'conf/app.json'")
+      e.query("from docs\nselect path").rows.flatten shouldBe
+        Seq("conf/app.json", "md/a.md", "md/notes/b.md")
+    }
+  }
+
+  test("should read text and base64 content of matching files") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}' to docs")
+      e.query("from read_text(docs, '**/*.md')\nselect path, text").rows shouldBe
+        Seq(Seq("a.md", "# A"), Seq("notes/b.md", "# B"))
+      e.query("from read_bytes(docs, 'notes/*.json')\nselect base64").rows shouldBe Seq(Seq("e30="))
+      e.query("from files(docs, 'notes/')\nselect path").rows.flatten shouldBe
+        Seq("notes/b.md", "notes/c.json")
+    }
+  }
+
+  test("should remove files and folders and read an older version") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}' to docs")
+      e.query("remove docs/'a.md', docs/'notes/' with message: 'clean'")
+      e.query("from docs").rows shouldBe Nil
+      e.query("from docs at version 2\nselect path").rows.flatten shouldBe
+        Seq("a.md", "notes/b.md", "notes/c.json")
+    }
+  }
+
+  test("should show a workspace's log and its path changes") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}' to docs with message: 'first'")
+      e.query("remove docs/'notes/c.json'")
+      e.query("show log in docs\nselect version, message, added, deleted").rows shouldBe
+        Seq(Seq(3L, null, 0L, 1L), Seq(2L, "first", 3L, 0L))
+      e.query("from changes(docs, from: 1)\nselect path, _change, _version").rows shouldBe
+        Seq(
+          Seq("a.md", "add", 2L),
+          Seq("notes/b.md", "add", 2L),
+          Seq("notes/c.json", "add", 2L),
+          Seq("notes/c.json", "delete", 3L)
+        )
+      e.query("show diff in docs from version 1\nselect path, _change").rows shouldBe
+        Seq(Seq("a.md", "add"), Seq("notes/b.md", "add"))
+      e.query("from system.workspace_log\nselect workspace, version").rows shouldBe
+        Seq(Seq("docs", 3L), Seq("docs", 2L))
+    }
+  }
+
+  test("should share the table name space and drop a workspace") {
+    withDocs { (e, _) =>
+      errorOf(e, "create workspace docs").statusCode shouldBe StatusCode.TABLE_ALREADY_EXISTS
+      e.query("create workspace docs if not exists")
+      e.query("drop workspace docs")
+      e.query("drop workspace docs if exists")
+      errorOf(e, "from docs").statusCode shouldBe StatusCode.TABLE_NOT_FOUND
+    }
+  }
+
+  test("should read brackets in a local path literally") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}-other/[draft].md' to docs/'d.md'")
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("d.md")
+    }
+  }
+
+  test("should refuse a missing local file") {
+    withDocs { (e, src) =>
+      errorOf(e, s"put '${src}/none.md' to docs").statusCode shouldBe StatusCode.FILE_NOT_FOUND
+    }
+  }
+
+end LogWorkspaceStatementsTest

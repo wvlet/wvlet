@@ -327,6 +327,31 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         code(u) {
           group(wl("use branch", expr(u.name)))
         }
+      case c: CreateWorkspace =>
+        code(c) {
+          group(
+            wl("create workspace", expr(c.name), Option.when(c.ifNotExists)("if not exists")) +
+              withOptions(c.options)
+          )
+        }
+      case d: DropWorkspace =>
+        code(d) {
+          group(wl("drop workspace", expr(d.name), Option.when(d.ifExists)("if exists")))
+        }
+      case p: PutWorkspaceFiles =>
+        code(p) {
+          group(
+            wl("put", expr(p.source), "to", workspacePath(p.workspace, p.path)) +
+              withOptions(p.options)
+          )
+        }
+      case r: RemoveWorkspaceFiles =>
+        code(r) {
+          group(
+            text("remove") + ws + cl(r.paths.map(x => workspacePath(r.workspace, Some(x)))) +
+              withOptions(r.options)
+          )
+        }
       case d: DropBranch =>
         code(d) {
           group(wl("drop branch", expr(d.name)))
@@ -1700,12 +1725,28 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         expr(e.sqlExpr)
 
   // `changes(t, from: 120)` wraps the table; other pins follow it
-  private def pinned(table: Doc, pin: Option[TablePin]): Doc =
+  private def pinned(table: Doc, pin: Option[TablePin])(using sc: SyntaxContext): Doc =
     pin match
       case Some(c: TablePin.Changes) =>
         text("changes") + paren(table + text(", ") + text(c.args))
+      case Some(f: TablePin.Files) =>
+        text(f.function) +
+          paren(
+            table +
+              f.glob.map(g => text(", ") + expr(SingleQuoteString(g, Span.NoSpan))).getOrElse(empty)
+          )
       case _ =>
         table + pinDoc(pin)
+
+  private def workspacePath(w: NameExpr, path: Option[StringLiteral])(using
+      sc: SyntaxContext
+  ): Doc = path.fold(expr(w))(p => expr(w) + text("/") + expr(p))
+
+  private def withOptions(options: List[SaveOption])(using sc: SyntaxContext): Doc =
+    if options.isEmpty then
+      empty
+    else
+      ws + "with" + nest(wsOrNL + cl(options.map(o => expr(o))))
 
   private def pinDoc(pin: Option[TablePin]): Doc =
     pin match

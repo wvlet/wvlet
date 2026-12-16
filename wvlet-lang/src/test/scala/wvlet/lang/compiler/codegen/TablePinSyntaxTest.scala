@@ -184,6 +184,52 @@ class TablePinSyntaxTest extends UniTest:
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
   }
 
+  test("should round-trip workspace statements and reads") {
+    for s <- Seq(
+        "create workspace docs",
+        "create workspace docs if not exists with retention: '30d'",
+        "drop workspace docs",
+        "drop workspace docs if exists",
+        "put 'out' to docs",
+        "put 'out/x.json' to prod.main.docs/'runs/' with message: 'run 1'",
+        "remove docs/'a.md', docs/'tmp/' with message: 'clean'",
+        "from files(docs)",
+        "from files(docs, 'notes/')",
+        "from read_text(docs, '**/*.md')",
+        "from read_bytes(docs)",
+        "from changes(docs, from: 3, net: true)",
+        "show log in docs"
+      )
+    do
+      print(s).trim shouldBe s
+    print("show diff in docs from version 3 to version 5").trim shouldBe
+      "from changes(docs, from: 3, to: 5, net: true)"
+    pinsOf(parse("from read_text(docs, '*.md')")) shouldBe
+      List(Some(TablePin.Files(Some("*.md"), Some("text"))))
+    statements("put 'a' to docs with message: 'm'\nput 'b' to docs") shouldMatch {
+      case List(p: PutWorkspaceFiles, _: PutWorkspaceFiles) =>
+        p.options.map(_.key.leafName) shouldBe List("message")
+    }
+    statements("remove prod.main.docs/'a', prod.main.docs/'b'") shouldMatch {
+      case List(_: RemoveWorkspaceFiles) =>
+    }
+  }
+
+  test("should keep put, remove, files, and read_text usable as names") {
+    statements("from t\nput\nremove") shouldMatch { case List(_: Query) =>
+    }
+    statements("from put\nselect remove") shouldMatch { case List(_: Query) =>
+    }
+    // A string argument is a table function call, as DuckDB's read_text('<path>')
+    parse("from read_text('a.txt')").traverse { case t: TableRef =>
+      fail(s"Unexpected table reference: ${t}")
+    }
+    intercept[WvletLangException](parse("remove docs/'a', other/'b'")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
+    intercept[WvletLangException](parse("show diff in docs")).statusCode shouldBe
+      StatusCode.SYNTAX_ERROR
+  }
+
   test("should keep branch usable as a name") {
     statements("use branch") shouldMatch { case List(_: UseSchema) =>
     }
@@ -274,13 +320,20 @@ class TablePinSyntaxTest extends UniTest:
     }
   }
 
-  test("should reject use database and use device off the wvlet engine") {
+  test("should reject use database, use device, and workspaces off the wvlet engine") {
     def compileToSQL(query: String): String =
       val unit     = CompilationUnit.fromWvletString(query)
       val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
       val result   = compiler.compileSingleUnit(unit)
       GenSQL.generateSQL(unit)(using result.context)
-    for s <- Seq("use database prod", "use device gpu") do
+    for s <- Seq(
+        "use database prod",
+        "use device gpu",
+        "create workspace docs",
+        "put 'a' to docs",
+        "remove docs/'a'"
+      )
+    do
       intercept[WvletLangException] {
         compileToSQL(s)
       }.getMessage shouldContain "supported only by the wvlet engine"

@@ -15,13 +15,13 @@ Syntax fits Wvlet's flow style; names follow the plan except where noted. A work
 | Form | Meaning |
 | --- | --- |
 | `create workspace docs [with k: v]`, `drop workspace docs [if exists]` | `CreateWorkspace`, `DropTable` of the workspace (restore with `restore table`, as for tables) |
-| `from docs [at version n \| at branch b]` | One row per entry: `path`, `bytes`, `sha256`, `content_type`, `mode`, `metadata` (JSON), `object_path`, `version` (the seq of its last put) |
+| `from docs [at version n]` | One row per entry: `path`, `bytes`, `sha256`, `content_type`, `mode`, `metadata` (JSON), `object_path`, `version` (the seq of its last put) |
 | `from files(docs, '**/*.md')` | The same rows, for paths matching a glob (`*` within a segment, `**` across segments) |
-| `from read_text(docs[, glob])`, `from read_bytes(docs[, glob])` | The entry rows plus `text` (UTF-8) or `content` (binary), read only for the matched entries |
-| `put 'out/*.json' into docs/'runs/' [with message: '…']` | Uploads local files (a glob keeps names relative to its folder; a target not ending in `/` names one file) and commits one `PutFiles`, with `CommitMessage` |
+| `from read_text(docs[, glob])`, `from read_bytes(docs[, glob])` | The entry rows plus `text` (UTF-8) or `base64` (the engine has no binary type, so the column names its encoding), read only for the matched entries, at the latest version |
+| `put 'out/*.json' to docs/'runs/' [with message: '…']` | Uploads local files (a glob keeps names relative to its folder; a target not ending in `/` names one file) and commits one `PutFiles`, with `CommitMessage` |
 | `remove docs/'tmp/', docs/'a.md' [with message: '…']` | `DeleteFiles` of paths and folders |
 | `changes(docs, from: a[, to: b][, net: true])` | Path changes: `path`, `old_mode`, `new_mode`, `old_sha256`, `new_sha256`, `old_object_path`, `new_object_path`, `bytes`, then `_change` (`add`, `modify`, `delete`) and the changeset columns |
-| `show log in docs [path 'notes/']` | `system.workspace_log` of one workspace, newest first |
+| `show log in docs` | `system.workspace_log` of one workspace, newest first, without the `workspace` column; filter `paths` for one path |
 | `show diff in docs from version a [to version b]` | `changes(docs, from: a, to: b, net: true)` |
 | `system.workspace_files`, `system.workspace_log` | Entries of every workspace; one row per changeset and workspace with its message, author, time, and changed paths |
 
@@ -43,5 +43,5 @@ Syntax fits Wvlet's flow style; names follow the plan except where noted. A work
 
 - **Scalar `read_text(path)` over the rows of `from docs`** (the plan's spelling). Needs a hidden reference to the workspace and version in each row, and a check that the reference came from a scan the statement's grants allow. Table functions need neither.
 - **Content columns in `from docs`.** `select *` in a REPL would then read every file.
-- **`put … into docs[/prefix]` with a bare path**, as the plan wrote. `/` after a name is division elsewhere; a quoted path keeps the lexer unchanged and allows any characters.
+- **`put … into docs[/prefix]` with a bare path**, as the plan wrote. Wvlet has no `into` keyword and writes `save to` and `append to`, so `put` takes `to` too. `/` after a name is division elsewhere; a quoted path keeps the lexer unchanged and allows any characters.
 - **`delete` as a flow operator over `from docs where …`.** It reads well, but table deletes have their own plan path; `remove` with explicit paths and folders matches `DeleteFiles` one to one. A flow form can follow.
