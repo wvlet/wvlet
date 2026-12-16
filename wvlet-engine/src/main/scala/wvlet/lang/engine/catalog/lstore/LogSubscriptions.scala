@@ -346,11 +346,23 @@ object LogSubscriptions:
       name: String,
       version: Long,
       now: () => Long = () => System.currentTimeMillis()
-  ): SubscriptionRecord =
+  ): SubscriptionRecord = advanceFrom(c, name, version, None, now)._2
+
+  /**
+    * [[advance]] from `known`, the subscription's latest record a caller already read (probing the
+    * next ones by name instead of listing), returning the new record and its number
+    */
+  def advanceFrom(
+      c: LogCatalog,
+      name: String,
+      version: Long,
+      from: Option[(Long, SubscriptionRecord)],
+      now: () => Long = () => System.currentTimeMillis()
+  ): (Long, SubscriptionRecord) =
     val storage = c.database
     val dir     = branchFolder(c)
-    var known   = Option.empty[(Long, SubscriptionRecord)]
-    var done    = Option.empty[SubscriptionRecord]
+    var known   = from
+    var done    = Option.empty[(Long, SubscriptionRecord)]
     while done.isEmpty do
       val (n, s) = live(c, name, known)
       if version < s.version || version > c.head then
@@ -362,12 +374,12 @@ object LogSubscriptions:
           )
       val next = s.copy(version = version, timeMillis = now())
       if storage.putOwnIfAbsent(path(dir, name, n + 1), next.encode) then
-        done = Some(next)
+        done = Some((n + 1, next))
       else
         known = Some((n, s))
     done.get
 
-  end advance
+  end advanceFrom
 
   /** Drops subscription `name` of branch `c`, stale or live */
   def drop(c: LogCatalog, name: String, now: () => Long = () => System.currentTimeMillis()): Unit =
@@ -410,24 +422,28 @@ object LogSubscriptions:
       head: Long,
       times: Seq[(Long, Long)]
   ): Option[(Long, Long)] =
-    val after     = times.filter(_._1 > s.version)
+    val after = times.filter(_._1 > s.version)
+    firstChangedVersion(c, s, head).flatMap(v => after.find(_._1 >= v))
+
+  /**
+    * The first version in (`s.version`, `head`] that changes a table `s` follows: commits that
+    * change no table (horizons, snapshots) don't count
+    */
+  def firstChangedVersion(c: LogCatalog, s: SubscriptionRecord, head: Long): Option[Long] =
     val relations = c.relations
-    // Commits that change no table (horizons, snapshots) don't make a consumer lag
-    val followed =
+    val followed  =
       if s.tables.isEmpty then
         relations.tables.entries.map(_._1).toSeq
       else
         s.tables
-    val changed =
-      followed
-        .flatMap { id =>
-          (
-            relations.changes.versions(id).map(_.addedSeq) ++
-              relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
-          ).filter(v => v > s.version && v <= head)
-        }
-        .minOption
-    changed.flatMap(v => after.find(_._1 >= v))
+    followed
+      .flatMap { id =>
+        (
+          relations.changes.versions(id).map(_.addedSeq) ++
+            relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
+        ).filter(v => v > s.version && v <= head)
+      }
+      .minOption
 
   /** How far behind `s` lags at `now`, in milliseconds: 0 when caught up */
   def lagMillis(

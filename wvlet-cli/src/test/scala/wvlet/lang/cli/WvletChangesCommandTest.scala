@@ -64,4 +64,35 @@ class WvletChangesCommandTest extends UniTest:
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should read after a subscription's version and advance it past what it wrote") {
+    val sub = s"target/cli-changes/sub-${System.nanoTime()}"
+    WvletMain.main(
+      Array(
+        "run",
+        s"create database '${sub}' as s\nuse s\nfrom [[1], [2]] as t(id)\nsave to orders\n" +
+          "from [[1]] as t(id)\nsave to other\ncreate subscription etl on orders\n" +
+          "create subscription both on orders, other"
+      )
+    )
+    output("changes", sub, "orders", "--subscription", "etl").trim shouldBe ""
+    WvletMain.main(
+      Array("run", s"import database '${sub}' as s\nfrom [[3]] as t(id)\nappend to s.orders")
+    )
+    val lines = output("changes", sub, "orders", "--subscription", "etl").trim.split("\n").toSeq
+    lines.size shouldBe 1
+    lines.head shouldContain "\"id\":3"
+    // The cursor moved past the version it wrote
+    output("changes", sub, "orders", "--subscription", "etl").trim shouldBe ""
+    // Advancing a subscription of two tables after reading one would skip the other's changes
+    intercept[WvletLangException](
+      WvletMain.main(Array("changes", sub, "orders", "--subscription", "both"))
+    ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    intercept[WvletLangException](
+      WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--from", "1"))
+    ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    intercept[WvletLangException](
+      WvletMain.main(Array("changes", sub, "orders", "--from", "1", "--follow"))
+    ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
 end WvletChangesCommandTest

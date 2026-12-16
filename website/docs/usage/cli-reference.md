@@ -149,6 +149,12 @@ A line looks like this:
 {"id":3,"v":"c","_change":"insert","_version":121,"_tx_ordinal":0,"_tx_id":"01m9w16hf5w9j6fw8g73pzvj61","_author":"wvlet","_time":"2026-12-15 05:00:58.755+00"}
 ```
 
+With `--subscription <name>` instead of `--from`, it reads after the [subscription](../engines/wvlet-engine-lstore.md#subscriptions)'s version up to the latest one, then advances the subscription to that version. It advances only after it has written the lines, so a consumer that stops in between gets the same changes again on its next run (at least once). `--follow` keeps running: it checks the end of the log every second, without listing the database's files, and writes and advances again whenever a new version changes the table. The subscription must follow this table alone (`create subscription etl on orders`), since advancing it would skip the changes of its other tables.
+
+```bash
+wvlet changes data/prod orders --subscription etl --follow | my-sink
+```
+
 ### `wvlet workspace`
 
 Read and change the files of an L-Store [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).

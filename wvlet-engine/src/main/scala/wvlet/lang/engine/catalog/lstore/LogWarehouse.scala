@@ -814,6 +814,16 @@ class LogWarehouse(
     .advance(catalog, name, version)
 
   /**
+    * [[advanceSubscription]] from the subscription's latest record `known`, returning the new one
+    * and its number
+    */
+  def advanceSubscriptionFrom(
+      name: String,
+      version: Long,
+      known: (Long, SubscriptionRecord)
+  ): (Long, SubscriptionRecord) = LogSubscriptions.advanceFrom(catalog, name, version, Some(known))
+
+  /**
     * The cursor of subscription `name` of the current branch, for `changes(<key>, since:
     * subscription '<name>')`: fails when it is stale or missing, or doesn't follow the table
     */
@@ -827,6 +837,38 @@ class LogWarehouse(
           .newException(s"Subscription ${name} doesn't follow ${nameOf(key)}")
     }
     s.version
+
+  /**
+    * For a consumer of subscription `name` that reads only the table `key`, as `wvlet changes
+    * --subscription` does: the subscription's version and the latest version, when a version
+    * between them changes the table, and the subscription's latest record and its number, to pass
+    * back as `known` so the next call probes by name instead of listing. Fails unless the
+    * subscription follows that table alone, since advancing it would skip the changes of the others
+    */
+  def subscriptionPending(
+      name: String,
+      key: String,
+      known: Option[(Long, SubscriptionRecord)] = None
+  ): (Option[(Long, Long)], (Long, SubscriptionRecord)) =
+    val c      = catalog
+    val head   = c.head
+    val latest = LogSubscriptions.live(c, name, known)
+    val s      = latest._2
+    val id     = lookup(c.at(head), key)
+      .map(_._1)
+      .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}"))
+    if s.tables != Seq(id) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Subscription ${name} follows ${
+              if s.tables.isEmpty then
+                "every table"
+              else
+                s"${s.tables.size} tables"
+            }: a consumer of ${nameOf(key)} alone needs a subscription on ${nameOf(key)} only"
+        )
+    (LogSubscriptions.firstChangedVersion(c, s, head).map(_ => (s.version, head)), latest)
 
   /** Names the pinned version `name`, so `at snapshot <name>` reads it */
   def createSnapshot(name: String): Long =
