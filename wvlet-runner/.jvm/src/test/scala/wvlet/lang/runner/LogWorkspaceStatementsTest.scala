@@ -29,6 +29,7 @@ class LogWorkspaceStatementsTest extends UniTest:
     FileSystem.writeString(IOPath.parse(s"${src}/a.md"), "# A")
     FileSystem.writeString(IOPath.parse(s"${src}/notes/b.md"), "# B")
     FileSystem.writeString(IOPath.parse(s"${src}/notes/c.json"), "{}")
+    FileSystem.writeString(IOPath.parse(s"${src}-other/[draft].md"), "d")
     try
       e.query(s"create database '${base}' as prod")
       e.query("use prod")
@@ -110,6 +111,13 @@ class LogWorkspaceStatementsTest extends UniTest:
       e.query("drop workspace docs")
       e.query("drop workspace docs if exists")
       errorOf(e, "from docs").statusCode shouldBe StatusCode.TABLE_NOT_FOUND
+    }
+  }
+
+  test("should read brackets in a local path literally") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}-other/[draft].md' to docs/'d.md'")
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("d.md")
     }
   }
 

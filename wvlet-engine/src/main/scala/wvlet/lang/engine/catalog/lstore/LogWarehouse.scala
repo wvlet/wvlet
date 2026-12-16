@@ -1074,19 +1074,20 @@ class LogWarehouse(
     val id   = requireWorkspace(view, key)
     CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
     val matches = glob.map(LogWorkspaces.glob).getOrElse((_: String) => true)
-    val rows    = LogWorkspaces
-      .entries(view, id, matches)
-      .map { (p, e, v) =>
-        val row = LogWorkspaces.entryRow(p, e, v)
-        content match
-          case None =>
-            row
-          case Some("text") =>
-            row :+ String(readEntry(e), java.nio.charset.StandardCharsets.UTF_8)
-          case Some(_) =>
-            row :+ java.util.Base64.getEncoder.encodeToString(readEntry(e))
-      }
-      .toSeq
+    val rows    =
+      LogWorkspaces
+        .entries(view, id, matches)
+        .map { (p, e, v) =>
+          val row = LogWorkspaces.entryRow(p, e, v)
+          content match
+            case None =>
+              row
+            case Some("text") =>
+              row :+ String(readEntry(e), java.nio.charset.StandardCharsets.UTF_8)
+            case Some(_) =>
+              row :+ java.util.Base64.getEncoder.encodeToString(readEntry(e))
+        }
+        .toSeq
     val schema = LogWorkspaces.filesSchemaOf(content)
     MemTable(as, schema, Seq(LogSystemTables.batchOf(schema, rows)), Nil)
 

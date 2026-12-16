@@ -15,7 +15,7 @@ Syntax fits Wvlet's flow style; names follow the plan except where noted. A work
 | Form | Meaning |
 | --- | --- |
 | `create workspace docs [with k: v]`, `drop workspace docs [if exists]` | `CreateWorkspace`, `DropTable` of the workspace (restore with `restore table`, as for tables) |
-| `from docs [at version n \| at branch b]` | One row per entry: `path`, `bytes`, `sha256`, `content_type`, `mode`, `metadata` (JSON), `object_path`, `version` (the seq of its last put) |
+| `from docs [at version n]` | One row per entry: `path`, `bytes`, `sha256`, `content_type`, `mode`, `metadata` (JSON), `object_path`, `version` (the seq of its last put) |
 | `from files(docs, '**/*.md')` | The same rows, for paths matching a glob (`*` within a segment, `**` across segments) |
 | `from read_text(docs[, glob])`, `from read_bytes(docs[, glob])` | The entry rows plus `text` (UTF-8) or `base64` (the engine has no binary type, so the column names its encoding), read only for the matched entries, at the latest version |
 | `put 'out/*.json' to docs/'runs/' [with message: '…']` | Uploads local files (a glob keeps names relative to its folder; a target not ending in `/` names one file) and commits one `PutFiles`, with `CommitMessage` |

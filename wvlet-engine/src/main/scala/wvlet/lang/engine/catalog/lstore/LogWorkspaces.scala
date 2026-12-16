@@ -365,17 +365,16 @@ object LogWorkspaces:
     val first      = LogChangesets.firstKept(catalog, view)
     val start      = catalog.at(first - 1)
     val changesets = LogChangesets.read(catalog, first - 1, view.seq)
-    val ids        =
-      changesets
-        .flatMap(_.operations)
-        .collect {
-          case PutFiles(w, _) =>
-            w
-          case DeleteFiles(w, _) =>
-            w
-        }
-        .distinct
-        .filter(id => only.forall(_ == id))
+    val ids        = changesets
+      .flatMap(_.operations)
+      .collect {
+        case PutFiles(w, _) =>
+          w
+        case DeleteFiles(w, _) =>
+          w
+      }
+      .distinct
+      .filter(id => only.forall(_ == id))
     val rows = ids.flatMap { id =>
       txChanges(start, id, changesets)
         .groupBy(c => (c.changeset.get.seq, c.changeset.get.ordinal))
@@ -398,8 +397,7 @@ object LogWorkspaces:
           )
         }
     }
-    val sorted = rows.sortBy(r => (-r(1).asInstanceOf[Long], -r(2).asInstanceOf[Long]))
-    // One workspace's log leaves out the workspace column
+    val sorted        = rows.sortBy(r => (-r(1).asInstanceOf[Long], -r(2).asInstanceOf[Long]))
     val (schema, out) =
       if only.isDefined then
         (Schema(logSchema.fields.tail), sorted.map(_.tail))

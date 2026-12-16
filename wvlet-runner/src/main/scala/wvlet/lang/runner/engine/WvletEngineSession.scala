@@ -1093,11 +1093,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             0
         s"${ChangesPin}${c.from}:${c.to.fold("")(_.toString)}:${net}:${c.key.mkString(",")}"
       case f: TablePin.Files =>
-        val glob = f
-          .glob
-          .fold("")(g =>
-            java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(g.getBytes("UTF-8"))
-          )
+        val glob =
+          f.glob
+            .fold("")(g =>
+              java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(g.getBytes("UTF-8"))
+            )
         s"${FilesPin}${f.content.getOrElse("")}:${glob}"
       case other =>
         w.seqOf(other).toString
@@ -1127,7 +1127,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           throw StatusCode
             .INVALID_ARGUMENT
             .newException("changes() of a workspace pairs paths and takes no key")
-        w.workspaceChanges(base, from.toLong, to.toLongOption.getOrElse(w.pinnedSeq), net == "1", as)
+        w.workspaceChanges(
+          base,
+          from.toLong,
+          to.toLongOption.getOrElse(w.pinnedSeq),
+          net == "1",
+          as
+        )
       case Array(from, to, net, key) =>
         w.changesTable(
           base,
@@ -1181,6 +1187,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           case (None, None) =>
             None
       }
+
+  end onDemand
 
   // Types `from t at version 120` (as table `t@120`) and the catalog relations at compile time
   private object compileTables extends EngineCatalog.CompileTables:
@@ -1280,6 +1288,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           showKey(s).map(k => TableRef(DoubleQuotedIdentifier(k, s.span), s.span)).getOrElse(s)
       }
       .asInstanceOf[P]
+
+  end pinReads
 
   private def databaseRoot(path: StringLiteral): String =
     val p = path.unquotedValue
@@ -1704,7 +1714,6 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     }
     .asInstanceOf[Relation]
 
-  // The L-Store database of the current database, for statements that name no table
   private def optionText(o: SaveOption): String =
     o.value match
       case l: StringLiteral =>
@@ -1737,23 +1746,24 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(s"put reads local files, not ${source}", p.sourceLocation)
-    val target = p.path.map(_.unquotedValue).getOrElse("")
+    val target                     = p.path.map(_.unquotedValue).getOrElse("")
     def under(rel: String): String =
       if target.isEmpty || target.endsWith("/") then
         s"${target}${rel}"
       else
         s"${target}/${rel}"
-    def upload(path: String, file: IOPath): LogWorkspaces.Upload =
-      LogWorkspaces.Upload(path, FileSystem.readBytes(file))
-    def filesUnder(dir: IOPath, matches: String => Boolean): Seq[LogWorkspaces.Upload] =
-      FileSystem
-        .list(dir, ListOptions(recursive = true))
-        .filter(FileSystem.isFile)
-        .map(f => (f.relativeTo(dir).posixPath, f))
-        .filter((rel, _) => matches(rel))
-        .sortBy(_._1)
-        .map((rel, f) => upload(under(rel), f))
-    val wild = source.indexWhere(c => c == '*' || c == '?' || c == '[')
+    def upload(path: String, file: IOPath): LogWorkspaces.Upload = LogWorkspaces.Upload(
+      path,
+      FileSystem.readBytes(file)
+    )
+    def filesUnder(dir: IOPath, matches: String => Boolean): Seq[LogWorkspaces.Upload] = FileSystem
+      .list(dir, ListOptions(recursive = true))
+      .filter(FileSystem.isFile)
+      .map(f => (f.relativeTo(dir).posixPath, f))
+      .filter((rel, _) => matches(rel))
+      .sortBy(_._1)
+      .map((rel, f) => upload(under(rel), f))
+    val wild  = source.indexWhere(c => c == '*' || c == '?')
     val files =
       if wild >= 0 then
         val cut = source.lastIndexOf('/', wild)
@@ -1775,11 +1785,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               target
           Seq(upload(name, path))
         else
-          throw StatusCode.FILE_NOT_FOUND.newException(s"File not found: ${source}", p.sourceLocation)
+          throw StatusCode
+            .FILE_NOT_FOUND
+            .newException(s"File not found: ${source}", p.sourceLocation)
     if files.isEmpty then
       throw StatusCode.FILE_NOT_FOUND.newException(s"No file matches ${source}", p.sourceLocation)
     files
 
+  end localUploads
+
+  // The L-Store database of the current database, for statements that name no table
   private def currentLog(what: String): LogWarehouse = requireLog(
     currentDb.fold("t")(d => s"${d}.main.t"),
     what
@@ -2979,8 +2994,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         requireLog(key, "drop workspace").dropWorkspace(key, ifExists = d.ifExists)
       case p: PutWorkspaceFiles =>
         val key = tableKey(p.workspace.fullName)
-        requireLog(key, "put")
-          .putFiles(key, localUploads(p), messageOf(p.options))
+        requireLog(key, "put").putFiles(key, localUploads(p), messageOf(p.options))
       case r: RemoveWorkspaceFiles =>
         val key = tableKey(r.workspace.fullName)
         requireLog(key, "remove").removeFiles(

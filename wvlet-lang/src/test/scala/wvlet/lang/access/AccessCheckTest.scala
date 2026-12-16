@@ -127,6 +127,24 @@ class AccessCheckTest extends UniTest:
     e.getMessage shouldContain "sales.raw.events"
   }
 
+  test("should check workspace statements as writes and reads of the table of their name") {
+    // bob has usage on schema raw, but no create, write, read, or ownership there
+    for wv <- Seq(
+        "create workspace raw.docs",
+        "drop workspace raw.events",
+        "remove raw.events/'a.md'",
+        "put 's3://b/a.md' to raw.events",
+        "show log in raw.events",
+        "from read_text(raw.events)"
+      )
+    do
+      failure(newCompiler(bob), wv).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    // put reads a local file, which needs an admin
+    failure(newCompiler(alice), "put 'a.md' to daily").getMessage shouldContain "read local file"
+    // alice may read schema analytics; DuckDB then refuses the statement itself
+    failure(newCompiler(alice), "show log in daily").statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
   test("should check changes() of a table as a read of the table") {
     failure(newCompiler(bob), "from changes(raw.events, from: 1)").statusCode shouldBe
       StatusCode.PERMISSION_DENIED
