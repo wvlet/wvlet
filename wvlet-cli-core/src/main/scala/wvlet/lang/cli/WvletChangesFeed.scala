@@ -14,6 +14,7 @@
 package wvlet.lang.cli
 
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.SubscriptionRecord
 
 /**
   * The subscription side of `wvlet changes --subscription s [--follow]`: one open catalog of the
@@ -29,14 +30,21 @@ class WvletChangesFeed(
   private val w    =
     new LogWarehouse(root, LogWarehouse.open(root, WvletCatalogCompactCommand.options(profile)))
 
+  // The subscription's latest record this feed read or put, so polls probe the next by name
+  private var known: Option[(Long, SubscriptionRecord)] = None
+
   /**
     * The subscription's version and the latest version, when a version between them changes the
     * table
     */
-  def pending(): Option[(Long, Long)] = w.subscriptionPending(subscription, table)
+  def pending(): Option[(Long, Long)] =
+    val (p, latest) = w.subscriptionPending(subscription, table, known)
+    known = Some(latest)
+    p
 
   /** Moves the subscription to `version`, after its changes up to there are written */
-  def advance(version: Long): Unit = w.advanceSubscription(subscription, version)
+  def advance(version: Long): Unit =
+    known = Some(w.advanceSubscriptionFrom(subscription, version, known.get))
 
 object WvletChangesFeed:
   /** How long `--follow` waits between polls of the log tail when nothing changed */

@@ -242,8 +242,8 @@ trait WvletCliCommands extends LogSupport:
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = handleCommand {
-    def run(start: Long, end: Option[Long], since: Option[String]): Unit =
-      val query  = WvletCliCommands.changesQuery(database, table, start, end, profile, since)
+    def run(start: Long, end: Option[Long]): Unit =
+      val query  = WvletCliCommands.changesQuery(database, table, start, end, profile)
       val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
       WvletCliCommands.throwFirstError(result)
       WvletCliCommands
@@ -253,15 +253,16 @@ trait WvletCliCommands extends LogSupport:
       Console.out.flush()
     (from, subscription) match
       case (Some(start), None) if !follow =>
-        run(start, to, None)
+        run(start, to)
       case (None, Some(s)) if to.isEmpty =>
         val feed = WvletChangesFeed(database, table, s, profile)
         // At least once: the cursor moves only after the changes up to `head` are written
         def poll(): Boolean =
           feed
             .pending()
-            .map { (_, head) =>
-              run(0, Some(head), Some(s))
+            .map { (cursor, head) =>
+              // The range pending() checked, so the advance covers exactly what was written
+              run(cursor, Some(head))
               feed.advance(head)
             }
             .isDefined
@@ -448,15 +449,14 @@ object WvletCliCommands:
 
   /**
     * The query `wvlet changes` runs: import the database at `database` (with the AWS `profile`) and
-    * read `changes(table, from: from[, to: to])`, or `since: subscription 's'` with `since`
+    * read `changes(table, from: from[, to: to])`
     */
   def changesQuery(
       database: String,
       table: String,
       from: Long,
       to: Option[Long],
-      profile: Option[String],
-      since: Option[String] = None
+      profile: Option[String]
   ): String =
     // A single-quoted string takes '' for a quote, and a backquoted name any name without `
     def quoted(s: String) = s"'${s.replace("'", "''")}'"
@@ -466,9 +466,7 @@ object WvletCliCommands:
         .newException(s"wvlet changes takes a table name such as orders or sales.orders: ${table}")
     val name        = table.split("\\.").map(p => s"`${p}`").mkString(".")
     val withProfile = profile.fold("")(p => s" with profile: ${quoted(p)}")
-    val range       =
-      since.fold(s"from: ${from}")(s => s"since: subscription ${quoted(s)}") +
-        to.fold("")(t => s", to: ${t}")
+    val range       = s"from: ${from}" + to.fold("")(t => s", to: ${t}")
     s"import database ${quoted(database)} as changes_db${withProfile}\n" +
       s"from changes(changes_db.${name}, ${range})"
 

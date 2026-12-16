@@ -346,11 +346,23 @@ object LogSubscriptions:
       name: String,
       version: Long,
       now: () => Long = () => System.currentTimeMillis()
-  ): SubscriptionRecord =
+  ): SubscriptionRecord = advanceFrom(c, name, version, None, now)._2
+
+  /**
+    * [[advance]] from `known`, the subscription's latest record a caller already read (probing the
+    * next ones by name instead of listing), returning the new record and its number
+    */
+  def advanceFrom(
+      c: LogCatalog,
+      name: String,
+      version: Long,
+      from: Option[(Long, SubscriptionRecord)],
+      now: () => Long = () => System.currentTimeMillis()
+  ): (Long, SubscriptionRecord) =
     val storage = c.database
     val dir     = branchFolder(c)
-    var known   = Option.empty[(Long, SubscriptionRecord)]
-    var done    = Option.empty[SubscriptionRecord]
+    var known   = from
+    var done    = Option.empty[(Long, SubscriptionRecord)]
     while done.isEmpty do
       val (n, s) = live(c, name, known)
       if version < s.version || version > c.head then
@@ -362,12 +374,12 @@ object LogSubscriptions:
           )
       val next = s.copy(version = version, timeMillis = now())
       if storage.putOwnIfAbsent(path(dir, name, n + 1), next.encode) then
-        done = Some(next)
+        done = Some((n + 1, next))
       else
         known = Some((n, s))
     done.get
 
-  end advance
+  end advanceFrom
 
   /** Drops subscription `name` of branch `c`, stale or live */
   def drop(c: LogCatalog, name: String, now: () => Long = () => System.currentTimeMillis()): Unit =
