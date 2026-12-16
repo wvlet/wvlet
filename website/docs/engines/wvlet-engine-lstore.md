@@ -301,6 +301,19 @@ from system.workspace_log                  -- the log of every workspace; system
 - `from` older than the retention window fails with `VERSION_EXPIRED`, as does a `from` whose log entries expiry deleted (use `net: true`).
 - `show log` lists the commits whose log entries are still kept.
 
+### Working copies
+
+To edit files with editors, agents, or other tools, clone a workspace into a local folder, then commit and pull with [`wvlet workspace`](../usage/cli-reference.md#wvlet-workspace):
+
+```bash
+wvlet workspace clone data/prod docs docs-wc
+# edit files in docs-wc with any tool
+wvlet workspace commit -m 'Update notes' --dir docs-wc
+```
+
+- The folder holds one version of a branch plus your edits. `commit` makes one commit of every changed file. If another writer changed one of those files since your folder's version, `commit` fails, and you run `pull` first. Nothing is overwritten silently.
+- `pull` merges text files by lines, as `git merge-file` does. Overlapping edits leave conflict markers, and `resolve` marks them done.
+
 ## Commit several tables at once {#transactions}
 
 A `transaction { … }` block makes all of its writes visible together, at one version of the database:

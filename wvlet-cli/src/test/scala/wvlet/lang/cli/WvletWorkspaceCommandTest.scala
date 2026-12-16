@@ -62,6 +62,35 @@ class WvletWorkspaceCommandTest extends UniTest:
     output("changes", db, "docs", "--from", "2").trim shouldContain "\"_change\":\"delete\""
   }
 
+  test("should clone, commit, pull, and resolve a workspace folder") {
+    output("workspace", "put", db, "docs", src, "-m", "first")
+    val wc = s"${base}/wc"
+    output("workspace", "clone", db, "docs", wc) shouldContain "Cloned docs (branch main"
+    FileSystem.readString(IOPath.parse(s"${wc}/notes/b.md")) shouldBe "# B"
+    output("workspace", "status", "--dir", wc) shouldContain "No local changes"
+    FileSystem.writeString(IOPath.parse(s"${wc}/a.md"), "# A2\n")
+    FileSystem.writeString(IOPath.parse(s"${wc}/c.md"), "c\n")
+    val st = output("workspace", "status", "--dir", wc)
+    st shouldContain "M a.md"
+    st shouldContain "A c.md"
+    output("workspace", "diff", "--dir", wc) shouldContain "+# A2"
+    output("workspace", "commit", "-m", "edit", "--dir", wc) shouldContain "2 changed"
+    output("workspace", "get", db, "docs", "a.md") shouldBe "# A2\n"
+    // Another writer changes the same file: the commit fails, and pull leaves a conflict
+    FileSystem.writeString(IOPath.parse(s"${src}/a.md"), "# theirs\n")
+    output("workspace", "put", db, "docs", s"${src}/a.md", "-m", "theirs")
+    FileSystem.writeString(IOPath.parse(s"${wc}/a.md"), "# ours\n")
+    intercept[WvletLangException](
+      WvletMain.main(Array("workspace", "commit", "-m", "x", "--dir", wc))
+    ).statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    output("workspace", "pull", "--dir", wc) shouldContain "CONFLICT (text): a.md"
+    output("workspace", "status", "--dir", wc) shouldContain "C a.md (text conflict)"
+    output("workspace", "resolve", "a.md", "--theirs", "--dir", wc) shouldContain
+      "No conflicts left"
+    FileSystem.readString(IOPath.parse(s"${wc}/a.md")) shouldBe "# theirs\n"
+    output("workspace", "commit", "--dir", wc) shouldContain "Nothing to commit"
+  }
+
   test("should need --from for diff and a path for rm") {
     intercept[WvletLangException](WvletMain.main(Array("workspace", "diff", db, "docs")))
       .statusCode shouldBe StatusCode.INVALID_ARGUMENT
