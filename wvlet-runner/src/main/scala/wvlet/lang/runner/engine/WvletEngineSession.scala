@@ -516,7 +516,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // Closes a source holding connections (remote fragments), e.g. scans a LIMIT stopped early
   private def dropAndClose(key: String): Unit =
     val source = engine.catalog.find(key)
-    droppingModel(key)(writer.dropTable(key, ifExists = true))
+    writer.dropTable(key, ifExists = true)
     source.foreach {
       case c: AutoCloseable =>
         c.close()
@@ -2015,7 +2015,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         try logs.foreach { w =>
             if w.endTransaction(publish).isDefined then
               maintenance += (() => writer.maintain(w, tables(w)))
-              maintenance += (() => followModelSources(w, models))
+              // Before any database's expiry, which may drop the versions the models read
+              maintenance.prepend(() => followModelSources(w, models))
           }
         finally logs.filter(_.inTransaction).foreach(_.endTransaction(publish = false))
       finally refreshWarehouse()
@@ -2027,28 +2028,43 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * database ([[LogSubscriptions.modelName]]), and drops those of sources it no longer reads. A
     * failure leaves the sources to their retention: the model's next build may rebuild it
     */
-  private def followModelSources(w: LogWarehouse, models: Seq[String]): Unit = models
-    .filter(k => logOf(k).exists(_ eq w))
-    .foreach { key =>
-      try
-        modelOf(w, key).foreach { (model, prefix) =>
-          val sources =
-            for
-              st <-
-                w.tableState(key).flatMap(t => IncrementalState.fromProperties(t.properties)).toSeq
-              src  <- st.sources
-              base <- src.base
-              l    <- logOf(src.name)
-              id   <- LogId.parse(src.tableId)
-              if !id.isRelative && !(l eq w)
-            yield (l, LogSubscriptions.modelName(w.catalog.protocol.id, model, id), id, base)
-          sources.foreach((l, name, id, base) => LogSubscriptions.follow(l.catalog, name, id, base))
-          dropModelSubscriptions(w, prefix, sources.map((l, name, _, _) => (l, name)))
-        }
-      catch
-        case NonFatal(e) =>
-          warn(s"Couldn't keep the sources of ${key} in other databases: ${e.getMessage}")
-    }
+  private def followModelSources(w: LogWarehouse, models: Seq[String]): Unit =
+    val db       = w.catalog.protocol.id
+    val followed = models
+      .filter(k => logOf(k).exists(_ eq w))
+      .flatMap { key =>
+        try
+          modelOf(w, key).map { (model, prefix) =>
+            val sources =
+              for
+                st <-
+                  w.tableState(key)
+                    .flatMap(t => IncrementalState.fromProperties(t.properties))
+                    .toSeq
+                src  <- st.sources
+                base <- src.base
+                l    <- logOf(src.name)
+                id   <- LogId.parse(src.tableId)
+                if !id.isRelative && !(l eq w)
+              yield (l, LogSubscriptions.modelName(db, model, id), id, base)
+            sources.foreach { (l, name, id, base) =>
+              try
+                LogSubscriptions.follow(l.catalog, name, id, base)
+              catch
+                case NonFatal(e) =>
+                  warn(s"Couldn't keep source ${name} of ${key} readable: ${e.getMessage}")
+            }
+            (prefix, sources.map((l, name, _, _) => (l, name)))
+          }
+        catch
+          case NonFatal(e) =>
+            warn(s"Couldn't keep the sources of ${key} in other databases: ${e.getMessage}")
+            None
+      }
+    if followed.nonEmpty then
+      dropModelSubscriptions(w, followed.map(_._1), followed.flatMap(_._2))
+
+  end followModelSources
 
   // Model `key` of `w` and the prefix of its subscriptions, when it is an incremental model
   private def modelOf(w: LogWarehouse, key: String): Option[(LogId, String)] =
@@ -2066,16 +2082,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     if !inTransaction && !building then
       model.foreach { (w, prefix) =>
         try
-          dropModelSubscriptions(w, prefix, Nil)
+          dropModelSubscriptions(w, Seq(prefix), Nil)
         catch
           case NonFatal(e) =>
             warn(s"Couldn't drop the subscriptions of ${key}: ${e.getMessage}")
       }
 
-  // Drops the subscriptions named with `prefix` in the databases other than `w`, but `keep`
+  // Drops the subscriptions named with one of `prefixes` in the databases other than `w`, but
+  // `keep`, listing each database's subscriptions once
   private def dropModelSubscriptions(
       w: LogWarehouse,
-      prefix: String,
+      prefixes: Seq[String],
       keep: Seq[(LogWarehouse, String)]
   ): Unit = logWarehouses
     .filterNot(_ eq w)
@@ -2083,7 +2100,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       LogSubscriptions
         .of(l.catalog)
         .map(_.name)
-        .filter(n => n.startsWith(prefix) && !keep.exists((k, kn) => (k eq l) && kn == n))
+        .filter(n => prefixes.exists(n.startsWith) && !keep.exists((k, kn) => (k eq l) && kn == n))
         .foreach(n => LogSubscriptions.drop(l.catalog, n))
     }
 
@@ -2944,7 +2961,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   }
 
   /** Drop the table if it exists */
-  def dropTable(name: String): Unit = dropAndClose(tableKey(name))
+  def dropTable(name: String): Unit =
+    val key = tableKey(name)
+    droppingModel(key)(dropAndClose(key))
 
   /**
     * Create or replace the table with the given columns and rows. Each row has one value (a String,

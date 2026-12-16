@@ -315,13 +315,16 @@ object LogSubscriptions:
         case _ =>
       val (m, retention) = RetentionRecord.latest(storage)
       // Read after the retention record: no floor it records is above the head
-      val head   = c.head
-      val n      = prev.fold(1L)(_._1 + 1)
+      val head = c.head
+      val n    = prev.fold(1L)(_._1 + 1)
+      // No cursor below a floor this record shows: those versions may already be gone
+      val floor  = retention.floorOf(c.retentionKey)
+      val low    = tables.map(floor.of).maxOption.getOrElse(floor.floor)
       val record = SubscriptionRecord(
         name,
         c.branch,
         tables.distinct.sorted,
-        at.fold(head)(_.min(head)),
+        at.fold(head)(_.max(low).min(head)),
         maxLagMillis,
         now()
       )
@@ -364,9 +367,9 @@ object LogSubscriptions:
 
   /**
     * Moves subscription `name` of branch `c`, following only `table`, to version `at` (at most the
-    * head): advances it when it is live and at or before `at`, and otherwise (missing, stale,
-    * dropped, or following another table) drops it and creates it again at `at`. For the reserved
-    * [[modelName]]s
+    * head): advances it when it is live and behind `at`, keeps it when ahead, and otherwise
+    * (missing, stale, dropped, or following another table) drops it and creates it again at `at`,
+    * or at the table's floor when expiry passed `at`. For the reserved [[modelName]]s
     */
   def follow(
       c: LogCatalog,
@@ -377,8 +380,8 @@ object LogSubscriptions:
   ): SubscriptionRecord =
     val to = at.min(c.head)
     latest(c.database, branchFolder(c), name) match
-      case Some(r @ (_, s)) if s.isLive && s.tables == Seq(table) && s.version <= to =>
-        if s.version == to then
+      case Some(r @ (_, s)) if s.isLive && s.tables == Seq(table) =>
+        if s.version >= to then
           s
         else
           advanceFrom(c, name, to, Some(r), now)._2

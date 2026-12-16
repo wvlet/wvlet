@@ -302,4 +302,16 @@ class LogSubscriptionsTest extends UniTest:
     LogSubscriptions.follow(c, name, u, head + 10).version shouldBe head
   }
 
+  test("should start a model's subscription at the floor when expiry passed the version read") {
+    val (_, c, t, _) = setup()
+    val read         = c.head - 2
+    c.expire(keepLast, now = soon)
+    val name = LogSubscriptions.modelName("db", LogId(5, 0, 0), t)
+    val s    = LogSubscriptions.follow(c, name, t, read)
+    s.version shouldBe c.retention.floorOf(c.retentionKey).of(t)
+    (s.version > read) shouldBe true
+    // A cursor ahead of the version read stays
+    LogSubscriptions.follow(c, name, t, read).version shouldBe s.version
+  }
+
 end LogSubscriptionsTest
