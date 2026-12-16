@@ -478,8 +478,8 @@ class LogWarehouse(
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(s"at branch ${name} names a branch, not a version")
-      case c: TablePin.Changes =>
-        throw StatusCode.INVALID_ARGUMENT.newException(s"${c.wvlet} names changes, not a version")
+      case p @ (_: TablePin.Changes | _: TablePin.Files) =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"${p.wvlet} names a read, not a version")
 
   /** Table `key` as of version `seq`, named `as` in the engine catalog */
   def tableAtVersion(key: String, seq: Long, as: String): WarehouseTable =
@@ -1060,16 +1060,44 @@ class LogWarehouse(
 
   /**
     * The entries of workspace `key` at version `seq` whose paths match `glob` (all without one),
-    * named `as`: the columns of [[LogWorkspaces.entrySchema]]
+    * named `as`: the columns of [[LogWorkspaces.entrySchema]], and with `content` their bytes as
+    * column `text` (`content` = `text`, UTF-8) or `base64` (`content` = `base64`)
     */
-  def workspaceFiles(key: String, seq: Long, glob: Option[String], as: String): MemTable =
+  def workspaceFiles(
+      key: String,
+      seq: Long,
+      glob: Option[String],
+      as: String,
+      content: Option[String] = None
+  ): MemTable =
     val view = catalog.at(seq)
     val id   = requireWorkspace(view, key)
     CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
     val matches = glob.map(LogWorkspaces.glob).getOrElse((_: String) => true)
-    val rows    = LogWorkspaces.entries(view, id, matches).map(LogWorkspaces.entryRow).toSeq
-    val schema  = LogWorkspaces.entrySchema
+    val rows    = LogWorkspaces
+      .entries(view, id, matches)
+      .map { (p, e, v) =>
+        val row = LogWorkspaces.entryRow(p, e, v)
+        content match
+          case None =>
+            row
+          case Some("text") =>
+            row :+ String(readEntry(e), java.nio.charset.StandardCharsets.UTF_8)
+          case Some(_) =>
+            row :+ java.util.Base64.getEncoder.encodeToString(readEntry(e))
+      }
+      .toSeq
+    val schema = LogWorkspaces.filesSchemaOf(content)
     MemTable(as, schema, Seq(LogSystemTables.batchOf(schema, rows)), Nil)
+
+  /**
+    * The commits that changed workspace `key`, newest first, named `as`: the columns of
+    * [[LogWorkspaces.logSchema]] after `workspace`
+    */
+  def workspaceLog(key: String, as: String): MemTable =
+    val view = catalog.at(pinnedSeq)
+    val id   = requireWorkspace(view, key)
+    LogWorkspaces.logTable(catalog, view, as, workspaceName(view, _), Some(id))
 
   /**
     * The bytes of an entry, read from its object (a range of it when packed) and checked against

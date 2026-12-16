@@ -68,6 +68,10 @@ import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.LogWorkspaces
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.ContextWindow
 import wvlet.lang.compiler.pipeline.DeltaRead
@@ -912,6 +916,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           tablesIn(parts).map((c, sc) => ("tables", c, sc))
         case ShowType.versions =>
           Some(("versions", tableKey(parts.mkString(".")), ""))
+        case ShowType.log =>
+          Some(("log", tableKey(parts.mkString(".")), ""))
         case _ =>
           None
     target.map((kind, c, sc) => s"${ShowKeyPrefix}${kind}/${c}/${sc}/${like}")
@@ -994,6 +1000,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     def str(cols: String*): Schema     = Schema(cols.map(n => Field(n, PType.Str)).toIndexedSeq)
     if kind == "versions" then
       return requireLog(c, s"show versions in ${c}").versionsTable(c, key)
+    if kind == "log" then
+      return requireLog(c, s"show log in ${c}").workspaceLog(c, key)
     val (schema, rows) =
       kind match
         case "catalogs" =>
@@ -1084,14 +1092,42 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           else
             0
         s"${ChangesPin}${c.from}:${c.to.fold("")(_.toString)}:${net}:${c.key.mkString(",")}"
+      case f: TablePin.Files =>
+        val glob = f
+          .glob
+          .fold("")(g =>
+            java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(g.getBytes("UTF-8"))
+          )
+        s"${FilesPin}${f.content.getOrElse("")}:${glob}"
       case other =>
         w.seqOf(other).toString
 
   private val ChangesPin = "changes:"
+  private val FilesPin   = "files:"
+
+  // The table of `files(docs, ...)`, `read_text`, or `read_bytes` from the pin suffix pinKey made
+  private def filesOf(w: LogWarehouse, base: String, pin: String, as: String): TableSource =
+    pin.stripPrefix(FilesPin).split(":", -1) match
+      case Array(content, glob) =>
+        w.workspaceFiles(
+          base,
+          w.pinnedSeq,
+          Option.when(glob.nonEmpty)(String(java.util.Base64.getUrlDecoder.decode(glob), "UTF-8")),
+          as,
+          Option.when(content.nonEmpty)(content)
+        )
+      case _ =>
+        throw StatusCode.UNEXPECTED_STATE.newException(s"Invalid files key: ${as}")
 
   // The table of `changes(t, ...)` from the pin suffix pinKey made
   private def changesOf(w: LogWarehouse, base: String, pin: String, as: String): TableSource =
     pin.stripPrefix(ChangesPin).split(":", -1) match
+      case Array(from, to, net, key) if w.isWorkspace(base) =>
+        if key.nonEmpty then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("changes() of a workspace pairs paths and takes no key")
+        w.workspaceChanges(base, from.toLong, to.toLongOption.getOrElse(w.pinnedSeq), net == "1", as)
       case Array(from, to, net, key) =>
         w.changesTable(
           base,
@@ -1128,6 +1164,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         (systemRelation(base), pin.map(p => p.toLongOption.toLeft(p))) match
           case (None, Some(Right(p))) if p.startsWith(ChangesPin) =>
             Some(changesOf(w, base, p, key))
+          case (None, Some(Right(p))) if p.startsWith(FilesPin) =>
+            Some(filesOf(w, base, p, key))
+          case (None, Some(Left(seq))) if w.isWorkspaceAt(base, seq) =>
+            Some(w.workspaceFiles(base, seq, None, key))
+          case (None, None) if w.isWorkspace(base) =>
+            Some(w.workspaceFiles(base, w.pinnedSeq, None, key))
           case (Some(rel), Some(Right(branch))) =>
             w.systemTableOnBranch(rel, branch, key)
           case (Some(rel), version) =>
@@ -1153,6 +1195,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       val key                         = tableKey(name.fullName)
       val source: Option[TableSource] =
         pin match
+          // A workspace's are typed by their columns alone; they are read when the statement runs
+          case Some(f: TablePin.Files) =>
+            logOf(key)
+              .filter(_.isWorkspace(key))
+              .map(_ => MemTable(key, LogWorkspaces.filesSchemaOf(f.content), Nil, Nil))
+          case Some(c: TablePin.Changes) if logOf(key).exists(_.isWorkspace(key)) =>
+            Some(MemTable(key, LogWorkspaces.changeSchema, Nil, Nil))
           // Typed by the table's columns at `to`; the changes are read when the statement runs
           case Some(c: TablePin.Changes) =>
             try
@@ -1174,6 +1223,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             Some(catalogsTable(key))
           case None if key.equalsIgnoreCase("system.branches") =>
             Some(MemTable(key, branchesSchema, Nil, Nil))
+          case None if systemRelation(key).isEmpty =>
+            logOf(key)
+              .filter(_.isWorkspace(key))
+              .map(_ => MemTable(key, LogWorkspaces.entrySchema, Nil, Nil))
           case None =>
             systemRelation(key).flatMap(rel =>
               logOf(key)
@@ -1203,6 +1256,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         pin match
           case c: TablePin.Changes =>
             s"changes(${fullName}, ${c.args})"
+          case f: TablePin.Files =>
+            s"${f.function}(${fullName})"
           case p =>
             s"${fullName} ${p.wvlet}"
       val w = requireLog(key, what)
@@ -1650,6 +1705,81 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     .asInstanceOf[Relation]
 
   // The L-Store database of the current database, for statements that name no table
+  private def optionText(o: SaveOption): String =
+    o.value match
+      case l: StringLiteral =>
+        l.unquotedValue
+      case l: Literal =>
+        l.stringValue
+      case other =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${o.key.leafName} takes a literal, not ${other.nodeName}")
+
+  // `with message: '...'`, the only option of put and remove
+  private def messageOf(options: List[SaveOption]): Option[String] =
+    options.foreach { o =>
+      if !o.key.leafName.equalsIgnoreCase("message") then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Unknown option ${o.key.leafName}: put and remove take message")
+    }
+    options.headOption.map(optionText)
+
+  /**
+    * The local files of `put`, each with its workspace path: a file goes to the target path, or
+    * under the target folder by its name; a folder's files and a glob's matches keep their paths
+    * below the folder (the glob's part before its first wildcard)
+    */
+  private def localUploads(p: PutWorkspaceFiles)(using Context): Seq[LogWorkspaces.Upload] =
+    val source = p.source.unquotedValue
+    if source.contains("://") then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"put reads local files, not ${source}", p.sourceLocation)
+    val target = p.path.map(_.unquotedValue).getOrElse("")
+    def under(rel: String): String =
+      if target.isEmpty || target.endsWith("/") then
+        s"${target}${rel}"
+      else
+        s"${target}/${rel}"
+    def upload(path: String, file: IOPath): LogWorkspaces.Upload =
+      LogWorkspaces.Upload(path, FileSystem.readBytes(file))
+    def filesUnder(dir: IOPath, matches: String => Boolean): Seq[LogWorkspaces.Upload] =
+      FileSystem
+        .list(dir, ListOptions(recursive = true))
+        .filter(FileSystem.isFile)
+        .map(f => (f.relativeTo(dir).posixPath, f))
+        .filter((rel, _) => matches(rel))
+        .sortBy(_._1)
+        .map((rel, f) => upload(under(rel), f))
+    val wild = source.indexWhere(c => c == '*' || c == '?' || c == '[')
+    val files =
+      if wild >= 0 then
+        val cut = source.lastIndexOf('/', wild)
+        val dir =
+          if cut < 0 then
+            "."
+          else
+            source.substring(0, cut)
+        filesUnder(IOPath.parse(resolvePath(dir)), LogWorkspaces.glob(source.substring(cut + 1)))
+      else
+        val path = IOPath.parse(resolvePath(source))
+        if FileSystem.isDirectory(path) then
+          filesUnder(path, _ => true)
+        else if FileSystem.isFile(path) then
+          val name =
+            if target.isEmpty || target.endsWith("/") then
+              s"${target}${path.fileName}"
+            else
+              target
+          Seq(upload(name, path))
+        else
+          throw StatusCode.FILE_NOT_FOUND.newException(s"File not found: ${source}", p.sourceLocation)
+    if files.isEmpty then
+      throw StatusCode.FILE_NOT_FOUND.newException(s"No file matches ${source}", p.sourceLocation)
+    files
+
   private def currentLog(what: String): LogWarehouse = requireLog(
     currentDb.fold("t")(d => s"${d}.main.t"),
     what
@@ -2837,6 +2967,27 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         w.catalog.createBranch(branchName(c.name), c.pin.map(w.seqOf))
       case u: UseBranch =>
         useBranch(u)
+      case c: CreateWorkspace =>
+        val key = tableKey(c.name.fullName)
+        requireLog(key, "create workspace").createWorkspace(
+          key,
+          c.options.map(o => o.key.leafName -> optionText(o)).toMap,
+          ifNotExists = c.ifNotExists
+        )
+      case d: DropWorkspace =>
+        val key = tableKey(d.name.fullName)
+        requireLog(key, "drop workspace").dropWorkspace(key, ifExists = d.ifExists)
+      case p: PutWorkspaceFiles =>
+        val key = tableKey(p.workspace.fullName)
+        requireLog(key, "put")
+          .putFiles(key, localUploads(p), messageOf(p.options))
+      case r: RemoveWorkspaceFiles =>
+        val key = tableKey(r.workspace.fullName)
+        requireLog(key, "remove").removeFiles(
+          key,
+          r.paths.map(_.unquotedValue),
+          messageOf(r.options)
+        )
       case d: DropBranch =>
         dropBranch(d)
       case c: CreateTable =>

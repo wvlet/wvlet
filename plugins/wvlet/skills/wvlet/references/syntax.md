@@ -387,6 +387,16 @@ restore table orders at version 120        -- roll orders back to version 120, a
 call set_retention(dropped_days: 30)       -- keep the latest drop of each name restorable for 30 days (default 7)
 reshape orders { rename note as memo }     -- add/drop/rename/widen columns: no data file is rewritten
 
+create workspace docs                      -- versioned files next to the tables, named like a table
+put 'notes' to docs with message: 'import' -- upload a local folder (or a file, or a glob 'out/**/*.json') as one commit; unchanged files are skipped
+put 'out/r.md' to docs/'reports/latest.md' -- one file at a path; docs/'runs/' puts files under a folder
+remove docs/'tmp/', docs/'old.md'          -- a folder (ending in /) and a file, as one commit
+from docs                                  -- path, bytes, sha256, content_type, mode, metadata, object_path, version (at version n too)
+from read_text(docs, '**/*.md')            -- the files a glob matches, with column text; files(docs, 'g') without content, read_bytes(...) with base64
+show log in docs                           -- commits that changed docs: message, added, modified, deleted, paths (all: system.workspace_log)
+from changes(docs, from: 120)              -- path changes per transaction: _change add/modify/delete
+show diff in docs from version 120 to version 130  -- net path changes = changes(docs, from: 120, to: 130, net: true)
+
 import database 'data/prod'                -- name a database by path: alias prod
 create database 'scratch' as dev           -- a new database
 create database 'scratch' as dev if not exists  -- create, or open the one there

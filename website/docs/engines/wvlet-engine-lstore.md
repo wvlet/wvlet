@@ -238,6 +238,50 @@ After `drop branch`, the next expiry deletes the files `main` replaced that the 
 - A branch that other branches start from can't be dropped until they are, and the files it shares with them count toward none of them.
 - Files that only two branches share (siblings forked after the same writes) count toward neither, so dropping both frees more than the sum of their `own_bytes`.
 
+## Workspaces: versioned files {#workspaces}
+
+A workspace keeps files, such as notes, configs, models, or a run's outputs, in a database next to its tables. Every `put` and `remove` is a commit, so the files have the same versions, history, and retention as the tables:
+
+```wvlet
+create workspace docs                                 -- named like a table: prod.main.docs
+put 'notes' to docs with message: 'first import'      -- a local folder's files, paths kept below it
+put 'out/**/*.json' to docs/'runs/'                   -- a glob's matches under folder runs/
+put 'out/report.md' to docs/'reports/latest.md'       -- one file at a path
+remove docs/'tmp/', docs/'old.md'                     -- a folder (ending in /) and a file; docs/'/' removes all
+drop workspace docs
+```
+
+- `put` reads local files, uploads the changed ones, and commits them as one version. Files whose content, mode, and metadata equal their entries are skipped, and when none changed nothing is committed, not even the message.
+- Paths are relative, separated by `/`, and can't hold `.` or `..` parts. A workspace and a table can't share a name; names are compared ignoring case.
+- On a server with an access policy, `put` reads local files and needs an admin, as `from 'file.parquet'` does. A workspace is secured as a table of its name: `put` and `remove` need `write`, reads need `read`.
+
+Read the files as tables:
+
+```wvlet
+from docs                                  -- one row per file: path, bytes, sha256, content_type, mode, metadata, object_path, version
+from docs at version 120                   -- the files as of a version
+from files(docs, 'notes/')                 -- only the paths a glob matches: * and ? within a folder, ** across folders, a trailing / for a folder
+from read_text(docs, '**/*.md')            -- the columns of files(...), then text, each file as UTF-8
+from read_bytes(docs, 'img/*.png')         -- then base64, each file's bytes in Base64
+```
+
+`version` is the version that last wrote the file, and `object_path` the object that holds its bytes in the database folder.
+
+### History and diffs
+
+```wvlet
+show log in docs                           -- the commits that changed docs, newest first: message, added, modified, deleted, paths
+from changes(docs, from: 120)              -- each path change after version 120, per transaction
+show diff in docs from version 120 to version 130  -- the net changes: changes(docs, from: 120, to: 130, net: true)
+from system.workspace_log                  -- the log of every workspace; system.workspace_files lists every file
+```
+
+- A row of `changes(docs, ...)` has `path`, `old_mode`, `new_mode`, `old_sha256`, `new_sha256`, `old_object_path`, `new_object_path`, and `bytes` (the new size, or the old one for a delete), then the [change columns](#columns) with `_change` set to `add`, `modify`, or `delete`.
+- Files are compared by content, mode, and metadata, so moving bytes into another object changes nothing, and a file put back as it was is no change.
+- Within a transaction each change is taken against the state the earlier ones left. `net: true` compares the two versions directly: `_version` is the last version, and the other transaction columns are null.
+- `from` older than the retention window fails with `VERSION_EXPIRED`, as does a `from` whose log entries expiry deleted (use `net: true`).
+- `show log` lists the commits whose log entries are still kept.
+
 ## Commit several tables at once {#transactions}
 
 A `transaction { … }` block makes all of its writes visible together, at one version of the database:
@@ -525,6 +569,7 @@ Each refresh writes a new metadata file and deletes the one it replaces, so re-r
 - Databases live in local folders or under S3, GCS, or Azure prefixes, not on https.
 - One database per write and per `transaction` block.
 - Branches aren't merged back into `main`.
+- Workspaces take files from the local file system only, and no statement writes a workspace file back to a local file: read it with `read_text` or `read_bytes`.
 
 ## Next
 

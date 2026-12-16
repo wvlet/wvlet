@@ -554,7 +554,8 @@ object AccessCheck extends Phase("access-check"):
       if s.inExpr.nonEmpty then
         s.showType match
           case ShowType.columns | ShowType.createTable | ShowType.createView | ShowType
-                .createMaterializedView | ShowType.stats | ShowType.versions | ShowType.branches =>
+                .createMaterializedView | ShowType.stats | ShowType.versions | ShowType.branches |
+              ShowType.log =>
             requireVisibleTable(s.inExpr, s.span)
           case ShowType.createSchema =>
             if hiddenStrictly(schemaTarget(s.inExpr)) then
@@ -730,6 +731,20 @@ object AccessCheck extends Phase("access-check"):
           require(schemaTarget(d.schema), Privilege.ownership, d.span)
         case u: UseBranch =>
           require(SecurableObject.catalog(ctx.catalog.catalogName), Privilege.usage, u.span)
+        // A workspace is secured as the table of its name
+        case c: CreateWorkspace =>
+          targetOf(c.name)._2 match
+            case SecurableObject.Table(cn, s, _) =>
+              require(SecurableObject.schema(cn, s), Privilege.create, c.span)
+            case _ =>
+        case d: DropWorkspace =>
+          require(targetOf(d.name)._2, Privilege.ownership, d.span)
+        // put reads local files as a file scan does
+        case p: PutWorkspaceFiles =>
+          checkPath(p.source.unquotedValue, p.span)
+          require(targetOf(p.workspace)._2, Privilege.write, p.span)
+        case r: RemoveWorkspaceFiles =>
+          require(targetOf(r.workspace)._2, Privilege.write, r.span)
         case _: TableDef | _: AlterVariable =>
         case other                          =>
           // Databases, snapshots, and branches change a whole catalog or attach new ones

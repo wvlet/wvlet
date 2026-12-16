@@ -2158,6 +2158,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             notSupported("SHOW STATS FOR")
       case s: Show if s.showType == ShowType.versions =>
         notSupported("SHOW VERSIONS")
+      case s: Show if s.showType == ShowType.log =>
+        notSupported("SHOW LOG")
       case s: Show if s.showType == ShowType.branches =>
         dbType match
           case DBType.Trino =>

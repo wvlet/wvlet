@@ -44,6 +44,14 @@ object LogWorkspaces:
     )
   )
 
+  /** The columns of `files(docs)`, and with `content` those of `read_text` or `read_bytes` */
+  def filesSchemaOf(content: Option[String]): Schema =
+    content match
+      case None =>
+        entrySchema
+      case Some(c) =>
+        Schema(entrySchema.fields :+ Field(c, PType.Str))
+
   /** The columns of `system.workspace_files`: the workspace's name, then an entry's */
   val filesSchema: Schema = Schema(Field("workspace", PType.Str) +: entrySchema.fields)
 
@@ -344,13 +352,15 @@ object LogWorkspaces:
 
   /**
     * `system.workspace_log` of `view`: one row per changeset and workspace it changed, newest
-    * first, for the changesets `catalog` still keeps. `name` names a workspace by id
+    * first, for the changesets `catalog` still keeps. `name` names a workspace by id; with `only`,
+    * the commits of that workspace, without the workspace column
     */
   def logTable(
       catalog: LogCatalog,
       view: CatalogView,
       as: String,
-      name: LogId => String
+      name: LogId => String,
+      only: Option[LogId] = None
   ): MemTable =
     val first      = LogChangesets.firstKept(catalog, view)
     val start      = catalog.at(first - 1)
@@ -365,6 +375,7 @@ object LogWorkspaces:
             w
         }
         .distinct
+        .filter(id => only.forall(_ == id))
     val rows = ids.flatMap { id =>
       txChanges(start, id, changesets)
         .groupBy(c => (c.changeset.get.seq, c.changeset.get.ordinal))
@@ -388,7 +399,13 @@ object LogWorkspaces:
         }
     }
     val sorted = rows.sortBy(r => (-r(1).asInstanceOf[Long], -r(2).asInstanceOf[Long]))
-    MemTable(as, logSchema, Seq(LogSystemTables.batchOf(logSchema, sorted)), Nil)
+    // One workspace's log leaves out the workspace column
+    val (schema, out) =
+      if only.isDefined then
+        (Schema(logSchema.fields.tail), sorted.map(_.tail))
+      else
+        (logSchema, sorted)
+    MemTable(as, schema, Seq(LogSystemTables.batchOf(schema, out)), Nil)
 
   end logTable
 
