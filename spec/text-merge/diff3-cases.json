@@ -1,0 +1,2102 @@
+[
+{
+"base": "| a | b |",
+"ours": "> quote\n",
+"theirs": "\n",
+"merged": "<<<<<<< ours\n> quote\n||||||| base\n| a | b |\n=======\n\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 55 alpha\n- item two\nline 989 δέλτα\n## Design\n## Design\nline 625 beta\n  return x\n# Notes\n\n",
+"ours": "line 55 alpha\n- item two\nline 989 δέλτα\nline 456 δέλτα\n## Design\nline 625 beta\n## Tests\n\n",
+"theirs": "line 55 alpha\n- item two\nline 989 δέλτα\n## Design\n## Design\n\n  return x\n# Notes\n\n",
+"merged": "line 55 alpha\n- item two\nline 989 δέλτα\nline 456 δέλτα\n## Design\n<<<<<<< ours\nline 625 beta\n## Tests\n||||||| base\nline 625 beta\n  return x\n# Notes\n=======\n\n  return x\n# Notes\n>>>>>>> theirs\n\n",
+"conflicts": 1
+},
+{
+"base": "emoji 🎉 line\nline 186 beta\n}\n|---|---|\n",
+"ours": "日本語の行\n\n}\n|---|---|\nline 975 alpha\n",
+"theirs": "|---|---|\n}\n|---|---|\n",
+"merged": "<<<<<<< ours\n日本語の行\n\n||||||| base\nemoji 🎉 line\nline 186 beta\n=======\n|---|---|\n>>>>>>> theirs\n}\n|---|---|\nline 975 alpha\n",
+"conflicts": 1
+},
+{
+"base": "line 553 δέλτα\nnaïve café\nemoji 🎉 line\nline 716 beta\n|---|---|\nline 637 gamma\nline 176 beta\nline 903 beta\n> quote\nSome prose that runs for a while.\nnaïve café\n",
+"ours": "line 553 δέλτα\nnaïve café\nemoji 🎉 line\nline 716 beta\n|---|---|\nnaïve café\nline 637 gamma\nline 176 beta\n}\n> quote\nSome prose that runs for a while.\nnaïve café\n",
+"theirs": "line 553 δέλτα\nnaïve café\nemoji 🎉 line\nline 716 beta\n|---|---|\nline 637 gamma\nline 176 beta\nline 903 beta\nSome prose that runs for a while.\nSome prose that runs for a while.\nnaïve café\n",
+"merged": "line 553 δέλτα\nnaïve café\nemoji 🎉 line\nline 716 beta\n|---|---|\nnaïve café\nline 637 gamma\nline 176 beta\n<<<<<<< ours\n}\n> quote\n||||||| base\nline 903 beta\n> quote\n=======\nline 903 beta\nSome prose that runs for a while.\n>>>>>>> theirs\nSome prose that runs for a while.\nnaïve café\n",
+"conflicts": 1
+},
+{
+"base": "naïve café\n```\n\nline 987 gamma\n# Notes\n",
+"ours": "naïve café\n```\n\nnaïve café\n# Notes\n",
+"theirs": "naïve café\n# Notes\n\nline 176 δέλτα\n# Notes\n",
+"merged": "naïve café\n# Notes\n\n<<<<<<< ours\nnaïve café\n||||||| base\nline 987 gamma\n=======\nline 176 δέλτα\n>>>>>>> theirs\n# Notes\n",
+"conflicts": 1
+},
+{
+"base": "line 51 beta\nline 258 gamma\nemoji 🎉 line\nline 905 δέλτα\ndef f(x):\nline 455 alpha\nnaïve café\nnaïve café\n",
+"ours": "line 51 beta\nline 258 gamma\nemoji 🎉 line\nline 905 δέλτα\ndef f(x):\nline 455 alpha\nnaïve café\nnaïve café\n",
+"theirs": "line 51 beta\nline 258 gamma\nline 905 δέλτα\ndef f(x):\nline 921 beta\nnaïve café\nnaïve café\n",
+"merged": "line 51 beta\nline 258 gamma\nline 905 δέλτα\ndef f(x):\nline 921 beta\nnaïve café\nnaïve café\n",
+"conflicts": 0
+},
+{
+"base": "- item three\nline 346 alpha\n日本語の行\nline 302 alpha\n## Design\n| a | b |\nline 22 alpha\n# Notes\n}\n# Notes\n- item one\nline 830 alpha\nline 604 alpha\n",
+"ours": "- item three\nline 346 alpha\n日本語の行\nline 302 alpha\n## Design\n| a | b |\nline 22 alpha\n# Notes\n}\n# Notes\n- item one\nline 830 alpha\nline 604 alpha\n",
+"theirs": "- item three\nline 346 alpha\n日本語の行\nline 302 alpha\n## Design\nline 22 alpha\n# Notes\n}\n日本語の行\n# Notes\n- item one\nline 830 alpha\nline 604 alpha\nline 253 alpha\n",
+"merged": "- item three\nline 346 alpha\n日本語の行\nline 302 alpha\n## Design\nline 22 alpha\n# Notes\n}\n日本語の行\n# Notes\n- item one\nline 830 alpha\nline 604 alpha\nline 253 alpha\n",
+"conflicts": 0
+},
+{
+"base": "line 591 beta\n  return x\nline 657 beta\n| a | b |\n## Design\nline 227 beta\nline 925 beta\nline 912 beta\n## Design\nemoji 🎉 line",
+"ours": "line 591 beta\n  return x\nline 657 beta\n| a | b |\n## Design\nline 925 beta\nline 912 beta\n## Design\nemoji 🎉 line\n",
+"theirs": "line 591 beta\n  return x\nline 657 beta\n| a | b |\n## Design\n日本語の行\nline 925 beta\nline 912 beta\n## Design\nemoji 🎉 line\n",
+"merged": "line 591 beta\n  return x\nline 657 beta\n| a | b |\n## Design\n<<<<<<< ours\n||||||| base\nline 227 beta\n=======\n日本語の行\n>>>>>>> theirs\nline 925 beta\nline 912 beta\n## Design\nemoji 🎉 line\n",
+"conflicts": 1
+},
+{
+"base": "line 705 δέλτα\nline 987 gamma\n",
+"ours": "line 705 δέλτα\nline 825 gamma\nnaïve café\nline 67 beta\n",
+"theirs": "",
+"merged": "<<<<<<< ours\nline 705 δέλτα\nline 825 gamma\nnaïve café\nline 67 beta\n||||||| base\nline 705 δέλτα\nline 987 gamma\n=======\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "}\nline 631 beta\n- item one\nline 239 gamma\nline 523 beta\nline 824 δέλτα\n",
+"ours": "}\n}\n- item one\nline 239 gamma\nline 523 beta\nline 824 δέλτα\n\n",
+"theirs": "Some prose that runs for a while.\nline 303 δέλτα\n- item one\nline 239 gamma\nline 824 δέλτα\n",
+"merged": "<<<<<<< ours\n}\n}\n||||||| base\n}\nline 631 beta\n=======\nSome prose that runs for a while.\nline 303 δέλτα\n>>>>>>> theirs\n- item one\nline 239 gamma\nline 824 δέλτα\n\n",
+"conflicts": 1
+},
+{
+"base": "- item two\nline 118 gamma\nline 243 beta\n- item three\n| a | b |\ndef f(x):\nline 18 beta\nSome prose that runs for a while.\n",
+"ours": "line 118 gamma\nline 243 beta\n- item three\n| a | b |\ndef f(x):\nline 18 beta\nSome prose that runs for a while.\n",
+"theirs": "- item two\nline 118 gamma\nline 773 beta\nline 243 beta\n- item three\n| a | b |\ndef f(x):\n}\nSome prose that runs for a while.\n",
+"merged": "line 118 gamma\nline 773 beta\nline 243 beta\n- item three\n| a | b |\ndef f(x):\n}\nSome prose that runs for a while.\n",
+"conflicts": 0
+},
+{
+"base": "line 697 alpha\n}\n# Notes\nline 616 alpha\nnaïve café\n",
+"ours": "- item one\nline 697 alpha\n}\nline 516 δέλτα\n# Notes\n  return x\nnaïve café\n",
+"theirs": "- item one\nline 697 alpha\n}\nline 516 δέλτα\n# Notes\n  return x\nnaïve café",
+"merged": "- item one\nline 697 alpha\n}\nline 516 δέλτα\n# Notes\n<<<<<<< ours\n  return x\nnaïve café\n||||||| base\nline 616 alpha\nnaïve café\n=======\n  return x\nnaïve café\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 165 gamma\n# Notes\nline 351 δέλτα\nSome prose that runs for a while.\n| a | b |\nline 676 beta\n}\n}\n",
+"ours": "line 165 gamma\n\nline 351 δέλτα\nSome prose that runs for a while.\n| a | b |\nline 676 beta\n}\n}\n",
+"theirs": "line 165 gamma\n# Notes\nline 351 δέλτα\nSome prose that runs for a while.\n| a | b |\n# Notes\nline 676 beta\n}\n}\n",
+"merged": "line 165 gamma\n\nline 351 δέλτα\nSome prose that runs for a while.\n| a | b |\n# Notes\nline 676 beta\n}\n}\n",
+"conflicts": 0
+},
+{
+"base": "> quote\n| a | b |\nline 315 beta\n  return x\n## Design\ndef f(x):\n\nSome prose that runs for a while.\n",
+"ours": "> quote\n> quote\nline 315 beta\n  return x\n## Design\ndef f(x):\n\nSome prose that runs for a while.\n",
+"theirs": "> quote\n| a | b |\nline 315 beta\n  return x\n## Design\ndef f(x):\n\nSome prose that runs for a while.\n",
+"merged": "> quote\n> quote\nline 315 beta\n  return x\n## Design\ndef f(x):\n\nSome prose that runs for a while.\n",
+"conflicts": 0
+},
+{
+"base": "Some prose that runs for a while.\n| a | b |\nline 985 beta\nline 371 gamma\nline 456 alpha\n\n# Notes\n\nline 300 gamma\nline 425 δέλτα\nline 98 beta\n  return x\n",
+"ours": "Some prose that runs for a while.\n| a | b |\nline 985 beta\nline 371 gamma\nline 456 alpha\n\n# Notes\n\nline 300 gamma\nline 42 alpha\nline 425 δέλτα\nline 236 beta\n  return x\n## Tests\n",
+"theirs": "Some prose that runs for a while.\n}\n| a | b |\nline 985 beta\nline 371 gamma\nline 456 alpha\n\n# Notes\n\nline 300 gamma\nline 425 δέλτα\nline 98 beta\nline 633 alpha\n",
+"merged": "Some prose that runs for a while.\n}\n| a | b |\nline 985 beta\nline 371 gamma\nline 456 alpha\n\n# Notes\n\nline 300 gamma\nline 42 alpha\nline 425 δέλτα\n<<<<<<< ours\nline 236 beta\n  return x\n## Tests\n||||||| base\nline 98 beta\n  return x\n=======\nline 98 beta\nline 633 alpha\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "## Tests\ndef f(x):\nSome prose that runs for a while.\nline 956 beta\nline 462 gamma\n  return x\n## Design\n\n\n",
+"ours": "## Tests\ndef f(x):\nSome prose that runs for a while.\nline 462 gamma\n  return x\n## Design\n\n",
+"theirs": "## Tests\ndef f(x):\nSome prose that runs for a while.\nline 956 beta\nline 462 gamma\n  return x\n## Design\n\n\n",
+"merged": "## Tests\ndef f(x):\nSome prose that runs for a while.\nline 462 gamma\n  return x\n## Design\n\n",
+"conflicts": 0
+},
+{
+"base": "line 848 beta\nline 856 δέλτα\nline 212 δέλτα\nline 607 δέλτα\nline 775 δέλτα\n\nline 305 gamma\nline 851 beta\n- item one\n## Design\nline 793 alpha\n\n- item three\n",
+"ours": "line 856 δέλτα\nline 212 δέλτα\nline 607 δέλτα\nline 775 δέλτα\n\nline 851 beta\n- item one\n## Design\nline 793 alpha\n\n- item three\n",
+"theirs": "line 856 δέλτα\nline 212 δέλτα\nline 607 δέλτα\nline 775 δέλτα\n\nline 305 gamma\nline 851 beta\n- item one\n## Design\nline 793 alpha\n\n- item three\n",
+"merged": "line 856 δέλτα\nline 212 δέλτα\nline 607 δέλτα\nline 775 δέλτα\n\nline 851 beta\n- item one\n## Design\nline 793 alpha\n\n- item three\n",
+"conflicts": 0
+},
+{
+"base": "\n|---|---|\n|---|---|\n日本語の行\n}\n> quote\n|---|---|\nline 646 alpha\n",
+"ours": "\n  return x\n|---|---|\n|---|---|\n日本語の行\n}\n# Notes\n> quote\n|---|---|\n",
+"theirs": "\n|---|---|\n|---|---|\ndef f(x):\n}\n- item one\n|---|---|\nline 646 alpha\n",
+"merged": "\n  return x\n|---|---|\n|---|---|\ndef f(x):\n}\n<<<<<<< ours\n# Notes\n> quote\n||||||| base\n> quote\n=======\n- item one\n>>>>>>> theirs\n|---|---|\n",
+"conflicts": 1
+},
+{
+"base": "> quote\nline 550 beta\n  return x\nline 673 gamma\n> quote\n|---|---|\nline 851 alpha\n## Design\n",
+"ours": "> quote\nline 550 beta\n  return x\nline 782 beta\n> quote\n|---|---|\n## Design\n",
+"theirs": "> quote\nline 550 beta\n  return x\nline 782 beta\n> quote\n|---|---|\n## Design\n",
+"merged": "> quote\nline 550 beta\n  return x\nline 782 beta\n> quote\n|---|---|\n## Design\n",
+"conflicts": 0
+},
+{
+"base": "\nline 424 gamma\n| a | b |\n```\n- item two\nline 663 alpha\n- item two\nline 679 alpha\n  return x\nline 142 beta\n",
+"ours": "\nline 424 gamma\n| a | b |\n```\n- item two\nline 663 alpha\nline 940 beta\nline 679 alpha\n  return x\nline 142 beta\nline 889 alpha\n",
+"theirs": "\nline 424 gamma\n| a | b |\n```\n```\nline 663 alpha\n- item two\nline 679 alpha\n  return x\n| a | b |\nline 758 beta\n",
+"merged": "\nline 424 gamma\n| a | b |\n```\n```\nline 663 alpha\nline 940 beta\nline 679 alpha\n  return x\n<<<<<<< ours\nline 142 beta\nline 889 alpha\n||||||| base\nline 142 beta\n=======\n| a | b |\nline 758 beta\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 614 beta\n",
+"ours": "line 614 beta\n",
+"theirs": "",
+"merged": "",
+"conflicts": 0
+},
+{
+"base": "line 634 gamma\n- item two\ndef f(x):\nline 982 gamma\nSome prose that runs for a while.\nline 332 beta\nline 181 gamma\n\nemoji 🎉 line\n> quote\n  return x\nline 463 gamma\n",
+"ours": "line 634 gamma\n## Design\n\ndef f(x):\nline 982 gamma\nSome prose that runs for a while.\nline 332 beta\nline 181 gamma\n\nemoji 🎉 line\n  return x\nline 463 gamma\n",
+"theirs": "line 634 gamma\n- item two\ndef f(x):\nline 982 gamma\nSome prose that runs for a while.\nline 332 beta\nline 181 gamma\n\nemoji 🎉 line\n> quote\n  return x\nline 463 gamma\n",
+"merged": "line 634 gamma\n## Design\n\ndef f(x):\nline 982 gamma\nSome prose that runs for a while.\nline 332 beta\nline 181 gamma\n\nemoji 🎉 line\n  return x\nline 463 gamma\n",
+"conflicts": 0
+},
+{
+"base": "line 564 gamma\r\nSome prose that runs for a while.\r\nline 616 alpha\r\n",
+"ours": "line 564 gamma\r\nline 89 beta\r\nline 616 alpha",
+"theirs": "line 564 gamma\r\nline 89 beta\r\nline 616 alpha\r\n",
+"merged": "line 564 gamma\r\n<<<<<<< ours\r\nline 89 beta\r\nline 616 alpha\r\n||||||| base\r\nSome prose that runs for a while.\r\nline 616 alpha\r\n=======\r\nline 89 beta\r\nline 616 alpha\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "emoji 🎉 line\r\n}\r\n## Tests\r\nline 529 δέλτα\r\n\r\nline 244 beta\r\nemoji 🎉 line\r\n}\r\nline 143 beta\r\ndef f(x):\r\n",
+"ours": "emoji 🎉 line\r\n}\r\n## Tests\r\nline 529 δέλτα\r\nline 244 beta\r\nemoji 🎉 line\r\n\r\nline 143 beta\r\ndef f(x):\r\n",
+"theirs": "emoji 🎉 line\r\n}\r\n## Tests\r\nline 529 δέλτα\r\nline 244 beta\r\nemoji 🎉 line\r\n\r\nline 143 beta\r\ndef f(x):\r\n",
+"merged": "emoji 🎉 line\r\n}\r\n## Tests\r\nline 529 δέλτα\r\nline 244 beta\r\nemoji 🎉 line\r\n\r\nline 143 beta\r\ndef f(x):\r\n",
+"conflicts": 0
+},
+{
+"base": "line 276 beta\n}\nemoji 🎉 line\nline 834 beta\n## Tests\nline 741 alpha\n\n# Notes\n```\n| a | b |\n",
+"ours": "line 276 beta\n}\nemoji 🎉 line\nline 834 beta\n日本語の行\n## Tests\nline 741 alpha\n\n# Notes\n```\n| a | b |\n",
+"theirs": "line 276 beta\n}\nemoji 🎉 line\nline 834 beta\n日本語の行\n## Tests\nline 741 alpha\n\n# Notes\n```\n| a | b |\n",
+"merged": "line 276 beta\n}\nemoji 🎉 line\nline 834 beta\n日本語の行\n## Tests\nline 741 alpha\n\n# Notes\n```\n| a | b |\n",
+"conflicts": 0
+},
+{
+"base": "line 79 δέλτα\r\n# Notes\r\n> quote\r\n|---|---|\r\nline 990 beta\r\n  return x\r\nline 470 beta\r\n",
+"ours": "line 79 δέλτα\r\nline 495 alpha\r\n\r\n# Notes\r\nline 90 gamma\r\n|---|---|\r\nline 990 beta\r\n  return x\r\nline 470 beta\r\n",
+"theirs": "# Notes\r\n> quote\r\n|---|---|\r\nline 990 beta\r\n  return x\r\n日本語の行\r\n",
+"merged": "<<<<<<< ours\r\nline 79 δέλτα\r\nline 495 alpha\r\n\r\n||||||| base\r\nline 79 δέλτα\r\n=======\r\n>>>>>>> theirs\r\n# Notes\r\nline 90 gamma\r\n|---|---|\r\nline 990 beta\r\n  return x\r\n日本語の行\r\n",
+"conflicts": 1
+},
+{
+"base": "|---|---|\n- item three\nline 450 alpha\nline 486 beta\n\nline 935 δέλτα",
+"ours": "|---|---|\n- item three\nline 816 alpha\nline 719 gamma\n## Design\nline 486 beta\n\nline 935 δέλτα\n",
+"theirs": "|---|---|\n- item three\nline 358 beta\nline 450 alpha\nline 486 beta\n",
+"merged": "|---|---|\n- item three\n<<<<<<< ours\nline 816 alpha\nline 719 gamma\n## Design\n||||||| base\nline 450 alpha\n=======\nline 358 beta\nline 450 alpha\n>>>>>>> theirs\nline 486 beta\n<<<<<<< ours\n\nline 935 δέλτα\n||||||| base\n\nline 935 δέλτα\n=======\n>>>>>>> theirs\n",
+"conflicts": 2
+},
+{
+"base": "}\nline 676 beta\nline 409 gamma\nline 676 gamma\nline 296 δέλτα\nline 415 gamma\nline 900 alpha\n## Tests\nline 765 δέλτα\nline 887 beta\nline 852 alpha\n",
+"ours": "}\nline 676 beta\nline 409 gamma\nline 676 gamma\nline 296 δέλτα\nline 415 gamma\nline 900 alpha\nline 288 δέλτα\n## Tests\nline 765 δέλτα\nline 187 beta\nline 852 alpha",
+"theirs": "- item three\n}\nline 676 beta\nline 409 gamma\nline 676 gamma\nline 296 δέλτα\nline 415 gamma\nline 900 alpha\n## Tests\nline 765 δέλτα\nline 887 beta\nline 852 alpha\n",
+"merged": "- item three\n}\nline 676 beta\nline 409 gamma\nline 676 gamma\nline 296 δέλτα\nline 415 gamma\nline 900 alpha\nline 288 δέλτα\n## Tests\nline 765 δέλτα\nline 187 beta\nline 852 alpha",
+"conflicts": 0
+},
+{
+"base": "日本語の行\nline 537 gamma\n日本語の行\n## Tests\nline 834 alpha\n- item three\n",
+"ours": "- item one\nline 537 gamma\n日本語の行\n## Tests\n## Tests\n",
+"theirs": "日本語の行\n- item one\nline 523 beta\n|---|---|\n日本語の行\n## Tests\nline 834 alpha\n- item three\n",
+"merged": "<<<<<<< ours\n- item one\nline 537 gamma\n||||||| base\n日本語の行\nline 537 gamma\n=======\n日本語の行\n- item one\nline 523 beta\n|---|---|\n>>>>>>> theirs\n日本語の行\n## Tests\n## Tests\n",
+"conflicts": 1
+},
+{
+"base": "line 558 alpha\n}\nline 670 gamma\nline 640 beta\nline 470 beta\nline 191 alpha\n日本語の行\nline 519 alpha\n```\n",
+"ours": "}\nline 670 gamma\nline 640 beta\nline 470 beta\nline 191 alpha\nline 709 δέλτα\n日本語の行\nline 519 alpha\n```\n",
+"theirs": "line 558 alpha\n}\nline 670 gamma\nline 640 beta\nline 470 beta\n```\nline 191 alpha\n日本語の行\nline 519 alpha\n```\n",
+"merged": "}\nline 670 gamma\nline 640 beta\nline 470 beta\n```\nline 191 alpha\nline 709 δέλτα\n日本語の行\nline 519 alpha\n```\n",
+"conflicts": 0
+},
+{
+"base": "日本語の行\n日本語の行\n- item two\n\n| a | b |\n\nline 726 δέλτα\n- item three\nline 517 alpha\n## Design\n|---|---|\n## Tests\nline 520 alpha\n",
+"ours": "日本語の行\n  return x\n日本語の行\n- item two\n\n| a | b |\n\nline 726 δέλτα\n- item three\nline 473 δέλτα\n## Design\n|---|---|\n## Tests\nline 520 alpha\n",
+"theirs": "日本語の行\n日本語の行\n- item two\n\n| a | b |\n\nline 726 δέλτα\n- item three\nline 517 alpha\n## Design\n|---|---|\n## Tests\nline 209 alpha\nline 671 alpha\n",
+"merged": "日本語の行\n  return x\n日本語の行\n- item two\n\n| a | b |\n\nline 726 δέλτα\n- item three\nline 473 δέλτα\n## Design\n|---|---|\n## Tests\nline 209 alpha\nline 671 alpha\n",
+"conflicts": 0
+},
+{
+"base": "\n}\ndef f(x):\n|---|---|\n}\n## Tests\n- item one\nline 29 δέλτα\n| a | b |\n",
+"ours": "\n}\ndef f(x):\n|---|---|\n}\n## Tests\n- item one\nline 29 δέλτα\n| a | b |",
+"theirs": "\n- item one\n|---|---|\n> quote\n## Tests\n- item one\nline 29 δέλτα\n| a | b |\n",
+"merged": "\n- item one\n|---|---|\n> quote\n## Tests\n- item one\nline 29 δέλτα\n| a | b |",
+"conflicts": 0
+},
+{
+"base": "\nline 246 alpha\nSome prose that runs for a while.\n| a | b |\n- item two\n}\n```\n```\nline 978 beta\n## Tests\n## Design\n",
+"ours": "\nline 246 alpha\nSome prose that runs for a while.\n| a | b |\n- item two\n}\n```\n```\nline 978 beta\n## Tests\n## Design\n",
+"theirs": "\nline 246 alpha\nSome prose that runs for a while.\n| a | b |\n- item two\n}\n```\n```\nline 978 beta\n## Tests\n## Design",
+"merged": "\nline 246 alpha\nSome prose that runs for a while.\n| a | b |\n- item two\n}\n```\n```\nline 978 beta\n## Tests\n## Design",
+"conflicts": 0
+},
+{
+"base": "日本語の行\nline 690 gamma\n```\nline 60 gamma\n| a | b |\n|---|---|\nline 946 beta\nline 245 beta\n\n\n# Notes\n",
+"ours": "日本語の行\nline 690 gamma\n```\nline 60 gamma\n| a | b |\n|---|---|\nline 946 beta\nline 245 beta\n\n\n# Notes",
+"theirs": "日本語の行\nline 690 gamma\n```\n\n| a | b |\n|---|---|\nline 946 beta\n日本語の行\n\n# Notes\n",
+"merged": "日本語の行\nline 690 gamma\n```\n\n| a | b |\n|---|---|\nline 946 beta\n日本語の行\n\n# Notes",
+"conflicts": 0
+},
+{
+"base": "## Design\n- item three\nline 498 gamma\n日本語の行\n",
+"ours": "## Tests\n- item three\nline 498 gamma\n日本語の行\nline 702 beta\n",
+"theirs": "## Design\n- item three\nline 498 gamma\n```\n",
+"merged": "## Tests\n- item three\nline 498 gamma\n<<<<<<< ours\n日本語の行\nline 702 beta\n||||||| base\n日本語の行\n=======\n```\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "",
+"ours": "line 833 alpha",
+"theirs": "line 833 alpha\n",
+"merged": "<<<<<<< ours\nline 833 alpha\n||||||| base\n=======\nline 833 alpha\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "## Tests\nline 247 alpha\nnaïve café\n- item two\nline 245 δέλτα\n| a | b |\n\n|---|---|\n> quote\n## Design\n\nemoji 🎉 line\n",
+"ours": "line 790 δέλτα\nline 247 alpha\nnaïve café\n- item two\nline 245 δέλτα\n| a | b |\n\n|---|---|\n> quote\n\nemoji 🎉 line",
+"theirs": "## Tests\nline 247 alpha\n\n- item two\nline 245 δέλτα\n| a | b |\n\n|---|---|\n> quote\n## Design\n\nemoji 🎉 line\n",
+"merged": "line 790 δέλτα\nline 247 alpha\n\n- item two\nline 245 δέλτα\n| a | b |\n\n|---|---|\n> quote\n\nemoji 🎉 line",
+"conflicts": 0
+},
+{
+"base": "## Tests\nline 348 gamma\nline 17 alpha\nline 284 beta\n|---|---|\n",
+"ours": "}\n## Tests\nline 348 gamma\nline 284 beta\n|---|---|\n",
+"theirs": "## Tests\nline 348 gamma\nline 17 alpha\nline 284 beta\n|---|---|\nline 421 beta",
+"merged": "}\n## Tests\nline 348 gamma\nline 284 beta\n|---|---|\nline 421 beta",
+"conflicts": 0
+},
+{
+"base": "| a | b |\nSome prose that runs for a while.\nline 815 alpha\ndef f(x):\n# Notes\n}\n- item two\n  return x\nline 361 δέλτα\n- item two\nline 203 beta\n  return x\n",
+"ours": "| a | b |\nSome prose that runs for a while.\nline 815 alpha\ndef f(x):\n# Notes\n}\n- item two\n  return x\nline 361 δέλτα\n- item two\nline 203 beta\n  return x\n",
+"theirs": "| a | b |\nSome prose that runs for a while.\ndef f(x):\n# Notes\n}\n- item two\n  return x\nline 361 δέλτα\n- item two\nline 203 beta\n  return x",
+"merged": "| a | b |\nSome prose that runs for a while.\ndef f(x):\n# Notes\n}\n- item two\n  return x\nline 361 δέλτα\n- item two\nline 203 beta\n  return x",
+"conflicts": 0
+},
+{
+"base": "## Design\nline 834 beta\nline 83 beta\n| a | b |\n| a | b |\nline 168 alpha\nline 996 beta\n",
+"ours": "## Design\n|---|---|\nline 834 beta\nline 83 beta\n| a | b |\n| a | b |\nline 168 alpha\n日本語の行\n",
+"theirs": "## Design\n  return x\nline 83 beta\n| a | b |\nline 948 alpha\nline 804 gamma\nline 168 alpha\nline 996 beta",
+"merged": "## Design\n<<<<<<< ours\n|---|---|\nline 834 beta\n||||||| base\nline 834 beta\n=======\n  return x\n>>>>>>> theirs\nline 83 beta\n| a | b |\nline 948 alpha\nline 804 gamma\nline 168 alpha\n<<<<<<< ours\n日本語の行\n||||||| base\nline 996 beta\n=======\nline 996 beta\n>>>>>>> theirs\n",
+"conflicts": 2
+},
+{
+"base": "line 685 beta\r\nline 59 δέλτα\r\n",
+"ours": "line 685 beta\r\nline 59 δέλτα\r\n",
+"theirs": "line 685 beta\r\nline 59 δέλτα\r\n",
+"merged": "line 685 beta\r\nline 59 δέλτα\r\n",
+"conflicts": 0
+},
+{
+"base": "line 257 δέλτα\r\n\r\nline 700 beta\r\n- item two\r\nline 282 beta\r\nline 544 δέλτα\r\nline 172 alpha\r\nSome prose that runs for a while.\r\nnaïve café\r\nline 817 gamma\r\n|---|---|\r\n# Notes\r\n",
+"ours": "\r\nline 700 beta\r\n- item two\r\nline 282 beta\r\nline 544 δέλτα\r\nline 172 alpha\r\nSome prose that runs for a while.\r\n|---|---|\r\nnaïve café\r\nline 817 gamma\r\n# Notes\r\n",
+"theirs": "line 761 gamma\r\n\r\nline 700 beta\r\n- item two\r\nline 544 δέλτα\r\nline 45 beta\r\nline 172 alpha\r\nSome prose that runs for a while.\r\nnaïve café\r\nline 817 gamma\r\n|---|---|\r\n# Notes\r\n",
+"merged": "<<<<<<< ours\r\n||||||| base\r\nline 257 δέλτα\r\n=======\r\nline 761 gamma\r\n>>>>>>> theirs\r\n\r\nline 700 beta\r\n- item two\r\nline 544 δέλτα\r\nline 45 beta\r\nline 172 alpha\r\nSome prose that runs for a while.\r\n|---|---|\r\nnaïve café\r\nline 817 gamma\r\n# Notes\r\n",
+"conflicts": 1
+},
+{
+"base": "- item three\n## Tests\n}\n## Design\nline 619 alpha\n}\n## Design\nline 889 δέλτα\n",
+"ours": "- item three\n## Tests\n}\n## Design\nline 182 δέλτα\n}\n## Design\nline 889 δέλτα\n",
+"theirs": "- item three\n## Tests\n}\n## Design\nline 619 alpha\n}\n## Design\nline 889 δέλτα",
+"merged": "- item three\n## Tests\n}\n## Design\nline 182 δέλτα\n}\n## Design\nline 889 δέλτα",
+"conflicts": 0
+},
+{
+"base": "line 931 δέλτα\nline 624 beta\nline 149 alpha\nemoji 🎉 line\n> quote\nline 662 δέλτα\n",
+"ours": "line 931 δέλτα\nline 624 beta\nline 149 alpha\nemoji 🎉 line\n> quote\n\nline 662 δέλτα",
+"theirs": "line 599 gamma\nline 624 beta\nline 149 alpha\nemoji 🎉 line\n> quote\nline 662 δέλτα\n",
+"merged": "line 599 gamma\nline 624 beta\nline 149 alpha\nemoji 🎉 line\n> quote\n\nline 662 δέλτα",
+"conflicts": 0
+},
+{
+"base": "> quote\n日本語の行\nline 27 alpha\n- item one\nline 155 gamma\n",
+"ours": "> quote\nline 27 alpha\nline 905 δέλτα\n- item one\nline 155 gamma\n",
+"theirs": "> quote\n日本語の行\nline 549 alpha\n- item one\nline 155 gamma\n",
+"merged": "> quote\n<<<<<<< ours\nline 27 alpha\nline 905 δέλτα\n||||||| base\n日本語の行\nline 27 alpha\n=======\n日本語の行\nline 549 alpha\n>>>>>>> theirs\n- item one\nline 155 gamma\n",
+"conflicts": 1
+},
+{
+"base": "line 275 beta\n## Tests\nline 520 gamma\n\n- item two\n",
+"ours": "line 275 beta\n}\nline 520 gamma\n\n- item two\n",
+"theirs": "line 275 beta\n}\nline 520 gamma\n\n- item two\n",
+"merged": "line 275 beta\n}\nline 520 gamma\n\n- item two\n",
+"conflicts": 0
+},
+{
+"base": "}\n\n- item two\n\nline 173 alpha\n}\nline 27 δέλτα\nline 470 beta\nline 577 gamma\nline 185 beta\nnaïve café\n> quote\n}\n",
+"ours": "\n- item two\n\nline 173 alpha\n}\nline 470 beta\nline 577 gamma\nline 185 beta\nnaïve café\n> quote\n}\n",
+"theirs": "}\n\n- item two\n\nline 173 alpha\n}\nline 27 δέλτα\nline 470 beta\nline 577 gamma\nline 185 beta\nnaïve café\n> quote\n}\n",
+"merged": "\n- item two\n\nline 173 alpha\n}\nline 470 beta\nline 577 gamma\nline 185 beta\nnaïve café\n> quote\n}\n",
+"conflicts": 0
+},
+{
+"base": "line 535 δέλτα\n  return x\n- item three\nline 959 δέλτα\n## Tests\nline 197 δέλτα\n- item two\nline 748 beta\n",
+"ours": "line 535 δέλτα\n  return x\n- item three\nline 959 δέλτα\n## Tests\nline 197 δέλτα\n- item two\nline 748 beta\n",
+"theirs": "line 535 δέλτα\n  return x\n日本語の行\n- item three\nline 959 δέλτα\n## Tests\nline 197 δέλτα\n- item two\nline 748 beta\n",
+"merged": "line 535 δέλτα\n  return x\n日本語の行\n- item three\nline 959 δέλτα\n## Tests\nline 197 δέλτα\n- item two\nline 748 beta\n",
+"conflicts": 0
+},
+{
+"base": "## Design\nline 163 alpha\n|---|---|\n\nline 563 alpha\n\nline 645 δέλτα\n",
+"ours": "## Design\nline 163 alpha\n|---|---|\nSome prose that runs for a while.\nline 563 alpha\n\nline 645 δέλτα\n",
+"theirs": "## Design\nline 163 alpha\n|---|---|\nline 752 alpha\nline 563 alpha\n\nline 645 δέλτα",
+"merged": "## Design\nline 163 alpha\n|---|---|\n<<<<<<< ours\nSome prose that runs for a while.\n||||||| base\n\n=======\nline 752 alpha\n>>>>>>> theirs\nline 563 alpha\n\nline 645 δέλτα",
+"conflicts": 1
+},
+{
+"base": "line 205 δέλτα\nline 279 δέλτα",
+"ours": "line 205 δέλτα\nline 755 alpha\n",
+"theirs": "line 205 δέλτα\n",
+"merged": "line 205 δέλτα\n<<<<<<< ours\nline 755 alpha\n||||||| base\nline 279 δέλτα\n=======\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "- item one\nline 630 beta\n}\n|---|---|\n  return x\n\nline 338 δέλτα\n",
+"ours": "line 959 δέλτα\nline 630 beta\n}\n|---|---|\n  return x\n\nline 338 δέλτα\n",
+"theirs": "| a | b |\nline 630 beta\n}\n|---|---|\n  return x\nnaïve café\nline 338 δέλτα\n",
+"merged": "<<<<<<< ours\nline 959 δέλτα\n||||||| base\n- item one\n=======\n| a | b |\n>>>>>>> theirs\nline 630 beta\n}\n|---|---|\n  return x\nnaïve café\nline 338 δέλτα\n",
+"conflicts": 1
+},
+{
+"base": "  return x\r\n|---|---|\r\n",
+"ours": "  return x\r\n  return x\r\nline 652 δέλτα\r\n",
+"theirs": "  return x\r\n  return x\r\nline 652 δέλτα\r\n",
+"merged": "  return x\r\n  return x\r\nline 652 δέλτα\r\n",
+"conflicts": 0
+},
+{
+"base": "## Tests\n- item three\n- item one\n## Tests\n## Design\n- item three\nline 616 δέλτα\n\nemoji 🎉 line\nline 630 δέλτα\n\n- item two\n",
+"ours": "## Tests\n- item three\n- item one\n\n## Design\n- item three\nline 616 δέλτα\n\nemoji 🎉 line\n日本語の行\nline 630 δέλτα\n\n- item two\n",
+"theirs": "## Tests\n- item three\n> quote\n- item one\n## Tests\n## Design\n- item three\nline 726 alpha\nline 616 δέλτα\nnaïve café\nemoji 🎉 line\nline 630 δέλτα\n\n- item two\n",
+"merged": "## Tests\n- item three\n> quote\n- item one\n\n## Design\n- item three\nline 726 alpha\nline 616 δέλτα\nnaïve café\nemoji 🎉 line\n日本語の行\nline 630 δέλτα\n\n- item two\n",
+"conflicts": 0
+},
+{
+"base": "emoji 🎉 line\nline 992 gamma\n```\nline 302 δέλτα\n\nnaïve café\nline 417 δέλτα\nSome prose that runs for a while.",
+"ours": "emoji 🎉 line\nline 992 gamma\n```\nline 302 δέλτα\n\nnaïve café\nline 417 δέλτα\nSome prose that runs for a while.\n",
+"theirs": "emoji 🎉 line\nline 992 gamma\n```\nline 302 δέλτα\n\nnaïve café\nline 417 δέλτα\nSome prose that runs for a while.\n",
+"merged": "emoji 🎉 line\nline 992 gamma\n```\nline 302 δέλτα\n\nnaïve café\nline 417 δέλτα\nSome prose that runs for a while.\n",
+"conflicts": 0
+},
+{
+"base": "- item two\nline 372 beta\n日本語の行\nline 438 δέλτα\nline 917 gamma\n> quote\nline 169 beta\n\n",
+"ours": "- item two\nline 372 beta\n日本語の行\nline 438 δέλτα\nline 917 gamma\n> quote\nline 169 beta\n\n",
+"theirs": "- item two\nline 372 beta\nnaïve café\n日本語の行\ndef f(x):\nline 917 gamma\n> quote\nline 169 beta\n\n",
+"merged": "- item two\nline 372 beta\nnaïve café\n日本語の行\ndef f(x):\nline 917 gamma\n> quote\nline 169 beta\n\n",
+"conflicts": 0
+},
+{
+"base": "line 713 beta\nline 500 gamma\n> quote\n- item one\nline 51 alpha\n",
+"ours": "line 713 beta\nline 500 gamma\n> quote\n- item one\nline 51 alpha\n",
+"theirs": "line 713 beta\nline 500 gamma\n> quote\n- item one\nline 51 alpha\n",
+"merged": "line 713 beta\nline 500 gamma\n> quote\n- item one\nline 51 alpha\n",
+"conflicts": 0
+},
+{
+"base": "\n\n}\nline 651 gamma\nline 476 beta\n# Notes\n## Tests\nSome prose that runs for a while.\n",
+"ours": "line 306 gamma\n\nline 651 gamma\nline 476 beta\n# Notes\n## Tests\nSome prose that runs for a while.\n",
+"theirs": "\n\n}\nline 651 gamma\nline 476 beta\n## Tests\nline 112 alpha\n## Tests\nSome prose that runs for a while.\n",
+"merged": "line 306 gamma\n\nline 651 gamma\nline 476 beta\n## Tests\nline 112 alpha\n## Tests\nSome prose that runs for a while.\n",
+"conflicts": 0
+},
+{
+"base": "emoji 🎉 line\n",
+"ours": "}\n",
+"theirs": "line 218 beta\n",
+"merged": "<<<<<<< ours\n}\n||||||| base\nemoji 🎉 line\n=======\nline 218 beta\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\nSome prose that runs for a while.\nline 517 δέλτα\nline 379 δέλτα\n",
+"ours": "\n  return x\nline 517 δέλτα\nline 379 δέλτα\n\n",
+"theirs": "\nSome prose that runs for a while.\nline 517 δέλτα\nline 379 δέλτα\n\n",
+"merged": "\n  return x\nline 517 δέλτα\nline 379 δέλτα\n\n",
+"conflicts": 0
+},
+{
+"base": "line 311 gamma\r\n",
+"ours": "line 311 gamma\r\nline 632 δέλτα\r\n",
+"theirs": "- item one\r\ndef f(x):\r\n",
+"merged": "<<<<<<< ours\r\nline 311 gamma\r\nline 632 δέλτα\r\n||||||| base\r\nline 311 gamma\r\n=======\r\n- item one\r\ndef f(x):\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "- item two\nline 716 δέλτα\n",
+"ours": "line 25 alpha\n```\nline 716 δέλτα\n",
+"theirs": "- item two\nline 716 δέλτα\nline 290 beta\n",
+"merged": "line 25 alpha\n```\nline 716 δέλτα\nline 290 beta\n",
+"conflicts": 0
+},
+{
+"base": "line 30 alpha\ndef f(x):\n> quote\n",
+"ours": "line 30 alpha\ndef f(x):\nline 183 alpha\n",
+"theirs": "line 30 alpha\ndef f(x):\n}\n",
+"merged": "line 30 alpha\ndef f(x):\n<<<<<<< ours\nline 183 alpha\n||||||| base\n> quote\n=======\n}\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "| a | b |\n\nSome prose that runs for a while.\n",
+"ours": "line 128 beta\n\nSome prose that runs for a while.\n",
+"theirs": "\n```\n\nSome prose that runs for a while.\n",
+"merged": "<<<<<<< ours\nline 128 beta\n||||||| base\n| a | b |\n=======\n\n```\n>>>>>>> theirs\n\nSome prose that runs for a while.\n",
+"conflicts": 1
+},
+{
+"base": "",
+"ours": "def f(x):\n",
+"theirs": "  return x\n```\n",
+"merged": "<<<<<<< ours\ndef f(x):\n||||||| base\n=======\n  return x\n```\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\n| a | b |\nline 710 alpha\nline 830 alpha\n\nline 767 gamma\nline 535 gamma\nnaïve café\nline 389 beta\n",
+"ours": "> quote\n| a | b |\nline 710 alpha\nline 421 δέλτα\nline 830 alpha\n\nline 767 gamma\nline 535 gamma\nnaïve café\nline 389 beta\n",
+"theirs": "> quote\n| a | b |\nline 710 alpha\nline 421 δέλτα\nline 830 alpha\n\nline 767 gamma\nline 535 gamma\nnaïve café\nline 389 beta\n",
+"merged": "> quote\n| a | b |\nline 710 alpha\nline 421 δέλτα\nline 830 alpha\n\nline 767 gamma\nline 535 gamma\nnaïve café\nline 389 beta\n",
+"conflicts": 0
+},
+{
+"base": "# Notes\nline 767 gamma\n```\nline 813 gamma\n## Design\n## Tests\n- item two\n- item two\n\ndef f(x):\n",
+"ours": "# Notes\nline 767 gamma\n```\nline 813 gamma\n## Design\n## Tests\n- item two\nSome prose that runs for a while.\n- item two\n\ndef f(x):\n",
+"theirs": "# Notes\nline 767 gamma\n```\nline 813 gamma\n## Design\n## Tests\n- item two\n- item two\n\ndef f(x):\n",
+"merged": "# Notes\nline 767 gamma\n```\nline 813 gamma\n## Design\n## Tests\n- item two\nSome prose that runs for a while.\n- item two\n\ndef f(x):\n",
+"conflicts": 0
+},
+{
+"base": "}\n\n\n\nline 111 gamma\nline 873 alpha\nline 481 alpha\n\nnaïve café\n|---|---|",
+"ours": "}\n\n\n\nline 111 gamma\nline 873 alpha\nline 481 alpha\n\n\nnaïve café\n|---|---|\n",
+"theirs": "}\n\n\n\n}\nline 111 gamma\nline 873 alpha\nline 481 alpha\n\nnaïve café\n|---|---|",
+"merged": "}\n\n\n\n}\nline 111 gamma\nline 873 alpha\nline 481 alpha\n\n\nnaïve café\n|---|---|\n",
+"conflicts": 0
+},
+{
+"base": "| a | b |\n> quote\nline 765 alpha\n## Tests\nline 65 alpha\n> quote\nline 56 gamma\n",
+"ours": "> quote\nline 765 alpha\n## Tests\nline 65 alpha\nline 353 δέλτα\n> quote\nline 56 gamma\n",
+"theirs": "| a | b |\n> quote\nline 765 alpha\n## Tests\nline 65 alpha\n> quote\nline 56 gamma",
+"merged": "> quote\nline 765 alpha\n## Tests\nline 65 alpha\nline 353 δέλτα\n> quote\nline 56 gamma",
+"conflicts": 0
+},
+{
+"base": "line 8 δέλτα\nline 70 gamma\nemoji 🎉 line\nSome prose that runs for a while.\n# Notes\n日本語の行\nline 461 δέλτα\n",
+"ours": "line 8 δέλτα\nline 70 gamma\nemoji 🎉 line\nSome prose that runs for a while.\n# Notes\n日本語の行\nline 461 δέλτα\n",
+"theirs": "line 8 δέλτα\nline 70 gamma\nline 4 beta\nSome prose that runs for a while.\n# Notes\n日本語の行\n}\nline 461 δέλτα",
+"merged": "line 8 δέλτα\nline 70 gamma\nline 4 beta\nSome prose that runs for a while.\n# Notes\n日本語の行\n}\nline 461 δέλτα",
+"conflicts": 0
+},
+{
+"base": "## Design\n\nline 983 gamma\nline 877 alpha\n}\n}\nline 374 δέλτα\nline 753 alpha\n  return x\n}\n| a | b |\n## Design\nline 803 δέλτα\n",
+"ours": "## Design\n\nline 983 gamma\nline 877 alpha\n}\n}\nline 374 δέλτα\nline 753 alpha\n  return x\n}\n| a | b |\n## Design\nline 803 δέλτα\n",
+"theirs": "## Design\n\nline 983 gamma\nline 877 alpha\n```\nnaïve café\nline 374 δέλτα\nline 753 alpha\n  return x\n}\n| a | b |\n| a | b |\nline 803 δέλτα",
+"merged": "## Design\n\nline 983 gamma\nline 877 alpha\n```\nnaïve café\nline 374 δέλτα\nline 753 alpha\n  return x\n}\n| a | b |\n| a | b |\nline 803 δέλτα",
+"conflicts": 0
+},
+{
+"base": "line 390 beta\n\ndef f(x):\nline 955 beta\n",
+"ours": "## Tests\n\ndef f(x):\nline 955 beta\n",
+"theirs": "line 390 beta\n\ndef f(x):\nline 955 beta",
+"merged": "## Tests\n\ndef f(x):\nline 955 beta",
+"conflicts": 0
+},
+{
+"base": "\nnaïve café\nline 161 gamma\n## Tests\nline 143 gamma\n}\n",
+"ours": "naïve café\n# Notes\nline 161 gamma\n## Tests\nline 143 gamma\n}\n",
+"theirs": "\nline 161 gamma\n}\n",
+"merged": "<<<<<<< ours\nnaïve café\n# Notes\n||||||| base\n\nnaïve café\n=======\n\n>>>>>>> theirs\nline 161 gamma\n}\n",
+"conflicts": 1
+},
+{
+"base": "\n  return x\nline 560 gamma\nline 255 alpha\nline 983 beta\nline 384 beta\nline 427 gamma\n## Design\nline 376 δέλτα\nline 945 beta\n> quote\n\n",
+"ours": "\n  return x\nline 560 gamma\nline 255 alpha\nline 983 beta\nline 384 beta\nline 427 gamma\n## Design\nline 376 δέλτα\nline 945 beta\n> quote\n\n",
+"theirs": "\n  return x\nline 560 gamma\nline 255 alpha\nline 983 beta\nline 384 beta\nline 427 gamma\n## Design\nline 376 δέλτα\nline 945 beta\n> quote\n\n",
+"merged": "\n  return x\nline 560 gamma\nline 255 alpha\nline 983 beta\nline 384 beta\nline 427 gamma\n## Design\nline 376 δέλτα\nline 945 beta\n> quote\n\n",
+"conflicts": 0
+},
+{
+"base": "naïve café\n- item three\nline 339 alpha\nline 448 beta\n\n- item two\n\n- item three\nline 912 beta\nline 456 gamma\n",
+"ours": "naïve café\nline 84 gamma\n- item three\nline 339 alpha\nline 448 beta\n\n| a | b |\nline 778 alpha\n\n- item three\nline 912 beta\nline 456 gamma\n",
+"theirs": "naïve café\n- item three\nline 339 alpha\nline 448 beta\n\n- item two\n- item two\n\n- item three\nline 912 beta\nline 456 gamma\n## Design\n",
+"merged": "naïve café\nline 84 gamma\n- item three\nline 339 alpha\nline 448 beta\n\n<<<<<<< ours\n| a | b |\nline 778 alpha\n||||||| base\n- item two\n=======\n- item two\n- item two\n>>>>>>> theirs\n\n- item three\nline 912 beta\nline 456 gamma\n## Design\n",
+"conflicts": 1
+},
+{
+"base": "|---|---|\nline 436 beta\n## Tests\n日本語の行\n## Design\n}\n  return x\nline 157 gamma\n## Tests\ndef f(x):\nline 101 δέλτα\nline 723 beta\n",
+"ours": "|---|---|\nline 436 beta\n## Tests\n日本語の行\n## Design\n}\n  return x\nline 157 gamma\nSome prose that runs for a while.\n## Tests\ndef f(x):\nline 101 δέλτα\nline 960 beta\n",
+"theirs": "|---|---|\nline 436 beta\n## Tests\n日本語の行\n## Design\n}\n  return x\nline 157 gamma\n## Tests\ndef f(x):\nline 101 δέλτα\nline 723 beta",
+"merged": "|---|---|\nline 436 beta\n## Tests\n日本語の行\n## Design\n}\n  return x\nline 157 gamma\nSome prose that runs for a while.\n## Tests\ndef f(x):\nline 101 δέλτα\n<<<<<<< ours\nline 960 beta\n||||||| base\nline 723 beta\n=======\nline 723 beta\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "日本語の行\r\n# Notes\r\n  return x\r\nline 949 alpha\r\ndef f(x):\r\n}\r\ndef f(x):\r\nline 464 gamma\r\nline 714 gamma\r\nnaïve café",
+"ours": "日本語の行\r\nemoji 🎉 line\r\n  return x\r\ndef f(x):\r\n}\r\ndef f(x):\r\nline 464 gamma\r\nnaïve café\r\n",
+"theirs": "日本語の行\r\n# Notes\r\n  return x\r\nline 949 alpha\r\ndef f(x):\r\n}\r\ndef f(x):\r\nline 464 gamma\r\nnaïve café\r\n",
+"merged": "日本語の行\r\nemoji 🎉 line\r\n  return x\r\ndef f(x):\r\n}\r\ndef f(x):\r\nline 464 gamma\r\nnaïve café\r\n",
+"conflicts": 0
+},
+{
+"base": "naïve café\n## Design\n|---|---|\n}\n# Notes\nline 982 gamma\n",
+"ours": "def f(x):\nnaïve café\nline 636 gamma\n## Design\n|---|---|\n}\n# Notes\n",
+"theirs": "naïve café\n|---|---|\n}\n\n## Design\n# Notes\nline 982 gamma\n",
+"merged": "def f(x):\nnaïve café\n<<<<<<< ours\nline 636 gamma\n## Design\n||||||| base\n## Design\n=======\n>>>>>>> theirs\n|---|---|\n}\n\n## Design\n# Notes\n",
+"conflicts": 1
+},
+{
+"base": "- item three\n| a | b |\nline 695 alpha\nline 484 δέλτα\n- item one\n# Notes\ndef f(x):\nline 142 gamma\nSome prose that runs for a while.\n",
+"ours": "line 323 alpha\n| a | b |\nline 695 alpha\nline 484 δέλτα\n- item one\n| a | b |\nline 933 alpha\ndef f(x):\nline 142 gamma\nSome prose that runs for a while.\n",
+"theirs": "- item three\nline 695 alpha\nline 484 δέλτα\n- item one\n# Notes\ndef f(x):\nline 142 gamma\nSome prose that runs for a while.",
+"merged": "<<<<<<< ours\nline 323 alpha\n| a | b |\n||||||| base\n- item three\n| a | b |\n=======\n- item three\n>>>>>>> theirs\nline 695 alpha\nline 484 δέλτα\n- item one\n| a | b |\nline 933 alpha\ndef f(x):\nline 142 gamma\nSome prose that runs for a while.",
+"conflicts": 1
+},
+{
+"base": "- item two\r\n\r\n## Design\r\nline 738 δέλτα\r\n> quote\r\n|---|---|\r\nline 308 δέλτα\r\n|---|---|\r\n|---|---|\r\ndef f(x):\r\n}\r\n",
+"ours": "- item two\r\n\r\n## Design\r\nline 738 δέλτα\r\n> quote\r\n- item three\r\n|---|---|\r\nline 308 δέλτα\r\n|---|---|\r\n|---|---|\r\ndef f(x):\r\n",
+"theirs": "- item two\r\n}\r\n## Design\r\nline 738 δέλτα\r\n> quote\r\n|---|---|\r\nline 308 δέλτα\r\n|---|---|\r\n|---|---|\r\ndef f(x):\r\n}\r\n",
+"merged": "- item two\r\n}\r\n## Design\r\nline 738 δέλτα\r\n> quote\r\n- item three\r\n|---|---|\r\nline 308 δέλτα\r\n|---|---|\r\n|---|---|\r\ndef f(x):\r\n",
+"conflicts": 0
+},
+{
+"base": "```\nline 72 δέλτα\nline 922 alpha\n日本語の行\nline 933 gamma\nline 656 alpha\n\n",
+"ours": "## Design\nline 72 δέλτα\nline 882 beta\n日本語の行\nline 933 gamma\nline 656 alpha\n\n",
+"theirs": "```\nline 72 δέλτα\nline 922 alpha\n日本語の行\nline 933 gamma\nline 656 alpha\n",
+"merged": "## Design\nline 72 δέλτα\nline 882 beta\n日本語の行\nline 933 gamma\nline 656 alpha\n",
+"conflicts": 0
+},
+{
+"base": "line 176 alpha\ndef f(x):\n日本語の行\nline 648 beta\nline 709 beta\n",
+"ours": "line 176 alpha\ndef f(x):\n日本語の行\nline 648 beta\n| a | b |\n",
+"theirs": "```\n> quote\ndef f(x):\n日本語の行\nline 648 beta\nline 709 beta\n",
+"merged": "```\n> quote\ndef f(x):\n日本語の行\nline 648 beta\n| a | b |\n",
+"conflicts": 0
+},
+{
+"base": "",
+"ours": "line 966 gamma\n",
+"theirs": "",
+"merged": "line 966 gamma\n",
+"conflicts": 0
+},
+{
+"base": "line 67 beta\nnaïve café\nline 463 beta\n",
+"ours": "line 466 alpha\nline 67 beta\n}\nnaïve café\nline 463 beta",
+"theirs": "| a | b |\n",
+"merged": "<<<<<<< ours\nline 466 alpha\nline 67 beta\n}\nnaïve café\nline 463 beta\n||||||| base\nline 67 beta\nnaïve café\nline 463 beta\n=======\n| a | b |\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "Some prose that runs for a while.\n## Tests\nline 275 gamma\nline 188 δέλτα\n## Design\n## Design\n| a | b |\nline 470 beta\n| a | b |\n\n",
+"ours": "Some prose that runs for a while.\n## Tests\nline 275 gamma\nline 188 δέλτα\n## Design\n## Design\n| a | b |\nline 470 beta\n| a | b |\n\n",
+"theirs": "Some prose that runs for a while.\n## Tests\nline 275 gamma\nline 188 δέλτα\nline 352 gamma\n## Design\n| a | b |\nline 470 beta\n| a | b |\n\n}\n",
+"merged": "Some prose that runs for a while.\n## Tests\nline 275 gamma\nline 188 δέλτα\nline 352 gamma\n## Design\n| a | b |\nline 470 beta\n| a | b |\n\n}\n",
+"conflicts": 0
+},
+{
+"base": "naïve café\r\nline 658 beta\r\n日本語の行\r\nline 480 alpha\r\nline 245 alpha\r\n## Tests\r\ndef f(x):\r\nline 185 beta\r\n\r\n\r\nnaïve café\r\nline 218 gamma\r\n",
+"ours": "naïve café\r\nline 658 beta\r\n日本語の行\r\nSome prose that runs for a while.\r\n| a | b |\r\nline 480 alpha\r\nline 245 alpha\r\n## Tests\r\ndef f(x):\r\nline 185 beta\r\n\r\n\r\nnaïve café\r\nline 218 gamma\r\n",
+"theirs": "line 750 alpha\r\nnaïve café\r\nline 658 beta\r\n日本語の行\r\nline 480 alpha\r\nline 245 alpha\r\n## Tests\r\ndef f(x):\r\nline 185 beta\r\n\r\n\r\nnaïve café\r\nnaïve café\r\nline 218 gamma\r\n",
+"merged": "line 750 alpha\r\nnaïve café\r\nline 658 beta\r\n日本語の行\r\nSome prose that runs for a while.\r\n| a | b |\r\nline 480 alpha\r\nline 245 alpha\r\n## Tests\r\ndef f(x):\r\nline 185 beta\r\n\r\n\r\nnaïve café\r\nnaïve café\r\nline 218 gamma\r\n",
+"conflicts": 0
+},
+{
+"base": "line 366 δέλτα\nline 366 beta\n",
+"ours": "```\n## Design",
+"theirs": "```\n## Design\n",
+"merged": "<<<<<<< ours\n```\n## Design\n||||||| base\nline 366 δέλτα\nline 366 beta\n=======\n```\n## Design\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "> quote\nnaïve café\nline 528 gamma\n- item two\nline 391 alpha\nSome prose that runs for a while.\n|---|---|",
+"ours": "> quote\nnaïve café\nline 528 gamma\n- item two\nline 391 alpha\nSome prose that runs for a while.\n|---|---|\n",
+"theirs": "> quote\nnaïve café\nline 528 gamma\n- item two\nline 391 alpha\nSome prose that runs for a while.\n|---|---|\n",
+"merged": "> quote\nnaïve café\nline 528 gamma\n- item two\nline 391 alpha\nSome prose that runs for a while.\n|---|---|\n",
+"conflicts": 0
+},
+{
+"base": "## Tests\n}\nnaïve café\nline 922 gamma\n- item two\n}\nline 578 beta\nline 85 δέλτα\n}\nline 677 alpha\n# Notes\n# Notes\n日本語の行\n",
+"ours": "## Tests\n}\nnaïve café\nline 922 gamma\n- item two\n}\nline 578 beta\nline 85 δέλτα\n}\nline 677 alpha\n# Notes\n# Notes\n日本語の行",
+"theirs": "## Tests\n}\nnaïve café\nline 922 gamma\n- item two\n}\nline 578 beta\nline 85 δέλτα\n}\nline 677 alpha\n# Notes\n# Notes\n日本語の行\n",
+"merged": "## Tests\n}\nnaïve café\nline 922 gamma\n- item two\n}\nline 578 beta\nline 85 δέλτα\n}\nline 677 alpha\n# Notes\n# Notes\n日本語の行",
+"conflicts": 0
+},
+{
+"base": "line 447 δέλτα\nline 347 gamma\n  return x",
+"ours": "line 347 gamma\nline 905 gamma\n",
+"theirs": "line 447 δέλτα\nline 347 gamma\n}\n- item one\n",
+"merged": "line 347 gamma\n<<<<<<< ours\nline 905 gamma\n||||||| base\n  return x\n=======\n}\n- item one\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "> quote\n\n## Tests\n  return x\ndef f(x):\n}\nline 314 gamma\n",
+"ours": "```\n\n## Tests\n  return x\n}\nline 314 gamma\n",
+"theirs": "```\n\n## Tests\n  return x\n}\nline 314 gamma\n",
+"merged": "```\n\n## Tests\n  return x\n}\nline 314 gamma\n",
+"conflicts": 0
+},
+{
+"base": "def f(x):\n| a | b |\nline 401 gamma\ndef f(x):\n| a | b |\nline 674 gamma\n- item one\nline 998 alpha\n",
+"ours": "def f(x):\n| a | b |\nline 401 gamma\ndef f(x):\n| a | b |\nline 674 gamma\n- item one\nline 998 alpha",
+"theirs": "def f(x):\n\nline 670 δέλτα\nline 401 gamma\ndef f(x):\n| a | b |\nline 674 gamma\n- item one\nline 998 alpha\n",
+"merged": "def f(x):\n\nline 670 δέλτα\nline 401 gamma\ndef f(x):\n| a | b |\nline 674 gamma\n- item one\nline 998 alpha",
+"conflicts": 0
+},
+{
+"base": "日本語の行\n日本語の行\nline 665 alpha\nSome prose that runs for a while.\ndef f(x):\nline 949 beta\n- item two\n| a | b |\nSome prose that runs for a while.\n}",
+"ours": "emoji 🎉 line\n日本語の行\nline 665 alpha\nSome prose that runs for a while.\ndef f(x):\nline 949 beta\n- item two\n| a | b |\nSome prose that runs for a while.\n}\n",
+"theirs": "日本語の行\n> quote\n日本語の行\nline 665 alpha\nSome prose that runs for a while.\nemoji 🎉 line\nline 949 beta\n- item two\n| a | b |\nSome prose that runs for a while.\n}\n日本語の行\n",
+"merged": "<<<<<<< ours\nemoji 🎉 line\n||||||| base\n日本語の行\n=======\n日本語の行\n> quote\n>>>>>>> theirs\n日本語の行\nline 665 alpha\nSome prose that runs for a while.\nemoji 🎉 line\nline 949 beta\n- item two\n| a | b |\nSome prose that runs for a while.\n<<<<<<< ours\n}\n||||||| base\n}\n=======\n}\n日本語の行\n>>>>>>> theirs\n",
+"conflicts": 2
+},
+{
+"base": "\r\nline 855 alpha\r\n- item one\r\nline 514 beta\r\n- item two\r\ndef f(x):\r\n}\r\nline 118 beta\r\nline 879 beta\r\nline 257 δέλτα\r\n## Design\r\n",
+"ours": "\r\n- item one\r\nline 514 beta\r\n- item two\r\ndef f(x):\r\n}\r\n\r\nline 879 beta\r\n\r\n## Design",
+"theirs": "\r\nline 855 alpha\r\n- item one\r\nline 514 beta\r\ndef f(x):\r\nemoji 🎉 line\r\n}\r\nline 118 beta\r\nline 257 δέλτα\r\n## Design",
+"merged": "\r\n- item one\r\nline 514 beta\r\ndef f(x):\r\nemoji 🎉 line\r\n}\r\n<<<<<<< ours\r\n\r\nline 879 beta\r\n\r\n## Design\r\n||||||| base\r\nline 118 beta\r\nline 879 beta\r\nline 257 δέλτα\r\n## Design\r\n=======\r\nline 118 beta\r\nline 257 δέλτα\r\n## Design\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "- item two\n}\n  return x\nline 56 gamma\nline 534 beta\n> quote\n",
+"ours": "- item two\nline 265 beta\n  return x\nline 56 gamma\nline 534 beta\n> quote\nline 965 gamma\n",
+"theirs": "- item two\n}\n  return x\nline 56 gamma\nline 534 beta\n> quote\n",
+"merged": "- item two\nline 265 beta\n  return x\nline 56 gamma\nline 534 beta\n> quote\nline 965 gamma\n",
+"conflicts": 0
+},
+{
+"base": "line 423 gamma\r\nline 950 gamma\r\n|---|---|\r\n}\r\nline 497 gamma\r\n## Tests\r\n- item two\r\nline 331 beta\r\nline 237 δέλτα\r\n- item two\r\nline 280 δέλτα\r\nline 930 gamma\r\n- item one\r\n",
+"ours": "line 423 gamma\r\nline 950 gamma\r\n|---|---|\r\n}\r\nline 497 gamma\r\n## Tests\r\nline 331 beta\r\n## Tests\r\nline 237 δέλτα\r\n- item two\r\nline 280 δέλτα\r\nline 930 gamma\r\n- item three\r\n",
+"theirs": "line 423 gamma\r\nline 950 gamma\r\n|---|---|\r\n}\r\n}\r\nline 497 gamma\r\n## Tests\r\n- item two\r\nline 331 beta\r\nline 237 δέλτα\r\n- item two\r\nline 280 δέλτα\r\nline 930 gamma\r\n- item one\r\n",
+"merged": "line 423 gamma\r\nline 950 gamma\r\n|---|---|\r\n}\r\n}\r\nline 497 gamma\r\n## Tests\r\nline 331 beta\r\n## Tests\r\nline 237 δέλτα\r\n- item two\r\nline 280 δέλτα\r\nline 930 gamma\r\n- item three\r\n",
+"conflicts": 0
+},
+{
+"base": "# Notes\r\n\r\nline 965 δέλτα\r\nline 236 δέλτα\r\n|---|---|\r\n日本語の行\r\n## Design\r\nnaïve café\r\nline 184 gamma",
+"ours": "# Notes\r\n\r\nline 965 δέλτα\r\nline 236 δέλτα\r\n|---|---|\r\nline 261 alpha\r\nline 321 δέλτα\r\n## Design\r\nnaïve café\r\nline 184 gamma\r\n",
+"theirs": "# Notes\r\n\r\nline 965 δέλτα\r\nline 236 δέλτα\r\n|---|---|\r\nline 261 alpha\r\nline 321 δέλτα\r\n## Design\r\nnaïve café\r\nline 184 gamma",
+"merged": "# Notes\r\n\r\nline 965 δέλτα\r\nline 236 δέλτα\r\n|---|---|\r\nline 261 alpha\r\nline 321 δέλτα\r\n## Design\r\nnaïve café\r\nline 184 gamma\r\n",
+"conflicts": 0
+},
+{
+"base": "- item one\nline 581 beta\nline 636 gamma\nline 438 alpha\nline 725 alpha\nline 24 beta\n  return x\n- item two\nline 221 alpha\n",
+"ours": "- item one\nline 581 beta\n日本語の行\n| a | b |\nline 636 gamma\nline 438 alpha\nline 725 alpha\nline 24 beta\n  return x\n- item two\nline 221 alpha\n",
+"theirs": "- item one\nline 581 beta\nline 636 gamma\nline 438 alpha\nline 725 alpha\nline 24 beta\n- item two\nline 221 alpha",
+"merged": "- item one\nline 581 beta\n日本語の行\n| a | b |\nline 636 gamma\nline 438 alpha\nline 725 alpha\nline 24 beta\n- item two\nline 221 alpha",
+"conflicts": 0
+},
+{
+"base": "line 458 alpha\r\n## Tests\r\n- item one\r\ndef f(x):\r\n\r\n\r\nline 257 beta\r\n}\r\n- item three\r\nline 379 gamma\r\nline 833 alpha\r\n> quote\r\ndef f(x):",
+"ours": "## Tests\r\nline 927 gamma\r\ndef f(x):\r\n\r\n\r\nline 257 beta\r\n}\r\n- item three\r\nnaïve café\r\nline 833 alpha\r\n> quote\r\ndef f(x):",
+"theirs": "line 458 alpha\r\n## Tests\r\n- item one\r\ndef f(x):\r\n\r\n\r\nline 257 beta\r\n}\r\n- item three\r\nline 379 gamma\r\nline 833 alpha\r\n> quote\r\ndef f(x):\r\n",
+"merged": "## Tests\r\nline 927 gamma\r\ndef f(x):\r\n\r\n\r\nline 257 beta\r\n}\r\n- item three\r\nnaïve café\r\nline 833 alpha\r\n> quote\r\ndef f(x):\r\n",
+"conflicts": 0
+},
+{
+"base": "emoji 🎉 line\nline 811 beta\nline 587 alpha\ndef f(x):\n",
+"ours": "line 0 beta\nemoji 🎉 line\nline 811 beta\nline 587 alpha\n",
+"theirs": "emoji 🎉 line\n# Notes\ndef f(x):\n",
+"merged": "line 0 beta\nemoji 🎉 line\n<<<<<<< ours\nline 811 beta\nline 587 alpha\n||||||| base\nline 811 beta\nline 587 alpha\ndef f(x):\n=======\n# Notes\ndef f(x):\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 424 δέλτα\r\nline 181 beta\r\n日本語の行\r\nline 84 gamma\r\nline 321 gamma\r\n- item three\r\ndef f(x):\r\n## Tests\r\n\r\nline 269 δέλτα\r\n- item one\r\n",
+"ours": "| a | b |\r\nline 424 δέλτα\r\nline 181 beta\r\n日本語の行\r\nline 84 gamma\r\nline 321 gamma\r\n- item three\r\n- item three\r\ndef f(x):\r\n## Tests\r\n\r\nline 269 δέλτα\r\n- item one\r\n",
+"theirs": "line 424 δέλτα\r\nline 181 beta\r\n日本語の行\r\nline 84 gamma\r\nline 321 gamma\r\n- item three\r\ndef f(x):\r\n## Tests\r\n\r\nline 269 δέλτα\r\n- item one",
+"merged": "| a | b |\r\nline 424 δέλτα\r\nline 181 beta\r\n日本語の行\r\nline 84 gamma\r\nline 321 gamma\r\n- item three\r\n- item three\r\ndef f(x):\r\n## Tests\r\n\r\nline 269 δέλτα\r\n- item one",
+"conflicts": 0
+},
+{
+"base": "  return x\r\n- item two\r\n\r\nnaïve café\r\nline 723 alpha\r\n\r\nline 185 gamma\r\nline 99 δέλτα\r\n",
+"ours": "  return x\r\n- item two\r\n\r\nnaïve café\r\nline 723 alpha\r\n\r\nline 185 gamma\r\nline 99 δέλτα\r\n\r\n",
+"theirs": "  return x\r\n- item two\r\n\r\nnaïve café\r\nline 723 alpha\r\n\r\nline 185 gamma\r\nline 99 δέλτα\r\nline 520 alpha",
+"merged": "  return x\r\n- item two\r\n\r\nnaïve café\r\nline 723 alpha\r\n\r\nline 185 gamma\r\nline 99 δέλτα\r\n<<<<<<< ours\r\n\r\n||||||| base\r\n=======\r\nline 520 alpha\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "line 919 δέλτα\n\nemoji 🎉 line\n",
+"ours": "|---|---|\nemoji 🎉 line\n",
+"theirs": "line 919 δέλτα\n\nemoji 🎉 line",
+"merged": "<<<<<<< ours\n|---|---|\nemoji 🎉 line\n||||||| base\nline 919 δέλτα\n\nemoji 🎉 line\n=======\nline 919 δέλτα\n\nemoji 🎉 line\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "日本語の行\n## Design\n| a | b |\nline 596 alpha\n## Tests\nline 990 gamma\nline 482 alpha\n",
+"ours": "日本語の行\n## Design\n| a | b |\nline 596 alpha\n## Tests\nline 990 gamma\nline 482 alpha\n",
+"theirs": "日本語の行\n## Design\n| a | b |\nline 596 alpha\n## Tests\nline 990 gamma\nline 482 alpha\n",
+"merged": "日本語の行\n## Design\n| a | b |\nline 596 alpha\n## Tests\nline 990 gamma\nline 482 alpha\n",
+"conflicts": 0
+},
+{
+"base": "```\nline 144 δέλτα\n  return x\nline 249 gamma\nline 776 beta\n## Design\n}\nline 500 alpha\n}\n\n- item two\n|---|---|\n",
+"ours": "```\nline 144 δέλτα\n  return x\nline 249 gamma\nline 560 δέλτα\nline 776 beta\n## Design\n}\nline 500 alpha\n}\n\n- item two\n|---|---|\n",
+"theirs": "```\nline 144 δέλτα\n  return x\nline 249 gamma\nline 776 beta\n## Design\n- item three\n}\nline 500 alpha\n}\n\n- item two\n|---|---|\n",
+"merged": "```\nline 144 δέλτα\n  return x\nline 249 gamma\nline 560 δέλτα\nline 776 beta\n## Design\n- item three\n}\nline 500 alpha\n}\n\n- item two\n|---|---|\n",
+"conflicts": 0
+},
+{
+"base": "line 25 beta\n- item one\n",
+"ours": "line 813 beta\n- item three",
+"theirs": "line 813 beta\n- item three\n",
+"merged": "<<<<<<< ours\nline 813 beta\n- item three\n||||||| base\nline 25 beta\n- item one\n=======\nline 813 beta\n- item three\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 925 δέλτα\n}\nline 150 δέλτα\nline 615 beta\nline 804 gamma\n|---|---|\n  return x\nSome prose that runs for a while.\n",
+"ours": "line 925 δέλτα\n}\nline 150 δέλτα\nline 615 beta\nline 804 gamma\n|---|---|\n  return x\n",
+"theirs": "line 407 gamma\nline 150 δέλτα\nline 615 beta\nline 804 gamma\n|---|---|\n  return x\nline 825 gamma\n",
+"merged": "line 407 gamma\nline 150 δέλτα\nline 615 beta\nline 804 gamma\n|---|---|\n  return x\n<<<<<<< ours\n||||||| base\nSome prose that runs for a while.\n=======\nline 825 gamma\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 756 beta\nnaïve café\nnaïve café\ndef f(x):\nline 359 δέλτα\n- item one\ndef f(x):\n## Tests\n- item two\n> quote\n- item three\nline 300 gamma\n",
+"ours": "line 756 beta\nnaïve café\nnaïve café\ndef f(x):\nline 359 δέλτα\n- item one\ndef f(x):\n## Tests\n- item two\n> quote\n- item three\nline 300 gamma\n",
+"theirs": "line 756 beta\nnaïve café\nnaïve café\ndef f(x):\nline 359 δέλτα\n- item one\ndef f(x):\n## Tests\n- item two\n> quote\n- item three\nline 300 gamma",
+"merged": "line 756 beta\nnaïve café\nnaïve café\ndef f(x):\nline 359 δέλτα\n- item one\ndef f(x):\n## Tests\n- item two\n> quote\n- item three\nline 300 gamma",
+"conflicts": 0
+},
+{
+"base": "line 144 alpha\n\nline 18 alpha\n|---|---|\n}\nline 535 beta\nline 331 gamma\n",
+"ours": "line 144 alpha\n\nline 18 alpha\n|---|---|\n}\nline 535 beta\nline 331 gamma\n",
+"theirs": "line 103 δέλτα\n\nline 418 δέλτα\nline 18 alpha\nline 14 δέλτα\n}\nline 535 beta\nline 331 gamma\n",
+"merged": "line 103 δέλτα\n\nline 418 δέλτα\nline 18 alpha\nline 14 δέλτα\n}\nline 535 beta\nline 331 gamma\n",
+"conflicts": 0
+},
+{
+"base": "|---|---|\n日本語の行\n",
+"ours": "|---|---|\n}\n- item one\n",
+"theirs": "line 790 alpha\n日本語の行\n",
+"merged": "<<<<<<< ours\n|---|---|\n}\n- item one\n||||||| base\n|---|---|\n日本語の行\n=======\nline 790 alpha\n日本語の行\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\n",
+"ours": "- item three\nline 68 δέλτα\n",
+"theirs": "\n",
+"merged": "- item three\nline 68 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "\r\nline 668 δέλτα\r\n- item two\r\n\r\n日本語の行\r\nline 51 gamma\r\nline 158 beta\r\nSome prose that runs for a while.\r\nline 4 gamma\r\n- item one\r\n",
+"ours": "line 158 δέλτα\r\nline 668 δέλτα\r\n- item two\r\n\r\n日本語の行\r\nline 51 gamma\r\nline 158 beta\r\nSome prose that runs for a while.\r\n- item two\r\n- item one\r\n",
+"theirs": "\r\nline 668 δέλτα\r\n- item two\r\n\r\n日本語の行\r\nline 51 gamma\r\nline 158 beta\r\nSome prose that runs for a while.\r\nline 4 gamma\r\n",
+"merged": "line 158 δέλτα\r\nline 668 δέλτα\r\n- item two\r\n\r\n日本語の行\r\nline 51 gamma\r\nline 158 beta\r\nSome prose that runs for a while.\r\n<<<<<<< ours\r\n- item two\r\n- item one\r\n||||||| base\r\nline 4 gamma\r\n- item one\r\n=======\r\nline 4 gamma\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "\n```\n| a | b |\n- item two\n## Tests\n- item three\n\n}\nline 51 δέλτα\n",
+"ours": "\n```\n| a | b |\n- item two\n## Tests\n- item three\n\n}\nline 51 δέλτα",
+"theirs": "\n```\n| a | b |\n- item two\n## Tests\n- item three\n\n}\nline 51 δέλτα\n",
+"merged": "\n```\n| a | b |\n- item two\n## Tests\n- item three\n\n}\nline 51 δέλτα",
+"conflicts": 0
+},
+{
+"base": "def f(x):\n|---|---|\nline 665 alpha\n## Design\nline 2 alpha\n  return x\n# Notes\n## Tests\nemoji 🎉 line\n> quote\nline 380 alpha\n- item three\nline 310 beta\n",
+"ours": "def f(x):\n|---|---|\nline 665 alpha\n## Design\nline 2 alpha\n  return x\n# Notes\n## Tests\nemoji 🎉 line\n> quote\nline 380 alpha\n- item three\nline 310 beta\n",
+"theirs": "def f(x):\n\nline 665 alpha\n## Design\nline 2 alpha\n## Tests\n  return x\n# Notes\n## Tests\nline 664 gamma\nemoji 🎉 line\n> quote\nline 380 alpha\n- item three\nline 310 beta\n",
+"merged": "def f(x):\n\nline 665 alpha\n## Design\nline 2 alpha\n## Tests\n  return x\n# Notes\n## Tests\nline 664 gamma\nemoji 🎉 line\n> quote\nline 380 alpha\n- item three\nline 310 beta\n",
+"conflicts": 0
+},
+{
+"base": "line 311 beta\nSome prose that runs for a while.\nline 221 gamma\nline 216 alpha\nline 224 beta\n|---|---|\n- item three\n\n",
+"ours": "line 311 beta\nSome prose that runs for a while.\nline 221 gamma\n| a | b |\n\nline 224 beta\n|---|---|\n- item three\n\n",
+"theirs": "line 311 beta\nSome prose that runs for a while.\nline 221 gamma\n| a | b |\n\nline 224 beta\n|---|---|\n- item three\n\n",
+"merged": "line 311 beta\nSome prose that runs for a while.\nline 221 gamma\n| a | b |\n\nline 224 beta\n|---|---|\n- item three\n\n",
+"conflicts": 0
+},
+{
+"base": "line 208 beta\n- item one\n- item three\n```\n\nline 781 beta\n> quote\nline 922 δέλτα\nSome prose that runs for a while.\n\nemoji 🎉 line\nline 41 alpha\n",
+"ours": "line 208 beta\n- item one\n- item three\n```\n\nline 781 beta\nSome prose that runs for a while.\nline 922 δέλτα\nSome prose that runs for a while.\nline 500 alpha\nline 130 alpha\nline 41 alpha\n",
+"theirs": "line 208 beta\n- item one\n- item three\n```\n\nline 781 beta\nSome prose that runs for a while.\nline 922 δέλτα\nSome prose that runs for a while.\nline 500 alpha\nline 130 alpha\nline 41 alpha\n",
+"merged": "line 208 beta\n- item one\n- item three\n```\n\nline 781 beta\nSome prose that runs for a while.\nline 922 δέλτα\nSome prose that runs for a while.\nline 500 alpha\nline 130 alpha\nline 41 alpha\n",
+"conflicts": 0
+},
+{
+"base": "|---|---|\n}\nline 56 beta\n\n日本語の行\nline 706 alpha\n",
+"ours": "# Notes\n}\nline 56 beta\n\n日本語の行\nline 706 alpha\n",
+"theirs": "|---|---|\n}\nline 56 beta\n\n日本語の行\nline 706 alpha\n",
+"merged": "# Notes\n}\nline 56 beta\n\n日本語の行\nline 706 alpha\n",
+"conflicts": 0
+},
+{
+"base": "日本語の行\nSome prose that runs for a while.\nSome prose that runs for a while.\n```\nSome prose that runs for a while.\nline 283 beta\n日本語の行\nline 924 beta\n- item three\nline 276 beta\nline 424 beta\nline 651 δέλτα\n",
+"ours": "日本語の行\nline 152 δέλτα\nSome prose that runs for a while.\nSome prose that runs for a while.\n```\nSome prose that runs for a while.\nline 283 beta\n日本語の行\n```\nline 924 beta\n- item three\nline 276 beta\nline 424 beta\nline 651 δέλτα\n",
+"theirs": "日本語の行\nSome prose that runs for a while.\nSome prose that runs for a while.\n```\nSome prose that runs for a while.\nline 283 beta\n日本語の行\nline 924 beta\n- item three\nline 276 beta\nemoji 🎉 line\nline 424 beta\nline 651 δέλτα\n",
+"merged": "日本語の行\nline 152 δέλτα\nSome prose that runs for a while.\nSome prose that runs for a while.\n```\nSome prose that runs for a while.\nline 283 beta\n日本語の行\n```\nline 924 beta\n- item three\nline 276 beta\nemoji 🎉 line\nline 424 beta\nline 651 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "# Notes\nline 389 alpha\n|---|---|\nnaïve café\n}\n}\n\n# Notes\n日本語の行\n}\n",
+"ours": "# Notes\n- item two\n|---|---|\nnaïve café\nline 779 alpha\n}\n}\n\n# Notes\n日本語の行\n}\n",
+"theirs": "# Notes\nline 389 alpha\n|---|---|\nnaïve café\n}\n}\n\n# Notes\n日本語の行\n}\n",
+"merged": "# Notes\n- item two\n|---|---|\nnaïve café\nline 779 alpha\n}\n}\n\n# Notes\n日本語の行\n}\n",
+"conflicts": 0
+},
+{
+"base": "line 16 alpha\r\n日本語の行\r\n```\r\nline 505 alpha\r\nline 897 gamma\r\n",
+"ours": "line 16 alpha\r\n日本語の行\r\n```\r\nline 505 alpha\r\nline 897 gamma\r\n",
+"theirs": "line 505 alpha\r\nline 897 gamma\r\n",
+"merged": "line 505 alpha\r\nline 897 gamma\r\n",
+"conflicts": 0
+},
+{
+"base": "  return x\n> quote\nline 226 δέλτα\n|---|---|\nemoji 🎉 line\nline 425 alpha\n## Design\n\n",
+"ours": "  return x\n> quote\nline 226 δέλτα\n|---|---|\nemoji 🎉 line\nline 425 alpha\n## Design\n",
+"theirs": "  return x\n> quote\n}\n|---|---|\nemoji 🎉 line\nline 425 alpha\n## Design\n\n",
+"merged": "  return x\n> quote\n}\n|---|---|\nemoji 🎉 line\nline 425 alpha\n## Design\n",
+"conflicts": 0
+},
+{
+"base": "  return x\r\n## Tests\r\n| a | b |\r\nline 879 δέλτα\r\nemoji 🎉 line\r\nnaïve café\r\nline 985 gamma\r\nemoji 🎉 line\r\n}\r\nnaïve café\r\n\r\n",
+"ours": "  return x\r\n## Tests\r\n| a | b |\r\n}\r\nline 879 δέλτα\r\nemoji 🎉 line\r\nnaïve café\r\nline 985 gamma\r\nemoji 🎉 line\r\n}\r\n\r\n",
+"theirs": "  return x\r\n## Tests\r\n| a | b |\r\nline 879 δέλτα\r\nemoji 🎉 line\r\nnaïve café\r\nemoji 🎉 line\r\n}\r\nnaïve café\r\n\r\n",
+"merged": "  return x\r\n## Tests\r\n| a | b |\r\n}\r\nline 879 δέλτα\r\nemoji 🎉 line\r\nnaïve café\r\nemoji 🎉 line\r\n}\r\n\r\n",
+"conflicts": 0
+},
+{
+"base": "- item one\n## Tests\n",
+"ours": "- item one\n## Tests\n",
+"theirs": "",
+"merged": "",
+"conflicts": 0
+},
+{
+"base": "line 852 δέλτα\n```\n# Notes\nline 665 gamma\n|---|---|\nline 934 gamma\n\n# Notes\n",
+"ours": "line 852 δέλτα\n```\n- item two\n# Notes\nline 665 gamma\n|---|---|\nline 934 gamma\n\n```\n",
+"theirs": "line 852 δέλτα\n```\n- item two\n# Notes\nline 665 gamma\n|---|---|\nline 934 gamma\n\n```\n",
+"merged": "line 852 δέλτα\n```\n- item two\n# Notes\nline 665 gamma\n|---|---|\nline 934 gamma\n\n```\n",
+"conflicts": 0
+},
+{
+"base": "  return x\nnaïve café\n| a | b |\ndef f(x):\n- item two\nline 490 alpha\nline 540 δέλτα\nline 591 alpha\nline 545 gamma\n```\nline 19 alpha\n}\n",
+"ours": "  return x\nnaïve café\n| a | b |\n- item one\n- item two\nline 490 alpha\nline 540 δέλτα\nline 591 alpha\nline 545 gamma\n```\nline 19 alpha\n}\n",
+"theirs": "# Notes\nnaïve café\n| a | b |\ndef f(x):\n- item two\nline 490 alpha\nline 540 δέλτα\nline 591 alpha\nline 545 gamma\n```\nnaïve café\nline 19 alpha\n}\n",
+"merged": "# Notes\nnaïve café\n| a | b |\n- item one\n- item two\nline 490 alpha\nline 540 δέλτα\nline 591 alpha\nline 545 gamma\n```\nnaïve café\nline 19 alpha\n}\n",
+"conflicts": 0
+},
+{
+"base": "- item one\nline 133 beta\nnaïve café\nline 124 δέλτα\nline 178 gamma\nline 906 beta\nline 628 gamma\n",
+"ours": "- item one\nline 133 beta\nnaïve café\nline 124 δέλτα\nline 178 gamma\nline 835 beta\nline 906 beta\nline 628 gamma\nline 785 alpha\n",
+"theirs": "def f(x):\nline 133 beta\nnaïve café\nnaïve café\nline 178 gamma\nline 628 gamma\n",
+"merged": "def f(x):\nline 133 beta\nnaïve café\nnaïve café\nline 178 gamma\n<<<<<<< ours\nline 835 beta\nline 906 beta\n||||||| base\nline 906 beta\n=======\n>>>>>>> theirs\nline 628 gamma\nline 785 alpha\n",
+"conflicts": 1
+},
+{
+"base": "# Notes\nline 326 δέλτα\nline 71 beta\nline 957 beta\nline 342 δέλτα\nline 652 alpha\nSome prose that runs for a while.\n",
+"ours": "# Notes\nline 326 δέλτα\nline 71 beta\nline 957 beta\nline 342 δέλτα\nnaïve café\nline 652 alpha\nSome prose that runs for a while.",
+"theirs": "# Notes\nline 326 δέλτα\nline 71 beta\nline 957 beta\nline 342 δέλτα\nnaïve café\nline 652 alpha\nSome prose that runs for a while.\n",
+"merged": "# Notes\nline 326 δέλτα\nline 71 beta\nline 957 beta\nline 342 δέλτα\nnaïve café\nline 652 alpha\nSome prose that runs for a while.",
+"conflicts": 0
+},
+{
+"base": "line 197 beta\n## Design\n> quote\n## Tests\nSome prose that runs for a while.\nline 419 beta\nline 304 alpha\n## Tests\ndef f(x):\nline 223 δέλτα\nline 765 alpha\n## Design\ndef f(x):\n",
+"ours": "line 197 beta\n## Design\n> quote\n## Tests\nSome prose that runs for a while.\nline 713 beta\nline 419 beta\nline 304 alpha\n## Tests\ndef f(x):\nline 223 δέλτα\nline 765 alpha\n## Design\ndef f(x):\n",
+"theirs": "line 197 beta\n## Design\n> quote\n## Tests\nSome prose that runs for a while.\nline 304 alpha\n## Tests\nline 765 alpha\n## Design\ndef f(x):\n",
+"merged": "line 197 beta\n## Design\n> quote\n## Tests\nSome prose that runs for a while.\n<<<<<<< ours\nline 713 beta\nline 419 beta\n||||||| base\nline 419 beta\n=======\n>>>>>>> theirs\nline 304 alpha\n## Tests\nline 765 alpha\n## Design\ndef f(x):\n",
+"conflicts": 1
+},
+{
+"base": "line 507 beta\n- item three\n\n",
+"ours": "line 507 beta\n- item three\n\n",
+"theirs": "line 507 beta\n\n\nline 680 alpha",
+"merged": "line 507 beta\n\n\nline 680 alpha",
+"conflicts": 0
+},
+{
+"base": "line 781 gamma\nline 176 beta\n\nline 172 beta\n\n\n\n  return x\ndef f(x):\n",
+"ours": "line 781 gamma\nline 176 beta\n\nline 172 beta\n\n\n\n  return x\ndef f(x):\n",
+"theirs": "line 781 gamma\n- item one\n- item one\n\nline 901 δέλτα\n\n\n\n  return x\ndef f(x):\n",
+"merged": "line 781 gamma\n- item one\n- item one\n\nline 901 δέλτα\n\n\n\n  return x\ndef f(x):\n",
+"conflicts": 0
+},
+{
+"base": "line 627 gamma",
+"ours": "## Tests\n",
+"theirs": "emoji 🎉 line\n",
+"merged": "<<<<<<< ours\n## Tests\n||||||| base\nline 627 gamma\n=======\nemoji 🎉 line\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "naïve café\nemoji 🎉 line\nline 773 δέλτα\n日本語の行\nline 182 gamma\nline 816 gamma\n- item three\n",
+"ours": "naïve café\nemoji 🎉 line\nline 773 δέλτα\n日本語の行\nline 182 gamma\nline 190 beta\nline 557 gamma\n",
+"theirs": "naïve café\nemoji 🎉 line\nline 773 δέλτα\n日本語の行\nline 182 gamma\nline 190 beta\nline 557 gamma",
+"merged": "naïve café\nemoji 🎉 line\nline 773 δέλτα\n日本語の行\nline 182 gamma\n<<<<<<< ours\nline 190 beta\nline 557 gamma\n||||||| base\nline 816 gamma\n- item three\n=======\nline 190 beta\nline 557 gamma\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "> quote\nemoji 🎉 line\n- item two\nline 196 beta\ndef f(x):\nline 870 gamma\nnaïve café\n- item one\n",
+"ours": "> quote\nemoji 🎉 line\n- item two\nline 196 beta\n# Notes\ndef f(x):\nline 870 gamma\ndef f(x):\n",
+"theirs": "> quote\nemoji 🎉 line\nline 196 beta\ndef f(x):\nline 375 alpha\nnaïve café\n- item one",
+"merged": "> quote\nemoji 🎉 line\nline 196 beta\n# Notes\ndef f(x):\n<<<<<<< ours\nline 870 gamma\ndef f(x):\n||||||| base\nline 870 gamma\nnaïve café\n- item one\n=======\nline 375 alpha\nnaïve café\n- item one\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 456 gamma\r\nnaïve café\r\ndef f(x):\r\nemoji 🎉 line\r\n",
+"ours": "line 456 gamma\r\n\r\nnaïve café\r\ndef f(x):\r\n}",
+"theirs": "line 456 gamma\r\nnaïve café\r\n- item two\r\ndef f(x):\r\nemoji 🎉 line\r\n",
+"merged": "line 456 gamma\r\n\r\nnaïve café\r\n- item two\r\ndef f(x):\r\n}",
+"conflicts": 0
+},
+{
+"base": "\r\nline 463 alpha\r\n|---|---|\r\n",
+"ours": "|---|---|\r\nline 463 alpha\r\n}\r\n",
+"theirs": "\r\n\r\n|---|---|\r\n",
+"merged": "<<<<<<< ours\r\n||||||| base\r\n\r\nline 463 alpha\r\n=======\r\n\r\n\r\n>>>>>>> theirs\r\n|---|---|\r\nline 463 alpha\r\n}\r\n",
+"conflicts": 1
+},
+{
+"base": "}\r\nline 906 gamma\r\n| a | b |\r\nline 952 alpha\r\nline 869 δέλτα\r\n}\r\nline 135 gamma\r\n```\r\n",
+"ours": "}\r\nline 906 gamma\r\n| a | b |\r\nline 952 alpha\r\nline 869 δέλτα\r\n}\r\nline 135 gamma\r\n```\r\n",
+"theirs": "}\r\n| a | b |\r\nline 952 alpha\r\nline 869 δέλτα\r\n}\r\nline 135 gamma\r\n|---|---|\r\n```",
+"merged": "}\r\n| a | b |\r\nline 952 alpha\r\nline 869 δέλτα\r\n}\r\nline 135 gamma\r\n|---|---|\r\n```",
+"conflicts": 0
+},
+{
+"base": "  return x\n| a | b |\n- item two\nline 303 alpha\n",
+"ours": "  return x\n\n- item two\nemoji 🎉 line\n",
+"theirs": "  return x\n- item two\n| a | b |\n日本語の行\n",
+"merged": "  return x\n<<<<<<< ours\n\n||||||| base\n| a | b |\n=======\n>>>>>>> theirs\n- item two\n<<<<<<< ours\nemoji 🎉 line\n||||||| base\nline 303 alpha\n=======\n| a | b |\n日本語の行\n>>>>>>> theirs\n",
+"conflicts": 2
+},
+{
+"base": "naïve café\r\nline 483 alpha\r\n|---|---|\r\n}\r\nemoji 🎉 line\r\n```\r\n}\r\nnaïve café\r\nline 957 alpha\r\n",
+"ours": "naïve café\r\nline 483 alpha\r\n|---|---|\r\n}\r\nemoji 🎉 line\r\n```\r\n}\r\nline 957 alpha\r\n",
+"theirs": "naïve café\r\nline 483 alpha\r\n|---|---|\r\n}\r\nemoji 🎉 line\r\n```\r\n}\r\nline 957 alpha\r\n",
+"merged": "naïve café\r\nline 483 alpha\r\n|---|---|\r\n}\r\nemoji 🎉 line\r\n```\r\n}\r\nline 957 alpha\r\n",
+"conflicts": 0
+},
+{
+"base": "- item two\ndef f(x):\n日本語の行\n}\nline 74 δέλτα\nemoji 🎉 line\n",
+"ours": "line 390 gamma\ndef f(x):\n日本語の行\n}\nline 74 δέλτα\nemoji 🎉 line\n",
+"theirs": "- item two\ndef f(x):\n```\n日本語の行\n\n}\nline 74 δέλτα\nemoji 🎉 line\n",
+"merged": "line 390 gamma\ndef f(x):\n```\n日本語の行\n\n}\nline 74 δέλτα\nemoji 🎉 line\n",
+"conflicts": 0
+},
+{
+"base": "  return x\nline 243 alpha\nline 866 beta\n```\n日本語の行\n",
+"ours": "  return x\nline 243 alpha\nline 866 beta\n```\n日本語の行",
+"theirs": "  return x\n\nline 243 alpha\n- item three\n```\n日本語の行\n",
+"merged": "  return x\n\nline 243 alpha\n- item three\n```\n日本語の行",
+"conflicts": 0
+},
+{
+"base": "line 486 gamma\nline 790 gamma\n```\nline 971 δέλτα\nline 651 gamma\nline 723 alpha\nline 380 gamma\n日本語の行\nnaïve café\nline 166 δέλτα\n# Notes",
+"ours": "line 486 gamma\nline 790 gamma\n```\nline 971 δέλτα\nline 651 gamma\nline 723 alpha\nline 380 gamma\n日本語の行\nnaïve café\nline 166 δέλτα\n# Notes\n",
+"theirs": "line 790 gamma\n```\nline 971 δέλτα\nline 651 gamma\n}\nline 723 alpha\nline 380 gamma\n日本語の行\nnaïve café\nline 166 δέλτα\n- item one\n# Notes\n",
+"merged": "line 790 gamma\n```\nline 971 δέλτα\nline 651 gamma\n}\nline 723 alpha\nline 380 gamma\n日本語の行\nnaïve café\nline 166 δέλτα\n<<<<<<< ours\n# Notes\n||||||| base\n# Notes\n=======\n- item one\n# Notes\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 825 alpha\n",
+"ours": "line 825 alpha\n",
+"theirs": "line 840 alpha\n",
+"merged": "line 840 alpha\n",
+"conflicts": 0
+},
+{
+"base": "line 978 alpha\nline 912 beta\nemoji 🎉 line\n}\n",
+"ours": "line 978 alpha\nline 912 beta\nemoji 🎉 line\n\n",
+"theirs": "line 978 alpha\nline 912 beta\nemoji 🎉 line\n\n",
+"merged": "line 978 alpha\nline 912 beta\nemoji 🎉 line\n\n",
+"conflicts": 0
+},
+{
+"base": "line 633 alpha\n}\nline 88 alpha\n| a | b |\n```\n- item two\nline 425 alpha\n",
+"ours": "line 633 alpha\nline 903 δέλτα\n  return x\n}\nline 88 alpha\n| a | b |\nline 142 beta\n- item two\nline 425 alpha\n",
+"theirs": "line 633 alpha\n}\nline 88 alpha\n| a | b |\n## Tests\n}\nline 425 alpha\n- item two\n",
+"merged": "line 633 alpha\nline 903 δέλτα\n  return x\n}\nline 88 alpha\n| a | b |\n<<<<<<< ours\nline 142 beta\n- item two\n||||||| base\n```\n- item two\n=======\n## Tests\n}\n>>>>>>> theirs\nline 425 alpha\n- item two\n",
+"conflicts": 1
+},
+{
+"base": "## Tests\r\nline 88 beta\r\nline 549 δέλτα\r\nline 787 alpha\r\nline 842 δέλτα\r\nline 900 δέλτα\r\n```\r\n- item two\r\nline 189 δέλτα\r\n\r\n",
+"ours": "emoji 🎉 line\r\nline 88 beta\r\nemoji 🎉 line\r\nline 787 alpha\r\nline 842 δέλτα\r\nline 900 δέλτα\r\nline 823 gamma\r\n```\r\n- item two\r\nline 189 δέλτα\r\n\r\n",
+"theirs": "## Tests\r\nline 88 beta\r\nline 549 δέλτα\r\nline 787 alpha\r\nline 842 δέλτα\r\nline 900 δέλτα\r\n```\r\n- item two\r\nline 189 δέλτα\r\n\r\nline 481 gamma",
+"merged": "emoji 🎉 line\r\nline 88 beta\r\nemoji 🎉 line\r\nline 787 alpha\r\nline 842 δέλτα\r\nline 900 δέλτα\r\nline 823 gamma\r\n```\r\n- item two\r\nline 189 δέλτα\r\n\r\nline 481 gamma",
+"conflicts": 0
+},
+{
+"base": "  return x\nline 27 gamma\n  return x\nemoji 🎉 line\n## Design\n## Design\n",
+"ours": "  return x\nline 27 gamma\n  return x\nemoji 🎉 line\n## Design\n## Design\n",
+"theirs": "  return x\nline 27 gamma\n  return x\nemoji 🎉 line\n## Design\n## Design\n",
+"merged": "  return x\nline 27 gamma\n  return x\nemoji 🎉 line\n## Design\n## Design\n",
+"conflicts": 0
+},
+{
+"base": "## Tests\nline 31 δέλτα\n}\n> quote\n",
+"ours": "## Tests\nline 31 δέλτα\n}\n> quote\n",
+"theirs": "line 917 beta\n}\n> quote",
+"merged": "line 917 beta\n}\n> quote",
+"conflicts": 0
+},
+{
+"base": "line 622 δέλτα\nline 938 δέλτα",
+"ours": "line 622 δέλτα\nline 727 gamma\n",
+"theirs": "line 658 alpha\nline 938 δέλτα\n",
+"merged": "<<<<<<< ours\nline 622 δέλτα\nline 727 gamma\n||||||| base\nline 622 δέλτα\nline 938 δέλτα\n=======\nline 658 alpha\nline 938 δέλτα\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "| a | b |\n}\n  return x\nline 108 gamma\n- item three\n| a | b |\n| a | b |\nline 782 beta\n",
+"ours": "| a | b |\n}\n  return x\nline 685 gamma\n| a | b |\n| a | b |\n}",
+"theirs": "| a | b |\n}\n  return x\nline 108 gamma\n- item three\n| a | b |\n| a | b |\nline 782 beta",
+"merged": "| a | b |\n}\n  return x\nline 685 gamma\n| a | b |\n| a | b |\n<<<<<<< ours\n}\n||||||| base\nline 782 beta\n=======\nline 782 beta\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "}\n日本語の行\nline 816 δέλτα\nline 821 δέλτα\nline 462 beta\nline 814 beta\ndef f(x):\n## Design\nline 526 gamma\n\n> quote\nSome prose that runs for a while.\n# Notes\n",
+"ours": "}\n日本語の行\nline 816 δέλτα\nline 821 δέλτα\nline 462 beta\nline 814 beta\ndef f(x):\n## Design\nline 526 gamma\n\n> quote\nSome prose that runs for a while.\n# Notes\n",
+"theirs": "}\n日本語の行\nline 816 δέλτα\nline 821 δέλτα\nline 462 beta\nline 814 beta\ndef f(x):\n## Design\nline 526 gamma\n\n> quote\nSome prose that runs for a while.\nline 771 gamma\n",
+"merged": "}\n日本語の行\nline 816 δέλτα\nline 821 δέλτα\nline 462 beta\nline 814 beta\ndef f(x):\n## Design\nline 526 gamma\n\n> quote\nSome prose that runs for a while.\nline 771 gamma\n",
+"conflicts": 0
+},
+{
+"base": "| a | b |\r\nline 689 gamma\r\nline 802 alpha\r\n# Notes\r\n\r\n\r\nline 314 beta\r\nline 360 δέλτα\r\nemoji 🎉 line\r\n|---|---|\r\nline 149 gamma\r\n\r\n",
+"ours": "| a | b |\r\nline 689 gamma\r\nline 802 alpha\r\n# Notes\r\n\r\n\r\n- item one\r\nline 360 δέλτα\r\n|---|---|\r\nline 149 gamma\r\n## Design\r\n\r\n",
+"theirs": "| a | b |\r\nline 689 gamma\r\nline 802 alpha\r\n# Notes\r\n\r\n\r\n}\r\nline 314 beta\r\nline 360 δέλτα\r\nemoji 🎉 line\r\n|---|---|\r\nline 149 gamma\r\n",
+"merged": "| a | b |\r\nline 689 gamma\r\nline 802 alpha\r\n# Notes\r\n\r\n\r\n<<<<<<< ours\r\n- item one\r\n||||||| base\r\nline 314 beta\r\n=======\r\n}\r\nline 314 beta\r\n>>>>>>> theirs\r\nline 360 δέλτα\r\n|---|---|\r\nline 149 gamma\r\n<<<<<<< ours\r\n## Design\r\n\r\n||||||| base\r\n\r\n=======\r\n>>>>>>> theirs\r\n",
+"conflicts": 2
+},
+{
+"base": "naïve café\n- item one\n- item two\n",
+"ours": "- item one\n",
+"theirs": "- item two",
+"merged": "<<<<<<< ours\n- item one\n||||||| base\nnaïve café\n- item one\n- item two\n=======\n- item two\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "- item two\nline 499 beta\n\nline 782 gamma\n  return x\n  return x\n\n",
+"ours": "line 499 beta\n\nline 782 gamma\nline 28 δέλτα\n  return x\n  return x\n",
+"theirs": "line 499 beta\n\nline 782 gamma\nline 28 δέλτα\n  return x\n  return x\n",
+"merged": "line 499 beta\n\nline 782 gamma\nline 28 δέλτα\n  return x\n  return x\n",
+"conflicts": 0
+},
+{
+"base": "Some prose that runs for a while.\nline 257 gamma\n- item three\nline 391 gamma\nline 424 gamma\nemoji 🎉 line\n> quote\n> quote\n\n",
+"ours": "Some prose that runs for a while.\nline 257 gamma\n- item three\nline 391 gamma\nline 424 gamma\n\n- item three\n> quote\n# Notes\n\n",
+"theirs": "Some prose that runs for a while.\nline 257 gamma\nSome prose that runs for a while.\nline 391 gamma\nline 424 gamma\nemoji 🎉 line\n> quote\n> quote\n\nline 87 gamma\n",
+"merged": "Some prose that runs for a while.\nline 257 gamma\nSome prose that runs for a while.\nline 391 gamma\nline 424 gamma\n\n- item three\n> quote\n# Notes\n\nline 87 gamma\n",
+"conflicts": 0
+},
+{
+"base": "emoji 🎉 line\r\nline 639 gamma\r\n## Design\r\n- item three\r\n",
+"ours": "emoji 🎉 line\r\nline 639 gamma\r\n## Design\r\n- item three\r\n日本語の行\r\n",
+"theirs": "emoji 🎉 line\r\n|---|---|\r\n",
+"merged": "emoji 🎉 line\r\n<<<<<<< ours\r\nline 639 gamma\r\n## Design\r\n- item three\r\n日本語の行\r\n||||||| base\r\nline 639 gamma\r\n## Design\r\n- item three\r\n=======\r\n|---|---|\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "Some prose that runs for a while.\n}\n}\n\n> quote\n|---|---|\n# Notes\nline 844 δέλτα\ndef f(x):\n",
+"ours": "Some prose that runs for a while.\nline 156 beta\n}\n}\n\n> quote\n|---|---|\nline 526 alpha\nline 844 δέλτα\ndef f(x):\n",
+"theirs": "Some prose that runs for a while.\nline 667 beta\n}\n```\n\n> quote\nline 137 beta\n# Notes\nline 844 δέλτα\ndef f(x):\n",
+"merged": "Some prose that runs for a while.\n<<<<<<< ours\nline 156 beta\n||||||| base\n=======\nline 667 beta\n>>>>>>> theirs\n}\n```\n\n> quote\n<<<<<<< ours\n|---|---|\nline 526 alpha\n||||||| base\n|---|---|\n# Notes\n=======\nline 137 beta\n# Notes\n>>>>>>> theirs\nline 844 δέλτα\ndef f(x):\n",
+"conflicts": 2
+},
+{
+"base": "line 872 alpha\n",
+"ours": "line 742 δέλτα\n# Notes\n",
+"theirs": "line 742 δέλτα\n# Notes",
+"merged": "<<<<<<< ours\nline 742 δέλτα\n# Notes\n||||||| base\nline 872 alpha\n=======\nline 742 δέλτα\n# Notes\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "  return x\n- item three\n",
+"ours": "  return x\n",
+"theirs": "line 363 gamma\n- item three\nline 429 δέλτα\n",
+"merged": "<<<<<<< ours\n  return x\n||||||| base\n  return x\n- item three\n=======\nline 363 gamma\n- item three\nline 429 δέλτα\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "emoji 🎉 line\nline 807 alpha\nline 658 beta\n  return x\nline 859 beta\nline 947 δέλτα\n日本語の行\n# Notes\n- item one\n- item two\nline 619 beta\n- item one\ndef f(x):\n",
+"ours": "emoji 🎉 line\nline 658 beta\n  return x\nline 859 beta\nline 947 δέλτα\n日本語の行\n|---|---|\n# Notes\n- item one\n- item two\nline 619 beta\n- item one\ndef f(x):\n",
+"theirs": "emoji 🎉 line\n\nline 658 beta\n  return x\nline 859 beta\nline 947 δέλτα\n日本語の行\n# Notes\n- item one\n- item two\nline 619 beta\n- item one\ndef f(x):\n",
+"merged": "emoji 🎉 line\n<<<<<<< ours\n||||||| base\nline 807 alpha\n=======\n\n>>>>>>> theirs\nline 658 beta\n  return x\nline 859 beta\nline 947 δέλτα\n日本語の行\n|---|---|\n# Notes\n- item one\n- item two\nline 619 beta\n- item one\ndef f(x):\n",
+"conflicts": 1
+},
+{
+"base": "emoji 🎉 line\nline 854 alpha\n  return x\nline 482 beta\n\n## Design\nSome prose that runs for a while.\nline 63 alpha\nSome prose that runs for a while.\nline 133 beta\n  return x\n",
+"ours": "emoji 🎉 line\nline 854 alpha\n  return x\nline 482 beta\n\n## Design\nSome prose that runs for a while.\nline 127 δέλτα\nline 63 alpha\nSome prose that runs for a while.\nline 133 beta\n  return x",
+"theirs": "emoji 🎉 line\nline 854 alpha\n\nline 482 beta\n\n## Design\nSome prose that runs for a while.\nline 63 alpha\nSome prose that runs for a while.\nline 133 beta\nline 266 alpha\n  return x\n",
+"merged": "emoji 🎉 line\nline 854 alpha\n\nline 482 beta\n\n## Design\nSome prose that runs for a while.\nline 127 δέλτα\nline 63 alpha\nSome prose that runs for a while.\nline 133 beta\n<<<<<<< ours\n  return x\n||||||| base\n  return x\n=======\nline 266 alpha\n  return x\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "}\nSome prose that runs for a while.\nline 153 alpha\nline 923 alpha\n## Design\n- item two\n日本語の行\nline 92 alpha\n\n- item three\nline 219 δέλτα",
+"ours": "}\nSome prose that runs for a while.\nline 153 alpha\n## Tests\nline 923 alpha\n## Design\n- item two\n日本語の行\nline 92 alpha\n\n- item three\nline 219 δέλτα\n",
+"theirs": "}\nSome prose that runs for a while.\nline 153 alpha\n## Tests\nline 923 alpha\n## Design\n- item two\n日本語の行\nline 92 alpha\n\n- item three\nline 219 δέλτα\n",
+"merged": "}\nSome prose that runs for a while.\nline 153 alpha\n## Tests\nline 923 alpha\n## Design\n- item two\n日本語の行\nline 92 alpha\n\n- item three\nline 219 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "line 51 alpha\n```\nemoji 🎉 line\nline 4 δέλτα",
+"ours": "line 51 alpha\n```\nemoji 🎉 line\nline 4 δέλτα\n",
+"theirs": "line 51 alpha\nSome prose that runs for a while.\n```\nline 503 alpha\nemoji 🎉 line\n## Tests\n",
+"merged": "line 51 alpha\nSome prose that runs for a while.\n```\nline 503 alpha\nemoji 🎉 line\n<<<<<<< ours\nline 4 δέλτα\n||||||| base\nline 4 δέλτα\n=======\n## Tests\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 101 δέλτα\r\n# Notes\r\nline 968 gamma\r\n  return x\r\nline 451 δέλτα\r\n",
+"ours": "line 101 δέλτα\r\nnaïve café\r\n- item two\r\nline 968 gamma\r\n  return x\r\nline 451 δέλτα\r\n",
+"theirs": "line 101 δέλτα\r\n}\r\nline 968 gamma\r\n  return x\r\nline 451 δέλτα\r\n",
+"merged": "line 101 δέλτα\r\n<<<<<<< ours\r\nnaïve café\r\n- item two\r\n||||||| base\r\n# Notes\r\n=======\r\n}\r\n>>>>>>> theirs\r\nline 968 gamma\r\n  return x\r\nline 451 δέλτα\r\n",
+"conflicts": 1
+},
+{
+"base": "",
+"ours": "",
+"theirs": "line 877 beta\n",
+"merged": "line 877 beta\n",
+"conflicts": 0
+},
+{
+"base": "\nline 247 beta\n- item one\nline 819 δέλτα\n}\nline 176 gamma\n",
+"ours": "\n## Design\nline 247 beta\nline 819 δέλτα\nline 908 δέλτα\nline 176 gamma",
+"theirs": "line 455 alpha\nline 247 beta\n- item one\nline 819 δέλτα\n## Design\nline 176 gamma\n",
+"merged": "<<<<<<< ours\n\n## Design\n||||||| base\n\n=======\nline 455 alpha\n>>>>>>> theirs\nline 247 beta\nline 819 δέλτα\n<<<<<<< ours\nline 908 δέλτα\nline 176 gamma\n||||||| base\n}\nline 176 gamma\n=======\n## Design\nline 176 gamma\n>>>>>>> theirs\n",
+"conflicts": 2
+},
+{
+"base": "- item three\nline 955 alpha\n\n}\nline 278 alpha\n}\n}\n## Design\nline 730 alpha\n",
+"ours": "- item three\nline 955 alpha\n\n}\nline 278 alpha\n}\n}\n## Design\nline 730 alpha\n",
+"theirs": "- item three\nline 955 alpha\n\n}\nline 553 alpha\n## Design\nline 730 alpha\n",
+"merged": "- item three\nline 955 alpha\n\n}\nline 553 alpha\n## Design\nline 730 alpha\n",
+"conflicts": 0
+},
+{
+"base": "line 262 beta\r\n\r\n- item two\r\n- item two\r\n## Design\r\n|---|---|\r\nline 665 δέλτα\r\n  return x\r\n- item two\r\n日本語の行\r\nnaïve café\r\n日本語の行\r\nemoji 🎉 line\r\n",
+"ours": "line 262 beta\r\n\r\n- item two\r\n- item two\r\n## Design\r\n|---|---|\r\nline 665 δέλτα\r\n  return x\r\n- item two\r\n日本語の行\r\nnaïve café\r\n日本語の行\r\nemoji 🎉 line\r\n",
+"theirs": "line 262 beta\r\n\r\n- item two\r\n- item two\r\n## Design\r\n|---|---|\r\nline 665 δέλτα\r\n  return x\r\n- item two\r\n日本語の行\r\nnaïve café\r\n日本語の行\r\nemoji 🎉 line\r\n",
+"merged": "line 262 beta\r\n\r\n- item two\r\n- item two\r\n## Design\r\n|---|---|\r\nline 665 δέλτα\r\n  return x\r\n- item two\r\n日本語の行\r\nnaïve café\r\n日本語の行\r\nemoji 🎉 line\r\n",
+"conflicts": 0
+},
+{
+"base": "line 363 beta\n",
+"ours": "|---|---|\n",
+"theirs": "}\nline 363 beta\n",
+"merged": "<<<<<<< ours\n|---|---|\n||||||| base\nline 363 beta\n=======\n}\nline 363 beta\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\n- item two\nline 17 gamma\n\nline 38 beta\n| a | b |\n\nnaïve café",
+"ours": "\n- item two\nline 17 gamma\n\nline 38 beta\n| a | b |\n\nnaïve café\n",
+"theirs": "\n- item two\nline 17 gamma\n\nline 38 beta\n| a | b |\n\n| a | b |\nnaïve café\n",
+"merged": "\n- item two\nline 17 gamma\n\nline 38 beta\n| a | b |\n\n<<<<<<< ours\nnaïve café\n||||||| base\nnaïve café\n=======\n| a | b |\nnaïve café\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "- item one\n## Design\n# Notes\nline 850 alpha\n- item three\nline 526 beta\nSome prose that runs for a while.\nline 125 gamma\nline 63 beta\ndef f(x):\nline 832 beta\n",
+"ours": "- item one\n## Design\n# Notes\nline 850 alpha\n- item three\nline 526 beta\nSome prose that runs for a while.\nline 125 gamma\nline 63 beta\ndef f(x):\nline 832 beta\n",
+"theirs": "- item one\n## Design\n# Notes\nline 850 alpha\n- item three\nline 526 beta\nSome prose that runs for a while.\nline 125 gamma\ndef f(x):\nline 832 beta\n```\n",
+"merged": "- item one\n## Design\n# Notes\nline 850 alpha\n- item three\nline 526 beta\nSome prose that runs for a while.\nline 125 gamma\ndef f(x):\nline 832 beta\n```\n",
+"conflicts": 0
+},
+{
+"base": "line 605 gamma\r\n",
+"ours": "line 605 gamma\r\n",
+"theirs": "line 605 gamma\r\n",
+"merged": "line 605 gamma\r\n",
+"conflicts": 0
+},
+{
+"base": "line 279 alpha\n}\nline 554 gamma\n|---|---|\nline 949 gamma\n| a | b |\n日本語の行\nline 347 gamma\nline 613 alpha\n",
+"ours": "line 279 alpha\n}\nline 554 gamma\n|---|---|\nline 949 gamma\n| a | b |\n- item three\n日本語の行\nline 347 gamma\nline 613 alpha\n",
+"theirs": "line 279 alpha\n}\nline 554 gamma\n|---|---|\nline 949 gamma\n| a | b |\n- item three\n日本語の行\nline 347 gamma\nline 613 alpha\n",
+"merged": "line 279 alpha\n}\nline 554 gamma\n|---|---|\nline 949 gamma\n| a | b |\n- item three\n日本語の行\nline 347 gamma\nline 613 alpha\n",
+"conflicts": 0
+},
+{
+"base": "line 970 alpha\n- item two\n\n\nemoji 🎉 line\n\n日本語の行\nline 149 δέλτα\nSome prose that runs for a while.\n  return x\n```\nnaïve café\n| a | b |",
+"ours": "line 970 alpha\n- item two\n\n\nemoji 🎉 line\n\n日本語の行\nline 149 δέλτα\nSome prose that runs for a while.\n  return x\nline 832 gamma\n```\n| a | b |\n",
+"theirs": "line 970 alpha\n- item two\n\n\nemoji 🎉 line\n\n日本語の行\nline 149 δέλτα\nSome prose that runs for a while.\n  return x\nline 832 gamma\n```\n| a | b |\n",
+"merged": "line 970 alpha\n- item two\n\n\nemoji 🎉 line\n\n日本語の行\nline 149 δέλτα\nSome prose that runs for a while.\n  return x\nline 832 gamma\n```\n| a | b |\n",
+"conflicts": 0
+},
+{
+"base": "| a | b |\nline 32 gamma\nline 267 δέλτα\n# Notes\n- item three\n",
+"ours": "| a | b |\nline 32 gamma\nline 267 δέλτα\n> quote\n- item three",
+"theirs": "| a | b |\n> quote\nline 267 δέλτα\n# Notes\n- item three",
+"merged": "| a | b |\n> quote\nline 267 δέλτα\n<<<<<<< ours\n> quote\n- item three\n||||||| base\n# Notes\n- item three\n=======\n# Notes\n- item three\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "",
+"ours": "  return x\n```\nline 698 beta",
+"theirs": "",
+"merged": "  return x\n```\nline 698 beta",
+"conflicts": 0
+},
+{
+"base": "}\r\n# Notes\r\nemoji 🎉 line\r\nline 471 beta\r\nline 758 gamma\r\nline 550 alpha\r\nline 363 alpha\r\n",
+"ours": "line 395 alpha\r\n}\r\n# Notes\r\ndef f(x):\r\nline 694 beta\r\nline 471 beta\r\nline 758 gamma\r\nline 550 alpha\r\nline 363 alpha\r\n",
+"theirs": "}\r\nemoji 🎉 line\r\n## Tests\r\nline 758 gamma\r\nline 363 alpha\r\n",
+"merged": "line 395 alpha\r\n}\r\n<<<<<<< ours\r\n# Notes\r\ndef f(x):\r\nline 694 beta\r\nline 471 beta\r\n||||||| base\r\n# Notes\r\nemoji 🎉 line\r\nline 471 beta\r\n=======\r\nemoji 🎉 line\r\n## Tests\r\n>>>>>>> theirs\r\nline 758 gamma\r\nline 363 alpha\r\n",
+"conflicts": 1
+},
+{
+"base": "line 935 gamma\nline 795 alpha\nSome prose that runs for a while.\n- item two\nline 734 δέλτα\n  return x\n\n",
+"ours": "line 935 gamma\nline 795 alpha\nline 849 alpha\nline 734 δέλτα\n  return x\n\n",
+"theirs": "line 935 gamma\nline 795 alpha\nSome prose that runs for a while.\n- item two\nline 734 δέλτα\n  return x\n\n",
+"merged": "line 935 gamma\nline 795 alpha\nline 849 alpha\nline 734 δέλτα\n  return x\n\n",
+"conflicts": 0
+},
+{
+"base": "line 769 beta\nline 56 alpha\n}\nSome prose that runs for a while.\nline 911 beta\nline 531 gamma\n",
+"ours": "line 769 beta\n\n}\n- item two\nline 911 beta\nline 531 gamma\n",
+"theirs": "line 769 beta\n\n}\n- item two\nline 911 beta\nline 531 gamma\n",
+"merged": "line 769 beta\n\n}\n- item two\nline 911 beta\nline 531 gamma\n",
+"conflicts": 0
+},
+{
+"base": "naïve café\n\n",
+"ours": "naïve café\n\n",
+"theirs": "line 846 δέλτα\n\n",
+"merged": "line 846 δέλτα\n\n",
+"conflicts": 0
+},
+{
+"base": "line 212 δέλτα\nSome prose that runs for a while.\ndef f(x):\n  return x\n",
+"ours": "Some prose that runs for a while.\n  return x\n",
+"theirs": "Some prose that runs for a while.\ndef f(x):\nline 121 δέλτα\n  return x\n- item one\n",
+"merged": "Some prose that runs for a while.\n<<<<<<< ours\n||||||| base\ndef f(x):\n=======\ndef f(x):\nline 121 δέλτα\n>>>>>>> theirs\n  return x\n- item one\n",
+"conflicts": 1
+},
+{
+"base": "line 436 alpha\r\n日本語の行\r\nline 201 beta\r\n\r\n- item two\r\n}\r\n\r\n- item two\r\nline 189 beta\r\n```\r\n- item two\r\n",
+"ours": "line 436 alpha\r\n日本語の行\r\nline 201 beta\r\n\r\n- item two\r\n}\r\n\r\n- item two\r\nline 189 beta\r\n```\r\n- item two\r\n",
+"theirs": "line 436 alpha\r\n日本語の行\r\nline 201 beta\r\n\r\nline 372 beta\r\n- item two\r\n}\r\n日本語の行\r\n\r\n- item two\r\nline 189 beta\r\n```\r\n- item two\r\n",
+"merged": "line 436 alpha\r\n日本語の行\r\nline 201 beta\r\n\r\nline 372 beta\r\n- item two\r\n}\r\n日本語の行\r\n\r\n- item two\r\nline 189 beta\r\n```\r\n- item two\r\n",
+"conflicts": 0
+},
+{
+"base": "}\nline 744 gamma\nline 796 δέλτα\nline 685 gamma\ndef f(x):\nline 108 δέλτα\nemoji 🎉 line\nemoji 🎉 line\n```",
+"ours": "}\nline 744 gamma\nline 796 δέλτα\nline 685 gamma\ndef f(x):\nline 108 δέλτα\nemoji 🎉 line\nemoji 🎉 line\n```\nline 22 δέλτα\n",
+"theirs": "}\nline 744 gamma\nline 796 δέλτα\nline 685 gamma\ndef f(x):\nline 108 δέλτα\nemoji 🎉 line\nemoji 🎉 line\n```\nline 22 δέλτα\n",
+"merged": "}\nline 744 gamma\nline 796 δέλτα\nline 685 gamma\ndef f(x):\nline 108 δέλτα\nemoji 🎉 line\nemoji 🎉 line\n```\nline 22 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "line 319 gamma\nline 894 δέλτα\n",
+"ours": "line 792 δέλτα\n",
+"theirs": "line 577 δέλτα\nemoji 🎉 line\nline 894 δέλτα\n",
+"merged": "<<<<<<< ours\nline 792 δέλτα\n||||||| base\nline 319 gamma\nline 894 δέλτα\n=======\nline 577 δέλτα\nemoji 🎉 line\nline 894 δέλτα\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\n- item two\n> quote\nline 628 alpha\n  return x\nline 91 beta\n",
+"ours": "\n- item two\nline 341 gamma\nline 628 alpha\n  return x\nline 91 beta\n",
+"theirs": "\n- item two\n> quote\n\n  return x\nline 91 beta\n",
+"merged": "\n- item two\n<<<<<<< ours\nline 341 gamma\nline 628 alpha\n||||||| base\n> quote\nline 628 alpha\n=======\n> quote\n\n>>>>>>> theirs\n  return x\nline 91 beta\n",
+"conflicts": 1
+},
+{
+"base": "## Tests\r\nline 490 gamma\r\n# Notes\r\nline 20 gamma\r\n# Notes\r\n\r\n",
+"ours": "## Tests\r\nline 490 gamma\r\n# Notes\r\nline 20 gamma\r\n# Notes\r\n\r\n",
+"theirs": "## Tests\r\nline 490 gamma\r\nline 773 δέλτα\r\nline 78 δέλτα\r\nline 20 gamma\r\n# Notes\r\n\r\n",
+"merged": "## Tests\r\nline 490 gamma\r\nline 773 δέλτα\r\nline 78 δέλτα\r\nline 20 gamma\r\n# Notes\r\n\r\n",
+"conflicts": 0
+},
+{
+"base": "",
+"ours": "",
+"theirs": "- item one\nemoji 🎉 line\n",
+"merged": "- item one\nemoji 🎉 line\n",
+"conflicts": 0
+},
+{
+"base": "",
+"ours": "",
+"theirs": "",
+"merged": "",
+"conflicts": 0
+},
+{
+"base": "",
+"ours": "line 310 gamma\n",
+"theirs": "line 940 δέλτα\n",
+"merged": "<<<<<<< ours\nline 310 gamma\n||||||| base\n=======\nline 940 δέλτα\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "- item three\nline 41 gamma\n日本語の行\n日本語の行\n## Design\n## Design\n> quote\n# Notes\nline 128 beta\n",
+"ours": "- item three\nline 764 beta\n日本語の行\n日本語の行\nemoji 🎉 line\n## Design\n## Design\n> quote\n# Notes\n- item two\n",
+"theirs": "- item three\nline 41 gamma\n日本語の行\n日本語の行\n## Design\n## Design\n> quote\nline 684 δέλτα\n",
+"merged": "- item three\nline 764 beta\n日本語の行\n日本語の行\nemoji 🎉 line\n## Design\n## Design\n> quote\n<<<<<<< ours\n# Notes\n- item two\n||||||| base\n# Notes\nline 128 beta\n=======\nline 684 δέλτα\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 508 δέλτα\n> quote\nline 7 alpha\nline 355 alpha\n## Design\n  return x\n| a | b |\nline 331 δέλτα\nline 156 gamma\n",
+"ours": "line 508 δέλτα\n> quote\nline 7 alpha\nline 355 alpha\n## Design\n  return x\n| a | b |\nline 331 δέλτα\nline 156 gamma\n",
+"theirs": "line 508 δέλτα\n> quote\nline 7 alpha\nline 355 alpha\n## Design\n  return x\n}\nline 331 δέλτα\n}\n",
+"merged": "line 508 δέλτα\n> quote\nline 7 alpha\nline 355 alpha\n## Design\n  return x\n}\nline 331 δέλτα\n}\n",
+"conflicts": 0
+},
+{
+"base": "|---|---|\n- item three\nemoji 🎉 line\n\nline 466 alpha\n",
+"ours": "|---|---|\n- item three\nemoji 🎉 line\n| a | b |\nline 498 gamma\n",
+"theirs": "|---|---|\n- item three\nemoji 🎉 line\n| a | b |\nline 498 gamma\n",
+"merged": "|---|---|\n- item three\nemoji 🎉 line\n| a | b |\nline 498 gamma\n",
+"conflicts": 0
+},
+{
+"base": "|---|---|\r\nline 514 gamma\r\nline 738 alpha\r\n  return x\r\nline 719 gamma\r\n- item two\r\nline 514 alpha\r\nline 552 alpha\r\ndef f(x):\r\nemoji 🎉 line\r\n",
+"ours": "|---|---|\r\nline 514 gamma\r\nline 738 alpha\r\n  return x\r\nline 719 gamma\r\n# Notes\r\n- item two\r\nline 514 alpha\r\ndef f(x):\r\n## Design\r\nemoji 🎉 line\r\n",
+"theirs": "|---|---|\r\nline 514 gamma\r\nline 738 alpha\r\n  return x\r\nline 719 gamma\r\n- item two\r\nline 514 alpha\r\nline 552 alpha\r\ndef f(x):\r\n- item three\r\n",
+"merged": "|---|---|\r\nline 514 gamma\r\nline 738 alpha\r\n  return x\r\nline 719 gamma\r\n# Notes\r\n- item two\r\nline 514 alpha\r\ndef f(x):\r\n<<<<<<< ours\r\n## Design\r\nemoji 🎉 line\r\n||||||| base\r\nemoji 🎉 line\r\n=======\r\n- item three\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "line 960 alpha\nline 685 δέλτα\n}\n",
+"ours": "line 960 alpha\n\n}\n",
+"theirs": "line 844 gamma\nline 845 beta\nline 99 gamma\n",
+"merged": "<<<<<<< ours\nline 960 alpha\n\n}\n||||||| base\nline 960 alpha\nline 685 δέλτα\n}\n=======\nline 844 gamma\nline 845 beta\nline 99 gamma\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "naïve café\n# Notes\nline 964 alpha\n\nnaïve café\n日本語の行\n```\nline 597 gamma\n- item two\nnaïve café\nline 181 alpha\nline 474 beta\n| a | b |",
+"ours": "line 533 gamma\n# Notes\nline 964 alpha\n\nnaïve café\n日本語の行\n```\n日本語の行\nline 597 gamma\n- item two\nnaïve café\nline 181 alpha\nline 474 beta\n| a | b |\n",
+"theirs": "line 217 alpha\n# Notes\nline 964 alpha\n\n## Design\nline 728 alpha\n```\nline 597 gamma\n- item two\nnaïve café\nline 181 alpha\nline 474 beta\n| a | b |",
+"merged": "<<<<<<< ours\nline 533 gamma\n||||||| base\nnaïve café\n=======\nline 217 alpha\n>>>>>>> theirs\n# Notes\nline 964 alpha\n\n## Design\nline 728 alpha\n```\n日本語の行\nline 597 gamma\n- item two\nnaïve café\nline 181 alpha\nline 474 beta\n| a | b |\n",
+"conflicts": 1
+},
+{
+"base": "line 947 δέλτα\n",
+"ours": "line 947 δέλτα\n",
+"theirs": "naïve café\n",
+"merged": "naïve café\n",
+"conflicts": 0
+},
+{
+"base": "日本語の行\nline 446 beta\n- item one\nline 189 δέλτα\n}\nline 859 alpha\n- item three\n\nline 32 δέλτα\ndef f(x):\n",
+"ours": "日本語の行\nline 446 beta\n- item one\nline 189 δέλτα\n}\nline 859 alpha\n\nline 32 δέλτα\nline 158 alpha\ndef f(x):",
+"theirs": "日本語の行\nline 446 beta\n- item one\nline 189 δέλτα\n}\nline 859 alpha\n- item three\n\nline 32 δέλτα\ndef f(x):\n",
+"merged": "日本語の行\nline 446 beta\n- item one\nline 189 δέλτα\n}\nline 859 alpha\n\nline 32 δέλτα\nline 158 alpha\ndef f(x):",
+"conflicts": 0
+},
+{
+"base": "日本語の行\n- item three\nline 94 δέλτα\nline 743 δέλτα\n\n",
+"ours": "emoji 🎉 line\n- item three\nline 94 δέλτα\nline 743 δέλτα\n\n",
+"theirs": "日本語の行\n- item three\nline 743 δέλτα\nline 476 δέλτα",
+"merged": "emoji 🎉 line\n- item three\nline 743 δέλτα\nline 476 δέλτα",
+"conflicts": 0
+},
+{
+"base": "naïve café\nline 725 δέλτα\nline 739 beta\n\n- item two\n- item three\n}\n- item two\n",
+"ours": "## Tests\nline 282 δέλτα\nline 725 δέλτα\n}\nline 739 beta\n\n- item two\n- item three\n}\n- item two\n",
+"theirs": "naïve café\nline 725 δέλτα\nline 739 beta\nline 144 gamma\n  return x\n\n- item two\n- item three\n}\n- item two",
+"merged": "## Tests\nline 282 δέλτα\nline 725 δέλτα\n}\nline 739 beta\nline 144 gamma\n  return x\n\n- item two\n- item three\n}\n- item two",
+"conflicts": 0
+},
+{
+"base": "line 488 beta\r\nline 151 alpha",
+"ours": "line 488 beta\r\n",
+"theirs": "line 488 beta\r\n",
+"merged": "line 488 beta\r\n",
+"conflicts": 0
+},
+{
+"base": "line 637 beta\n\n",
+"ours": "line 637 beta\n\n",
+"theirs": "line 637 beta\n\n",
+"merged": "line 637 beta\n\n",
+"conflicts": 0
+},
+{
+"base": "line 697 alpha\r\nline 364 alpha\r\nline 506 gamma\r\ndef f(x):\r\n日本語の行\r\n",
+"ours": "line 697 alpha\r\nline 364 alpha\r\nline 506 gamma\r\ndef f(x):\r\n日本語の行\r\n",
+"theirs": "line 697 alpha\r\nline 364 alpha\r\nline 506 gamma\r\n日本語の行\r\nline 845 δέλτα\r\n",
+"merged": "line 697 alpha\r\nline 364 alpha\r\nline 506 gamma\r\n日本語の行\r\nline 845 δέλτα\r\n",
+"conflicts": 0
+},
+{
+"base": "## Tests\nSome prose that runs for a while.\n- item two\n\nline 353 δέλτα\n> quote\n}\n",
+"ours": "## Tests\nSome prose that runs for a while.\n- item two\n\nline 353 δέλτα\n> quote\n}\n```\nnaïve café\n",
+"theirs": "## Tests\nSome prose that runs for a while.\n- item two\n\nline 353 δέλτα\n> quote\n}\n```\nnaïve café\n",
+"merged": "## Tests\nSome prose that runs for a while.\n- item two\n\nline 353 δέλτα\n> quote\n}\n```\nnaïve café\n",
+"conflicts": 0
+},
+{
+"base": "## Tests\nline 581 δέλτα\ndef f(x):\nline 373 beta\n\nline 193 gamma\nline 277 alpha\nline 638 δέλτα\n",
+"ours": "## Tests\nline 581 δέλτα\ndef f(x):\nline 373 beta\n\nline 193 gamma\nline 277 alpha\nline 638 δέλτα\n",
+"theirs": "## Tests\nline 581 δέλτα\ndef f(x):\nline 174 beta\n\n- item one\nline 193 gamma\nline 277 alpha\nline 638 δέλτα\n",
+"merged": "## Tests\nline 581 δέλτα\ndef f(x):\nline 174 beta\n\n- item one\nline 193 gamma\nline 277 alpha\nline 638 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "line 578 beta\r\n}\r\n  return x\r\nline 818 gamma\r\n| a | b |\r\n- item two\r\n",
+"ours": "line 578 beta\r\n}\r\n  return x\r\nline 818 gamma\r\n| a | b |\r\n- item two\r\n",
+"theirs": "line 578 beta\r\n}\r\n  return x\r\nline 818 gamma\r\n| a | b |\r\n- item two\r\n",
+"merged": "line 578 beta\r\n}\r\n  return x\r\nline 818 gamma\r\n| a | b |\r\n- item two\r\n",
+"conflicts": 0
+},
+{
+"base": "line 126 alpha\r\n日本語の行\r\n\r\ndef f(x):\r\nline 111 gamma\r\n",
+"ours": "line 126 alpha\r\n日本語の行\r\n\r\ndef f(x):",
+"theirs": "line 126 alpha\r\n日本語の行\r\n\r\n\r\nline 775 δέλτα\r\ndef f(x):\r\nline 111 gamma\r\n",
+"merged": "line 126 alpha\r\n日本語の行\r\n\r\n<<<<<<< ours\r\ndef f(x):\r\n||||||| base\r\ndef f(x):\r\nline 111 gamma\r\n=======\r\n\r\nline 775 δέλτα\r\ndef f(x):\r\nline 111 gamma\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "## Design\r\nline 46 δέλτα\r\n- item two\r\n\r\n}\r\n\r\n> quote\r\ndef f(x):\r\n日本語の行\r\nline 63 alpha\r\nline 593 beta\r\n",
+"ours": "## Design\r\nline 46 δέλτα\r\n- item two\r\n\r\n}\r\n\r\n> quote\r\ndef f(x):\r\n日本語の行\r\nline 593 beta\r\n",
+"theirs": "## Design\r\nline 46 δέλτα\r\n}\r\n\r\n}\r\n\r\n> quote\r\n日本語の行\r\n```\r\nline 63 alpha\r\nline 593 beta",
+"merged": "## Design\r\nline 46 δέλτα\r\n}\r\n\r\n}\r\n\r\n> quote\r\n日本語の行\r\n<<<<<<< ours\r\nline 593 beta\r\n||||||| base\r\nline 63 alpha\r\nline 593 beta\r\n=======\r\n```\r\nline 63 alpha\r\nline 593 beta\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "\r\nline 791 beta\r\n\r\nline 74 beta\r\n- item two\r\n| a | b |\r\nline 82 δέλτα\r\n## Design\r\n## Tests\r\n  return x\r\n",
+"ours": "\r\nline 791 beta\r\n\r\nline 74 beta\r\n- item two\r\n| a | b |\r\n## Tests\r\nline 82 δέλτα\r\n## Design\r\n| a | b |\r\n## Tests\r\n  return x\r\n",
+"theirs": "\r\nline 791 beta\r\n\r\nline 74 beta\r\n- item two\r\n| a | b |\r\nline 82 δέλτα\r\n## Design\r\n## Tests\r\n  return x\r\n",
+"merged": "\r\nline 791 beta\r\n\r\nline 74 beta\r\n- item two\r\n| a | b |\r\n## Tests\r\nline 82 δέλτα\r\n## Design\r\n| a | b |\r\n## Tests\r\n  return x\r\n",
+"conflicts": 0
+},
+{
+"base": "- item three\n",
+"ours": "",
+"theirs": "",
+"merged": "",
+"conflicts": 0
+},
+{
+"base": "\nSome prose that runs for a while.\ndef f(x):\n| a | b |\n\nline 850 gamma\nSome prose that runs for a while.\nline 706 δέλτα\n## Design\n}\nline 308 δέλτα",
+"ours": "\nSome prose that runs for a while.\ndef f(x):\n| a | b |\nline 850 gamma\nSome prose that runs for a while.\nline 706 δέλτα\n## Design\n}\nline 308 δέλτα\n",
+"theirs": "\nSome prose that runs for a while.\ndef f(x):\n| a | b |\n\nline 850 gamma\nSome prose that runs for a while.\nline 706 δέλτα\n## Design\n}\nline 308 δέλτα\n",
+"merged": "\nSome prose that runs for a while.\ndef f(x):\n| a | b |\nline 850 gamma\nSome prose that runs for a while.\nline 706 δέλτα\n## Design\n}\nline 308 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "line 813 alpha\n- item one\nline 129 alpha\nline 550 δέλτα\ndef f(x):\nline 37 alpha\nline 435 beta\n",
+"ours": "line 813 alpha\n- item one\nline 129 alpha\nline 194 gamma\n- item one\ndef f(x):\nline 37 alpha\nline 435 beta\n",
+"theirs": "line 813 alpha\n- item one\nline 550 δέλτα\ndef f(x):\n\nline 37 alpha\nline 435 beta\n",
+"merged": "line 813 alpha\n- item one\n<<<<<<< ours\nline 129 alpha\nline 194 gamma\n- item one\n||||||| base\nline 129 alpha\nline 550 δέλτα\n=======\nline 550 δέλτα\n>>>>>>> theirs\ndef f(x):\n\nline 37 alpha\nline 435 beta\n",
+"conflicts": 1
+},
+{
+"base": "\nemoji 🎉 line\nline 798 beta\n- item one\nline 678 beta\n",
+"ours": "日本語の行\nline 326 beta\nemoji 🎉 line\nline 798 beta\nline 108 alpha\nline 678 beta",
+"theirs": "日本語の行\nline 326 beta\nemoji 🎉 line\nline 798 beta\nline 108 alpha\nline 678 beta\n",
+"merged": "日本語の行\nline 326 beta\nemoji 🎉 line\nline 798 beta\n<<<<<<< ours\nline 108 alpha\nline 678 beta\n||||||| base\n- item one\nline 678 beta\n=======\nline 108 alpha\nline 678 beta\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "emoji 🎉 line\nline 467 δέλτα\nline 365 gamma\nline 384 δέλτα\nemoji 🎉 line\nline 299 gamma\n> quote\nline 801 gamma\n",
+"ours": "emoji 🎉 line\nline 467 δέλτα\nline 365 gamma\nline 384 δέλτα\nemoji 🎉 line\nline 299 gamma\n> quote\nline 340 alpha\ndef f(x):\n",
+"theirs": "emoji 🎉 line\nline 467 δέλτα\nline 365 gamma\nline 384 δέλτα\nemoji 🎉 line\nline 299 gamma\n> quote\nline 340 alpha\ndef f(x):\n",
+"merged": "emoji 🎉 line\nline 467 δέλτα\nline 365 gamma\nline 384 δέλτα\nemoji 🎉 line\nline 299 gamma\n> quote\nline 340 alpha\ndef f(x):\n",
+"conflicts": 0
+},
+{
+"base": "  return x\n",
+"ours": "  return x\n",
+"theirs": "  return x\n",
+"merged": "  return x\n",
+"conflicts": 0
+},
+{
+"base": "日本語の行\n# Notes\n\nSome prose that runs for a while.\nline 253 alpha\n\n  return x\n- item one\n\n}\n- item three\nline 697 beta\n## Design\n",
+"ours": "日本語の行\n# Notes\n\nSome prose that runs for a while.\nline 253 alpha\n\n- item one\n\n}\n- item three\nline 697 beta\n## Design\n",
+"theirs": "日本語の行\n# Notes\n\nSome prose that runs for a while.\nline 253 alpha\n\n- item one\nnaïve café\nline 274 alpha\n}\n- item three\nline 697 beta\n## Design",
+"merged": "日本語の行\n# Notes\n\nSome prose that runs for a while.\nline 253 alpha\n\n- item one\nnaïve café\nline 274 alpha\n}\n- item three\nline 697 beta\n## Design",
+"conflicts": 0
+},
+{
+"base": "line 717 δέλτα\n  return x\n",
+"ours": "line 717 δέλτα\n  return x\n",
+"theirs": "line 33 gamma\n  return x\n",
+"merged": "line 33 gamma\n  return x\n",
+"conflicts": 0
+},
+{
+"base": "naïve café\nnaïve café\n- item three\n\ndef f(x):\nline 590 δέλτα\nline 872 alpha\nline 262 gamma\n",
+"ours": "naïve café\n- item three\nline 522 gamma\nline 51 gamma\nline 590 δέλτα\nline 872 alpha\nline 262 gamma\n",
+"theirs": "naïve café\nnaïve café\n- item three\n\ndef f(x):\nline 590 δέλτα\nline 872 alpha\nline 262 gamma\n",
+"merged": "naïve café\n- item three\nline 522 gamma\nline 51 gamma\nline 590 δέλτα\nline 872 alpha\nline 262 gamma\n",
+"conflicts": 0
+},
+{
+"base": "line 14 δέλτα\n",
+"ours": "- item one\n",
+"theirs": "line 163 alpha\n  return x",
+"merged": "<<<<<<< ours\n- item one\n||||||| base\nline 14 δέλτα\n=======\nline 163 alpha\n  return x\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "```\n",
+"ours": "```\n",
+"theirs": "```\nline 739 beta\n",
+"merged": "```\nline 739 beta\n",
+"conflicts": 0
+},
+{
+"base": "line 118 beta\ndef f(x):\nline 773 gamma\n",
+"ours": "line 390 alpha\ndef f(x):\nline 773 gamma\nline 904 gamma\n",
+"theirs": "line 118 beta\ndef f(x):\nline 773 gamma\n",
+"merged": "line 390 alpha\ndef f(x):\nline 773 gamma\nline 904 gamma\n",
+"conflicts": 0
+},
+{
+"base": "> quote\n- item one\n- item three\ndef f(x):\nline 814 alpha\n| a | b |\n\n日本語の行\nline 754 gamma\nline 270 beta\n```\n```\n",
+"ours": "> quote\n- item one\n- item three\ndef f(x):\nline 814 alpha\n| a | b |\n\n日本語の行\nline 754 gamma\n| a | b |\n```\n",
+"theirs": "> quote\n- item one\n- item three\ndef f(x):\nline 814 alpha\n日本語の行\n\n日本語の行\nline 754 gamma\nline 270 beta\n```\n```\n",
+"merged": "> quote\n- item one\n- item three\ndef f(x):\nline 814 alpha\n日本語の行\n\n日本語の行\nline 754 gamma\n| a | b |\n```\n",
+"conflicts": 0
+},
+{
+"base": "- item one\nline 317 δέλτα\nnaïve café\n| a | b |\n",
+"ours": "- item one\nline 317 δέλτα\nnaïve café\n| a | b |\n",
+"theirs": "- item one\nline 317 δέλτα\nnaïve café\n|---|---|\n",
+"merged": "- item one\nline 317 δέλτα\nnaïve café\n|---|---|\n",
+"conflicts": 0
+},
+{
+"base": "line 657 δέλτα\nline 546 gamma\n",
+"ours": "line 657 δέλτα\nline 546 gamma\nline 227 beta",
+"theirs": "line 657 δέλτα\n## Design\n",
+"merged": "line 657 δέλτα\n<<<<<<< ours\nline 546 gamma\nline 227 beta\n||||||| base\nline 546 gamma\n=======\n## Design\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 543 beta\n\nline 687 gamma\nline 396 δέλτα\n- item one\nline 590 alpha\nline 102 δέλτα\nline 652 gamma\nSome prose that runs for a while.\n日本語の行\n}\n\n|---|---|\n",
+"ours": "line 543 beta\n\nline 687 gamma\nline 396 δέλτα\nline 358 gamma\nline 590 alpha\nline 102 δέλτα\nline 652 gamma\nSome prose that runs for a while.\n日本語の行\n}\n\n|---|---|",
+"theirs": "line 543 beta\n\nline 687 gamma\nline 396 δέλτα\n- item one\n|---|---|\nline 590 alpha\nline 102 δέλτα\nline 143 δέλτα\nSome prose that runs for a while.\n日本語の行\n}\n\n|---|---|\n",
+"merged": "line 543 beta\n\nline 687 gamma\nline 396 δέλτα\n<<<<<<< ours\nline 358 gamma\n||||||| base\n- item one\n=======\n- item one\n|---|---|\n>>>>>>> theirs\nline 590 alpha\nline 102 δέλτα\nline 143 δέλτα\nSome prose that runs for a while.\n日本語の行\n}\n\n|---|---|",
+"conflicts": 1
+},
+{
+"base": "line 264 δέλτα\n- item three\n| a | b |\n\nline 365 beta\nline 919 gamma\n## Design\n- item two\n",
+"ours": "\n- item three\n| a | b |\n\nline 365 beta\nline 919 gamma\n## Design\n- item two\nemoji 🎉 line\n\n",
+"theirs": "\n- item three\n| a | b |\n\nline 365 beta\nline 919 gamma\n## Design\n- item two\nemoji 🎉 line\n\n",
+"merged": "\n- item three\n| a | b |\n\nline 365 beta\nline 919 gamma\n## Design\n- item two\nemoji 🎉 line\n\n",
+"conflicts": 0
+},
+{
+"base": "}\r\nSome prose that runs for a while.\r\ndef f(x):\r\n> quote\r\nemoji 🎉 line\r\n}\r\n## Design\r\nline 773 beta\r\n}\r\n> quote\r\nline 660 δέλτα\r\n",
+"ours": "}\r\nSome prose that runs for a while.\r\ndef f(x):\r\n|---|---|\r\n> quote\r\nemoji 🎉 line\r\n}\r\n## Design\r\nline 773 beta\r\n}\r\n> quote\r\nline 993 alpha",
+"theirs": "}\r\nSome prose that runs for a while.\r\n> quote\r\n}\r\n## Design\r\nline 773 beta\r\n}\r\n> quote\r\n| a | b |\r\n",
+"merged": "}\r\nSome prose that runs for a while.\r\n<<<<<<< ours\r\ndef f(x):\r\n|---|---|\r\n||||||| base\r\ndef f(x):\r\n=======\r\n>>>>>>> theirs\r\n> quote\r\n}\r\n## Design\r\nline 773 beta\r\n}\r\n> quote\r\n<<<<<<< ours\r\nline 993 alpha\r\n||||||| base\r\nline 660 δέλτα\r\n=======\r\n| a | b |\r\n>>>>>>> theirs\r\n",
+"conflicts": 2
+},
+{
+"base": "| a | b |\nline 631 alpha\nline 767 beta\nSome prose that runs for a while.\n- item three\n  return x\n## Design\n## Tests\n\n## Design\n> quote\nline 923 alpha\n- item three\n",
+"ours": "| a | b |\nline 631 alpha\nline 767 beta\nSome prose that runs for a while.\n- item three\n  return x\n- item two\nemoji 🎉 line\n## Tests\n## Design\n> quote\nline 923 alpha\n- item three\n",
+"theirs": "| a | b |\nline 631 alpha\nline 767 beta\nnaïve café\n- item three\n  return x\nnaïve café\n\n\n## Design\n> quote\nline 923 alpha\n- item three",
+"merged": "| a | b |\nline 631 alpha\nline 767 beta\nnaïve café\n- item three\n  return x\n<<<<<<< ours\n- item two\nemoji 🎉 line\n## Tests\n||||||| base\n## Design\n## Tests\n\n=======\nnaïve café\n\n\n>>>>>>> theirs\n## Design\n> quote\nline 923 alpha\n- item three",
+"conflicts": 1
+},
+{
+"base": "## Tests\nline 34 δέλτα\nline 17 alpha\nemoji 🎉 line\nline 788 δέλτα\nline 665 beta\nemoji 🎉 line\nline 801 δέλτα\nline 577 gamma\nline 588 δέλτα\n",
+"ours": "## Tests\nline 34 δέλτα\nline 17 alpha\nemoji 🎉 line\nline 788 δέλτα\nline 665 beta\nemoji 🎉 line\nline 801 δέλτα\nline 577 gamma\nline 588 δέλτα",
+"theirs": "## Tests\nline 34 δέλτα\nline 17 alpha\nemoji 🎉 line\nline 788 δέλτα\nline 665 beta\n```\nemoji 🎉 line\nline 801 δέλτα\nline 577 gamma\n",
+"merged": "## Tests\nline 34 δέλτα\nline 17 alpha\nemoji 🎉 line\nline 788 δέλτα\nline 665 beta\n```\nemoji 🎉 line\nline 801 δέλτα\nline 577 gamma\n<<<<<<< ours\nline 588 δέλτα\n||||||| base\nline 588 δέλτα\n=======\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\n# Notes\n# Notes\nline 37 δέλτα\nline 471 alpha\nnaïve café\n> quote\n}\n}\nline 7 alpha\nSome prose that runs for a while.\nline 314 δέλτα\n",
+"ours": "naïve café\n# Notes\n# Notes\nline 37 δέλτα\nline 471 alpha\nnaïve café\n> quote\n\n}\nline 7 alpha\nSome prose that runs for a while.\nline 314 δέλτα\n",
+"theirs": "\n# Notes\n# Notes\ndef f(x):\nline 471 alpha\nnaïve café\n> quote\n}\n}\nline 7 alpha\nSome prose that runs for a while.\nline 314 δέλτα\n日本語の行\n",
+"merged": "naïve café\n# Notes\n# Notes\ndef f(x):\nline 471 alpha\nnaïve café\n> quote\n\n}\nline 7 alpha\nSome prose that runs for a while.\nline 314 δέλτα\n日本語の行\n",
+"conflicts": 0
+},
+{
+"base": "Some prose that runs for a while.\nline 663 gamma\nline 64 δέλτα\nnaïve café\n| a | b |\n}\nline 662 gamma\n# Notes\n  return x\nline 393 δέλτα\n",
+"ours": "Some prose that runs for a while.\nline 663 gamma\nline 64 δέλτα\nnaïve café\n| a | b |\n}\n```\n  return x\nline 393 δέλτα\n",
+"theirs": "Some prose that runs for a while.\nline 663 gamma\nline 64 δέλτα\nnaïve café\n| a | b |\n> quote\n}\nline 440 beta\n# Notes\n  return x\nline 393 δέλτα\n",
+"merged": "Some prose that runs for a while.\nline 663 gamma\nline 64 δέλτα\nnaïve café\n| a | b |\n> quote\n}\n<<<<<<< ours\n```\n||||||| base\nline 662 gamma\n# Notes\n=======\nline 440 beta\n# Notes\n>>>>>>> theirs\n  return x\nline 393 δέλτα\n",
+"conflicts": 1
+},
+{
+"base": "line 836 δέλτα\r\n- item one\r\nline 709 δέλτα\r\n\r\n| a | b |\r\nnaïve café\r\n",
+"ours": "line 836 δέλτα\r\n# Notes\r\n\r\n| a | b |\r\nnaïve café",
+"theirs": "- item one\r\n\r\nSome prose that runs for a while.\r\nnaïve café\r\n",
+"merged": "<<<<<<< ours\r\nline 836 δέλτα\r\n# Notes\r\n||||||| base\r\nline 836 δέλτα\r\n- item one\r\nline 709 δέλτα\r\n=======\r\n- item one\r\n>>>>>>> theirs\r\n\r\n<<<<<<< ours\r\n| a | b |\r\nnaïve café\r\n||||||| base\r\n| a | b |\r\nnaïve café\r\n=======\r\nSome prose that runs for a while.\r\nnaïve café\r\n>>>>>>> theirs\r\n",
+"conflicts": 2
+},
+{
+"base": "naïve café\n}\nline 442 alpha\nline 829 gamma\n日本語の行\n}\n\n\n}\n- item two\n\n}\n",
+"ours": "naïve café\n}\nline 442 alpha\nline 829 gamma\n日本語の行\n}\n\n}\n- item two\n\n}\n",
+"theirs": "naïve café\n}\nline 442 alpha\nline 829 gamma\n日本語の行\n}\n\n\n}\n- item two\n\n}\n",
+"merged": "naïve café\n}\nline 442 alpha\nline 829 gamma\n日本語の行\n}\n\n}\n- item two\n\n}\n",
+"conflicts": 0
+},
+{
+"base": "line 50 alpha\n",
+"ours": "",
+"theirs": "line 50 alpha\n",
+"merged": "",
+"conflicts": 0
+},
+{
+"base": "",
+"ours": "",
+"theirs": "line 809 gamma\r\n",
+"merged": "line 809 gamma\r\n",
+"conflicts": 0
+},
+{
+"base": "naïve café\nline 804 alpha\n## Design\n  return x\nline 636 gamma\n}\nline 133 beta\nline 8 gamma\n- item two\nline 442 beta\nline 54 gamma\nline 270 alpha\n",
+"ours": "naïve café\nline 804 alpha\n## Design\n  return x\nline 636 gamma\n}\nline 133 beta\nline 8 gamma\n- item two\nline 442 beta\n}\nline 54 gamma\nline 270 alpha\n",
+"theirs": "naïve café\nline 804 alpha\n## Design\n  return x\nline 636 gamma\n}\nline 133 beta\nline 8 gamma\n- item two\nline 442 beta\nline 54 gamma\nline 270 alpha\n",
+"merged": "naïve café\nline 804 alpha\n## Design\n  return x\nline 636 gamma\n}\nline 133 beta\nline 8 gamma\n- item two\nline 442 beta\n}\nline 54 gamma\nline 270 alpha\n",
+"conflicts": 0
+},
+{
+"base": "line 7 δέλτα\r\nline 502 beta\r\n日本語の行\r\nline 562 gamma\r\n\r\ndef f(x):\r\n|---|---|\r\n",
+"ours": "line 7 δέλτα\r\nline 502 beta\r\n日本語の行\r\nline 562 gamma\r\n\r\ndef f(x):\r\n|---|---|\r\n",
+"theirs": "line 56 δέλτα\r\nline 7 δέλτα\r\nline 223 gamma\r\nline 502 beta\r\n日本語の行\r\n\r\ndef f(x):\r\n|---|---|\r\n",
+"merged": "line 56 δέλτα\r\nline 7 δέλτα\r\nline 223 gamma\r\nline 502 beta\r\n日本語の行\r\n\r\ndef f(x):\r\n|---|---|\r\n",
+"conflicts": 0
+},
+{
+"base": "line 690 alpha\n|---|---|\n- item three\n```\n  return x\n## Tests\nline 196 δέλτα\nline 281 beta\n\n\n}\n| a | b |\n",
+"ours": "line 690 alpha\n|---|---|\n- item three\n```\n  return x\n## Tests\nline 196 δέλτα\nline 281 beta\n\n\n}\n| a | b |\n",
+"theirs": "line 690 alpha\n|---|---|\n- item three\n```\n> quote\n  return x\nline 62 alpha\nline 196 δέλτα\nline 281 beta\n\n\n}\n| a | b |\n",
+"merged": "line 690 alpha\n|---|---|\n- item three\n```\n> quote\n  return x\nline 62 alpha\nline 196 δέλτα\nline 281 beta\n\n\n}\n| a | b |\n",
+"conflicts": 0
+},
+{
+"base": "## Tests\n## Tests\n|---|---|\n\nline 392 alpha\nline 246 beta\n## Design\n",
+"ours": "## Tests\n## Tests\nline 176 beta\n\nline 392 alpha\nline 246 beta\n## Design\n",
+"theirs": "日本語の行\n## Tests\n## Tests\n|---|---|\n\nline 392 alpha\nline 246 beta\n",
+"merged": "日本語の行\n## Tests\n## Tests\nline 176 beta\n\nline 392 alpha\nline 246 beta\n",
+"conflicts": 0
+},
+{
+"base": "emoji 🎉 line\nSome prose that runs for a while.\nline 532 gamma\nline 442 alpha\n# Notes\nline 40 δέλτα\n",
+"ours": "emoji 🎉 line\nSome prose that runs for a while.\nline 442 alpha\n# Notes\nline 40 δέλτα\n",
+"theirs": "emoji 🎉 line\nSome prose that runs for a while.\n# Notes\nline 40 δέλτα\n## Design\n",
+"merged": "emoji 🎉 line\nSome prose that runs for a while.\n<<<<<<< ours\nline 442 alpha\n||||||| base\nline 532 gamma\nline 442 alpha\n=======\n>>>>>>> theirs\n# Notes\nline 40 δέλτα\n## Design\n",
+"conflicts": 1
+},
+{
+"base": "line 330 δέλτα\nnaïve café\n}\n|---|---|\nline 468 alpha\nline 820 beta\nline 689 gamma\nline 250 gamma\n",
+"ours": "line 330 δέλτα\nline 994 gamma\n}\n|---|---|\nline 468 alpha\nline 967 gamma\nline 250 gamma\n",
+"theirs": "- item one\nnaïve café\n}\n|---|---|\nline 468 alpha\nline 820 beta\nline 689 gamma\n",
+"merged": "<<<<<<< ours\nline 330 δέλτα\nline 994 gamma\n||||||| base\nline 330 δέλτα\nnaïve café\n=======\n- item one\nnaïve café\n>>>>>>> theirs\n}\n|---|---|\nline 468 alpha\n<<<<<<< ours\nline 967 gamma\nline 250 gamma\n||||||| base\nline 820 beta\nline 689 gamma\nline 250 gamma\n=======\nline 820 beta\nline 689 gamma\n>>>>>>> theirs\n",
+"conflicts": 2
+},
+{
+"base": "",
+"ours": "line 78 alpha\n",
+"theirs": "line 355 beta\nline 188 gamma\n",
+"merged": "<<<<<<< ours\nline 78 alpha\n||||||| base\n=======\nline 355 beta\nline 188 gamma\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 841 δέλτα\n- item one\n\n```\nline 738 beta\n\n\nline 204 alpha\n\n}\nline 430 beta\n",
+"ours": "line 841 δέλτα\n- item one\n\n```\nline 738 beta\n\n\nline 204 alpha\n\n}\n\n",
+"theirs": "| a | b |\nline 841 δέλτα\n- item one\n\n```\nline 738 beta\n\n\nline 204 alpha\n\n}\nnaïve café\n\n",
+"merged": "| a | b |\nline 841 δέλτα\n- item one\n\n```\nline 738 beta\n\n\nline 204 alpha\n\n}\n<<<<<<< ours\n\n||||||| base\nline 430 beta\n=======\nnaïve café\n\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\n",
+"ours": "line 163 alpha\nline 680 beta",
+"theirs": "line 163 alpha\nline 680 beta\n",
+"merged": "<<<<<<< ours\nline 163 alpha\nline 680 beta\n||||||| base\n\n=======\nline 163 alpha\nline 680 beta\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\r\nline 445 δέλτα\r\n|---|---|\r\nline 92 alpha\r\nline 518 δέλτα\r\nemoji 🎉 line\r\n## Tests\r\n",
+"ours": "\r\nnaïve café\r\n## Design\r\n|---|---|\r\nSome prose that runs for a while.\r\nline 92 alpha\r\nline 518 δέλτα\r\nemoji 🎉 line\r\n## Tests\r\n\r\n",
+"theirs": "\r\nnaïve café\r\n## Design\r\n|---|---|\r\nSome prose that runs for a while.\r\nline 92 alpha\r\nline 518 δέλτα\r\nemoji 🎉 line\r\n## Tests\r\n\r\n",
+"merged": "\r\nnaïve café\r\n## Design\r\n|---|---|\r\nSome prose that runs for a while.\r\nline 92 alpha\r\nline 518 δέλτα\r\nemoji 🎉 line\r\n## Tests\r\n\r\n",
+"conflicts": 0
+},
+{
+"base": "> quote\n> quote\nSome prose that runs for a while.\nemoji 🎉 line\nline 83 beta\nline 831 δέλτα\n}\nline 13 alpha\nline 965 alpha\n|---|---|\n",
+"ours": "> quote\n> quote\nSome prose that runs for a while.\nemoji 🎉 line\nline 83 beta\n}\nline 13 alpha\nline 965 alpha\n|---|---|\nemoji 🎉 line\n日本語の行",
+"theirs": "> quote\n> quote\nSome prose that runs for a while.\nemoji 🎉 line\nline 83 beta\nline 831 δέλτα\n}\n  return x\nline 13 alpha\nline 965 alpha\n|---|---|\n",
+"merged": "> quote\n> quote\nSome prose that runs for a while.\nemoji 🎉 line\nline 83 beta\n}\n  return x\nline 13 alpha\nline 965 alpha\n|---|---|\nemoji 🎉 line\n日本語の行",
+"conflicts": 0
+},
+{
+"base": "## Tests\r\n## Design\r\nSome prose that runs for a while.\r\n\r\nline 15 δέλτα\r\n  return x\r\n}\r\nline 579 beta\r\nline 292 δέλτα\r\n- item two\r\n",
+"ours": "## Tests\r\n## Design\r\nSome prose that runs for a while.\r\nline 957 alpha\r\nline 15 δέλτα\r\n  return x\r\n}\r\nline 579 beta\r\n- item two\r\nline 845 gamma\r\n",
+"theirs": "## Tests\r\n## Design\r\nSome prose that runs for a while.\r\n\r\nline 15 δέλτα\r\n  return x\r\n}\r\nline 579 beta\r\nline 292 δέλτα\r\n- item two\r\n",
+"merged": "## Tests\r\n## Design\r\nSome prose that runs for a while.\r\nline 957 alpha\r\nline 15 δέλτα\r\n  return x\r\n}\r\nline 579 beta\r\n- item two\r\nline 845 gamma\r\n",
+"conflicts": 0
+},
+{
+"base": "> quote\r\nline 473 beta\r\n- item one\r\n## Design",
+"ours": "> quote\r\nline 473 beta\r\n- item one\r\n## Design\r\n",
+"theirs": "> quote\r\nline 473 beta\r\n- item one\r\n## Design\r\n",
+"merged": "> quote\r\nline 473 beta\r\n- item one\r\n## Design\r\n",
+"conflicts": 0
+},
+{
+"base": "## Design\n}\nline 756 beta\nline 631 gamma\nline 899 δέλτα\n",
+"ours": "## Design\n}\nline 756 beta\n| a | b |\nline 631 gamma\n日本語の行\nline 899 δέλτα\n",
+"theirs": "line 694 alpha\nline 756 beta\nline 320 beta\nline 631 gamma\nline 899 δέλτα",
+"merged": "line 694 alpha\nline 756 beta\n<<<<<<< ours\n| a | b |\n||||||| base\n=======\nline 320 beta\n>>>>>>> theirs\nline 631 gamma\n<<<<<<< ours\n日本語の行\nline 899 δέλτα\n||||||| base\nline 899 δέλτα\n=======\nline 899 δέλτα\n>>>>>>> theirs\n",
+"conflicts": 2
+},
+{
+"base": "}\nSome prose that runs for a while.\nSome prose that runs for a while.\nline 32 beta\n\nline 194 beta\n}\n|---|---|\nline 877 δέλτα",
+"ours": "}\nSome prose that runs for a while.\nline 32 beta\nline 194 beta\nline 3 δέλτα\n}\n|---|---|\nline 877 δέλτα\n",
+"theirs": "}\nSome prose that runs for a while.\nline 155 δέλτα\nSome prose that runs for a while.\nline 46 δέλτα\nline 32 beta\n\nline 194 beta\n}\n|---|---|\n## Tests\n",
+"merged": "}\nSome prose that runs for a while.\n<<<<<<< ours\n||||||| base\nSome prose that runs for a while.\n=======\nline 155 δέλτα\nSome prose that runs for a while.\nline 46 δέλτα\n>>>>>>> theirs\nline 32 beta\nline 194 beta\nline 3 δέλτα\n}\n|---|---|\n<<<<<<< ours\nline 877 δέλτα\n||||||| base\nline 877 δέλτα\n=======\n## Tests\n>>>>>>> theirs\n",
+"conflicts": 2
+},
+{
+"base": "## Tests\nline 442 beta\nline 789 δέλτα\nline 57 δέλτα\nline 272 beta\nline 606 δέλτα\n- item three\n\n```\nSome prose that runs for a while.\n\n- item three\nline 479 gamma\n",
+"ours": "## Tests\nline 442 beta\nline 789 δέλτα\nline 57 δέλτα\nline 272 beta\nline 606 δέλτα\n- item three\n\n```\nSome prose that runs for a while.\n\n- item three\nline 479 gamma\n",
+"theirs": "## Tests\nline 442 beta\nline 789 δέλτα\nline 57 δέλτα\nline 272 beta\nline 606 δέλτα\n- item three\n\n```\nSome prose that runs for a while.\n\n- item three\nline 479 gamma\n",
+"merged": "## Tests\nline 442 beta\nline 789 δέλτα\nline 57 δέλτα\nline 272 beta\nline 606 δέλτα\n- item three\n\n```\nSome prose that runs for a while.\n\n- item three\nline 479 gamma\n",
+"conflicts": 0
+},
+{
+"base": "line 9 beta\nemoji 🎉 line\nline 664 beta\nline 325 gamma\nline 99 alpha\nline 257 δέλτα\n\n\n}\n日本語の行\nline 141 δέλτα\n",
+"ours": "line 9 beta\nemoji 🎉 line\nline 664 beta\nline 325 gamma\nline 99 alpha\nline 257 δέλτα\n\n\n}\n日本語の行\nline 141 δέλτα",
+"theirs": "line 9 beta\nSome prose that runs for a while.\nemoji 🎉 line\nline 664 beta\n|---|---|\nline 99 alpha\nline 257 δέλτα\n\n\n}\n日本語の行\nline 141 δέλτα\n",
+"merged": "line 9 beta\nSome prose that runs for a while.\nemoji 🎉 line\nline 664 beta\n|---|---|\nline 99 alpha\nline 257 δέλτα\n\n\n}\n日本語の行\nline 141 δέλτα",
+"conflicts": 0
+},
+{
+"base": "line 263 alpha\nline 518 gamma\n\nline 349 gamma\n\n|---|---|\n## Design\nline 511 alpha\n```\n# Notes\n",
+"ours": "line 263 alpha\nline 518 gamma\n\nline 349 gamma\n\n|---|---|\n## Design\nline 511 alpha\n```\n# Notes",
+"theirs": "line 263 alpha\nline 518 gamma\n\nline 349 gamma\n\n|---|---|\n## Design\nline 511 alpha\n```\n# Notes\n",
+"merged": "line 263 alpha\nline 518 gamma\n\nline 349 gamma\n\n|---|---|\n## Design\nline 511 alpha\n```\n# Notes",
+"conflicts": 0
+},
+{
+"base": "line 827 alpha\n## Tests\nline 640 gamma\n## Tests\nline 867 alpha\nline 792 δέλτα\n## Tests\nline 856 beta\nline 120 δέλτα\n```\nline 185 δέλτα\n## Design\nSome prose that runs for a while.\n",
+"ours": "line 827 alpha\n## Tests\nline 640 gamma\n> quote\nline 410 beta\nline 792 δέλτα\n## Tests\nline 856 beta\nline 120 δέλτα\n```\n## Design\nline 185 δέλτα\n## Design\nSome prose that runs for a while.\n",
+"theirs": "line 827 alpha\n## Tests\nline 640 gamma\n## Tests\nline 867 alpha\nline 792 δέλτα\n## Tests\nline 856 beta\nline 120 δέλτα\n```\nline 185 δέλτα\n}\n## Design\nSome prose that runs for a while.\nline 361 gamma\n",
+"merged": "line 827 alpha\n## Tests\nline 640 gamma\n> quote\nline 410 beta\nline 792 δέλτα\n## Tests\nline 856 beta\nline 120 δέλτα\n```\n## Design\nline 185 δέλτα\n}\n## Design\nSome prose that runs for a while.\nline 361 gamma\n",
+"conflicts": 0
+},
+{
+"base": "  return x\n",
+"ours": "  return x\n",
+"theirs": "  return x\ndef f(x):\n",
+"merged": "  return x\ndef f(x):\n",
+"conflicts": 0
+},
+{
+"base": "日本語の行\n日本語の行\n",
+"ours": "日本語の行\n> quote\n日本語の行\n",
+"theirs": "日本語の行\n> quote\n日本語の行",
+"merged": "日本語の行\n<<<<<<< ours\n> quote\n日本語の行\n||||||| base\n日本語の行\n=======\n> quote\n日本語の行\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "日本語の行\n",
+"ours": "日本語の行\nline 89 gamma\n",
+"theirs": "日本語の行\n",
+"merged": "日本語の行\nline 89 gamma\n",
+"conflicts": 0
+},
+{
+"base": "}\n",
+"ours": "",
+"theirs": "}\nline 796 beta\n",
+"merged": "<<<<<<< ours\n||||||| base\n}\n=======\n}\nline 796 beta\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 880 δέλτα\nline 898 gamma\n> quote\n}\nline 390 alpha\n# Notes\n\nline 648 beta\nSome prose that runs for a while.\nSome prose that runs for a while.\n",
+"ours": "line 880 δέλτα\nline 914 alpha\nline 898 gamma\n## Tests\n}\nline 390 alpha\n# Notes\nnaïve café\nline 648 beta\nSome prose that runs for a while.\nSome prose that runs for a while.",
+"theirs": "line 880 δέλτα\nline 898 gamma\n> quote\n}\nline 390 alpha\n# Notes\n\nline 648 beta\nSome prose that runs for a while.\nSome prose that runs for a while.\n",
+"merged": "line 880 δέλτα\nline 914 alpha\nline 898 gamma\n## Tests\n}\nline 390 alpha\n# Notes\nnaïve café\nline 648 beta\nSome prose that runs for a while.\nSome prose that runs for a while.",
+"conflicts": 0
+},
+{
+"base": "line 109 δέλτα\nline 667 beta\n- item one\n> quote\n## Tests\n> quote\nline 933 beta\nline 379 beta\nline 612 δέλτα\n## Tests\n",
+"ours": "line 667 beta\n- item one\n\n## Tests\n> quote\nline 933 beta\nline 379 beta\nline 612 δέλτα\n",
+"theirs": "line 109 δέλτα\nline 667 beta\n- item one\n> quote\n## Tests\n> quote\nline 933 beta\nline 379 beta\nline 612 δέλτα\n## Tests\n",
+"merged": "line 667 beta\n- item one\n\n## Tests\n> quote\nline 933 beta\nline 379 beta\nline 612 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "line 243 beta\n",
+"ours": "line 306 gamma\n",
+"theirs": "Some prose that runs for a while.\n```\n",
+"merged": "<<<<<<< ours\nline 306 gamma\n||||||| base\nline 243 beta\n=======\nSome prose that runs for a while.\n```\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "```\nline 541 alpha\n|---|---|\nemoji 🎉 line\nline 175 beta\nemoji 🎉 line\n}\n| a | b |\n- item two\n",
+"ours": "```\nline 541 alpha\n|---|---|\nemoji 🎉 line\nline 537 beta\nline 175 beta\nemoji 🎉 line\n}\n| a | b |\nline 664 gamma\n- item two",
+"theirs": "```\nline 541 alpha\n|---|---|\nemoji 🎉 line\nline 175 beta\nemoji 🎉 line\n}\n| a | b |\n- item two\n",
+"merged": "```\nline 541 alpha\n|---|---|\nemoji 🎉 line\nline 537 beta\nline 175 beta\nemoji 🎉 line\n}\n| a | b |\nline 664 gamma\n- item two",
+"conflicts": 0
+},
+{
+"base": "```\nline 700 gamma\nline 269 gamma\nline 394 gamma\nline 45 alpha\nline 129 beta\n日本語の行\nline 600 δέλτα\n## Design\n日本語の行\nline 990 δέλτα\n",
+"ours": "```\nline 700 gamma\nline 269 gamma\nline 394 gamma\nline 45 alpha\nline 129 beta\n日本語の行\nline 600 δέλτα\n## Design\n日本語の行\nline 990 δέλτα\n",
+"theirs": "```\nline 700 gamma\nline 269 gamma\nline 394 gamma\nline 45 alpha\nline 129 beta\n}\nline 600 δέλτα\n## Design\n日本語の行\nline 990 δέλτα",
+"merged": "```\nline 700 gamma\nline 269 gamma\nline 394 gamma\nline 45 alpha\nline 129 beta\n}\nline 600 δέλτα\n## Design\n日本語の行\nline 990 δέλτα",
+"conflicts": 0
+},
+{
+"base": "```\n- item one\nline 993 alpha\nline 203 alpha\nemoji 🎉 line\n}\n}\n\n| a | b |\n  return x\n| a | b |\nemoji 🎉 line\n",
+"ours": "```\n- item one\nline 993 alpha\nline 203 alpha\nemoji 🎉 line\n}\n| a | b |\n\n| a | b |\n  return x\n| a | b |\nemoji 🎉 line\n",
+"theirs": "```\n- item one\nline 993 alpha\nline 203 alpha\nemoji 🎉 line\n}\n}\n\n| a | b |\n  return x\n| a | b |\nemoji 🎉 line\n",
+"merged": "```\n- item one\nline 993 alpha\nline 203 alpha\nemoji 🎉 line\n}\n| a | b |\n\n| a | b |\n  return x\n| a | b |\nemoji 🎉 line\n",
+"conflicts": 0
+},
+{
+"base": "line 438 gamma\n\nline 138 δέλτα\n\n日本語の行\nline 286 alpha\nline 457 beta\n",
+"ours": "## Tests\nline 438 gamma\n\nline 138 δέλτα\nline 284 beta\n日本語の行\nline 286 alpha\nline 457 beta\n",
+"theirs": "line 438 gamma\n\n\n日本語の行\nline 286 alpha\nline 457 beta\n",
+"merged": "## Tests\nline 438 gamma\n\n<<<<<<< ours\nline 138 δέλτα\nline 284 beta\n||||||| base\nline 138 δέλτα\n\n=======\n\n>>>>>>> theirs\n日本語の行\nline 286 alpha\nline 457 beta\n",
+"conflicts": 1
+},
+{
+"base": "line 870 gamma\nline 103 alpha\nline 782 beta\nnaïve café\n```\nline 683 δέλτα\nline 727 gamma\n|---|---|\nemoji 🎉 line\nline 632 gamma\n",
+"ours": "line 870 gamma\nline 103 alpha\nline 782 beta\nnaïve café\n```\nline 683 δέλτα\nline 727 gamma\n|---|---|\nemoji 🎉 line",
+"theirs": "line 870 gamma\nline 103 alpha\nline 782 beta\nnaïve café\n```\nline 683 δέλτα\nline 727 gamma\nline 866 alpha\nemoji 🎉 line\nline 632 gamma\n",
+"merged": "line 870 gamma\nline 103 alpha\nline 782 beta\nnaïve café\n```\nline 683 δέλτα\nline 727 gamma\n<<<<<<< ours\n|---|---|\nemoji 🎉 line\n||||||| base\n|---|---|\nemoji 🎉 line\nline 632 gamma\n=======\nline 866 alpha\nemoji 🎉 line\nline 632 gamma\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "  return x\r\nSome prose that runs for a while.\r\nline 7 beta\r\nSome prose that runs for a while.\r\nline 153 alpha\r\n",
+"ours": "  return x\r\nSome prose that runs for a while.\r\nSome prose that runs for a while.\r\n",
+"theirs": "  return x\r\nSome prose that runs for a while.\r\nline 7 beta\r\nSome prose that runs for a while.\r\nline 153 alpha\r\n",
+"merged": "  return x\r\nSome prose that runs for a while.\r\nSome prose that runs for a while.\r\n",
+"conflicts": 0
+},
+{
+"base": "line 39 δέλτα\nline 322 δέλτα\nSome prose that runs for a while.\nline 254 gamma\nline 820 alpha\n> quote\nline 330 gamma\n- item one\n",
+"ours": "  return x\nSome prose that runs for a while.\nline 254 gamma\nline 820 alpha\n> quote\nline 330 gamma\n- item one\n",
+"theirs": "line 39 δέλτα\nline 322 δέλτα\nSome prose that runs for a while.\nline 254 gamma\nline 820 alpha\nline 560 alpha\n> quote\nline 330 gamma\n- item one\n",
+"merged": "  return x\nSome prose that runs for a while.\nline 254 gamma\nline 820 alpha\nline 560 alpha\n> quote\nline 330 gamma\n- item one\n",
+"conflicts": 0
+},
+{
+"base": "line 575 δέλτα\r\nline 382 δέλτα\r\nline 327 gamma\r\nnaïve café\r\n| a | b |\r\nnaïve café",
+"ours": "| a | b |\r\nline 382 δέλτα\r\nline 327 gamma\r\nnaïve café\r\nnaïve café\r\n",
+"theirs": "| a | b |\r\nline 382 δέλτα\r\nline 327 gamma\r\nnaïve café\r\nnaïve café\r\n",
+"merged": "| a | b |\r\nline 382 δέλτα\r\nline 327 gamma\r\nnaïve café\r\nnaïve café\r\n",
+"conflicts": 0
+},
+{
+"base": "line 368 gamma\r\nline 60 δέλτα\r\nSome prose that runs for a while.\r\n- item three\r\n## Tests\r\nnaïve café\r\nline 208 gamma\r\n> quote\r\n> quote\r\n\r\nline 495 gamma\r\n",
+"ours": "line 368 gamma\r\nline 60 δέλτα\r\nSome prose that runs for a while.\r\n- item three\r\n## Tests\r\nnaïve café\r\nline 208 gamma\r\ndef f(x):\r\n> quote\r\n> quote\r\nline 495 gamma\r\n",
+"theirs": "line 368 gamma\r\nline 60 δέλτα\r\n- item three\r\n## Tests\r\nnaïve café\r\nline 208 gamma\r\n> quote\r\n\r\n\r\n",
+"merged": "line 368 gamma\r\nline 60 δέλτα\r\n- item three\r\n## Tests\r\nnaïve café\r\nline 208 gamma\r\ndef f(x):\r\n> quote\r\n<<<<<<< ours\r\n> quote\r\nline 495 gamma\r\n||||||| base\r\n> quote\r\n\r\nline 495 gamma\r\n=======\r\n\r\n\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "",
+"ours": "日本語の行\n\n",
+"theirs": "def f(x):\ndef f(x):\n",
+"merged": "<<<<<<< ours\n日本語の行\n\n||||||| base\n=======\ndef f(x):\ndef f(x):\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "\r\nline 85 δέλτα\r\nline 821 δέλτα\r\nline 333 gamma\r\nline 845 alpha\r\n}\r\n## Design\r\nline 132 alpha\r\nline 765 gamma\r\n\r\n## Design\r\nnaïve café\r\n\r\n",
+"ours": "\r\nline 85 δέλτα\r\nline 821 δέλτα\r\n|---|---|\r\nline 845 alpha\r\n}\r\n## Design\r\nline 132 alpha\r\nline 765 gamma\r\n\r\n## Design\r\nnaïve café\r\n",
+"theirs": "\r\nline 85 δέλτα\r\nline 188 alpha\r\nline 333 gamma\r\nline 845 alpha\r\n}\r\n## Design\r\nline 132 alpha\r\nline 765 gamma\r\n\r\n## Design\r\nnaïve café\r\n\r\n",
+"merged": "\r\nline 85 δέλτα\r\n<<<<<<< ours\r\nline 821 δέλτα\r\n|---|---|\r\n||||||| base\r\nline 821 δέλτα\r\nline 333 gamma\r\n=======\r\nline 188 alpha\r\nline 333 gamma\r\n>>>>>>> theirs\r\nline 845 alpha\r\n}\r\n## Design\r\nline 132 alpha\r\nline 765 gamma\r\n\r\n## Design\r\nnaïve café\r\n",
+"conflicts": 1
+},
+{
+"base": "line 114 δέλτα\nline 6 gamma\n| a | b |\n```\n> quote\nline 392 δέλτα\nemoji 🎉 line\nline 106 gamma\nline 47 δέλτα\n\n  return x\nemoji 🎉 line\n",
+"ours": "line 114 δέλτα\nline 6 gamma\n| a | b |\n```\ndef f(x):\n> quote\nline 392 δέλτα\nemoji 🎉 line\nline 106 gamma\nline 47 δέλτα\n\nline 854 beta\nemoji 🎉 line\n",
+"theirs": "line 114 δέλτα\nline 6 gamma\n| a | b |\n```\n> quote\nline 392 δέλτα\nemoji 🎉 line\nline 106 gamma\nline 47 δέλτα\n\n  return x\nemoji 🎉 line\n",
+"merged": "line 114 δέλτα\nline 6 gamma\n| a | b |\n```\ndef f(x):\n> quote\nline 392 δέλτα\nemoji 🎉 line\nline 106 gamma\nline 47 δέλτα\n\nline 854 beta\nemoji 🎉 line\n",
+"conflicts": 0
+},
+{
+"base": "- item two\nline 152 δέλτα",
+"ours": "- item two\nline 865 beta\nline 326 δέλτα",
+"theirs": "line 462 alpha\n",
+"merged": "<<<<<<< ours\n- item two\nline 865 beta\nline 326 δέλτα\n||||||| base\n- item two\nline 152 δέλτα\n=======\nline 462 alpha\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "日本語の行\nline 721 δέλτα\nline 713 δέλτα\n日本語の行\n## Design\nline 395 alpha\nline 31 beta\nline 428 alpha\n- item one\nline 363 δέλτα\n## Design\nline 747 gamma\n",
+"ours": "日本語の行\nline 721 δέλτα\nline 713 δέλτα\n日本語の行\n## Design\nline 395 alpha\nline 31 beta\nline 428 alpha\n- item one\nline 363 δέλτα\n## Design\nline 747 gamma\n",
+"theirs": "日本語の行\nline 721 δέλτα\nline 713 δέλτα\n日本語の行\n## Design\nline 395 alpha\nline 31 beta\nline 428 alpha\n- item one\nline 363 δέλτα\n## Design\nline 747 gamma\n",
+"merged": "日本語の行\nline 721 δέλτα\nline 713 δέλτα\n日本語の行\n## Design\nline 395 alpha\nline 31 beta\nline 428 alpha\n- item one\nline 363 δέλτα\n## Design\nline 747 gamma\n",
+"conflicts": 0
+},
+{
+"base": "\n\nline 283 beta\nline 401 alpha\nline 664 beta\n| a | b |\nline 779 gamma\n}\n|---|---|\n\n## Design\nline 198 beta\n",
+"ours": "\nline 283 beta\n  return x\nline 401 alpha\nline 664 beta\n| a | b |\nline 779 gamma\n}\n|---|---|\n\n## Design\nline 198 beta\n",
+"theirs": "\n\nline 283 beta\nline 401 alpha\nline 664 beta\n| a | b |\nline 779 gamma\n}\n|---|---|\n\n## Design\nline 198 beta",
+"merged": "\nline 283 beta\n  return x\nline 401 alpha\nline 664 beta\n| a | b |\nline 779 gamma\n}\n|---|---|\n\n## Design\nline 198 beta",
+"conflicts": 0
+},
+{
+"base": "line 84 gamma\nline 147 alpha\n|---|---|\nnaïve café\nline 677 beta\n| a | b |\nnaïve café\nemoji 🎉 line\nline 188 beta\nline 552 gamma\nline 423 δέλτα\n",
+"ours": "line 84 gamma\nline 147 alpha\n|---|---|\nnaïve café\nline 677 beta\n| a | b |\nnaïve café\nemoji 🎉 line\nline 188 beta\nline 423 δέλτα\n",
+"theirs": "line 84 gamma\nline 147 alpha\n|---|---|\nnaïve café\nline 677 beta\n| a | b |\n## Design\nnaïve café\nemoji 🎉 line\nline 188 beta\nline 552 gamma\nline 423 δέλτα\n",
+"merged": "line 84 gamma\nline 147 alpha\n|---|---|\nnaïve café\nline 677 beta\n| a | b |\n## Design\nnaïve café\nemoji 🎉 line\nline 188 beta\nline 423 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "line 85 beta\nline 620 beta\nline 391 δέλτα\n## Tests\nSome prose that runs for a while.\n- item two\n日本語の行\n\n\ndef f(x):\n```\n",
+"ours": "line 85 beta\nline 620 beta\nline 391 δέλτα\n## Tests\nSome prose that runs for a while.\n- item one\n- item two\n日本語の行\n\n\ndef f(x):\n```\n",
+"theirs": "line 85 beta\nline 620 beta\nline 391 δέλτα\n## Tests\nSome prose that runs for a while.\n- item two\n}\n\n\nline 63 alpha\ndef f(x):\n```\n",
+"merged": "line 85 beta\nline 620 beta\nline 391 δέλτα\n## Tests\nSome prose that runs for a while.\n- item one\n- item two\n}\n\n\nline 63 alpha\ndef f(x):\n```\n",
+"conflicts": 0
+},
+{
+"base": "- item two\n\nline 975 gamma\n- item one\nSome prose that runs for a while.\nline 363 δέλτα\n| a | b |\n",
+"ours": "- item two\n\nline 568 alpha\n- item one\nSome prose that runs for a while.\nSome prose that runs for a while.\nline 363 δέλτα\n",
+"theirs": "- item two\n\nline 568 alpha\n- item one\nSome prose that runs for a while.\nSome prose that runs for a while.\nline 363 δέλτα\n",
+"merged": "- item two\n\nline 568 alpha\n- item one\nSome prose that runs for a while.\nSome prose that runs for a while.\nline 363 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "naïve café\n}\nline 875 δέλτα\n\n- item three\nline 917 alpha\n\n\n",
+"ours": "naïve café\n}\nline 875 δέλτα\n\n- item three\nline 917 alpha\ndef f(x):\n  return x\n",
+"theirs": "naïve café\n}\nline 875 δέλτα\n\n- item three\nline 917 alpha\n\nline 585 gamma\n",
+"merged": "naïve café\n}\nline 875 δέλτα\n\n- item three\nline 917 alpha\n<<<<<<< ours\ndef f(x):\n  return x\n||||||| base\n\n\n=======\n\nline 585 gamma\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "line 908 gamma\nline 701 gamma\n}\n日本語の行\n  return x\n# Notes\nline 56 beta\n}\nline 494 gamma\n  return x\n\nline 755 gamma\n",
+"ours": "line 908 gamma\nline 701 gamma\n}\n日本語の行\n  return x\n# Notes\nline 56 beta\n}\nSome prose that runs for a while.\nline 494 gamma\n  return x\n\nline 755 gamma\n",
+"theirs": "line 908 gamma\nline 701 gamma\n}\n日本語の行\n  return x\n# Notes\nline 56 beta\n}\nline 494 gamma\n  return x\nline 945 gamma\nline 755 gamma\n",
+"merged": "line 908 gamma\nline 701 gamma\n}\n日本語の行\n  return x\n# Notes\nline 56 beta\n}\nSome prose that runs for a while.\nline 494 gamma\n  return x\nline 945 gamma\nline 755 gamma\n",
+"conflicts": 0
+},
+{
+"base": "## Design\nline 826 beta\n# Notes\nline 812 gamma\nline 469 δέλτα\nnaïve café\nline 34 beta\nnaïve café\nline 769 alpha\n# Notes\ndef f(x):\nline 561 beta\n",
+"ours": "## Design\nline 826 beta\n# Notes\nline 812 gamma\nline 469 δέλτα\nnaïve café\nline 34 beta\nnaïve café\nline 911 gamma\nline 769 alpha\n# Notes\ndef f(x):\nline 561 beta\n",
+"theirs": "## Design\nline 826 beta\n# Notes\nline 812 gamma\nnaïve café\nline 34 beta\nnaïve café\nline 769 alpha\n# Notes\ndef f(x):\nline 561 beta\n",
+"merged": "## Design\nline 826 beta\n# Notes\nline 812 gamma\nnaïve café\nline 34 beta\nnaïve café\nline 911 gamma\nline 769 alpha\n# Notes\ndef f(x):\nline 561 beta\n",
+"conflicts": 0
+},
+{
+"base": "naïve café\nline 413 alpha\n\n```\nline 837 δέλτα\nline 601 alpha\n日本語の行\n> quote\ndef f(x):\n## Tests",
+"ours": "naïve café\nline 413 alpha\n\n```\nline 837 δέλτα\nline 601 alpha\n日本語の行\n> quote\ndef f(x):\n## Tests\n",
+"theirs": "naïve café\nline 413 alpha\n\n```\nline 601 alpha\n日本語の行\ndef f(x):\n## Tests\n",
+"merged": "naïve café\nline 413 alpha\n\n```\nline 601 alpha\n日本語の行\ndef f(x):\n## Tests\n",
+"conflicts": 0
+},
+{
+"base": "\nline 2 gamma\n|---|---|\nSome prose that runs for a while.\nline 706 gamma\n## Design\n# Notes\nline 13 gamma\n> quote\n```\n> quote\n}\nline 350 gamma",
+"ours": "\nline 2 gamma\n|---|---|\nSome prose that runs for a while.\ndef f(x):\n## Design\n# Notes\nline 13 gamma\n> quote\n```\n> quote\n}\nline 350 gamma\n",
+"theirs": "\nline 2 gamma\n|---|---|\nSome prose that runs for a while.\nline 706 gamma\n## Design\n# Notes\nline 13 gamma\n日本語の行\n> quote\n```\n> quote\n}\nline 350 gamma\n",
+"merged": "\nline 2 gamma\n|---|---|\nSome prose that runs for a while.\ndef f(x):\n## Design\n# Notes\nline 13 gamma\n日本語の行\n> quote\n```\n> quote\n}\nline 350 gamma\n",
+"conflicts": 0
+},
+{
+"base": "",
+"ours": "line 827 δέλτα",
+"theirs": "> quote",
+"merged": "<<<<<<< ours\nline 827 δέλτα\n||||||| base\n=======\n> quote\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "```\n> quote\n\nline 810 δέλτα\nline 818 alpha\nnaïve café\nline 174 δέλτα\n",
+"ours": "}\n> quote\n\nline 810 δέλτα\nline 818 alpha\nnaïve café\nline 174 δέλτα\n",
+"theirs": "## Design\n\nline 810 δέλτα\nline 818 alpha\nnaïve café\nline 174 δέλτα\n",
+"merged": "<<<<<<< ours\n}\n> quote\n||||||| base\n```\n> quote\n=======\n## Design\n>>>>>>> theirs\n\nline 810 δέλτα\nline 818 alpha\nnaïve café\nline 174 δέλτα\n",
+"conflicts": 1
+},
+{
+"base": "}\n- item three\nline 780 δέλτα\n",
+"ours": "line 79 alpha\n## Design\n",
+"theirs": "\n```\n- item three\n  return x\n",
+"merged": "<<<<<<< ours\nline 79 alpha\n## Design\n||||||| base\n}\n- item three\nline 780 δέλτα\n=======\n\n```\n- item three\n  return x\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "# Notes\n",
+"ours": "# Notes\n",
+"theirs": "# Notes\n",
+"merged": "# Notes\n",
+"conflicts": 0
+},
+{
+"base": "line 313 δέλτα\n```\n\n- item one\nline 953 beta\n\ndef f(x):\n}\n- item two\n```\n日本語の行\nline 57 δέλτα\n| a | b |\n",
+"ours": "line 313 δέλτα\n```\n\n- item one\nline 953 beta\n\ndef f(x):\n}\n- item two\n```\n日本語の行\nline 57 δέλτα\n| a | b |\n",
+"theirs": "line 313 δέλτα\n```\n\n- item one\nline 953 beta\n\ndef f(x):\n}\n- item two\n```\n日本語の行\nline 57 δέλτα\n| a | b |\n",
+"merged": "line 313 δέλτα\n```\n\n- item one\nline 953 beta\n\ndef f(x):\n}\n- item two\n```\n日本語の行\nline 57 δέλτα\n| a | b |\n",
+"conflicts": 0
+},
+{
+"base": "|---|---|\nline 369 gamma\n  return x\nemoji 🎉 line\nline 847 gamma\n- item three\nline 113 gamma\n日本語の行\n> quote\n## Tests\n",
+"ours": "|---|---|\nline 369 gamma\n  return x\nemoji 🎉 line\nline 140 gamma\nline 847 gamma\n- item three\nline 113 gamma\n- item two\n## Design\n> quote\n## Tests\n",
+"theirs": "Some prose that runs for a while.\n|---|---|\nline 369 gamma\n  return x\nemoji 🎉 line\nline 847 gamma\n- item three\nline 113 gamma\n日本語の行\n> quote\n## Tests\n",
+"merged": "Some prose that runs for a while.\n|---|---|\nline 369 gamma\n  return x\nemoji 🎉 line\nline 140 gamma\nline 847 gamma\n- item three\nline 113 gamma\n- item two\n## Design\n> quote\n## Tests\n",
+"conflicts": 0
+},
+{
+"base": "- item one\nline 525 δέλτα\nline 227 alpha\n日本語の行\n",
+"ours": "- item one\nline 525 δέλτα\nline 725 alpha\nline 227 alpha\n日本語の行",
+"theirs": "- item one\nline 525 δέλτα\nline 725 alpha\nline 227 alpha\n日本語の行",
+"merged": "- item one\nline 525 δέλτα\nline 725 alpha\nline 227 alpha\n日本語の行",
+"conflicts": 0
+},
+{
+"base": "}\nnaïve café\ndef f(x):\n}\nline 294 alpha\n| a | b |\nline 996 gamma\n",
+"ours": "}\nnaïve café\ndef f(x):\n}\nline 294 alpha\n| a | b |\nline 996 gamma",
+"theirs": "}\nnaïve café\ndef f(x):\n}\nline 294 alpha\n| a | b |\nline 996 gamma",
+"merged": "}\nnaïve café\ndef f(x):\n}\nline 294 alpha\n| a | b |\nline 996 gamma",
+"conflicts": 0
+},
+{
+"base": "line 255 alpha\nline 443 alpha\nline 987 δέλτα",
+"ours": "line 255 alpha\nline 443 alpha\nline 987 δέλτα\n",
+"theirs": "line 255 alpha\nline 443 alpha\nline 987 δέλτα\n",
+"merged": "line 255 alpha\nline 443 alpha\nline 987 δέλτα\n",
+"conflicts": 0
+},
+{
+"base": "line 72 beta\nline 891 δέλτα\nline 209 gamma\n\nline 684 δέλτα\n> quote\nline 408 beta\n```\ndef f(x):\nline 347 beta\n",
+"ours": "line 72 beta\nline 891 δέλτα\nline 209 gamma\n\n- item two\n> quote\nline 408 beta\n```\ndef f(x):\nline 347 beta\n",
+"theirs": "line 72 beta\nline 891 δέλτα\nline 209 gamma\n\nline 684 δέλτα\n> quote\nline 408 beta\n```\ndef f(x):\nline 347 beta\n",
+"merged": "line 72 beta\nline 891 δέλτα\nline 209 gamma\n\n- item two\n> quote\nline 408 beta\n```\ndef f(x):\nline 347 beta\n",
+"conflicts": 0
+},
+{
+"base": "line 118 beta\n\nline 847 gamma\nSome prose that runs for a while.\n|---|---|\n# Notes\n# Notes\n\nline 400 beta\n",
+"ours": "line 118 beta\n\nline 847 gamma\nSome prose that runs for a while.\n|---|---|\n# Notes\n# Notes\n\nline 400 beta\n",
+"theirs": "line 118 beta\n\nline 847 gamma\nSome prose that runs for a while.\n|---|---|\n# Notes\n# Notes\nline 556 beta\n\nline 400 beta",
+"merged": "line 118 beta\n\nline 847 gamma\nSome prose that runs for a while.\n|---|---|\n# Notes\n# Notes\nline 556 beta\n\nline 400 beta",
+"conflicts": 0
+},
+{
+"base": "- item one\nline 867 beta\nline 68 alpha\n",
+"ours": "- item one\nline 867 beta\nline 68 alpha\n",
+"theirs": "- item one\nline 867 beta\nline 68 alpha",
+"merged": "- item one\nline 867 beta\nline 68 alpha",
+"conflicts": 0
+},
+{
+"base": "\ndef f(x):\nline 58 alpha\n- item two\nline 930 gamma\n}\nline 499 alpha\n",
+"ours": "def f(x):\nline 58 alpha\n- item two\nline 930 gamma\n}",
+"theirs": "\ndef f(x):\nline 58 alpha\n- item two\nline 930 gamma\n}\nline 499 alpha\n",
+"merged": "def f(x):\nline 58 alpha\n- item two\nline 930 gamma\n}",
+"conflicts": 0
+},
+{
+"base": "line 680 alpha\nline 850 alpha\n|---|---|",
+"ours": "line 680 alpha\nline 537 alpha\n|---|---|\n",
+"theirs": "```\nline 680 alpha\n## Tests\nline 850 alpha\n|---|---|\n",
+"merged": "```\nline 680 alpha\n<<<<<<< ours\nline 537 alpha\n|---|---|\n||||||| base\nline 850 alpha\n|---|---|\n=======\n## Tests\nline 850 alpha\n|---|---|\n>>>>>>> theirs\n",
+"conflicts": 1
+},
+{
+"base": "- item two\r\n\r\n",
+"ours": "```\r\n\r\n",
+"theirs": "- item three\r\n\r\n",
+"merged": "<<<<<<< ours\r\n```\r\n||||||| base\r\n- item two\r\n=======\r\n- item three\r\n>>>>>>> theirs\r\n\r\n",
+"conflicts": 1
+},
+{
+"base": "Some prose that runs for a while.\n- item two\n- item two\n| a | b |\n# Notes\nline 434 alpha\nline 327 gamma\n- item three\n> quote\n",
+"ours": "Some prose that runs for a while.\n- item two\n- item two\n| a | b |\n# Notes\nline 434 alpha\nline 327 gamma\n## Design\n- item three\n> quote\n",
+"theirs": "Some prose that runs for a while.\n- item two\n- item two\n| a | b |\n# Notes\nline 327 gamma\n- item three\n> quote\n",
+"merged": "Some prose that runs for a while.\n- item two\n- item two\n| a | b |\n# Notes\nline 327 gamma\n## Design\n- item three\n> quote\n",
+"conflicts": 0
+},
+{
+"base": "\r\n# Notes\r\n- item one\r\n",
+"ours": "# Notes\r\n- item one\r\n",
+"theirs": "\r\n- item three\r\n- item one",
+"merged": "<<<<<<< ours\r\n# Notes\r\n- item one\r\n||||||| base\r\n\r\n# Notes\r\n- item one\r\n=======\r\n\r\n- item three\r\n- item one\r\n>>>>>>> theirs\r\n",
+"conflicts": 1
+},
+{
+"base": "emoji 🎉 line\nline 796 δέλτα\nline 130 alpha\nline 178 beta\nline 923 alpha\n- item two\n# Notes\nemoji 🎉 line\ndef f(x):\nline 720 gamma\nline 514 δέλτα\n",
+"ours": "emoji 🎉 line\nline 557 δέλτα\nline 796 δέλτα\nline 130 alpha\nline 178 beta\n> quote\nline 923 alpha\n- item two\n# Notes\nemoji 🎉 line\ndef f(x):\nline 720 gamma\nline 514 δέλτα\n\n",
+"theirs": "emoji 🎉 line\nline 796 δέλτα\nline 130 alpha\nline 308 beta\nline 178 beta\nnaïve café\nline 923 alpha\nline 908 δέλτα\n- item two\n# Notes\nemoji 🎉 line\ndef f(x):\nline 720 gamma\nline 514 δέλτα\n\n",
+"merged": "emoji 🎉 line\nline 557 δέλτα\nline 796 δέλτα\nline 130 alpha\nline 308 beta\nline 178 beta\n<<<<<<< ours\n> quote\n||||||| base\n=======\nnaïve café\n>>>>>>> theirs\nline 923 alpha\nline 908 δέλτα\n- item two\n# Notes\nemoji 🎉 line\ndef f(x):\nline 720 gamma\nline 514 δέλτα\n\n",
+"conflicts": 1
+},
+{
+"base": "line 416 beta\n\nline 802 alpha\nline 941 δέλτα\nnaïve café\n# Notes\nSome prose that runs for a while.\nline 255 gamma\nline 987 alpha\nline 506 δέλτα\n## Design\nline 425 gamma\nline 223 alpha\n",
+"ours": "line 416 beta\n\nline 802 alpha\nline 941 δέλτα\nnaïve café\n# Notes\nline 502 beta\nSome prose that runs for a while.\nline 255 gamma\nline 987 alpha\nline 506 δέλτα\n## Design\nline 425 gamma\nline 223 alpha\n",
+"theirs": "line 416 beta\n\nline 802 alpha\nline 941 δέλτα\nnaïve café\n# Notes\nSome prose that runs for a while.\nline 255 gamma\nline 987 alpha\nline 506 δέλτα\n## Design\nline 425 gamma\nline 223 alpha\n",
+"merged": "line 416 beta\n\nline 802 alpha\nline 941 δέλτα\nnaïve café\n# Notes\nline 502 beta\nSome prose that runs for a while.\nline 255 gamma\nline 987 alpha\nline 506 δέλτα\n## Design\nline 425 gamma\nline 223 alpha\n",
+"conflicts": 0
+}
+]
