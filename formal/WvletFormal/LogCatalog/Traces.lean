@@ -55,6 +55,7 @@ import WvletFormal.LogCatalog.Rewrite
 import WvletFormal.LogCatalog.DeleteFiles
 import WvletFormal.LogCatalog.Horizon
 import WvletFormal.LogCatalog.Workspace
+import WvletFormal.LogCatalog.PathChanges
 
 namespace Wvlet.LogCatalog.Traces
 
@@ -663,6 +664,56 @@ def wsGenerated : List (String × List WStep) :=
   alphabet.zipIdx.flatMap fun (a, i) => alphabet.zipIdx.map fun (b, j) =>
     (s!"generated {i}, then {j}", base ++ [a, b])
 
+/-! ### Path changes of a workspace -/
+
+/-- A traced entry's key (its content): a tag's last digit, so tags 3 and 13 hold the same bytes in
+different objects, as a repack leaves them. -/
+def tagKey (t : Nat) : Nat := t % 10
+
+def jtag : Option Nat → String
+  | none => "null"
+  | some t => toString t
+
+/-- Path changes as `[path, old tag, new tag]`, by path. -/
+def jchanges (d : List (PathChanges.Change Nat)) : String :=
+  let rows := (d.map fun c => ("/".intercalate c.path, c.old, c.new)).mergeSort
+    (fun a b => a.1 < b.1 || a.1 == b.1)
+  jarr (rows.map fun (p, o, n) => jarr [jstr p, jtag o, jtag n])
+
+/-- The states after each accepted step of a run, the empty workspace first. -/
+def wsStates (hist : List (Snap Workspace.Path Nat)) (log : List (Workspace.WOp Nat)) :
+    List WStep → List (Snap Workspace.Path Nat)
+  | [] => hist
+  | st :: rest =>
+    let s := hist.getLast?.getD []
+    let (op, cond) : Workspace.WOp Nat × Bool := match st with
+      | .put es => (putOp es, true)
+      | .del sels => (.del (sels.map toSel), true)
+      | .guarded b sels es =>
+        (putOp es, Workspace.npcs (hist.getD b []) (log.drop b) (sels.map toSel))
+    if cond && Workspace.valid s op then wsStates (hist ++ [Workspace.applyW s op]) (log ++ [op]) rest
+    else wsStates hist log rest
+
+/-- A run's path changes: each accepted step's (one transaction each), and the direct diff of
+every pair of versions `a < b`, which `net: true` reads. -/
+def pathChangeCaseJson (name : String) (steps : List WStep) : String :=
+  let hs := wsStates [[]] [] steps
+  let txs := (hs.zip hs.tail).map fun (a, b) => jchanges (PathChanges.diff tagKey a b)
+  let nets := hs.zipIdx.flatMap fun (a, i) => hs.zipIdx.filterMap fun (b, j) =>
+    if i < j then some (jarr [toString i, toString j, jchanges (PathChanges.diff tagKey a b)])
+    else none
+  jobj [("name", jstr name), ("steps", jarr (steps.map jwstep)), ("changes", jarr txs),
+    ("net", jarr nets)]
+
+open WStep in
+def pathChangeScenarios : List (String × List WStep) :=
+  [("a put of the same bytes in another object is no change",
+      [put [("a", 3), ("b/c", 4)], put [("a", 13)], put [("a", 23), ("b/c", 5)]]),
+    ("a folder delete changes every path under it",
+      [put [("d/x", 1), ("d/y", 2), ("e", 3)], del ["d/"], put [("d/x", 11)], del ["/"]]),
+    ("a path put back to its first bytes nets to no change",
+      [put [("a", 1)], put [("a", 2)], put [("a", 11)], put [("b", 4)]])]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated ++ nsGenerated).map fun (n, b) => caseJson n b
@@ -689,7 +740,10 @@ def fixture : String :=
     ",\n".intercalate (horizonCases.map fun c => "    " ++ horizonJson c) ++ "\n  ],\n" ++
   "  \"workspaceRuns\": [\n" ++
     ",\n".intercalate ((wsScenarios ++ wsGenerated).map fun (n, steps) =>
-      "    " ++ wsCaseJson n steps) ++ "\n  ]\n" ++
+      "    " ++ wsCaseJson n steps) ++ "\n  ],\n" ++
+  "  \"pathChangeRuns\": [\n" ++
+    ",\n".intercalate ((pathChangeScenarios ++ wsScenarios ++ wsGenerated).map fun (n, steps) =>
+      "    " ++ pathChangeCaseJson n steps) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces

@@ -31,6 +31,8 @@ import wvlet.lang.engine.catalog.lstore.FileId
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.LogChangesets
+import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.engine.catalog.lstore.WorkspaceEntry
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
@@ -1249,6 +1251,86 @@ class LogCatalogConformanceTest extends UniTest:
         for c <- Seq(catalog, follower) do
           (name, seq, c.at(seq).entries(w).map((p, e) => (p, e.bytes)).toList) shouldBe
             (name, seq, expected)
+      }
+    }
+  }
+
+  test("should give every traced workspace run's path changes as the model does") {
+    val runs = section("pathChangeRuns")
+    (runs.size > 50) shouldBe true
+    runs.foreach { run =>
+      val name    = str(run("name"))
+      val catalog = LogCatalog.create(MemoryLogStorage())
+      def commit(txId: String, ops: Seq[CatalogOp], conds: Seq[CatalogCondition]) =
+        catalog.commitAll(Seq(catalog.transaction(ops, conds, txId = txId))).head
+      commit("w0", Seq(CatalogOp.CreateWorkspace("w", Map.empty)), Nil)
+      val w = catalog.latest.tableId("w").get
+      // A tag is the entry's size; its last digit is its content, so tags 3 and 13 are a repack
+      def puts(txId: String, v: JSONValue): CatalogOp = CatalogOp.PutFiles(
+        w,
+        arr(v)
+          .zipWithIndex
+          .map { (e, k) =>
+            val Seq(p, tag) = arr(e)
+            str(p) ->
+              WorkspaceEntry(s"workspaces/w/${txId}-${k}", num(tag), 0L, f"${num(tag) % 10}%064x")
+          }
+      )
+      // The seq of each model version: the workspace is created at seq 1
+      val seqs = Seq.newBuilder[Long]
+      seqs += 1L
+      arr(run("steps"))
+        .zipWithIndex
+        .foreach { (s, i) =>
+          val op     = obj(s)
+          val txId   = s"t${i}"
+          val paths  = op.get("paths").map(arr(_).map(str)).getOrElse(Nil)
+          val result =
+            str(op("kind")) match
+              case "put" =>
+                commit(txId, Seq(puts(txId, op("entries"))), Nil)
+              case "delete" =>
+                commit(txId, Seq(CatalogOp.DeleteFiles(w, paths)), Nil)
+              case _ =>
+                commit(
+                  txId,
+                  Seq(puts(txId, op("entries"))),
+                  Seq(CatalogCondition.NoPathChangeSince(w, num(op("base")) + 1, paths))
+                )
+          result match
+            case CommitResult.Committed(seq) =>
+              seqs += seq
+            case _ =>
+        }
+      val versions = seqs.result()
+      def rendered(cs: Seq[LogWorkspaces.PathChange]): List[(String, Option[Long], Option[Long])] =
+        cs.map(c => (c.path, c.old.map(_.bytes), c.neu.map(_.bytes))).toList
+      def expected(v: JSONValue): List[(String, Option[Long], Option[Long])] = arr(v).map { e =>
+        val Seq(p, o, n)      = arr(e)
+        def tag(t: JSONValue) = Option.when(!t.isInstanceOf[JSON.JSONNull])(num(t))
+        (str(p), tag(o), tag(n))
+      }
+      val perTx = arr(run("changes")).map(expected)
+      perTx.size shouldBe versions.size - 1
+      versions
+        .zip(versions.tail)
+        .zip(perTx)
+        .foreach { case ((a, b), want) =>
+          val got = LogWorkspaces.txChanges(catalog.at(a), w, LogChangesets.read(catalog, a, b))
+          (name, b, rendered(got)) shouldBe (name, b, want)
+        }
+      // Over the whole run at once, each transaction's changes are taken against the earlier ones'
+      val whole = LogWorkspaces.txChanges(
+        catalog.at(versions.head),
+        w,
+        LogChangesets.read(catalog, versions.head, versions.last)
+      )
+      (name, rendered(whole)) shouldBe (name, perTx.flatten)
+      arr(run("net")).foreach { n =>
+        val Seq(i, j, d) = arr(n)
+        val (a, b)       = (versions(num(i).toInt), versions(num(j).toInt))
+        val got          = LogWorkspaces.diff(catalog.at(a).entries(w), catalog.at(b).entries(w))
+        (name, a, b, rendered(got)) shouldBe (name, a, b, expected(d))
       }
     }
   }
