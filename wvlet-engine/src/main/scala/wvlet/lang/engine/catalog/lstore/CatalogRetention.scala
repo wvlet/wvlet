@@ -667,13 +667,13 @@ object CatalogExpiry:
       policy: RetentionPolicy,
       current: RetentionRecord,
       now: Long,
-      pins: LogCatalog => Seq[SubscriptionRecord]
+      pins: (LogCatalog, Long) => Seq[SubscriptionRecord]
   ): Map[String, BranchFloor] =
     branches
       .map { (b, h) =>
         val key = b.retentionKey
         key ->
-          floorOf(b, policy, current.floorOf(key), now, h, pins(b)).copy(
+          floorOf(b, policy, current.floorOf(key), now, h, pins(b, h)).copy(
             retiredBytes = b.retiredBytes,
             retiredFiles = b.retiredFiles
           )
@@ -776,13 +776,19 @@ object CatalogExpiry:
 
   end expireFiles
 
-  /** The subscriptions that pin a branch's floors at `now`, from [[LogSubscriptions.byBranch]] */
+  /**
+    * The subscriptions that pin a branch's floors at `now`, from [[LogSubscriptions.byBranch]], and
+    * the versions its incremental models recorded ([[LogSubscriptions.modelPins]])
+    */
   private[lstore] def pinsOf(
       subscriptions: Map[String, Seq[(Long, SubscriptionRecord)]],
       now: Long
-  ): LogCatalog => Seq[SubscriptionRecord] =
-    b =>
-      subscriptions.getOrElse(LogSubscriptions.branchFolder(b), Nil).map(_._2).filter(_.pinned(now))
+  ): (LogCatalog, Long) => Seq[SubscriptionRecord] =
+    (b, h) =>
+      subscriptions
+        .getOrElse(LogSubscriptions.branchFolder(b), Nil)
+        .map(_._2)
+        .filter(_.pinned(now)) ++ LogSubscriptions.modelPins(b, h, now)
 
   /**
     * Puts the stale record of each live subscription whose consumer lags more than its `max_lag`.

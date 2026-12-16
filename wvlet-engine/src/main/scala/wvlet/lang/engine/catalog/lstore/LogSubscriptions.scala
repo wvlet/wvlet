@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
@@ -444,6 +445,60 @@ object LogSubscriptions:
         ).filter(v => v > s.version && v <= head)
       }
       .minOption
+
+  /**
+    * The in-database cursors of branch `c` at `head`: each incremental model's recorded `base` (its
+    * `wvlet.incremental.*` properties) pins the sources in its own database, as a live subscription
+    * named `model:<table id>` with the default `max_lag` would. A model lagging past it stops
+    * pinning without a stale record: its next build finds the version expired and rebuilds fully
+    */
+  def modelPins(c: LogCatalog, head: Long, now: Long): Seq[SubscriptionRecord] =
+    val pins =
+      c.at(head)
+        .tables
+        .flatMap { (id, row) =>
+          IncrementalState
+            .fromProperties(row.properties)
+            .flatMap { st =>
+              // A source in another database has its own base; one the build created has a
+              // provisional id
+              val sources =
+                st.sources
+                  .filter(_.base.isEmpty)
+                  .flatMap(src => idOf(src.tableId))
+                  .filterNot(_.isRelative)
+                  .distinct
+              Option.when(sources.nonEmpty)(
+                SubscriptionRecord(
+                  s"model:${id}",
+                  c.branch,
+                  sources,
+                  st.base,
+                  DefaultMaxLagMillis,
+                  st.refreshedAtMillis
+                )
+              )
+            }
+        }
+        .toSeq
+    if pins.isEmpty then
+      pins
+    else
+      val times = CatalogExpiry.timesOf(c, head)
+      pins.filter(p => lagMillis(c, p, head, times, now) <= p.maxLagMillis)
+
+  end modelPins
+
+  private def idOf(s: String): Option[LogId] =
+    s.split("\\.") match
+      case Array(seq, tx, ord) =>
+        for
+          q <- seq.toLongOption
+          t <- tx.toIntOption
+          o <- ord.toIntOption
+        yield LogId(q, t, o)
+      case _ =>
+        None
 
   /** How far behind `s` lags at `now`, in milliseconds: 0 when caught up */
   def lagMillis(
