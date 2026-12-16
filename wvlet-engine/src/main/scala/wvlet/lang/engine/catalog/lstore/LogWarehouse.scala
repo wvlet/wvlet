@@ -1322,26 +1322,8 @@ class LogWarehouse(
             val (same, toWrite) = hashed.partition((f, sha) => isSame(view, Some(id), f, sha))
             if toWrite.isEmpty then
               throw LogWarehouse.NothingToPut
-            val w       = tx.ref(id)
-            val folder  = tx.tableFolder(w)
-            val n       = tx.operations.size
-            val entries = toWrite
-              .zipWithIndex
-              .map { case ((f, sha), k) =>
-                val ext = LogWorkspaces.extensionOf(f.path).fold("")(e => s".${e}")
-                val rel = s"workspaces/${folder}/${tx.txId}-${n}-${k}${ext}"
-                catalog.database.put(rel, f.bytes)
-                f.path ->
-                  WorkspaceEntry(
-                    rel,
-                    f.bytes.length.toLong,
-                    LogFiles.checksum(f.bytes),
-                    sha,
-                    f.contentType.orElse(LogWorkspaces.contentTypeOf(f.path)),
-                    f.mode,
-                    f.metadata.sortBy(_._1)
-                  )
-              }
+            val w         = tx.ref(id)
+            val entries   = uploadEntries(tx, w, toWrite)
             val unchanged = same.map(_._1.path)
             val conds     =
               Option
@@ -1381,6 +1363,74 @@ class LogWarehouse(
       }
     touch(key)
     committedVersion(after)
+
+  // Uploads each file to a fresh object of workspace `w` (a reference of `tx`), giving its entry
+  private def uploadEntries(
+      tx: StagedChanges,
+      w: LogId,
+      files: Seq[(LogWorkspaces.Upload, String)]
+  ): Seq[(String, WorkspaceEntry)] =
+    val folder = tx.tableFolder(w)
+    val n      = tx.operations.size
+    files
+      .zipWithIndex
+      .map { case ((f, sha), k) =>
+        val ext = LogWorkspaces.extensionOf(f.path).fold("")(e => s".${e}")
+        val rel = s"workspaces/${folder}/${tx.txId}-${n}-${k}${ext}"
+        catalog.database.put(rel, f.bytes)
+        f.path ->
+          WorkspaceEntry(
+            rel,
+            f.bytes.length.toLong,
+            LogFiles.checksum(f.bytes),
+            sha,
+            f.contentType.orElse(LogWorkspaces.contentTypeOf(f.path)),
+            f.mode,
+            f.metadata.sortBy(_._1)
+          )
+      }
+
+  /** The id of workspace `key` at version `seq` of this warehouse's branch, if it names one */
+  def workspaceIdAt(key: String, seq: Long): Option[LogId] = workspaceIn(catalog.at(seq), key)
+
+  /**
+    * Commits a working copy's changes to workspace `key`, whose id must still be `id`: `puts` (each
+    * with its SHA-256) and `deletes` with `message`, as one transaction under
+    * `NoPathChangeSince(base)` on every path they change, so it fails with `COMMIT_CONFLICT` when
+    * another writer changed one of them after `base`. Returns the version it committed
+    */
+  def commitPaths(
+      key: String,
+      id: LogId,
+      base: Long,
+      puts: Seq[(LogWorkspaces.Upload, String)],
+      deletes: Seq[String],
+      message: Option[String]
+  ): Long =
+    puts.foreach((f, _) => LogWorkspaces.checkPath(f.path))
+    deletes.foreach(p => LogWorkspaces.checkPath(p))
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("A working copy commits outside a transaction block")
+    val after =
+      commit(key) { (tx, view) =>
+        if !workspaceIn(view, key).contains(id) then
+          throw StatusCode
+            .TABLE_NOT_FOUND
+            .newException(s"Workspace ${key} was dropped or replaced; clone it again")
+        val w   = tx.ref(id)
+        val ops =
+          Option.when(puts.nonEmpty)(PutFiles(w, uploadEntries(tx, w, puts))).toSeq ++
+            Option.when(deletes.nonEmpty)(DeleteFiles(w, deletes)).toSeq ++
+            message.map(CommitMessage(_)).toSeq
+        val paths = puts.map(_._1.path) ++ deletes
+        tx.stage(ops, Seq(CatalogCondition.NoPathChangeSince(w, base, paths)))
+      }
+    touch(key)
+    committedVersion(after).get
+
+  end commitPaths
 
   // The version a write committed, None inside a transaction block (where `commit` gives the overlay)
   private def committedVersion(after: CatalogReader): Option[Long] =

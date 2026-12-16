@@ -1,0 +1,893 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.expr.Encoding
+import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.text.Diff3
+import wvlet.lang.lstore.text.LineDiff
+import wvlet.lang.lstore.text.TextLines
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
+import wvlet.uni.io.PermSet
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
+
+import java.nio.charset.StandardCharsets
+import scala.collection.immutable.SortedMap
+import scala.collection.mutable
+import scala.util.control.NonFatal
+
+/**
+  * A local folder that holds one version of a workspace branch plus local edits, synced with the
+  * branch by [[commit]] (a commit plus a push) and [[pull]]. Its metadata is under `.wvlet/`:
+  * `workspace.json` names the database and workspace, and `index.json`, replaced whole by each
+  * update, the branch, the base version, its entries with what was last hashed of each local file,
+  * and the paths a pull left in conflict
+  */
+class WorkingCopy private (
+    val dir: IOPath,
+    private var state: WorkingCopy.State,
+    options: Option[String] => DatabaseStoreOptions
+):
+  import WorkingCopy.*
+
+  private var (index: Index, conflicts: Seq[Conflict]) = readIndex(dir)
+
+  // Replaces index.json with the state, index, and conflicts held now
+  private def save(): Unit = writeIndex(dir, state, index, conflicts)
+
+  private lazy val warehouse: LogWarehouse =
+    val w =
+      new LogWarehouse(state.database, LogWarehouse.open(state.database, options(state.profile)))
+    if state.branch != LogBranches.Main then
+      w.useBranch(state.branch)
+    w
+
+  /** The branch this folder follows */
+  def branch: String = state.branch
+
+  /** The version the folder's unedited files equal */
+  def base: Long = state.base
+
+  /** The paths a pull left in conflict */
+  def conflicted: Seq[Conflict] = conflicts
+
+  // The workspace's catalog, checked to still be the branch and workspace this folder recorded
+  private def catalog: LogCatalog =
+    val c = warehouse.catalog
+    if c.branchId != state.branchId then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Branch ${state.branch} was dropped and created again since this folder was cloned; " +
+            "clone it again"
+        )
+    c
+
+  private def checkWorkspace(seq: Long): Unit =
+    if !warehouse.workspaceIdAt(state.workspace, seq).contains(state.workspaceId) then
+      throw StatusCode
+        .TABLE_NOT_FOUND
+        .newException(
+          s"Workspace ${state.workspace} was dropped or replaced on branch ${state.branch}; " +
+            "clone it again"
+        )
+
+  // ---- Local files ----
+
+  /** The rules of the folder's `.wvletignore`, if any */
+  private def ignore: WvletIgnore =
+    val f = dir / WvletIgnore.FileName
+    if FileSystem.isFile(f) then
+      WvletIgnore.parse(FileSystem.readString(f))
+    else
+      WvletIgnore.empty
+
+  /** Every local file a workspace path can name, except untracked ignored ones */
+  private def scan(): SortedMap[String, LocalFile] =
+    val rules                                 = ignore
+    val out                                   = SortedMap.newBuilder[String, LocalFile]
+    def tracked(path: String): Boolean        = index.entries.contains(path)
+    def trackedUnder(folder: String): Boolean =
+      val prefix = s"${folder}/"
+      index.entries.rangeFrom(prefix).headOption.exists(_._1.startsWith(prefix))
+    def walk(folder: IOPath, rel: String): Unit = FileSystem
+      .list(folder, ListOptions(includeHidden = true))
+      .foreach { p =>
+        val path =
+          if rel.isEmpty then
+            p.fileName
+          else
+            s"${rel}/${p.fileName}"
+        val info = FileSystem.info(p)
+        if info.isSymbolicLink || isReserved(path) then
+          ()
+        else if info.isDirectory then
+          if !(rules.ignores(path, isFolder = true) && !trackedUnder(path)) then
+            walk(p, path)
+        else if info.isFile && (tracked(path) || !rules.ignores(path, isFolder = false)) then
+          out += path ->
+            LocalFile(
+              info.size,
+              info.lastModified.map(_.toEpochMilli),
+              info.permissions.map(_.ownerExecute)
+            )
+      }
+    walk(dir, "")
+    out.result()
+
+  end scan
+
+  /**
+    * The local state of each file: its SHA-256 and mode. A file keeps the hash the index recorded
+    * while its size and mtime match and it was hashed more than [[RacyMillis]] after its mtime;
+    * others are hashed, and the index records them
+    */
+  private def localState(): SortedMap[String, LocalState] =
+    var refreshed = false
+    val state     = scan().map { (path, f) =>
+      val cached = index
+        .entries
+        .get(path)
+        .flatMap(_.stat)
+        .filter(s =>
+          s.size == f.size && f.mtime.contains(s.mtime) && s.hashedAt - s.mtime > RacyMillis
+        )
+      val (sha, hashedAt) = cached
+        .map(s => (s.sha256, s.hashedAt))
+        .getOrElse {
+          refreshed = true
+          val at  = System.currentTimeMillis()
+          val sha = Encoding.sha256(FileSystem.readBytes(dir / path))
+          index.entries.get(path).foreach(e => index = index.record(path, e, f, sha, at))
+          (sha, at)
+        }
+      val mode =
+        f.executable match
+          case Some(true) =>
+            WorkspaceEntry.ExecutableMode
+          case Some(false) =>
+            WorkspaceEntry.FileMode
+          case None =>
+            index.entries.get(path).map(_.mode).getOrElse(WorkspaceEntry.FileMode)
+      path -> LocalState(sha, mode, f, hashedAt)
+    }
+    if refreshed then
+      save()
+    state
+
+  end localState
+
+  // The changes of `local` against the base, in path order
+  private def changesOf(local: SortedMap[String, LocalState]): Seq[Change] =
+    (index.entries.keySet ++ local.keySet)
+      .toSeq
+      .sorted
+      .flatMap { p =>
+        (index.entries.get(p), local.get(p)) match
+          case (Some(_), None) =>
+            Some(Change(p, ChangeKind.Deleted))
+          case (None, Some(_)) =>
+            Some(Change(p, ChangeKind.Added))
+          case (Some(b), Some(l)) if b.sha256 != l.sha256 || b.mode != l.mode =>
+            Some(Change(p, ChangeKind.Modified))
+          case _ =>
+            None
+      }
+
+  /** The local changes against the base version, and the paths in conflict */
+  def status(): Status = Status(state.branch, state.base, changesOf(localState()), conflicts)
+
+  /**
+    * A unified diff of each changed text file against the base version, for the paths given (all
+    * without), and a line saying binary files differ for others
+    */
+  def diff(paths: Seq[String] = Nil): String =
+    val local = localState()
+    val view  = catalog.at(state.base)
+    val out   = StringBuilder()
+    changesOf(local)
+      .filter(c =>
+        paths.isEmpty ||
+          paths.exists(p => c.path == p || c.path.startsWith(s"${p.stripSuffix("/")}/"))
+      )
+      .foreach { c =>
+        val before = view.entry(state.workspaceId, c.path)
+        val old    = before.map(warehouse.readEntry).getOrElse(Array.emptyByteArray)
+        val neu    =
+          if c.kind == ChangeKind.Deleted then
+            Array.emptyByteArray
+          else
+            FileSystem.readBytes(dir / c.path)
+        val contentType = before.flatMap(_.contentType).orElse(LogWorkspaces.contentTypeOf(c.path))
+        val aName       =
+          if c.kind == ChangeKind.Added then
+            "/dev/null"
+          else
+            s"a/${c.path}"
+        val bName =
+          if c.kind == ChangeKind.Deleted then
+            "/dev/null"
+          else
+            s"b/${c.path}"
+        out ++= s"diff --wvlet a/${c.path} b/${c.path}\n"
+        local
+          .get(c.path)
+          .filter(l => before.exists(_.mode != l.mode))
+          .foreach(l => out ++= s"old mode ${before.get.mode}\nnew mode ${l.mode}\n")
+        if TextLines.isText(contentType, old) && TextLines.isText(contentType, neu) then
+          out ++=
+            LineDiff.unified(
+              TextLines.split(String(old, StandardCharsets.UTF_8)),
+              TextLines.split(String(neu, StandardCharsets.UTF_8)),
+              aName,
+              bName
+            )
+        else if !java.util.Arrays.equals(old, neu) then
+          out ++= s"Binary files ${aName} and ${bName} differ\n"
+      }
+    out.result()
+
+  end diff
+
+  // ---- Syncing with the branch ----
+
+  /**
+    * Commits the local changes as one commit on the branch, with `message`, under
+    * `NoPathChangeSince(base)` on each changed path, then brings the paths other writers changed
+    * since the base into the folder, so the folder equals the new version. Fails with
+    * `COMMIT_CONFLICT` when another writer changed one of the paths: [[pull]] first
+    */
+  def commit(message: Option[String]): CommitResult =
+    if conflicts.nonEmpty then
+      throw StatusCode
+        .COMMIT_CONFLICT
+        .newException(
+          s"Resolve the conflicts first (wvlet workspace resolve): ${conflicts
+              .map(_.path)
+              .mkString(", ")}"
+        )
+    checkWorkspace(catalog.head)
+    val local   = localState()
+    val changes = changesOf(local)
+    if changes.isEmpty then
+      CommitResult(None, Nil, Nil)
+    else
+      val baseView = catalog.at(state.base)
+      val readAt   = mutable.Map.empty[String, Long]
+      val puts     = changes
+        .filter(_.kind != ChangeKind.Deleted)
+        .map { c =>
+          readAt(c.path) = System.currentTimeMillis()
+          val bytes = FileSystem.readBytes(dir / c.path)
+          val sha   = Encoding.sha256(bytes)
+          val prev  = baseView.entry(state.workspaceId, c.path)
+          (
+            LogWorkspaces.Upload(
+              c.path,
+              bytes,
+              prev.flatMap(_.contentType),
+              local(c.path).mode,
+              prev.map(_.metadata).getOrElse(Nil)
+            ),
+            sha
+          )
+        }
+      val deletes = changes.filter(_.kind == ChangeKind.Deleted).map(_.path)
+      val seq     =
+        try
+          warehouse.commitPaths(
+            state.workspace,
+            state.workspaceId,
+            state.base,
+            puts,
+            deletes,
+            message
+          )
+        catch
+          case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+            val changed = changes.map(_.path).toSet
+            val moved   = LogWorkspaces
+              .diff(baseView.entries(state.workspaceId), catalog.latest.entries(state.workspaceId))
+              .map(_.path)
+              .filter(changed)
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(
+                if moved.isEmpty then
+                  e.getMessage
+                else
+                  s"Branch ${state.branch} changed ${moved.mkString(", ")} after version ${state
+                      .base}: run wvlet workspace pull, then commit again"
+              )
+      // What we uploaded is what we hashed, whatever the file holds now
+      val committed =
+        local ++
+          puts.map((u, sha) =>
+            u.path -> local(u.path).copy(sha256 = sha, hashedAt = readAt(u.path))
+          )
+      val r = update(catalog.at(seq), committed)
+      CommitResult(Some(seq), changes, r.updated)
+    end if
+
+  end commit
+
+  /**
+    * Brings the branch's changes since the base into the folder: a path changed on one side takes
+    * that side; a text file changed on both merges by lines ([[Diff3]]), with conflict markers
+    * where the changes overlap; anything else changed on both sides keeps the local version and is
+    * a conflict that [[resolve]] clears
+    */
+  def pull(): UpdateResult =
+    if conflicts.nonEmpty then
+      throw StatusCode
+        .COMMIT_CONFLICT
+        .newException(
+          s"Resolve the conflicts first (wvlet workspace resolve): ${conflicts
+              .map(_.path)
+              .mkString(", ")}"
+        )
+    val head = catalog.head
+    checkWorkspace(head)
+    update(catalog.at(head), localState())
+
+  /**
+    * Switches the folder to the latest version of branch `name`; refused while the folder has local
+    * changes or conflicts
+    */
+  def checkout(name: String): UpdateResult =
+    val local   = localState()
+    val pending = changesOf(local)
+    if pending.nonEmpty || conflicts.nonEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Commit or undo the local changes before switching branches: ${(
+              pending.map(_.path) ++ conflicts.map(_.path)
+            ).distinct.mkString(", ")}"
+        )
+    val previous = state.branch
+    warehouse.useBranch(name)
+    val c    = warehouse.catalog
+    val head = c.head
+    val id   = warehouse
+      .workspaceIdAt(state.workspace, head)
+      .getOrElse {
+        warehouse.useBranch(previous)
+        throw StatusCode
+          .TABLE_NOT_FOUND
+          .newException(s"Branch ${name} has no workspace ${state.workspace}")
+      }
+    state = state.copy(branch = name, branchId = c.branchId, workspaceId = id)
+    update(c.at(head), local)
+
+  /**
+    * Marks conflicts resolved: with `theirs`, the path takes the branch's version; otherwise the
+    * local file is the resolution, refused while a text conflict still holds markers
+    */
+  def resolve(paths: Seq[String], theirs: Boolean = false): Unit =
+    val byPath = conflicts.map(c => c.path -> c).toMap
+    paths.foreach { p =>
+      val c = byPath.getOrElse(
+        p,
+        throw StatusCode.INVALID_ARGUMENT.newException(s"No conflict at ${p}")
+      )
+      if theirs then
+        catalog.at(state.base).entry(state.workspaceId, p) match
+          case Some(e) =>
+            writeFile(p, warehouse.readEntry(e), e.mode)
+          case None =>
+            deleteFile(p)
+      else if c.reason == ConflictReason.Text && FileSystem.isFile(dir / p) &&
+        hasMarkers(FileSystem.readString(dir / p))
+      then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${p} still has conflict markers: edit them out, or resolve --theirs")
+    }
+    conflicts = conflicts.filterNot(c => paths.contains(c.path))
+    save()
+
+  /**
+    * Moves the folder from the base to `target` (a version of the branch this folder now follows),
+    * with `local` the state of its files, then records `target` as the base
+    */
+  private def update(target: CatalogView, local: SortedMap[String, LocalState]): UpdateResult =
+    val id            = state.workspaceId
+    lazy val baseView = catalog.at(state.base)
+    val theirs        = SortedMap.from(target.entries(id).filterNot((p, _) => isReserved(p)))
+    def key(sha: String, mode: String) = (sha, mode)
+    val updated                        = Seq.newBuilder[String]
+    val merged                         = Seq.newBuilder[String]
+    val found                          = Seq.newBuilder[Conflict]
+    // Paths whose local file is known to equal the target's entry, with when that was known
+    val clean = mutable.Map.empty[String, (LocalFile, Long)]
+    val paths = (index.entries.keySet ++ theirs.keySet ++ local.keySet).toSeq.sorted
+    // Every read happens before the first write, so a failed read leaves the folder as it was
+    val deletes = mutable.ArrayBuffer.empty[String]
+    val writes  = mutable.ArrayBuffer.empty[(String, Array[Byte], String, Boolean)]
+    paths.foreach { p =>
+      val b = index.entries.get(p).map(e => key(e.sha256, e.mode))
+      val l = local.get(p).map(s => key(s.sha256, s.mode))
+      val t = theirs.get(p).map(e => key(e.sha256, e.mode))
+      if l == t then
+        local.get(p).foreach(s => clean(p) = (s.file, s.hashedAt))
+      else if b == t then
+        ()
+      else if l == b then
+        theirs.get(p) match
+          case None =>
+            deletes += p
+          case Some(e) =>
+            writes += ((p, warehouse.readEntry(e), e.mode, true))
+      else
+        // Changed on both sides
+        val ours        = local.get(p).map(_ => FileSystem.readBytes(dir / p))
+        val their       = theirs.get(p).map(warehouse.readEntry)
+        val types       = Seq(theirs.get(p), baseView.entry(id, p)).flatten.flatMap(_.contentType)
+        val contentType = types.headOption.orElse(LogWorkspaces.contentTypeOf(p))
+        val baseBytes   =
+          try
+            baseView.entry(id, p).map(warehouse.readEntry)
+          catch
+            case NonFatal(_) =>
+              // An expired base merges as an addition on both sides
+              None
+        (ours, their) match
+          case (Some(o), Some(t))
+              if TextLines.isText(contentType, o) && TextLines.isText(contentType, t) &&
+                baseBytes.forall(TextLines.isText(contentType, _)) =>
+            val r = Diff3.merge(
+              baseBytes.map(String(_, StandardCharsets.UTF_8)).getOrElse(""),
+              String(o, StandardCharsets.UTF_8),
+              String(t, StandardCharsets.UTF_8)
+            )
+            writes += ((p, r.text.getBytes(StandardCharsets.UTF_8), local(p).mode, false))
+            merged += p
+            if !r.isClean then
+              found += Conflict(p, ConflictReason.Text)
+          case (Some(_), Some(_)) =>
+            found += Conflict(p, ConflictReason.Binary)
+          case _ =>
+            found += Conflict(p, ConflictReason.Deleted)
+      end if
+    }
+    // Deletions first, so a folder that replaces a file finds the file gone
+    deletes.foreach { p =>
+      deleteFile(p)
+      updated += p
+    }
+    writes.foreach { (p, bytes, mode, taken) =>
+      if taken && blocked(p, local) then
+        found += Conflict(p, ConflictReason.Folder)
+      else
+        val at = System.currentTimeMillis()
+        val f  = writeFile(p, bytes, mode)
+        if taken then
+          clean(p) = (f, at)
+          updated += p
+    }
+    // The target's entries, with the local hash of each file that equals its entry
+    val entries = theirs.map { (p, e) =>
+      p ->
+        IndexEntry(
+          e.sha256,
+          e.mode,
+          clean.get(p).flatMap((f, at) => f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
+        )
+    }
+    index = Index(entries)
+    state = state.copy(base = target.seq)
+    conflicts = found.result().sortBy(_.path)
+    save()
+    UpdateResult(target.seq, updated.result(), merged.result(), conflicts)
+
+  end update
+
+  // Whether writing a file at `p` would replace a local folder, or needs one where a file is
+  private def blocked(p: String, local: SortedMap[String, LocalState]): Boolean =
+    val untracked = FileSystem.isFile(dir / p) && !local.contains(p)
+    val parts     = p.split('/')
+    untracked || FileSystem.isDirectory(dir / p) ||
+    (1 until parts.length).exists(n => FileSystem.isFile(dir / parts.take(n).mkString("/")))
+
+  // Writes a file of the folder, and returns its stat
+  private def writeFile(p: String, bytes: Array[Byte], mode: String): LocalFile = writeLocal(
+    dir,
+    p,
+    bytes,
+    mode
+  )
+
+  private def deleteFile(p: String): Unit =
+    FileSystem.deleteIfExists(dir / p)
+    // Remove the folders the file leaves empty
+    var parent = p.split('/').dropRight(1)
+    while parent.nonEmpty &&
+      FileSystem.list(dir / parent.mkString("/"), ListOptions(includeHidden = true)).isEmpty
+    do
+      FileSystem.delete(dir / parent.mkString("/"))
+      parent = parent.dropRight(1)
+
+end WorkingCopy
+
+object WorkingCopy:
+  /** The folder of a working copy's metadata */
+  val MetaFolder = ".wvlet"
+
+  /** A file's hash is trusted from the index only when it was hashed this long after its mtime */
+  val RacyMillis = 2000L
+
+  /** What a working copy follows: the database, workspace, branch, and base version */
+  case class State(
+      database: String,
+      workspace: String,
+      workspaceId: LogId,
+      branch: String,
+      branchId: String,
+      base: Long,
+      profile: Option[String] = None
+  )
+
+  /** What was hashed of a local file: its size, mtime, SHA-256, and when it was hashed */
+  case class Stat(size: Long, mtime: Long, sha256: String, hashedAt: Long)
+
+  /** A path of the base version: its entry's SHA-256 and mode, and its local file's last hash */
+  case class IndexEntry(sha256: String, mode: String, stat: Option[Stat])
+
+  /** The base version's paths */
+  case class Index(entries: SortedMap[String, IndexEntry]):
+    def record(path: String, e: IndexEntry, f: LocalFile, sha: String, at: Long): Index = Index(
+      entries.updated(path, e.copy(stat = f.mtime.map(m => Stat(f.size, m, sha, at))))
+    )
+
+  /** A local file's size, and its mtime and whether it is executable, where the platform says */
+  case class LocalFile(size: Long, mtime: Option[Long], executable: Option[Boolean])
+
+  // A local file's SHA-256, taken at `hashedAt` (or before), and mode
+  private case class LocalState(sha256: String, mode: String, file: LocalFile, hashedAt: Long)
+
+  /** Whether a workspace path falls in the folder's metadata folder, which never syncs */
+  def isReserved(path: String): Boolean = path == MetaFolder || path.startsWith(s"${MetaFolder}/")
+
+  enum ChangeKind:
+    case Added,
+      Modified,
+      Deleted
+
+  /** A local change of one path against the base version */
+  case class Change(path: String, kind: ChangeKind)
+
+  enum ConflictReason:
+    /** Both sides changed overlapping lines: the file holds conflict markers */
+    case Text
+
+    /** Both sides changed a file that doesn't merge as text */
+    case Binary
+
+    /** One side deleted a file the other changed */
+    case Deleted
+
+    /** A file on one side is a folder, or an untracked file, on the other */
+    case Folder
+
+  /** A path that a pull couldn't merge */
+  case class Conflict(path: String, reason: ConflictReason)
+
+  /** The branch and base of a working copy, its local changes, and its conflicts */
+  case class Status(branch: String, base: Long, changes: Seq[Change], conflicts: Seq[Conflict])
+
+  /**
+    * What a pull or checkout did: the version the folder now follows, the paths it wrote or
+    * deleted, the paths it merged by lines, and the conflicts left
+    */
+  case class UpdateResult(
+      version: Long,
+      updated: Seq[String],
+      merged: Seq[String],
+      conflicts: Seq[Conflict]
+  )
+
+  /**
+    * What a commit did: its version (None: nothing to commit), the changes it committed, and the
+    * paths other writers changed that it brought into the folder
+    */
+  case class CommitResult(version: Option[Long], committed: Seq[Change], updated: Seq[String])
+
+  /**
+    * Clones workspace `workspace` of the database at `database` into `dir`, which must be missing
+    * or empty: the files of branch `branch` at version `at` (the latest without), and the metadata
+    */
+  def clone(
+      database: String,
+      workspace: String,
+      dir: IOPath,
+      branch: String = LogBranches.Main,
+      at: Option[Long] = None,
+      profile: Option[String] = None,
+      options: Option[String] => DatabaseStoreOptions = _ => DatabaseStoreOptions.default
+  ): WorkingCopy =
+    if FileSystem.exists(dir) && !(
+        FileSystem.isDirectory(dir) &&
+          FileSystem.list(dir, ListOptions(includeHidden = true)).isEmpty
+      )
+    then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"${dir} exists and is not an empty folder")
+    val root = database.stripSuffix("/")
+    val w    = new LogWarehouse(root, LogWarehouse.open(root, options(profile)))
+    if branch != LogBranches.Main then
+      w.useBranch(branch)
+    val c   = w.catalog
+    val seq = at.getOrElse(c.head)
+    val id  = w
+      .workspaceIdAt(workspace, seq)
+      .getOrElse(
+        throw StatusCode
+          .TABLE_NOT_FOUND
+          .newException(s"Workspace not found at version ${seq}: ${workspace}")
+      )
+    CatalogExpiry.checkRetained(c, Some(id), seq, workspace)
+    FileSystem.createDirectoryIfNotExists(dir)
+    val entries = SortedMap
+      .from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
+      .map { (p, e) =>
+        val at = System.currentTimeMillis()
+        val f  = writeLocal(dir, p, w.readEntry(e), e.mode)
+        p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
+      }
+    val state = State(root, workspace, id, branch, c.branchId, seq, profile)
+    writeState(dir, state)
+    writeIndex(dir, state, Index(entries), Nil)
+    new WorkingCopy(dir, state, options)
+
+  end clone
+
+  /**
+    * The working copy that holds `dir`: the nearest folder at or above it with
+    * `.wvlet/workspace.json`. `profile` replaces the AWS profile the clone recorded
+    */
+  def open(
+      dir: IOPath,
+      profile: Option[String] = None,
+      options: Option[String] => DatabaseStoreOptions = _ => DatabaseStoreOptions.default
+  ): WorkingCopy =
+    def find(d: IOPath): Option[IOPath] =
+      if FileSystem.isFile(d / MetaFolder / "workspace.json") then
+        Some(d)
+      else
+        d.parent.flatMap(find)
+    val start =
+      if dir.isAbsolute then
+        dir
+      else
+        FileSystem.currentDirectory.resolve(dir).normalize
+    val root = find(start).getOrElse(
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${dir} is not in a workspace folder: clone one with wvlet workspace clone")
+    )
+    val state = readState(root)
+    new WorkingCopy(root, profile.fold(state)(p => state.copy(profile = Some(p))), options)
+
+  /** Whether `text` holds a line of git's conflict markers */
+  def hasMarkers(text: String): Boolean = TextLines
+    .split(text)
+    .exists(l =>
+      l.startsWith("<<<<<<< ") || l.startsWith(">>>>>>> ") || l.stripLineEnd == "======="
+    )
+
+  // Writes `bytes` to `path` under `dir`, creating its folders, and returns its stat
+  private def writeLocal(dir: IOPath, path: String, bytes: Array[Byte], mode: String): LocalFile =
+    val segments = path.split('/')
+    (1 until segments.length).foreach(n =>
+      FileSystem.createDirectoryIfNotExists(dir / segments.take(n).mkString("/"))
+    )
+    val f = dir / path
+    FileSystem.writeBytes(f, bytes)
+    val info = FileSystem.info(f)
+    val exec = info.permissions.map(_.ownerExecute)
+    val want = mode == WorkspaceEntry.ExecutableMode
+    if exec.exists(_ != want) then
+      try
+        val p = info.permissions.get
+        FileSystem.setPermissions(
+          f,
+          if want then
+            p | PermSet(PermSet.OwnerExecute | PermSet.GroupExecute | PermSet.OtherExecute)
+          else
+            p.diff(PermSet(PermSet.AnyExecute))
+        )
+      catch
+        case NonFatal(_) =>
+        // A file system without modes keeps the file as it is
+    val after = FileSystem.info(f)
+    LocalFile(
+      after.size,
+      after.lastModified.map(_.toEpochMilli),
+      after.permissions.map(_.ownerExecute)
+    )
+
+  // ---- Metadata files ----
+
+  private def meta(dir: IOPath, name: String): IOPath = dir / MetaFolder / name
+
+  // Replaces a metadata file at once, so a crash leaves the old or the new one
+  private def writeMeta(dir: IOPath, name: String, json: JSONValue): Unit =
+    FileSystem.createDirectoryIfNotExists(dir / MetaFolder)
+    val tmp = meta(dir, s"${name}.tmp")
+    FileSystem.writeString(tmp, json.toJSON)
+    FileSystem.atomicReplace(tmp, meta(dir, name))
+
+  private def readMeta(dir: IOPath, name: String): Option[Map[String, JSONValue]] =
+    val f = meta(dir, name)
+    if FileSystem.isFile(f) then
+      JSON.parse(FileSystem.readString(f)) match
+        case JSONObject(fields) =>
+          Some(fields.toMap)
+        case _ =>
+          throw invalid(f)
+    else
+      None
+
+  private def invalid(f: IOPath) = StatusCode
+    .UNEXPECTED_STATE
+    .newException(s"Invalid working copy metadata: ${f}; clone the workspace again")
+
+  private def str(m: Map[String, JSONValue], k: String, f: IOPath): String =
+    m.get(k) match
+      case Some(JSONString(s)) =>
+        s
+      case _ =>
+        throw invalid(f)
+
+  private def long(m: Map[String, JSONValue], k: String, f: IOPath): Long =
+    m.get(k) match
+      case Some(JSONLong(n)) =>
+        n
+      case _ =>
+        throw invalid(f)
+
+  // workspace.json: what a clone fixes, the database and workspace
+  private def writeState(dir: IOPath, s: State): Unit = writeMeta(
+    dir,
+    "workspace.json",
+    JSONObject(
+      Seq("database" -> JSONString(s.database), "workspace" -> JSONString(s.workspace)) ++
+        s.profile.map(p => "profile" -> JSONString(p)).toSeq
+    )
+  )
+
+  // The state of the working copy at `dir`: workspace.json, then what index.json follows
+  private def readState(dir: IOPath): State =
+    val f  = meta(dir, "workspace.json")
+    val m  = readMeta(dir, "workspace.json").getOrElse(throw invalid(f))
+    val i  = meta(dir, "index.json")
+    val x  = readMeta(dir, "index.json").getOrElse(throw invalid(i))
+    val id =
+      str(x, "workspace_id", i).split('.') match
+        case Array(s, t, o) =>
+          LogId(s.toLong, t.toInt, o.toInt)
+        case _ =>
+          throw invalid(i)
+    State(
+      str(m, "database", f),
+      str(m, "workspace", f),
+      id,
+      str(x, "branch", i),
+      str(x, "branch_id", i),
+      long(x, "base", i),
+      m.get("profile")
+        .collect { case JSONString(p) =>
+          p
+        }
+    )
+
+  // index.json: the branch and base version, their entries, and the conflicts, replaced at once
+  private def writeIndex(dir: IOPath, s: State, index: Index, cs: Seq[Conflict]): Unit = writeMeta(
+    dir,
+    "index.json",
+    JSONObject(
+      Seq(
+        "workspace_id" -> JSONString(s.workspaceId.toString),
+        "branch"       -> JSONString(s.branch),
+        "branch_id"    -> JSONString(s.branchId),
+        "base"         -> JSONLong(s.base),
+        "conflicts"    ->
+          JSONArray(
+            cs.map(c =>
+                JSONObject(
+                  Seq(
+                    "path"   -> JSONString(c.path),
+                    "reason" -> JSONString(c.reason.toString.toLowerCase)
+                  )
+                )
+              )
+              .toIndexedSeq
+          ),
+        "entries" ->
+          JSONArray(
+            index
+              .entries
+              .map { (p, e) =>
+                JSONObject(
+                  Seq(
+                    "path"   -> JSONString(p),
+                    "sha256" -> JSONString(e.sha256),
+                    "mode"   -> JSONString(e.mode)
+                  ) ++
+                    e.stat
+                      .toSeq
+                      .flatMap(s =>
+                        Seq(
+                          "size"         -> JSONLong(s.size),
+                          "mtime"        -> JSONLong(s.mtime),
+                          "local_sha256" -> JSONString(s.sha256),
+                          "hashed_at"    -> JSONLong(s.hashedAt)
+                        )
+                      )
+                )
+              }
+              .toIndexedSeq
+          )
+      )
+    )
+  )
+
+  // The entries and conflicts of index.json
+  private def readIndex(dir: IOPath): (Index, Seq[Conflict]) =
+    val f = meta(dir, "index.json")
+    val m = readMeta(dir, "index.json").getOrElse(throw invalid(f))
+    def objects(k: String): Seq[Map[String, JSONValue]] =
+      m.get(k) match
+        case Some(JSONArray(es)) =>
+          es.toSeq
+            .map {
+              case JSONObject(fs) =>
+                fs.toMap
+              case _ =>
+                throw invalid(f)
+            }
+        case _ =>
+          throw invalid(f)
+    val entries = objects("entries").map { e =>
+      val stat = e
+        .get("local_sha256")
+        .map(_ =>
+          Stat(
+            long(e, "size", f),
+            long(e, "mtime", f),
+            str(e, "local_sha256", f),
+            long(e, "hashed_at", f)
+          )
+        )
+      str(e, "path", f) -> IndexEntry(str(e, "sha256", f), str(e, "mode", f), stat)
+    }
+    val conflicts = objects("conflicts").map { c =>
+      Conflict(
+        str(c, "path", f),
+        ConflictReason
+          .values
+          .find(_.toString.equalsIgnoreCase(str(c, "reason", f)))
+          .getOrElse(throw invalid(f))
+      )
+    }
+    (Index(SortedMap.from(entries)), conflicts)
+
+  end readIndex
+
+end WorkingCopy
