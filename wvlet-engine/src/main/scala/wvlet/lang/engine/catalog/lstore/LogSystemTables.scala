@@ -30,7 +30,8 @@ import java.time.LocalDate
   * statistics of each data file and each partition set. `partitions` lists every data file, inline
   * or in a partition set. `roots` lists the partition sets of the catalog's latest root, which
   * holds the statistics of compacted files and changes no other relation. `dropped_tables` lists
-  * the dropped tables `restore table` can still restore
+  * the dropped tables `restore table` can still restore, and `subscriptions` the subscriptions of
+  * the branch that aren't dropped, with how far each consumer lags now
   */
 object LogSystemTables:
   private def schemaOf(columns: (String, PType)*): Schema = Schema(
@@ -120,8 +121,18 @@ object LogSystemTables:
         "row_count"        -> PType.Int64,
         "restorable_until" -> PType.TimestampTz
       ),
-    "changesets" -> LogChangesets.schema,
-    "commits"    ->
+    "changesets"    -> LogChangesets.schema,
+    "subscriptions" ->
+      schemaOf(
+        "name"           -> PType.Str,
+        "tables"         -> PType.Str,
+        "version"        -> PType.Int64,
+        "state"          -> PType.Str,
+        "max_lag_millis" -> PType.Int64,
+        "lag_millis"     -> PType.Int64,
+        "updated_millis" -> PType.Int64
+      ),
+    "commits" ->
       schemaOf(
         "tx_id"       -> PType.Str,
         "version"     -> PType.Int64,
@@ -142,7 +153,8 @@ object LogSystemTables:
       as: String,
       root: Option[CatalogRoot] = None,
       dropped: => Seq[Seq[Any]] = Nil,
-      defaultSchema: String = "main"
+      defaultSchema: String = "main",
+      subscriptions: => Seq[Seq[Any]] = Nil
   ): Option[MemTable] = schemas
     .get(name.toLowerCase)
     .map { schema =>
@@ -228,6 +240,8 @@ object LogSystemTables:
             view.snapshots.map((n, s) => Seq(n, s.table.map(_.toString).orNull, s.seq)).toSeq
           case "dropped_tables" =>
             dropped
+          case "subscriptions" =>
+            subscriptions
           case _ =>
             view.commits.map((tx, c) => Seq(tx, c.seq, c.author, c.kind, c.timeMillis)).toSeq
       MemTable(as, schema, Seq(batchOf(schema, rows)), Nil)
@@ -298,6 +312,32 @@ object LogSystemTables:
       }
 
   end droppedRows
+
+  /**
+    * The rows of `system.subscriptions`: the subscriptions of branch `c` that aren't dropped, by
+    * name, with the names of the tables each follows (`*` for every table) and its lag at `now`
+    */
+  def subscriptionRows(c: LogCatalog, now: Long = System.currentTimeMillis()): Seq[Seq[Any]] =
+    val subs = LogSubscriptions.of(c)
+    if subs.isEmpty then
+      Nil
+    else
+      val head  = c.head
+      val view  = c.at(head)
+      val times = CatalogExpiry.timesOf(c, head)
+      subs.map { s =>
+        val tables =
+          if s.tables.isEmpty then
+            "*"
+          else
+            s.tables.map(id => view.table(id).fold(id.toString)(_.name)).mkString(", ")
+        val lag =
+          if s.isLive then
+            LogSubscriptions.lagMillis(c, s, head, times, now)
+          else
+            null
+        Seq(s.name, tables, s.version, s.state.toString, s.maxLagMillis, lag, s.timeMillis)
+      }
 
   private def rowsOf(view: CatalogReader, id: LogId): Long = view.files(id).map(_._2.file.rows).sum
 

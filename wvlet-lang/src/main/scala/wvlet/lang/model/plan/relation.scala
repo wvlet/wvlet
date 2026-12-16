@@ -205,9 +205,16 @@ enum TablePin:
     * The row changes of the table in versions `from` + 1 to `to` (the statement's version when
     * None), `changes(t, from: 120)`: each transaction's rows, or with `net` their sum, with the
     * change columns [[TablePin.changeColumns]] after the table's. `key` names the columns that pair
-    * deletes and inserts into updates
+    * deletes and inserts into updates. With `since`, `changes(t, since: subscription 'etl')`, the
+    * range starts after the subscription's cursor when the statement runs, and `from` is unused
     */
-  case Changes(from: Long, to: Option[Long] = None, net: Boolean = false, key: Seq[String] = Nil)
+  case Changes(
+      from: Long,
+      to: Option[Long] = None,
+      net: Boolean = false,
+      key: Seq[String] = Nil,
+      since: Option[String] = None
+  )
 
   /**
     * The entries of a workspace whose paths match `glob` (all without one): `files(docs, '*.md')`,
@@ -265,8 +272,8 @@ object TablePin:
           case ks =>
             Seq(s"key: [${ks.mkString(", ")}]")
       (
-        Seq(s"from: ${c.from}") ++ c.to.map(t => s"to: ${t}") ++ Option.when(c.net)("net: true") ++
-          key
+        c.since.fold(s"from: ${c.from}")(s => s"since: subscription '${s}'") +:
+          (c.to.map(t => s"to: ${t}").toSeq ++ Option.when(c.net)("net: true") ++ key)
       ).mkString(", ")
 
 end TablePin
@@ -1501,6 +1508,7 @@ enum ShowType:
   case grants
   case stats
   case branches
+  case subscriptions
   case versions
   case log
   case currentRoles
@@ -1577,6 +1585,20 @@ case class Show(showType: ShowType, inExpr: NameExpr, likePattern: Option[Expres
             NamedType(Name.termName("last_commit_millis"), DataType.LongType),
             NamedType(Name.termName("own_files"), DataType.LongType),
             NamedType(Name.termName("own_bytes"), DataType.LongType)
+          )
+        )
+      case ShowType.subscriptions =>
+        SchemaType(
+          parent = None,
+          typeName = Name.typeName("subscription"),
+          columnTypes = List[NamedType](
+            NamedType(Name.termName("name"), DataType.StringType),
+            NamedType(Name.termName("tables"), DataType.StringType),
+            NamedType(Name.termName("version"), DataType.LongType),
+            NamedType(Name.termName("state"), DataType.StringType),
+            NamedType(Name.termName("max_lag_millis"), DataType.LongType),
+            NamedType(Name.termName("lag_millis"), DataType.LongType),
+            NamedType(Name.termName("updated_millis"), DataType.LongType)
           )
         )
       case ShowType.versions =>

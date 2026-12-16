@@ -216,7 +216,8 @@ object GenSQL extends Phase("generate-sql"):
       case d @ (
             _: CreateDatabase | _: CreateSnapshot | _: CreateBranch | _: UseBranch | _: DropBranch |
             _: RestoreTable | _: CreateWorkspace | _: DropWorkspace | _: PutWorkspaceFiles |
-            _: RemoveWorkspaceFiles
+            _: RemoveWorkspaceFiles | _: CreateSubscription | _: DropSubscription |
+            _: AdvanceSubscription
           ) =>
         throw StatusCode
           .NOT_IMPLEMENTED

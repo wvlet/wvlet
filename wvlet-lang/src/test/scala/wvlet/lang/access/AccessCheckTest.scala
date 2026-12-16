@@ -153,6 +153,19 @@ class AccessCheckTest extends UniTest:
       StatusCode.NOT_IMPLEMENTED
   }
 
+  test("should keep subscriptions, which name the tables they follow, to admins") {
+    for q <- Seq(
+        "show subscriptions",
+        "create subscription etl on daily",
+        "advance subscription etl to version 3",
+        "drop subscription etl"
+      )
+    do
+      failure(newCompiler(alice), q).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    failure(newCompiler(bob), "from changes(raw.events, since: subscription 'etl')")
+      .statusCode shouldBe StatusCode.PERMISSION_DENIED
+  }
+
   test("should check tables in joins and subqueries") {
     val ok = sqlOf(newCompiler(bob), "from daily")
     ok shouldContain "daily"

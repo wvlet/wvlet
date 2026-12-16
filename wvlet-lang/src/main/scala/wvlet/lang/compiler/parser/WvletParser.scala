@@ -54,6 +54,7 @@ object WvletParser:
     "trait",
     "reshape",
     "restore",
+    "advance",
     "grant",
     "revoke"
   )
@@ -1155,6 +1156,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.IDENTIFIER if isRemoveHead =>
         removeStatement()
       case WvletToken.IDENTIFIER
+          if t.str == "advance" &&
+            scanner.peekAhead(2).lift(1).exists(n => n.str == "subscription") =>
+        advanceStatement()
+      case WvletToken.IDENTIFIER
           if t.str == "transaction" &&
             scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.L_BRACE) =>
         transactionBlock()
@@ -1163,6 +1168,35 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     end match
   }
   end statement
+
+  /**
+    * `advance subscription <name> to version N`: `advance` and `subscription` stay plain
+    * identifiers elsewhere
+    */
+  def advanceStatement(): AdvanceSubscription = node {
+    val t    = consume(WvletToken.IDENTIFIER)
+    val _    = consume(WvletToken.IDENTIFIER)
+    val name = identifierSingle()
+    consume(WvletToken.TO)
+    val v = consume(WvletToken.IDENTIFIER)
+    if v.str != "version" then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException("Expected: advance subscription <name> to version <n>", v.sourceLocation)
+    val n = scanner.lookAhead()
+    n.token match
+      case WvletToken.INTEGER_LITERAL | WvletToken.LONG_LITERAL =>
+        consume(n.token)
+      case _ =>
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(s"Expected a version number, but found '${n.str}'", n.sourceLocation)
+    AdvanceSubscription(
+      name,
+      n.str.stripSuffix("L").stripSuffix("l").replace("_", "").toLong,
+      spanFrom(t)
+    )
+  }
 
   /**
     * `restore table <name> [at version N | at snapshot s] [as <new name>]`: `restore` and `table`
@@ -1641,6 +1675,23 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               .newException(s"A branch starts at a version: ${p.wvlet}", t.sourceLocation)
         }
         CreateBranch(name, pin, spanFrom(t))
+      case "subscription" if !replace =>
+        // create subscription <name> [on t1, t2] [with max_lag: '3 days']
+        val name   = identifierSingle()
+        val tables =
+          if scanner.lookAhead().token == WvletToken.ON then
+            consume(WvletToken.ON)
+            def rest: List[QualifiedName] =
+              val q = qualifiedId()
+              if scanner.lookAhead().token == WvletToken.COMMA then
+                consume(WvletToken.COMMA)
+                q :: rest
+              else
+                List(q)
+            rest
+          else
+            Nil
+        CreateSubscription(name, tables, saveOptions(), spanFrom(t))
       case "table" =>
         val name = qualifiedId()
         val next = scanner.lookAhead()
@@ -1665,7 +1716,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           .SYNTAX_ERROR
           .newException(
             s"Unknown create target '${other}'. Expected 'schema', 'table', 'database', " +
-              "'snapshot', 'branch', or 'workspace'",
+              "'snapshot', 'branch', 'workspace', or 'subscription'",
             t.sourceLocation
           )
     end match
@@ -1715,12 +1766,14 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case "workspace" =>
         val name = qualifiedId()
         DropWorkspace(name, ifExistsModifier(), spanFrom(t))
+      case "subscription" =>
+        DropSubscription(identifierSingle(), spanFrom(t))
       case other =>
         throw StatusCode
           .SYNTAX_ERROR
           .newException(
             s"Unknown drop target '${other}'. Expected 'schema', 'table', 'view', 'branch', " +
-              "or 'workspace'",
+              "'workspace', or 'subscription'",
             t.sourceLocation
           )
     end match
@@ -2040,7 +2093,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           Query(q, spanFrom(t))
         case ShowType.catalogs | ShowType.functions | ShowType.createTable | ShowType.createSchema |
             ShowType.createMaterializedView | ShowType.createFunction | ShowType.stats | ShowType
-              .branches | ShowType.currentRoles | ShowType.roleGrants | ShowType.session =>
+              .branches | ShowType.subscriptions | ShowType.currentRoles | ShowType.roleGrants |
+            ShowType.session =>
           val s = Show(ShowType.valueOf(name.leafName), NameExpr.EmptyName, None, spanFrom(t))
           val q = queryBlock(s)
           Query(q, spanFrom(t))
@@ -4803,8 +4857,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       span: Span
   ): Option[TableRef] =
     def named(n: String) = args.find(_.name.exists(_.name.equalsIgnoreCase(n)))
-    (name.fullName.equalsIgnoreCase("changes"), args.headOption, named("from")) match
-      case (true, Some(FunctionArg(None, table: QualifiedName, _, _, _, _)), Some(from)) =>
+    (
+      name.fullName.equalsIgnoreCase("changes"),
+      args.headOption,
+      named("from").orElse(named("since"))
+    ) match
+      case (true, Some(FunctionArg(None, table: QualifiedName, _, _, _, _)), Some(_)) =>
         def version(a: FunctionArg): Long =
           a.value match
             case l: LongLiteral =>
@@ -4816,7 +4874,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
                   s"changes() takes a version number for ${a.name.get.name}, not ${other}",
                   other.sourceLocationOfCompilationUnit
                 )
-        val known = Set("from", "to", "net", "key")
+        val known = Set("from", "since", "to", "net", "key")
         args
           .tail
           .find(a => a.name.forall(n => !known(n.name.toLowerCase)))
@@ -4824,7 +4882,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             throw StatusCode
               .SYNTAX_ERROR
               .newException(
-                "changes() takes a table, then from:, to:, net:, and key:",
+                "changes() takes a table, then from: or since:, to:, net:, and key:",
                 a.sourceLocationOfCompilationUnit
               )
           }
@@ -4863,7 +4921,39 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
               case other =>
                 Seq(column(other))
           )
-        val pin = TablePin.Changes(version(from), named("to").map(version), net, key)
+        val since = named("since").map { a =>
+          a.value match
+            case FunctionApply(
+                  n: NameExpr,
+                  List(FunctionArg(None, s: StringLiteral, _, _, _, _)),
+                  _,
+                  _,
+                  _,
+                  _
+                ) if n.leafName == "subscription" =>
+              s.unquotedValue
+            case other =>
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"changes() takes subscription '<name>' for since, not ${other}",
+                  other.sourceLocationOfCompilationUnit
+                )
+        }
+        if since.isDefined == named("from").isDefined then
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              "changes() takes either from: <version> or since: subscription '<name>'",
+              args.head.sourceLocationOfCompilationUnit
+            )
+        val pin = TablePin.Changes(
+          named("from").map(version).getOrElse(0L),
+          named("to").map(version),
+          net,
+          key,
+          since
+        )
         Some(TableRef(table, span, Some(pin)))
       case _ =>
         None
@@ -4899,7 +4989,28 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         // `x: v` names an argument of a table function call; `from` and `to` may be names here
         val name = consumeToken()
         consume(WvletToken.COLON)
-        FunctionArg(Some(Name.termName(name.str)), expression(), isDistinct, Nil, spanFrom(t))
+        // peekAhead starts at the pending lookahead token, so read one first
+        scanner.lookAhead()
+        val next  = scanner.peekAhead(2)
+        val value =
+          if next
+              .headOption
+              .exists(n => n.token == WvletToken.IDENTIFIER && n.str == "subscription") &&
+            next.lift(1).exists(_.token.isStringLiteral)
+          then
+            // `since: subscription 'etl'` of changes()
+            val s = consumeToken()
+            FunctionApply(
+              NameExpr.fromString("subscription", s.span),
+              List(FunctionArg(None, stringLiteral(), false, Nil, spanFrom(s))),
+              None,
+              None,
+              None,
+              spanFrom(s)
+            )
+          else
+            expression()
+        FunctionArg(Some(Name.termName(name.str)), value, isDistinct, Nil, spanFrom(t))
       case id if id.isIdentifier =>
         // `x is null` is also parsed as Eq, but doesn't name an argument
         val hasName = scanner.peekAhead(2).lift(1).exists(_.token == WvletToken.EQ)

@@ -158,6 +158,28 @@ case class UseBranch(name: NameExpr, span: Span) extends DDL
 case class DropBranch(name: NameExpr, span: Span) extends DDL
 
 /**
+  * A named cursor on the current branch of the current database, at its latest version:
+  * `create subscription etl [on orders, customers] [with max_lag: '3 days']`. Expiry keeps the
+  * changes after it for the tables it follows (every table without `on`) until its consumer lags
+  * past `max_lag`
+  */
+case class CreateSubscription(
+    name: NameExpr,
+    tables: List[QualifiedName],
+    options: List[SaveOption],
+    span: Span
+) extends DDL
+
+/** Drop a subscription of the current branch: `drop subscription etl` */
+case class DropSubscription(name: NameExpr, span: Span) extends DDL
+
+/**
+  * Move a subscription's cursor to the last version its consumer finished: `advance subscription
+  * etl to version 130`
+  */
+case class AdvanceSubscription(name: NameExpr, version: Long, span: Span) extends DDL
+
+/**
   * Restore a table of an L-Store database as a commit that keeps its versions: `restore table t`
   * (the latest dropped `t`), `restore table t at version 120` (the table named `t` then, dropped or
   * live), and `as t2` to restore it under another name

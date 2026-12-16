@@ -788,6 +788,46 @@ class LogWarehouse(
     before
   }
 
+  /**
+    * `create subscription`: a subscription of the current branch at its latest version, following
+    * the tables `keys` name (every table when empty)
+    */
+  def createSubscription(
+      name: String,
+      keys: Seq[String],
+      maxLagMillis: Long = LogSubscriptions.DefaultMaxLagMillis
+  ): SubscriptionRecord =
+    val c    = catalog
+    val view = c.latest
+    val ids  = keys.map(k =>
+      lookup(view, k)
+        .map(_._1)
+        .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${k}"))
+    )
+    LogSubscriptions.create(c, name, ids, maxLagMillis)
+
+  /** `drop subscription` of the current branch */
+  def dropSubscription(name: String): Unit = LogSubscriptions.drop(catalog, name)
+
+  /** `advance subscription <name> to version <v>` of the current branch */
+  def advanceSubscription(name: String, version: Long): SubscriptionRecord = LogSubscriptions
+    .advance(catalog, name, version)
+
+  /**
+    * The cursor of subscription `name` of the current branch, for `changes(<key>, since:
+    * subscription '<name>')`: fails when it is stale or missing, or doesn't follow the table
+    */
+  def subscriptionCursor(name: String, key: String): Long =
+    val c      = catalog
+    val (_, s) = LogSubscriptions.live(c, name)
+    lookup(c.at(pinnedSeq), key).foreach { (id, _) =>
+      if !s.follows(id) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Subscription ${name} doesn't follow ${nameOf(key)}")
+    }
+    s.version
+
   /** Names the pinned version `name`, so `at snapshot <name>` reads it */
   def createSnapshot(name: String): Long =
     val seq = pinnedSeq
@@ -972,7 +1012,8 @@ class LogWarehouse(
         as,
         c.root,
         LogSystemTables.droppedRows(c, view.seq, defaultSchema),
-        defaultSchema
+        defaultSchema,
+        LogSystemTables.subscriptionRows(c)
       )
 
   /** The relation `system.<name>` at the latest version of `branch` */

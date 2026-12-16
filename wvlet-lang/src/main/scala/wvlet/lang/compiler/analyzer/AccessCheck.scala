@@ -573,6 +573,9 @@ object AccessCheck extends Phase("access-check"):
         case ShowType.roleGrants | ShowType.currentRoles =>
           // The backend's own grants are not Wvlet's, and may name hidden objects
           requireAdmin(s"show ${s.showType}", s.span)
+        case ShowType.subscriptions =>
+          // Lists the tables each subscription follows, hidden ones too, as the DDL that makes them
+          requireAdmin("show subscriptions", s.span)
         case _ =>
 
     // Grants on an object are listed to its owners; grants to a grantee, to its members.

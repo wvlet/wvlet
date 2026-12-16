@@ -178,6 +178,23 @@ select order_id, status, _change, _version
 - From a shell, [`wvlet changes <database> <table> --from <v>`](../usage/cli-reference.md#wvlet-changes) prints the same rows as JSON lines.
 - `changes` fails when the range holds what it can't follow yet: a schema change, or a drop, replace, or restore of the table. A `from` older than the retention window fails with `VERSION_EXPIRED`, as does a `from` whose log entries expiry deleted (use `net: true`). It needs an L-Store table and the wvlet engine.
 
+### Subscriptions
+
+A subscription remembers where a consumer of changes is, so you don't have to keep the version yourself, and keeps the changes after it from expiring:
+
+```wvlet
+create subscription etl on orders, customers   -- starts at the current version
+from changes(orders, since: subscription 'etl')
+advance subscription etl to version 130         -- after you processed the changes up to 130
+```
+
+- `since: subscription 'etl'` reads the changes after the subscription's version, up to the version the statement reads. Reading doesn't move it: `advance subscription` does, after your consumer has written what it read, so a consumer that crashes in between reads the same changes again.
+- Without `on`, a subscription follows every table of the database. It belongs to the current [branch](#branches).
+- While a consumer keeps up, [expiry](#retention-and-expiry) keeps every file and log entry its next read needs, whatever the retention window says.
+- A consumer that falls more than `max_lag` behind (7 days by default; `create subscription etl on orders with max_lag: '3 days'`) makes its subscription stale: expiry stops keeping its changes, and reads and advances fail with `SUBSCRIPTION_EXPIRED`. Drop it, create it again, and rebuild what it fed. A consumer of a table that doesn't change never lags.
+- `show subscriptions` (or `from system.subscriptions`) lists each one's `tables` (`*` for every table), `version`, `state` (`live` or `stale`), `max_lag_millis`, and `lag_millis`, how far its consumer is behind now.
+- `drop subscription etl` removes one. On a server with an access policy, creating, advancing, dropping, and showing subscriptions needs an admin.
+
 ## Snapshots and clones
 
 A snapshot names a version, so you don't have to remember its number:
