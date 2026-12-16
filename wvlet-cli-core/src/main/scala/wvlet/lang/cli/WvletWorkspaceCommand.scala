@@ -18,6 +18,8 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
+import wvlet.lang.engine.catalog.lstore.WorkingCopy
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.uni.cli.launcher.argument
@@ -28,7 +30,9 @@ import wvlet.uni.io.IOPath
 
 /**
   * `wvlet workspace ls|get|put|rm|log|diff <database> <workspace>`: the files of an L-Store
-  * workspace from a shell, one command per read or commit, shared by the JVM, npm, and Native CLIs
+  * workspace from a shell, one command per read or commit; and `clone`, `status`, `diff`, `commit`,
+  * `pull`, `checkout`, and `resolve` for a local folder synced with a workspace branch
+  * ([[WorkingCopy]]). Shared by the JVM, npm, and Native CLIs
   */
 class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   import WvletWorkspaceCommand.*
@@ -36,8 +40,120 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   @command(description = "Show the usage of workspace commands", isDefault = true)
   def help: Unit = println(
     "Usage: wvlet workspace (ls|get|put|rm|log|diff) <database path> <workspace> ... " +
-      "[--profile <AWS profile>]"
+      "[--profile <AWS profile>]\n" +
+      "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b]\n" +
+      "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
+      "resolve <path>... [--theirs]) [--dir <folder>]"
   )
+
+  @command(description = "Copy a workspace branch into a local folder to edit and commit")
+  def clone(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The workspace: docs, or sales.docs in schema sales")
+      workspace: String,
+      @argument(description =
+        "The folder to create (missing or empty); default: the workspace name"
+      )
+      dir: Option[String] = None,
+      @option(prefix = "--branch", description = "The branch to follow (default: main)")
+      branch: Option[String] = None,
+      @option(prefix = "--at", description = "The version to start from (default: the latest)")
+      at: Option[Long] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val folder = dir.getOrElse(workspace.substring(workspace.lastIndexOf('.') + 1))
+    val wc     = WorkingCopy.clone(
+      database,
+      workspace,
+      IOPath.parse(folder),
+      branch.getOrElse(LogBranches.Main),
+      at,
+      profile,
+      WvletCatalogCompactCommand.options
+    )
+    println(s"Cloned ${workspace} (branch ${wc.branch}, version ${wc.base}) into ${folder}")
+
+  @command(description = "Show a workspace folder's changes against its version, and conflicts")
+  def status(
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val st = workingCopy(dir, profile).status()
+    println(s"On branch ${st.branch}, version ${st.base}")
+    val conflicted = st.conflicts.map(_.path).toSet
+    st.changes
+      .filterNot(c => conflicted(c.path))
+      .foreach(c => println(s"${c.kind.toString.take(1)} ${c.path}"))
+    st.conflicts.foreach(c => println(s"C ${c.path} (${c.reason.toString.toLowerCase} conflict)"))
+    if st.changes.isEmpty && st.conflicts.isEmpty then
+      println("No local changes")
+
+  @command(description = "Commit a workspace folder's changes to its branch, as one push")
+  def commit(
+      @option(prefix = "-m,--message", description = "The commit message")
+      message: Option[String] = None,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val r = workingCopy(dir, profile).commit(message)
+    r.version match
+      case None =>
+        println("Nothing to commit")
+      case Some(v) =>
+        println(s"Committed version ${v}: ${r.committed.size} changed")
+        if r.updated.nonEmpty then
+          println(
+            s"Updated ${r.updated.size} paths that others changed: ${r.updated.mkString(", ")}"
+          )
+
+  @command(description = "Bring a branch's new commits into a workspace folder, merging text")
+  def pull(
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = printUpdate("Pulled", workingCopy(dir, profile).pull())
+
+  @command(description = "Switch a workspace folder to another branch")
+  def checkout(
+      @argument(description = "The branch")
+      branch: String,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = printUpdate(
+    s"Switched to branch ${branch} at",
+    workingCopy(dir, profile).checkout(branch)
+  )
+
+  @command(description = "Mark conflicts a pull left as resolved")
+  def resolve(
+      @argument(description = "The paths in conflict, relative to the folder's root")
+      paths: Seq[String] = Nil,
+      @option(prefix = "--theirs", description = "Take the branch's version of each path")
+      theirs: Boolean = false,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    if paths.isEmpty then
+      throw StatusCode.INVALID_ARGUMENT.newException("wvlet workspace resolve needs a path")
+    val wc = workingCopy(dir, profile)
+    wc.resolve(paths, theirs)
+    println(
+      if wc.conflicted.isEmpty then
+        "No conflicts left: commit to finish"
+      else
+        s"Conflicts left: ${wc.conflicted.map(_.path).mkString(", ")}"
+    )
 
   @command(description = "List a workspace's files as JSON lines")
   def ls(
@@ -131,26 +247,43 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       profile: Option[String] = None
   ): Unit = printLines(open(database, profile).workspaceLog(workspace, "log"))
 
-  @command(description = "Write the net path changes between two versions as JSON lines")
+  @command(description =
+    "Diff a workspace folder against its version, or write the net path changes between two " +
+      "versions of a workspace as JSON lines"
+  )
   def diff(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      database: String,
+      @argument(description = "The L-Store database folder (none: diff the workspace folder)")
+      database: Option[String] = None,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
-      workspace: String,
+      workspace: Option[String] = None,
       @option(prefix = "--from", description = "The version to compare from")
       from: Option[Long] = None,
       @option(prefix = "--to", description = "The version to compare to (default: the latest)")
       to: Option[Long] = None,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
-    val start = from.getOrElse(
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException("wvlet workspace diff needs --from <version>: find one with log")
-    )
-    val w = open(database, profile)
-    printLines(w.workspaceChanges(workspace, start, to.getOrElse(w.pinnedSeq), net = true, "diff"))
+    (database, workspace) match
+      case (Some(db), Some(ws)) =>
+        val start = from.getOrElse(
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("wvlet workspace diff needs --from <version>: find one with log")
+        )
+        val w = open(db, profile)
+        printLines(w.workspaceChanges(ws, start, to.getOrElse(w.pinnedSeq), net = true, "diff"))
+      case (Some(_), None) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException("wvlet workspace diff takes a database and a workspace, or neither")
+      case _ =>
+        if from.isDefined || to.isDefined then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("wvlet workspace diff --from needs a database and a workspace")
+        print(workingCopy(dir, profile).diff())
 
 end WvletWorkspaceCommand
 
@@ -158,6 +291,19 @@ object WvletWorkspaceCommand:
   private def open(database: String, profile: Option[String]): LogWarehouse =
     val root = database.stripSuffix("/")
     new LogWarehouse(root, LogWarehouse.open(root, WvletCatalogCompactCommand.options(profile)))
+
+  private def workingCopy(dir: Option[String], profile: Option[String]): WorkingCopy = WorkingCopy
+    .open(IOPath.parse(dir.getOrElse(".")), profile, WvletCatalogCompactCommand.options)
+
+  private def printUpdate(what: String, r: WorkingCopy.UpdateResult): Unit =
+    println(
+      s"${what} version ${r.version}: ${r.updated.size} updated, ${r.merged.size} merged by lines"
+    )
+    r.conflicts.foreach(c => println(s"CONFLICT (${c.reason.toString.toLowerCase}): ${c.path}"))
+    if r.conflicts.nonEmpty then
+      println(
+        "Fix the files, then run wvlet workspace resolve <path> (or resolve --theirs <path>) and commit"
+      )
 
   private def printLines(t: MemTable): Unit =
     val rows = EngineTableRows.of(EngineResult(t.schema, t.scan(ScanSpec()).toSeq), Int.MaxValue)

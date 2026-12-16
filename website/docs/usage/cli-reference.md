@@ -173,6 +173,24 @@ wvlet workspace diff data/prod docs --from 120 [--to 130]      # the net path ch
 - `ls`, `log`, and `diff` print the rows of `from docs`, `show log in docs`, and `show diff in docs from version a`, as JSON lines.
 - For the changes of each transaction, run `wvlet changes data/prod docs --from 120`.
 
+To edit a workspace with ordinary tools, clone it into a folder and sync the folder with its branch, as with git. A commit goes straight to the branch, like a git commit followed by a push:
+
+```bash
+wvlet workspace clone data/prod docs notes-wc [--branch exp]  # the files, plus metadata in notes-wc/.wvlet/
+cd notes-wc
+wvlet workspace status                    # M, A, D per changed path against the cloned version; C for conflicts
+wvlet workspace diff                      # a unified diff of the local changes
+wvlet workspace commit -m 'Fix typos'     # one commit of every change
+wvlet workspace pull                      # bring the branch's new commits in, merging text files by lines
+wvlet workspace resolve a.md [--theirs]   # mark a conflict resolved (--theirs: take the branch's version)
+wvlet workspace checkout exp              # switch the folder to another branch
+```
+
+- `commit` fails if another writer changed one of your changed files after your folder's version. Run `pull`, then `commit` again. If other writers changed only other files, the commit succeeds, and their changes are written into the folder.
+- `pull` takes each file that changed on one side only. If both sides changed a text file, `pull` merges it by lines. Where the changes overlap, it writes git-style conflict markers (`<<<<<<< ours`, `||||||| base`, `=======`, `>>>>>>> theirs`). If both sides changed a binary file, or one side deleted a file the other changed, `pull` keeps your version. Either way, the file is reported as a conflict. `commit` and `pull` refuse to run until you clear every conflict with `resolve`.
+- A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored.
+- `checkout` needs a folder without local changes. Each command finds its folder from the current directory, or from `--dir`. Paths given to `resolve` are relative to the folder's root, as `status` prints them.
+
 ### `wvlet catalog check`
 
 Check an L-Store database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#check).
