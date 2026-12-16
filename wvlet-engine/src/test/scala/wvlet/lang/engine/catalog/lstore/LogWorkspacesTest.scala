@@ -108,6 +108,31 @@ class LogWorkspacesTest extends UniTest:
     ) shouldBe Seq(("a.md", "modify"), ("b.md", "delete"))
   }
 
+  test("should take each change against the earlier ones of its transaction") {
+    val w    = warehouse()
+    val base = w.catalog.head
+    w.putFiles("docs", Seq(text("d/x", "1"), text("e", "2")))
+    w.beginTransaction()
+    w.putFiles("docs", Seq(text("d/y", "3"), text("e", "4")))
+    w.removeFiles("docs", Seq("d/"))
+    w.putFiles("docs", Seq(text("d/x", "1")))
+    w.endTransaction(publish = true)
+    val head = w.catalog.head
+    rows(w.workspaceChanges("docs", base + 1, head, net = false, "c")).map(r =>
+      (r(0), r(8))
+    ) shouldBe Seq(("e", "modify"))
+    w.putFiles("docs", Seq(text("e", "4")), Some("Nothing")).version shouldBe None
+    w.catalog.head shouldBe head
+  }
+
+  test("should find a workspace whatever the case of its name") {
+    val w = warehouse()
+    w.isWorkspace("DOCS") shouldBe true
+    intercept[WvletLangException] {
+      w.createWorkspace("Docs", Map.empty, ifNotExists = false)
+    }.statusCode shouldBe StatusCode.TABLE_ALREADY_EXISTS
+  }
+
   test("should list workspace commits and files as system relations") {
     val w = warehouse()
     w.putFiles("docs", Seq(text("a.md", "1"), text("b.md", "2")), Some("First"))

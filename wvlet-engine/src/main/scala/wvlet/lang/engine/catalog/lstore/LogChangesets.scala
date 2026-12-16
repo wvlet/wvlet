@@ -43,7 +43,7 @@ object LogChangesets:
   /** One transaction of a version, with the batch it was committed in */
   case class Changeset(seq: Long, ordinal: Int, batch: LogBatch, tx: LogTransaction):
     /** The transaction's operations, with relative ids resolved to this transaction's */
-    def operations: Seq[CatalogOp] = tx.operations.map(CatalogCodec.decode).map(resolve)
+    lazy val operations: Seq[CatalogOp] = tx.operations.map(CatalogCodec.decode).map(resolve)
 
     /** The absolute id of `id` as this transaction names it */
     def idOf(id: LogId): LogId =

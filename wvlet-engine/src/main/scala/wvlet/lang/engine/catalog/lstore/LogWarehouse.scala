@@ -993,10 +993,23 @@ class LogWarehouse(
   private def workspaceIn(view: CatalogReader, key: String): Option[LogId] =
     val (s, name) = partsOf(key)
     schemaIn(view, s).flatMap { schema =>
-      Seq(name, name.toLowerCase)
-        .distinct
-        .flatMap(n => view.tableId(schema, n))
-        .find(id => view.workspace(id).isDefined)
+      view
+        .tableId(schema, name)
+        .filter(view.workspace(_).isDefined)
+        .orElse {
+          val all =
+            view match
+              case v: CatalogView =>
+                v.workspaces.toSeq
+              case o: Overlay =>
+                o.visibleWorkspaces
+              case _ =>
+                Nil
+          all.collectFirst {
+            case (id, w) if w.schema == schema && w.name.equalsIgnoreCase(name) =>
+              id
+          }
+        }
     }
 
   private def requireWorkspace(view: CatalogReader, key: String): LogId = workspaceIn(view, key)
@@ -1096,7 +1109,7 @@ class LogWarehouse(
     * file whose SHA-256, mode, and metadata equal the entry at its path is left out, and the
     * transaction carries `NoPathChangeSince` on such paths, so a concurrent change of one fails it
     * instead of winning silently; outside a transaction block, the put then runs once more from the
-    * new head. Without a changed file, nothing commits
+    * new head. Without a changed file, nothing commits, not even `message`
     */
   def putFiles(
       key: String,
@@ -1116,22 +1129,18 @@ class LogWarehouse(
       .flatMap(view.entry(_, f.path))
       .exists(e => LogWorkspaces.keyOf(e) == (sha, f.mode, f.metadata.sortBy(_._1)))
     def attempt(): LogWorkspaces.PutResult =
-      val view                 = current
-      val id                   = workspaceIn(view, key)
-      val (unchanged, toWrite) = hashed.partition((f, sha) => isSame(view, id, f, sha))
-      if toWrite.isEmpty && message.isEmpty then
-        requireWorkspace(view, key)
-        LogWorkspaces.PutResult(None, Nil, unchanged.map(_._1.path))
-      else
+      var result = LogWorkspaces.PutResult(None, Nil, files.map(_.path))
+      try
         val after =
           commit(key) { (tx, view) =>
-            val id      = requireWorkspace(view, key)
+            val id              = requireWorkspace(view, key)
+            val (same, toWrite) = hashed.partition((f, sha) => isSame(view, Some(id), f, sha))
+            if toWrite.isEmpty then
+              throw LogWarehouse.NothingToPut
             val w       = tx.ref(id)
             val folder  = tx.tableFolder(w)
             val n       = tx.operations.size
-            val same    = hashed.filter((f, sha) => isSame(view, Some(id), f, sha)).map(_._1.path)
-            val entries = hashed
-              .filterNot((f, _) => same.contains(f.path))
+            val entries = toWrite
               .zipWithIndex
               .map { case ((f, sha), k) =>
                 val ext = LogWorkspaces.extensionOf(f.path).fold("")(e => s".${e}")
@@ -1148,19 +1157,22 @@ class LogWarehouse(
                     f.metadata.sortBy(_._1)
                   )
               }
-            val conds =
-              Option.when(same.nonEmpty)(CatalogCondition.NoPathChangeSince(w, tx.base, same)).toSeq
-            tx.stage(
-              Option.when(entries.nonEmpty)(PutFiles(w, entries)).toSeq ++
-                message.map(CommitMessage(_)).toSeq,
-              conds
-            )
+            val unchanged = same.map(_._1.path)
+            val conds     =
+              Option
+                .when(unchanged.nonEmpty)(CatalogCondition.NoPathChangeSince(w, tx.base, unchanged))
+                .toSeq
+            tx.stage(Seq(PutFiles(w, entries)) ++ message.map(CommitMessage(_)).toSeq, conds)
+            result = LogWorkspaces.PutResult(None, toWrite.map(_._1.path), unchanged)
           }
         touch(key)
-        val wrote = toWrite.map(_._1.path)
-        LogWorkspaces.PutResult(committedVersion(after), wrote, unchanged.map(_._1.path))
-      end if
+        result.copy(version = committedVersion(after))
+      catch
+        case LogWarehouse.NothingToPut =>
+          result
+      end try
     end attempt
+
     // Only the condition on unchanged paths can conflict; the retry reads them again
     try
       attempt()
@@ -2381,6 +2393,9 @@ object LogWarehouse:
           )
         )
         .toJSON
+
+  // Ends a put whose files all equal their entries: nothing is staged or committed
+  private[lstore] case object NothingToPut extends Exception(null, null, false, false)
 
   /** Inline rows of one statement and table above this many log bytes go to a partition set */
   val DefaultMaxInlineFileBytes = 64 * 1024
