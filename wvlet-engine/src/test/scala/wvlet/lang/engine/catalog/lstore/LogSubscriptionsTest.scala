@@ -282,4 +282,24 @@ class LogSubscriptionsTest extends UniTest:
     pins.map(p => (p.tables, p.version)) shouldBe Seq((Seq(t), written))
   }
 
+  test("should follow a model's source from the version its build read") {
+    val (storage, c, t, u) = setup()
+    val name               = LogSubscriptions.modelName("01ABC", LogId(5, 0, 0), t)
+    name shouldBe s"model-01abc-5.0.0-${t}"
+    expectCode(StatusCode.INVALID_ARGUMENT)(LogSubscriptions.create(c, name, Seq(t)))
+    val read = c.head - 1
+    LogSubscriptions.follow(c, name, t, read).version shouldBe read
+    // Expiry keeps the version the build read
+    c.expire(keepLast, now = soon)
+    CatalogExpiry.checkRetained(c, Some(t), read, "t")
+    // Moves forward by advancing, and starts over when it follows another table or turned stale
+    val head = replace(storage, c, t, "t9")
+    LogSubscriptions.follow(c, name, t, head).version shouldBe head
+    LogSubscriptions.all(storage, LogSubscriptions.branchFolder(c)).map(_._1) shouldBe Seq(2L)
+    LogSubscriptions.follow(c, name, u, head).tables shouldBe Seq(u)
+    LogSubscriptions.of(c).map(s => (s.name, s.tables)) shouldBe Seq(name -> Seq(u))
+    // A version past the head is capped at the head
+    LogSubscriptions.follow(c, name, u, head + 10).version shouldBe head
+  }
+
 end LogSubscriptionsTest

@@ -222,7 +222,7 @@ Outer joins, window functions, nested aggregations, subqueries, `order by`, and 
 
 - When an upstream `table` model was rebuilt in the same build.
 - When a refresh would read more than half as much data as a rebuild (`too many changes`).
-- When a source changed and the model then went more than 7 days without a build. Until then, the sources keep the versions the model needs, whatever their retention. A source in another schema keeps them only for its version retention (7 days by default).
+- When a source changed and the model then went more than 7 days without a build. Until then, the sources keep the versions the model needs, whatever their retention. For a source in another schema, the build keeps a subscription in that schema's database, named `model-...`, which `show subscriptions` lists; dropping the model drops it.
 - After a build that rebuilt a `table` model of another schema: a model reading it rebuilds once more when you build it alone (`full (the last build's write to <table> is unconfirmed)`), because the two schemas commit separately.
 - When its table was written outside its builds, for example by `append to` (`full (table changed since its build)`).
 
