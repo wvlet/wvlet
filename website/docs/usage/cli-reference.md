@@ -149,6 +149,24 @@ A line looks like this:
 {"id":3,"v":"c","_change":"insert","_version":121,"_tx_ordinal":0,"_tx_id":"01m9w16hf5w9j6fw8g73pzvj61","_author":"wvlet","_time":"2026-12-15 05:00:58.755+00"}
 ```
 
+### `wvlet workspace`
+
+Read and change the files of an L-Store [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).
+
+```bash
+wvlet workspace put data/prod docs notes -m 'import notes'     # a local file, folder, or glob, as one commit
+wvlet workspace put data/prod docs out/r.md --to reports/latest.md
+wvlet workspace ls data/prod docs 'notes/'                     # files as JSON lines; --at <version> for an older one
+wvlet workspace get data/prod docs notes/a.md                  # the bytes to standard output; -o <file> writes a file
+wvlet workspace rm data/prod docs tmp/ old.md -m 'clean'       # files and folders (ending in /), as one commit
+wvlet workspace log data/prod docs                             # the commits that changed it, newest first
+wvlet workspace diff data/prod docs --from 120 [--to 130]      # the net path changes as JSON lines
+```
+
+- `put` skips files whose content, mode, and metadata are unchanged and commits nothing when none changed. A folder's files and a glob's matches keep their paths below the folder (for a glob, the part before its first wildcard), under `--to` when it names a folder.
+- `ls`, `log`, and `diff` print the rows of `from docs`, `show log in docs`, and `show diff in docs from version a`, as JSON lines.
+- For the changes of each transaction, run `wvlet changes data/prod docs --from 120`.
+
 ### `wvlet catalog check`
 
 Check an L-Store database: the log's checksums and versions, every data file and partition set its versions name (each exists, with the size and checksum the catalog records), and each root, on every branch. It prints the latest version and state hash of each branch and any issues, and fails when it finds one. It only reads, and it is the same as `call check()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#check).
