@@ -569,7 +569,7 @@ Each refresh writes a new metadata file and deletes the one it replaces, so re-r
 - Databases live in local folders or under S3, GCS, or Azure prefixes, not on https.
 - One database per write and per `transaction` block.
 - Branches aren't merged back into `main`.
-- Workspaces take files from the local file system only, and no statement writes a workspace file back to a local file: read it with `read_text` or `read_bytes`.
+- Workspaces take files from the local file system only, and no statement writes a workspace file back to a local file: use [`wvlet workspace get`](../usage/cli-reference.md#wvlet-workspace), or read it with `read_text` or `read_bytes`.
 
 ## Next
 

@@ -17,6 +17,9 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.lstore.LogChangesets.Changeset
 import wvlet.lang.engine.vector.*
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.ListOptions
 import wvlet.uni.json.JSON
 
 import scala.collection.mutable
@@ -406,6 +409,60 @@ object LogWorkspaces:
     MemTable(as, schema, Seq(LogSystemTables.batchOf(schema, out)), Nil)
 
   end logTable
+
+  /**
+    * The local files of a put of `source` to `target`, each with its workspace path: a file goes to
+    * `target`, or under a target folder (ending in `/`, or empty) by its name; a folder's files and
+    * a glob's matches keep their paths below the folder (the glob's part before its first wildcard)
+    * under `target`. `resolve` makes a relative local path absolute
+    */
+  def localUploads(
+      source: String,
+      target: String,
+      resolve: String => String = identity
+  ): Seq[Upload] =
+    if source.contains("://") then
+      throw StatusCode.NOT_IMPLEMENTED.newException(s"put reads local files, not ${source}")
+    def under(rel: String): String =
+      if target.isEmpty || target.endsWith("/") then
+        s"${target}${rel}"
+      else
+        s"${target}/${rel}"
+    def filesUnder(dir: IOPath, matches: String => Boolean): Seq[Upload] = FileSystem
+      .list(dir, ListOptions(recursive = true))
+      .filter(FileSystem.isFile)
+      .map(f => (f.relativeTo(dir).posixPath, f))
+      .filter((rel, _) => matches(rel))
+      .sortBy(_._1)
+      .map((rel, f) => Upload(under(rel), FileSystem.readBytes(f)))
+    val wild  = source.indexWhere(c => c == '*' || c == '?')
+    val files =
+      if wild >= 0 then
+        val cut = source.lastIndexOf('/', wild)
+        val dir =
+          if cut < 0 then
+            "."
+          else
+            source.substring(0, cut)
+        filesUnder(IOPath.parse(resolve(dir)), glob(source.substring(cut + 1)))
+      else
+        val path = IOPath.parse(resolve(source))
+        if FileSystem.isDirectory(path) then
+          filesUnder(path, _ => true)
+        else if FileSystem.isFile(path) then
+          val name =
+            if target.isEmpty || target.endsWith("/") then
+              s"${target}${path.fileName}"
+            else
+              target
+          Seq(Upload(name, FileSystem.readBytes(path)))
+        else
+          throw StatusCode.FILE_NOT_FOUND.newException(s"File not found: ${source}")
+    if files.isEmpty then
+      throw StatusCode.FILE_NOT_FOUND.newException(s"No file matches ${source}")
+    files
+
+  end localUploads
 
   /** Fails unless `path` is a logical path a workspace can hold, or a folder of one */
   def checkPath(path: String, folder: Boolean = false): Unit =

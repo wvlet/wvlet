@@ -128,6 +128,10 @@ object WvletCli:
   def launcher: Launcher = Launcher
     .of[WvletCli]
     .addModule[WvletCatalogCoreCommand]("catalog", "Compact L-Store databases")
+    .addModule[WvletWorkspaceCommand](
+      "workspace",
+      "List, read, and change the files of an L-Store workspace"
+    )
     .addModule[WvletImportCommand]("import", "Convert a dbt project into Wvlet models")
     .addModule[WvletProjectCommand](
       "project",

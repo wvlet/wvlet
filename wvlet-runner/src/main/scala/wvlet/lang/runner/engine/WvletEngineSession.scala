@@ -69,9 +69,6 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
-import wvlet.uni.io.FileSystem
-import wvlet.uni.io.IOPath
-import wvlet.uni.io.ListOptions
 import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.ContextWindow
 import wvlet.lang.compiler.pipeline.DeltaRead
@@ -1741,58 +1738,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * below the folder (the glob's part before its first wildcard)
     */
   private def localUploads(p: PutWorkspaceFiles)(using Context): Seq[LogWorkspaces.Upload] =
-    val source = p.source.unquotedValue
-    if source.contains("://") then
-      throw StatusCode
-        .NOT_IMPLEMENTED
-        .newException(s"put reads local files, not ${source}", p.sourceLocation)
-    val target                     = p.path.map(_.unquotedValue).getOrElse("")
-    def under(rel: String): String =
-      if target.isEmpty || target.endsWith("/") then
-        s"${target}${rel}"
-      else
-        s"${target}/${rel}"
-    def upload(path: String, file: IOPath): LogWorkspaces.Upload = LogWorkspaces.Upload(
-      path,
-      FileSystem.readBytes(file)
-    )
-    def filesUnder(dir: IOPath, matches: String => Boolean): Seq[LogWorkspaces.Upload] = FileSystem
-      .list(dir, ListOptions(recursive = true))
-      .filter(FileSystem.isFile)
-      .map(f => (f.relativeTo(dir).posixPath, f))
-      .filter((rel, _) => matches(rel))
-      .sortBy(_._1)
-      .map((rel, f) => upload(under(rel), f))
-    val wild  = source.indexWhere(c => c == '*' || c == '?')
-    val files =
-      if wild >= 0 then
-        val cut = source.lastIndexOf('/', wild)
-        val dir =
-          if cut < 0 then
-            "."
-          else
-            source.substring(0, cut)
-        filesUnder(IOPath.parse(resolvePath(dir)), LogWorkspaces.glob(source.substring(cut + 1)))
-      else
-        val path = IOPath.parse(resolvePath(source))
-        if FileSystem.isDirectory(path) then
-          filesUnder(path, _ => true)
-        else if FileSystem.isFile(path) then
-          val name =
-            if target.isEmpty || target.endsWith("/") then
-              s"${target}${path.fileName}"
-            else
-              target
-          Seq(upload(name, path))
-        else
-          throw StatusCode
-            .FILE_NOT_FOUND
-            .newException(s"File not found: ${source}", p.sourceLocation)
-    if files.isEmpty then
-      throw StatusCode.FILE_NOT_FOUND.newException(s"No file matches ${source}", p.sourceLocation)
-    files
-
-  end localUploads
+    try
+      LogWorkspaces.localUploads(
+        p.source.unquotedValue,
+        p.path.map(_.unquotedValue).getOrElse(""),
+        resolvePath
+      )
+    catch
+      case e: WvletLangException
+          if e.sourceLocation == wvlet.lang.api.SourceLocation.NoSourceLocation =>
+        throw e.statusCode.newException(e.getMessage, p.sourceLocation)
 
   // The L-Store database of the current database, for statements that name no table
   private def currentLog(what: String): LogWarehouse = requireLog(
