@@ -95,6 +95,11 @@ enum StatusCode(statusType: StatusType):
   case COMMIT_CONFLICT extends StatusCode(StatusType.UserError)
   // A read of an L-Store version below its retention floor, whose files expiry may have deleted
   case VERSION_EXPIRED extends StatusCode(StatusType.UserError)
+  // A read or advance of an L-Store subscription whose consumer lagged past its max_lag, so expiry
+  // stopped keeping the changes after its cursor
+  case SUBSCRIPTION_EXPIRED        extends StatusCode(StatusType.UserError)
+  case SUBSCRIPTION_NOT_FOUND      extends StatusCode(StatusType.UserError)
+  case SUBSCRIPTION_ALREADY_EXISTS extends StatusCode(StatusType.UserError)
 
   case INTERNAL_ERROR extends StatusCode(StatusType.InternalError)
   // A flow activation sink failed to deliver the stage output (e.g. a webhook returned an

@@ -27,6 +27,8 @@ import wvlet.lang.engine.catalog.lstore.DataFile
 import wvlet.lang.engine.catalog.lstore.PartitionSets
 import wvlet.lang.engine.catalog.lstore.RetentionPolicy
 import wvlet.lang.engine.catalog.lstore.RetentionRecord
+import wvlet.lang.engine.catalog.lstore.SubscriptionRecord
+import wvlet.lang.engine.catalog.lstore.SubscriptionState
 import wvlet.lang.engine.catalog.lstore.FileId
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
@@ -645,6 +647,61 @@ class LogCatalogConformanceTest extends UniTest:
           )
       end for
     end for
+  }
+
+  test("should keep the files changes from a subscription's cursor read as the model does") {
+    val sets = section("partitionSets")
+    for (c, index) <- sets.zipWithIndex do
+      val label = s"partition set case ${index} (${str(c("name"))})"
+      runPartitionSets(arr(c("ops")).map(obj), pointers = true, dropSourceOnClone = true)
+      val catalog = lastCatalog
+      for e <- arr(c("subscriptions")).map(obj) do
+        // The model counts the operations applied at the cursor; the table is created at version 1
+        val cursor = num(e("cursor")) + 1
+        val pin    = SubscriptionRecord("s", LogBranches.Main, Nil, cursor, Long.MaxValue, 0L)
+        val floor  = CatalogExpiry.floorOf(
+          catalog,
+          // No protection of the source a clone drops, which the model leaves out
+          RetentionPolicy(days = 0, versions = 1, droppedDays = 0),
+          BranchFloor(),
+          // Past every commit, so days: 0 alone retains only the latest version
+          System.currentTimeMillis() + 1000,
+          catalog.head,
+          Seq(pin)
+        )
+        floor.floor shouldBe num(e("floor")) + 1
+        val kept = dataIds(CatalogExpiry.kept(catalog, floor, catalog.head))
+        if kept != fileIds(e("files")) then
+          fail(
+            s"${label}, cursor ${cursor}: keeps ${kept}, but the model gives ${fileIds(e("files"))}"
+          )
+      end for
+    end for
+  }
+
+  test("should pin a stale subscription for a grace period as the model does") {
+    for e <- section("staleSubscriptions") do
+      val mark =
+        e("mark") match
+          case JSONNull() =>
+            None
+          case v =>
+            Some(num(v))
+      val grace = num(e("grace"))
+      val time  = num(e("time"))
+      val s     = SubscriptionRecord(
+        "s",
+        LogBranches.Main,
+        Nil,
+        1L,
+        1L,
+        mark.getOrElse(0L),
+        mark.fold(SubscriptionState.live)(_ => SubscriptionState.stale)
+      )
+      s.pinned(time, grace) shouldBe bool(e("pinned"))
+      // A read finds the stale record once it is put
+      val seen = mark.filter(_ <= time).fold(s.copy(state = SubscriptionState.live))(_ => s)
+      seen.isLive shouldBe bool(e("readOk"))
   }
 
   test("should keep and restore a protected dropped table's files as the expiry model does") {

@@ -132,7 +132,13 @@ case class RetentionRecord(
       .toMap
   )
 
-  def encode: Array[Byte] =
+  def encode: Array[Byte] = encode(None)
+
+  /**
+    * The record's bytes; with `tag`, the path of the subscription record whose creation put it,
+    * which makes them that writer's own ([[RetentionRecord.putTagged]]). Readers ignore the tag
+    */
+  def encode(tag: Option[String]): Array[Byte] =
     val json = JSONObject(
       Seq(
         "policy"   -> policy.toJSON,
@@ -164,7 +170,7 @@ case class RetentionRecord(
                   )
               }
           )
-      )
+      ) ++ tag.map(t => "subscription" -> JSONString(t))
     )
     json.toJSON.getBytes(StandardCharsets.UTF_8)
 
@@ -198,7 +204,7 @@ object RetentionRecord:
     .filter(_ > 0)
 
   // A plain put, so racing writers may leave an older number: readers read on from it
-  private def putHint(storage: LogStorage, n: Long): Unit =
+  private[lstore] def putHint(storage: LogStorage, n: Long): Unit =
     try
       LogStorage.putNumber(storage, hintPath, n)
     catch
@@ -287,6 +293,23 @@ object RetentionRecord:
         putHint(storage, n + 1)
         written = Some(next)
     written.get
+
+  /**
+    * Puts record `n` as `record` tagged with `tag`, a subscription record's path, so no other
+    * writer's record has its bytes: true when it landed. A subscription's creation puts it to order
+    * itself against expiry passes, which read the subscriptions before their own put
+    * ([[LogSubscriptions.create]])
+    */
+  private[lstore] def putTagged(
+      storage: LogStorage,
+      n: Long,
+      record: RetentionRecord,
+      tag: String
+  ): Boolean =
+    val landed = storage.putOwnIfAbsent(path(n), record.encode(Some(tag)))
+    if landed then
+      putHint(storage, n)
+    landed
 
   def decode(bytes: Array[Byte]): RetentionRecord =
     def invalid = StatusCode
@@ -456,14 +479,17 @@ object CatalogExpiry:
 
   /**
     * The floor `policy` gives branch `c` up to version `head` at time `now`, never below `prev`. A
-    * protected dropped table's floor stays at most the version before its drop (`Expiry.dropFloor`)
+    * protected dropped table's floor stays at most the version before its drop
+    * (`Expiry.dropFloor`), and the floor of a table a pinned subscription follows at most its
+    * cursor (`Subscriptions.capFloor`)
     */
   def floorOf(
       c: LogCatalog,
       policy: RetentionPolicy,
       prev: BranchFloor,
       now: Long,
-      head: Long
+      head: Long,
+      pins: Seq[SubscriptionRecord] = Nil
   ): BranchFloor =
     val relations                           = c.relations
     val times                               = timesOf(c, head)
@@ -473,7 +499,14 @@ object CatalogExpiry:
           seq
       }
       .getOrElse(head + 1)
-    val db         = prev.floor.max(timeFloor(policy).min(head - policy.versions + 1).max(0L))
+    def capOf(id: Option[LogId]): Long = pins
+      .filter(s => s.tables.isEmpty || id.exists(s.tables.contains))
+      .map(_.version)
+      .minOption
+      .getOrElse(Long.MaxValue)
+    val db = prev
+      .floor
+      .max(timeFloor(policy).min(head - policy.versions + 1).max(0L).min(capOf(None)))
     val overridden =
       relations
         .tables
@@ -497,10 +530,16 @@ object CatalogExpiry:
       protectedDrops(dropped(c, head), policy, now)
         .map(d => d.id -> (overridden.getOrElse(d.id, db) min (d.seq - 1)))
         .toMap
-    val tables = (prev.tables.keySet ++ overridden.keySet ++ protect.keySet)
-      .map(id => id -> prev.of(id).max(protect.getOrElse(id, overridden.getOrElse(id, db))))
-      .filter(_._2 != db)
-      .toMap
+    val tables =
+      (prev.tables.keySet ++ overridden.keySet ++ protect.keySet ++ pins.flatMap(_.tables))
+        .map(id =>
+          id ->
+            prev
+              .of(id)
+              .max(protect.getOrElse(id, overridden.getOrElse(id, db)).min(capOf(Some(id))))
+        )
+        .filter(_._2 != db)
+        .toMap
     BranchFloor(db, tables)
 
   end floorOf
@@ -627,13 +666,14 @@ object CatalogExpiry:
       branches: Seq[(LogCatalog, Long)],
       policy: RetentionPolicy,
       current: RetentionRecord,
-      now: Long
+      now: Long,
+      pins: LogCatalog => Seq[SubscriptionRecord] = _ => Nil
   ): Map[String, BranchFloor] =
     branches
       .map { (b, h) =>
         val key = b.retentionKey
         key ->
-          floorOf(b, policy, current.floorOf(key), now, h).copy(
+          floorOf(b, policy, current.floorOf(key), now, h, pins(b)).copy(
             retiredBytes = b.retiredBytes,
             retiredFiles = b.retiredFiles
           )
@@ -688,12 +728,30 @@ object CatalogExpiry:
     // Each branch's version this pass covers; later commits keep all their files
     val branches = branchesOf(c, listed).map(b => b -> b.head)
     val before   = latest._2
-    // Record the floors before deleting, so no read starts below them
-    val record =
+    // Record the floors before deleting, so no read starts below them. The subscriptions are read
+    // after the latest record and before the next one is put: a subscription created after this
+    // read puts that record first (LogSubscriptions.create), so the put fails and reads them again
+    var subscriptions = Map.empty[String, Seq[(Long, SubscriptionRecord)]]
+    val record        =
       RetentionRecord.update(storage, Some(latest)) { current =>
         val p = policy.getOrElse(current.policy)
-        RetentionRecord(p, floorsOf(branches, p, current, now))
+        subscriptions = subscriptionsOf(storage, branches.map(_._1))
+        RetentionRecord(
+          p,
+          floorsOf(
+            branches,
+            p,
+            current,
+            now,
+            b =>
+              subscriptions
+                .getOrElse(LogSubscriptions.branchFolder(b), Nil)
+                .map(_._2)
+                .filter(_.pinned(now))
+          )
+        )
       }
+    markStale(branches, subscriptions, now)
     // Read the exports after recording the floors: an export pins its files before it checks that
     // its version is retained (IcebergExport.write), so one of the two sees the other
     val keep =
@@ -730,6 +788,36 @@ object CatalogExpiry:
     (Expiry(now_.floor, tables, sets.size), record)
 
   end expireFiles
+
+  // The subscriptions of each branch, by its folder, read in parallel
+  private def subscriptionsOf(
+      storage: LogStorage,
+      branches: Seq[LogCatalog]
+  ): Map[String, Seq[(Long, SubscriptionRecord)]] =
+    val folders = branches.map(LogSubscriptions.branchFolder).distinct.toIndexedSeq
+    folders
+      .zip(LogCatalog.parallelCalls(folders.size)(i => LogSubscriptions.all(storage, folders(i))))
+      .toMap
+
+  /**
+    * Puts the stale record of each live subscription whose consumer lags more than its `max_lag`.
+    * This pass pinned it, and passes keep pinning it for a grace period after the record, so a read
+    * that started before the record finishes
+    */
+  private def markStale(
+      branches: Seq[(LogCatalog, Long)],
+      subscriptions: Map[String, Seq[(Long, SubscriptionRecord)]],
+      now: Long
+  ): Unit = branches.foreach { (b, h) =>
+    val folder = LogSubscriptions.branchFolder(b)
+    val live   = subscriptions.getOrElse(folder, Nil).filter(_._2.isLive)
+    if live.nonEmpty then
+      val times = timesOf(b, h)
+      live.foreach { (n, s) =>
+        if LogSubscriptions.lagMillis(b, s, h, times, now) > s.maxLagMillis then
+          LogSubscriptions.markStale(b.database, folder, n, s, now)
+      }
+  }
 
   /**
     * Fails with `VERSION_EXPIRED` when version `seq` of `table` (of the whole catalog when None) is

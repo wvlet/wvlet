@@ -57,7 +57,8 @@ object LogGoldenDatabases:
     "schemas-1",
     "delete-files-1",
     "workspaces-1",
-    "workspaces-marks-1"
+    "workspaces-marks-1",
+    "subscriptions-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -111,7 +112,8 @@ object LogGoldenDatabases:
     * entries, a copy that reuses an object, a commit under `NoPathChangeSince` with a message, a
     * snapshot, a rename, a drop and a restore, a workspace in a schema, puts on branch dev, and a
     * full root after them. Then an upload no commit names, which a garbage collection pass marks
-    * (`gc/marks/<n>.json`)
+    * (`gc/marks/<n>.json`). Then subscriptions (`subscriptions/<branch id>/<name>/<n>.json`): one
+    * advanced, one of every table, a stale one, a dropped one, and one of branch dev
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -517,6 +519,18 @@ object LogGoldenDatabases:
     c.compact(stateHash = true)
     c.database.put("workspaces/docs/crashed-0.md", "lost\n".getBytes(StandardCharsets.UTF_8))
     c.removeOrphans()
+    // Subscriptions: an advanced one on a table, one of every table with its own max_lag, a stale
+    // one, a dropped one, and one of branch dev
+    val events_ = c.latest.tableId("events").get
+    LogSubscriptions.create(c, "etl", Seq(events_))
+    LogSubscriptions.advance(c, "etl", c.head)
+    LogSubscriptions.create(c, "all_tables", Nil, maxLagMillis = 3L * 24 * 3600 * 1000)
+    LogSubscriptions.create(c, "stalled", Seq(events_))
+    val (n, stalled) = LogSubscriptions.live(c, "stalled")
+    LogSubscriptions.markStale(c.database, LogSubscriptions.branchFolder(c), n, stalled, 0L)
+    LogSubscriptions.create(c, "old", Nil)
+    LogSubscriptions.drop(c, "old")
+    LogSubscriptions.create(dev, "dev_feed", Nil)
 
   end write
 
@@ -711,6 +725,18 @@ object LogGoldenDatabases:
           out ++=
             s"export ${b} ${e.name} table ${e.table} version ${e.version} follow ${e.follow} " +
               s"files ${e.files.size} missing ${missing} indexed ${indexed}\n"
+        }
+    }
+    // Older golden databases have no subscriptions, and their descriptions no subscription lines
+    branches.foreach { b =>
+      val c = w.catalog.onBranch(b)
+      LogSubscriptions
+        .all(storage, LogSubscriptions.branchFolder(c))
+        .foreach { (n, s) =>
+          val names = s.tables.map(id => c.latest.table(id).fold(id.toString)(_.name)).mkString(",")
+          out ++=
+            s"subscription ${b} ${s.name} record ${n} ${s.state} version ${s.version} tables " +
+              s"[${names}] max_lag_millis ${s.maxLagMillis}\n"
         }
     }
     // Older golden databases have no workspace marks, and their descriptions no mark lines
