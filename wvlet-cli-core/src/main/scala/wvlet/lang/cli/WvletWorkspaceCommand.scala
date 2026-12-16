@@ -14,23 +14,17 @@
 package wvlet.lang.cli
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.compiler.Name
+import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
-import wvlet.lang.engine.vector.PType
+import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.lang.engine.catalog.ScanSpec
-import wvlet.lang.engine.vector.ValueOps
-import wvlet.lang.model.DataType
-import wvlet.lang.model.DataType.NamedType
-import wvlet.lang.runner.TableRows
 import wvlet.uni.cli.launcher.argument
 import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
-
-import scala.collection.immutable.ListMap
 
 /**
   * `wvlet workspace ls|get|put|rm|log|diff <database> <workspace>`: the files of an L-Store
@@ -82,8 +76,8 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       case Some(o) =>
         FileSystem.writeBytes(IOPath.parse(o), bytes)
       case None =>
-        System.out.write(bytes)
-        System.out.flush()
+        Console.out.flush()
+        WvletWorkspaceCompat.writeStdout(bytes)
 
   @command(description = "Upload a local file, folder, or glob as one commit")
   def put(
@@ -165,34 +159,9 @@ object WvletWorkspaceCommand:
     val root = database.stripSuffix("/")
     new LogWarehouse(root, LogWarehouse.open(root, WvletCatalogCompactCommand.options(profile)))
 
-  // Each row as a JSON line, timestamps as text
   private def printLines(t: MemTable): Unit =
-    val fields = t.schema.fields
-    val rows   =
-      t.scan(ScanSpec())
-        .flatMap(b => (0 until b.size).map(b.row))
-        .map { r =>
-          ListMap.from(
-            fields
-              .zip(r.toSeq)
-              .map { (f, v) =>
-                val out =
-                  (f.ptype, v) match
-                    case (PType.TimestampTz, m: Long) =>
-                      ValueOps.formatTimestampTz(m)
-                    case _ =>
-                      v
-                f.name -> out
-              }
-          )
-        }
-        .toSeq
-    val relationType = DataType.SchemaType(
-      None,
-      Name.NoTypeName,
-      fields.map(f => NamedType(Name.termName(f.name), f.ptype.toDataType)).toList
-    )
-    if rows.nonEmpty then
-      println(TableRows(relationType, rows, rows.size).toJsonLines)
+    val rows = EngineTableRows.of(EngineResult(t.schema, t.scan(ScanSpec()).toSeq), Int.MaxValue)
+    if rows.rows.nonEmpty then
+      println(rows.toJsonLines)
 
 end WvletWorkspaceCommand
