@@ -930,29 +930,14 @@ class LogWarehouse(
           val drop = CatalogExpiry.dropped(c, head).find(_.id == id).map(_.seq - 1)
           (id, s, drop.getOrElse(head))
         case None =>
-          val schema = partsOf(key)._1.map(CatalogSemantics.foldCase)
-          def wasIn(d: CatalogExpiry.Dropped): Boolean =
-            d.row.schema.map(id => c.at(d.seq - 1).schemaName(id).map(CatalogSemantics.foldCase)) ==
-              schema.map(Some(_))
-          val d = CatalogExpiry
-            .dropped(c, head)
-            .filter(d => d.row.name.equalsIgnoreCase(name) && wasIn(d))
+          val d = droppedNamed(key)
+            .filter(_.isTable)
             .lastOption
             .getOrElse(
               throw StatusCode.TABLE_NOT_FOUND.newException(s"No dropped table named ${key}")
             )
           (d.id, d.seq - 1, d.seq - 1)
-    val floor  = c.floor.of(id)
-    val pinned = c.latest.snapshots.exists((_, s) => s.seq == at && s.table.forall(_ == id))
-    if at < floor && !pinned then
-      val oldest =
-        if floor <= last then
-          s"the oldest restorable version is ${floor}"
-        else
-          "no version of it is restorable"
-      throw StatusCode
-        .VERSION_EXPIRED
-        .newException(s"Version ${at} of ${name} has expired: ${oldest}")
+    checkRestorable(id, at, last, name)
     lookup(current, target).foreach { (other, _) =>
       if other != id then
         throw StatusCode
@@ -996,6 +981,94 @@ class LogWarehouse(
     (table, freed)
 
   end restoreTable
+
+  // The tables and workspaces of the current branch dropped under the name `key` names, by drop
+  private def droppedNamed(key: String): Seq[CatalogExpiry.Dropped] =
+    val c                                        = catalog
+    val name                                     = nameOf(key)
+    val schema                                   = partsOf(key)._1.map(CatalogSemantics.foldCase)
+    def wasIn(d: CatalogExpiry.Dropped): Boolean =
+      d.schema.map(id => c.at(d.seq - 1).schemaName(id).map(CatalogSemantics.foldCase)) ==
+        schema.map(Some(_))
+    CatalogExpiry.dropped(c, c.head).filter(d => d.name.equalsIgnoreCase(name) && wasIn(d))
+
+  // Fails with VERSION_EXPIRED when version `at` of relation `id`, last readable at `last`, is
+  // below its floor and no snapshot pins it
+  private def checkRestorable(id: LogId, at: Long, last: Long, name: String): Unit =
+    val c      = catalog
+    val floor  = c.floor.of(id)
+    val pinned = c.latest.snapshots.exists((_, s) => s.seq == at && s.table.forall(_ == id))
+    if at < floor && !pinned then
+      val oldest =
+        if floor <= last then
+          s"the oldest restorable version is ${floor}"
+        else
+          "no version of it is restorable"
+      throw StatusCode
+        .VERSION_EXPIRED
+        .newException(s"Version ${at} of ${name} has expired: ${oldest}")
+
+  /**
+    * Whether `restore table key` (at version `seq`) restores a workspace: `key` names a workspace
+    * at `seq`, or without one, the latest drop of the name is a workspace's
+    */
+  def restoresWorkspace(key: String, seq: Option[Long]): Boolean =
+    seq match
+      case Some(s) =>
+        workspaceIn(catalog.at(s), key).isDefined
+      case None =>
+        droppedNamed(key).lastOption.exists(_.workspace)
+
+  /**
+    * Restores workspace `key` (`restore table` of a workspace) as workspace `as` (`key` by
+    * default), keeping its id: the latest dropped workspace named `key`, or with `seq` the
+    * workspace named `key` at version `seq`, whose files must be those it has now (or had at its
+    * drop)
+    */
+  def restoreWorkspace(key: String, seq: Option[Long], as: Option[String]): Unit =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("restore table can't run inside a transaction block: run it after the block")
+    val c              = catalog
+    val name           = nameOf(key)
+    val target         = as.getOrElse(key)
+    val (id, at, last) =
+      seq match
+        case Some(s) =>
+          val id   = requireWorkspace(c.at(s), key)
+          val drop = droppedNamed(key).find(_.id == id).map(_.seq - 1)
+          (id, s, drop.getOrElse(c.head))
+        case None =>
+          val d = droppedNamed(key)
+            .filter(_.workspace)
+            .lastOption
+            .getOrElse(
+              throw StatusCode.TABLE_NOT_FOUND.newException(s"No dropped workspace named ${key}")
+            )
+          (d.id, d.seq - 1, d.seq - 1)
+    checkRestorable(id, at, last, name)
+    if !c.at(at).entries(id).sameElements(c.at(last).entries(id)) then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"The files of ${name} changed after version ${at}, which restore table can't restore " +
+            "for a workspace yet"
+        )
+    if lookup(current, target).nonEmpty || workspaceIn(current, target).exists(_ != id) then
+      throw StatusCode
+        .TABLE_ALREADY_EXISTS
+        .newException(
+          s"A table or workspace named ${target} already exists: restore it under another name " +
+            s"with restore table ${name} as <name>"
+        )
+    commit(target) { (tx, view) =>
+      val in = requireSchema(view, target).map(tx.ref)
+      tx.stage(Seq(RestoreTable(tx.ref(id), nameOf(target), at, in)))
+    }
+    touch(target)
+
+  end restoreWorkspace
 
   /** The relation `system.<name>` at version `seq`, named `as` in the engine catalog */
   def systemTable(name: String, seq: Long, as: String): Option[MemTable] =
@@ -1897,9 +1970,9 @@ class LogWarehouse(
         }
 
   /**
-    * Sets the retention policy (`call set_retention(...)`): of the database, or of table `key` as
-    * table properties, which is a commit. Unset fields keep their current value; `droppedDays` is
-    * the database's only. Returns the policy
+    * Sets the retention policy (`call set_retention(...)`): of the database, or of table or
+    * workspace `key` as its properties, which is a commit. Unset fields keep their current value;
+    * `droppedDays` is the database's only. Returns the policy
     */
   def setRetention(
       key: Option[String],
@@ -1930,13 +2003,20 @@ class LogWarehouse(
         RetentionRecord.update(catalog.database)(r => r.copy(policy = p))
         p
       case Some(k) =>
-        val (_, row) = require(current, k)
-        val p        = policyOf(RetentionPolicy.ofTable(row.properties, base).getOrElse(base))
+        // A workspace's policy is its properties, as a table's
+        def relationOf(view: CatalogReader): (LogId, Map[String, String]) = workspaceIn(view, k)
+          .flatMap(id => view.workspace(id).map(w => (id, w.properties)))
+          .getOrElse {
+            val (id, row) = require(view, k)
+            (id, row.properties)
+          }
+        val (_, props) = relationOf(current)
+        val p          = policyOf(RetentionPolicy.ofTable(props, base).getOrElse(base))
         commit(k) { (tx, view) =>
           tx.stage(
             Seq(
               SetProperties(
-                tx.ref(require(view, k)._1),
+                tx.ref(relationOf(view)._1),
                 Map(
                   RetentionPolicy.DaysProperty     -> p.days.toString,
                   RetentionPolicy.VersionsProperty -> p.versions.toString
@@ -1947,6 +2027,7 @@ class LogWarehouse(
         }
         touch(k)
         p
+    end match
 
   end setRetention
 

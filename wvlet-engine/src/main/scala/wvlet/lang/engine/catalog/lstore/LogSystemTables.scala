@@ -281,18 +281,14 @@ object LogSystemTables:
     val policy = record.policy
     val floor  = record.floorOf(c.retentionKey)
     val drops  = CatalogExpiry.dropped(c, head)
-    val latest =
-      drops
-        .groupBy(d => (d.row.schema, d.row.name.toLowerCase))
-        .values
-        .map(_.maxBy(d => (d.seq, d.id)).id)
-        .toSet
-    val times = CatalogExpiry.timesOf(c, head).toMap
+    // A workspace's drop of a name supersedes a table's, as it does in expiry
+    val latest = drops.groupBy(_.nameKey).values.map(_.maxBy(d => (d.seq, d.id)).id).toSet
+    val times  = CatalogExpiry.timesOf(c, head).toMap
     drops
-      .filter(d => floor.of(d.id) < d.seq)
+      .filter(d => d.isTable && floor.of(d.id) < d.seq)
       .reverse
       .map { d =>
-        val p       = RetentionPolicy.ofTable(d.row.properties, policy).getOrElse(policy)
+        val p       = RetentionPolicy.ofTable(d.properties, policy).getOrElse(policy)
         val regular = times.getOrElse(d.seq - 1, d.timeMillis) + p.windowMillis
         val until   =
           if latest.contains(d.id) then
@@ -301,8 +297,8 @@ object LogSystemTables:
             regular
         val before = c.at(d.seq - 1)
         Seq(
-          d.row.name,
-          d.row.schema.flatMap(before.schemaName).getOrElse(defaultSchema),
+          d.name,
+          d.schema.flatMap(before.schemaName).getOrElse(defaultSchema),
           d.id.toString,
           d.seq,
           d.timeMillis * 1000L,

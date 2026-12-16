@@ -1871,13 +1871,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             r.sourceLocation
           )
     }
-    val (restored, freed) = w.restoreTable(key, r.pin.map(w.seqOf), target)
-    freed.foreach { k =>
-      engine.catalog.drop(k)
-      writer.forgetSpec(k)
-    }
-    writer.forgetSpec(restored.name)
-    register(restored)
+    val seq = r.pin.map(w.seqOf)
+    if w.restoresWorkspace(key, seq) then
+      w.restoreWorkspace(key, seq, target)
+    else
+      val (restored, freed) = w.restoreTable(key, seq, target)
+      freed.foreach { k =>
+        engine.catalog.drop(k)
+        writer.forgetSpec(k)
+      }
+      writer.forgetSpec(restored.name)
+      register(restored)
 
   // ---- Branches of the connector's database ----
 

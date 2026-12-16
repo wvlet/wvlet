@@ -266,7 +266,7 @@ put 'notes' to docs with message: 'first import'      -- a local folder's files,
 put 'out/**/*.json' to docs/'runs/'                   -- a glob's matches under folder runs/
 put 'out/report.md' to docs/'reports/latest.md'       -- one file at a path
 remove docs/'tmp/', docs/'old.md'                     -- a folder (ending in /) and a file; docs/'/' removes all
-drop workspace docs
+drop workspace docs                                   -- restore table docs brings it back while retention keeps it
 ```
 
 - `put` reads local files, uploads the changed ones, and commits them as one version. Files whose content, mode, and metadata equal their entries are skipped, and when none changed nothing is committed, not even the message.
@@ -456,14 +456,14 @@ Every `save to` keeps the table's previous files so older versions stay readable
 
 - A database keeps every version committed in the last 7 days, and at least its latest version. Older versions expire.
 - A named snapshot (`create snapshot`) keeps its version, and a branch keeps what its versions read, so files shared with a branch stay.
-- A dropped table stays [restorable](#restore) for 7 days after its drop, whatever the window, but only the latest drop of each name.
+- A dropped table or workspace stays [restorable](#restore) for 7 days after its drop, whatever the window, but only the latest drop of each name.
 - After a write, once writes have retired more than 256 MB or more than 1,000 data files since the last expiry, the database expires by itself. A `transaction` block or a `wvlet build` checks once, after its commit. The `wvlet` connector properties `lstoreExpiryBytes` and `lstoreExpiryFiles` change the two limits.
 
 To change the policy, or to expire now:
 
 ```wvlet
 call set_retention(days: 30, versions: 5)               -- the database keeps 30 days, and at least 5 versions
-call set_retention(table: 'events', days: 90)           -- one table keeps more (or fewer) of its own versions
+call set_retention(table: 'events', days: 90)           -- one table or workspace keeps more (or fewer) of its own versions
 call set_retention(dropped_days: 30)                    -- keep dropped tables restorable for 30 days (0 turns it off)
 call expire()                                           -- expire now (call prod.expire() for an imported database)
 call remove_orphans()                                   -- remove only the garbage (see below)
@@ -495,6 +495,8 @@ How long a dropped table stays restorable:
 - The latest drop of each name stays restorable for `dropped_days` (7 days by default) after the drop, even when the database keeps only its latest version (`days: 0`). `call set_retention(dropped_days: 30)` changes it for the database, and `dropped_days: 0` turns it off.
 - A newer drop of the same name replaces that protection: a pipeline that drops and re-creates `orders` every hour keeps one dropped copy, not one per run. The earlier drops stay readable only while the regular window keeps the version before their drop.
 - After that, `restore table` fails with `VERSION_EXPIRED`, naming the oldest version it can restore, if any.
+
+`restore table docs` also restores a dropped [workspace](#workspaces) when the latest drop of the name is a workspace's, with its files as they were at the drop. Tables and workspaces share names, so a later drop of a table named `docs` ends the workspace's `dropped_days` protection. Restoring a workspace `at version` whose files changed since fails with `NOT_IMPLEMENTED`; `system.dropped_tables` lists tables only.
 
 `restore table` can't run inside a `transaction` block. Restoring a table under a name that another table has fails with `TABLE_ALREADY_EXISTS`: add `as <name>`.
 
