@@ -1127,9 +1127,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         if key.nonEmpty || since.nonEmpty then
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(
-              "changes() of a workspace pairs paths and takes no key or subscription"
-            )
+            .newException("changes() of a workspace pairs paths and takes no key or subscription")
         w.workspaceChanges(
           base,
           from.toLong,
