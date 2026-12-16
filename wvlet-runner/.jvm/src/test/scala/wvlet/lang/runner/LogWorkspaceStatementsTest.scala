@@ -114,6 +114,18 @@ class LogWorkspaceStatementsTest extends UniTest:
     }
   }
 
+  test("should restore a dropped workspace and set its own retention") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}' to docs")
+      e.query("call set_retention(table: 'docs', days: 30)").rows.flatten.mkString shouldContain
+        "\"days\":30"
+      e.query("drop workspace docs")
+      e.query("restore table docs")
+      e.query("from docs\nselect path").rows.flatten shouldBe
+        Seq("a.md", "notes/b.md", "notes/c.json")
+    }
+  }
+
   test("should read brackets in a local path literally") {
     withDocs { (e, src) =>
       e.query(s"put '${src}-other/[draft].md' to docs/'d.md'")

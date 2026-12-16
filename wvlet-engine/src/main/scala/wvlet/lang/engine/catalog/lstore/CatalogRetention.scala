@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogRelation
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONDouble
@@ -433,8 +434,23 @@ object CatalogExpiry:
   /** A file or partition set some version of the log references */
   private[lstore] case class Ref(path: String, table: LogId, bytes: Long, isSet: Boolean)
 
-  /** A dropped table: its id, its last row, and the version and time of its drop */
-  case class Dropped(id: LogId, row: TableRow, seq: Long, timeMillis: Long)
+  /**
+    * A dropped table or workspace: its id, name, schema, and properties as of its drop, and the
+    * version and time of its drop
+    */
+  case class Dropped(
+      id: LogId,
+      name: String,
+      schema: Option[LogId],
+      properties: Map[String, String],
+      seq: Long,
+      timeMillis: Long,
+      workspace: Boolean
+  ):
+    /**
+      * The key a drop protects: its schema and name ignoring case, shared by tables and workspaces
+      */
+    def nameKey: (Option[LogId], String) = (schema, name.toLowerCase)
 
   /** The time of each version of `c` up to `head`, in version order */
   private[lstore] def timesOf(c: LogCatalog, head: Long): Seq[(Long, Long)] = c
@@ -448,29 +464,49 @@ object CatalogExpiry:
     .toSeq
     .sortBy(_._1)
 
-  /** The tables of branch `c` dropped at or before `head` and not restored since, by drop */
+  /**
+    * The tables and workspaces of branch `c` dropped at or before `head` and not restored since, by
+    * drop
+    */
   def dropped(c: LogCatalog, head: Long): Seq[Dropped] =
-    val times = timesOf(c, head).toMap
-    c.relations
-      .tables
-      .entries
-      .flatMap { (id, versions) =>
-        versions
-          .filter(_.addedSeq <= head)
-          .lastOption
-          .filter(v => v.removedSeq <= head)
-          .map(v => Dropped(id, v.row, v.removedSeq, times.getOrElse(v.removedSeq, 0L)))
-      }
-      .toSeq
-      .sortBy(d => (d.seq, d.id))
+    val times     = timesOf(c, head).toMap
+    val relations = c.relations
+    def dropsOf[R](
+        relation: LogRelation[LogId, R],
+        workspace: Boolean
+    )(name: R => String, schema: R => Option[LogId], properties: R => Map[String, String]) =
+      relation
+        .entries
+        .flatMap { (id, versions) =>
+          versions
+            .filter(_.addedSeq <= head)
+            .lastOption
+            .filter(v => v.removedSeq <= head)
+            .map(v =>
+              Dropped(
+                id,
+                name(v.row),
+                schema(v.row),
+                properties(v.row),
+                v.removedSeq,
+                times.getOrElse(v.removedSeq, 0L),
+                workspace
+              )
+            )
+        }
+    val tables     = dropsOf(relations.tables, false)(_.name, _.schema, _.properties)
+    val workspaces = dropsOf(relations.workspaces, true)(_.name, _.schema, _.properties)
+    (tables ++ workspaces).toSeq.sortBy(d => (d.seq, d.id))
+
+  end dropped
 
   /**
-    * The dropped tables `policy` protects at time `now`: the latest drop of each name of a schema
-    * (by schema id, the name ignoring case), while it is younger than `dropped_days`
-    * (`Expiry.protectedDrops`)
+    * The dropped tables and workspaces `policy` protects at time `now`: the latest drop of each
+    * name of a schema (by schema id, the name ignoring case, which tables and workspaces share),
+    * while it is younger than `dropped_days` (`Expiry.protectedDrops`)
     */
   def protectedDrops(drops: Seq[Dropped], policy: RetentionPolicy, now: Long): Seq[Dropped] = drops
-    .groupBy(d => (d.row.schema, d.row.name.toLowerCase))
+    .groupBy(_.nameKey)
     .values
     .map(_.maxBy(d => (d.seq, d.id)))
     .filter(d => now < d.timeMillis + policy.droppedWindowMillis)
@@ -507,25 +543,23 @@ object CatalogExpiry:
     val db = prev
       .floor
       .max(timeFloor(policy).min(head - policy.versions + 1).max(0L).min(capOf(None)))
-    val overridden =
-      relations
-        .tables
-        .entries
-        .flatMap { (id, versions) =>
-          RetentionPolicy
-            .ofTable(versions.last.row.properties, policy)
-            .map { p =>
-              // The table's versions: each seq at which it changed
-              val changes = relations.changes.versions(id).map(_.addedSeq).distinct.sorted
-              val kth     =
-                if changes.size >= p.versions then
-                  changes(changes.size - p.versions)
-                else
-                  0L
-              id -> timeFloor(p).min(kth)
-            }
+    // A table's or workspace's own policy counts its own versions: each seq at which it changed
+    def ownFloor(id: LogId, properties: Map[String, String]): Option[(LogId, Long)] =
+      RetentionPolicy
+        .ofTable(properties, policy)
+        .map { p =>
+          val changes = relations.changes.versions(id).map(_.addedSeq).distinct.sorted
+          val kth     =
+            if changes.size >= p.versions then
+              changes(changes.size - p.versions)
+            else
+              0L
+          id -> timeFloor(p).min(kth)
         }
-        .toMap
+    val overridden = (
+      relations.tables.entries.flatMap((id, vs) => ownFloor(id, vs.last.row.properties)) ++
+        relations.workspaces.entries.flatMap((id, vs) => ownFloor(id, vs.last.row.properties))
+    ).toMap
     val protect =
       protectedDrops(dropped(c, head), policy, now)
         .map(d => d.id -> (overridden.getOrElse(d.id, db) min (d.seq - 1)))

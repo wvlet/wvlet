@@ -479,7 +479,7 @@ them `expired`. Expiry also deletes the log entries of expired versions past 3 d
 releases then refuse the database), and removes garbage older than 3 days (files of failed or discarded writes,
 stale staged changes, dropped branches' logs, superseded roots); `call remove_orphans()` (or
 `wvlet catalog remove-orphans <path>`) does only that. `restore table t` restores the latest
-dropped `t` (or `at version n` the table named `t` then, live or dropped) as a new version that
+dropped `t`, a table or a workspace (or `at version n` the table named `t` then, live or dropped) as a new version that
 keeps its history; `from system.dropped_tables` lists what is restorable, and the latest drop of
 each name stays restorable for `dropped_days` (default 7) whatever the window. `restore` is not
 reserved. `call q.p()` calls procedure `p` of database `q` when `q` is an imported database, else
