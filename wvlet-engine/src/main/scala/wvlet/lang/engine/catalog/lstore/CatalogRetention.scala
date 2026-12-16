@@ -17,7 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogBranch
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
-import wvlet.lang.lstore.RowVersion
+import wvlet.lang.lstore.LogRelation
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONDouble
@@ -445,10 +445,8 @@ object CatalogExpiry:
       properties: Map[String, String],
       seq: Long,
       timeMillis: Long,
-      workspace: Boolean = false
+      workspace: Boolean
   ):
-    def isTable: Boolean = !workspace
-
     /**
       * The key a drop protects: its schema and name ignoring case, shared by tables and workspaces
       */
@@ -471,43 +469,33 @@ object CatalogExpiry:
     * drop
     */
   def dropped(c: LogCatalog, head: Long): Seq[Dropped] =
-    val times                                                            = timesOf(c, head).toMap
-    val relations                                                        = c.relations
-    def lastDrop[R](versions: Seq[RowVersion[R]]): Option[RowVersion[R]] = versions
-      .filter(_.addedSeq <= head)
-      .lastOption
-      .filter(v => v.removedSeq <= head)
-    val tables = relations
-      .tables
-      .entries
-      .flatMap { (id, versions) =>
-        lastDrop(versions).map(v =>
-          Dropped(
-            id,
-            v.row.name,
-            v.row.schema,
-            v.row.properties,
-            v.removedSeq,
-            times.getOrElse(v.removedSeq, 0L)
-          )
-        )
-      }
-    val workspaces = relations
-      .workspaces
-      .entries
-      .flatMap { (id, versions) =>
-        lastDrop(versions).map(v =>
-          Dropped(
-            id,
-            v.row.name,
-            v.row.schema,
-            v.row.properties,
-            v.removedSeq,
-            times.getOrElse(v.removedSeq, 0L),
-            workspace = true
-          )
-        )
-      }
+    val times     = timesOf(c, head).toMap
+    val relations = c.relations
+    def dropsOf[R](
+        relation: LogRelation[LogId, R],
+        workspace: Boolean
+    )(name: R => String, schema: R => Option[LogId], properties: R => Map[String, String]) =
+      relation
+        .entries
+        .flatMap { (id, versions) =>
+          versions
+            .filter(_.addedSeq <= head)
+            .lastOption
+            .filter(v => v.removedSeq <= head)
+            .map(v =>
+              Dropped(
+                id,
+                name(v.row),
+                schema(v.row),
+                properties(v.row),
+                v.removedSeq,
+                times.getOrElse(v.removedSeq, 0L),
+                workspace
+              )
+            )
+        }
+    val tables     = dropsOf(relations.tables, false)(_.name, _.schema, _.properties)
+    val workspaces = dropsOf(relations.workspaces, true)(_.name, _.schema, _.properties)
     (tables ++ workspaces).toSeq.sortBy(d => (d.seq, d.id))
 
   end dropped

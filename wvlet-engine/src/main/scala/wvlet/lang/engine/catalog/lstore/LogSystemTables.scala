@@ -281,11 +281,10 @@ object LogSystemTables:
     val policy = record.policy
     val floor  = record.floorOf(c.retentionKey)
     val drops  = CatalogExpiry.dropped(c, head)
-    // A workspace's drop of a name supersedes a table's, as it does in expiry
     val latest = drops.groupBy(_.nameKey).values.map(_.maxBy(d => (d.seq, d.id)).id).toSet
     val times  = CatalogExpiry.timesOf(c, head).toMap
     drops
-      .filter(d => d.isTable && floor.of(d.id) < d.seq)
+      .filter(d => !d.workspace && floor.of(d.id) < d.seq)
       .reverse
       .map { d =>
         val p       = RetentionPolicy.ofTable(d.properties, policy).getOrElse(policy)

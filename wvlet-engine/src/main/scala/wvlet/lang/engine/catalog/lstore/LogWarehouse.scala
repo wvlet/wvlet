@@ -931,7 +931,7 @@ class LogWarehouse(
           (id, s, drop.getOrElse(head))
         case None =>
           val d = droppedNamed(key)
-            .filter(_.isTable)
+            .filterNot(_.workspace)
             .lastOption
             .getOrElse(
               throw StatusCode.TABLE_NOT_FOUND.newException(s"No dropped table named ${key}")
@@ -1015,7 +1015,7 @@ class LogWarehouse(
   def restoresWorkspace(key: String, seq: Option[Long]): Boolean =
     seq match
       case Some(s) =>
-        workspaceIn(catalog.at(s), key).isDefined
+        isWorkspaceAt(key, s)
       case None =>
         droppedNamed(key).lastOption.exists(_.workspace)
 
@@ -2003,7 +2003,6 @@ class LogWarehouse(
         RetentionRecord.update(catalog.database)(r => r.copy(policy = p))
         p
       case Some(k) =>
-        // A workspace's policy is its properties, as a table's
         def relationOf(view: CatalogReader): (LogId, Map[String, String]) = workspaceIn(view, k)
           .flatMap(id => view.workspace(id).map(w => (id, w.properties)))
           .getOrElse {
