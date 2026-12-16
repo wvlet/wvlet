@@ -1,0 +1,408 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.catalog.lstore.LogChangesets.Changeset
+import wvlet.lang.engine.vector.*
+import wvlet.uni.json.JSON
+
+import scala.collection.mutable
+
+/**
+  * Workspaces read as relations: their entries (`from docs`, `system.workspace_files`), their path
+  * changes (`changes(docs, from: a)`, formal/WvletFormal/LogCatalog/PathChanges.lean), and their
+  * commits (`system.workspace_log`). A path changes when its entry's SHA-256, mode, or metadata
+  * does: a repack or a put of the same bytes in another object changes nothing
+  */
+object LogWorkspaces:
+  import CatalogOp.*
+
+  /** The columns of an entry, as `from docs` reads them */
+  val entrySchema: Schema = Schema(
+    IndexedSeq(
+      Field("path", PType.Str),
+      Field("bytes", PType.Int64),
+      Field("sha256", PType.Str),
+      Field("content_type", PType.Str),
+      Field("mode", PType.Str),
+      Field("metadata", PType.Str),
+      Field("object_path", PType.Str),
+      Field("version", PType.Int64)
+    )
+  )
+
+  /** The columns of `system.workspace_files`: the workspace's name, then an entry's */
+  val filesSchema: Schema = Schema(Field("workspace", PType.Str) +: entrySchema.fields)
+
+  /** The columns `changes(docs, ...)` gives before the change columns */
+  val changeSchema: Schema = Schema(
+    IndexedSeq(
+      Field("path", PType.Str),
+      Field("old_mode", PType.Str),
+      Field("new_mode", PType.Str),
+      Field("old_sha256", PType.Str),
+      Field("new_sha256", PType.Str),
+      Field("old_object_path", PType.Str),
+      Field("new_object_path", PType.Str),
+      Field("bytes", PType.Int64)
+    )
+  )
+
+  /** The change columns after [[changeSchema]]'s, as `changes(t, ...)` of a table has */
+  val changeFields: IndexedSeq[Field] = IndexedSeq(
+    Field("_change", PType.Str),
+    Field("_version", PType.Int64),
+    Field("_tx_ordinal", PType.Int64),
+    Field("_tx_id", PType.Str),
+    Field("_author", PType.Str),
+    Field("_time", PType.TimestampTz)
+  )
+
+  /** The columns of `system.workspace_log` */
+  val logSchema: Schema = Schema(
+    IndexedSeq(
+      Field("workspace", PType.Str),
+      Field("version", PType.Int64),
+      Field("tx_ordinal", PType.Int64),
+      Field("tx_id", PType.Str),
+      Field("author", PType.Str),
+      Field("time", PType.TimestampTz),
+      Field("message", PType.Str),
+      Field("added", PType.Int64),
+      Field("modified", PType.Int64),
+      Field("deleted", PType.Int64),
+      Field("paths", PType.ListT(PType.Str))
+    )
+  )
+
+  /** What identifies an entry's content: two entries with the same key are the same file */
+  def keyOf(e: WorkspaceEntry): (String, String, Seq[(String, String)]) =
+    (e.sha256, e.mode, e.metadata)
+
+  /** One path's change: its entry before and after, and the changeset (None: a net change) */
+  case class PathChange(
+      path: String,
+      old: Option[WorkspaceEntry],
+      neu: Option[WorkspaceEntry],
+      changeset: Option[Changeset] = None
+  ):
+    /** `add`, `modify`, or `delete` */
+    def kind: String =
+      (old, neu) match
+        case (None, _) =>
+          "add"
+        case (_, None) =>
+          "delete"
+        case _ =>
+          "modify"
+
+  /** The change of one path from `old` to `neu`, None when its key is the same */
+  private def change(
+      path: String,
+      old: Option[WorkspaceEntry],
+      neu: Option[WorkspaceEntry],
+      c: Option[Changeset]
+  ): Option[PathChange] =
+    Option.when(old.map(keyOf) != neu.map(keyOf))(PathChange(path, old, neu, c))
+
+  /**
+    * The path changes from `old` to `neu`, the entries of one workspace in path order, by path: the
+    * direct diff that `net: true` and `show diff` read
+    */
+  def diff(
+      old: Iterator[(String, WorkspaceEntry)],
+      neu: Iterator[(String, WorkspaceEntry)]
+  ): Seq[PathChange] =
+    val a   = old.buffered
+    val b   = neu.buffered
+    val out = Seq.newBuilder[PathChange]
+    while a.hasNext || b.hasNext do
+      val cmp =
+        if !a.hasNext then
+          1
+        else if !b.hasNext then
+          -1
+        else
+          a.head._1.compareTo(b.head._1)
+      if cmp < 0 then
+        val (p, e) = a.next()
+        out += PathChange(p, Some(e), None)
+      else if cmp > 0 then
+        val (p, e) = b.next()
+        out += PathChange(p, None, Some(e))
+      else
+        val (p, x) = a.next()
+        val (_, y) = b.next()
+        out ++= change(p, Some(x), Some(y), None)
+    out.result()
+
+  /**
+    * Each changeset's path changes of workspace `id`, taken against the state the earlier ones left
+    * (those of its batch included), starting from `start`, the workspace's state before them. Each
+    * changeset's changes are in path order
+    */
+  def txChanges(start: CatalogReader, id: LogId, changesets: Seq[Changeset]): Seq[PathChange] =
+    // The entries changed since `start`: None for a deleted path
+    val changed = mutable.TreeMap.empty[String, Option[WorkspaceEntry]]
+    def entry(path: String): Option[WorkspaceEntry] = changed.getOrElse(path, start.entry(id, path))
+    // The live paths under folder `prefix` (all of them for "")
+    def under(prefix: String): Seq[String] =
+      val before = start.entries(id, prefix).map(_._1).takeWhile(_.startsWith(prefix))
+      (
+        before.filterNot(changed.contains) ++
+          changed
+            .rangeFrom(prefix)
+            .iterator
+            .takeWhile(_._1.startsWith(prefix))
+            .collect { case (p, Some(_)) =>
+              p
+            }
+      ).toSeq
+    changesets.flatMap { c =>
+      val txChanged = mutable
+        .TreeMap
+        .empty[String, (Option[WorkspaceEntry], Option[WorkspaceEntry])]
+      def set(path: String, e: Option[WorkspaceEntry]): Unit =
+        val before = txChanged.get(path).map(_._1).getOrElse(entry(path))
+        txChanged(path) = (before, e)
+        changed(path) = e
+      c.operations
+        .foreach {
+          case PutFiles(w, files) if w == id =>
+            files.foreach((p, e) => set(p, Some(e)))
+          case DeleteFiles(w, paths) if w == id =>
+            paths.foreach { p =>
+              if p == "/" then
+                under("").foreach(set(_, None))
+              else if p.endsWith("/") then
+                under(p).foreach(set(_, None))
+              else
+                set(p, None)
+            }
+          case _ =>
+        }
+      txChanged.iterator.flatMap((p, oe) => change(p, oe._1, oe._2, Some(c))).toSeq
+    }
+
+  end txChanges
+
+  /** The row of `c`: the columns of [[changeSchema]] then [[changeFields]] */
+  def changeRow(c: PathChange, net: (Long, Long)): Seq[Any] =
+    Seq(
+      c.path,
+      c.old.map(_.mode).orNull,
+      c.neu.map(_.mode).orNull,
+      c.old.map(_.sha256).orNull,
+      c.neu.map(_.sha256).orNull,
+      c.old.map(_.objectPath).orNull,
+      c.neu.map(_.objectPath).orNull,
+      c.neu.orElse(c.old).map(_.bytes).getOrElse(0L),
+      c.kind
+    ) ++
+      c.changeset
+        .map(cs =>
+          Seq(cs.seq, cs.ordinal.toLong, cs.tx.txId, cs.tx.author, cs.batch.timeMillis * 1000L)
+        )
+        // A net change spans versions: the last one, and no single transaction
+        .getOrElse(Seq(net._2, null, null, null, null))
+
+  /** The metadata of an entry as a JSON object */
+  def metadataJSON(e: WorkspaceEntry): String =
+    JSON.JSONObject(e.metadata.map((k, v) => k -> JSON.JSONString(v))).toJSON
+
+  /** The row of an entry at `path`, last put at `version`: the columns of [[entrySchema]] */
+  def entryRow(path: String, e: WorkspaceEntry, version: Long): Seq[Any] = Seq(
+    path,
+    e.bytes,
+    e.sha256,
+    e.contentType.orNull,
+    e.mode,
+    metadataJSON(e),
+    e.objectPath,
+    version
+  )
+
+  /**
+    * The entries of workspace `id` in `view` whose paths `matches`, in path order, each with the
+    * seq of its last put
+    */
+  def entries(
+      view: CatalogReader,
+      id: LogId,
+      matches: String => Boolean = _ => true
+  ): Iterator[(String, WorkspaceEntry, Long)] =
+    val seqs = view.pathChanges(id, "").buffered
+    view
+      .entries(id)
+      .filter((p, _) => matches(p))
+      .map { (p, e) =>
+        while seqs.hasNext && seqs.head._1 < p do
+          seqs.next()
+        val v = seqs.headOption.filter(_._1 == p).map(_._2).getOrElse(0L)
+        (p, e, v)
+      }
+
+  /**
+    * A matcher of logical paths for a glob: `*` and `?` match within one path segment, and `**`
+    * matches any number of segments. A pattern ending in `/` matches every path under that folder
+    */
+  def glob(pattern: String): String => Boolean =
+    val p =
+      if pattern.endsWith("/") then
+        s"${pattern}**"
+      else
+        pattern
+    val re = StringBuilder()
+    var i  = 0
+    while i < p.length do
+      p(i) match
+        case '*' if p.startsWith("**/", i) =>
+          re ++= "(?:.*/)?"
+          i += 3
+        case '*' if p.startsWith("**", i) =>
+          re ++= ".*"
+          i += 2
+        case '*' =>
+          re ++= "[^/]*"
+          i += 1
+        case '?' =>
+          re ++= "[^/]"
+          i += 1
+        case c =>
+          re ++= java.util.regex.Pattern.quote(c.toString)
+          i += 1
+    val compiled = re.result().r
+    path => compiled.matches(path)
+
+  private val contentTypes: Map[String, String] = Map(
+    "md"       -> "text/markdown",
+    "markdown" -> "text/markdown",
+    "txt"      -> "text/plain",
+    "log"      -> "text/plain",
+    "wv"       -> "text/plain",
+    "sql"      -> "text/plain",
+    "csv"      -> "text/csv",
+    "tsv"      -> "text/tab-separated-values",
+    "json"     -> "application/json",
+    "jsonl"    -> "application/jsonl",
+    "ndjson"   -> "application/jsonl",
+    "yaml"     -> "application/yaml",
+    "yml"      -> "application/yaml",
+    "html"     -> "text/html",
+    "htm"      -> "text/html",
+    "css"      -> "text/css",
+    "js"       -> "text/javascript",
+    "xml"      -> "application/xml",
+    "svg"      -> "image/svg+xml",
+    "png"      -> "image/png",
+    "jpg"      -> "image/jpeg",
+    "jpeg"     -> "image/jpeg",
+    "gif"      -> "image/gif",
+    "webp"     -> "image/webp",
+    "pdf"      -> "application/pdf",
+    "parquet"  -> "application/vnd.apache.parquet",
+    "zip"      -> "application/zip",
+    "gz"       -> "application/gzip"
+  )
+
+  /** The extension of a path's last segment, lower case, if any */
+  def extensionOf(path: String): Option[String] =
+    val name = path.substring(path.lastIndexOf('/') + 1)
+    name.lastIndexOf('.') match
+      case i if i > 0 && i < name.length - 1 =>
+        Some(name.substring(i + 1).toLowerCase)
+      case _ =>
+        None
+
+  /** The content type of a path, from its extension */
+  def contentTypeOf(path: String): Option[String] = extensionOf(path).flatMap(contentTypes.get)
+
+  /** A file to put: its bytes at a logical path */
+  case class Upload(
+      path: String,
+      bytes: Array[Byte],
+      contentType: Option[String] = None,
+      mode: String = WorkspaceEntry.FileMode,
+      metadata: Seq[(String, String)] = Seq.empty
+  )
+
+  /** What a put did: the version it committed (None: nothing changed), and the paths it wrote */
+  case class PutResult(version: Option[Long], written: Seq[String], unchanged: Seq[String])
+
+  /**
+    * `system.workspace_log` of `view`: one row per changeset and workspace it changed, newest
+    * first, for the changesets `catalog` still keeps. `name` names a workspace by id
+    */
+  def logTable(
+      catalog: LogCatalog,
+      view: CatalogView,
+      as: String,
+      name: LogId => String
+  ): MemTable =
+    val first      = LogChangesets.firstKept(catalog, view)
+    val start      = catalog.at(first - 1)
+    val changesets = LogChangesets.read(catalog, first - 1, view.seq)
+    val ids        =
+      changesets
+        .flatMap(_.operations)
+        .collect {
+          case PutFiles(w, _) =>
+            w
+          case DeleteFiles(w, _) =>
+            w
+        }
+        .distinct
+    val rows = ids.flatMap { id =>
+      txChanges(start, id, changesets)
+        .groupBy(c => (c.changeset.get.seq, c.changeset.get.ordinal))
+        .values
+        .map { cs =>
+          val c     = cs.head.changeset.get
+          val kinds = cs.groupBy(_.kind).view.mapValues(_.size.toLong).toMap
+          Seq(
+            name(id),
+            c.seq,
+            c.ordinal.toLong,
+            c.tx.txId,
+            c.tx.author,
+            c.batch.timeMillis * 1000L,
+            c.message.orNull,
+            kinds.getOrElse("add", 0L),
+            kinds.getOrElse("modify", 0L),
+            kinds.getOrElse("delete", 0L),
+            cs.map(_.path)
+          )
+        }
+    }
+    val sorted = rows.sortBy(r => (-r(1).asInstanceOf[Long], -r(2).asInstanceOf[Long]))
+    MemTable(as, logSchema, Seq(LogSystemTables.batchOf(logSchema, sorted)), Nil)
+
+  end logTable
+
+  /** Fails unless `path` is a logical path a workspace can hold, or a folder of one */
+  def checkPath(path: String, folder: Boolean = false): Unit =
+    val p =
+      if folder && path.endsWith("/") then
+        path.stripSuffix("/")
+      else
+        path
+    val bad =
+      p.isEmpty || p.startsWith("/") || p.endsWith("/") ||
+        p.split("/", -1).exists(s => s.isEmpty || s == "." || s == "..")
+    if bad && !(folder && path == "/") then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid workspace path: '${path}'")
+
+end LogWorkspaces

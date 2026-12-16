@@ -951,6 +951,20 @@ class LogWarehouse(
   ): Option[MemTable] =
     if name.equalsIgnoreCase("changesets") then
       Some(LogChangesets.table(c, view, as, defaultSchema))
+    else if name.equalsIgnoreCase("workspace_log") then
+      Some(LogWorkspaces.logTable(c, view, as, workspaceName(view, _)))
+    else if name.equalsIgnoreCase("workspace_files") then
+      val rows = view
+        .workspaces
+        .toSeq
+        .sortBy(w => workspaceName(view, w._1))
+        .flatMap { (id, _) =>
+          LogWorkspaces
+            .entries(view, id)
+            .map((p, e, v) => workspaceName(view, id) +: LogWorkspaces.entryRow(p, e, v))
+        }
+      val schema = LogWorkspaces.filesSchema
+      Some(MemTable(as, schema, Seq(LogSystemTables.batchOf(schema, rows)), Nil))
     else
       LogSystemTables.table(
         name,
@@ -966,6 +980,269 @@ class LogWarehouse(
     val c    = catalog.onBranch(branch)
     val view = c.latest
     systemRelation(c, view, name, as)
+
+  // ---- Workspaces ----
+
+  /** The name of workspace `id` as keys spell it: `<schema>.<name>` outside `main` */
+  private def workspaceName(view: CatalogReader, id: LogId): String = view
+    .workspace(id)
+    .map(w => w.schema.flatMap(view.schemaName).fold(w.name)(s => s"${s}.${w.name}"))
+    .getOrElse(id.toString)
+
+  // The id of workspace `key` in `view`
+  private def workspaceIn(view: CatalogReader, key: String): Option[LogId] =
+    val (s, name) = partsOf(key)
+    schemaIn(view, s).flatMap { schema =>
+      view
+        .tableId(schema, name)
+        .filter(view.workspace(_).isDefined)
+        .orElse {
+          val all =
+            view match
+              case v: CatalogView =>
+                v.workspaces.toSeq
+              case o: Overlay =>
+                o.visibleWorkspaces
+              case _ =>
+                Nil
+          all.collectFirst {
+            case (id, w) if w.schema == schema && w.name.equalsIgnoreCase(name) =>
+              id
+          }
+        }
+    }
+
+  private def requireWorkspace(view: CatalogReader, key: String): LogId = workspaceIn(view, key)
+    .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Workspace not found: ${key}"))
+
+  /** Whether `key` names a workspace at the version this statement reads */
+  def isWorkspace(key: String): Boolean = workspaceIn(current, key).isDefined
+
+  /** Whether `key` names a workspace at version `seq` */
+  def isWorkspaceAt(key: String, seq: Long): Boolean = workspaceIn(catalog.at(seq), key).isDefined
+
+  /** The keys of the workspaces at the version this statement reads */
+  def workspaceKeys: Seq[String] =
+    val view = catalog.at(pinnedSeq)
+    view
+      .workspaces
+      .collect {
+        case (_, w) if withSchemas || w.schema.isEmpty =>
+          keyOf(w.name, w.schema.flatMap(view.schemaName))
+      }
+      .toSeq
+      .sorted
+
+  /**
+    * `create workspace <key> [with k: v]`: a new workspace, sharing its schema's names with tables
+    */
+  def createWorkspace(key: String, properties: Map[String, String], ifNotExists: Boolean): Unit =
+    if !(ifNotExists && workspaceIn(current, key).nonEmpty) then
+      commit(key) { (tx, view) =>
+        if lookup(view, key).nonEmpty || workspaceIn(view, key).nonEmpty then
+          if !ifNotExists || workspaceIn(view, key).isEmpty then
+            throw StatusCode
+              .TABLE_ALREADY_EXISTS
+              .newException(s"A table or workspace named ${key} already exists")
+        else
+          val in = requireSchema(view, key).map(tx.ref)
+          tx.stage(Seq(CreateWorkspace(nameOf(key), properties, in)))
+      }
+      touch(key)
+
+  /** `drop workspace <key>`: `restore table` brings it back while its retention keeps it */
+  def dropWorkspace(key: String, ifExists: Boolean): Unit =
+    if !(ifExists && workspaceIn(current, key).isEmpty) then
+      commit(key) { (tx, view) =>
+        tx.stage(Seq(DropTable(tx.ref(requireWorkspace(view, key)))))
+      }
+      touch(key)
+
+  /**
+    * The entries of workspace `key` at version `seq` whose paths match `glob` (all without one),
+    * named `as`: the columns of [[LogWorkspaces.entrySchema]]
+    */
+  def workspaceFiles(key: String, seq: Long, glob: Option[String], as: String): MemTable =
+    val view = catalog.at(seq)
+    val id   = requireWorkspace(view, key)
+    CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
+    val matches = glob.map(LogWorkspaces.glob).getOrElse((_: String) => true)
+    val rows    = LogWorkspaces.entries(view, id, matches).map(LogWorkspaces.entryRow).toSeq
+    val schema  = LogWorkspaces.entrySchema
+    MemTable(as, schema, Seq(LogSystemTables.batchOf(schema, rows)), Nil)
+
+  /**
+    * The bytes of an entry, read from its object (a range of it when packed) and checked against
+    * the entry's CRC32 and size
+    */
+  def readEntry(e: WorkspaceEntry): Array[Byte] =
+    val obj = catalog
+      .database
+      .read(e.objectPath)
+      .getOrElse(
+        throw StatusCode.FILE_NOT_FOUND.newException(s"Workspace object not found: ${e.objectPath}")
+      )
+    val off = e.offset.getOrElse(0L)
+    if off < 0 || off + e.bytes > obj.length then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"Workspace object ${e.objectPath} is shorter than its entry")
+    val bytes = java.util.Arrays.copyOfRange(obj, off.toInt, (off + e.bytes).toInt)
+    if LogFiles.checksum(bytes) != e.crc32 then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"The CRC32 of workspace object ${e.objectPath} doesn't match its entry")
+    bytes
+
+  /** The entry at `path` of workspace `key` at version `seq`, with its bytes */
+  def readFile(key: String, path: String, seq: Long): (WorkspaceEntry, Array[Byte]) =
+    val view = catalog.at(seq)
+    val id   = requireWorkspace(view, key)
+    CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
+    val e = view
+      .entry(id, path)
+      .getOrElse(throw StatusCode.FILE_NOT_FOUND.newException(s"No file at ${key}/'${path}'"))
+    (e, readEntry(e))
+
+  /**
+    * Puts files into workspace `key` as one transaction, with `message` as its commit message. A
+    * file whose SHA-256, mode, and metadata equal the entry at its path is left out, and the
+    * transaction carries `NoPathChangeSince` on such paths, so a concurrent change of one fails it
+    * instead of winning silently; outside a transaction block, the put then runs once more from the
+    * new head. Without a changed file, nothing commits, not even `message`
+    */
+  def putFiles(
+      key: String,
+      files: Seq[LogWorkspaces.Upload],
+      message: Option[String] = None
+  ): LogWorkspaces.PutResult =
+    files.foreach(f => LogWorkspaces.checkPath(f.path))
+    files
+      .groupBy(_.path)
+      .collectFirst {
+        case (p, fs) if fs.size > 1 =>
+          p
+      }
+      .foreach(p => throw StatusCode.INVALID_ARGUMENT.newException(s"Path ${p} is put twice"))
+    val hashed = files.map(f => (f, wvlet.lang.engine.expr.Encoding.sha256(f.bytes)))
+    def isSame(view: CatalogReader, id: Option[LogId], f: LogWorkspaces.Upload, sha: String) = id
+      .flatMap(view.entry(_, f.path))
+      .exists(e => LogWorkspaces.keyOf(e) == (sha, f.mode, f.metadata.sortBy(_._1)))
+    def attempt(): LogWorkspaces.PutResult =
+      var result = LogWorkspaces.PutResult(None, Nil, files.map(_.path))
+      try
+        val after =
+          commit(key) { (tx, view) =>
+            val id              = requireWorkspace(view, key)
+            val (same, toWrite) = hashed.partition((f, sha) => isSame(view, Some(id), f, sha))
+            if toWrite.isEmpty then
+              throw LogWarehouse.NothingToPut
+            val w       = tx.ref(id)
+            val folder  = tx.tableFolder(w)
+            val n       = tx.operations.size
+            val entries = toWrite
+              .zipWithIndex
+              .map { case ((f, sha), k) =>
+                val ext = LogWorkspaces.extensionOf(f.path).fold("")(e => s".${e}")
+                val rel = s"workspaces/${folder}/${tx.txId}-${n}-${k}${ext}"
+                catalog.database.put(rel, f.bytes)
+                f.path ->
+                  WorkspaceEntry(
+                    rel,
+                    f.bytes.length.toLong,
+                    LogFiles.checksum(f.bytes),
+                    sha,
+                    f.contentType.orElse(LogWorkspaces.contentTypeOf(f.path)),
+                    f.mode,
+                    f.metadata.sortBy(_._1)
+                  )
+              }
+            val unchanged = same.map(_._1.path)
+            val conds     =
+              Option
+                .when(unchanged.nonEmpty)(CatalogCondition.NoPathChangeSince(w, tx.base, unchanged))
+                .toSeq
+            tx.stage(Seq(PutFiles(w, entries)) ++ message.map(CommitMessage(_)).toSeq, conds)
+            result = LogWorkspaces.PutResult(None, toWrite.map(_._1.path), unchanged)
+          }
+        touch(key)
+        result.copy(version = committedVersion(after))
+      catch
+        case LogWarehouse.NothingToPut =>
+          result
+      end try
+    end attempt
+
+    // Only the condition on unchanged paths can conflict; the retry reads them again
+    try
+      attempt()
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT && !inTransaction =>
+        attempt()
+
+  end putFiles
+
+  /**
+    * Deletes paths and folders (a path ending in `/`; `/` for all) of workspace `key` as one
+    * transaction, with `message` as its commit message. Returns the version, None inside a
+    * transaction block
+    */
+  def removeFiles(key: String, paths: Seq[String], message: Option[String] = None): Option[Long] =
+    paths.foreach(p => LogWorkspaces.checkPath(p, folder = true))
+    val after =
+      commit(key) { (tx, view) =>
+        val w = tx.ref(requireWorkspace(view, key))
+        tx.stage(Seq(DeleteFiles(w, paths)) ++ message.map(CommitMessage(_)).toSeq)
+      }
+    touch(key)
+    committedVersion(after)
+
+  // The version a write committed, None inside a transaction block (where `commit` gives the overlay)
+  private def committedVersion(after: CatalogReader): Option[Long] =
+    after match
+      case v: CatalogView if !inTransaction =>
+        Some(v.seq)
+      case _ =>
+        None
+
+  /**
+    * The path changes of workspace `key` in versions `from` + 1 to `to` (`changes(docs, from: a)`),
+    * named `as`: each transaction's in commit order, or with `net` the direct diff of the two
+    * versions
+    */
+  def workspaceChanges(key: String, from: Long, to: Long, net: Boolean, as: String): MemTable =
+    val head = catalog.head
+    if from < 0 || from > to || to > head then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"changes() reads versions after from up to to, with 0 <= from <= to <= ${head}: " +
+            s"from ${from}, to ${to}"
+        )
+    val now = catalog.at(to)
+    val id  = workspaceIn(now, key).getOrElse(
+      throw StatusCode.TABLE_NOT_FOUND.newException(s"Workspace not found at version ${to}: ${key}")
+    )
+    CatalogExpiry.checkRetained(catalog, Some(id), from, nameOf(key))
+    val old     = catalog.at(from)
+    val changes =
+      if net then
+        LogWorkspaces.diff(old.entries(id), now.entries(id))
+      else
+        val first = LogChangesets.firstKept(catalog, catalog.latest)
+        if from + 1 < first then
+          throw StatusCode
+            .VERSION_EXPIRED
+            .newException(
+              s"The log entries of ${nameOf(key)} before version ${first} have expired; " +
+                s"changes() needs a from of at least ${first - 1}, or net: true"
+            )
+        LogWorkspaces.txChanges(old, id, LogChangesets.read(catalog, from, to))
+    val schema = Schema(LogWorkspaces.changeSchema.fields ++ LogWorkspaces.changeFields)
+    val rows   = changes.map(LogWorkspaces.changeRow(_, (from, to)))
+    MemTable(as, schema, Seq(LogSystemTables.batchOf(schema, rows)), Nil)
+
+  end workspaceChanges
 
   // ---- Writes: each is one transaction ----
 
@@ -2116,6 +2393,9 @@ object LogWarehouse:
           )
         )
         .toJSON
+
+  // Ends a put whose files all equal their entries: nothing is staged or committed
+  private[lstore] case object NothingToPut extends Exception(null, null, false, false)
 
   /** Inline rows of one statement and table above this many log bytes go to a partition set */
   val DefaultMaxInlineFileBytes = 64 * 1024

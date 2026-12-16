@@ -227,6 +227,15 @@ private class Overlay(base: CatalogView) extends CatalogStore:
 
   override def workspace(id: LogId): Option[WorkspaceRow] = wss.getOrElse(id, base.workspace(id))
 
+  /** Every visible workspace: the base's, as staged, and those the staged operations created */
+  def visibleWorkspaces: Seq[(LogId, WorkspaceRow)] =
+    base.workspaces.filterNot((w, _) => wss.contains(w)).toSeq ++
+      wss
+        .toSeq
+        .collect { case (w, Some(row)) =>
+          w -> row
+        }
+
   override def entries(id: LogId, from: String): Iterator[(String, WorkspaceEntry)] =
     paths.get(id) match
       case None =>
