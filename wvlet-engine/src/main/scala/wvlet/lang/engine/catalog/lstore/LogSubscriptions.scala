@@ -459,25 +459,28 @@ object LogSubscriptions:
         .flatMap { (id, row) =>
           IncrementalState
             .fromProperties(row.properties)
+            .toSeq
             .flatMap { st =>
-              // A source in another database has its own base; one the build created has a
-              // provisional id
-              val sources =
-                st.sources
-                  .filter(_.base.isEmpty)
-                  .flatMap(src => idOf(src.tableId))
-                  .filterNot(_.isRelative)
-                  .distinct
-              Option.when(sources.nonEmpty)(
-                SubscriptionRecord(
-                  s"model:${id}",
-                  c.branch,
-                  sources,
-                  st.base,
-                  DefaultMaxLagMillis,
-                  st.refreshedAtMillis
-                )
-              )
+              // The next build reads a source from base, or after its own write when it wrote one
+              // (lastFileChange is then base + 1). A source in another database has its own base;
+              // one the build created has a provisional id
+              st.sources
+                .filter(_.base.isEmpty)
+                .flatMap(src => LogId.parse(src.tableId).map(_ -> src.lastFileChange.max(st.base)))
+                .filterNot(_._1.isRelative)
+                .groupMap(_._2)(_._1)
+                .toSeq
+                .sortBy(_._1)
+                .map { (cursor, ids) =>
+                  SubscriptionRecord(
+                    s"model:${id}",
+                    c.branch,
+                    ids.distinct.sorted,
+                    cursor,
+                    DefaultMaxLagMillis,
+                    st.refreshedAtMillis
+                  )
+                }
             }
         }
         .toSeq
@@ -488,17 +491,6 @@ object LogSubscriptions:
       pins.filter(p => lagMillis(c, p, head, times, now) <= p.maxLagMillis)
 
   end modelPins
-
-  private def idOf(s: String): Option[LogId] =
-    s.split("\\.") match
-      case Array(seq, tx, ord) =>
-        for
-          q <- seq.toLongOption
-          t <- tx.toIntOption
-          o <- ord.toIntOption
-        yield LogId(q, t, o)
-      case _ =>
-        None
 
   /** How far behind `s` lags at `now`, in milliseconds: 0 when caught up */
   def lagMillis(

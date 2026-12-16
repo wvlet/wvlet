@@ -32,6 +32,18 @@ object LogId:
 
   val min: LogId = LogId(Long.MinValue, Int.MinValue, Int.MinValue)
 
+  /** The id [[LogId.toString]] spells as `seq.tx.ord`, or None */
+  def parse(s: String): Option[LogId] =
+    s.split("\\.") match
+      case Array(seq, tx, ord) =>
+        for
+          q <- seq.toLongOption
+          t <- tx.toIntOption
+          o <- ord.toIntOption
+        yield LogId(q, t, o)
+      case _ =>
+        None
+
   /** The smallest id of an operation after `seq` */
   def after(seq: Long): LogId = LogId(seq + 1, 0, 0)
 

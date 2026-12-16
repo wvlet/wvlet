@@ -253,12 +253,33 @@ class LogSubscriptionsTest extends UniTest:
     c.floor.of(t) shouldBe base
     c.floor.of(u) shouldBe c.head
     CatalogExpiry.checkRetained(c, Some(t), base, "t")
+    LogId.parse(t.toString) shouldBe Some(t)
     // Past max_lag, the model stops pinning without a stale record; its next build rebuilds.
     // The pass commits a horizon after the head it covered
     val last = c.head
     c.expire(keepLast, now = soon + LogSubscriptions.DefaultMaxLagMillis + day)
     c.floor.of(t) shouldBe last
     storage.list("subscriptions/") shouldBe Nil
+  }
+
+  test("should start a model's lag after the build's own write to a source") {
+    val (storage, c, t, _) = setup(1)
+    val base               = c.head
+    // The build wrote t at base + 1, then committed the model with its state
+    val written = replace(storage, c, t, "t-built")
+    committed(c.commit(Seq(CreateTable("m", cols))))
+    val m     = c.latest.tableId("m").get
+    val state = IncrementalState(
+      "f",
+      IncrementalState.RulesVersion,
+      base,
+      List(SourceState("t", t.toString, 1, written)),
+      0L
+    )
+    committed(c.commit(Seq(SetProperties(m, state.properties))))
+    // Long after the build, t hasn't changed since its write: no lag, so the pin holds there
+    val pins = LogSubscriptions.modelPins(c, c.head, System.currentTimeMillis() + 30 * day)
+    pins.map(p => (p.tables, p.version)) shouldBe Seq((Seq(t), written))
   }
 
 end LogSubscriptionsTest
