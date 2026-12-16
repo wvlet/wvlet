@@ -667,7 +667,7 @@ object CatalogExpiry:
       policy: RetentionPolicy,
       current: RetentionRecord,
       now: Long,
-      pins: LogCatalog => Seq[SubscriptionRecord] = _ => Nil
+      pins: LogCatalog => Seq[SubscriptionRecord]
   ): Map[String, BranchFloor] =
     branches
       .map { (b, h) =>
@@ -735,21 +735,8 @@ object CatalogExpiry:
     val record        =
       RetentionRecord.update(storage, Some(latest)) { current =>
         val p = policy.getOrElse(current.policy)
-        subscriptions = subscriptionsOf(storage, branches.map(_._1))
-        RetentionRecord(
-          p,
-          floorsOf(
-            branches,
-            p,
-            current,
-            now,
-            b =>
-              subscriptions
-                .getOrElse(LogSubscriptions.branchFolder(b), Nil)
-                .map(_._2)
-                .filter(_.pinned(now))
-          )
-        )
+        subscriptions = LogSubscriptions.byBranch(storage)
+        RetentionRecord(p, floorsOf(branches, p, current, now, pinsOf(subscriptions, now)))
       }
     markStale(branches, subscriptions, now)
     // Read the exports after recording the floors: an export pins its files before it checks that
@@ -789,15 +776,13 @@ object CatalogExpiry:
 
   end expireFiles
 
-  // The subscriptions of each branch, by its folder, read in parallel
-  private def subscriptionsOf(
-      storage: LogStorage,
-      branches: Seq[LogCatalog]
-  ): Map[String, Seq[(Long, SubscriptionRecord)]] =
-    val folders = branches.map(LogSubscriptions.branchFolder).distinct.toIndexedSeq
-    folders
-      .zip(LogCatalog.parallelCalls(folders.size)(i => LogSubscriptions.all(storage, folders(i))))
-      .toMap
+  /** The subscriptions that pin a branch's floors at `now`, from [[LogSubscriptions.byBranch]] */
+  private[lstore] def pinsOf(
+      subscriptions: Map[String, Seq[(Long, SubscriptionRecord)]],
+      now: Long
+  ): LogCatalog => Seq[SubscriptionRecord] =
+    b =>
+      subscriptions.getOrElse(LogSubscriptions.branchFolder(b), Nil).map(_._2).filter(_.pinned(now))
 
   /**
     * Puts the stale record of each live subscription whose consumer lags more than its `max_lag`.

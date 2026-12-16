@@ -170,23 +170,42 @@ object LogSubscriptions:
     * The latest record of each subscription of the branch whose folder is `branchFolder`, with its
     * number, by name; dropped ones included
     */
-  def all(storage: LogStorage, branchFolder: String): Seq[(Long, SubscriptionRecord)] = storage
-    .list(branchFolder, limit = Int.MaxValue)
-    .flatMap { p =>
-      p.stripPrefix(branchFolder).split('/') match
-        case Array(name, file) =>
-          numberOf(file).map(name -> _)
-        case _ =>
-          None
-    }
-    .groupMapReduce(_._1)(_._2)(_ max _)
-    .toSeq
-    .sortBy(_._1)
-    .flatMap((name, n) =>
-      storage
-        .read(path(branchFolder, name, n))
-        .map(b => probe(storage, branchFolder, name, n -> decode(b)))
-    )
+  def all(storage: LogStorage, branchFolder: String): Seq[(Long, SubscriptionRecord)] = latestOf(
+    storage,
+    storage.list(branchFolder, limit = Int.MaxValue)
+  ).getOrElse(branchFolder, Nil)
+
+  /**
+    * The latest record of each subscription of every branch, by branch folder, from one listing of
+    * `subscriptions/`
+    */
+  def byBranch(storage: LogStorage): Map[String, Seq[(Long, SubscriptionRecord)]] = latestOf(
+    storage,
+    storage.list(folder, limit = Int.MaxValue)
+  )
+
+  // The latest record of each (branch folder, name) among listed record paths
+  private def latestOf(
+      storage: LogStorage,
+      paths: Seq[String]
+  ): Map[String, Seq[(Long, SubscriptionRecord)]] =
+    paths
+      .flatMap { p =>
+        p.stripPrefix(folder).split('/') match
+          case Array(branch, name, file) =>
+            numberOf(file).map((s"${folder}${branch}/", name) -> _)
+          case _ =>
+            None
+      }
+      .groupMapReduce(_._1)(_._2)(_ max _)
+      .toSeq
+      .sortBy(_._1)
+      .flatMap { case ((branch, name), n) =>
+        storage
+          .read(path(branch, name, n))
+          .map(b => branch -> probe(storage, branch, name, n -> decode(b)))
+      }
+      .groupMap(_._1)(_._2)
 
   /** The subscriptions of branch `c` that aren't dropped, by name */
   def of(c: LogCatalog): Seq[SubscriptionRecord] = all(c.database, branchFolder(c))
@@ -265,8 +284,24 @@ object LogSubscriptions:
       )
       if storage.putOwnIfAbsent(path(dir, name, n), record.encode) then
         own = Some(n)
-        if RetentionRecord.putTagged(storage, m + 1, retention, path(dir, name, n)) then
+        val ordered =
+          try
+            RetentionRecord.putTagged(storage, m + 1, retention, path(dir, name, n))
+          catch
+            case e: Throwable =>
+              // Not ordered against expiry, which may have moved a floor past it: drop it, so
+              // creating it again starts over
+              try
+                storage.putOwnIfAbsent(
+                  path(dir, name, n + 1),
+                  record.copy(state = SubscriptionState.dropped, timeMillis = now()).encode
+                )
+              catch
+                case _: Throwable =>
+              throw e
+        if ordered then
           done = Some(record)
+    end while
     done.get
 
   end create
@@ -344,21 +379,24 @@ object LogSubscriptions:
       head: Long,
       times: Seq[(Long, Long)]
   ): Option[(Long, Long)] =
-    val after = times.filter(_._1 > s.version)
-    if s.tables.isEmpty then
-      after.headOption
-    else
-      val relations = c.relations
-      val changed   =
+    val after     = times.filter(_._1 > s.version)
+    val relations = c.relations
+    // Commits that change no table (horizons, snapshots) don't make a consumer lag
+    val followed =
+      if s.tables.isEmpty then
+        relations.tables.entries.map(_._1).toSeq
+      else
         s.tables
-          .flatMap { id =>
-            (
-              relations.changes.versions(id).map(_.addedSeq) ++
-                relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
-            ).filter(v => v > s.version && v <= head)
-          }
-          .minOption
-      changed.flatMap(v => after.find(_._1 >= v))
+    val changed =
+      followed
+        .flatMap { id =>
+          (
+            relations.changes.versions(id).map(_.addedSeq) ++
+              relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
+          ).filter(v => v > s.version && v <= head)
+        }
+        .minOption
+    changed.flatMap(v => after.find(_._1 >= v))
 
   /** How far behind `s` lags at `now`, in milliseconds: 0 when caught up */
   def lagMillis(

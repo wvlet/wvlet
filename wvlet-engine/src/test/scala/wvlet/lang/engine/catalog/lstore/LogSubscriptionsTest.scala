@@ -197,6 +197,24 @@ class LogSubscriptionsTest extends UniTest:
     c.floor.of(t) shouldBe created.version
   }
 
+  test("should drop a subscription whose creation failed before it was ordered against expiry") {
+    val (base, _, t, _) = setup()
+    var failing         = true
+    val storage         =
+      new MemoryLogStorage:
+        override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
+          if failing && path.startsWith("retention/") then
+            throw java.io.IOException("lost connection")
+          super.putIfAbsent(path, bytes)
+    base.list("", limit = Int.MaxValue).foreach(p => storage.put(p, base.read(p).get))
+    val c = LogCatalog.open(storage)
+    intercept[java.io.IOException](LogSubscriptions.create(c, "etl", Seq(t)))
+    LogSubscriptions.latest(storage, "subscriptions/main/", "etl").map(_._2.state) shouldBe
+      Some(SubscriptionState.dropped)
+    failing = false
+    LogSubscriptions.create(c, "etl", Seq(t)).isLive shouldBe true
+  }
+
   test("should collect superseded and dropped records after the grace period") {
     val (storage, c, t, _) = setup()
     LogSubscriptions.create(c, "etl", Seq(t))
