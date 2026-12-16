@@ -17,6 +17,7 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.ErrorResult
+import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.skill.SkillOption
 import wvlet.uni.cli.launcher.argument
@@ -215,7 +216,8 @@ trait WvletCliCommands extends LogSupport:
   }
 
   @command(description =
-    "Write an L-Store table's row changes after a version as JSON lines, one transaction at a time"
+    "Write an L-Store table's row changes after a version, or a subscription's, as JSON lines, " +
+      "one transaction at a time"
   )
   def changes(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
@@ -226,23 +228,54 @@ trait WvletCliCommands extends LogSupport:
       from: Option[Long] = None,
       @option(prefix = "--to", description = "The last version to read (default: the latest)")
       to: Option[Long] = None,
+      @option(
+        prefix = "--subscription",
+        description =
+          "Read after the version of this subscription, then advance it to the version read"
+      )
+      subscription: Option[String] = None,
+      @option(
+        prefix = "--follow",
+        description = "With --subscription, keep waiting for new versions and writing their changes"
+      )
+      follow: Boolean = false,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = handleCommand {
-    val start = from.getOrElse(
-      throw StatusCode
-        .INVALID_ARGUMENT
-        .newException(
-          "wvlet changes needs --from <version>: find one with show versions in <table>"
-        )
-    )
-    val query  = WvletCliCommands.changesQuery(database, table, start, to, profile)
-    val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
-    WvletCliCommands.throwFirstError(result)
-    WvletCliCommands
-      .lastTableRows(result)
-      .filter(_.rows.nonEmpty)
-      .foreach(t => println(t.toJsonLines))
+    def run(start: Long, end: Option[Long], since: Option[String]): Unit =
+      val query  = WvletCliCommands.changesQuery(database, table, start, end, profile, since)
+      val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
+      WvletCliCommands.throwFirstError(result)
+      WvletCliCommands
+        .lastTableRows(result)
+        .filter(_.rows.nonEmpty)
+        .foreach(t => println(t.toJsonLines))
+      Console.out.flush()
+    (from, subscription) match
+      case (Some(start), None) if !follow =>
+        run(start, to, None)
+      case (None, Some(s)) if to.isEmpty =>
+        val feed = WvletChangesFeed(database, table, s, profile)
+        // At least once: the cursor moves only after the changes up to `head` are written
+        def poll(): Boolean =
+          feed
+            .pending()
+            .map { (_, head) =>
+              run(0, Some(head), Some(s))
+              feed.advance(head)
+            }
+            .isDefined
+        poll()
+        while follow do
+          if !poll() then
+            Sleep.sleepMillis(WvletChangesFeed.PollIntervalMillis)
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            "wvlet changes needs --from <version> [--to <version>] or --subscription <name> " +
+              "[--follow]: find a version with show versions in <table>"
+          )
   }
 
   private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
@@ -415,14 +448,15 @@ object WvletCliCommands:
 
   /**
     * The query `wvlet changes` runs: import the database at `database` (with the AWS `profile`) and
-    * read `changes(table, from: from[, to: to])`
+    * read `changes(table, from: from[, to: to])`, or `since: subscription 's'` with `since`
     */
   def changesQuery(
       database: String,
       table: String,
       from: Long,
       to: Option[Long],
-      profile: Option[String]
+      profile: Option[String],
+      since: Option[String] = None
   ): String =
     // A single-quoted string takes '' for a quote, and a backquoted name any name without `
     def quoted(s: String) = s"'${s.replace("'", "''")}'"
@@ -432,7 +466,9 @@ object WvletCliCommands:
         .newException(s"wvlet changes takes a table name such as orders or sales.orders: ${table}")
     val name        = table.split("\\.").map(p => s"`${p}`").mkString(".")
     val withProfile = profile.fold("")(p => s" with profile: ${quoted(p)}")
-    val range       = s"from: ${from}" + to.fold("")(t => s", to: ${t}")
+    val range       =
+      since.fold(s"from: ${from}")(s => s"since: subscription ${quoted(s)}") +
+        to.fold("")(t => s", to: ${t}")
     s"import database ${quoted(database)} as changes_db${withProfile}\n" +
       s"from changes(changes_db.${name}, ${range})"
 

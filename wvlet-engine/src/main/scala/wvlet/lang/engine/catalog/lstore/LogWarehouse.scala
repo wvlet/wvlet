@@ -828,6 +828,32 @@ class LogWarehouse(
     }
     s.version
 
+  /**
+    * For a consumer of subscription `name` that reads only the table `key`, as `wvlet changes
+    * --subscription` does: the subscription's version and the latest version, when a version
+    * between them changes the table. Fails unless the subscription follows that table alone, since
+    * advancing it would skip the changes of the others
+    */
+  def subscriptionPending(name: String, key: String): Option[(Long, Long)] =
+    val c      = catalog
+    val head   = c.head
+    val (_, s) = LogSubscriptions.live(c, name)
+    val id     = lookup(c.at(head), key)
+      .map(_._1)
+      .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}"))
+    if s.tables != Seq(id) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Subscription ${name} follows ${
+              if s.tables.isEmpty then
+                "every table"
+              else
+                s"${s.tables.size} tables"
+            }: a consumer of ${nameOf(key)} alone needs a subscription on ${nameOf(key)} only"
+        )
+    LogSubscriptions.firstChangedVersion(c, s, head).map(_ => (s.version, head))
+
   /** Names the pinned version `name`, so `at snapshot <name>` reads it */
   def createSnapshot(name: String): Long =
     val seq = pinnedSeq

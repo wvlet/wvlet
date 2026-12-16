@@ -410,24 +410,28 @@ object LogSubscriptions:
       head: Long,
       times: Seq[(Long, Long)]
   ): Option[(Long, Long)] =
-    val after     = times.filter(_._1 > s.version)
+    val after = times.filter(_._1 > s.version)
+    firstChangedVersion(c, s, head).flatMap(v => after.find(_._1 >= v))
+
+  /**
+    * The first version in (`s.version`, `head`] that changes a table `s` follows: commits that
+    * change no table (horizons, snapshots) don't count
+    */
+  def firstChangedVersion(c: LogCatalog, s: SubscriptionRecord, head: Long): Option[Long] =
     val relations = c.relations
-    // Commits that change no table (horizons, snapshots) don't make a consumer lag
-    val followed =
+    val followed  =
       if s.tables.isEmpty then
         relations.tables.entries.map(_._1).toSeq
       else
         s.tables
-    val changed =
-      followed
-        .flatMap { id =>
-          (
-            relations.changes.versions(id).map(_.addedSeq) ++
-              relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
-          ).filter(v => v > s.version && v <= head)
-        }
-        .minOption
-    changed.flatMap(v => after.find(_._1 >= v))
+    followed
+      .flatMap { id =>
+        (
+          relations.changes.versions(id).map(_.addedSeq) ++
+            relations.tables.versions(id).flatMap(v => Seq(v.addedSeq, v.removedSeq))
+        ).filter(v => v > s.version && v <= head)
+      }
+      .minOption
 
   /** How far behind `s` lags at `now`, in milliseconds: 0 when caught up */
   def lagMillis(

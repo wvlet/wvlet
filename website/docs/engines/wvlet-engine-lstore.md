@@ -193,6 +193,7 @@ advance subscription etl to version 130         -- after you processed the chang
 - While a consumer keeps up, [expiry](#retention-and-expiry) keeps every file and log entry its next read needs, whatever the retention window says.
 - A consumer that falls more than `max_lag` behind (7 days by default; `create subscription etl on orders with max_lag: '3 days'`) makes its subscription stale: expiry stops keeping its changes, and reads and advances fail with `SUBSCRIPTION_EXPIRED`. Drop it, create it again, and rebuild what it fed. A consumer of a table that doesn't change never lags.
 - `show subscriptions` (or `from system.subscriptions`) lists each one's `tables` (`*` for every table), `version`, `state` (`live` or `stale`), `max_lag_millis`, and `lag_millis`, how far its consumer is behind now.
+- From a shell, [`wvlet changes <database> <table> --subscription etl [--follow]`](../usage/cli-reference.md#wvlet-changes) writes the changes as JSON lines and advances the subscription after each batch.
 - `drop subscription etl` removes one. On a server with an access policy, creating, advancing, dropping, and showing subscriptions needs an admin.
 
 ## Snapshots and clones
