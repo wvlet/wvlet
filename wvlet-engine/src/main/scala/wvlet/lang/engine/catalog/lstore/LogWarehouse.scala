@@ -563,10 +563,6 @@ class LogWarehouse(
     val pruning = OptimizerOptions.fromSystem().isEnabled(Optimization.LStoreDeletePruning)
     val txs     =
       if net then
-        if oldRow.exists(_.schemaVersion != row.schemaVersion) then
-          throw StatusCode
-            .NOT_IMPLEMENTED
-            .newException(s"changes() can't follow ${name}: its schema changed after ${from}")
         Seq(LogTableChanges.netFiles(start, startDels, now.files(id), now.deleteFiles(id), pruning))
       else
         val first = LogChangesets.firstKept(catalog, catalog.latest)
@@ -584,7 +580,8 @@ class LogWarehouse(
           startDels,
           LogChangesets.read(catalog, from, to),
           name,
-          pruning
+          pruning,
+          exists = oldRow.isDefined
         )
     val parts = txs.map { t =>
       val (inserts, deletes) = changeSides(now, id, row, as, as, t, pruning)

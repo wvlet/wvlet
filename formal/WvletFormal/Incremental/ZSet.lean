@@ -41,6 +41,15 @@ changes of a sequence of transactions carry the rows at `a` to the rows at `b`
 contributes nothing (`rewrite_change_zero`); consolidating each transaction on its own keeps the
 sum (`consolidate_each`); and pairing a transaction's deletes and inserts of one key into updates
 keeps its Z-set and pairs one to one (`pairByKey_weight`, `pairByKey_one_to_one`).
+
+Across schema changes, a file keeps the columns of the schema version it was written at, and
+`changes` reads every file in the columns of the range's last version, mapping each row by column
+id (`readFile`). Any such per-file read keeps the files comparable, so the changes of the read
+files compose to the read rows at `b` and sum to the net form (`changes_compose_read`,
+`changes_net_read`); a transaction that changes only the schema has no rows
+(`schema_only_zero`); a rewrite whose output reads as its input has none either
+(`rewrite_read_zero`); and a restore, a retire of every file and an add of the restored
+version's files, contributes the restored rows minus the rows before it (`restore_change`).
 -/
 
 namespace Wvlet.Incremental
@@ -585,6 +594,127 @@ theorem consolidate_each (zs : List (ZSet α)) (b : α) :
     simp only [List.map_cons, List.flatten_cons, weight_append, weight_consolidate, ih]
 
 end Changes
+
+section Schemas
+
+variable {ρ α : Type} [DecidableEq α]
+
+/--
+A stored file: its id, the schema version it was written at, and its rows in that version's
+columns. A file never changes once written, so files with the same id are equal.
+-/
+structure Stored (ρ : Type) where
+  id : Nat
+  version : Nat
+  rows : List ρ
+
+/--
+A stored file read in the columns of the target schema: `read v` maps a row written at version
+`v` by column id (a column the version lacks reads as NULL, one the target dropped is left out).
+-/
+def readFile (read : Nat → ρ → α) (f : Stored ρ) : File α := ⟨f.id, f.rows.map (read f.version)⟩
+
+/-- A version's live files read in the target schema. -/
+def readFiles (read : Nat → ρ → α) (fs : List (Stored ρ)) : List (File α) := fs.map (readFile read)
+
+/-- Two sets of stored files a diff can compare: ids unique in each, a shared id the same file. -/
+def SComparable (before after : List (Stored ρ)) : Prop :=
+  (before.map Stored.id).Nodup ∧ (after.map Stored.id).Nodup ∧
+    ∀ f ∈ before, ∀ g ∈ after, f.id = g.id → f = g
+
+/-- Every two consecutive states of a sequence of stored files are comparable. -/
+def SSteps : List (List (Stored ρ)) → Prop
+  | s :: t :: rest => SComparable s t ∧ SSteps (t :: rest)
+  | _ => True
+
+omit [DecidableEq α] in
+theorem ids_readFiles (read : Nat → ρ → α) (fs : List (Stored ρ)) :
+    ids (readFiles read fs) = fs.map Stored.id := by
+  simp [ids, readFiles, readFile]
+
+omit [DecidableEq α] in
+/-- Reading by column id keeps two versions comparable: it changes rows, never ids. -/
+theorem comparable_read (read : Nat → ρ → α) (before after : List (Stored ρ))
+    (h : SComparable before after) : Comparable (readFiles read before) (readFiles read after) := by
+  refine ⟨by rw [ids_readFiles]; exact h.1, by rw [ids_readFiles]; exact h.2.1, ?_⟩
+  intro f hf g hg hid
+  simp only [readFiles, List.mem_map] at hf hg
+  obtain ⟨f', hf', rfl⟩ := hf
+  obtain ⟨g', hg', rfl⟩ := hg
+  rw [h.2.2 f' hf' g' hg' hid]
+
+omit [DecidableEq α] in
+theorem steps_read (read : Nat → ρ → α) :
+    ∀ states : List (List (Stored ρ)), SSteps states → Steps (states.map (readFiles read))
+  | [] , _ => trivial
+  | [_], _ => trivial
+  | s :: t :: rest, h => ⟨comparable_read read s t h.1, steps_read read (t :: rest) h.2⟩
+
+/--
+Changes across schema changes compose: with every file read in the target schema by column id,
+the per-transaction changes after version `a`, applied to the rows at `a` read in that schema,
+give the rows at `b`.
+-/
+theorem changes_compose_read (read : Nat → ρ → α) (s : List (Stored ρ))
+    (rest : List (List (Stored ρ))) (h : SSteps (s :: rest)) (b : α) :
+    ((lastRows ((s :: rest).map (readFiles read))).count b : Int) =
+      (rowsOf (readFiles read s)).count b +
+        weight b (changesOf ((s :: rest).map (readFiles read))).flatten :=
+  changes_compose (readFiles read s) (rest.map (readFiles read)) (steps_read read (s :: rest) h) b
+
+/-- The net form across schema changes: the read changes sum to the read diff of the two ends. -/
+theorem changes_net_read (read : Nat → ρ → α) (s : List (Stored ρ))
+    (rest : List (List (Stored ρ))) (h : SSteps (s :: rest))
+    (hn : SComparable s ((s :: rest).getLastD [])) (b : α) :
+    weight b (changesOf ((s :: rest).map (readFiles read))).flatten =
+      weight b (txChange (readFiles read s) (readFiles read ((s :: rest).getLastD []))) := by
+  have hl : ((s :: rest).map (readFiles read)).getLastD [] =
+      readFiles read ((s :: rest).getLastD []) := by
+    rw [List.getLastD_eq_getLast?, List.getLastD_eq_getLast?, List.getLast?_map]
+    cases (s :: rest).getLast? <;> rfl
+  have := changes_net (readFiles read s) (rest.map (readFiles read))
+    (steps_read read (s :: rest) h) (by rw [← List.map_cons, hl]; exact comparable_read read _ _ hn) b
+  rw [← List.map_cons, hl] at this
+  exact this
+
+omit [DecidableEq α] in
+/-- A transaction that keeps every file has no change. -/
+theorem txChange_self (fs : List (File α)) : txChange fs fs = [] := by
+  have hin : ∀ f ∈ fs, f.id ∈ ids fs := fun f hf => List.mem_map_of_mem hf
+  have ha : added fs fs = [] := List.filter_eq_nil_iff.mpr fun f hf => by simp [hin f hf]
+  have hr : retired fs fs = [] := List.filter_eq_nil_iff.mpr fun f hf => by simp [hin f hf]
+  simp [txChange, ha, hr, change, rowsOf, ofBag, neg]
+
+omit [DecidableEq α] in
+/--
+A transaction that changes only the schema (`alter table` without a rewrite) has no rows: its
+files stay, and every file is read in the target schema either way.
+-/
+theorem schema_only_zero (read : Nat → ρ → α) (fs : List (Stored ρ)) :
+    txChange (readFiles read fs) (readFiles read fs) = [] := txChange_self _
+
+/--
+A rewrite across a schema change (`alter table` that rewrites its files) has no change when its
+output, read in the target schema, holds the rows its retired files read as.
+-/
+theorem rewrite_read_zero (read : Nat → ρ → α) (before after : List (Stored ρ))
+    (h : (rowsOf (added (readFiles read before) (readFiles read after))).Perm
+      (rowsOf (retired (readFiles read before) (readFiles read after)))) (b : α) :
+    weight b (txChange (readFiles read before) (readFiles read after)) = 0 :=
+  rewrite_change_zero _ _ h b
+
+/--
+A restore retires every live file and adds the restored version's files under new ids: its change
+is the restored rows minus the rows before it, both read in the target schema.
+-/
+theorem restore_change (read : Nat → ρ → α) (before restored : List (Stored ρ))
+    (h : SComparable before restored) (b : α) :
+    weight b (txChange (readFiles read before) (readFiles read restored)) =
+      ((rowsOf (readFiles read restored)).count b : Int) - (rowsOf (readFiles read before)).count b := by
+  have := txChange_correct _ _ (comparable_read read before restored h) b
+  omega
+
+end Schemas
 
 section Pairing
 

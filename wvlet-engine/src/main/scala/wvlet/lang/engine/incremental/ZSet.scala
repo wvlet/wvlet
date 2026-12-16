@@ -121,6 +121,27 @@ object ZSet:
             )
           )
 
+  /**
+    * The labeled rows of [[pairByKey]] with each `update_after` row moved right after the
+    * `update_before` row of its key, so that a consumer pairs an update without knowing the key.
+    * Only the order changes
+    */
+  def updatesAdjacent(labeled: Seq[(Row, String)], key: Row => Row): Seq[(Row, String)] =
+    val after =
+      labeled
+        .collect { case (r, "update_after") =>
+          keyOf(key(r)) -> r
+        }
+        .toMap
+    labeled.flatMap {
+      case (r, "update_before") =>
+        Seq(r -> "update_before") ++ after.get(keyOf(key(r))).map(_ -> "update_after")
+      case (_, "update_after") =>
+        Nil
+      case other =>
+        Seq(other)
+    }
+
 end ZSet
 
 /**

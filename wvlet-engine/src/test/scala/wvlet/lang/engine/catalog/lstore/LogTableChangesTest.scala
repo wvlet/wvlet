@@ -39,7 +39,8 @@ class LogTableChangesTest extends UniTest:
       c.at(from).deleteFiles(t),
       LogChangesets.read(c, from, c.head),
       "t",
-      pruning = true
+      pruning = true,
+      exists = true
     )
 
   test("should give each transaction's added and retired files, not a compaction's") {

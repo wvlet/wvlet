@@ -103,11 +103,14 @@ object LogTableChanges:
 
   /**
     * The files each changeset of `changesets` added to, retired from, and toggled in table `id`, in
-    * commit order, starting from the live data files `start` and delete files `startDels`. Each is
-    * taken against the files the earlier ones left, those of its own batch included. A compaction
-    * (`RewriteFiles` and the add it names) contributes nothing of its own: its output stays live,
-    * dated as the committer dates it, so a delete file of the same transaction still hides its
-    * rows. Fails on a change `changes` can't follow: a schema change, a drop, or a restore
+    * commit order, starting from the live data files `start` and delete files `startDels` (`exists`
+    * tells whether the table existed then). Each is taken against the files the earlier ones left,
+    * those of its own batch included. A compaction (`RewriteFiles` and the add it names)
+    * contributes nothing of its own: its output stays live, dated as the committer dates it, so a
+    * delete file of the same transaction still hides its rows. A schema change contributes no
+    * files, since every file is read in the columns at the range's end by column id
+    * (`changes_compose_read` in `ZSet.lean`). A restore is the files it retires and adds; one that
+    * brings back a dropped table starts with the files the table has then. Fails on a drop
     */
   def txFiles(
       catalog: LogCatalog,
@@ -116,10 +119,12 @@ object LogTableChanges:
       startDels: Seq[(FileId, PartitionRow)],
       changesets: Seq[Changeset],
       name: String,
-      pruning: Boolean
+      pruning: Boolean,
+      exists: Boolean
   ): Seq[TxFiles] =
     val live                                    = mutable.LinkedHashMap.from(start)
     val dels                                    = mutable.LinkedHashMap.from(startDels)
+    var present                                 = exists
     def unsupported(c: Changeset, what: String) = StatusCode
       .NOT_IMPLEMENTED
       .newException(s"changes() can't follow ${name} past version ${c.seq}: it ${what}")
@@ -143,6 +148,12 @@ object LogTableChanges:
           outputs(ord) = fs.map(_._1)
         else
           added ++= fs
+      // The files of the table at the end of `c`'s batch that were there before `c`
+      def inherit(c: Changeset, ord: Int): Unit =
+        val view                 = catalog.at(c.seq)
+        def inherited(f: FileId) = f.seq < c.seq || f.tx < c.ordinal
+        dels ++= view.deleteFiles(id).filter((f, _) => inherited(f))
+        add(ord, view.files(id).filter((f, _) => inherited(f)))
       ops
         .zipWithIndex
         .foreach { (op, ord) =>
@@ -163,12 +174,16 @@ object LogTableChanges:
                   .rows(PartitionSetRow(set, schemaVersion), Nil)
                   .map((n, p) => FileId(c.seq, c.ordinal, ord, n) -> p)
               )
-            // A clone made after `from` starts with the rows and delete files it inherits
+            case _: CreateTable if LogId(c.seq, c.ordinal, ord) == id =>
+              present = true
+            // A clone made after `from` starts with the rows and delete files it inherits, and so
+            // does a restore of a dropped table, whose files stay through the drop
             case _: CloneTable if LogId(c.seq, c.ordinal, ord) == id =>
-              val view                 = catalog.at(c.seq)
-              def inherited(f: FileId) = !(f.seq == c.seq && f.tx == c.ordinal)
-              dels ++= view.deleteFiles(id).filter((f, _) => inherited(f))
-              add(ord, view.files(id).filter((f, _) => inherited(f)))
+              present = true
+              inherit(c, ord)
+            case RestoreTable(`id`, _, _, _) if !present =>
+              present = true
+              inherit(c, ord)
             case RetireFiles(`id`, fs) =>
               fs.foreach { f =>
                 live.remove(f) match
@@ -192,12 +207,8 @@ object LogTableChanges:
               dels += FileId(c.seq, c.ordinal, ord, 0) ->
                 PartitionRow(file, schemaVersion, keys = columns)
               keys += columns
-            case SetSchema(`id`, _, _) =>
-              throw unsupported(c, "changes its schema")
             case DropTable(`id`) =>
               throw unsupported(c, "is dropped")
-            case RestoreTable(`id`, _, _, _) =>
-              throw unsupported(c, "is restored")
             case _ =>
         }
       val after = dels.toSeq
@@ -305,10 +316,11 @@ class LogChangesTable(
           ZSet.rowsOf(i.scan(ScanSpec()).toSeq),
           ZSet.rowsOf(d.scan(ScanSpec()).toSeq)
         )
-        val k     = p.key.getOrElse(key)
-        val keyOf = Option.when(k.nonEmpty)((r: ZSet.Row) => k.map(r).toIndexedSeq)
-        val rows  = ZSet
-          .pairByKey(change, keyOf)
+        val k       = p.key.getOrElse(key)
+        val keyOf   = Option.when(k.nonEmpty)((r: ZSet.Row) => k.map(r).toIndexedSeq)
+        val labeled = ZSet.pairByKey(change, keyOf)
+        val rows    = keyOf
+          .fold(labeled)(ZSet.updatesAdjacent(labeled, _))
           .map((r, label) => (r ++ (label +: p.values)).toIndexedSeq)
         if rows.isEmpty then
           Iterator.empty

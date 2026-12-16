@@ -80,9 +80,10 @@ class LogChangesTest extends UniTest:
         )
         .rows shouldBe
         Seq(
+          // An update's after row follows its before row
           Seq(1L, "a", "update_before", null),
-          Seq(2L, "b", "delete", null),
           Seq(1L, "z", "update_after", null),
+          Seq(2L, "b", "delete", null),
           Seq(3L, "c", "insert", null)
         )
     }
@@ -140,10 +141,83 @@ class LogChangesTest extends UniTest:
       e.close()
   }
 
-  test("should refuse to follow a schema change") {
+  test("should read rows across schema changes in the latest columns by column id") {
     withOrders { e =>
-      e.query("reshape prod.main.orders { add w: int }")
-      errorOf(e, "from changes(prod.main.orders, from: 1)").statusCode shouldBe
+      // Version 5: rename v and add w; 6: an append with w; 7: a replace that sets w
+      e.query("reshape prod.main.orders {\n  rename v as note\n  add w: int\n}")
+      e.query("from [[4, 'd', 40]] as t(id, note, w)\nappend to prod.main.orders")
+      e.query(
+        "from [[1, 'z', 10], [3, 'c', 30], [4, 'd', 40]] as t(id, note, w)\n" +
+          "save to prod.main.orders"
+      )
+      e.query(
+          "from changes(prod.main.orders, from: 3, key: id)\n" +
+            "select id, note, w, _change, _version"
+        )
+        .rows shouldBe
+        Seq(
+          Seq(1L, "a", null, "update_before", 4L),
+          Seq(1L, "z", null, "update_after", 4L),
+          // The schema change itself has no rows
+          Seq(4L, "d", 40L, "insert", 6L),
+          Seq(1L, "z", null, "update_before", 7L),
+          Seq(1L, "z", 10L, "update_after", 7L),
+          Seq(3L, "c", null, "update_before", 7L),
+          Seq(3L, "c", 30L, "update_after", 7L)
+        )
+      e.query(
+          "from changes(prod.main.orders, from: 1, net: true, key: id)\n" +
+            "select id, note, w, _change"
+        )
+        .rows
+        .sortBy(_.toString) shouldBe
+        Seq(
+          Seq(1L, "a", null, "update_before"),
+          Seq(1L, "z", 10L, "update_after"),
+          Seq(2L, "b", null, "delete"),
+          Seq(3L, "c", 30L, "insert"),
+          Seq(4L, "d", 40L, "insert")
+        ).sortBy(_.toString)
+    }
+  }
+
+  test("should drop a dropped column from every row of the range") {
+    withOrders { e =>
+      e.query("reshape prod.main.orders {\n  exclude v\n}")
+      e.query("from [[5]] as t(id)\nappend to prod.main.orders")
+      e.query("from changes(prod.main.orders, from: 2)").columns.map(_.name).take(2) shouldBe
+        Seq("id", "_change")
+      e.query("from changes(prod.main.orders, from: 2)\nselect id, _change, _version").rows shouldBe
+        // Version 4 changed only v of row 1, which the latest columns don't have
+        Seq(Seq(2L, "delete", 3L), Seq(5L, "insert", 6L))
+    }
+  }
+
+  test("should read a restore as the rows it brings back and removes") {
+    withOrders { e =>
+      // Version 5: back to version 2's rows
+      e.query("restore table prod.main.orders at version 2")
+      e.query("from changes(prod.main.orders, from: 4, key: id)\nselect id, v, _change, _version")
+        .rows shouldBe
+        Seq(
+          Seq(1L, "z", "update_before", 5L),
+          Seq(1L, "a", "update_after", 5L),
+          Seq(2L, "b", "insert", 5L)
+        )
+    }
+  }
+
+  test("should read a restore of a dropped table as inserts") {
+    withOrders { e =>
+      // Version 5: the drop; 6: the restore of the rows it had
+      e.query("drop table prod.main.orders")
+      e.query("restore table prod.main.orders")
+      e.query(
+          "from changes(prod.main.orders, from: 5)\nselect id, v, _change, _version\norder by id"
+        )
+        .rows shouldBe Seq(Seq(1L, "z", "insert", 6L), Seq(3L, "c", "insert", 6L))
+      // A range across the drop still fails
+      errorOf(e, "from changes(prod.main.orders, from: 4)").statusCode shouldBe
         StatusCode.NOT_IMPLEMENTED
     }
   }
