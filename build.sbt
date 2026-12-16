@@ -8,6 +8,8 @@ import scala.language.implicitConversions
 import WvletBuildKeys.*
 
 val UNI_VERSION = "2026.12.7"
+// The Kafka client of `wvlet changes --sink kafka://` (wvlet-kafka, JVM only)
+val KAFKA_CLIENTS_VERSION = "4.4.0"
 
 val TRINO_VERSION          = "484"
 val AWS_SDK_VERSION        = "2.20.146"
@@ -120,6 +122,7 @@ lazy val jvmProjects: Seq[ProjectReference] = Seq(
   bench,
   cli,
   cliCore.jvm,
+  kafka,
   testUtil
 )
 
@@ -695,7 +698,27 @@ lazy val cli = project
     packResourceDir ++= Map((ThisBuild / baseDirectory).value / "wvlet-ui-main/dist" -> "web")
   )
   // oltp.jvm only registers the `oltp` connector at runtime; main code never references it
-  .dependsOn(server % "compile->compile;test->test", cliCore.jvm, oltp.jvm, testUtil % Test)
+  .dependsOn(server % "compile->compile;test->test", cliCore.jvm, oltp.jvm, kafka, testUtil % Test)
+
+// The Kafka sink of `wvlet changes --sink kafka://`. Shared CLI code finds it through
+// ServiceLoader (WvletChangeSinkProvider), so only the JVM CLI carries the Java client. The
+// producer writes uncompressed, so the compression codecs' jars stay out of the pack
+lazy val kafka = project
+  .in(file("wvlet-kafka"))
+  .settings(
+    buildSettings,
+    noPublish,
+    name        := "wvlet-kafka",
+    description := "Kafka sink of wvlet changes",
+    libraryDependencies ++=
+      Seq(
+        ("org.apache.kafka" % "kafka-clients" % KAFKA_CLIENTS_VERSION)
+          .exclude("com.github.luben", "zstd-jni")
+          .exclude("at.yawk.lz4", "lz4-java")
+          .exclude("org.xerial.snappy", "snappy-java")
+      )
+  )
+  .dependsOn(cliCore.jvm, testUtil % Test)
 
 /**
   * Shared test helpers that wrap uni-test (e.g., AirSpec-DI-style `initDesign` + per-test

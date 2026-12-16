@@ -248,7 +248,8 @@ trait WvletCliCommands extends LogSupport:
       @option(
         prefix = "--sink",
         description =
-          "Send each transaction's changes to an http(s):// webhook instead of standard output"
+          "Send each transaction's changes to an http(s):// webhook or kafka://<servers>/<topic> " +
+            "instead of standard output"
       )
       sink: Option[String] = None,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")

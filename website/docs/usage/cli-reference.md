@@ -161,8 +161,11 @@ wvlet changes data/prod orders --subscription etl --follow | my-sink
 
 - `--sink https://example.com/hook` POSTs each transaction's lines as `application/x-ndjson`. The client retries connection failures and 5xx answers; another non-2xx answer fails the command and leaves the subscription where it was. It works on the JVM and native CLIs.
 
+- `--sink kafka://<host:port>[,<host:port>...]/<topic>` sends one record per line to a Kafka topic, keyed by the table name so that one partition keeps the table's changes in commit order. It writes Debezium envelopes unless `--format jsonl` is given. The producer is idempotent and waits for every replica's acknowledgement (`acks=all`) before the subscription moves. Query parameters set producer properties (`?client.id=etl&security.protocol=SSL`), and `config=<file>` reads more from a properties file, so credentials stay off the command line. Records are uncompressed or gzip-compressed. It needs the JVM CLI.
+
 ```bash
 wvlet changes data/prod orders --subscription etl --follow --sink https://example.com/hook
+wvlet changes data/prod orders --subscription etl --follow --sink kafka://broker1:9092,broker2:9092/cdc.orders
 ```
 
 ```json
