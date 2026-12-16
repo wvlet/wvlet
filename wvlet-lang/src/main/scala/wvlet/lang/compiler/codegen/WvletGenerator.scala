@@ -356,6 +356,30 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         code(d) {
           group(wl("drop branch", expr(d.name)))
         }
+      case c: CreateSubscription =>
+        code(c) {
+          val on =
+            if c.tables.isEmpty then
+              None
+            else
+              Some(ws + "on" + nest(ws + cl(c.tables.map(t => expr(t)))))
+          val opts =
+            if c.options.isEmpty then
+              None
+            else
+              Some(ws + "with" + nest(wsOrNL + cl(c.options.map(o => expr(o)))))
+          group(
+            wl("create subscription", expr(c.name)) + on.getOrElse(empty) + opts.getOrElse(empty)
+          )
+        }
+      case d: DropSubscription =>
+        code(d) {
+          group(wl("drop subscription", expr(d.name)))
+        }
+      case a: AdvanceSubscription =>
+        code(a) {
+          group(wl("advance subscription", expr(a.name), "to version", a.version.toString))
+        }
       // reshape and rename have no IF EXISTS form, so ALTER TABLE IF EXISTS stays SQL
       case a: AlterTable if !a.ifExists && a.operations.forall(isReshapeOp) =>
         a.operations match

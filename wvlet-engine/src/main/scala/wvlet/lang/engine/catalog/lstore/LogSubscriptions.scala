@@ -100,6 +100,37 @@ object LogSubscriptions:
 
   private val NamePattern = "[a-z_][a-z0-9_]*".r
 
+  private val LagPattern = "([0-9]+(?:\\.[0-9]+)?)\\s*([a-z]+)".r
+
+  /**
+    * The milliseconds of a `max_lag` such as `3 days`, `12 hours`, `30 minutes`, or `90 seconds`
+    * (singular units too)
+    */
+  def parseMaxLag(text: String): Long =
+    def invalid = StatusCode
+      .INVALID_ARGUMENT
+      .newException(s"Invalid max_lag: '${text}': use a number of days, hours, minutes, or seconds")
+    text.trim.toLowerCase match
+      case LagPattern(n, unit) =>
+        val per =
+          unit.stripSuffix("s") match
+            case "day" =>
+              86400000.0
+            case "hour" =>
+              3600000.0
+            case "minute" =>
+              60000.0
+            case "second" =>
+              1000.0
+            case _ =>
+              throw invalid
+        val millis = (n.toDouble * per).toLong
+        if millis <= 0 then
+          throw invalid
+        millis
+      case _ =>
+        throw invalid
+
   /** Checks that `name` is a valid subscription name: lowercase letters, digits, and `_` */
   def checkName(name: String): Unit =
     if !NamePattern.matches(name) then

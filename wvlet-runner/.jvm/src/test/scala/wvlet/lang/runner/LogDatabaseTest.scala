@@ -293,6 +293,7 @@ class LogDatabaseTest extends UniTest:
         "roots",
         "schemas",
         "snapshots",
+        "subscriptions",
         "tables"
       )
       rows(e, "show tables in mydb.system") shouldBe relations.map(Seq(_))

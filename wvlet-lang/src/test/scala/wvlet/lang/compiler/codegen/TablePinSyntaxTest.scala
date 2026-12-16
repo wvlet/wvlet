@@ -76,7 +76,13 @@ class TablePinSyntaxTest extends UniTest:
         "restore table orders",
         "restore table orders at version 120",
         "restore table orders as orders_old",
-        "restore table orders at snapshot month_close as orders_old"
+        "restore table orders at snapshot month_close as orders_old",
+        "create subscription etl",
+        "create subscription etl on orders, crm.customers",
+        "create subscription etl on orders with max_lag: '3 days'",
+        "drop subscription etl",
+        "advance subscription etl to version 130",
+        "show subscriptions"
       )
     do
       print(s).trim shouldBe s
@@ -228,6 +234,24 @@ class TablePinSyntaxTest extends UniTest:
       StatusCode.SYNTAX_ERROR
     intercept[WvletLangException](parse("show diff in docs")).statusCode shouldBe
       StatusCode.SYNTAX_ERROR
+  }
+
+  test("should parse changes() since a subscription") {
+    pinsOf(parse("from changes(orders, since: subscription 'etl')")) shouldBe
+      List(Some(TablePin.Changes(0, since = Some("etl"))))
+    print("from changes(orders, since: subscription 'etl', to: 9)").trim shouldBe
+      "from changes(orders, since: subscription 'etl', to: 9)"
+    for bad <- Seq(
+        "from changes(orders, since: 'etl')",
+        "from changes(orders, from: 1, since: subscription 'etl')"
+      )
+    do
+      intercept[WvletLangException](parse(bad)).statusCode shouldBe StatusCode.SYNTAX_ERROR
+    // advance and subscription stay plain names elsewhere
+    statements("from advance\nselect advance, subscription") match
+      case List(q: Query) =>
+      case other          =>
+        fail(s"Expected a query, got ${other}")
   }
 
   test("should keep branch usable as a name") {

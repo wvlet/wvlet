@@ -66,6 +66,7 @@ import wvlet.lang.engine.catalog.lstore.FileRewrite
 import wvlet.lang.engine.catalog.lstore.FileRewriteResult
 import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.lstore.LogBranches
+import wvlet.lang.engine.catalog.lstore.LogSubscriptions
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
@@ -1088,7 +1089,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             1
           else
             0
-        s"${ChangesPin}${c.from}:${c.to.fold("")(_.toString)}:${net}:${c.key.mkString(",")}"
+        s"${ChangesPin}${c.from}:${c.to.fold("")(_.toString)}:${net}:${c.key.mkString(",")}:" +
+          c.since.getOrElse("")
       case f: TablePin.Files =>
         val glob =
           f.glob
@@ -1119,11 +1121,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // The table of `changes(t, ...)` from the pin suffix pinKey made
   private def changesOf(w: LogWarehouse, base: String, pin: String, as: String): TableSource =
     pin.stripPrefix(ChangesPin).split(":", -1) match
-      case Array(from, to, net, key) if w.isWorkspace(base) =>
-        if key.nonEmpty then
+      case Array(from, to, net, key, since) if w.isWorkspace(base) =>
+        if key.nonEmpty || since.nonEmpty then
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException("changes() of a workspace pairs paths and takes no key")
+            .newException(
+              "changes() of a workspace pairs paths and takes no key or subscription"
+            )
         w.workspaceChanges(
           base,
           from.toLong,
@@ -1131,10 +1135,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           net == "1",
           as
         )
-      case Array(from, to, net, key) =>
+      case Array(from, to, net, key, since) =>
         w.changesTable(
           base,
-          from.toLong,
+          // A subscription's cursor when the statement runs
+          if since.isEmpty then
+            from.toLong
+          else
+            w.subscriptionCursor(since, base)
+          ,
           // Without `to`, the version this statement reads, decided when it runs
           to.toLongOption.getOrElse(w.pinnedSeq),
           net == "1",
@@ -1281,6 +1290,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           atVersion(t.name.fullName, t.name.name, t.pin.get, t.span)
         case s: Show if s.showType == ShowType.branches && s.inExpr.isEmpty =>
           TableRef(DoubleQuotedIdentifier("system.branches", s.span), s.span)
+        case s: Show if s.showType == ShowType.subscriptions =>
+          TableRef(DoubleQuotedIdentifier(tableKey("system.subscriptions"), s.span), s.span)
         case s: Show =>
           showKey(s).map(k => TableRef(DoubleQuotedIdentifier(k, s.span), s.span)).getOrElse(s)
       }
@@ -1882,6 +1893,43 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       writer.forgetSpec(t)
     }
     w.tables.foreach(register)
+
+  // `create subscription <name> [on t1, t2] [with max_lag: '3 days']`
+  private def createSubscription(c: CreateSubscription)(using Context): Unit =
+    val w      = currentLog("create subscription")
+    val maxLag = c
+      .options
+      .map { o =>
+        (o.key.leafName.toLowerCase, o.value) match
+          case ("max_lag", s: StringLiteral) =>
+            LogSubscriptions.parseMaxLag(s.unquotedValue)
+          case ("max_lag", other) =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException("max_lag takes a string such as '3 days'", other.sourceLocation)
+          case (k, _) =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"create subscription has no option ${k}", o.sourceLocation)
+      }
+      .lastOption
+      .getOrElse(LogSubscriptions.DefaultMaxLagMillis)
+    val keys = c
+      .tables
+      .map { t =>
+        val key = tableKey(t.fullName)
+        if !logOf(key).contains(w) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"A subscription follows tables of the current database, not ${t.fullName}",
+              t.sourceLocation
+            )
+        key
+      }
+    w.createSubscription(c.name.leafName, keys, maxLag)
+
+  end createSubscription
 
   private def dropBranch(d: DropBranch)(using Context): Unit =
     val w    = currentLog("drop branch")
@@ -2959,6 +3007,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         )
       case d: DropBranch =>
         dropBranch(d)
+      case c: CreateSubscription =>
+        outsideTransaction("create subscription")
+        createSubscription(c)
+      case d: DropSubscription =>
+        outsideTransaction("drop subscription")
+        currentLog("drop subscription").dropSubscription(d.name.leafName)
+      case a: AdvanceSubscription =>
+        outsideTransaction("advance subscription")
+        currentLog("advance subscription").advanceSubscription(a.name.leafName, a.version)
       case c: CreateTable =>
         c.tableElems
           .collectFirst {
