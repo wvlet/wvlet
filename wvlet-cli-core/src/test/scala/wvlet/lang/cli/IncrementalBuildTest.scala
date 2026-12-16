@@ -355,6 +355,61 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     actionOf(build(dir), "x_a") shouldBe Some("full (marts.x_events was rebuilt)")
   }
 
+  test("keep a source in another schema readable from the version the model's build read") {
+    val events =
+      """model x_events with { materialized: 'table', schema: 'marts' } = {
+        |  from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, kind)
+        |}
+        |""".stripMargin
+    val dir = project(events + """
+        |model x_a with { materialized: 'incremental' } = {
+        |  from marts.x_events
+        |  where kind = 'a'
+        |  select id, kind
+        |}
+        |""".stripMargin)
+    build(dir)
+    val models = List("x_a")
+    build(dir, models)
+    def subscriptions = runOn(dir, "from d.system.subscriptions\nselect name, state", "marts")
+    subscriptions shouldContain "model-"
+    // marts keeps only its latest version, but not past what x_a read
+    runOn(dir, "from [[4, 'b'], [5, 'a']] as t(id, kind)\nappend to d.main.x_events", "marts")
+    runOn(dir, "call d.set_retention(days: 0)\ncall d.expire()", "marts")
+    actionOf(build(dir, models), "x_a") shouldBe Some("incremental (1 change)")
+    idsOf(dir, "x_a") shouldContain "[1, 3, 5]"
+    // A model that stops reading the source drops its subscription
+    IO.writeString(
+      IO.path(dir, "models.wv"),
+      events + """
+        |model x_a with { materialized: 'incremental' } = {
+        |  from [[1, 'a']] as t(id, kind)
+        |}
+        |""".stripMargin
+    )
+    build(dir, models)
+    subscriptions.contains("model-") shouldBe false
+  }
+
+  test("drop the subscriptions of a dropped model") {
+    val dir = project("""model x_events with { materialized: 'table', schema: 'marts' } = {
+        |  from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, kind)
+        |}
+        |
+        |model x_a with { materialized: 'incremental' } = {
+        |  from marts.x_events
+        |  where kind = 'a'
+        |  select id, kind
+        |}
+        |""".stripMargin)
+    build(dir)
+    build(dir, List("x_a"))
+    runOn(dir, "from d.system.subscriptions\nselect name", "marts") shouldContain "model-"
+    session(dir).dropTable("x_a")
+    runOn(dir, "from d.system.subscriptions\nselect name", "marts").contains("model-") shouldBe
+      false
+  }
+
   private val crossSchemaChain =
     """model y_events with { materialized: 'table' } = {
       |  from [[1, 'a'], [2, 'b'], [3, 'a']] as t(id, kind)

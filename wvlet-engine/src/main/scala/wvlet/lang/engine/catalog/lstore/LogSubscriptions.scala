@@ -282,6 +282,17 @@ object LogSubscriptions:
       now: () => Long = () => System.currentTimeMillis()
   ): SubscriptionRecord =
     checkName(name)
+    createAt(c, name, tables, maxLagMillis, now, None)
+
+  // `create` with the cursor at `at` (the head when None, at most the head), for any name
+  private def createAt(
+      c: LogCatalog,
+      name: String,
+      tables: Seq[LogId],
+      maxLagMillis: Long,
+      now: () => Long,
+      at: Option[Long]
+  ): SubscriptionRecord =
     if maxLagMillis <= 0 then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -304,13 +315,16 @@ object LogSubscriptions:
         case _ =>
       val (m, retention) = RetentionRecord.latest(storage)
       // Read after the retention record: no floor it records is above the head
-      val head   = c.head
-      val n      = prev.fold(1L)(_._1 + 1)
+      val head = c.head
+      val n    = prev.fold(1L)(_._1 + 1)
+      // No cursor below a floor this record shows: those versions may already be gone
+      val floor  = retention.floorOf(c.retentionKey)
+      val low    = tables.map(floor.of).maxOption.getOrElse(floor.floor)
       val record = SubscriptionRecord(
         name,
         c.branch,
         tables.distinct.sorted,
-        head,
+        at.fold(head)(_.max(low).min(head)),
         maxLagMillis,
         now()
       )
@@ -336,7 +350,47 @@ object LogSubscriptions:
     end while
     done.get
 
-  end create
+  end createAt
+
+  /**
+    * The reserved name of the subscription that keeps source `source` of incremental model `model`,
+    * of the database whose protocol id is `database`, readable from the version the model's last
+    * build read. `-` and `.` are outside [[checkName]]'s names, and every object store and file
+    * system keeps them in a path
+    */
+  def modelName(database: String, model: LogId, source: LogId): String =
+    s"${modelPrefix(database, model)}${source}"
+
+  /** The prefix of the [[modelName]]s of model `model` of database `database` */
+  def modelPrefix(database: String, model: LogId): String =
+    s"model-${database.toLowerCase}-${model}-"
+
+  /**
+    * Moves subscription `name` of branch `c`, following only `table`, to version `at` (at most the
+    * head): advances it when it is live and behind `at`, keeps it when ahead, and otherwise
+    * (missing, stale, dropped, or following another table) drops it and creates it again at `at`,
+    * or at the table's floor when expiry passed `at`. For the reserved [[modelName]]s
+    */
+  def follow(
+      c: LogCatalog,
+      name: String,
+      table: LogId,
+      at: Long,
+      now: () => Long = () => System.currentTimeMillis()
+  ): SubscriptionRecord =
+    val to = at.min(c.head)
+    latest(c.database, branchFolder(c), name) match
+      case Some(r @ (_, s)) if s.isLive && s.tables == Seq(table) =>
+        if s.version >= to then
+          s
+        else
+          advanceFrom(c, name, to, Some(r), now)._2
+      case other =>
+        if other.exists(_._2.state != SubscriptionState.dropped) then
+          drop(c, name, now)
+        createAt(c, name, Seq(table), DefaultMaxLagMillis, now, Some(to))
+
+  end follow
 
   /**
     * Moves the cursor of subscription `name` of branch `c` to `version`, which must be at or after
