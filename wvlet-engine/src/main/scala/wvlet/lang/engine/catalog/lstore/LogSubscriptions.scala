@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
@@ -444,6 +445,52 @@ object LogSubscriptions:
         ).filter(v => v > s.version && v <= head)
       }
       .minOption
+
+  /**
+    * The in-database cursors of branch `c` at `head`: each incremental model's recorded `base` (its
+    * `wvlet.incremental.*` properties) pins the sources in its own database, as a live subscription
+    * named `model:<table id>` with the default `max_lag` would. A model lagging past it stops
+    * pinning without a stale record: its next build finds the version expired and rebuilds fully
+    */
+  def modelPins(c: LogCatalog, head: Long, now: Long): Seq[SubscriptionRecord] =
+    val pins =
+      c.at(head)
+        .tables
+        .flatMap { (id, row) =>
+          IncrementalState
+            .fromProperties(row.properties)
+            .toSeq
+            .flatMap { st =>
+              // The next build reads a source from base, or after its own write when it wrote one
+              // (lastFileChange is then base + 1). A source in another database has its own base;
+              // one the build created has a provisional id
+              st.sources
+                .filter(_.base.isEmpty)
+                .flatMap(src => LogId.parse(src.tableId).map(_ -> src.lastFileChange.max(st.base)))
+                .filterNot(_._1.isRelative)
+                .groupMap(_._2)(_._1)
+                .toSeq
+                .sortBy(_._1)
+                .map { (cursor, ids) =>
+                  SubscriptionRecord(
+                    s"model:${id}",
+                    c.branch,
+                    ids.distinct.sorted,
+                    cursor,
+                    DefaultMaxLagMillis,
+                    st.refreshedAtMillis
+                  )
+                }
+            }
+        }
+        .toSeq
+    if pins.isEmpty then
+      pins
+    else
+      val times = CatalogExpiry.timesOf(c, head)
+      pins.filter(p => lagMillis(c, p, head, times, now) <= p.maxLagMillis)
+
+  end modelPins
 
   /** How far behind `s` lags at `now`, in milliseconds: 0 when caught up */
   def lagMillis(

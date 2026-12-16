@@ -15,6 +15,8 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.pipeline.IncrementalState
+import wvlet.lang.compiler.pipeline.SourceState
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogStorage
@@ -228,6 +230,56 @@ class LogSubscriptionsTest extends UniTest:
     c.removeOrphans(now = System.currentTimeMillis() + 2 * grace)
     storage.list("subscriptions/") shouldBe Seq("subscriptions/main/etl/00000000000000000002.json")
     LogSubscriptions.live(c, "etl")._2.version shouldBe c.head
+  }
+
+  test("should keep the versions an incremental model recorded until it lags past max_lag") {
+    val (storage, c, t, u) = setup()
+    val base               = c.head
+    committed(c.commit(Seq(CreateTable("m", cols))))
+    val m     = c.latest.tableId("m").get
+    val state = IncrementalState(
+      "f",
+      IncrementalState.RulesVersion,
+      base,
+      // A source in another database (with its own base) doesn't pin this one
+      List(SourceState("t", t.toString, 1, base), SourceState("x.u", u.toString, 1, base, Some(1))),
+      System.currentTimeMillis()
+    )
+    committed(c.commit(Seq(SetProperties(m, state.properties))))
+    for i <- 4 to 6 do
+      replace(storage, c, t, s"t${i}")
+      replace(storage, c, u, s"u${i}")
+    c.expire(keepLast, now = soon)
+    c.floor.of(t) shouldBe base
+    c.floor.of(u) shouldBe c.head
+    CatalogExpiry.checkRetained(c, Some(t), base, "t")
+    LogId.parse(t.toString) shouldBe Some(t)
+    // Past max_lag, the model stops pinning without a stale record; its next build rebuilds.
+    // The pass commits a horizon after the head it covered
+    val last = c.head
+    c.expire(keepLast, now = soon + LogSubscriptions.DefaultMaxLagMillis + day)
+    c.floor.of(t) shouldBe last
+    storage.list("subscriptions/") shouldBe Nil
+  }
+
+  test("should start a model's lag after the build's own write to a source") {
+    val (storage, c, t, _) = setup(1)
+    val base               = c.head
+    // The build wrote t at base + 1, then committed the model with its state
+    val written = replace(storage, c, t, "t-built")
+    committed(c.commit(Seq(CreateTable("m", cols))))
+    val m     = c.latest.tableId("m").get
+    val state = IncrementalState(
+      "f",
+      IncrementalState.RulesVersion,
+      base,
+      List(SourceState("t", t.toString, 1, written)),
+      0L
+    )
+    committed(c.commit(Seq(SetProperties(m, state.properties))))
+    // Long after the build, t hasn't changed since its write: no lag, so the pin holds there
+    val pins = LogSubscriptions.modelPins(c, c.head, System.currentTimeMillis() + 30 * day)
+    pins.map(p => (p.tables, p.version)) shouldBe Seq((Seq(t), written))
   }
 
 end LogSubscriptionsTest
