@@ -109,4 +109,60 @@ class WvletChangesCommandTest extends UniTest:
     ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should post each transaction to a webhook and advance only after it answered") {
+    import com.sun.net.httpserver.HttpServer
+    import java.net.InetSocketAddress
+    val sub    = s"target/cli-changes/hook-${System.nanoTime()}"
+    val bodies = java.util.concurrent.ConcurrentLinkedQueue[String]()
+    @volatile
+    var status = 200
+    val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+    server.createContext(
+      "/hook",
+      ex =>
+        val body = String(ex.getRequestBody.readAllBytes(), "UTF-8")
+        if status == 200 then
+          bodies.add(body)
+        ex.sendResponseHeaders(status, -1)
+        ex.close()
+    )
+    server.start()
+    try
+      val hook = s"http://127.0.0.1:${server.getAddress.getPort}/hook"
+      WvletMain.main(
+        Array(
+          "run",
+          s"create database '${sub}' as s\nuse s\nfrom [[1]] as t(id)\nsave to orders\n" +
+            "create subscription etl on orders\nfrom [[2]] as t(id)\nappend to orders\n" +
+            "from [[3], [4]] as t(id)\nappend to orders"
+        )
+      )
+      // A refused post fails the command and leaves the subscription
+      status = 400
+      intercept[WvletLangException](
+        WvletMain.main(Array("changes", sub, "orders", "--subscription", "etl", "--sink", hook))
+      )
+      bodies.isEmpty shouldBe true
+      status = 200
+      output("changes", sub, "orders", "--subscription", "etl", "--sink", hook).trim shouldBe ""
+      val posts = bodies.toArray.toSeq.map(_.toString)
+      posts.size shouldBe 2
+      posts(0) shouldContain "\"id\":2"
+      posts(1).trim.split("\n").size shouldBe 2
+      // The subscription moved past what the webhook holds
+      output("changes", sub, "orders", "--subscription", "etl", "--sink", hook)
+      bodies.size shouldBe 2
+    finally
+      server.stop(0)
+  }
+
+  test("should refuse a sink URI it can't send to") {
+    intercept[WvletLangException](
+      WvletMain.main(Array("changes", db, "orders", "--from", "0", "--sink", "s3://bucket/x"))
+    ).statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+    intercept[WvletLangException](
+      WvletMain.main(Array("changes", db, "orders", "--from", "0", "--sink", "localhost"))
+    ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
 end WvletChangesCommandTest

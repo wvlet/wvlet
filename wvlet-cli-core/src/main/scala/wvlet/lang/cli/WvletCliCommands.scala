@@ -245,47 +245,65 @@ trait WvletCliCommands extends LogSupport:
           "jsonl (default): one flat object per changed row; debezium: Debezium-style envelopes"
       )
       format: Option[String] = None,
+      @option(
+        prefix = "--sink",
+        description =
+          "Send each transaction's changes to an http(s):// webhook instead of standard output"
+      )
+      sink: Option[String] = None,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = handleCommand {
-    val lineFormat = format.fold(WvletChangeFormat.Jsonl)(WvletChangeFormat.of)
+    // Parse the format before opening a sink, which a failure would leave open
+    val chosen     = format.map(WvletChangeFormat.of)
+    val out        = sink.map(WvletChangeSink.open(_, table))
+    val lineFormat = chosen.getOrElse(out.fold(WvletChangeFormat.Jsonl)(_.defaultFormat))
     def run(start: Long, end: Option[Long]): Unit =
       val query  = WvletCliCommands.changesQuery(database, table, start, end, profile)
       val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
       WvletCliCommands.throwFirstError(result)
       WvletCliCommands
         .lastTableRows(result)
-        .filter(_.rows.nonEmpty)
-        .foreach(t =>
-          println(WvletChangeFormat.lines(lineFormat, database, table, t.rows).mkString("\n"))
-        )
-      Console.out.flush()
-    (from, subscription) match
-      case (Some(start), None) if !follow =>
-        run(start, to)
-      case (None, Some(s)) if to.isEmpty =>
-        val feed = WvletChangesFeed(database, table, s, profile)
-        // At least once: the cursor moves only after the changes up to `head` are written
-        def poll(): Boolean =
-          feed
-            .pending()
-            .map { (cursor, head) =>
-              // The range pending() checked, so the advance covers exactly what was written
-              run(cursor, Some(head))
-              feed.advance(head)
+        .foreach { t =>
+          // One transaction at a time, so a sink acknowledges whole transactions
+          WvletChangeFormat
+            .transactions(t.rows)
+            .foreach { rows =>
+              val lines = WvletChangeFormat.lines(lineFormat, database, table, rows)
+              out.fold(println(lines.mkString("\n")))(_.send(lines))
             }
-            .isDefined
-        poll()
-        while follow do
-          if !poll() then
-            Sleep.sleepMillis(WvletChangesFeed.PollIntervalMillis)
-      case _ =>
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            "wvlet changes needs --from <version> [--to <version>] or --subscription <name> " +
-              "[--follow]: find a version with show versions in <table>"
-          )
+        }
+      Console.out.flush()
+    try changesLoop(run)
+    finally out.foreach(_.close())
+
+    def changesLoop(run: (Long, Option[Long]) => Unit): Unit =
+      (from, subscription) match
+        case (Some(start), None) if !follow =>
+          run(start, to)
+        case (None, Some(s)) if to.isEmpty =>
+          val feed = WvletChangesFeed(database, table, s, profile)
+          // At least once: the cursor moves only after the changes up to `head` are written
+          def poll(): Boolean =
+            feed
+              .pending()
+              .map { (cursor, head) =>
+                // The range pending() checked, so the advance covers exactly what was written
+                run(cursor, Some(head))
+                feed.advance(head)
+              }
+              .isDefined
+          poll()
+          while follow do
+            if !poll() then
+              Sleep.sleepMillis(WvletChangesFeed.PollIntervalMillis)
+        case _ =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              "wvlet changes needs --from <version> [--to <version>] or --subscription <name> " +
+                "[--follow]: find a version with show versions in <table>"
+            )
   }
 
   private def runQuery(opt: WvletCliCompileOption, runOpt: WvletCliRunOption): Unit =
