@@ -65,6 +65,12 @@ import scala.jdk.CollectionConverters.*
   *     then plans and runs it, and the unit is released afterwards. The compiler keeps its standard
   *     library and catalog, as DuckDB's connection keeps its catalog; no compiled plan is reused.
   *     The compile time is also written to `*.runs.tsv` (`compile_ms`)
+  *   - `WVLET_ENGINE_BENCH_STATS`: with `WVLET_ENGINE_BENCH_KEYS=none`, what the engine may know
+  *     about the files besides their footers, which stay cached as DuckDB's
+  *     `parquet_metadata_cache` keeps them: `cached` (default; statistics computed by reading data,
+  *     i.e. string distinct counts, value samples and key run lengths, are kept across runs),
+  *     `per_run` (they are dropped before every engine run, so each run computes them again) or
+  *     `footer_only` (never computed: the engine plans from footer statistics alone)
   *   - `WVLET_ENGINE_BENCH_LAST`: one query to run after all the others, e.g. `q1`
   *   - `WVLET_ENGINE_BENCH_QUERIES`: comma-separated query names to run, e.g. `q1,q6` (default all)
   *   - `WVLET_ENGINE_BENCH_DUCKDB_THREADS`: DuckDB worker threads (default: DuckDB's own default,
@@ -167,6 +173,7 @@ object EngineTPCHBench extends LogSupport:
       contents: Boolean = false,
       passes: Int = 0,
       timeCompile: Boolean = false,
+      stats: BenchStats = BenchStats.Cached,
       lastQuery: Option[String] = None,
       fileListAB: Boolean = false,
       cluster: Option[ClusterBench.Settings] = None
@@ -174,6 +181,11 @@ object EngineTPCHBench extends LogSupport:
     require(
       !(abOff.isDefined && cluster.isDefined),
       "WVLET_ENGINE_BENCH_AB and WVLET_ENGINE_BENCH_CLUSTER can't be used together"
+    )
+
+    require(
+      stats == BenchStats.Cached || (keys == BenchKeys.NoKeys && !cold),
+      "WVLET_ENGINE_BENCH_STATS needs WVLET_ENGINE_BENCH_KEYS=none and no WVLET_ENGINE_BENCH_COLD"
     )
 
     require(passes >= 0, s"WVLET_ENGINE_BENCH_PASSES must not be negative, but got ${passes}")
@@ -184,6 +196,14 @@ object EngineTPCHBench extends LogSupport:
     )
 
   end BenchOptions
+
+  /**
+    * What the engine may learn about the files by reading their data (`WVLET_ENGINE_BENCH_STATS`)
+    */
+  enum BenchStats:
+    case Cached,
+      PerRun,
+      FooterOnly
 
   /** Which unique keys the engine is told about (`WVLET_ENGINE_BENCH_KEYS`) */
   enum BenchKeys:
@@ -244,6 +264,19 @@ object EngineTPCHBench extends LogSupport:
           contents = flag("WVLET_ENGINE_BENCH_CONTENTS"),
           passes = sys.env.get("WVLET_ENGINE_BENCH_PASSES").map(_.toInt).getOrElse(0),
           timeCompile = flag("WVLET_ENGINE_BENCH_TIME_COMPILE"),
+          stats =
+            sys.env.get("WVLET_ENGINE_BENCH_STATS").map(_.trim.toLowerCase) match
+              case None | Some("") | Some("cached") =>
+                BenchStats.Cached
+              case Some("per_run") =>
+                BenchStats.PerRun
+              case Some("footer_only") =>
+                BenchStats.FooterOnly
+              case Some(other) =>
+                throw IllegalArgumentException(
+                  s"WVLET_ENGINE_BENCH_STATS must be cached, per_run, or footer_only, but got ${other}"
+                )
+          ,
           lastQuery = sys.env.get("WVLET_ENGINE_BENCH_LAST").map(_.trim).filter(_.nonEmpty),
           abOff = abNames
             .filter(_.nonEmpty)
@@ -354,7 +387,12 @@ object EngineTPCHBench extends LogSupport:
             register(keys.take(1))
           case BenchKeys.NoKeys if folder(t).isEmpty =>
             // Not even the keys of a sidecar file next to the data
-            c.register(UnkeyedParquetSource(t, path))
+            c.register(
+              if opts.stats == BenchStats.Cached then
+                UnkeyedParquetSource(t, path)
+              else
+                StatsParquetSource(t, path, footerOnly = opts.stats == BenchStats.FooterOnly)
+            )
           case BenchKeys.NoKeys =>
             throw IllegalArgumentException(
               s"WVLET_ENGINE_BENCH_KEYS=none reads single files only, but ${t} is a folder"
@@ -372,6 +410,9 @@ object EngineTPCHBench extends LogSupport:
           catalog.ParquetFooterCache.clear()
           catalog.ParquetSource.clearCachedStatistics()
           newEngine()
+        else if opts.stats == BenchStats.PerRun then
+          catalog.ParquetSource.clearCachedStatistics()
+          engine
         else
           engine
       logEnvironment(conn, label, opts)
@@ -1196,7 +1237,8 @@ object EngineTPCHBench extends LogSupport:
           .getOrElse("java.version", "")}, max heap ${rt.maxMemory() / 1048576} MB",
       s"engine: parallelism ${exec
           .TaskRunner
-          .configuredParallelism(rt.availableProcessors())}, keys ${opts.keys}, cold ${opts.cold}",
+          .configuredParallelism(rt.availableProcessors())}, keys ${opts.keys}, cold ${opts
+          .cold}, stats ${opts.stats}",
       s"duckdb: ${duck.result().mkString(", ")}${
           if opts.duckdbDefaults then
             " (defaults)"
@@ -1218,6 +1260,34 @@ object EngineTPCHBench extends LogSupport:
   private class UnkeyedParquetSource(name: String, path: String)
       extends catalog.ParquetSource(name, path):
     override def uniqueKeys: Seq[Seq[String]] = Nil
+
+  /**
+    * A Parquet table with no unique keys that caches its footers, for `WVLET_ENGINE_BENCH_STATS`.
+    * With `footerOnly`, the statistics that only reading the data gives (string distinct counts,
+    * value samples, key run lengths) are unknown; integer and date distinct counts still come from
+    * the footers' min/max
+    */
+  private class StatsParquetSource(name: String, path: String, footerOnly: Boolean)
+      extends catalog.ParquetSource(name, path, footerCache = true):
+    override def uniqueKeys: Seq[Seq[String]]                      = Nil
+    override def estimatedDistinct(column: String): Option[Double] =
+      if footerOnly && schema.fields.exists(f => f.name == column && f.ptype == vector.PType.Str)
+      then
+        None
+      else
+        super.estimatedDistinct(column)
+
+    override def valueCounts(column: String): Option[catalog.ValueCounts] =
+      if footerOnly then
+        None
+      else
+        super.valueCounts(column)
+
+    override def keyRunLength(column: String): Option[Double] =
+      if footerOnly then
+        None
+      else
+        super.keyRunLength(column)
 
   /** Accumulated collection time of the JVM's garbage collectors */
   def gcMillis(): Long =
