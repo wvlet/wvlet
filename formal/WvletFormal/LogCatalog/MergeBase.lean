@@ -17,11 +17,17 @@ linear, and `MergeFrom` records add edges between logs, so the history is a DAG 
   `common_below`: every common ancestor is an ancestor of a candidate.
 - `base`: the candidate that every candidate is an ancestor of. `base_lowest`: it is a common
   ancestor, and every common ancestor is an ancestor of it. `base_none`: without one, no lowest
-  common ancestor exists (a criss-cross merge), so the merge fails.
+  common ancestor exists. With some candidate the merge is criss-cross and fails; with none, the
+  heads share only the empty version 0, which is then the base.
+- `base_commit_stable`: a plain commit on the target, after a target version that covers what the
+  source names of its log, keeps the base. A `MergeFrom` may move it, so a merge commits only when
+  no other one landed on the target since the version it read.
 - Retention: a pass caps the floor of branch `c`'s log at `clock x c` for every other live branch
   `x`. `cand_pinned`: each candidate on a live branch's log is such a pin, and `pins_keep`: as
-  clocks only grow (`clock_mono`), the floor of any earlier pass stays at or below every later
-  candidate, so a base on a live branch is never expired.
+  clocks only grow (`clock_mono`), the floor of a pass stays at or below every later candidate of
+  two branches that were live at it. A log a head named no version of at the pass has no pin from
+  it; the first version it names later was retained when it was merged. A branch created after the
+  pass at an old version isn't covered: its base may have expired, and its merge is then two-way.
 -/
 
 namespace Wvlet.LogCatalog.MergeBase
@@ -326,7 +332,7 @@ theorem base_lowest (h : History) (wf : WF h) (bs : List Nat) (a b x : Node) (ha
   exact anc_trans h wf _ _ _ hny
     ((anc_iff h wf y x hyn (anc_mem h _ _ hc.1).1 (mem_cands.mp hy).2.2).mpr (hall y hy))
 
-/-- Without a merge base, no common ancestor is below every other: the merge is criss-cross. -/
+/-- Without a merge base, no common ancestor `g` is one that every other is an ancestor of. -/
 theorem base_none (h : History) (wf : WF h) (bs : List Nat) (a b : Node) (ha : a ∈ nodes h)
     (hb : b ∈ nodes h) (hx : base h bs a b = none) (g : Node) (hg : g.1 ∈ bs) (h1 : 1 ≤ g.2)
     (hga : anc h g a) (hgb : anc h g b)
@@ -338,6 +344,48 @@ theorem base_none (h : History) (wf : WF h) (bs : List Nat) (a b : Node) (ha : a
   intro z hz
   have hc := cand_common h wf bs a b z ha hb hz
   exact anc_clock h wf z y (anc_trans h wf _ _ _ (hlow z hc.1 hc.2) hgy)
+
+theorem find?_congr_mem {α : Type} (l : List α) (p q : α → Bool) (h : ∀ x ∈ l, p x = q x) :
+    l.find? p = l.find? q := by
+  induction l with
+  | nil => rfl
+  | cons x l ih =>
+    simp only [List.find?_cons, h x List.mem_cons_self,
+      ih fun y hy => h y (List.mem_cons_of_mem _ hy)]
+
+/-- A plain commit `r` on the target's head `o` keeps the base with source `b`, when `o` covers what
+`b` names of the target's log: the source was read first. -/
+theorem base_commit_stable (r : Rec) (h : History) (wf : WF (r :: h)) (bs : List Nat) (o b : Node)
+    (hb : b ∈ nodes h) (ho : o ∈ nodes h) (hp : r.parents = [o]) (hr : r.node.1 = o.1)
+    (hcov : clock h b o.1 ≤ clock h o o.1) : base (r :: h) bs r.node b = base h bs o b := by
+  have old : ∀ m ∈ nodes h, ∀ c, clock (r :: h) m c = clock h m c := by
+    intro m hm c
+    rw [clock, ite_eq_right (mem_ne wf hm)]
+  have hself : clock h o o.1 ≤ r.node.2 := by
+    by_cases h1 : 1 ≤ clock h o o.1
+    · have hm := (anc_mem h _ _ (clock_anc h wf.1 o o.1 ho h1)).1
+      exact Nat.le_of_lt (wf.2.2.2 _ (by rw [hr]; exact hm)).1
+    · omega
+  have hc : cands (r :: h) bs r.node b = cands h bs o b := by
+    unfold cands
+    congr 1
+    apply List.map_congr_left
+    intro c _
+    rw [old b hb c]
+    by_cases hct : c = o.1
+    · subst hct
+      have : clock (r :: h) r.node o.1 = r.node.2 := by simp [clock, hr]
+      rw [this]
+      congr 1
+      omega
+    · have : clock (r :: h) r.node c = clock h o c := by simp [clock, hr, hct, hp, maxOf]
+      rw [this]
+  unfold base
+  simp only [hc]
+  apply find?_congr_mem
+  intro x hx
+  have hxm := (anc_mem h _ _ (cand_common h wf.1 bs o b x ho hb hx).1).1
+  simp only [old x hxm]
 
 /-! ### Retention of merge bases -/
 
@@ -368,19 +416,30 @@ theorem cand_pinned (h : History) (wf : WF h) (bs : List Nat) (x y : Nat) (a b n
       · exact Or.inr ⟨hy, by omega⟩
 
 /-- A floor `f` of log `n.1` that a pass capped at the pins of the heads it read (`a₀` of branch
-`x`, `b₀` of `y`) is at or below every later candidate of the two branches on that log. A branch
-created after the pass forks from a version at or above the floor, which is its first pin. -/
+`x`, `b₀` of `y`) is at or below every later candidate of the two branches on that log. A head that
+named no version of the log gave no pin; `hna` and `hnb` say the version it names later was retained
+at `f`, as the merge that brought it in read it or a source head's pin held it. -/
 theorem pins_keep (h : History) (wf : WF h) (bs : List Nat) (x y f : Nat) (a₀ b₀ a b n : Node)
     (hxy : x ≠ y) (ha₀ : anc h a₀ a) (hb₀ : anc h b₀ b) (ha : IsHead h x a) (hb : IsHead h y b)
-    (hfa : x ≠ n.1 → f ≤ clock h a₀ n.1) (hfb : y ≠ n.1 → f ≤ clock h b₀ n.1)
+    (hfa : x ≠ n.1 → 1 ≤ clock h a₀ n.1 → f ≤ clock h a₀ n.1)
+    (hfb : y ≠ n.1 → 1 ≤ clock h b₀ n.1 → f ≤ clock h b₀ n.1)
+    (hna : clock h a₀ n.1 = 0 → 1 ≤ clock h a n.1 → f ≤ clock h a n.1)
+    (hnb : clock h b₀ n.1 = 0 → 1 ≤ clock h b n.1 → f ≤ clock h b n.1)
     (hn : n ∈ cands h bs a b) : f ≤ n.2 := by
+  have h1 := (mem_cands.mp hn).2.2
   rcases cand_pinned h wf bs x y a b n hxy ha hb hn with ⟨hx, he⟩ | ⟨hy, he⟩
   · have := clock_mono h wf a₀ a ha₀ n.1
-    have := hfa hx
-    omega
+    by_cases h0 : clock h a₀ n.1 = 0
+    · have := hna h0 (by omega)
+      omega
+    · have := hfa hx (by omega)
+      omega
   · have := clock_mono h wf b₀ b hb₀ n.1
-    have := hfb hy
-    omega
+    by_cases h0 : clock h b₀ n.1 = 0
+    · have := hnb h0 (by omega)
+      omega
+    · have := hfb hy (by omega)
+      omega
 
 /-! ### Histories built by events, as the traces run them -/
 

@@ -10,14 +10,16 @@ of two changed contents (`cm`, diff3 for text) stays abstract.
   conflict. `merge3_theirs_unchanged`, `merge3_ours_unchanged`: the side that changed wins;
   `merge3_same`: a change made alike on both sides is kept. `merge3_conflict_iff`: a conflict is
   exactly two different changes that `cm` can't combine. `merge3_symm`: swapping the sides gives
-  the same result, up to which label the kept side has.
+  the same result, up to which label the kept side has. Paths are independent here: a file on one
+  side at a folder of the other is a conflict the merge adds, not modeled.
 - `merged B O T`: the merged state. `touched B T`: the paths the source changed, the only ones a
   merge can write (`untouched_kept`).
 - **Commit rule.** A merge computed at the target's version `O` writes `merged B O T` at the touched
   paths, and commits at a later state `H` under `NoPathChangeSince(O, touched paths)`.
   `merge_commit`: the commit then gives `merged B H T`, the merge at the version before it, and it
   has the same conflicts (`merge_commit_conflicts`). `npcs_agree` derives its hypothesis from
-  `NoPathChangeSince` over a workspace log.
+  `NoPathChangeSince` over a workspace log. `B` is the base at both versions: the commit also needs
+  that no other `MergeFrom` landed on the target in between (`MergeBase.base_commit_stable`).
 - `written_paths_not_enough`: naming only the paths the merge writes isn't enough. When both sides
   changed a path alike, the merge doesn't write it; if the target then reverts it, merging at the
   new version would take theirs, while the commit keeps the revert.
@@ -169,7 +171,8 @@ merge's entries, and others stay. -/
 def commitOn (B T : P → Option E) [DecidablePred (touched key B T)] (O H : P → Option E) (p : P) : Option E :=
   if touched key B T p then merged key cm B O T p else H p
 
-/-- Under the commit rule, the commit equals the merge at the version before it. -/
+/-- Under the commit rule, with the base unchanged, the commit equals the merge at the version before
+it. -/
 theorem merge_commit (B O H T : P → Option E) [DecidablePred (touched key B T)]
     (hc : ∀ p, touched key B T p → H p = O p) (p : P) :
     commitOn key cm B T O H p = merged key cm B H T p := by
