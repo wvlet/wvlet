@@ -52,6 +52,19 @@ object WvletChangeFormat:
 
   private val codec = summon[Weaver[ListMap[String, Any]]]
 
+  /**
+    * The rows of `changes()`, split into its transactions: runs of one `_version` and `_tx_ordinal`
+    */
+  def transactions(rows: Seq[ListMap[String, Any]]): Seq[Seq[ListMap[String, Any]]] =
+    def txOf(r: ListMap[String, Any]) = (r.get("_version"), r.get("_tx_ordinal"))
+    rows.foldLeft(Vector.empty[Vector[ListMap[String, Any]]]) { (txs, r) =>
+      txs.lastOption match
+        case Some(last) if txOf(last.head) == txOf(r) =>
+          txs.init :+ (last :+ r)
+        case _ =>
+          txs :+ Vector(r)
+    }
+
   /** The lines of `rows`, the rows of `changes()` on `table` of `database`, in format `format` */
   def lines(
       format: WvletChangeFormat,

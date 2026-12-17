@@ -157,6 +157,14 @@ wvlet changes data/prod orders --subscription etl --follow | my-sink
 
 `--format debezium` writes [Debezium](https://debezium.io/)-style envelopes instead, which Kafka Connect sinks and other CDC consumers read: one line per change, with `op` `c` (insert), `d` (delete), or `u` (an update, when `changes` pairs a deleted and an inserted row by key), the row's columns in `before` and `after` (null on the side that has none), `source` naming the database, table, version, transaction, and author, and `ts_ms`, the commit time in milliseconds. `--format jsonl`, the flat lines above, is the default.
 
+`--sink <uri>` sends the changes somewhere other than standard output, one transaction at a time, and with `--subscription` advances it only after the sink accepted everything up to the version it read, so delivery is at least once:
+
+- `--sink https://example.com/hook` POSTs each transaction's lines as `application/x-ndjson`. The client retries connection failures and 5xx answers; another non-2xx answer fails the command and leaves the subscription where it was. It works on the JVM and native CLIs.
+
+```bash
+wvlet changes data/prod orders --subscription etl --follow --sink https://example.com/hook
+```
+
 ```json
 {"before":{"id":1,"v":"a"},"after":{"id":1,"v":"z"},"op":"u","source":{"db":"data/prod","table":"orders","version":121,"tx_ordinal":0,"tx_id":"01m9w16hf5w9j6fw8g73pzvj61","author":"wvlet","ts_ms":1797310858755},"ts_ms":1797310858755}
 ```
