@@ -82,6 +82,12 @@ object LogFeature:
     */
   val Workspaces: LogFeature = LogFeature("workspaces", reader = true)
 
+  /**
+    * Merges of branches: the `MergeFrom` operation (tag 23), and the commit rule of a workspace's
+    * `workspace.main_commits` property
+    */
+  val MergeFrom: LogFeature = LogFeature("merge_from", reader = true)
+
   def isValidName(name: String): Boolean =
     name.nonEmpty && name.forall(c => c.isLetterOrDigit && c < 128 || c == '_')
 
@@ -222,7 +228,8 @@ object LogProtocol:
       LogFeature.OltpMirror,
       LogFeature.Schemas,
       LogFeature.DeleteFiles,
-      LogFeature.Workspaces
+      LogFeature.Workspaces,
+      LogFeature.MergeFrom
     ),
     requiredBy =
       tx =>

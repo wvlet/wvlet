@@ -20,7 +20,7 @@ Phase 4 of [2026-12-14-lstore-workspaces.md](2026-12-14-lstore-workspaces.md) (M
 
 ### Format
 
-- Operation `MergeFrom` (the next free tag, 23): source branch id and seq, base (branch id and seq, or nil), relations `[[origin branch id, origin id, target id]...]`, ancestors `[[branch id, seq]...]`, and the target version the merge read. Validation checks its shape, that a transaction has at most one, and that no other `MergeFrom` committed on the target after the version read. It is in the reader feature `merge_from`.
+- Operation `MergeFrom` (the next free tag, 23): source branch name, id, and seq, base (branch id and seq, or nil), relations `[[origin branch id, origin id, target id]...]`, ancestors `[[branch id, seq]...]`, and the target version the merge read. Validation checks its shape, that a transaction has at most one, and that no other `MergeFrom` committed on the target after the version read. It is in the reader feature `merge_from`.
 - A workspace's **identity** across branches is the branch log and id of the `CreateWorkspace` that made it. A merge that creates the source's workspace in the target records that identity with the new id, so later merges pair them from the target's log alone.
 - Relation `merges` (key: the operation's id) in roots' segments and the state hash, each only while it has a row.
 - `workspace.main_commits: merges` in a workspace's properties: validation rejects a `PutFiles` or `DeleteFiles` of it on `main` in a transaction without a `MergeFrom`, unless the transaction creates the workspace. Phase 1 didn't add the rule. The rule applies once the database lists `merge_from`, which setting the property adds, so every build that can commit then enforces it. A property an older build set has no effect until then.

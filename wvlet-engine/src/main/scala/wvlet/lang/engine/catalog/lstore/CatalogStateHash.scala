@@ -20,10 +20,10 @@ import wvlet.lang.lstore.LogValue.*
 /**
   * A hash of what reads see at one version of a catalog: every table with its schema and
   * properties, every live file with its entry and statistics, the snapshots, and every workspace
-  * with its properties and entries. A table with delete files adds them with their key columns, and
-  * the seq each data file's rows date from. It is the same on the JVM, Node.js, and Native for the
-  * same log, and the same with or without a root, since a root never changes a read. 64-bit FNV-1a
-  * over a canonical MessagePack encoding, as 16 hex digits
+  * with its properties and entries, and the merges. A table with delete files adds them with their
+  * key columns, and the seq each data file's rows date from. It is the same on the JVM, Node.js,
+  * and Native for the same log, and the same with or without a root, since a root never changes a
+  * read. 64-bit FNV-1a over a canonical MessagePack encoding, as 16 hex digits
   */
 object CatalogStateHash:
   def of(view: CatalogView): String =
@@ -107,10 +107,18 @@ object CatalogStateHash:
           )
         )
       }
+    // Merges, by id, only when any exists, after the schemas and workspaces (empty or not)
+    val merges = view
+      .merges
+      .toSeq
+      .sortBy(_._1)
+      .map((id, m) => ArrayValue(CatalogCodec.id(id) +: CatalogCodec.mergeFields(m)))
     val state =
       Seq(ArrayValue(tables), ArrayValue(snapshots)) ++
-        Option.when(schemas.nonEmpty || workspaces.nonEmpty)(ArrayValue(schemas)) ++
-        Option.when(workspaces.nonEmpty)(ArrayValue(workspaces))
+        Option.when(schemas.nonEmpty || workspaces.nonEmpty || merges.nonEmpty)(
+          ArrayValue(schemas)
+        ) ++ Option.when(workspaces.nonEmpty || merges.nonEmpty)(ArrayValue(workspaces)) ++
+        Option.when(merges.nonEmpty)(ArrayValue(merges))
     hex(fnv1a(LogBatchCodec.encodeValue(ArrayValue(state))))
 
   end of

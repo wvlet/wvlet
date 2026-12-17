@@ -234,6 +234,25 @@ enum CatalogOp:
   case CommitMessage(message: String)
 
   /**
+    * The transaction merges version `seq` of branch `branch` (its id, empty for `main`; `name` is
+    * its name then): the merge is an ancestor of the commit. `base` is the merge base, None when
+    * the heads share only the empty version 0. `relations` pairs each relation of the source the
+    * merge created in the target, as the branch and id it was first created with, with its id here.
+    * `ancestors` is the source's clock ([[LogMerges]]) where it exceeds the target's, so a head's
+    * clock comes from its own log. `targetSeq` is the version of the target the merge read: no
+    * other merge may have committed after it, since that could move the base
+    */
+  case MergeFrom(
+      name: String,
+      branch: String,
+      seq: Long,
+      base: Option[(String, Long)],
+      relations: Seq[MergedRelation],
+      ancestors: Seq[(String, Long)],
+      targetSeq: Long
+  )
+
+  /**
     * Moves the log's horizon to `horizon`: no read of a version below it may start, unless the
     * version is a snapshot's. Roots prune what only such reads see, and log batches below it can be
     * deleted (`design/lstore-format.md`, Log truncation)
@@ -286,6 +305,8 @@ enum CatalogOp:
         "delete_files"
       case _: CommitMessage =>
         "commit_message"
+      case _: MergeFrom =>
+        "merge_from"
 
 end CatalogOp
 
@@ -311,10 +332,11 @@ enum CatalogCondition:
   case NoPathChangeSince(workspace: LogId, base: Long, paths: Seq[String])
 
   /**
-    * The transaction's entries name `objects`, which it didn't upload: the writer found them live
-    * at seq `sourceSeq`, committed at `sourceTimeMillis`, of branch `sourceBranch`. Validation
-    * rejects a source older than [[CatalogSemantics.reuseWindowMillis]], so two-phase deletion
-    * never sweeps an object a later commit names
+    * The transaction's entries name `objects`, which it didn't upload: at `sourceTimeMillis` by its
+    * clock, the writer found them named by version `sourceSeq` of branch `sourceBranch`, which was
+    * retained then, however old. Validation rejects a read older than
+    * [[CatalogSemantics.reuseWindowMillis]], so two-phase deletion never sweeps an object a later
+    * commit names
     */
   case ReusesObjects(
       sourceBranch: String,
@@ -322,6 +344,22 @@ enum CatalogCondition:
       sourceTimeMillis: Long,
       objects: Seq[String]
   )
+
+/**
+  * A relation a merge created in the target: the branch (its id, empty for `main`) and id it was
+  * first created with, which every branch's copy shares, and its id in the target
+  */
+case class MergedRelation(originBranch: String, origin: LogId, id: LogId)
+
+/** A row of the `merges` relation: what a [[CatalogOp.MergeFrom]] recorded */
+case class MergeRow(
+    name: String,
+    branch: String,
+    seq: Long,
+    base: Option[(String, Long)],
+    relations: Seq[MergedRelation],
+    ancestors: Seq[(String, Long)]
+)
 
 /** A row of `system.tables` */
 case class TableRow(

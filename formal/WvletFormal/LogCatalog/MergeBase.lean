@@ -444,7 +444,7 @@ theorem pins_keep (h : History) (wf : WF h) (bs : List Nat) (x y f : Nat) (a₀ 
 /-! ### Histories built by events, as the traces run them -/
 
 /-- A branch event: a fork of a new branch at another's head, a commit, or a commit on a branch that
-records a merge of another's head. -/
+records a merge of another's head, which does nothing when it is an ancestor already. -/
 inductive Ev where
   | fork (branch source : Nat)
   | commit (branch : Nat)
@@ -465,7 +465,9 @@ def State.add (s : State) (b : Nat) (sources : List Node) : State :=
 def step (s : State) : Ev → State
   | .fork c b => ⟨s.hist, (c, s.head b) :: s.heads⟩
   | .commit b => s.add b []
-  | .merge t b => s.add t [s.head b]
+  | .merge t b =>
+    let n := s.head b
+    if n.2 ≤ clock s.hist (s.head t) n.1 then s else s.add t [n]
 
 def run (evs : List Ev) : State := evs.foldl step ⟨[], [(0, (0, 0))]⟩
 

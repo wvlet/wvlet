@@ -82,6 +82,8 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   val workspaceFiles = LogRelation[(LogId, String), WorkspaceEntry]("system.workspace_files")
   // The seq of the last put or delete at each path of a workspace (`NoPathChangeSince`)
   val pathChanges = LogRelation[(LogId, String), Long]("path_changes")
+  // Every `MergeFrom` of this branch and, up to its fork, its parent's, by operation id
+  val merges = LogRelation[LogId, MergeRow]("merges")
 
   @volatile
   private var adopted: Option[CatalogRoot] = None
@@ -173,6 +175,9 @@ trait CatalogReader:
       case (p, e) if p == path =>
         e
     }
+
+  /** The seq of the newest merge into this branch, 0 for none */
+  def lastMergeSeq: Long
 
   /** The columns of the table's own schema `version`, by column id */
   def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)]
@@ -442,6 +447,11 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     .scanFrom((id, from))
     .takeWhile((k, _) => k._1 == id)
     .map((k, s) => k._2 -> s)
+
+  /** Every merge, oldest first */
+  def merges: Iterator[(LogId, MergeRow)] = relations.merges.at(seq).scan()
+
+  override def lastMergeSeq: Long = relations.merges.lastAt(seq).fold(0L)(_._1.seq)
 
   /** `system.workspaces` */
   def workspaces: Iterator[(LogId, WorkspaceRow)] = relations.workspaces.at(seq).scan()

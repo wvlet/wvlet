@@ -76,7 +76,20 @@ class LogCatalog private (
     Option.when(branch != LogBranches.Main)(lookup(branch)).flatten
 
   // Tells a branch from a dropped one of the same name; empty for main
-  private[lstore] val branchId: String = branchInfo.fold("")(_.id)
+  private[catalog] val branchId: String = branchInfo.fold("")(_.id)
+
+  /**
+    * The branches whose logs this branch reads, itself first, then its parent and so on to main:
+    * each one's id, and the versions its log holds here, after `from` up to `to`
+    */
+  private[lstore] val lineage: Seq[LogCatalog.LogRange] =
+    def up(name: String, to: Long): List[LogCatalog.LogRange] =
+      Option.when(name != LogBranches.Main)(lookup(name)).flatten match
+        case Some(b) =>
+          LogCatalog.LogRange(b.id, b.forkSeq min to, to) :: up(b.parent, b.forkSeq min to)
+        case None =>
+          List(LogCatalog.LogRange("", 0L, to))
+    up(branch, Long.MaxValue)
 
   // The protocol this catalog checked last; commits re-read it when the log shows a newer one
   @volatile
@@ -110,7 +123,8 @@ class LogCatalog private (
     CatalogRules(
       relations,
       writable,
-      () => synchronized(checked).lists(Set(LogFeature.OltpMirror))
+      () => synchronized(checked).lists(Set(LogFeature.OltpMirror)),
+      () => branch == LogBranches.Main && synchronized(checked).lists(Set(LogFeature.MergeFrom))
     ),
     committerId,
     maxBatch = maxBatch,
@@ -475,6 +489,9 @@ class LogCatalog private (
 end LogCatalog
 
 object LogCatalog:
+  /** The versions after `from` up to `to`, held by the log of the branch with id `branchId` */
+  private[lstore] case class LogRange(branchId: String, from: Long, to: Long)
+
   /**
     * Whether a database with protocol `p` may have been truncated without truncation marks: builds
     * before the marks truncated only databases that list `log_truncation`

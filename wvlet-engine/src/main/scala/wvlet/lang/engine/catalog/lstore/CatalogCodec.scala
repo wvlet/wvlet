@@ -50,6 +50,7 @@ object CatalogCodec:
     val PutFiles           = 20
     val DeleteFiles        = 21
     val CommitMessage      = 22
+    val MergeFrom          = 23
 
   private object CondTag:
     val NoFileChangeSince   = 1
@@ -74,6 +75,8 @@ object CatalogCodec:
         Some(LogFeature.Schemas)
       case OpTag.CreateWorkspace | OpTag.PutFiles | OpTag.DeleteFiles | OpTag.CommitMessage =>
         Some(LogFeature.Workspaces)
+      case OpTag.MergeFrom =>
+        Some(LogFeature.MergeFrom)
       case _ =>
         None
 
@@ -101,8 +104,23 @@ object CatalogCodec:
     val workspaceConditions = tx
       .conditions
       .exists(c => c.tag == CondTag.NoPathChangeSince || c.tag == CondTag.ReusesObjects)
+    val mainCommits = tx
+      .operations
+      .filter(setsProperties)
+      .map(decode)
+      .exists {
+        case SetProperties(_, props) =>
+          props.contains(LogMerges.MainCommitsProperty)
+        case CreateWorkspace(_, props, _) =>
+          props.contains(LogMerges.MainCommitsProperty)
+        case _ =>
+          false
+      }
     Set(LogFeature.ColumnIds).filter(_ => keepsFiles) ++
-      Set(LogFeature.Workspaces).filter(_ => workspaceConditions)
+      Set(LogFeature.Workspaces).filter(_ => workspaceConditions) ++
+      Set(LogFeature.MergeFrom).filter(_ => mainCommits)
+
+  end requiredFeatures
 
   /** Whether `op` adds data or delete files: `AddFiles`, `AttachPartitionSet`, or `AddDeletes` */
   def addsFiles(op: LogOperation): Boolean =
@@ -135,6 +153,17 @@ object CatalogCodec:
   /** Whether `op` is a `PutFiles` or a `CommitMessage`, which the transaction-wide rules check */
   def isWorkspaceOp(op: LogOperation): Boolean =
     op.tag == OpTag.PutFiles || op.tag == OpTag.CommitMessage
+
+  /** Whether `op` changes a workspace's entries */
+  def changesPaths(op: LogOperation): Boolean =
+    op.tag == OpTag.PutFiles || op.tag == OpTag.DeleteFiles
+
+  /** Whether `op` sets a table's or workspace's properties */
+  def setsProperties(op: LogOperation): Boolean =
+    op.tag == OpTag.SetProperties || op.tag == OpTag.CreateWorkspace
+
+  /** Whether `op` is a `MergeFrom` */
+  def isMergeFrom(op: LogOperation): Boolean = op.tag == OpTag.MergeFrom
 
   /** Whether `op` is an `AddFiles`, whose inline rows a root compacts */
   def isAddFiles(op: LogOperation): Boolean = op.tag == OpTag.AddFiles
@@ -256,6 +285,12 @@ object CatalogCodec:
         LogOperation(OpTag.DeleteFiles, Seq(id(ws), ArrayValue(paths.map(StringValue(_)))))
       case CommitMessage(message) =>
         LogOperation(OpTag.CommitMessage, Seq(StringValue(message)))
+      case MergeFrom(name, branch, seq, base, relations, ancestors, targetSeq) =>
+        LogOperation(
+          OpTag.MergeFrom,
+          mergeFields(MergeRow(name, branch, seq, base, relations, ancestors)) :+
+            LongValue(targetSeq)
+        )
       case SetProperties(t, props) =>
         LogOperation(
           OpTag.SetProperties,
@@ -382,6 +417,9 @@ object CatalogCodec:
         DeleteFiles(toId(ws), strings(paths))
       case (OpTag.CommitMessage, Seq(StringValue(message))) =>
         CommitMessage(message)
+      case (OpTag.MergeFrom, fields :+ LongValue(targetSeq)) =>
+        val m = toMerge(fields)
+        MergeFrom(m.name, m.branch, m.seq, m.base, m.relations, m.ancestors, targetSeq)
       case (OpTag.SetProperties, Seq(t, ArrayValue(props))) =>
         SetProperties(
           toId(t),
@@ -453,6 +491,55 @@ object CatalogCodec:
         ReusesObjects(branch, seq, time, strings(objects))
       case _ =>
         unsupported(s"catalog condition ${c}")
+
+  private def version(v: (String, Long)): LogValue = ArrayValue(
+    Seq(StringValue(v._1), LongValue(v._2))
+  )
+
+  private def toVersion(v: LogValue): (String, Long) =
+    v match
+      case ArrayValue(Seq(StringValue(b), LongValue(s))) =>
+        b -> s
+      case other =>
+        unsupported(s"branch version ${other}")
+
+  /** The fields of a merge, in a `MergeFrom` (before its target version) and in a segment row */
+  private[lstore] def mergeFields(m: MergeRow): Seq[LogValue] = Seq(
+    StringValue(m.name),
+    StringValue(m.branch),
+    LongValue(m.seq),
+    m.base.map(version).getOrElse(NullValue),
+    ArrayValue(
+      m.relations.map(r => ArrayValue(Seq(StringValue(r.originBranch), id(r.origin), id(r.id))))
+    ),
+    ArrayValue(m.ancestors.map(version))
+  )
+
+  private[lstore] def toMerge(fields: Seq[LogValue]): MergeRow =
+    fields match
+      case Seq(
+            StringValue(name),
+            StringValue(branch),
+            LongValue(seq),
+            base,
+            ArrayValue(relations),
+            ArrayValue(ancestors)
+          ) =>
+        MergeRow(
+          name,
+          branch,
+          seq,
+          Option.when(base != NullValue)(toVersion(base)),
+          relations.map {
+            case ArrayValue(Seq(StringValue(b), origin, target)) =>
+              MergedRelation(b, toId(origin), toId(target))
+            case other =>
+              unsupported(s"merged relation ${other}")
+          },
+          ancestors.map(toVersion)
+        )
+      case other =>
+        unsupported(s"merge ${other}")
 
   private[lstore] def pairs(kvs: Seq[(String, String)]): LogValue = ArrayValue(
     kvs.sortBy(_._1).map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))

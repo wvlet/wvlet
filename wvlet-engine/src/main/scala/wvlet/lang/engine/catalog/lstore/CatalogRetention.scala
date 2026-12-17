@@ -517,7 +517,8 @@ object CatalogExpiry:
     * The floor `policy` gives branch `c` up to version `head` at time `now`, never below `prev`. A
     * protected dropped table's floor stays at most the version before its drop
     * (`Expiry.dropFloor`), and the floor of a table a pinned subscription follows at most its
-    * cursor (`Subscriptions.capFloor`)
+    * cursor (`Subscriptions.capFloor`). Merge bases pin workspaces the same way
+    * ([[LogMerges.pins]])
     */
   def floorOf(
       c: LogCatalog,
@@ -766,11 +767,22 @@ object CatalogExpiry:
     // after the latest record and before the next one is put: a subscription created after this
     // read puts that record first (LogSubscriptions.create), so the put fails and reads them again
     var subscriptions = Map.empty[String, Seq[(Long, SubscriptionRecord)]]
+    val mergeBases    = LogMerges.pins(branches, now)
     val record        =
       RetentionRecord.update(storage, Some(latest)) { current =>
         val p = policy.getOrElse(current.policy)
         subscriptions = LogSubscriptions.byBranch(storage)
-        RetentionRecord(p, floorsOf(branches, p, current, now, pinsOf(subscriptions, now)))
+        val pins = pinsOf(subscriptions, now)
+        RetentionRecord(
+          p,
+          floorsOf(
+            branches,
+            p,
+            current,
+            now,
+            (b, h) => pins(b, h) ++ mergeBases.getOrElse(b.branchId, Nil)
+          )
+        )
       }
     markStale(branches, subscriptions, now)
     // Read the exports after recording the floors: an export pins its files before it checks that

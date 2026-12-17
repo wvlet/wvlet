@@ -123,7 +123,7 @@ object OltpMirror:
         Some(t)
       case _: CreateTable | _: DropTable | _: CreateSnapshot | _: CloneTable | _: RewriteFiles |
           _: SetHorizon | _: CreateSchema | _: DropSchema | _: RenameSchema | _: CreateWorkspace |
-          _: PutFiles | _: DeleteFiles | _: CommitMessage =>
+          _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom =>
         None
 
 end OltpMirror
