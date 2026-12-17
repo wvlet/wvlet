@@ -54,21 +54,18 @@ trait VirtualFile extends Ordered[VirtualFile]:
   def isMarkdown: Boolean   = name.endsWith(".md")
   def isSourceFile: Boolean = isWv || isSQL
 
-  override def compare(other: VirtualFile): Int =
-    def split(s: String): List[Any] =
-      val alphabetOrNumber = """[^\d]+|\d+""".r
-      val num              = "[0-9]+".r
-      val parts            = alphabetOrNumber
-        .findAllIn(s)
-        .toList
-        .map {
-          case s if num.matches(s) =>
-            Try(s.toLong).getOrElse(s)
-          case x =>
-            x
-        }
-      parts
+  private lazy val sortKey: List[Any] = VirtualFile
+    .alphabetOrNumber
+    .findAllIn(path)
+    .toList
+    .map {
+      case s if VirtualFile.num.matches(s) =>
+        Try(s.toLong).getOrElse(s)
+      case x =>
+        x
+    }
 
+  override def compare(other: VirtualFile): Int =
     def cmp(x: List[Any], y: List[Any]): Int =
       (x, y) match
         case (Nil, Nil) =>
@@ -98,17 +95,21 @@ trait VirtualFile extends Ordered[VirtualFile]:
             case (hx, hy) =>
               hx.toString.compareTo(hy.toString)
 
-    cmp(split(path), split(other.path))
+    cmp(sortKey, other.sortKey)
 
   end compare
 
 end VirtualFile
 
+object VirtualFile:
+  private val alphabetOrNumber = """[^\d]+|\d+""".r
+  private val num              = "[0-9]+".r
+
 case class LocalFile(path: String) extends VirtualFile:
 
   override def name: String         = SourceIO.fileName(path)
   override def exists: Boolean      = SourceIO.existsFile(path)
-  override def isDirectory: Boolean = exists && SourceIO.isDirectory(path)
+  override def isDirectory: Boolean = SourceIO.isDirectory(path)
 
   override def contentString: String = SourceIO.readAsString(path)
 
