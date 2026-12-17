@@ -47,11 +47,19 @@ import scala.jdk.CollectionConverters.*
   *   WVLET_ENGINE_BENCH_SF=1 ./sbt "engineJVM/testOnly *EngineTPCHBench"
   * }}}
   *
+  * Every timed run (run 0 is the warm-up), in execution order, also goes to
+  * `target/engine-bench/<suite>-sf<sf>.runs.tsv`, with the time the JIT compilers spent meanwhile.
+  *
   * Environment variables (sbt forks the test JVM, so -D properties would not reach it):
   *   - `WVLET_ENGINE_BENCH_SF`: scale factor (required; the probe is ignored without it, so it
   *     never runs in CI). The data is generated once with DuckDB's tpch extension into
   *     `target/tpch-sf<sf>/<table>.parquet` and reused afterwards
   *   - `WVLET_ENGINE_BENCH_RUNS`: timed executions per query after one warm-up (default 3)
+  *   - `WVLET_ENGINE_BENCH_PASSES`: untimed passes over the whole suite before the first timed
+  *     query (default 0), the same for both engines, so that the suite's first queries don't run on
+  *     a cold JVM. The time of every query in every pass goes to
+  *     `target/engine-bench/<suite>-sf<sf>.passes.tsv`, to see when the times level off
+  *   - `WVLET_ENGINE_BENCH_LAST`: one query to run after all the others, e.g. `q1`
   *   - `WVLET_ENGINE_BENCH_QUERIES`: comma-separated query names to run, e.g. `q1,q6` (default all)
   *   - `WVLET_ENGINE_BENCH_DUCKDB_THREADS`: DuckDB worker threads (default: DuckDB's own default,
   *     all cores, the engine's default too). Set 1 for a single-threaded comparison
@@ -151,6 +159,8 @@ object EngineTPCHBench extends LogSupport:
       cold: Boolean = false,
       engineOnly: Boolean = false,
       contents: Boolean = false,
+      passes: Int = 0,
+      lastQuery: Option[String] = None,
       fileListAB: Boolean = false,
       cluster: Option[ClusterBench.Settings] = None
   ):
@@ -159,10 +169,14 @@ object EngineTPCHBench extends LogSupport:
       "WVLET_ENGINE_BENCH_AB and WVLET_ENGINE_BENCH_CLUSTER can't be used together"
     )
 
+    require(passes >= 0, s"WVLET_ENGINE_BENCH_PASSES must not be negative, but got ${passes}")
+
     require(
       !(engineOnly && contents),
       "WVLET_ENGINE_BENCH_CONTENTS needs DuckDB, which WVLET_ENGINE_BENCH_ENGINE_ONLY skips"
     )
+
+  end BenchOptions
 
   /** Which unique keys the engine is told about (`WVLET_ENGINE_BENCH_KEYS`) */
   enum BenchKeys:
@@ -221,6 +235,8 @@ object EngineTPCHBench extends LogSupport:
           cold = flag("WVLET_ENGINE_BENCH_COLD"),
           engineOnly = flag("WVLET_ENGINE_BENCH_ENGINE_ONLY"),
           contents = flag("WVLET_ENGINE_BENCH_CONTENTS"),
+          passes = sys.env.get("WVLET_ENGINE_BENCH_PASSES").map(_.toInt).getOrElse(0),
+          lastQuery = sys.env.get("WVLET_ENGINE_BENCH_LAST").map(_.trim).filter(_.nonEmpty),
           abOff = abNames
             .filter(_.nonEmpty)
             .map(names =>
@@ -381,7 +397,10 @@ object EngineTPCHBench extends LogSupport:
         .filter(u =>
           opts.queries.forall(qs => qs.contains(u.sourceFile.fileName.stripSuffix(".wv")))
         )
-        .sortBy(u => queryNumber(u.sourceFile.fileName))
+        .sortBy(u =>
+          val name = u.sourceFile.fileName
+          (opts.lastQuery.contains(name.stripSuffix(".wv")), queryNumber(name))
+        )
         .map(u => (u.sourceFile.fileName.stripSuffix(".wv"), benchUnit(u, specPath, opts.sf)))
 
       val outDir = File("target/engine-bench")
@@ -390,12 +409,58 @@ object EngineTPCHBench extends LogSupport:
         Option.when(opts.contents)(
           BenchContents(File(outDir, s"contents/${label}-sf${sfLabel(opts.sf)}"))
         )
+      val compiled = scala.collection.mutable.Map.empty[String, CompileResult]
+      def compileOnce(name: String, unit: CompilationUnit): CompileResult = compiled
+        .getOrElseUpdate(name, compiler.compileSingleUnit(unit))
+      val runLines = Seq.newBuilder[String]
+
+      // One untimed run of every query on both engines per pass, alternating which goes first
+      def warmupPasses(): Unit =
+        val lines = Seq.newBuilder[String]
+        (1 to opts.passes).foreach { pass =>
+          var duckTotal   = 0.0
+          var engineTotal = 0.0
+          units.foreach { (name, unit) =>
+            val compileResult = compileOnce(name, unit)
+            given Context     = compileResult.context
+            queryOf(unit).foreach { q =>
+              val sql                 = GenSQL.generateSQLFromRelation(q, addHeader = false).sql
+              def runDuckdb(): Double = timed(countRows(conn, sql))._1
+              def runEngine(): Double = worker
+                .submit(() => plannedRun(engineForRun(), q).ms)
+                .get(opts.timeoutSeconds.toLong, TimeUnit.SECONDS)
+              val jit0               = jitMillis()
+              val (duckMs, engineMs) =
+                if pass % 2 == 1 then
+                  val d = runDuckdb()
+                  (d, runEngine())
+                else
+                  val e = runEngine()
+                  (runDuckdb(), e)
+              duckTotal += duckMs
+              engineTotal += engineMs
+              lines += f"${pass}\t${name}\t${duckMs}%.1f\t${engineMs}%.1f\t${jitMillis() - jit0}"
+            }
+          }
+          info(
+            f"${label} untimed pass ${pass}: DuckDB ${duckTotal}%.1f ms  engine ${engineTotal}%.1f ms"
+          )
+        }
+        Files.writeString(
+          File(outDir, s"${label}-sf${sfLabel(opts.sf)}.passes.tsv").toPath,
+          ("pass\tquery\tduckdb_ms\tengine_ms\tjit_ms" +: lines.result()).mkString("", "\n", "\n")
+        )
+      end warmupPasses
+
+      if opts.passes > 0 then
+        warmupPasses()
+
       // Comparing contents waits until every query is timed
       val checks   = Seq.newBuilder[(String, () => ContentsCheck)]
       var timedOut = false
       val results  = units.map { (name, unit) =>
         contents.foreach(_.start(name))
-        val compileResult = compiler.compileSingleUnit(unit)
+        val compileResult = compileOnce(name, unit)
         given Context     = compileResult.context
         queryOf(unit) match
           case None =>
@@ -547,6 +612,8 @@ object EngineTPCHBench extends LogSupport:
               val first                     = onWorker(engineOnce(engineForRun()))
               val (engineFirst, engineRows) = (first.ms, first.rows)
               record(first.result)
+              runLines +=
+                f"${name}\t0\t${duckFirst}%.1f\t${engineFirst}%.1f\t${first.planMs}%.1f\t\t"
               // DuckDB and engine runs alternate, each going first every other run, so that a
               // load change on a shared machine hits both alike
               val duckRuns          = Seq.newBuilder[(Double, Double)]
@@ -555,16 +622,28 @@ object EngineTPCHBench extends LogSupport:
                 val (timing, result) = onWorker(engineTimed())
                 engRuns += timing
                 record(result)
+              val jitMs = Seq.newBuilder[Long]
               (1 to opts.runs).foreach { r =>
+                val jit0 = jitMillis()
                 if r % 2 == 1 then
                   duckRuns += duckdbTimed()
                   runEngine()
                 else
                   runEngine()
                   duckRuns += duckdbTimed()
+                jitMs += jitMillis() - jit0
               }
               val duck = duckRuns.result()
               val eng  = engRuns.result()
+              duck
+                .zip(eng)
+                .zip(jitMs.result())
+                .zipWithIndex
+                .foreach { case (((d, e), jit), i) =>
+                  runLines +=
+                    f"${name}\t${i + 1}\t${d._1}%.1f\t${e.ms}%.1f\t${e.planMs}%.1f\t${e
+                        .gcMs}%.0f\t${jit}"
+                }
               if opts.duckdbProfile && !opts.engineOnly then
                 val out = File(outDir, s"${label}-${name}.duckdb.json").getAbsolutePath
                 execute(conn, "set enable_profiling = 'json'")
@@ -632,6 +711,13 @@ object EngineTPCHBench extends LogSupport:
         )
       else
         report(label, opts, withContents)
+        Files.writeString(
+          File(outDir, s"${label}-sf${sfLabel(opts.sf)}.runs.tsv").toPath,
+          (
+            "query\trun\tduckdb_ms\tengine_ms\tengine_plan_ms\tengine_gc_ms\tjit_ms" +:
+              runLines.result()
+          ).mkString("", "\n", "\n")
+        )
       clusterVariants.flatMap(_.cluster).foreach(_.close())
       if opts.contents then
         failOnContents(results.map(r => r.name -> checked.getOrElse(r.name, notCompleted)))
@@ -1111,6 +1197,14 @@ object EngineTPCHBench extends LogSupport:
         total += math.max(0L, b.getCollectionTime)
       }
     total
+
+  /** Accumulated time of the JVM's JIT compiler threads, or 0 when the JVM can't tell */
+  def jitMillis(): Long =
+    val b = java.lang.management.ManagementFactory.getCompilationMXBean
+    if b != null && b.isCompilationTimeMonitoringSupported then
+      b.getTotalCompilationTime
+    else
+      0L
 
   /** Bytes allocated so far by all live threads, or 0 when the JVM can't tell */
   def allocatedBytes(): Long =
