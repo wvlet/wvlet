@@ -155,6 +155,12 @@ With `--subscription <name>` instead of `--from`, it reads after the [subscripti
 wvlet changes data/prod orders --subscription etl --follow | my-sink
 ```
 
+`--format debezium` writes [Debezium](https://debezium.io/)-style envelopes instead, which Kafka Connect sinks and other CDC consumers read: one line per change, with `op` `c` (insert), `d` (delete), or `u` (an update, when `changes` pairs a deleted and an inserted row by key), the row's columns in `before` and `after` (null on the side that has none), `source` naming the database, table, version, transaction, and author, and `ts_ms`, the commit time in milliseconds. `--format jsonl`, the flat lines above, is the default.
+
+```json
+{"before":{"id":1,"v":"a"},"after":{"id":1,"v":"z"},"op":"u","source":{"db":"data/prod","table":"orders","version":121,"tx_ordinal":0,"tx_id":"01m9w16hf5w9j6fw8g73pzvj61","author":"wvlet","ts_ms":1797310858755},"ts_ms":1797310858755}
+```
+
 ### `wvlet workspace`
 
 Read and change the files of an L-Store [workspace](../engines/wvlet-engine-lstore.md#workspaces) from a shell. Each command takes the database folder (or its `s3://`, `gs://`, or `az://` URI) and the workspace's name (`sales.docs` outside schema `main`), and `--profile` names the AWS profile of an `s3://` database. They work on every CLI (JVM, npm, and native).

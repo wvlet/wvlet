@@ -216,8 +216,8 @@ trait WvletCliCommands extends LogSupport:
   }
 
   @command(description =
-    "Write an L-Store table's row changes after a version, or a subscription's, as JSON lines, " +
-      "one transaction at a time"
+    "Write an L-Store table's row changes after a version, or a subscription's, as JSON lines " +
+      "or Debezium envelopes, one transaction at a time"
   )
   def changes(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
@@ -239,9 +239,16 @@ trait WvletCliCommands extends LogSupport:
         description = "With --subscription, keep waiting for new versions and writing their changes"
       )
       follow: Boolean = false,
+      @option(
+        prefix = "--format",
+        description =
+          "jsonl (default): one flat object per changed row; debezium: Debezium-style envelopes"
+      )
+      format: Option[String] = None,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = handleCommand {
+    val lineFormat = format.fold(WvletChangeFormat.Jsonl)(WvletChangeFormat.of)
     def run(start: Long, end: Option[Long]): Unit =
       val query  = WvletCliCommands.changesQuery(database, table, start, end, profile)
       val result = runLocally(WvletCliCompileOption().withQuery(query), defaultRunProfile, true)
@@ -249,7 +256,9 @@ trait WvletCliCommands extends LogSupport:
       WvletCliCommands
         .lastTableRows(result)
         .filter(_.rows.nonEmpty)
-        .foreach(t => println(t.toJsonLines))
+        .foreach(t =>
+          println(WvletChangeFormat.lines(lineFormat, database, table, t.rows).mkString("\n"))
+        )
       Console.out.flush()
     (from, subscription) match
       case (Some(start), None) if !follow =>

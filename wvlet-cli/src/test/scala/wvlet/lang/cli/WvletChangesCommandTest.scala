@@ -47,6 +47,20 @@ class WvletChangesCommandTest extends UniTest:
     lines.last shouldContain "\"_version\":2"
   }
 
+  test("should write Debezium envelopes with --format debezium") {
+    val lines =
+      output("changes", db, "orders", "--from", "1", "--format", "debezium").trim.split("\n").toSeq
+    lines.size shouldBe 1
+    lines.head shouldContain "\"before\":null"
+    lines.head shouldContain "\"after\":{\"id\":3,\"v\":\"c\"}"
+    lines.head shouldContain "\"op\":\"c\""
+    lines.head shouldContain "\"table\":\"orders\""
+    lines.head shouldContain "\"version\":2"
+    intercept[WvletLangException](
+      WvletMain.main(Array("changes", db, "orders", "--from", "1", "--format", "avro"))
+    ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
   test("should stop at --to and print nothing for an empty range") {
     output("changes", db, "orders", "--from", "0", "--to", "1").trim.split("\n").size shouldBe 2
     output("changes", db, "orders", "--from", "2").trim shouldBe ""
