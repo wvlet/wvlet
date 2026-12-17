@@ -54,11 +54,16 @@ holds it and its clock, the merge base of each pair of branches (`MergeBase.base
 `base_lowest` proves is the lowest common ancestor) or the candidates when there is none, and the
 oldest version of each branch's log another head names (`MergeBase.pins`, `pins_keep`).
 
+`merge3` gives, for every combination of no file and three contents at the base, in the target, and
+in the source, whether a merge conflicts and the entry it leaves (`Merge.merge3`), with a content
+merge that always conflicts, as for binary files.
+
 `horizon` lists, for horizons 0 to 5, pinned versions (none, a snapshot at 1, snapshots at 2 and 4),
 and past reads at versions 1 to 5, whether the horizon commit rule accepts the read
 (`Horizon.pastOk`, which `validate_root` proves makes validation the same on a pruned root).
 -/
 import WvletFormal.LogCatalog.Commit
+import WvletFormal.LogCatalog.Merge
 import WvletFormal.LogCatalog.MergeBase
 import WvletFormal.LogCatalog.Pruning
 import WvletFormal.LogCatalog.PartitionSets
@@ -795,6 +800,15 @@ def mergeBaseGenerated : List (String × List MergeBase.Ev) :=
   xs.flatMap fun (a, i) => xs.flatMap fun (b, j) => xs.map fun (c, k) =>
     (s!"generated {i}, {j}, then {k}", pre ++ [a, b, c])
 
+/-- The contents 1 to 3 of a file, or no file. -/
+def merge3Entries : List (Option Nat) := [none, some 1, some 2, some 3]
+
+def merge3Json (b o t : Option Nat) : String :=
+  let je : Option Nat → String := fun e => e.elim "null" toString
+  let r := Merge.merge3 id (fun _ _ _ => none) b o t
+  jobj [("base", je b), ("ours", je o), ("theirs", je t),
+    ("conflict", if r = .conflict then "true" else "false"), ("entry", je (r.entry o))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated ++ nsGenerated).map fun (n, b) => caseJson n b
@@ -829,7 +843,10 @@ def fixture : String :=
       "    " ++ pathChangeCaseJson n steps) ++ "\n  ],\n" ++
   "  \"mergeBaseRuns\": [\n" ++
     ",\n".intercalate ((mergeBaseScenarios ++ mergeBaseGenerated).map fun (n, evs) =>
-      "    " ++ mergeBaseJson n evs) ++ "\n  ]\n" ++
+      "    " ++ mergeBaseJson n evs) ++ "\n  ],\n" ++
+  "  \"merge3\": [\n" ++
+    ",\n".intercalate (merge3Entries.flatMap fun b => merge3Entries.flatMap fun o =>
+      merge3Entries.map fun t => "    " ++ merge3Json b o t) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces

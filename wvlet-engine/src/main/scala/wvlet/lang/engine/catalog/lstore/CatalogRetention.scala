@@ -772,7 +772,8 @@ object CatalogExpiry:
       RetentionRecord.update(storage, Some(latest)) { current =>
         val p = policy.getOrElse(current.policy)
         subscriptions = LogSubscriptions.byBranch(storage)
-        val pins = pinsOf(subscriptions, now)
+        val pins   = pinsOf(subscriptions, now)
+        val merges = StagedMerges.pins(storage, branches, now)
         RetentionRecord(
           p,
           floorsOf(
@@ -780,7 +781,9 @@ object CatalogExpiry:
             p,
             current,
             now,
-            (b, h) => pins(b, h) ++ mergeBases.getOrElse(b.branchId, Nil)
+            (b, h) =>
+              pins(b, h) ++ mergeBases.getOrElse(b.branchId, Nil) ++
+                merges.getOrElse(b.branchId, Nil)
           )
         )
       }

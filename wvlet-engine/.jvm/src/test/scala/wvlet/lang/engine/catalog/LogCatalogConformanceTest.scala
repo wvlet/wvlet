@@ -37,6 +37,7 @@ import wvlet.lang.engine.catalog.lstore.LogChangesets
 import wvlet.lang.engine.catalog.lstore.LogMerges
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.engine.catalog.lstore.MergeBase
+import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkspaceEntry
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
@@ -1391,6 +1392,60 @@ class LogCatalogConformanceTest extends UniTest:
         val got          = LogWorkspaces.diff(catalog.at(a).entries(w), catalog.at(b).entries(w))
         (name, a, b, rendered(got)) shouldBe (name, a, b, expected(d))
       }
+    }
+  }
+
+  test("should merge every traced path as the model does") {
+    val cases = section("merge3").toSeq
+    cases.size shouldBe 64
+    def content(v: JSONValue): Option[String] =
+      v match
+        case _: JSONNull =>
+          None
+        case x =>
+          Some(s"content ${num(x)}")
+    // One path per case, with a type that never merges by line
+    val paths = cases.zipWithIndex.map((c, i) => f"p${i}%02d.png" -> c)
+    val main  = LogCatalog.create(MemoryLogStorage())
+    val w     = new LogWarehouse("memory", main)
+    w.createWorkspace("docs", Map.empty, ifNotExists = false)
+    def set(branch: LogWarehouse, from: String, to: String): Unit =
+      val (puts, deletes) = paths
+        .filter((_, c) => content(c(from)) != content(c(to)))
+        .partition((_, c) => content(c(to)).isDefined)
+      branch.putFiles(
+        "docs",
+        puts.map((p, c) => LogWorkspaces.Upload(p, content(c(to)).get.getBytes("UTF-8")))
+      )
+      branch.removeFiles("docs", deletes.map(_._1))
+    w.putFiles(
+      "docs",
+      paths.flatMap((p, c) =>
+        content(c("base")).map(s => LogWorkspaces.Upload(p, s.getBytes("UTF-8")))
+      )
+    )
+    main.createBranch("dev")
+    val dev = new LogWarehouse("memory", LogCatalog.open(main.database))
+    dev.useBranch("dev")
+    set(dev, "base", "theirs")
+    w.refresh()
+    set(w, "base", "ours")
+    val conflicts =
+      w.mergeBranch("dev") match
+        case StagedMerges.Outcome.Conflicts(_, cs) =>
+          cs.map(_.path)
+        case other =>
+          fail(s"Expected conflicts: ${other}")
+    conflicts shouldBe paths.filter((_, c) => bool(c("conflict"))).map(_._1)
+    // The model's entry at a conflict is ours
+    conflicts.foreach(p => w.resolveConflict("docs", p, LogWarehouse.ResolveUsing.Ours))
+    val head = main.head
+    val view = main.latest
+    val id   = w.workspaceIdAt("docs", head).get
+    main.latest.merges.size shouldBe 1
+    paths.foreach { (p, c) =>
+      (p, view.entry(id, p).map(e => String(w.readEntry(e), "UTF-8"))) shouldBe
+        (p, content(c("entry")))
     }
   }
 

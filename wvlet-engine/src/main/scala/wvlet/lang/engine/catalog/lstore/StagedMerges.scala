@@ -1,0 +1,714 @@
+package wvlet.lang.engine.catalog.lstore
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.MemTable
+import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogBranches
+import wvlet.lang.lstore.LogFileInfo
+import wvlet.lang.lstore.LogStorage
+import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.*
+import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ULID
+
+import java.nio.charset.StandardCharsets
+
+/**
+  * Merges with conflicts (`design/lstore-format.md`, Staged merges). A staged merge is a series of
+  * records `merges/<target branch id>/<merge id>/<n>.json`, each put if absent at the next number:
+  * the first holds the source version and the conflicts, later ones a resolution each, a run that
+  * found other conflicts, or the end. The part that merged isn't stored: the commit merges again at
+  * the target's head with the resolutions, as the transaction whose id is the merge's
+  */
+object StagedMerges extends LogSupport:
+  import WorkspaceMerge.*
+
+  val folder = "merges/"
+
+  private val expiryMargin = 3600 * 1000L
+
+  /** A record of a staged merge */
+  enum Record:
+    /** The merge of version `seq` of branch `source` ran at version `targetSeq` */
+    case Run(
+        source: String,
+        sourceId: String,
+        seq: Long,
+        base: Option[(String, Long)],
+        targetSeq: Long,
+        conflicts: Seq[Conflict],
+        message: String,
+        author: String,
+        time: Long
+    )
+
+    /** Settles a conflict whose sides are `sides` */
+    case Resolve(
+        workspace: LogId,
+        path: String,
+        sides: String,
+        resolution: Resolution,
+        author: String,
+        time: Long
+    )
+
+    /** The merge committed, or was aborted */
+    case End(committed: Boolean, time: Long)
+
+  /** The state the records of a staged merge leave: `first` is the time of its first one */
+  case class Staged(
+      id: String,
+      last: Long,
+      first: Long,
+      run: Record.Run,
+      resolutions: Resolutions,
+      ended: Option[Record.End]
+  ):
+    def open: Seq[Conflict] = run.conflicts.filter(resolutionOf(_).isEmpty)
+
+    def resolutionOf(c: Conflict): Option[Resolution] = resolutions
+      .get((c.workspace, c.path))
+      .filter(_._1 == c.sides)
+      .map(_._2)
+
+    /**
+      * When it can't commit anymore: a margin before a grace period has passed, so a commit that
+      * started in time lands before garbage collection sweeps a file uploaded for a resolution
+      */
+    def expiresAt: Long = first + LogStorage.GraceMillis - expiryMargin
+
+    def isLive(now: Long): Boolean = ended.isEmpty && now < expiresAt
+
+  private def branchFolder(branchId: String): String =
+    val id =
+      if branchId.isEmpty then
+        LogBranches.Main
+      else
+        branchId
+    s"${folder}${id}/"
+
+  private[lstore] def path(branchId: String, id: String, n: Long): String =
+    f"${branchFolder(branchId)}${id}/${n}%020d.json"
+
+  private def numberOf(p: String): Option[(String, String, Long)] =
+    p.stripPrefix(folder).split('/') match
+      case Array(branch, id, file) =>
+        file.stripSuffix(".json").toLongOption.map((s"${folder}${branch}/", id, _))
+      case _ =>
+        None
+
+  // The state of a merge from its records 1, 2, ... until one is missing
+  private def read(storage: LogStorage, branchId: String, id: String): Option[Staged] =
+    def record(n: Long): Option[Record] = storage.read(path(branchId, id, n)).map(decode)
+    record(1).collect { case first: Record.Run =>
+      var s    = Staged(id, 1, first.time, first, Map.empty, None)
+      var next = record(2)
+      while next.isDefined do
+        s =
+          next.get match
+            case r: Record.Run =>
+              s.copy(run = r)
+            case r: Record.Resolve =>
+              s.copy(resolutions =
+                s.resolutions.updated((r.workspace, r.path), (r.sides, r.resolution))
+              )
+            case e: Record.End =>
+              s.copy(ended = s.ended.orElse(Some(e)))
+        s = s.copy(last = s.last + 1)
+        next = record(s.last + 1)
+      s
+    }
+
+  // `read`, without the merges whose records this build can't read: one must not stop others
+  private def readable(storage: LogStorage, branchId: String, id: String): Option[Staged] =
+    try
+      read(storage, branchId, id)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.UNSUPPORTED_LOG_FORMAT =>
+        warn(s"Skipping staged merge ${id}: ${e.getMessage}")
+        None
+
+  // Puts the record `f` makes of the latest state, again when another writer took its number
+  private def append(c: LogCatalog, id: String)(f: Staged => Record): Staged =
+    var done: Option[Staged] = None
+    while done.isEmpty do
+      val s = live(c, id)
+      if c.database.putOwnIfAbsent(path(c.branchId, id, s.last + 1), encode(f(s))) then
+        done = read(c.database, c.branchId, id)
+    done.get
+
+  /** The merges staged into branch `c` that neither ended nor expired, oldest first */
+  def of(c: LogCatalog, now: Long = System.currentTimeMillis()): Seq[Staged] =
+    val commits = c.latest
+    c.database
+      .list(branchFolder(c.branchId), limit = Int.MaxValue)
+      .flatMap(numberOf)
+      .map(_._2)
+      .distinct
+      .sorted
+      .flatMap(readable(c.database, c.branchId, _))
+      // A process may have stopped between the commit and its end record
+      .filter(s => s.isLive(now) && commits.commit(s.id).isEmpty)
+
+  private def live(c: LogCatalog, id: String): Staged =
+    def gone(reason: String) = StatusCode.INVALID_ARGUMENT.newException(s"Merge ${id} ${reason}")
+    read(c.database, c.branchId, id) match
+      case None =>
+        throw gone(s"isn't staged on branch ${c.branch}")
+      case Some(s) if s.ended.exists(_.committed) || c.latest.commit(id).isDefined =>
+        throw gone("is already committed")
+      case Some(s) if s.ended.isDefined =>
+        throw gone("was aborted")
+      case Some(s) if !s.isLive(System.currentTimeMillis()) =>
+        throw gone("has expired: merge the branch again")
+      case Some(s) =>
+        s
+
+  // The one staged merge of `c` that `id` names, or the only one `matches` when it is empty
+  private def find(c: LogCatalog, id: Option[String], what: String)(
+      matches: Staged => Boolean
+  ): Staged =
+    id match
+      case Some(i) =>
+        live(c, i)
+      case None =>
+        of(c).filter(matches) match
+          case Seq(s) =>
+            s
+          case Nil =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"No staged merge into branch ${c.branch} has ${what}")
+          case many =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Several merges into branch ${c.branch} have ${what}: name one of ${many
+                    .map(s => s"${s.id} (from ${s.run.source})")
+                    .mkString(", ")}"
+              )
+
+  /** What a merge, or a resolution, led to */
+  enum Outcome:
+    case UpToDate
+    case Merged(version: Long, paths: Int)
+
+    /** The conflicts left of the staged merge `id` */
+    case Conflicts(id: String, conflicts: Seq[Conflict])
+
+  /**
+    * Merges the head of branch `source` into branch `c`: one commit, or with conflicts, a staged
+    * merge. A merge of the same branch that is staged already runs again from the source's head,
+    * keeping the resolutions whose sides didn't change
+    */
+  def merge(
+      c: LogCatalog,
+      source: String,
+      message: Option[String] = None,
+      author: String = "wvlet"
+  ): Outcome =
+    if source == c.branch then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Can't merge branch ${source} into itself")
+    val from   = c.onBranch(source)
+    val side   = Side(from, from.head)
+    val staged = of(c).filter(_.run.sourceId == from.branchId).lastOption
+    staged match
+      case Some(s) =>
+        finish(c, s, side, message.getOrElse(s.run.message), author)
+      case None =>
+        val id   = ULID.newULIDString
+        val text = message.getOrElse(defaultMessage(source, c.branch))
+        run(side, c, id, text, author) match
+          case Result.UpToDate =>
+            Outcome.UpToDate
+          case Result.Merged(seq, n) =>
+            Outcome.Merged(seq, n)
+          case Result.Conflicts(p) =>
+            c.database.put(path(c.branchId, id, 1), encode(runOf(p, text, author)))
+            Outcome.Conflicts(id, p.conflicts)
+
+  end merge
+
+  private def runOf(p: Plan, message: String, author: String): Record.Run = Record.Run(
+    p.source.catalog.branch,
+    p.source.catalog.branchId,
+    p.source.seq,
+    p.mergeFrom.base,
+    p.target.seq,
+    p.conflicts,
+    message,
+    author,
+    System.currentTimeMillis()
+  )
+
+  // Merges again with the staged resolutions, and commits or records the conflicts left
+  private def finish(
+      c: LogCatalog,
+      s: Staged,
+      source: Side,
+      message: String,
+      author: String
+  ): Outcome =
+    committedAs(c, s.id) match
+      case Some(Result.Merged(seq, n)) =>
+        // Another session that settled the other conflicts committed this one's resolution too
+        Outcome.Merged(seq, n)
+      case _ =>
+        // Not a merge another session aborted meanwhile
+        live(c, s.id)
+        run(source, c, s.id, message, author, s.resolutions) match
+          case Result.Conflicts(p) =>
+            append(c, s.id)(_ => runOf(p, message, author))
+            Outcome.Conflicts(s.id, p.conflicts)
+          case Result.Merged(seq, n) =>
+            end(c, s)
+            Outcome.Merged(seq, n)
+          case Result.UpToDate =>
+            end(c, s)
+            Outcome.UpToDate
+
+  end finish
+
+  // A committed merge is known from the log: the record only saves later readers the lookup
+  private def end(c: LogCatalog, s: Staged): Unit =
+    val latest = read(c.database, c.branchId, s.id).getOrElse(s)
+    c.database
+      .putIfAbsent(
+        path(c.branchId, s.id, latest.last + 1),
+        encode(Record.End(committed = true, System.currentTimeMillis()))
+      )
+
+  /**
+    * Settles the conflict at `path` of workspace `workspace` (an id of branch `c`) and commits the
+    * merge when no conflict is left. `how` gives the resolution from the merge's id and the
+    * conflict
+    */
+  def resolve(
+      c: LogCatalog,
+      workspace: LogId,
+      path: String,
+      mergeId: Option[String] = None,
+      author: String = "wvlet"
+  )(how: (String, Conflict) => Resolution): Outcome =
+    def at(s: Staged): Option[Conflict] = s
+      .run
+      .conflicts
+      .find(x => x.workspace == workspace && x.path == path)
+    val what     = s"a conflict at '${path}'"
+    val s        = find(c, mergeId, what)(at(_).isDefined)
+    val conflict = at(s).getOrElse(
+      throw StatusCode.INVALID_ARGUMENT.newException(s"Merge ${s.id} doesn't have ${what}")
+    )
+    val resolution = how(s.id, conflict)
+    if conflict.reason == ConflictReason.Folder && resolution != Resolution.Ours then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"'${path}' is a file on one branch and in the way of a folder on the other: keep ours, " +
+            s"or commit a change to ${c.branch} that moves one of them, then merge again"
+        )
+    if conflict.reason == ConflictReason.NoBase && resolution == Resolution.Base then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"The merge base of '${path}' can't be read: use ours, theirs, or a file")
+    val next =
+      append(c, s.id)(_ =>
+        Record.Resolve(
+          workspace,
+          path,
+          conflict.sides,
+          resolution,
+          author,
+          System.currentTimeMillis()
+        )
+      )
+    // Settling a path may free the one in its way, which only another run tells
+    if next.open.forall(_.reason == ConflictReason.Folder) then
+      finish(c, next, sourceOf(c, next), next.run.message, next.run.author)
+    else
+      Outcome.Conflicts(next.id, next.open)
+
+  end resolve
+
+  private def sourceOf(c: LogCatalog, s: Staged): Side =
+    def gone = StatusCode
+      .INVALID_ARGUMENT
+      .newException(
+        s"Merge ${s.id} can't finish: branch ${s.run.source} was dropped. Abort the merge"
+      )
+    if s.run.source != LogBranches.Main && !c.branches.exists(_.name == s.run.source) then
+      throw gone
+    val from = c.onBranch(s.run.source)
+    if from.branchId != s.run.sourceId then
+      throw gone
+    Side(from, s.run.seq)
+
+  /**
+    * Drops the staged merge `id` of branch `c`, or its only one. A merge another process is
+    * committing at the same moment may still land; `revert` undoes it
+    */
+  def abort(c: LogCatalog, id: Option[String] = None): String =
+    val s = find(c, id, "conflicts")(_ => true)
+    append(c, s.id)(_ => Record.End(committed = false, System.currentTimeMillis()))
+    s.id
+
+  /** The columns of `system.merge_conflicts` */
+  val conflictSchema: Schema = Schema(
+    IndexedSeq(
+      Field("merge_id", PType.Str),
+      Field("source", PType.Str),
+      Field("source_version", PType.Int64),
+      Field("workspace", PType.Str),
+      Field("path", PType.Str),
+      Field("reason", PType.Str),
+      Field("resolution", PType.Str),
+      Field("base_object_path", PType.Str),
+      Field("our_object_path", PType.Str),
+      Field("their_object_path", PType.Str),
+      Field("text", PType.Str),
+      Field("expires_at", PType.TimestampTz)
+    )
+  )
+
+  /**
+    * `system.merge_conflicts`: the conflicts of the merges staged into branch `c`. `resolution` is
+    * null while one is open, and `text` the line merge of an open one with git's markers, when both
+    * sides are text
+    */
+  def conflictTable(c: LogCatalog, as: String): MemTable =
+    val read  = reader(c)
+    val found = of(c).flatMap(s => s.run.conflicts.map(s -> _)).toIndexedSeq
+    val rows  =
+      LogCatalog.parallelCalls(found.size) { i =>
+        val (s, x)   = found(i)
+        val resolved = s.resolutionOf(x).map(nameOf)
+        val text     =
+          if resolved.isDefined then
+            None
+          else
+            try
+              markedText(x, read)
+            catch
+              // An object a racing expiry deleted: the conflict still shows, and merging again helps
+              case e: WvletLangException if e.statusCode == StatusCode.FILE_NOT_FOUND =>
+                None
+        Seq(
+          s.id,
+          s.run.source,
+          s.run.seq,
+          x.name,
+          x.path,
+          nameOf(x.reason),
+          resolved.orNull,
+          x.base.map(_.objectPath).orNull,
+          x.ours.map(_.objectPath).orNull,
+          x.theirs.map(_.objectPath).orNull,
+          text.orNull,
+          s.expiresAt * 1000L
+        )
+      }
+    MemTable(as, conflictSchema, Seq(LogSystemTables.batchOf(conflictSchema, rows)), Nil)
+
+  end conflictTable
+
+  // ---- Retention and garbage collection ----
+
+  // The latest state of every staged merge of the database, with its target's folder
+  private def all(storage: LogStorage): Seq[Staged] = storage
+    .list(folder, limit = Int.MaxValue)
+    .flatMap(numberOf)
+    .map((branch, id, _) => (branch.stripPrefix(folder).stripSuffix("/"), id))
+    .distinct
+    .flatMap { (branch, id) =>
+      readable(
+        storage,
+        if branch == LogBranches.Main then
+          ""
+        else
+          branch
+        ,
+        id
+      )
+    }
+
+  /**
+    * The versions open staged merges read, which an expiry pass over `branches` keeps until the
+    * merges expire: the source's, and the merge base
+    */
+  private[lstore] def pins(
+      storage: LogStorage,
+      branches: Seq[(LogCatalog, Long)],
+      now: Long
+  ): Map[String, Seq[SubscriptionRecord]] =
+    val byId = branches.map((b, _) => b.branchId -> b).toMap
+    all(storage)
+      .filter(_.isLive(now))
+      .flatMap(s => ((s.run.sourceId, s.run.seq) +: s.run.base.toSeq).map(v => (s.run.time, v)))
+      .flatMap { case (time, (id, seq)) =>
+        byId
+          .get(id)
+          .flatMap { b =>
+            val ids =
+              b.relations
+                .workspaces
+                .entries
+                .collect {
+                  case (w, vs) if vs.exists(_.visibleAt(seq)) =>
+                    w
+                }
+                .toSeq
+                .sorted
+            Option.when(ids.nonEmpty)(
+              id -> SubscriptionRecord("staged_merge", b.branch, ids, seq, Long.MaxValue, time)
+            )
+          }
+      }
+      .groupMap(_._1)(_._2)
+
+  end pins
+
+  /**
+    * Deletes the records of merges that ended, expired, or whose target was dropped, once all of
+    * them are older than `cutoff`. Returns the deleted paths with their sizes. The first record
+    * goes last, so an interrupted pass leaves a merge that reads as expired
+    */
+  def collect(storage: LogStorage, cutoff: Long): Seq[(String, Long)] =
+    def old(i: Option[LogFileInfo]) = i.exists(_.modifiedMillis < cutoff)
+    val gone                        = storage
+      .listInfo(folder)
+      .toSeq
+      .flatMap((p, i) => numberOf(p).map((branch, id, n) => (branch, id) -> (n, p, i)))
+      .groupMap(_._1)(_._2)
+      .toSeq
+      .sortBy(_._1)
+      // A merge whose first record is past the grace period has ended or expired
+      .filter((_, records) => records.forall(r => old(r._3)))
+      .flatMap((_, records) => records.sortBy(-_._1))
+    gone.foreach((_, p, _) => storage.deleteAll(Seq(p)))
+    gone.map((_, p, i) => p -> i.fold(0L)(_.size))
+
+  // ---- Codec ----
+
+  private def str(s: String): JSONValue = JSONString(s)
+
+  private def entryJSON(e: Option[WorkspaceEntry]): JSONValue =
+    e.fold(JSONNull()) { e =>
+      JSONObject(
+        Seq(
+          "object"   -> str(e.objectPath),
+          "bytes"    -> JSONLong(e.bytes),
+          "crc32"    -> JSONLong(e.crc32),
+          "sha256"   -> str(e.sha256),
+          "mode"     -> str(e.mode),
+          "metadata" -> JSONObject(e.metadata.map((k, v) => k -> str(v)))
+        ) ++ e.contentType.map(t => "content_type" -> str(t)) ++
+          e.offset.map(o => "offset" -> JSONLong(o))
+      )
+    }
+
+  private def conflictJSON(c: Conflict): JSONValue = JSONObject(
+    Seq(
+      "workspace" -> str(c.workspace.toString),
+      "name"      -> str(c.name),
+      "path"      -> str(c.path),
+      "reason"    -> str(nameOf(c.reason)),
+      "base"      -> entryJSON(c.base),
+      "ours"      -> entryJSON(c.ours),
+      "theirs"    -> entryJSON(c.theirs)
+    )
+  )
+
+  /** The name of a reason in records and `system.merge_conflicts` */
+  def nameOf(r: ConflictReason): String =
+    r match
+      case ConflictReason.NoBase =>
+        "no_base"
+      case other =>
+        other.toString.toLowerCase
+
+  /** The name of a resolution, as `resolve ... using` spells it */
+  def nameOf(r: Resolution): String =
+    r match
+      case Resolution.Ours =>
+        "ours"
+      case Resolution.Theirs =>
+        "theirs"
+      case Resolution.Base =>
+        "base"
+      case Resolution.File(_) =>
+        "file"
+
+  private[lstore] def encode(r: Record): Array[Byte] =
+    val fields =
+      r match
+        case r: Record.Run =>
+          Seq(
+            "kind"      -> str("run"),
+            "source"    -> str(r.source),
+            "source_id" -> str(r.sourceId),
+            "version"   -> JSONLong(r.seq),
+            "base"      ->
+              r.base
+                .fold(JSONNull(): JSONValue)((b, s) => JSONArray(IndexedSeq(str(b), JSONLong(s)))),
+            "target_version" -> JSONLong(r.targetSeq),
+            "conflicts"      -> JSONArray(r.conflicts.map(conflictJSON).toIndexedSeq),
+            "message"        -> str(r.message),
+            "author"         -> str(r.author),
+            "time"           -> JSONLong(r.time)
+          )
+        case r: Record.Resolve =>
+          Seq(
+            "kind"      -> str("resolve"),
+            "workspace" -> str(r.workspace.toString),
+            "path"      -> str(r.path),
+            "sides"     -> str(r.sides),
+            "using"     -> str(nameOf(r.resolution)),
+            "author"    -> str(r.author),
+            "time"      -> JSONLong(r.time)
+          ) ++ (
+            r.resolution match
+              case Resolution.File(e) =>
+                Seq("file" -> entryJSON(Some(e)))
+              case _ =>
+                Nil
+          )
+        case r: Record.End =>
+          Seq(
+            "kind"  -> str("end"),
+            "state" ->
+              str(
+                if r.committed then
+                  "committed"
+                else
+                  "aborted"
+              ),
+            "time" -> JSONLong(r.time)
+          )
+    JSONObject(fields).toJSON.getBytes(StandardCharsets.UTF_8)
+
+  end encode
+
+  private[lstore] def decode(bytes: Array[Byte]): Record =
+    val text                        = String(bytes, StandardCharsets.UTF_8)
+    def invalid: WvletLangException = StatusCode
+      .UNSUPPORTED_LOG_FORMAT
+      .newException(s"Invalid staged merge record: ${text}")
+    class Fields(v: JSONValue):
+      private val m =
+        v match
+          case JSONObject(e) =>
+            e.toMap
+          case _ =>
+            throw invalid
+      def get(k: String): Option[JSONValue] = m
+        .get(k)
+        .filter {
+          case _: JSONNull =>
+            false
+          case _ =>
+            true
+        }
+      def str(k: String): String =
+        get(k) match
+          case Some(JSONString(s)) =>
+            s
+          case _ =>
+            throw invalid
+      def long(k: String): Long = get(k).map(longOf).getOrElse(throw invalid)
+      def id(k: String): LogId  = LogId.parse(str(k)).getOrElse(throw invalid)
+    def longOf(v: JSONValue): Long =
+      v match
+        case JSONLong(x) =>
+          x
+        case JSONDouble(x) =>
+          x.toLong
+        case _ =>
+          throw invalid
+    def entry(v: JSONValue): WorkspaceEntry =
+      val f = Fields(v)
+      WorkspaceEntry(
+        f.str("object"),
+        f.long("bytes"),
+        f.long("crc32"),
+        f.str("sha256"),
+        f.get("content_type").map(_ => f.str("content_type")),
+        f.str("mode"),
+        f.get("metadata") match
+          case Some(JSONObject(kvs)) =>
+            kvs.map {
+              case (k, JSONString(s)) =>
+                k -> s
+              case _ =>
+                throw invalid
+            }
+          case _ =>
+            throw invalid
+        ,
+        f.get("offset").map(longOf)
+      )
+    def conflict(v: JSONValue): Conflict =
+      val f = Fields(v)
+      Conflict(
+        f.id("workspace"),
+        f.str("name"),
+        f.str("path"),
+        ConflictReason.values.find(r => nameOf(r) == f.str("reason")).getOrElse(throw invalid),
+        f.get("base").map(entry),
+        f.get("ours").map(entry),
+        f.get("theirs").map(entry)
+      )
+    val f = Fields(JSON.parse(text))
+    f.str("kind") match
+      case "run" =>
+        Record.Run(
+          f.str("source"),
+          f.str("source_id"),
+          f.long("version"),
+          f.get("base")
+            .map {
+              case JSONArray(IndexedSeq(JSONString(b), s)) =>
+                b -> longOf(s)
+              case _ =>
+                throw invalid
+            },
+          f.long("target_version"),
+          f.get("conflicts") match
+            case Some(JSONArray(cs)) =>
+              cs.map(conflict)
+            case _ =>
+              throw invalid
+          ,
+          f.str("message"),
+          f.str("author"),
+          f.long("time")
+        )
+      case "resolve" =>
+        Record.Resolve(
+          f.id("workspace"),
+          f.str("path"),
+          f.str("sides"),
+          f.str("using") match
+            case "ours" =>
+              Resolution.Ours
+            case "theirs" =>
+              Resolution.Theirs
+            case "base" =>
+              Resolution.Base
+            case "file" =>
+              Resolution.File(entry(f.get("file").getOrElse(throw invalid)))
+            case _ =>
+              throw invalid
+          ,
+          f.str("author"),
+          f.long("time")
+        )
+      case "end" =>
+        Record.End(f.str("state") == "committed", f.long("time"))
+      case _ =>
+        throw invalid
+    end match
+
+  end decode
+
+end StagedMerges

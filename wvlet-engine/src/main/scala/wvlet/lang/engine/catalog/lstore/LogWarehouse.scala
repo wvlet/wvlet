@@ -30,6 +30,7 @@ import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
+import wvlet.lang.lstore.text.TextLines
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.TablePin
@@ -1105,6 +1106,8 @@ class LogWarehouse(
       Some(LogChangesets.table(c, view, as, defaultSchema))
     else if name.equalsIgnoreCase("workspace_log") then
       Some(LogWorkspaces.logTable(c, view, as, workspaceName(view, _)))
+    else if name.equalsIgnoreCase("merge_conflicts") then
+      Some(StagedMerges.conflictTable(c, as))
     else if name.equalsIgnoreCase("workspace_files") then
       val rows = view
         .workspaces
@@ -1257,24 +1260,7 @@ class LogWarehouse(
     * The bytes of an entry, read from its object (a range of it when packed) and checked against
     * the entry's CRC32 and size
     */
-  def readEntry(e: WorkspaceEntry): Array[Byte] =
-    val obj = catalog
-      .database
-      .read(e.objectPath)
-      .getOrElse(
-        throw StatusCode.FILE_NOT_FOUND.newException(s"Workspace object not found: ${e.objectPath}")
-      )
-    val off = e.offset.getOrElse(0L)
-    if off < 0 || off + e.bytes > obj.length then
-      throw StatusCode
-        .UNEXPECTED_STATE
-        .newException(s"Workspace object ${e.objectPath} is shorter than its entry")
-    val bytes = java.util.Arrays.copyOfRange(obj, off.toInt, (off + e.bytes).toInt)
-    if LogFiles.checksum(bytes) != e.crc32 then
-      throw StatusCode
-        .UNEXPECTED_STATE
-        .newException(s"The CRC32 of workspace object ${e.objectPath} doesn't match its entry")
-    bytes
+  def readEntry(e: WorkspaceEntry): Array[Byte] = LogWorkspaces.readEntry(catalog.database, e)
 
   /** The entry at `path` of workspace `key` at version `seq`, with its bytes */
   def readFile(key: String, path: String, seq: Long): (WorkspaceEntry, Array[Byte]) =
@@ -1428,6 +1414,71 @@ class LogWarehouse(
     committedVersion(after).get
 
   end commitPaths
+
+  /**
+    * Merges the workspaces of branch `source` into branch `into` (the current one without): one
+    * commit, or a staged merge when paths conflict ([[StagedMerges.merge]])
+    */
+  def mergeBranch(
+      source: String,
+      into: Option[String] = None,
+      message: Option[String] = None
+  ): StagedMerges.Outcome = onMergeTarget(into)(StagedMerges.merge(_, source, message))
+
+  /**
+    * Settles the conflict at `path` of workspace `key` in a staged merge into branch `into`, and
+    * commits the merge when no conflict is left
+    */
+  def resolveConflict(
+      key: String,
+      path: String,
+      using: LogWarehouse.ResolveUsing,
+      into: Option[String] = None,
+      mergeId: Option[String] = None
+  ): StagedMerges.Outcome =
+    onMergeTarget(into) { c =>
+      val id = requireWorkspace(c.latest, key)
+      StagedMerges.resolve(c, id, path, mergeId) { (merge, conflict) =>
+        import WorkspaceMerge.Resolution
+        using match
+          case LogWarehouse.ResolveUsing.Ours =>
+            Resolution.Ours
+          case LogWarehouse.ResolveUsing.Theirs =>
+            Resolution.Theirs
+          case LogWarehouse.ResolveUsing.Base =>
+            Resolution.Base
+          case LogWarehouse.ResolveUsing.File(bytes) =>
+            if conflict.reason == WorkspaceMerge.ConflictReason.Text &&
+              TextLines.decode(bytes).exists(WorkingCopy.hasMarkers)
+            then
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"The file for ${path} still has conflict markers: edit them out")
+            Resolution.File(
+              WorkspaceMerge.upload(
+                c,
+                id,
+                merge,
+                path,
+                bytes,
+                WorkspaceMerge.attributesOf(conflict)
+              )
+            )
+      }
+    }
+
+  /** Drops staged merge `mergeId` into branch `into`, or its only one. Returns its id */
+  def abortMerge(mergeId: Option[String] = None, into: Option[String] = None): String =
+    onMergeTarget(into)(StagedMerges.abort(_, mergeId))
+
+  // Runs `body` on the branch a merge commits to, which the next refresh reads
+  private def onMergeTarget[A](into: Option[String])(body: LogCatalog => A): A =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("Merges run outside a transaction block: call them after the block")
+    val c = into.filter(_ != catalog.branch).fold(catalog)(catalog.onBranch)
+    body(c)
 
   // The version a write committed, None inside a transaction block (where `commit` gives the overlay)
   private def committedVersion(after: CatalogReader): Option[Long] =
@@ -2564,6 +2615,13 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+
+  /** What `resolve ... using` takes for a path in conflict: one side's version, or a file */
+  enum ResolveUsing:
+    case Ours
+    case Theirs
+    case Base
+    case File(bytes: Array[Byte])
 
   /**
     * The catalog state of a table
