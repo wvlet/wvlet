@@ -411,6 +411,7 @@ object CatalogSemantics:
         .flatMap(check(store, _, tx, now))
         .nextOption()
         .orElse(checkWorkspaceTx(tx, conditions))
+        .orElse(checkMergedRows(store, tx))
         .orElse(
           Option
             .when(mirrors || OltpMirror.recordsSource(tx))(tx)
@@ -473,6 +474,34 @@ object CatalogSemantics:
         .map(o => s"object '${o}' isn't uploaded by transaction ${tx.txId} nor listed as reused")
 
   end checkWorkspaceTx
+
+  /**
+    * A merge that drops, renames, or sets properties of a workspace computed that from the version
+    * it read: nothing may have changed the workspace since. No condition covers a relation's row
+    */
+  private def checkMergedRows(store: CatalogReader, tx: LogTransaction): Option[String] = tx
+    .operations
+    .find(CatalogCodec.isMergeFrom)
+    .map(CatalogCodec.decode)
+    .flatMap {
+      case m: MergeFrom =>
+        tx.operations
+          .iterator
+          .map(CatalogCodec.decode)
+          .collect {
+            case DropTable(t) =>
+              t
+            case RenameTable(t, _, _) =>
+              t
+            case SetProperties(t, _) =>
+              t
+          }
+          .filter(t => store.change(t).exists(_.lastChangeSeq > m.targetSeq))
+          .map(t => s"${t} changed after the merge read it at seq ${m.targetSeq}")
+          .nextOption()
+      case _ =>
+        None
+    }
 
   /**
     * The rule of `workspace.main_commits: merges`, which the committer of `main` checks: the

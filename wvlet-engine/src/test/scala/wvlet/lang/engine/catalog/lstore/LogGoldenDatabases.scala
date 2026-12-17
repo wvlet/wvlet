@@ -59,7 +59,8 @@ object LogGoldenDatabases:
     "workspaces-1",
     "workspaces-marks-1",
     "subscriptions-1",
-    "merge-from-1"
+    "merge-from-1",
+    "staged-merges-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -114,7 +115,9 @@ object LogGoldenDatabases:
     * snapshot, a rename, a drop and a restore, a workspace in a schema, puts on branch dev, and a
     * full root after them. Then an upload no commit names, which a garbage collection pass marks
     * (`gc/marks/<n>.json`). Then subscriptions (`subscriptions/<branch id>/<name>/<n>.json`): one
-    * advanced, one of every table, a stale one, a dropped one, and one of branch dev
+    * advanced, one of every table, a stale one, a dropped one, and one of branch dev. Then merges
+    * of branch dev (reader feature `merge_from`), and staged merges (`merges/<branch id>/<merge
+    * id>/<n>.json`)
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -587,6 +590,57 @@ object LogGoldenDatabases:
       Nil
     )
 
+    // A staged merge (`merges/<branch id>/<merge id>/<n>.json`) with a resolution of each kind, and
+    // an aborted one. Its records don't depend on the log, so they are put as a merge would
+    def record(id: String, n: Long, r: StagedMerges.Record): Unit = c
+      .database
+      .put(StagedMerges.path(c.branchId, id, n), StagedMerges.encode(r))
+    val merged  = c.latest.tableId("scratch").get
+    val todo    = c.latest.entry(merged, "todo.md")
+    val reasons = WorkspaceMerge.ConflictReason.values.toSeq
+    val run     =
+      new StagedMerges.Record.Run(
+        "dev",
+        dev.branchId,
+        dev.head,
+        Some(dev.branchId -> firstMerged),
+        c.head,
+        reasons.map(r =>
+          WorkspaceMerge.Conflict(
+            merged,
+            "scratch",
+            s"${StagedMerges.nameOf(r)}.md",
+            r,
+            None,
+            todo,
+            todo.filter(_ => r != WorkspaceMerge.ConflictReason.Deleted)
+          )
+        ),
+        "Merge dev",
+        "wvlet",
+        System.currentTimeMillis()
+      )
+    record("golden-1", 1, run)
+    import WorkspaceMerge.Resolution
+    val file = upload("golden-1", "0.md", "- [x] resolved\n").copy(
+      mode = WorkspaceEntry.ExecutableMode,
+      metadata = Seq("k" -> "v"),
+      offset = Some(0)
+    )
+    run
+      .conflicts
+      .zip(Seq(Resolution.Ours, Resolution.Theirs, Resolution.Base, Resolution.File(file)))
+      .zipWithIndex
+      .foreach { case ((x, r), i) =>
+        record(
+          "golden-1",
+          i + 2,
+          StagedMerges.Record.Resolve(merged, x.path, x.sides, r, "wvlet", run.time)
+        )
+      }
+    record("golden-2", 1, run.copy(base = None, conflicts = run.conflicts.take(1)))
+    record("golden-2", 2, StagedMerges.Record.End(committed = false, run.time))
+
   end write
 
   private def committed(c: LogCatalog, ops: Seq[CatalogOp]): Unit =
@@ -802,6 +856,29 @@ object LogGoldenDatabases:
           .read(p)
           .map(WorkspaceMark.decode)
           .foreach(m => out ++= s"mark ${p} paths ${m.paths.mkString(", ")}\n")
+      }
+    // Older golden databases have no staged merges, and their descriptions no lines of them
+    storage
+      .list(StagedMerges.folder, limit = Int.MaxValue)
+      .foreach { p =>
+        import StagedMerges.Record
+        val text =
+          StagedMerges.decode(storage.read(p).get) match
+            case r: Record.Run =>
+              def sha(e: Option[WorkspaceEntry]) = e.map(_.sha256.take(8)).getOrElse("-")
+              val cs                             = r
+                .conflicts
+                .map(x =>
+                  s"${x.name}/${x.path} ${StagedMerges.nameOf(x.reason)} ${sha(x.base)} " +
+                    s"${sha(x.ours)} ${sha(x.theirs)} ${x.sides.take(8)}"
+                )
+              s"run ${r.source}@${r.seq} base ${r.base.map(_._2)} target ${r.targetSeq} " +
+                s"message ${r.message} conflicts [${cs.mkString("; ")}]"
+            case r: Record.Resolve =>
+              s"resolve ${r.path} ${r.sides.take(8)} ${r.resolution}"
+            case e: Record.End =>
+              s"end committed ${e.committed}"
+        out ++= s"merge ${p.stripPrefix(StagedMerges.folder)} ${text}\n"
       }
     val check = w.checkNow()
     out ++=

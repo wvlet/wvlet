@@ -53,9 +53,9 @@ case class Orphans(
 
 /**
   * Garbage collection of a database: deletes the files under `data/`, `partition_sets/`,
-  * `segments/`, `staging/`, `root/`, `retention/`, `subscriptions/`, and Iceberg export folders
-  * that nothing names, and the logs and roots of dropped branches, once they are older than the
-  * grace period by their storage modification time.
+  * `segments/`, `staging/`, `merges/`, `root/`, `retention/`, `subscriptions/`, and Iceberg export
+  * folders that nothing names, and the logs and roots of dropped branches, once they are older than
+  * the grace period by their storage modification time.
   *
   * Named: every file and partition set the log of a live branch references at any version (expiry
   * deletes those), the data files an Iceberg export names, the files of a staged changeset still
@@ -199,7 +199,10 @@ object CatalogOrphans extends LogSupport:
       live.map(LogSubscriptions.branchFolder).toSet,
       cutoff
     )
-    val deleted = files ++ exportOrphans ++ rootFiles_ ++ sets ++ staleRecords_ ++ subscriptions
+    // Records pin objects for a whole grace period, whatever shorter one this pass uses
+    val merges  = StagedMerges.collect(storage, workspaceCutoff)
+    val deleted =
+      files ++ exportOrphans ++ rootFiles_ ++ sets ++ staleRecords_ ++ subscriptions ++ merges
     Orphans(
       deleted.size + dropped._2,
       deleted.map(_._2).sum + droppedBytes,

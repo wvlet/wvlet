@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.lstore.LogChangesets.Changeset
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogStorage
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
@@ -349,6 +350,28 @@ object LogWorkspaces:
       mode: String = WorkspaceEntry.FileMode,
       metadata: Seq[(String, String)] = Seq.empty
   )
+
+  /**
+    * The bytes of an entry, read from its object in `storage` (a range of it when packed) and
+    * checked against the entry's CRC32 and size
+    */
+  def readEntry(storage: LogStorage, e: WorkspaceEntry): Array[Byte] =
+    val obj = storage
+      .read(e.objectPath)
+      .getOrElse(
+        throw StatusCode.FILE_NOT_FOUND.newException(s"Workspace object not found: ${e.objectPath}")
+      )
+    val off = e.offset.getOrElse(0L)
+    if off < 0 || off + e.bytes > obj.length then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"Workspace object ${e.objectPath} is shorter than its entry")
+    val bytes = java.util.Arrays.copyOfRange(obj, off.toInt, (off + e.bytes).toInt)
+    if LogFiles.checksum(bytes) != e.crc32 then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"The CRC32 of workspace object ${e.objectPath} doesn't match its entry")
+    bytes
 
   /** What a put did: the version it committed (None: nothing changed), and the paths it wrote */
   case class PutResult(version: Option[Long], written: Seq[String], unchanged: Seq[String])
