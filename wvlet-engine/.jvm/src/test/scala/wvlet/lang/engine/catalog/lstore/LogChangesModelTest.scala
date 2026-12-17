@@ -28,9 +28,10 @@ import scala.util.Random
 /**
   * `changes(t, from: a)` of a table with delete files, against the rows readers see: random batches
   * of transactions (group commit) of appends, keyed upserts and deletes that add delete files,
-  * copy-on-write deletes, compactions, retires of delete files, and replaces. Applying the changes
-  * from `a` to the rows at `a` gives the rows at `b`, and the per-transaction changes sum to the
-  * net form, before and after expiry
+  * copy-on-write deletes, compactions, retires of delete files, replaces, columns added and dropped
+  * without rewriting files, and restores of earlier versions. Applying the changes from `a` to the
+  * rows at `a` gives the rows at `b`, and the per-transaction changes sum to the net form, before
+  * and after expiry
   */
 class LogChangesModelTest extends UniTest:
   private val schema    = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
@@ -92,11 +93,15 @@ class LogChangesModelTest extends UniTest:
     private def someRows(): Seq[(Long, Long)] =
       Seq.fill(1 + rnd.nextInt(3))((rnd.nextInt(8).toLong, rnd.nextInt(100).toLong))
 
+    // Whether a transaction of the current batch changed the schema, which a second one would
+    // conflict with
+    private var schemaChanged = false
+
     // One transaction against the latest version, or none when it has nothing to do
     def randomTx(): Option[Seq[CatalogOp]] =
       val files = view.files(t)
       val dels  = view.deleteFiles(t)
-      rnd.nextInt(7) match
+      rnd.nextInt(9) match
         case 0 =>
           Some(Seq(AddFiles(t, 1, Seq(dataFile(someRows())))))
         case 1 | 2 =>
@@ -139,6 +144,31 @@ class LogChangesModelTest extends UniTest:
             Some(Seq(RewriteFiles(t, Seq(d), -1)))
         case 6 =>
           Some(Seq(RetireAll(t), AddFiles(t, 1, Seq(dataFile(someRows())))))
+        case 7 if !schemaChanged =>
+          // A metadata-only schema change: add a column, or drop the last added one; files keep
+          // the columns of the version they were written at
+          schemaChanged = true
+          val row  = view.table(t).get
+          val cols = view.schema(t).map((i, c) => SchemaColumn(Some(i), c.name, c.dataType))
+          val next =
+            if cols.size > 2 && rnd.nextBoolean() then
+              cols.dropRight(1)
+            else
+              cols :+ SchemaColumn(None, s"x${row.nextColumnId}", "long")
+          Some(Seq(SetSchema(t, row.schemaVersion, next)))
+        case 8 if !schemaChanged && view.seq > 1 =>
+          // A restore of an earlier version without delete files, as restore table commits it
+          val at = 1 + rnd.nextInt((view.seq - 1).toInt).toLong
+          val v  = w.catalog.at(at)
+          Option.when(v.table(t).isDefined && v.deleteFiles(t).isEmpty) {
+            schemaChanged = true
+            Seq(RestoreTable(t, "t", at), RetireAll(t)) ++
+              v.files(t)
+                .groupBy(_._2.schemaVersion)
+                .toSeq
+                .sortBy(_._1)
+                .map((sv, fs) => AddFiles(t, sv, fs.map(_._2.file)))
+          }
         case _ =>
           None
       end match
@@ -147,6 +177,7 @@ class LogChangesModelTest extends UniTest:
 
     def run(batches: Int): Unit =
       (1 to batches).foreach { _ =>
+        schemaChanged = false
         val txs = Seq.fill(1 + rnd.nextInt(3))(randomTx()).flatten
         w.catalog.commitAll(txs.map(ops => w.catalog.transaction(ops)))
       }
@@ -230,6 +261,16 @@ class LogChangesModelTest extends UniTest:
       m.changes(1, m.w.catalog.head, net = false).map(_._2)
     }
     kinds.toSet shouldBe Set("insert", "delete", "update_before", "update_after")
+  }
+
+  test("should commit schema changes and restores across the seeds") {
+    val ops = (1 to 12).flatMap { seed =>
+      val m = Model(seed)
+      m.run(14)
+      LogChangesets.read(m.w.catalog, 0, m.w.catalog.head).flatMap(_.operations)
+    }
+    ops.count(_.isInstanceOf[SetSchema]) > 2 shouldBe true
+    ops.count(_.isInstanceOf[RestoreTable]) > 2 shouldBe true
   }
 
   test("should read the retained versions after expiry and fail on expired ones") {

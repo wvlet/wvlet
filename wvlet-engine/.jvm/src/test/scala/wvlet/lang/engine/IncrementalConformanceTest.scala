@@ -390,6 +390,62 @@ class IncrementalConformanceTest extends UniTest:
     }
   }
 
+  test("should replay every schema changeset case") {
+    arr(fixture("schemaChangesets")).size shouldBe 6
+  }
+
+  // The changes of an L-Store table across schema changes: every file read in the last schema
+  // version's columns by the engine's column map, a column its version lacks reading as NULL, then
+  // diffed, consolidated, and paired by the first column as `changes` labels them
+  arr(fixture("schemaChangesets")).foreach { c =>
+    import wvlet.lang.engine.catalog.lstore.LogColumn
+    import wvlet.lang.engine.catalog.lstore.LogTable
+    import wvlet.uni.cloud.parquet.ParquetSchema
+    import wvlet.uni.cloud.parquet.ParquetType
+    val o    = obj(c)
+    val name = str(o("changeset"))
+    test(s"label each transaction of ${name} read in the last schema by column id") {
+      val versions = arr(o("versions")).map(v =>
+        arr(v).map { x =>
+          val xo = obj(x)
+          LogColumn(long(xo("id")).toInt, str(xo("name")), "bigint")
+        }
+      )
+      val target                                               = versions.last
+      def read(version: Int, rs: Seq[ZSet.Row]): Seq[ZSet.Row] =
+        val cols = versions(version)
+        // A file without field ids, read by the names its version gave its columns
+        val file = cols
+          .foldLeft(ParquetSchema.builder())((b, col) => b.optional(col.name, ParquetType.INT64))
+          .build()
+        val map = LogTable.columnMap(target, Some(cols), file)
+        rs.map(r =>
+          target
+            .map(t => map.get(t.name).map((f, _) => r(cols.indexWhere(_.name == f))).orNull)
+            .toIndexedSeq
+        )
+      val states = arr(o("states")).map(s =>
+        arr(s).map { f =>
+          val fo = obj(f)
+          long(fo("id")) -> read(long(fo("version")).toInt, rows(fo("rows")))
+        }
+      )
+      def change(before: Seq[(Long, Seq[ZSet.Row])], after: Seq[(Long, Seq[ZSet.Row])]) =
+        val diff = FileDiff.of(before, after)
+        ZSet.consolidate(diff.added.iterator.flatten, diff.retired.iterator.flatten)
+      val labeled = states
+        .zip(states.tail)
+        .map((b, a) => ZSet.pairByKey(change(b, a), Some(r => IndexedSeq(r(0)))))
+      val expected = arr(o("transactions")).map(t =>
+        arr(t).map(x => row(obj(x)("row")) -> str(obj(x)("change")))
+      )
+      labeled.map(_.map((r, k) => show(r) -> k)) shouldBe
+        expected.map(_.map((r, k) => show(r) -> k))
+      change(states.head, states.last).map((r, w) => show(r) -> w) shouldBe
+        arr(o("net")).map(x => show(row(obj(x)("row"))) -> long(obj(x)("weight")))
+    }
+  }
+
   cases.foreach { c =>
     val change = str(c("change"))
     val query  = str(c("query"))

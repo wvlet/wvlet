@@ -370,7 +370,7 @@ With a connector's `"lstore": "<folder>"`, every commit is a numbered version of
 ```wvlet
 show versions in orders                    -- versions that changed orders, newest first
 from orders at version 120                 -- read a table as of a version
-from changes(orders, from: 120)            -- rows inserted/deleted after version 120, per transaction (to: 130, net: true, key: [id]); delete files too
+from changes(orders, from: 120)            -- rows inserted/deleted after version 120, per transaction (to: 130, net: true, key: [id]); delete files, reshape (latest columns), and restores too
 create subscription etl on orders          -- a cursor at the current version; expiry keeps its changes (with max_lag: '3 days'; default 7 days, then SUBSCRIPTION_EXPIRED)
 from changes(orders, since: subscription 'etl')  -- changes after the subscription's version
 advance subscription etl to version 130    -- after processing; show subscriptions, drop subscription etl

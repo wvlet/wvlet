@@ -39,6 +39,14 @@ from, rows `[k, v]`) and delete files (seq, keys). Files of the same id are kept
 retired; each transaction's change is consolidated and paired by k, and the fixture records the
 labeled rows of each transaction and the net change of the whole sequence.
 
+The schema changeset cases (`readFile` in `ZSet.lean`) give a table's schema versions (each a
+list of column ids and names) and its stored files (id, the version they were written at, rows in
+that version's columns) before its first transaction and after each one. Every file is read in the
+last version's columns by column id, a column the file's version lacks reading as NULL: an added
+column, a dropped one, a rename, a dropped and re-added name (a new id), a type change that makes
+a new column, and a restore of an older version. The fixture records the labeled rows of each
+transaction, paired by the first column, and the net change.
+
 The window cases (`Window.lean`) move the time of a filter `c0 > t`, where `t` is the day of the
 month of `now()`, from `old` to `new`, with the sources unchanged: a filter on `s0`, the
 filter on one side of a join, the filter over a join, and the filter in a `union all`. The filter is
@@ -472,6 +480,70 @@ def deleteJson (c : String × List (Layers Int Int)) : String :=
         jobj [("row", jrow row), ("change", jstr (kindName k))]))),
     ("net", jdelta (consolidate (layerZ first last)))]
 
+/-- A schema version: its columns' ids and names, in order. -/
+abbrev Version := List (Nat × String)
+
+/-- A row written at version `v`, read in the columns `target` by column id. -/
+def readById (versions : List Version) (target : Version) (v : Nat) (row : Row) : Row :=
+  target.map fun (c, _) =>
+    match ((versions.getD v []).findIdx? (·.1 == c)) with
+    | some i => (row[i]?).getD none
+    | none => none
+
+def sf (id v : Nat) (rows : List Row) : Stored Row := ⟨id, v, rows⟩
+
+def r3 (a b c : Option Int) : Row := [a, b, c]
+
+/--
+Schema changeset cases: (name, schema versions, the stored files before the first transaction and
+after each one). The files are read in the last version's columns.
+-/
+def schemaCases : List (String × List Version × List (List (Stored Row))) :=
+  [("add_column", [[(0, "k"), (1, "a")], [(0, "k"), (1, "a"), (2, "b")]],
+      [[sf 1 0 [r (some 1) (some 10), r (some 2) (some 20)]],
+       [sf 1 0 [r (some 1) (some 10), r (some 2) (some 20)]],
+       [sf 1 0 [r (some 1) (some 10), r (some 2) (some 20)], sf 2 1 [r3 (some 3) (some 30) (some 300)]],
+       [sf 2 1 [r3 (some 3) (some 30) (some 300)],
+        sf 3 1 [r3 (some 1) (some 11) (some 100), r3 (some 2) (some 20) none]]]),
+   ("drop_column", [[(0, "k"), (1, "a"), (2, "b")], [(0, "k"), (2, "b")]],
+      [[sf 1 0 [r3 (some 1) (some 10) (some 100), r3 (some 2) (some 20) (some 200)]],
+       [sf 1 0 [r3 (some 1) (some 10) (some 100), r3 (some 2) (some 20) (some 200)]],
+       [sf 2 1 [r (some 1) (some 100), r (some 2) (some 201)]]]),
+   ("rename_column", [[(0, "k"), (1, "a")], [(0, "k"), (1, "b")]],
+      [[sf 1 0 [r (some 1) (some 10)]],
+       [sf 1 0 [r (some 1) (some 10)], sf 2 1 [r (some 2) (some 20)]],
+       [sf 2 1 [r (some 2) (some 20)], sf 3 1 [r (some 1) (some 11)]]]),
+   ("drop_and_readd", [[(0, "k"), (1, "a")], [(0, "k")], [(0, "k"), (2, "a")]],
+      [[sf 1 0 [r (some 1) (some 10)]],
+       [sf 1 0 [r (some 1) (some 10)], sf 2 1 [[some 2]]],
+       [sf 1 0 [r (some 1) (some 10)], sf 2 1 [[some 2]], sf 3 2 [r (some 3) (some 30)]]]),
+   ("rewrite_new_type", [[(0, "k"), (1, "a")], [(0, "k"), (2, "a")]],
+      [[sf 1 0 [r (some 1) (some 10), r (some 2) (some 20)]],
+       [sf 2 1 [r (some 1) (some 10), r (some 2) (some 20)]]]),
+   ("restore", [[(0, "k"), (1, "a")], [(0, "k"), (1, "a"), (2, "b")], [(0, "k"), (1, "a")]],
+      [[sf 1 0 [r (some 1) (some 10)]],
+       [sf 1 0 [r (some 1) (some 10)], sf 2 1 [r3 (some 2) (some 20) (some 200)]],
+       [sf 3 0 [r (some 1) (some 10)]]])]
+
+def jversion (v : Version) : String :=
+  jarr (v.map fun (i, n) => jobj [("id", toString i), ("name", jstr n)])
+
+def jstored (fs : List (Stored Row)) : String :=
+  jarr (fs.map fun f =>
+    jobj [("id", toString f.id), ("version", toString f.version), ("rows", jrows f.rows)])
+
+def schemaJson (c : String × List Version × List (List (Stored Row))) : String :=
+  let (name, versions, states) := c
+  let read := readById versions (versions.getLastD [])
+  let files := states.map (readFiles read)
+  let steps := files.zip files.tail
+  jobj [("changeset", jstr name), ("versions", jarr (versions.map jversion)),
+    ("states", jarr (states.map jstored)),
+    ("transactions", jarr (steps.map fun (b, a) =>
+      jarr ((txLabeled b a).map fun (row, k) =>
+        jobj [("row", jrow row), ("change", jstr (kindName k))]))),
+    ("net", jdelta (consolidate (txChange (files.headD []) (files.getLastD []))))]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := changes.flatMap fun c =>
@@ -490,6 +562,9 @@ def fixture : String :=
   "\n  ],\n" ++
   "  \"deleteChangesets\": [\n" ++
   ",\n".intercalate (deleteCases.map (fun c => "    " ++ deleteJson c)) ++
+  "\n  ],\n" ++
+  "  \"schemaChangesets\": [\n" ++
+  ",\n".intercalate (schemaCases.map (fun c => "    " ++ schemaJson c)) ++
   "\n  ]\n" ++
   "}\n"
 
