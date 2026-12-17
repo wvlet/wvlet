@@ -26,7 +26,7 @@ private def objectStorage(): LogStorage = ObjectLogStorage(
 class ObjectStoreBranchUsageTest extends BranchUsageTest:
   override protected def newStorage(): LogStorage = objectStorage()
 
-class ObjectStoreCatalogFullRootsTest extends CatalogFullRootsTest:
+class ObjectStoreCatalogRootStateTest extends CatalogRootStateTest:
   override protected def newStorage(): LogStorage = objectStorage()
 
 class ObjectStoreCatalogRootsTest extends CatalogRootsTest:
@@ -90,7 +90,7 @@ class ObjectStoreMaintenanceListingTest extends wvlet.uni.test.UniTest:
     c.expire(Some(RetentionPolicy(0, 1)), later).files shouldBe 4
     // Expiry, truncation, and garbage collection each list the branches once
     listings.count(_ == "branches/") shouldBe 3
-    // Expiry finds the latest record by `retention-latest`; garbage collection lists them once
+    // Expiry finds the latest record by `retention/latest`; garbage collection lists them once
     listings.count(_ == "retention/") shouldBe 1
   }
 
@@ -122,11 +122,11 @@ class ObjectStoreMaintenanceListingTest extends wvlet.uni.test.UniTest:
     append(c, "n")
     val later = System.currentTimeMillis() + 4L * 24 * 3600 * 1000
     def count(call: String, p: String => Boolean) = requests.count((c, k) => c == call && p(k))
-    def isRootListing(k: String)                  = k == "root/" || k.endsWith("/root/")
+    def isRootListing(k: String)                  = k == "roots/" || k.endsWith("/roots/")
 
     requests.clear()
     c.removeOrphans(later)
-    // `root/` and `branches/` are listed once; each branch's roots and metadata come from those
+    // `roots/` and `branches/` are listed once; each branch's roots and metadata come from those
     count("list", isRootListing) shouldBe 1
     count("list", _ == "branches/") shouldBe 1
     count("get", _.endsWith("/branch.json")) shouldBe 2
@@ -161,7 +161,7 @@ class ObjectStoreMaintenanceListingTest extends wvlet.uni.test.UniTest:
     RetentionRecord.latest(storage)._1 shouldBe 4L
     listings.toList shouldBe Nil
 
-    // A hint naming a record garbage collection removed, or none, as older builds leave, lists
+    // A hint naming a record garbage collection removed, or no hint, lists
     storage.deleteAll(Seq(RetentionRecord.path(1), RetentionRecord.path(2)))
     RetentionRecord.latest(storage)._1 shouldBe 4L
     storage.deleteAll(Seq(RetentionRecord.hintPath))

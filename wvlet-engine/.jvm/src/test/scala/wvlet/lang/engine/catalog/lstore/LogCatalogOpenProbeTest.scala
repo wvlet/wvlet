@@ -21,7 +21,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
 /**
-  * Open time and heap of a catalog as its log grows: replaying the log, from a full root, and after
+  * Open time and heap of a catalog as its log grows: replaying the log, from a root, and after
   * expiry truncated the log and wrote a root pruned under its horizon. Runs only with the marker
   * file `target/lstore-open-probe` holding the commit counts (e.g. `1000,10000`), and writes the
   * numbers to `target/lstore-open-probe.txt`
@@ -77,8 +77,7 @@ class LogCatalogOpenProbeTest extends UniTest:
         c.root
           .toSeq
           .flatMap(r =>
-            r.full.toSeq.flatMap(_.segments.map(_.path)) ++
-              r.tables.values.flatMap(_.sets.map(_.set.path))
+            r.state.segments.map(_.path) ++ r.tables.values.flatMap(_.sets.map(_.set.path))
           )
           .distinct
           .flatMap(storage.info)
@@ -97,7 +96,7 @@ class LogCatalogOpenProbeTest extends UniTest:
               1024}%5d MB log ${log / 1024}%7d KB root ${rootSize / 1024}%7d KB${extra}" +
             s" head ${opened.head}\n"
       measure("replay", 0L, beforeLog, beforeRoot, f" compact ${compactMs}%5d ms")
-      measure("full root", Long.MaxValue, beforeLog, beforeRoot, "")
+      measure("root", Long.MaxValue, beforeLog, beforeRoot, "")
       // Expire keeping the last 10 versions, past the grace period: truncation and a pruned root
       val (e, expireMs) = timed(
         c.expire(Some(RetentionPolicy(0, 10)), System.currentTimeMillis() + 4L * 24 * 3600 * 1000)

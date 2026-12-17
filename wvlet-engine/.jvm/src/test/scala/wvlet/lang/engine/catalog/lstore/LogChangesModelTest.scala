@@ -63,8 +63,7 @@ class LogChangesModelTest extends UniTest:
             sum,
             s,
             Iterator(batch),
-            s.fields.indices.map(_ + LogTable.FieldIdBase),
-            Map(LogTable.FieldIdBaseKey -> LogTable.FieldIdBase.toString)
+            s.fields.indices.map(LogTable.fieldIdOf)
           )
           size = sum.size
         }

@@ -76,7 +76,6 @@ class MirrorSubscriberTest extends UniTest:
         OltpMirror.mirrorOf(w.catalog.latest.tableNamed(t).get._2.properties) shouldBe
           Some("src" -> Some(1L))
       }
-      w.catalog.protocol.writerFeatures shouldContain "oltp_mirror"
     finally
       store.close()
   }

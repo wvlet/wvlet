@@ -59,12 +59,10 @@ class LogCatalogWorkspacesTest extends UniTest:
 
   private def paths(c: LogCatalog, w: LogId): Seq[String] = c.latest.entries(w).map(_._1).toSeq
 
-  test("should add reader feature workspaces and replay entries on open") {
+  test("should replay entries on open") {
     val c = LogCatalog.create(MemoryLogStorage())
     committed(c.commit(Seq(CreateTable("t", Seq(ColumnDef("id", "int"))))))
-    c.protocol.readerFeatures shouldBe Nil
     committed(commit(c, "t1", Seq(CreateWorkspace("docs", Map("k" -> "v")))))
-    c.protocol.readerFeatures shouldContain "workspaces"
     val w = c.latest.tableId("docs").get
     committed(
       commit(c, "t2", Seq(PutFiles(w, Seq("a.md" -> entry("t2", 0), "b/c.md" -> entry("t2", 1)))))
@@ -211,13 +209,13 @@ class LogCatalogWorkspacesTest extends UniTest:
     conflict(c.commit(Seq(DropSchema(s)))) shouldContain "has tables"
   }
 
-  test("should read the same workspaces from a full root") {
+  test("should read the same workspaces from a root") {
     val (c, w) = withDocs()
     committed(
       commit(c, "t1", Seq(PutFiles(w, Seq("a.md" -> entry("t1", 0), "b.md" -> entry("t1", 1)))))
     )
     val base = c.latest.seq
-    c.compact().flatMap(_.full).isDefined shouldBe true
+    c.compact().isDefined shouldBe true
     committed(
       commit(
         c,

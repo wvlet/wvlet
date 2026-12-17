@@ -52,8 +52,7 @@ class WvletCatalogCompactTest extends UniTest:
     out shouldContain "rewrote orders"
     out shouldContain "root_version"
     out shouldContain "live"
-    // The deprecated alias
-    runCli("catalog", "compact", db) shouldContain "no tables changed since the last root"
+    runCli("catalog", "compact-catalog", db) shouldContain "no tables changed since the last root"
   }
 
   test("should rewrite a table's small files and print files before and after") {
@@ -151,7 +150,7 @@ class WvletCatalogCompactTest extends UniTest:
 
   test("should report a folder that holds no database") {
     val e = intercept[WvletLangException] {
-      runCli("catalog", "compact", newDatabase())
+      runCli("catalog", "compact-catalog", newDatabase())
     }
     e.getMessage shouldContain "No L-Store database"
   }

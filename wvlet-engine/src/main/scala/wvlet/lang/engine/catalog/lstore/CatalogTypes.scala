@@ -379,8 +379,8 @@ case class ColumnRow(name: String, dataType: String)
 /**
   * A row of `system.partitions`. `since`, for a file that a `RewriteFiles` added, is the newest seq
   * its rows date from (a rewritten source's own `since`, else the seq that added the source);
-  * commit validation uses it, full roots' segments keep it, and the log and the state hash never
-  * hold it. `keys`, non-empty for a delete file, are the column ids of its key columns
+  * commit validation uses it, roots' segments keep it, and the log and the state hash never hold
+  * it. `keys`, non-empty for a delete file, are the column ids of its key columns
   */
 case class PartitionRow(
     file: DataFile,

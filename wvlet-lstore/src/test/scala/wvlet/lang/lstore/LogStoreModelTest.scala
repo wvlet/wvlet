@@ -160,7 +160,7 @@ class LogStoreModelTest extends UniTest:
   test("should fail a catch-up that finds the log truncated past its seq") {
     val mem = newStorage()
     val a   = Node(mem, "a")
-    // Lists on every catch-up that finds no next batch
+    // Checks the marks on every catch-up that finds no next batch
     val f = Follower(mem, LogState((_, _) => ()), gapCheckMillis = 0)
     for i <- 1 to 2 do
       a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
@@ -168,12 +168,13 @@ class LogStoreModelTest extends UniTest:
     for i <- 3 to 5 do
       a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
     // Truncation deleted batches this follower never read: a writer must not take seq 3
+    LogTruncationMarks.put(mem, 5)
     mem.delete(LogStorage.logPath(3))
     mem.delete(LogStorage.logPath(4))
     val e = intercept[WvletLangException](f.catchUp())
     e.statusCode shouldBe StatusCode.UNEXPECTED_STATE
     e.getMessage shouldContain "truncated"
-    // An opening follower stops at the gap, and its listing finds the later batch
+    // An opening follower stops at the gap too
     val g = Follower(mem, LogState((_, _) => ()), gapCheckMillis = 0)
     intercept[WvletLangException](g.catchUpProbing()).statusCode shouldBe
       StatusCode.UNEXPECTED_STATE
@@ -186,6 +187,7 @@ class LogStoreModelTest extends UniTest:
       a.committer.submit(tx(s"t${i}", Seq(put("k", i.toLong))))
     // Truncation deleted 3 to 6, but this opener starts from an older root at 2 whose batch time
     // it doesn't know, as when the latest root can't be read
+    LogTruncationMarks.put(mem, 7)
     (3 to 6).foreach(i => mem.delete(LogStorage.logPath(i)))
     val b = Node(mem, "b")
     b.state.adopt(2, Long.MinValue)(())

@@ -80,21 +80,15 @@ object StagedMerges extends LogSupport:
 
     def isLive(now: Long): Boolean = ended.isEmpty && now < expiresAt
 
-  private def branchFolder(branchId: String): String =
-    val id =
-      if branchId.isEmpty then
-        LogBranches.Main
-      else
-        branchId
-    s"${folder}${id}/"
+  private def folderOf(branchId: String): String = s"${folder}${branchId}/"
 
   private[lstore] def path(branchId: String, id: String, n: Long): String =
-    f"${branchFolder(branchId)}${id}/${n}%020d.json"
+    f"${folderOf(branchId)}${id}/${n}%020d.json"
 
   private def numberOf(p: String): Option[(String, String, Long)] =
     p.stripPrefix(folder).split('/') match
       case Array(branch, id, file) =>
-        file.stripSuffix(".json").toLongOption.map((s"${folder}${branch}/", id, _))
+        file.stripSuffix(".json").toLongOption.map((branch, id, _))
       case _ =>
         None
 
@@ -142,7 +136,7 @@ object StagedMerges extends LogSupport:
   def of(c: LogCatalog, now: Long = System.currentTimeMillis()): Seq[Staged] =
     val commits = c.latest
     c.database
-      .list(branchFolder(c.branchId), limit = Int.MaxValue)
+      .list(folderOf(c.branchId), limit = Int.MaxValue)
       .flatMap(numberOf)
       .map(_._2)
       .distinct
@@ -414,23 +408,13 @@ object StagedMerges extends LogSupport:
 
   // ---- Retention and garbage collection ----
 
-  // The latest state of every staged merge of the database, with its target's folder
+  // The latest state of every staged merge of the database, of every target branch
   private def all(storage: LogStorage): Seq[Staged] = storage
     .list(folder, limit = Int.MaxValue)
     .flatMap(numberOf)
-    .map((branch, id, _) => (branch.stripPrefix(folder).stripSuffix("/"), id))
+    .map((branch, id, _) => (branch, id))
     .distinct
-    .flatMap { (branch, id) =>
-      readable(
-        storage,
-        if branch == LogBranches.Main then
-          ""
-        else
-          branch
-        ,
-        id
-      )
-    }
+    .flatMap((branch, id) => readable(storage, branch, id))
 
   /**
     * The versions open staged merges read, which an expiry pass over `branches` keeps until the
@@ -555,17 +539,17 @@ object StagedMerges extends LogSupport:
             "conflicts"      -> JSONArray(r.conflicts.map(conflictJSON).toIndexedSeq),
             "message"        -> str(r.message),
             "author"         -> str(r.author),
-            "time"           -> JSONLong(r.time)
+            "time_millis"    -> JSONLong(r.time)
           )
         case r: Record.Resolve =>
           Seq(
-            "kind"      -> str("resolve"),
-            "workspace" -> str(r.workspace.toString),
-            "path"      -> str(r.path),
-            "sides"     -> str(r.sides),
-            "using"     -> str(nameOf(r.resolution)),
-            "author"    -> str(r.author),
-            "time"      -> JSONLong(r.time)
+            "kind"        -> str("resolve"),
+            "workspace"   -> str(r.workspace.toString),
+            "path"        -> str(r.path),
+            "sides"       -> str(r.sides),
+            "using"       -> str(nameOf(r.resolution)),
+            "author"      -> str(r.author),
+            "time_millis" -> JSONLong(r.time)
           ) ++ (
             r.resolution match
               case Resolution.File(e) =>
@@ -583,7 +567,7 @@ object StagedMerges extends LogSupport:
                 else
                   "aborted"
               ),
-            "time" -> JSONLong(r.time)
+            "time_millis" -> JSONLong(r.time)
           )
     JSONObject(fields).toJSON.getBytes(StandardCharsets.UTF_8)
 
@@ -681,7 +665,7 @@ object StagedMerges extends LogSupport:
           ,
           f.str("message"),
           f.str("author"),
-          f.long("time")
+          f.long("time_millis")
         )
       case "resolve" =>
         Record.Resolve(
@@ -701,10 +685,10 @@ object StagedMerges extends LogSupport:
               throw invalid
           ,
           f.str("author"),
-          f.long("time")
+          f.long("time_millis")
         )
       case "end" =>
-        Record.End(f.str("state") == "committed", f.long("time"))
+        Record.End(f.str("state") == "committed", f.long("time_millis"))
       case _ =>
         throw invalid
     end match

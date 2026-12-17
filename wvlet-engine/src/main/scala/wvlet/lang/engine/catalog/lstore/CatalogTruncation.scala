@@ -22,8 +22,8 @@ import wvlet.lang.lstore.RowVersion
 
 /**
   * Log truncation (`design/lstore-format.md`, Log truncation): per branch, commits a horizon at or
-  * below every floor that reads the branch's log, makes sure a full root at or above it exists for
-  * the branch and every branch that reads its log, then deletes the branch's own batches below the
+  * below every floor that reads the branch's log, makes sure a root at or above it exists for the
+  * branch and every branch that reads its log, then deletes the branch's own batches below the
   * horizon that are older than the grace period. `log/<horizon>` and later batches stay, so the log
   * is never empty and its oldest batch shows where it starts.
   */
@@ -78,7 +78,7 @@ object CatalogTruncation:
       head: Long
   ): Long =
     def floors(x: LogCatalog): Seq[Long] =
-      val f = record.floorOf(x.retentionKey)
+      val f = record.floorOf(x.branchId)
       f.floor +: f.tables.values.toSeq
     // A reader's snapshots and clones read the parent's past too, at versions its own commit rule
     // checked against its own horizon. Those it inherited are the parent's own pins
@@ -121,18 +121,18 @@ object CatalogTruncation:
     then
       0
     else
-      // Before any batch goes, so readers tell the gap from the head without listing
-      LogTruncationMarks.put(b.storage, horizon)
+      // Before any batch goes, so readers of this log, on any branch, tell the gap from the head
+      (b +: readers.map(_._1)).foreach(r => LogTruncationMarks.put(r.storage, horizon))
       b.database.deleteAll(gone)
       gone.size
 
   end truncateBranch
 
-  // Whether a valid full root at or above `seq` covers branch `b`, writing one at its head if not
+  // Whether a valid root at or above `seq` covers branch `b`, writing one at its head if not
   private def hasRoot(b: LogCatalog, seq: Long): Boolean =
     def found = CatalogRoots
-      .readFull(b.storage, b.database, Long.MaxValue)
-      .exists((r, loaded) => r.seq >= seq && loaded.isDefined)
+      .load(b.storage, b.database, Long.MaxValue)
+      .exists((r, _) => r.seq >= seq)
     found || {
       b.compact()
       found

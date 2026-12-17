@@ -36,17 +36,16 @@ import scala.util.control.NonFatal
   * Partition sets: Parquet files of data file entries of one table (the accepted plan's "entry
   * files", "Partition entries: inline rows or a pointer to Parquet"). Row `n` is data file `n` of
   * the `AttachPartitionSet` pointer, with `path, rows, bytes, schema_version, checksum` (the data
-  * file's CRC32, null when unknown; sets written before checksums have no such column) and
-  * `c<id>_min, c<id>_max, c<id>_nulls` per column of the table, in the encoding of
-  * [[ColumnStatistics]]: a long, a double, a string, or a boolean. A null `c<id>_nulls` means the
-  * file has no statistics for the column. The footer names the table and the schema version the
-  * statistics columns follow.
+  * file's CRC32, null when unknown) and `c<id>_min, c<id>_max, c<id>_nulls` per column of the
+  * table, in the encoding of [[ColumnStatistics]]: a long, a double, a string, or a boolean. A null
+  * `c<id>_nulls` means the file has no statistics for the column. The footer names the table and
+  * the schema version the statistics columns follow.
   */
 object PartitionSets:
   val TableKey   = "wvlet.lstore.table"
   val VersionKey = "wvlet.lstore.schema_version"
 
-  /** The column of each data file's CRC32, which older partition sets lack */
+  /** The column of each data file's CRC32, null when unknown */
   val ChecksumColumn = "checksum"
 
   /** The type of the statistics of a column of type `t`; None for a type without statistics */
@@ -292,7 +291,6 @@ object PartitionSets:
         else
           expected
             .fields
-            .filterNot(x => x.name == ChecksumColumn && f.schema.field(x.name).isEmpty)
             .find(x => f.schema.field(x.name).forall(y => typeOf(y) != typeOf(x)))
             .flatMap(x => bad(s"has no column ${x.name} of the type its schema version needs"))
       catch
@@ -420,15 +418,7 @@ object PartitionSets:
           schemaVersion
         case _ =>
           long("schema_version").toInt
-    val checksum =
-      if b.columns.exists(_.name == ChecksumColumn) then
-        get(ChecksumColumn) match
-          case null =>
-            None
-          case _ =>
-            Some(long(ChecksumColumn))
-      else
-        None
+    val checksum = Option.when(get(ChecksumColumn) != null)(long(ChecksumColumn))
     PartitionRow(
       DataFile(String.valueOf(get("path")), long("rows"), long("bytes"), stats, checksum),
       version

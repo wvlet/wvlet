@@ -19,7 +19,6 @@ import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
 import wvlet.lang.engine.TableWriter.ColumnSpec
 import wvlet.lang.engine.WvletEngine
-import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
@@ -183,18 +182,15 @@ class LogIcebergExportTest extends UniTest:
     val table   = w.catalog.latest.tableId("t").get.toString
     // Another writer claimed metadata version 1 and index revision 1 (naming folder `other`)
     storage.put("iceberg/t/metadata/1-m0.avro", Array[Byte](1))
-    storage.put(
-      f"exports/${table}/${1}%020d.json",
-      """{"iceberg":["other"],"revision":1}""".getBytes
-    )
+    storage.put(f"exports/${table}/${1}%020d.json", """{"iceberg":["other"]}""".getBytes)
     val r = w.exportIceberg("t")
     r.metadata shouldContain "/iceberg/t/metadata/v2.metadata.json"
     IcebergExport.read(storage, "", "t").map(_.metadataVersion) shouldBe Some(2)
-    text(w, s"exports/${table}.json") shouldBe """{"iceberg":["other","t"],"revision":2}"""
+    text(w, IcebergExport.Index.pathOf("", table, 2)) shouldBe """{"iceberg":["other","t"]}"""
     duckdb(r.path, "a").foreach(_ shouldBe Seq(Seq(1L)))
-    // Dropping the export takes it out of the index, which stays with its revision
+    // Dropping the export takes it out of the index in a new revision
     w.dropIcebergExport("t") shouldBe true
-    text(w, s"exports/${table}.json") shouldBe """{"iceberg":["other"],"revision":3}"""
+    text(w, IcebergExport.Index.pathOf("", table, 3)) shouldBe """{"iceberg":["other"]}"""
   }
 
   // The metadata files of export folder `t` on main, by name
@@ -321,7 +317,7 @@ class LogIcebergExportTest extends UniTest:
     duckdb(r.path, columns.mkString(", ")).foreach(_ shouldBe expected)
   }
 
-  test("write column id + 1 as each Parquet field_id, marked in the footer") {
+  test("write column id + 1 as each Parquet field_id") {
     val w     = evolved()
     val walk  = Files.walk(Paths.get(w.root, "data"))
     val files =
@@ -330,13 +326,9 @@ class LogIcebergExportTest extends UniTest:
     files.size shouldBe 5
     files.foreach { file =>
       val p = Parquet.open(file.toString)
-      try
-        p.keyValueMetadata.get(LogTable.FieldIdBaseKey) shouldBe Some("1")
-        p.schema.fields.flatMap(_.fieldId).head shouldBe 1
-      finally
-        p.close()
+      try p.schema.fields.flatMap(_.fieldId).head shouldBe 1
+      finally p.close()
     }
-    w.catalog.protocol.readerFeatures shouldContain LogFeature.FieldIdBase.name
   }
 
   test("refuse a widening Iceberg can't read, naming the column") {
@@ -364,29 +356,6 @@ class LogIcebergExportTest extends UniTest:
     }
     ex.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
     ex.getMessage shouldContain "Column bb"
-  }
-
-  test("refuse files numbered from field id 0 until they are rewritten") {
-    val root = newRoot()
-    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
-    val s    = schemaOf(a)
-    w.replace("t", s, batchOf(s, Seq(1L)))
-    w.refresh()
-    // A file as builds before field_id_base wrote it
-    val bytes = DataFileWriter.parquetBytes(s, batchOf(s, Seq(2L)), Seq(0))
-    val path  = "data/legacy/old.parquet"
-    w.catalog.database.put(path, bytes)
-    val id = w.catalog.latest.tableId("t").get
-    w.catalog.commit(Seq(CatalogOp.AddFiles(id, 1, Seq(DataFile(path, 1, bytes.length.toLong)))))
-    w.refresh()
-    val ex = intercept[WvletLangException] {
-      w.exportIceberg("t")
-    }
-    ex.getMessage.contains("field id 0") shouldBe true
-    w.rewriteFiles("t", RewriteOptions().withSmallBytes(Long.MaxValue))
-    w.refresh()
-    val r = w.exportIceberg("t")
-    rowsOf(ParquetSource("t", r.path), Seq("a")) shouldBe Seq(Seq(1L), Seq(2L))
   }
 
   test("refuse types without an exact Iceberg type") {

@@ -39,7 +39,7 @@ object BranchUsage:
       now,
       CatalogExpiry.pinsOf(LogSubscriptions.byBranch(c.database), now)
     )
-    val keeps   = branches.map((b, h) => (b, h, CatalogExpiry.kept(b, floors(b.retentionKey), h)))
+    val keeps   = branches.map((b, h) => (b, h, CatalogExpiry.kept(b, floors(b.branchId), h)))
     val holders = keeps.iterator.flatMap(_._3).toSeq.groupMapReduce(identity)(_ => 1)(_ + _)
     val bytes   =
       branches

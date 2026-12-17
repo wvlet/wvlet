@@ -24,6 +24,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.GenericLiteral
 import wvlet.lang.model.expr.SingleQuoteString
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.incremental.FileDiff
 import wvlet.lang.engine.incremental.KeyedChange
@@ -413,12 +414,16 @@ class IncrementalConformanceTest extends UniTest:
       )
       val target                                               = versions.last
       def read(version: Int, rs: Seq[ZSet.Row]): Seq[ZSet.Row] =
-        val cols = versions(version)
-        // A file without field ids, read by the names its version gave its columns
-        val file = cols
-          .foldLeft(ParquetSchema.builder())((b, col) => b.optional(col.name, ParquetType.INT64))
-          .build()
-        val map = LogTable.columnMap(target, Some(cols), file)
+        val cols  = versions(version)
+        val names =
+          cols.foldLeft(ParquetSchema.builder())((b, col) =>
+            b.optional(col.name, ParquetType.INT64)
+          )
+        val file = DataFileWriter.withFieldIds(
+          names.build(),
+          cols.map(c => LogTable.fieldIdOf(c.id))
+        )
+        val map = LogTable.columnMap(target, "data/a.parquet", file)
         rs.map(r =>
           target
             .map(t => map.get(t.name).map((f, _) => r(cols.indexWhere(_.name == f))).orNull)

@@ -368,7 +368,7 @@ object WorkspaceMerge:
             Left(s"the merge base, version ${seq} of a dropped branch, can't be read")
           case Some(c) =>
             val v     = c.at(seq)
-            val floor = c.retention.floorOf(c.retentionKey)
+            val floor = c.retention.floorOf(c.branchId)
             if c.latest.readable(seq) && v.workspaces.forall((w, _) => seq >= floor.of(w)) then
               Right(Some(Side(c, seq)))
             else

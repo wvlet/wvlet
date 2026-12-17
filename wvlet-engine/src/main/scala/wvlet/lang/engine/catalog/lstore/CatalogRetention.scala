@@ -116,9 +116,9 @@ case class BranchFloor(
     )
 
 /**
-  * The retention policy of a database and the floor of each branch, keyed by [[branchKey]]. Stored
-  * as `retention/<n>.json`, written put-if-absent with the next `n`, so the latest record replaces
-  * the previous one atomically on any storage
+  * The retention policy of a database and the floor of each branch, by branch id. Stored as
+  * `retention/<n>.json`, written put-if-absent with the next `n`, so the latest record replaces the
+  * previous one atomically on any storage
   */
 case class RetentionRecord(
     policy: RetentionPolicy = RetentionPolicy(),
@@ -162,12 +162,10 @@ case class RetentionRecord(
                               JSONArray(IndexedSeq(JSONString(t.toString), JSONLong(f)))
                             )
                             .toIndexedSeq
-                        )
-                    ) ++
-                      Option.when(b.retiredBytes > 0)(
-                        "retired_bytes" -> JSONLong(b.retiredBytes)
-                      ) ++
-                      Option.when(b.retiredFiles > 0)("retired_files" -> JSONLong(b.retiredFiles))
+                        ),
+                      "retired_bytes" -> JSONLong(b.retiredBytes),
+                      "retired_files" -> JSONLong(b.retiredFiles)
+                    )
                   )
               }
           )
@@ -182,24 +180,15 @@ end RetentionRecord
 object RetentionRecord:
   val folder = "retention/"
 
-  /**
-    * The key of a branch in the record: `main`, or `<name>/<id>` so a re-created branch starts over
-    */
-  def branchKey(branch: String, id: String): String =
-    if id.isEmpty then
-      branch
-    else
-      s"${branch}/${id}"
-
   def path(n: Long): String = f"${folder}${n}%020d.json"
 
   /**
     * The hint naming the number of a record a writer put, so readers find the latest without
-    * listing. It is outside `retention/`, so no listing of the records sees it
+    * listing
     */
-  val hintPath = "retention-latest"
+  val hintPath = s"${folder}latest"
 
-  /** The record number `retention-latest` names, or None when it is missing or unreadable */
+  /** The record number `retention/latest` names, or None when it is missing or unreadable */
   def hint(storage: LogStorage): Option[Long] = LogStorage
     .readNumber(storage, hintPath)
     .filter(_ > 0)
@@ -220,7 +209,8 @@ object RetentionRecord:
     if storage.putOwnIfAbsent(path(1), RetentionRecord().encode) then
       putHint(storage, 1)
 
-  private def numberOf(path: String): Option[Long] =
+  /** The number of the record at `path`; None for the hint */
+  private[lstore] def numberOf(path: String): Option[Long] =
     path.stripPrefix(folder).stripSuffix(".json").toLongOption
 
   /**
@@ -336,13 +326,9 @@ object RetentionRecord:
           LogId(seq, tx.toInt, ord.toInt)
         case _ =>
           throw invalid
-    val m      = obj(JSON.parse(String(bytes, StandardCharsets.UTF_8)))
-    val p      = obj(m.getOrElse("policy", throw invalid))
-    val policy = RetentionPolicy(
-      num(p("days")),
-      num(p("versions")).toInt,
-      p.get("dropped_days").map(num).getOrElse(RetentionPolicy().droppedDays)
-    )
+    val m        = obj(JSON.parse(String(bytes, StandardCharsets.UTF_8)))
+    val p        = obj(m.getOrElse("policy", throw invalid))
+    val policy   = RetentionPolicy(num(p("days")), num(p("versions")).toInt, num(p("dropped_days")))
     val branches = obj(m.getOrElse("branches", throw invalid)).map { (k, v) =>
       val b      = obj(v)
       val tables =
@@ -357,13 +343,13 @@ object RetentionRecord:
               }
               .toMap
           case _ =>
-            Map.empty[LogId, Long]
+            throw invalid
       k ->
         BranchFloor(
           num(b("floor")).toLong,
           tables,
-          b.get("retired_bytes").map(num(_).toLong).getOrElse(0L),
-          b.get("retired_files").map(num(_).toLong).getOrElse(0L)
+          num(b("retired_bytes")).toLong,
+          num(b("retired_files")).toLong
         )
     }
     RetentionRecord(policy, branches)
@@ -695,7 +681,7 @@ object CatalogExpiry:
 
   /**
     * The floor `policy` gives each of `branches` (with the head it is read at) at `now`, keyed by
-    * its retention key
+    * its id
     */
   private[lstore] def floorsOf(
       branches: Seq[(LogCatalog, Long)],
@@ -706,7 +692,7 @@ object CatalogExpiry:
   ): Map[String, BranchFloor] =
     branches
       .map { (b, h) =>
-        val key = b.retentionKey
+        val key = b.branchId
         key ->
           floorOf(b, policy, current.floorOf(key), now, h, pins(b, h)).copy(
             retiredBytes = b.retiredBytes,
@@ -791,7 +777,7 @@ object CatalogExpiry:
     // Read the exports after recording the floors: an export pins its files before it checks that
     // its version is retained (IcebergExport.write), so one of the two sees the other
     val keep =
-      branches.flatMap((b, h) => kept(b, record.floorOf(b.retentionKey), h)).toSet ++
+      branches.flatMap((b, h) => kept(b, record.floorOf(b.branchId), h)).toSet ++
         IcebergExport.exportedPaths(storage, branches.map((b, _) => IcebergExport.scopeOf(b)))
     val refs = branches.flatMap((b, h) => referenced(b, h)).toMap
     // Data files before partition sets, so an interrupted pass leaves no unlisted data file
@@ -806,8 +792,8 @@ object CatalogExpiry:
     val (sets, files) = deleted.partition(_.isSet)
     storage.deleteAll(files.map(_.path))
     storage.deleteAll(sets.map(_.path))
-    val prev    = before.floorOf(c.retentionKey)
-    val now_    = record.floorOf(c.retentionKey)
+    val prev    = before.floorOf(c.branchId)
+    val now_    = record.floorOf(c.branchId)
     val names   = c.relations.tables.entries.map((id, vs) => id -> vs.last.row.name).toMap
     val byTable = files.groupBy(_.table)
     val tables  = (names.keySet ++ byTable.keySet)
@@ -835,7 +821,7 @@ object CatalogExpiry:
   ): (LogCatalog, Long) => Seq[SubscriptionRecord] =
     (b, h) =>
       subscriptions
-        .getOrElse(LogSubscriptions.branchFolder(b), Nil)
+        .getOrElse(LogSubscriptions.folderOf(b.branchId), Nil)
         .map(_._2)
         .filter(_.pinned(now)) ++ LogSubscriptions.modelPins(b, h, now)
 
@@ -849,7 +835,7 @@ object CatalogExpiry:
       subscriptions: Map[String, Seq[(Long, SubscriptionRecord)]],
       now: Long
   ): Unit = branches.foreach { (b, h) =>
-    val folder = LogSubscriptions.branchFolder(b)
+    val folder = LogSubscriptions.folderOf(b.branchId)
     val live   = subscriptions.getOrElse(folder, Nil).filter(_._2.isLive)
     if live.nonEmpty then
       val times = timesOf(b, h)
@@ -864,7 +850,7 @@ object CatalogExpiry:
     * below the floor of branch `c` and no named snapshot pins it
     */
   def checkRetained(c: LogCatalog, table: Option[LogId], seq: Long, what: String): Unit =
-    val floor = c.retention.floorOf(c.retentionKey)
+    val floor = c.retention.floorOf(c.branchId)
     val f     = table.fold(floor.floor)(floor.of)
     if seq < f then
       val pinned = c

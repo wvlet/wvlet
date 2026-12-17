@@ -20,10 +20,10 @@ import wvlet.lang.lstore.LogValue.*
 /**
   * A hash of what reads see at one version of a catalog: every table with its schema and
   * properties, every live file with its entry and statistics, the snapshots, and every workspace
-  * with its properties and entries, and the merges. A table with delete files adds them with their
-  * key columns, and the seq each data file's rows date from. It is the same on the JVM, Node.js,
-  * and Native for the same log, and the same with or without a root, since a root never changes a
-  * read. 64-bit FNV-1a over a canonical MessagePack encoding, as 16 hex digits
+  * with its properties and entries, and the merges. Delete files come with their key columns, and
+  * data files with the seq their rows date from. It is the same on the JVM, Node.js, and Native for
+  * the same log, and the same with or without a root, since a root never changes a read. 64-bit
+  * FNV-1a over a canonical MessagePack encoding, as 16 hex digits
   */
 object CatalogStateHash:
   def of(view: CatalogView): String =
@@ -32,8 +32,7 @@ object CatalogStateHash:
       .toSeq
       .sortBy((id, _) => (id.seq, id.tx, id.ord))
       .map { (id, t) =>
-        val files   = view.files(id)
-        val deletes = view.deleteFiles(id)
+        val files = view.files(id)
         ArrayValue(
           Seq(
             CatalogCodec.id(id),
@@ -55,21 +54,17 @@ object CatalogStateHash:
                   ArrayValue(Seq(LongValue(c), StringValue(col.name), StringValue(col.dataType)))
                 )
             ),
-            ArrayValue(files.map((f, p) => file(f, p)))
-          ) ++ (
-            if deletes.isEmpty then
-              t.schema.map(CatalogCodec.id).toSeq
-            else
-              // With delete files, the seq each data file's rows date from changes the rows
-              Seq(
-                t.schema.map(CatalogCodec.id).getOrElse(NullValue),
-                ArrayValue(
-                  deletes.map((f, p) =>
-                    ArrayValue(Seq(file(f, p), ArrayValue(p.keys.map(k => LongValue(k)))))
-                  )
-                ),
-                ArrayValue(files.map((f, p) => LongValue(p.sinceOf(f))))
-              )
+            ArrayValue(files.map((f, p) => file(f, p))),
+            t.schema.map(CatalogCodec.id).getOrElse(NullValue),
+            ArrayValue(
+              view
+                .deleteFiles(id)
+                .map((f, p) =>
+                  ArrayValue(Seq(file(f, p), ArrayValue(p.keys.map(k => LongValue(k)))))
+                )
+            ),
+            // With delete files, the seq each data file's rows date from changes the rows
+            ArrayValue(files.map((f, p) => LongValue(p.sinceOf(f))))
           )
         )
       }
@@ -86,12 +81,10 @@ object CatalogStateHash:
           )
         )
       )
-    // Schemas, by id, only when any exists, so a database without them keeps its hash
     val schemas = view
       .schemaRows
       .sortBy(_._1)
       .map((id, name) => ArrayValue(Seq(CatalogCodec.id(id), StringValue(name))))
-    // Workspaces with their entries, only when any exists, after the schemas (empty or not)
     val workspaces = view
       .workspaces
       .toSeq
@@ -107,18 +100,12 @@ object CatalogStateHash:
           )
         )
       }
-    // Merges, by id, only when any exists, after the schemas and workspaces (empty or not)
     val merges = view
       .merges
       .toSeq
       .sortBy(_._1)
       .map((id, m) => ArrayValue(CatalogCodec.id(id) +: CatalogCodec.mergeFields(m)))
-    val state =
-      Seq(ArrayValue(tables), ArrayValue(snapshots)) ++
-        Option.when(schemas.nonEmpty || workspaces.nonEmpty || merges.nonEmpty)(
-          ArrayValue(schemas)
-        ) ++ Option.when(workspaces.nonEmpty || merges.nonEmpty)(ArrayValue(workspaces)) ++
-        Option.when(merges.nonEmpty)(ArrayValue(merges))
+    val state = Seq(tables, snapshots, schemas, workspaces, merges).map(ArrayValue(_))
     hex(fnv1a(LogBatchCodec.encodeValue(ArrayValue(state))))
 
   end of

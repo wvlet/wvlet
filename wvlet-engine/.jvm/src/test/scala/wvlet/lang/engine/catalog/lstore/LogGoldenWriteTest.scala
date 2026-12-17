@@ -22,8 +22,8 @@ import java.nio.charset.StandardCharsets
 /**
   * Writes the current golden database, and checks it describes the same after a reopen. With
   * `WVLET_LSTORE_GOLDEN=<release>`, it also adds it as `spec/lstore/<release>`, which must not
-  * exist: golden databases are never edited (`design/lstore-format.md`). A release named `legacy-*`
-  * gets the `catalog.json` that builds before the protocol wrote
+  * exist: golden databases are never edited (`design/lstore-format.md`). A release ending in
+  * `-truncated` is expired and truncated first
   */
 class LogGoldenWriteTest extends UniTest:
   test("should write the golden database and describe it the same after a reopen") {
@@ -47,16 +47,8 @@ class LogGoldenWriteTest extends UniTest:
           fail(s"${dest} exists: golden databases are never edited")
         val db = s"${dest}/db"
         LogGoldenDatabases.copy(root, db)
-        if release.endsWith("-expired") then
-          LogGoldenDatabases.expire(db)
         if release.endsWith("-truncated") then
           LogGoldenDatabases.truncate(db)
-        if release.startsWith("legacy-") then
-          val id = LogCatalog.open(wvlet.lang.lstore.LocalLogStorage(db)).id
-          FileSystem.writeBytes(
-            IOPath.parse(s"${db}/catalog.json"),
-            s"""{"id":"${id}","format":1}""".getBytes(StandardCharsets.UTF_8)
-          )
         FileSystem.writeBytes(
           dest / "expected.txt",
           LogGoldenDatabases.describe(db).getBytes(StandardCharsets.UTF_8)
@@ -83,7 +75,6 @@ class LogGoldenWriteTest extends UniTest:
     val w = new LogWarehouse(root, LogWarehouse.open(root))
     val h = w.catalog.latest.horizon
     (h > 1) shouldBe true
-    w.catalog.protocol.readerFeatures shouldContain "log_truncation"
     w.checkNow().issues shouldBe Nil
     val after = LogGoldenDatabases.describe(root)
     after shouldContain "truncated"

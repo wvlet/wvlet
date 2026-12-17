@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.MemoryLogStorage
 import wvlet.uni.test.UniTest
@@ -72,29 +73,29 @@ class LogMergesTest extends UniTest:
       base: Option[(String, Long)] = None
   ): MergeFrom = LogMerges.mergeFrom(source -> source.head, target -> target.head, base)
 
-  test(
-    "should record a merge under reader feature merge_from and replay it from the log and a root"
-  ) {
+  test("should record a merge and replay it from the log and a root") {
     val (main, dev, _) = withDev()
-    main.protocol.readerFeatures shouldNotContain "merge_from"
-    val m = mergeOf(dev, main, Some("" -> 2L))
+    val m              = mergeOf(dev, main, Some(LogBranches.Main -> 2L))
     m.ancestors shouldBe Seq(dev.branchId -> 3L)
-    val seq = committed(commit(main, "m1", Seq(m, CommitMessage("Merge dev"))))
-    main.protocol.readerFeatures shouldContain "merge_from"
+    val seq      = committed(commit(main, "m1", Seq(m, CommitMessage("Merge dev"))))
     val replayed = LogCatalog.open(main.database)
     main.compact(stateHash = true)
     val fromRoot = LogCatalog.open(main.database)
     for c <- Seq(replayed, fromRoot) do
       c.latest.merges.toSeq shouldBe
-        Seq(LogId(seq, 0, 0) -> MergeRow("dev", dev.branchId, 3, Some("" -> 2L), Nil, m.ancestors))
-      LogMerges.clock(c, seq) shouldBe Map("" -> seq, dev.branchId -> 3L)
-      LogMerges.clock(c, seq - 1) shouldBe Map("" -> 2L)
+        Seq(
+          LogId(seq, 0, 0) ->
+            MergeRow("dev", dev.branchId, 3, Some(LogBranches.Main -> 2L), Nil, m.ancestors)
+        )
+      LogMerges.clock(c, seq) shouldBe Map(LogBranches.Main -> seq, dev.branchId -> 3L)
+      LogMerges.clock(c, seq - 1) shouldBe Map(LogBranches.Main -> 2L)
       CatalogStateHash.of(c.latest) shouldBe CatalogStateHash.of(main.latest)
     (CatalogStateHash.of(main.latest) == CatalogStateHash.of(main.at(seq - 1))) shouldBe false
     LogChangesets.read(main, seq - 1, seq).head.merge.map(_.name) shouldBe Some("dev")
     // A branch inherits the merges before its fork
     main.createBranch("later")
-    LogMerges.clock(main.onBranch("later"), seq) shouldBe Map("" -> seq, dev.branchId -> 3L)
+    LogMerges.clock(main.onBranch("later"), seq) shouldBe
+      Map(LogBranches.Main -> seq, dev.branchId -> 3L)
   }
 
   test("should reject a merge when another one landed after the version it read") {
@@ -130,7 +131,6 @@ class LogMergesTest extends UniTest:
 
   test("should take only merges of a workspace on main under workspace.main_commits: merges") {
     val (main, dev, w) = withDev(Map("workspace.main_commits" -> "merges"))
-    main.protocol.readerFeatures shouldContain "merge_from"
     conflict(commit(main, "t1", Seq(put(w, "t1", "a.md")))) shouldContain "only by merges"
     write(dev, w, "d2", "dev2.md")
     committed(commit(main, "m1", Seq(put(w, "m1", "dev.md"), mergeOf(dev, main))))
@@ -169,8 +169,8 @@ class LogMergesTest extends UniTest:
       b -> b.head,
       main.onBranch("main") +: main.branches.map(b => main.onBranch(b.name))
     )
-    base(main, dev) shouldBe MergeBase.At("", 2)
-    committed(commit(main, "m1", Seq(mergeOf(dev, main, Some("" -> 2L)))))
+    base(main, dev) shouldBe MergeBase.At(LogBranches.Main, 2)
+    committed(commit(main, "m1", Seq(mergeOf(dev, main, Some(LogBranches.Main -> 2L)))))
     write(dev, w, "d2", "dev2.md")
     write(main, w, "t1", "main.md")
     base(main, dev) shouldBe MergeBase.At(dev.branchId, 3)
@@ -180,7 +180,8 @@ class LogMergesTest extends UniTest:
     committed(commit(qa, "q1", Seq(mergeOf(dev, qa))))
     base(main, qa) shouldBe MergeBase.At(dev.branchId, 3)
     main.dropBranch("dev")
-    base(main, qa) shouldBe MergeBase.Unknown(Seq("" -> 2L, dev.branchId -> 3L).sortBy(_._1))
+    base(main, qa) shouldBe
+      MergeBase.Unknown(Seq(LogBranches.Main -> 2L, dev.branchId -> 3L).sortBy(_._1))
   }
 
   test("should keep workspace versions another branch's merge may need, and expire tables") {
@@ -197,7 +198,7 @@ class LogMergesTest extends UniTest:
     main.floor.of(w) shouldBe 2L
     main.floor.floor shouldBe first
     // A merge of main into dev moves the base, and with it the pin
-    committed(commit(dev, "d2", Seq(mergeOf(main, dev, Some("" -> 2L)))))
+    committed(commit(dev, "d2", Seq(mergeOf(main, dev, Some(LogBranches.Main -> 2L)))))
     val merged = main.head
     (4 to 6).foreach(i => write(main, w, s"t${i}", s"f${i}.md"))
     expire()

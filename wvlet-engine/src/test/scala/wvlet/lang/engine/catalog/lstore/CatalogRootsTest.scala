@@ -67,7 +67,8 @@ class CatalogRootsTest extends UniTest:
     val set = PartitionSet("partition_sets/1.0.0/root-3-x-0.parquet", 2, 20, 1234L, Nil)
     val r   = CatalogRoot(
       3,
-      Map(t -> TableRoot(Seq(RootSet(set, true), RootSet(set, false)), Seq(LogId(2, 0, 0))))
+      Map(t -> TableRoot(Seq(RootSet(set, true), RootSet(set, false)), Seq(LogId(2, 0, 0)))),
+      RootState(0L, 1L, 0L, 0L, SegmentRef("segments/3-a", 1L, 5), Map.empty, Nil)
     )
     CatalogRoots.decode(CatalogRoots.encode(r)) shouldBe r
   }

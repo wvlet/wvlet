@@ -18,8 +18,7 @@ import wvlet.lang.api.StatusCode
 /**
   * Tails `log/` and applies each batch to a [[LogState]] in seq order. A writer reads its own
   * writes by catching up until `appliedSeq` reaches the seq its commit returned. It reads batches
-  * and truncation marks ([[LogTruncationMarks]]) by their known names, and lists `log/` only for a
-  * log a build before the marks may have truncated (see [[catchUp]]).
+  * and truncation marks ([[LogTruncationMarks]]) by their known names, never listing `log/`.
   */
 class Follower(
     storage: LogStorage,
@@ -29,10 +28,7 @@ class Follower(
     // A missing batch after a batch younger than this, or after a check this recent that showed
     // none, is the head; otherwise the truncation marks tell
     gapCheckMillis: Long = Follower.DefaultGapCheckMillis,
-    clock: () => Long = () => System.currentTimeMillis(),
-    // Whether the log may have been truncated without marks, by a build before them; then a log
-    // with no marks is checked with a listing
-    unmarked: () => Boolean = () => true
+    clock: () => Long = () => System.currentTimeMillis()
 ):
   // When a check last showed that no batch follows the applied seq. An opener starts from a point
   // the log follows (a root it checked, or none when the log starts at 1), which counts as one
@@ -63,59 +59,31 @@ class Follower(
       batch = readNext(next)
     state.appliedSeq
 
-  private def readNext(next: Long): Option[Array[Byte]] = storage
-    .read(LogStorage.logPath(next))
-    .orElse {
-      // Committed between the read and the listing
-      if gapAt(next) then
-        storage.read(LogStorage.logPath(next))
-      else
-        None
-    }
+  private def readNext(next: Long): Option[Array[Byte]] =
+    val batch = storage.read(LogStorage.logPath(next))
+    if batch.isEmpty then
+      checkHead(next)
+    batch
 
   // Commit times may run ahead of the clock in a burst, so a time after `now` is recent too
   private def recent(time: Long, now: Long): Boolean =
     gapCheckMillis > 0 && time != Long.MinValue && now - time < gapCheckMillis
 
   /**
-    * Whether `next`, which a read just found missing, is in the log after all; fails when the log
-    * was truncated past `next - 1`
+    * Fails when `next`, which a read just found missing, was truncated rather than not yet written
     */
-  private def gapAt(next: Long): Boolean =
+  private def checkHead(next: Long): Unit =
     val now = clock()
-    if recent(state.appliedTimeMillis, now) || checkedAt.exists(recent(_, now)) then
-      false
-    else
+    if !recent(state.appliedTimeMillis, now) && !checkedAt.exists(recent(_, now)) then
       marks = LogTruncationMarks.readAfter(storage, marks, readAll)
       if marks.deleted(next) then
-        throw truncatedPast(next - 1, s"a truncation deleted batches below ${marks.horizon}")
-      else if marks.count > 0 || !unmarked() then
-        checkedAt = Some(now)
-        false
-      else
-        listGap(next, now)
-
-  private def truncatedPast(seq: Long, why: String) = StatusCode
-    .UNEXPECTED_STATE
-    .newException(
-      s"The log was truncated past version ${seq} of this process (${why}): open the " +
-        "database again"
-    )
-
-  // A log a build before the marks may have truncated: a listing tells
-  private def listGap(next: Long, now: Long): Boolean =
-    storage
-      .list("log/", Some(LogStorage.logPath(next - 1)), 1)
-      .filter(LogStorage.isLogPath)
-      .headOption
-      .map(LogStorage.seqOf) match
-      case Some(s) if s == next =>
-        true
-      case Some(s) =>
-        throw truncatedPast(next - 1, s"its oldest batch is ${s}")
-      case None =>
-        checkedAt = Some(now)
-        false
+        throw StatusCode
+          .UNEXPECTED_STATE
+          .newException(
+            s"The log was truncated past version ${next - 1} of this process (a truncation " +
+              s"deleted batches below ${marks.horizon}): open the database again"
+          )
+      checkedAt = Some(now)
 
   /**
     * Applies the whole tail after `appliedSeq` and returns the new `appliedSeq`, for opening, when
@@ -137,7 +105,7 @@ class Follower(
     // The start may be a root the opener couldn't check against truncation (an older one, when the
     // latest can't be read), so only a recent batch or a check of its own tells the head
     checkedAt = None
-    // Without a root the log must start at 1; marks or a listing tell an empty log from a truncated
+    // Without a root the log must start at 1; marks tell an empty log from a truncated
     var fromStart = state.appliedSeq == 0
     while !done do
       val from  = state.appliedSeq
@@ -147,17 +115,13 @@ class Follower(
       if fromStart && n == 0 then
         val now = clock()
         marks = LogTruncationMarks.readAfter(storage, marks, readAll)
-        def noRoot(why: String) = StatusCode
-          .CORRUPTED_LOG_RECORD
-          .newException(s"The log has no batch 1: ${why}, and no root after the gap was adopted")
         if marks.count > 0 then
-          throw noRoot(s"the log was truncated below ${marks.horizon}")
-        if unmarked() then
-          storage
-            .list("log/", None, 1)
-            .filter(LogStorage.isLogPath)
-            .headOption
-            .foreach(p => throw noRoot(s"the log was truncated before ${p}"))
+          throw StatusCode
+            .CORRUPTED_LOG_RECORD
+            .newException(
+              s"The log has no batch 1: the log was truncated below ${marks
+                  .horizon}, and no root " + "after the gap was adopted"
+            )
         checkedAt = Some(now)
       fromStart = false
       if found.drop(n).exists(_.isDefined) then
@@ -176,10 +140,8 @@ class Follower(
       else
         window = (window * 2).min(maxWindow)
     end while
-    if gapAt(state.appliedSeq + 1) then
-      catchUp()
-    else
-      state.appliedSeq
+    checkHead(state.appliedSeq + 1)
+    state.appliedSeq
 
   end catchUpProbing
 

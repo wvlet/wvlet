@@ -1,14 +1,10 @@
 package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
-import wvlet.lang.engine.catalog.DataFileWriter
 import wvlet.lang.engine.vector.PType
-import wvlet.lang.engine.vector.Schema
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogOperation
-import wvlet.lang.lstore.LogRoot
-import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue.*
 import wvlet.lang.lstore.MemoryLogStorage
@@ -78,33 +74,38 @@ class LogCatalogCheckTest extends UniTest:
 
   test("should keep the golden bytes of a data file entry with and without a checksum") {
     val stats = Seq(ColumnStats(0, LongValue(1), LongValue(9), 0))
-    val old   = AddFiles(t, 1, Seq(DataFile("data/a.parquet", 10, 100, stats)))
-    val now   = AddFiles(t, 1, Seq(DataFile("data/a.parquet", 10, 100, stats, Some(0xcafebabeL))))
-    opBytes(CatalogCodec.encode(old)) shouldBe
-      "940593010000019194ae646174612f612e706172717565740a64919400010900"
-    // The checksum is a fifth field, after the statistics
-    opBytes(CatalogCodec.encode(now)) shouldBe
+    val none  = AddFiles(t, 1, Seq(DataFile("data/a.parquet", 10, 100, stats)))
+    val crc   = AddFiles(t, 1, Seq(DataFile("data/a.parquet", 10, 100, stats, Some(0xcafebabeL))))
+    opBytes(CatalogCodec.encode(none)) shouldBe
+      "940593010000019195ae646174612f612e706172717565740a64919400010900c0"
+    opBytes(CatalogCodec.encode(crc)) shouldBe
       "940593010000019195ae646174612f612e706172717565740a64919400010900cecafebabe"
-    CatalogCodec.decode(CatalogCodec.encode(old)) shouldBe old
-    CatalogCodec.decode(CatalogCodec.encode(now)) shouldBe now
+    CatalogCodec.decode(CatalogCodec.encode(none)) shouldBe none
+    CatalogCodec.decode(CatalogCodec.encode(crc)) shouldBe crc
   }
 
-  test("should keep the golden bytes of a format 2 root, and read a format 1 root") {
-    val set = PartitionSet("partition_sets/1.0.0/root-3-x-0.parquet", 2, 20, 1234L, Nil)
-    val r   = CatalogRoot(
+  test("should keep the golden bytes of a root") {
+    val set   = PartitionSet("partition_sets/1.0.0/root-3-x-0.parquet", 2, 20, 1234L, Nil)
+    val files = SegmentRef("segments/3-b", 2L, 4)
+    val r     = CatalogRoot(
       3,
       Map(t -> TableRoot(Seq(RootSet(set, true)), Nil)),
+      RootState(
+        timeMillis = 1000,
+        revision = 1,
+        retiredBytes = 10,
+        retiredFiles = 2,
+        SegmentRef("segments/3-a", 1L, 5),
+        Map(t -> files),
+        Seq(CommitChunk(0, 3, SegmentRef("segments/3-c", 3L, 3)))
+      ),
       Some("0123456789abcdef")
     )
-    val bytes = CatalogRoots.encode(r)
-    hex(bytes) shouldBe goldenRoot
+    hex(CatalogRoots.encode(r)) shouldBe goldenRoot
     CatalogRoots.decode(unhex(goldenRoot)) shouldBe r
-    // Format 1: the tables alone, with no state hash
-    val v1 = LogRootCodec.encode(LogRoot(3, 1, ArrayValue(Nil)))
-    CatalogRoots.decode(v1) shouldBe CatalogRoot(3, Map.empty, None)
   }
 
-  test("should read a partition set's checksum column, and a set without one as unknown") {
+  test("should read a partition set's checksum column, null when unknown") {
     val files = Seq(
       DataFile("data/a.parquet", 1, 10, Nil, Some(7L)),
       DataFile("data/b.parquet", 1, 20)
@@ -113,15 +114,6 @@ class LogCatalogCheckTest extends UniTest:
     PartitionSets.decode(bytes, 1).map(_._2.file) shouldBe files
     val e = PartitionSets.pointer("p", bytes, Nil, files)
     PartitionSets.check(bytes, e, "1.0.0", 1, Nil) shouldBe None
-    // A set written before checksums has no checksum column
-    val old = Schema(
-      PartitionSets.schema(Nil).fields.filterNot(_.name == PartitionSets.ChecksumColumn)
-    )
-    val oldBytes = DataFileWriter.parquetBytes(
-      old,
-      Seq(LogSystemTables.batchOf(old, Seq(Seq("data/c.parquet", 1L, 30L, 1L))))
-    )
-    PartitionSets.decode(oldBytes, 1).map(_._2.file) shouldBe Seq(DataFile("data/c.parquet", 1, 30))
   }
 
   test("should hash a catalog's reads the same with and without a root, on every platform") {
@@ -211,7 +203,7 @@ class LogCatalogCheckTest extends UniTest:
     issues.head.detail shouldContain s"records state hash ${"0" * 16}"
     // With the latest root unusable, readers fall back to the older one, checked at the head
     storage.put(LogStorage.rootPath(older.seq), CatalogRoots.encode(older))
-    val own = latest.full.get.segments.map(_.path).diff(older.full.get.segments.map(_.path))
+    val own = latest.state.segments.map(_.path).diff(older.state.segments.map(_.path))
     storage.put(own.head, Array[Byte](1))
     val fallback = LogCatalogCheck.run(storage).issues
     fallback.map(i => (i.kind, i.path)) shouldBe Seq(("root", LogStorage.rootPath(latest.seq)))
@@ -268,9 +260,11 @@ class LogCatalogCheckTest extends UniTest:
   }
 
   private val goldenRoot =
-    "575652540302929193930100009196d927706172746974696f6e5f736574732f312e302e302f726f6f742d332d78" +
-      "2d302e706172717565740214cd04d290c390b030313233343536373839616263646566c9248609"
+    "575652540301939193930100009196d927706172746974696f6e5f736574732f312e302e302f726f" +
+      "6f742d332d782d302e706172717565740214cd04d290c390b0303132333435363738396162636465" +
+      "6697cd03e8010a0293ac7365676d656e74732f332d61010591929301000093ac7365676d656e7473" +
+      "2f332d6202049193000393ac7365676d656e74732f332d630303378dfe6a"
 
-  private val goldenStateHash = "2598719ba5a05acf"
+  private val goldenStateHash = "fec7282fcd3dcb1d"
 
 end LogCatalogCheckTest

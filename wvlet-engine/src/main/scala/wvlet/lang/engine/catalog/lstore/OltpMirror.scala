@@ -17,13 +17,13 @@ import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.LogTransaction
 
 /**
-  * Tables mirrored from an OLTP source (writer feature `oltp_mirror`, `design/lstore-format.md`). A
-  * mirrored table carries the source's id in [[sourceProperty]] and the OLTP version its rows
-  * reflect in [[versionProperty]]. A commit that writes it records `oltp:<id>` → the version it
-  * applies in `reads`; this rule rejects a commit that would move a mirror back to a version it is
-  * already at or past, and a write by anyone else. A data compaction (files a `RewriteFiles` adds
-  * plus the `RewriteFiles`) and a drop are allowed, since they don't change what the mirror holds
-  * at its version (`WvletFormal/Oltp/Mirror.lean`).
+  * Tables mirrored from an OLTP source (`design/lstore-format.md`). A mirrored table carries the
+  * source's id in [[sourceProperty]] and the OLTP version its rows reflect in [[versionProperty]].
+  * A commit that writes it records `oltp:<id>` → the version it applies in `reads`; this rule
+  * rejects a commit that would move a mirror back to a version it is already at or past, and a
+  * write by anyone else. A data compaction (files a `RewriteFiles` adds plus the `RewriteFiles`)
+  * and a drop are allowed, since they don't change what the mirror holds at its version
+  * (`WvletFormal/Oltp/Mirror.lean`).
   */
 object OltpMirror:
   val sourceProperty: String  = "wvlet.oltp.source"
@@ -33,9 +33,6 @@ object OltpMirror:
 
   /** The `reads` key that records the version of source `id` a commit applies */
   def readsKey(id: String): String = s"${readsPrefix}${id}"
-
-  /** Whether the transaction records an OLTP source's version */
-  def recordsSource(tx: LogTransaction): Boolean = tx.reads.keys.exists(_.startsWith(readsPrefix))
 
   /** The source and version of a mirrored table's properties */
   def mirrorOf(properties: Map[String, String]): Option[(String, Option[Long])] = properties

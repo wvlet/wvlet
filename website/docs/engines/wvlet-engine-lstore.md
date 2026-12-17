@@ -76,10 +76,6 @@ drop schema mydb.crm with cascade: true   -- drops the schema and its tables in 
 - `drop schema … with cascade: true`, `create schema`, and `rename schema` inside a `transaction` block or a build commit with the block's other writes.
 - `from system.schemas` lists the schemas by `schema_id` (null for `main`), and `system.tables` and `system.dropped_tables` show each table's `schema`.
 
-:::warning
-The first `create schema` adds the format feature `schemas` to the database for good, even after the schema is dropped. Older wvlet releases then refuse the database with `UNSUPPORTED_LOG_FORMAT` (see [Upgrading wvlet](#upgrade)). Upgrade every process that opens the database first.
-:::
-
 ## Read earlier versions
 
 The database numbers its commits 1, 2, 3, and so on, across all of its tables. `show versions in` lists the versions that changed a table, newest first, so the top row is its current version:
@@ -446,8 +442,6 @@ call prod.compact_catalog()     -- an imported database
 
 The result is one row whose `content` names the root's version and the tables it rewrote, such as `{"root":120,"tables":["orders"]}`. Calling it again with no new writes rewrites nothing. After `use branch`, it compacts that branch. It can't run inside a `transaction` block. From the shell, `wvlet catalog compact-catalog <database path>` does the same and prints the root. `from system.roots` shows what the latest root holds. The other `system.*` tables look the same before and after compaction, since it changes no query result. Compacting the catalog never touches data files. To merge small data files, see [Merge small files](#rewrite-files).
 
-`call compact()` and `wvlet catalog compact` still work as deprecated aliases of `compact_catalog` and will be removed in the next release.
-
 ### Merge small files {#rewrite-files}
 
 Every append writes at least one data file, so a table that receives many small appends, such as an event log written row by row, ends up with thousands of tiny files that slow down planning and scans. `rewrite_files` merges a table's small files into larger ones:
@@ -545,22 +539,9 @@ It reads every branch: the log's checksums and that no version is missing, every
 
 ## Upgrading wvlet {#upgrade}
 
-A newer wvlet always opens databases that older releases wrote. The reverse doesn't hold once a database uses a feature an older release doesn't know: the database's `catalog.json` lists the feature when the first write that needs it commits, and from then on older releases fail with `UNSUPPORTED_LOG_FORMAT`, naming the features and the release to upgrade to:
+A newer wvlet always opens databases that older releases wrote from the L-Store 1.0 format on. The reverse doesn't hold once a newer release adds a format feature: the first write that needs the feature records it in the database's `protocol/` folder, and from then on releases without it fail with `UNSUPPORTED_LOG_FORMAT`, naming the feature and the release to upgrade to. Reading never adds a feature. Upgrade every process that opens the database, including scheduled jobs and other machines that share it, before using a new feature.
 
-```
-This build can't open the database: it uses reader features this build doesn't know: rewrite_files; upgrade to wvlet 2026.12.1 or later, which added it
-```
-
-| Feature | Added by |
-| --- | --- |
-| `field_id_base` | the first write that adds data files |
-| `restore_table` | the first [`restore table`](#restore) |
-| `column_ids` | the first [column change](#columns) that keeps the table's files |
-| `rewrite_files` | the first [merge of small files](#rewrite-files), by `call rewrite_files()` or automatically |
-| `log_truncation` | the first [expiry](#retention-and-expiry) that shortens the log |
-| `schemas` | the first [`create schema`](#schemas) |
-
-Before one of these writes, upgrade every process that opens the database, including scheduled jobs and other machines that share the folder, and restart long-running ones: a process already holding the database open can't tell that the log was shortened. Databases whose features were added before the error named a release report the features only. Upgrade to the release that the other processes run. Reading never adds a feature, so opening a database with a newer release leaves it readable by older ones until a write needs a feature.
+The 1.0 format has no such features. Databases made by development builds before 1.0 don't open: copy their tables out with the build that wrote them, and save them to a new database.
 
 ## Read tables from other engines {#iceberg-export}
 
@@ -594,7 +575,6 @@ Each refresh writes a new metadata file and deletes the one it replaces, so re-r
 - Expiry keeps the files an export reads until the export is replaced or dropped, even after that version expires for wvlet queries.
 - Renamed, added, and dropped columns and widened ints read correctly in other engines too, since each data file records its columns' ids. The file statistics go with the export, so other engines also skip files a filter can't match.
 - Only types Iceberg has exactly can be exported: boolean, int, long, double, string, date, timestamp, timestamptz, and decimal. A table with another column type, or whose older files hold an int or long column since widened to double, is refused with an error naming the column. Rewrite the table first: `from orders save to orders`.
-- Tables written before this release number their columns from 0, which Iceberg readers reject. Their export fails until the table is rewritten the same way. Files written from this release on number columns from 1, which adds the format feature `field_id_base` to the database at its first write, so older releases can't open it.
 - On a branch (`use branch exp`), the export goes under the branch's folder, `branches/exp/<branch id>/iceberg/orders/`, apart from main's: writes on the branch refresh it, and dropping the branch drops it. Its `path` is in the result.
 - Databases on S3, GCS, or Azure export there too, and the metadata names the data files by their `s3://` (`gs://`, `az://`) URIs. Refreshing an export after a write reads only objects it can name, with no listing.
 - A table of another [schema](#schemas) exports to `iceberg/<schema>.<table>/`, such as `iceberg/sales.orders/`, so it never shares a folder with a `main` table of the same name. Register it in the Iceberg namespace of its schema (`schema_name => 'sales'` in Trino). After `rename schema`, a following export stays in its folder, as after `rename table`; drop it by that folder's name, `drop_iceberg_export('sales.orders')`.

@@ -25,7 +25,8 @@ import java.nio.charset.StandardCharsets
 /**
   * A branch of a log: a named, writable line of versions that starts from its parent branch at
   * `forkSeq`. Versions up to `forkSeq` are the parent's, and the branch's own log holds the later
-  * ones. `id` tells apart a branch from an earlier one of the same name that was dropped.
+  * ones. `id` tells apart a branch from an earlier one of the same name that was dropped; that of
+  * `main` is `main`.
   */
 case class LogBranch(name: String, id: String, parent: String, parentId: String, forkSeq: Long)
 
@@ -37,6 +38,7 @@ case class LogBranch(name: String, id: String, parent: String, parentId: String,
   * `main` is the log itself. It has no `branch.json` and can't be created or dropped.
   */
 object LogBranches:
+  /** The name of the main branch, and its id */
   val Main = "main"
 
   private val NamePattern = "[a-z_][a-z0-9_]*".r
@@ -92,7 +94,7 @@ object LogBranches:
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid fork version: ${forkSeq}")
     val parentId =
       if parent == Main then
-        ""
+        Main
       else
         require(storage, parent).id
     val branch = LogBranch(name, ULID.newULIDString, parent, parentId, forkSeq)
@@ -148,7 +150,7 @@ object LogBranches:
 
   private def encode(b: LogBranch): Array[Byte] =
     val json =
-      s"""{"id":"${b.id}","parent":"${b.parent}","parent_id":"${b.parentId}","fork_seq":${b
+      s"""{"id":"${b.id}","parent":"${b.parent}","parent_id":"${b.parentId}","fork_version":${b
           .forkSeq}}"""
     json.getBytes(StandardCharsets.UTF_8)
 
@@ -157,7 +159,7 @@ object LogBranches:
     JSON.parse(text) match
       case JSONObject(entries) =>
         val m = entries.toMap
-        (m.get("id"), m.get("parent"), m.get("parent_id"), m.get("fork_seq")) match
+        (m.get("id"), m.get("parent"), m.get("parent_id"), m.get("fork_version")) match
           case (
                 Some(JSONString(id)),
                 Some(JSONString(parent)),
@@ -177,7 +179,7 @@ object LogBranches:
 end LogBranches
 
 /**
-  * The storage of a branch: `log/<seq>` and `root/<seq>` up to `forkSeq` are the parent's, and
+  * The storage of a branch: `log/<seq>` and `roots/<seq>` up to `forkSeq` are the parent's, and
   * later ones are under `prefix` in `root`. Every other path is `root`'s, so data files and staging
   * are shared. A parent's root at or before the fork covers the branch too: the branch's state up
   * to `forkSeq` is the parent's
@@ -195,14 +197,14 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       LogStorage.rootSeqOf(path)
 
   private def isOwnPrefix(prefix: String): Boolean =
-    prefix.startsWith("log/") || prefix.startsWith("root/")
+    prefix.startsWith("log/") || prefix.startsWith("roots/")
 
   private def own(path: String): String = prefix + path
 
   // The branch's own root hint (a branch without one lists its roots, its parent's included) and
   // truncation marks, which tell of its own batches
   private def isOwnFile(path: String): Boolean =
-    path == LogStorage.rootHintPath || path.startsWith("truncation/")
+    path == LogStorage.rootHintPath || path.startsWith(LogTruncationMarks.Folder)
 
   // Where a path that isn't a log or root of a seq is: the hint and marks are the branch's, the
   // rest shared

@@ -27,15 +27,15 @@ import java.nio.charset.StandardCharsets
 import scala.util.control.NonFatal
 
 /**
-  * A mark of workspace objects no retained version named at `time`, when each branch (by retention
-  * key) was at `heads`. A later pass sweeps them (see [[WorkspaceGc]])
+  * A mark of workspace objects no retained version named at `timeMillis`, when each branch (by id)
+  * was at `heads`. A later pass sweeps them (see [[WorkspaceGc]])
   */
-case class WorkspaceMark(time: Long, heads: Map[String, Long], paths: Seq[String]):
+case class WorkspaceMark(timeMillis: Long, heads: Map[String, Long], paths: Seq[String]):
   def encode: Array[Byte] = JSONObject(
     Seq(
-      "time"  -> JSONLong(time),
-      "heads" -> JSONObject(heads.toSeq.sortBy(_._1).map((k, h) => k -> JSONLong(h))),
-      "paths" -> JSONArray(paths.sorted.map(JSONString(_)).toIndexedSeq)
+      "time_millis" -> JSONLong(timeMillis),
+      "heads"       -> JSONObject(heads.toSeq.sortBy(_._1).map((k, h) => k -> JSONLong(h))),
+      "paths"       -> JSONArray(paths.sorted.map(JSONString(_)).toIndexedSeq)
     )
   ).toJSON.getBytes(StandardCharsets.UTF_8)
 
@@ -70,7 +70,7 @@ object WorkspaceMark:
                 .toSeq
             case _ =>
               throw invalid
-        WorkspaceMark(m.get("time").map(long).getOrElse(throw invalid), heads, paths)
+        WorkspaceMark(m.get("time_millis").map(long).getOrElse(throw invalid), heads, paths)
       case _ =>
         throw invalid
 
@@ -79,16 +79,16 @@ object WorkspaceMark:
 end WorkspaceMark
 
 /**
-  * Two-phase deletion of workspace objects, in databases that list feature `workspaces`
-  * (`WvletFormal/LogCatalog/Workspace.lean`, `swept_unnamed`). A pass marks the objects under
-  * `workspaces/` that no retained version of any branch names, and a pass at least one grace period
-  * later sweeps a marked object unless a retained version or a commit after the mark names it. A
-  * commit may name an object another version named only within half the grace period of reading it
-  * (`ReusesObjects`), so a sweep never deletes an object a commit can still name.
+  * Two-phase deletion of workspace objects (`WvletFormal/LogCatalog/Workspace.lean`,
+  * `swept_unnamed`). A pass marks the objects under `workspaces/` that no retained version of any
+  * branch names, and a pass at least one grace period later sweeps a marked object unless a
+  * retained version or a commit after the mark names it. A commit may name an object another
+  * version named only within half the grace period of reading it (`ReusesObjects`), so a sweep
+  * never deletes an object a commit can still name.
   */
 object WorkspaceGc extends LogSupport:
   val Folder     = "workspaces/"
-  val MarkFolder = "gc/marks/"
+  val MarkFolder = "gc_marks/"
 
   def markPath(n: Long): String = f"${MarkFolder}${n}%020d.json"
 
@@ -164,8 +164,8 @@ object WorkspaceGc extends LogSupport:
       droppedBranches: Boolean
   ): Result =
     val branches = live.map(b => (b, b.head))
-    val heads    = branches.map((b, h) => b.retentionKey -> h).toMap
-    val keep     = branches.flatMap((b, h) => kept(b, record.floorOf(b.retentionKey), h)).toSet
+    val heads    = branches.map((b, h) => b.branchId -> h).toMap
+    val keep     = branches.flatMap((b, h) => kept(b, record.floorOf(b.branchId), h)).toSet
     val marks    = storage
       .list(MarkFolder, limit = Int.MaxValue)
       .flatMap(p => markNumber(p).map(n => (p, n)))
@@ -179,7 +179,7 @@ object WorkspaceGc extends LogSupport:
             None
       }
     // A branch dropped after a mark may have named its objects, which no live branch shows
-    val (due, pending) = marks.partition(m => !droppedBranches && m._3.time <= cutoff)
+    val (due, pending) = marks.partition(m => !droppedBranches && m._3.timeMillis <= cutoff)
     val named          = collection.mutable.HashMap.empty[(String, Long), Set[String]]
     val swept          = collection.mutable.Set.empty[String]
     var sweptBytes     = 0L
@@ -187,8 +187,8 @@ object WorkspaceGc extends LogSupport:
       .sortBy(_._2)
       .foreach { (p, _, mark) =>
         val after = branches.map { (b, _) =>
-          val from = mark.heads.getOrElse(b.retentionKey, 0L)
-          named.getOrElseUpdate((b.retentionKey, from), namedAfter(b, from))
+          val from = mark.heads.getOrElse(b.branchId, 0L)
+          named.getOrElseUpdate((b.branchId, from), namedAfter(b, from))
         }
         val gone = mark
           .paths

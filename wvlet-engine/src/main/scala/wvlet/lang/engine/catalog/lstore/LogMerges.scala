@@ -30,7 +30,7 @@ enum MergeBase:
 /**
   * The history of merges between branches (`WvletFormal/LogCatalog/MergeBase.lean`). Each branch's
   * log is linear, so the ancestors of a version are, per branch log, every seq up to some seq: its
-  * clock. A branch is named by its id, empty for `main`, so a re-created branch is another one
+  * clock. A branch is named by its id, so a re-created branch is another one
   */
 object LogMerges:
   /** For each branch log, the newest seq of it among a version's ancestors */

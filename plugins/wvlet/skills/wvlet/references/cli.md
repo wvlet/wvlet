@@ -32,7 +32,7 @@
 | `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
 | `wvlet build [-s sel] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
-| `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`; `compact` is a deprecated alias) |
+| `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`) |
 | `wvlet catalog rewrite-files <database path> [table]` | Merge an L-Store table's small data files (every table without one) and print files and bytes before and after (same as `call rewrite_files()`) |
 | `wvlet catalog export-iceberg <database path> <table> [--at <version>]` | Write a read-only Iceberg view of an L-Store table under `iceberg/<table>/` (`iceberg/<schema>.<table>/` outside schema `main`) for DuckDB, Trino, Spark, or Snowflake (same as `call export_iceberg()`) |
 | `wvlet workspace (ls\|get\|put\|rm\|log\|diff) <database path> <workspace> ...` | Files of an L-Store workspace: `put <local file, folder, or glob> [--to path] [-m msg]`, `ls [glob] [--at v]` and `log` (JSON lines), `get <path> [-o file] [--at v]` (bytes), `rm <paths...> [-m msg]`, `diff --from <v> [--to <v>]` (net path changes) |

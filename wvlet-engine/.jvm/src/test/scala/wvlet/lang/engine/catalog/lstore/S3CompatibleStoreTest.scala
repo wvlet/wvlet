@@ -168,7 +168,7 @@ class S3CompatibleStoreTest extends UniTest with wvlet.uni.log.LogSupport:
       s.info("data/t/f5.parquet").isDefined shouldBe true
       c.removeOrphans(later).files shouldBe 0
       LogCatalog.open(s).latest.files(t).map(_._2.file.path) shouldBe Seq("data/t/f5.parquet")
-      // A new process finds the latest retention record by `retention-latest`
+      // A new process finds the latest retention record by `retention/latest`
       s.listings.set(0)
       LogCatalog.open(s).retention.policy shouldBe RetentionPolicy(0, 1)
       s.listings.get() shouldBe 0

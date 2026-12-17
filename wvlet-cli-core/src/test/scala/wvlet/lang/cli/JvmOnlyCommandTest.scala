@@ -30,7 +30,7 @@ class JvmOnlyCommandTest extends UniTest:
       }
       e.getMessage shouldContain s"wvlet catalog ${sub} is in the JVM CLI"
     }
-    WvletCli.rejectJvmOnlyCommand(Array("catalog", "compact", "./db"))
+    WvletCli.rejectJvmOnlyCommand(Array("catalog", "compact-catalog", "./db"))
     WvletCli.rejectJvmOnlyCommand(Array("catalog"))
   }
 

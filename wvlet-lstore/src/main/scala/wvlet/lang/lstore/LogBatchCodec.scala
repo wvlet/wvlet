@@ -33,8 +33,8 @@ object LogBatchCodec:
   val magic: Array[Byte] = "WVLG".getBytes("US-ASCII")
 
   /**
-    * The envelope version this build writes; it reads versions 1 to this one. A new version comes
-    * only with a new `minReaderVersion` in `catalog.json` (`design/lstore-format.md`)
+    * The envelope version this build writes and reads. A new version comes only with a new `format`
+    * in the database's protocol (`design/lstore-format.md`)
     */
   val formatVersion: Int  = 1
   private val trailerSize = 4

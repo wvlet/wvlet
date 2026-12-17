@@ -295,7 +295,7 @@ class LogSubscriptionsTest extends UniTest:
     // Moves forward by advancing, and starts over when it follows another table or turned stale
     val head = replace(storage, c, t, "t9")
     LogSubscriptions.follow(c, name, t, head).version shouldBe head
-    LogSubscriptions.all(storage, LogSubscriptions.branchFolder(c)).map(_._1) shouldBe Seq(2L)
+    LogSubscriptions.all(storage, LogSubscriptions.folderOf(c.branchId)).map(_._1) shouldBe Seq(2L)
     LogSubscriptions.follow(c, name, u, head).tables shouldBe Seq(u)
     LogSubscriptions.of(c).map(s => (s.name, s.tables)) shouldBe Seq(name -> Seq(u))
     // A version past the head is capped at the head
@@ -308,7 +308,7 @@ class LogSubscriptionsTest extends UniTest:
     c.expire(keepLast, now = soon)
     val name = LogSubscriptions.modelName("db", LogId(5, 0, 0), t)
     val s    = LogSubscriptions.follow(c, name, t, read)
-    s.version shouldBe c.retention.floorOf(c.retentionKey).of(t)
+    s.version shouldBe c.retention.floorOf(c.branchId).of(t)
     (s.version > read) shouldBe true
     // A cursor ahead of the version read stays
     LogSubscriptions.follow(c, name, t, read).version shouldBe s.version

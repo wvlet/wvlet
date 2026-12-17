@@ -27,9 +27,9 @@ import wvlet.lang.lstore.LogValue
 import wvlet.uni.test.UniTest
 
 /**
-  * Equality delete files of L-Store tables (reader feature `delete_files`): a keyed upsert writes a
-  * delete file and a data file without reading the table, scans and keyed writes see the rows the
-  * delete files leave, and a compaction applies and retires them
+  * Equality delete files of L-Store tables: a keyed upsert writes a delete file and a data file
+  * without reading the table, scans and keyed writes see the rows the delete files leave, and a
+  * compaction applies and retires them
   */
 class LogDeleteFilesTest extends UniTest:
   private def newRoot(): String =
@@ -82,7 +82,6 @@ class LogDeleteFilesTest extends UniTest:
     // The version before the upsert reads its own rows
     scanned(w.tableAtVersion("t", w.catalog.head - 1, "t")) shouldBe
       Seq((1L, 10L), (2L, 20L), (3L, 30L))
-    w.catalog.protocol.readerFeatures shouldContain "delete_files"
     w.catalog.latest.deleteFiles(tableId(w)).size shouldBe 1
     // A later upsert of a key hides the earlier upsert's row
     w.upsertByKey("t", schema, Seq("id"), keys(1), rows((1, 12), (4, 40)))
@@ -151,7 +150,7 @@ class LogDeleteFilesTest extends UniTest:
     scanned(w.table("t")) shouldBe Seq((1L, 11L), (2L, 21L))
   }
 
-  test("keep delete files in a full root and in a reopened warehouse") {
+  test("keep delete files in a root and in a reopened warehouse") {
     val root = newRoot()
     val w    = upserted(root)
     val hash = CatalogStateHash.of(w.catalog.latest)

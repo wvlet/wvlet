@@ -53,7 +53,7 @@ case class Orphans(
 
 /**
   * Garbage collection of a database: deletes the files under `data/`, `partition_sets/`,
-  * `segments/`, `staging/`, `merges/`, `root/`, `retention/`, `subscriptions/`, and Iceberg export
+  * `segments/`, `staging/`, `merges/`, `roots/`, `retention/`, `subscriptions/`, and Iceberg export
   * folders that nothing names, and the logs and roots of dropped branches, once they are older than
   * the grace period by their storage modification time.
   *
@@ -90,16 +90,22 @@ object CatalogOrphans extends LogSupport:
 
     // List the candidates before reading what names them, so a file written in between is never
     // one; the grace period covers files written before the listing and named after it
-    val workspaces = c.protocol.readerFeatures.contains(LogFeature.Workspaces.name)
-    val folders    =
-      IndexedSeq("staging/", "data/", "partition_sets/", "segments/", "branches/", "root/") ++
-        Option.when(workspaces)(WorkspaceGc.Folder)
+    val folders = IndexedSeq(
+      "staging/",
+      "data/",
+      "partition_sets/",
+      "segments/",
+      "branches/",
+      "roots/",
+      WorkspaceGc.Folder
+    )
     val found = LogCatalog.parallelCalls(folders.size)(i => storage.listInfo(folders(i)).toList)
     found.foreach(listed ++= _)
     val paths       = folders.zip(found.map(_.map(_._1))).toMap
     val staged      = paths("staging/")
     val branchFiles = paths("branches/")
-    val rootFiles   = paths("root/")
+    val rootFiles   = paths("roots/")
+    val workspaces  = paths(WorkspaceGc.Folder).nonEmpty
 
     // Stale staged changesets first: their files become candidates below
     val (stale, open_) = staged.partition(p => old(p).isDefined)
@@ -107,13 +113,16 @@ object CatalogOrphans extends LogSupport:
     val openTx = open_.map(_.stripPrefix("staging/")).toSet
 
     val candidates = Seq("data/", "partition_sets/", "segments/").flatMap(paths)
-    // Roots by seq: `root/latest` is a hint, which every root write replaces
+    // Roots by seq: `roots/latest` is a hint, which every root write replaces
     val mainRoots = rootFiles.filter(LogStorage.rootSeqOf(_).isDefined)
 
     // Branches from the same listing as their files: `branch.json` is put before a branch's files
     val (branches, records) = CatalogExpiry.both(
       LogBranches.listed(storage, branchFiles, LogCatalog.parallelCalls),
-      storage.listInfo(RetentionRecord.folder).toIndexedSeq
+      storage
+        .listInfo(RetentionRecord.folder)
+        .filter((p, _) => RetentionRecord.numberOf(p).isDefined)
+        .toIndexedSeq
     )
     val live  = CatalogExpiry.branchesOf(c, branches)
     val named = collection.mutable.Set.empty[String]
@@ -163,7 +172,7 @@ object CatalogOrphans extends LogSupport:
 
     val staleRecords_ = staleRecords(records, cutoff)
     // One at a time from the oldest, so every record left has all the later ones: a reader that
-    // starts from `retention-latest` reads on from the record it names until one is missing
+    // starts from `retention/latest` reads on from the record it names until one is missing
     staleRecords_.map(_._1).sorted.foreach(p => storage.deleteAll(Seq(p)))
     // A dropped branch's commits stay a reuse source for half the grace period, so its folder,
     // which holds sweeps back, stays a whole one
@@ -196,7 +205,7 @@ object CatalogOrphans extends LogSupport:
 
     val subscriptions = LogSubscriptions.collect(
       storage,
-      live.map(LogSubscriptions.branchFolder).toSet,
+      live.map(b => LogSubscriptions.folderOf(b.branchId)).toSet,
       cutoff
     )
     // Records pin objects for a whole grace period, whatever shorter one this pass uses
@@ -215,8 +224,7 @@ object CatalogOrphans extends LogSupport:
 
   // The partition sets and segments a root names
   private def setsOf(r: CatalogRoot): Set[String] =
-    r.tables.values.flatMap(_.sets.map(_.set.path)).toSet ++
-      r.full.toSeq.flatMap(_.segments.map(_.path))
+    r.tables.values.flatMap(_.sets.map(_.set.path)).toSet ++ r.state.segments.map(_.path)
 
   // A workspace object an open transaction uploaded: `workspaces/.../<tx_id>-<k>`
   private def isStagedObject(path: String, openTx: Set[String]): Boolean = openTx.contains(
@@ -237,7 +245,7 @@ object CatalogOrphans extends LogSupport:
     .flatMap { b =>
       val folder = LogBranches.folder(b.name, b.id)
       branchFiles.filter(p =>
-        p.startsWith(folder + "root/") && LogStorage.rootSeqOf(p.stripPrefix(folder)).isDefined
+        p.startsWith(folder + "roots/") && LogStorage.rootSeqOf(p.stripPrefix(folder)).isDefined
       )
     }
 
@@ -271,8 +279,8 @@ object CatalogOrphans extends LogSupport:
             else
               Some(LogBranches.folder(b.name, b.id) + LogStorage.rootPath(seq))
           }
-    // The seqs of the roots of branch `name` from the latest, from the listings of `root/` and
-    // `branches/`, as a listing of the branch's `root/` gives them
+    // The seqs of the roots of branch `name` from the latest, from the listings of `roots/` and
+    // `branches/`, as a listing of the branch's `roots/` gives them
     def seqs(name: String, depth: Int): Seq[Long] =
       if name == LogBranches.Main then
         LogRootCodec.seqsOf(rootFiles)
@@ -283,7 +291,7 @@ object CatalogOrphans extends LogSupport:
           .fold(Seq.empty[Long]) { b =>
             val folder = LogBranches.folder(b.name, b.id)
             val own    = LogRootCodec.seqsOf(
-              branchFiles.filter(_.startsWith(folder + "root/")).map(_.stripPrefix(folder))
+              branchFiles.filter(_.startsWith(folder + "roots/")).map(_.stripPrefix(folder))
             )
             (own.filter(_ > b.forkSeq) ++ seqs(b.parent, depth + 1).filter(_ <= b.forkSeq))
               .sorted
@@ -292,8 +300,7 @@ object CatalogOrphans extends LogSupport:
     live
       .flatMap { b =>
         val seqs_   = seqs(b.branch, 0)
-        val key     = b.retentionKey
-        val f       = record.floorOf(key).floor
+        val f       = record.floorOf(b.branchId).floor
         val h       = b.latest.horizon
         val settled = seqs_.find(s => location(b.branch, s).flatMap(old).isDefined)
         seqs_

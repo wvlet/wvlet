@@ -109,14 +109,6 @@ class LogCompactCallTest extends UniTest:
     }
   }
 
-  test("keep compact as a deprecated alias of compact_catalog") {
-    withProd { e =>
-      val Seq(_, tool, status, content: String) = call(e, "call prod.compact()"): @unchecked
-      (tool, status) shouldBe ("compact", "ok")
-      content shouldContain "\"tables\":[\"orders\",\"users\"]"
-    }
-  }
-
   test("reject compact where no L-Store database is current") {
     val e = WvletEmbed.open(".")
     try

@@ -126,13 +126,13 @@ class LogCatalogOrphansTest extends UniTest:
     for i <- 1 to 3 do
       committed(c.commit(Seq(AddFiles(t, 1, Seq(file(storage, s"data/${i}.parquet"))))))
       c.compact()
-    val roots = storage.list("root/").filter(LogStorage.rootSeqOf(_).isDefined)
+    val roots = storage.list("roots/").filter(LogStorage.rootSeqOf(_).isDefined)
     roots.size shouldBe 3
     val before = c.latest.files(t).map(_._2.file.path).toSeq
     // Every version stays retained: roots at or above the floor stay
     c.removeOrphans(now = afterGrace).files shouldBe 0
     c.expire(Some(RetentionPolicy(0, 1)), now = afterGrace)
-    storage.list("root/").filter(LogStorage.rootSeqOf(_).isDefined) shouldBe roots.takeRight(1)
+    storage.list("roots/").filter(LogStorage.rootSeqOf(_).isDefined) shouldBe roots.takeRight(1)
     val kept = CatalogRoots.read(storage, storage, Long.MaxValue).get
     val sets = kept.tables.values.flatMap(_.sets.map(_.set.path)).toSeq.sorted
     storage.list("partition_sets/").filter(_.contains("/root-")).sorted shouldBe sets
@@ -144,11 +144,13 @@ class LogCatalogOrphansTest extends UniTest:
     for _ <- 1 to 3 do
       c.expire(Some(RetentionPolicy(30, 1)))
     // Record 1, put at creation, and one per expiry
-    val records = storage.list(RetentionRecord.folder)
+    def listed  = storage.list(RetentionRecord.folder).filter(_ != RetentionRecord.hintPath)
+    val records = listed
     records.size shouldBe 4
     c.removeOrphans().files shouldBe 0
     c.removeOrphans(now = afterGrace).files shouldBe 3
-    storage.list(RetentionRecord.folder) shouldBe records.takeRight(1)
+    listed shouldBe records.takeRight(1)
+    RetentionRecord.hint(storage) shouldBe Some(4L)
     c.retention.policy shouldBe RetentionPolicy(30, 1)
   }
 

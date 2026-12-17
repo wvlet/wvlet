@@ -36,32 +36,7 @@ import java.nio.charset.StandardCharsets
   */
 object LogGoldenDatabases:
   /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
-  val releases: Seq[String] = Seq(
-    "legacy-0",
-    "format-1",
-    "format-1-expired",
-    "restore-table-1",
-    "format-1-column-ids",
-    "format-1-full-root",
-    "rewrite-files-1",
-    "format-1-truncated",
-    "field-id-base-1",
-    "feature-builds-1",
-    "format-1-marks-truncated",
-    "format-1-retired-bytes-truncated",
-    "iceberg-export-1",
-    "iceberg-export-2",
-    "format-1-retired-files-truncated",
-    "format-1-retention-hint-truncated",
-    "oltp-mirror-1",
-    "schemas-1",
-    "delete-files-1",
-    "workspaces-1",
-    "workspaces-marks-1",
-    "subscriptions-1",
-    "merge-from-1",
-    "staged-merges-1"
-  )
+  val releases: Seq[String] = Seq("1.0", "1.0-truncated")
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
   def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
@@ -100,24 +75,21 @@ object LogGoldenDatabases:
     * Writes the current golden database into the empty folder `root`: tables of every column type,
     * save, append, delete, alter (add, rename, widen, property), rename and drop, a snapshot,
     * partition sets, a root with a state hash, a write after the root, a branch, `restore table` of
-    * a dropped table and of a live one rolled back (feature `restore_table`), and metadata-only
-    * column changes (rename, add, widen, drop; reader feature `column_ids`) with appends after
-    * them, and a rewrite of events' files sorted by id (reader feature `rewrite_files`) with an
-    * append after it. Data files carry each column as Parquet `field_id` column id + 1 (reader
-    * feature `field_id_base`). Then schemas (reader feature `schemas`): a table moved into a schema
-    * and its name reused in `main`, a restore of a dropped schema table into `main`, a schema
-    * renamed and an empty one dropped, a clone into a schema, and a schema of branch dev's own.
-    * Then delete files (reader feature `delete_files`): keyed upserts that write a delete file and
-    * a data file each, a compaction by delete coverage that applies them and retires a fully
-    * applied one, and upserts before and after a full root that holds the live delete files. Then
-    * workspaces (reader feature `workspaces`): puts, a replace, deletes by path and folder, packed
-    * entries, a copy that reuses an object, a commit under `NoPathChangeSince` with a message, a
-    * snapshot, a rename, a drop and a restore, a workspace in a schema, puts on branch dev, and a
-    * full root after them. Then an upload no commit names, which a garbage collection pass marks
-    * (`gc/marks/<n>.json`). Then subscriptions (`subscriptions/<branch id>/<name>/<n>.json`): one
-    * advanced, one of every table, a stale one, a dropped one, and one of branch dev. Then merges
-    * of branch dev (reader feature `merge_from`), and staged merges (`merges/<branch id>/<merge
-    * id>/<n>.json`)
+    * a dropped table and of a live one rolled back, and metadata-only column changes (rename, add,
+    * widen, drop) with appends after them, and a rewrite of events' files sorted by id with an
+    * append after it. Data files carry each column as Parquet `field_id` column id + 1. Then
+    * schemas: a table moved into a schema and its name reused in `main`, a restore of a dropped
+    * schema table into `main`, a schema renamed and an empty one dropped, a clone into a schema,
+    * and a schema of branch dev's own. Then delete files: keyed upserts that write a delete file
+    * and a data file each, a compaction by delete coverage that applies them and retires a fully
+    * applied one, and upserts before and after a root that holds the live delete files. Then
+    * workspaces: puts, a replace, deletes by path and folder, packed entries, a copy that reuses an
+    * object, a commit under `NoPathChangeSince` with a message, a snapshot, a rename, a drop and a
+    * restore, a workspace in a schema, puts on branch dev, and a root after them. Then an upload no
+    * commit names, which a garbage collection pass marks (`gc_marks/<n>.json`). Then subscriptions
+    * (`subscriptions/<branch id>/<name>/<n>.json`): one advanced, one of every table, a stale one,
+    * a dropped one, and one of branch dev. Then merges of branch dev, and staged merges
+    * (`merges/<branch id>/<merge id>/<n>.json`)
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -326,8 +298,8 @@ object LogGoldenDatabases:
     w.append("events", dropped, batch(dropped, Seq(Seq(8L, "widened", 8.5, "last", 4L))))
     w.refresh()
 
-    // A data compaction (reader feature `rewrite_files`): events' files of every schema version
-    // merge into one at the current schema, sorted by id; a full root keeps its rows' date, and an
+    // A data compaction: events' files of every schema version
+    // merge into one at the current schema, sorted by id; a root keeps its rows' date, and an
     // append comes after it
     w.rewriteFiles("events", RewriteOptions().withSortBy(Seq("id")))
     w.refresh()
@@ -336,7 +308,7 @@ object LogGoldenDatabases:
     w.refresh()
 
     // Iceberg exports: events on main, following the latest version, and only_dev on branch dev
-    // under the branch's folder, each listed in its scope's index exports/<table id>.json
+    // under the branch's folder, each listed in its scope's index exports/<table id>/
     w.exportIceberg("events")
     w.useBranch("dev")
     w.exportIceberg("only_dev")
@@ -345,7 +317,7 @@ object LogGoldenDatabases:
     w.exportIceberg("only_dev")
     w.useBranch(LogBranches.Main)
 
-    // A table mirrored from OLTP source `golden` (writer feature `oltp_mirror`): each batch is one
+    // A table mirrored from OLTP source `golden`: each batch is one
     // commit that records the source's version in `reads` and sets it on the table
     val items = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
     def mirrorBatch(version: Long, rows: Seq[Seq[Any]]): Unit =
@@ -362,7 +334,7 @@ object LogGoldenDatabases:
     mirrorBatch(3, Seq(Seq(1L, 10L), Seq(2L, 20L)))
     mirrorBatch(5, Seq(Seq(1L, 11L), Seq(3L, 30L)))
 
-    // Schemas (reader feature `schemas`)
+    // Schemas
     val c = w.catalog
     committed(c, Seq(CatalogOp.CreateSchema("sales"), CatalogOp.CreateSchema("tmp")))
     val sales = schemaId(c, "sales")
@@ -387,7 +359,7 @@ object LogGoldenDatabases:
     committed(c.onBranch("dev"), Seq(CatalogOp.CreateSchema("dev_only")))
     w.refresh()
 
-    // Delete files (reader feature `delete_files`)
+    // Delete files
     val kv     = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
     val kvKeys = Schema(IndexedSeq(Field("k", PType.Int64)))
     def upsert(deleted: Seq[Long], rows: Seq[Seq[Any]]): Unit =
@@ -405,7 +377,7 @@ object LogGoldenDatabases:
     c.compact(stateHash = true)
     upsert(Seq(1L), Seq(Seq(1L, 12L)))
 
-    // Workspaces (reader feature `workspaces`)
+    // Workspaces
     def wsCommit(
         cat: LogCatalog,
         txId: String,
@@ -531,12 +503,12 @@ object LogGoldenDatabases:
     LogSubscriptions.create(c, "all_tables", Nil, maxLagMillis = 3L * 24 * 3600 * 1000)
     LogSubscriptions.create(c, "stalled", Seq(events_))
     val (n, stalled) = LogSubscriptions.live(c, "stalled")
-    LogSubscriptions.markStale(c.database, LogSubscriptions.branchFolder(c), n, stalled, 0L)
+    LogSubscriptions.markStale(c.database, LogSubscriptions.folderOf(c.branchId), n, stalled, 0L)
     LogSubscriptions.create(c, "old", Nil)
     LogSubscriptions.drop(c, "old")
     LogSubscriptions.create(dev, "dev_feed", Nil)
 
-    // Merges (reader feature `merge_from`): branch dev's workspace created in main with its file by
+    // Merges: branch dev's workspace created in main with its file by
     // reference, then one of a later version of it, and a workspace main takes only merges of
     def merge(
         txId: String,
@@ -568,7 +540,7 @@ object LogGoldenDatabases:
     val fork      = dev.branchInfo.get.forkSeq
     merge(
       "ws10",
-      "" -> fork,
+      LogBranches.Main -> fork,
       (todo, w) =>
         Seq(
           CatalogOp.CreateWorkspace("scratch", Map("workspace.main_commits" -> "merges")),
@@ -668,7 +640,7 @@ object LogGoldenDatabases:
   /**
     * Expires the database at `root` written by [[write]] as [[expire]] does, at a time past the
     * grace period, so the log is truncated too: a horizon is committed, a root pruned under it is
-    * written, and the batches below it are deleted (reader feature `log_truncation`)
+    * written, and the batches below it are deleted
     */
   def truncate(root: String): Unit =
     val w = new LogWarehouse(root, LogWarehouse.open(root))
@@ -705,15 +677,13 @@ object LogGoldenDatabases:
     * every version; then the result of `check`
     */
   def describe(root: String): String =
-    val w   = new LogWarehouse(root, LogWarehouse.open(root))
-    val out = StringBuilder()
-    // Older golden databases have no retention record, and their descriptions no retention lines
-    val (records, retention) = RetentionRecord.latest(w.catalog.database)
-    val branches             = LogBranches.Main +: w.catalog.branches.map(_.name).sorted
+    val w              = new LogWarehouse(root, LogWarehouse.open(root))
+    val out            = StringBuilder()
+    val (_, retention) = RetentionRecord.latest(w.catalog.database)
+    val branches       = LogBranches.Main +: w.catalog.branches.map(_.name).sorted
     branches.foreach { b =>
       val c = w.catalog.onBranch(b)
       out ++= s"branch ${b} head ${c.head}\n"
-      // Older golden databases have no horizon, and their descriptions no truncated versions
       val latest = c.latest
       (1L to c.head).foreach { seq =>
         val view = c.at(seq)
@@ -744,8 +714,7 @@ object LogGoldenDatabases:
                       case None =>
                         w.tableAtVersion(name, seq, name)
                   catch
-                    case e: WvletLangException
-                        if records > 0 && e.statusCode == StatusCode.VERSION_EXPIRED =>
+                    case e: WvletLangException if e.statusCode == StatusCode.VERSION_EXPIRED =>
                       out ++= s"    ${name} expired\n"
                       null
                 else if seq == c.head then
@@ -763,7 +732,6 @@ object LogGoldenDatabases:
                       .mkString(", ")}\n"
                 rows(t).foreach(r => out ++= s"      ${r}\n")
             }
-          // Older golden databases have no workspaces, and their descriptions no workspace lines
           view
             .workspaces
             .toSeq
@@ -794,34 +762,22 @@ object LogGoldenDatabases:
         end if
       }
     }
-    if records > 0 then
-      out ++= s"retention ${retention.policy}\n"
-      retention
-        .branches
-        .toSeq
-        .sortBy(_._1)
-        .foreach { (k, f) =>
-          val tables = f.tables.toSeq.sortBy(_._1).map((t, n) => s" ${t}=${n}").mkString
-          // Records before retired_bytes describe none
-          val retired =
-            Option.when(f.retiredBytes > 0)(s" retired_bytes=${f.retiredBytes}").mkString +
-              Option.when(f.retiredFiles > 0)(s" retired_files=${f.retiredFiles}").mkString
-          out ++= s"  floor ${k} ${f.floor}${tables}${retired}\n"
-        }
-    // Older golden databases have statistics-only roots, and their descriptions no "full"
+    out ++= s"retention ${retention.policy}\n"
+    retention
+      .branches
+      .toSeq
+      .sortBy(_._1)
+      .foreach { (k, f) =>
+        val tables = f.tables.toSeq.sortBy(_._1).map((t, n) => s" ${t}=${n}").mkString
+        out ++= s"  floor ${k} ${f.floor}${tables} retired_bytes=${f.retiredBytes} " +
+          s"retired_files=${f.retiredFiles}\n"
+      }
     w.catalog
       .root
-      .foreach { r =>
-        // Roots before retired files were recorded count none, and describe none
-        val full =
-          if r.full.isDefined then
-            " full" +
-              r.full.filter(_.retiredFiles > 0).fold("")(f => s" retired_files=${f.retiredFiles}")
-          else
-            ""
-        out ++= s"root ${r.seq} hash ${r.stateHash.getOrElse("none")}${full}\n"
-      }
-    // Older golden databases have no Iceberg exports, and their descriptions no export lines
+      .foreach(r =>
+        out ++= s"root ${r.seq} hash ${r.stateHash.getOrElse("none")} " +
+          s"retired_files=${r.state.retiredFiles}\n"
+      )
     val storage = w.catalog.database
     branches.foreach { b =>
       val scope = IcebergExport.scopeOf(w.catalog.onBranch(b))
@@ -836,11 +792,10 @@ object LogGoldenDatabases:
               s"files ${e.files.size} missing ${missing} indexed ${indexed}\n"
         }
     }
-    // Older golden databases have no subscriptions, and their descriptions no subscription lines
     branches.foreach { b =>
       val c = w.catalog.onBranch(b)
       LogSubscriptions
-        .all(storage, LogSubscriptions.branchFolder(c))
+        .all(storage, LogSubscriptions.folderOf(c.branchId))
         .foreach { (n, s) =>
           val names = s.tables.map(id => c.latest.table(id).fold(id.toString)(_.name)).mkString(",")
           out ++=
@@ -848,7 +803,6 @@ object LogGoldenDatabases:
               s"[${names}] max_lag_millis ${s.maxLagMillis}\n"
         }
     }
-    // Older golden databases have no workspace marks, and their descriptions no mark lines
     storage
       .list(WorkspaceGc.MarkFolder, limit = Int.MaxValue)
       .foreach { p =>
@@ -857,7 +811,6 @@ object LogGoldenDatabases:
           .map(WorkspaceMark.decode)
           .foreach(m => out ++= s"mark ${p} paths ${m.paths.mkString(", ")}\n")
       }
-    // Older golden databases have no staged merges, and their descriptions no lines of them
     storage
       .list(StagedMerges.folder, limit = Int.MaxValue)
       .foreach { p =>

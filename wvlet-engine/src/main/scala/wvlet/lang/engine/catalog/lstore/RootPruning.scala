@@ -16,9 +16,9 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.lstore.RowVersion
 
 /**
-  * What a full root keeps under the log's horizon (`WvletFormal/LogCatalog/FullRoots.lean`, `keep`,
-  * and `Horizon.lean`). A read may start at a version at or above the horizon, or at a pinned one:
-  * a snapshot's version, or the fork of a clone some kept version of its table names (a clone reads
+  * What a root keeps under the log's horizon (`WvletFormal/LogCatalog/FullRoots.lean`, `keep`, and
+  * `Horizon.lean`). A read may start at a version at or above the horizon, or at a pinned one: a
+  * snapshot's version, or the fork of a clone some kept version of its table names (a clone reads
   * its parent as of its fork). A row version no such read sees is pruned.
   */
 case class RootPruning(horizon: Long, pins: Set[Long]):

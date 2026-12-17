@@ -20,7 +20,7 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
-/** The commit rule of tables mirrored from an OLTP source (writer feature `oltp_mirror`) */
+/** The commit rule of tables mirrored from an OLTP source */
 class LogOltpMirrorTest extends UniTest:
   private val schema = Schema(IndexedSeq(Field("k", PType.Int64), Field("v", PType.Int64)))
 
@@ -69,11 +69,9 @@ class LogOltpMirrorTest extends UniTest:
     e.statusCode shouldBe StatusCode.COMMIT_CONFLICT
     e.getMessage
 
-  test("should list the writer feature after the first commit that records a source") {
+  test("should set the source and its version on the table") {
     val w = warehouse()
-    w.catalog.protocol.writerFeatures shouldNotContain "oltp_mirror"
     batch(w, 1, 1L -> 10L)
-    w.catalog.protocol.writerFeatures shouldContain "oltp_mirror"
     w.catalog.latest.tableNamed("m").get._2.properties shouldBe mirror("src", 1)
   }
 

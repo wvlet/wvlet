@@ -24,7 +24,6 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
-import wvlet.lang.lstore.LocalLogStorage
 import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.cloud.parquet.ParquetSchema
@@ -122,32 +121,21 @@ class LogColumnIdsTest extends UniTest:
       rowsOf(off.table("t"), ScanSpec(columns = Some(Seq("d", "a"))))
   }
 
-  test("commit only the schema, and need the column_ids feature") {
+  test("commit only the schema") {
     val on = evolved(engineOn)
     // One file per write: no alter rewrote a file
     dataFiles(on.root) shouldBe 5
-    on.catalog.protocol.readerFeatures.sorted shouldBe Seq("column_ids", "field_id_base")
     on.table("t") match
       case l: LogTable =>
         l.mapsColumns shouldBe true
       case other =>
         fail(s"Expected a LogTable: ${other}")
     val off = evolved(engineOff)
-    off.catalog.protocol.readerFeatures shouldBe Seq("field_id_base")
     off.table("t") match
       case l: LogTable =>
         l.mapsColumns shouldBe false
       case other =>
         fail(s"Expected a LogTable: ${other}")
-  }
-
-  test("refuse a database with metadata-only changes in a build without column_ids") {
-    val on = evolved(engineOn)
-    val ex = intercept[WvletLangException] {
-      LogCatalog.open(LocalLogStorage(on.root), "old-build", support = LogProtocol.Support())
-    }
-    ex.statusCode shouldBe StatusCode.UNSUPPORTED_LOG_FORMAT
-    ex.getMessage shouldContain "column_ids"
   }
 
   test("write each column id + 1 as the Parquet field_id") {
@@ -167,7 +155,7 @@ class LogColumnIdsTest extends UniTest:
           .toSeq
       finally walk.close()
     // b (id 1) keeps its id under its new name; c added again gets a new id. Field ids start at
-    // 1 (LogTable.FieldIdBase), as Iceberg readers require
+    // 1, as Iceberg readers require
     ids.foreach(_.get("a") shouldBe Some(Some(1)))
     ids.flatMap(_.get("b")).distinct shouldBe Seq(Some(2))
     ids.flatMap(_.get("bb")).distinct shouldBe Seq(Some(2))
@@ -209,25 +197,13 @@ class LogColumnIdsTest extends UniTest:
     writer.alterTable("t", Seq(AlterOp.SetType("p", PType.Decimal(12, 2))))
     w.refresh()
     rowsOf(w.table("t"), ScanSpec()) shouldBe Seq(Seq(java.math.BigDecimal("1.25")))
-    w.catalog.protocol.readerFeatures shouldBe Seq("field_id_base")
   }
 
-  test("map a file without field ids by the names of its schema version") {
-    val file = ParquetSchema
-      .builder()
-      .optional("a", ParquetType.INT64)
-      .optional("b", ParquetType.INT32)
-      .build()
-    val current = Seq(
-      LogColumn(0, "a", "long"),
-      LogColumn(1, "bb", "long"),
-      LogColumn(2, "d", "string")
-    )
-    val version = Seq(LogColumn(0, "a", "long"), LogColumn(1, "b", "int"))
-    LogTable.columnMap(current, Some(version), file) shouldBe
-      Map("a" -> ("a", PType.Int64), "bb" -> ("b", PType.Int32))
-    // A file of the current columns, by name
-    LogTable.columnMap(current.take(1), None, file) shouldBe Map("a" -> ("a", PType.Int64))
+  test("refuse a data file without field ids") {
+    val file = ParquetSchema.builder().optional("a", ParquetType.INT64).build()
+    intercept[WvletLangException] {
+      LogTable.columnMap(Seq(LogColumn(0, "a", "long")), "data/a.parquet", file)
+    }.statusCode shouldBe StatusCode.CORRUPTED_DATA_FILE
   }
 
 end LogColumnIdsTest

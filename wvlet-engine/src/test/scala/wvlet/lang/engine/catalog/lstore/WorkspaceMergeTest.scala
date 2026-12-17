@@ -376,7 +376,7 @@ class WorkspaceMergeTest extends UniTest:
   test("should skip a record it can't read") {
     val db = withDev("a.md" -> "a")
     Seq("main", "dev").foreach(b => db.put(b, "a.md", b))
-    db.storage.put(StagedMerges.path("", "later", 1), bytes("""{"kind":"later"}"""))
+    db.storage.put(StagedMerges.path("main", "later", 1), bytes("""{"kind":"later"}"""))
     conflicts(db.merge("dev")).size shouldBe 1
     db.on("main").catalog.expire(expireAll)
     merged(db.resolve("a.md", ResolveUsing.Ours))
