@@ -13,7 +13,7 @@
 
 ## Design
 - Lane: **Express**. An internal performance fix with no change in behaviour: plans and golden files stay the same, and edits and new files are still picked up on every compile.
-- On the JVM, read a file's modification time with one stat (`Files.getLastModifiedTime` in the JVM `SourceIOCompat`, which is where AGENTS.md allows Java file I/O). It keeps `IO.info`'s semantics: the path goes through `IOPath.parse`, links are not followed, a missing file gives 0, and other I/O errors still throw. Native and JS keep uni's `IO.info`.
+- On the JVM, read a file's modification time with one stat (`Files.getLastModifiedTime` in the JVM `SourceIOCompat`, which is where AGENTS.md allows Java file I/O). It keeps `IO.info`'s semantics: the path goes through `IOPath.parse`, links are not followed, and a missing or unreadable file gives 0. Native and JS keep uni's `IO.info`.
 - The same function also stamps data files in `FileSchemaCache`, which gets the same speed-up and no change in behaviour.
 - Check a directory with one `IO.isDirectory` call on all three platforms; it already returns false for a missing path.
 - Compute each file's natural-order sort key once, with the regexes compiled once.

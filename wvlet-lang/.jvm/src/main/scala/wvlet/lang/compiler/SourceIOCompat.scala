@@ -7,10 +7,10 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import wvlet.uni.io.WriteMode
 
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 
 trait SourceIOCompat:
@@ -48,7 +48,7 @@ trait SourceIOCompat:
         .getLastModifiedTime(Path.of(IOPath.parse(path).path), LinkOption.NOFOLLOW_LINKS)
         .toMillis
     catch
-      case _: NoSuchFileException =>
+      case _: IOException =>
         0L
 
   def fileName(path: String): String = path.split("/").lastOption.getOrElse(path)
