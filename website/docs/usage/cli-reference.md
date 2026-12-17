@@ -111,7 +111,7 @@ wvlet catalog check s3://my-bucket/warehouse/prod --profile analytics
 
 ### `wvlet catalog compact-catalog`
 
-Compact an L-Store database's catalog at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result and no data file, and it is the same as `call compact_catalog()` in a query. `wvlet catalog compact` is a deprecated alias, removed in the next release. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
+Compact an L-Store database's catalog at its latest version: move the statistics of the data files written since the last compaction into a root, and print the root's version, the tables it rewrote, and the rows of `system.roots`. It changes no query result and no data file, and it is the same as `call compact_catalog()` in a query. It works on every CLI (JVM, npm, and native). See [L-Store](../engines/wvlet-engine-lstore.md#compaction).
 
 ```bash
 wvlet catalog compact-catalog data/prod

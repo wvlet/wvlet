@@ -12,8 +12,8 @@ import wvlet.uni.io.ListOptions
 import wvlet.uni.test.UniTest
 
 /**
-  * L-Store databases through the CLI, and `wvlet catalog compact|check <database path>`, on the
-  * JVM, Node.js, and Native
+  * L-Store databases through the CLI, and `wvlet catalog compact-catalog|check <database path>`, on
+  * the JVM, Node.js, and Native
   */
 class WvletCatalogCompactTest extends UniTest:
 

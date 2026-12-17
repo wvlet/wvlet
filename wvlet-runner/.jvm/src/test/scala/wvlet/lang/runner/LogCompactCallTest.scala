@@ -112,7 +112,7 @@ class LogCompactCallTest extends UniTest:
   test("reject compact where no L-Store database is current") {
     val e = WvletEmbed.open(".")
     try
-      val err = intercept[WvletLangException](e.query("call compact()"))
+      val err = intercept[WvletLangException](e.query("call compact_catalog()"))
       err.getMessage shouldContain "not supported by catalog"
     finally
       e.close()

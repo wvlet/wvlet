@@ -1449,8 +1449,8 @@ case class ModelScan(
   * catalog, ad hoc:
   * {{{
   * call slack.post_message(channel: '#reports', text: 'daily report done')
-  * call prod.compact()
-  * call compact()
+  * call prod.compact_catalog()
+  * call compact_catalog()
   * }}}
   *
   * It is a leaf relation whose output is a single-row invocation summary (connector, tool, status,
