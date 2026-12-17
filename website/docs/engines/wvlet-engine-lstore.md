@@ -175,7 +175,7 @@ select order_id, status, _change, _version
 - Tables with delete files work too: a keyed upsert's delete file shows as deletes of the older rows it hides, and merging files that applies delete files changes nothing.
 - `net: true` sums the whole range: each row that differs between the two versions once, with null transaction columns. It works even after expiry deleted the log entries in between.
 - A result is a table: filter, join, aggregate, or `save to` it like any other.
-- From a shell, [`wvlet changes <database> <table> --from <v>`](../usage/cli-reference.md#wvlet-changes) prints the same rows as JSON lines, or with `--format debezium` as Debezium-style envelopes (`before`, `after`, `op`, `source`, `ts_ms`); `--sink <uri>` sends them to a webhook instead.
+- From a shell, [`wvlet changes <database> <table> --from <v>`](../usage/cli-reference.md#wvlet-changes) prints the same rows as JSON lines, or with `--format debezium` as Debezium-style envelopes (`before`, `after`, `op`, `source`, `ts_ms`); `--sink <uri>` sends them to a webhook or a Kafka topic instead.
 - Every row reads in the table's columns at the end of the range, even across [`reshape`](#columns): a renamed column keeps its values under its new name, an added one is NULL in older rows, a dropped one is gone, and a widened one is read in its new type. A schema change itself has no rows. A type change that rewrites the files shows each row as an update of that column when a key is known, and otherwise as a delete and an insert.
 - A [`restore table`](#restore) shows as the rows it removes and brings back. Restoring a dropped table shows its rows as inserts, when `from` is after the drop.
 - Inside a range, each `update_after` row comes right after its `update_before` row.
