@@ -288,7 +288,7 @@ object LogCatalogModelTest:
         case _: CreateSchema | _: DropSchema | _: RenameSchema =>
           // Schemas are checked by LogCatalogConformanceTest against the Lean model
           throw IllegalStateException("This model doesn't generate schema operations")
-        case _: CreateWorkspace | _: PutFiles | _: DeleteFiles | _: CommitMessage =>
+        case _: CreateWorkspace | _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom =>
           // Workspaces are checked by LogCatalogWorkspacesTest and LogCatalogConformanceTest
           throw IllegalStateException("This model doesn't generate workspace operations")
         case CreateTable(name, cols, _) =>

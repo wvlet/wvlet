@@ -143,6 +143,8 @@ class StagedChanges private (
         PutFiles(ref(w), files)
       case DeleteFiles(w, paths) =>
         DeleteFiles(ref(w), paths)
+      case m: MergeFrom =>
+        m.copy(relations = m.relations.map(r => r.copy(id = ref(r.id))))
       case DropSchema(s) =>
         DropSchema(ref(s))
       case RenameSchema(s, name) =>

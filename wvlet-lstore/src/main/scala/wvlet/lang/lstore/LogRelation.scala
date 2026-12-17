@@ -61,6 +61,16 @@ class LogRelation[K, R](val name: String)(using ord: Ordering[K]):
         .iteratorFrom(key)
         .flatMap((k, vs) => versionAt(vs, seq).map(v => k -> v.row))
 
+  /** The last key visible at `seq`, in key order, with its row */
+  def lastAt(seq: Long): Option[(K, R)] =
+    val snapshot = rows
+    Iterator
+      .iterate(snapshot.lastOption)(_.flatMap((k, _) => snapshot.maxBefore(k)))
+      .takeWhile(_.isDefined)
+      .flatten
+      .flatMap((k, vs) => versionAt(vs, seq).map(v => k -> v.row))
+      .nextOption()
+
   /** Every version of `key`, oldest first */
   def versions(key: K): Seq[RowVersion[R]] = rows.getOrElse(key, Vector.empty)
 

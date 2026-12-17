@@ -156,7 +156,7 @@ limit 10
 ```
 
 - `change` in `relations` is `create`, `drop`, `rename`, `alter` (a schema change), `append`, `delete`, `update` (rows deleted and added in one transaction), `replace` (every row replaced or removed, as `save to` and `truncate` do), `rewrite` ([merging small files](#rewrite-files), which keeps the rows), `restore` (a [restore](#restore)), or `properties`, as `show versions` names them, joined by commas when a transaction did several to one table.
-- `message` and `merge_from` are null for now.
+- `message` is the commit's message, if it has one. `merge_from` is the branch and version a merge took its changes from, such as `dev@12`, and null for other commits.
 - For versions whose log entries [expiry](#retention-and-expiry) deleted, only the commit is known: their `tx_ordinal` and `relations` are null.
 
 ### Row changes

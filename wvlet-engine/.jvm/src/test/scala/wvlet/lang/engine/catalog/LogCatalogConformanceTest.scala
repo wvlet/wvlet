@@ -34,7 +34,9 @@ import wvlet.lang.engine.catalog.lstore.LogCatalog
 import wvlet.lang.engine.catalog.lstore.LogId
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogChangesets
+import wvlet.lang.engine.catalog.lstore.LogMerges
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
+import wvlet.lang.engine.catalog.lstore.MergeBase
 import wvlet.lang.engine.catalog.lstore.WorkspaceEntry
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.TableWriter.AlterOp
@@ -1390,6 +1392,79 @@ class LogCatalogConformanceTest extends UniTest:
         (name, a, b, rendered(got)) shouldBe (name, a, b, expected(d))
       }
     }
+  }
+
+  test("should find every traced merge base, clock, and pin as the model does") {
+    val runs = section("mergeBaseRuns")
+    (runs.size > 100) shouldBe true
+    var crissCross = 0
+    runs.foreach { run =>
+      val name                                 = str(run("name"))
+      val storage                              = MemoryLogStorage()
+      val main                                 = LogCatalog.create(storage)
+      val opened                               = scala.collection.mutable.Map(0L -> main)
+      def record(c: LogCatalog, op: CatalogOp) =
+        c.commit(Seq(op)).isInstanceOf[CommitResult.Committed] shouldBe true
+      arr(run("events")).foreach { e =>
+        val ev = arr(e)
+        (str(ev.head), ev.tail.map(num)) match
+          case ("fork", Seq(b, from)) =>
+            opened(from).createBranch(s"b${b}")
+            opened(b) = main.onBranch(s"b${b}")
+          case ("commit", Seq(b)) =>
+            record(opened(b), CatalogOp.CommitMessage("a commit"))
+          case (_, Seq(t, b)) =>
+            val (target, source) = (opened(t), opened(b))
+            val m = LogMerges.mergeFrom(source -> source.head, target -> target.head, None)
+            // The model leaves out a merge of an ancestor
+            if m.ancestors.nonEmpty then
+              record(target, m)
+          case other =>
+            fail(s"Unknown event: ${other}")
+      }
+      val reopened = LogCatalog.open(storage)
+      val branches = opened
+        .toSeq
+        .sortBy(_._1)
+        .map { case (b, c) =>
+          b -> reopened.onBranch(c.branch)
+        }
+      val idOf                               = branches.map((b, c) => b -> c.branchId).toMap
+      def node(v: JSONValue): (String, Long) =
+        val Seq(b, s) = arr(v).map(num)
+        idOf(b) -> s
+      val heads = branches.map((b, c) => b -> (c -> c.head)).toMap
+      arr(run("heads"))
+        .map(obj)
+        .foreach { h =>
+          val (c, seq) = heads(num(h("branch")))
+          // A branch forked from an empty log has no version
+          val (_, want) = node(h("head"))
+          (name, seq) shouldBe (name, want)
+          (name, LogMerges.clock(c, seq)) shouldBe (name, arr(h("clock")).map(node).toMap)
+        }
+      arr(run("bases"))
+        .map(obj)
+        .foreach { p =>
+          val candidates = arr(p("candidates")).map(node).sortBy(_._1)
+          val expected   =
+            p("base") match
+              case _: JSONNull if candidates.isEmpty =>
+                MergeBase.Empty
+              case _: JSONNull =>
+                crissCross += 1
+                MergeBase.CrissCross(candidates)
+              case v =>
+                val (b, s) = node(v)
+                MergeBase.At(b, s)
+          val (a, b) = (heads(num(p("a"))), heads(num(p("b"))))
+          (name, LogMerges.baseOf(a, b, branches.map(_._2))) shouldBe (name, expected)
+          (name, LogMerges.baseOf(b, a, branches.map(_._2))) shouldBe (name, expected)
+        }
+      (name, LogMerges.oldestNamed(heads.values.toSeq)) shouldBe
+        (name, arr(run("pins")).map(node).toMap)
+    }
+    (crissCross > 0) shouldBe true
   }
 
 end LogCatalogConformanceTest

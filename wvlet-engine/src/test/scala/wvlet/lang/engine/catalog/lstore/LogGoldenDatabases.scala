@@ -58,7 +58,8 @@ object LogGoldenDatabases:
     "delete-files-1",
     "workspaces-1",
     "workspaces-marks-1",
-    "subscriptions-1"
+    "subscriptions-1",
+    "merge-from-1"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -531,6 +532,60 @@ object LogGoldenDatabases:
     LogSubscriptions.create(c, "old", Nil)
     LogSubscriptions.drop(c, "old")
     LogSubscriptions.create(dev, "dev_feed", Nil)
+
+    // Merges (reader feature `merge_from`): branch dev's workspace created in main with its file by
+    // reference, then one of a later version of it, and a workspace main takes only merges of
+    def merge(
+        txId: String,
+        base: (String, Long),
+        ops: (WorkspaceEntry, LogId) => Seq[CatalogOp],
+        relations: Seq[MergedRelation]
+    ): Unit =
+      val scratch = dev.latest.tableId("scratch").get
+      val todo    = dev.latest.entry(scratch, "todo.md").get
+      val target  = c.latest.tableId("scratch").getOrElse(LogId(0, 0, 0))
+      wsCommit(
+        c,
+        txId,
+        ops(todo, target) ++
+          Seq(
+            LogMerges.mergeFrom(dev -> dev.head, c -> c.head, Some(base), relations),
+            CatalogOp.CommitMessage("Merge dev")
+          ),
+        Seq(
+          CatalogCondition.ReusesObjects(
+            "dev",
+            dev.head,
+            System.currentTimeMillis(),
+            Seq(todo.objectPath)
+          )
+        )
+      )
+    val scratchId = dev.latest.tableId("scratch").get
+    val fork      = dev.branchInfo.get.forkSeq
+    merge(
+      "ws10",
+      "" -> fork,
+      (todo, w) =>
+        Seq(
+          CatalogOp.CreateWorkspace("scratch", Map("workspace.main_commits" -> "merges")),
+          CatalogOp.PutFiles(w, Seq("todo.md" -> todo))
+        ),
+      Seq(MergedRelation(dev.branchId, scratchId, LogId(0, 0, 0)))
+    )
+    val firstMerged = dev.head
+    wsCommit(
+      dev,
+      "ws11",
+      Seq(CatalogOp.PutFiles(scratchId, Seq("todo.md" -> upload("ws11", "0.md", "- [x] review\n"))))
+    )
+    c.compact(stateHash = true)
+    merge(
+      "ws12",
+      dev.branchId -> firstMerged,
+      (todo, w) => Seq(CatalogOp.PutFiles(w, Seq("todo.md" -> todo))),
+      Nil
+    )
 
   end write
 

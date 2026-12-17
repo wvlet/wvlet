@@ -44,6 +44,7 @@ private[lstore] trait CatalogStore extends CatalogReader:
   def setHorizon(h: Long): Unit
   def setWorkspace(id: LogId, row: Option[WorkspaceRow]): Unit
   def setEntry(id: LogId, path: String, entry: Option[WorkspaceEntry], at: Long): Unit
+  def addMerge(id: LogId, row: MergeRow): Unit
 
 /** Writes the relations at `seq` while the applier replays its batch; reads see those writes */
 private class RelationStore(relations: CatalogRelations, seq: Long)
@@ -128,6 +129,8 @@ private class RelationStore(relations: CatalogRelations, seq: Long)
         relations.workspaceFiles.remove((id, path), seq)
     relations.pathChanges.upsert((id, path), at, seq)
 
+  override def addMerge(id: LogId, row: MergeRow): Unit = relations.merges.upsert(id, row, seq)
+
 end RelationStore
 
 /**
@@ -176,6 +179,8 @@ private class Overlay(base: CatalogView) extends CatalogStore:
   private var wss       = Map.empty[LogId, Option[WorkspaceRow]]
   // Per workspace: the entry (None: deleted) and the seq of each path changed
   private var paths = Map.empty[LogId, TreeMap[String, (Option[WorkspaceEntry], Long)]]
+  // The seq of the newest merge the transactions added
+  private var merged = Option.empty[Long]
 
   def fork(): Overlay =
     val o = Overlay(base)
@@ -193,6 +198,7 @@ private class Overlay(base: CatalogView) extends CatalogStore:
     o.horizon_ = horizon_
     o.wss = wss
     o.paths = paths
+    o.merged = merged
     o
 
   override def tableId(schema: Option[LogId], name: String): Option[LogId] = names.getOrElse(
@@ -252,6 +258,9 @@ private class Overlay(base: CatalogView) extends CatalogStore:
           base.pathChanges(id, from),
           delta.iteratorFrom(from).map((p, c) => p -> Some(c._2))
         )
+
+  override def lastMergeSeq: Long                       = merged.getOrElse(base.lastMergeSeq)
+  override def addMerge(id: LogId, row: MergeRow): Unit = merged = Some(id.seq)
 
   override def ownColumns(id: LogId, version: Int): Seq[(Int, ColumnRow)] = columns.getOrElse(
     (id, version),
@@ -417,6 +426,7 @@ object CatalogSemantics:
       tx: LogTransaction,
       conditions: Seq[CatalogCondition]
   ): Option[String] =
+    val merges   = tx.operations.count(CatalogCodec.isMergeFrom)
     val ops      = tx.operations.filter(CatalogCodec.isWorkspaceOp).map(CatalogCodec.decode)
     val messages = ops.collect { case CommitMessage(m) =>
       m
@@ -430,7 +440,23 @@ object CatalogSemantics:
             Nil
         }
         .toSet
-    if messages.size > 1 then
+    val properties = tx
+      .operations
+      .filter(CatalogCodec.setsProperties)
+      .map(CatalogCodec.decode)
+      .flatMap {
+        case SetProperties(_, props) =>
+          LogMerges.checkProperties(props)
+        case CreateWorkspace(_, props, _) =>
+          LogMerges.checkProperties(props)
+        case _ =>
+          None
+      }
+    if properties.nonEmpty then
+      properties.headOption
+    else if merges > 1 then
+      Some("a transaction has at most one merge")
+    else if messages.size > 1 then
       Some("a transaction has at most one commit message")
     else if messages.exists(m => utf8Bytes(m) > maxMessageBytes) then
       Some(s"the commit message is over ${maxMessageBytes} bytes")
@@ -447,6 +473,39 @@ object CatalogSemantics:
         .map(o => s"object '${o}' isn't uploaded by transaction ${tx.txId} nor listed as reused")
 
   end checkWorkspaceTx
+
+  /**
+    * The rule of `workspace.main_commits: merges`, which the committer of `main` checks: the
+    * entries of such a workspace change only in a transaction with a `MergeFrom`, or in the one
+    * that creates the workspace. A workspace that isn't live `before` the transaction but is named
+    * by its id is one it restores, so its properties are those `after` it
+    */
+  def checkMainCommits(
+      before: CatalogReader,
+      after: CatalogReader,
+      tx: LogTransaction
+  ): Option[String] =
+    if tx.operations.exists(CatalogCodec.isMergeFrom) then
+      None
+    else
+      tx.operations
+        .iterator
+        .filter(CatalogCodec.changesPaths)
+        .map(CatalogCodec.decode)
+        .collect {
+          case PutFiles(w, _) =>
+            w
+          case DeleteFiles(w, _) =>
+            w
+        }
+        .filterNot(_.isRelative)
+        .flatMap(w => before.workspace(w).orElse(after.workspace(w)))
+        .find(w => LogMerges.mainTakesMergesOnly(w.properties))
+        .map(w =>
+          s"main takes changes of workspace ${w.name} only by merges " +
+            s"(${LogMerges.MainCommitsProperty}: ${LogMerges.MergesOnly}): commit to a branch, " +
+            "then merge it"
+        )
 
   private def check(
       store: CatalogReader,
@@ -1347,6 +1406,43 @@ object CatalogSemantics:
             touch(id, files = true)
         case CommitMessage(_) =>
           Right(())
+        case m: MergeFrom =>
+          val versions = m.ancestors
+          for
+            _ <- Either.cond(
+              m.targetSeq >= 0 && m.targetSeq < seq,
+              (),
+              s"seq ${m.targetSeq} isn't committed"
+            )
+            _ <- Either.cond(
+              store.lastMergeSeq <= m.targetSeq,
+              (),
+              s"another merge committed at seq ${store.lastMergeSeq}, after ${m.targetSeq}"
+            )
+            _ <- Either.cond(
+              versions.contains(m.branch -> m.seq) && versions.forall(_._2 >= 1) &&
+                versions.map(_._1).distinct.size == versions.size && m.base.forall(_._2 >= 1),
+              (),
+              "a merge's ancestors must hold its source version, and one version per branch"
+            )
+            relations <-
+              m.relations
+                .foldLeft[Either[String, Seq[MergedRelation]]](Right(Nil)) { (acc, r) =>
+                  for
+                    rs <- acc
+                    id <- resolve(r.id)
+                    _  <- Either.cond(
+                      !r.origin.isRelative && store.workspace(id).isDefined,
+                      (),
+                      s"workspace ${id} doesn't exist"
+                    )
+                  yield rs :+ r.copy(id = id)
+                }
+          yield store.addMerge(
+            LogId(seq, tx, ord),
+            MergeRow(m.name, m.branch, m.seq, m.base, relations, versions)
+          )
+          end for
         case SetHorizon(h) =>
           for
             _ <- Either.cond(
@@ -1492,6 +1588,9 @@ private[lstore] class CatalogRules(
     // Whether the database lists `oltp_mirror`, so it may have mirrored tables; read after
     // `writable`, which refreshes the protocol when a commit under a newer one landed
     mirrors: () => Boolean = () => true,
+    // Whether this is `main` of a database that lists `merge_from`, whose workspaces may take
+    // merges only; read after `writable` too
+    mainMerges: () => Boolean = () => false,
     // The time `ReusesObjects` sources are checked against
     clock: () => Long = () => System.currentTimeMillis()
 ) extends CommitRules:
@@ -1512,7 +1611,13 @@ private[lstore] class CatalogRules(
           Some(reason)
         case None =>
           val trial = overlay.fork()
-          val r     = CatalogSemantics.applyTx(trial, baseSeq + 1, earlier.size, tx, 0L)
+          val r     = CatalogSemantics
+            .applyTx(trial, baseSeq + 1, earlier.size, tx, 0L)
+            .orElse(
+              Option
+                .when(mainMerges())(tx)
+                .flatMap(CatalogSemantics.checkMainCommits(overlay, trial, _))
+            )
           if r.isEmpty then
             remember(baseSeq, earlier.toVector :+ tx, trial)
           r

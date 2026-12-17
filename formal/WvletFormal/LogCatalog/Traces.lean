@@ -48,11 +48,18 @@ the floor an expiry pass records when the policy alone would retain only the las
 or without a stale record, and whether a read that starts then succeeds (`Subscriptions.pinned`,
 `readOk`, `stale_read_keeps`).
 
+`mergeBaseRuns` are runs of branch events (`MergeBase.run`): forks, commits, and merges of a head,
+from an empty log. For each the fixture gives every branch's head as `[branch, seq]` of the log that
+holds it and its clock, the merge base of each pair of branches (`MergeBase.base`, which
+`base_lowest` proves is the lowest common ancestor) or the candidates when there is none, and the
+oldest version of each branch's log another head names (`MergeBase.pins`, `pins_keep`).
+
 `horizon` lists, for horizons 0 to 5, pinned versions (none, a snapshot at 1, snapshots at 2 and 4),
 and past reads at versions 1 to 5, whether the horizon commit rule accepts the read
 (`Horizon.pastOk`, which `validate_root` proves makes validation the same on a pruned root).
 -/
 import WvletFormal.LogCatalog.Commit
+import WvletFormal.LogCatalog.MergeBase
 import WvletFormal.LogCatalog.Pruning
 import WvletFormal.LogCatalog.PartitionSets
 import WvletFormal.LogCatalog.Roots
@@ -737,6 +744,57 @@ def pathChangeScenarios : List (String × List WStep) :=
     ("a path put back to its first bytes nets to no change",
       [put [("a", 1)], put [("a", 2)], put [("a", 11)], put [("b", 4)]])]
 
+/-! ### Merge bases -/
+
+def jev : MergeBase.Ev → String
+  | .fork c b => jarr [jstr "fork", toString c, toString b]
+  | .commit b => jarr [jstr "commit", toString b]
+  | .merge t b => jarr [jstr "merge", toString t, toString b]
+
+def jnode (n : MergeBase.Node) : String := jarr [toString n.1, toString n.2]
+
+def mergeBaseJson (name : String) (evs : List MergeBase.Ev) : String :=
+  let s := MergeBase.run evs
+  let bs := (s.heads.map (·.1)).mergeSort
+  let heads := bs.map fun b =>
+    let h := s.head b
+    let ck := (bs.map fun c => (c, MergeBase.clock s.hist h c)).filter (1 ≤ ·.2)
+    jobj [("branch", toString b), ("head", jnode h), ("clock", jarr (ck.map jnode))]
+  let pairs := bs.flatMap fun a => (bs.filter (a < ·)).map fun b =>
+    let base := (MergeBase.base s.hist bs (s.head a) (s.head b)).elim "null" jnode
+    let cs := MergeBase.cands s.hist bs (s.head a) (s.head b)
+    jobj [("a", toString a), ("b", toString b), ("base", base),
+      ("candidates", jarr (cs.map jnode))]
+  let ps := bs.filterMap fun b => (MergeBase.pins s b).min?.map fun p => jnode (b, p)
+  jobj [("name", jstr name), ("events", jarr (evs.map jev)), ("heads", jarr heads),
+    ("bases", jarr pairs), ("pins", jarr ps)]
+
+open MergeBase.Ev in
+def mergeBaseScenarios : List (String × List MergeBase.Ev) :=
+  [("a fork of an empty database shares only version 0", [fork 1 0, commit 1, commit 0]),
+    ("a branch merged once, then again",
+      [commit 0, fork 1 0, commit 1, commit 0, merge 0 1, commit 1, commit 0, merge 0 1, commit 1]),
+    ("a branch that follows main", [commit 0, fork 1 0, commit 1, commit 0, merge 1 0, commit 1,
+      commit 0, merge 0 1, commit 0]),
+    ("a branch of a branch merges into main",
+      [commit 0, fork 1 0, commit 1, fork 2 1, commit 2, commit 1, merge 0 2, commit 0, commit 1]),
+    ("a criss-cross merge through forks of both old heads",
+      [commit 0, fork 1 0, commit 0, commit 1, fork 2 0, fork 3 1, merge 0 3, merge 1 2, commit 0,
+        commit 1]),
+    ("a third branch brings one branch's changes to another",
+      [commit 0, fork 1 0, fork 2 0, commit 1, commit 2, merge 2 1, commit 2, merge 0 2,
+        commit 1])]
+
+/-- After a commit, two forks, and a commit on each, every three of these events. -/
+def mergeBaseGenerated : List (String × List MergeBase.Ev) :=
+  let pre : List MergeBase.Ev :=
+    [.commit 0, .fork 1 0, .commit 1, .commit 0, .fork 2 0, .commit 2]
+  let alphabet : List MergeBase.Ev :=
+    [.commit 0, .commit 1, .merge 0 1, .merge 1 0, .merge 0 2, .merge 2 1]
+  let xs := alphabet.zipIdx
+  xs.flatMap fun (a, i) => xs.flatMap fun (b, j) => xs.map fun (c, k) =>
+    (s!"generated {i}, {j}, then {k}", pre ++ [a, b, c])
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := (scenarios ++ generated ++ nsGenerated).map fun (n, b) => caseJson n b
@@ -768,7 +826,10 @@ def fixture : String :=
       "    " ++ wsCaseJson n steps) ++ "\n  ],\n" ++
   "  \"pathChangeRuns\": [\n" ++
     ",\n".intercalate ((pathChangeScenarios ++ wsScenarios ++ wsGenerated).map fun (n, steps) =>
-      "    " ++ pathChangeCaseJson n steps) ++ "\n  ]\n" ++
+      "    " ++ pathChangeCaseJson n steps) ++ "\n  ],\n" ++
+  "  \"mergeBaseRuns\": [\n" ++
+    ",\n".intercalate ((mergeBaseScenarios ++ mergeBaseGenerated).map fun (n, evs) =>
+      "    " ++ mergeBaseJson n evs) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.LogCatalog.Traces

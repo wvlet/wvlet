@@ -389,6 +389,14 @@ object CatalogSegments:
     long
   )
 
+  private val merges = Codec[LogId, MergeRow](
+    _.merges,
+    CatalogCodec.id,
+    CatalogCodec.toId,
+    m => ArrayValue(CatalogCodec.mergeFields(m)),
+    v => CatalogCodec.toMerge(fields(v, 6, "merge"))
+  )
+
   // Every relation by its segment name; the order is the order of a segment's payload
   private val codecs: Seq[(String, Codec[?, ?])] = Seq(
     "names"           -> names,
@@ -405,11 +413,18 @@ object CatalogSegments:
     "schemas"         -> schemas,
     "workspaces"      -> workspaces,
     "workspace_files" -> workspaceFiles,
-    "path_changes"    -> pathChanges
+    "path_changes"    -> pathChanges,
+    "merges"          -> merges
   )
 
   // Relations of features builds before them don't know: left out of a segment while empty
-  private val optionalRelations = Set("schemas", "workspaces", "workspace_files", "path_changes")
+  private val optionalRelations = Set(
+    "schemas",
+    "workspaces",
+    "workspace_files",
+    "path_changes",
+    "merges"
+  )
 
   // The relations of the `relations` segment; `files` segments hold the per-table ones
   private val shared = Seq(
@@ -424,7 +439,8 @@ object CatalogSegments:
     "schemas",
     "workspaces",
     "workspace_files",
-    "path_changes"
+    "path_changes",
+    "merges"
   )
 
   // ---- Versions as of a seq ----

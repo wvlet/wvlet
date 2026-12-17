@@ -91,11 +91,18 @@ object LogChangesets:
           o.copy(workspace = idOf(o.workspace))
         case o: DeleteFiles =>
           o.copy(workspace = idOf(o.workspace))
+        case o: MergeFrom =>
+          o.copy(relations = o.relations.map(r => r.copy(id = idOf(r.id))))
         case other =>
           other
 
     /** The transaction's `CommitMessage`, if any */
     def message: Option[String] = operations.collectFirst { case CommitMessage(m) =>
+      m
+    }
+
+    /** The merge the transaction records, if any */
+    def merge: Option[MergeFrom] = operations.collectFirst { case m: MergeFrom =>
       m
     }
 
@@ -135,7 +142,7 @@ object LogChangesets:
         c.tx.author,
         c.batch.timeMillis * 1000L,
         c.message.orNull,
-        null,
+        c.merge.map(m => s"${m.name}@${m.seq}").orNull,
         relations(view, c, defaultSchema)
       )
     }
