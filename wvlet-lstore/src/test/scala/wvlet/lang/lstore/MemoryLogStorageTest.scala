@@ -41,7 +41,7 @@ class MemoryLogStorageTest extends UniTest:
     val s = newStorage()
     for seq <- Seq(3L, 1L, 12L, 2L) do
       s.putIfAbsent(LogStorage.logPath(seq), Array.empty)
-    s.put("root/1", Array.empty)
+    s.put("roots/1", Array.empty)
     s.put("logs/1", Array.empty)
     s.list("log/").map(LogStorage.seqOf) shouldBe Seq(1L, 2L, 3L, 12L)
     s.list("log/", after = Some(LogStorage.logPath(2))).map(LogStorage.seqOf) shouldBe Seq(3L, 12L)

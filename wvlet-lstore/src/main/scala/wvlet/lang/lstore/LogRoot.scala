@@ -21,10 +21,10 @@ import wvlet.uni.msgpack.spi.Packer
 import wvlet.uni.msgpack.spi.Unpacker
 
 /**
-  * A root (`root/<seq>`): which files hold the store's derived state up to `seq`. A root is only an
-  * access path: replaying the log gives the same state, so a lost or ignored root changes nothing a
-  * reader sees. Any process may write one, put-if-absent; the consumer gives `payload` its meaning
-  * and `version` its format.
+  * A root (`roots/<seq>`): which files hold the store's derived state up to `seq`. A root is only
+  * an access path: replaying the log gives the same state, so a lost or ignored root changes
+  * nothing a reader sees. Any process may write one, put-if-absent; the consumer gives `payload`
+  * its meaning and `version` its format.
   */
 case class LogRoot(seq: Long, version: Int, payload: LogValue)
 
@@ -94,13 +94,13 @@ object LogRootCodec:
       LogRoot(u.unpackLong, u.unpackInt, LogBatchCodec.unpackValue(u))
     )
 
-  /** The seq `root/latest` names, or None when it is missing or unreadable */
+  /** The seq `roots/latest` names, or None when it is missing or unreadable */
   def hint(storage: LogStorage): Option[Long] = LogStorage.readNumber(
     storage,
     LogStorage.rootHintPath
   )
 
-  /** Points `root/latest` at root `seq`, which must be durable */
+  /** Points `roots/latest` at root `seq`, which must be durable */
   def putHint(storage: LogStorage, seq: Long): Unit = LogStorage.putNumber(
     storage,
     LogStorage.rootHintPath,
@@ -108,9 +108,9 @@ object LogRootCodec:
   )
 
   /** The seqs of the roots in `storage`, from the latest */
-  def seqs(storage: LogStorage): Seq[Long] = seqsOf(storage.list("root/", limit = Int.MaxValue))
+  def seqs(storage: LogStorage): Seq[Long] = seqsOf(storage.list("roots/", limit = Int.MaxValue))
 
-  /** The seqs of the roots among `paths`, a listing of `root/`, from the latest */
+  /** The seqs of the roots among `paths`, a listing of `roots/`, from the latest */
   def seqsOf(paths: Seq[String]): Seq[Long] = paths.flatMap(LogStorage.rootSeqOf).sorted.reverse
 
 end LogRootCodec

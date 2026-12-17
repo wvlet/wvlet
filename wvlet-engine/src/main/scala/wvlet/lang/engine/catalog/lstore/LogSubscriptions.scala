@@ -15,7 +15,6 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.compiler.pipeline.IncrementalState
 import wvlet.lang.api.StatusCode
-import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
@@ -81,7 +80,7 @@ case class SubscriptionRecord(
       "tables"         -> JSONArray(tables.map(t => JSONString(t.toString)).toIndexedSeq),
       "version"        -> JSONLong(version),
       "max_lag_millis" -> JSONLong(maxLagMillis),
-      "time"           -> JSONLong(timeMillis),
+      "time_millis"    -> JSONLong(timeMillis),
       "state"          -> JSONString(state.toString)
     )
   ).toJSON.getBytes(StandardCharsets.UTF_8)
@@ -142,16 +141,10 @@ object LogSubscriptions:
             "starting with a letter or _"
         )
 
-  /** The folder of a branch's subscriptions: `main`, or the branch's id */
-  def branchFolder(c: LogCatalog): String =
-    val id =
-      if c.branchId.isEmpty then
-        LogBranches.Main
-      else
-        c.branchId
-    s"${folder}${id}/"
+  /** The folder of the subscriptions of the branch with id `branchId` */
+  def folderOf(branchId: String): String = s"${folder}${branchId}/"
 
-  def path(c: LogCatalog, name: String, n: Long): String = path(branchFolder(c), name, n)
+  def path(c: LogCatalog, name: String, n: Long): String = path(folderOf(c.branchId), name, n)
 
   def path(branchFolder: String, name: String, n: Long): String =
     f"${branchFolder}${name}/${n}%020d.json"
@@ -240,7 +233,7 @@ object LogSubscriptions:
       .groupMap(_._1)(_._2)
 
   /** The subscriptions of branch `c` that aren't dropped, by name */
-  def of(c: LogCatalog): Seq[SubscriptionRecord] = all(c.database, branchFolder(c))
+  def of(c: LogCatalog): Seq[SubscriptionRecord] = all(c.database, folderOf(c.branchId))
     .map(_._2)
     .filter(_.state != SubscriptionState.dropped)
 
@@ -253,7 +246,7 @@ object LogSubscriptions:
       name: String,
       known: Option[(Long, SubscriptionRecord)] = None
   ): (Long, SubscriptionRecord) =
-    latest(c.database, branchFolder(c), name, known) match
+    latest(c.database, folderOf(c.branchId), name, known) match
       case Some(r @ (_, s)) if s.isLive =>
         r
       case Some((_, s)) if s.state == SubscriptionState.stale =>
@@ -298,7 +291,7 @@ object LogSubscriptions:
         .INVALID_ARGUMENT
         .newException(s"max_lag must be positive: ${maxLagMillis} ms")
     val storage                          = c.database
-    val dir                              = branchFolder(c)
+    val dir                              = folderOf(c.branchId)
     var own: Option[Long]                = None
     var done: Option[SubscriptionRecord] = None
     while done.isEmpty do
@@ -318,7 +311,7 @@ object LogSubscriptions:
       val head = c.head
       val n    = prev.fold(1L)(_._1 + 1)
       // No cursor below a floor this record shows: those versions may already be gone
-      val floor  = retention.floorOf(c.retentionKey)
+      val floor  = retention.floorOf(c.branchId)
       val low    = tables.map(floor.of).maxOption.getOrElse(floor.floor)
       val record = SubscriptionRecord(
         name,
@@ -379,7 +372,7 @@ object LogSubscriptions:
       now: () => Long = () => System.currentTimeMillis()
   ): SubscriptionRecord =
     val to = at.min(c.head)
-    latest(c.database, branchFolder(c), name) match
+    latest(c.database, folderOf(c.branchId), name) match
       case Some(r @ (_, s)) if s.isLive && s.tables == Seq(table) =>
         if s.version >= to then
           s
@@ -415,7 +408,7 @@ object LogSubscriptions:
       now: () => Long = () => System.currentTimeMillis()
   ): (Long, SubscriptionRecord) =
     val storage = c.database
-    val dir     = branchFolder(c)
+    val dir     = folderOf(c.branchId)
     var known   = from
     var done    = Option.empty[(Long, SubscriptionRecord)]
     while done.isEmpty do
@@ -439,7 +432,7 @@ object LogSubscriptions:
   /** Drops subscription `name` of branch `c`, stale or live */
   def drop(c: LogCatalog, name: String, now: () => Long = () => System.currentTimeMillis()): Unit =
     val storage = c.database
-    val dir     = branchFolder(c)
+    val dir     = folderOf(c.branchId)
     var done    = false
     while !done do
       latest(storage, dir, name) match
@@ -650,7 +643,7 @@ object LogSubscriptions:
       tables,
       num("version"),
       num("max_lag_millis"),
-      num("time"),
+      num("time_millis"),
       state
     )
 

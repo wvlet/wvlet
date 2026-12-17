@@ -279,7 +279,7 @@ object LogSystemTables:
   def droppedRows(c: LogCatalog, head: Long, defaultSchema: String = "main"): Seq[Seq[Any]] =
     val record = c.retention
     val policy = record.policy
-    val floor  = record.floorOf(c.retentionKey)
+    val floor  = record.floorOf(c.branchId)
     val drops  = CatalogExpiry.dropped(c, head)
     val latest = drops.groupBy(_.nameKey).values.map(_.maxBy(d => (d.seq, d.id)).id).toSet
     val times  = CatalogExpiry.timesOf(c, head).toMap

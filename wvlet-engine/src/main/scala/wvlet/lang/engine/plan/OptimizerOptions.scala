@@ -759,8 +759,8 @@ enum Optimization(val name: String):
   /**
     * After a write to an L-Store table that leaves it with more than
     * `RewriteOptions.DefaultTriggerFiles` small inline data files, the table's small files are
-    * merged into sorted ones by a `RewriteFiles` commit, which changes no read (the database gets
-    * the reader feature `rewrite_files`). Off, files are merged only by `call rewrite_files()`
+    * merged into sorted ones by a `RewriteFiles` commit, which changes no read. Off, files are
+    * merged only by `call rewrite_files()`
     */
   case LogFileRewrite extends Optimization("log_file_rewrite")
 
@@ -775,8 +775,7 @@ enum Optimization(val name: String):
   /**
     * `alter table` adds, drops, renames, or widens an L-Store table's columns by committing only
     * the new schema: data files keep the columns they were written with and are read by column id
-    * (Parquet `field_id`, or the file's schema version), and the database gets the reader feature
-    * `column_ids`. Off, every column change rewrites all the table's files
+    * (Parquet `field_id`). Off, every column change rewrites all the table's files
     */
   case LogMetadataSchemaChanges extends Optimization("log_metadata_schema_changes")
 

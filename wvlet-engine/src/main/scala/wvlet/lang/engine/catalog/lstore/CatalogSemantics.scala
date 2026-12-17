@@ -399,7 +399,6 @@ object CatalogSemantics:
   def checkConditions(
       store: CatalogReader,
       tx: LogTransaction,
-      mirrors: Boolean = true,
       now: Long = System.currentTimeMillis()
   ): Option[String] =
     if store.committed(tx.txId) then
@@ -412,11 +411,7 @@ object CatalogSemantics:
         .nextOption()
         .orElse(checkWorkspaceTx(tx, conditions))
         .orElse(checkMergedRows(store, tx))
-        .orElse(
-          Option
-            .when(mirrors || OltpMirror.recordsSource(tx))(tx)
-            .flatMap(OltpMirror.check(store, _))
-        )
+        .orElse(OltpMirror.check(store, tx))
 
   /**
     * The transaction-wide rules of workspaces: at most one `CommitMessage`, of at most
@@ -1525,11 +1520,11 @@ end CatalogSemantics
 private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApplier:
   // The newest protocol revision a committed transaction was checked under
   @volatile
-  private var revision = 0L
+  private var revision = 1L
 
   def protocolRevision: Long = revision
 
-  /** Starts from the revision a full root recorded, before any batch is applied */
+  /** Starts from the revision a root recorded, before any batch is applied */
   private[lstore] def restoreRevision(r: Long): Unit = revision = r
 
   override def apply(tx: LogTransaction, seq: Long): Unit =
@@ -1543,7 +1538,7 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
       .transactions
       .zipWithIndex
       .foreach { (tx, i) =>
-        revision = revision max tx.reads.getOrElse(LogProtocol.path, 0L)
+        revision = revision max LogProtocol.revisionOf(tx)
         CatalogSemantics
           .applyTx(store, seq, i, tx, batch.timeMillis)
           .foreach { reason =>
@@ -1614,12 +1609,8 @@ private[lstore] object CatalogApplier:
 private[lstore] class CatalogRules(
     relations: CatalogRelations,
     writable: LogTransaction => Option[String] = _ => None,
-    // Whether the database lists `oltp_mirror`, so it may have mirrored tables; read after
-    // `writable`, which refreshes the protocol when a commit under a newer one landed
-    mirrors: () => Boolean = () => true,
-    // Whether this is `main` of a database that lists `merge_from`, whose workspaces may take
-    // merges only; read after `writable` too
-    mainMerges: () => Boolean = () => false,
+    // Whether the log is that of `main`, whose workspaces may take merges only
+    isMain: Boolean = false,
     // The time `ReusesObjects` sources are checked against
     clock: () => Long = () => System.currentTimeMillis()
 ) extends CommitRules:
@@ -1635,7 +1626,7 @@ private[lstore] class CatalogRules(
     // A failure to re-apply an accepted transaction is a broken invariant: it stops the committer
     val overlay = overlayFor(baseSeq, earlier)
     try
-      writable(tx).orElse(CatalogSemantics.checkConditions(overlay, tx, mirrors(), clock())) match
+      writable(tx).orElse(CatalogSemantics.checkConditions(overlay, tx, clock())) match
         case Some(reason) =>
           Some(reason)
         case None =>
@@ -1643,9 +1634,7 @@ private[lstore] class CatalogRules(
           val r     = CatalogSemantics
             .applyTx(trial, baseSeq + 1, earlier.size, tx, 0L)
             .orElse(
-              Option
-                .when(mainMerges())(tx)
-                .flatMap(CatalogSemantics.checkMainCommits(overlay, trial, _))
+              Option.when(isMain)(tx).flatMap(CatalogSemantics.checkMainCommits(overlay, trial, _))
             )
           if r.isEmpty then
             remember(baseSeq, earlier.toVector :+ tx, trial)

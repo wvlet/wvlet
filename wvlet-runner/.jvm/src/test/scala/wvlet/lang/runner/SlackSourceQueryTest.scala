@@ -229,7 +229,7 @@ class SlackSourceQueryTest
 
   test("should report that a SQL connector's catalog has no compact procedure") {
     val e = intercept[Exception] {
-      run("call compact()")
+      run("call compact_catalog()")
     }
     e.getMessage shouldContain "not supported by the duckdb catalog"
   }
@@ -237,14 +237,14 @@ class SlackSourceQueryTest
   test("should compact an L-Store database imported while DuckDB is active") {
     val path = s"target/engine-warehouse/${System.nanoTime()}-${scala.util.Random.nextInt(1000000)}"
     run(s"create database '${path}' as lake")
-    val tsv = run("call lake.compact()\nselect connector, tool, status, content").toTSV
-    tsv shouldContain "lake\tcompact\tok"
+    val tsv = run("call lake.compact_catalog()\nselect connector, tool, status, content").toTSV
+    tsv shouldContain "lake\tcompact_catalog\tok"
     tsv shouldContain "\"tables\":[]"
   }
 
   test("should report compact on a name that is neither a database nor a connector") {
     val e = intercept[Exception] {
-      run("call nowhere.compact()")
+      run("call nowhere.compact_catalog()")
     }
     e.getMessage shouldContain "not supported by catalog nowhere"
   }

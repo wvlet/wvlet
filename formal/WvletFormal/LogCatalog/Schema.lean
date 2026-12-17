@@ -16,9 +16,6 @@ casts the value, so the model tracks values by id alone.
 - `run_inv` / `read_lazy_eq_eager`: after any run of writes and schema changes, every file read
   by id at the current schema gives the rows of the same file rewritten at every schema change
   since it was written.
-- `ids_by_name`: a file without field ids, read by the names of the version it was written at
-  (names are unique in a version), maps its fields to the same ids as field ids would, so older
-  files read the same as files with field ids.
 -/
 
 namespace Wvlet.LogCatalog.Schema
@@ -258,31 +255,5 @@ theorem read_lazy_eq_eager (s : Schema) (h : ∀ i ∈ ids s, i < s.length) (ste
   intro p hp
   obtain ⟨_, hfiles⟩ := run_inv (start s) steps (start_inv s h)
   exact List.map_congr_left fun i hi => (hfiles p hp).2.2 i hi
-
-/-- The ids a file without field ids holds: each field's column at its version, by name. -/
-def idsByName (v : Schema) (names : List String) : List (Option Nat) :=
-  names.map fun n => (v.find? (·.name == n)).map (·.id)
-
-/-- A file written at version `v` without field ids maps to the ids field ids would give. -/
-theorem ids_by_name (v : Schema) (h : (v.map (·.name)).Nodup) :
-    idsByName v (v.map (·.name)) = (ids v).map some := by
-  induction v with
-  | nil => rfl
-  | cons c v ih =>
-    have hc : c.name ∉ v.map (·.name) := (List.nodup_cons.mp h).1
-    have hv : (v.map (·.name)).Nodup := (List.nodup_cons.mp h).2
-    simp only [idsByName, ids, List.map_cons, List.find?_cons, beq_self_eq_true,
-      Option.map_some] at ih ⊢
-    congr 1
-    rw [← ih hv]
-    apply List.map_congr_left
-    intro n hn
-    have hne : (c.name == n) = false := by
-      rcases List.mem_map.mp hn with ⟨d, hd, hdn⟩
-      subst hdn
-      apply beq_false_of_ne
-      intro he
-      exact hc (he ▸ List.mem_map.mpr ⟨d, hd, rfl⟩)
-    simp [hne]
 
 end Wvlet.LogCatalog.Schema

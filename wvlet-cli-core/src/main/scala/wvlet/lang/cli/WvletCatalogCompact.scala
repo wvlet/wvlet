@@ -33,7 +33,7 @@ import wvlet.uni.cli.launcher.option
 import scala.collection.immutable.ListMap
 
 /**
-  * `wvlet catalog compact-catalog <database path>` (and its deprecated alias `compact`),
+  * `wvlet catalog compact-catalog <database path>`,
   * `wvlet catalog rewrite-files <database path> [table]`,
   * `wvlet catalog export-iceberg <database path> <table> [--at <version>]`, and
   * `wvlet catalog check <database path>`, shared by the JVM, npm, and Native CLIs: the JVM
@@ -50,16 +50,6 @@ trait WvletCatalogCompactCommand:
   ): Unit = print(
     WvletCatalogCompactCommand.compact(path, WvletCatalogCompactCommand.options(profile))
   )
-
-  @command(description = "Deprecated alias of compact-catalog, to be removed in the next release")
-  def compact(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      path: String,
-      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
-      profile: Option[String] = None
-  ): Unit =
-    System.err.println("wvlet catalog compact is deprecated: use wvlet catalog compact-catalog")
-    print(WvletCatalogCompactCommand.compact(path, WvletCatalogCompactCommand.options(profile)))
 
   @command(description =
     "Rewrite an L-Store table's small data files into larger sorted ones (all tables without one)"

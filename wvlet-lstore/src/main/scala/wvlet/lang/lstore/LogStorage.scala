@@ -85,11 +85,13 @@ trait LogStorage:
   /** Paths starting with `prefix`, sorted, after `after` when given, at most `limit` of them */
   def list(prefix: String, after: Option[String] = None, limit: Int = 1000): Seq[String]
 
-  /** Writes `path`, replacing it. For segments and entry files only, never for `log/` or `root/` */
+  /**
+    * Writes `path`, replacing it. For segments and entry files only, never for `log/` or `roots/`
+    */
   def put(path: String, bytes: Array[Byte]): Unit
 
   /**
-    * Removes `path` when it exists. Like [[put]], never for `log/` or `root/`, except for the
+    * Removes `path` when it exists. Like [[put]], never for `log/` or `roots/`, except for the
     * garbage collection of a dropped branch's log and of superseded roots, and log truncation
     */
   def delete(path: String): Unit
@@ -177,8 +179,8 @@ object LogStorage:
     n.toString.getBytes("US-ASCII")
   )
 
-  /** The hint naming the latest root, so opening reads it instead of listing `root/` */
-  val rootHintPath: String = "root/latest"
+  /** The hint naming the latest root, so opening reads it instead of listing `roots/` */
+  val rootHintPath: String = "roots/latest"
 
   /** Log names are fixed width so that listing order is seq order */
   def logPath(seq: Long): String =
@@ -200,12 +202,12 @@ object LogStorage:
   /** Root names are fixed width too, so the last one listed is the latest */
   def rootPath(seq: Long): String =
     require(seq >= 0, s"seq must not be negative: ${seq}")
-    f"root/${seq}%020d"
+    f"roots/${seq}%020d"
 
   /** The seq of a path made by [[rootPath]], or None for another path */
   def rootSeqOf(path: String): Option[Long] =
-    val digits = path.stripPrefix("root/")
-    Option.when(path.startsWith("root/") && digits.nonEmpty && digits.forall(_.isDigit))(
+    val digits = path.stripPrefix("roots/")
+    Option.when(path.startsWith("roots/") && digits.nonEmpty && digits.forall(_.isDigit))(
       digits.toLong
     )
 

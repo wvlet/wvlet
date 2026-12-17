@@ -22,6 +22,7 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogRootCodec
 import wvlet.lang.lstore.LogStorage
+import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.uni.json.JSON
 
 import scala.collection.mutable
@@ -133,12 +134,15 @@ object LogCatalogCheck:
     val branches = LogBranches.Main +: LogBranches.list(database).map(_.name)
 
     // A truncated log starts at its horizon, after a root
-    val truncated =
+    val truncated = branches.exists { name =>
       try
-        LogProtocol.read(database).lists(Set(LogFeature.LogTruncation))
+        LogTruncationMarks
+          .readAfter(LogBranches.storage(database, name), LogTruncationMarks.Empty)
+          .count > 0
       catch
         case NonFatal(_) =>
           false
+    }
     val (checked, replays) =
       branches
         .map { name =>
@@ -195,7 +199,7 @@ object LogCatalogCheck:
       .flatten
       .foreach { c =>
         try
-          val kept = WorkspaceGc.kept(c, retention.floorOf(c.retentionKey), c.head)
+          val kept = WorkspaceGc.kept(c, retention.floorOf(c.branchId), c.head)
           c.relations
             .workspaceFiles
             .entries
@@ -253,7 +257,7 @@ object LogCatalogCheck:
     else
       val kept = replays.map { replay =>
         try
-          replay.map(c => CatalogExpiry.kept(c, retention.floorOf(c.retentionKey), c.head))
+          replay.map(c => CatalogExpiry.kept(c, retention.floorOf(c.branchId), c.head))
         catch
           // A branch that can't be replayed is reported by checkBranch
           case NonFatal(_) =>
@@ -410,7 +414,7 @@ object LogCatalogCheck:
                 .flatMap { s =>
                   try
                     val c = LogCatalog.open(database, branch = branch, maxRootSeq = s)
-                    Option.when(c.root.exists(r => r.seq >= start - 1 && r.full.isDefined))(c)
+                    Option.when(c.root.exists(r => r.seq >= start - 1))(c)
                   catch
                     case NonFatal(_) =>
                       None
@@ -459,7 +463,7 @@ object LogCatalogCheck:
                     CheckIssue(
                       "root",
                       LogStorage.rootPath(s),
-                      s"can't be opened as a full root (branch ${branch})"
+                      s"can't be opened (branch ${branch})"
                     )
                 )
             val checked = rootSeqs.filter(_ >= from)
@@ -516,9 +520,8 @@ object LogCatalogCheck:
                 None
           } ++
           root
-            .full
-            .toSeq
-            .flatMap(_.segments)
+            .state
+            .segments
             .flatMap { s =>
               database.read(s.path) match
                 case None =>
@@ -555,21 +558,20 @@ object LogCatalogCheck:
           val actual = stateHash(withRoot.at(seq), path, issues)
           if expected.isDefined && actual.isDefined && expected != actual then
             issue(s"gives reads at its version that differ from full replay")
-          // A full root replaces replay up to its seq, so the commits and changes that commit
+          // A root replaces replay up to its seq, so the commits and changes that commit
           // validation reads must match too, and for the latest root, every later version
-          if root.full.isDefined then
-            val (w, r) = (withRoot.at(until), replay.at(until))
-            if latest then
-              val later = stateHash(w, path, issues)
-              if later.isDefined && headHash.isDefined && later != headHash then
-                issue(s"gives reads at version ${head} that differ from full replay")
-            def changes(v: CatalogView) = v.tables.map((id, _) => id -> v.change(id)).toSeq
-            // Commits below the horizon may be pruned from a root
-            def commits(v: CatalogView) = v.commits.filter(_._2.seq >= r.horizon).toSeq
-            if commits(w) != commits(r) || changes(w) != changes(r) then
-              issue(
-                s"gives commits or table changes at version ${until} that differ from full replay"
-              )
+          val (w, r) = (withRoot.at(until), replay.at(until))
+          if latest then
+            val later = stateHash(w, path, issues)
+            if later.isDefined && headHash.isDefined && later != headHash then
+              issue(s"gives reads at version ${head} that differ from full replay")
+          def changes(v: CatalogView) = v.tables.map((id, _) => id -> v.change(id)).toSeq
+          // Commits below the horizon may be pruned from a root
+          def commits(v: CatalogView) = v.commits.filter(_._2.seq >= r.horizon).toSeq
+          if commits(w) != commits(r) || changes(w) != changes(r) then
+            issue(
+              s"gives commits or table changes at version ${until} that differ from full replay"
+            )
           for
             e <- expected
             r <- root.stateHash
@@ -673,10 +675,11 @@ end LogCatalogCheck
   */
 private class LogUpTo(base: LogStorage, maxSeq: Long) extends LogStorage:
   // Truncation marks are hidden too: a later truncation's horizon may be above `maxSeq`, so a
-  // reader at `maxSeq` tells its head by the listing, which hides the later batches
+  // reader at `maxSeq` would take its head for a gap
   private def hidden(path: String): Boolean =
     val i = path.lastIndexOf("log/")
-    if path.startsWith("truncation/") || path.contains("/truncation/") then
+    if path.startsWith(LogTruncationMarks.Folder) || path.contains(s"/${LogTruncationMarks.Folder}")
+    then
       true
     else if i < 0 || i > 0 && path(i - 1) != '/' then
       false

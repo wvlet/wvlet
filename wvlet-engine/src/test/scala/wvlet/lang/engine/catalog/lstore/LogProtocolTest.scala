@@ -24,8 +24,8 @@ import wvlet.uni.test.UniTest
 import java.nio.charset.StandardCharsets
 
 /**
-  * The protocol in `catalog.json`: which builds open and commit to a database, how features are
-  * added, and that a writer that checked an older protocol can't slip a commit past a newer one
+  * The protocol in `protocol/<n>.json`: which builds open and commit to a database, how features
+  * are added, and that a writer that checked an older protocol can't slip a commit past a newer one
   */
 class LogProtocolTest extends UniTest:
   protected def newStorage(): LogStorage = MemoryLogStorage()
@@ -52,66 +52,51 @@ class LogProtocolTest extends UniTest:
       case other =>
         fail(s"Expected a commit: ${other}")
 
-  test("should write a protocol with no features that builds before the protocol still open") {
+  test("should write a protocol with no features as revision 1") {
     val s = newStorage()
     val c = LogCatalog.create(s)
-    text(s, "catalog.json") shouldBe
-      s"""{"id":"${c
-          .id}","format":1,"minReaderVersion":1,"minWriterVersion":1,"readerFeatures":[],""" +
-      """"writerFeatures":[],"revision":0}"""
+    text(s, LogProtocol.path(1)) shouldBe
+      s"""{"id":"${c.id}","format":1,"reader_features":{},"writer_features":{}}"""
     c.protocol shouldBe LogProtocol(c.id)
     committed(c.commit(Seq(CreateTable("t", cols))))
-    s.list("catalog/") shouldBe Nil
+    s.list(LogProtocol.folder) shouldBe Seq(LogProtocol.path(1))
+    c.batches(1, 1).head._2.transactions.head.reads shouldBe Map.empty
   }
 
-  test("should open a catalog.json written before the protocol") {
-    val s = newStorage()
-    s.put("catalog.json", """{"id":"legacy","format":1}""".getBytes(StandardCharsets.UTF_8))
-    val c = LogCatalog.open(s)
-    c.protocol shouldBe LogProtocol("legacy")
-    committed(c.commit(Seq(CreateTable("t", cols))))
-    text(s, "catalog.json") shouldBe """{"id":"legacy","format":1}"""
-    unsupported {
-      s.put("catalog.json", """{"id":"x","format":2}""".getBytes(StandardCharsets.UTF_8))
-      LogCatalog.open(s)
-    } shouldContain "Catalog format 2"
-  }
-
-  test(
-    "should refuse to open a database with an unknown reader feature or a newer reader version"
-  ) {
+  test("should refuse to open a database of another format or with an unknown reader feature") {
     val s = newStorage()
     LogCatalog.create(s, support = knowsBoth).enableFeatures(Set(readerF))
-    text(s, "catalog.json") shouldContain """"format":2"""
-    text(s, "catalog.json") shouldContain """"readerFeatures":["test_reader"]"""
     unsupported(LogCatalog.open(s)) shouldContain "reader features this build doesn't know"
-    LogCatalog.open(s, support = knowsBoth).protocol.revision shouldBe 1
+    LogCatalog.open(s, support = knowsBoth).protocol.revision shouldBe 2
 
     val v2 = newStorage()
-    v2.put("catalog.json", LogProtocol("x", minReaderVersion = 2).encode)
-    unsupported(LogCatalog.open(v2)) shouldContain "reader version 2"
+    v2.put(LogProtocol.path(1), LogProtocol("x", format = 2).encode)
+    unsupported(LogCatalog.open(v2)) shouldContain "format 2 isn't supported"
+    val bad = newStorage()
+    bad.put(LogProtocol.path(1), """{"id":"x","format":1}""".getBytes(StandardCharsets.UTF_8))
+    unsupported(LogCatalog.open(bad)) shouldContain s"Invalid ${LogProtocol.path(1)}"
+    intercept[WvletLangException](LogCatalog.open(newStorage())).statusCode shouldBe
+      StatusCode.CATALOG_NOT_FOUND
   }
 
   test("should name the wvlet version to upgrade to when a build lacks a feature") {
     val s = MemoryLogStorage()
     LogCatalog.create(s, support = knowsBoth.copy(build = "2026.12.1")).enableFeatures(Set(readerF))
-    text(s, "catalog.json") shouldContain """"featureBuilds":{"test_reader":"2026.12.1"}"""
+    text(s, LogProtocol.path(2)) shouldContain """"reader_features":{"test_reader":"2026.12.1"}"""
     unsupported(LogCatalog.open(s)) shouldContain
       "test_reader; upgrade to wvlet 2026.12.1 or later, which added it"
     // A later build adding another feature keeps the first one's version
-    LogCatalog.open(s, support = knowsBoth.copy(build = "2026.12.10")).enableFeatures(Set(writerF))
-    LogProtocol.read(s).featureBuilds shouldBe
-      Map("test_reader" -> "2026.12.1", "test_writer" -> "2026.12.10")
+    LogCatalog
+      .open(s, support = knowsBoth.copy(build = "2026.12.10"))
+      .enableFeatures(Set(readerF, writerF))
+    val p = LogProtocol.read(s)
+    (p.readerFeatures, p.writerFeatures) shouldBe
+      (Map("test_reader" -> "2026.12.1"), Map("test_writer" -> "2026.12.10"))
     unsupported(LogCatalog.open(s)) shouldContain "upgrade to wvlet 2026.12.1 or later"
-    val writerOnly = LogProtocol.Support(known = Set(readerF))
+    val readerOnly = LogProtocol.Support(known = Set(readerF))
     unsupported(
-      LogCatalog.open(s, support = writerOnly).commit(Seq(CreateTable("t", cols)))
+      LogCatalog.open(s, support = readerOnly).commit(Seq(CreateTable("t", cols)))
     ) shouldContain "test_writer; upgrade to wvlet 2026.12.10 or later"
-    // A database whose protocol records no version still names the features
-    s.put("catalog.json", LogProtocol("x", readerFeatures = Seq("test_reader")).encode)
-    s.list("catalog/").foreach(s.delete)
-    unsupported(LogCatalog.open(s)) shouldContain
-      "test_reader; upgrade wvlet to a release that supports them"
   }
 
   test("should order wvlet versions by their numbers") {
@@ -139,16 +124,13 @@ class LogProtocolTest extends UniTest:
     )
     val c = LogCatalog.create(s, support = support)
     committed(c.commit(Seq(CreateTable("t", cols))))
-    c.protocol.revision shouldBe 0
+    c.protocol.revision shouldBe 1
     val t = c.latest.tables.next()._1
     committed(c.commit(Seq(DropTable(t))))
-    c.protocol.writerFeatures shouldBe Seq("test_writer")
-    c.protocol.revision shouldBe 1
-    s.list("catalog/") shouldBe Seq(LogProtocol.claimPath(1))
-    val batches = (1L to 2L).map(i =>
-      wvlet.lang.lstore.LogBatchCodec.decode(s.read(wvlet.lang.lstore.LogStorage.logPath(i)).get)
-    )
-    batches.map(_.transactions.head.reads) shouldBe Seq(Map.empty, Map("catalog.json" -> 1L))
+    c.protocol.writerFeatures.keys.toSeq shouldBe Seq("test_writer")
+    c.protocol.revision shouldBe 2
+    s.list(LogProtocol.folder) shouldBe Seq(LogProtocol.path(1), LogProtocol.path(2))
+    c.batches(1, 2).map(_._2.transactions.head.reads) shouldBe Seq(Map.empty, Map("protocol" -> 2L))
   }
 
   test("should reject a commit checked under an older protocol than the log has reached") {
@@ -167,32 +149,24 @@ class LogProtocolTest extends UniTest:
     older.latest.tables.map(_._2.name).toSeq.sorted shouldBe Seq("t", "u")
   }
 
-  test("should take a claim whose replace of catalog.json didn't finish, without writing on read") {
-    val s      = newStorage()
-    val c      = LogCatalog.create(s, support = knowsBoth)
-    val before = text(s, "catalog.json")
-    // A writer that crashed after its claim and before replacing catalog.json
-    s.putIfAbsent(LogProtocol.claimPath(1), c.protocol.withFeatures(Set(writerF)).encode)
+  test("should use the features of a revision its writer put before it stopped") {
+    val s = newStorage()
+    val c = LogCatalog.create(s, support = knowsBoth)
+    s.putIfAbsent(LogProtocol.path(2), c.protocol.withFeatures(Set(writerF)).encode)
     val older = LogCatalog.open(s)
-    older.protocol.revision shouldBe 1
-    val reopened = LogCatalog.open(s, support = knowsBoth)
-    reopened.protocol.revision shouldBe 1
-    text(s, "catalog.json") shouldBe before
-    // A commit finishes the replace first, so builds before the protocol see format 2
-    committed(reopened.commit(Seq(CreateTable("t", cols))))
-    text(s, "catalog.json") shouldContain """"format":2"""
+    older.protocol.revision shouldBe 2
+    committed(LogCatalog.open(s, support = knowsBoth).commit(Seq(CreateTable("t", cols))))
     unsupported(older.commit(Seq(CreateTable("u", cols))))
   }
 
-  test("should add a feature on top of a claim another writer won") {
+  test("should add a feature on top of a revision another writer put") {
     val s = newStorage()
     val a = LogCatalog.create(s, support = knowsBoth)
     val b = LogCatalog.open(s, support = knowsBoth)
     a.enableFeatures(Set(readerF))
     b.enableFeatures(Set(writerF))
     val p = LogCatalog.open(s, support = knowsBoth).protocol
-    (p.readerFeatures, p.writerFeatures, p.revision) shouldBe
-      (Seq("test_reader"), Seq("test_writer"), 2L)
+    (p.features, p.revision) shouldBe (Set(readerF, writerF), 3L)
     intercept[WvletLangException](a.enableFeatures(Set(LogFeature("other", reader = false))))
       .statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }

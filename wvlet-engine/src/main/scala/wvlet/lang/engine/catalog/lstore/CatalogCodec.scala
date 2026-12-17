@@ -23,8 +23,8 @@ import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 
 /**
-  * The log encoding of catalog operations and conditions. Tags are never reused, and a field list
-  * only grows at its end
+  * The log encoding of catalog operations and conditions. Every field is always written, an absent
+  * one as nil. Tags are never reused, and a new tag or field needs a format feature
   */
 object CatalogCodec:
   private object OpTag:
@@ -58,73 +58,20 @@ object CatalogCodec:
     val NoPathChangeSince   = 3
     val ReusesObjects       = 4
 
-  /** The format feature a commit of `op` needs, if any */
-  def featureOf(op: LogOperation): Option[LogFeature] =
-    op.tag match
-      case OpTag.RestoreTable =>
-        Some(LogFeature.RestoreTable)
-      case OpTag.RewriteFiles if op.fields.size > 3 =>
-        Some(LogFeature.DeleteFiles)
-      case OpTag.RewriteFiles =>
-        Some(LogFeature.RewriteFiles)
-      case OpTag.AddDeletes =>
-        Some(LogFeature.DeleteFiles)
-      case OpTag.SetHorizon =>
-        Some(LogFeature.LogTruncation)
-      case OpTag.CreateSchema | OpTag.DropSchema | OpTag.RenameSchema =>
-        Some(LogFeature.Schemas)
-      case OpTag.CreateWorkspace | OpTag.PutFiles | OpTag.DeleteFiles | OpTag.CommitMessage =>
-        Some(LogFeature.Workspaces)
-      case OpTag.MergeFrom =>
-        Some(LogFeature.MergeFrom)
-      case _ =>
+  private def optId(i: Option[LogId]): LogValue = i.map(id).getOrElse(NullValue)
+
+  private def optLong(v: Option[Long]): LogValue = v.map(LongValue(_)).getOrElse(NullValue)
+
+  private def toOptId(v: LogValue): Option[LogId] = Option.when(v != NullValue)(toId(v))
+
+  private def toOptLong(v: LogValue): Option[Long] =
+    v match
+      case NullValue =>
         None
-
-  private def withSchema(fields: Seq[LogValue], schema: Option[LogId]): Seq[LogValue] =
-    fields ++ schema.map(id)
-
-  /**
-    * The format features a transaction needs: `column_ids` when it changes a table's schema without
-    * retiring all its files (a metadata-only schema change), so files of older schema versions stay
-    */
-  def requiredFeatures(tx: LogTransaction): Set[LogFeature] =
-    val ops = tx
-      .operations
-      .filter(o => o.tag == OpTag.SetSchema || o.tag == OpTag.RetireAll)
-      .map(decode)
-    // A schema change keeps files of the older version unless all the table's files retire after it
-    val keepsFiles = ops
-      .zipWithIndex
-      .exists {
-        case (SetSchema(t, _, _), i) =>
-          !ops.drop(i + 1).contains(RetireAll(t))
-        case _ =>
-          false
-      }
-    val workspaceConditions = tx
-      .conditions
-      .exists(c => c.tag == CondTag.NoPathChangeSince || c.tag == CondTag.ReusesObjects)
-    val mainCommits = tx
-      .operations
-      .filter(setsProperties)
-      .map(decode)
-      .exists {
-        case SetProperties(_, props) =>
-          props.contains(LogMerges.MainCommitsProperty)
-        case CreateWorkspace(_, props, _) =>
-          props.contains(LogMerges.MainCommitsProperty)
-        case _ =>
-          false
-      }
-    Set(LogFeature.ColumnIds).filter(_ => keepsFiles) ++
-      Set(LogFeature.Workspaces).filter(_ => workspaceConditions) ++
-      Set(LogFeature.MergeFrom).filter(_ => mainCommits)
-
-  end requiredFeatures
-
-  /** Whether `op` adds data or delete files: `AddFiles`, `AttachPartitionSet`, or `AddDeletes` */
-  def addsFiles(op: LogOperation): Boolean =
-    op.tag == OpTag.AddFiles || op.tag == OpTag.AttachPartitionSet || op.tag == OpTag.AddDeletes
+      case LongValue(x) =>
+        Some(x)
+      case other =>
+        unsupported(s"number ${other}")
 
   /** The tables `tx` adds delete files to */
   def deleteTables(tx: LogTransaction): Set[LogId] =
@@ -178,20 +125,18 @@ object CatalogCodec:
       case CreateTable(name, columns, schema) =>
         LogOperation(
           OpTag.CreateTable,
-          withSchema(
-            Seq(
-              StringValue(name),
-              ArrayValue(
-                columns.map(c => ArrayValue(Seq(StringValue(c.name), StringValue(c.dataType))))
-              )
+          Seq(
+            StringValue(name),
+            ArrayValue(
+              columns.map(c => ArrayValue(Seq(StringValue(c.name), StringValue(c.dataType))))
             ),
-            schema
+            optId(schema)
           )
         )
       case DropTable(t) =>
         LogOperation(OpTag.DropTable, Seq(id(t)))
       case RenameTable(t, name, schema) =>
-        LogOperation(OpTag.RenameTable, withSchema(Seq(id(t), StringValue(name)), schema))
+        LogOperation(OpTag.RenameTable, Seq(id(t), StringValue(name), optId(schema)))
       case SetSchema(t, baseVersion, columns) =>
         LogOperation(
           OpTag.SetSchema,
@@ -234,7 +179,7 @@ object CatalogCodec:
       case RewriteFiles(t, files, added, since) =>
         LogOperation(
           OpTag.RewriteFiles,
-          Seq(id(t), ArrayValue(files.map(fileId)), LongValue(added)) ++ since.map(LongValue(_))
+          Seq(id(t), ArrayValue(files.map(fileId)), LongValue(added), optLong(since))
         )
       case AddDeletes(t, schemaVersion, keys, file) =>
         LogOperation(
@@ -249,19 +194,16 @@ object CatalogCodec:
       case RetireAll(t) =>
         LogOperation(OpTag.RetireAll, Seq(id(t)))
       case CreateSnapshot(name, t, seq) =>
-        LogOperation(
-          OpTag.CreateSnapshot,
-          Seq(StringValue(name), t.map(id).getOrElse(NullValue), LongValue(seq))
-        )
+        LogOperation(OpTag.CreateSnapshot, Seq(StringValue(name), optId(t), LongValue(seq)))
       case CloneTable(name, parent, forkSeq, schema) =>
         LogOperation(
           OpTag.CloneTable,
-          withSchema(Seq(StringValue(name), id(parent), LongValue(forkSeq)), schema)
+          Seq(StringValue(name), id(parent), LongValue(forkSeq), optId(schema))
         )
       case RestoreTable(t, name, seq, schema) =>
         LogOperation(
           OpTag.RestoreTable,
-          withSchema(Seq(id(t), StringValue(name), LongValue(seq)), schema)
+          Seq(id(t), StringValue(name), LongValue(seq), optId(schema))
         )
       case CreateSchema(name) =>
         LogOperation(OpTag.CreateSchema, Seq(StringValue(name)))
@@ -274,7 +216,7 @@ object CatalogCodec:
       case CreateWorkspace(name, props, schema) =>
         LogOperation(
           OpTag.CreateWorkspace,
-          withSchema(Seq(StringValue(name), pairs(props.toSeq)), schema)
+          Seq(StringValue(name), pairs(props.toSeq), optId(schema))
         )
       case PutFiles(ws, files) =>
         LogOperation(
@@ -292,24 +234,12 @@ object CatalogCodec:
             LongValue(targetSeq)
         )
       case SetProperties(t, props) =>
-        LogOperation(
-          OpTag.SetProperties,
-          Seq(
-            id(t),
-            ArrayValue(
-              props
-                .toSeq
-                .sortBy(_._1)
-                .map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))
-            )
-          )
-        )
+        LogOperation(OpTag.SetProperties, Seq(id(t), pairs(props.toSeq)))
 
   def decode(op: LogOperation): CatalogOp =
     def bad = unsupported(s"catalog operation ${op}")
     (op.tag, op.fields) match
-      case (OpTag.CreateTable, Seq(StringValue(name), ArrayValue(cols), schema*))
-          if schema.size <= 1 =>
+      case (OpTag.CreateTable, Seq(StringValue(name), ArrayValue(cols), schema)) =>
         CreateTable(
           name,
           cols.map {
@@ -318,12 +248,12 @@ object CatalogCodec:
             case _ =>
               bad
           },
-          toSchema(schema)
+          toOptId(schema)
         )
       case (OpTag.DropTable, Seq(t)) =>
         DropTable(toId(t))
-      case (OpTag.RenameTable, Seq(t, StringValue(name), schema*)) if schema.size <= 1 =>
-        RenameTable(toId(t), name, toSchema(schema))
+      case (OpTag.RenameTable, Seq(t, StringValue(name), schema)) =>
+        RenameTable(toId(t), name, toOptId(schema))
       case (OpTag.SetSchema, Seq(t, LongValue(base), ArrayValue(cols))) =>
         SetSchema(
           toId(t),
@@ -367,10 +297,8 @@ object CatalogCodec:
         )
       case (OpTag.RetireFiles, Seq(t, ArrayValue(files))) =>
         RetireFiles(toId(t), files.map(toFileId))
-      case (OpTag.RewriteFiles, Seq(t, ArrayValue(files), LongValue(added))) =>
-        RewriteFiles(toId(t), files.map(toFileId), added.toInt)
-      case (OpTag.RewriteFiles, Seq(t, ArrayValue(files), LongValue(added), LongValue(since))) =>
-        RewriteFiles(toId(t), files.map(toFileId), added.toInt, Some(since))
+      case (OpTag.RewriteFiles, Seq(t, ArrayValue(files), LongValue(added), since)) =>
+        RewriteFiles(toId(t), files.map(toFileId), added.toInt, toOptLong(since))
       case (OpTag.AddDeletes, Seq(t, LongValue(v), ArrayValue(keys), file))
           if keys.forall(_.isInstanceOf[LongValue]) =>
         AddDeletes(
@@ -384,22 +312,11 @@ object CatalogCodec:
       case (OpTag.RetireAll, Seq(t)) =>
         RetireAll(toId(t))
       case (OpTag.CreateSnapshot, Seq(StringValue(name), t, LongValue(seq))) =>
-        CreateSnapshot(
-          name,
-          t match
-            case NullValue =>
-              None
-            case other =>
-              Some(toId(other))
-          ,
-          seq
-        )
-      case (OpTag.CloneTable, Seq(StringValue(name), parent, LongValue(forkSeq), schema*))
-          if schema.size <= 1 =>
-        CloneTable(name, toId(parent), forkSeq, toSchema(schema))
-      case (OpTag.RestoreTable, Seq(t, StringValue(name), LongValue(seq), schema*))
-          if schema.size <= 1 =>
-        RestoreTable(toId(t), name, seq, toSchema(schema))
+        CreateSnapshot(name, toOptId(t), seq)
+      case (OpTag.CloneTable, Seq(StringValue(name), parent, LongValue(forkSeq), schema)) =>
+        CloneTable(name, toId(parent), forkSeq, toOptId(schema))
+      case (OpTag.RestoreTable, Seq(t, StringValue(name), LongValue(seq), schema)) =>
+        RestoreTable(toId(t), name, seq, toOptId(schema))
       case (OpTag.CreateSchema, Seq(StringValue(name))) =>
         CreateSchema(name)
       case (OpTag.DropSchema, Seq(s)) =>
@@ -408,9 +325,8 @@ object CatalogCodec:
         RenameSchema(toId(s), name)
       case (OpTag.SetHorizon, Seq(LongValue(h))) =>
         SetHorizon(h)
-      case (OpTag.CreateWorkspace, Seq(StringValue(name), ArrayValue(props), schema*))
-          if schema.size <= 1 =>
-        CreateWorkspace(name, toPairs(props).toMap, toSchema(schema))
+      case (OpTag.CreateWorkspace, Seq(StringValue(name), ArrayValue(props), schema)) =>
+        CreateWorkspace(name, toPairs(props).toMap, toOptId(schema))
       case (OpTag.PutFiles, Seq(ws, ArrayValue(files))) =>
         PutFiles(toId(ws), files.map(toWorkspaceEntry))
       case (OpTag.DeleteFiles, Seq(ws, ArrayValue(paths))) =>
@@ -421,17 +337,7 @@ object CatalogCodec:
         val m = toMerge(fields)
         MergeFrom(m.name, m.branch, m.seq, m.base, m.relations, m.ancestors, targetSeq)
       case (OpTag.SetProperties, Seq(t, ArrayValue(props))) =>
-        SetProperties(
-          toId(t),
-          props
-            .map {
-              case ArrayValue(Seq(StringValue(k), StringValue(v))) =>
-                k -> v
-              case _ =>
-                bad
-            }
-            .toMap
-        )
+        SetProperties(toId(t), toPairs(props).toMap)
       case _ =>
         bad
     end match
@@ -576,7 +482,7 @@ object CatalogCodec:
       case other =>
         unsupported(s"workspace entry ${other}")
 
-  /** An entry without its logical path, as full roots key it */
+  /** An entry without its logical path, as roots key it */
   private[lstore] def entry(e: WorkspaceEntry): LogValue = ArrayValue(entryFields(e))
 
   private def entryFields(e: WorkspaceEntry): Seq[LogValue] = Seq(
@@ -587,7 +493,7 @@ object CatalogCodec:
     optString(e.contentType),
     StringValue(e.mode),
     pairs(e.metadata),
-    e.offset.map(LongValue(_)).getOrElse(NullValue)
+    optLong(e.offset)
   )
 
   private[lstore] def toEntry(v: LogValue): WorkspaceEntry =
@@ -619,13 +525,7 @@ object CatalogCodec:
           ,
           mode,
           toPairs(meta),
-          offset match
-            case LongValue(o) =>
-              Some(o)
-            case NullValue =>
-              None
-            case other =>
-              unsupported(s"offset ${other}")
+          toOptLong(offset)
         )
       case other =>
         unsupported(s"workspace entry ${other}")
@@ -636,11 +536,6 @@ object CatalogCodec:
   private[lstore] def id(i: LogId): LogValue = ArrayValue(
     Seq(LongValue(i.seq), LongValue(i.tx), LongValue(i.ord))
   )
-
-  private def toSchema(fields: Seq[LogValue]): Option[LogId] = fields
-    .headOption
-    .filter(_ != NullValue)
-    .map(toId)
 
   private[lstore] def toId(v: LogValue): LogId =
     v match
@@ -660,11 +555,14 @@ object CatalogCodec:
       case other =>
         unsupported(s"file id ${other}")
 
-  // The checksum is the last field and only written when known, so entries without one keep their
-  // bytes
   private[lstore] def dataFile(f: DataFile): LogValue = ArrayValue(
-    Seq(StringValue(f.path), LongValue(f.rows), LongValue(f.bytes), stats(f.stats)) ++
-      f.checksum.map(LongValue(_))
+    Seq(
+      StringValue(f.path),
+      LongValue(f.rows),
+      LongValue(f.bytes),
+      stats(f.stats),
+      optLong(f.checksum)
+    )
   )
 
   private[lstore] def stats(s: Seq[ColumnStats]): LogValue = ArrayValue(
@@ -681,19 +579,9 @@ object CatalogCodec:
   private[lstore] def toDataFile(v: LogValue): DataFile =
     v match
       case ArrayValue(
-            Seq(StringValue(path), LongValue(rows), LongValue(bytes), ArrayValue(stats))
+            Seq(StringValue(path), LongValue(rows), LongValue(bytes), ArrayValue(stats), checksum)
           ) =>
-        DataFile(path, rows, bytes, toStats(stats))
-      case ArrayValue(
-            Seq(
-              StringValue(path),
-              LongValue(rows),
-              LongValue(bytes),
-              ArrayValue(stats),
-              LongValue(checksum)
-            )
-          ) =>
-        DataFile(path, rows, bytes, toStats(stats), Some(checksum))
+        DataFile(path, rows, bytes, toStats(stats), toOptLong(checksum))
       case other =>
         unsupported(s"data file ${other}")
 

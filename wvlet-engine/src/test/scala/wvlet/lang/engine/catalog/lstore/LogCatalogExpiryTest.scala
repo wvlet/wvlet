@@ -256,7 +256,7 @@ class LogCatalogExpiryTest extends UniTest:
       )
     a.floorOf("main").floor shouldBe 5L
     b.floorOf("main").floor shouldBe 5L
-    storage.list(RetentionRecord.folder).size shouldBe 2
+    RetentionRecord.latest(storage)._1 shouldBe 2L
     RetentionRecord.decode(b.encode) shouldBe b
   }
 

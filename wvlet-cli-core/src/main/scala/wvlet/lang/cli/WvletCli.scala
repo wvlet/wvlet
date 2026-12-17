@@ -123,7 +123,7 @@ end WvletCli
 object WvletCli:
 
   /**
-    * The launcher of the npm and Native CLIs: the shared commands and `catalog compact` / `check`
+    * The launcher of the npm and Native CLIs: the shared commands and `catalog`
     */
   def launcher: Launcher = Launcher
     .of[WvletCli]

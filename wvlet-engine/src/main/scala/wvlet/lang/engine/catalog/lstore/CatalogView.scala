@@ -115,7 +115,7 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     retired += n
     retiredCount += files
 
-  /** Starts from the bytes and files a full root recorded, before any batch is applied */
+  /** Starts from the bytes and files a root recorded, before any batch is applied */
   private[lstore] def restoreRetired(n: Long, files: Long): Unit =
     retired = n
     retiredCount = files

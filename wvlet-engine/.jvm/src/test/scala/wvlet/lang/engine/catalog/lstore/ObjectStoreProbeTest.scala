@@ -248,7 +248,7 @@ class ObjectStoreProbeTest extends UniTest:
           f"${sorted.size / (elapsed / 1000)}%8.1f commits/s, ${files} files after replay\n"
     end for
 
-    // Open time as the log grows: replay, from a full root with 10 batches after it, and after
+    // Open time as the log grows: replay, from a root with 10 batches after it, and after
     // expiry truncated the log
     for n <- logs do
       val s = storage(s"open-${n}")
@@ -280,7 +280,7 @@ class ObjectStoreProbeTest extends UniTest:
       )
       val ((_, truncReq), truncMs) = timed(counted(LogCatalog.open(s)))
       out ++=
-        f"open log ${head}%6d batches: replay ${replayMs}%8.1f ms, full root + 10 ${rootMs}%8.1f ms " +
+        f"open log ${head}%6d batches: replay ${replayMs}%8.1f ms, root + 10 ${rootMs}%8.1f ms " +
           f"(compact ${compactMs}%7.1f ms), after expiry ${truncMs}%8.1f ms " +
           f"(expire ${expireMs}%8.1f ms, ${e.logBatches} batches deleted)\n" +
           s"  requests: replay${replayReq} root${rootReq} expire${expireReq} truncated${truncReq}\n"

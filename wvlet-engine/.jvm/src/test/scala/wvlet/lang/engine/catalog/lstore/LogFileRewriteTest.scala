@@ -77,7 +77,6 @@ class LogFileRewriteTest extends UniTest:
     (1L to before).foreach { v =>
       ids(w.tableAtVersion("t", v, "t")) shouldBe Seq(5L, 1L, 3L, 4L, 2L).take(v.toInt).sorted
     }
-    w.catalog.protocol.readerFeatures shouldContain "rewrite_files"
     val versions = w.versionsTable("t", "v")
     val changes  =
       versions
@@ -131,7 +130,6 @@ class LogFileRewriteTest extends UniTest:
     val w = appended(newWarehouse(), 1)
     val r = w.rewriteFiles("t")
     (r.version, r.filesMerged, r.filesAfter) shouldBe (None, 0, 1)
-    w.catalog.protocol.readerFeatures.contains("rewrite_files") shouldBe false
     intercept[WvletLangException](w.rewriteFiles("t", RewriteOptions().withSortBy(Seq("x"))))
       .statusCode shouldBe StatusCode.COLUMN_NOT_FOUND
   }
@@ -160,7 +158,7 @@ class LogFileRewriteTest extends UniTest:
     ids(w.table("t")) shouldBe ((1L to 20000L).filter(_ != 2) ++ Seq(1L, 5L)).sorted
   }
 
-  test("keep a rewrite's dates in a full root, so a delete from before it commits the same") {
+  test("keep a rewrite's dates in a root, so a delete from before it commits the same") {
     val w = newWarehouse()
     w.replace("t", schema, rows((1L to 20000L)*))
     w.append("t", schema, rows(1))

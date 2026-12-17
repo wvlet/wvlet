@@ -17,11 +17,8 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
 import wvlet.lang.lstore.LogStorage
-import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
-import wvlet.uni.cloud.parquet.ByteSource
-import wvlet.uni.cloud.parquet.Parquet
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
@@ -69,8 +66,8 @@ case class IcebergExportResult(
   *
   * `export.json` records the table, version, whether the export follows the latest version, and the
   * data file paths: expiry and garbage collection keep those files until the export is replaced or
-  * dropped ([[exportedPaths]]). `exports/<table id>.json` names the export folders of each table,
-  * so a refresh after a commit finds them without listing.
+  * dropped ([[exportedPaths]]). `exports/<table id>/` names the export folders of each table, so a
+  * refresh after a commit finds them without listing.
   *
   * A branch's exports and index are under its folder `branches/<name>/<id>/` (its scope); main's
   * are at the database's top.
@@ -229,7 +226,6 @@ object IcebergExport:
 
     val dbPath  = absolute(root)
     val before  = read(storage, scope, exportName)
-    val known   = before.fold(Set.empty[String])(_.files.toSet)
     val folder  = folderOf(scope, exportName)
     val tableId = id.toString
     val entries = files.map { (_, p) =>
@@ -247,7 +243,6 @@ object IcebergExport:
             )
       (p, bytes)
     }
-    checkFieldIds(storage, dbPath, name, entries.filterNot((p, _) => known.contains(p.file.path)))
 
     val hint         = readHint(storage, folder)
     val n            = hint.max(before.map(_.metadataVersion).getOrElse(0)).max(taken) + 1
@@ -334,9 +329,8 @@ object IcebergExport:
         "properties"  ->
           JSONObject(
             Seq(
-              "schema.name-mapping.default" -> JSONString(nameMapping(view, id, row, columns)),
-              "wvlet.lstore.table"          -> JSONString(tableId),
-              "wvlet.lstore.version"        -> JSONString(seq.toString)
+              "wvlet.lstore.table"   -> JSONString(tableId),
+              "wvlet.lstore.version" -> JSONString(seq.toString)
             )
           ),
         "current-snapshot-id" -> JSONLong(snapshotId),
@@ -592,13 +586,12 @@ object IcebergExport:
       kept.contains(rel) || (hint > 0 && metadataVersionOf(rel).contains(hint))
     (e, isNamed)
 
-  // ---- The index: exports/<table id>.json ----
+  // ---- The index: exports/<table id>/<revision>.json ----
 
   /**
-    * Changes the index of table id `table` in `scope` to `f` of its folder names: a put-if-absent
-    * claim of the next revision, `exports/<table id>/<revision>.json`, then a replace of
-    * `exports/<table id>.json` with it. A lost claim reads the winner and applies `f` on top, so
-    * concurrent exports of one table all stay indexed
+    * Changes the index of table id `table` in `scope` to `f` of its folder names, by putting the
+    * next revision if absent. A lost put reads the winner and applies `f` on top, so concurrent
+    * exports of one table all stay indexed
     */
   private def updateIndex(storage: LogStorage, scope: String, table: String)(
       f: Seq[String] => Seq[String]
@@ -607,87 +600,50 @@ object IcebergExport:
     while !done do
       val current = Index.latest(storage, scope, table)
       val names   = f(current.names).distinct.sorted
-      if names == current.names then
-        done = true
-      else
-        val next = Index(current.revision + 1, names)
-        // Another writer's equal bytes are an equal index, so finding them is success too
-        if storage.putOwnIfAbsent(Index.claimOf(scope, table, next.revision), next.encode) then
-          Index.finish(storage, scope, table, next)
-          done = true
+      done =
+        names == current.names || {
+          val next = Index(current.revision + 1, names)
+          // Another writer's equal bytes are an equal index, so finding them is success too
+          storage.putOwnIfAbsent(Index.pathOf(scope, table, next.revision), next.encode)
+        }
 
-  /**
-    * The index of a table id's exports at `revision`. `exports/<table id>.json` is the latest one a
-    * writer finished; the claims `exports/<table id>/<revision>.json` after it may be newer
-    */
+  /** The export folders of a table id, as revision `revision` of its index names them */
   private[lstore] case class Index(revision: Long, names: Seq[String]):
     def encode: Array[Byte] = JSONObject(
-      Seq(
-        "iceberg"  -> JSONArray(names.map(JSONString(_)).toIndexedSeq),
-        "revision" -> JSONLong(revision)
-      )
+      Seq("iceberg" -> JSONArray(names.map(JSONString(_)).toIndexedSeq))
     ).toJSON.getBytes(StandardCharsets.UTF_8)
 
   private[lstore] object Index:
-    def pathOf(scope: String, table: String): String = s"${scope}${IndexFolder}${table}.json"
-
-    def claimOf(scope: String, table: String, revision: Long): String =
+    def pathOf(scope: String, table: String, revision: Long): String =
       f"${scope}${IndexFolder}${table}/${revision}%020d.json"
 
-    /**
-      * The latest index: `exports/<table id>.json`, then the claims after its revision, read by
-      * name until one is missing, without listing. An index written before revisions is revision 0
-      */
+    /** The latest revision, found by reading 1, 2, ... by name until one is missing */
     def latest(storage: LogStorage, scope: String, table: String): Index =
-      val base = storage.read(pathOf(scope, table)).map(decode(_, pathOf(scope, table)))
       Iterator
-        .iterate(base.fold(1L)(_.revision + 1))(_ + 1)
-        .map(r => storage.read(claimOf(scope, table, r)).map(decode(_, claimOf(scope, table, r))))
+        .from(1)
+        .map { r =>
+          val path = pathOf(scope, table, r)
+          storage.read(path).map(b => Index(r, decode(b, path)))
+        }
         .takeWhile(_.isDefined)
-        .map(_.get)
-        .foldLeft(base.getOrElse(Index(0, Nil)))((_, next) => next)
+        .flatten
+        .foldLeft(Index(0, Nil))((_, next) => next)
 
-    // Replaces exports/<table id>.json with a newer claim; a stale replace only makes readers read
-    // more claims, as they start from its revision
-    def finish(storage: LogStorage, scope: String, table: String, index: Index): Unit =
-      val onDisk = storage.read(pathOf(scope, table)).map(decode(_, pathOf(scope, table)))
-      if onDisk.forall(_.revision < index.revision) then
-        storage.put(pathOf(scope, table), index.encode)
-
-    def decode(bytes: Array[Byte], path: String): Index =
+    private def decode(bytes: Array[Byte], path: String): Seq[String] =
       val text    = String(bytes, StandardCharsets.UTF_8)
       def invalid = StatusCode
         .UNSUPPORTED_LOG_FORMAT
         .newException(s"Invalid export index ${path}: ${text}")
       JSON.parse(text) match
-        case JSONObject(fields) =>
-          val m     = fields.toMap
-          val names =
-            m.get("iceberg") match
-              case Some(JSONArray(xs)) =>
-                xs.map {
-                  case JSONString(s) =>
-                    s
-                  case _ =>
-                    throw invalid
-                }
-              case None =>
-                Nil
-              case _ =>
-                throw invalid
-          val revision =
-            m.get("revision") match
-              case Some(JSONLong(r)) if r >= 0 =>
-                r
-              case None =>
-                0L
-              case _ =>
-                throw invalid
-          Index(revision, names)
+        case JSONObject(Seq(("iceberg", JSONArray(names)))) =>
+          names.map {
+            case JSONString(s) =>
+              s
+            case _ =>
+              throw invalid
+          }
         case _ =>
           throw invalid
-
-    end decode
 
   end Index
 
@@ -765,43 +721,7 @@ object IcebergExport:
   // ---- Iceberg metadata ----
 
   // The Iceberg field id of a column: the Parquet field_id L-Store writes for it
-  private def fieldId(columnId: Int): Int = columnId + LogTable.FieldIdBase
-
-  // Fails unless every file with field ids numbers them from LogTable.FieldIdBase, as Iceberg
-  // readers map them; files without field ids are read by the name mapping
-  private def checkFieldIds(
-      storage: LogStorage,
-      dbPath: String,
-      name: String,
-      files: Seq[(PartitionRow, Long)]
-  ): Unit = files.foreach { (p, fileSize) =>
-    val f =
-      storage match
-        case o: ObjectLogStorage =>
-          // Ranged reads of the footer, as the file may be large
-          val uri = o.uriOf(p.file.path)
-          Parquet.open(
-            new ByteSource:
-              def name: String                                 = uri.toString
-              def size: Long                                   = fileSize
-              def read(offset: Long, length: Int): Array[Byte] = o
-                .store
-                .getRange(uri, offset, length.toLong)
-          )
-        case _ =>
-          Parquet.open(s"${dbPath}/${p.file.path}")
-    try
-      val base = f.keyValueMetadata.get(LogTable.FieldIdBaseKey).flatMap(_.toIntOption)
-      if f.schema.fields.exists(_.fieldId.isDefined) && !base.contains(LogTable.FieldIdBase) then
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(
-            s"Data file ${p.file.path} of ${name} numbers its columns from field id 0, which " +
-              s"Iceberg readers reject: rewrite the table first (from ${name} save to ${name})"
-          )
-    finally
-      f.close()
-  }
+  private def fieldId(columnId: Int): Int = LogTable.fieldIdOf(columnId)
 
   private def checkName(name: String): Unit =
     if name.isEmpty || name.startsWith(".") || name.exists(c => c == '/' || c == '\\' || c == ':')
@@ -892,36 +812,6 @@ object IcebergExport:
               .toIndexedSeq
           )
       )
-    ).toJSON
-
-  // Each current column's names across the table's schema versions, for files without field ids;
-  // a name two columns used is left out, since a reader couldn't tell them apart
-  private def nameMapping(
-      view: CatalogView,
-      id: LogId,
-      row: TableRow,
-      columns: Seq[(Int, ColumnRow)]
-  ): String =
-    val all    = (1 to row.schemaVersion).flatMap(v => view.columns(id, v)).distinct
-    val owners = all.groupBy(_._2.name.toLowerCase).view.mapValues(_.map(_._1).distinct).toMap
-    JSONArray(
-      columns
-        .map { (cid, _) =>
-          val names =
-            all
-              .collect {
-                case (i, col) if i == cid && owners(col.name.toLowerCase).size == 1 =>
-                  col.name
-              }
-              .distinct
-          JSONObject(
-            Seq(
-              "field-id" -> JSONLong(fieldId(cid)),
-              "names"    -> JSONArray(names.map(JSONString(_)).toIndexedSeq)
-            )
-          )
-        }
-        .toIndexedSeq
     ).toJSON
 
   // The manifest_entry and data_file record types of a format-2 manifest of an unpartitioned table

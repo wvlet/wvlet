@@ -30,17 +30,14 @@ class LogCatalogSchemasTest extends UniTest:
       case other =>
         fail(s"Expected a commit: ${other}")
 
-  test("should add reader feature schemas on the first schema operation and keep it") {
+  test("should create and drop a schema with its table") {
     val c = LogCatalog.create(MemoryLogStorage())
     committed(c.commit(Seq(CreateTable("t", cols))))
-    c.protocol.readerFeatures shouldBe Nil
     committed(c.commit(Seq(CreateSchema("s"), CreateTable("t", cols, Some(LogId.created(0))))))
-    c.protocol.readerFeatures shouldContain "schemas"
     val s = c.latest.schemaRows.head._1
     val t = c.latest.tableId(Some(s), "t").get
     committed(c.commit(Seq(DropTable(t), DropSchema(s))))
     c.latest.schemaRows shouldBe Nil
-    LogCatalog.open(c.database).protocol.readerFeatures shouldContain "schemas"
   }
 
   test("should compare schema names ignoring ASCII case only") {
@@ -61,13 +58,14 @@ class LogCatalogSchemasTest extends UniTest:
     CatalogStateHash.of(c.latest) shouldBe before
   }
 
-  test("should encode a table of main without a schema field, and read a nil one as main") {
-    CatalogCodec.encode(CreateTable("t", cols)).fields.size shouldBe 2
-    CatalogCodec.encode(RenameTable(LogId(1, 0, 0), "u", Some(LogId(2, 0, 0)))).fields.size shouldBe
-      3
-    val withNil = LogOperation(1, Seq(StringValue("t"), ArrayValue(Nil), NullValue))
-    CatalogCodec.decode(withNil) shouldBe CreateTable("t", Nil, None)
-    CatalogCodec.featureOf(CatalogCodec.encode(CreateSchema("s"))) shouldBe Some(LogFeature.Schemas)
+  test("should encode a table of main with a nil schema") {
+    CatalogCodec.encode(CreateTable("t", Nil)) shouldBe
+      LogOperation(1, Seq(StringValue("t"), ArrayValue(Nil), NullValue))
+    Seq(None, Some(LogId(2, 0, 0))).foreach { schema =>
+      val op = RenameTable(LogId(1, 0, 0), "u", schema)
+      CatalogCodec.encode(op).fields.size shouldBe 3
+      CatalogCodec.decode(CatalogCodec.encode(op)) shouldBe op
+    }
   }
 
   test("should stage tables of a schema the changeset creates") {

@@ -251,37 +251,26 @@ object DataFileWriter extends LogSupport:
 
   /**
     * The bytes of one Parquet file of `batches` whose top-level fields carry the Parquet
-    * `field_id`s `fieldIds` (one per column of `schema`; none when empty), with the footer
-    * key-value metadata `keyValues`
+    * `field_id`s `fieldIds` (one per column of `schema`; none when empty)
     */
-  def parquetBytes(
-      schema: Schema,
-      batches: Seq[Batch],
-      fieldIds: Seq[Int],
-      keyValues: Map[String, String] = Map.empty
-  ): Array[Byte] =
+  def parquetBytes(schema: Schema, batches: Seq[Batch], fieldIds: Seq[Int]): Array[Byte] =
     val out = java.io.ByteArrayOutputStream()
-    writeParquet(out, schema, batches, fieldIds, keyValues)
+    writeParquet(out, schema, batches, fieldIds)
     out.toByteArray
 
   /**
     * Writes one Parquet file of `batches` to `out`, encoding each batch as the iterator yields it,
-    * with the Parquet `field_id`s and footer key-values as [[parquetBytes]] takes them
+    * with the Parquet `field_id`s as [[parquetBytes]] takes them
     */
   def writeParquet(
       out: java.io.OutputStream,
       schema: Schema,
       batches: IterableOnce[Batch],
-      fieldIds: Seq[Int],
-      keyValues: Map[String, String] = Map.empty
+      fieldIds: Seq[Int]
   ): Unit =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
     writeBatches(
-      Parquet.newBatchWriter(
-        out,
-        pschema,
-        writeOptionsOf(Map.empty).withKeyValueMetadata(keyValues)
-      ),
+      Parquet.newBatchWriter(out, pschema, writeOptionsOf(Map.empty)),
       pschema,
       schema,
       batches
@@ -306,7 +295,7 @@ object DataFileWriter extends LogSupport:
   /**
     * `pschema` with `ids` as the `field_id`s of its top-level fields, in order (unchanged if empty)
     */
-  private def withFieldIds(pschema: ParquetSchema, ids: Seq[Int]): ParquetSchema =
+  private[engine] def withFieldIds(pschema: ParquetSchema, ids: Seq[Int]): ParquetSchema =
     if ids.isEmpty then
       pschema
     else

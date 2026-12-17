@@ -1521,10 +1521,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             List(db, name, "ok", w.expireNow().toJSON)
           case "remove_orphans" =>
             List(db, name, "ok", w.removeOrphansNow().toJSON)
-          case _ =>
-            // compact_catalog, or its deprecated alias compact
-            if other == "compact" then
-              warn("call compact() is deprecated and will be removed: use call compact_catalog()")
+          case "compact_catalog" =>
             List(db, name, "ok", w.compactNow().toJSON)
     end match
 
@@ -1709,8 +1706,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   end rewriteFiles
 
   /**
-    * Runs the catalog procedures a query calls (`call compact()`, `call <database>.compact()`) and
-    * replaces each with its one-row result. Calls of a connector's tools stay
+    * Runs the catalog procedures a query calls (`call compact_catalog()`,
+    * `call <database>.compact_catalog()`) and replaces each with its one-row result. Calls of a
+    * connector's tools stay
     */
   def runProcedures(q: Relation)(using Context): Relation = q
     .transformUp {
@@ -3548,9 +3546,7 @@ object WvletEngineSession:
     "remove_orphans",
     "set_retention",
     "export_iceberg",
-    "drop_iceberg_export",
-    // A deprecated alias of compact_catalog, kept for one release
-    "compact"
+    "drop_iceberg_export"
   )
 
   /** The table key prefix of `show catalogs` / `schemas` / `tables` listings */

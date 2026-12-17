@@ -29,34 +29,34 @@ case class SegmentRef(path: String, checksum: Long, keys: Long)
 case class CommitChunk(from: Long, to: Long, segment: SegmentRef)
 
 /**
-  * The part of a full root (format 3) beyond statistics: the state of every relation at the root's
-  * seq, in segments. `files` holds each table's data file entries and removal rows, `relations` the
-  * other relations but commits, and `commits` the commits in chunks by seq that later roots reuse.
-  * `timeMillis`, `revision`, `retired`, and `retiredFiles` are what replay would have at the root's
-  * seq: the batch time, the newest protocol revision committed, and the bytes and files retired (a
-  * root written before `retiredFiles` counts none)
+  * The part of a root beyond statistics: the state of every relation at the root's seq, in
+  * segments. `files` holds each table's data file entries and removal rows, `relations` the other
+  * relations but commits, and `commits` the commits in chunks by seq that later roots reuse.
+  * `timeMillis`, `revision`, `retiredBytes`, and `retiredFiles` are what replay would have at the
+  * root's seq: the batch time, the newest protocol revision committed, and the bytes and files
+  * retired
   */
 case class RootState(
     timeMillis: Long,
     revision: Long,
-    retired: Long,
+    retiredBytes: Long,
+    retiredFiles: Long,
     relations: SegmentRef,
     files: Map[LogId, SegmentRef],
-    commits: Seq[CommitChunk],
-    retiredFiles: Long = 0L
+    commits: Seq[CommitChunk]
 ):
   /** Every segment the root names */
   def segments: Seq[SegmentRef] = Seq(relations) ++ files.values ++ commits.map(_.segment)
 
-/** Relation rows decoded from the segments of a full root, which replace the relations' rows */
+/** Relation rows decoded from the segments of a root, which replace the relations' rows */
 private[lstore] class LoadedState(
     val state: RootState,
     val relations: Map[String, Seq[(LogValue, Seq[RowVersion[LogValue]])]]
 )
 
 /**
-  * Writes and reads the segments of full roots. A segment is a [[LogSegmentCodec]] file whose
-  * payload is `[[relation name, [[key, [[added_seq, removed_seq or nil, row]...]]...]]...]`
+  * Writes and reads the segments of roots. A segment is a [[LogSegmentCodec]] file whose payload is
+  * `[[relation name, [[key, [[added_seq, removed_seq or nil, row]...]]...]]...]`
   */
 object CatalogSegments:
   /** The format of segment payloads this build writes and reads */
@@ -80,6 +80,8 @@ object CatalogSegments:
 
   private def opt[A](a: Option[A])(f: A => LogValue): LogValue = a.map(f).getOrElse(NullValue)
 
+  private def toOpt[A](v: LogValue)(f: LogValue => A): Option[A] = Option.when(v != NullValue)(f(v))
+
   private def long(v: LogValue): Long =
     v match
       case LongValue(x) =>
@@ -101,14 +103,6 @@ object CatalogSegments:
       case other =>
         bad(what, other)
 
-  // A file or partition set row, with the seq its rows date from when a RewriteFiles added it
-  private def sinceFields(v: LogValue, what: String): (Seq[LogValue], Option[Long]) =
-    v match
-      case ArrayValue(xs) if xs.size == 3 =>
-        (xs.take(2), Some(long(xs(2))))
-      case _ =>
-        (fields(v, 2, what), None)
-
   private def setValue(s: PartitionSet): LogValue = ArrayValue(
     Seq(
       StringValue(s.path),
@@ -126,23 +120,15 @@ object CatalogSegments:
       case _ =>
         bad("partition set", v)
 
-  // A name of `main` is its string, as before schemas; a name of schema `s` is `[s, name]`
+  // `[schema id or nil, name]`
   private val names = Codec[(Option[LogId], String), LogId](
     _.names,
-    {
-      case (None, n) =>
-        StringValue(n)
-      case (Some(s), n) =>
-        ArrayValue(Seq(CatalogCodec.id(s), StringValue(n)))
-    },
-    {
-      case StringValue(n) =>
-        (None, n)
-      case v =>
-        fields(v, 2, "name key") match
-          case Seq(s, n) =>
-            (Some(CatalogCodec.toId(s)), str(n))
-    },
+    (s, n) => ArrayValue(Seq(opt(s)(CatalogCodec.id), StringValue(n))),
+    v =>
+      fields(v, 2, "name key") match
+        case Seq(s, n) =>
+          (toOpt(s)(CatalogCodec.toId), str(n))
+    ,
     CatalogCodec.id,
     CatalogCodec.toId
   )
@@ -168,36 +154,25 @@ object CatalogSegments:
           opt(t.parent)(CatalogCodec.id),
           opt(t.forkSeq)(LongValue(_)),
           LongValue(t.depth),
-          ArrayValue(
-            t.properties.toSeq.sorted.map((k, v) => ArrayValue(Seq(StringValue(k), StringValue(v))))
-          )
-        ) ++ t.schema.map(CatalogCodec.id)
+          CatalogCodec.pairs(t.properties.toSeq),
+          opt(t.schema)(CatalogCodec.id)
+        )
       ),
     v =>
-      val fs =
-        v match
-          case ArrayValue(xs) if xs.size == 8 =>
-            xs
-          case _ =>
-            fields(v, 7, "table")
-      fs match
-        case Seq(n, sv, nc, parent, fork, depth, ArrayValue(props), schema*) =>
+      fields(v, 8, "table") match
+        case Seq(n, sv, nc, parent, fork, depth, ArrayValue(props), schema) =>
           TableRow(
             str(n),
             long(sv).toInt,
             long(nc).toInt,
-            Option.when(parent != NullValue)(CatalogCodec.toId(parent)),
-            Option.when(fork != NullValue)(long(fork)),
+            toOpt(parent)(CatalogCodec.toId),
+            toOpt(fork)(long),
             long(depth).toInt,
-            props
-              .map(p =>
-                fields(p, 2, "property") match
-                  case Seq(k, x) =>
-                    str(k) -> str(x)
-              )
-              .toMap,
-            schema.headOption.map(CatalogCodec.toId)
+            CatalogCodec.toPairs(props).toMap,
+            toOpt(schema)(CatalogCodec.toId)
           )
+        case _ =>
+          bad("table", v)
   )
 
   private val columns = Codec[(LogId, Int, Int), ColumnRow](
@@ -224,42 +199,33 @@ object CatalogSegments:
           (CatalogCodec.toId(t), CatalogCodec.toFileId(f))
     ,
     // The root's partition sets hold the statistics of data files; a delete file keeps its own
-    // and its key column ids (reader feature `delete_files`)
+    // and its key column ids
     p =>
-      if p.isDelete then
-        ArrayValue(
-          Seq(
-            CatalogCodec.dataFile(p.file),
-            LongValue(p.schemaVersion),
-            p.since.map(LongValue(_)).getOrElse(NullValue),
-            ArrayValue(p.keys.map(k => LongValue(k)))
-          )
+      val file =
+        if p.isDelete then
+          p.file
+        else
+          p.file.copy(stats = Nil)
+      ArrayValue(
+        Seq(
+          CatalogCodec.dataFile(file),
+          LongValue(p.schemaVersion),
+          opt(p.since)(LongValue(_)),
+          ArrayValue(p.keys.map(k => LongValue(k)))
         )
-      else
-        ArrayValue(
-          Seq(CatalogCodec.dataFile(p.file.copy(stats = Nil)), LongValue(p.schemaVersion)) ++
-            p.since.map(LongValue(_))
-        )
+      )
     ,
     v =>
-      v match
-        case ArrayValue(Seq(f, sv, since, ArrayValue(keys))) =>
+      fields(v, 4, "file") match
+        case Seq(f, sv, since, ArrayValue(keys)) =>
           PartitionRow(
             CatalogCodec.toDataFile(f),
             long(sv).toInt,
-            since match
-              case NullValue =>
-                None
-              case other =>
-                Some(long(other))
-            ,
+            toOpt(since)(long),
             keys.map(k => long(k).toInt)
           )
         case _ =>
-          val (xs, since) = sinceFields(v, "file")
-          xs match
-            case Seq(f, sv) =>
-              PartitionRow(CatalogCodec.toDataFile(f), long(sv).toInt, since)
+          bad("file", v)
   )
 
   private val partitionSets = Codec[(LogId, LogId), PartitionSetRow](
@@ -270,12 +236,11 @@ object CatalogSegments:
         case Seq(t, p) =>
           (CatalogCodec.toId(t), CatalogCodec.toId(p))
     ,
-    p => ArrayValue(Seq(setValue(p.set), LongValue(p.schemaVersion)) ++ p.since.map(LongValue(_))),
+    p => ArrayValue(Seq(setValue(p.set), LongValue(p.schemaVersion), opt(p.since)(LongValue(_)))),
     v =>
-      val (xs, since) = sinceFields(v, "partition set row")
-      xs match
-        case Seq(s, sv) =>
-          PartitionSetRow(toSet(s), long(sv).toInt, since)
+      fields(v, 3, "partition set row") match
+        case Seq(s, sv, since) =>
+          PartitionSetRow(toSet(s), long(sv).toInt, toOpt(since)(long))
   )
 
   private def flag(v: LogValue): Boolean =
@@ -320,7 +285,7 @@ object CatalogSegments:
     v =>
       fields(v, 2, "snapshot") match
         case Seq(t, s) =>
-          SnapshotRow(Option.when(t != NullValue)(CatalogCodec.toId(t)), long(s))
+          SnapshotRow(toOpt(t)(CatalogCodec.toId), long(s))
   )
 
   private val commits = Codec[String, CommitRow](
@@ -354,11 +319,7 @@ object CatalogSegments:
     v =>
       fields(v, 3, "workspace") match
         case Seq(StringValue(n), ArrayValue(props), s) =>
-          WorkspaceRow(
-            n,
-            CatalogCodec.toPairs(props).toMap,
-            Option.when(s != NullValue)(CatalogCodec.toId(s))
-          )
+          WorkspaceRow(n, CatalogCodec.toPairs(props).toMap, toOpt(s)(CatalogCodec.toId))
         case _ =>
           bad("workspace", v)
   )
@@ -415,15 +376,6 @@ object CatalogSegments:
     "workspace_files" -> workspaceFiles,
     "path_changes"    -> pathChanges,
     "merges"          -> merges
-  )
-
-  // Relations of features builds before them don't know: left out of a segment while empty
-  private val optionalRelations = Set(
-    "schemas",
-    "workspaces",
-    "workspace_files",
-    "path_changes",
-    "merges"
   )
 
   // The relations of the `relations` segment; `files` segments hold the per-table ones
@@ -502,7 +454,7 @@ object CatalogSegments:
       parts.map((name, es) => ArrayValue(Seq(StringValue(name), ArrayValue(es))))
     )
     val bytes = LogSegmentCodec.encode(formatVersion, payload)
-    val path  = s"segments/${seq}-${ULID.newULIDString}.seg"
+    val path  = s"segments/${seq}-${ULID.newULIDString}"
     if !database.putOwnIfAbsent(path, bytes) then
       throw StatusCode.UNEXPECTED_STATE.newException(s"${path} exists already")
     SegmentRef(path, PartitionSets.checksum(bytes), parts.map(_._2.size.toLong).sum)
@@ -526,8 +478,8 @@ object CatalogSegments:
   /**
     * Writes the segments of the state of `relations` at `seq` (applied) to `database`, without the
     * row versions and commits `pruning` drops. A table's file segment and the commit chunks of
-    * `prev`, when it is a full root under the same horizon, are reused when nothing changed them
-    * since `prev`'s seq: the commit rule adds no pin below an unchanged horizon (`Horizon.lean`,
+    * `prev`, when it is under the same horizon, are reused when nothing changed them since `prev`'s
+    * seq: the commit rule adds no pin below an unchanged horizon (`Horizon.lean`,
     * `pins_below_stable`)
     */
   def build(
@@ -536,7 +488,7 @@ object CatalogSegments:
       prev: Option[CatalogRoot],
       timeMillis: Long,
       revision: Long,
-      retired: Long,
+      retiredBytes: Long,
       retiredFiles: Long,
       database: LogStorage,
       pruning: RootPruning = RootPruning.none
@@ -544,16 +496,13 @@ object CatalogSegments:
     val shared_ = write(
       database,
       seq,
-      shared
-        .map(n =>
-          val codec = codecOf(n).asInstanceOf[Codec[Any, Any]]
-          n -> entries(codec, codec.relation(relations).entries, seq, pruning.keep)
-        )
-        // Builds before schemas don't know the relation: leave it out while it has no rows
-        .filter((n, es) => !optionalRelations.contains(n) || es.nonEmpty)
+      shared.map(n =>
+        val codec = codecOf(n).asInstanceOf[Codec[Any, Any]]
+        n -> entries(codec, codec.relation(relations).entries, seq, pruning.keep)
+      )
     )
     val prevFull = prev
-      .flatMap(r => r.full.map(r.seq -> _))
+      .map(r => r.seq -> r.state)
       .filter((s, _) => CatalogView(relations, s).horizon == pruning.horizon)
     val tableIds =
       (relations.partitions.entries.map(_._1._1) ++ relations.tombstones.entries.map(_._1._1))
@@ -606,7 +555,7 @@ object CatalogSegments:
         Seq(chunk(0L))
       else
         kept :+ chunk(fromSeq)
-    RootState(timeMillis, revision, retired, shared_, files.toMap, chunks, retiredFiles)
+    RootState(timeMillis, revision, retiredBytes, retiredFiles, shared_, files.toMap, chunks)
 
   end build
 
@@ -692,30 +641,25 @@ object CatalogSegments:
     Seq(
       LongValue(s.timeMillis),
       LongValue(s.revision),
-      LongValue(s.retired),
+      LongValue(s.retiredBytes),
+      LongValue(s.retiredFiles),
       refValue(s.relations),
       ArrayValue(
         s.files.toSeq.sortBy(_._1).map((t, r) => ArrayValue(Seq(CatalogCodec.id(t), refValue(r))))
       ),
       ArrayValue(
         s.commits.map(c => ArrayValue(Seq(LongValue(c.from), LongValue(c.to), refValue(c.segment))))
-      ),
-      LongValue(s.retiredFiles)
+      )
     )
   )
 
   def decode(v: LogValue): RootState =
-    val state =
-      v match
-        case ArrayValue(xs) if xs.size == 6 =>
-          ArrayValue(xs :+ LongValue(0L))
-        case other =>
-          other
-    fields(state, 7, "root state") match
-      case Seq(time, rev, retired, rels, ArrayValue(files), ArrayValue(chunks), retiredFiles) =>
+    fields(v, 7, "root state") match
+      case Seq(time, rev, bytes, retired, rels, ArrayValue(files), ArrayValue(chunks)) =>
         RootState(
           long(time),
           long(rev),
+          long(bytes),
           long(retired),
           toRef(rels),
           files
@@ -729,8 +673,7 @@ object CatalogSegments:
             fields(c, 3, "commit chunk") match
               case Seq(a, b, r) =>
                 CommitChunk(long(a), long(b), toRef(r))
-          ),
-          long(retiredFiles)
+          )
         )
       case _ =>
         bad("root state", v)

@@ -19,6 +19,7 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.embedded.WvletEmbed
 import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.catalog.lstore.LogProtocol
 import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.test.UniTest
@@ -68,7 +69,7 @@ class LogObjectStoreDatabaseTest extends UniTest:
     }
     // Everything is under the database's prefix, and nothing is written locally
     val keys = s3.keys.filter(_.startsWith(s"${db}/"))
-    keys shouldContain s"${db}/catalog.json"
+    keys shouldContain s"${db}/${LogProtocol.path(1)}"
     keys.exists(_.startsWith(s"${db}/log/")) shouldBe true
     keys.exists(k => k.startsWith(s"${db}/data/") && k.endsWith(".parquet")) shouldBe true
     withEmbed { e =>

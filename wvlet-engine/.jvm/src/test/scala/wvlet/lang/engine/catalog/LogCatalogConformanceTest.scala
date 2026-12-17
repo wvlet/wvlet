@@ -474,10 +474,10 @@ class LogCatalogConformanceTest extends UniTest:
       .toSet
 
   test(
-    "should read every traced case from a full root and its tail, with the batches before it deleted"
+    "should read every traced case from a root and its tail, with the batches before it deleted"
   ) {
     // FullRoots.read_root_tail and read_truncated: the model's reads at every version are what a
-    // catalog reads from a full root at any seq plus the batches after it alone
+    // catalog reads from a root at any seq plus the batches after it alone
     for (c, index) <- cases.zipWithIndex do
       val label   = s"case ${index} (${str(c("name"))})"
       val batches = arr(c("batches")).map(b => arr(b).map(tx => arr(tx).map(op)))
@@ -496,7 +496,7 @@ class LogCatalogConformanceTest extends UniTest:
           .filterNot(p => LogStorage.isLogPath(p) && LogStorage.seqOf(p) <= root)
           .foreach(p => copy.putIfAbsent(p, storage.read(p).get))
         val reader = LogCatalog.open(copy, maxRootSeq = root)
-        reader.root.flatMap(_.full).map(_ => root) shouldBe Some(root)
+        reader.root.map(_.seq) shouldBe Some(root)
         for r <- arr(c("reads")) do
           val (seq, want) = expectedRead(r)
           val got         = sorted(read(reader, seq))
@@ -807,7 +807,7 @@ class LogCatalogConformanceTest extends UniTest:
         fail(s"${label}: garbage collection removed ${missing}")
       storage.read("data/orphan.parquet") shouldBe None
       val reopened = LogCatalog.open(storage)
-      storage.list("root/").filter(LogStorage.rootSeqOf(_).isDefined).size shouldBe
+      storage.list("roots/").filter(LogStorage.rootSeqOf(_).isDefined).size shouldBe
         catalog.root.size
       reopened.root.map(_.seq) shouldBe catalog.root.map(_.seq)
       for (t, _) <- latest.tables do

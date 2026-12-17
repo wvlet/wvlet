@@ -16,7 +16,6 @@ package wvlet.lang.runner
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.embedded.WvletEmbed
-import wvlet.lang.engine.catalog.lstore.LogFeature
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
@@ -64,8 +63,6 @@ class LogSchemasTest extends UniTest:
       rows(e, "from prod.system.schemas\nselect name") shouldBe Seq(Seq("main"), Seq("sales"))
       rows(e, "from prod.system.tables\norder by schema\nselect schema, name") shouldBe
         Seq(Seq("main", "orders"), Seq("sales", "orders"))
-      // The first schema adds reader feature `schemas` for good
-      LogWarehouse.open(prod).protocol.readerFeatures shouldContain LogFeature.Schemas.name
 
       // Another session reads the schema's tables back
       withEngine { other =>

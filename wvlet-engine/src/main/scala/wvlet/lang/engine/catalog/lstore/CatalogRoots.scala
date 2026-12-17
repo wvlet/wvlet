@@ -39,20 +39,19 @@ case class RootSet(set: PartitionSet, live: Boolean)
 case class TableRoot(sets: Seq[RootSet], absorbed: Seq[LogId])
 
 /**
-  * A root of the catalog at `seq` (`root/<seq>`): the statistics of every data file added at or
+  * A root of the catalog at `seq` (`roots/<seq>`): the statistics of every data file added at or
   * before `seq`, by table. Replay keeps each file's id, path, and liveness, but not the statistics
   * of a file the root covers, which reads take from the root. The root is only an access path: the
   * statistics and files a read sees are those of full replay (`WvletFormal/LogCatalog/Roots.lean`).
-  * `stateHash` is the [[CatalogStateHash]] at `seq` when it was written (None in format 1 roots),
-  * which `wvlet catalog check` compares with full replay. A full root (format 3) also holds the
-  * state of every relation at `seq` in `full`, so a catalog that adopts it replays only the batches
-  * after `seq`
+  * `state` holds every relation at `seq`, so a catalog that adopts the root replays only the
+  * batches after it. `stateHash` is the [[CatalogStateHash]] at `seq` when the root was written
+  * with one, which `wvlet catalog check` compares with full replay
   */
 case class CatalogRoot(
     seq: Long,
     tables: Map[LogId, TableRoot],
-    stateHash: Option[String] = None,
-    full: Option[RootState] = None
+    state: RootState,
+    stateHash: Option[String] = None
 ):
   /** Whether the root holds the statistics of file `f` */
   def covers(f: FileId): Boolean = f.seq <= seq
@@ -63,8 +62,8 @@ case class CatalogRoot(
 
 /** Writes, reads, and builds roots of the catalog */
 object CatalogRoots extends LogSupport:
-  /** The format of the root payload this build writes; it reads formats 1 to this one */
-  val formatVersion = 3
+  /** The format of the root payload this build writes and reads */
+  val formatVersion = 1
 
   /** A table's partition sets under this many files are rewritten into its root sets */
   val maxAbsorbedFiles = 1024
@@ -103,16 +102,14 @@ object CatalogRoots extends LogSupport:
           )
         )
       }
-    // Format 2: the tables, then the state hash (format 1 was the tables alone); format 3 adds the
-    // state of every relation
     val hash = root.stateHash.map(StringValue(_)).getOrElse(NullValue)
-    root.full match
-      case Some(f) =>
-        LogRootCodec.encode(
-          LogRoot(root.seq, 3, ArrayValue(Seq(ArrayValue(tables), hash, CatalogSegments.encode(f))))
-        )
-      case None =>
-        LogRootCodec.encode(LogRoot(root.seq, 2, ArrayValue(Seq(ArrayValue(tables), hash))))
+    LogRootCodec.encode(
+      LogRoot(
+        root.seq,
+        formatVersion,
+        ArrayValue(Seq(ArrayValue(tables), hash, CatalogSegments.encode(root.state)))
+      )
+    )
 
   end encode
 
@@ -120,28 +117,18 @@ object CatalogRoots extends LogSupport:
     val r                         = LogRootCodec.decode(bytes)
     def bad(v: LogValue): Nothing =
       throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid root entry: ${v}")
-    def hashOf(h: LogValue): Option[String] =
-      h match
-        case StringValue(x) =>
-          Some(x)
-        case NullValue =>
-          None
+    if r.version != formatVersion then
+      throw StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"Root format ${r.version} isn't supported (expected ${formatVersion})")
+    val (tablesValue, stateHash, state) =
+      r.payload match
+        case ArrayValue(Seq(ts, StringValue(h), s)) =>
+          (ts, Some(h), CatalogSegments.decode(s))
+        case ArrayValue(Seq(ts, NullValue, s)) =>
+          (ts, None, CatalogSegments.decode(s))
         case other =>
           bad(other)
-    val (tablesValue, stateHash, full) =
-      (r.version, r.payload) match
-        case (1, p) =>
-          (p, None, None)
-        case (2, ArrayValue(Seq(ts, h))) =>
-          (ts, hashOf(h), None)
-        case (3, ArrayValue(Seq(ts, h, f))) =>
-          (ts, hashOf(h), Some(CatalogSegments.decode(f)))
-        case (2 | 3, other) =>
-          bad(other)
-        case (v, _) =>
-          throw StatusCode
-            .UNSUPPORTED_LOG_FORMAT
-            .newException(s"Root format ${v} isn't supported (expected 1 to ${formatVersion})")
     val tables =
       tablesValue match
         case ArrayValue(ts) =>
@@ -180,7 +167,7 @@ object CatalogRoots extends LogSupport:
           }
         case other =>
           bad(other)
-    CatalogRoot(r.seq, tables.toMap, stateHash, full)
+    CatalogRoot(r.seq, tables.toMap, state, stateHash)
 
   end decode
 
@@ -197,20 +184,20 @@ object CatalogRoots extends LogSupport:
   )((_, _) => ()).map(_._1)
 
   /**
-    * The first `size` batches after the root [[readFull]] adopts, read together with its files:
-    * `found` holds the root's seq and the batches after it, as an opener's first replay window
+    * The first `size` batches after the root [[load]] adopts, read together with its files: `found`
+    * holds the root's seq and the batches after it, as an opener's first replay window
     */
   private[lstore] class TailWindow(val size: Int):
     @volatile
     var found: Option[(Long, IndexedSeq[Option[Array[Byte]]])] = None
 
-  /** `root/latest` and the bytes of the root it names, read before [[readFull]] needs them */
+  /** `roots/latest` and the bytes of the root it names, read before [[load]] needs them */
   private[lstore] case class RootHint(seq: Option[Long], bytes: Option[Array[Byte]])
 
-  /** Reads `root/latest`, then the root it names, so opening can overlap them with other reads */
+  /** Reads `roots/latest`, then the root it names, so opening can overlap them with other reads */
   private[lstore] def readHint(storage: LogStorage): RootHint =
     val seq = LogRootCodec.hint(storage)
-    // A failed read leaves the root to readFull, which skips a root it can't read
+    // A failed read leaves the root to load, which skips a root it can't read
     val bytes =
       try
         seq.filter(_ > 0).flatMap(s => storage.read(LogStorage.rootPath(s)))
@@ -220,23 +207,21 @@ object CatalogRoots extends LogSupport:
     RootHint(seq, bytes)
 
   /**
-    * [[read]], also loading the segments of a full root: a full root whose segments are missing or
-    * fail their checksum is skipped like one whose partition sets are. For opening, so it starts
-    * from the root `root/latest` names (`0`: none yet; `hint` when already read), when the log
-    * still follows it, and lists `root/` only without a usable hint
+    * [[read]], also loading the root's segments: a root whose segments are missing or fail their
+    * checksum is skipped like one whose partition sets are. For opening, so it starts from the root
+    * `roots/latest` names (`0`: none yet; `hint` when already read), when the log still follows it,
+    * and lists `roots/` only without a usable hint
     */
-  private[lstore] def readFull(
+  private[lstore] def load(
       storage: LogStorage,
       database: LogStorage,
       maxSeq: Long,
-      unmarked: Boolean = true,
       readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = None,
       hint: Option[RootHint] = None,
       tail: Option[TailWindow] = None
-  ): Option[(CatalogRoot, Option[LoadedState])] =
-    val load =
-      (r: CatalogRoot, read: String => Option[Array[Byte]]) =>
-        r.full.map(CatalogSegments.load(_, read))
+  ): Option[(CatalogRoot, LoadedState)] =
+    def segmentsOf(r: CatalogRoot, read: String => Option[Array[Byte]]): LoadedState =
+      CatalogSegments.load(r.state, read)
     // Only for the latest root: below a bound, the hint may name an older root than the bound's
     val h = Option.when(maxSeq == Long.MaxValue)(hint.getOrElse(readHint(storage)))
     h.flatMap(_.seq) match
@@ -244,32 +229,24 @@ object CatalogRoots extends LogSupport:
       case Some(0L) if storage.read(LogStorage.logPath(1)).isDefined =>
         None
       case Some(seq) if seq > 0 =>
-        readAt(storage, database, seq, segments = true, h.flatMap(_.bytes), tail)(load)
-          .filter((r, _) => followed(storage, r, unmarked, readAll))
-          .orElse(readWith(storage, database, maxSeq, segments = true, tail)(load))
+        readAt(storage, database, seq, segments = true, h.flatMap(_.bytes), tail)(segmentsOf)
+          .filter((r, _) => followed(storage, r, readAll))
+          .orElse(readWith(storage, database, maxSeq, segments = true, tail)(segmentsOf))
       case _ =>
-        readWith(storage, database, maxSeq, segments = true, tail)(load)
+        readWith(storage, database, maxSeq, segments = true, tail)(segmentsOf)
 
   /**
     * Whether the log still holds every batch after root `r`, so a reader can start from it without
     * listing: truncation deletes only batches older than the grace period, so it holds them when
-    * the root's batch is young, and else when no truncation mark is above `r.seq + 1`. A log that
-    * may have been truncated without marks (`unmarked`) and has none holds them when the batch
-    * after `r` is there
+    * the root's batch is young, and else when no truncation mark is above `r.seq + 1`
     */
   private def followed(
       storage: LogStorage,
       r: CatalogRoot,
-      unmarked: Boolean,
       readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]]
   ): Boolean =
-    r.full.exists(f => System.currentTimeMillis() - f.timeMillis < LogStorage.GraceMillis / 2) || {
-      val marks = LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty, readAll)
-      if marks.count > 0 || !unmarked then
-        !marks.deleted(r.seq + 1)
-      else
-        storage.read(LogStorage.logPath(r.seq + 1)).isDefined
-    }
+    System.currentTimeMillis() - r.state.timeMillis < LogStorage.GraceMillis / 2 ||
+      !LogTruncationMarks.readAfter(storage, LogTruncationMarks.Empty, readAll).deleted(r.seq + 1)
 
   private def readWith[A](
       storage: LogStorage,
@@ -303,10 +280,8 @@ object CatalogRoots extends LogSupport:
       if root.seq != seq then
         throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${path} is of seq ${root.seq}")
       val sets  = root.tables.values.flatMap(_.sets).toIndexedSeq
-      val paths = (
-        sets.map(_.set.path) ++
-          root.full.toSeq.filter(_ => segments).flatMap(_.segments.map(_.path))
-      ).distinct
+      val paths = (sets.map(_.set.path) ++ root.state.segments.filter(_ => segments).map(_.path))
+        .distinct
       // The batches after the root, which the opener replays next, in the same round
       val logs =
         tail.fold(IndexedSeq.empty[String])(t =>
@@ -346,14 +321,15 @@ object CatalogRoots extends LogSupport:
         None
 
   /**
-    * The root at `seq`: tables whose files didn't change since `prev` keep its sets; another
-    * table's live files and newly removed ones are written as new root partition sets to
+    * The root at `seq` with `state`: tables whose files didn't change since `prev` keep its sets;
+    * another table's live files and newly removed ones are written as new root partition sets to
     * `database`. `seq` must be applied
     */
   def build(
       relations: CatalogRelations,
       prev: Option[CatalogRoot],
       seq: Long,
+      state: RootState,
       database: LogStorage,
       pruning: RootPruning = RootPruning.none
   ): CatalogRoot =
@@ -375,7 +351,7 @@ object CatalogRoots extends LogSupport:
         val tr = buildTable(relations, t, previous, prevSeq, seq, database, pruning, moved)
         Option.when(tr.sets.nonEmpty || tr.absorbed.nonEmpty)(t -> tr)
     }
-    CatalogRoot(seq, parts.toMap)
+    CatalogRoot(seq, parts.toMap, state)
 
   end build
 

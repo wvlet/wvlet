@@ -23,14 +23,14 @@ class JvmOnlyCommandTest extends UniTest:
       }
   }
 
-  test("should name the JVM CLI for catalog import and diff, but run catalog compact") {
+  test("should name the JVM CLI for catalog import and diff, but run catalog compact-catalog") {
     Seq("import", "diff").foreach { sub =>
       val e = intercept[WvletLangException] {
         WvletCli.rejectJvmOnlyCommand(Array("-l", "debug", "catalog", sub, "--profile", "p"))
       }
       e.getMessage shouldContain s"wvlet catalog ${sub} is in the JVM CLI"
     }
-    WvletCli.rejectJvmOnlyCommand(Array("catalog", "compact", "./db"))
+    WvletCli.rejectJvmOnlyCommand(Array("catalog", "compact-catalog", "./db"))
     WvletCli.rejectJvmOnlyCommand(Array("catalog"))
   }
 

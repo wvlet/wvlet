@@ -16,12 +16,15 @@ package wvlet.lang.lstore
 import wvlet.lang.api.StatusCode
 
 /**
-  * The marks a truncation leaves (`design/lstore-format.md`, Log truncation): `truncation/<n>`,
+  * The marks a truncation leaves (`design/lstore-format.md`, Log truncation): `truncations/<n>`,
   * numbered from 1 without gaps and put-if-absent, each holding the horizon one truncation deleted
   * batches below. A truncation puts its mark before deleting any batch, so a reader tells a
-  * truncated log from its head by reading the marks by name instead of listing `log/`
+  * truncated log from its head by reading the marks by name, in the folder of its own branch
   */
 object LogTruncationMarks:
+  /** The folder of the marks, one per branch */
+  val Folder = "truncations/"
+
   /** What the marks read so far tell: how many there are, and the highest horizon among them */
   case class Seen(count: Long, horizon: Long):
     /** Whether a marked truncation may have deleted batch `seq` */
@@ -32,7 +35,7 @@ object LogTruncationMarks:
   /** Mark names are fixed width, like log names */
   def path(n: Long): String =
     require(n > 0, s"A mark number starts at 1: ${n}")
-    f"truncation/${n}%020d"
+    f"${Folder}${n}%020d"
 
   /**
     * Reads the marks after the ones `seen` covers, by name in windows read together (4 doubling

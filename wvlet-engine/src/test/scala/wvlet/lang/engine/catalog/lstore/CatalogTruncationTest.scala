@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.LogRootCodec
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogTruncationMarks
 import wvlet.lang.lstore.LogValue.*
@@ -173,12 +174,10 @@ class CatalogTruncationTest extends UniTest:
     c.latest.horizon shouldBe 0
     c.head shouldBe 11
     logSeqs(storage).head shouldBe 1
-    c.protocol.readerFeatures.contains("log_truncation") shouldBe false
     // Past it
     val old = c.expire(keepLast(4), later)
     old.logBatches shouldBe 8
     c.latest.horizon shouldBe 9
-    c.protocol.readerFeatures shouldContain "log_truncation"
     c.latest.commits.toSeq.map(_._2.kind) shouldContain "horizon"
     logSeqs(storage).head shouldBe 9
     old.toJSON shouldContain "\"log_batches_deleted\":8"
@@ -236,9 +235,33 @@ class CatalogTruncationTest extends UniTest:
     c.latest.horizon shouldBe 4
     logSeqs(storage).head shouldBe 4
     val reopened = LogCatalog.open(storage, branch = "dev")
+    reopened.head shouldBe dev.head
     for s <- 4L to reopened.head do
       reopened.at(s).files(a).map(_._2.file.path) shouldBe dev.at(s).files(a).map(_._2.file.path)
     LogCatalogCheck.run(storage).issues shouldBe Nil
+  }
+
+  test("should refuse to open a branch without a root after its parent's truncated batches") {
+    val storage = newStorage()
+    val c       = LogCatalog.create(storage)
+    c.commit(Seq(CreateTable("a", Seq(ColumnDef("id", "long")))))
+    val a = c.latest.tableId("a").get
+    for n <- 1 to 8 do
+      c.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"f${n}", n)))))
+    c.createBranch("before")
+    c.expire(keepLast(2), later)
+    c.latest.horizon > 1 shouldBe true
+    // A branch created after the truncation has no mark of its own
+    c.createBranch("after")
+    for b <- Seq("before", "after") do
+      LogCatalog.open(storage, branch = b).latest.files(a).size shouldBe 8
+    val branches = Seq("before", "after").map(LogBranches.storage(storage, _))
+    (storage +: branches).foreach { s =>
+      LogRootCodec.seqs(s).foreach(n => s.delete(LogStorage.rootPath(n)))
+    }
+    for b <- Seq("before", "after") do
+      intercept[WvletLangException](LogCatalog.open(storage, branch = b)).statusCode shouldBe
+        StatusCode.CORRUPTED_LOG_RECORD
   }
 
   test("should list a branch's changesets after its parent truncated the batches it forked from") {
@@ -276,8 +299,8 @@ class CatalogTruncationTest extends UniTest:
       dev.commit(Seq(AddFiles(a, 1, Seq(file(storage, s"d${n}", n)))))
     c.expire(keepLast(2), later)
     dev.latest.horizon > 0 shouldBe true
-    storage.list("branches/").filter(_.contains("/truncation/")).size shouldBe 1
-    storage.list("truncation/") shouldBe Nil
+    storage.list("branches/").filter(_.contains("/truncations/")).size shouldBe 1
+    storage.list("truncations/") shouldBe Nil
     val reopened = LogCatalog.open(storage, branch = "dev")
     reopened.head shouldBe dev.head
     reopened.latest.files(a).size shouldBe dev.latest.files(a).size
