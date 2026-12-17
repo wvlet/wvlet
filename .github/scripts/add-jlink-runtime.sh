@@ -16,6 +16,8 @@ MODULES="java.base,java.desktop,java.logging,java.management,java.naming,java.ne
 MODULES="${MODULES},java.security.jgss,java.sql,java.transaction.xa,java.xml"
 MODULES="${MODULES},jdk.unsupported,jdk.charsets,jdk.zipfs"
 MODULES="${MODULES},java.rmi,jdk.httpserver,jdk.jfr"
+# kafka-clients (wvlet-kafka, the `--sink kafka://` of wvlet changes) authenticates with SASL
+MODULES="${MODULES},java.security.sasl"
 
 if [ $# -ne 2 ]; then
   echo "usage: $0 <wvlet-cli-<version>.tar.gz> <output.tar.gz>" >&2
