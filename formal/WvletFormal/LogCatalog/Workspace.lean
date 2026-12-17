@@ -26,18 +26,19 @@ Paths and visibility:
   that write a path the other names, the later one is rejected.
 
 Two-phase deletion with reuse by reference (`Hist`): one object's history, with every commit that
-adds an entry naming it (`Ref`), a mark pass, and a sweep pass. Each commit read the object live at
-some batch time `s`: its own upload (`src = none`), or a version where an earlier entry names it
-(`src = some j`, the condition `ReusesObjects`). A commit lands within the grace period of `s`
-(validation checks `ReusesObjects`' source batch time; staged uploads already have this rule). A
-pack object is an object: an entry names its pack whatever its offset, so the same history keeps it.
+adds an entry naming it (`Ref`), a mark pass, and a sweep pass. Each commit read the object at some
+time `s`: its own upload (`src = none`), or when a version retained then, however old, named it by
+an earlier entry (`src = some j`, the condition `ReusesObjects`). A commit lands within the grace
+period of `s` (validation checks `ReusesObjects`' source time; staged uploads already have this
+rule). A pack object is an object: an entry names its pack whatever its offset, so the same history
+keeps it.
 - What the mark pass guarantees (`markOk`): an object an entry committed by the mark names at a
   later version, or at a version retained at the mark, is not marked. It holds when the pass reads
   every branch's head at the mark and every retained version: a linear log's head names every entry
   committed by then that a later version of that branch names, and a branch forked after the mark
   forks from a retained version. These are hypotheses here; the expiry code's traces check them.
-- Retention is monotone (`mono`): a version retained at the sweep and committed by the mark was
-  retained at the mark, since floors only rise.
+- Retention is monotone (`mono`): a version retained at a time and committed by an earlier one was
+  retained at the earlier one, since floors only rise.
 - The sweep waits a grace period after the mark and sees no commit naming the object since the mark.
 - `swept_unnamed`: no version retained at the sweep, and no version after the mark (so no later
   commit, on any branch), names the swept object. `refs_before_mark`: every commit naming it landed
@@ -400,10 +401,11 @@ theorem del_changed (s : Snap Path E) (sels : List Sel) (x : Path × E) (hx : x 
 structure Ref where
   /-- The commit's batch time. -/
   t : Nat
-  /-- The batch time at which the writer read the object live. -/
+  /-- The time at which the writer read the object: its upload, or a read of a retained version
+  that names it. -/
   s : Nat
   /-- `none`: the transaction uploaded the object; `some j`: it reused the object that entry `j`
-  names at a version with batch time `s` (`ReusesObjects`). -/
+  names at a version retained at time `s` (`ReusesObjects`). -/
   src : Option Nat
 
 /-- One object's history as a mark and a sweep see it. -/
@@ -414,9 +416,8 @@ structure Hist where
   refs : List Ref
   /-- `named i x`: a version with batch time `x`, on some branch, names the object by entry `i`. -/
   named : Nat → Nat → Prop
-  /-- Versions retained at the mark and at the sweep. -/
-  retM : Nat → Prop
-  retW : Nat → Prop
+  /-- `ret t x`: at time `t`, the version with batch time `x` is retained. -/
+  ret : Nat → Nat → Prop
 
 /-- The rules of a history whose object the sweep deletes. -/
 structure Hist.Ok (h : Hist) : Prop where
@@ -428,22 +429,25 @@ structure Hist.Ok (h : Hist) : Prop where
   grace_ok : ∀ r ∈ h.refs, r.s ≤ r.t ∧ r.t ≤ r.s + h.grace
   /-- Object paths are unique, so the object was uploaded once, before the mark that found it. -/
   fresh : ∀ r ∈ h.refs, r.src = none → r.s ≤ h.mark
-  /-- The source of a reuse is an earlier entry that names the object at the version read. -/
-  src_ok : ∀ i r j, h.refs[i]? = some r → r.src = some j → j < i ∧ h.named j r.s
+  /-- The source of a reuse is an earlier entry that names the object at a version retained when
+  the writer read it. -/
+  src_ok : ∀ i r j, h.refs[i]? = some r → r.src = some j →
+    j < i ∧ ∃ x, x ≤ r.s ∧ h.named j x ∧ h.ret r.s x
   /-- The mark pass's contract: it marks no object that an entry committed by the mark names at a
   later version, or at a version retained at the mark. -/
   mark_ok : ∀ i r x, h.refs[i]? = some r → h.named i x → r.t ≤ h.mark →
-    h.mark < x ∨ (x ≤ h.mark ∧ h.retM x) → False
+    h.mark < x ∨ (x ≤ h.mark ∧ h.ret h.mark x) → False
   /-- Retention is monotone. -/
-  mono : ∀ x, h.retW x → x ≤ h.mark → h.retM x
+  mono : ∀ t t' x, t ≤ t' → h.ret t' x → x ≤ t → h.ret t x
   /-- The sweep waits a grace period after the mark. -/
   wait : h.mark + h.grace ≤ h.sweep
   /-- The sweep sees no commit naming the object since the mark. -/
   sweep_ok : ∀ r ∈ h.refs, ¬ (h.mark < r.t ∧ r.t ≤ h.sweep)
 
-/-- No version retained at the sweep, and no version after the mark, names a swept object. -/
+/-- No version retained at the mark or later, the sweep included, and no version after the mark names
+a swept object. -/
 theorem swept_unnamed (h : Hist) (ok : h.Ok) :
-    ∀ i x, h.named i x → h.retW x ∨ h.mark < x → False := by
+    ∀ i x, h.named i x → (∃ t, h.mark ≤ t ∧ h.ret t x) ∨ h.mark < x → False := by
   intro i
   induction i using Nat.strongRecOn with
   | ind i ih =>
@@ -456,9 +460,9 @@ theorem swept_unnamed (h : Hist) (ok : h.Ok) :
       have hmem : r ∈ h.refs := List.mem_of_getElem? hr
       by_cases h1 : r.t ≤ h.mark
       · apply ok.mark_ok i r x hr hn h1
-        rcases hx with hw | hm
+        rcases hx with ⟨t, ht, hw⟩ | hm
         · by_cases hle : x ≤ h.mark
-          · exact Or.inr ⟨hle, ok.mono x hw hle⟩
+          · exact Or.inr ⟨hle, ok.mono h.mark t x ht hw hle⟩
           · exact Or.inl (Nat.lt_of_not_le hle)
         · exact Or.inl hm
       · by_cases h2 : r.t ≤ h.sweep
@@ -471,8 +475,8 @@ theorem swept_unnamed (h : Hist) (ok : h.Ok) :
             have := ok.fresh r hmem hsrc
             omega
           | some j =>
-            obtain ⟨hj, hnj⟩ := ok.src_ok i r j hr hsrc
-            exact ih j hj r.s hnj (Or.inr hs)
+            obtain ⟨hj, y, _, hnj, hret⟩ := ok.src_ok i r j hr hsrc
+            exact ih j hj y hnj (Or.inl ⟨r.s, Nat.le_of_lt hs, hret⟩)
 
 /-- Every commit that names a swept object landed by the mark. -/
 theorem refs_before_mark (h : Hist) (ok : h.Ok) : ∀ r ∈ h.refs, r.t ≤ h.mark := by
@@ -489,17 +493,18 @@ grace rule (20 ≤ 9 + grace), and names the swept object after the mark. -/
 def graceCounter : Hist :=
   { grace := 1, mark := 10, sweep := 11, refs := [⟨5, 5, none⟩, ⟨20, 9, some 0⟩],
     named := fun i x => (i = 0 ∧ 5 ≤ x ∧ x ≤ 9) ∨ (i = 1 ∧ x = 20),
-    retM := fun x => 10 ≤ x, retW := fun x => 11 ≤ x }
+    ret := fun t x => t ≤ x }
 
 theorem grace_needed :
     let h := graceCounter
     (∀ i x, h.named i x → i < h.refs.length) ∧
       (∀ i r, h.refs[i]? = some r → h.named i r.t) ∧
       (∀ r ∈ h.refs, r.src = none → r.s ≤ h.mark) ∧
-      (∀ i r j, h.refs[i]? = some r → r.src = some j → j < i ∧ h.named j r.s) ∧
+      (∀ i r j, h.refs[i]? = some r → r.src = some j →
+        j < i ∧ ∃ x, x ≤ r.s ∧ h.named j x ∧ h.ret r.s x) ∧
       (∀ i r x, h.refs[i]? = some r → h.named i x → r.t ≤ h.mark →
-        h.mark < x ∨ (x ≤ h.mark ∧ h.retM x) → False) ∧
-      (∀ x, h.retW x → x ≤ h.mark → h.retM x) ∧
+        h.mark < x ∨ (x ≤ h.mark ∧ h.ret h.mark x) → False) ∧
+      (∀ t t' x, t ≤ t' → h.ret t' x → x ≤ t → h.ret t x) ∧
       h.mark + h.grace ≤ h.sweep ∧
       (∀ r ∈ h.refs, ¬ (h.mark < r.t ∧ r.t ≤ h.sweep)) ∧
       h.named 1 20 ∧ h.mark < 20 ∧ ¬ h.Ok := by
@@ -516,11 +521,11 @@ theorem grace_needed :
   · intro i r j hr hj
     rcases i with _ | _ | i <;> simp at hr <;> subst hr <;> simp at hj
     subst hj
-    simp
+    exact ⟨by decide, 9, by decide, by simp, Nat.le_refl 9⟩
   · intro i r x hr hn ht hx
     rcases i with _ | _ | i <;> simp at hr <;> subst hr <;> simp only at hn ht hx <;> omega
-  · intro x hw hx
-    omega
+  · intro t t' x htt hr hx
+    exact Nat.le_trans htt hr
   · intro r hr
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hr
     rcases hr with rfl | rfl <;> simp
