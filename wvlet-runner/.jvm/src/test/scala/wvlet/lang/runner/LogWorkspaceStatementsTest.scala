@@ -74,6 +74,25 @@ class LogWorkspaceStatementsTest extends UniTest:
     }
   }
 
+  test("should commit workspace writes of a transaction block at one version") {
+    withDocs { (e, src) =>
+      e.query(s"""transaction {
+                 |  create workspace notes
+                 |  put '${src}/a.md' to notes/'a.md'
+                 |  put '${src}' to docs
+                 |  remove docs/'notes/c.json'
+                 |}""".stripMargin)
+      e.query("from notes\nselect path, version").rows shouldBe Seq(Seq("a.md", 2L))
+      e.query("from docs\nselect path, version").rows shouldBe
+        Seq(Seq("a.md", 2L), Seq("notes/b.md", 2L))
+      errorOf(
+        e,
+        s"transaction {\n  put '${src}/notes/c.json' to docs/'c.json'\n  put '${src}/none.md' to docs\n}"
+      )
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("a.md", "notes/b.md")
+    }
+  }
+
   test("should remove files and folders and read an older version") {
     withDocs { (e, src) =>
       e.query(s"put '${src}' to docs")
