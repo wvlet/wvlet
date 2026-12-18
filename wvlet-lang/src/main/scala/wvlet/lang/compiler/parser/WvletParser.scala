@@ -4940,8 +4940,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   end showDiff
 
   /**
-    * `files(docs[, '<glob>'])`, `read_text(docs[, '<glob>'])`, or `read_bytes(...)`: the entries of
-    * a workspace, a read of it pinned to [[TablePin.Files]]. None for another call
+    * `files(docs[, '<glob>'])`, `read_text(docs[, '<glob>'])`, `read_bytes(...)`, or `blame(...)`:
+    * the entries of a workspace, or its text files' lines, a read of it pinned to
+    * [[TablePin.Files]]. None for another call
     */
   private def workspaceReadOf(
       name: QualifiedName,
@@ -4956,6 +4957,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           Some(Some("text"))
         case "read_bytes" =>
           Some(Some("base64"))
+        case "blame" =>
+          Some(Some("blame"))
         case _ =>
           None
     (content, args) match

@@ -218,7 +218,8 @@ enum TablePin:
 
   /**
     * The entries of a workspace whose paths match `glob` (all without one): `files(docs, '*.md')`,
-    * and with `content` (`text` or `base64`) their bytes too: `read_text(docs)`, `read_bytes(docs)`
+    * and with `content` (`text` or `base64`) their bytes too: `read_text(docs)`,
+    * `read_bytes(docs)`; `blame` gives the lines of their text files instead: `blame(docs, 'a.md')`
     */
   case Files(glob: Option[String] = None, content: Option[String] = None)
 
@@ -250,11 +251,13 @@ object TablePin:
   )
 
   extension (f: Files)
-    /** The function that reads it: `files`, `read_text`, or `read_bytes` */
+    /** The function that reads it: `files`, `read_text`, `read_bytes`, or `blame` */
     def function: String =
       f.content match
         case Some("text") =>
           "read_text"
+        case Some("blame") =>
+          "blame"
         case Some(_) =>
           "read_bytes"
         case None =>

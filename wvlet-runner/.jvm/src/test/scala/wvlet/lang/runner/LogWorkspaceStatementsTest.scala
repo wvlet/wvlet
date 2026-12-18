@@ -74,6 +74,20 @@ class LogWorkspaceStatementsTest extends UniTest:
     }
   }
 
+  test("should blame each line on the commit that last changed it") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}/a.md' to docs/'a.md' with message: 'first'")
+      FileSystem.writeString(IOPath.parse(s"${src}/a.md"), "# A\nmore\n")
+      e.query(s"put '${src}/a.md' to docs/'a.md' with message: 'second'")
+      e.query("from blame(docs, 'a.md')\nselect line, text, message").rows shouldBe
+        Seq(Seq(1L, "# A", "second"), Seq(2L, "more", "second"))
+      FileSystem.writeString(IOPath.parse(s"${src}/a.md"), "# A\nmore\nend\n")
+      e.query(s"put '${src}/a.md' to docs/'a.md' with message: 'third'")
+      e.query("from blame(docs)\nwhere message = 'second'\nselect text").rows.flatten shouldBe
+        Seq("# A", "more")
+    }
+  }
+
   test("should commit workspace writes of a transaction block at one version") {
     withDocs { (e, src) =>
       e.query(s"""transaction {

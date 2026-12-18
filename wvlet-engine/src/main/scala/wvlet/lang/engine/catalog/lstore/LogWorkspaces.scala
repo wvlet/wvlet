@@ -53,6 +53,8 @@ object LogWorkspaces:
     content match
       case None =>
         entrySchema
+      case Some("blame") =>
+        WorkspaceBlame.schema
       case Some(c) =>
         Schema(entrySchema.fields :+ Field(c, PType.Str))
 

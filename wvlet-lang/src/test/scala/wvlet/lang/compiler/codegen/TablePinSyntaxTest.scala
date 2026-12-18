@@ -215,15 +215,18 @@ class TablePinSyntaxTest extends UniTest:
         "from files(docs, 'notes/')",
         "from read_text(docs, '**/*.md')",
         "from read_bytes(docs)",
+        "from blame(docs, 'a.md')",
         "from changes(docs, from: 3, net: true)",
         "show log in docs"
       )
     do
       print(s).trim shouldBe s
+    end for
     print("show diff in docs from version 3 to version 5").trim shouldBe
       "from changes(docs, from: 3, to: 5, net: true)"
     pinsOf(parse("from read_text(docs, '*.md')")) shouldBe
       List(Some(TablePin.Files(Some("*.md"), Some("text"))))
+    pinsOf(parse("from blame(docs)")) shouldBe List(Some(TablePin.Files(None, Some("blame"))))
     statements("put 'a' to docs with message: 'm'\nput 'b' to docs") shouldMatch {
       case List(p: PutWorkspaceFiles, _: PutWorkspaceFiles) =>
         p.options.map(_.key.leafName) shouldBe List("message")

@@ -293,10 +293,12 @@ show log in docs                           -- the commits that changed docs, new
 from changes(docs, from: 120)              -- each path change after version 120, per transaction
 show diff in docs from version 120 to version 130  -- the net changes: changes(docs, from: 120, to: 130, net: true)
 from system.workspace_log                  -- the log of every workspace; system.workspace_files lists every file
+from blame(docs, 'notes/*.md')             -- each line of the matching text files with the commit that last changed it
 ```
 
 - A row of `changes(docs, ...)` has `path`, `old_mode`, `new_mode`, `old_sha256`, `new_sha256`, `old_object_path`, `new_object_path`, and `bytes` (the new size, or the old one for a delete), then the [change columns](#columns) with `_change` set to `add`, `modify`, or `delete`.
 - Files are compared by content, mode, and metadata, so moving bytes into another object changes nothing, and a file put back as it was is no change.
+- A row of `blame(docs[, 'glob'])` has `path`, `line` (from 1), `text`, then `version`, `tx_ordinal`, `tx_id`, `author`, `time`, and `message` of the commit that last changed the line. Binary files are left out. Lines are matched by a line diff of each version, along the branch's own history: a line that came in by a merge names the merge, and a renamed file starts over. A line older than the history the database keeps names the version before it, with null commit columns.
 - Within a transaction each change is taken against the state the earlier ones left. `net: true` compares the two versions directly: `_version` is the last version, and the other transaction columns are null.
 - `from` older than the retention window fails with `VERSION_EXPIRED`, as does a `from` whose log entries expiry deleted (use `net: true`).
 - `show log` lists the commits whose log entries are still kept.

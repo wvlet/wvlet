@@ -135,7 +135,8 @@ class AccessCheckTest extends UniTest:
         "remove raw.events/'a.md'",
         "put 's3://b/a.md' to raw.events",
         "show log in raw.events",
-        "from read_text(raw.events)"
+        "from read_text(raw.events)",
+        "from blame(raw.events, 'a.md')"
       )
     do
       failure(newCompiler(bob), wv).statusCode shouldBe StatusCode.PERMISSION_DENIED
