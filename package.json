@@ -20,7 +20,7 @@
   "devDependencies": {
     "@rollup/plugin-replace": "^6.0.3",
     "esbuild": "^0.28.2",
-    "jsdom": "31.0.1",
+    "jsdom": "31.3.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"
   },
