@@ -1495,6 +1495,18 @@ class LogWarehouse(
     }
 
   /**
+    * Rebases branch `source` onto branch `onto` as branch `as`, or in place without it
+    * ([[WorkspaceRebase.rebase]]). A session on a branch the rebase re-created reads the new one
+    */
+  def rebaseBranch(source: String, onto: String, as: Option[String]): WorkspaceRebase.Outcome =
+    onMergeTarget(None) { c =>
+      val out = WorkspaceRebase.rebase(c, source, onto, as)
+      if as.isEmpty && c.branch == source then
+        useBranch(source)
+      out
+    }
+
+  /**
     * Settles the conflict at `path` of workspace `key` in a staged merge into branch `into`, and
     * commits the merge when no conflict is left
     */

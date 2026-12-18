@@ -21,6 +21,7 @@ import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkingCopy
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
+import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.lang.engine.catalog.ScanSpec
@@ -51,6 +52,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "       wvlet workspace revert <database path> <version>[.<tx>] [--into <branch>]\n" +
       "       wvlet workspace cherry-pick <database path> <version>[.<tx>] [--from <branch>] " +
       "[--into <branch>]\n" +
+      "       wvlet workspace rebase <database path> <branch> [--onto <branch>] [--as <branch>]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
       "branch <name>|merge <branch>|log [<path>]|resolve <path>... [--theirs]) [--dir <folder>]"
@@ -257,6 +259,33 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     message,
     profile
   )
+
+  @command(description = "Replay a branch's changesets onto another branch's head")
+  def rebase(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The branch to rebase")
+      branch: String,
+      @option(prefix = "--onto", description = "The branch to replay onto (default: main)")
+      onto: String = LogBranches.Main,
+      @option(
+        prefix = "--as",
+        description = "A new branch for the result (default: re-create the branch)"
+      )
+      as: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    open(database, profile).rebaseBranch(branch, onto, as) match
+      case WorkspaceRebase.Outcome.Rebased(b, n) =>
+        println(s"Rebased onto ${onto} as branch ${b}: ${n} changesets replayed")
+      case x: WorkspaceRebase.Outcome.Conflicts =>
+        throw StagedMerges.conflictError(
+          x.conflicts,
+          s"Rebasing stopped at version ${x.version} of ${branch}, staged on branch ${x.branch}: " +
+            s"settle each with wvlet workspace merge-resolve --into ${x.branch}, then run the " +
+            "rebase again to go on"
+        )
 
   private def pick(
       database: String,

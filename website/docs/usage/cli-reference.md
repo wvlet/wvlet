@@ -204,6 +204,7 @@ wvlet workspace merge-abort data/prod                          # drop the staged
 ```bash
 wvlet workspace revert data/prod 12 -m 'undo 12'               # conflicts stage as in a merge
 wvlet workspace cherry-pick data/prod 30.1 --from dev          # transaction 1 of dev's version 30
+wvlet workspace rebase data/prod dev --as dev2                  # replay dev onto main (--onto) as dev2; without --as, re-create dev
 ```
 
 To edit a workspace with ordinary tools, clone it into a folder and sync the folder with its branch, as with git. A commit goes straight to the branch, like a git commit followed by a push:

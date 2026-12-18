@@ -239,9 +239,16 @@ object StagedMerges extends LogSupport:
 
   /**
     * Pick `p` on branch `c`: one commit, or with conflicts, a staged pick, which `resolve` and
-    * `abort` settle as a merge. The same pick staged already runs again
+    * `abort` settle as a merge. The same pick staged already runs again. `id` is its transaction
+    * id, a new one by default
     */
-  def pick(c: LogCatalog, p: Pick, message: Option[String], author: String = "wvlet"): Outcome =
+  def pick(
+      c: LogCatalog,
+      p: Pick,
+      message: Option[String],
+      author: String = "wvlet",
+      id: Option[String] = None
+  ): Outcome =
     val key    = (p.op, p.ordinal)
     val staged =
       of(c)
@@ -253,16 +260,16 @@ object StagedMerges extends LogSupport:
       case Some(s) =>
         finish(c, s, message.getOrElse(s.run.message), author)
       case None =>
-        val id   = ULID.newULIDString
+        val txId = id.getOrElse(ULID.newULIDString)
         val text = message.getOrElse(s"${p.op.label.capitalize} ${p.label}")
-        runPick(p, c, id, text, author) match
+        runPick(p, c, txId, text, author) match
           case Result.UpToDate =>
             Outcome.UpToDate
           case Result.Merged(seq, n) =>
             Outcome.Merged(seq, n)
           case Result.Conflicts(plan) =>
-            c.database.put(path(c.branchId, id, 1), encode(pickRunOf(p, plan, text, author)))
-            Outcome.Conflicts(id, plan.conflicts, changed = true)
+            c.database.put(path(c.branchId, txId, 1), encode(pickRunOf(p, plan, text, author)))
+            Outcome.Conflicts(txId, plan.conflicts, changed = true)
 
   private def pickRunOf(p: Pick, plan: Plan, message: String, author: String): Record.Run = Record
     .Run(

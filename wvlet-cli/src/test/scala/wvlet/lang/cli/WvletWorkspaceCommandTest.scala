@@ -203,6 +203,9 @@ class WvletWorkspaceCommandTest extends UniTest:
     output("workspace", "get", pdb, "docs", "b.md") shouldBe "b"
     output("workspace", "cherry-pick", pdb, "4.0", "--from", "dev") shouldContain
       "Already up to date"
+    output("workspace", "rebase", pdb, "dev", "--as", "dev2") shouldContain
+      "Rebased onto main as branch dev2: 0 changesets replayed"
+    output("workspace", "rebase", pdb, "dev") shouldContain "as branch dev: 0 changesets"
     for bad <- Seq("x", "1.9999999999") do
       intercept[WvletLangException](WvletMain.main(Array("workspace", "revert", pdb, bad)))
         .statusCode shouldBe StatusCode.INVALID_ARGUMENT
