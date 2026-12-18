@@ -98,4 +98,64 @@ class WvletWorkspaceCommandTest extends UniTest:
       .statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should merge branches, and list, resolve, and abort conflicts") {
+    val mdb                         = s"${base}/mdb"
+    def write(text: String): String =
+      val f = s"${base}/m/a.md"
+      FileSystem.writeString(IOPath.parse(f), text)
+      f
+    WvletMain.main(
+      Array(
+        "run",
+        s"""create database '${mdb}' as d
+           |use d
+           |create workspace docs
+           |put '${write("base")}' to docs
+           |create branch dev
+           |create branch qa
+           |use branch qa
+           |put '${src}/notes' to docs""".stripMargin
+      )
+    )
+    WvletMain.main(
+      Array(
+        "run",
+        s"import database '${mdb}' as d\nuse d\nuse branch dev\nput '${write("dev")}' to docs"
+      )
+    )
+    output("workspace", "merge", mdb, "qa", "-m", "take qa") shouldContain "Merged as version"
+    output("workspace", "merge", mdb, "qa") shouldContain "Already up to date"
+    output("workspace", "put", mdb, "docs", write("main"))
+    def merge() = intercept[WvletLangException](
+      WvletMain.main(Array("workspace", "merge", mdb, "dev"))
+    )
+    merge().statusCode shouldBe StatusCode.MERGE_CONFLICT
+    output("workspace", "merge-conflicts", mdb) shouldContain "\"path\":\"a.md\""
+    output("workspace", "merge-abort", mdb) shouldContain "Aborted merge"
+    output("workspace", "merge-conflicts", mdb).trim shouldBe ""
+    merge()
+    intercept[WvletLangException](
+      WvletMain.main(Array("workspace", "merge-resolve", mdb, "docs", "a.md"))
+    ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    intercept[WvletLangException](
+      WvletMain.main(
+        Array("workspace", "merge-resolve", mdb, "docs", "a.md", "--file", s"${base}/none.md")
+      )
+    ).statusCode shouldBe StatusCode.FILE_NOT_FOUND
+    output("workspace", "merge-resolve", mdb, "docs", "a.md", "--theirs") shouldContain
+      "Merged as version"
+    output("workspace", "get", mdb, "docs", "a.md") shouldBe "dev"
+    output("workspace", "put", mdb, "docs", write("main again"))
+    WvletMain.main(
+      Array(
+        "run",
+        s"import database '${mdb}' as d\nuse d\nuse branch dev\nput '${write("dev again")}' to docs"
+      )
+    )
+    intercept[WvletLangException](
+      WvletMain.main(Array("workspace", "merge", mdb, "main", "--into", "dev"))
+    ).getMessage shouldContain "merge-conflicts --into dev"
+    output("workspace", "merge-abort", mdb, "--into", "dev") shouldContain "Aborted merge"
+  }
+
 end WvletWorkspaceCommandTest

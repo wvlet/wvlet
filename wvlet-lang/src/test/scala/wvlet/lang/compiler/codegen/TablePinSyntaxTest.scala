@@ -199,6 +199,12 @@ class TablePinSyntaxTest extends UniTest:
         "put 'out' to docs",
         "put 'out/x.json' to prod.main.docs/'runs/' with message: 'run 1'",
         "remove docs/'a.md', docs/'tmp/' with message: 'clean'",
+        "merge branch dev",
+        "merge branch dev into main with message: 'm'",
+        "resolve docs/'a.md' using ours",
+        "resolve prod.main.docs/'a.md' using 'fixed/a.md' with merge_id: '01abc'",
+        "abort merge",
+        "abort merge '01abc'",
         "from files(docs)",
         "from files(docs, 'notes/')",
         "from read_text(docs, '**/*.md')",
@@ -224,6 +230,16 @@ class TablePinSyntaxTest extends UniTest:
   test("should keep put, remove, files, and read_text usable as names") {
     statements("from t\nput\nremove") shouldMatch { case List(_: Query) =>
     }
+    statements(
+      "from t\nresolve docs/'a' using base\nmerge branch b\nabort merge\nfrom u"
+    ) shouldMatch {
+      case List(_: Query, _: ResolveConflict, _: MergeBranch, _: AbortMerge, _: Query) =>
+    }
+    statements("from resolve\nselect abort, ours, into") shouldMatch { case List(_: Query) =>
+    }
+    for bad <- Seq("merge dev", "resolve docs/'a' using mine", "resolve docs/'a'", "abort merge x")
+    do
+      intercept[WvletLangException](parse(bad)).statusCode shouldBe StatusCode.SYNTAX_ERROR
     statements("from put\nselect remove") shouldMatch { case List(_: Query) =>
     }
     // A string argument is a table function call, as DuckDB's read_text('<path>')
@@ -355,7 +371,10 @@ class TablePinSyntaxTest extends UniTest:
         "use device gpu",
         "create workspace docs",
         "put 'a' to docs",
-        "remove docs/'a'"
+        "remove docs/'a'",
+        "merge branch dev",
+        "resolve docs/'a' using ours",
+        "abort merge"
       )
     do
       intercept[WvletLangException] {

@@ -151,6 +151,39 @@ case class RemoveWorkspaceFiles(
     span: Span
 ) extends DDL
 
+/**
+  * Merge a branch's workspaces into branch `into` (the current one without):
+  * `merge branch dev [into main] [with message: '...']`. Conflicts are staged
+  */
+case class MergeBranch(
+    source: NameExpr,
+    into: Option[NameExpr],
+    options: List[SaveOption],
+    span: Span
+) extends DDL
+
+/**
+  * Settle a conflict of a merge staged into the current branch:
+  * `resolve docs/'a.md' using ours|theirs|base|'<local file>' [with merge_id: '<id>']`
+  *
+  * @param using
+  *   The name `ours`, `theirs`, or `base`, or a string literal naming a local file
+  */
+case class ResolveConflict(
+    workspace: NameExpr,
+    path: StringLiteral,
+    using: Expression,
+    options: List[SaveOption],
+    span: Span
+) extends DDL
+
+object ResolveConflict:
+  /** The versions of a path in conflict that settle it */
+  val Sides: Set[String] = Set("ours", "theirs", "base")
+
+/** Drop a merge staged into the current branch, or its only one: `abort merge ['<id>']` */
+case class AbortMerge(mergeId: Option[StringLiteral], span: Span) extends DDL
+
 /** Read and write branch `name` of the current database for the session: `use branch exp` */
 case class UseBranch(name: NameExpr, span: Span) extends DDL
 

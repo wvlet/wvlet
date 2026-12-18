@@ -419,6 +419,11 @@ use branch exp                             -- writes now stay off main
 from orders at branch main                 -- read another branch
 show branches
 drop branch exp
+merge branch dev with message: 'm'         -- merge dev's workspace files into the current branch (into main: another one); fails if a branch changed a table
+from system.merge_conflicts                -- after MERGE_CONFLICT: the files to settle, with git-style markers in text
+resolve docs/'a.md' using theirs           -- or ours, base, 'local/file.md'; the last one commits the merge
+abort merge                                -- drop the staged merge
+call set_workspace('docs', main_commits: 'merges')  -- main takes docs' changes only by merges
 ```
 
 `import` gives something a new name (a module, or a database by path: `import database 'data/prod'` names it `prod`, the path's last part without a database file extension (`.duckdb`, `.ddb`, `.db`, `.sqlite`); add `as x` for another name or when that part isn't a plain name; `import 'path' as x` is the short form); `use` switches the current context, with an explicit kind: `use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu|cpu`. Bare `use x` is a shorthand. Devices, imported databases, and profile connectors never share a name: an import alias can't be a connector name, and connectors can't be named `system`, `tpch`, `tpcds`, `gpu`, or `cpu`. Versions go on reads (`from t at version n`), never on `import` or `use`. An L-Store `import` or `create database` works under any connector: under Trino or Snowflake it opens on the profile's wvlet engine, and a query reading only `prod.main.t` runs there, and a join with the active connector's tables runs as a federated query.

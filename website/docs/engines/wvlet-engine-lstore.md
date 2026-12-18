@@ -133,6 +133,7 @@ To find a version, read the database's own catalog. `tables`, `schemas`, `column
 | `system.dropped_tables` | Dropped tables that [`restore table`](#restore) can still restore |
 | `system.catalogs` | Imported databases, with their path, version, and whether each is current |
 | `system.branches` | Branches (also `show branches`) |
+| `system.merge_conflicts` | Conflicts of the [merges](#merge) staged into the current branch |
 | `system.roots` | Partition sets of the latest root, which [catalog compaction](#compaction) writes: `root_version`, table, `path`, `state` (`live` or `history`), `files`, and `rows` |
 
 ```wvlet
@@ -215,7 +216,7 @@ A clone stays in its source table's database.
 
 ## Branches
 
-A branch is a writable copy of the connector's database that costs nothing to make: it shares the data files and the history up to the version it starts from, and its own commits stay off `main`. Use it as a sandbox, for example for an agent, and drop it when you are done. Branches aren't merged back.
+A branch is a writable copy of the connector's database that costs nothing to make: it shares the data files and the history up to the version it starts from, and its own commits stay off `main`. Use it as a sandbox, for example for an agent, and drop it when you are done. You can [merge](#merge) a branch's workspace files back, but not its tables.
 
 ```wvlet
 create branch exp                  -- from the current branch at its latest version
@@ -299,6 +300,50 @@ from system.workspace_log                  -- the log of every workspace; system
 - Within a transaction each change is taken against the state the earlier ones left. `net: true` compares the two versions directly: `_version` is the last version, and the other transaction columns are null.
 - `from` older than the retention window fails with `VERSION_EXPIRED`, as does a `from` whose log entries expiry deleted (use `net: true`).
 - `show log` lists the commits whose log entries are still kept.
+
+### Merge branches {#merge}
+
+Agents and people can each change files on a [branch](#branches) of their own, then merge it back:
+
+```wvlet
+create branch dev
+use branch dev
+put 'notes' to docs
+use branch main
+merge branch dev with message: 'take the notes of dev'  -- or, from any branch: merge branch dev into main
+```
+
+A merge compares both branches with the version they last had in common, for each file:
+
+- A file only one branch changed takes that branch's version. If both changed a text file, their changes merge by lines.
+- Workspaces created, renamed, or dropped on the merged branch are created, renamed, or dropped too.
+- Everything lands as one commit. If the target branch moves meanwhile, the merge runs again from its new version.
+
+When both branches changed the same lines, or one deleted a file the other changed, `merge` fails with `MERGE_CONFLICT` and commits nothing. It keeps the merge staged until you settle each conflict:
+
+```wvlet
+from system.merge_conflicts                  -- merge_id, source, workspace, path, reason, text with git's conflict markers, ...
+resolve docs/'a.md' using ours               -- keep the target branch's version
+resolve docs/'b.md' using theirs             -- take the merged branch's version; base: the one both started from
+resolve docs/'c.md' using 'fixed/c.md'       -- or a local file you edited
+abort merge                                  -- or drop the merge
+```
+
+- The last `resolve` commits the merge. Run these on the branch the merge goes to.
+- If a branch changes a file again after you settled it, the file conflicts again.
+- A staged merge expires after about 3 days. Merge again to start over.
+- When several staged merges have the same conflict, name one: `resolve docs/'a.md' using ours with merge_id: '<id>'` or `abort merge '<id>'`.
+
+Merges work on files only. A merge fails, and names the table, when either branch changed a table since the version they had in common. Keep workspaces you want to merge in a database of their own.
+
+To let `main` change only by merges, set `main_commits`. A `put`, `remove`, or working copy commit on `main` then fails:
+
+```wvlet
+create workspace docs with main_commits: 'merges'
+call set_workspace('docs', main_commits: 'direct')   -- change it later
+```
+
+With an access policy on a server, `merge`, `resolve`, and `abort` need an admin.
 
 ### Working copies
 
@@ -586,7 +631,7 @@ Each refresh writes a new metadata file and deletes the one it replaces, so re-r
 - Not in the browser playground.
 - Databases live in local folders or under S3, GCS, or Azure prefixes, not on https.
 - One database per write and per `transaction` block.
-- Branches aren't merged back into `main`.
+- Merges between branches cover [workspace files](#merge), not tables.
 - Workspaces take files from the local file system only, and no statement writes a workspace file back to a local file: use [`wvlet workspace get`](../usage/cli-reference.md#wvlet-workspace), or read it with `read_text` or `read_bytes`.
 
 ## Next

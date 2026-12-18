@@ -188,8 +188,11 @@ object StagedMerges extends LogSupport:
     case UpToDate
     case Merged(version: Long, paths: Int)
 
-    /** The conflicts left of the staged merge `id` */
-    case Conflicts(id: String, conflicts: Seq[Conflict])
+    /**
+      * The conflicts left of the staged merge `id`. `changed` when some of them weren't open
+      * before: a first merge, or a branch that moved since
+      */
+    case Conflicts(id: String, conflicts: Seq[Conflict], changed: Boolean)
 
   /**
     * Merges the head of branch `source` into branch `c`: one commit, or with conflicts, a staged
@@ -220,9 +223,24 @@ object StagedMerges extends LogSupport:
             Outcome.Merged(seq, n)
           case Result.Conflicts(p) =>
             c.database.put(path(c.branchId, id, 1), encode(runOf(p, text, author)))
-            Outcome.Conflicts(id, p.conflicts)
+            Outcome.Conflicts(id, p.conflicts, changed = true)
 
   end merge
+
+  /** The error that reports a merge's conflicts, with the `next` steps to settle them */
+  def conflictError(o: Outcome.Conflicts, next: String): WvletLangException =
+    val shown = o.conflicts.take(10).map(c => s"${c.name}/'${c.path}' (${nameOf(c.reason)})")
+    val more  = o.conflicts.size - shown.size
+    StatusCode
+      .MERGE_CONFLICT
+      .newException(
+        s"${o.conflicts.size} conflicts, staged as merge ${o.id}: ${shown.mkString(", ")}" + (
+          if more > 0 then
+            s", and ${more} more"
+          else
+            ""
+        ) + s". ${next}"
+      )
 
   private def runOf(p: Plan, message: String, author: String): Record.Run = Record.Run(
     p.source.catalog.branch,
@@ -254,7 +272,12 @@ object StagedMerges extends LogSupport:
         run(source, c, s.id, message, author, s.resolutions) match
           case Result.Conflicts(p) =>
             append(c, s.id)(_ => runOf(p, message, author))
-            Outcome.Conflicts(s.id, p.conflicts)
+            val known = s.open.map(x => (x.workspace, x.path)).toSet
+            Outcome.Conflicts(
+              s.id,
+              p.conflicts,
+              changed = p.conflicts.exists(x => !known((x.workspace, x.path)))
+            )
           case Result.Merged(seq, n) =>
             end(c, s)
             Outcome.Merged(seq, n)
@@ -321,7 +344,7 @@ object StagedMerges extends LogSupport:
     if next.open.forall(_.reason == ConflictReason.Folder) then
       finish(c, next, sourceOf(c, next), next.run.message, next.run.author)
     else
-      Outcome.Conflicts(next.id, next.open)
+      Outcome.Conflicts(next.id, next.open, changed = false)
 
   end resolve
 
