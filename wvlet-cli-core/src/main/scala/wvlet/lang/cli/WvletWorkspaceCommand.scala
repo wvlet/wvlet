@@ -53,7 +53,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "[--into <branch>]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
-      "resolve <path>... [--theirs]) [--dir <folder>]"
+      "branch <name>|merge <branch>|log [<path>]|resolve <path>... [--theirs]) [--dir <folder>]"
   )
 
   @command(description = "Copy a workspace branch into a local folder to edit and commit")
@@ -165,19 +165,56 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         s"Conflicts left: ${wc.conflicted.map(_.path).mkString(", ")}"
     )
 
-  @command(description = "Merge a branch's workspaces into another branch as one commit")
+  @command(description =
+    "Merge a branch's workspaces into another branch as one commit; in a workspace folder, " +
+      "merge into its branch and pull the result"
+  )
   def merge(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      @argument(description =
+        "The L-Store database folder, or its s3://, gs://, or az:// URI (in a workspace " +
+          "folder: the branch to merge)"
+      )
       database: String,
       @argument(description = "The branch to merge")
-      branch: String,
+      branch: Option[String] = None,
       @option(prefix = "--into", description = "The branch that takes the changes (default: main)")
       into: Option[String] = None,
       @option(prefix = "-m,--message", description = "The commit message")
       message: Option[String] = None,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
-  ): Unit = printMerge(open(database, profile).mergeBranch(branch, into, message), into)
+  ): Unit =
+    branch match
+      case Some(b) =>
+        printMerge(open(database, profile).mergeBranch(b, into, message), into)
+      case None =>
+        if into.isDefined then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("In a workspace folder, merge takes the folder's branch: drop --into")
+        val wc = workingCopy(dir, profile)
+        wc.merge(database, message) match
+          case (_, Some(r)) =>
+            printUpdate(s"Merged ${database} into branch ${wc.branch}; pulled", r)
+          case (o, None) =>
+            printMerge(o, Some(wc.branch))
+
+  @command(description =
+    "Start a branch at a workspace folder's version and switch the folder to it"
+  )
+  def branch(
+      @argument(description = "The new branch")
+      name: String,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val wc = workingCopy(dir, profile)
+    wc.startBranch(name)
+    println(s"Switched to new branch ${name} at version ${wc.base}")
 
   @command(description = "Undo a changeset of a branch's workspaces as a new commit on it")
   def revert(
@@ -401,15 +438,36 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     val v = open(database, profile).removeFiles(workspace, paths, message)
     println(v.fold("Nothing removed")(v => s"Committed version ${v}"))
 
-  @command(description = "List the commits that changed a workspace as JSON lines, newest first")
+  @command(description =
+    "List the commits that changed a workspace as JSON lines, newest first; in a workspace " +
+      "folder, those of its branch, or of one path"
+  )
   def log(
-      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
-      database: String,
+      @argument(description =
+        "The L-Store database folder, or its s3://, gs://, or az:// URI (in a workspace " +
+          "folder: a path or folder to show the commits of)"
+      )
+      database: Option[String] = None,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
-      workspace: String,
+      workspace: Option[String] = None,
+      @option(prefix = "--path", description = "Only the commits that changed this path or folder")
+      path: Option[String] = None,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
-  ): Unit = printLines(open(database, profile).workspaceLog(workspace, "log"))
+  ): Unit =
+    workspace match
+      case Some(ws) =>
+        printLines(open(database.get, profile).workspaceLog(ws, "log", path))
+      case None =>
+        if database.isDefined && path.isDefined then
+          throw StatusCode.INVALID_ARGUMENT.newException("Give a path or --path, not both")
+        if database.exists(_.contains("://")) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"wvlet workspace log ${database.get} needs a workspace")
+        printLines(workingCopy(dir, profile).log(database.orElse(path)))
 
   @command(description =
     "Diff a workspace folder against its version, or write the net path changes between two " +
