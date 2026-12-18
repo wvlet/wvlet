@@ -293,4 +293,103 @@ class WorkingCopyTest extends UniTest:
     e.getMessage shouldContain "clone it again"
   }
 
+  private def rows(t: wvlet.lang.engine.catalog.MemTable): Int =
+    t.scan(wvlet.lang.engine.catalog.ScanSpec()).toSeq.map(_.size).sum
+
+  test("should start a branch at the folder's version and commit local edits to it") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "a.md", "edit\n")
+    writer(root).putFiles("docs", Seq(upload("later.md", "later\n")))
+    wc.startBranch("exp")
+    wc.branch shouldBe "exp"
+    wc.base shouldBe 2
+    wc.commit(Some("on exp")).version.isDefined shouldBe true
+    headText(root, "a.md") shouldBe "one\ntwo\nthree\nfour\nfive\n"
+    val exp = writer(root)
+    exp.useBranch("exp")
+    String(exp.readFile("docs", "a.md", exp.catalog.head)._2, StandardCharsets.UTF_8) shouldBe
+      "edit\n"
+    exp
+      .catalog
+      .at(exp.catalog.head)
+      .entry(exp.workspaceIdAt("docs", exp.catalog.head).get, "later.md") shouldBe None
+    WorkingCopy.open(dir).branch shouldBe "exp"
+    intercept[WvletLangException](wc.startBranch("exp")).getMessage shouldContain "exp"
+  }
+
+  test("should merge a branch into the folder's branch and pull the result") {
+    val root = database()
+    val w    = writer(root)
+    w.catalog.createBranch("exp")
+    w.useBranch("exp")
+    w.putFiles("docs", Seq(upload("exp.md", "exp\n"), upload("a.md", "one\ntwo\nthree\nfour\n5\n")))
+    val dir = folder()
+    val wc  = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "a.md", "1\ntwo\nthree\nfour\nfive\n")
+    val (o, pulled) = wc.merge("exp", Some("take exp"))
+    o shouldMatch { case _: StagedMerges.Outcome.Merged =>
+    }
+    pulled.get.merged shouldBe Seq("a.md")
+    read(dir, "exp.md") shouldBe "exp\n"
+    read(dir, "a.md") shouldBe "1\ntwo\nthree\nfour\n5\n"
+    headText(root, "exp.md") shouldBe "exp\n"
+    wc.merge("exp", None)._1 shouldBe StagedMerges.Outcome.UpToDate
+    wc.commit(Some("mine")).version.isDefined shouldBe true
+    headText(root, "a.md") shouldBe "1\ntwo\nthree\nfour\n5\n"
+  }
+
+  test("should list the commits of the folder's branch, or of one path") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    write(dir, "notes/b.md", "# B2\n")
+    wc.commit(Some("b"))
+    write(dir, "a.md", "a\n")
+    wc.commit(Some("a"))
+    rows(wc.log(None)) shouldBe 3
+    rows(wc.log(Some("notes"))) shouldBe 2
+    rows(wc.log(Some("notes/b.md"))) shouldBe 2
+    rows(wc.log(Some("note"))) shouldBe 0
+    rows(wc.log(Some("a.md"))) shouldBe 2
+    rows(wc.log(Some("./notes/"))) shouldBe 2
+    rows(wc.log(Some("."))) shouldBe 3
+  }
+
+  test("should commit a renamed or copied file by naming the object it already has") {
+    val root   = database()
+    val dir    = folder()
+    val wc     = WorkingCopy.clone(root, "docs", dir)
+    val w      = writer(root)
+    val id     = w.workspaceIdAt("docs", w.catalog.head).get
+    val before = w.catalog.at(w.catalog.head).entry(id, "notes/b.md").get
+    write(dir, "c.md", "# B\n")
+    write(dir, "d.md", "# B\n")
+    FileSystem.delete(dir / "notes/b.md")
+    write(dir, "e.md", "new\n")
+    val v     = wc.commit(Some("rename")).version.get
+    val after = writer(root).catalog.at(v)
+    after.entry(id, "c.md").get.objectPath shouldBe before.objectPath
+    after.entry(id, "d.md").get.objectPath shouldBe before.objectPath
+    after.entry(id, "c.md").get.contentType shouldBe Some("text/markdown")
+    (after.entry(id, "e.md").get.objectPath == before.objectPath) shouldBe false
+    after.entry(id, "notes/b.md") shouldBe None
+    headText(root, "c.md") shouldBe "# B\n"
+    WorkingCopy.open(dir).status().changes shouldBe Nil
+  }
+
+  test("should upload a renamed file's bytes when another writer removed the original") {
+    val root = database()
+    val dir  = folder()
+    val wc   = WorkingCopy.clone(root, "docs", dir)
+    val w    = writer(root)
+    val id   = w.workspaceIdAt("docs", w.catalog.head).get
+    val old  = w.catalog.at(w.catalog.head).entry(id, "img.png").get.objectPath
+    w.removeFiles("docs", Seq("img.png"))
+    FileSystem.writeBytes(dir / "pic.png", Array[Byte](1, 2, 3))
+    val v = wc.commit(None).version.get
+    (writer(root).catalog.at(v).entry(id, "pic.png").get.objectPath == old) shouldBe false
+  }
+
 end WorkingCopyTest

@@ -379,15 +379,20 @@ object LogWorkspaces:
   /**
     * `system.workspace_log` of `view`: one row per changeset and workspace it changed, newest
     * first, for the changesets `catalog` still keeps. `name` names a workspace by id; with `only`,
-    * the commits of that workspace, without the workspace column
+    * the commits of that workspace, without the workspace column; with `path`, only the changesets
+    * that changed that file or a file under that folder (`.`, `/`, or empty: all)
     */
   def logTable(
       catalog: LogCatalog,
       view: CatalogView,
       as: String,
       name: LogId => String,
-      only: Option[LogId] = None
+      only: Option[LogId] = None,
+      path: Option[String] = None
   ): MemTable =
+    val prefix = path
+      .map(_.stripPrefix("./").stripPrefix("/").stripSuffix("/"))
+      .filter(p => p.nonEmpty && p != ".")
     val first      = LogChangesets.firstKept(catalog, view)
     val start      = catalog.at(first - 1)
     val changesets = LogChangesets.read(catalog, first - 1, view.seq)
@@ -405,6 +410,9 @@ object LogWorkspaces:
       txChanges(start, id, changesets)
         .groupBy(c => (c.changeset.get.seq, c.changeset.get.ordinal))
         .values
+        .filter(cs =>
+          prefix.forall(p => cs.exists(c => c.path == p || c.path.startsWith(s"${p}/")))
+        )
         .map { cs =>
           val c     = cs.head.changeset.get
           val kinds = cs.groupBy(_.kind).view.mapValues(_.size.toLong).toMap

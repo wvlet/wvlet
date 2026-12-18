@@ -217,11 +217,16 @@ wvlet workspace commit -m 'Fix typos'     # one commit of every change
 wvlet workspace pull                      # bring the branch's new commits in, merging text files by lines
 wvlet workspace resolve a.md [--theirs]   # mark a conflict resolved (--theirs: take the branch's version)
 wvlet workspace checkout exp              # switch the folder to another branch
+wvlet workspace branch fix                # start branch fix at the folder's version and switch to it, keeping edits
+wvlet workspace merge exp                 # merge branch exp into the folder's branch, then pull the result
+wvlet workspace log [notes/]              # the branch's commits as JSON lines, or those that changed a path
+                                          # (outside a folder: wvlet workspace log data/prod docs --path notes/)
 ```
 
 - `commit` fails if another writer changed one of your changed files after your folder's version. Run `pull`, then `commit` again. If other writers changed only other files, the commit succeeds, and their changes are written into the folder.
 - `pull` takes each file that changed on one side only. If both sides changed a text file, `pull` merges it by lines. Where the changes overlap, it writes git-style conflict markers (`<<<<<<< ours`, `||||||| base`, `=======`, `>>>>>>> theirs`). If both sides changed a binary file, or one side deleted a file the other changed, `pull` keeps your version. Either way, the file is reported as a conflict. `commit` and `pull` refuse to run until you clear every conflict with `resolve`.
 - A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored.
+- `merge` in a folder takes the folder's branch as the target. If files conflict, the merge stays staged on that branch, as `wvlet workspace merge` with `--into` does, and the folder is unchanged.
 - `checkout` needs a folder without local changes. Each command finds its folder from the current directory, or from `--dir`. Paths given to `resolve` are relative to the folder's root, as `status` prints them.
 
 ### `wvlet catalog check`

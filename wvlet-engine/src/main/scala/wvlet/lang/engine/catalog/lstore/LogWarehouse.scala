@@ -1271,12 +1271,13 @@ class LogWarehouse(
 
   /**
     * The commits that changed workspace `key`, newest first, named `as`: the columns of
-    * [[LogWorkspaces.logSchema]] after `workspace`
+    * [[LogWorkspaces.logSchema]] after `workspace`. With `path`, only those that changed that file
+    * or a file under that folder
     */
-  def workspaceLog(key: String, as: String): MemTable =
+  def workspaceLog(key: String, as: String, path: Option[String] = None): MemTable =
     val view = catalog.at(pinnedSeq)
     val id   = requireWorkspace(view, key)
-    LogWorkspaces.logTable(catalog, view, as, workspaceName(view, _), Some(id))
+    LogWorkspaces.logTable(catalog, view, as, workspaceName(view, _), Some(id), path)
 
   /**
     * The bytes of an entry, read from its object (a range of it when packed) and checked against
@@ -1402,7 +1403,9 @@ class LogWarehouse(
     * Commits a working copy's changes to workspace `key`, whose id must still be `id`: `puts` (each
     * with its SHA-256) and `deletes` with `message`, as one transaction under
     * `NoPathChangeSince(base)` on every path they change, so it fails with `COMMIT_CONFLICT` when
-    * another writer changed one of them after `base`. Returns the version it committed
+    * another writer changed one of them after `base`. A put whose SHA-256 an entry of the workspace
+    * already has, such as a renamed or copied file, names that entry's object instead of uploading
+    * the bytes again. Returns the version it committed
     */
   def commitPaths(
       key: String,
@@ -1425,13 +1428,38 @@ class LogWarehouse(
             .TABLE_NOT_FOUND
             .newException(s"Workspace ${key} was dropped or replaced; clone it again")
         requireDirectCommits(view, key)
-        val w   = tx.ref(id)
+        val w     = tx.ref(id)
+        val known =
+          // A rename or copy writes a path the workspace doesn't have
+          if puts.forall((f, _) => view.entry(id, f.path).isDefined) then
+            Map.empty[String, WorkspaceEntry]
+          else
+            view.entries(id).map((_, e) => e.sha256 -> e).toMap
+        val readAt          = System.currentTimeMillis()
+        val (reused, fresh) = puts.partition((_, sha) => known.contains(sha))
+        val entries         =
+          uploadEntries(tx, w, fresh) ++
+            reused.map { (f, sha) =>
+              f.path ->
+                known(sha).copy(
+                  contentType = f.contentType.orElse(LogWorkspaces.contentTypeOf(f.path)),
+                  mode = f.mode,
+                  metadata = f.metadata.sortBy(_._1)
+                )
+            }
         val ops =
-          Option.when(puts.nonEmpty)(PutFiles(w, uploadEntries(tx, w, puts))).toSeq ++
+          Option.when(puts.nonEmpty)(PutFiles(w, entries.sortBy(_._1))).toSeq ++
             Option.when(deletes.nonEmpty)(DeleteFiles(w, deletes)).toSeq ++
             message.map(CommitMessage(_)).toSeq
-        val paths = puts.map(_._1.path) ++ deletes
-        tx.stage(ops, Seq(CatalogCondition.NoPathChangeSince(w, base, paths)))
+        val paths   = puts.map(_._1.path) ++ deletes
+        val objects = reused.map((_, sha) => known(sha).objectPath).distinct.sorted
+        tx.stage(
+          ops,
+          Seq(CatalogCondition.NoPathChangeSince(w, base, paths)) ++
+            Option.when(objects.nonEmpty)(
+              CatalogCondition.ReusesObjects(catalog.branch, view.seq, readAt, objects)
+            )
+        )
       }
     touch(key)
     committedVersion(after).get

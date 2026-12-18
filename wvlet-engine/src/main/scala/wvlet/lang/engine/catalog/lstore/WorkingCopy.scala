@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.text.Diff3
@@ -375,6 +376,57 @@ class WorkingCopy private (
       }
     state = state.copy(branch = name, branchId = c.branchId, workspaceId = id)
     update(c.at(head), local)
+
+  /**
+    * Starts branch `name` at the folder's base version and switches the folder to it, keeping local
+    * changes and conflicts, so the next commit goes to the new branch
+    */
+  def startBranch(name: String): Unit =
+    checkWorkspace(state.base)
+    catalog.createBranch(name, Some(state.base))
+    warehouse.useBranch(name)
+    state = state.copy(branch = name, branchId = warehouse.catalog.branchId)
+    save()
+
+  /**
+    * Merges branch `source` into the folder's branch as one commit, then pulls the result into the
+    * folder; refused while a pull left conflicts. A merge whose paths conflict stages on the branch
+    * ([[StagedMerges.merge]]) and leaves the folder as it is
+    */
+  def merge(source: String, message: Option[String]): (StagedMerges.Outcome, Option[UpdateResult]) =
+    if conflicts.nonEmpty then
+      throw StatusCode
+        .COMMIT_CONFLICT
+        .newException(
+          s"Resolve the conflicts first (wvlet workspace resolve): ${conflicts
+              .map(_.path)
+              .mkString(", ")}"
+        )
+    checkWorkspace(catalog.head)
+    warehouse.mergeBranch(source, None, message) match
+      case o: StagedMerges.Outcome.Merged =>
+        val r =
+          try
+            pull()
+          catch
+            case e: WvletLangException =>
+              throw e
+                .statusCode
+                .newException(
+                  s"Merged ${source} into branch ${state.branch} at version ${o.version}, but " +
+                    s"bringing it into the folder failed: ${e.getMessage}. Run wvlet workspace pull"
+                )
+        (o, Some(r))
+      case o =>
+        (o, None)
+
+  /**
+    * The commits of the folder's branch that changed its workspace, newest first, as in
+    * [[LogWarehouse.workspaceLog]]; with `path`, only those that changed that file or folder
+    */
+  def log(path: Option[String]): MemTable =
+    checkWorkspace(catalog.head)
+    warehouse.workspaceLog(state.workspace, "log", path)
 
   /**
     * Marks conflicts resolved: with `theirs`, the path takes the branch's version; otherwise the

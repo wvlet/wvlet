@@ -372,6 +372,8 @@ wvlet workspace commit -m 'Update notes' --dir docs-wc
 
 - The folder holds one version of a branch plus your edits. `commit` makes one commit of every changed file. If another writer changed one of those files since your folder's version, `commit` fails, and you run `pull` first. Nothing is overwritten silently.
 - `pull` merges text files by lines, as `git merge-file` does. Overlapping edits leave conflict markers, and `resolve` marks them done.
+- `branch exp` starts branch `exp` at the folder's version and switches the folder to it, keeping your edits, so the next `commit` goes to `exp`. `merge exp` merges branch `exp` into the folder's branch and pulls the result. `log [path]` lists the commits of the folder's branch, or those that changed one file or folder.
+- A committed file whose content the workspace already holds, such as a renamed or copied file, points to the stored copy instead of uploading the bytes again.
 
 ## Commit several tables at once {#transactions}
 

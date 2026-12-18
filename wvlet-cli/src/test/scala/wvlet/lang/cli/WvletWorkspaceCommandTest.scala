@@ -91,6 +91,25 @@ class WvletWorkspaceCommandTest extends UniTest:
     output("workspace", "commit", "--dir", wc) shouldContain "Nothing to commit"
   }
 
+  test("should branch, merge, and show the log from a workspace folder") {
+    val db2 = s"${base}/db-folder"
+    WvletMain.main(Array("run", s"create database '${db2}' as d2\nuse d2\ncreate workspace docs"))
+    output("workspace", "put", db2, "docs", src, "-m", "first")
+    val wc = s"${base}/wc-folder"
+    output("workspace", "clone", db2, "docs", wc)
+    output("workspace", "branch", "exp", "--dir", wc) shouldContain
+      "Switched to new branch exp at version 2"
+    FileSystem.writeString(IOPath.parse(s"${wc}/c.md"), "c\n")
+    output("workspace", "commit", "-m", "on exp", "--dir", wc) shouldContain "Committed version"
+    output("workspace", "checkout", "main", "--dir", wc)
+    output("workspace", "merge", "exp", "--dir", wc) shouldContain
+      "Merged exp into branch main; pulled version"
+    FileSystem.readString(IOPath.parse(s"${wc}/c.md")) shouldBe "c\n"
+    output("workspace", "log", "--dir", wc).trim.split("\n").toSeq.size shouldBe 2
+    output("workspace", "log", "notes", "--dir", wc).trim.split("\n").toSeq.size shouldBe 1
+    output("workspace", "log", db2, "docs", "--path", "c.md") shouldContain "\"c.md\""
+  }
+
   test("should need --from for diff and a path for rm") {
     intercept[WvletLangException](WvletMain.main(Array("workspace", "diff", db, "docs")))
       .statusCode shouldBe StatusCode.INVALID_ARGUMENT
