@@ -69,7 +69,7 @@ class WorkspaceMergeTest extends UniTest:
 
   private def conflicts(o: Outcome): Seq[Conflict] =
     o match
-      case Outcome.Conflicts(_, cs) =>
+      case Outcome.Conflicts(_, cs, _) =>
         cs
       case other =>
         fail(s"Expected conflicts: ${other}")

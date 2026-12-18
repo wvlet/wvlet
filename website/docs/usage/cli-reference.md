@@ -190,6 +190,15 @@ wvlet workspace diff data/prod docs --from 120 [--to 130]      # the net path ch
 - `ls`, `log`, and `diff` print the rows of `from docs`, `show log in docs`, and `show diff in docs from version a`, as JSON lines.
 - For the changes of each transaction, run `wvlet changes data/prod docs --from 120`.
 
+[Merge](../engines/wvlet-engine-lstore.md#merge) a branch's workspaces into `main`, or into the branch `--into` names:
+
+```bash
+wvlet workspace merge data/prod dev -m 'take dev'              # one commit; fails with MERGE_CONFLICT when files conflict
+wvlet workspace merge-conflicts data/prod                      # the conflicts of staged merges as JSON lines
+wvlet workspace merge-resolve data/prod docs a.md --theirs     # or --ours, --base, --file <file>; the last one commits
+wvlet workspace merge-abort data/prod                          # drop the staged merge
+```
+
 To edit a workspace with ordinary tools, clone it into a folder and sync the folder with its branch, as with git. A commit goes straight to the branch, like a git commit followed by a push:
 
 ```bash

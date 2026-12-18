@@ -70,6 +70,8 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSubscriptions
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.StagedMerges
+import wvlet.lang.engine.catalog.lstore.LogMerges
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.compiler.pipeline.IncrementalBuild
 import wvlet.lang.compiler.pipeline.ContextWindow
@@ -1480,6 +1482,29 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     name.toLowerCase match
       case "set_retention" =>
         List(db, name, "ok", setRetention(w, c))
+      case "set_workspace" =>
+        outsideTransaction("call set_workspace")
+        val args = tableArgs(c, Set("main_commits"))
+        val mode = args.getOrElse(
+          "main_commits",
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("set_workspace needs main_commits: 'direct' or 'merges'", loc)
+        )
+        w.setMainCommits(w.keyOfArg(args("table")), mode)
+        List(
+          db,
+          name,
+          "ok",
+          JSON
+            .JSONObject(
+              Seq(
+                "workspace"    -> JSON.JSONString(args("table")),
+                "main_commits" -> JSON.JSONString(mode)
+              )
+            )
+            .toJSON
+        )
       case "rewrite_files" =>
         List(db, name, "ok", rewriteFiles(w, c))
       case "export_iceberg" =>
@@ -1743,12 +1768,19 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           .newException(s"${o.key.leafName} takes a literal, not ${other.nodeName}")
 
   // `with message: '...'`, the only option of put and remove
-  private def messageOf(options: List[SaveOption]): Option[String] =
+  private def messageOf(options: List[SaveOption]): Option[String] = optionOf(
+    options,
+    "message",
+    "put and remove"
+  )
+
+  // The value of `key`, the only option that `what` takes
+  private def optionOf(options: List[SaveOption], key: String, what: String): Option[String] =
     options.foreach { o =>
-      if !o.key.leafName.equalsIgnoreCase("message") then
+      if !o.key.leafName.equalsIgnoreCase(key) then
         throw StatusCode
           .INVALID_ARGUMENT
-          .newException(s"Unknown option ${o.key.leafName}: put and remove take message")
+          .newException(s"Unknown option ${o.key.leafName}: ${what} takes only ${key}")
     }
     options.headOption.map(optionText)
 
@@ -1906,6 +1938,57 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       writer.forgetSpec(t)
     }
     w.tables.foreach(register)
+
+  // `merge branch b [into main]`: an error when paths conflict, so a script stops there
+  private def mergeBranch(m: MergeBranch)(using Context): Unit =
+    outsideTransaction("merge branch")
+    val w    = currentLog("merge branch")
+    val into = m.into.map(branchName)
+    reportConflicts(
+      w.mergeBranch(branchName(m.source), into, optionOf(m.options, "message", "merge branch")),
+      into.filter(_ != w.catalog.branch),
+      m
+    )
+
+  // `resolve docs/'a.md' using ours`: an error only when the merge it finished found new conflicts
+  private def resolveConflict(r: ResolveConflict)(using Context): Unit =
+    outsideTransaction("resolve")
+    val key   = tableKey(r.workspace.fullName)
+    val using =
+      r.using match
+        case l: StringLiteral =>
+          val path = l.unquotedValue
+          LogWarehouse.ResolveUsing.File(LogWorkspaces.localFile(path, resolvePath))
+        case side =>
+          LogWarehouse.ResolveUsing.of(side.asInstanceOf[NameExpr].leafName)
+    val merge = optionOf(r.options, "merge_id", "resolve")
+    requireLog(key, "resolve").resolveConflict(
+      key,
+      r.path.unquotedValue,
+      using,
+      mergeId = merge
+    ) match
+      case c: StagedMerges.Outcome.Conflicts if !c.changed =>
+        ()
+      case o =>
+        reportConflicts(o, None, r)
+
+  private def reportConflicts(o: StagedMerges.Outcome, on: Option[String], at: DDL)(using
+      Context
+  ): Unit =
+    o match
+      case c: StagedMerges.Outcome.Conflicts =>
+        val x    = c.conflicts.head
+        val use  = on.fold("")(b => s"`use branch ${b}`, then ")
+        val next =
+          s"To settle them, ${use}list them with `from system.merge_conflicts` and run " +
+            s"`resolve ${x.name}/'${x
+                .path}' using ours` (or theirs, base, or '<local file>') for " +
+            "each; the last one commits the merge. `abort merge` drops it"
+        val e = StagedMerges.conflictError(c, next)
+        throw e.statusCode.newException(e.getMessage, at.sourceLocation)
+      case _ =>
+        ()
 
   // `create subscription <name> [on t1, t2] [with max_lag: '3 days']`
   private def createSubscription(c: CreateSubscription)(using Context): Unit =
@@ -3089,7 +3172,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         val key = tableKey(c.name.fullName)
         writeLog(key, "create workspace").createWorkspace(
           key,
-          c.options.map(o => o.key.leafName -> optionText(o)).toMap,
+          c.options
+            .map { o =>
+              val name = o.key.leafName
+              (
+                if name.equalsIgnoreCase("main_commits") then
+                  LogMerges.MainCommitsProperty
+                else
+                  name
+              ) -> optionText(o)
+            }
+            .toMap,
           ifNotExists = c.ifNotExists
         )
       case d: DropWorkspace =>
@@ -3101,6 +3194,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case r: RemoveWorkspaceFiles =>
         val key = tableKey(r.workspace.fullName)
         writeLog(key, "remove").removeFiles(key, r.paths.map(_.unquotedValue), messageOf(r.options))
+      case m: MergeBranch =>
+        mergeBranch(m)
+      case r: ResolveConflict =>
+        resolveConflict(r)
+      case a: AbortMerge =>
+        outsideTransaction("abort merge")
+        currentLog("abort merge").abortMerge(a.mergeId.map(_.unquotedValue))
       case d: DropBranch =>
         dropBranch(d)
       case c: CreateSubscription =>
@@ -3549,6 +3649,7 @@ object WvletEngineSession:
     "expire",
     "remove_orphans",
     "set_retention",
+    "set_workspace",
     "export_iceberg",
     "drop_iceberg_export"
   )

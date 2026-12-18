@@ -487,6 +487,15 @@ object LogWorkspaces:
 
   end localUploads
 
+  /** The bytes of local file `source`, the one file a conflict resolution takes */
+  def localFile(source: String, resolve: String => String = identity): Array[Byte] =
+    val path = IOPath.parse(resolve(source))
+    if FileSystem.isDirectory(path) then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"resolve takes one file, not ${source}")
+    if !FileSystem.isFile(path) then
+      throw StatusCode.FILE_NOT_FOUND.newException(s"File not found: ${source}")
+    FileSystem.readBytes(path)
+
   /** Fails unless `path` is a logical path a workspace can hold, or a folder of one */
   def checkPath(path: String, folder: Boolean = false): Unit =
     val p =

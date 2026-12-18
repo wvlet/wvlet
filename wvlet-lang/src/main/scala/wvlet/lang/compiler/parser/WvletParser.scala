@@ -1155,6 +1155,12 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         putStatement()
       case WvletToken.IDENTIFIER if isRemoveHead =>
         removeStatement()
+      case WvletToken.MERGE =>
+        mergeBranchStatement()
+      case WvletToken.IDENTIFIER if isResolveHead =>
+        resolveStatement()
+      case WvletToken.IDENTIFIER if isAbortHead =>
+        abortStatement()
       case WvletToken.IDENTIFIER
           if t.str == "advance" &&
             scanner.peekAhead(2).lift(1).exists(n => n.str == "subscription") =>
@@ -1223,14 +1229,23 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     ts.headOption.exists(_.str == "put") && ts.lift(1).exists(_.token.isStringLiteral)
 
   // `remove [<db>.<schema>.]<workspace>/'<path>'`
-  private def isRemoveHead: Boolean =
+  private def isRemoveHead: Boolean = isWorkspacePathHead("remove")
+
+  // `resolve [<db>.<schema>.]<workspace>/'<path>'`
+  private def isResolveHead: Boolean = isWorkspacePathHead("resolve")
+
+  private def isAbortHead: Boolean =
+    val ts = scanner.peekAhead(2)
+    ts.headOption.exists(_.str == "abort") && ts.lift(1).exists(_.token == WvletToken.MERGE)
+
+  private def isWorkspacePathHead(verb: String): Boolean =
     val ts = scanner.peekAhead(8)
     var i  = 2
     while ts.lift(i).exists(_.token == WvletToken.DOT) &&
       ts.lift(i + 1).exists(_.token.isIdentifier)
     do
       i += 2
-    ts.headOption.exists(_.str == "remove") && ts.lift(1).exists(_.token.isIdentifier) &&
+    ts.headOption.exists(_.str == verb) && ts.lift(1).exists(_.token.isIdentifier) &&
     ts.lift(i).exists(_.token == WvletToken.DIV)
 
   /**
@@ -1257,21 +1272,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
   /** `remove docs/'<path or folder/>'[, docs/'...'] [with message: '...']` */
   def removeStatement(): RemoveWorkspaceFiles = node {
-    val t                                   = consume(WvletToken.IDENTIFIER)
-    def target(): (NameExpr, StringLiteral) =
-      val n = scanner.lookAhead()
-      workspacePath() match
-        case (ws, Some(p)) =>
-          (ws, p)
-        case (ws, None) =>
-          throw StatusCode
-            .SYNTAX_ERROR
-            .newException(
-              s"remove takes workspace paths: remove ${ws.fullName}/'<path>'",
-              n.sourceLocation
-            )
-    val first = target()
-    val rest  = List.newBuilder[(NameExpr, StringLiteral)]
+    val t        = consume(WvletToken.IDENTIFIER)
+    def target() = consumePath("remove takes workspace paths: remove <workspace>/'<path>'")
+    val first    = target()
+    val rest     = List.newBuilder[(NameExpr, StringLiteral)]
     while scanner.lookAhead().token == WvletToken.COMMA do
       consume(WvletToken.COMMA)
       val n    = scanner.lookAhead()
@@ -1282,6 +1286,65 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
           .newException("remove takes paths of one workspace", n.sourceLocation)
       rest += next
     RemoveWorkspaceFiles(first._1, (first :: rest.result()).map(_._2), commaOptions(), spanFrom(t))
+  }
+
+  // Consumes soft keyword `word`
+  private def softKeyword(word: String, usage: String): Unit =
+    val t = scanner.lookAhead()
+    if t.str != word then
+      throw StatusCode
+        .SYNTAX_ERROR
+        .newException(s"Expected ${word}, found ${t.str}: ${usage}", t.sourceLocation)
+    consumeToken()
+
+  /** `merge branch dev [into main] [with message: '...']` */
+  def mergeBranchStatement(): MergeBranch = node {
+    val t = consume(WvletToken.MERGE)
+    softKeyword("branch", "merge branch <name> [into <branch>]")
+    val source = identifierSingle()
+    val into   =
+      if scanner.lookAhead().str == "into" then
+        consumeToken()
+        Some(identifierSingle())
+      else
+        None
+    MergeBranch(source, into, commaOptions(), spanFrom(t))
+  }
+
+  /** `resolve docs/'<path>' using ours|theirs|base|'<local file>' [with merge_id: '<id>']` */
+  def resolveStatement(): ResolveConflict = node {
+    val t     = consume(WvletToken.IDENTIFIER)
+    val usage = "resolve <workspace>/'<path>' using ours, theirs, base, or '<local file>'"
+    consumePath(usage) match
+      case (ws, path) =>
+        softKeyword("using", usage)
+        val n     = scanner.lookAhead()
+        val using =
+          if n.token.isStringLiteral then
+            stringLiteral()
+          else if ResolveConflict.Sides(n.str) then
+            identifierSingle()
+          else
+            throw StatusCode
+              .SYNTAX_ERROR
+              .newException(s"Unknown side ${n.str}: ${usage}", n.sourceLocation)
+        ResolveConflict(ws, path, using, commaOptions(), spanFrom(t))
+  }
+
+  private def consumePath(usage: String): (NameExpr, StringLiteral) =
+    val n = scanner.lookAhead()
+    workspacePath() match
+      case (ws, Some(p)) =>
+        (ws, p)
+      case (ws, None) =>
+        throw StatusCode.SYNTAX_ERROR.newException(usage, n.sourceLocation)
+
+  /** `abort merge ['<id>']` */
+  def abortStatement(): AbortMerge = node {
+    val t = consume(WvletToken.IDENTIFIER)
+    consume(WvletToken.MERGE)
+    val id = Option.when(scanner.lookAhead().token.isStringLiteral)(stringLiteral())
+    AbortMerge(id, spanFrom(t))
   }
 
   /**
@@ -3242,7 +3305,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.IDENTIFIER if isExtendHead =>
         // A next `extend <name> as ...` statement ends the query
         input
-      case WvletToken.IDENTIFIER if isPutHead || isRemoveHead =>
+      case WvletToken.IDENTIFIER if isPutHead || isRemoveHead || isResolveHead || isAbortHead =>
         input
       case id if id.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str) =>
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate

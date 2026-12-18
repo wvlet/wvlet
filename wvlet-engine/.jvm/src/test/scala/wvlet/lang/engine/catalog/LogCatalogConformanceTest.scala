@@ -1432,7 +1432,7 @@ class LogCatalogConformanceTest extends UniTest:
     set(w, "base", "ours")
     val conflicts =
       w.mergeBranch("dev") match
-        case StagedMerges.Outcome.Conflicts(_, cs) =>
+        case StagedMerges.Outcome.Conflicts(_, cs, _) =>
           cs.map(_.path)
         case other =>
           fail(s"Expected conflicts: ${other}")

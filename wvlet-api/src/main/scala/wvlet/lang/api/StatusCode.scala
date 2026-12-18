@@ -93,6 +93,9 @@ enum StatusCode(statusType: StatusType):
   // that another writer appended to after the delete read it; running the statement again may
   // succeed
   case COMMIT_CONFLICT extends StatusCode(StatusType.UserError)
+  // A merge of two L-Store branches that changed the same files differently: it is staged until its
+  // conflicts are resolved, so running the statement again doesn't help
+  case MERGE_CONFLICT extends StatusCode(StatusType.UserError)
   // A read of an L-Store version below its retention floor, whose files expiry may have deleted
   case VERSION_EXPIRED extends StatusCode(StatusType.UserError)
   // A read or advance of an L-Store subscription whose consumer lagged past its max_lag, so expiry

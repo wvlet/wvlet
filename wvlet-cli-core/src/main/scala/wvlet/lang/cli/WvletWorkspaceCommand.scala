@@ -18,6 +18,7 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
+import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkingCopy
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.runner.engine.EngineTableRows
@@ -41,6 +42,11 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   def help: Unit = println(
     "Usage: wvlet workspace (ls|get|put|rm|log|diff) <database path> <workspace> ... " +
       "[--profile <AWS profile>]\n" +
+      "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>]\n" +
+      "       wvlet workspace merge-conflicts <database path> [--into <branch>]\n" +
+      "       wvlet workspace merge-resolve <database path> <workspace> <path> " +
+      "(--ours|--theirs|--base|--file <file>) [--into <branch>] [--merge <id>]\n" +
+      "       wvlet workspace merge-abort <database path> [<id>] [--into <branch>]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
       "resolve <path>... [--theirs]) [--dir <folder>]"
@@ -154,6 +160,89 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       else
         s"Conflicts left: ${wc.conflicted.map(_.path).mkString(", ")}"
     )
+
+  @command(description = "Merge a branch's workspaces into another branch as one commit")
+  def merge(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The branch to merge")
+      branch: String,
+      @option(prefix = "--into", description = "The branch that takes the changes (default: main)")
+      into: Option[String] = None,
+      @option(prefix = "-m,--message", description = "The commit message")
+      message: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = printMerge(open(database, profile).mergeBranch(branch, into, message), into)
+
+  @command(description = "List the conflicts of staged merges as JSON lines")
+  def `merge-conflicts`(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @option(prefix = "--into", description = "The branch the merges go to (default: main)")
+      into: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val c = open(database, profile).catalog
+    printLines(StagedMerges.conflictTable(into.fold(c)(c.onBranch), "merge_conflicts"))
+
+  @command(description = "Settle a conflict of a staged merge; the last one commits the merge")
+  def `merge-resolve`(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The workspace: docs, or sales.docs in schema sales")
+      workspace: String,
+      @argument(description = "The path in conflict")
+      path: String,
+      @option(prefix = "--ours", description = "Keep the version of the branch merged into")
+      ours: Boolean = false,
+      @option(prefix = "--theirs", description = "Take the version of the merged branch")
+      theirs: Boolean = false,
+      @option(prefix = "--base", description = "Go back to the version both started from")
+      base: Boolean = false,
+      @option(prefix = "--file", description = "Take this local file")
+      file: Option[String] = None,
+      @option(prefix = "--into", description = "The branch the merge goes to (default: main)")
+      into: Option[String] = None,
+      @option(prefix = "--merge", description = "The merge's id, when several have the path")
+      merge: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    import LogWarehouse.ResolveUsing
+    val choices =
+      Seq(
+        Option.when(ours)(ResolveUsing.Ours),
+        Option.when(theirs)(ResolveUsing.Theirs),
+        Option.when(base)(ResolveUsing.Base)
+      ).flatten
+    if choices.size + file.size != 1 then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "wvlet workspace merge-resolve needs one of --ours, --theirs, --base, and --file"
+        )
+    val using = file.fold(choices.head)(f => ResolveUsing.File(LogWorkspaces.localFile(f)))
+    open(database, profile).resolveConflict(workspace, path, using, into, merge) match
+      case c: StagedMerges.Outcome.Conflicts if !c.changed =>
+        println(s"Conflicts left: ${c.conflicts.map(x => s"${x.name}/${x.path}").mkString(", ")}")
+      case o =>
+        printMerge(o, into)
+
+  end `merge-resolve`
+
+  @command(description = "Drop a staged merge")
+  def `merge-abort`(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The merge's id (default: the only one)")
+      merge: Option[String] = None,
+      @option(prefix = "--into", description = "The branch the merge goes to (default: main)")
+      into: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = println(s"Aborted merge ${open(database, profile).abortMerge(merge, into)}")
 
   @command(description = "List a workspace's files as JSON lines")
   def ls(
@@ -294,6 +383,22 @@ object WvletWorkspaceCommand:
 
   private def workingCopy(dir: Option[String], profile: Option[String]): WorkingCopy = WorkingCopy
     .open(IOPath.parse(dir.getOrElse(".")), profile, WvletCatalogCompactCommand.options)
+
+  // Conflicts are an error, so the command's exit code tells a script the merge isn't done
+  private def printMerge(o: StagedMerges.Outcome, into: Option[String]): Unit =
+    val opt = into.fold("")(b => s" --into ${b}")
+    o match
+      case StagedMerges.Outcome.UpToDate =>
+        println("Already up to date")
+      case StagedMerges.Outcome.Merged(v, _) =>
+        println(s"Merged as version ${v}")
+      case c: StagedMerges.Outcome.Conflicts =>
+        throw StagedMerges.conflictError(
+          c,
+          s"List them with wvlet workspace merge-conflicts${opt}, settle each with " +
+            s"merge-resolve${opt} (the last one commits the merge), or drop the merge with " +
+            s"merge-abort${opt}"
+        )
 
   private def printUpdate(what: String, r: WorkingCopy.UpdateResult): Unit =
     println(

@@ -152,6 +152,115 @@ class LogWorkspaceStatementsTest extends UniTest:
     }
   }
 
+  // docs/'a.md' reads `main` on main and `dev` on dev, the current branch is main
+  private def withConflict[A](body: (WvletEmbed, String) => A): A = withDocs { (e, src) =>
+    def put(text: String): Unit =
+      FileSystem.writeString(IOPath.parse(s"${src}/a.md"), text)
+      e.query(s"put '${src}/a.md' to docs")
+    put("base")
+    e.query("create branch dev")
+    put("main")
+    e.query("use branch dev")
+    put("dev")
+    e.query(s"put '${src}/notes/b.md' to docs")
+    e.query("use branch main")
+    body(e, src)
+  }
+
+  private def textOf(e: WvletEmbed): Any =
+    e.query("from read_text(docs, 'a.md')\nselect text").rows.flatten.head
+
+  test("should merge a branch") {
+    withDocs { (e, src) =>
+      e.query(s"put '${src}/a.md' to docs")
+      e.query("create branch dev")
+      e.query("use branch dev")
+      e.query(s"put '${src}/notes' to docs")
+      // Into another branch than the current one
+      e.query("merge branch dev into main with message: 'take dev'")
+      e.query("use branch main")
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("a.md", "b.md", "c.json")
+      e.query("show log in docs\nlimit 1\nselect message").rows.flatten shouldBe Seq("take dev")
+      e.query("merge branch dev")
+      errorOf(e, "merge branch none").getMessage shouldContain "none"
+      errorOf(e, "transaction {\n  merge branch dev\n}").statusCode shouldBe
+        StatusCode.NOT_IMPLEMENTED
+    }
+  }
+
+  test("should stage conflicts, list them, and commit the merge with the last resolution") {
+    withConflict { (e, src) =>
+      val err = errorOf(e, "merge branch dev")
+      err.statusCode shouldBe StatusCode.MERGE_CONFLICT
+      err.getMessage shouldContain "docs/'a.md' (text)"
+      err.getMessage shouldContain "from system.merge_conflicts"
+      val rows =
+        e.query("from system.merge_conflicts\nselect source, workspace, path, reason, text").rows
+      rows.size shouldBe 1
+      rows.head.take(4) shouldBe Seq("dev", "docs", "a.md", "text")
+      rows.head(4).toString shouldContain "<<<<<<<"
+      // Nothing of the merge shows until then
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("a.md")
+      errorOf(e, "resolve docs/'b.md' using ours").statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      errorOf(e, s"resolve docs/'a.md' using '${src}-other/none.md'").statusCode shouldBe
+        StatusCode.FILE_NOT_FOUND
+      FileSystem.writeString(IOPath.parse(s"${src}-other/both.md"), "both")
+      e.query(s"resolve docs/'a.md' using '${src}-other/both.md'")
+      textOf(e) shouldBe "both"
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("a.md", "b.md")
+      e.query("from system.merge_conflicts").rows shouldBe Nil
+    }
+  }
+
+  test("should abort a staged merge, and name a merge by its id") {
+    withConflict { (e, _) =>
+      errorOf(e, "merge branch dev")
+      e.query("abort merge")
+      e.query("from system.merge_conflicts").rows shouldBe Nil
+      textOf(e) shouldBe "main"
+      errorOf(e, "abort merge").statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      errorOf(e, "merge branch dev")
+      val id = e.query("from system.merge_conflicts\nselect merge_id").rows.flatten.head
+      e.query(s"resolve docs/'a.md' using theirs with merge_id: '${id}'")
+      textOf(e) shouldBe "dev"
+    }
+  }
+
+  test("should say which branch to use when a merge into another branch conflicts") {
+    withConflict { (e, _) =>
+      e.query("use branch dev")
+      errorOf(e, "merge branch dev into main").getMessage shouldContain "`use branch main`"
+    }
+  }
+
+  test("should keep direct commits off main where a workspace takes only merges") {
+    withDocs { (e, src) =>
+      e.query("create workspace notes with main_commits: 'merges'")
+      val err = errorOf(e, s"put '${src}' to notes")
+      err.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      err.getMessage shouldContain "only by merges"
+      e.query("create branch dev")
+      e.query("use branch dev")
+      e.query(s"put '${src}/a.md' to notes")
+      e.query("use branch main")
+      e.query("merge branch dev")
+      e.query("from notes\nselect path").rows.flatten shouldBe Seq("a.md")
+      errorOf(e, "remove notes/'a.md'").getMessage shouldContain "only by merges"
+      errorOf(e, "transaction {\n  call set_workspace('notes', main_commits: 'direct')\n}")
+        .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+      e.query("call set_workspace('notes', main_commits: 'direct')")
+        .rows
+        .flatten
+        .mkString
+        .shouldContain("direct")
+      e.query("remove notes/'a.md'")
+      errorOf(e, "call set_workspace('notes', main_commits: 'none')").statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+      errorOf(e, "create workspace w with main_commits: 'none'").statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+    }
+  }
+
   test("should refuse a missing local file") {
     withDocs { (e, src) =>
       errorOf(e, s"put '${src}/none.md' to docs").statusCode shouldBe StatusCode.FILE_NOT_FOUND

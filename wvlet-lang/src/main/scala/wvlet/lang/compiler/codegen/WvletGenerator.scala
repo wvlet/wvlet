@@ -352,6 +352,24 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               withOptions(r.options)
           )
         }
+      case m: MergeBranch =>
+        code(m) {
+          group(
+            wl("merge branch", expr(m.source)) +
+              m.into.map(b => ws + wl("into", expr(b))).getOrElse(empty) + withOptions(m.options)
+          )
+        }
+      case r: ResolveConflict =>
+        code(r) {
+          group(
+            wl("resolve", workspacePath(r.workspace, Some(r.path)), "using", expr(r.using)) +
+              withOptions(r.options)
+          )
+        }
+      case a: AbortMerge =>
+        code(a) {
+          group(wl("abort merge", a.mergeId.map(expr(_))))
+        }
       case d: DropBranch =>
         code(d) {
           group(wl("drop branch", expr(d.name)))

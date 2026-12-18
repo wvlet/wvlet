@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogBatchCodec
 
 import wvlet.lang.api.StatusCode
@@ -1184,6 +1185,7 @@ class LogWarehouse(
     * `create workspace <key> [with k: v]`: a new workspace, sharing its schema's names with tables
     */
   def createWorkspace(key: String, properties: Map[String, String], ifNotExists: Boolean): Unit =
+    checkProperties(properties)
     if !(ifNotExists && workspaceIn(current, key).nonEmpty) then
       commit(key) { (tx, view) =>
         if lookup(view, key).nonEmpty || workspaceIn(view, key).nonEmpty then
@@ -1196,6 +1198,35 @@ class LogWarehouse(
           tx.stage(Seq(CreateWorkspace(nameOf(key), properties, in)))
       }
       touch(key)
+
+  /**
+    * Sets which commits change the files of workspace `key` on `main`: `direct`, or `merges` only
+    */
+  def setMainCommits(key: String, mode: String): Unit =
+    val props = Map(LogMerges.MainCommitsProperty -> mode)
+    checkProperties(props)
+    commit(key) { (tx, view) =>
+      tx.stage(Seq(SetProperties(tx.ref(requireWorkspace(view, key)), props)))
+    }
+    touch(key)
+
+  private def checkProperties(properties: Map[String, String]): Unit = LogMerges
+    .checkProperties(properties)
+    .foreach(why => throw StatusCode.INVALID_ARGUMENT.newException(why))
+
+  // Workspace `key`, whose files this branch may change without a merge. The committer checks the
+  // same rule; this one fails before any upload, and isn't a conflict to retry
+  private def requireDirectCommits(view: CatalogReader, key: String): LogId =
+    val id = requireWorkspace(view, key)
+    if catalog.branch == LogBranches.Main && !id.isRelative &&
+      view.workspace(id).exists(w => LogMerges.mainTakesMergesOnly(w.properties))
+    then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"main takes changes of workspace ${key} only by merges: commit to a branch, then merge it"
+        )
+    id
 
   /** `drop workspace <key>`: `restore table` brings it back while its retention keeps it */
   def dropWorkspace(key: String, ifExists: Boolean): Unit =
@@ -1292,7 +1323,7 @@ class LogWarehouse(
       try
         val after =
           commit(key) { (tx, view) =>
-            val id              = requireWorkspace(view, key)
+            val id              = requireDirectCommits(view, key)
             val (same, toWrite) = hashed.partition((f, sha) => isSame(view, Some(id), f, sha))
             if toWrite.isEmpty then
               throw LogWarehouse.NothingToPut
@@ -1332,7 +1363,7 @@ class LogWarehouse(
     paths.foreach(p => LogWorkspaces.checkPath(p, folder = true))
     val after =
       commit(key) { (tx, view) =>
-        val w = tx.ref(requireWorkspace(view, key))
+        val w = tx.ref(requireDirectCommits(view, key))
         tx.stage(Seq(DeleteFiles(w, paths)) ++ message.map(CommitMessage(_)).toSeq)
       }
     touch(key)
@@ -1393,6 +1424,7 @@ class LogWarehouse(
           throw StatusCode
             .TABLE_NOT_FOUND
             .newException(s"Workspace ${key} was dropped or replaced; clone it again")
+        requireDirectCommits(view, key)
         val w   = tx.ref(id)
         val ops =
           Option.when(puts.nonEmpty)(PutFiles(w, uploadEntries(tx, w, puts))).toSeq ++
@@ -2594,6 +2626,19 @@ object LogWarehouse:
     case Theirs
     case Base
     case File(bytes: Array[Byte])
+
+  object ResolveUsing:
+    /** The side named `ours`, `theirs`, or `base` */
+    def of(side: String): ResolveUsing =
+      side match
+        case "ours" =>
+          Ours
+        case "theirs" =>
+          Theirs
+        case "base" =>
+          Base
+        case other =>
+          throw StatusCode.INVALID_ARGUMENT.newException(s"Unknown side of a merge: ${other}")
 
   /**
     * The catalog state of a table
