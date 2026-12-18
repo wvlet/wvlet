@@ -71,6 +71,7 @@ import wvlet.lang.engine.catalog.lstore.LogSubscriptions
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.StagedMerges
+import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
 import wvlet.lang.engine.catalog.lstore.LogMerges
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.compiler.pipeline.IncrementalBuild
@@ -1950,6 +1951,24 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       m
     )
 
+  // `revert changeset 12` or `cherry-pick changeset 12.1 from branch dev`, on the current branch
+  private def pickChangeset(p: PickChangeset)(using Context): Unit =
+    outsideTransaction(s"${p.operation} changeset")
+    val w  = currentLog(s"${p.operation} changeset")
+    val op = WorkspaceMerge.PickOp.values.find(_.label == p.operation).get
+    reportConflicts(
+      w.pickChangeset(
+        op,
+        p.version,
+        p.ordinal,
+        p.from.map(branchName),
+        message = optionOf(p.options, "message", s"${p.operation} changeset")
+      ),
+      None,
+      p,
+      p.operation
+    )
+
   // `resolve docs/'a.md' using ours`: an error only when the merge it finished found new conflicts
   private def resolveConflict(r: ResolveConflict)(using Context): Unit =
     outsideTransaction("resolve")
@@ -1973,9 +1992,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case o =>
         reportConflicts(o, None, r)
 
-  private def reportConflicts(o: StagedMerges.Outcome, on: Option[String], at: DDL)(using
-      Context
-  ): Unit =
+  private def reportConflicts(
+      o: StagedMerges.Outcome,
+      on: Option[String],
+      at: DDL,
+      what: String = "merge"
+  )(using Context): Unit =
     o match
       case c: StagedMerges.Outcome.Conflicts =>
         val x    = c.conflicts.head
@@ -1984,7 +2006,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           s"To settle them, ${use}list them with `from system.merge_conflicts` and run " +
             s"`resolve ${x.name}/'${x
                 .path}' using ours` (or theirs, base, or '<local file>') for " +
-            "each; the last one commits the merge. `abort merge` drops it"
+            s"each; the last one commits the ${what}. `abort merge` drops it"
         val e = StagedMerges.conflictError(c, next)
         throw e.statusCode.newException(e.getMessage, at.sourceLocation)
       case _ =>
@@ -3194,6 +3216,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case r: RemoveWorkspaceFiles =>
         val key = tableKey(r.workspace.fullName)
         writeLog(key, "remove").removeFiles(key, r.paths.map(_.unquotedValue), messageOf(r.options))
+      case p: PickChangeset =>
+        pickChangeset(p)
       case m: MergeBranch =>
         mergeBranch(m)
       case r: ResolveConflict =>

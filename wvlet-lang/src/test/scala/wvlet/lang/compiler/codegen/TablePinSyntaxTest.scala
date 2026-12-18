@@ -205,6 +205,10 @@ class TablePinSyntaxTest extends UniTest:
         "resolve prod.main.docs/'a.md' using 'fixed/a.md' with merge_id: '01abc'",
         "abort merge",
         "abort merge '01abc'",
+        "revert changeset 12",
+        "revert changeset 12.1 with message: 'undo'",
+        "cherry-pick changeset 7 from branch dev",
+        "cherry-pick changeset 7.0",
         "from files(docs)",
         "from files(docs, 'notes/')",
         "from read_text(docs, '**/*.md')",
@@ -237,7 +241,22 @@ class TablePinSyntaxTest extends UniTest:
     }
     statements("from resolve\nselect abort, ours, into") shouldMatch { case List(_: Query) =>
     }
-    for bad <- Seq("merge dev", "resolve docs/'a' using mine", "resolve docs/'a'", "abort merge x")
+    statements("from t\nrevert changeset 3\ncherry-pick changeset 4.1\nfrom u") shouldMatch {
+      case List(_: Query, r: PickChangeset, p: PickChangeset, _: Query) =>
+        (r.operation, r.version, r.ordinal) shouldBe ("revert", 3L, None)
+        (p.operation, p.version, p.ordinal, p.from) shouldBe ("cherry-pick", 4L, Some(1), None)
+    }
+    statements("from revert\nselect changeset, cherry - pick") shouldMatch { case List(_: Query) =>
+    }
+    for bad <- Seq(
+        "merge dev",
+        "resolve docs/'a' using mine",
+        "resolve docs/'a'",
+        "abort merge x",
+        "revert changeset x",
+        "revert changeset 1e3",
+        "revert changeset 1.9999999999"
+      )
     do
       intercept[WvletLangException](parse(bad)).statusCode shouldBe StatusCode.SYNTAX_ERROR
     statements("from put\nselect remove") shouldMatch { case List(_: Query) =>

@@ -158,4 +158,35 @@ class WvletWorkspaceCommandTest extends UniTest:
     output("workspace", "merge-abort", mdb, "--into", "dev") shouldContain "Aborted merge"
   }
 
+  test("should revert and cherry-pick changesets") {
+    val pdb                                      = s"${base}/pdb"
+    def file(name: String, text: String): String =
+      val f = s"${base}/p/${name}"
+      FileSystem.writeString(IOPath.parse(f), text)
+      f
+    WvletMain.main(
+      Array(
+        "run",
+        s"""create database '${pdb}' as d
+           |use d
+           |create workspace docs
+           |put '${file("one.md", "one")}' to docs/'a.md'
+           |put '${file("two.md", "two")}' to docs/'a.md'
+           |create branch dev
+           |use branch dev
+           |put '${file("b.md", "b")}' to docs/'b.md'""".stripMargin
+      )
+    )
+    output("workspace", "revert", pdb, "3", "-m", "undo") shouldContain "Committed version 4"
+    output("workspace", "get", pdb, "docs", "a.md") shouldBe "one"
+    output("workspace", "cherry-pick", pdb, "4", "--from", "dev") shouldContain
+      "Committed version 5"
+    output("workspace", "get", pdb, "docs", "b.md") shouldBe "b"
+    output("workspace", "cherry-pick", pdb, "4.0", "--from", "dev") shouldContain
+      "Already up to date"
+    for bad <- Seq("x", "1.9999999999") do
+      intercept[WvletLangException](WvletMain.main(Array("workspace", "revert", pdb, bad)))
+        .statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
 end WvletWorkspaceCommandTest

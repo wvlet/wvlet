@@ -226,6 +226,41 @@ class LogWorkspaceStatementsTest extends UniTest:
     }
   }
 
+  test("should revert and cherry-pick changesets, staging a conflict") {
+    withConflict { (e, _) =>
+      def lastVersion(): Long = e
+        .query("show log in docs\nlimit 1\nselect version")
+        .rows
+        .flatten
+        .head
+        .asInstanceOf[Long]
+      e.query("use branch dev")
+      val devA = lastVersion() - 1
+      val devB = lastVersion()
+      e.query("use branch main")
+      val mainA = lastVersion()
+      e.query(s"cherry-pick changeset ${devB} from branch dev")
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("a.md", "b.md")
+      val err = errorOf(e, s"cherry-pick changeset ${devA} from branch dev with message: 'take a'")
+      err.statusCode shouldBe StatusCode.MERGE_CONFLICT
+      err.getMessage shouldContain "commits the cherry-pick"
+      e.query("from system.merge_conflicts\nselect operation, source, source_version, path")
+        .rows shouldBe Seq(Seq("cherry-pick", "dev", devA, "a.md"))
+      e.query("resolve docs/'a.md' using theirs")
+      textOf(e) shouldBe "dev"
+      e.query("show log in docs\nlimit 1\nselect message").rows.flatten shouldBe Seq("take a")
+      e.query(s"revert changeset ${lastVersion()}")
+      textOf(e) shouldBe "main"
+      e.query("show log in docs\nlimit 1\nselect message").rows.flatten shouldBe
+        Seq(s"Revert changeset ${lastVersion() - 1} of branch main")
+      e.query(s"revert changeset ${mainA}")
+      textOf(e) shouldBe "base"
+      errorOf(e, "revert changeset 999").getMessage shouldContain "has no version 999"
+      errorOf(e, "transaction {\n  revert changeset 2\n}").statusCode shouldBe
+        StatusCode.NOT_IMPLEMENTED
+    }
+  }
+
   test("should say which branch to use when a merge into another branch conflicts") {
     withConflict { (e, _) =>
       e.query("use branch dev")

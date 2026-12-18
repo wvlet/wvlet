@@ -3,6 +3,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.expr.Encoding
+import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.text.Diff3
 import wvlet.lang.lstore.text.TextLines
@@ -302,7 +303,7 @@ object WorkspaceMerge:
       source: Side,
       target: Side,
       base: Option[Side],
-      mergeFrom: MergeFrom,
+      mergeFrom: Option[MergeFrom],
       conflicts: Seq[Conflict],
       relations: Seq[RelationChange],
       paths: Seq[PathsChange],
@@ -408,7 +409,6 @@ object WorkspaceMerge:
     def entriesOf(side: Option[Side], h: Held): Iterator[(String, WorkspaceEntry)] = side
       .map(_.view.entries(h.id))
       .getOrElse(Iterator.empty)
-    def nameOf(h: Held): String = h.schema.fold(h.row.name)(s => s"${s}.${h.row.name}")
     def changedSince(b: Held, s: Side, h: Held): Boolean =
       (b.row.name, b.schema, b.row.properties) !=
         (h.row.name, h.schema, h.row.properties) ||
@@ -483,10 +483,12 @@ object WorkspaceMerge:
       source,
       target,
       base.toOption.flatten,
-      LogMerges.mergeFrom(
-        source.catalog -> source.seq,
-        target.catalog -> target.seq,
-        base.toOption.flatten.map(b => LogMerges.ownerOf(b.catalog, b.seq) -> b.seq)
+      Some(
+        LogMerges.mergeFrom(
+          source.catalog -> source.seq,
+          target.catalog -> target.seq,
+          base.toOption.flatten.map(b => LogMerges.ownerOf(b.catalog, b.seq) -> b.seq)
+        )
       ),
       conflicts.result(),
       rel,
@@ -495,6 +497,153 @@ object WorkspaceMerge:
     )
 
   end plan
+
+  private def nameOf(h: Held): String = h.schema.fold(h.row.name)(s => s"${s}.${h.row.name}")
+
+  /** What a pick does with a changeset */
+  enum PickOp:
+    /** Undo it */
+    case Revert
+
+    /** Apply it again */
+    case CherryPick
+
+    /** Its name in statements, records, and `system.merge_conflicts` */
+    def label: String =
+      this match
+        case Revert =>
+          "revert"
+        case CherryPick =>
+          "cherry-pick"
+
+  /**
+    * The changeset of version `seq` of branch `source`, or only its transaction `ordinal`, undone
+    * or applied again: a merge whose base and source are the versions around it
+    * (`WvletFormal/LogCatalog/Merge.lean`, `revert_undoes` and `pick_applies`)
+    */
+  case class Pick(op: PickOp, source: LogCatalog, seq: Long, ordinal: Option[Int]):
+    def before: Side = Side(source, seq - 1)
+    def after: Side  = Side(source, seq)
+
+    /** The merge base, and the side whose changes the pick takes */
+    def sides: (Side, Side) =
+      op match
+        case PickOp.Revert =>
+          (after, before)
+        case PickOp.CherryPick =>
+          (before, after)
+
+    def label: String =
+      s"changeset ${seq}${ordinal.fold("")(o => s".${o}")} of branch ${source.branch}"
+
+  // The paths each workspace of the source changed in the picked transactions
+  private def pickedPaths(p: Pick): Seq[(LogId, Seq[String])] =
+    val c                 = p.source
+    def cannot(r: String) = failed(s"Can't ${p.op.label} ${p.label}: ${r}")
+    if p.seq < 1 || p.seq > c.head then
+      throw cannot(s"the branch has no version ${p.seq}")
+    if p.seq < LogChangesets.firstKept(c, c.latest) then
+      throw cannot("expiry deleted its log entry")
+    val txs    = LogChangesets.read(c, p.seq - 1, p.seq)
+    val picked = txs.filter(t => p.ordinal.forall(_ == t.ordinal))
+    if picked.isEmpty then
+      throw cannot(s"version ${p.seq} has transactions 0 to ${txs.size - 1}")
+    picked
+      .flatMap(_.operations)
+      .foreach {
+        case _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom =>
+          ()
+        case op =>
+          throw cannot(
+            s"it does more than change workspace files (${op.productPrefix}), and only file " +
+              "changes can be picked"
+          )
+      }
+    val start = c.at(p.seq - 1)
+    val ids   =
+      picked
+        .flatMap(_.operations)
+        .collect {
+          case PutFiles(w, _) =>
+            w
+          case DeleteFiles(w, _) =>
+            w
+        }
+        .distinct
+    ids.map { id =>
+      val (mine, others) = LogWorkspaces
+        .txChanges(start, id, txs)
+        .partition(x => x.changeset.exists(t => p.ordinal.forall(_ == t.ordinal)))
+      val paths = mine.map(_.path).distinct
+      others
+        .find(x => paths.contains(x.path))
+        .foreach { x =>
+          throw cannot(
+            s"transaction ${x.changeset.get.ordinal} of the same version changed '${x
+                .path}' too: pick version ${p.seq} as a whole"
+          )
+        }
+      id -> paths
+    }
+
+  end pickedPaths
+
+  /**
+    * Computes pick `p` on `target` with the resolutions that still hold: each path the picked
+    * transactions changed merges three ways with the version before or after them as base. Fails
+    * when they did more than change files, or a workspace they changed isn't on the target
+    */
+  def planPick(p: Pick, target: Side, resolutions: Resolutions = Map.empty): Plan =
+    val readAt         = System.currentTimeMillis()
+    val picked         = pickedPaths(p)
+    val (base, theirs) = p.sides
+    val ours           = workspacesOf(target)
+    val held           = workspacesOf(p.after).map((identity, h) => h.id -> (identity, h))
+    val read           = reader(target.catalog)
+    val found          = picked.map { (id, paths) =>
+      val (identity, h) = held(id)
+      Seq(p.seq - 1, p.seq).foreach(s =>
+        CatalogExpiry.checkRetained(p.source, Some(id), s, nameOf(h))
+      )
+      val o = ours.getOrElse(
+        identity,
+        throw failed(
+          s"Can't ${p.op.label} ${p.label}: branch ${target.catalog.branch} has no workspace " +
+            nameOf(h)
+        )
+      )
+      if target.catalog.branch == LogBranches.Main &&
+        LogMerges.mainTakesMergesOnly(o.row.properties)
+      then
+        throw failed(
+          s"main takes changes of workspace ${nameOf(o)} only by merges: ${p.op.label} on a " +
+            "branch, then merge it"
+        )
+      mergePaths(
+        o,
+        nameOf(o),
+        path => base.view.entry(id, path),
+        paths,
+        target.view,
+        path => theirs.view.entry(id, path),
+        hasBase = true,
+        resolutions,
+        read
+      )
+    }
+    val paths = found.map(_._1).filter(_.touched.nonEmpty)
+    Plan(
+      theirs,
+      target,
+      Some(base),
+      None,
+      found.flatMap(_._2),
+      Nil,
+      paths,
+      reusesOf(theirs, target, Some(base), Nil, paths, readAt)
+    )
+
+  end planPick
 
   // The change of a workspace's name, schema, and properties
   private def mergeRow(base: Option[Held], ours: Held, theirs: Held): Seq[RelationChange] =
@@ -537,8 +686,12 @@ object WorkspaceMerge:
     val puts      = mutable.TreeMap.empty[String, (WorkspaceEntry, Option[Array[Byte]])]
     val deletes   = mutable.TreeSet.empty[String]
     val conflicts = mutable.TreeMap.empty[String, Conflict]
+    // A path that ends as the target has it changes nothing
+    def same(p: String, e: WorkspaceEntry): Boolean = keyOf(target.entry(w.id, p)) == keyOf(Some(e))
     def apply(p: String, e: Option[WorkspaceEntry]): Unit =
       e match
+        case Some(x) if same(p, x) =>
+          ()
         case Some(x) =>
           puts(p) = (x, None)
         case None if target.entry(w.id, p).isDefined =>
@@ -573,7 +726,8 @@ object WorkspaceMerge:
             case Outcome.Take(e) =>
               apply(p, e)
             case Outcome.Write(bytes, e) =>
-              puts(p) = (e, Some(bytes))
+              if !same(p, e.copy(sha256 = Encoding.sha256(bytes))) then
+                puts(p) = (e, Some(bytes))
             case Outcome.Conflict(reason) =>
               conflicts(p) = Conflict(w.id, name, p, reason, b, o, t)
     }
@@ -742,6 +896,31 @@ object WorkspaceMerge:
       author: String,
       resolutions: Resolutions = Map.empty
   ): Result =
+    runPlan(s"the merge of ${source.label}", target, mergeId, message, author)(head =>
+      Option.unless(isMerged(source, head))(plan(source, head, resolutions))
+    )
+
+  /** Pick `p` on the head of `target` as transaction `mergeId`, as [[run]] does a merge */
+  def runPick(
+      p: Pick,
+      target: LogCatalog,
+      mergeId: String,
+      message: String,
+      author: String,
+      resolutions: Resolutions = Map.empty
+  ): Result =
+    runPlan(s"the ${p.op.label} of ${p.label}", target, mergeId, message, author)(head =>
+      Some(planPick(p, head, resolutions)).filter(x => x.conflicts.nonEmpty || x.changedPaths > 0)
+    )
+
+  // Commits the plan `planAt` makes at the head, None when there is nothing to change
+  private def runPlan(
+      what: String,
+      target: LogCatalog,
+      mergeId: String,
+      message: String,
+      author: String
+  )(planAt: Side => Option[Plan]): Result =
     var result: Option[Result] = None
     var attempt                = 0
     // The objects uploaded for a content, which a later attempt names again
@@ -750,13 +929,12 @@ object WorkspaceMerge:
       attempt += 1
       val head = Side(target, target.head)
       result = committedAs(target, mergeId).orElse {
-        if isMerged(source, head) then
-          Some(Result.UpToDate)
-        else
-          val p = plan(source, head, resolutions)
-          if p.conflicts.nonEmpty then
+        planAt(head) match
+          case None =>
+            Some(Result.UpToDate)
+          case Some(p) if p.conflicts.nonEmpty =>
             Some(Result.Conflicts(p))
-          else
+          case Some(p) =>
             commit(p, mergeId, message, author, uploaded) match
               case CommitResult.Committed(seq) =>
                 Some(Result.Merged(seq, p.changedPaths))
@@ -764,17 +942,15 @@ object WorkspaceMerge:
                 if attempt < maxAttempts && target.head > head.seq then
                   committedAs(target, mergeId)
                 else
-                  throw StatusCode
-                    .COMMIT_CONFLICT
-                    .newException(s"Cannot commit the merge of ${source.label}: ${reason}")
+                  throw StatusCode.COMMIT_CONFLICT.newException(s"Cannot commit ${what}: ${reason}")
               case CommitResult.Unknown(txId) =>
                 Some(
                   committedAs(target, mergeId).getOrElse(
                     throw StatusCode
                       .UNEXPECTED_STATE
                       .newException(
-                        s"The merge of ${source.label} (transaction ${txId}) may not have " +
-                          "landed; run it again to see whether it did"
+                        s"${what.capitalize} (transaction ${txId}) may not have landed; run it " +
+                          "again to see whether it did"
                       )
                   )
                 )
@@ -782,7 +958,7 @@ object WorkspaceMerge:
     end while
     result.get
 
-  end run
+  end runPlan
 
   /**
     * The renames of `changes` so that each takes a name no workspace has then. Workspaces that swap
@@ -879,7 +1055,7 @@ object WorkspaceMerge:
         if puts.nonEmpty then
           ops += PutFiles(c.id, puts)
       }
-    ops += p.mergeFrom.copy(relations = origins.toSeq)
+    ops ++= p.mergeFrom.map(_.copy(relations = origins.toSeq))
     ops += CommitMessage(message)
     val conditions =
       p.paths.map(c => NoPathChangeSince(c.id, p.target.seq, c.touched)) ++

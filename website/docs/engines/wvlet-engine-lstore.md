@@ -322,7 +322,7 @@ A merge compares both branches with the version they last had in common, for eac
 When both branches changed the same lines, or one deleted a file the other changed, `merge` fails with `MERGE_CONFLICT` and commits nothing. It keeps the merge staged until you settle each conflict:
 
 ```wvlet
-from system.merge_conflicts                  -- merge_id, source, workspace, path, reason, text with git's conflict markers, ...
+from system.merge_conflicts                  -- merge_id, operation, source, workspace, path, reason, text with git's conflict markers, ...
 resolve docs/'a.md' using ours               -- keep the target branch's version
 resolve docs/'b.md' using theirs             -- take the merged branch's version; base: the one both started from
 resolve docs/'c.md' using 'fixed/c.md'       -- or a local file you edited
@@ -343,7 +343,22 @@ create workspace docs with main_commits: 'merges'
 call set_workspace('docs', main_commits: 'direct')   -- change it later
 ```
 
-With an access policy on a server, `merge`, `resolve`, and `abort` need an admin.
+With an access policy on a server, `merge`, `resolve`, `abort`, `revert`, and `cherry-pick` need an admin.
+
+### Revert and cherry-pick {#revert}
+
+A changeset is a version, or one transaction of it (`version.tx_ordinal`, as `show log in docs` lists them). Undo one, or apply it to another branch, as a new commit on the current branch:
+
+```wvlet
+revert changeset 12                                 -- undo version 12's file changes
+revert changeset 12.1 with message: 'undo the fix'  -- only its transaction 1
+cherry-pick changeset 30 from branch dev            -- apply a changeset of branch dev here
+```
+
+- Each file merges as in a merge, with the changeset's versions as the base: later changes to the same file stay, and their lines merge. When they overlap, the revert or cherry-pick is staged, and you settle it with `resolve` or drop it with `abort merge`, as a merge.
+- Running it again when nothing would change commits nothing.
+- Only changesets that put or remove files can be picked. A changeset that creates, drops, or renames a workspace, or changes a table, fails, and so does picking one transaction when another transaction of the same version changed the same file.
+- On a `main` that takes only merges, revert on a branch, then merge it.
 
 ### Working copies
 

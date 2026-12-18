@@ -20,6 +20,7 @@ import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkingCopy
+import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.lang.engine.catalog.ScanSpec
@@ -47,6 +48,9 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "       wvlet workspace merge-resolve <database path> <workspace> <path> " +
       "(--ours|--theirs|--base|--file <file>) [--into <branch>] [--merge <id>]\n" +
       "       wvlet workspace merge-abort <database path> [<id>] [--into <branch>]\n" +
+      "       wvlet workspace revert <database path> <version>[.<tx>] [--into <branch>]\n" +
+      "       wvlet workspace cherry-pick <database path> <version>[.<tx>] [--from <branch>] " +
+      "[--into <branch>]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
       "resolve <path>... [--theirs]) [--dir <folder>]"
@@ -174,6 +178,77 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = printMerge(open(database, profile).mergeBranch(branch, into, message), into)
+
+  @command(description = "Undo a changeset of a branch's workspaces as a new commit on it")
+  def revert(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description =
+        "The changeset: a version, or <version>.<tx ordinal> for one transaction"
+      )
+      changeset: String,
+      @option(prefix = "--into", description = "The branch of the changeset (default: main)")
+      into: Option[String] = None,
+      @option(prefix = "-m,--message", description = "The commit message")
+      message: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = pick(database, WorkspaceMerge.PickOp.Revert, changeset, None, into, message, profile)
+
+  @command(description = "Apply a changeset of another branch's workspaces as a new commit")
+  def `cherry-pick`(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description =
+        "The changeset: a version, or <version>.<tx ordinal> for one transaction"
+      )
+      changeset: String,
+      @option(prefix = "--from", description = "The branch of the changeset (default: the target)")
+      from: Option[String] = None,
+      @option(prefix = "--into", description = "The branch that takes the changes (default: main)")
+      into: Option[String] = None,
+      @option(prefix = "-m,--message", description = "The commit message")
+      message: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit = pick(
+    database,
+    WorkspaceMerge.PickOp.CherryPick,
+    changeset,
+    from,
+    into,
+    message,
+    profile
+  )
+
+  private def pick(
+      database: String,
+      op: WorkspaceMerge.PickOp,
+      changeset: String,
+      from: Option[String],
+      into: Option[String],
+      message: Option[String],
+      profile: Option[String]
+  ): Unit =
+    val number = """(\d{1,18})(?:\.(\d{1,9}))?""".r
+    changeset match
+      case number(v, o) =>
+        printMerge(
+          open(database, profile).pickChangeset(
+            op,
+            v.toLong,
+            Option(o).map(_.toInt),
+            from,
+            into,
+            message
+          ),
+          into,
+          op.label
+        )
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"A changeset is <version> or <version>.<tx ordinal>, not ${changeset}")
 
   @command(description = "List the conflicts of staged merges as JSON lines")
   def `merge-conflicts`(
@@ -385,18 +460,25 @@ object WvletWorkspaceCommand:
     .open(IOPath.parse(dir.getOrElse(".")), profile, WvletCatalogCompactCommand.options)
 
   // Conflicts are an error, so the command's exit code tells a script the merge isn't done
-  private def printMerge(o: StagedMerges.Outcome, into: Option[String]): Unit =
+  private def printMerge(
+      o: StagedMerges.Outcome,
+      into: Option[String],
+      what: String = "merge"
+  ): Unit =
     val opt = into.fold("")(b => s" --into ${b}")
     o match
       case StagedMerges.Outcome.UpToDate =>
         println("Already up to date")
       case StagedMerges.Outcome.Merged(v, _) =>
-        println(s"Merged as version ${v}")
+        if what == "merge" then
+          println(s"Merged as version ${v}")
+        else
+          println(s"Committed version ${v}")
       case c: StagedMerges.Outcome.Conflicts =>
         throw StagedMerges.conflictError(
           c,
           s"List them with wvlet workspace merge-conflicts${opt}, settle each with " +
-            s"merge-resolve${opt} (the last one commits the merge), or drop the merge with " +
+            s"merge-resolve${opt} (the last one commits the ${what}), or drop the ${what} with " +
             s"merge-abort${opt}"
         )
 
