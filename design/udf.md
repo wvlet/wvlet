@@ -39,7 +39,7 @@ This page owns user code inside a query: functions a host application registers 
 
 - `UdfPolicy` (wvlet-lang) is process-wide, like `RemoteAccess`: `udf.enabled` is on by default (CLI and bindings) and `WvletServer.design` restricts it to off before any service starts. `restrictProcess` only makes it stricter, and after it `configureProcess` fails; nothing loosens it.
 - Script knobs: `allowedDirs` (default none: no script runs), `env`, `launcher`, `timeoutMillis` (60 s per batch), `maxOutputBytes` (64 MiB per batch), `maxProcesses` (8). The CLI sets them once at startup from `--allow-udf-dir`, `--udf-env`, `--udf-launcher` (`WvletUdfOption`, on `run`, `repl`, `build`, and `wv`).
-- It is checked when a function is registered, when a call compiles (`checkScriptsAllowed` names `--allow-udf-dir`), when a query binds it, and before a script starts, all with `PERMISSION_DENIED`.
+- It is checked when a function is registered, when a call compiles (`checkScriptsAllowed` names `--allow-udf-dir`), when a query binds it, and before a script starts, all with `PERMISSION_DENIED`. A merge resolver (`merge branch … with resolver:`, `wvlet workspace merge --resolver`) is user code too: `checkCommandsAllowed` refuses it while `enabled` is off.
 - Not yet: script functions in the server (with the rule that queries can't write under an allowed folder), `udf.*` profile keys, and the `env(key)` function.
 
 ## Federation

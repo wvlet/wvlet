@@ -14,5 +14,5 @@
 package wvlet.lang.engine.udf
 
 /** Stops a process. Scala Native can't list a process's children, so only the script stops */
-private[udf] object ProcessTree:
+private[engine] object ProcessTree:
   def kill(p: Process): Unit = p.destroyForcibly()

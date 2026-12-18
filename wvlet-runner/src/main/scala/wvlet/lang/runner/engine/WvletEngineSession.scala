@@ -24,6 +24,7 @@ import wvlet.lang.catalog.LazyCatalog
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.compiler.LocalFile
 import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.SourceIO
@@ -1946,11 +1947,25 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     outsideTransaction("merge branch")
     val w    = currentLog("merge branch")
     val into = m.into.map(branchName)
-    reportConflicts(
-      w.mergeBranch(branchName(m.source), into, optionOf(m.options, "message", "merge branch")),
-      into.filter(_ != w.catalog.branch),
-      m
-    )
+    m.options
+      .foreach { o =>
+        if !Seq("message", "resolver").exists(o.key.leafName.equalsIgnoreCase) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Unknown option ${o.key.leafName}: merge branch takes message and resolver"
+            )
+      }
+    def option(k: String) = m.options.find(_.key.leafName.equalsIgnoreCase(k)).map(optionText)
+    val resolver          = option("resolver")
+    resolver.foreach(_ => UdfPolicy.checkCommandsAllowed("A merge resolver"))
+    val out =
+      w.mergeBranch(branchName(m.source), into, option("message")) match
+        case c: StagedMerges.Outcome.Conflicts if resolver.isDefined =>
+          w.resolveWith(resolver.get, into, Some(c.id))
+        case o =>
+          o
+    reportConflicts(out, into.filter(_ != w.catalog.branch), m)
 
   // `rebase branch dev onto main [as dev2]`: a conflict stops it, and running it again goes on
   private def rebaseBranch(r: RebaseBranch)(using Context): Unit =

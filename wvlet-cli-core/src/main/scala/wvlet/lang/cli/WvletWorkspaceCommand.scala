@@ -44,10 +44,12 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   def help: Unit = println(
     "Usage: wvlet workspace (ls|get|put|rm|log|diff|blame) <database path> <workspace> ... " +
       "[--profile <AWS profile>]\n" +
-      "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>]\n" +
+      "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>] " +
+      "[--resolver <command>]\n" +
       "       wvlet workspace merge-conflicts <database path> [--into <branch>]\n" +
       "       wvlet workspace merge-resolve <database path> <workspace> <path> " +
       "(--ours|--theirs|--base|--file <file>) [--into <branch>] [--merge <id>]\n" +
+      "       wvlet workspace merge-resolve <database path> --resolver <command> [--into <branch>]\n" +
       "       wvlet workspace merge-abort <database path> [<id>] [--into <branch>]\n" +
       "       wvlet workspace revert <database path> <version>[.<tx>] [--into <branch>]\n" +
       "       wvlet workspace cherry-pick <database path> <version>[.<tx>] [--from <branch>] " +
@@ -183,6 +185,11 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       into: Option[String] = None,
       @option(prefix = "-m,--message", description = "The commit message")
       message: Option[String] = None,
+      @option(
+        prefix = "--resolver",
+        description = "A command that settles conflicts: JSON lines in, JSON lines out"
+      )
+      resolver: Option[String] = None,
       @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
       dir: Option[String] = None,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
@@ -190,7 +197,18 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   ): Unit =
     branch match
       case Some(b) =>
-        printMerge(open(database, profile).mergeBranch(b, into, message), into)
+        val w = open(database, profile)
+        val o =
+          w.mergeBranch(b, into, message) match
+            case c: StagedMerges.Outcome.Conflicts if resolver.isDefined =>
+              w.resolveWith(resolver.get, into, Some(c.id))
+            case o =>
+              o
+        printMerge(o, into)
+      case None if resolver.isDefined =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException("--resolver merges on a database: wvlet workspace merge <db> <branch>")
       case None =>
         if into.isDefined then
           throw StatusCode
@@ -333,9 +351,14 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       database: String,
       @argument(description = "The workspace: docs, or sales.docs in schema sales")
-      workspace: String,
+      workspace: Option[String] = None,
       @argument(description = "The path in conflict")
-      path: String,
+      path: Option[String] = None,
+      @option(
+        prefix = "--resolver",
+        description = "Settle every open conflict with this command instead"
+      )
+      resolver: Option[String] = None,
       @option(prefix = "--ours", description = "Keep the version of the branch merged into")
       ours: Boolean = false,
       @option(prefix = "--theirs", description = "Take the version of the merged branch")
@@ -352,6 +375,23 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       profile: Option[String] = None
   ): Unit =
     import LogWarehouse.ResolveUsing
+    def report(o: StagedMerges.Outcome): Unit =
+      o match
+        case c: StagedMerges.Outcome.Conflicts if !c.changed =>
+          println(s"Conflicts left: ${c.conflicts.map(x => s"${x.name}/${x.path}").mkString(", ")}")
+        case o =>
+          printMerge(o, into)
+    (workspace, path, resolver) match
+      case (None, None, Some(cmd)) =>
+        return report(open(database, profile).resolveWith(cmd, into, merge))
+      case (Some(_), Some(_), None) =>
+        ()
+      case _ =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            "wvlet workspace merge-resolve takes a workspace and a path, or --resolver alone"
+          )
     val choices =
       Seq(
         Option.when(ours)(ResolveUsing.Ours),
@@ -365,11 +405,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
           "wvlet workspace merge-resolve needs one of --ours, --theirs, --base, and --file"
         )
     val using = file.fold(choices.head)(f => ResolveUsing.File(LogWorkspaces.localFile(f)))
-    open(database, profile).resolveConflict(workspace, path, using, into, merge) match
-      case c: StagedMerges.Outcome.Conflicts if !c.changed =>
-        println(s"Conflicts left: ${c.conflicts.map(x => s"${x.name}/${x.path}").mkString(", ")}")
-      case o =>
-        printMerge(o, into)
+    report(open(database, profile).resolveConflict(workspace.get, path.get, using, into, merge))
 
   end `merge-resolve`
 

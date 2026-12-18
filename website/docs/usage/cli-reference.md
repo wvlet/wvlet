@@ -198,6 +198,8 @@ wvlet workspace merge data/prod dev -m 'take dev'              # one commit; fai
 wvlet workspace merge-conflicts data/prod                      # the conflicts of staged merges as JSON lines
 wvlet workspace merge-resolve data/prod docs a.md --theirs     # or --ours, --base, --file <file>; the last one commits
 wvlet workspace merge-abort data/prod                          # drop the staged merge
+wvlet workspace merge data/prod dev --resolver 'sh resolve.sh' # settle conflicts with a command (JSON lines in and out)
+wvlet workspace merge-resolve data/prod --resolver 'sh resolve.sh'  # run a resolver on a staged merge's open conflicts
 ```
 
 [Revert or cherry-pick](../engines/wvlet-engine-lstore.md#revert) a changeset, a version or `<version>.<tx_ordinal>`, as a new commit on `main` or on `--into`:
