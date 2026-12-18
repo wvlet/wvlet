@@ -163,7 +163,8 @@ class AccessCheckTest extends UniTest:
         "resolve daily/'a.md' using 'secret.txt'",
         "abort merge",
         "revert changeset 3",
-        "cherry-pick changeset 3 from branch dev"
+        "cherry-pick changeset 3 from branch dev",
+        "rebase branch dev onto main as dev2"
       )
     do
       failure(newCompiler(alice), q).statusCode shouldBe StatusCode.PERMISSION_DENIED

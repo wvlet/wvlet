@@ -537,7 +537,7 @@ object WorkspaceMerge:
       s"changeset ${seq}${ordinal.fold("")(o => s".${o}")} of branch ${source.branch}"
 
   // The paths each workspace of the source changed in the picked transactions
-  private def pickedPaths(p: Pick): Seq[(LogId, Seq[String])] =
+  private[lstore] def pickedPaths(p: Pick): Seq[(LogId, Seq[String])] =
     val c                 = p.source
     def cannot(r: String) = failed(s"Can't ${p.op.label} ${p.label}: ${r}")
     if p.seq < 1 || p.seq > c.head then

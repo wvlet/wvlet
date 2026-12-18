@@ -425,6 +425,7 @@ resolve docs/'a.md' using theirs           -- or ours, base, 'local/file.md'; th
 abort merge                                -- drop the staged merge (or revert, or cherry-pick)
 revert changeset 12                        -- undo version 12's file changes as a new commit (12.1: its transaction 1)
 cherry-pick changeset 30 from branch dev   -- apply dev's changeset here; conflicts stage as in a merge
+rebase branch dev onto main as dev2        -- replay dev's changesets onto main's head (no `as`: re-create dev); after a conflict, resolve on dev2 and run it again
 call set_workspace('docs', main_commits: 'merges')  -- main takes docs' changes only by merges
 ```
 

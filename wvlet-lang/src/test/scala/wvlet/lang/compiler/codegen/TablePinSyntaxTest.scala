@@ -209,6 +209,8 @@ class TablePinSyntaxTest extends UniTest:
         "revert changeset 12.1 with message: 'undo'",
         "cherry-pick changeset 7 from branch dev",
         "cherry-pick changeset 7.0",
+        "rebase branch dev onto main",
+        "rebase branch dev onto main as dev2",
         "from files(docs)",
         "from files(docs, 'notes/')",
         "from read_text(docs, '**/*.md')",
@@ -255,7 +257,9 @@ class TablePinSyntaxTest extends UniTest:
         "abort merge x",
         "revert changeset x",
         "revert changeset 1e3",
-        "revert changeset 1.9999999999"
+        "revert changeset 1.9999999999",
+        "rebase branch dev",
+        "rebase branch dev onto"
       )
     do
       intercept[WvletLangException](parse(bad)).statusCode shouldBe StatusCode.SYNTAX_ERROR

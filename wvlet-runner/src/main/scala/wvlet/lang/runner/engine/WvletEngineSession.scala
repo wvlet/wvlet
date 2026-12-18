@@ -72,6 +72,7 @@ import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
+import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
 import wvlet.lang.engine.catalog.lstore.LogMerges
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.compiler.pipeline.IncrementalBuild
@@ -1951,6 +1952,35 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       m
     )
 
+  // `rebase branch dev onto main [as dev2]`: a conflict stops it, and running it again goes on
+  private def rebaseBranch(r: RebaseBranch)(using Context): Unit =
+    outsideTransaction("rebase branch")
+    val w      = currentLog("rebase branch")
+    val source = branchName(r.source)
+    val as     = r.as.map(branchName)
+    // An in-place rebase of the session's branch re-creates it: read the new one's tables
+    val before = Option.when(as.isEmpty && w.catalog.branch == source)(w.tables.map(_.name))
+    val out    = w.rebaseBranch(source, branchName(r.onto), as)
+    before.foreach { names =>
+      names.foreach { t =>
+        engine.catalog.drop(t)
+        writer.forgetSpec(t)
+      }
+      w.tables.foreach(register)
+    }
+    out match
+      case x: WorkspaceRebase.Outcome.Conflicts =>
+        val c    = x.conflicts.conflicts.head
+        val next =
+          s"Rebasing stopped at version ${x.version} of ${source}, staged on branch ${x
+              .branch}: `use branch ${x.branch}`, run `resolve ${c.name}/'${c
+              .path}' using ours` (or theirs, base, or '<local file>') for each conflict in " +
+            s"`from system.merge_conflicts`, then run the rebase again to go on"
+        val e = StagedMerges.conflictError(x.conflicts, next)
+        throw e.statusCode.newException(e.getMessage, r.sourceLocation)
+      case _ =>
+        ()
+
   // `revert changeset 12` or `cherry-pick changeset 12.1 from branch dev`, on the current branch
   private def pickChangeset(p: PickChangeset)(using Context): Unit =
     outsideTransaction(s"${p.operation} changeset")
@@ -3218,6 +3248,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         writeLog(key, "remove").removeFiles(key, r.paths.map(_.unquotedValue), messageOf(r.options))
       case p: PickChangeset =>
         pickChangeset(p)
+      case r: RebaseBranch =>
+        rebaseBranch(r)
       case m: MergeBranch =>
         mergeBranch(m)
       case r: ResolveConflict =>

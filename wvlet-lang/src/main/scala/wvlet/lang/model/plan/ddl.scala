@@ -198,6 +198,13 @@ case class PickChangeset(
     span: Span
 ) extends DDL
 
+/**
+  * Replay a branch's changesets onto another branch's head: `rebase branch dev onto main as dev2`
+  * makes branch dev2, and without `as` branch dev is re-created with the result
+  */
+case class RebaseBranch(source: NameExpr, onto: NameExpr, as: Option[NameExpr], span: Span)
+    extends DDL
+
 object PickChangeset:
   val Revert     = "revert"
   val CherryPick = "cherry-pick"

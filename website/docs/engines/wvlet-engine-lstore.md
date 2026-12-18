@@ -343,7 +343,7 @@ create workspace docs with main_commits: 'merges'
 call set_workspace('docs', main_commits: 'direct')   -- change it later
 ```
 
-With an access policy on a server, `merge`, `resolve`, `abort`, `revert`, and `cherry-pick` need an admin.
+With an access policy on a server, `merge`, `resolve`, `abort`, `revert`, `cherry-pick`, and `rebase` need an admin.
 
 ### Revert and cherry-pick {#revert}
 
@@ -359,6 +359,20 @@ cherry-pick changeset 30 from branch dev            -- apply a changeset of bran
 - Running it again when nothing would change commits nothing.
 - Only changesets that put or remove files can be picked. A changeset that creates, drops, or renames a workspace, or changes a table, fails, and so does picking one transaction when another transaction of the same version changed the same file.
 - On a `main` that takes only merges, revert on a branch, then merge it.
+
+### Rebase {#rebase}
+
+A rebase replays a branch's changesets on top of another branch's latest version, so its history reads as if it had started there:
+
+```wvlet
+rebase branch dev onto main as dev2   -- a new branch dev2 from main, with dev's changesets cherry-picked in order
+rebase branch dev onto main           -- re-create dev itself with the result
+```
+
+- Each version of `dev` since it last met `main` becomes one commit with its messages. Merges of versions `main` already has are skipped.
+- On a conflict, the rebase stops with that version staged on the new branch. `use branch dev2`, settle it with `resolve`, then run the same `rebase` again to go on.
+- Without `as`, a conflict leaves `dev` as it was: rebase it `as` another branch to settle the conflicts. `dev` is re-created only when no other branch starts from it and nobody committed to it during the rebase, as a new branch of the same name. If that step fails, the error names the branch `dev_rebase_…` that holds the result.
+- As with cherry-pick, a branch whose changesets create, drop, or rename workspaces, or change tables, can't be rebased: merge it instead.
 
 ### Working copies
 

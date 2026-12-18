@@ -261,6 +261,22 @@ class LogWorkspaceStatementsTest extends UniTest:
     }
   }
 
+  test("should rebase a branch, stop at a conflict, and go on") {
+    withConflict { (e, _) =>
+      val err = errorOf(e, "rebase branch dev onto main as dev2")
+      err.statusCode shouldBe StatusCode.MERGE_CONFLICT
+      err.getMessage shouldContain "`use branch dev2`"
+      e.query("use branch dev2")
+      e.query("resolve docs/'a.md' using theirs")
+      e.query("rebase branch dev onto main as dev2")
+      textOf(e) shouldBe "dev"
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("a.md", "b.md")
+      e.query("use branch dev")
+      e.query("rebase branch dev onto dev2")
+      e.query("from docs\nselect path").rows.flatten shouldBe Seq("a.md", "b.md")
+    }
+  }
+
   test("should say which branch to use when a merge into another branch conflicts") {
     withConflict { (e, _) =>
       e.query("use branch dev")

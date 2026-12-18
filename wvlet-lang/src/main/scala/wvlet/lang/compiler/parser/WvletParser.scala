@@ -1163,6 +1163,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         abortStatement()
       case WvletToken.IDENTIFIER if isPickHead =>
         pickStatement()
+      case WvletToken.IDENTIFIER if isRebaseHead =>
+        rebaseStatement()
       case WvletToken.IDENTIFIER
           if t.str == "advance" &&
             scanner.peekAhead(2).lift(1).exists(n => n.str == "subscription") =>
@@ -1239,6 +1241,9 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   private def isAbortHead: Boolean =
     val ts = scanner.peekAhead(2)
     ts.headOption.exists(_.str == "abort") && ts.lift(1).exists(_.token == WvletToken.MERGE)
+
+  private def isRebaseHead: Boolean =
+    scanner.peekAhead(2).map(_.str).toList == List("rebase", "branch")
 
   // `revert changeset` or `cherry-pick changeset`
   private def isPickHead: Boolean =
@@ -1389,6 +1394,23 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       else
         None
     PickChangeset(op, version, ordinal, from, commaOptions(), spanFrom(t))
+  }
+
+  /** `rebase branch <name> onto <branch> [as <new branch>]` */
+  def rebaseStatement(): RebaseBranch = node {
+    val t     = consume(WvletToken.IDENTIFIER)
+    val usage = "rebase branch <name> onto <branch> [as <new branch>]"
+    softKeyword("branch", usage)
+    val source = identifierSingle()
+    softKeyword("onto", usage)
+    val onto = identifierSingle()
+    val as   =
+      if scanner.lookAhead().token == WvletToken.AS then
+        consume(WvletToken.AS)
+        Some(identifierSingle())
+      else
+        None
+    RebaseBranch(source, onto, as, spanFrom(t))
   }
 
   /** `abort merge ['<id>']` */
@@ -3358,7 +3380,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         // A next `extend <name> as ...` statement ends the query
         input
       case WvletToken.IDENTIFIER
-          if isPutHead || isRemoveHead || isResolveHead || isAbortHead || isPickHead =>
+          if isPutHead || isRemoveHead || isResolveHead || isAbortHead || isPickHead ||
+            isRebaseHead =>
         input
       case id if id.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str) =>
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate
