@@ -69,7 +69,13 @@ the engine doesn't; `WVLET_ENGINE_BENCH_DUCKDB_DEFAULTS=1` keeps DuckDB's defaul
 none over Parquet views), and `WVLET_ENGINE_BENCH_COLD=1` drops the engine's cached footers and
 file statistics before every run (and turns DuckDB's footer cache off), to time queries on files
 neither engine has seen. See [Performance](../engines/wvlet-engine-performance.md) for their
-SF10 effect. The `engine plan (ms)` column is the median time before the first operator
+SF10 effect.
+To compare on equal terms with DuckDB, which keeps only its footer cache and starts every run from SQL text:
+
+- `WVLET_ENGINE_BENCH_PASSES=10` runs the whole suite 10 times untimed on both engines before the first timed query, so the JIT has compiled the engine's code; every pass's times go to `<suite>-sf<sf>.passes.tsv`, and every timed run to `<suite>-sf<sf>.runs.tsv`.
+- `WVLET_ENGINE_BENCH_TIME_COMPILE=1` compiles each run's query from its `.wv` text inside the timed region (the `compile_ms` column of `*.runs.tsv`).
+- `WVLET_ENGINE_BENCH_STATS=per_run` (with `KEYS=none`) recomputes the statistics the engine reads from the data (string distinct counts, value samples, key run lengths) in every run, and `footer_only` plans from Parquet footers alone.
+- `WVLET_ENGINE_BENCH_LAST=q1` runs one query after all the others. The `engine plan (ms)` column is the median time before the first operator
 runs: model expansion, planning, and the subqueries and statistics reads done while planning
 (scalar and IN subqueries, materialized CTE estimates), so a small query's fixed cost shows apart
 from its execution.
