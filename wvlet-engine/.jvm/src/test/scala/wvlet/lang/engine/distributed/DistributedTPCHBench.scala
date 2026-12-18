@@ -62,6 +62,9 @@ import scala.util.control.NonFatal
   *   - `WVLET_DIST_BENCH_SLOTS`, `_TASKS`, `_BUCKETS`, `_RUNS`, `_QUERIES`: task slots per worker
   *     (default a slot per 2 of this host's engine threads, as a worker process takes), tasks per
   *     stage, buckets, timed runs (default 2; 0 times one cold run), and query names (default all)
+  *   - `WVLET_DIST_BENCH_BEFORE_QUERY`: a shell command run before each query's distributed runs,
+  *     outside their timing (e.g. dropping the page caches of every host); the bench fails if it
+  *     exits non-zero
   *   - `WVLET_DIST_BENCH_LOCAL`: `false` to skip the local engine runs; the `digest` column (of the
   *     sorted result rows) then compares results with another configuration's TSV
   *
@@ -243,6 +246,13 @@ class DistributedTPCHBench extends UniTest:
               None
             else
               Some(time(local))
+          env("BEFORE_QUERY").foreach { cmd =>
+            val start = System.nanoTime()
+            val rc    = ProcessBuilder("bash", "-c", cmd).inheritIO().start().waitFor()
+            if rc != 0 then
+              fail(s"${name}: WVLET_DIST_BENCH_BEFORE_QUERY exited with ${rc}")
+            info(f"${name}: before-query command took ${(System.nanoTime() - start) / 1e9}%.1f s")
+          }
           val before = cluster.stats.bucketJoins.get()
           val d      = time(dist)
           // Per run: every run plans the query again
