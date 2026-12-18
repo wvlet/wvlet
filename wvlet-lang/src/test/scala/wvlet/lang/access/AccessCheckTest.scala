@@ -161,7 +161,9 @@ class AccessCheckTest extends UniTest:
         "drop subscription etl",
         "merge branch dev",
         "resolve daily/'a.md' using 'secret.txt'",
-        "abort merge"
+        "abort merge",
+        "revert changeset 3",
+        "cherry-pick changeset 3 from branch dev"
       )
     do
       failure(newCompiler(alice), q).statusCode shouldBe StatusCode.PERMISSION_DENIED

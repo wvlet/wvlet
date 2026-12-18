@@ -422,7 +422,9 @@ drop branch exp
 merge branch dev with message: 'm'         -- merge dev's workspace files into the current branch (into main: another one); fails if a branch changed a table
 from system.merge_conflicts                -- after MERGE_CONFLICT: the files to settle, with git-style markers in text
 resolve docs/'a.md' using theirs           -- or ours, base, 'local/file.md'; the last one commits the merge
-abort merge                                -- drop the staged merge
+abort merge                                -- drop the staged merge (or revert, or cherry-pick)
+revert changeset 12                        -- undo version 12's file changes as a new commit (12.1: its transaction 1)
+cherry-pick changeset 30 from branch dev   -- apply dev's changeset here; conflicts stage as in a merge
 call set_workspace('docs', main_commits: 'merges')  -- main takes docs' changes only by merges
 ```
 

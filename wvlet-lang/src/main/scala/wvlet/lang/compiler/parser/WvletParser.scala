@@ -1161,6 +1161,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         resolveStatement()
       case WvletToken.IDENTIFIER if isAbortHead =>
         abortStatement()
+      case WvletToken.IDENTIFIER if isPickHead =>
+        pickStatement()
       case WvletToken.IDENTIFIER
           if t.str == "advance" &&
             scanner.peekAhead(2).lift(1).exists(n => n.str == "subscription") =>
@@ -1237,6 +1239,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   private def isAbortHead: Boolean =
     val ts = scanner.peekAhead(2)
     ts.headOption.exists(_.str == "abort") && ts.lift(1).exists(_.token == WvletToken.MERGE)
+
+  // `revert changeset` or `cherry-pick changeset`
+  private def isPickHead: Boolean =
+    val ts = scanner.peekAhead(4).map(_.str).toList
+    ts.take(2) == List("revert", "changeset") || ts == List("cherry", "-", "pick", "changeset")
 
   private def isWorkspacePathHead(verb: String): Boolean =
     val ts = scanner.peekAhead(8)
@@ -1338,6 +1345,51 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         (ws, p)
       case (ws, None) =>
         throw StatusCode.SYNTAX_ERROR.newException(usage, n.sourceLocation)
+
+  /**
+    * `revert changeset <version>[.<tx ordinal>] [with message: '...']`, or `cherry-pick changeset
+    * <version>[.<tx ordinal>] [from branch <name>] [with message: '...']`
+    */
+  def pickStatement(): PickChangeset = node {
+    val t  = consume(WvletToken.IDENTIFIER)
+    val op =
+      if t.str == "revert" then
+        PickChangeset.Revert
+      else
+        consume(WvletToken.MINUS)
+        consume(WvletToken.IDENTIFIER)
+        PickChangeset.CherryPick
+    val usage = s"${op} changeset <version>[.<transaction>]"
+    consume(WvletToken.IDENTIFIER)
+    val n                  = scanner.lookAhead()
+    val number             = """(\d{1,18})(?:\.(\d{1,9}))?[lL]?""".r
+    val (version, ordinal) =
+      n.token match
+        case WvletToken.INTEGER_LITERAL | WvletToken.LONG_LITERAL | WvletToken.DECIMAL_LITERAL |
+            WvletToken.DOUBLE_LITERAL | WvletToken.FLOAT_LITERAL =>
+          n.str.replace("_", "") match
+            case number(v, o) =>
+              consumeToken()
+              (v.toLong, Option(o).map(_.toInt))
+            case _ =>
+              throw StatusCode.SYNTAX_ERROR.newException(usage, n.sourceLocation)
+        case _ =>
+          throw StatusCode.SYNTAX_ERROR.newException(usage, n.sourceLocation)
+    val from =
+      if op == PickChangeset.CherryPick && {
+          // peekAhead starts at the looked-ahead token once there is one
+          scanner.lookAhead()
+          val ts = scanner.peekAhead(2)
+          ts.headOption.exists(_.token == WvletToken.FROM) && ts.lift(1).exists(_.str == "branch")
+        }
+      then
+        consume(WvletToken.FROM)
+        consumeToken()
+        Some(identifierSingle())
+      else
+        None
+    PickChangeset(op, version, ordinal, from, commaOptions(), spanFrom(t))
+  }
 
   /** `abort merge ['<id>']` */
   def abortStatement(): AbortMerge = node {
@@ -3305,7 +3357,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
       case WvletToken.IDENTIFIER if isExtendHead =>
         // A next `extend <name> as ...` statement ends the query
         input
-      case WvletToken.IDENTIFIER if isPutHead || isRemoveHead || isResolveHead || isAbortHead =>
+      case WvletToken.IDENTIFIER
+          if isPutHead || isRemoveHead || isResolveHead || isAbortHead || isPickHead =>
         input
       case id if id.isIdentifier && WvletParser.statementHeadSoftKeywords.contains(t.str) =>
         // Soft statement heads (`table <name> = { ... }`, `reshape <name> { ... }`) terminate

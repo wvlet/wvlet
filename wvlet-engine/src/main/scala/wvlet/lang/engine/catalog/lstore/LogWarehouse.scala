@@ -1449,6 +1449,24 @@ class LogWarehouse(
   ): StagedMerges.Outcome = onMergeTarget(into)(StagedMerges.merge(_, source, message))
 
   /**
+    * Reverts or cherry-picks (`op`) the changeset at `version` of branch `from` (the target without
+    * one), or only its transaction `ordinal`, on branch `into` (the current one without): one
+    * commit, or a staged pick when paths conflict ([[StagedMerges.pick]])
+    */
+  def pickChangeset(
+      op: WorkspaceMerge.PickOp,
+      version: Long,
+      ordinal: Option[Int] = None,
+      from: Option[String] = None,
+      into: Option[String] = None,
+      message: Option[String] = None
+  ): StagedMerges.Outcome =
+    onMergeTarget(into) { c =>
+      val source = from.filter(_ != c.branch).fold(c)(c.onBranch)
+      StagedMerges.pick(c, WorkspaceMerge.Pick(op, source, version, ordinal), message)
+    }
+
+  /**
     * Settles the conflict at `path` of workspace `key` in a staged merge into branch `into`, and
     * commits the merge when no conflict is left
     */

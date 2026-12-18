@@ -184,6 +184,24 @@ object ResolveConflict:
 /** Drop a merge staged into the current branch, or its only one: `abort merge ['<id>']` */
 case class AbortMerge(mergeId: Option[StringLiteral], span: Span) extends DDL
 
+/**
+  * Undo (`revert`) or apply again (`cherry-pick`) a changeset of an L-Store database's workspaces
+  * as a commit on the current branch: `revert changeset 12`, `cherry-pick changeset 12.1 from
+  * branch dev` (transaction 1 of version 12 alone)
+  */
+case class PickChangeset(
+    operation: String,
+    version: Long,
+    ordinal: Option[Int],
+    from: Option[NameExpr],
+    options: List[SaveOption],
+    span: Span
+) extends DDL
+
+object PickChangeset:
+  val Revert     = "revert"
+  val CherryPick = "cherry-pick"
+
 /** Read and write branch `name` of the current database for the session: `use branch exp` */
 case class UseBranch(name: NameExpr, span: Span) extends DDL
 

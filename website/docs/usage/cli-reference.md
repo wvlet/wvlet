@@ -199,6 +199,13 @@ wvlet workspace merge-resolve data/prod docs a.md --theirs     # or --ours, --ba
 wvlet workspace merge-abort data/prod                          # drop the staged merge
 ```
 
+[Revert or cherry-pick](../engines/wvlet-engine-lstore.md#revert) a changeset, a version or `<version>.<tx_ordinal>`, as a new commit on `main` or on `--into`:
+
+```bash
+wvlet workspace revert data/prod 12 -m 'undo 12'               # conflicts stage as in a merge
+wvlet workspace cherry-pick data/prod 30.1 --from dev          # transaction 1 of dev's version 30
+```
+
 To edit a workspace with ordinary tools, clone it into a folder and sync the folder with its branch, as with git. A commit goes straight to the branch, like a git commit followed by a push:
 
 ```bash

@@ -36,7 +36,7 @@ import java.nio.charset.StandardCharsets
   */
 object LogGoldenDatabases:
   /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
-  val releases: Seq[String] = Seq("1.0", "1.0-truncated")
+  val releases: Seq[String] = Seq("1.0", "1.0-truncated", "1.0-picks")
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
   def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
@@ -89,7 +89,7 @@ object LogGoldenDatabases:
     * commit names, which a garbage collection pass marks (`gc_marks/<n>.json`). Then subscriptions
     * (`subscriptions/<branch id>/<name>/<n>.json`): one advanced, one of every table, a stale one,
     * a dropped one, and one of branch dev. Then merges of branch dev, and staged merges
-    * (`merges/<branch id>/<merge id>/<n>.json`)
+    * (`merges/<branch id>/<merge id>/<n>.json`), with staged picks among them
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -613,6 +613,39 @@ object LogGoldenDatabases:
     record("golden-2", 1, run.copy(base = None, conflicts = run.conflicts.take(1)))
     record("golden-2", 2, StagedMerges.Record.End(committed = false, run.time))
 
+    // Staged picks (`pick` records): a revert of main's last changeset with a resolution, and an
+    // aborted cherry-pick of one transaction of dev's
+    import WorkspaceMerge.PickOp
+    val revert = run.copy(
+      source = LogBranches.Main,
+      sourceId = c.branchId,
+      seq = c.head,
+      base = Some(c.branchId -> (c.head - 1)),
+      conflicts = run.conflicts.take(2),
+      message = "Revert changeset",
+      pick = Some((PickOp.Revert, None))
+    )
+    record("golden-3", 1, revert)
+    val first = revert.conflicts.head
+    record(
+      "golden-3",
+      2,
+      StagedMerges
+        .Record
+        .Resolve(merged, first.path, first.sides, Resolution.Theirs, "wvlet", run.time)
+    )
+    record(
+      "golden-4",
+      1,
+      run.copy(
+        base = Some(dev.branchId -> (run.seq - 1)),
+        conflicts = run.conflicts.take(1),
+        message = "Cherry-pick",
+        pick = Some((PickOp.CherryPick, Some(0)))
+      )
+    )
+    record("golden-4", 2, StagedMerges.Record.End(committed = false, run.time))
+
   end write
 
   private def committed(c: LogCatalog, ops: Seq[CatalogOp]): Unit =
@@ -825,7 +858,12 @@ object LogGoldenDatabases:
                   s"${x.name}/${x.path} ${StagedMerges.nameOf(x.reason)} ${sha(x.base)} " +
                     s"${sha(x.ours)} ${sha(x.theirs)} ${x.sides.take(8)}"
                 )
-              s"run ${r.source}@${r.seq} base ${r.base.map(_._2)} target ${r.targetSeq} " +
+              val kind =
+                r.pick
+                  .fold("run")((op, ordinal) =>
+                    s"pick ${op.label} ordinal ${ordinal.getOrElse("-")}"
+                  )
+              s"${kind} ${r.source}@${r.seq} base ${r.base.map(_._2)} target ${r.targetSeq} " +
                 s"message ${r.message} conflicts [${cs.mkString("; ")}]"
             case r: Record.Resolve =>
               s"resolve ${r.path} ${r.sides.take(8)} ${r.resolution}"

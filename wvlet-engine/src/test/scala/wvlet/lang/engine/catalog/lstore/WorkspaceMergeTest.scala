@@ -229,6 +229,17 @@ class WorkspaceMergeTest extends UniTest:
     db.files("main") shouldBe Map("a.md" -> "again", "b.md" -> "dev b.md", "c.md" -> "kept")
   }
 
+  test("should take the source's new head when a staged merge runs again") {
+    val db = withDev("a.md" -> "a")
+    Seq("main", "dev").foreach(b => db.put(b, "a.md", b))
+    conflicts(db.merge("dev"))
+    db.put("dev", "later.md", "later")
+    conflicts(db.merge("dev")).map(_.path) shouldBe Seq("a.md")
+    merged(db.resolve("a.md", ResolveUsing.Theirs))
+    db.files("main") shouldBe Map("a.md" -> "dev", "later.md" -> "later")
+    db.merge("dev") shouldBe Outcome.UpToDate
+  }
+
   test("should abort a staged merge") {
     val db = withDev("a.md" -> "a")
     Seq("main", "dev").foreach(b => db.put(b, "a.md", b))

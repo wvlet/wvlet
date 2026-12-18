@@ -370,6 +370,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         code(a) {
           group(wl("abort merge", a.mergeId.map(expr(_))))
         }
+      case p: PickChangeset =>
+        code(p) {
+          group(
+            wl(p.operation, "changeset", s"${p.version}${p.ordinal.fold("")(o => s".${o}")}") +
+              p.from.map(b => ws + wl("from branch", expr(b))).getOrElse(empty) +
+              withOptions(p.options)
+          )
+        }
       case d: DropBranch =>
         code(d) {
           group(wl("drop branch", expr(d.name)))

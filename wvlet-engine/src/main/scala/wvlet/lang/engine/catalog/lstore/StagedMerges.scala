@@ -30,7 +30,11 @@ object StagedMerges extends LogSupport:
 
   /** A record of a staged merge */
   enum Record:
-    /** The merge of version `seq` of branch `source` ran at version `targetSeq` */
+    /**
+      * The merge of version `seq` of branch `source` ran at version `targetSeq`. With `pick`, it is
+      * a pick of the changeset at `seq` (with its transaction ordinal, if one), whose `base` is the
+      * version before it
+      */
     case Run(
         source: String,
         sourceId: String,
@@ -40,7 +44,8 @@ object StagedMerges extends LogSupport:
         conflicts: Seq[Conflict],
         message: String,
         author: String,
-        time: Long
+        time: Long,
+        pick: Option[(PickOp, Option[Int])] = None
     )
 
     /** Settles a conflict whose sides are `sides` */
@@ -55,6 +60,8 @@ object StagedMerges extends LogSupport:
 
     /** The merge committed, or was aborted */
     case End(committed: Boolean, time: Long)
+
+  end Record
 
   /** The state the records of a staged merge leave: `first` is the time of its first one */
   case class Staged(
@@ -79,6 +86,9 @@ object StagedMerges extends LogSupport:
     def expiresAt: Long = first + LogStorage.GraceMillis - expiryMargin
 
     def isLive(now: Long): Boolean = ended.isEmpty && now < expiresAt
+
+    /** `merge`, or the pick's operation */
+    def operation: String = run.pick.fold("merge")(_._1.label)
 
   private def folderOf(branchId: String): String = s"${folder}${branchId}/"
 
@@ -209,10 +219,10 @@ object StagedMerges extends LogSupport:
       throw StatusCode.INVALID_ARGUMENT.newException(s"Can't merge branch ${source} into itself")
     val from   = c.onBranch(source)
     val side   = Side(from, from.head)
-    val staged = of(c).filter(_.run.sourceId == from.branchId).lastOption
+    val staged = of(c).filter(s => s.run.pick.isEmpty && s.run.sourceId == from.branchId).lastOption
     staged match
       case Some(s) =>
-        finish(c, s, side, message.getOrElse(s.run.message), author)
+        finish(c, s, message.getOrElse(s.run.message), author, Some(side))
       case None =>
         val id   = ULID.newULIDString
         val text = message.getOrElse(defaultMessage(source, c.branch))
@@ -226,6 +236,47 @@ object StagedMerges extends LogSupport:
             Outcome.Conflicts(id, p.conflicts, changed = true)
 
   end merge
+
+  /**
+    * Pick `p` on branch `c`: one commit, or with conflicts, a staged pick, which `resolve` and
+    * `abort` settle as a merge. The same pick staged already runs again
+    */
+  def pick(c: LogCatalog, p: Pick, message: Option[String], author: String = "wvlet"): Outcome =
+    val key    = (p.op, p.ordinal)
+    val staged =
+      of(c)
+        .filter(s =>
+          s.run.pick.contains(key) && s.run.sourceId == p.source.branchId && s.run.seq == p.seq
+        )
+        .lastOption
+    staged match
+      case Some(s) =>
+        finish(c, s, message.getOrElse(s.run.message), author)
+      case None =>
+        val id   = ULID.newULIDString
+        val text = message.getOrElse(s"${p.op.label.capitalize} ${p.label}")
+        runPick(p, c, id, text, author) match
+          case Result.UpToDate =>
+            Outcome.UpToDate
+          case Result.Merged(seq, n) =>
+            Outcome.Merged(seq, n)
+          case Result.Conflicts(plan) =>
+            c.database.put(path(c.branchId, id, 1), encode(pickRunOf(p, plan, text, author)))
+            Outcome.Conflicts(id, plan.conflicts, changed = true)
+
+  private def pickRunOf(p: Pick, plan: Plan, message: String, author: String): Record.Run = Record
+    .Run(
+      p.source.branch,
+      p.source.branchId,
+      p.seq,
+      Some(p.source.branchId -> (p.seq - 1)),
+      plan.target.seq,
+      plan.conflicts,
+      message,
+      author,
+      System.currentTimeMillis(),
+      Some((p.op, p.ordinal))
+    )
 
   /** The error that reports a merge's conflicts, with the `next` steps to settle them */
   def conflictError(o: Outcome.Conflicts, next: String): WvletLangException =
@@ -246,7 +297,7 @@ object StagedMerges extends LogSupport:
     p.source.catalog.branch,
     p.source.catalog.branchId,
     p.source.seq,
-    p.mergeFrom.base,
+    p.mergeFrom.flatMap(_.base),
     p.target.seq,
     p.conflicts,
     message,
@@ -258,9 +309,9 @@ object StagedMerges extends LogSupport:
   private def finish(
       c: LogCatalog,
       s: Staged,
-      source: Side,
       message: String,
-      author: String
+      author: String,
+      head: Option[Side] = None
   ): Outcome =
     committedAs(c, s.id) match
       case Some(Result.Merged(seq, n)) =>
@@ -269,9 +320,30 @@ object StagedMerges extends LogSupport:
       case _ =>
         // Not a merge another session aborted meanwhile
         live(c, s.id)
-        run(source, c, s.id, message, author, s.resolutions) match
+        // A merge run again takes the source's new head; a pick keeps its changeset
+        val source = head.getOrElse(sourceOf(c, s))
+        val result =
+          s.run.pick match
+            case Some((op, ordinal)) =>
+              runPick(
+                Pick(op, source.catalog, s.run.seq, ordinal),
+                c,
+                s.id,
+                message,
+                author,
+                s.resolutions
+              )
+            case None =>
+              run(source, c, s.id, message, author, s.resolutions)
+        result match
           case Result.Conflicts(p) =>
-            append(c, s.id)(_ => runOf(p, message, author))
+            append(c, s.id)(_ =>
+              s.run.pick match
+                case Some((op, ordinal)) =>
+                  pickRunOf(Pick(op, source.catalog, s.run.seq, ordinal), p, message, author)
+                case None =>
+                  runOf(p, message, author)
+            )
             val known = s.open.map(x => (x.workspace, x.path)).toSet
             Outcome.Conflicts(
               s.id,
@@ -279,21 +351,21 @@ object StagedMerges extends LogSupport:
               changed = p.conflicts.exists(x => !known((x.workspace, x.path)))
             )
           case Result.Merged(seq, n) =>
-            end(c, s)
+            end(c, s, committed = true)
             Outcome.Merged(seq, n)
           case Result.UpToDate =>
-            end(c, s)
+            end(c, s, committed = false)
             Outcome.UpToDate
 
   end finish
 
   // A committed merge is known from the log: the record only saves later readers the lookup
-  private def end(c: LogCatalog, s: Staged): Unit =
+  private def end(c: LogCatalog, s: Staged, committed: Boolean): Unit =
     val latest = read(c.database, c.branchId, s.id).getOrElse(s)
     c.database
       .putIfAbsent(
         path(c.branchId, s.id, latest.last + 1),
-        encode(Record.End(committed = true, System.currentTimeMillis()))
+        encode(Record.End(committed, System.currentTimeMillis()))
       )
 
   /**
@@ -342,7 +414,7 @@ object StagedMerges extends LogSupport:
       )
     // Settling a path may free the one in its way, which only another run tells
     if next.open.forall(_.reason == ConflictReason.Folder) then
-      finish(c, next, sourceOf(c, next), next.run.message, next.run.author)
+      finish(c, next, next.run.message, next.run.author)
     else
       Outcome.Conflicts(next.id, next.open, changed = false)
 
@@ -374,6 +446,7 @@ object StagedMerges extends LogSupport:
   val conflictSchema: Schema = Schema(
     IndexedSeq(
       Field("merge_id", PType.Str),
+      Field("operation", PType.Str),
       Field("source", PType.Str),
       Field("source_version", PType.Int64),
       Field("workspace", PType.Str),
@@ -412,6 +485,7 @@ object StagedMerges extends LogSupport:
                 None
         Seq(
           s.id,
+          s.operation,
           s.run.source,
           s.run.seq,
           x.name,
@@ -550,20 +624,40 @@ object StagedMerges extends LogSupport:
     val fields =
       r match
         case r: Record.Run =>
+          val (kind, extra) =
+            r.pick match
+              case Some((op, ordinal)) =>
+                (
+                  "pick",
+                  Seq(
+                    "operation" -> str(op.label),
+                    "ordinal"   -> ordinal.fold(JSONNull(): JSONValue)(o => JSONLong(o.toLong))
+                  )
+                )
+              case None =>
+                (
+                  "run",
+                  Seq(
+                    "base" ->
+                      r.base
+                        .fold(JSONNull(): JSONValue)((b, s) =>
+                          JSONArray(IndexedSeq(str(b), JSONLong(s)))
+                        )
+                  )
+                )
           Seq(
-            "kind"      -> str("run"),
+            "kind"      -> str(kind),
             "source"    -> str(r.source),
             "source_id" -> str(r.sourceId),
-            "version"   -> JSONLong(r.seq),
-            "base"      ->
-              r.base
-                .fold(JSONNull(): JSONValue)((b, s) => JSONArray(IndexedSeq(str(b), JSONLong(s)))),
-            "target_version" -> JSONLong(r.targetSeq),
-            "conflicts"      -> JSONArray(r.conflicts.map(conflictJSON).toIndexedSeq),
-            "message"        -> str(r.message),
-            "author"         -> str(r.author),
-            "time_millis"    -> JSONLong(r.time)
-          )
+            "version"   -> JSONLong(r.seq)
+          ) ++ extra ++
+            Seq(
+              "target_version" -> JSONLong(r.targetSeq),
+              "conflicts"      -> JSONArray(r.conflicts.map(conflictJSON).toIndexedSeq),
+              "message"        -> str(r.message),
+              "author"         -> str(r.author),
+              "time_millis"    -> JSONLong(r.time)
+            )
         case r: Record.Resolve =>
           Seq(
             "kind"        -> str("resolve"),
@@ -667,18 +761,29 @@ object StagedMerges extends LogSupport:
       )
     val f = Fields(JSON.parse(text))
     f.str("kind") match
-      case "run" =>
+      case "run" | "pick" =>
+        val pick =
+          Option.when(f.str("kind") == "pick")(
+            (
+              PickOp.values.find(_.label == f.str("operation")).getOrElse(throw invalid),
+              f.get("ordinal").map(longOf(_).toInt)
+            )
+          )
         Record.Run(
           f.str("source"),
           f.str("source_id"),
           f.long("version"),
-          f.get("base")
-            .map {
-              case JSONArray(IndexedSeq(JSONString(b), s)) =>
-                b -> longOf(s)
-              case _ =>
-                throw invalid
-            },
+          if pick.isDefined then
+            Some(f.str("source_id") -> (f.long("version") - 1))
+          else
+            f.get("base")
+              .map {
+                case JSONArray(IndexedSeq(JSONString(b), s)) =>
+                  b -> longOf(s)
+                case _ =>
+                  throw invalid
+              }
+          ,
           f.long("target_version"),
           f.get("conflicts") match
             case Some(JSONArray(cs)) =>
@@ -688,7 +793,8 @@ object StagedMerges extends LogSupport:
           ,
           f.str("message"),
           f.str("author"),
-          f.long("time_millis")
+          f.long("time_millis"),
+          pick
         )
       case "resolve" =>
         Record.Resolve(
