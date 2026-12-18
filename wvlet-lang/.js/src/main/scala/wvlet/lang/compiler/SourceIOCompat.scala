@@ -27,13 +27,11 @@ trait SourceIOCompat:
 
   def existsFile(path: String): Boolean = IO.exists(IOPath.parse(path))
 
-  def isDirectory(path: String): Boolean =
-    val p = IOPath.parse(path)
-    IO.exists(p) && IO.isDirectory(p)
+  def isDirectory(path: String): Boolean = IO.isDirectory(IOPath.parse(path))
 
   def listFiles(path: String): List[String] =
     val p = IOPath.parse(path)
-    if IO.exists(p) && IO.isDirectory(p) then
+    if IO.isDirectory(p) then
       IO.list(p, ListOptions.default).map(_.path).toList
     else
       Nil
