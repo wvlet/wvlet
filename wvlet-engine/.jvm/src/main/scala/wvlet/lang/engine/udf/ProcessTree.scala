@@ -14,7 +14,7 @@
 package wvlet.lang.engine.udf
 
 /** Stops a process together with the processes it started */
-private[udf] object ProcessTree:
+private[engine] object ProcessTree:
   def kill(p: Process): Unit =
     p.descendants().forEach(d => d.destroyForcibly())
     p.destroyForcibly()

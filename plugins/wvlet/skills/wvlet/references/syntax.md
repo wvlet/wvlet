@@ -424,6 +424,7 @@ merge branch dev with message: 'm'         -- merge dev's workspace files into t
 from system.merge_conflicts                -- after MERGE_CONFLICT: the files to settle, with git-style markers in text
 resolve docs/'a.md' using theirs           -- or ours, base, 'local/file.md'; the last one commits the merge
 abort merge                                -- drop the staged merge (or revert, or cherry-pick)
+merge branch dev with resolver: 'sh r.sh'  -- on conflicts, run r.sh: one JSON conflict per stdin line (workspace, path, reason, base, ours, theirs, text); it prints {"workspace","path","using":"ours|theirs|base"} or "text"/"base64" per settled conflict
 revert changeset 12                        -- undo version 12's file changes as a new commit (12.1: its transaction 1)
 cherry-pick changeset 30 from branch dev   -- apply dev's changeset here; conflicts stage as in a merge
 rebase branch dev onto main as dev2        -- replay dev's changesets onto main's head (no `as`: re-create dev); after a conflict, resolve on dev2 and run it again

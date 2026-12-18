@@ -180,6 +180,42 @@ class WvletWorkspaceCommandTest extends UniTest:
     output("workspace", "merge-abort", mdb, "--into", "dev") shouldContain "Aborted merge"
   }
 
+  test("should settle a merge's conflicts with a resolver command") {
+    // Server tests in the same JVM turn user code off for the process
+    wvlet.lang.compiler.udf.UdfPolicy.resetProcessPolicyForTest()
+    val db3 = s"${base}/db-resolver"
+    // Each version in a folder of its own, since a script's files are all written first
+    def write(text: String): String =
+      val f = s"${base}/r-${text.trim}/r.md"
+      FileSystem.writeString(IOPath.parse(f), text)
+      f
+    WvletMain.main(
+      Array(
+        "run",
+        s"""create database '${db3}' as d3
+           |use d3
+           |create workspace docs
+           |put '${write("base\n")}' to docs
+           |create branch dev
+           |put '${write("main\n")}' to docs""".stripMargin
+      )
+    )
+    WvletMain.main(
+      Array(
+        "run",
+        s"import database '${db3}' as d3\nuse d3\nuse branch dev\nput '${write("dev\n")}' to docs"
+      )
+    )
+    val script = s"${base}/resolve.sh"
+    FileSystem.writeString(
+      IOPath.parse(script),
+      "cat > /dev/null\nprintf '%s\\n' " +
+        "'{\"workspace\":\"docs\",\"path\":\"r.md\",\"using\":\"ours\"}'\n"
+    )
+    output("workspace", "merge", db3, "dev", "--resolver", s"sh ${script}") shouldContain "Merged"
+    output("workspace", "get", db3, "docs", "r.md") shouldBe "main\n"
+  }
+
   test("should revert and cherry-pick changesets") {
     val pdb                                      = s"${base}/pdb"
     def file(name: String, text: String): String =

@@ -427,6 +427,18 @@ object StagedMerges extends LogSupport:
 
   end resolve
 
+  /**
+    * Staged merge `id` of branch `c`, or its only one with open conflicts, with the input lines of
+    * a [[MergeResolver]] for those conflicts
+    */
+  def resolverInput(c: LogCatalog, id: Option[String]): (String, Seq[(Conflict, String)]) =
+    val s    = find(c, id, "open conflicts")(_.open.nonEmpty)
+    val read = reader(c)
+    (s.id, s.open.map(x => x -> MergeResolver.inputLine(s.id, x, read)))
+
+  /** The open conflicts of staged merge `id` of branch `c` */
+  def openOf(c: LogCatalog, id: String): Outcome = Outcome.Conflicts(id, live(c, id).open, false)
+
   private def sourceOf(c: LogCatalog, s: Staged): Side =
     def gone = StatusCode
       .INVALID_ARGUMENT

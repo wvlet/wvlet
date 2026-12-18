@@ -20,6 +20,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.catalog.MemTable
 import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.S3Settings
@@ -1529,35 +1530,93 @@ class LogWarehouse(
       mergeId: Option[String] = None
   ): StagedMerges.Outcome =
     onMergeTarget(into) { c =>
-      val id = requireWorkspace(c.latest, key)
-      StagedMerges.resolve(c, id, path, mergeId) { (merge, conflict) =>
-        import WorkspaceMerge.Resolution
-        using match
-          case LogWarehouse.ResolveUsing.Ours =>
-            Resolution.Ours
-          case LogWarehouse.ResolveUsing.Theirs =>
-            Resolution.Theirs
-          case LogWarehouse.ResolveUsing.Base =>
-            Resolution.Base
-          case LogWarehouse.ResolveUsing.File(bytes) =>
-            if conflict.reason == WorkspaceMerge.ConflictReason.Text &&
-              TextLines.decode(bytes).exists(WorkingCopy.hasMarkers)
-            then
-              throw StatusCode
-                .INVALID_ARGUMENT
-                .newException(s"The file for ${path} still has conflict markers: edit them out")
-            Resolution.File(
-              WorkspaceMerge.upload(
-                c,
-                id,
-                merge,
-                path,
-                bytes,
-                WorkspaceMerge.attributesOf(conflict)
-              )
-            )
-      }
+      settle(c, requireWorkspace(c.latest, key), path, using, mergeId)
     }
+
+  // Settles the conflict at `path` of workspace `id` in a staged merge into branch `c`
+  private def settle(
+      c: LogCatalog,
+      id: LogId,
+      path: String,
+      using: LogWarehouse.ResolveUsing,
+      mergeId: Option[String]
+  ): StagedMerges.Outcome =
+    StagedMerges.resolve(c, id, path, mergeId) { (merge, conflict) =>
+      import WorkspaceMerge.Resolution
+      using match
+        case LogWarehouse.ResolveUsing.Ours =>
+          Resolution.Ours
+        case LogWarehouse.ResolveUsing.Theirs =>
+          Resolution.Theirs
+        case LogWarehouse.ResolveUsing.Base =>
+          Resolution.Base
+        case LogWarehouse.ResolveUsing.File(bytes) =>
+          if conflict.reason == WorkspaceMerge.ConflictReason.Text &&
+            TextLines.decode(bytes).exists(WorkingCopy.hasMarkers)
+          then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"The file for ${path} still has conflict markers: edit them out")
+          Resolution.File(
+            WorkspaceMerge.upload(c, id, merge, path, bytes, WorkspaceMerge.attributesOf(conflict))
+          )
+    }
+
+  /**
+    * Settles the open conflicts of staged merge `mergeId` into branch `into` (its only one with
+    * open conflicts without) with resolver `command` ([[MergeResolver]]), each as `resolve` would;
+    * the merge commits when none is left
+    */
+  def resolveWith(
+      command: String,
+      into: Option[String] = None,
+      mergeId: Option[String] = None
+  ): StagedMerges.Outcome =
+    UdfPolicy.checkCommandsAllowed("A merge resolver")
+    onMergeTarget(into) { c =>
+      import WorkspaceMerge.ConflictReason
+      val (id, input) = StagedMerges.resolverInput(c, mergeId)
+      val settled     = MergeResolver.resolutions(
+        MergeResolver.runCommand(command, input.map(_._2), MergeResolver.TimeoutMillis)
+      )
+      def invalid(why: String) = StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"The merge resolver's answer can't be used, so nothing was settled: ${why}")
+      // Every line is checked before the first is applied, so an error settles nothing
+      val planned = settled.map { (ws, path, using) =>
+        val x = input
+          .map(_._1)
+          .find(x => x.name == ws && x.path == path)
+          .getOrElse(throw invalid(s"${ws}/'${path}' isn't in conflict"))
+        using match
+          case LogWarehouse.ResolveUsing.File(bytes)
+              if x.reason == ConflictReason.Text &&
+                TextLines.decode(bytes).exists(WorkingCopy.hasMarkers) =>
+            throw invalid(s"the file for ${path} still has conflict markers")
+          case LogWarehouse.ResolveUsing.Base if x.reason == ConflictReason.NoBase =>
+            throw invalid(s"the merge base of '${path}' can't be read")
+          case u if x.reason == ConflictReason.Folder && u != LogWarehouse.ResolveUsing.Ours =>
+            throw invalid(s"'${path}' is in the way of a folder: only ours settles it")
+          case _ =>
+            ()
+        (x, using)
+      }
+      val twice = planned
+        .groupBy(p => (p._1.name, p._1.path))
+        .collect {
+          case (k, ps) if ps.size > 1 =>
+            s"${k._1}/'${k._2}'"
+        }
+      if twice.nonEmpty then
+        throw invalid(s"it settled ${twice.mkString(", ")} more than once")
+      var out: StagedMerges.Outcome = StagedMerges.openOf(c, id)
+      planned.foreach { (x, using) =>
+        out = settle(c, x.workspace, x.path, using, Some(id))
+      }
+      out
+    }
+
+  end resolveWith
 
   /** Drops staged merge `mergeId` into branch `into`, or its only one. Returns its id */
   def abortMerge(mergeId: Option[String] = None, into: Option[String] = None): String =

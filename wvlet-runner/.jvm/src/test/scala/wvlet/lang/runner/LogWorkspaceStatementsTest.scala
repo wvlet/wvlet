@@ -184,6 +184,69 @@ class LogWorkspaceStatementsTest extends UniTest:
   private def textOf(e: WvletEmbed): Any =
     e.query("from read_text(docs, 'a.md')\nselect text").rows.flatten.head
 
+  // A resolver script under `src` that settles a.md with `json` (fields after workspace and path)
+  private def resolver(src: String, json: String): String =
+    val f = s"${src}/resolve-${System.nanoTime()}.sh"
+    FileSystem.writeString(
+      IOPath.parse(f),
+      "cat > /dev/null\nprintf '%s\\n' '{\"workspace\":\"docs\",\"path\":\"a.md\"," + json + "}'\n"
+    )
+    s"sh ${f}"
+
+  test("should settle merge conflicts with a resolver command") {
+    withConflict { (e, src) =>
+      e.query(s"merge branch dev with resolver: '${resolver(src, "\"using\":\"theirs\"")}'")
+      textOf(e) shouldBe "dev"
+      e.query("from read_text(docs, 'b.md')\nselect text").rows.flatten shouldBe Seq("# B")
+    }
+  }
+
+  test("should hand the resolver each conflict's sides and keep what it leaves open") {
+    withConflict { (e, src) =>
+      val seen = s"${src}/seen.json"
+      val err  = errorOf(e, s"merge branch dev with resolver: 'cat > ${seen}'")
+      err.statusCode shouldBe StatusCode.MERGE_CONFLICT
+      val line = FileSystem.readString(IOPath.parse(seen))
+      line shouldContain "\"workspace\":\"docs\",\"path\":\"a.md\",\"reason\":\"text\""
+      line shouldContain "\"base\":\"base\",\"ours\":\"main\",\"theirs\":\"dev\""
+      line shouldContain "<<<<<<< ours"
+      errorOf(e, "merge branch dev with resolver: 'exit 3'").getMessage shouldContain
+        "exited with 3"
+      val markers = resolver(src, "\"text\":\"<<<<<<< ours\\nx\\n=======\\ny\\n>>>>>>> theirs\\n\"")
+      errorOf(e, s"merge branch dev with resolver: '${markers}'").getMessage shouldContain
+        "still has conflict markers"
+      val twice = s"${src}/twice.sh"
+      FileSystem.writeString(
+        IOPath.parse(twice),
+        "cat > /dev/null\necho '{\"workspace\":\"docs\",\"path\":\"a.md\",\"using\":\"ours\"}'\n" +
+          "echo '{\"workspace\":\"docs\",\"path\":\"a.md\",\"using\":\"theirs\"}'\n"
+      )
+      errorOf(e, s"merge branch dev with resolver: 'sh ${twice}'").getMessage shouldContain
+        "more than once"
+      e.query("from system.merge_conflicts\nwhere resolution is null\nselect path")
+        .rows
+        .flatten shouldBe Seq("a.md")
+      val fixed = resolver(src, "\"text\":\"both\\n\"")
+      e.query(s"merge branch dev with resolver: '${fixed}'")
+      textOf(e) shouldBe "both\n"
+    }
+  }
+
+  test("should refuse a merge resolver where user code is disabled") {
+    withConflict { (e, _) =>
+      wvlet
+        .lang
+        .compiler
+        .udf
+        .UdfPolicy
+        .resetProcessPolicyForTest(wvlet.lang.compiler.udf.UdfPolicy.default.withEnabled(false))
+      try
+        errorOf(e, "merge branch dev with resolver: 'true'").statusCode shouldBe
+          StatusCode.PERMISSION_DENIED
+      finally wvlet.lang.compiler.udf.UdfPolicy.resetProcessPolicyForTest()
+    }
+  }
+
   test("should merge a branch") {
     withDocs { (e, src) =>
       e.query(s"put '${src}/a.md' to docs")

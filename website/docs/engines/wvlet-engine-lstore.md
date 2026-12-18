@@ -336,6 +336,19 @@ abort merge                                  -- or drop the merge
 - A staged merge expires after about 3 days. Merge again to start over.
 - When several staged merges have the same conflict, name one: `resolve docs/'a.md' using ours with merge_id: '<id>'` or `abort merge '<id>'`.
 
+#### Settle conflicts with a resolver {#merge-resolver}
+
+A resolver is a command, such as a coding agent or a script, that settles a merge's conflicts as soon as they appear, so a fleet of agents doesn't wait on a person:
+
+```wvlet
+merge branch dev with resolver: 'python3 resolve.py'
+```
+
+- The command runs with `sh -c` when the merge conflicts. It reads one JSON object per conflict on standard input: `merge_id`, `workspace`, `path`, `reason`, and `base`, `ours`, `theirs`, and `text` (with git's markers) as UTF-8 text, null for a missing side or a binary file.
+- It writes one JSON object per conflict it settles: `workspace`, `path`, and `using` (`ours`, `theirs`, or `base`), `text`, or `base64` with the file's content. Each counts as a `resolve`, so a text that still has conflict markers is refused.
+- When it settles every conflict, the merge commits. Conflicts it leaves out stay staged, and the merge fails with MERGE_CONFLICT as without a resolver. A command that exits non-zero or runs over 10 minutes fails the merge, which stays staged.
+- The resolver runs where Wvlet runs, as user code: it is refused where user-defined functions are off (`udf.enabled = false`, as on a server).
+
 Merges work on files only. A merge fails, and names the table, when either branch changed a table since the version they had in common. Keep workspaces you want to merge in a database of their own.
 
 To let `main` change only by merges, set `main_commits`. A `put`, `remove`, or working copy commit on `main` then fails:

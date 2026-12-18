@@ -145,6 +145,15 @@ object UdfPolicy:
             "disabled in this process (udf.enabled = false)"
         )
 
+  /** Fail with PERMISSION_DENIED when this process runs no user command, such as `what` */
+  def checkCommandsAllowed(what: String): Unit =
+    if !processPolicy.enabled then
+      throw StatusCode
+        .PERMISSION_DENIED
+        .newException(
+          s"${what} is not allowed: user code is disabled in this process (udf.enabled = false)"
+        )
+
   /**
     * Fail with PERMISSION_DENIED when this process runs no script function: until a folder is
     * allowed with `--allow-udf-dir`
