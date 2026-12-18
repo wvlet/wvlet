@@ -42,7 +42,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Show the usage of workspace commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet workspace (ls|get|put|rm|log|diff) <database path> <workspace> ... " +
+    "Usage: wvlet workspace (ls|get|put|rm|log|diff|blame) <database path> <workspace> ... " +
       "[--profile <AWS profile>]\n" +
       "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>]\n" +
       "       wvlet workspace merge-conflicts <database path> [--into <branch>]\n" +
@@ -55,7 +55,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "       wvlet workspace rebase <database path> <branch> [--onto <branch>] [--as <branch>]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
-      "branch <name>|merge <branch>|log [<path>]|resolve <path>... [--theirs]) [--dir <folder>]"
+      "branch <name>|merge <branch>|log [<path>]|blame [<glob>]|resolve <path>... [--theirs]) [--dir <folder>]"
   )
 
   @command(description = "Copy a workspace branch into a local folder to edit and commit")
@@ -497,6 +497,36 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
             .INVALID_ARGUMENT
             .newException(s"wvlet workspace log ${database.get} needs a workspace")
         printLines(workingCopy(dir, profile).log(database.orElse(path)))
+
+  @command(description =
+    "List each line of a workspace's text files with the commit that last changed it, as JSON " +
+      "lines; in a workspace folder, those of its branch"
+  )
+  def blame(
+      @argument(description =
+        "The L-Store database folder, or its s3://, gs://, or az:// URI (in a workspace " +
+          "folder: a path or glob)"
+      )
+      database: Option[String] = None,
+      @argument(description = "The workspace: docs, or sales.docs in schema sales")
+      workspace: Option[String] = None,
+      @argument(description = "A path or glob of the files (default: every text file)")
+      glob: Option[String] = None,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    workspace match
+      case Some(ws) =>
+        val w = open(database.get, profile)
+        printLines(w.workspaceFiles(ws, w.pinnedSeq, glob, "blame", Some("blame")))
+      case None =>
+        if database.exists(_.contains("://")) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"wvlet workspace blame ${database.get} needs a workspace")
+        printLines(workingCopy(dir, profile).blame(database))
 
   @command(description =
     "Diff a workspace folder against its version, or write the net path changes between two " +

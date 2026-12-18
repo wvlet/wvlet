@@ -108,6 +108,9 @@ class WvletWorkspaceCommandTest extends UniTest:
     output("workspace", "log", "--dir", wc).trim.split("\n").toSeq.size shouldBe 2
     output("workspace", "log", "notes", "--dir", wc).trim.split("\n").toSeq.size shouldBe 1
     output("workspace", "log", db2, "docs", "--path", "c.md") shouldContain "\"c.md\""
+    output("workspace", "blame", db2, "docs", "c.md") shouldContain
+      "\"message\":\"Merge branch 'exp' into main\""
+    output("workspace", "blame", "c.md", "--dir", wc) shouldContain "\"text\":\"c\""
   }
 
   test("should need --from for diff and a path for rm") {

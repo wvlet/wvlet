@@ -396,6 +396,7 @@ put 'out/r.md' to docs/'reports/latest.md' -- one file at a path; docs/'runs/' p
 remove docs/'tmp/', docs/'old.md'          -- a folder (ending in /) and a file, as one commit
 from docs                                  -- path, bytes, sha256, content_type, mode, metadata, object_path, version (at version n too)
 from read_text(docs, '**/*.md')            -- the files a glob matches, with column text; files(docs, 'g') without content, read_bytes(...) with base64
+from blame(docs, 'a.md')                   -- per line: path, line, text, and the version, tx_id, author, time, message that last changed it
 show log in docs                           -- commits that changed docs: message, added, modified, deleted, paths (all: system.workspace_log)
 from changes(docs, from: 120)              -- path changes per transaction: _change add/modify/delete
 show diff in docs from version 120 to version 130  -- net path changes = changes(docs, from: 120, to: 130, net: true)

@@ -429,6 +429,15 @@ class WorkingCopy private (
     warehouse.workspaceLog(state.workspace, "log", path)
 
   /**
+    * The lines of the text files matching `glob` at the branch's latest version, each with the
+    * changeset that last changed it, as `blame(docs, glob)` reads them; local edits aren't included
+    */
+  def blame(glob: Option[String]): MemTable =
+    val head = catalog.head
+    checkWorkspace(head)
+    warehouse.workspaceFiles(state.workspace, head, glob, "blame", Some("blame"))
+
+  /**
     * Marks conflicts resolved: with `theirs`, the path takes the branch's version; otherwise the
     * local file is the resolution, refused while a text conflict still holds markers
     */

@@ -1239,7 +1239,8 @@ class LogWarehouse(
   /**
     * The entries of workspace `key` at version `seq` whose paths match `glob` (all without one),
     * named `as`: the columns of [[LogWorkspaces.entrySchema]], and with `content` their bytes as
-    * column `text` (`content` = `text`, UTF-8) or `base64` (`content` = `base64`)
+    * column `text` (`content` = `text`, UTF-8) or `base64` (`content` = `base64`). With `content` =
+    * `blame`, the lines of the matching text files instead, as [[WorkspaceBlame.schema]]
     */
   def workspaceFiles(
       key: String,
@@ -1252,7 +1253,15 @@ class LogWarehouse(
     val id   = requireWorkspace(view, key)
     CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
     val matches = glob.map(LogWorkspaces.glob).getOrElse((_: String) => true)
-    val rows    =
+    if content.contains("blame") then
+      val rows = WorkspaceBlame.rows(WorkspaceBlame.of(catalog, view, id, matches, readEntry))
+      return MemTable(
+        as,
+        WorkspaceBlame.schema,
+        Seq(LogSystemTables.batchOf(WorkspaceBlame.schema, rows)),
+        Nil
+      )
+    val rows =
       LogWorkspaces
         .entries(view, id, matches)
         .map { (p, e, v) =>
@@ -1268,6 +1277,8 @@ class LogWarehouse(
         .toSeq
     val schema = LogWorkspaces.filesSchemaOf(content)
     MemTable(as, schema, Seq(LogSystemTables.batchOf(schema, rows)), Nil)
+
+  end workspaceFiles
 
   /**
     * The commits that changed workspace `key`, newest first, named `as`: the columns of

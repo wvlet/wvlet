@@ -183,6 +183,7 @@ wvlet workspace ls data/prod docs 'notes/'                     # files as JSON l
 wvlet workspace get data/prod docs notes/a.md                  # the bytes to standard output; -o <file> writes a file
 wvlet workspace rm data/prod docs tmp/ old.md -m 'clean'       # files and folders (ending in /), as one commit
 wvlet workspace log data/prod docs                             # the commits that changed it, newest first
+wvlet workspace blame data/prod docs 'notes/*.md'              # each line with the commit that last changed it
 wvlet workspace diff data/prod docs --from 120 [--to 130]      # the net path changes as JSON lines
 ```
 
@@ -222,6 +223,7 @@ wvlet workspace branch fix                # start branch fix at the folder's ver
 wvlet workspace merge exp                 # merge branch exp into the folder's branch, then pull the result
 wvlet workspace log [notes/]              # the branch's commits as JSON lines, or those that changed a path
                                           # (outside a folder: wvlet workspace log data/prod docs --path notes/)
+wvlet workspace blame a.md                # each line of the branch's a.md with the commit that last changed it
 ```
 
 - `commit` fails if another writer changed one of your changed files after your folder's version. Run `pull`, then `commit` again. If other writers changed only other files, the commit succeeds, and their changes are written into the folder.
