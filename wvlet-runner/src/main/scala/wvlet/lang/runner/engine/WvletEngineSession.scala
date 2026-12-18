@@ -819,6 +819,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           l
         }
 
+  // The database a workspace write to `key` goes to, the open transaction block's if any
+  private def writeLog(key: String, what: String): LogWarehouse =
+    val w = requireLog(key, what)
+    if inTransaction then
+      staging(w, key)
+    else
+      w
+
   private def requireLog(key: String, what: String): LogWarehouse = logOf(key).getOrElse(
     throw StatusCode
       .NOT_IMPLEMENTED
@@ -3079,24 +3087,20 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         useBranch(u)
       case c: CreateWorkspace =>
         val key = tableKey(c.name.fullName)
-        requireLog(key, "create workspace").createWorkspace(
+        writeLog(key, "create workspace").createWorkspace(
           key,
           c.options.map(o => o.key.leafName -> optionText(o)).toMap,
           ifNotExists = c.ifNotExists
         )
       case d: DropWorkspace =>
         val key = tableKey(d.name.fullName)
-        requireLog(key, "drop workspace").dropWorkspace(key, ifExists = d.ifExists)
+        writeLog(key, "drop workspace").dropWorkspace(key, ifExists = d.ifExists)
       case p: PutWorkspaceFiles =>
         val key = tableKey(p.workspace.fullName)
-        requireLog(key, "put").putFiles(key, localUploads(p), messageOf(p.options))
+        writeLog(key, "put").putFiles(key, localUploads(p), messageOf(p.options))
       case r: RemoveWorkspaceFiles =>
         val key = tableKey(r.workspace.fullName)
-        requireLog(key, "remove").removeFiles(
-          key,
-          r.paths.map(_.unquotedValue),
-          messageOf(r.options)
-        )
+        writeLog(key, "remove").removeFiles(key, r.paths.map(_.unquotedValue), messageOf(r.options))
       case d: DropBranch =>
         dropBranch(d)
       case c: CreateSubscription =>
