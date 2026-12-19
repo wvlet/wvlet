@@ -77,7 +77,7 @@ object CommonSubexpressions:
         MaxShared
     while more && defs.size < limit do
       // The definitions are evaluated for every row, as the projection computes them
-      mostShared(roots, defs.toSeq, hashedKeys) match
+      mostShared(roots, defs.toSeq, hashedKeys || byFunctionId) match
         case Some(e) =>
           val ref = SharedRef(defs.size, e.ptype)
           roots = roots.map(replace(_, e, ref))
@@ -118,7 +118,7 @@ object CommonSubexpressions:
         case _: ColRef | _: Const | _: Materialized =>
           e
         case _ =>
-          VExprs.mapChildren(e, visit) match
+          mapChanged(e, visit) match
             case r: RowFn =>
               r.functionId match
                 case Some(id) =>
@@ -237,7 +237,23 @@ object CommonSubexpressions:
         case _: ColRef | _: Const | _: SharedRef | _: Materialized =>
           e
         case _ =>
-          VExprs.mapChildren(e, replace(_, target, by))
+          mapChanged(e, replace(_, target, by))
+
+  /** `e` with `f` applied to its children, or `e` itself when `f` returns every child as it is */
+  private def mapChanged(e: VExpr, f: VExpr => VExpr): VExpr =
+    val kids    = e.children
+    val mapped  = java.util.IdentityHashMap[VExpr, VExpr]()
+    var changed = false
+    kids.foreach { k =>
+      val r = f(k)
+      mapped.put(k, r)
+      if !(r eq k) then
+        changed = true
+    }
+    if changed then
+      VExprs.mapChildren(e, k => mapped.getOrDefault(k, k))
+    else
+      e
 
   /**
     * Projections appending the definitions to the input, one per level: a definition reading
