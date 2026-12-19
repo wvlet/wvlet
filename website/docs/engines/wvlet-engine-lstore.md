@@ -461,6 +461,24 @@ wvlet workspace commit -m 'Update notes' --dir docs-wc
 - `clone --lazy` leaves out files of 256 KB or more, such as models and images, until you need them. `status` counts them, `fetch [glob...]` downloads them, and a program using Wvlet's engine API reads one with `WorkingCopy.read`, which fetches it first. A file left out counts as unchanged. A `pull` keeps it left out at the branch's new version, and leaves out the branch's new large files too. Writing a file at its path is an ordinary edit.
 - A file that changed on the branch only in where its bytes are stored, as after a [repack](#repack), isn't a conflict: `commit` moves the folder to the branch's latest version and commits. So does a commit that landed before the process stopped, when the folder didn't record it.
 
+### Mounts {#mounts}
+
+A mount is a working copy that commits itself. Give an agent or a sandbox a folder, and a daemon commits its edits as checkpoints, with no `commit` command:
+
+```bash
+wvlet workspace mount data/prod docs /work/docs --fork agent_1   # runs until unmounted
+wvlet workspace checkpoint -m 'Draft done' --dir /work/docs     # from another shell: commit now
+wvlet workspace unmount --dir /work/docs                         # commit the last edits and stop
+```
+
+- After the folder has been quiet for 30 seconds, the mount commits every change, without a message. `--checkpoint 5s` changes the quiet time, and `--checkpoint manual` commits only on `checkpoint` and at unmount. When edits never stop, the mount commits every five quiet times anyway.
+- `--fork agent_1` creates branch `agent_1` from the branch (`main` by default) and follows it, so the agent's work stays apart until you [merge](#merge) it. `--branch b` follows an existing branch.
+- If a mount was killed, mounting the same folder again commits the edits it left and continues. Only one mount runs per folder.
+- When another writer changed a file the mount also changed, the checkpoint doesn't merge. It commits the folder's version to a new branch `<branch>_conflict_<n>` and commits the other changes. The file stays as it is, `status` lists it as parked, and later checkpoints leave it out. Merge that branch, or run `resolve <path>` to commit the folder's version on the next checkpoint, or `resolve --theirs <path>` to take the branch's. With `--resolver <command>`, the mount merges the conflict branch with that [merge resolver](#merge) right away.
+- `--read-only` follows the branch without committing: the files have no write permission, and the mount pulls each quiet time. `--at <version>` and `--snapshot <name>` mount one version read-only, for reproducible runs. Unmount restores write permission.
+- `--lazy` works as it does for [`clone`](#working-copies).
+- The mount runs on the JVM and native CLIs. A program can drive one through Wvlet's engine API (`WorkspaceMount`).
+
 ## Commit several tables at once {#transactions}
 
 A `transaction { … }` block makes all of its writes visible together, at one version of the database:

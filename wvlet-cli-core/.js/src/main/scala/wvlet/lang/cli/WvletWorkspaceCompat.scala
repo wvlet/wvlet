@@ -21,3 +21,16 @@ object WvletWorkspaceCompat:
   def writeStdout(bytes: Array[Byte]): Unit =
     val b = js.Dynamic.global.Buffer.from(bytes.toTypedArray.buffer)
     js.Dynamic.global.process.stdout.write(b)
+
+  /** A mount's loop blocks, which Node's single thread can't: use the JVM or native CLI */
+  def runMount(
+      m: wvlet.lang.engine.catalog.lstore.WorkspaceMount,
+      report: wvlet.lang.engine.catalog.lstore.WorkingCopy.Checkpoint => Unit
+  ): Unit =
+    m.stop()
+    throw wvlet
+      .lang
+      .api
+      .StatusCode
+      .NOT_IMPLEMENTED
+      .newException("wvlet workspace mount needs the JVM or native CLI")

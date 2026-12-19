@@ -304,4 +304,33 @@ class WvletWorkspaceCommandTest extends UniTest:
     output("workspace", "fetch", "--dir", wc) shouldContain "Nothing to fetch"
   }
 
+  test("should mount a folder, checkpoint on request, and unmount") {
+    val mdb = s"${base}/mountdb"
+    WvletMain.main(Array("run", s"create database '${mdb}' as d\nuse d\ncreate workspace docs"))
+    val dir   = s"${base}/mnt"
+    val mount = Thread(() =>
+      WvletMain.main(Array("workspace", "mount", mdb, "docs", dir, "--checkpoint", "manual"))
+    )
+    mount.start()
+    val mounted  = IOPath.parse(s"${dir}/.wvlet/workspace.json")
+    val deadline = System.currentTimeMillis() + 30000
+    while !FileSystem.exists(mounted) && System.currentTimeMillis() < deadline do
+      Thread.sleep(50)
+    // Until the daemon holds its lock, checkpoint commits directly, which is fine too
+    FileSystem.writeString(IOPath.parse(s"${dir}/a.md"), "mounted")
+    output("workspace", "checkpoint", "-m", "save", "--dir", dir) shouldContain "Checkpoint"
+    output("workspace", "get", mdb, "docs", "a.md") shouldBe "mounted"
+    FileSystem.writeString(IOPath.parse(s"${dir}/b.md"), "last")
+    output("workspace", "unmount", "--dir", dir) shouldContain "Done"
+    mount.join(30000)
+    mount.isAlive shouldBe false
+    // The last edit committed at unmount
+    output("workspace", "get", mdb, "docs", "b.md") shouldBe "last"
+    intercept[WvletLangException](WvletMain.main(Array("workspace", "unmount", "--dir", dir)))
+      .statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    WvletWorkspaceCommand.parseInterval("500ms") shouldBe Some(500L)
+    WvletWorkspaceCommand.parseInterval("2m") shouldBe Some(120000L)
+    WvletWorkspaceCommand.parseInterval("manual") shouldBe None
+  }
+
 end WvletWorkspaceCommandTest

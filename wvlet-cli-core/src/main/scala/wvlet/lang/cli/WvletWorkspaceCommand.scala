@@ -21,6 +21,7 @@ import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkingCopy
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
+import wvlet.lang.engine.catalog.lstore.WorkspaceMount
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
 import wvlet.lang.engine.catalog.lstore.git.GitSync
 import wvlet.lang.engine.catalog.lstore.git.GitSyncLoop
@@ -33,6 +34,7 @@ import wvlet.uni.cli.launcher.command
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.json.JSON
 
 /**
   * `wvlet workspace ls|get|put|rm|log|diff <database> <workspace>`: the files of an L-Store
@@ -63,6 +65,9 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "[--branch <git branch>] [--allow-unrelated] [--every 1m] [--follow]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b] [--lazy]\n" +
       "       wvlet workspace fetch [<glob>...] [--dir <folder>]\n" +
+      "       wvlet workspace mount <database path> <workspace> <folder> [--branch b|--fork b|" +
+      "--at v|--snapshot s] [--read-only] [--lazy] [--checkpoint 30s|manual] [--resolver <command>]\n" +
+      "       wvlet workspace (checkpoint [-m <message>]|unmount) [--dir <folder>]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
       "branch <name>|merge <branch>|log [<path>]|blame [<glob>]|resolve <path>... [--theirs]) [--dir <folder>]"
   )
@@ -104,6 +109,105 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   end clone
 
+  @command(description =
+    "Mount a workspace into a folder and commit its edits as checkpoints until unmounted"
+  )
+  def mount(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The workspace: docs, or sales.docs in schema sales")
+      workspace: String,
+      @argument(description =
+        "The folder: missing or empty to clone into, or a folder this workspace was mounted in"
+      )
+      dir: String,
+      @option(prefix = "--branch", description = "The branch to follow (default: main)")
+      branch: Option[String] = None,
+      @option(prefix = "--fork", description = "Create this branch from --branch and follow it")
+      fork: Option[String] = None,
+      @option(prefix = "--at", description = "Mount this version, read-only")
+      at: Option[Long] = None,
+      @option(prefix = "--snapshot", description = "Mount this snapshot's version, read-only")
+      snapshot: Option[String] = None,
+      @option(prefix = "--read-only", description = "Follow the branch without committing")
+      readOnly: Boolean = false,
+      @option(
+        prefix = "--lazy",
+        description = "Leave files of 256 KB or more out until fetched (wvlet workspace fetch)"
+      )
+      lazyFiles: Boolean = false,
+      @option(
+        prefix = "--checkpoint",
+        description =
+          "Quiet time before a checkpoint commit: 500ms, 30s, 5m, or manual (default: 30s)"
+      )
+      checkpoint: Option[String] = None,
+      @option(
+        prefix = "--resolver",
+        description = "Settle conflicting checkpoints with this command (a merge resolver)"
+      )
+      resolver: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val options = WorkspaceMount.Options(
+      checkpointMillis = checkpoint.fold(Some(30000L))(parseInterval),
+      resolver = resolver
+    )
+    val m = WorkspaceMount.open(
+      WorkspaceMount.Spec(
+        database,
+        workspace,
+        IOPath.parse(dir),
+        branch,
+        at,
+        snapshot,
+        fork,
+        readOnly,
+        lazyFiles,
+        profile
+      ),
+      options,
+      WvletCatalogCompactCommand.options
+    )
+    m.start().foreach(c => printCheckpoint("Committed the edits left from before as", c))
+    println(
+      s"Mounted ${workspace} (branch ${m.copy.branch}, version ${m.copy.base}, ${m
+          .mode}) at ${dir}: " + "stop with wvlet workspace unmount or Ctrl-C"
+    )
+    WvletWorkspaceCompat.runMount(m, c => printCheckpoint("Checkpoint", c))
+    println(s"Unmounted ${dir}")
+
+  end mount
+
+  @command(description = "Commit a mounted folder's edits now, as a checkpoint")
+  def checkpoint(
+      @option(prefix = "-m,--message", description = "The commit message")
+      message: Option[String] = None,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val folder = IOPath.parse(dir.getOrElse("."))
+    WorkspaceMount.request(folder, "checkpoint", message) match
+      case Some(answer) =>
+        printAnswer(answer)
+      case None =>
+        printCheckpoint("Checkpoint", workingCopy(dir, profile).checkpoint(message))
+
+  @command(description = "Ask the mount of a folder to commit its last edits and stop")
+  def unmount(
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None
+  ): Unit =
+    val folder = IOPath.parse(dir.getOrElse("."))
+    WorkspaceMount.request(folder, "unmount") match
+      case Some(answer) =>
+        printAnswer(answer)
+      case None =>
+        throw StatusCode.INVALID_ARGUMENT.newException(s"No mount runs at ${folder}")
+
   @command(description = "Download the files a lazy clone left out (all, or those matching globs)")
   def fetch(
       @argument(description = "Globs of the paths to fetch: * and ? in a folder, ** across")
@@ -134,7 +238,14 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     st.changes
       .filterNot(c => conflicted(c.path))
       .foreach(c => println(s"${c.kind.toString.take(1)} ${c.path}"))
-    st.conflicts.foreach(c => println(s"C ${c.path} (${c.reason.toString.toLowerCase} conflict)"))
+    st.conflicts
+      .foreach { c =>
+        c.branch match
+          case Some(b) =>
+            println(s"C ${c.path} (parked on branch ${b}: merge it or resolve)")
+          case None =>
+            println(s"C ${c.path} (${c.reason.toString.toLowerCase} conflict)")
+      }
     if st.changes.isEmpty && st.conflicts.isEmpty then
       println("No local changes")
     if st.unfetched.nonEmpty then
@@ -747,6 +858,29 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 end WvletWorkspaceCommand
 
 object WvletWorkspaceCommand:
+  /** `500ms`, `30s`, `5m`, or a number of seconds, as millis; `manual` as None */
+  def parseInterval(s: String): Option[Long] =
+    val t   = s.trim.toLowerCase
+    def bad = StatusCode
+      .INVALID_ARGUMENT
+      .newException(s"Not an interval: ${s} (use 500ms, 30s, 5m, or manual)")
+    if t == "manual" then
+      None
+    else
+      val (num, unit) = t.span(c => c.isDigit || c == '.')
+      val n           = num.toDoubleOption.filter(_ > 0).getOrElse(throw bad)
+      val ms          =
+        unit match
+          case "ms" =>
+            n
+          case "" | "s" =>
+            n * 1000
+          case "m" =>
+            n * 60000
+          case _ =>
+            throw bad
+      Some(math.max(1L, ms.toLong))
+
   private def open(database: String, profile: Option[String]): LogWarehouse =
     val root = database.stripSuffix("/")
     new LogWarehouse(root, LogWarehouse.open(root, WvletCatalogCompactCommand.options(profile)))
@@ -796,6 +930,45 @@ object WvletWorkspaceCommand:
         )
       case None =>
         println(s"Exported ${r.exported.size} commits to ${url}")
+
+  private def printCheckpoint(what: String, c: WorkingCopy.Checkpoint): Unit =
+    c.commit
+      .version
+      .foreach(v => println(s"${what} version ${v}: ${c.commit.committed.size} changed"))
+    c.parked
+      .groupBy(_.branch)
+      .foreach((b, cs) =>
+        println(
+          s"Parked ${cs.map(_.path).mkString(", ")} on branch ${b.getOrElse("?")}: another " +
+            "writer changed them (merge that branch, or resolve)"
+        )
+      )
+    if c.settled.nonEmpty then
+      println(s"The resolver settled ${c.settled.mkString(", ")}")
+
+  private def printAnswer(answer: Map[String, JSON.JSONValue]): Unit =
+    answer.get("error") match
+      case Some(JSON.JSONString(e)) =>
+        throw StatusCode.INVALID_ARGUMENT.newException(e)
+      case _ =>
+        answer.get("version") match
+          case Some(JSON.JSONLong(v)) =>
+            println(s"Checkpoint version ${v}")
+          case _ =>
+            println("Done")
+        answer
+          .get("parked")
+          .foreach {
+            case JSON.JSONArray(ps) if ps.nonEmpty =>
+              println(
+                s"Parked ${ps
+                    .collect { case JSON.JSONString(p) =>
+                      p
+                    }
+                    .mkString(", ")}"
+              )
+            case _ =>
+          }
 
   private def printUpdate(what: String, r: WorkingCopy.UpdateResult): Unit =
     println(
