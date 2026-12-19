@@ -110,11 +110,7 @@ case class CompilationUnit(
         cachedDefinitions = Some((plan, found))
         found
 
-  /**
-    * The schemas of the tables this unit's earlier statements save (`save to t`), keyed by
-    * [[wvlet.lang.compiler.analyzer.RelationRefResolver.savedTableKey]], so a later read of such a
-    * table is typed before the table exists. Set by the typer
-    */
+  // Columns of the tables this unit's earlier statements save, set by the typer
   var savedTableTypes: Map[String, wvlet.lang.model.DataType.SchemaType] = Map.empty
 
   // Fully-typed plan tree

@@ -356,36 +356,49 @@ object RelationRefResolver extends ContextLogSupport:
       t.name
     ).mkString(".").toLowerCase
 
-  /**
-    * Remember the schema of the table a typed statement saves (`save to t`, or `append to` a table
-    * that doesn't exist yet), so later statements of the unit can read the table's columns
-    */
+  /** Remember the columns a statement saves to a table, for reads later in the unit */
   def recordSavedTable(stmt: LogicalPlan)(using context: Context): Unit =
+    val saved = context.compilationUnit.savedTableTypes
+    // An interpolated name (`<backquote interpolation>`) or a connector-qualified one isn't keyed
+    def tableName(target: String): Option[TableName] =
+      Option.when(!target.contains('<') && target.split('.').length <= 3)(TableName.parse(target))
+    def forget(target: String): Unit = tableName(target).foreach { t =>
+      context.compilationUnit.savedTableTypes = saved - savedTableKey(t)
+    }
     def record(target: String, child: Relation): Unit =
       val fields = child.relationType.fields
-      if !target.contains('<') && fields.nonEmpty &&
-        fields.forall(f => f.name.name.nonEmpty && f.name.name != "*")
-      then
-        val tableName = TableName.parse(target)
-        val schema    = SchemaType(
-          None,
-          Name.typeName(tableName.name),
-          fields.map(f => DataType.NamedType(Name.termName(f.name.name), f.dataType))
-        )
-        val unit = context.compilationUnit
-        unit.savedTableTypes += savedTableKey(tableName) -> schema
+      tableName(target) match
+        case Some(t)
+            if fields.nonEmpty &&
+              fields.forall(f => f.name.name.nonEmpty && f.name.name != "*" && f.isResolved) =>
+          context.compilationUnit.savedTableTypes =
+            saved + (savedTableKey(t) -> SchemaType(None, Name.typeName(t.name), fields))
+        case _ =>
+          forget(target)
     stmt match
       case q: Query =>
         recordSavedTable(q.body)
       case s: SaveTo if s.isForTable && !s.ifNotExists =>
         record(s.targetName, s.child)
       case a: AppendTo if a.isForTable && a.columns.isEmpty =>
-        val tableName = TableName.parse(a.targetName)
-        if !context.compilationUnit.savedTableTypes.contains(savedTableKey(tableName)) &&
-          context.catalog.findTable(tableName, context.defaultSchema).isEmpty
-        then
-          record(a.targetName, a.child)
+        tableName(a.targetName).foreach { t =>
+          if !saved.contains(savedTableKey(t)) &&
+            context.catalog.findTable(t, context.defaultSchema).isEmpty
+          then
+            record(a.targetName, a.child)
+        }
+      // Statements that replace, drop, or rename a table leave its type to the catalog
+      case c: CreateTableAs if c.isForTable =>
+        forget(c.targetName)
+      case c: CreateTable =>
+        forget(c.table.fullName)
+      case d: DropTable =>
+        forget(d.table.fullName)
+      case a: AlterTable =>
+        forget(a.table.fullName)
       case _ =>
+
+  end recordSavedTable
 
   /**
     * Fill in unresolved column types of a table-value-constant schema from the literal values of
