@@ -1464,6 +1464,14 @@ enum Optimization(val name: String):
     */
   case CseHashedKeys extends Optimization("cse_hashed_keys")
 
+  /**
+    * Common subexpression elimination matches calls of the same function made apart, such as the
+    * calls of an inlined `def` repeated in an expression, by their function reference instead of
+    * their closure (`cse_function_ids`). A `sha256` reached through helper `def`s was evaluated
+    * once per inlined copy, hundreds of times per row
+    */
+  case CseFunctionIds extends Optimization("cse_function_ids")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */

@@ -223,6 +223,7 @@ class OptimizerOptionsTest extends UniTest:
         "dense_selected_rows",
         "fused_decimal_arith",
         "cse_hashed_keys",
+        "cse_function_ids",
         "parallelize",
         "parallel_above_breakers",
         "gpu_offload",
