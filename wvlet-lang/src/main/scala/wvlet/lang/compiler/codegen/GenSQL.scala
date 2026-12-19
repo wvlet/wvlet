@@ -20,6 +20,7 @@ import wvlet.lang.BuildInfo
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.Catalog
 import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.analyzer.TableBindings
@@ -343,6 +344,54 @@ object GenSQL extends Phase("generate-sql"):
       loc
     )
 
+  /**
+    * The target columns of `append to` an existing table without a column list: the query's column
+    * names, so rows match the table by name. None (by position) when the names are the table's in
+    * order, none of them is a table column (rows without names), or the query's columns aren't
+    * known at compile time. Some names matching and others not is an error
+    */
+  private def appendColumnsByName(a: AppendTo, table: Catalog.TableDef, input: Relation)(using
+      context: Context
+  ): Option[List[String]] =
+    val fields         = input.relationType.fields
+    val tableNames     = table.columns.map(_.name)
+    def has(n: String) = tableNames.exists(_.equalsIgnoreCase(n))
+    val names          = fields.map(_.name.name)
+    if tableNames.isEmpty || fields.isEmpty || !input.relationType.isResolved ||
+      // Unnamed columns have placeholder names such as <empty>
+      names.exists(n => n.isEmpty || n == "*" || n.startsWith("<"))
+    then
+      None
+    else if names.size == tableNames.size && names.zip(tableNames).forall(_.equalsIgnoreCase(_)) ||
+      !names.exists(has)
+    then
+      None
+    else
+      val missing = names.filterNot(has)
+      if missing.nonEmpty then
+        throw StatusCode
+          .COLUMN_NOT_FOUND
+          .newException(
+            s"Table ${table.fullName} has no column ${missing.mkString(", ")} (columns: ${tableNames
+                .mkString(", ")}). `append to` matches columns by name: rename the query's " +
+              s"columns, or list the target columns as in append to ${a.targetName}(${tableNames
+                  .take(names.size)
+                  .mkString(", ")})",
+            a.sourceLocation
+          )
+      if names.distinctBy(_.toLowerCase).size != names.size then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(
+            s"The appended rows have duplicate column names: ${names.mkString(", ")}",
+            a.sourceLocation
+          )
+      val gen = sqlGeneratorFor(context.dbType)
+      Some(names.map(n => gen.print(UnquotedIdentifier(n, a.span))))
+    end if
+
+  end appendColumnsByName
+
   private def appendToNewTableSQL(
       a: AppendTo,
       fullTableName: String,
@@ -632,7 +681,9 @@ object GenSQL extends Phase("generate-sql"):
               if a.columns.nonEmpty then
                 s" (${a.columns.map(_.fullName).mkString(", ")})"
               else
-                ""
+                appendColumnsByName(a, t, save.inputRelation)
+                  .map(cols => s" (${cols.mkString(", ")})")
+                  .getOrElse("")
             statements +=
               withHeader(
                 s"insert into ${fullTableName}${columnList}\n${baseSQL.sql}",

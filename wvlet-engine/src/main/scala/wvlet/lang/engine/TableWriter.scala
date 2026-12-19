@@ -301,9 +301,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   /**
     * `append to <name> [(columns)] [on keys]`: insert the query rows into the table, creating the
-    * table when it doesn't exist. Rows map to the table columns by position, or to `columns` when
-    * given (other columns get their declared default, or NULL), and are cast to the column types.
-    * Rows violating the table's NOT NULL or unique constraints fail the append.
+    * table when it doesn't exist. Rows map to the table columns by name, or to `columns` in order
+    * when given (other columns get their declared default, or NULL), and are cast to the column
+    * types. Rows violating the table's NOT NULL or unique constraints fail the append.
     *
     * With `keys`, the append is an insert-or-update (SQL MERGE): query columns map to table columns
     * by name, a row whose non-NULL key values match existing rows updates their mapped columns, and
@@ -335,7 +335,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     val schema   = table.schema
     val defaults = defaultsOf(name, schema)
     if keys.isEmpty then
-      val sourceOf = positionalSources(name, schema, result.schema, columns)
+      val sourceOf = positionalSources(
+        name,
+        schema,
+        result.schema,
+        appendColumns(name, schema, result.schema, columns)
+      )
       val added   = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
       val batches = batchesOf(table) ++ added
       // Existing rows were checked when they were written: NOT NULL needs only the new ones
@@ -856,7 +861,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     val schema   = unqualified(table.schema)
     val defaults = defaultsOf(name, schema)
     if keys.isEmpty then
-      val sourceOf = positionalSources(name, schema, result.schema, columns)
+      val sourceOf = positionalSources(
+        name,
+        schema,
+        result.schema,
+        appendColumns(name, schema, result.schema, columns)
+      )
       val added = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
       val existing = existingForKeys(specOf(name), table)
       checkConstraints(name, schema, existing ++ added, notNullOf = added)
@@ -995,6 +1005,46 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       if indexOfColumn(schema.names, c) < 0 then
         throw StatusCode.COLUMN_NOT_FOUND.newException(s"Column ${c} is not found in ${name}")
     }
+
+  /**
+    * The target columns of a table append: the listed `columns`, else the query's column names, so
+    * rows match the table by name. Nil (by position) when the names are the table's in order, or
+    * when none of them is a table column (rows without names). Some names matching and others not
+    * fails the append
+    */
+  private def appendColumns(
+      name: String,
+      schema: Schema,
+      from: Schema,
+      columns: Seq[String]
+  ): Seq[String] =
+    if columns.nonEmpty then
+      columns
+    else
+      val names   = unqualified(from).names
+      val missing = names.filter(indexOfColumn(schema.names, _) < 0)
+      if names.size == schema.size && names.zip(schema.names).forall(_.equalsIgnoreCase(_)) ||
+        missing.size == names.size
+      then
+        Nil
+      else
+        if missing.nonEmpty then
+          throw StatusCode
+            .COLUMN_NOT_FOUND
+            .newException(
+              s"Table ${name} has no column ${missing.mkString(", ")} (columns: ${schema
+                  .names
+                  .mkString(", ")}). `append to` matches columns by name: rename the query's " +
+                s"columns, or list the target columns as in append to ${name}(${schema
+                    .names
+                    .take(names.size)
+                    .mkString(", ")})"
+            )
+        if names.distinctBy(_.toLowerCase).size != names.size then
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(s"The appended rows have duplicate column names: ${names.mkString(", ")}")
+        names
 
   // For each table column, the query column that fills it (-1: NULL), as in INSERT INTO
   private def positionalSources(
