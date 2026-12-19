@@ -1,0 +1,11 @@
+#!/bin/sh
+# git runs this for wvlet:: remotes, e.g., git clone 'wvlet::<database>#<workspace>'
+self="$0"
+while [ -h "$self" ]; do
+  link=$(ls -ld "$self" | sed 's/.*-> //')
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+exec "$(dirname "$self")/wvlet" git-remote-helper "$@"

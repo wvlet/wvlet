@@ -415,6 +415,26 @@ wvlet workspace sync ./db src --remote https://github.com/org/repo.git --follow
 - `--follow` also runs a round as soon as the workspace changes on `main`, so new changesets reach git within a second or so. It checks the remote every minute, or every `--every`. It waits on a subscription of the workspace named `git_` and a hash, which it creates and advances itself.
 - A round that fails because `git` or the remote failed is tried again at the next check. Merge conflicts stop the loop: settle them, then start it again.
 
+### Clone, fetch, and push with git {#git-remote}
+
+To work on a workspace with git directly, with no git server in between, clone it through `git-remote-wvlet`, which the JVM package installs next to `wvlet`. The URL is `wvlet::<database>#<workspace>`, where the database is a folder (an absolute path) or an `s3://`, `gs://`, or `az://` URI:
+
+```bash
+git clone 'wvlet::/data/db#src' src
+cd src
+git switch -c fix_typo
+# edit, then
+git commit -am "Fix a typo"
+git push origin fix_typo
+```
+
+- The clone has one git branch per L-Store branch that has the workspace, and checks out `main`. Its commits are the ones `wvlet workspace sync` exports, so a clone and a synced repository agree on commit ids. A changeset that came from git keeps the commit id it had, unless the commit was signed or a merge.
+- `git fetch` brings only the new commits.
+- `git push` turns each pushed commit into one changeset on the branch, with a `Git-Commit: <sha>` trailer. A new branch starts at the commit it was based on. A later fetch, here or in another clone, gives back the same commit ids.
+- A push fails with `fetch first` when the branch's workspace changed since your last fetch: `git pull --rebase`, then push again.
+- A push is refused for a merge commit (rebase or squash the branch), for a git branch name that isn't an L-Store branch name (`[a-z_][a-z0-9_]*`), and for `main` of a workspace that takes changes only by merges (`--template source`): push a branch, then merge it.
+- Tags, branch deletes, symlinks, and submodules aren't supported. The helper runs on the JVM CLI; its state is under `.git/wvlet/` of the clone.
+
 ### Revert and cherry-pick {#revert}
 
 A changeset is a version, or one transaction of it (`version.tx_ordinal`, as `show log in docs` lists them). Undo one, or apply it to another branch, as a new commit on the current branch:

@@ -12,6 +12,9 @@ object WvletCliMain:
 
   def main(args: Array[String]): Unit =
     try
+      if GitRemoteHelper.isInvocation(args) then
+        GitRemoteHelper.main(args.tail)
+        return
       WvletCli.rejectJvmOnlyCommand(args)
       launcher.execute(args)
     catch

@@ -54,10 +54,21 @@ object WvletMain:
     * input there.
     */
   def main(args: Array[String]): Unit =
-    if args.isEmpty && isInteractiveTerminal then
+    if GitRemoteHelper.isInvocation(args) then
+      runGitRemoteHelper(args.tail)
+    else if args.isEmpty && isInteractiveTerminal then
       WvletREPLMain.main(args)
     else
       wrap(launcher.execute(args))
+
+  // git reads a remote helper's errors from standard error and its exit code
+  private def runGitRemoteHelper(args: Array[String]): Unit =
+    try
+      GitRemoteHelper.main(args)
+    catch
+      case e: Throwable =>
+        Console.err.println(s"error: ${e.getMessage}")
+        sys.exit(1)
 
   def main(argLine: String): Unit = wrap(launcher.execute(argLine))
 

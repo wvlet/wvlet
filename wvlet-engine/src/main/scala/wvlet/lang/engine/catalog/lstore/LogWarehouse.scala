@@ -2636,7 +2636,8 @@ class LogWarehouse(
     * Commits one git commit imported into workspace `key` by `author`: `puts`, `deletes` (paths the
     * workspace doesn't hold are left out), `message`, and `row` appended to its sync table
     * `syncKey` (columns `schema`), as one transaction under `NoFileChangeSince(base)` on that
-    * table, so of two importers that read it at `base`, one fails with `COMMIT_CONFLICT`. Returns
+    * table, so of two importers that read it at `base`, one fails with `COMMIT_CONFLICT`. With
+    * `pathsSince`, it fails too when any path of the workspace changed after that version. Returns
     * the version
     */
   def importChangeset(
@@ -2648,7 +2649,8 @@ class LogWarehouse(
       author: String,
       schema: Schema,
       row: Seq[Any],
-      base: Long
+      base: Long,
+      pathsSince: Option[Long] = None
   ): Long =
     puts.foreach(f => LogWorkspaces.checkPath(f.path))
     val tx = catalog.begin(author)
@@ -2667,7 +2669,11 @@ class LogWarehouse(
       val ops  =
         Option.when(entries.nonEmpty)(PutFiles(w, entries.sortBy(_._1))).toSeq ++
           Option.when(gone.nonEmpty)(DeleteFiles(w, gone)).toSeq :+ CommitMessage(message)
-      tx.stage(ops, Seq(CatalogCondition.NoFileChangeSince(g, base)))
+      tx.stage(
+        ops,
+        Seq(CatalogCondition.NoFileChangeSince(g, base)) ++
+          pathsSince.map(v => CatalogCondition.NoPathChangeSince(w, v, Seq("/")))
+      )
       val files = writeFiles(tx, g, schema, Seq(LogSystemTables.batchOf(schema, Seq(row))))
       tx.append(filesOp(tx, g, grow.schemaVersion, files))
     catch
