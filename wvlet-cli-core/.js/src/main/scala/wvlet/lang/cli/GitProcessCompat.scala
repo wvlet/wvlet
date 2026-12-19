@@ -24,6 +24,9 @@ object GitProcessCompat:
   def protocolStreams(): (java.io.InputStream, java.io.OutputStream) =
     throw StatusCode.NOT_IMPLEMENTED.newException("git-remote-wvlet needs the JVM or Native wvlet")
 
+  /** Node runs no `git` here, so sync goes through the GitHub API */
+  def isAvailable: Boolean = false
+
   def run(args: Seq[String], cwd: Option[String], stdin: Array[Byte]): GitProcessOutput =
     throw StatusCode
       .NOT_IMPLEMENTED

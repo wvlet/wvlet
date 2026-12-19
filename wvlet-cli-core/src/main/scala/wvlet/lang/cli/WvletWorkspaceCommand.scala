@@ -62,7 +62,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "[--into <branch>]\n" +
       "       wvlet workspace rebase <database path> <branch> [--onto <branch>] [--as <branch>]\n" +
       "       wvlet workspace sync <database path> <workspace> --remote <git url> " +
-      "[--branch <git branch>] [--allow-unrelated] [--every 1m] [--follow]\n" +
+      "[--branch <git branch>] [--via git|api] [--allow-unrelated] [--every 1m] [--follow]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b] [--lazy]\n" +
       "       wvlet workspace fetch [<glob>...] [--dir <folder>]\n" +
       "       wvlet workspace mount <database path> <workspace> <folder> [--branch b|--fork b|" +
@@ -513,22 +513,59 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         description = "Keep running, with a round as soon as the workspace changes"
       )
       follow: Boolean = false,
+      @option(
+        prefix = "--via",
+        description =
+          "git (a local mirror, through the git command) or api (GitHub's Git Database API, " +
+            "with GITHUB_TOKEN). Default: git when it is installed, else api"
+      )
+      via: Option[String] = None,
+      @option(
+        prefix = "--api-url",
+        description =
+          "The GitHub API base URL (default: https://api.github.com for github.com, " +
+            "https://<host>/api/v3 for GitHub Enterprise)"
+      )
+      apiUrl: Option[String] = None,
+      @option(
+        prefix = "--lfs-threshold",
+        description =
+          "Export larger files as Git LFS pointers when .gitattributes tracks them (default: 50MB)"
+      )
+      lfsThreshold: Option[String] = None,
+      @option(
+        prefix = "--lfs-url",
+        description = "The Git LFS server (default: <remote>.git/info/lfs for an HTTPS remote)"
+      )
+      lfsUrl: Option[String] = None,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
     // Parse --every before touching the database or the remote
     val everyMillis = every.map(GitSyncLoop.parseEvery)
-    val url         = remote.getOrElse(
-      throw StatusCode.INVALID_ARGUMENT.newException("wvlet workspace sync needs --remote <url>")
+    val url = GitSyncTransport.normalize(
+      remote.getOrElse(
+        throw StatusCode.INVALID_ARGUMENT.newException("wvlet workspace sync needs --remote <url>")
+      )
     )
-    val home    = sys.props.getOrElse("user.home", ".")
-    val git     = LocalGitRemote(url, IOPath.parse(s"${home}/.cache/wvlet/git"))
+    val home  = sys.props.getOrElse("user.home", ".")
+    val token = sys.env.get("GITHUB_TOKEN").filter(_.nonEmpty)
+    val git   = GitSyncTransport.remote(
+      url,
+      GitSyncTransport.viaOf(via, GitProcessCompat.isAvailable),
+      apiUrl,
+      token,
+      IOPath.parse(s"${home}/.cache/wvlet/git")
+    )
     val options = GitSync
       .Options()
       .withBranch(branch.getOrElse("main"))
       .withAllowUnrelated(allowUnrelated)
+    val withLfs =
+      lfsThreshold.fold(options)(s => options.withLfsThreshold(GitSyncTransport.parseSize(s)))
+    val lfs  = GitSyncTransport.lfs(url, lfsUrl, token)
     val w    = open(database, profile)
-    val sync = GitSync(w, workspace, git, options)
+    val sync = GitSync(w, workspace, git, withLfs, lfs)
     if everyMillis.isEmpty && !follow then
       printSync(sync.round(), git.url)
     else
