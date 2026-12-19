@@ -499,7 +499,7 @@ case class CaseWhen(
           null
 
   /** The branch table of the conditions when eval looks them up; otherwise null */
-  private val table: CaseWhen.Lookup =
+  private lazy val table: CaseWhen.Lookup =
     if lookup then
       CaseWhen.Lookup.of(whens.map(_._1))
     else
@@ -661,15 +661,13 @@ object CaseWhen:
     def of(conds: Seq[VExpr]): Lookup =
       if conds.size < MinLookupWhens then
         return null
+      // Only literal constants: evaluating a constant expression here could fail a CASE that the
+      // comparison passes would never reach
       val tests = conds.map {
-        case Compare(CmpOp.Eq, l, r) =>
-          (Kernels.scalarOf(r), Kernels.scalarOf(l)) match
-            case (Some(c), None) if r.ptype == l.ptype =>
-              (l, c)
-            case (None, Some(c)) if r.ptype == l.ptype =>
-              (r, c)
-            case _ =>
-              return null
+        case Compare(CmpOp.Eq, l, Const(c, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
+          (l, c)
+        case Compare(CmpOp.Eq, Const(c, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
+          (r, c)
         case _ =>
           return null
       }

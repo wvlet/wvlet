@@ -325,6 +325,8 @@ class CaseWhenTest extends UniTest:
       Seq(eq(1), eq(2), Compare(CmpOp.Lt, k, Const(3, PType.Int32))),
       Seq(eq(1), eq(2), Compare(CmpOp.Eq, other, Const(3, PType.Int32))),
       Seq(eq(1), eq(2), Compare(CmpOp.Eq, k, Const(null, PType.Int32))),
+      // A constant expression that isn't a literal, which may fail if evaluated
+      Seq(eq(1), eq(2), Compare(CmpOp.Eq, k, CastExpr(Const("x", PType.Str), PType.Int32))),
       // Doubles compare NaN and -0.0 by their own rules
       (1 to 3).map(i =>
         Compare(CmpOp.Eq, ColRef(0, PType.Float64, "x"), Const(i.toDouble, PType.Float64))
