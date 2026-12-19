@@ -885,6 +885,9 @@ object WvletWorkspaceCommand:
             throw bad
       Some(math.max(1L, ms.toLong))
 
+  /** Opens the L-Store database at `database` (a folder or an object store URI) */
+  private[cli] def openDatabase(database: String): LogWarehouse = open(database, None)
+
   private def open(database: String, profile: Option[String]): LogWarehouse =
     val root = database.stripSuffix("/")
     new LogWarehouse(root, LogWarehouse.open(root, WvletCatalogCompactCommand.options(profile)))

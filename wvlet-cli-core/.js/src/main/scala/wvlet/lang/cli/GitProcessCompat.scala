@@ -19,6 +19,11 @@ import wvlet.lang.api.StatusCode
 object GitProcessCompat:
   def absolutePath(path: String): String = path
 
+  def sleep(millis: Long): Unit = ()
+
+  def protocolStreams(): (java.io.InputStream, java.io.OutputStream) =
+    throw StatusCode.NOT_IMPLEMENTED.newException("git-remote-wvlet needs the JVM or Native wvlet")
+
   def run(args: Seq[String], cwd: Option[String], stdin: Array[Byte]): GitProcessOutput =
     throw StatusCode
       .NOT_IMPLEMENTED

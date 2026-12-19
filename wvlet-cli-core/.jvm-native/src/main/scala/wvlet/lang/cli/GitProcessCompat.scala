@@ -21,6 +21,18 @@ object GitProcessCompat:
   /** `path` made absolute against the current folder */
   def absolutePath(path: String): String = File(path).getAbsolutePath
 
+  /** Waits `millis` milliseconds */
+  def sleep(millis: Long): Unit = Thread.sleep(millis)
+
+  /**
+    * The streams git's remote helper protocol runs on: standard input and output. Anything else
+    * this process prints goes to standard error from now on, so it can't corrupt the protocol
+    */
+  def protocolStreams(): (java.io.InputStream, java.io.OutputStream) =
+    val out = System.out
+    System.setOut(System.err)
+    (System.in, out)
+
   /**
     * Runs `git args` in folder `cwd` with `stdin` as its input, waiting for it to exit. Returns the
     * exit code, standard output, and standard error. Prompts for credentials are off

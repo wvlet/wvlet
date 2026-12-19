@@ -169,22 +169,7 @@ class GitSync(
     w.createSyncTable(syncKey, schema)
     w
 
-  private def rowsOf(w: LogWarehouse, seq: Long): Seq[Row] =
-    val t = w.tableAtVersion(syncKey, seq, "git")
-    t.scan(ScanSpec())
-      .flatMap { b =>
-        (0 until b.size).map { r =>
-          def s(c: Int): String =
-            val v = b.column(c).get(r)
-            if v == null then
-              ""
-            else
-              v.toString
-          def l(c: Int): Option[Long] = Option(b.column(c).get(r)).map(_.toString.toLong)
-          Row(s(0), s(1), s(2), s(3), l(4), l(5), l(6), l(7), s(8), s(9), s(10))
-        }
-      }
-      .toSeq
+  private def rowsOf(w: LogWarehouse, seq: Long): Seq[Row] = readRows(w, syncKey, seq)
 
   private def importedShas(imp: LogWarehouse): Set[GitSha] = importedAt(imp, imp.catalog.head)
 
@@ -306,106 +291,17 @@ class GitSync(
 
   end importCommits
 
-  // The puts, deletes, and skipped paths (with why) of commit `c` against the import branch's head
   private def changesOf(
       imp: LogWarehouse,
       c: GitStreamCommand.Commit,
       blobs: collection.Map[Int, Array[Byte]]
-  ): (Seq[LogWorkspaces.Upload], Seq[String], Seq[String]) =
-    val view  = imp.catalog.latest
-    val id    = imp.workspaceIdAt(workspace, view.seq).get
-    val state = mutable.LinkedHashMap.empty[String, Option[LogWorkspaces.Upload]]
-    val skips = Seq.newBuilder[String]
-    def current(path: String): Option[LogWorkspaces.Upload] = state.getOrElse(
-      path,
-      view.entry(id, path).map(e => LogWorkspaces.Upload(path, imp.readEntry(e), mode = e.mode))
-    )
-    def deleteAll(): Unit =
-      view.entries(id).foreach((p, _) => state(p) = None)
-      state.keys.toSeq.foreach(p => state(p) = None)
-    def bytesOf(d: GitDataRef): Array[Byte] =
-      d match
-        case GitDataRef.Inline(b) =>
-          b
-        case GitDataRef.Mark(m) =>
-          blobs.getOrElse(
-            m,
-            throw StatusCode.UNEXPECTED_STATE.newException(s"git fast-export has no blob :${m}")
-          )
-        case GitDataRef.Object(sha) =>
-          remote.readBlob(sha)
-    def valid(path: String): Boolean =
-      try
-        LogWorkspaces.checkPath(path)
-        true
-      catch
-        case _: WvletLangException =>
-          false
-    // A root commit holds its whole tree
-    if c.from.isEmpty then
-      deleteAll()
-    c.changes
-      .foreach {
-        case GitFileChange.Modify(mode, data, path) =>
-          mode match
-            case GitMode.Symlink =>
-              skips += s"${path}: a symlink"
-            case GitMode.Gitlink =>
-              skips += s"${path}: a submodule"
-            case GitMode.Tree =>
-              skips += s"${path}: a tree"
-            case _ if !valid(path) =>
-              skips += s"${path}: not a workspace path"
-            case _ =>
-              val m =
-                if mode == GitMode.Executable then
-                  WorkspaceEntry.ExecutableMode
-                else
-                  WorkspaceEntry.FileMode
-              state(path) = Some(LogWorkspaces.Upload(path, bytesOf(data), mode = m))
-        case GitFileChange.Delete(path) =>
-          if valid(path) then
-            // A folder's delete removes the files under it
-            val under = (view.entries(id, s"${path}/").map(_._1) ++ state.keys)
-              .filter(_.startsWith(s"${path}/"))
-              .toSeq
-            (path +: under).foreach(p => state(p) = None)
-        case GitFileChange.Rename(from, to) =>
-          val f = current(from)
-          state(from) = None
-          if valid(to) then
-            f.foreach(u => state(to) = Some(u.copy(path = to)))
-          else
-            skips += s"${to}: not a workspace path"
-        case GitFileChange.Copy(from, to) =>
-          if valid(to) then
-            current(from).foreach(u => state(to) = Some(u.copy(path = to)))
-          else
-            skips += s"${to}: not a workspace path"
-        case GitFileChange.DeleteAll =>
-          deleteAll()
-      }
-    // A put of what the path holds already is no change
-    val puts =
-      state
-        .collect { case (p, Some(u)) =>
-          u
-        }
-        .filterNot { u =>
-          view
-            .entry(id, u.path)
-            .exists(e => e.mode == u.mode && e.sha256 == Encoding.sha256(u.bytes))
-        }
-        .toSeq
-    val deletes =
-      state
-        .collect { case (p, None) =>
-          p
-        }
-        .toSeq
-    (puts, deletes, skips.result())
-
-  end changesOf
+  ): (Seq[LogWorkspaces.Upload], Seq[String], Seq[String]) = GitSync.changesOf(
+    imp,
+    workspace,
+    c,
+    blobs,
+    remote.readBlob
+  )
 
   // ---- Export ----
 
@@ -500,25 +396,7 @@ class GitSync(
           case (p, None) =>
             GitFileChange.Delete(p)
         }
-      val text = title
-        .orElse(group.reverseIterator.flatMap(_.message).nextOption())
-        .getOrElse(
-          if group.size == 1 then
-            "1 changeset"
-          else
-            s"${group.size} changesets"
-        )
-      val message = GitTrailers.withChangeset(
-        text.stripTrailing() + "\n",
-        GitChangesetTrailer(databaseId, mainId, last.seq, last.ordinal)
-      )
-      val (name, email) = identityOf(last.tx.author)
-      val author        = GitIdent.at(name, email, last.batch.timeMillis)
-      val committer     = GitIdent.at(
-        options.committerName,
-        options.committerEmail,
-        last.batch.timeMillis
-      )
+      val (author, committer, message) = exportFields(group, title, databaseId, mainId, options)
       mark += 1
       commands +=
         GitStreamCommand.Commit(
@@ -743,6 +621,169 @@ object GitSync:
     else
       val h = Sha1().update(branch.getBytes(StandardCharsets.UTF_8)).hexDigest().take(7)
       s"github_${escaped}_${h}"
+
+  /** The rows of sync table `syncKey` at version `seq` of `w`'s branch, none without the table */
+  def readRows(w: LogWarehouse, syncKey: String, seq: Long): Seq[Row] =
+    val t =
+      try
+        w.tableAtVersion(syncKey, seq, "git")
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+          return Nil
+    t.scan(ScanSpec())
+      .flatMap { b =>
+        (0 until b.size).map { r =>
+          def s(c: Int): String =
+            val v = b.column(c).get(r)
+            if v == null then
+              ""
+            else
+              v.toString
+          def l(c: Int): Option[Long] = Option(b.column(c).get(r)).map(_.toString.toLong)
+          Row(s(0), s(1), s(2), s(3), l(4), l(5), l(6), l(7), s(8), s(9), s(10))
+        }
+      }
+      .toSeq
+
+  /**
+    * The puts, deletes, and skipped paths (with why) of commit `c` against the head of `imp`'s
+    * workspace `workspace`: blobs by mark come from `blobs`, and by id from `readBlob`
+    */
+  def changesOf(
+      imp: LogWarehouse,
+      workspace: String,
+      c: GitStreamCommand.Commit,
+      blobs: collection.Map[Int, Array[Byte]],
+      readBlob: GitSha => Array[Byte]
+  ): (Seq[LogWorkspaces.Upload], Seq[String], Seq[String]) =
+    val view  = imp.catalog.latest
+    val id    = imp.workspaceIdAt(workspace, view.seq).get
+    val state = mutable.LinkedHashMap.empty[String, Option[LogWorkspaces.Upload]]
+    val skips = Seq.newBuilder[String]
+    def current(path: String): Option[LogWorkspaces.Upload] = state.getOrElse(
+      path,
+      view.entry(id, path).map(e => LogWorkspaces.Upload(path, imp.readEntry(e), mode = e.mode))
+    )
+    def deleteAll(): Unit =
+      view.entries(id).foreach((p, _) => state(p) = None)
+      state.keys.toSeq.foreach(p => state(p) = None)
+    def bytesOf(d: GitDataRef): Array[Byte] =
+      d match
+        case GitDataRef.Inline(b) =>
+          b
+        case GitDataRef.Mark(m) =>
+          blobs.getOrElse(
+            m,
+            throw StatusCode.UNEXPECTED_STATE.newException(s"git fast-export has no blob :${m}")
+          )
+        case GitDataRef.Object(sha) =>
+          readBlob(sha)
+    def valid(path: String): Boolean =
+      try
+        LogWorkspaces.checkPath(path)
+        true
+      catch
+        case _: WvletLangException =>
+          false
+    // A root commit holds its whole tree
+    if c.from.isEmpty then
+      deleteAll()
+    c.changes
+      .foreach {
+        case GitFileChange.Modify(mode, data, path) =>
+          mode match
+            case GitMode.Symlink =>
+              skips += s"${path}: a symlink"
+            case GitMode.Gitlink =>
+              skips += s"${path}: a submodule"
+            case GitMode.Tree =>
+              skips += s"${path}: a tree"
+            case _ if !valid(path) =>
+              skips += s"${path}: not a workspace path"
+            case _ =>
+              val m =
+                if mode == GitMode.Executable then
+                  WorkspaceEntry.ExecutableMode
+                else
+                  WorkspaceEntry.FileMode
+              state(path) = Some(LogWorkspaces.Upload(path, bytesOf(data), mode = m))
+        case GitFileChange.Delete(path) =>
+          if valid(path) then
+            // A folder's delete removes the files under it
+            val under = (view.entries(id, s"${path}/").map(_._1) ++ state.keys)
+              .filter(_.startsWith(s"${path}/"))
+              .toSeq
+            (path +: under).foreach(p => state(p) = None)
+        case GitFileChange.Rename(from, to) =>
+          val f = current(from)
+          state(from) = None
+          if valid(to) then
+            f.foreach(u => state(to) = Some(u.copy(path = to)))
+          else
+            skips += s"${to}: not a workspace path"
+        case GitFileChange.Copy(from, to) =>
+          if valid(to) then
+            current(from).foreach(u => state(to) = Some(u.copy(path = to)))
+          else
+            skips += s"${to}: not a workspace path"
+        case GitFileChange.DeleteAll =>
+          deleteAll()
+      }
+    // A put of what the path holds already is no change
+    val puts =
+      state
+        .collect { case (p, Some(u)) =>
+          u
+        }
+        .filterNot { u =>
+          view
+            .entry(id, u.path)
+            .exists(e => e.mode == u.mode && e.sha256 == Encoding.sha256(u.bytes))
+        }
+        .toSeq
+    val deletes =
+      state
+        .collect { case (p, None) =>
+          p
+        }
+        .toSeq
+    (puts, deletes, skips.result())
+
+  end changesOf
+
+  /**
+    * The author, committer, and message of the commit that exports `group` (changesets of branch
+    * `branchId`, oldest first): titled `title`, or the last message of the group, or its count,
+    * with the `Wvlet-Changeset` trailer of its last changeset
+    */
+  def exportFields(
+      group: Seq[Changeset],
+      title: Option[String],
+      databaseId: String,
+      branchId: String,
+      options: Options
+  ): (GitIdent, GitIdent, String) =
+    val last = group.last
+    val text = title
+      .orElse(group.reverseIterator.flatMap(_.message).nextOption())
+      .getOrElse(
+        if group.size == 1 then
+          "1 changeset"
+        else
+          s"${group.size} changesets"
+      )
+    val message = GitTrailers.withChangeset(
+      text.stripTrailing() + "\n",
+      GitChangesetTrailer(databaseId, branchId, last.seq, last.ordinal)
+    )
+    val (name, email) = identityOf(last.tx.author)
+    val author        = GitIdent.at(name, email, last.batch.timeMillis)
+    val committer     = GitIdent.at(
+      options.committerName,
+      options.committerEmail,
+      last.batch.timeMillis
+    )
+    (author, committer, message)
 
   private val NamePattern = """\s*(.*?)\s*<([^<>]*)>\s*""".r
 
