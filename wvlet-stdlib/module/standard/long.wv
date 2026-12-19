@@ -28,7 +28,7 @@ trait long = {
   def xor(other:long) in trino: long = sql"bitwise_xor(${this}, ${other})"
   -- The 8 bytes of the long, most significant byte first
   -- @example 255.to_long.to_big_endian_64.to_hex
-  def to_big_endian_64: binary = sql"unhex(lpad(hex(${this}), 16, '0'))"
+  def to_big_endian_64: binary = sql"unhex(lpad(hex(cast(${this} as bigint)), 16, '0'))"
   def to_big_endian_64 in wvlet: binary = sql"to_big_endian_64(${this})"
   def to_big_endian_64 in trino: binary = sql"to_big_endian_64(${this})"
 

@@ -26,6 +26,9 @@ final class Blob private (private val data: Array[Byte]) extends Ordered[Blob]:
   /** A copy of the bytes */
   def toArray: Array[Byte] = data.clone()
 
+  /** The bytes themselves, for reading only */
+  private[engine] def array: Array[Byte] = data
+
   /** The bytes from `from` (0-based) for `n` bytes, clamped to the value */
   def slice(from: Int, n: Int): Blob =
     val s = math.max(0, math.min(from, data.length))

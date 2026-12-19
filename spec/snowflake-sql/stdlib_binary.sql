@@ -22,9 +22,9 @@ from (values ('abc')) as t(s)
 ;
 -- Big-endian bytes of longs and bitwise XOR
 select
-  lower(hex(unhex(lpad(hex(cast(a as bigint)), 16, '0')))) as a_hex,
-  lower(hex(unhex(lpad(hex(cast(b as bigint)), 16, '0')))) as b_hex,
-  cast(((cast(concat('0x', hex(unhex(lpad(hex(cast(b as bigint)), 16, '0')))) as hugeint) + 9223372036854775808) % 18446744073709551616) - 9223372036854775808 as bigint) as b_back,
+  lower(hex(unhex(lpad(hex(cast(cast(a as bigint) as bigint)), 16, '0')))) as a_hex,
+  lower(hex(unhex(lpad(hex(cast(cast(b as bigint) as bigint)), 16, '0')))) as b_hex,
+  cast(((cast(concat('0x', hex(unhex(lpad(hex(cast(cast(b as bigint) as bigint)), 16, '0')))) as hugeint) + 9223372036854775808) % 18446744073709551616) - 9223372036854775808 as bigint) as b_back,
   cast(((cast(concat('0x', hex(unhex(lpad(hex(cast(cast(a as bigint) as bigint)), 16, '0')))) as hugeint) + 9223372036854775808) % 18446744073709551616) - 9223372036854775808 as bigint) as a_back,
   xor(cast(c as bigint), 10) as x,
   xor(cast(cast(c as bigint) as bigint), cast(10 as bigint)) as x2

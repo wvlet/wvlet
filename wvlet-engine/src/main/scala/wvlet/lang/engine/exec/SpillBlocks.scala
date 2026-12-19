@@ -327,7 +327,7 @@ object SpillBlocks:
           o.values(i) match
             case b: Blob =>
               buf.putInt(b.length)
-              buf.put(b.toArray)
+              buf.put(b.array)
             case _ =>
               buf.putInt(-1)
           i += 1

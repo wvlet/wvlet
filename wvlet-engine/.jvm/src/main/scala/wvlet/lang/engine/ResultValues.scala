@@ -38,7 +38,7 @@ object ResultValues:
       rs.getString(i)
     // Binary values compare by their bytes
     else if rs.getMetaData.getColumnTypeName(i) == "BLOB" then
-      Option(rs.getBytes(i)).map(b => Tagged("blob", Blob.hex(Blob(b), upper = true))).orNull
+      Option(rs.getBytes(i)).map(b => Tagged("blob", Blob.hex(Blob.wrap(b), upper = true))).orNull
     else
       normalizeJdbc(rs.getObject(i))
 

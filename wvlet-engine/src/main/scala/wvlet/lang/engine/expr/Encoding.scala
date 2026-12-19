@@ -65,11 +65,12 @@ object Encoding:
       i += 1
     out
 
-  def toBase64(s: String): String = java
-    .util
-    .Base64
-    .getEncoder
-    .encodeToString(s.getBytes(StandardCharsets.UTF_8))
+  def toBase64(s: String): String = toBase64(s.getBytes(StandardCharsets.UTF_8))
+
+  def toBase64(bytes: Array[Byte]): String = java.util.Base64.getEncoder.encodeToString(bytes)
+
+  /** URL-safe Base64 (- and _ for + and /) with = padding, as Trino's to_base64url */
+  def toBase64Url(bytes: Array[Byte]): String = java.util.Base64.getUrlEncoder.encodeToString(bytes)
 
   def fromBase64(s: String): Array[Byte] =
     try
