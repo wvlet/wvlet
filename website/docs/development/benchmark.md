@@ -98,6 +98,25 @@ At scale factors other than 1, q11's `HAVING` fraction is scaled to 0.0001 / SF 
 - `--cluster 1,2,4,8` runs each query on the plain engine and on the in-process distributed cluster (`LocalCluster`) with each listed number of workers instead of on DuckDB. Each worker gets its share of the engine's threads, so every variant uses the same threads in total. The variants take turns going first, run by run, and the per-query wall time, CPU, live heap, and exchange counters go to `<suite>-sf<sf>-cluster.tsv`. `--cluster-slots`, `--cluster-tasks`, `--cluster-buckets`, `--cluster-broadcast-rows`, and `--cluster-broadcast-bytes` override the cluster's settings, and `--cluster-only` leaves out the plain engine. The `input_bytes` column is each query's pruned input as the distributed mode selector sizes it.
 - `--gpu` runs the engine with the GPU executor, and `--gpu-ab <features>` compares it with and without some of its features. They need the `engine-bench` that `./sbt engineGpu/pack` builds into `wvlet-engine-gpu/target/pack/bin/`, which has cudf on its class path; see [GPU executor](../engines/wvlet-engine-gpu.md).
 
+## Distributed engine on several hosts
+
+`engine-bench dist` runs the `spec/tpch` queries on worker processes, on this host or on others over ssh, and on the local engine, and checks that both return the same rows. The data must be at the same path on every host:
+
+```bash
+# one local worker process
+engine-bench dist --data target/tpch-sf1 --queries q1,q3
+# two hosts; @<address> is how the other hosts reach each worker
+engine-bench dist --data /data/tpch-sf100 --sf 100 \
+  --workers local@10.0.0.1,ssh:host2@10.0.0.2 \
+  --disable distributed_mode_selection,distributed_race_local
+```
+
+- By default, the command copies its own class path to each ssh host at the same paths with `rsync` and starts the workers on it. `--remote-command` runs another worker command instead.
+- `--disable distributed_mode_selection,distributed_race_local` keeps the queries on the cluster. Otherwise, the mode selector can run small queries on the local engine.
+- `--slots`, `--tasks`, and `--buckets` set the cluster's task slots per worker, tasks per stage, and hash buckets. `--heap` and `--jvm-opt` set the coordinator's JVM, and `--worker-jvm-opt` sets every worker's JVM.
+- Reports go to `target/distributed-bench/`: `tpch.tsv` with each query's best local and distributed times, their ratio, row count, `matched`, bucket joins, and a digest of the sorted rows, plus `progress.tsv` (written as queries finish) and `env.txt`. `--stages` adds `stages.tsv` and `tasks.tsv`, and `--explain` writes each query's stages to `<query>.plan`.
+- `--skip-local` skips the local engine runs; then compare the `digest` column with another run's. `--before-query <command>` runs a shell command before each query's distributed runs, for example to drop the page caches on every host.
+
 ## Runner timing probe
 
 `engine-bench runner` compiles every `spec/tpch/q*.wv` with one compiler and executes it through the regular runner on an in-memory DuckDB:

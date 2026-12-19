@@ -14,6 +14,7 @@
 package wvlet.lang.engine
 package bench
 
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -51,7 +52,23 @@ class EngineBenchMainTest extends UniTest:
       )
     )
     EngineBenchMain.validate(Seq("mixed", "--toggles", "fair_coordinators"))
+    EngineBenchMain.validate(
+      Seq("dist", "--data", "d", "--workers=local@a,ssh:h@b", "--slots", "4", "--skip-local")
+    )
     EngineBenchMain.validate(Seq("--help"))
+  }
+
+  test("require dist's data folder and check its optimizations before starting a JVM") {
+    intercept[WvletLangException](DistBenchOption().validate()).getMessage shouldContain "--data"
+    intercept[WvletLangException](DistBenchOption(data = "no-such-dir").validate())
+    intercept[WvletLangException](
+      DistBenchOption(data = "spec/tpch", disable = "no_such_toggle").validate()
+    )
+    DistBenchOption(data = "spec/tpch", disable = "distributed_mode_selection").validate()
+    intercept[WvletLangException](
+      DistBenchOption(data = "spec/tpch", workers = "sh:h@a").validate()
+    )
+    DistBenchOption(data = "spec/tpch", workers = "local@a,ssh:h@b,ssh:h2").validate()
   }
 
   test("expand the fair preset, keeping options given on the command line") {
