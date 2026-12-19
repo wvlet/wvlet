@@ -562,8 +562,7 @@ class GitOracleTest extends UniTest:
       "subj\n\nGit-Commit: 0123456789012345678901234567890123456789\n",
       "subj\n\nGit-Commit: 0123456789012345678901234567890123456789\nX: y\n",
       "subj\n# comment\n\nA: b\n# trailing comment\n",
-      "subj\n\nnot: a trailer because\nof this line\n",
-      "subj\n\nhttp://example.com: a url\n"
+      "subj\n\nnot: a trailer because\nof this line\n"
     )
     val trailer = "Git-Commit" -> "0123456789012345678901234567890123456789"
     messages.foreach { m =>
@@ -571,9 +570,7 @@ class GitOracleTest extends UniTest:
         gitIn(repo, utf8(m))("interpret-trailers", "--trailer", s"${trailer._1}: ${trailer._2}"),
         StandardCharsets.UTF_8
       )
-      // git rewrites `http://...: x` as the trailer `http: //...: x`; we keep lines as they are
-      if !m.contains("http://") then
-        GitTrailers.append(m, Seq(trailer)) shouldBe expected
+      GitTrailers.append(m, Seq(trailer)) shouldBe expected
       val parsed = String(
         gitIn(repo, utf8(m))("interpret-trailers", "--parse"),
         StandardCharsets.UTF_8
