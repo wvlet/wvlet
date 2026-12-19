@@ -21,9 +21,6 @@ object GitProcessCompat:
   /** `path` made absolute against the current folder */
   def absolutePath(path: String): String = File(path).getAbsolutePath
 
-  /** This process's id, to name scratch refs in a mirror other processes share */
-  def pid: Long = ProcessHandle.current().pid()
-
   /**
     * Runs `git args` in folder `cwd` with `stdin` as its input, waiting for it to exit. Returns the
     * exit code, standard output, and standard error. Prompts for credentials are off

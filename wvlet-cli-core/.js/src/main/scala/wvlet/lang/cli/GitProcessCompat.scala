@@ -19,8 +19,6 @@ import wvlet.lang.api.StatusCode
 object GitProcessCompat:
   def absolutePath(path: String): String = path
 
-  def pid: Long = 0L
-
   def run(args: Seq[String], cwd: Option[String], stdin: Array[Byte]): GitProcessOutput =
     throw StatusCode
       .NOT_IMPLEMENTED

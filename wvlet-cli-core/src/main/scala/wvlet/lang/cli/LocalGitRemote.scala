@@ -24,6 +24,7 @@ import wvlet.lang.engine.catalog.lstore.git.GitStreamCommand
 import wvlet.lang.engine.expr.Sha1
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
+import wvlet.uni.util.ULID
 
 import java.nio.charset.StandardCharsets
 
@@ -70,7 +71,7 @@ class LocalGitRemote(remote: String, mirrors: IOPath) extends GitRemote:
 
   // A ref name no other round of this machine uses in the shared mirror
   private def scratch(kind: String): String =
-    s"refs/wvlet/${kind}/${GitProcessCompat.pid}-${System.nanoTime()}"
+    s"refs/wvlet/${kind}/${ULID.newULIDString.toLowerCase}"
 
   override def readRef(branch: String): Option[GitSha] =
     val ref = scratch("remote")
@@ -130,7 +131,7 @@ class LocalGitRemote(remote: String, mirrors: IOPath) extends GitRemote:
       tipMark: Int,
       expected: Option[GitSha]
   ): GitPushResult =
-    val marks = mirror / s"wvlet-marks-${GitProcessCompat.pid}-${System.nanoTime()}"
+    val marks = mirror / s"wvlet-marks-${ULID.newULIDString.toLowerCase}"
     // The commits go to a ref of this round alone, deleted once the marks name them
     val ref    = scratch("export")
     val scoped = commands.map {
