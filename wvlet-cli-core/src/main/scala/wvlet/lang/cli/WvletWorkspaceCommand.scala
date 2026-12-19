@@ -503,12 +503,13 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
-    open(database, profile).createWorkspace(
-      workspace,
-      template.map(LogWorkspaces.TemplateOption -> _).toMap,
-      ifNotExists
-    )
-    println(s"Created workspace ${workspace}${template.fold("")(t => s" (template ${t})")}")
+    val w      = open(database, profile)
+    val exists = ifNotExists && w.workspaceIdAt(workspace, w.pinnedSeq).isDefined
+    w.createWorkspace(workspace, template.map(LogWorkspaces.TemplateOption -> _).toMap, ifNotExists)
+    if exists then
+      println(s"Workspace ${workspace} exists; left unchanged")
+    else
+      println(s"Created workspace ${workspace}${template.fold("")(t => s" (template ${t})")}")
 
   @command(description = "Remove files and folders (ending in /) as one commit")
   def rm(

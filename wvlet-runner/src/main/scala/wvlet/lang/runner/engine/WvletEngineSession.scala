@@ -3255,6 +3255,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                   LogMerges.MainCommitsProperty
                 else if name.equalsIgnoreCase("retention_days") then
                   RetentionPolicy.DaysProperty
+                else if name.equalsIgnoreCase(LogWorkspaces.TemplateOption) then
+                  LogWorkspaces.TemplateOption
                 else
                   name
               )
