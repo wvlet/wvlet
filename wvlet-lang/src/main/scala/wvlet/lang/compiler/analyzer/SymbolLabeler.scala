@@ -227,14 +227,21 @@ object SymbolLabeler extends Phase("symbol-labeler"):
         // Update the existing symbol (for REPL), and re-enter it so the re-labeled unit stays
         // visible to global symbol lookup
         s.tree = p
-        s.symbolInfo = PartialQuerySymbolInfo(
+        val info = PartialQuerySymbolInfo(
           ctx.owner,
           s,
           partialQueryName,
           p.params,
           p.body,
-          ctx.compilationUnit
+          ctx.compilationUnit,
+          p.defContexts
         )
+        s.symbolInfo =
+          s.symbolInfo match
+            case existing: PartialQuerySymbolInfo =>
+              existing.withVariant(info)
+            case _ =>
+              info
         ctx.enterGlobalSymbol(s)
         p.symbol = s
         trace(s"Updated existing partial query symbol ${s} for ${partialQueryName}")
@@ -248,7 +255,8 @@ object SymbolLabeler extends Phase("symbol-labeler"):
           partialQueryName,
           p.params,
           p.body,
-          ctx.compilationUnit
+          ctx.compilationUnit,
+          p.defContexts
         )
         // Enter after the SymbolInfo assignment so the symbol is indexed with its name
         ctx.enterGlobalSymbol(sym)

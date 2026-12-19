@@ -155,21 +155,29 @@ object FunctionInliner extends ContextLogSupport:
     * runs the hand-written `in duckdb` variants but not every DuckDB function
     */
   private def dialectScore(m: MethodSymbolInfo, context: Context): Int =
-    val chain        = context.dbType.dialectContextChain
-    val contextNames = m.defContexts.map(_.contextType.leafName.toLowerCase)
+    val chain = context.dbType.dialectContextChain
+    contextScore(m.defContexts.map(_.contextType.leafName.toLowerCase).toSet, context) match
+      case s
+          // Inherited through the chain: scoped (> 1), not to the target's own context
+          if s > 1 && s < chain.size + 1 && m.compilationUnit.isPreset && isEngineNative(m) && !(
+            context.dbType.checksFunctionNames &&
+              WvletEngineFunctionNames.names.contains(m.name.name.toLowerCase)
+          ) =>
+        0
+      case s =>
+        s
+
+  /**
+    * The dialect preference of a definition scoped to `contextNames` (lower-cased) for the compile
+    * target, as [[dialectScore]] ranks it apart from the engine catalogs
+    */
+  private def contextScore(contextNames: Set[String], context: Context): Int =
+    val chain = context.dbType.dialectContextChain
     if contextNames.isEmpty then
       1
     else
       chain.indexWhere(contextNames.contains) match
         case -1 =>
-          0
-        case 0 =>
-          chain.size + 1
-        case _
-            if m.compilationUnit.isPreset && isEngineNative(m) && !(
-              context.dbType.checksFunctionNames &&
-                WvletEngineFunctionNames.names.contains(m.name.name.toLowerCase)
-            ) =>
           0
         case i =>
           chain.size + 1 - i
@@ -666,6 +674,13 @@ object FunctionInliner extends ContextLogSupport:
         case _ =>
           false
 
+    lazy val callerQualifier =
+      base match
+        case d: DotRef =>
+          inlineNestedCalls(d.qualifier, activeFunctions)
+        case _ =>
+          base
+
     def bind(e: Expression, args: List[(TermName, Expression)]): Expression =
       // The name after a dot is a field or a method, never a parameter
       val memberNames = java.util.IdentityHashMap[Expression, Expression]()
@@ -679,8 +694,8 @@ object FunctionInliner extends ContextLogSupport:
               // _.count counts rows, and v.count the values of v that aren't NULL
               Wildcard(c.span)
             case d: DotRef =>
-              // Replace ${this} with ${qual} in DotRef(qual, method)
-              d.qualifier
+              // Replace ${this} with ${qual} in DotRef(qual, method), inlined in the caller's frame
+              callerQualifier
             case _ =>
               th
         case i: Identifier if !memberNames.containsKey(i) =>
@@ -707,8 +722,12 @@ object FunctionInliner extends ContextLogSupport:
     val newExpr: Expression =
       m.body match
         case Some(methodBody) =>
-          // Substitute-first: bind `this` and the arguments resolved in the caller's frame
-          val substituted = bind(methodBody, boundArgs).transformUpExpression {
+          // Substitute-first: bind `this` and the arguments, inlined in the caller's frame first so
+          // that a call in an argument, e(d(x)) with e calling d, is not on the callee's path
+          val callerArgs = boundArgs.map((name, arg) =>
+            name -> inlineNestedCalls(arg, activeFunctions)
+          )
+          val substituted = bind(methodBody, callerArgs).transformUpExpression {
             // A template may apply a lambda argument, e.g. ${f(this[i], other[i])}: substitute
             // the call arguments for the lambda parameters (beta reduction), so that an engine
             // without lambda values (DuckDB) gets plain SQL
@@ -717,25 +736,13 @@ object FunctionInliner extends ContextLogSupport:
               applyLambda(l, args.map(_.value))
           }
           // Then inline function calls nested in the body, with this function on the active path
-          // so that self-referential or mutually recursive definitions are detected. This must be
-          // a top-down traversal: a bottom-up one would visit the base DotRef of a member call
-          // like obj.method(args) before its enclosing FunctionApply and inline the method body
-          // without binding the arguments
+          // so that self-referential or mutually recursive definitions are detected
           val nextActive =
             if fnSym.isNoSymbol then
               activeFunctions
             else
               fnSym :: activeFunctions
-          substituted.transformExpression {
-            case f: FunctionApply =>
-              resolveFunctionApply(f, nextActive)
-            case d: DotRef =>
-              findFunctionDef(d) match
-                case Some(mi: MethodSymbolInfo) =>
-                  inlineFunctionBody(d, mi, Nil, nextActive)
-                case _ =>
-                  d
-          }
+          inlineNestedCalls(substituted, nextActive)
         case None =>
           // If the function definition has no body expression, return the original expression
           base
@@ -752,6 +759,24 @@ object FunctionInliner extends ContextLogSupport:
     newExpr
 
   end inlineFunctionBody
+
+  /** Inline the function calls in `e`, with `activeFunctions` as the path of the inlining */
+  private def inlineNestedCalls(e: Expression, activeFunctions: List[Symbol])(using
+      context: Context
+  ): Expression =
+    // Top-down: a bottom-up traversal would visit the base DotRef of a member call like
+    // obj.method(args) before its enclosing FunctionApply and inline the method body without
+    // binding the arguments
+    e.transformExpression {
+      case f: FunctionApply =>
+        resolveFunctionApply(f, activeFunctions)
+      case d: DotRef =>
+        findFunctionDef(d) match
+          case Some(mi: MethodSymbolInfo) =>
+            inlineFunctionBody(d, mi, Nil, activeFunctions)
+          case _ =>
+            d
+    }
 
   /**
     * The body of a lambda with its parameters replaced by the given arguments. A parameter
@@ -887,6 +912,29 @@ object FunctionInliner extends ContextLogSupport:
     lookupType(Name.termName(name), context).isDefined
 
   /**
+    * The definition of a partial query for the compile target: the variant scoped to the most
+    * specific context of [[DBType.dialectContextChain]], else the one for every engine. As for
+    * functions, a target that checks function names ([[DBType.checksFunctionNames]]) rejects a
+    * fragment only other engines define, and other targets take its first variant
+    */
+  private def partialQueryVariant(info: PartialQuerySymbolInfo, p: PartialQueryApply)(using
+      context: Context
+  ): PartialQuerySymbolInfo =
+    val best = info.variants.maxBy(v => contextScore(v.contextNames, context))
+    if context.dbType.checksFunctionNames && contextScore(best.contextNames, context) == 0 then
+      throw StatusCode
+        .PARTIAL_QUERY_NOT_FOUND
+        .newException(
+          s"Partial query '${info.name}' is defined only for ${info
+              .variants
+              .flatMap(_.contextNames)
+              .distinct
+              .mkString(", ")}",
+          SourceLocator.locationOf(p)
+        )
+    best
+
+  /**
     * Inline the body of the partial query referenced by the given PartialQueryApply.
     * `activeQueries` tracks the partial-query symbols currently being inlined (innermost first) so
     * that recursive references are reported as user errors instead of looping forever.
@@ -898,7 +946,8 @@ object FunctionInliner extends ContextLogSupport:
     lookupType(partialQueryName, context) match
       case Some(sym) =>
         sym.symbolInfo match
-          case pqInfo: PartialQuerySymbolInfo =>
+          case info: PartialQuerySymbolInfo =>
+            val pqInfo = partialQueryVariant(info, p)
             if activeQueries.exists(_ eq sym) then
               val cyclePath = (activeQueries.reverse.map(_.name.name) :+ partialQueryName.name)
                 .mkString(" -> ")

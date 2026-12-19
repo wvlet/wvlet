@@ -2431,6 +2431,14 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
 
   def expression(): Expression = booleanExpression()
 
+  /** An expression that spans the whole text: a token after it is a syntax error */
+  def wholeExpression(): Expression =
+    val e = expression()
+    val t = scanner.lookAhead()
+    if t.token != SqlToken.EOF then
+      unexpected(t)
+    e
+
   // Boolean and arithmetic operators parse with standard SQL precedence, each level
   // left-associative: OR < AND < NOT < comparison/IS/IN/LIKE/BETWEEN < +,- < *,/,% < unary +/-
   def booleanExpression(): Expression =

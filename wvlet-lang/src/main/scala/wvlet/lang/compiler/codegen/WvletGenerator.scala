@@ -1135,7 +1135,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
               empty
             else
               paren(cl(p.params.map(x => expr(x))))
-          group(wl("def", text(p.name.name) + params, "=")) + nest(linebreak + relation(p.body))
+          val defContexts = wl(p.defContexts.map(x => wl("in", expr(x.contextType))))
+          group(wl("def", text(p.name.name) + params, defContexts, "=")) +
+            nest(linebreak + relation(p.body))
         case f: FlowDef =>
           val dependency =
             f.dependency match
