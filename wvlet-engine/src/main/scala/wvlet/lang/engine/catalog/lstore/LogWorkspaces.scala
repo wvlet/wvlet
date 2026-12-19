@@ -174,7 +174,7 @@ object LogWorkspaces:
     def entry(path: String): Option[WorkspaceEntry] = changed.getOrElse(path, start.entry(id, path))
     // The live paths under folder `prefix` (all of them for "")
     def under(prefix: String): Seq[String] =
-      val before = start.entries(id, prefix).map(_._1).takeWhile(_.startsWith(prefix))
+      val before = start.entriesUnder(id, prefix).map(_._1)
       (
         before.filterNot(changed.contains) ++
           changed
@@ -212,6 +212,20 @@ object LogWorkspaces:
     }
 
   end txChanges
+
+  /**
+    * The path changes of workspace `id` that the batches at `seqs` (ascending) made, as
+    * [[txChanges]] gives them, reading only those batches: each against the state before it
+    */
+  def changesAt(catalog: LogCatalog, id: LogId, seqs: Seq[Long]): Seq[PathChange] = catalog
+    .batchesAt(seqs)
+    .flatMap { (s, batch) =>
+      txChanges(
+        catalog.at(s - 1),
+        id,
+        batch.transactions.zipWithIndex.map((tx, i) => Changeset(s, i, batch, tx))
+      )
+    }
 
   /** The row of `c`: the columns of [[changeSchema]] then [[changeFields]] */
   def changeRow(c: PathChange, net: (Long, Long)): Seq[Any] =
@@ -475,22 +489,30 @@ object LogWorkspaces:
     val prefix = path
       .map(_.stripPrefix("./").stripPrefix("/").stripSuffix("/"))
       .filter(p => p.nonEmpty && p != ".")
-    val first      = LogChangesets.firstKept(catalog, view)
-    val start      = catalog.at(first - 1)
-    val changesets = LogChangesets.read(catalog, first - 1, view.seq)
-    val ids        = changesets
-      .flatMap(_.operations)
-      .collect {
-        case PutFiles(w, _) =>
-          w
-        case DeleteFiles(w, _) =>
-          w
-      }
-      .distinct
-      .filter(id => only.forall(_ == id))
-    val rows = ids.flatMap { id =>
-      txChanges(start, id, changesets)
-        .groupBy(c => (c.changeset.get.seq, c.changeset.get.ordinal))
+    val first = LogChangesets.firstKept(catalog, view)
+    // Each workspace's path changes: with a path, only of the batches that changed it, which its
+    // entries' versions name
+    val changes: Seq[(LogId, Seq[PathChange])] =
+      prefix match
+        case Some(p) =>
+          val ids = only.map(Seq(_)).getOrElse(view.workspaces.map(_._1).toSeq)
+          ids.map(id => id -> changesAt(catalog, id, view.pathChangeSeqs(id, p, first - 1).toSeq))
+        case None =>
+          val start      = catalog.at(first - 1)
+          val changesets = LogChangesets.read(catalog, first - 1, view.seq)
+          changesets
+            .flatMap(_.operations)
+            .collect {
+              case PutFiles(w, _) =>
+                w
+              case DeleteFiles(w, _) =>
+                w
+            }
+            .distinct
+            .filter(id => only.forall(_ == id))
+            .map(id => id -> txChanges(start, id, changesets))
+    val rows = changes.flatMap { (id, cs) =>
+      cs.groupBy(c => (c.changeset.get.seq, c.changeset.get.ordinal))
         .values
         .filter(cs =>
           prefix.forall(p => cs.exists(c => c.path == p || c.path.startsWith(s"${p}/")))

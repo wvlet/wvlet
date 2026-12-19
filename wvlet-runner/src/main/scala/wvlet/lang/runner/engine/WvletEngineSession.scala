@@ -826,6 +826,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         }
 
   // The database a workspace write to `key` goes to, the open transaction block's if any
+  // A committed workspace write runs the after-write maintenance a table write does; a block runs
+  // it once when it ends
+  private def afterWorkspaceWrite(w: LogWarehouse): Unit =
+    if !inTransaction then
+      writer.maintain(w, Nil)
+
   private def writeLog(key: String, what: String): LogWarehouse =
     val w = requireLog(key, what)
     if inTransaction then
@@ -1977,6 +1983,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           w.resolveWith(resolver.get, into, Some(c.id))
         case o =>
           o
+    afterWorkspaceWrite(w)
     reportConflicts(out, into.filter(_ != w.catalog.branch), m)
 
   // `rebase branch dev onto main [as dev2]`: a conflict stops it, and running it again goes on
@@ -2011,20 +2018,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // `revert changeset 12` or `cherry-pick changeset 12.1 from branch dev`, on the current branch
   private def pickChangeset(p: PickChangeset)(using Context): Unit =
     outsideTransaction(s"${p.operation} changeset")
-    val w  = currentLog(s"${p.operation} changeset")
-    val op = WorkspaceMerge.PickOp.values.find(_.label == p.operation).get
-    reportConflicts(
-      w.pickChangeset(
-        op,
-        p.version,
-        p.ordinal,
-        p.from.map(branchName),
-        message = optionOf(p.options, "message", s"${p.operation} changeset")
-      ),
-      None,
-      p,
-      p.operation
+    val w   = currentLog(s"${p.operation} changeset")
+    val op  = WorkspaceMerge.PickOp.values.find(_.label == p.operation).get
+    val out = w.pickChangeset(
+      op,
+      p.version,
+      p.ordinal,
+      p.from.map(branchName),
+      message = optionOf(p.options, "message", s"${p.operation} changeset")
     )
+    afterWorkspaceWrite(w)
+    reportConflicts(out, None, p, p.operation)
 
   // `resolve docs/'a.md' using ours`: an error only when the merge it finished found new conflicts
   private def resolveConflict(r: ResolveConflict)(using Context): Unit =
@@ -3274,10 +3278,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         writeLog(key, "drop workspace").dropWorkspace(key, ifExists = d.ifExists)
       case p: PutWorkspaceFiles =>
         val key = tableKey(p.workspace.fullName)
-        writeLog(key, "put").putFiles(key, localUploads(p), messageOf(p.options))
+        val w   = writeLog(key, "put")
+        w.putFiles(key, localUploads(p), messageOf(p.options))
+        afterWorkspaceWrite(w)
       case r: RemoveWorkspaceFiles =>
         val key = tableKey(r.workspace.fullName)
-        writeLog(key, "remove").removeFiles(key, r.paths.map(_.unquotedValue), messageOf(r.options))
+        val w   = writeLog(key, "remove")
+        w.removeFiles(key, r.paths.map(_.unquotedValue), messageOf(r.options))
+        afterWorkspaceWrite(w)
       case p: PickChangeset =>
         pickChangeset(p)
       case r: RebaseBranch =>

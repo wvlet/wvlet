@@ -233,6 +233,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
               w.resolveWith(resolver.get, into, Some(c.id))
             case o =>
               o
+        w.compactAfterWrite()
         printMerge(o, into)
       case None if resolver.isDefined =>
         throw StatusCode
@@ -527,6 +528,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   ): Unit =
     val w = open(database, profile)
     val r = w.putFiles(workspace, LogWorkspaces.localUploads(source, to.getOrElse("")), message)
+    w.compactAfterWrite()
     println(
       r.version
         .fold("No file changed")(v =>
@@ -574,7 +576,9 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   ): Unit =
     if paths.isEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException("wvlet workspace rm needs a path")
-    val v = open(database, profile).removeFiles(workspace, paths, message)
+    val w = open(database, profile)
+    val v = w.removeFiles(workspace, paths, message)
+    w.compactAfterWrite()
     println(v.fold("Nothing removed")(v => s"Committed version ${v}"))
 
   @command(description =

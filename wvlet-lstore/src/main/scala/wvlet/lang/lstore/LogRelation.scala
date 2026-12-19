@@ -33,6 +33,12 @@ trait RelationView[K, R]:
   /** Visible rows with a key at or after `key`, in key order */
   def scanFrom(key: K): Iterator[(K, R)]
 
+  /**
+    * Visible rows with a key at or after `key` while `p` holds for the key, in key order. Unlike
+    * `scanFrom(key).takeWhile`, it stops at the first key outside the range, visible or not
+    */
+  def scanWhile(key: K)(p: K => Boolean): Iterator[(K, R)]
+
 /**
   * A relation of the log store: rows with a key, each version carrying the seq that added it and
   * the seq that removed it, so a read at any applied seq sees the rows as of that seq.
@@ -59,6 +65,11 @@ class LogRelation[K, R](val name: String)(using ord: Ordering[K]):
 
       override def scanFrom(key: K): Iterator[(K, R)] = snapshot
         .iteratorFrom(key)
+        .flatMap((k, vs) => versionAt(vs, seq).map(v => k -> v.row))
+
+      override def scanWhile(key: K)(p: K => Boolean): Iterator[(K, R)] = snapshot
+        .iteratorFrom(key)
+        .takeWhile((k, _) => p(k))
         .flatMap((k, vs) => versionAt(vs, seq).map(v => k -> v.row))
 
   /** The last key visible at `seq`, in key order, with its row */

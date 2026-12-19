@@ -172,22 +172,26 @@ class LogCatalog private (
     * parallel windows. A missing batch, as truncation below the horizon leaves, is
     * `UNEXPECTED_STATE`
     */
-  def batches(from: Long, to: Long): Seq[(Long, LogBatch)] = (from to to)
-    .grouped(LogCatalog.batchWindow)
-    .flatMap { seqs =>
-      readAll
-        .get(seqs.map(LogStorage.logPath))
-        .zip(seqs)
-        .map { (bytes, seq) =>
-          val b = bytes.getOrElse(
-            throw StatusCode
-              .UNEXPECTED_STATE
-              .newException(s"Log batch ${seq} is missing; it may have been truncated")
-          )
-          seq -> LogBatchCodec.decode(b)
-        }
-    }
-    .toSeq
+  def batches(from: Long, to: Long): Seq[(Long, LogBatch)] = batchesAt(from to to)
+
+  /** The batches of `seqs`, in their order, read as [[batches]] reads a range */
+  def batchesAt(seqs: Seq[Long]): Seq[(Long, LogBatch)] =
+    seqs
+      .grouped(LogCatalog.batchWindow)
+      .flatMap { seqs =>
+        readAll
+          .get(seqs.map(LogStorage.logPath))
+          .zip(seqs)
+          .map { (bytes, seq) =>
+            val b = bytes.getOrElse(
+              throw StatusCode
+                .UNEXPECTED_STATE
+                .newException(s"Log batch ${seq} is missing; it may have been truncated")
+            )
+            seq -> LogBatchCodec.decode(b)
+          }
+      }
+      .toSeq
 
   /** A transaction of `ops`, which [[commit]] or [[commitAll]] submit */
   def transaction(
@@ -294,7 +298,10 @@ class LogCatalog private (
   /** The root whose statistics reads use, if any */
   def root: Option[CatalogRoot] = relations.root
 
-  /** The log bytes of inline `AddFiles` applied since the root, which [[compact]] would move */
+  /**
+    * The log bytes of inline `AddFiles` and workspace puts and deletes applied since the root,
+    * which a reader replays until [[compact]] writes a new one
+    */
   def inlineBytes: Long = relations.inlineBytes
 
   /**

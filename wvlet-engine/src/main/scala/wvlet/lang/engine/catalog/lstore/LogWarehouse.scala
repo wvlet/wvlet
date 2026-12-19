@@ -1687,6 +1687,7 @@ class LogWarehouse(
         )
       }
     touch(key)
+    compactAfterWrite()
     committedVersion(after).get
 
   end commitPaths
@@ -2079,6 +2080,18 @@ class LogWarehouse(
       None
     else
       catalog.compact()
+
+  /**
+    * [[compactIfDue]] after a committed write by a client without the engine's after-write
+    * maintenance (the CLI and working copies). A failure only logs a warning, since the write is
+    * committed
+    */
+  def compactAfterWrite(): Unit =
+    try
+      compactIfDue()
+    catch
+      case NonFatal(e) =>
+        warn(s"Compaction of ${alias.getOrElse(root)} failed: ${e.getMessage}")
 
   /**
     * Compacts the current branch at its latest version (`call compact_catalog()`), whatever the
