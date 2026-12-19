@@ -189,7 +189,7 @@ advance subscription etl to version 130         -- after you processed the chang
 ```
 
 - `since: subscription 'etl'` reads the changes after the subscription's version, up to the version the statement reads. Reading doesn't move it: `advance subscription` does, after your consumer has written what it read, so a consumer that crashes in between reads the same changes again.
-- Without `on`, a subscription follows every table of the database. It belongs to the current [branch](#branches).
+- Without `on`, a subscription follows every table of the database. It can also follow a [workspace](#workspaces), waking on its commits. It belongs to the current [branch](#branches).
 - While a consumer keeps up, [expiry](#retention-and-expiry) keeps every file and log entry its next read needs, whatever the retention window says.
 - A consumer that falls more than `max_lag` behind (7 days by default; `create subscription etl on orders with max_lag: '3 days'`) makes its subscription stale: expiry stops keeping its changes, and reads and advances fail with `SUBSCRIPTION_EXPIRED`. Drop it, create it again, and rebuild what it fed. A consumer of a table that doesn't change never lags.
 - `show subscriptions` (or `from system.subscriptions`) lists each one's `tables` (`*` for every table), `version`, `state` (`live` or `stale`), `max_lag_millis`, and `lag_millis`, how far its consumer is behind now.
@@ -403,6 +403,17 @@ Each round does three things:
 Every commit crosses once, even after a crash or when two rounds run at once. The first round imports the whole branch into an empty workspace, or exports the whole workspace into an empty repository. When both have history, it stops unless you pass `--allow-unrelated`, which merges the two; paths both sides added differently conflict.
 
 Symlinks, submodules, and paths a workspace can't hold are skipped with a warning. The round's bookkeeping is the table `src$git` on each branch; names ending in `$git` are reserved for it, and merges leave these tables out. `sync` runs `git` (it keeps a mirror under `~/.cache/wvlet/git`) on the JVM and native CLIs, and uses the credentials your `git` has.
+
+To keep syncing, add `--every` or `--follow`:
+
+```bash
+wvlet workspace sync ./db src --remote https://github.com/org/repo.git --every 5m
+wvlet workspace sync ./db src --remote https://github.com/org/repo.git --follow
+```
+
+- `--every <duration>` (`30s`, `5m`, `1h`, or `2 hours`) runs a round that often.
+- `--follow` also runs a round as soon as the workspace changes on `main`, so new changesets reach git within a second or so. It checks the remote every minute, or every `--every`. It waits on a subscription of the workspace named `git_` and a hash, which it creates and advances itself.
+- A round that fails because `git` or the remote failed is tried again at the next check. Merge conflicts stop the loop: settle them, then start it again.
 
 ### Revert and cherry-pick {#revert}
 

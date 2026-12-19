@@ -23,6 +23,8 @@ import wvlet.lang.engine.catalog.lstore.WorkingCopy
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
 import wvlet.lang.engine.catalog.lstore.git.GitSync
+import wvlet.lang.engine.catalog.lstore.git.GitSyncLoop
+import wvlet.lang.runner.compat.Sleep
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.lang.engine.catalog.ScanSpec
@@ -58,7 +60,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "[--into <branch>]\n" +
       "       wvlet workspace rebase <database path> <branch> [--onto <branch>] [--as <branch>]\n" +
       "       wvlet workspace sync <database path> <workspace> --remote <git url> " +
-      "[--branch <git branch>] [--allow-unrelated]\n" +
+      "[--branch <git branch>] [--allow-unrelated] [--every 1m] [--follow]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b] [--lazy]\n" +
       "       wvlet workspace fetch [<glob>...] [--dir <folder>]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
@@ -384,10 +386,24 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         description = "Merge a workspace and a repository that both have unrelated history"
       )
       allowUnrelated: Boolean = false,
+      @option(
+        prefix = "--every",
+        description =
+          "Keep running a round this often: 30s, 5m, 1h (with --follow, how often to check " +
+            "the remote; default 1m)"
+      )
+      every: Option[String] = None,
+      @option(
+        prefix = "--follow",
+        description = "Keep running, with a round as soon as the workspace changes"
+      )
+      follow: Boolean = false,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
-    val url = remote.getOrElse(
+    // Parse --every before touching the database or the remote
+    val everyMillis = every.map(GitSyncLoop.parseEvery)
+    val url         = remote.getOrElse(
       throw StatusCode.INVALID_ARGUMENT.newException("wvlet workspace sync needs --remote <url>")
     )
     val home    = sys.props.getOrElse("user.home", ".")
@@ -396,8 +412,19 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       .Options()
       .withBranch(branch.getOrElse("main"))
       .withAllowUnrelated(allowUnrelated)
-    val r = GitSync(open(database, profile), workspace, git, options).round()
-    printSync(r, git.url)
+    val w    = open(database, profile)
+    val sync = GitSync(w, workspace, git, options)
+    if everyMillis.isEmpty && !follow then
+      printSync(sync.round(), git.url)
+    else
+      val loop = loopOptions(everyMillis, follow)
+      GitSyncLoop(w, workspace, sync, loop, Sleep.sleepMillis).run { r =>
+        // A round that changed nothing prints nothing
+        if r.imported.nonEmpty || r.exported.nonEmpty || r.skipped.nonEmpty || r.conflicts.isDefined
+        then
+          printSync(r, git.url)
+          Console.out.flush()
+      }
 
   end sync
 
@@ -749,6 +776,12 @@ object WvletWorkspaceCommand:
             s"merge-resolve${opt} (the last one commits the ${what}), or drop the ${what} with " +
             s"merge-abort${opt}"
         )
+
+  private def loopOptions(everyMillis: Option[Long], follow: Boolean): GitSyncLoop.Options =
+    GitSyncLoop
+      .Options()
+      .withEveryMillis(everyMillis.getOrElse(GitSyncLoop.DefaultEveryMillis))
+      .withFollow(follow)
 
   private def printSync(r: GitSync.Result, url: String): Unit =
     println(s"Imported ${r.imported.size} commits from ${url}")

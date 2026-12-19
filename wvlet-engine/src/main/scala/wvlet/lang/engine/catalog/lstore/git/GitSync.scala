@@ -64,6 +64,9 @@ class GitSync(
   /** The branch that takes the imported commits */
   val importBranch: String = importBranchOf(options.branch)
 
+  /** The subscription of the workspace on main that `--follow` wakes on */
+  val wakeName: String = wakeNameOf(workspace, remote.url, options.branch)
+
   private val databaseId = main.catalog.protocol.id
   private val mainId     = main.catalog.branchId
 
@@ -709,6 +712,17 @@ object GitSync:
       Field("skipped", PType.Str)
     )
   )
+
+  /**
+    * The name of [[GitSync.wakeName]]: `git_` and a hash of the workspace, the remote's URL, and
+    * the branch, so each pair of a workspace and a branch has its own
+    */
+  def wakeNameOf(workspace: String, url: String, branch: String): String =
+    val h = Sha1()
+      .update(s"${workspace}\n${url}\n${branch}".getBytes(StandardCharsets.UTF_8))
+      .hexDigest()
+      .take(16)
+    s"git_${h}"
 
   /**
     * The branch that takes the commits of git branch `branch`: `github_` and the name lower-cased,
