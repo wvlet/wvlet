@@ -1236,6 +1236,23 @@ object Kernels:
           genericCast(v, to, tryCast)
       case (i: IntVec, PType.Int64) if i.ptype == PType.Int32 =>
         LongVec(PType.Int64, asLongs(i), i.nulls)
+      case (d: DoubleVec, PType.Int32 | PType.Int64) =>
+        if to == PType.Int32 then
+          val o = new Array[Int](d.values.length)
+          if roundDoubles(d, ints = true, (k, r) => o(k) = r.toInt) then
+            IntVec(PType.Int32, o, d.nulls)
+          else
+            genericCast(v, to, tryCast, checked)
+        else
+          val o = new Array[Long](d.values.length)
+          if roundDoubles(d, ints = false, (k, r) => o(k) = r) then
+            LongVec(PType.Int64, o, d.nulls)
+          else
+            genericCast(v, to, tryCast, checked)
+      case (i: IntVec, PType.Str) if i.ptype == PType.Int32 =>
+        integerText(i.values.length, i.nulls, k => Integer.toString(i.values(k)))
+      case (l: LongVec, PType.Str) if l.ptype == PType.Int64 =>
+        integerText(l.values.length, l.nulls, k => java.lang.Long.toString(l.values(k)))
       case (_: IntVec | _: LongVec, PType.Float64)
           if !v.ptype.isDecimal && v.ptype != PType.Date && !v.ptype.isTimestamp =>
         DoubleVec(asDoubles(v), v.nulls)
@@ -1247,8 +1264,46 @@ object Kernels:
           genericCast(v, to, tryCast, checked)
       case _ =>
         genericCast(v, to, tryCast, checked)
+    end match
 
   end cast
+
+  /**
+    * Stores each non-NULL double rounded half to even, as `ValueOps.toLong` rounds it; false when
+    * some value is NaN or past the long range (or the int range with `ints`), whose error the
+    * row-wise cast reports
+    */
+  private def roundDoubles(d: DoubleVec, ints: Boolean, store: (Int, Long) => Unit): Boolean =
+    val n     = d.values.length
+    val nulls = d.nulls
+    // Rounded values are whole, so these bounds are exact; NaN fails both comparisons
+    val (lo, hi) =
+      if ints then
+        (Int.MinValue.toDouble, Int.MaxValue.toDouble + 1)
+      else
+        (-9.223372036854775808e18, 9.223372036854775808e18)
+    var k = 0
+    while k < n do
+      if nulls == null || !nulls(k) then
+        val r = Math.rint(d.values(k))
+        if !(
+            r >= lo && r < hi
+          )
+        then
+          return false
+        store(k, r.toLong)
+      k += 1
+    true
+
+  /** The decimal text of integers, as `ValueOps.toStr` writes them, without boxing each one */
+  private inline def integerText(n: Int, nulls: Array[Boolean], inline text: Int => String): Vec =
+    val out = new Array[String](n)
+    var k   = 0
+    while k < n do
+      if nulls == null || !nulls(k) then
+        out(k) = text(k)
+      k += 1
+    StrVec(out, nulls)
 
   /** Whether every non-NULL unscaled value has at most `precision` digits */
   private def fitsPrecision(u: Array[Long], nulls: Array[Boolean], precision: Int): Boolean =
@@ -1424,6 +1479,59 @@ object Kernels:
   def arith(op: ArithOp, l: Vec, r: Vec, out: PType): Vec =
     val n     = l.size
     val nulls = orNulls(l.nulls, r.nulls, n)
+    (out, l, r) match
+      case (PType.Int32, a: IntVec, b: IntVec) if op != ArithOp.Div =>
+        IntVec(PType.Int32, intArith(op, a.values, b.values, nulls), nulls)
+      case _ =>
+        arithOf(op, l, r, out, nulls)
+
+  /**
+    * INTEGER `+ - * // %` of two INTEGER vectors without widening them to longs: the results and
+    * errors of [[arithOf]]'s 64-bit path narrowed by [[toInts]]
+    */
+  private def intArith(
+      op: ArithOp,
+      a: Array[Int],
+      b: Array[Int],
+      nulls: Array[Boolean]
+  ): Array[Int] =
+    val n = a.length
+    val o = new Array[Int](n)
+    var i = 0
+    // A zero divisor fails before any overflow, as in the 64-bit path
+    if op == ArithOp.IntDiv || op == ArithOp.Mod then
+      while i < n do
+        if b(i) == 0 && (nulls == null || !nulls(i)) then
+          divisionByZero()
+        i += 1
+      i = 0
+    while i < n do
+      if nulls == null || !nulls(i) then
+        val x = a(i).toLong
+        val y = b(i).toLong
+        val v =
+          op match
+            case ArithOp.Add =>
+              x + y
+            case ArithOp.Sub =>
+              x - y
+            case ArithOp.Mul =>
+              x * y
+            case _ =>
+              if op == ArithOp.Mod then
+                x % y
+              else
+                x / y
+        if v != v.toInt then
+          throw ArithmeticException("integer overflow")
+        o(i) = v.toInt
+      i += 1
+    o
+
+  end intArith
+
+  private def arithOf(op: ArithOp, l: Vec, r: Vec, out: PType, nulls: Array[Boolean]): Vec =
+    val n = l.size
     out match
       case PType.Int64 | PType.Int32 =>
         val a           = asLongs(l)
@@ -1518,7 +1626,7 @@ object Kernels:
           .newException(s"Unsupported arithmetic ${l.ptype} ${op.symbol} ${r.ptype}")
     end match
 
-  end arith
+  end arithOf
 
   private def decimalArith(
       op: ArithOp,

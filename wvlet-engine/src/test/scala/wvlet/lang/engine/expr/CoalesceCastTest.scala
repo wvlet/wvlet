@@ -177,4 +177,38 @@ class CoalesceCastTest extends UniTest:
       JBigDecimal.valueOf(Long.MaxValue, 2).doubleValue()
   }
 
+  test("should round doubles half to even when casting to integers, as row-wise casts do") {
+    val d = DoubleVec(Array(2.5, 3.5, -2.5, 1.4, 0.0), nulls(false, false, false, false, true))
+    rows(Kernels.cast(d, PType.Int32, tryCast = false)) shouldBe Seq(2, 4, -2, 1, null)
+    rows(Kernels.cast(d, PType.Int64, tryCast = false)) shouldBe Seq(2L, 4L, -2L, 1L, null)
+    // A value past the target type fails with the row-wise error, or is NULL with try_cast
+    val big = DoubleVec(Array(1.0, 3.0e9, Double.NaN), null)
+    val e   = intercept[Exception](Kernels.cast(big, PType.Int32, tryCast = false))
+    e.getMessage shouldContain "overflow"
+    rows(Kernels.cast(big, PType.Int32, tryCast = true)) shouldBe Seq(1, null, null)
+    rows(Kernels.cast(big, PType.Int64, tryCast = true)) shouldBe Seq(1L, 3000000000L, null)
+  }
+
+  test("should compute INTEGER arithmetic in 32 bits with the 64-bit path's errors") {
+    val a = IntVec(PType.Int32, Array(7, -7, Int.MaxValue, 5), nulls(false, false, true, false))
+    val b = IntVec(PType.Int32, Array(2, 2, 1, 0), nulls(false, false, false, true))
+    rows(Kernels.arith(ArithOp.Mod, a, b, PType.Int32)) shouldBe Seq(1, -1, null, null)
+    rows(Kernels.arith(ArithOp.IntDiv, a, b, PType.Int32)) shouldBe Seq(3, -3, null, null)
+    // A NULL row's value never overflows
+    rows(Kernels.arith(ArithOp.Add, a, b, PType.Int32)) shouldBe Seq(9, -5, null, null)
+    val max = IntVec(PType.Int32, Array(Int.MaxValue), null)
+    intercept[ArithmeticException](Kernels.arith(ArithOp.Add, max, max, PType.Int32))
+    val min = IntVec(PType.Int32, Array(Int.MinValue), null)
+    val neg = IntVec(PType.Int32, Array(-1), null)
+    intercept[ArithmeticException](Kernels.arith(ArithOp.IntDiv, min, neg, PType.Int32))
+    // Division by zero fails before an overflow in an earlier row
+    val both = IntVec(PType.Int32, Array(-1, 0), null)
+    val mins = IntVec(PType.Int32, Array(Int.MinValue, 5), null)
+    intercept[Exception](Kernels.arith(ArithOp.IntDiv, mins, both, PType.Int32))
+      .getMessage shouldContain "Division by zero"
+    val zero = IntVec(PType.Int32, Array(0), null)
+    intercept[Exception](Kernels.arith(ArithOp.Mod, max, zero, PType.Int32))
+      .getMessage shouldContain "Division by zero"
+  }
+
 end CoalesceCastTest
