@@ -71,6 +71,7 @@ import wvlet.lang.lstore.LogBranches
 import wvlet.lang.engine.catalog.lstore.LogSubscriptions
 import wvlet.lang.engine.catalog.lstore.LogSystemTables
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.RetentionPolicy
 import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
@@ -1607,9 +1608,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             .newException(s"Argument ${key} of set_retention must be a number: ${v}", loc)
         )
       )
-    val days     = number("days", _.toDoubleOption)
+    val days     = number("days", RetentionPolicy.parseDays)
     val versions = number("versions", _.toIntOption)
-    val dropped  = number("dropped_days", _.toDoubleOption)
+    val dropped  = number("dropped_days", RetentionPolicy.parseDays)
     if days.isEmpty && versions.isEmpty && dropped.isEmpty then
       throw StatusCode
         .INVALID_ARGUMENT
@@ -1625,8 +1626,15 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     val table = args.get("table").map(t => w.keyOfArg(t))
     val p     = w.setRetention(table, days, versions, dropped)
     val obj   =
-      Seq("days" -> JSON.JSONDouble(p.days), "versions" -> JSON.JSONLong(p.versions)) ++
-        Option.when(table.isEmpty)("dropped_days" -> JSON.JSONDouble(p.droppedDays)) ++
+      Seq(
+        "days" -> (
+          if p.days.isInfinite then
+            JSON.JSONString(RetentionPolicy.Forever)
+          else
+            JSON.JSONDouble(p.days)
+        ),
+        "versions" -> JSON.JSONLong(p.versions)
+      ) ++ Option.when(table.isEmpty)("dropped_days" -> JSON.JSONDouble(p.droppedDays)) ++
         args.get("table").map(t => "table" -> JSON.JSONString(t))
     JSON.JSONObject(obj).toJSON
 
@@ -3245,9 +3253,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               (
                 if name.equalsIgnoreCase("main_commits") then
                   LogMerges.MainCommitsProperty
+                else if name.equalsIgnoreCase("retention_days") then
+                  RetentionPolicy.DaysProperty
+                else if name.equalsIgnoreCase(LogWorkspaces.TemplateOption) then
+                  LogWorkspaces.TemplateOption
                 else
                   name
-              ) -> optionText(o)
+              )
+              -> optionText(o)
             }
             .toMap,
           ifNotExists = c.ifNotExists

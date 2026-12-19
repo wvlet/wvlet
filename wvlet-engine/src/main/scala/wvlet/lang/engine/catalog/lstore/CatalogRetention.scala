@@ -33,7 +33,8 @@ import scala.util.chaining.*
   * How long versions stay readable: every version committed within the last `days`, and at least
   * the last `versions` versions. Versions older than both expire, and their files are deleted. The
   * latest drop of each table name stays restorable for `droppedDays` after the drop, whatever
-  * `days` and `versions` keep; 0 turns that off
+  * `days` and `versions` keep; 0 turns that off. A table's or workspace's own `days` may be
+  * infinite (`retention.days = inf`), keeping every version
   */
 case class RetentionPolicy(days: Double = 7.0, versions: Int = 1, droppedDays: Double = 7.0):
   require(days >= 0, s"retention days must not be negative: ${days}")
@@ -63,11 +64,32 @@ case class RetentionPolicy(days: Double = 7.0, versions: Int = 1, droppedDays: D
   )
 
 object RetentionPolicy:
+  // Saturates at Long.MaxValue: infinite days keep every version
   private def millisOf(days: Double): Long = (days * 24 * 3600 * 1000).toLong
 
-  /** Whole days print without a fraction, the same on the JVM and Scala.js */
+  /** `time + window`, saturating at Long.MaxValue (never), as an infinite window gives */
+  private[lstore] def plus(time: Long, window: Long): Long =
+    if window > Long.MaxValue - time then
+      Long.MaxValue
+    else
+      time + window
+
+  /** `inf`, the spelling of infinite days in properties, arguments, and output */
+  val Forever = "inf"
+
+  /** Days as a property or argument gives them: a number, or `inf` (also `infinity`) */
+  def parseDays(s: String): Option[Double] =
+    s.trim.toLowerCase match
+      case "inf" | "infinity" | "+inf" | "+infinity" =>
+        Some(Double.PositiveInfinity)
+      case other =>
+        other.toDoubleOption.filterNot(_.isNaN)
+
+  /** Whole days print without a fraction, the same on the JVM and Scala.js; infinite ones as inf */
   def daysText(days: Double): String =
-    if days == days.floor && days < Long.MaxValue then
+    if days.isPosInfinity then
+      Forever
+    else if days == days.floor && days < Long.MaxValue then
       days.toLong.toString
     else
       days.toString
@@ -83,11 +105,13 @@ object RetentionPolicy:
     else
       Some(
         RetentionPolicy(
-          properties.get(DaysProperty).flatMap(_.toDoubleOption).getOrElse(base.days),
+          properties.get(DaysProperty).flatMap(parseDays).getOrElse(base.days),
           properties.get(VersionsProperty).flatMap(_.toIntOption).getOrElse(base.versions),
           base.droppedDays
         )
       )
+
+end RetentionPolicy
 
 /**
   * The oldest retained version of a branch: `floor` for the whole catalog, and per table where a
@@ -495,7 +519,7 @@ object CatalogExpiry:
     .groupBy(_.nameKey)
     .values
     .map(_.maxBy(d => (d.seq, d.id)))
-    .filter(d => now < d.timeMillis + policy.droppedWindowMillis)
+    .filter(d => now < RetentionPolicy.plus(d.timeMillis, policy.droppedWindowMillis))
     .toSeq
     .sortBy(d => (d.seq, d.id))
 
@@ -541,7 +565,11 @@ object CatalogExpiry:
               changes(changes.size - p.versions)
             else
               0L
-          id -> timeFloor(p).min(kth)
+          // Kept forever: every version from its first change, so the log before it can go
+          if p.days.isPosInfinity then
+            id -> changes.headOption.getOrElse(0L)
+          else
+            id -> timeFloor(p).min(kth)
         }
     val overridden = (
       relations.tables.entries.flatMap((id, vs) => ownFloor(id, vs.last.row.properties)) ++

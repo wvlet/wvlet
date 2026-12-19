@@ -274,7 +274,7 @@ object LogSystemTables:
     * The rows of `system.dropped_tables`: the tables of branch `c` dropped at or before `head` that
     * `restore table` can still restore, newest drop first. `restorable_until` is when expiry may
     * delete the table's files: its drop's `dropped_days` when it is the latest drop of its name, or
-    * the regular window of the version before the drop, whichever is later
+    * the regular window of the version before the drop, whichever is later; null when kept forever
     */
   def droppedRows(c: LogCatalog, head: Long, defaultSchema: String = "main"): Seq[Seq[Any]] =
     val record = c.retention
@@ -288,10 +288,10 @@ object LogSystemTables:
       .reverse
       .map { d =>
         val p       = RetentionPolicy.ofTable(d.properties, policy).getOrElse(policy)
-        val regular = times.getOrElse(d.seq - 1, d.timeMillis) + p.windowMillis
+        val regular = RetentionPolicy.plus(times.getOrElse(d.seq - 1, d.timeMillis), p.windowMillis)
         val until   =
           if latest.contains(d.id) then
-            regular.max(d.timeMillis + policy.droppedWindowMillis)
+            regular.max(RetentionPolicy.plus(d.timeMillis, policy.droppedWindowMillis))
           else
             regular
         val before = c.at(d.seq - 1)
@@ -302,7 +302,10 @@ object LogSystemTables:
           d.seq,
           d.timeMillis * 1000L,
           rowsOf(before, d.id),
-          until * 1000L
+          if until < Long.MaxValue then
+            until * 1000L
+          else
+            null
         )
       }
 

@@ -36,7 +36,7 @@ import java.nio.charset.StandardCharsets
   */
 object LogGoldenDatabases:
   /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
-  val releases: Seq[String] = Seq("1.0", "1.0-truncated", "1.0-picks")
+  val releases: Seq[String] = Seq("1.0", "1.0-truncated", "1.0-picks", "1.0-forever-truncated")
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
   def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
@@ -85,11 +85,12 @@ object LogGoldenDatabases:
     * applied one, and upserts before and after a root that holds the live delete files. Then
     * workspaces: puts, a replace, deletes by path and folder, packed entries, a copy that reuses an
     * object, a commit under `NoPathChangeSince` with a message, a snapshot, a rename, a drop and a
-    * restore, a workspace in a schema, puts on branch dev, and a root after them. Then an upload no
-    * commit names, which a garbage collection pass marks (`gc_marks/<n>.json`). Then subscriptions
-    * (`subscriptions/<branch id>/<name>/<n>.json`): one advanced, one of every table, a stale one,
-    * a dropped one, and one of branch dev. Then merges of branch dev, and staged merges
-    * (`merges/<branch id>/<merge id>/<n>.json`), with staged picks among them
+    * restore, a workspace in a schema, puts on branch dev, a workspace kept forever, and a root
+    * after them. Then an upload no commit names, which a garbage collection pass marks
+    * (`gc_marks/<n>.json`). Then subscriptions (`subscriptions/<branch id>/<name>/<n>.json`): one
+    * advanced, one of every table, a stale one, a dropped one, and one of branch dev. Then merges
+    * of branch dev, and staged merges (`merges/<branch id>/<merge id>/<n>.json`), with staged picks
+    * among them
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -425,6 +426,24 @@ object LogGoldenDatabases:
         CatalogOp.CommitMessage("Add docs")
       )
     )
+    // A workspace that keeps every version (`retention.days = inf`), so expiry and truncation
+    // keep its first version and every later one
+    wsCommit(
+      c,
+      "ws2h",
+      Seq(CatalogOp.CreateWorkspace("history", Map(RetentionPolicy.DaysProperty -> "inf")))
+    )
+    val history = c.latest.tableId("history").get
+    Seq("ws2i" -> "v1\n", "ws2j" -> "v2\n").foreach { (txId, text) =>
+      val bytes = text.getBytes(StandardCharsets.UTF_8)
+      val path  = s"workspaces/history/${txId}-0.md"
+      c.database.put(path, bytes)
+      wsCommit(
+        c,
+        txId,
+        Seq(CatalogOp.PutFiles(history, Seq("log.md" -> entryOf(path, bytes, "text/markdown"))))
+      )
+    }
     // Two small files packed into one object, read by offset
     c.database.put("workspaces/docs/ws3-pack-0", "x\ny\n".getBytes(StandardCharsets.UTF_8))
     def packed(off: Long, text: String): WorkspaceEntry = entryOf(

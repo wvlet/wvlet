@@ -506,6 +506,41 @@ object LogWorkspaces:
       throw StatusCode.FILE_NOT_FOUND.newException(s"File not found: ${source}")
     FileSystem.readBytes(path)
 
+  /** The option that names a kind of workspace when it is created */
+  val TemplateOption = "template"
+
+  /**
+    * The properties of each kind of workspace: `source` keeps a repository's history forever
+    * (`retention.days = inf`), with work arriving on `main` only through merges
+    */
+  val templateProperties: Map[String, Map[String, String]] = Map(
+    "source" ->
+      Map(
+        LogMerges.MainCommitsProperty -> LogMerges.MergesOnly,
+        RetentionPolicy.DaysProperty  -> RetentionPolicy.Forever
+      )
+  )
+
+  /** `options` with `template` replaced by its properties; options given too take precedence */
+  def withTemplate(options: Map[String, String]): Map[String, String] =
+    options.get(TemplateOption) match
+      case None =>
+        options
+      case Some(t) =>
+        val props = templateProperties.getOrElse(
+          t.toLowerCase,
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Unknown workspace template '${t}': use ${templateProperties
+                  .keys
+                  .toSeq
+                  .sorted
+                  .mkString(", ")}"
+            )
+        )
+        props ++ options.removed(TemplateOption)
+
   /** Fails unless `path` is a logical path a workspace can hold, or a folder of one */
   def checkPath(path: String, folder: Boolean = false): Unit =
     val p =
