@@ -43,6 +43,9 @@ object CommonSubexpressions:
   /** The most subexpressions shared over one operator */
   private val MaxShared = 32
 
+  /** The most with `cse_function_ids`: the copies of inlined `def`s repeat many parts */
+  private val MaxSharedByFunctionId = 256
+
   /** A shared subexpression while they are chosen: resolved to a column position at the end */
   private[engine] case class SharedRef(k: Int, ptype: PType) extends VExpr:
     def eval(b: Batch): Vec = throw IllegalStateException(s"Unresolved shared expression ${k}")
@@ -57,14 +60,24 @@ object CommonSubexpressions:
   def share(
       input: Operator,
       exprs: IndexedSeq[VExpr],
-      hashedKeys: Boolean = false
+      hashedKeys: Boolean = false,
+      byFunctionId: Boolean = false
   ): (Operator, IndexedSeq[VExpr]) =
-    var roots = exprs
+    var roots =
+      if byFunctionId then
+        sameFunctions(exprs)
+      else
+        exprs
     val defs  = mutable.ArrayBuffer.empty[VExpr]
     var more  = true
-    while more && defs.size < MaxShared do
+    val limit =
+      if byFunctionId then
+        MaxSharedByFunctionId
+      else
+        MaxShared
+    while more && defs.size < limit do
       // The definitions are evaluated for every row, as the projection computes them
-      mostShared(roots, defs.toSeq, hashedKeys) match
+      mostShared(roots, defs.toSeq, hashedKeys || byFunctionId) match
         case Some(e) =>
           val ref = SharedRef(defs.size, e.ptype)
           roots = roots.map(replace(_, e, ref))
@@ -76,6 +89,8 @@ object CommonSubexpressions:
       (input, exprs)
     else
       project(input, roots, defs.toIndexedSeq)
+
+  end share
 
   /**
     * A subexpression keyed by a structural hash computed bottom-up from its class and its
@@ -90,6 +105,33 @@ object CommonSubexpressions:
           (k eq this) || k.hashCode == hashCode && k.expr == expr
         case _ =>
           false
+
+  /**
+    * `exprs` with each row function holding the closure of the first call of the same
+    * [[RowFn.functionId]], so that `==` matches calls made apart (`cse_function_ids`): each inlined
+    * call of a `def` binds its functions again
+    */
+  private[runtime] def sameFunctions(exprs: IndexedSeq[VExpr]): IndexedSeq[VExpr] =
+    val first                  = mutable.HashMap.empty[ValueId, RowFn]
+    def visit(e: VExpr): VExpr =
+      e match
+        case _: ColRef | _: Const | _: Materialized =>
+          e
+        case _ =>
+          mapChanged(e, visit) match
+            case r: RowFn =>
+              r.functionId match
+                case Some(id) =>
+                  val f = first.getOrElseUpdate(id, r)
+                  if f.f eq r.f then
+                    r
+                  else
+                    r.withFunctionOf(f)
+                case None =>
+                  r
+            case other =>
+              other
+    exprs.map(visit)
 
   /** The largest subexpression worth sharing, if any */
   private def mostShared(roots: Seq[VExpr], defs: Seq[VExpr], hashedKeys: Boolean): Option[VExpr] =
@@ -195,7 +237,23 @@ object CommonSubexpressions:
         case _: ColRef | _: Const | _: SharedRef | _: Materialized =>
           e
         case _ =>
-          VExprs.mapChildren(e, replace(_, target, by))
+          mapChanged(e, replace(_, target, by))
+
+  /** `e` with `f` applied to its children, or `e` itself when `f` returns every child as it is */
+  private def mapChanged(e: VExpr, f: VExpr => VExpr): VExpr =
+    val kids    = e.children
+    val mapped  = java.util.IdentityHashMap[VExpr, VExpr]()
+    var changed = false
+    kids.foreach { k =>
+      val r = f(k)
+      mapped.put(k, r)
+      if !(r eq k) then
+        changed = true
+    }
+    if changed then
+      VExprs.mapChildren(e, k => mapped.getOrDefault(k, k))
+    else
+      e
 
   /**
     * Projections appending the definitions to the input, one per level: a definition reading

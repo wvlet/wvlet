@@ -65,6 +65,16 @@ case class RowFn private[expr] (
   /** This function over other arguments */
   def withArgs(newArgs: Seq[VExpr]): RowFn = copy(args = newArgs)
 
+  /**
+    * The value id of this call's function, without its arguments: equal for two calls made apart
+    * from the same reference, whose closures differ. None when the function is volatile or known
+    * only by its closure
+    */
+  private[engine] def functionId: Option[ValueId] = ValueId.of(copy(args = Nil))
+
+  /** This call with the function of `other`, which has the same [[functionId]] */
+  private[engine] def withFunctionOf(other: RowFn): RowFn = copy(f = other.f)
+
   // What the function holds besides its arguments, as text: the key of a KeyedFn, or the constant
   // arguments of the scalar call that its arguments don't hold
   private def key: String =
