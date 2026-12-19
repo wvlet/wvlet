@@ -242,12 +242,15 @@ object Binder:
 
   val ConcatFunction = "__wv_concat"
 
-  // Operands of a `||` chain: placeholders, string literals, and calls without nested parens
+  // Operands of a `||` chain: placeholders, string literals, calls without nested parens, and
+  // (qualified) column names other than keywords
   private val ConcatOperand =
-    s"""(?:${PlaceholderPrefix}[0-9]+|'(?:[^']|'')*'|[A-Za-z_][A-Za-z_0-9]*\\([^()]*\\))"""
+    s"""(?:${PlaceholderPrefix}[0-9]+|'(?:[^']|'')*'|[A-Za-z_][A-Za-z_0-9]*\\([^()]*\\)|(?!(?i:case|cast|when|then|else|end|and|or|not|is|in|like|between)\\b)[A-Za-z_][A-Za-z_0-9]*(?:\\.[A-Za-z_][A-Za-z_0-9]*)*)"""
 
   private val ConcatOperandPattern = ConcatOperand.r
-  private val ConcatChainPattern   = s"""${ConcatOperand}(?:\\s*\\|\\|\\s*${ConcatOperand})+""".r
+  // A string literal outside a chain matches alone, so that a `||` inside it stays as it is
+  private val ConcatChainPattern =
+    s"""(${ConcatOperand}(?:\\s*\\|\\|\\s*${ConcatOperand})+)|'(?:[^']|'')*'""".r
 
   /**
     * The SQL parser has no `||` operator: rewrite chains `a || b || f(x)` over simple operands into
@@ -256,12 +259,16 @@ object Binder:
   def rewriteConcat(sql: String): String = ConcatChainPattern.replaceAllIn(
     sql,
     m =>
+      val chain = m.group(1)
       scala
         .util
         .matching
         .Regex
         .quoteReplacement(
-          ConcatOperandPattern.findAllIn(m.matched).mkString(s"${ConcatFunction}(", ", ", ")")
+          if chain == null then
+            m.matched
+          else
+            ConcatOperandPattern.findAllIn(chain).mkString(s"${ConcatFunction}(", ", ", ")")
         )
   )
 
@@ -322,7 +329,7 @@ object Binder:
       m => s"${IntervalFunction}(${m.group(1)}, '${m.group(2)}')"
     )
     parsingSqlText {
-      SqlParser(CompilationUnit.fromSqlString(rewriteConcat(sql))).expression().markInSqlText()
+      SqlParser(CompilationUnit.fromSqlString(rewriteConcat(sql))).wholeExpression().markInSqlText()
     }
 
   /**

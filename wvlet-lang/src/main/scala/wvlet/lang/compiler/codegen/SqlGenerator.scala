@@ -1638,7 +1638,11 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
               hd :: tl
         val op  = text(s.toSQLOp)
         val sql = verticalAppend(rels, op)
-        selectExpr(sql)
+        if block.isEmpty && sc.inFromClause then
+          // A join input: `from a union all b join c` would join c to b alone
+          indentedParen(sql)
+        else
+          selectExpr(sql)
       case p: Pivot => // pivot without explicit aggregations
         selectExpr(
           group(
