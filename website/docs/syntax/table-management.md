@@ -59,7 +59,7 @@ append to events(id, name) {
 }
 ```
 
-`append to` matches columns by position, or by the names you list, as in `append to events(id, name)`.
+`append to` matches the query's columns to the table's columns by name, in any order. Columns the query leaves out get their default value or NULL. Rows whose column names are not table columns at all, such as unnamed rows, fill the columns by position. Some names matching and others not is an error. To fill columns whose names differ, list them, as in `append to events(id, name)`: the query's columns then fill them in order.
 
 ### Write files and Iceberg tables
 
@@ -413,7 +413,7 @@ import database 'archive.duckdb' as archive with read_only: true
 | `create or replace table t` | Created from the declaration | Dropped and recreated empty |
 
 - `save to` always creates or replaces the table. `append to` creates a missing table before it inserts rows.
-- `append to t` matches columns by position, or by the names in `append to t (c1, c2)`. `append to t on k` matches columns by name. A row with a NULL key is always inserted. Connectors run a keyed append as `MERGE INTO`.
+- `append to t` matches columns by name (by position when no name is a table column); `append to t (c1, c2)` fills the listed columns in order. `append to t on k` matches columns by name. A row with a NULL key is always inserted. Connectors run a keyed append as `MERGE INTO`.
 - `update` takes filters over one table as its input.
 
 ### Engine support
