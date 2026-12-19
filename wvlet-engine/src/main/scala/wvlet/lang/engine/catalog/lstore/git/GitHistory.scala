@@ -39,7 +39,9 @@ import scala.collection.mutable
   *
   * Files export as sync exports them ([[GitSync.exportAs]]): one over `options.lfsThreshold` that
   * `.gitattributes` tracks becomes a Git LFS pointer, its content uploaded to `lfs`, and pushed
-  * pointers are resolved through `lfs`. `noLfs` says why a file can't use LFS without a server
+  * pointers are resolved through `lfs`. A commit that came from git is re-created as git-lfs wrote
+  * it instead: every file `.gitattributes` tracks is a pointer when there is an LFS server, and no
+  * file is skipped. `noLfs` says why a file can't use LFS without a server
   */
 class GitHistory(
     warehouse: LogWarehouse,
@@ -136,6 +138,8 @@ class GitHistory(
     private val shaMarks = mutable.Map.empty[GitSha, Int]
     private val blobShas = mutable.Map.empty[(String, Boolean), GitSha]
     private val uploads  = mutable.LinkedHashMap.empty[GitLfsPointer, () => Array[Byte]]
+    // `.gitattributes` texts by sha256
+    private val attributeTexts = mutable.Map.empty[String, String]
 
     private var live    = Map.empty[String, WorkspaceEntry]
     private var from    = Option.empty[Int]
@@ -257,7 +261,8 @@ class GitHistory(
         committer.getOrElse(committer0),
         msg0,
         from,
-        second
+        second,
+        imported = false
       )
       from = Some(m)
       m
@@ -277,7 +282,8 @@ class GitHistory(
         GitIdent.parse(row.committer),
         originalMessage(cs.message.getOrElse(""), sha),
         parent,
-        None
+        None,
+        imported = true
       )
       shaMarks(sha) = m
       m
@@ -293,7 +299,8 @@ class GitHistory(
         committer: GitIdent,
         message: String,
         parent: Option[Int],
-        second: Option[Int]
+        second: Option[Int],
+        imported: Boolean
     ): Int =
       val m =
         known.get(identity) match
@@ -315,7 +322,7 @@ class GitHistory(
                 message,
                 parent.map(GitCommitRef.Mark(_)),
                 second.map(GitCommitRef.Mark(_)).toSeq,
-                diff(base, tree, parent.isEmpty)
+                diff(base, tree, parent.isEmpty, imported)
               )
             known(identity) = m
             emitted += Emitted(m, identity, w.branch, seq)
@@ -329,7 +336,8 @@ class GitHistory(
     private def diff(
         base: Option[Map[String, WorkspaceEntry]],
         tree: Map[String, WorkspaceEntry],
-        root: Boolean
+        root: Boolean,
+        imported: Boolean
     ): Seq[GitFileChange] =
       val old     = base.getOrElse(Map.empty)
       val deletes =
@@ -345,7 +353,7 @@ class GitHistory(
             (p, e)
         }
         .flatMap { (p, e) =>
-          exportAs(p, e, tree) match
+          exportAs(p, e, tree, imported) match
             case GitSync.ExportAs.Content =>
               Some(GitFileChange.Modify(GitSync.modeOf(e), GitDataRef.Inline(w.readEntry(e)), p))
             case GitSync.ExportAs.Pointer(ptr) =>
@@ -362,15 +370,18 @@ class GitHistory(
     private def exportAs(
         path: String,
         e: WorkspaceEntry,
-        tree: Map[String, WorkspaceEntry]
-    ): GitSync.ExportAs = GitSync.exportAs(
-      path,
-      e,
-      p => tree.get(p).map(a => Encoding.utf8(w.readEntry(a))),
-      lfs.isDefined,
-      noLfs,
-      options
-    )
+        tree: Map[String, WorkspaceEntry],
+        imported: Boolean
+    ): GitSync.ExportAs =
+      def attributes(p: String): Option[String] = tree
+        .get(p)
+        .map(a => attributeTexts.getOrElseUpdate(a.sha256, Encoding.utf8(w.readEntry(a))))
+      if !imported then
+        GitSync.exportAs(path, e, attributes, lfs.isDefined, noLfs, options)
+      else if lfs.isDefined && GitAttributes.isLfs(path, attributes) then
+        GitSync.ExportAs.Pointer(GitLfsPointer(e.sha256, e.bytes))
+      else
+        GitSync.ExportAs.Content
 
     // ---- Imports from git that sync merged ----
 
@@ -466,7 +477,7 @@ class GitHistory(
         tree
           .toSeq
           .flatMap((p, e) =>
-            exportAs(p, e, tree) match
+            exportAs(p, e, tree, imported = true) match
               case GitSync.ExportAs.Content =>
                 Some(
                   (

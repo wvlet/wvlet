@@ -83,7 +83,8 @@ class GitRemoteHelper(
       openDatabase(database),
       workspace,
       options,
-      GitSyncTransport.lfs(database, lfsUrl, None, gitHub = false),
+      // Only a configured server: the database's path names no LFS endpoint
+      lfsUrl.flatMap(_ => GitSyncTransport.lfs(database, lfsUrl, None, gitHub = false)),
       "git has no LFS server for this remote: set lfs.url"
     )
 

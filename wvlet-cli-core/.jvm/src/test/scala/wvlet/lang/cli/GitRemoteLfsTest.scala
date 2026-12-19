@@ -164,15 +164,22 @@ class GitRemoteLfsTest extends UniTest:
       git(bare, "rev-parse", "main") shouldBe git(c1, "rev-parse", "HEAD")
       git(bare, "rev-list", "main").linesIterator.size shouldBe 2
 
-      // A pushed pointer imports as the file, and a clone gives back the pushed commit
+      // Pushed pointers import as their files, even one under the threshold, and a large file
+      // that LFS doesn't track stays: a clone gives back the pushed commit
+      val tiny = bytes("a small file in LFS\n")
       server.lfs.put(Encoding.sha256(other), other)
+      server.lfs.put(Encoding.sha256(tiny), tiny)
       Files.write(File(c1, "human.bin").toPath, GitLfsPointer.of(other).toBytes)
+      Files.write(File(c1, "tiny.bin").toPath, GitLfsPointer.of(tiny).toBytes)
+      Files.write(File(c1, "raw.dat").toPath, other)
       git(c1, "add", "-A")
-      git(c1, "commit", "-q", "-m", "Human adds a large file")
+      git(c1, "commit", "-q", "-m", "Human adds large files")
       val pushed = git(c1, "rev-parse", "HEAD")
       git(c1, (lfsConfig ++ Seq("push", "-q", "origin", "main"))*)
       val head = main.catalog.head
       main.readFile("src", "human.bin", head)._2 shouldBe other
+      main.readFile("src", "tiny.bin", head)._2 shouldBe tiny
+      main.readFile("src", "raw.dat", head)._2 shouldBe other
       git(root, (lfsConfig ++ Seq("clone", "-q", url, "c2"))*)
       git(File(root, "c2"), "rev-parse", "HEAD") shouldBe pushed
     }
