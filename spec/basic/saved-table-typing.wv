@@ -1,0 +1,16 @@
+-- A table saved earlier in the script is typed by the columns it was saved with
+from [['abc']] as t(saved_str)
+save to saved_table_typing_s
+
+-- String methods on its columns compile to function calls, not field accesses
+from saved_table_typing_s
+add saved_str.sha256 as h, saved_str.substring(1, 2) as sub
+select h, sub
+test _.rows should be [['ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'ab']]
+
+-- current_timestamp resolves to the stdlib function, not to a column
+from saved_table_typing_s
+add current_timestamp as ts
+where ts is not null
+select saved_str
+test _.rows should be [['abc']]
