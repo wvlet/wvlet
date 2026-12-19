@@ -29,6 +29,12 @@ trait LogApplier:
     */
   def applyBatch(batch: LogBatch, seq: Long): Unit = batch.transactions.foreach(apply(_, seq))
 
+  /**
+    * Reads what applying the batch at `seq` needs, before it changes anything: a failure here
+    * leaves the state as it was, so the batch can be applied again
+    */
+  def prepare(batch: LogBatch, seq: Long): Unit = ()
+
 /**
   * The state replayed from a log. Batches are applied in seq order, and `appliedSeq` is published
   * only after every relation has the batch, so a reader that takes `appliedSeq` once and reads at
@@ -87,6 +93,7 @@ class LogState(applier: LogApplier):
         .UNEXPECTED_STATE
         .newException(s"Batch ${seq} applied before batch ${applied + 1}")
     else
+      applier.prepare(batch, seq)
       try
         applier.applyBatch(batch, seq)
       catch

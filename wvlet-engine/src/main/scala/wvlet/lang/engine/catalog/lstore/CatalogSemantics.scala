@@ -1564,6 +1564,31 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
   override def apply(tx: LogTransaction, seq: Long): Unit =
     throw StatusCode.UNEXPECTED_STATE.newException("The catalog applies whole batches")
 
+  // Loads the unread workspace chunks the batch's puts, deletes, and path conditions read
+  override def prepare(batch: LogBatch, seq: Long): Unit =
+    if relations.workspaceFiles.unloadedRanges.hasNext then
+      batch
+        .transactions
+        .foreach { tx =>
+          tx.operations
+            .filter(CatalogCodec.changesPaths)
+            .map(CatalogCodec.decode)
+            .foreach {
+              case PutFiles(w, files) if !w.isRelative =>
+                files.foreach((p, _) => relations.preloadPut(w, p))
+              case DeleteFiles(w, paths) if !w.isRelative =>
+                paths.foreach(relations.preloadMatched(w, _))
+              case _ =>
+            }
+          tx.conditions
+            .map(CatalogCodec.decode)
+            .foreach {
+              case NoPathChangeSince(w, _, paths) if !w.isRelative =>
+                paths.foreach(relations.preloadMatched(w, _))
+              case _ =>
+            }
+        }
+
   override def applyBatch(batch: LogBatch, seq: Long): Unit =
     val store          = RelationStore(relations, seq)
     val (bytes, files) = retired(batch, seq)

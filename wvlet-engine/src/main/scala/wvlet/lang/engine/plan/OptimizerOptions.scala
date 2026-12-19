@@ -787,6 +787,13 @@ enum Optimization(val name: String):
   case LStoreDeletePruning extends Optimization("lstore_delete_pruning")
 
   /**
+    * Opening an L-Store catalog leaves the workspace chunks of its root unread, and reads each one
+    * when a read or write first touches its paths. Off, opening reads every chunk, which gives the
+    * same reads
+    */
+  case LStoreLazyWorkspaceChunks extends Optimization("lstore_lazy_workspace_chunks")
+
+  /**
     * The conjuncts of a filter directly over a single-file Parquet scan that uni's row filter
     * evaluates exactly move into the scan ([[wvlet.lang.engine.catalog.ScanSpec.rowFilter]]), most
     * selective first: uni decodes their columns first and the other columns only for the matching

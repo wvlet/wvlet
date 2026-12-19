@@ -17,6 +17,8 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.lstore.CatalogOp.AddFiles
 import wvlet.lang.engine.catalog.lstore.CatalogOp.AttachPartitionSet
 import wvlet.lang.engine.expr.Encoding
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.LogBatchCodec
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.lstore.LogFileInfo
@@ -485,6 +487,15 @@ object LogCatalogCheck:
 
   end checkBranch
 
+  private def segmentIssue(database: LogStorage, s: SegmentRef): Option[String] =
+    database.read(s.path) match
+      case None =>
+        Some(s"its segment ${s.path} is missing")
+      case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
+        Some(s"its segment ${s.path} fails its checksum")
+      case _ =>
+        None
+
   // Checks root `seq`; true when readers can adopt it
   private def checkRoot(
       database: LogStorage,
@@ -518,22 +529,23 @@ object LogCatalogCheck:
                 Some(s"its partition set ${s.path} fails its checksum")
               case _ =>
                 None
-          } ++
-          root
-            .state
-            .segments
-            .flatMap { s =>
-              database.read(s.path) match
-                case None =>
-                  Some(s"its segment ${s.path} is missing")
-                case Some(bytes) if PartitionSets.checksum(bytes) != s.checksum =>
-                  Some(s"its segment ${s.path} fails its checksum")
-                case _ =>
-                  None
-            }
-      if broken.nonEmpty then
-        broken.foreach(why => issue(s"is ignored by readers: ${why}"))
+          } ++ root.state.sharedSegments.flatMap(segmentIssue(database, _))
+      val chunks = root
+        .state
+        .workspaces
+        .values
+        .flatten
+        .flatMap(c => segmentIssue(database, c.segment))
+      val lazyChunks = OptimizerOptions
+        .fromSystem()
+        .isEnabled(Optimization.LStoreLazyWorkspaceChunks)
+      if broken.nonEmpty || (chunks.nonEmpty && !lazyChunks) then
+        (broken ++ chunks).foreach(why => issue(s"is ignored by readers: ${why}"))
         false
+      else if chunks.nonEmpty then
+        // Readers adopt it and read a chunk only when a read or write reaches its paths
+        chunks.foreach(why => issue(s"fails the reads and writes of a workspace chunk: ${why}"))
+        true
       else
         // An older root opens on the log up to its seq, so it replays nothing
         val until =

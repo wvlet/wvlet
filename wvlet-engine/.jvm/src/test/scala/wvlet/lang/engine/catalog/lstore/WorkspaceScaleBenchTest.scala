@@ -119,6 +119,10 @@ class WorkspaceScaleBenchTest extends UniTest:
         val (_, prefixMs)        = timed(
           other.workspaceFiles("ws", other.catalog.head, Some("d0007/**"), "t")
         )
+        // Another folder, after the first listing warmed up the reads
+        val (_, prefix2Ms) = timed(
+          other.workspaceFiles("ws", other.catalog.head, Some("d0500/**"), "t")
+        )
         val (_, lsAllMs) = timed(other.workspaceFiles("ws", other.catalog.head, None, "t"))
         val (_, readMs)  = timed(other.readFile("ws", pathOf(n / 2), other.catalog.head))
         val puts         = 10
@@ -132,7 +136,7 @@ class WorkspaceScaleBenchTest extends UniTest:
         line(
           f"n=${n}%7d import ${importMs}%9.1f ms, root ${rootMs}%9.1f ms, open ${openMs}%8.1f ms " +
             f"(heap +${heap1 -
-                heap0}%.1f MB), replay ${replayMs}%8.1f ms, ls prefix ${prefixMs}%7.1f ms, " +
+                heap0}%.1f MB), replay ${replayMs}%8.1f ms, ls prefix ${prefixMs}%7.1f ms (another ${prefix2Ms}%7.1f), " +
             f"ls all ${lsAllMs}%8.1f ms, read ${readMs}%6.1f ms, put1 ${putMs / puts}%7.1f ms, " +
             f"rm1 ${removeMs}%7.1f ms, catch-up(12) ${catchUpMs}%7.1f ms"
         )

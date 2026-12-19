@@ -20,6 +20,7 @@ import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.LogValue
 import wvlet.lang.lstore.LogValue.*
 import wvlet.lang.lstore.RowVersion
+import wvlet.lang.lstore.Unloaded
 import wvlet.uni.util.ULID
 
 /** A segment file of a root: its path, the CRC32 of its bytes, and how many keys it holds */
@@ -53,15 +54,20 @@ case class RootState(
     commits: Seq[CommitChunk],
     workspaces: Map[LogId, Seq[WorkspaceChunk]] = Map.empty
 ):
-  /** Every segment the root names */
-  def segments: Seq[SegmentRef] =
-    Seq(relations) ++ files.values ++ commits.map(_.segment) ++
-      workspaces.values.flatten.map(_.segment)
+  /** Every segment the root names but the workspace chunks */
+  def sharedSegments: Seq[SegmentRef] = Seq(relations) ++ files.values ++ commits.map(_.segment)
 
-/** Relation rows decoded from the segments of a root, which replace the relations' rows */
+  /** Every segment the root names */
+  def segments: Seq[SegmentRef] = sharedSegments ++ workspaces.values.flatten.map(_.segment)
+
+/**
+  * Relation rows decoded from the segments of a root, which replace the relations' rows. With
+  * `chunks`, the workspace chunks are left to read with it when a read or write touches them
+  */
 private[lstore] class LoadedState(
     val state: RootState,
-    val relations: Map[String, Seq[(LogValue, Seq[RowVersion[LogValue]])]]
+    val relations: Map[String, Seq[(LogValue, Seq[RowVersion[LogValue]])]],
+    val chunks: Option[String => Option[Array[Byte]]] = None
 )
 
 /**
@@ -610,8 +616,11 @@ object CatalogSegments:
         LogId(w.seq + 1, Int.MinValue, Int.MinValue)
     def ids[R](relation: LogRelation[(LogId, String), R]): Iterator[LogId] =
       Iterator.unfold(LogId.min)(from =>
-        relation.entriesFrom((from, "")).nextOption().map((k, _) => k._1 -> after(k._1))
-      )
+        relation
+          .loadedEntriesWhile((from, ""))(_ => true)
+          .nextOption()
+          .map((k, _) => k._1 -> after(k._1))
+      ) ++ relation.unloadedRanges.map(_.first._1)
     (ids(relations.workspaceFiles) ++ ids(relations.pathChanges)).toSeq.distinct.sorted
 
   // The rows of workspace `w` with a path in [`lo`, `hi`), None for no bound, keyed by path
@@ -621,8 +630,17 @@ object CatalogSegments:
       lo: Option[String],
       hi: Option[String]
   ): Iterator[(String, Seq[RowVersion[R]])] = relation
-    .entriesFrom((w, lo.getOrElse("")))
-    .takeWhile((k, _) => k._1 == w && hi.forall(k._2 < _))
+    .entriesWhile((w, lo.getOrElse("")))((v, p) => v == w && hi.forall(p < _))
+    .map((k, vs) => k._2 -> vs)
+
+  // [[range]] over the loaded rows only: an unloaded range is unchanged since the adopted root
+  private def loadedRange[R](
+      relation: LogRelation[(LogId, String), R],
+      w: LogId,
+      lo: Option[String],
+      hi: Option[String]
+  ): Iterator[(String, Seq[RowVersion[R]])] = relation
+    .loadedEntriesWhile((w, lo.getOrElse("")))((v, p) => v == w && hi.forall(p < _))
     .map((k, vs) => k._2 -> vs)
 
   /**
@@ -704,8 +722,8 @@ object CatalogSegments:
       val los                      = None +: prev.tail.map(c => Some(c.first))
       val his                      = prev.tail.map(c => Some(c.first)) :+ None
       def touched(i: Int): Boolean =
-        changedIn(range(relations.workspaceFiles, w, los(i), his(i)), prevSeq, seq) ||
-          changedIn(range(relations.pathChanges, w, los(i), his(i)), prevSeq, seq)
+        changedIn(loadedRange(relations.workspaceFiles, w, los(i), his(i)), prevSeq, seq) ||
+          changedIn(loadedRange(relations.pathChanges, w, los(i), his(i)), prevSeq, seq)
       val marks = prev.indices.map(touched)
       val out   = Seq.newBuilder[WorkspaceChunk]
       var i     = 0
@@ -724,39 +742,61 @@ object CatalogSegments:
 
   end workspaceChunks
 
-  /** Decodes every segment of `state`, read by `read`; fails on a missing or bad one */
-  private[lstore] def load(state: RootState, read: String => Option[Array[Byte]]): LoadedState =
+  /**
+    * Decodes the segments of `state`, read by `read`; fails on a missing or bad one. With
+    * `lazyChunks`, the workspace chunks are read with it when a read or write first touches their
+    * paths
+    */
+  private[lstore] def load(
+      state: RootState,
+      read: String => Option[Array[Byte]],
+      lazyChunks: Option[String => Option[Array[Byte]]] = None
+  ): LoadedState =
     val plain = (Seq(state.relations) ++ state.files.values ++ state.commits.map(_.segment))
       .flatMap(ref => parts(ref, read, codecs.map(_._1)))
-    val chunks = state
+    state
       .workspaces
-      .toSeq
-      .flatMap { (w, cs) =>
+      .foreach { (w, cs) =>
         if cs.exists(c => c.first > c.last) ||
           cs.zip(cs.drop(1)).exists((a, b) => a.last >= b.first)
         then
           throw StatusCode
             .CORRUPTED_LOG_RECORD
             .newException(s"The chunks of workspace ${w} overlap or are out of order")
-        cs.flatMap { c =>
-          parts(c.segment, read, chunked.map(_._1)).map { (name, es) =>
-            name ->
-              es.map { (k, vs) =>
-                val path = str(k)
-                if path < c.first || path > c.last then
-                  throw StatusCode
-                    .CORRUPTED_LOG_RECORD
-                    .newException(
-                      s"Root segment ${c.segment.path} holds ${path}, outside its chunk"
-                    )
-                pathKey((w, path)) -> vs
-              }
-          }
-        }
       }
-    LoadedState(state, (plain ++ chunks).groupMap(_._1)(_._2).view.mapValues(_.flatten).toMap)
+    val chunks =
+      if lazyChunks.isDefined then
+        Nil
+      else
+        state.workspaces.toSeq.flatMap((w, cs) => cs.flatMap(chunkParts(w, _, read)))
+    LoadedState(
+      state,
+      (plain ++ chunks).groupMap(_._1)(_._2).view.mapValues(_.flatten).toMap,
+      lazyChunks
+    )
 
   end load
+
+  // The relations of chunk `c` of workspace `w`, keyed by (workspace, path)
+  private def chunkParts(
+      w: LogId,
+      c: WorkspaceChunk,
+      read: String => Option[Array[Byte]]
+  ): Seq[(String, Seq[(LogValue, Seq[RowVersion[LogValue]])])] = parts(
+    c.segment,
+    read,
+    chunked.map(_._1)
+  ).map { (name, es) =>
+    name ->
+      es.map { (k, vs) =>
+        val path = str(k)
+        if path < c.first || path > c.last then
+          throw StatusCode
+            .CORRUPTED_LOG_RECORD
+            .newException(s"Root segment ${c.segment.path} holds ${path}, outside its chunk")
+        pathKey((w, path)) -> vs
+      }
+  }
 
   // The relations of segment `ref`, each a name in `names` with its keys and their versions
   private def parts(
@@ -811,9 +851,65 @@ object CatalogSegments:
 
   end parts
 
-  /** Replaces the rows of every relation with `loaded`'s; only before any batch is applied */
-  private[lstore] def restore(loaded: LoadedState, relations: CatalogRelations): Unit = codecs
-    .foreach((name, codec) => restoreOne(codec, loaded.relations.getOrElse(name, Nil), relations))
+  /**
+    * Replaces the rows of every relation with `loaded`'s, leaving its unread chunks to load on
+    * first touch; only before any batch is applied
+    */
+  private[lstore] def restore(loaded: LoadedState, relations: CatalogRelations): Unit =
+    codecs.foreach((name, codec) =>
+      restoreOne(codec, loaded.relations.getOrElse(name, Nil), relations)
+    )
+    loaded
+      .chunks
+      .foreach { read =>
+        val chunks = loaded.state.workspaces.toSeq.flatMap((w, cs) => cs.map(w -> _))
+        relations
+          .workspaceFiles
+          .defer(chunks.map((w, c) => unloaded(workspaceFiles, w, c, read, relations)))
+        relations
+          .pathChanges
+          .defer(chunks.map((w, c) => unloaded(pathChanges, w, c, read, relations)))
+      }
+
+  // The rows of `name`'s relation in decoded chunk `parts`
+  private def chunkRows[R](
+      name: String,
+      codec: Codec[(LogId, String), R],
+      parts: Map[String, Seq[(LogValue, Seq[RowVersion[LogValue]])]]
+  ): Seq[((LogId, String), Seq[RowVersion[R]])] = parts
+    .getOrElse(name, Nil)
+    .map((k, vs) => codec.toKey(k) -> vs.map(v => v.copy(row = codec.toRow(v.row))))
+
+  // Chunk `c` of workspace `w` as an unloaded range of `codec`'s relation; loading it reads the
+  // chunk into both workspace relations, once
+  private def unloaded[R](
+      codec: Codec[(LogId, String), R],
+      w: LogId,
+      c: WorkspaceChunk,
+      read: String => Option[Array[Byte]],
+      relations: CatalogRelations
+  ): Unloaded[(LogId, String), R] =
+    val first = (w, c.first)
+    val name  = chunked.find(_._2 == codec).get._1
+    Unloaded(
+      first,
+      (w, c.last),
+      c.segment.path,
+      () =>
+        // Read outside the lock, which writes take too; a concurrent load of the same chunk
+        // fills it once
+        if relations.workspaceFiles.isUnloaded(first) then
+          val ps    = chunkParts(w, c, read).toMap
+          val files = chunkRows("workspace_files", workspaceFiles, ps)
+          val paths = chunkRows("path_changes", pathChanges, ps)
+          relations
+            .workspaceLock
+            .synchronized {
+              relations.workspaceFiles.fill(first, files)
+              relations.pathChanges.fill(first, paths)
+            },
+      () => chunkRows(name, codec, chunkParts(w, c, read).toMap)
+    )
 
   private def restoreOne[K, R](
       codec: Codec[K, R],

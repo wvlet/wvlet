@@ -106,30 +106,29 @@ object WorkspaceGc extends LogSupport:
   def kept(c: LogCatalog, floor: BranchFloor, head: Long): Set[String] =
     val relations = c.relations
     val out       = collection.mutable.Set.empty[String]
+    val snapshots = c.at(head).snapshots.map(_._2).toSeq
     relations
       .workspaces
       .entries
-      .foreach { (id, versions) =>
+      .foreach { (id, vs) =>
         val ft = floor.of(id).min(head)
-        if versions.exists(_.removedSeq > ft) then
-          c.at(ft).entries(id).foreach((_, e) => out += e.objectPath)
+        // The versions a snapshot of this workspace, or of the whole database, reads
+        val pinned = snapshots
+          .filter(s => s.table.contains(id) || (s.table.isEmpty && vs.exists(_.visibleAt(s.seq))))
+          .map(_.seq)
+        val recent = vs.exists(_.removedSeq > ft)
+        if recent || pinned.nonEmpty then
+          // One pass over unread root chunks, without keeping them, leaves the heap as it was
           relations
             .workspaceFiles
-            .entriesFrom((id, ""))
-            .takeWhile(_._1._1 == id)
-            .foreach((_, vs) => vs.filter(_.addedSeq > ft).foreach(v => out += v.row.objectPath))
-      }
-    c.at(head)
-      .snapshots
-      .foreach { (_, s) =>
-        val view = c.at(s.seq)
-        s.table match
-          case Some(id) =>
-            view.entries(id).foreach((_, e) => out += e.objectPath)
-          case None =>
-            view
-              .workspaces
-              .foreach((id, _) => view.entries(id).foreach((_, e) => out += e.objectPath))
+            .peekEntriesWhile((id, ""))(_._1 == id)
+            .foreach((_, es) =>
+              es.foreach(v =>
+                if (recent && (v.visibleAt(ft) || v.addedSeq > ft)) || pinned.exists(v.visibleAt)
+                then
+                  out += v.row.objectPath
+              )
+            )
       }
     out.toSet
 
@@ -139,7 +138,7 @@ object WorkspaceGc extends LogSupport:
   def namedAfter(c: LogCatalog, seq: Long): Set[String] =
     c.relations
       .workspaceFiles
-      .entries
+      .peekEntriesWhile((LogId.min, ""))(_ => true)
       .flatMap((_, vs) => vs.filter(_.addedSeq > seq).map(_.row.objectPath))
       .toSet
 
