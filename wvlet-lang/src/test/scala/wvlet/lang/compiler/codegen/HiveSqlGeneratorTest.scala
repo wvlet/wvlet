@@ -61,12 +61,6 @@ class HiveSqlGeneratorTest extends UniTest:
       "select a from t union all select b from u union all select c from v"
   }
 
-  test("generate Hive-specific functions") {
-    // Note: Function transformation is now done in HiveRewriteFunctions phase
-    // These tests would need full compilation pipeline to work properly
-    pending("Function transformation requires full compilation pipeline")
-  }
-
   test("array constructor syntax") {
     val sql = generateSQL("select [1, 2, 3] as arr")
     // Hive uses ARRAY prefix syntax
@@ -80,20 +74,6 @@ class HiveSqlGeneratorTest extends UniTest:
     // For now, Wvlet outputs struct syntax as-is
     // TODO: Transform to named_struct('a', 1, 'b', 2) for Hive
     sql shouldContain "{a: 1, b: 2}"
-  }
-
-  test("LATERAL VIEW for unnest") {
-    // Note: This test only uses the parser, not the full compiler with transformations
-    // The HiveRewriteUnnest transformation is already added to compiler phases,
-    // but to test it properly we would need to run the full compilation pipeline
-    pending("Test needs full compilation pipeline, not just parser")
-    val sql = generateSQL("""
-      from t 
-      cross join unnest(arr) as u(elem)
-      select elem
-    """)
-    sql shouldContain "LATERAL VIEW explode(arr)"
-    sql shouldNotContain "unnest"
   }
 
   test("VALUES without parentheses") {

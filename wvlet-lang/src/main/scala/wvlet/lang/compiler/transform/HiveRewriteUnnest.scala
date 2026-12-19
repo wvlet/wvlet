@@ -77,6 +77,35 @@ object HiveRewriteUnnest extends Phase("hive-rewrite-unnest"):
           // Multi-column unnest or mismatched column alias count not supported yet
           j
 
+      // Wvlet's `cross join unnest(arr) as u(x)` is a table function call
+      case Join(
+            joinType,
+            left,
+            AliasedRelation(t: TableFunctionCall, alias, Some(List(column)), _),
+            _,
+            _,
+            span
+          )
+          if joinType == CrossJoin && t.name.leafName.equalsIgnoreCase("unnest") &&
+            t.args.size == 1 =>
+        LateralView(
+          child = left,
+          exprs = Seq(
+            FunctionApply(
+              NameExpr.fromString("explode"),
+              List(FunctionArg(None, t.args.head.value, false, Nil, NoSpan)),
+              None,
+              None,
+              None,
+              NoSpan
+            )
+          ),
+          tableAlias = alias,
+          columnAliases = Seq(NameExpr.fromString(column.name.toString)),
+          isOuter = false,
+          span = span
+        )
+
       // Handle non-aliased UNNEST (fallback for compatibility)
       case j @ Join(joinType, left, u: Unnest, cond, asof, span) if joinType == CrossJoin =>
         // Transform CROSS JOIN UNNEST to LATERAL VIEW with default aliases
