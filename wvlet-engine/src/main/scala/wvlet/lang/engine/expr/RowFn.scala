@@ -72,8 +72,16 @@ case class RowFn private[expr] (
     */
   private[engine] def functionId: Option[ValueId] = ValueId.of(copy(args = Nil))
 
-  /** This call with the function of `other`, which has the same [[functionId]] */
-  private[engine] def withFunctionOf(other: RowFn): RowFn = copy(f = other.f)
+  /**
+    * This call with the function of `other`, which has the same [[functionId]]. A
+    * [[SubstringKernel]] holds this call's constants, so it stays: equal kernels are already `==`
+    */
+  private[engine] def withFunctionOf(other: RowFn): RowFn =
+    f match
+      case _: SubstringKernel =>
+        this
+      case _ =>
+        copy(f = other.f)
 
   // What the function holds besides its arguments, as text: the key of a KeyedFn, or the constant
   // arguments of the scalar call that its arguments don't hold
@@ -96,6 +104,13 @@ case class RowFn private[expr] (
 
   def display: String     = s"${name}${key}(${args.map(_.display).mkString(",")})"
   def eval(b: Batch): Vec =
+    f match
+      case k: SubstringKernel if k.accepts(args) =>
+        k.eval(Kernels.asStrVec(args.head.eval(b)), b.size)
+      case _ =>
+        evalRows(b)
+
+  private def evalRows(b: Batch): Vec =
     val vs  = args.map(_.eval(b)).toArray
     val out = VecBuilder(ptype, b.size)
     val row = new Array[Any](vs.length)
@@ -130,7 +145,7 @@ case class RowFn private[expr] (
       i += 1
     out.result()
 
-  end eval
+  end evalRows
 
 end RowFn
 

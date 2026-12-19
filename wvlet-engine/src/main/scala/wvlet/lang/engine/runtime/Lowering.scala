@@ -22,6 +22,7 @@ import wvlet.lang.engine.plan.JoinOrderOptimizer
 import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.DeferredNullChecks
+import wvlet.lang.engine.expr.SubstringKernel
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.ScanFilters
@@ -121,6 +122,7 @@ object Lowering:
       semiAntiOneProbe: Boolean = false,
       cseHashedKeys: Boolean = false,
       cseFunctionIds: Boolean = false,
+      vectorSubstring: Boolean = false,
       mergeJoin: Boolean = false,
       mergeAnyKey: Boolean = false,
       mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows
@@ -162,6 +164,7 @@ object Lowering:
       semiAntiOneProbe,
       cseHashedKeys,
       cseFunctionIds,
+      vectorSubstring,
       mergeJoin,
       mergeAnyKey,
       mergeMinBuildRows
@@ -221,6 +224,7 @@ object Lowering:
       semiAntiOneProbe: Boolean,
       cseHashedKeys: Boolean,
       cseFunctionIds: Boolean,
+      vectorSubstring: Boolean,
       mergeJoin: Boolean,
       mergeAnyKey: Boolean,
       mergeMinBuildRows: Double
@@ -276,6 +280,7 @@ object Lowering:
               dictionaryAggFilters = dictionaryAggFilters,
               routedAggFilters = routedAggFilters,
               substringInLists = substringInLists,
+              vectorSubstring = vectorSubstring,
               valueSelectivity = valueSelectivity,
               columnImpliedRowFilters = columnImpliedRowFilters,
               deferredNullChecks = deferredNullChecks
@@ -314,10 +319,17 @@ object Lowering:
           SubstringInLists(masked)
         else
           masked
+      val kernels =
+        if vectorSubstring then
+          SubstringKernel.rewrite(regions)
+        else
+          regions
       if deferredNullChecks then
-        DeferredNullChecks(regions)
+        DeferredNullChecks(kernels)
       else
-        regions
+        kernels
+
+    end expr
 
     /**
       * The input with the common subexpressions of `exprs` appended ([[CommonSubexpressions]]), and

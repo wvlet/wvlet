@@ -216,4 +216,40 @@ class CommonSubexpressionsTest extends UniTest:
     rows(op, es) shouldBe rows(input, exprs)
   }
 
+  test("should keep each substring kernel's constants when sharing calls made apart") {
+    val text                 = CastExpr(n, PType.Str)
+    def hash: VExpr          = ScalarFunctions.lookup("sha256", Seq(text)).getOrElse(fail("sha256"))
+    def digit(i: Int): VExpr = SubstringKernel.rewrite(
+      ScalarFunctions
+        .lookup("substring", Seq(hash, Const(i.toLong, PType.Int64), Const(1L, PType.Int64)))
+        .getOrElse(fail("substring"))
+    )
+    val exprs    = IndexedSeq(digit(1), digit(1), digit(2), digit(2))
+    val (op, es) = CommonSubexpressions.share(input, exprs, byFunctionId = true)
+    op.schema.size shouldBe 7
+    rows(op, es) shouldBe rows(input, exprs)
+    def kernels(x: VExpr): Seq[Long] =
+      (
+        x match
+          case r: RowFn =>
+            r.f match
+              case k: SubstringKernel =>
+                Seq(k.start)
+              case _ =>
+                Nil
+          case _ =>
+            Nil
+      ) ++ x.children.flatMap(kernels)
+    def projected(o: Operator): Seq[VExpr] =
+      (
+        o match
+          case p: ProjectOp =>
+            p.exprs
+          case _ =>
+            Nil
+      ) ++ o.children.flatMap(projected)
+    // Without each kernel's own constants, both digits would cut position 1
+    (projected(op) ++ es).flatMap(kernels).distinct.sorted shouldBe Seq(1L, 2L)
+  }
+
 end CommonSubexpressionsTest

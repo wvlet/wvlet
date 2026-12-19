@@ -1480,6 +1480,14 @@ enum Optimization(val name: String):
   case CseFunctionIds extends Optimization("cse_function_ids")
 
   /**
+    * `substring(s, start, len)` with constant `start` and `len >= 0` computes over the whole string
+    * vector, cutting strings without surrogate chars by char index instead of counting code points
+    * per row, and returning cached strings for one-char results
+    * ([[wvlet.lang.engine.expr.SubstringKernel]])
+    */
+  case VectorSubstring extends Optimization("vector_substring")
+
+  /**
     * A CASE of three or more WHENs that all test one string or integer operand for equality with
     * constants (`case c when '0' then 0 when '1' then 1 ...`) evaluates the operand once and looks
     * each row's branch up in a table, instead of one comparison pass per WHEN over the rows no
