@@ -141,7 +141,10 @@ object GitStream:
           case '\\' if i + 1 < line.length =>
             line(i + 1) match
               case d if d >= '0' && d <= '7' =>
-                bytes.write(Integer.parseInt(line.substring(i + 1, i + 4), 8))
+                val digits = line.slice(i + 1, i + 4)
+                if digits.length != 3 || !digits.forall(c => c >= '0' && c <= '7') then
+                  throw StatusCode.INVALID_ARGUMENT.newException(s"Bad octal escape: ${line}")
+                bytes.write(Integer.parseInt(digits, 8))
                 i += 4
               case e =>
                 val c =
@@ -164,9 +167,13 @@ object GitStream:
                       other
                 bytes.write(c.toInt)
                 i += 2
-          case c =>
-            bytes.write(String.valueOf(c).getBytes(StandardCharsets.UTF_8))
-            i += 1
+          case _ =>
+            // Copy a run of plain characters at once, so surrogate pairs stay together
+            var j = i + 1
+            while j < line.length && line(j) != '"' && line(j) != '\\' do
+              j += 1
+            bytes.write(line.substring(i, j).getBytes(StandardCharsets.UTF_8))
+            i = j
       end while
       if i >= line.length then
         throw StatusCode.INVALID_ARGUMENT.newException(s"Unterminated quoted path: ${line}")
@@ -363,6 +370,7 @@ object GitFastExport:
           out.write(l2.getBytes(StandardCharsets.UTF_8))
           out.write('\n')
           l2 = require()
+        skipOptionalLf()
         out.toByteArray
       else
         val n = arg.toLongOption.filter(n => n >= 0 && n <= Int.MaxValue).getOrElse(fail(l))

@@ -134,6 +134,11 @@ class GitObjectsTest extends UniTest:
   }
 
   test("read data in the delimited form") {
+    // git allows an LF after the delimiter, as after byte-count data
+    val withLf = GitFastExport.parse(utf8(delimitedStream.replace("EOT\nM", "EOT\n\nM")))
+    withLf.collectFirst { case c: GitStreamCommand.Commit =>
+      c.changes.size
+    } shouldBe Some(1)
     val cmds = GitFastExport.parse(utf8(delimitedStream))
     val blob =
       cmds
@@ -153,6 +158,9 @@ class GitObjectsTest extends UniTest:
     GitStream.quotePath("tab\tand\\\"q\"") shouldBe "\"tab\\tand\\\\\\\"q\\\"\""
     GitStream.readPath("\"\\346\\227\\245 x\\ty\" rest", 0, toSpace = true) shouldBe ("日 x\ty", 19)
     GitStream.readPath("R a b", 2, toSpace = true) shouldBe ("a", 3)
+    val emoji = "a 😀 \"q\".txt"
+    GitStream.readPath(GitStream.quotePath(emoji), 0, toSpace = false)._1 shouldBe emoji
+    intercept[WvletLangException](GitStream.readPath("\"a\\1\"", 0, toSpace = false))
     val cmds = GitFastExport.parse(
       utf8(
         "commit refs/heads/x\ncommitter C <c@e> 1 +0000\ndata 0\n" +

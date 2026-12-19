@@ -48,7 +48,7 @@ object GitChangesetTrailer:
   * Commit message trailers, found and appended as `git interpret-trailers` does: the trailer block
   * is the message's last paragraph after the title when its lines are all `Key: value` trailers (or
   * continuation lines), or when it has a git-generated line (`Signed-off-by: `, `(cherry picked
-  * from commit `) and trailers make at least a quarter of it. Trailing blank and `#` lines stay at
+  * from commit `) and trailers make at least a quarter of it. Trailing empty and `#` lines stay at
   * the end, as git keeps them. Unlike git, existing trailers are kept byte for byte
   */
 object GitTrailers:
@@ -93,11 +93,14 @@ object GitTrailers:
       else
         parts
 
-  /** The message split into its body lines and its trailing blank and comment lines */
+  /**
+    * The message split into its body lines and its trailing empty and comment lines; as in git, a
+    * line of spaces stays in the body
+    */
   private def split(message: String): (IndexedSeq[String], IndexedSeq[String]) =
     val ls  = lines(message)
     var end = ls.length
-    while end > 0 && (isBlank(ls(end - 1)) || isComment(ls(end - 1))) do
+    while end > 0 && (ls(end - 1).isEmpty || isComment(ls(end - 1))) do
       end -= 1
     (ls.take(end), ls.drop(end))
 

@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.api.StatusCode
+
 /**
   * An incremental SHA-1 digest in pure Scala, for every platform: feed bytes with [[update]] in any
   * number of pieces, then read the 20-byte digest once with [[digest]].
@@ -28,7 +30,7 @@ class Sha1:
   /** Add `len` bytes of `bytes` from `off` */
   def update(bytes: Array[Byte], off: Int, len: Int): Sha1 =
     if done then
-      throw IllegalStateException("The digest was already read")
+      throw StatusCode.UNEXPECTED_STATE.newException("The SHA-1 digest was already read")
     var i   = off
     val end = off + len
     length += len

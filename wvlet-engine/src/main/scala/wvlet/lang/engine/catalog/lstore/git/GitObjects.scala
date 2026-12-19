@@ -179,7 +179,10 @@ object GitObjects:
         e.nameBytes :+ '/'.toByte
       else
         e.nameBytes
-    val sorted = entries.sortWith((a, b) => compareBytes(key(a), key(b)) < 0)
+    val sorted = entries
+      .map(e => (key(e), e))
+      .sortWith((a, b) => compareBytes(a._1, b._1) < 0)
+      .map(_._2)
     // A file and a tree of one name sort apart (`a` and `a/`), so compare names, not neighbors
     val names = scala.collection.mutable.HashSet.empty[String]
     sorted.foreach { e =>

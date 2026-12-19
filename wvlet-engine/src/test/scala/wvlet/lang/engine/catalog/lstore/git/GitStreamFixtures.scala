@@ -107,6 +107,7 @@ object GitStreamFixtures:
     "subj\n"                 -> s"subj\n\nGit-Commit: ${trailerSha}\n",
     "subj\n\n"               -> s"subj\n\nGit-Commit: ${trailerSha}\n\n",
     "subj\n\nbody\n"         -> s"subj\n\nbody\n\nGit-Commit: ${trailerSha}\n",
+    "subj\n\nbody\n   \n"    -> s"subj\n\nbody\n   \nGit-Commit: ${trailerSha}\n",
     "subj\n\nA: b\n"         -> s"subj\n\nA: b\nGit-Commit: ${trailerSha}\n",
     "subj\n\nA: b\n\n\n"     -> s"subj\n\nA: b\nGit-Commit: ${trailerSha}\n\n\n",
     "subj\n\nA: b\n  cont\n" -> s"subj\n\nA: b\n  cont\nGit-Commit: ${trailerSha}\n",
