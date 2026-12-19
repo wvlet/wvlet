@@ -51,6 +51,7 @@ class EncodingFunctionsTest extends UniTest:
   test("should compute MD5 and SHA-1/SHA-256 vectors over a million bytes") {
     val million = Blob.wrap(Array.fill[Byte](1000000)('a'.toByte))
     call("md5", "") shouldBe "d41d8cd98f00b204e9800998ecf8427e"
+    call("md5", million) shouldBe "7707d6ae4e027c70eea2a935c2296f21"
     call("sha1", million) shouldBe "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
     call("sha256", million) shouldBe
       "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
@@ -63,14 +64,14 @@ class EncodingFunctionsTest extends UniTest:
     for n <- lengths do
       val bytes = Array.fill[Byte](n)(rnd.nextInt(256).toByte)
       val blob  = Blob.wrap(bytes)
-      call("sha256", blob) shouldBe PortableDigests.sha256Hex(bytes)
-      call("sha1", blob) shouldBe PortableDigests.sha1Hex(bytes)
-      call("md5", blob) shouldBe PortableDigests.md5Hex(bytes)
+      call("sha256", blob) shouldBe PortableDigests.sha256(bytes)
+      call("sha1", blob) shouldBe PortableDigests.sha1(bytes)
+      call("md5", blob) shouldBe PortableDigests.md5(bytes)
       val text = rnd.nextString(n)
       val utf8 = text.getBytes("UTF-8")
-      call("sha256", text) shouldBe PortableDigests.sha256Hex(utf8)
-      call("sha1", text) shouldBe PortableDigests.sha1Hex(utf8)
-      call("md5", text) shouldBe PortableDigests.md5Hex(utf8)
+      call("sha256", text) shouldBe PortableDigests.sha256(utf8)
+      call("sha1", text) shouldBe PortableDigests.sha1(utf8)
+      call("md5", text) shouldBe PortableDigests.md5(utf8)
   }
 
   test("should round-trip base64 and hex over UTF-8 bytes") {

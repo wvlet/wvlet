@@ -89,19 +89,10 @@ object Encoding extends DigestCompatImpl:
   /** Lowercase hex SHA-1 digest of the string's UTF-8 bytes */
   def sha1(s: String): String = sha1(s.getBytes(StandardCharsets.UTF_8))
 
-  /** Lowercase hex SHA-1 digest of `bytes` */
-  def sha1(bytes: Array[Byte]): String = sha1Hex(bytes)
-
   /** Lowercase hex SHA-256 digest of the string's UTF-8 bytes */
   def sha256(s: String): String = sha256(s.getBytes(StandardCharsets.UTF_8))
 
-  /** Lowercase hex SHA-256 digest of `bytes` */
-  def sha256(bytes: Array[Byte]): String = sha256Hex(bytes)
-
   /** Lowercase hex MD5 digest of the string's UTF-8 bytes */
   def md5(s: String): String = md5(s.getBytes(StandardCharsets.UTF_8))
-
-  /** Lowercase hex MD5 digest of `bytes` */
-  def md5(bytes: Array[Byte]): String = md5Hex(bytes)
 
 end Encoding

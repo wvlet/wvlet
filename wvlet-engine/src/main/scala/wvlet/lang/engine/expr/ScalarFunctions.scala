@@ -2278,8 +2278,6 @@ object MD5:
 
   private val K = Array.tabulate(64)(i => (math.abs(math.sin(i + 1.0)) * 4294967296.0).toLong.toInt)
 
-  def hex(s: String): String = hex(s.getBytes("UTF-8"))
-
   /** Lowercase hex MD5 digest of `msg` */
   def hex(msg: Array[Byte]): String =
     val bitLen = msg.length.toLong * 8

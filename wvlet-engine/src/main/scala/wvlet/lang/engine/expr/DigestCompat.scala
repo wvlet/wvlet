@@ -15,12 +15,12 @@ package wvlet.lang.engine.expr
 
 /** Lowercase hex digests of bytes; each platform's [[DigestCompatImpl]] picks the implementation */
 trait DigestCompat:
-  def sha256Hex(bytes: Array[Byte]): String
-  def sha1Hex(bytes: Array[Byte]): String
-  def md5Hex(bytes: Array[Byte]): String
+  def sha256(bytes: Array[Byte]): String
+  def sha1(bytes: Array[Byte]): String
+  def md5(bytes: Array[Byte]): String
 
 /** The pure-Scala digests, used on Scala.js and Native, and as the JVM tests' reference */
 object PortableDigests extends DigestCompat:
-  def sha256Hex(bytes: Array[Byte]): String = Sha256.hex(bytes)
-  def sha1Hex(bytes: Array[Byte]): String   = Sha1().update(bytes).hexDigest()
-  def md5Hex(bytes: Array[Byte]): String    = MD5.hex(bytes)
+  def sha256(bytes: Array[Byte]): String = Sha256.hex(bytes)
+  def sha1(bytes: Array[Byte]): String   = Sha1().update(bytes).hexDigest()
+  def md5(bytes: Array[Byte]): String    = MD5.hex(bytes)

@@ -15,6 +15,6 @@ package wvlet.lang.engine.expr
 
 /** Pure-Scala digests */
 trait DigestCompatImpl extends DigestCompat:
-  def sha256Hex(bytes: Array[Byte]): String = PortableDigests.sha256Hex(bytes)
-  def sha1Hex(bytes: Array[Byte]): String   = PortableDigests.sha1Hex(bytes)
-  def md5Hex(bytes: Array[Byte]): String    = PortableDigests.md5Hex(bytes)
+  def sha256(bytes: Array[Byte]): String = PortableDigests.sha256(bytes)
+  def sha1(bytes: Array[Byte]): String   = PortableDigests.sha1(bytes)
+  def md5(bytes: Array[Byte]): String    = PortableDigests.md5(bytes)
