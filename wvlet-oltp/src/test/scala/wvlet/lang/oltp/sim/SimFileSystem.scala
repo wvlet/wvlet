@@ -372,6 +372,8 @@ class SimFileSystem(rng: Random, crashRate: Double, keepUnsynced: Double) extend
       case _ =>
         Seq.empty
 
+  override def listInfo(path: IOPath): Seq[FileInfo] = list(path, ListOptions()).map(info)
+
   override def createDirectory(path: IOPath): Unit =
     var d = root
     segs(path).foreach { n =>
