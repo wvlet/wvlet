@@ -22,11 +22,7 @@ object TrinoConnectorFactory extends ConnectorFactory:
   override def connectorType: String = "trino"
 
   override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector =
-    // The `useHttps` config field wins; the `useSSL` property is the legacy spelling
-    val useSSL = config
-      .useHttps
-      .orElse(config.properties.get("useSSL").flatMap(parseBoolean))
-      .getOrElse(true)
+    val useSSL      = wvlet.lang.compiler.analyzer.trino.TrinoConfig.useHttpsOf(config)
     val host        = config.host.getOrElse("localhost")
     val hostAndPort =
       if host.contains(":") then
@@ -45,26 +41,5 @@ object TrinoConnectorFactory extends ConnectorFactory:
       ),
       workEnv
     ).withName(config.name)
-
-  private def parseBoolean(v: Any): Option[Boolean] =
-    v match
-      case b: java.lang.Boolean =>
-        Some(b.booleanValue())
-      case b: Boolean =>
-        Some(b)
-      case n: java.lang.Integer =>
-        Some(n.intValue() != 0)
-      case n: Int =>
-        Some(n != 0)
-      case s: String =>
-        s.trim.toLowerCase match
-          case "true" | "1" | "yes" | "y" | "on" =>
-            Some(true)
-          case "false" | "0" | "no" | "n" | "off" =>
-            Some(false)
-          case _ =>
-            None
-      case _ =>
-        None
 
 end TrinoConnectorFactory

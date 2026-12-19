@@ -182,13 +182,15 @@ case class WvletCliRunOption(
     @option(
       prefix = "--port",
       description =
-        "Port of --host (default: 443 with --https, else 8080 for Trino and 9090 for a wvlet server)"
+        "Port of --host (default: 443 for Trino unless --no-https, then 8080; for a wvlet server 9090, or 443 with --https)"
     )
     port: Option[Int] = None,
     @option(prefix = "--user", description = "User name for Trino")
     user: Option[String] = None,
     @option(prefix = "--https", description = "Use HTTPS to reach --host")
-    useHttps: Boolean = false
+    useHttps: Boolean = false,
+    @option(prefix = "--no-https", description = "Use HTTP to reach a Trino --host")
+    noHttps: Boolean = false
 ):
   def withFormat(format: String): WvletCliRunOption      = copy(format = format)
   def withHost(host: String): WvletCliRunOption          = copy(host = Some(host))
@@ -198,13 +200,16 @@ case class WvletCliRunOption(
   def withUser(user: String): WvletCliRunOption          = copy(user = Some(user))
   def noUser(): WvletCliRunOption                        = copy(user = None)
   def withUseHttps(useHttps: Boolean): WvletCliRunOption = copy(useHttps = useHttps)
+  def withNoHttps(noHttps: Boolean): WvletCliRunOption   = copy(noHttps = noHttps)
 
   /**
-    * Apply the connection flags to the profile's default engine. `--https` is a Boolean flag that
-    * can't distinguish "false" from "not given", so the profile's setting applies unless it is set.
+    * Apply the connection flags to the profile's default engine. The profile's `useHttps` applies
+    * unless `--https` or `--no-https` is given.
     */
   def applyTo(profile: Profile): Profile =
-    if host.isEmpty && port.isEmpty && user.isEmpty && !useHttps then
+    if useHttps && noHttps then
+      throw StatusCode.INVALID_ARGUMENT.newException("Use either --https or --no-https, not both")
+    if host.isEmpty && port.isEmpty && user.isEmpty && !useHttps && !noHttps then
       profile
     else
       profile.updateDefaultEngine { engine =>
@@ -215,6 +220,8 @@ case class WvletCliRunOption(
           useHttps =
             if useHttps then
               Some(true)
+            else if noHttps then
+              Some(false)
             else
               engine.useHttps
         )

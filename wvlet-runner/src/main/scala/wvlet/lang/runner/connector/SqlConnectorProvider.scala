@@ -70,7 +70,7 @@ class SqlConnectorProvider(profile: Profile = Profile.defaultDuckDBProfile)
                     .name}' requires a host — pass --host or set 'host' on the profile"
               )
           )
-        val useHttps = config.useHttps.getOrElse(false)
+        val useHttps = TrinoConfig.useHttpsOf(config)
         TrinoSqlConnector(
           TrinoConfig(
             host = host,

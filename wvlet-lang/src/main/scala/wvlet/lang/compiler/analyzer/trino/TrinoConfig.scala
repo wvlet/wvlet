@@ -43,3 +43,32 @@ case class TrinoConfig(
     s"${scheme}://${host}:${port}"
 
 end TrinoConfig
+
+object TrinoConfig:
+  /**
+    * Whether a Trino connector uses HTTPS: its `useHttps` field, else the legacy `useSSL` property,
+    * else HTTPS
+    */
+  def useHttpsOf(config: wvlet.lang.catalog.ConnectorConfig): Boolean = config
+    .useHttps
+    .orElse(config.properties.get("useSSL").flatMap(parseBoolean))
+    .getOrElse(true)
+
+  private def parseBoolean(v: Any): Option[Boolean] =
+    v match
+      case b: Boolean =>
+        Some(b)
+      case n: Int =>
+        Some(n != 0)
+      case s: String =>
+        s.trim.toLowerCase match
+          case "true" | "1" | "yes" | "y" | "on" =>
+            Some(true)
+          case "false" | "0" | "no" | "n" | "off" =>
+            Some(false)
+          case _ =>
+            None
+      case _ =>
+        None
+
+end TrinoConfig
