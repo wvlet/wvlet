@@ -21,6 +21,7 @@ import wvlet.lang.engine.catalog.lstore.LogMerges
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.LogWorkspaces
 import wvlet.lang.engine.catalog.lstore.WorkspaceEntry
+import wvlet.lang.engine.expr.Encoding
 import wvlet.lang.lstore.LogBranches
 import wvlet.uni.log.LogSupport
 
@@ -34,12 +35,18 @@ import scala.collection.mutable
   * exports them: checkpoints fold into the next changeset with a message. Groups that sync recorded
   * in `<workspace>$git`, or that a clone saw before, stay as they were. A changeset imported from
   * git is re-created from its `$git` author and committer lines and its message without the
-  * `Git-Commit` trailer, so a linear, unsigned commit keeps its id
+  * `Git-Commit` trailer, so a linear, unsigned commit keeps its id.
+  *
+  * Files export as sync exports them ([[GitSync.exportAs]]): one over `options.lfsThreshold` that
+  * `.gitattributes` tracks becomes a Git LFS pointer, its content uploaded to `lfs`, and pushed
+  * pointers are resolved through `lfs`. `noLfs` says why a file can't use LFS without a server
   */
 class GitHistory(
     warehouse: LogWarehouse,
     workspace: String,
-    options: GitSync.Options = GitSync.Options()
+    options: GitSync.Options = GitSync.Options(),
+    lfs: Option[GitLfs] = None,
+    noLfs: String = "there is no LFS server"
 ) extends LogSupport:
   import GitHistory.*
   import GitSync.Row
@@ -127,7 +134,8 @@ class GitHistory(
     // The tree of each commit the walk passed, and the marks of commits with a recorded id
     private val states   = mutable.Map.empty[Int, Map[String, WorkspaceEntry]]
     private val shaMarks = mutable.Map.empty[GitSha, Int]
-    private val blobShas = mutable.Map.empty[String, GitSha]
+    private val blobShas = mutable.Map.empty[(String, Boolean), GitSha]
+    private val uploads  = mutable.LinkedHashMap.empty[GitLfsPointer, () => Array[Byte]]
 
     private var live    = Map.empty[String, WorkspaceEntry]
     private var from    = Option.empty[Int]
@@ -213,6 +221,9 @@ class GitHistory(
         i += 1
       end while
       flush()
+      // git reads the pointers only after the walk, so their content is on the server by then
+      if uploads.nonEmpty then
+        lfs.foreach(_.upload(uploads.toSeq))
       Walk(commands.result(), from, head, emitted.result())
 
     end run
@@ -331,9 +342,35 @@ class GitHistory(
         .sortBy(_._1)
         .collect {
           case (p, e) if !old.get(p).exists(o => o.sha256 == e.sha256 && o.mode == e.mode) =>
-            GitFileChange.Modify(modeOf(e), GitDataRef.Inline(w.readEntry(e)), p)
+            (p, e)
+        }
+        .flatMap { (p, e) =>
+          exportAs(p, e, tree) match
+            case GitSync.ExportAs.Content =>
+              Some(GitFileChange.Modify(GitSync.modeOf(e), GitDataRef.Inline(w.readEntry(e)), p))
+            case GitSync.ExportAs.Pointer(ptr) =>
+              uploads.getOrElseUpdate(ptr, () => w.readEntry(e))
+              Some(GitFileChange.Modify(GitSync.modeOf(e), GitDataRef.Inline(ptr.toBytes), p))
+            case GitSync.ExportAs.Skipped(why) =>
+              warn(s"Skipped ${why}")
+              None
         }
       deletes ++ puts
+
+    end diff
+
+    private def exportAs(
+        path: String,
+        e: WorkspaceEntry,
+        tree: Map[String, WorkspaceEntry]
+    ): GitSync.ExportAs = GitSync.exportAs(
+      path,
+      e,
+      p => tree.get(p).map(a => Encoding.utf8(w.readEntry(a))),
+      lfs.isDefined,
+      noLfs,
+      options
+    )
 
     // ---- Imports from git that sync merged ----
 
@@ -424,10 +461,31 @@ class GitHistory(
         tree: Map[String, WorkspaceEntry],
         prev: Option[GitSha]
     ): Option[Int] =
+      // The tree as the walk exports it: LFS pointers in place of their files
       val t = GitObjects.buildTree(
-        tree.map((p, e) =>
-          (p, modeOf(e), blobShas.getOrElseUpdate(e.sha256, GitObjects.blobSha(w.readEntry(e))))
-        )
+        tree
+          .toSeq
+          .flatMap((p, e) =>
+            exportAs(p, e, tree) match
+              case GitSync.ExportAs.Content =>
+                Some(
+                  (
+                    p,
+                    GitSync.modeOf(e),
+                    blobShas.getOrElseUpdate((e.sha256, false), GitObjects.blobSha(w.readEntry(e)))
+                  )
+                )
+              case GitSync.ExportAs.Pointer(ptr) =>
+                Some(
+                  (
+                    p,
+                    GitSync.modeOf(e),
+                    blobShas.getOrElseUpdate((e.sha256, true), GitObjects.blobSha(ptr.toBytes))
+                  )
+                )
+              case GitSync.ExportAs.Skipped(_) =>
+                None
+          )
       )
       val message                         = originalMessage(cs.message.getOrElse(""), sha)
       val author                          = GitIdent.parse(row.author)
@@ -437,6 +495,8 @@ class GitHistory(
       candidates
         .find(p => GitObjects.commitSha(GitCommit(t, p.toSeq, author, committer, message)) == sha)
         .flatMap(_.map(shaMarks))
+
+    end parentOf
 
   end Walker
 
@@ -481,7 +541,8 @@ class GitHistory(
         s =>
           throw StatusCode
             .INVALID_ARGUMENT
-            .newException(s"git fast-export named blob ${s} without sending it")
+            .newException(s"git fast-export named blob ${s} without sending it"),
+        GitSync.resolveLfs(lfs, c, noLfs)
       )
       skips
         .headOption
@@ -578,12 +639,6 @@ object GitHistory:
 
   private def importRows(rows: Seq[GitSync.Row]): Map[GitSha, GitSync.Row] =
     rows.filter(_.direction == GitSync.Import).map(r => GitSha(r.sha) -> r).toMap
-
-  private def modeOf(e: WorkspaceEntry): GitMode =
-    if e.mode == WorkspaceEntry.ExecutableMode then
-      GitMode.Executable
-    else
-      GitMode.File
 
   /**
     * The message of the git commit that changeset message `message` came from: without its

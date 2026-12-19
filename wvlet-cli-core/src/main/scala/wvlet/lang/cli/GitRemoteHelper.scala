@@ -22,6 +22,7 @@ import wvlet.lang.engine.catalog.lstore.git.GitFastImportWriter
 import wvlet.lang.engine.catalog.lstore.git.GitHistory
 import wvlet.lang.engine.catalog.lstore.git.GitSha
 import wvlet.lang.engine.catalog.lstore.git.GitStreamCommand
+import wvlet.lang.engine.catalog.lstore.git.GitSync
 import wvlet.lang.lstore.LogBranches
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -41,7 +42,11 @@ import scala.collection.mutable
   *
   * State lives under `$GIT_DIR/wvlet/<remote>/`: git's marks (`git.marks`), the helper's marks
   * (`wvlet.marks`: `:<mark> <branch> <version> <identity>` per commit), and the version and tip
-  * each branch was last fetched at (`wvlet.state`), which a push must start from
+  * each branch was last fetched at (`wvlet.state`), which a push must start from.
+  *
+  * Git LFS settings come from git's configuration (`gitConfig`), as `wvlet workspace sync` takes
+  * them from options: `remote.<remote>.lfsurl` or `lfs.url` names the LFS server, and
+  * `wvlet.lfsThreshold` the size over which a file `.gitattributes` tracks exports as a pointer
   */
 class GitRemoteHelper(
     remote: String,
@@ -49,7 +54,8 @@ class GitRemoteHelper(
     gitDir: String,
     in: InputStream,
     out: OutputStream,
-    openDatabase: String => LogWarehouse
+    openDatabase: String => LogWarehouse,
+    gitConfig: String => Option[String] = GitRemoteHelper.readGitConfig
 ):
   import GitRemoteHelper.*
 
@@ -67,7 +73,19 @@ class GitRemoteHelper(
 
   private val (database, workspace) = parseUrl(url)
 
-  private lazy val history = GitHistory(openDatabase(database), workspace)
+  private lazy val history =
+    val options =
+      gitConfig("wvlet.lfsThreshold").fold(GitSync.Options())(s =>
+        GitSync.Options().withLfsThreshold(GitSyncTransport.parseSize(s))
+      )
+    val lfsUrl = gitConfig(s"remote.${remote}.lfsurl").orElse(gitConfig("lfs.url"))
+    GitHistory(
+      openDatabase(database),
+      workspace,
+      options,
+      GitSyncTransport.lfs(database, lfsUrl, None, gitHub = false),
+      "git has no LFS server for this remote: set lfs.url"
+    )
 
   private def privateRef(branch: String): String = s"refs/wvlet/${alias}/heads/${branch}"
 
@@ -406,6 +424,11 @@ object GitRemoteHelper:
           s"The database of a wvlet remote is an absolute path or a URI, not ${database}"
         )
     (database, url.substring(i + 1))
+
+  /** The value of git configuration `key` for the repository git runs the helper in */
+  def readGitConfig(key: String): Option[String] =
+    val o = GitProcessCompat.run(Seq("config", "--get", key), None, Array.emptyByteArray)
+    Option.when(o.exitCode == 0)(o.text.trim).filter(_.nonEmpty)
 
   /** The hidden command `git-remote-wvlet` runs, which `wvlet --help` doesn't list */
   val Command = "git-remote-helper"
