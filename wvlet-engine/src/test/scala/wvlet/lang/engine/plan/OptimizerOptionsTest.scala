@@ -225,6 +225,7 @@ class OptimizerOptionsTest extends UniTest:
         "fused_decimal_arith",
         "cse_hashed_keys",
         "cse_function_ids",
+        "case_lookup",
         "parallelize",
         "parallel_above_breakers",
         "gpu_offload",

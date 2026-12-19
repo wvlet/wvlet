@@ -65,11 +65,13 @@ object Lowering:
     * ELSE masks its THEN vector ([[MaskCaseWhen]]). With `windowSharePartitions`, window calls with
     * the same PARTITION BY and ORDER BY are partitioned and sorted once ([[WindowOp.callGroups]]).
     * With `constCaseSelect`, a CASE of one WHEN with constant THEN and ELSE picks one per row
-    * ([[MaskCaseWhen]]). With `caseAggFilters`, an aggregate of a CASE of one WHEN without ELSE
-    * aggregates its THEN value with the condition as FILTER ([[CaseAggFilters]]). With
-    * `dictionaryAggFilters`, aggregate FILTERs over one string column run once per dictionary entry
-    * ([[AggCall.dictionaryFilter]]); with `routedAggFilters`, several such FILTERs over one column
-    * route each row by its code in one pass ([[AggCall.routedFilter]]). With `substringInLists`,
+    * ([[MaskCaseWhen]]). With `caseLookup`, a CASE whose conditions test one operand for equality
+    * with constants looks each row's branch up in a table ([[MaskCaseWhen]]). With
+    * `caseAggFilters`, an aggregate of a CASE of one WHEN without ELSE aggregates its THEN value
+    * with the condition as FILTER ([[CaseAggFilters]]). With `dictionaryAggFilters`, aggregate
+    * FILTERs over one string column run once per dictionary entry ([[AggCall.dictionaryFilter]]);
+    * with `routedAggFilters`, several such FILTERs over one column route each row by its code in
+    * one pass ([[AggCall.routedFilter]]). With `substringInLists`,
     * `substring(s, k, n) IN (strings)` compares string regions with the values
     * ([[SubstringInLists]]). With `windowTopNStream`, a window under a rank bound keeps each input
     * chunk's top rows as it reads them ([[wvlet.lang.engine.exec.WindowTopN.keepTop]]). With
@@ -105,6 +107,7 @@ object Lowering:
       maskedCaseWhen: Boolean = false,
       windowSharePartitions: Boolean = false,
       constCaseSelect: Boolean = false,
+      caseLookup: Boolean = false,
       caseAggFilters: Boolean = false,
       dictionaryAggFilters: Boolean = false,
       routedAggFilters: Boolean = false,
@@ -145,6 +148,7 @@ object Lowering:
       maskedCaseWhen,
       windowSharePartitions,
       constCaseSelect,
+      caseLookup,
       caseAggFilters,
       dictionaryAggFilters,
       routedAggFilters,
@@ -203,6 +207,7 @@ object Lowering:
       maskedCaseWhen: Boolean,
       windowSharePartitions: Boolean,
       constCaseSelect: Boolean,
+      caseLookup: Boolean,
       caseAggFilters: Boolean,
       dictionaryAggFilters: Boolean,
       routedAggFilters: Boolean,
@@ -266,6 +271,7 @@ object Lowering:
               selectiveRowFilters = selectiveRowFilters,
               maskedCaseWhen = maskedCaseWhen,
               constCaseSelect = constCaseSelect,
+              caseLookup = caseLookup,
               caseAggFilters = caseAggFilters,
               dictionaryAggFilters = dictionaryAggFilters,
               routedAggFilters = routedAggFilters,
@@ -297,7 +303,12 @@ object Lowering:
           FuseDecimalArith(folded)
         else
           folded
-      val masked  = MaskCaseWhen(fused, mask = maskedCaseWhen, consts = constCaseSelect)
+      val masked = MaskCaseWhen(
+        fused,
+        mask = maskedCaseWhen,
+        consts = constCaseSelect,
+        lookup = caseLookup
+      )
       val regions =
         if substringInLists then
           SubstringInLists(masked)

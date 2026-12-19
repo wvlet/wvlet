@@ -73,6 +73,7 @@ trait PhysicalSteps:
     windowTopNStream = enabled(Optimization.WindowTopNStream),
     windowTopNPrefix = enabled(Optimization.WindowTopNPrefix),
     constCaseSelect = enabled(Optimization.ConstCaseSelect),
+    caseLookup = enabled(Optimization.CaseLookup),
     caseAggFilters = enabled(Optimization.CaseAggFilters),
     dictionaryAggFilters = enabled(Optimization.DictionaryAggFilters),
     routedAggFilters = enabled(Optimization.RoutedAggFilters),

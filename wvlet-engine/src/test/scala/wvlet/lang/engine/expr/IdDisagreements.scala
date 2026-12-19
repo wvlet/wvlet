@@ -112,6 +112,7 @@ object IdDisagreements:
     "InList.substringRegions"   -> "a way to evaluate",
     "CaseWhen.maskNulls"        -> "a way to evaluate",
     "CaseWhen.selectConsts"     -> "a way to evaluate",
+    "CaseWhen.lookup"           -> "a way to evaluate",
     "PerDictEntry.column"       -> "a way to evaluate",
     "PerDictEntry.local"        -> "a way to evaluate",
     "PerSharedDictEntry.column" -> "a way to evaluate",

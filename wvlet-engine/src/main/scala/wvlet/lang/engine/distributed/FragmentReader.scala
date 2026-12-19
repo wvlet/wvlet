@@ -325,7 +325,7 @@ private[distributed] class FragmentReader(
       case T.Materialized =>
         Materialized(batch().columns(0))
       case T.CaseWhen =>
-        CaseWhen(seq((expr(), expr())), opt(expr()), ptype(), bool(), bool())
+        CaseWhen(seq((expr(), expr())), opt(expr()), ptype(), bool(), bool(), bool())
       case T.Coalesce =>
         Coalesce(seq(expr()), ptype())
       case T.LikeExpr =>

@@ -442,14 +442,17 @@ case class Materialized(v: Vec) extends VExpr:
   * sales_price else null end)`). With `selectConsts` (`const_case_select`), a CASE of one WHEN
   * whose THEN and ELSE are non-NULL constants picks one of the two values per row from the
   * condition, without the branch choice's per-row source index (TPC-DS q97's `sum(case when c then
-  * 1 else 0 end)`)
+  * 1 else 0 end)`). With `lookup` (`case_lookup`), a CASE whose conditions all test one string or
+  * integer operand for equality with constants evaluates the operand once and finds each row's
+  * branch in a table ([[CaseWhen.Lookup]]), instead of one comparison pass per WHEN
   */
 case class CaseWhen(
     whens: Seq[(VExpr, VExpr)],
     elseExpr: Option[VExpr],
     ptype: PType,
     maskNulls: Boolean = false,
-    selectConsts: Boolean = false
+    selectConsts: Boolean = false,
+    lookup: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = whens.flatMap(w => Seq(w._1, w._2)) ++ elseExpr.toSeq
   def display: String               =
@@ -495,11 +498,30 @@ case class CaseWhen(
         case _ =>
           null
 
+  /** The branch table of the conditions when eval looks them up; otherwise null */
+  private val table: CaseWhen.Lookup =
+    if lookup then
+      CaseWhen.Lookup.of(whens.map(_._1))
+    else
+      null
+
   def eval(b: Batch): Vec =
     if consts != null then
       CaseWhen.select(b, whens.head._1, consts._1, consts._2, ptype)
     else if masked then
       CaseWhen.masked(b, whens.head._1, whens.head._2, ptype)
+    else if table != null then
+      val chosen = table.choose(b)
+      if chosen == null then
+        evalBranches(b)
+      else
+        val m      = whens.size
+        val picked = new Array[Boolean](m + 1)
+        var i      = 0
+        while i < chosen.length do
+          picked(chosen(i)) = true
+          i += 1
+        fillBranches(b, chosen, picked)
     else
       evalBranches(b)
 
@@ -531,9 +553,19 @@ case class CaseWhen(
         i += 1
       k += 1
     picked(m) = pending > 0
-    // Only the branches some row takes are evaluated. A null source yields NULL (no ELSE)
+    fillBranches(b, chosen, picked)
+
+  end evalBranches
+
+  /**
+    * The output for the branch each row takes (`chosen`, with ELSE as `whens.size`), evaluating
+    * only the branches some row takes (`picked`). A null source yields NULL (no ELSE)
+    */
+  private def fillBranches(b: Batch, chosen: Array[Int], picked: Array[Boolean]): Vec =
+    val n    = b.size
+    val m    = whens.size
     val srcs = new Array[Vec](m + 1)
-    k = 0
+    var k    = 0
     while k < m do
       if picked(k) then
         srcs(k) = CaseWhen.evalGuarded(whens(k)._2, b, ptype, chosen, k)
@@ -542,11 +574,136 @@ case class CaseWhen(
       elseExpr.foreach(e => srcs(m) = CaseWhen.evalGuarded(e, b, ptype, chosen, m))
     CaseWhen.fill(ptype, n, chosen, srcs, picked)
 
-  end evalBranches
-
 end CaseWhen
 
 object CaseWhen:
+
+  /** Fewer WHENs than this are compared one pass each: a table pays off only over several */
+  private val MinLookupWhens = 3
+
+  /**
+    * The WHEN conditions `x = c1`, `x = c2`, ... of one deterministic operand `x` of type string,
+    * INTEGER, or BIGINT, as a table from each constant to the first WHEN that tests it
+    */
+  private[expr] final class Lookup(
+      operand: VExpr,
+      strs: java.util.HashMap[String, Integer],
+      longs: Array[Long],
+      longWhens: Array[Int],
+      m: Int
+  ):
+
+    /**
+      * The branch of each row (m for ELSE, and for a NULL operand, which no condition takes), or
+      * null when the operand's vector has another layout
+      */
+    def choose(b: Batch): Array[Int] =
+      val n      = b.size
+      val chosen = new Array[Int](n)
+      operand.eval(b) match
+        case v: StrVec if strs != null =>
+          val x     = v.values
+          val nulls = v.nulls
+          var i     = 0
+          while i < n do
+            chosen(i) =
+              if nulls != null && nulls(i) then
+                m
+              else
+                val k = strs.get(x(i))
+                if k == null then
+                  m
+                else
+                  k.intValue
+            i += 1
+          chosen
+        case v: IntVec if longs != null =>
+          val x     = v.values
+          val nulls = v.nulls
+          var i     = 0
+          while i < n do
+            chosen(i) =
+              if nulls != null && nulls(i) then
+                m
+              else
+                whenOf(x(i).toLong)
+            i += 1
+          chosen
+        case v: LongVec if longs != null && !v.ptype.isDecimal =>
+          val x     = v.values
+          val nulls = v.nulls
+          var i     = 0
+          while i < n do
+            chosen(i) =
+              if nulls != null && nulls(i) then
+                m
+              else
+                whenOf(x(i))
+            i += 1
+          chosen
+        case _ =>
+          null
+      end match
+
+    end choose
+
+    private def whenOf(x: Long): Int =
+      val j = java.util.Arrays.binarySearch(longs, x)
+      if j < 0 then
+        m
+      else
+        longWhens(j)
+
+  end Lookup
+
+  object Lookup:
+    /** The table of `conds`, or null when they are not all equality tests of one operand */
+    def of(conds: Seq[VExpr]): Lookup =
+      if conds.size < MinLookupWhens then
+        return null
+      val tests = conds.map {
+        case Compare(CmpOp.Eq, l, r) =>
+          (Kernels.scalarOf(r), Kernels.scalarOf(l)) match
+            case (Some(c), None) if r.ptype == l.ptype =>
+              (l, c)
+            case (None, Some(c)) if r.ptype == l.ptype =>
+              (r, c)
+            case _ =>
+              return null
+        case _ =>
+          return null
+      }
+      val operand = tests.head._1
+      val t       = operand.ptype
+      if !tests.forall((x, c) => x == operand && c != null) || RowFn.callsVolatile(operand) then
+        null
+      else if t == PType.Str then
+        val strs = java.util.HashMap[String, Integer]()
+        tests
+          .zipWithIndex
+          .foreach { case ((_, c), k) =>
+            strs.putIfAbsent(c.toString, k)
+          }
+        Lookup(operand, strs, null, null, conds.size)
+      else if t == PType.Int32 || t == PType.Int64 then
+        // The first WHEN of each constant, sorted by the constant
+        val firsts = tests
+          .zipWithIndex
+          .map { case ((_, c), k) =>
+            (ValueOps.toLong(c), k)
+          }
+          .groupBy(_._1)
+          .map((c, ks) => (c, ks.map(_._2).min))
+          .toArray
+          .sortBy(_._1)
+        Lookup(operand, null, firsts.map(_._1), firsts.map(_._2), conds.size)
+      else
+        null
+
+    end of
+
+  end Lookup
+
   /**
     * CASE WHEN cond THEN a ELSE b END for constants a and b (one-row vectors of the output layout):
     * a where cond is true, b elsewhere (false or NULL)
