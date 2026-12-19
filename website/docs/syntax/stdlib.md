@@ -1447,8 +1447,6 @@ current_date / current_timestamp: today's date and the current time, in UTC (std
 
 now(): the current time as a UTC wall-clock timestamp, the same as current_timestamp
 
-<StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
-
 </StdlibFn>
 
 ## Units {#units}

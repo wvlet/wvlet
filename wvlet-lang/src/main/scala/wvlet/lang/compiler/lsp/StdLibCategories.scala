@@ -158,7 +158,8 @@ object StdLibCategories:
     "td_interval",
     "to_unixtime",
     "to_time_zone",
-    "from_time_zone"
+    "from_time_zone",
+    "now"
   )
 
   // Conversions are `to_<type>` casts; these `to_` names do more than cast
@@ -233,7 +234,7 @@ object StdLibCategories:
       PatternMatching
     else if comparisonNames(n) then
       Comparison
-    else if dateTimeNames(n) || n.startsWith("current_") || n == "now" then
+    else if dateTimeNames(n) || n.startsWith("current_") then
       DateTime
     else if n == "type_of" || (n.startsWith("to_") && !notConversion(n)) then
       Conversion
