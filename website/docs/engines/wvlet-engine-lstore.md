@@ -521,6 +521,7 @@ wvlet workspace unmount --dir /work/docs                         # commit the la
 - When another writer changed a file the mount also changed, the checkpoint doesn't merge. It commits the folder's version to a new branch `<branch>_conflict_<n>` and commits the other changes. The file stays as it is, `status` lists it as parked, and later checkpoints leave it out. Merge that branch, or run `resolve <path>` to commit the folder's version on the next checkpoint, or `resolve --theirs <path>` to take the branch's. With `--resolver <command>`, the mount merges the conflict branch with that [merge resolver](#merge) right away.
 - `--read-only` follows the branch without committing: the files have no write permission, and the mount pulls each quiet time. `--at <version>` and `--snapshot <name>` mount one version read-only, for reproducible runs. Unmount restores write permission.
 - `--lazy` works as it does for [`clone`](#working-copies).
+- For build outputs, downloaded packages, or other files you can make again, mount a cache drive: a workspace created with `template: 'cache'` (`wvlet workspace create <database path> deps --template cache`) keeps only its latest version, so [expiry](#retention-and-expiry) deletes replaced files soon, whatever the database keeps.
 - The mount runs on the JVM and native CLIs. A program can drive one through Wvlet's engine API (`WorkspaceMount`).
 
 ## Commit several tables at once {#transactions}

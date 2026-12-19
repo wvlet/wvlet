@@ -431,6 +431,7 @@ cherry-pick changeset 30 from branch dev   -- apply dev's changeset here; confli
 rebase branch dev onto main as dev2        -- replay dev's changesets onto main's head (no `as`: re-create dev); after a conflict, resolve on dev2 and run it again
 call set_workspace('docs', main_commits: 'merges')  -- main takes docs' changes only by merges
 create workspace src with template: 'source'  -- main_commits: 'merges' and retention_days: 'inf' (history kept forever)
+create workspace deps with template: 'cache'  -- a cache drive: only the latest version is kept
 call repack('docs')                        -- move the live files of mostly dead pack objects into new packs (no path change)
 ```
 

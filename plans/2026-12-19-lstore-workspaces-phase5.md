@@ -59,7 +59,7 @@ Lane: Standard. This adds new commands, a daemon, and a change in how commits st
 
 ### Cache drives
 
-- `wvlet workspace create <db> <ws> --cache` (and the statement's properties `retention.versions: 1, retention.days: 0`) creates a workspace with no history. A writer mounts it read-write, sandboxes mount it `--read-only`, and repack plus expiry keep its storage at one version.
+- A workspace template `cache` (`create workspace deps with template: 'cache'`, `wvlet workspace create <db> deps --template cache`), beside phase 6's `source`, sets `retention.versions: 1, retention.days: 0`: a workspace with no history. A writer mounts it read-write, sandboxes mount it `--read-only`, and repack plus expiry keep its storage at one version.
 - Workspace expiry already reads the retention properties. The PR adds a test that a cache drive keeps one version's objects.
 
 ### Treasure Work
@@ -87,7 +87,7 @@ Lane: Standard. This adds new commands, a daemon, and a change in how commits st
 1. This note, pack-on-write, `repack` (call, CLI), and the false-conflict retry, with docs.
 2. Lazy clones: `--lazy`, `fetch`, and `WorkingCopy.read`.
 3. `WorkspaceMount` and the CLI `mount`, `unmount`, and `checkpoint`: checkpoints, lock and control files, parking and conflict branches, the resolver, read-only mounts, and `--fork`.
-4. Cache drives, then website docs for mounts, `for-ai-agents.md`, and the bundled skill. Then file the Treasure Work follow-up item.
+4. Cache drives (the mount docs ship with PR 3). Then file the Treasure Work follow-up item.
 
 ## Alternatives and why not
 
