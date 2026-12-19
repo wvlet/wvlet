@@ -202,8 +202,13 @@ case class TransactionBlock(body: List[LogicalPlan], rollback: Boolean, span: Sp
   *
   * Usage: from users | is_active | core_fields
   */
-case class PartialQueryDef(name: TermName, params: List[DefArg], body: Relation, span: Span)
-    extends LanguageStatement
+case class PartialQueryDef(
+    name: TermName,
+    params: List[DefArg],
+    body: Relation,
+    span: Span,
+    defContexts: List[DefContext] = Nil
+) extends LanguageStatement
 
 /**
   * A named mapping of rows to a built-in type class, such as `edge[A]` or `interval[A]`:

@@ -403,7 +403,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         if bodyToken.token.isPartialQueryOperator then
           // Parse as partial query def
           val body = partialQueryBody()
-          PartialQueryDef(Name.termName(name.leafName), args, body, spanFrom(t))
+          PartialQueryDef(Name.termName(name.leafName), args, body, spanFrom(t), defScope)
         else
           // Parse as regular function def
           val body: Option[Expression] =
