@@ -75,6 +75,10 @@ Lane: Standard (new CLI commands, a retention rule, a merge rule, and a new bina
 
 - `wvlet workspace sync <database> <workspace> --remote <url> [--branch main] [--via git|api] [--every 10m] [--follow] [--allow-unrelated]`. One round without `--every` or `--follow`.
 - `--follow` waits on a subscription of the workspace (`git_<remote hash>`) through the changes feed's tail read, runs a round per wake plus a remote check every `--every` (1 minute by default), and advances the subscription after each round's push, so it never goes stale while the loop runs.
+  - The hash covers the workspace, the remote's URL without credentials, and the branch, so each pair of a workspace and a branch has its own subscription. Subscriptions can follow a workspace (`create subscription s on docs`), waking on its commits.
+  - The subscription advances to the version the round started from, so a round's own import merge wakes one more round, which finds nothing. A commit that lands during a round is never skipped.
+  - A missing or expired subscription is created again at the head; the first round runs anyway.
+  - A round failing with `UNEXPECTED_STATE` (git or the remote failed) or `COMMIT_CONFLICT` (the remote kept moving) is retried at the next check; anything else, such as merge conflicts, ends the loop.
 
 ### `git-remote-wvlet`
 

@@ -791,11 +791,16 @@ class LogWarehouse(
     val c    = catalog
     val view = c.latest
     val ids  = keys.map(k =>
-      lookup(view, k)
-        .map(_._1)
-        .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${k}"))
+      followedId(view, k).getOrElse(
+        throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${k}")
+      )
     )
     LogSubscriptions.create(c, name, ids, maxLagMillis)
+
+  // A table or a workspace, which a subscription follows alike
+  private def followedId(view: CatalogReader, key: String): Option[LogId] = lookup(view, key)
+    .map(_._1)
+    .orElse(workspaceIn(view, key))
 
   /** `drop subscription` of the current branch */
   def dropSubscription(name: String): Unit = LogSubscriptions.drop(catalog, name)
@@ -845,9 +850,9 @@ class LogWarehouse(
     val head   = c.head
     val latest = LogSubscriptions.live(c, name, known)
     val s      = latest._2
-    val id     = lookup(c.at(head), key)
-      .map(_._1)
-      .getOrElse(throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}"))
+    val id     = followedId(c.at(head), key).getOrElse(
+      throw StatusCode.TABLE_NOT_FOUND.newException(s"Table not found: ${key}")
+    )
     if s.tables != Seq(id) then
       throw StatusCode
         .INVALID_ARGUMENT

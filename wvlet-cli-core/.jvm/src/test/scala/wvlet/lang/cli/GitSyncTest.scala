@@ -394,6 +394,117 @@ class GitSyncTest extends UniTest:
     db.sync(a).exported shouldBe Nil
   }
 
+  // A loop over `remote` whose sleeps move a clock, calling `onSleep` with each sleep's number
+  private class Ticks(db: Db, remote: GitRemote, options: GitSyncLoop.Options)(
+      onSleep: Int => Unit
+  ):
+    var now    = 0L
+    var sleeps = Seq.empty[Long]
+    val sync   = GitSync(db.on("main"), "src", remote)
+    val loop   = GitSyncLoop(
+      db.on("main"),
+      "src",
+      sync,
+      options,
+      ms =>
+        now += ms
+        sleeps :+= ms
+        onSleep(sleeps.size)
+      ,
+      () => now
+    )
+
+    def run(rounds: Int): Seq[GitSync.Result] =
+      var results = Seq.empty[GitSync.Result]
+      loop.run(r => results :+= r, rounds)
+      results
+
+  test("should run a round as soon as the workspace changes when following") {
+    val repo = Repo("follow")
+    val db   = Db()
+    db.agent("Add a", "a.md" -> "a")
+    val t    =
+      Ticks(db, repo.remote, GitSyncLoop.Options().withFollow(true)) { n =>
+        if n == 3 then
+          db.agent("Add b", "b.md" -> "b")
+      }
+    val results = t.run(rounds = 2)
+    results.map(_.exported.size) shouldBe Seq(1, 1)
+    // Woken by the third poll of the log tail, long before the next remote check
+    t.now shouldBe 3000L
+    repo.show("b.md") shouldBe "b"
+    // Each round moved the subscription past what it exported
+    db.on("main").subscriptionPending(t.sync.wakeName, "src")._1 shouldBe None
+  }
+
+  test("should run a round every --every without a subscription") {
+    val repo = Repo("every")
+    val db   = Db()
+    db.agent("Add a", "a.md" -> "a")
+    val t    =
+      Ticks(db, repo.remote, GitSyncLoop.Options().withEveryMillis(300000L)) { _ =>
+        repo.pull()
+        repo.write("c.md", "c")
+        repo.push(repo.commit("Add c"))
+      }
+    val results = t.run(rounds = 2)
+    t.sleeps shouldBe Seq(300000L)
+    results.map(_.imported.size) shouldBe Seq(0, 1)
+    db.files()("c.md") shouldBe "c"
+    val e = intercept[WvletLangException] {
+      db.on("main").subscriptionPending(t.sync.wakeName, "src")
+    }
+    e.statusCode shouldBe StatusCode.SUBSCRIPTION_NOT_FOUND
+  }
+
+  test("should try a failed round again at the next tick") {
+    val repo  = Repo("flaky")
+    val db    = Db()
+    var calls = 0
+    // Fails the first read, as an unreachable remote does, then fails with a user error
+    val flaky =
+      new GitRemote:
+        private val r                                        = repo.remote
+        def url: String                                      = r.url
+        def firstParents(tip: GitSha): Iterator[GitLogEntry] = r.firstParents(tip)
+        def fetch(after: Option[GitSha], tip: GitSha)        = r.fetch(after, tip)
+        def readBlob(sha: GitSha): Array[Byte]               = r.readBlob(sha)
+        def push(b: String, c: Seq[GitStreamCommand], m: Int, e: Option[GitSha]): GitPushResult = r
+          .push(b, c, m, e)
+
+        def readRef(branch: String): Option[GitSha] =
+          calls += 1
+          calls match
+            case 1 =>
+              throw StatusCode.UNEXPECTED_STATE.newException("git fetch failed")
+            case 3 =>
+              throw StatusCode.INVALID_ARGUMENT.newException("a user error")
+            case _ =>
+              r.readRef(branch)
+    db.agent("Add a", "a.md" -> "a")
+    val t       = Ticks(db, flaky, GitSyncLoop.Options())(_ => ())
+    var results = Seq.empty[GitSync.Result]
+    val e       = intercept[WvletLangException] {
+      t.loop.run(r => results :+= r)
+    }
+    e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    results.map(_.exported.size) shouldBe Seq(1)
+    t.sleeps shouldBe Seq(60000L, 60000L)
+  }
+
+  test("should parse --every durations") {
+    GitSyncLoop.parseEvery("30s") shouldBe 30000L
+    GitSyncLoop.parseEvery("5m") shouldBe 300000L
+    GitSyncLoop.parseEvery("1h") shouldBe 3600000L
+    GitSyncLoop.parseEvery("500ms") shouldBe 500L
+    GitSyncLoop.parseEvery("2 hours") shouldBe 7200000L
+    GitSyncLoop.parseEvery("1 day") shouldBe 86400000L
+    Seq("0s", "abc", "5 weeks", "-1m").foreach { s =>
+      intercept[WvletLangException](GitSyncLoop.parseEvery(s)).statusCode shouldBe
+        StatusCode.INVALID_ARGUMENT
+    }
+  }
+
   test("should name import branches after git branches") {
     GitSync.importBranchOf("main") shouldBe "github_main"
     GitSync.importBranchOf("release_1") shouldBe "github_release_1"

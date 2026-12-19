@@ -596,4 +596,19 @@ class WorkspaceMergeTest extends UniTest:
     db.files("main") shouldBe Map("a.md" -> "a")
   }
 
+  test("should follow a workspace with a subscription, waking on its commits only") {
+    val db = withDev("a.md" -> "a")
+    db.on("main").createWorkspace("other", Map.empty, ifNotExists = false)
+    val m = db.on("main")
+    m.createSubscription("docs_feed", Seq("docs"))
+    db.put("main", "b.md", "b", workspace = "other")
+    m.subscriptionPending("docs_feed", "docs")._1 shouldBe None
+    db.put("main", "c.md", "c")
+    val (pending, known) = m.subscriptionPending("docs_feed", "docs")
+    val (from, head)     = pending.get
+    m.advanceSubscriptionFrom("docs_feed", head, known)
+    m.subscriptionPending("docs_feed", "docs")._1 shouldBe None
+    from < head shouldBe true
+  }
+
 end WorkspaceMergeTest
