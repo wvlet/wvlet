@@ -27,6 +27,7 @@ import wvlet.lang.lstore.LogValue.*
 
 import java.nio.charset.StandardCharsets
 import scala.collection.immutable.TreeMap
+import scala.collection.immutable.TreeSet
 
 /** A catalog state that operations write: the relations at a seq, or a commit's overlay */
 private[lstore] trait CatalogStore extends CatalogReader:
@@ -257,6 +258,38 @@ private class Overlay(base: CatalogView) extends CatalogStore:
         Overlay.merge(
           base.pathChanges(id, from),
           delta.iteratorFrom(from).map((p, c) => p -> Some(c._2))
+        )
+
+  override def entry(id: LogId, path: String): Option[WorkspaceEntry] =
+    paths.get(id).flatMap(_.get(path)).fold(base.entry(id, path))(_._1)
+
+  override def entriesUnder(id: LogId, folder: String): Iterator[(String, WorkspaceEntry)] =
+    paths.get(id) match
+      case None =>
+        base.entriesUnder(id, folder)
+      case Some(delta) =>
+        Overlay.merge(
+          base.entriesUnder(id, folder),
+          delta.iteratorFrom(folder).takeWhile(_._1.startsWith(folder)).map((p, c) => p -> c._1)
+        )
+
+  override def pathChange(id: LogId, path: String): Option[Long] = paths
+    .get(id)
+    .flatMap(_.get(path))
+    .map(_._2)
+    .orElse(base.pathChange(id, path))
+
+  override def pathChangesUnder(id: LogId, folder: String): Iterator[(String, Long)] =
+    paths.get(id) match
+      case None =>
+        base.pathChangesUnder(id, folder)
+      case Some(delta) =>
+        Overlay.merge(
+          base.pathChangesUnder(id, folder),
+          delta
+            .iteratorFrom(folder)
+            .takeWhile(_._1.startsWith(folder))
+            .map((p, c) => p -> Some(c._2))
         )
 
   override def lastMergeSeq: Long                       = merged.getOrElse(base.lastMergeSeq)
@@ -547,11 +580,11 @@ object CatalogSemantics:
             .flatMap { p =>
               val changes =
                 if p == "/" then
-                  store.pathChanges(w, "")
+                  store.pathChangesUnder(w, "")
                 else if p.endsWith("/") then
-                  store.pathChanges(w, p).takeWhile(_._1.startsWith(p))
+                  store.pathChangesUnder(w, p)
                 else
-                  store.pathChanges(w, p).take(1).filter(_._1 == p)
+                  store.pathChange(w, p).map(p -> _).iterator
               changes.find(_._2 > base)
             }
             .nextOption()
@@ -816,25 +849,25 @@ object CatalogSemantics:
     (1 until segments.size).map(n => segments.take(n).mkString("/"))
 
   private def under(store: CatalogReader, id: LogId, folder: String): Iterator[String] = store
-    .entries(id, folder)
+    .entriesUnder(id, folder)
     .map(_._1)
-    .takeWhile(_.startsWith(folder))
 
   // A path is never also a folder of another entry, live or put by the same operation
   private def folderClash(
       store: CatalogReader,
       id: LogId,
       path: String,
-      puts: Seq[(String, WorkspaceEntry)]
+      put: TreeSet[String]
   ): Option[String] =
-    val put = puts.map(_._1).toSet
+    val folder = path + "/"
     folders(path)
       .find(f => put.contains(f) || store.entry(id, f).isDefined)
       .map(f => s"'${f}' is a file, so '${path}' can't be under it")
       .orElse(
-        (puts.map(_._1).find(_.startsWith(path + "/")) ++ under(store, id, path + "/").nextOption())
-          .headOption
-          .map(q => s"'${path}' is a folder of '${q}', so it can't be a file")
+        (
+          put.iteratorFrom(folder).take(1).filter(_.startsWith(folder)) ++
+            under(store, id, folder).take(1)
+        ).nextOption().map(q => s"'${path}' is a folder of '${q}', so it can't be a file")
       )
 
   // The live paths a `DeleteFiles` path matches: the path, or every path under a folder `p/`
@@ -1397,9 +1430,10 @@ object CatalogSemantics:
             )
             _ <- files.iterator.flatMap((p, e) => checkEntry(p, e)).nextOption().toLeft(())
             _ <- distinctPaths(files.map(_._1))
+            put = TreeSet.from(files.map(_._1))
             _ <- files
               .iterator
-              .flatMap((p, _) => folderClash(store, id, p, files))
+              .flatMap((p, _) => folderClash(store, id, p, put))
               .nextOption()
               .toLeft(())
           yield
@@ -1548,7 +1582,7 @@ private[lstore] class CatalogApplier(relations: CatalogRelations) extends LogApp
           }
         if !relations.root.exists(_.seq >= seq) then
           tx.operations
-            .filter(CatalogCodec.isAddFiles)
+            .filter(op => CatalogCodec.isAddFiles(op) || CatalogCodec.changesPaths(op))
             .foreach(op => relations.addInlineBytes(LogBatchCodec.encodedSize(op)))
       }
 

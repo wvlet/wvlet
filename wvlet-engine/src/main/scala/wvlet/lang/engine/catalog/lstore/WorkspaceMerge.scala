@@ -747,10 +747,7 @@ object WorkspaceMerge:
     def isFolder(p: String): Boolean =
       val prefix = s"${p}/"
       puts.rangeFrom(prefix).headOption.exists(_._1.startsWith(prefix)) ||
-      target
-        .entries(w.id, prefix)
-        .takeWhile(_._1.startsWith(prefix))
-        .exists((q, _) => !deletes.contains(q))
+      target.entriesUnder(w.id, prefix).exists((q, _) => !deletes.contains(q))
     def isBlocked(p: String): Boolean =
       val parts = p.split('/')
       isFolder(p) || (1 until parts.length).exists(n => isFile(parts.take(n).mkString("/")))

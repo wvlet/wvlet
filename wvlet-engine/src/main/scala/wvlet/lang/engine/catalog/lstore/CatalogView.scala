@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.lstore.LogRelation
 
+import scala.collection.immutable.SortedSet
 import scala.collection.mutable
 
 /**
@@ -94,7 +95,10 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   /** The root reads take covered files' statistics from */
   def root: Option[CatalogRoot] = adopted
 
-  /** The log bytes of inline `AddFiles` operations applied after the root */
+  /**
+    * The log bytes of inline `AddFiles`, `PutFiles`, and `DeleteFiles` operations applied after the
+    * root: what a reader replays on top of it
+    */
   def inlineBytes: Long = tailBytes
 
   private[lstore] def addInlineBytes(n: Long): Unit = tailBytes += n
@@ -169,12 +173,16 @@ trait CatalogReader:
   def pathChanges(id: LogId, from: String): Iterator[(String, Long)]
 
   /** The workspace's entry at `path` */
-  def entry(id: LogId, path: String): Option[WorkspaceEntry] = entries(id, path)
-    .nextOption()
-    .collect {
-      case (p, e) if p == path =>
-        e
-    }
+  def entry(id: LogId, path: String): Option[WorkspaceEntry]
+
+  /** The workspace's entries under `folder` (ending in `/`; `""` for all), in path order */
+  def entriesUnder(id: LogId, folder: String): Iterator[(String, WorkspaceEntry)]
+
+  /** The seq of the last put or delete at `path` of the workspace */
+  def pathChange(id: LogId, path: String): Option[Long]
+
+  /** The seq of the last put or delete at each path under `folder` (`""` for all), in path order */
+  def pathChangesUnder(id: LogId, folder: String): Iterator[(String, Long)]
 
   /** The seq of the newest merge into this branch, 0 for none */
   def lastMergeSeq: Long
@@ -437,16 +445,56 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
   override def entries(id: LogId, from: String): Iterator[(String, WorkspaceEntry)] = relations
     .workspaceFiles
     .at(seq)
-    .scanFrom((id, from))
-    .takeWhile((k, _) => k._1 == id)
+    .scanWhile((id, from))(_._1 == id)
     .map((k, e) => k._2 -> e)
 
   override def pathChanges(id: LogId, from: String): Iterator[(String, Long)] = relations
     .pathChanges
     .at(seq)
-    .scanFrom((id, from))
-    .takeWhile((k, _) => k._1 == id)
+    .scanWhile((id, from))(_._1 == id)
     .map((k, s) => k._2 -> s)
+
+  override def entry(id: LogId, path: String): Option[WorkspaceEntry] = relations
+    .workspaceFiles
+    .at(seq)
+    .lookup((id, path))
+
+  override def entriesUnder(id: LogId, folder: String): Iterator[(String, WorkspaceEntry)] =
+    relations
+      .workspaceFiles
+      .at(seq)
+      .scanWhile((id, folder))(k => k._1 == id && k._2.startsWith(folder))
+      .map((k, e) => k._2 -> e)
+
+  override def pathChange(id: LogId, path: String): Option[Long] = relations
+    .pathChanges
+    .at(seq)
+    .lookup((id, path))
+
+  override def pathChangesUnder(id: LogId, folder: String): Iterator[(String, Long)] = relations
+    .pathChanges
+    .at(seq)
+    .scanWhile((id, folder))(k => k._1 == id && k._2.startsWith(folder))
+    .map((k, s) => k._2 -> s)
+
+  /**
+    * The seqs after `from`, up to this view's, at which a put or delete changed the entry at `path`
+    * of workspace `id`, or one under it when `path` is a folder (`""`: every path)
+    */
+  def pathChangeSeqs(id: LogId, path: String, from: Long): SortedSet[Long] =
+    val folder =
+      if path.isEmpty then
+        ""
+      else
+        s"${path}/"
+    SortedSet.from(
+      relations
+        .pathChanges
+        .entriesFrom((id, path))
+        .takeWhile((k, _) => k._1 == id && k._2.startsWith(path))
+        .filter((k, _) => k._2 == path || k._2.startsWith(folder))
+        .flatMap(_._2.iterator.map(_.addedSeq).filter(s => s > from && s <= seq))
+    )
 
   /** Every merge, oldest first */
   def merges: Iterator[(LogId, MergeRow)] = relations.merges.at(seq).scan()

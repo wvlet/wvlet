@@ -825,6 +825,12 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           l
         }
 
+  // A committed workspace write runs the after-write maintenance a table write does; a block runs
+  // it once when it ends
+  private def afterWorkspaceWrite(w: LogWarehouse): Unit =
+    if !inTransaction then
+      writer.maintain(w, Nil)
+
   // The database a workspace write to `key` goes to, the open transaction block's if any
   private def writeLog(key: String, what: String): LogWarehouse =
     val w = requireLog(key, what)
@@ -3274,10 +3280,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         writeLog(key, "drop workspace").dropWorkspace(key, ifExists = d.ifExists)
       case p: PutWorkspaceFiles =>
         val key = tableKey(p.workspace.fullName)
-        writeLog(key, "put").putFiles(key, localUploads(p), messageOf(p.options))
+        val w   = writeLog(key, "put")
+        w.putFiles(key, localUploads(p), messageOf(p.options))
+        afterWorkspaceWrite(w)
       case r: RemoveWorkspaceFiles =>
         val key = tableKey(r.workspace.fullName)
-        writeLog(key, "remove").removeFiles(key, r.paths.map(_.unquotedValue), messageOf(r.options))
+        val w   = writeLog(key, "remove")
+        w.removeFiles(key, r.paths.map(_.unquotedValue), messageOf(r.options))
+        afterWorkspaceWrite(w)
       case p: PickChangeset =>
         pickChangeset(p)
       case r: RebaseBranch =>

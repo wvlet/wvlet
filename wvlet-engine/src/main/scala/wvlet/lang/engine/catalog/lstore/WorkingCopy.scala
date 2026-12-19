@@ -107,29 +107,48 @@ class WorkingCopy private (
     def trackedUnder(folder: String): Boolean =
       val prefix = s"${folder}/"
       index.entries.rangeFrom(prefix).headOption.exists(_._1.startsWith(prefix))
-    def walk(folder: IOPath, rel: String): Unit = FileSystem
-      .list(folder, ListOptions(includeHidden = true))
-      .foreach { p =>
-        val path =
-          if rel.isEmpty then
-            p.fileName
-          else
-            s"${rel}/${p.fileName}"
-        val info = FileSystem.info(p)
-        if info.isSymbolicLink || isReserved(path) then
-          ()
-        else if info.isDirectory then
-          if !(rules.ignores(path, isFolder = true) && !trackedUnder(path)) then
-            walk(p, path)
-        else if info.isFile && (tracked(path) || !rules.ignores(path, isFolder = false)) then
-          out += path ->
-            LocalFile(
-              info.size,
-              info.lastModified.map(_.toEpochMilli),
-              info.permissions.map(_.ownerExecute)
-            )
-      }
-    walk(dir, "")
+    var level = Seq(dir -> "")
+    while level.nonEmpty do
+      val children = LogCatalog
+        .parallelCalls(level.size) { i =>
+          val (folder, rel) = level(i)
+          FileSystem
+            .list(folder, ListOptions(includeHidden = true))
+            .map { p =>
+              val path =
+                if rel.isEmpty then
+                  p.fileName
+                else
+                  s"${rel}/${p.fileName}"
+              p -> path
+            }
+        }
+        .flatten
+        .filterNot((_, path) => isReserved(path))
+      val chunks = children.grouped(ScanChunk).toIndexedSeq
+      val infos  =
+        LogCatalog
+          .parallelCalls(chunks.size)(i => chunks(i).map((p, _) => FileSystem.info(p)))
+          .flatten
+      val next = Seq.newBuilder[(IOPath, String)]
+      children
+        .zip(infos)
+        .foreach { case ((p, path), info) =>
+          if info.isSymbolicLink then
+            ()
+          else if info.isDirectory then
+            if !(rules.ignores(path, isFolder = true) && !trackedUnder(path)) then
+              next += p -> path
+          else if info.isFile && (tracked(path) || !rules.ignores(path, isFolder = false)) then
+            out += path ->
+              LocalFile(
+                info.size,
+                info.lastModified.map(_.toEpochMilli),
+                info.permissions.map(_.ownerExecute)
+              )
+        }
+      level = next.result()
+    end while
     out.result()
 
   end scan
@@ -140,25 +159,33 @@ class WorkingCopy private (
     * others are hashed, and the index records them
     */
   private def localState(): SortedMap[String, LocalState] =
-    var refreshed = false
-    val state     = scan().map { (path, f) =>
-      val cached = index
-        .entries
-        .get(path)
-        .flatMap(_.stat)
-        .filter(s =>
-          s.size == f.size && f.mtime.contains(s.mtime) && s.hashedAt - s.mtime > RacyMillis
+    val files                                            = scan()
+    def cached(path: String, f: LocalFile): Option[Stat] = index
+      .entries
+      .get(path)
+      .flatMap(_.stat)
+      .filter(s =>
+        s.size == f.size && f.mtime.contains(s.mtime) && s.hashedAt - s.mtime > RacyMillis
+      )
+    val stale  = files.filter((p, f) => cached(p, f).isEmpty).keys.toIndexedSeq
+    val chunks = stale.grouped(ScanChunk).toIndexedSeq
+    val hashed =
+      LogCatalog
+        .parallelCalls(chunks.size)(i =>
+          chunks(i).map { p =>
+            val at = System.currentTimeMillis()
+            p -> (Encoding.sha256(FileSystem.readBytes(dir / p)), at)
+          }
         )
-      val (sha, hashedAt) = cached
-        .map(s => (s.sha256, s.hashedAt))
-        .getOrElse {
-          refreshed = true
-          val at  = System.currentTimeMillis()
-          val sha = Encoding.sha256(FileSystem.readBytes(dir / path))
-          index.entries.get(path).foreach(e => index = index.record(path, e, f, sha, at))
-          (sha, at)
-        }
-      val mode =
+        .flatten
+        .toMap
+    hashed.foreach { case (p, (sha, at)) =>
+      index.entries.get(p).foreach(e => index = index.record(p, e, files(p), sha, at))
+    }
+    val refreshed = hashed.nonEmpty
+    val state     = files.map { (path, f) =>
+      val (sha, hashedAt) = cached(path, f).map(s => (s.sha256, s.hashedAt)).getOrElse(hashed(path))
+      val mode            =
         f.executable match
           case Some(true) =>
             WorkspaceEntry.ExecutableMode
@@ -692,6 +719,9 @@ end WorkingCopy
 object WorkingCopy:
   /** The folder of a working copy's metadata */
   val MetaFolder = ".wvlet"
+
+  // The local files one task stats while scanning
+  private val ScanChunk = 512
 
   /** A file's hash is trusted from the index only when it was hashed this long after its mtime */
   val RacyMillis = 2000L

@@ -1687,6 +1687,7 @@ class LogWarehouse(
         )
       }
     touch(key)
+    compactAfterWrite()
     committedVersion(after).get
 
   end commitPaths
@@ -1842,7 +1843,9 @@ class LogWarehouse(
         .INVALID_ARGUMENT
         .newException("Merges run outside a transaction block: call them after the block")
     val c = into.filter(_ != catalog.branch).fold(catalog)(catalog.onBranch)
-    body(c)
+    val a = body(c)
+    compactAfterWrite(c)
+    a
 
   // The version a write committed, None inside a transaction block (where `commit` gives the overlay)
   private def committedVersion(after: CatalogReader): Option[Long] =
@@ -2079,6 +2082,20 @@ class LogWarehouse(
       None
     else
       catalog.compact()
+
+  /**
+    * Compacts branch catalog `c` as [[compactIfDue]] does, after a committed write by a client
+    * without the engine's after-write maintenance (the CLI, working copies, merges, picks, and
+    * rebases, whose target may be another branch). A failure only logs a warning, since the write
+    * is committed
+    */
+  def compactAfterWrite(c: LogCatalog = catalog): Unit =
+    try
+      if !inTransaction && c.inlineBytes > compactionBytes then
+        c.compact()
+    catch
+      case NonFatal(e) =>
+        warn(s"Compaction of ${alias.getOrElse(root)} failed: ${e.getMessage}")
 
   /**
     * Compacts the current branch at its latest version (`call compact_catalog()`), whatever the

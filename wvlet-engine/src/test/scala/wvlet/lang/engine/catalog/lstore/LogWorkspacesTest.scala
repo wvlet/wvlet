@@ -125,6 +125,40 @@ class LogWorkspacesTest extends UniTest:
     w.catalog.head shouldBe head
   }
 
+  test("should list the commits of a path from the batches that changed it") {
+    val storage = MemoryLogStorage()
+    val w       = new LogWarehouse("memory", LogCatalog.create(storage))
+    w.createWorkspace("docs", Map.empty, ifNotExists = false)
+    w.putFiles("docs", Seq(text("d/x.md", "1"), text("d-y.md", "2"), text("e.md", "3")), Some("c1"))
+    w.putFiles("docs", Seq(text("e.md", "4")), Some("c2"))
+    w.compactNow()
+    w.removeFiles("docs", Seq("d/"), Some("c3"))
+    w.putFiles("docs", Seq(text("d", "5")), Some("c4"))
+    w.putFiles("docs", Seq(text("d", "5")), Some("same")).version shouldBe None
+    // From a root and the batches after it, as from the whole log
+    for r <- Seq(w, new LogWarehouse("memory", LogCatalog.open(storage))) do
+      def messages(path: String) = column(r.workspaceLog("docs", "l", Some(path)), "message")
+      messages("d") shouldBe Seq("c4", "c3", "c1")
+      messages("d/x.md") shouldBe Seq("c3", "c1")
+      messages("d-y.md") shouldBe Seq("c1")
+      messages("e.md") shouldBe Seq("c2", "c1")
+      messages("missing") shouldBe Nil
+      messages("/") shouldBe Seq("c4", "c3", "c2", "c1")
+  }
+
+  test("should count workspace puts and deletes toward compaction") {
+    val w = new LogWarehouse("memory", LogCatalog.create(MemoryLogStorage()), compactionBytes = 200)
+    w.createWorkspace("docs", Map.empty, ifNotExists = false)
+    w.putFiles("docs", Seq(text("a.md", "1")))
+    w.catalog.inlineBytes > 0 shouldBe true
+    w.compactIfDue() shouldBe None
+    w.putFiles("docs", (0 until 5).map(i => text(s"f${i}.md", s"${i}")))
+    w.compactIfDue().map(_.seq) shouldBe Some(w.catalog.head)
+    w.catalog.inlineBytes shouldBe 0L
+    w.removeFiles("docs", Seq("a.md"))
+    w.catalog.inlineBytes > 0 shouldBe true
+  }
+
   test("should find a workspace whatever the case of its name") {
     val w = warehouse()
     w.isWorkspace("DOCS") shouldBe true
