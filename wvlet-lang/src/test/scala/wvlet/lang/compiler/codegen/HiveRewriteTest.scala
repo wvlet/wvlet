@@ -36,4 +36,5 @@ class HiveRewriteTest extends UniTest:
         |cross join unnest(arr) as u(x)
         |select a, x""".stripMargin)
     sql shouldContain "lateral view explode(arr) u as x"
+    sql shouldNotContain "unnest"
   }

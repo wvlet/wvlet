@@ -68,8 +68,6 @@ object HiveRewriteFunctions extends Phase("hive-rewrite-functions"):
                 name.leafName match
                   case "array_agg" =>
                     funcWithFilterHandled.copy(base = NameExpr.fromString("collect_list"))
-                  case "array_distinct" =>
-                    funcWithFilterHandled.copy(base = NameExpr.fromString("collect_set"))
                   case "regexp_like" =>
                     funcWithFilterHandled.copy(base = NameExpr.fromString("regexp"))
                   case _ =>
