@@ -36,6 +36,9 @@ object ResultValues:
     // The engine has no JSON type: its JSON values are text
     else if rs.getMetaData.getColumnTypeName(i) == "JSON" then
       rs.getString(i)
+    // Binary values compare by their bytes
+    else if rs.getMetaData.getColumnTypeName(i) == "BLOB" then
+      Option(rs.getBytes(i)).map(b => Tagged("blob", Blob.hex(Blob(b), upper = true))).orNull
     else
       normalizeJdbc(rs.getObject(i))
 
@@ -167,6 +170,8 @@ object ResultValues:
           Tagged("time", ValueOps.formatTime(v.asInstanceOf[Long]))
         case PType.IntervalT =>
           Tagged("interval", v.toString)
+        case PType.BinaryT =>
+          Tagged("blob", Blob.hex(v.asInstanceOf[Blob], upper = true))
         case l @ (_: PType.ListT | _: PType.StructT | _: PType.MapT) =>
           // Dates and timestamps in typed lists, structs, and maps as DuckDB's driver gives them
           def element(x: Any, e: PType): Any =

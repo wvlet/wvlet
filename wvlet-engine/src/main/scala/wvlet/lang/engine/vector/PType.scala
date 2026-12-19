@@ -28,6 +28,7 @@ import wvlet.lang.model.DataType
   *     unscaled values do not fit in a Long
   *   - Str: [[StrVec]]
   *   - Interval: [[ObjVec]] of [[Interval]]
+  *   - Binary (BLOB, VARBINARY): [[ObjVec]] of [[Blob]]
   *   - Null (the type of an untyped NULL literal), Any (lists, maps, structs): [[ObjVec]]
   */
 sealed trait PType:
@@ -86,6 +87,8 @@ sealed trait PType:
         DataType.TimestampType(DataType.TimestampField.TIMESTAMP, withTimeZone = true)
       case PType.IntervalT =>
         PType.IntervalDataType
+      case PType.BinaryT =>
+        DataType.BinaryType
       case PType.TimeT =>
         DataType.TimestampType(DataType.TimestampField.TIME, withTimeZone = false)
       case PType.Null =>
@@ -136,6 +139,10 @@ object PType:
   /** An [[Interval]]: months, days, and microseconds, as DuckDB's INTERVAL */
   case object IntervalT extends PType:
     val name = "interval"
+
+  /** A byte sequence (BLOB, VARBINARY), held as [[Blob]] */
+  case object BinaryT extends PType:
+    val name = "binary"
 
   case object Null extends PType:
     val name = "null"
@@ -232,6 +239,8 @@ object PType:
         fromDataType(n.dataType)
       case DataType.DurationType =>
         IntervalT
+      case DataType.BinaryType =>
+        BinaryT
       case a: DataType.ArrayType =>
         ListT(fromDataType(a.elemType))
       case r: DataType.RecordType if r.elems.forall(_.isInstanceOf[DataType.NamedType]) =>
@@ -295,6 +304,8 @@ object PType:
         TimeT
       case (Str, IntervalT) | (IntervalT, Str) =>
         IntervalT
+      case (Str, BinaryT) | (BinaryT, Str) =>
+        BinaryT
       // Structs of one shape whose fields differ only by NULL, and maps likewise
       case (StructT(xs), StructT(ys))
           if xs.map(_._1) == ys.map(_._1) &&

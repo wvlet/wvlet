@@ -550,6 +550,12 @@ object ValueOps:
               Interval.parse(v.asInstanceOf[String])
             case _ =>
               throw castError(v, "interval")
+        case PType.BinaryT =>
+          from match
+            case PType.Str =>
+              Blob.parseEscaped(v.asInstanceOf[String])
+            case _ =>
+              throw castError(v, "blob")
         case _ =>
           v
 
@@ -963,6 +969,8 @@ object ValueOps:
         x.compareTo(y)
       case (x: Interval, y: Interval) =>
         Interval.compare(x, y)
+      case (x: Blob, y: Blob) =>
+        x.compare(y)
       case (x: Int, y: Long) =>
         java.lang.Long.compare(x.toLong, y)
       case (x: Long, y: Int) =>
@@ -1023,7 +1031,7 @@ object ValueOps:
           formatTime(v.asInstanceOf[Long])
         case _: PType.Decimal =>
           v.asInstanceOf[JBigDecimal].toPlainString
-        case PType.IntervalT =>
+        case PType.IntervalT | PType.BinaryT =>
           v.toString
         case PType.ListT(e) =>
           v match

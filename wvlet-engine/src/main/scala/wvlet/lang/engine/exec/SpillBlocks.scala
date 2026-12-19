@@ -44,6 +44,7 @@ object SpillBlocks:
   private final val TEntriesLatin1 = 9
   private final val TInterval      = 10
   private final val TAny           = 11
+  private final val TBinary        = 12
 
   /** Whether operators spill batches of `schema` ([[encode]] takes any schema) */
   def spillable(schema: Schema): Boolean = schema.types.forall(!_.isNested)
@@ -190,6 +191,16 @@ object SpillBlocks:
           0L
         case o: ObjVec if o.ptype == PType.IntervalT =>
           17L * n
+        case o: ObjVec if o.ptype == PType.BinaryT =>
+          var total = 4L * n
+          var i     = 0
+          while i < o.size do
+            o.values(i) match
+              case b: Blob =>
+                total += b.length
+              case _ =>
+            i += 1
+          total
         case o: ObjVec if o.ptype.isNested =>
           4L + pre.length
         case o: ObjVec =>
@@ -257,6 +268,8 @@ object SpillBlocks:
           TNull
         case o: ObjVec if o.ptype == PType.IntervalT =>
           TInterval
+        case o: ObjVec if o.ptype == PType.BinaryT =>
+          TBinary
         case o: ObjVec if o.ptype.isNested =>
           TAny
         case _: ObjVec =>
@@ -308,6 +321,16 @@ object SpillBlocks:
       case o: ObjVec if o.ptype.isNested      =>
         buf.putInt(pre.length)
         buf.put(pre)
+      case o: ObjVec if o.ptype == PType.BinaryT =>
+        var i = 0
+        while i < o.size do
+          o.values(i) match
+            case b: Blob =>
+              buf.putInt(b.length)
+              buf.put(b.toArray)
+            case _ =>
+              buf.putInt(-1)
+          i += 1
       case o: ObjVec if o.ptype == PType.IntervalT =>
         var i = 0
         while i < o.size do
@@ -467,6 +490,17 @@ object SpillBlocks:
           val micros  = buf.getLong()
           if present then
             a(i) = Interval(months, days, micros)
+          i += 1
+        ObjVec(t, a, nulls)
+      case TBinary =>
+        val a = new Array[AnyRef](n)
+        var i = 0
+        while i < n do
+          val len = buf.getInt()
+          if len >= 0 then
+            val b = new Array[Byte](len)
+            buf.get(b)
+            a(i) = Blob.wrap(b)
           i += 1
         ObjVec(t, a, nulls)
       case TAny =>

@@ -430,3 +430,14 @@ trait string in wvlet = {
   -- @example '7n42DGM5Tflk9n8mt7Fhc7'.from_base62
   def from_base62: uuid = sql"from_base62(${this})"
 }
+
+-- Text as bytes (see binary.wv)
+trait string in duckdb = {
+  -- The UTF-8 bytes of the string, as a binary value
+  -- @example 'Hello'.to_utf8.to_hex
+  def to_utf8: binary = sql"encode(${this})"
+}
+
+trait string in trino = {
+  def to_utf8: binary = sql"to_utf8(${this})"
+}

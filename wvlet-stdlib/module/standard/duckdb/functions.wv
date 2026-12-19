@@ -308,7 +308,6 @@ def formatreadabledecimalsize(a1: long) in duckdb: string = native
 def formatreadablesize(a1: long) in duckdb: string = native
 def from_base64(a1: string) in duckdb: blob = native
 def from_binary(a1: string) in duckdb: blob = native
-def from_hex(a1: string) in duckdb: blob = native
 def from_json(a1: any, a2: any) in duckdb: any = native
 def from_json_strict(a1: any, a2: any) in duckdb: any = native
 def fsum(a1: double) in duckdb: double = native

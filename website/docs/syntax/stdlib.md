@@ -140,7 +140,7 @@ BigQuery).
 |----------|-----------|
 | [Text](#text) | 27 |
 | [Pattern Matching](#pattern-matching) | 10 |
-| [Numeric](#numeric) | 37 |
+| [Numeric](#numeric) | 39 |
 | [Date and Time](#date-time) | 40 |
 | [Units](#units) | 34 |
 | [Type Conversion](#conversion) | 10 |
@@ -151,7 +151,7 @@ BigQuery).
 | [Array](#array) | 24 |
 | [Map](#map) | 5 |
 | [JSON](#json) | 3 |
-| [Hashing, Encoding, and IDs](#encoding) | 18 |
+| [Hashing, Encoding, and IDs](#encoding) | 30 |
 
 ## Text {#text}
 
@@ -539,7 +539,7 @@ Split the string around matches of the regular expression, keeping empty strings
 
 Arithmetic, rounding, and math functions of numeric values (int, long, float, double, decimal).
 
-<StdlibIndex items={[["numeric-round", "round(decimal)"], ["numeric-sqrt", "sqrt"], ["numeric-cbrt", "cbrt"], ["numeric-exp", "exp"], ["numeric-ln", "ln"], ["numeric-log10", "log10"], ["numeric-log2", "log2"], ["numeric-power", "power(exponent)"], ["numeric-sign", "sign"], ["numeric-sinh", "sinh"], ["numeric-cosh", "cosh"], ["numeric-tanh", "tanh"], ["numeric-asinh", "asinh"], ["numeric-acosh", "acosh"], ["numeric-atanh", "atanh"], ["numeric-cot", "cot"], ["numeric-round_half_even", "round_half_even"], ["numeric-round_half_even", "round_half_even(decimal)"], ["numeric-abs", "abs"], ["numeric-ceil", "ceil"], ["numeric-floor", "floor"], ["numeric-mod", "mod(divisor)"], ["numeric-gcd", "gcd(other)"], ["numeric-lcm", "lcm(other)"], ["numeric-factorial", "factorial"], ["numeric-is_nan", "is_nan"], ["numeric-is_finite", "is_finite"], ["numeric-is_infinite", "is_infinite"], ["numeric-degrees", "degrees"], ["numeric-radians", "radians"], ["numeric-sin", "sin"], ["numeric-cos", "cos"], ["numeric-tan", "tan"], ["numeric-asin", "asin"], ["numeric-acos", "acos"], ["numeric-atan", "atan"], ["numeric-truncate", "truncate"]]} />
+<StdlibIndex items={[["numeric-round", "round(decimal)"], ["numeric-sqrt", "sqrt"], ["numeric-cbrt", "cbrt"], ["numeric-exp", "exp"], ["numeric-ln", "ln"], ["numeric-log10", "log10"], ["numeric-log2", "log2"], ["numeric-power", "power(exponent)"], ["numeric-sign", "sign"], ["numeric-sinh", "sinh"], ["numeric-cosh", "cosh"], ["numeric-tanh", "tanh"], ["numeric-asinh", "asinh"], ["numeric-acosh", "acosh"], ["numeric-atanh", "atanh"], ["numeric-cot", "cot"], ["numeric-round_half_even", "round_half_even"], ["numeric-round_half_even", "round_half_even(decimal)"], ["numeric-abs", "abs"], ["numeric-ceil", "ceil"], ["numeric-floor", "floor"], ["numeric-mod", "mod(divisor)"], ["numeric-gcd", "gcd(other)"], ["numeric-lcm", "lcm(other)"], ["numeric-factorial", "factorial"], ["numeric-xor", "xor(other)"], ["numeric-is_nan", "is_nan"], ["numeric-is_finite", "is_finite"], ["numeric-is_infinite", "is_infinite"], ["numeric-degrees", "degrees"], ["numeric-radians", "radians"], ["numeric-sin", "sin"], ["numeric-cos", "cos"], ["numeric-tan", "tan"], ["numeric-asin", "asin"], ["numeric-acos", "acos"], ["numeric-atan", "atan"], ["numeric-truncate", "truncate"], ["numeric-bitwise_xor", "bitwise_xor(a, b)"]]} />
 
 <StdlibFn id={"numeric-round"}>
 
@@ -832,6 +832,18 @@ n! for n in 0..20 (an error for negative n or when the result exceeds a long)
 
 </StdlibFn>
 
+<StdlibFn id={"numeric-xor"}>
+
+`xor(other: long): long`
+
+Bitwise exclusive OR of the two longs
+
+<StdlibMeta on={"long"} />
+
+- `12.to_long.xor(10)` → `6`
+
+</StdlibFn>
+
 <StdlibFn id={"numeric-is_nan"}>
 
 `is_nan: boolean`
@@ -973,6 +985,16 @@ Drop the fractional part of this value
 <StdlibMeta on={"T: double, decimal"} engines={"double: duckdb, trino, hive, snowflake, bigquery; decimal: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `(-3.7).truncate` → `-3`
+
+</StdlibFn>
+
+<StdlibFn id={"numeric-bitwise_xor"}>
+
+`bitwise_xor(a: long, b: long): long`
+
+Bitwise exclusive OR of two longs
+
+- `bitwise_xor(12, 10)` → `6`
 
 </StdlibFn>
 
@@ -3043,29 +3065,43 @@ Extract the value at the JSONPath expression as a plain string
 
 Hash and encode values, and generate unique identifiers.
 
-<StdlibIndex items={[["encoding-md5", "md5"], ["encoding-sha256", "sha256"], ["encoding-sha1", "sha1"], ["encoding-to_base64", "to_base64"], ["encoding-from_base64", "from_base64"], ["encoding-to_hex", "to_hex"], ["encoding-from_hex", "from_hex"], ["encoding-to_uuid", "to_uuid"], ["encoding-url_encode", "url_encode"], ["encoding-url_decode", "url_decode"], ["encoding-from_base62", "from_base62"], ["encoding-to_base62", "to_base62"], ["encoding-ulid_string", "ulid_string"], ["encoding-uuid", "uuid"], ["encoding-uuidv7", "uuidv7"], ["encoding-nanoid", "nanoid"], ["encoding-nanoid", "nanoid(size)"], ["encoding-nanoid", "nanoid(size, alphabet)"]]} />
+<StdlibIndex items={[["encoding-to_big_endian_64", "to_big_endian_64"], ["encoding-md5", "md5"], ["encoding-sha256", "sha256"], ["encoding-sha1", "sha1"], ["encoding-to_base64", "to_base64"], ["encoding-from_base64", "from_base64"], ["encoding-to_hex", "to_hex"], ["encoding-from_hex", "from_hex"], ["encoding-to_uuid", "to_uuid"], ["encoding-url_encode", "url_encode"], ["encoding-url_decode", "url_decode"], ["encoding-from_base62", "from_base62"], ["encoding-to_utf8", "to_utf8"], ["encoding-length", "length"], ["encoding-substring", "substring(start, length)"], ["encoding-to_base64url", "to_base64url"], ["encoding-from_big_endian_64", "from_big_endian_64"], ["encoding-to_utf8_string", "to_utf8_string"], ["encoding-to_base62", "to_base62"], ["encoding-to_utf8-2", "to_utf8(s)"], ["encoding-from_hex-2", "from_hex(s)"], ["encoding-from_big_endian_64-2", "from_big_endian_64(b)"], ["encoding-to_big_endian_64-2", "to_big_endian_64(n)"], ["encoding-to_base64url-2", "to_base64url(b)"], ["encoding-ulid_string", "ulid_string"], ["encoding-uuid", "uuid"], ["encoding-uuidv7", "uuidv7"], ["encoding-nanoid", "nanoid"], ["encoding-nanoid", "nanoid(size)"], ["encoding-nanoid", "nanoid(size, alphabet)"]]} />
+
+<StdlibFn id={"encoding-to_big_endian_64"}>
+
+`to_big_endian_64: binary`
+
+The 8 bytes of the long, most significant byte first
+
+<StdlibMeta on={"long"} />
+
+- `255.to_long.to_big_endian_64.to_hex` → `'00000000000000ff'`
+
+</StdlibFn>
 
 <StdlibFn id={"encoding-md5"}>
 
-`md5: string`
+`md5: T`
 
-Lowercase hex MD5 digest of the string's UTF-8 bytes
+The MD5 digest of the bytes: 16 bytes
 
-<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
+<StdlibMeta on={"T: string, binary"} engines={"string: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'ada@example.com'.md5` → `'3e3417d7ef77d5932a6734b916515ed5'`
+- `'abc'.to_utf8.md5.to_hex` → `'900150983cd24fb0d6963f7d28e17f72'`
 
 </StdlibFn>
 
 <StdlibFn id={"encoding-sha256"}>
 
-`sha256: string`
+`sha256: T`
 
-Lowercase hex SHA-256 digest of the string's UTF-8 bytes
+The SHA-256 digest of the bytes: 32 bytes
 
-<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
+<StdlibMeta on={"T: string, binary"} engines={"string: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'ada@example.com'.sha256` → `'b5fc85e55755f9e0d030a10ab4429b6b2944855f9a0d60077fe832becbc41d72'`
+- `'abc'.to_utf8.sha256.to_hex` → `'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'`
 
 </StdlibFn>
 
@@ -3085,11 +3121,12 @@ Lowercase hex SHA-1 digest of the string's UTF-8 bytes
 
 `to_base64: string`
 
-Base64 encoding of the string's UTF-8 bytes
+Base64 text of the bytes
 
-<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
+<StdlibMeta on={"string, binary"} engines={"string: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'ada:secret'.to_base64` → `'YWRhOnNlY3JldA=='`
+- `'Hello'.to_utf8.to_base64` → `'SGVsbG8='`
 
 </StdlibFn>
 
@@ -3109,11 +3146,12 @@ Decode Base64 text into a UTF-8 string, the inverse of to_base64
 
 `to_hex: string`
 
-Lowercase hex of the string's UTF-8 bytes
+Lowercase hex text of the bytes
 
-<StdlibMeta on={"string"} engines={"duckdb, trino, hive, snowflake, bigquery"} />
+<StdlibMeta on={"string, binary"} engines={"string: duckdb, trino, hive, snowflake, bigquery"} />
 
 - `'Hello'.to_hex` → `'48656c6c6f'`
+- `'Hello'.to_utf8.to_hex` → `'48656c6c6f'`
 
 </StdlibFn>
 
@@ -3177,6 +3215,78 @@ The UUID of a 22-character Base62 text made by uuid.to_base62
 
 </StdlibFn>
 
+<StdlibFn id={"encoding-to_utf8"}>
+
+`to_utf8: binary`
+
+The UTF-8 bytes of the string, as a binary value
+
+<StdlibMeta on={"string"} engines={"duckdb, trino"} />
+
+- `'Hello'.to_utf8.to_hex` → `'48656c6c6f'`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-length"}>
+
+`length: long`
+
+The number of bytes
+
+<StdlibMeta on={"binary"} />
+
+- `'é'.to_utf8.length` → `2`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-substring"}>
+
+`substring(start: long, length: long): binary`
+
+The bytes from position start (1-based) for length bytes
+
+<StdlibMeta on={"binary"} />
+
+- `'Hello'.to_utf8.substring(2, 3).to_hex` → `'656c6c'`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-to_base64url"}>
+
+`to_base64url: string`
+
+URL-safe Base64 text of the bytes: - and _ in place of + and /, with = padding
+
+<StdlibMeta on={"binary"} />
+
+- `from_hex('fbff').to_base64url` → `'-_8='`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-from_big_endian_64"}>
+
+`from_big_endian_64: long`
+
+The signed 64-bit integer of exactly 8 bytes, most significant byte first. Use it with sha256 and substring(1, 8) for a 64-bit hash id
+
+<StdlibMeta on={"binary"} />
+
+- `'abc'.to_utf8.sha256.substring(1, 8).from_big_endian_64` → `-5010229573455851542`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-to_utf8_string"}>
+
+`to_utf8_string: string`
+
+The UTF-8 text of the bytes. Invalid UTF-8 is an error in DuckDB and the Wvlet engine, and becomes U+FFFD in Trino
+
+<StdlibMeta on={"binary"} />
+
+- `'Hello'.to_utf8.to_utf8_string` → `'Hello'`
+
+</StdlibFn>
+
 <StdlibFn id={"encoding-to_base62"}>
 
 `to_base62: string`
@@ -3186,6 +3296,56 @@ A 22-character Base62 text (0-9 A-Z a-z) of the UUID. It is URL-safe and sorts a
 <StdlibMeta on={"uuid"} engines={"wvlet"} />
 
 - `'019078e5-3f6a-7b1c-8d4e-2f9a0b1c3d5e'.to_uuid.to_base62` → `'02x10lcwnYZPsMW6pk8mK6'`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-to_utf8-2"}>
+
+`to_utf8(s: string): binary`
+
+The UTF-8 bytes of the string
+
+- `to_utf8('Hello').to_hex` → `'48656c6c6f'`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-from_hex-2"}>
+
+`from_hex(s: string): binary`
+
+The bytes of hex text, in either case
+
+- `from_hex('48656C6C6F').to_utf8_string` → `'Hello'`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-from_big_endian_64-2"}>
+
+`from_big_endian_64(b: binary): long`
+
+The signed 64-bit integer of exactly 8 bytes, most significant byte first
+
+- `from_big_endian_64(from_hex('00000000000000ff'))` → `255`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-to_big_endian_64-2"}>
+
+`to_big_endian_64(n: long): binary`
+
+The 8 bytes of the long, most significant byte first
+
+- `to_big_endian_64(255).to_hex` → `'00000000000000ff'`
+
+</StdlibFn>
+
+<StdlibFn id={"encoding-to_base64url-2"}>
+
+`to_base64url(b: binary): string`
+
+URL-safe Base64 text of the bytes, with = padding
+
+- `to_base64url(from_hex('fbff'))` → `'-_8='`
 
 </StdlibFn>
 
