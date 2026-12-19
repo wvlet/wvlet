@@ -33,6 +33,11 @@ CI has no Snowflake account and the repository no credentials. Emulators don't r
 - The wvlet engine inherits the hand-written `in duckdb` variants, but not the generated DuckDB catalog (`standard/duckdb/functions.wv`). A catalog def is kept only when the engine binds its name (`WvletEngineFunctionNames`), which keeps its typed signature.
 - On the wvlet target, `EngineFunctionValidator` rejects a call that resolves to no def for the dialect and is not an engine function, with `FUNCTION_NOT_FOUND`. When the name is what another engine's stdlib variant expands to (e.g. Trino's `approx_distinct`), the message names that stdlib function. Other targets pass unknown names through as SQL. Raw `sql"..."` is not checked.
 
+## Binary values
+
+- `binary` (binary.wv) is DuckDB's BLOB and Trino's VARBINARY; the engine holds it as `Blob`. Its methods are the portable form: DuckDB's top-level `sha256(blob)` returns hex text and Trino's returns bytes, so `b.sha256` maps to `unhex(sha256(b))` on DuckDB.
+- The engine keeps DuckDB's semantics for function names DuckDB also has (`sha256`, `hex`, `unhex`, `encode`, `decode`, `from_base64`), because `EngineBasicSpecTest` runs the engine's SQL on DuckDB; names only Trino has (`to_utf8`, `from_big_endian_64`, `to_base64url`, `substr` over binary) follow Trino, and `in wvlet` variants call them.
+
 ## Engine support
 
 Engine coverage of the stdlib is measured by `EngineStdlibCoverageCheck`; see [the engine page](engine.md#function-coverage-ratchets).
