@@ -174,7 +174,10 @@ object LogWorkspaces:
   def netChanges(catalog: LogCatalog, id: LogId, from: Long, to: Long): Seq[PathChange] =
     val old = catalog.at(from)
     val now = catalog.at(to)
-    if to - from > NetChangeBatches || from + 1 < LogChangesets.firstKept(catalog, catalog.latest)
+    if now.change(id).exists(_.lastFileChangeSeq <= from) then
+      Nil
+    else if to - from > NetChangeBatches ||
+      from + 1 < LogChangesets.firstKept(catalog, catalog.latest)
     then
       diff(old.entries(id), now.entries(id))
     else
