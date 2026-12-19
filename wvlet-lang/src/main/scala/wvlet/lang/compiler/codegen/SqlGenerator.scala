@@ -610,6 +610,17 @@ object SqlGenerator:
       case _ =>
         None
 
+  /** The alias of the first branch of a set operation, `a` of `from x as a concat {...}` */
+  @scala.annotation.tailrec
+  private def leadingAlias(x: Relation): Option[NameExpr] =
+    unbraced(x) match
+      case s: SetOperation if s.children.nonEmpty =>
+        leadingAlias(s.children.head)
+      case a: AliasedRelation =>
+        Some(a.alias)
+      case _ =>
+        None
+
   /** `x` without the braces or parentheses around it */
   @scala.annotation.tailrec
   private def unbraced(x: Relation): Relation =
@@ -1639,8 +1650,13 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         val op  = text(s.toSQLOp)
         val sql = verticalAppend(rels, op)
         if block.isEmpty && sc.inFromClause then
-          // A join input: `from a union all b join c` would join c to b alone
-          indentedParen(sql)
+          // A join input: `from a union all b join c` would join c to b alone. The alias of the
+          // first branch names the result, as the rows' columns are named by it
+          val alias = SqlGenerator
+            .leadingAlias(s)
+            .map(a => expr(a))
+            .orElse(Option.when(dbType == DBType.Hive)(text("t")))
+          wl(indentedParen(sql), alias.map(a => wl("as", a)))
         else
           selectExpr(sql)
       case p: Pivot => // pivot without explicit aggregations

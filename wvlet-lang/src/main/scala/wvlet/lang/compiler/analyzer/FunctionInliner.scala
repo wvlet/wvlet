@@ -155,21 +155,29 @@ object FunctionInliner extends ContextLogSupport:
     * runs the hand-written `in duckdb` variants but not every DuckDB function
     */
   private def dialectScore(m: MethodSymbolInfo, context: Context): Int =
-    val chain        = context.dbType.dialectContextChain
-    val contextNames = m.defContexts.map(_.contextType.leafName.toLowerCase)
+    val chain = context.dbType.dialectContextChain
+    contextScore(m.defContexts.map(_.contextType.leafName.toLowerCase).toSet, context) match
+      case s
+          // Inherited through the chain: scoped (> 1), not to the target's own context
+          if s > 1 && s < chain.size + 1 && m.compilationUnit.isPreset && isEngineNative(m) && !(
+            context.dbType.checksFunctionNames &&
+              WvletEngineFunctionNames.names.contains(m.name.name.toLowerCase)
+          ) =>
+        0
+      case s =>
+        s
+
+  /**
+    * The dialect preference of a definition scoped to `contextNames` (lower-cased) for the compile
+    * target, as [[dialectScore]] ranks it apart from the engine catalogs
+    */
+  private def contextScore(contextNames: Set[String], context: Context): Int =
+    val chain = context.dbType.dialectContextChain
     if contextNames.isEmpty then
       1
     else
       chain.indexWhere(contextNames.contains) match
         case -1 =>
-          0
-        case 0 =>
-          chain.size + 1
-        case _
-            if m.compilationUnit.isPreset && isEngineNative(m) && !(
-              context.dbType.checksFunctionNames &&
-                WvletEngineFunctionNames.names.contains(m.name.name.toLowerCase)
-            ) =>
           0
         case i =>
           chain.size + 1 - i
@@ -904,33 +912,34 @@ object FunctionInliner extends ContextLogSupport:
     lookupType(Name.termName(name), context).isDefined
 
   /**
+    * The definition of a partial query for the compile target: the variant scoped to the most
+    * specific context of [[DBType.dialectContextChain]], else the one for every engine. As for
+    * functions, a target that checks function names ([[DBType.checksFunctionNames]]) rejects a
+    * fragment only other engines define, and other targets take its first variant
+    */
+  private def partialQueryVariant(
+      info: PartialQuerySymbolInfo,
+      p: PartialQueryApply
+  )(using context: Context): PartialQuerySymbolInfo =
+    val best = info.variants.maxBy(v => contextScore(v.contextNames, context))
+    if context.dbType.checksFunctionNames && contextScore(best.contextNames, context) == 0 then
+      throw StatusCode
+        .PARTIAL_QUERY_NOT_FOUND
+        .newException(
+          s"Partial query '${info.name}' is defined only for ${info
+              .variants
+              .flatMap(_.contextNames)
+              .distinct
+              .mkString(", ")}",
+          SourceLocator.locationOf(p)
+        )
+    best
+
+  /**
     * Inline the body of the partial query referenced by the given PartialQueryApply.
     * `activeQueries` tracks the partial-query symbols currently being inlined (innermost first) so
     * that recursive references are reported as user errors instead of looping forever.
     */
-  /**
-    * The definition of a partial query for the compile target: the variant scoped to the most
-    * specific context of [[DBType.dialectContextChain]], else the one for every engine
-    */
-  private def partialQueryVariant(
-      info: PartialQuerySymbolInfo,
-      context: Context
-  ): PartialQuerySymbolInfo =
-    if info.otherVariants.isEmpty then
-      info
-    else
-      val chain                                 = context.dbType.dialectContextChain
-      def score(v: PartialQuerySymbolInfo): Int =
-        if v.defContexts.isEmpty then
-          1
-        else
-          chain.indexWhere(v.contextNames.contains) match
-            case -1 =>
-              0
-            case i =>
-              chain.size + 1 - i
-      info.variants.maxBy(score)
-
   def resolvePartialQuery(p: PartialQueryApply, activeQueries: List[Symbol] = Nil)(using
       context: Context
   ): Relation =
@@ -939,7 +948,7 @@ object FunctionInliner extends ContextLogSupport:
       case Some(sym) =>
         sym.symbolInfo match
           case info: PartialQuerySymbolInfo =>
-            val pqInfo = partialQueryVariant(info, context)
+            val pqInfo = partialQueryVariant(info, p)
             if activeQueries.exists(_ eq sym) then
               val cyclePath = (activeQueries.reverse.map(_.name.name) :+ partialQueryName.name)
                 .mkString(" -> ")
