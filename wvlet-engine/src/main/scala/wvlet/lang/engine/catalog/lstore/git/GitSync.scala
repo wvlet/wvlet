@@ -1,0 +1,754 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.lstore.git
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.ScanSpec
+import wvlet.lang.engine.catalog.lstore.CatalogOp.AddFiles
+import wvlet.lang.engine.catalog.lstore.CatalogView
+import wvlet.lang.engine.catalog.lstore.LogChangesets
+import wvlet.lang.engine.catalog.lstore.LogChangesets.Changeset
+import wvlet.lang.engine.catalog.lstore.LogId
+import wvlet.lang.engine.catalog.lstore.LogMerges
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.catalog.lstore.LogWorkspaces
+import wvlet.lang.engine.catalog.lstore.StagedMerges
+import wvlet.lang.engine.catalog.lstore.WorkspaceEntry
+import wvlet.lang.engine.expr.Encoding
+import wvlet.lang.engine.expr.Sha1
+import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogBranches
+import wvlet.uni.log.LogSupport
+
+import java.nio.charset.StandardCharsets
+import scala.collection.mutable
+
+/**
+  * One round of the git bridge between workspace `workspace` of `warehouse`'s database and branch
+  * `options.branch` of `remote` (plans/2026-12-19-lstore-workspaces-phase6.md): import the remote's
+  * new first-parent commits as changesets on branch `github_<branch>`, merge them into `main`, and
+  * export `main`'s new changesets as commits, pushed as a compare-and-swap. Every commit crosses
+  * once: imports land with a row of the workspace's sync table `<workspace>$git` under
+  * `NoFileChangeSince`, and exports carry a `Wvlet-Changeset` trailer that the next round's walk
+  * stops at
+  */
+class GitSync(
+    warehouse: LogWarehouse,
+    workspace: String,
+    remote: GitRemote,
+    options: GitSync.Options = GitSync.Options()
+) extends LogSupport:
+  import GitSync.*
+
+  private val main: LogWarehouse =
+    val w = warehouse.sibling()
+    if w.branch != LogBranches.Main then
+      w.useBranch(LogBranches.Main)
+    w
+
+  /** The key of the workspace's sync table */
+  val syncKey: String = s"${workspace}${LogWarehouse.SyncTableSuffix}"
+
+  /** The branch that takes the imported commits */
+  val importBranch: String = importBranchOf(options.branch)
+
+  private val databaseId = main.catalog.protocol.id
+  private val mainId     = main.catalog.branchId
+
+  /** Runs rounds until one pushes or has nothing to push; a moved remote starts another */
+  def round(): Result =
+    var result = attempt()
+    var n      = 1
+    while result.rejected && n < options.maxAttempts do
+      info(s"${remote.url} moved during the push: importing again")
+      result = attempt().merged(result)
+      n += 1
+    if result.rejected then
+      throw StatusCode
+        .COMMIT_CONFLICT
+        .newException(s"${remote.url} moved during each of ${n} pushes: run the sync again")
+    result
+
+  private def attempt(): Result =
+    main.createSyncTable(syncKey, schema)
+    val wsId = main
+      .workspaceIdAt(workspace, main.catalog.head)
+      .getOrElse(
+        throw StatusCode.TABLE_NOT_FOUND.newException(s"Workspace not found: ${workspace}")
+      )
+    val tip   = remote.readRef(options.branch)
+    val known = Option
+      .when(hasImportBranch)(openImportBranch())
+      .map(importedShas)
+      .getOrElse(Set.empty)
+    // The commits above the newest one either side holds, newest first
+    val chain = mutable.ArrayBuffer.empty[GitLogEntry]
+    var stop  = Option.empty[GitLogEntry]
+    tip.foreach { t =>
+      val it = remote.firstParents(t)
+      while stop.isEmpty && it.hasNext do
+        val e = it.next()
+        if isOurs(e) || known(e.sha) then
+          stop = Some(e)
+        else
+          chain += e
+    }
+    val unrelated = stop.isEmpty && chain.nonEmpty && hasFiles(main.catalog.latest, wsId)
+    if unrelated && !options.allowUnrelated then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Workspace ${workspace} and ${remote.url} (${options
+              .branch}) have unrelated histories: " +
+            "sync an empty workspace or an empty repository, or merge them with --allow-unrelated"
+        )
+    var result = Result()
+    if chain.nonEmpty || hasImportBranch then
+      if !hasImportBranch then
+        // Unrelated histories start from the empty workspace, so the merge sees both sides added
+        val fork = Option.when(unrelated)(wsId.seq)
+        main.catalog.createBranch(importBranch, fork)
+      val imp = openImportBranch()
+      // A round that stopped after its imports merges them first
+      if unmergedImports(imp) then
+        mergeImports() match
+          case Left(c) =>
+            return result.copy(conflicts = Some(c))
+          case Right(v) =>
+            result = result.copy(merged = v.toSeq)
+      if chain.nonEmpty then
+        if stop.isDefined then
+          // The import branch takes main's state first, so a merge that changes nothing on main
+          // since the export maps to the imported commit
+          imp.mergeBranch(LogBranches.Main) match
+            case c: StagedMerges.Outcome.Conflicts =>
+              imp.abortMerge(Some(c.id))
+              throw StatusCode
+                .UNEXPECTED_STATE
+                .newException(s"Branch ${importBranch} doesn't take main's changes cleanly")
+            case _ =>
+        val (imported, skipped) = importCommits(imp, stop.map(_.sha), tip.get, chain.reverse.toSeq)
+        result = result.copy(imported = imported, skipped = skipped)
+        if imported.nonEmpty then
+          mergeImports() match
+            case Left(c) =>
+              return result.copy(conflicts = Some(c))
+            case Right(v) =>
+              result = result.copy(merged = result.merged ++ v.toSeq)
+    end if
+    exportChanges(wsId, tip) match
+      case None =>
+        result.copy(rejected = true)
+      case Some(e) =>
+        result.copy(exported = e)
+
+  end attempt
+
+  // ---- The sync table ----
+
+  private def hasImportBranch: Boolean = main.catalog.branches.exists(_.name == importBranch)
+
+  private def openImportBranch(): LogWarehouse =
+    val w = main.sibling()
+    w.useBranch(importBranch)
+    w.createSyncTable(syncKey, schema)
+    w
+
+  private def rowsOf(w: LogWarehouse, seq: Long): Seq[Row] =
+    val t = w.tableAtVersion(syncKey, seq, "git")
+    t.scan(ScanSpec())
+      .flatMap { b =>
+        (0 until b.size).map { r =>
+          def s(c: Int): String =
+            val v = b.column(c).get(r)
+            if v == null then
+              ""
+            else
+              v.toString
+          def l(c: Int): Option[Long] = Option(b.column(c).get(r)).map(_.toString.toLong)
+          Row(s(0), s(1), s(2), s(3), l(4), l(5), l(6), l(7), s(8), s(9), s(10))
+        }
+      }
+      .toSeq
+
+  private def importedShas(imp: LogWarehouse): Set[GitSha] = importedAt(imp, imp.catalog.head)
+
+  private def importedAt(imp: LogWarehouse, seq: Long): Set[GitSha] =
+    rowsOf(imp, seq)
+      .filter(r => r.direction == Import && r.remote == remote.url)
+      .map(r => GitSha(r.sha))
+      .toSet
+
+  private def isOurs(e: GitLogEntry): Boolean = GitTrailers
+    .changeset(e.message)
+    .exists(t => t.databaseId == databaseId && t.branchId == mainId)
+
+  private def hasFiles(view: CatalogView, id: LogId): Boolean = view.entries(id).hasNext
+
+  // ---- Import ----
+
+  // Whether the import branch has imports (changesets with a Git-Commit trailer) main hasn't merged
+  private def unmergedImports(imp: LogWarehouse): Boolean =
+    val merged = LogMerges
+      .clock(main.catalog, main.catalog.head)
+      .getOrElse(imp.catalog.branchId, 0L)
+    importsOf(imp).exists(_._1 > merged)
+
+  // The import branch's imports of this workspace: (version, sha), in order
+  private def importsOf(imp: LogWarehouse): Seq[(Long, GitSha)] =
+    val c    = imp.catalog
+    val head = c.head
+    val ours = importedAt(imp, head)
+    val fork = LogBranches.read(c.database, importBranch).map(_.forkSeq).getOrElse(0L)
+    LogChangesets
+      .read(c, fork, head)
+      .flatMap(cs => cs.message.flatMap(GitTrailers.gitCommit).filter(ours).map(cs.seq -> _))
+
+  private def mergeImports(): Either[StagedMerges.Outcome.Conflicts, Option[Long]] =
+    main.mergeBranch(importBranch, None, Some(s"Merge ${options.branch} of ${remote.url}")) match
+      case c: StagedMerges.Outcome.Conflicts =>
+        Left(c)
+      case StagedMerges.Outcome.Merged(v, _) =>
+        Right(Some(v))
+      case StagedMerges.Outcome.UpToDate =>
+        Right(None)
+
+  /**
+    * Imports `commits` (oldest first, each above `after`) to the import branch, one changeset each,
+    * skipping those another importer landed. Returns the imported shas and the skipped paths
+    */
+  private def importCommits(
+      imp: LogWarehouse,
+      after: Option[GitSha],
+      tip: GitSha,
+      commits: Seq[GitLogEntry]
+  ): (Seq[GitSha], Seq[String]) =
+    val wanted = commits.map(_.sha).toSet
+    val stream = remote.fetch(after, tip)
+    val blobs  = mutable.Map.empty[Int, Array[Byte]]
+    val bySha  = mutable.Map.empty[GitSha, GitStreamCommand.Commit]
+    stream.foreach {
+      case GitStreamCommand.Blob(Some(m), _, data) =>
+        blobs(m) = data
+      case c: GitStreamCommand.Commit if c.originalOid.exists(wanted) =>
+        bySha(c.originalOid.get) = c
+      case _ =>
+    }
+    var base     = imp.catalog.head
+    var landed   = importedAt(imp, base)
+    val imported = Seq.newBuilder[GitSha]
+    val skipped  = Seq.newBuilder[String]
+    commits.foreach { e =>
+      val c = bySha.getOrElse(
+        e.sha,
+        throw StatusCode.UNEXPECTED_STATE.newException(s"git fast-export left out commit ${e.sha}")
+      )
+      var done = landed(e.sha)
+      var n    = 0
+      while !done do
+        val (puts, deletes, skips) = changesOf(imp, c, blobs)
+        val author                 = c.author.getOrElse(c.committer)
+        val row                    = Seq[Any](
+          e.sha.hex,
+          Import,
+          remote.url,
+          options.branch,
+          null,
+          null,
+          null,
+          null,
+          author.format,
+          c.committer.format,
+          skips.mkString("\n")
+        )
+        try
+          base = imp.importChangeset(
+            workspace,
+            syncKey,
+            puts,
+            deletes,
+            GitTrailers.withGitCommit(c.message, e.sha),
+            s"${author.name} <${author.email}>",
+            schema,
+            row,
+            base
+          )
+          landed += e.sha
+          imported += e.sha
+          skipped ++= skips.map(s => s"${e.sha.abbreviated(10)} ${s}")
+          skips.foreach(s => warn(s"Skipped ${s} of commit ${e.sha.abbreviated(10)}"))
+          done = true
+        catch
+          case x: WvletLangException if x.statusCode == StatusCode.COMMIT_CONFLICT && n < 3 =>
+            // Another importer wrote the sync table: read what it landed
+            base = imp.catalog.head
+            landed = importedAt(imp, base)
+            done = landed(e.sha)
+            n += 1
+      end while
+    }
+    (imported.result(), skipped.result())
+
+  end importCommits
+
+  // The puts, deletes, and skipped paths (with why) of commit `c` against the import branch's head
+  private def changesOf(
+      imp: LogWarehouse,
+      c: GitStreamCommand.Commit,
+      blobs: collection.Map[Int, Array[Byte]]
+  ): (Seq[LogWorkspaces.Upload], Seq[String], Seq[String]) =
+    val view  = imp.catalog.latest
+    val id    = imp.workspaceIdAt(workspace, view.seq).get
+    val state = mutable.LinkedHashMap.empty[String, Option[LogWorkspaces.Upload]]
+    val skips = Seq.newBuilder[String]
+    def current(path: String): Option[LogWorkspaces.Upload] = state.getOrElse(
+      path,
+      view.entry(id, path).map(e => LogWorkspaces.Upload(path, imp.readEntry(e), mode = e.mode))
+    )
+    def deleteAll(): Unit =
+      view.entries(id).foreach((p, _) => state(p) = None)
+      state.keys.toSeq.foreach(p => state(p) = None)
+    def bytesOf(d: GitDataRef): Array[Byte] =
+      d match
+        case GitDataRef.Inline(b) =>
+          b
+        case GitDataRef.Mark(m) =>
+          blobs.getOrElse(
+            m,
+            throw StatusCode.UNEXPECTED_STATE.newException(s"git fast-export has no blob :${m}")
+          )
+        case GitDataRef.Object(sha) =>
+          remote.readBlob(sha)
+    def valid(path: String): Boolean =
+      try
+        LogWorkspaces.checkPath(path)
+        true
+      catch
+        case _: WvletLangException =>
+          false
+    // A root commit holds its whole tree
+    if c.from.isEmpty then
+      deleteAll()
+    c.changes
+      .foreach {
+        case GitFileChange.Modify(mode, data, path) =>
+          mode match
+            case GitMode.Symlink =>
+              skips += s"${path}: a symlink"
+            case GitMode.Gitlink =>
+              skips += s"${path}: a submodule"
+            case GitMode.Tree =>
+              skips += s"${path}: a tree"
+            case _ if !valid(path) =>
+              skips += s"${path}: not a workspace path"
+            case _ =>
+              val m =
+                if mode == GitMode.Executable then
+                  WorkspaceEntry.ExecutableMode
+                else
+                  WorkspaceEntry.FileMode
+              state(path) = Some(LogWorkspaces.Upload(path, bytesOf(data), mode = m))
+        case GitFileChange.Delete(path) =>
+          if valid(path) then
+            // A folder's delete removes the files under it
+            val under = (view.entries(id, s"${path}/").map(_._1) ++ state.keys)
+              .filter(_.startsWith(s"${path}/"))
+              .toSeq
+            (path +: under).foreach(p => state(p) = None)
+        case GitFileChange.Rename(from, to) =>
+          val f = current(from)
+          state(from) = None
+          if valid(to) then
+            f.foreach(u => state(to) = Some(u.copy(path = to)))
+        case GitFileChange.Copy(from, to) =>
+          if valid(to) then
+            current(from).foreach(u => state(to) = Some(u.copy(path = to)))
+        case GitFileChange.DeleteAll =>
+          deleteAll()
+      }
+    // A put of what the path holds already is no change
+    val puts =
+      state
+        .collect { case (p, Some(u)) =>
+          u
+        }
+        .filterNot { u =>
+          view
+            .entry(id, u.path)
+            .exists(e => e.mode == u.mode && e.sha256 == Encoding.sha256(u.bytes))
+        }
+        .toSeq
+    val deletes =
+      state
+        .collect { case (p, None) =>
+          p
+        }
+        .toSeq
+    (puts, deletes, skips.result())
+
+  end changesOf
+
+  // ---- Export ----
+
+  /**
+    * Exports main's changesets after the newest one the remote holds, and pushes them on `tip`.
+    * Returns the exported shas, or None when the remote moved
+    */
+  private def exportChanges(wsId: LogId, tip: Option[GitSha]): Option[Seq[GitSha]] =
+    val c      = main.catalog
+    val head   = c.head
+    val rows   = rowsOf(main, head).filter(_.remote == remote.url)
+    val mapped =
+      rows
+        .filter(_.direction == Merge)
+        .map(r => GitSha(r.sha) -> (r.version.get, r.txOrdinal.get.toInt))
+        .toMap
+    val recorded =
+      rows.filter(r => r.direction == Export || r.direction == Merge).map(r => GitSha(r.sha)).toSet
+    // The newest commit of the remote's chain that holds a changeset of main: ours or mapped
+    var parent   = Option.empty[GitSha]
+    var cursor   = (wsId.seq - 1, Int.MaxValue)
+    val backfill = Seq.newBuilder[Seq[Any]]
+    tip.foreach { t =>
+      val it    = remote.firstParents(t)
+      var found = false
+      while !found && it.hasNext do
+        val e = it.next()
+        GitTrailers.changeset(e.message).filter(_ => isOurs(e)) match
+          case Some(tr) =>
+            found = true
+            parent = Some(e.sha)
+            cursor = (tr.version, tr.txOrdinal)
+            // A round that stopped after its push records the commits it pushed
+            var x = Option(e)
+            while x.exists(isOurs) && !recorded(x.get.sha) do
+              val tr2 = GitTrailers.changeset(x.get.message).get
+              backfill +=
+                exportRow(
+                  x.get.sha,
+                  (tr2.version, tr2.txOrdinal),
+                  (tr2.version, tr2.txOrdinal),
+                  "",
+                  ""
+                )
+              x = Option.when(it.hasNext)(it.next())
+          case None =>
+            mapped
+              .get(e.sha)
+              .foreach { cs =>
+                found = true
+                parent = Some(e.sha)
+                cursor = cs
+              }
+    }
+    val imp                                      = Option.when(hasImportBranch)(openImportBranch())
+    val impId                                    = imp.map(_.catalog.branchId)
+    lazy val importsByVersion                    = imp.map(importsOf).getOrElse(Nil)
+    def importedAtSeq(seq: Long): Option[GitSha] = importsByVersion
+      .takeWhile(_._1 <= seq)
+      .lastOption
+      .map(_._2)
+    val start      = (cursor._1 - 1).max(0L)
+    val all        = LogChangesets.read(c, start, head)
+    val changesets = all.filter(x =>
+      x.seq > cursor._1 || (x.seq == cursor._1 && x.ordinal > cursor._2)
+    )
+    val changes = LogWorkspaces
+      .txChanges(c.at(start), wsId, all)
+      .groupBy(x => (x.changeset.get.seq, x.changeset.get.ordinal))
+    val commands = Seq.newBuilder[GitStreamCommand]
+    val emitted  = mutable.ArrayBuffer.empty[(Int, (Long, Int), (Long, Int), GitIdent, GitIdent)]
+    val mappings = Seq.newBuilder[Seq[Any]]
+    var pending  = Vector.empty[Changeset]
+    var from: Option[GitCommitRef] = parent.map(GitCommitRef.Object(_))
+    var mark                       = 0
+    def emit(group: Vector[Changeset], second: Option[GitSha], title: Option[String]): Unit =
+      val last = group.last
+      val net  = mutable.TreeMap.empty[String, Option[WorkspaceEntry]]
+      group.foreach(g =>
+        changes.getOrElse((g.seq, g.ordinal), Nil).foreach(p => net(p.path) = p.neu)
+      )
+      val fileChanges = net
+        .toSeq
+        .map {
+          case (p, Some(e)) =>
+            val mode =
+              if e.mode == WorkspaceEntry.ExecutableMode then
+                GitMode.Executable
+              else
+                GitMode.File
+            GitFileChange.Modify(mode, GitDataRef.Inline(main.readEntry(e)), p)
+          case (p, None) =>
+            GitFileChange.Delete(p)
+        }
+      val text = title
+        .orElse(group.reverseIterator.flatMap(_.message).nextOption())
+        .getOrElse(
+          if group.size == 1 then
+            "1 changeset"
+          else
+            s"${group.size} changesets"
+        )
+      val message = GitTrailers.withChangeset(
+        text.stripTrailing() + "\n",
+        GitChangesetTrailer(databaseId, mainId, last.seq, last.ordinal)
+      )
+      val (name, email) = identityOf(last.tx.author)
+      val author        = GitIdent.at(name, email, last.batch.timeMillis)
+      val committer     = GitIdent.at(
+        options.committerName,
+        options.committerEmail,
+        last.batch.timeMillis
+      )
+      mark += 1
+      commands +=
+        GitStreamCommand.Commit(
+          ExportRef,
+          Some(mark),
+          None,
+          Some(author),
+          committer,
+          message,
+          from,
+          second.map(GitCommitRef.Object(_)).toSeq,
+          fileChanges
+        )
+      emitted +=
+        ((mark, (group.head.seq, group.head.ordinal), (last.seq, last.ordinal), author, committer))
+      from = Some(GitCommitRef.Mark(mark))
+    end emit
+
+    changesets.foreach { cs =>
+      val key     = (cs.seq, cs.ordinal)
+      val changed = changes.contains(key)
+      val x       = cs
+        .merge
+        .filter(m => impId.contains(m.branch))
+        .flatMap(m => importedAtSeq(m.seq).map(m -> _))
+      x match
+        case Some((m, sha)) if !from.contains(GitCommitRef.Object(sha)) =>
+          if emitted.isEmpty && pending.isEmpty && sameState(c.at(cs.seq), wsId, imp.get, m.seq)
+          then
+            // main holds the imported commit's tree: the commit is its export
+            mappings +=
+              Seq[Any](
+                sha.hex,
+                Merge,
+                remote.url,
+                options.branch,
+                cs.seq,
+                cs.ordinal.toLong,
+                cs.seq,
+                cs.ordinal.toLong,
+                "",
+                "",
+                ""
+              )
+            from = Some(GitCommitRef.Object(sha))
+            parent = Some(sha)
+          else
+            emit(pending :+ cs, Some(sha), Some(cs.message.getOrElse(s"Merge ${options.branch}")))
+            pending = Vector.empty
+        case _ if changed =>
+          pending :+= cs
+          if cs.message.isDefined then
+            emit(pending, None, None)
+            pending = Vector.empty
+        case _ =>
+      end match
+    }
+    if pending.nonEmpty then
+      emit(pending, None, None)
+    val pendingRows = backfill.result() ++ mappings.result()
+    if emitted.isEmpty then
+      appendRows(pendingRows)
+      return Some(Nil)
+    remote.push(options.branch, commands.result(), mark, tip) match
+      case GitPushResult.Rejected(reason) =>
+        info(s"Push to ${remote.url} rejected: ${reason}")
+        None
+      case GitPushResult.Pushed(shas) =>
+        val pushed = emitted.map(e => shas(e._1)).toSeq
+        appendRows(
+          pendingRows ++
+            emitted.map((m, first, last, a, cm) =>
+              exportRow(shas(m), first, last, a.format, cm.format)
+            )
+        )
+        Some(pushed)
+
+  end exportChanges
+
+  private def exportRow(
+      sha: GitSha,
+      first: (Long, Int),
+      last: (Long, Int),
+      author: String,
+      committer: String
+  ): Seq[Any] = Seq[Any](
+    sha.hex,
+    Export,
+    remote.url,
+    options.branch,
+    last._1,
+    last._2.toLong,
+    first._1,
+    first._2.toLong,
+    author,
+    committer,
+    ""
+  )
+
+  private def appendRows(rows: Seq[Seq[Any]]): Unit =
+    if rows.nonEmpty then
+      main.append(
+        syncKey,
+        schema,
+        Seq(wvlet.lang.engine.catalog.lstore.LogSystemTables.batchOf(schema, rows))
+      )
+
+  // Whether workspace `id` at `view` of main holds what the import branch held at `seq`
+  private def sameState(view: CatalogView, id: LogId, imp: LogWarehouse, seq: Long): Boolean =
+    val theirs               = imp.catalog.at(seq)
+    def keys(v: CatalogView) = v.entries(id).map((p, e) => p -> LogWorkspaces.keyOf(e)).toSeq
+    keys(view) == keys(theirs)
+
+end GitSync
+
+object GitSync:
+  /** The settings of a round */
+  case class Options(
+      branch: String = "main",
+      allowUnrelated: Boolean = false,
+      committerName: String = "Wvlet",
+      committerEmail: String = "noreply@wvlet.org",
+      maxAttempts: Int = 3
+  ):
+    def withBranch(b: String): Options                      = copy(branch = b)
+    def withAllowUnrelated(b: Boolean): Options             = copy(allowUnrelated = b)
+    def withCommitter(name: String, email: String): Options = copy(
+      committerName = name,
+      committerEmail = email
+    )
+
+    def withMaxAttempts(n: Int): Options = copy(maxAttempts = n)
+
+  /** What a round did */
+  case class Result(
+      imported: Seq[GitSha] = Nil,
+      exported: Seq[GitSha] = Nil,
+      skipped: Seq[String] = Nil,
+      merged: Seq[Long] = Nil,
+      conflicts: Option[StagedMerges.Outcome.Conflicts] = None,
+      rejected: Boolean = false
+  ):
+    // The result of a retry after `earlier`, which pushed nothing
+    private[git] def merged(earlier: Result): Result = copy(
+      imported = earlier.imported ++ imported,
+      skipped = earlier.skipped ++ skipped,
+      merged = earlier.merged ++ merged
+    )
+
+  /** A row of a sync table */
+  case class Row(
+      sha: String,
+      direction: String,
+      remote: String,
+      ref: String,
+      version: Option[Long],
+      txOrdinal: Option[Long],
+      firstVersion: Option[Long],
+      firstTxOrdinal: Option[Long],
+      author: String,
+      committer: String,
+      skipped: String
+  )
+
+  val Import = "import"
+  val Export = "export"
+  val Merge  = "merge"
+
+  private val ExportRef = "refs/wvlet/export"
+
+  /**
+    * The columns of a sync table: per commit, its sha, `import`, `export`, or `merge` (a merge on
+    * main that holds an imported commit's tree), the remote and git branch, the last and first
+    * changeset of main it holds (none for an import, whose changeset is its own transaction), its
+    * author and committer lines, and the paths an import skipped, one per line
+    */
+  val schema: Schema = Schema(
+    IndexedSeq(
+      Field("sha", PType.Str),
+      Field("direction", PType.Str),
+      Field("remote", PType.Str),
+      Field("ref", PType.Str),
+      Field("version", PType.Int64),
+      Field("tx_ordinal", PType.Int64),
+      Field("first_version", PType.Int64),
+      Field("first_tx_ordinal", PType.Int64),
+      Field("author", PType.Str),
+      Field("committer", PType.Str),
+      Field("skipped", PType.Str)
+    )
+  )
+
+  /**
+    * The branch that takes the commits of git branch `branch`: `github_` and the name lower-cased,
+    * other characters than letters, digits, and `_` as `_`, with a short hash of the name when that
+    * changed it
+    */
+  def importBranchOf(branch: String): String =
+    val escaped = branch
+      .toLowerCase
+      .map(c =>
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' then
+          c
+        else
+          '_'
+      )
+    if escaped == branch then
+      s"github_${escaped}"
+    else
+      val h = Sha1().update(branch.getBytes(StandardCharsets.UTF_8)).hexDigest().take(7)
+      s"github_${escaped}_${h}"
+
+  private val NamePattern = """\s*(.*?)\s*<([^<>]*)>\s*""".r
+
+  /**
+    * The name and email of a changeset's author: `Name <email>`, or a noreply address made from it
+    */
+  def identityOf(author: String): (String, String) =
+    author match
+      case NamePattern(name, email) if email.nonEmpty =>
+        (
+          if name.isEmpty then
+            email
+          else
+            name
+          ,
+          email
+        )
+      case other =>
+        val slug = other
+          .toLowerCase
+          .map(c =>
+            if c.isLetterOrDigit || c == '.' || c == '-' then
+              c
+            else
+              '-'
+          )
+        (other, s"${slug}@users.noreply.wvlet.org")
+
+end GitSync

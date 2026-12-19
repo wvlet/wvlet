@@ -22,6 +22,7 @@ import wvlet.lang.engine.catalog.lstore.StagedMerges
 import wvlet.lang.engine.catalog.lstore.WorkingCopy
 import wvlet.lang.engine.catalog.lstore.WorkspaceMerge
 import wvlet.lang.engine.catalog.lstore.WorkspaceRebase
+import wvlet.lang.engine.catalog.lstore.git.GitSync
 import wvlet.lang.lstore.LogBranches
 import wvlet.lang.runner.engine.EngineTableRows
 import wvlet.lang.engine.catalog.ScanSpec
@@ -56,6 +57,8 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "       wvlet workspace cherry-pick <database path> <version>[.<tx>] [--from <branch>] " +
       "[--into <branch>]\n" +
       "       wvlet workspace rebase <database path> <branch> [--onto <branch>] [--as <branch>]\n" +
+      "       wvlet workspace sync <database path> <workspace> --remote <git url> " +
+      "[--branch <git branch>] [--allow-unrelated]\n" +
       "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b] [--lazy]\n" +
       "       wvlet workspace fetch [<glob>...] [--dir <folder>]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
@@ -362,6 +365,41 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(s"A changeset is <version> or <version>.<tx ordinal>, not ${changeset}")
+
+  @command(description =
+    "Sync a workspace with a git branch both ways, one round: import new git commits, merge " +
+      "them into main, and export main's new changesets as commits"
+  )
+  def sync(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The workspace: docs, or sales.docs in schema sales")
+      workspace: String,
+      @option(prefix = "--remote", description = "The git repository: any URL git can push to")
+      remote: Option[String] = None,
+      @option(prefix = "--branch", description = "The git branch (default: main)")
+      branch: Option[String] = None,
+      @option(
+        prefix = "--allow-unrelated",
+        description = "Merge a workspace and a repository that both have unrelated history"
+      )
+      allowUnrelated: Boolean = false,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val url = remote.getOrElse(
+      throw StatusCode.INVALID_ARGUMENT.newException("wvlet workspace sync needs --remote <url>")
+    )
+    val home    = sys.props.getOrElse("user.home", ".")
+    val git     = LocalGitRemote(url, IOPath.parse(s"${home}/.cache/wvlet/git"))
+    val options = GitSync
+      .Options()
+      .withBranch(branch.getOrElse("main"))
+      .withAllowUnrelated(allowUnrelated)
+    val r = GitSync(open(database, profile), workspace, git, options).round()
+    printSync(r, git.url)
+
+  end sync
 
   @command(description = "List the conflicts of staged merges as JSON lines")
   def `merge-conflicts`(
@@ -708,6 +746,20 @@ object WvletWorkspaceCommand:
             s"merge-resolve${opt} (the last one commits the ${what}), or drop the ${what} with " +
             s"merge-abort${opt}"
         )
+
+  private def printSync(r: GitSync.Result, url: String): Unit =
+    println(s"Imported ${r.imported.size} commits from ${url}")
+    r.skipped.foreach(s => println(s"Skipped ${s}"))
+    r.merged.foreach(v => println(s"Merged into main as version ${v}"))
+    r.conflicts match
+      case Some(c) =>
+        throw StagedMerges.conflictError(
+          c,
+          "Settle each with wvlet workspace merge-resolve (the last one commits the merge), " +
+            "then sync again to export it"
+        )
+      case None =>
+        println(s"Exported ${r.exported.size} commits to ${url}")
 
   private def printUpdate(what: String, r: WorkingCopy.UpdateResult): Unit =
     println(
