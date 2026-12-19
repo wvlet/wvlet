@@ -1111,7 +1111,7 @@ class QueryExecutor(
               "varchar"
         val columnDefs = columns.map((n, t) => s""""${n}" ${sqlType(t)}""").mkString(", ")
         activeDBConnector.dbType match
-          case DBType.DuckDB | DBType.Snowflake =>
+          case DBType.DuckDB | DBType.Generic | DBType.InMemory | DBType.Snowflake =>
             activeDBConnector.execute(
               s"""create or replace temp table "${table}" (${columnDefs})"""
             )

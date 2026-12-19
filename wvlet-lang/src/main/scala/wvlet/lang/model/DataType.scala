@@ -249,6 +249,8 @@ object DataType extends LogSupport:
     t match
       case IntType | LongType =>
         "bigint"
+      case ShortType | ByteType =>
+        t.sqlExpr
       case FloatType | RealType | DoubleType =>
         dbType match
           case DBType.DuckDB =>

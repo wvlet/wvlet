@@ -4876,7 +4876,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             val tpe = dataType()
             consume(WvletToken.R_PAREN)
             primaryExpressionRest(
-              Cast(e, tpe, tryCast = n.leafName.equalsIgnoreCase("try_cast"), spanFrom(t))
+              Cast(e, tpe, tryCast = n.leafName.equalsIgnoreCase("try_cast"), spanFrom(n.span))
             )
           case n: NameExpr =>
             consume(WvletToken.L_PAREN)
