@@ -68,6 +68,26 @@ History run: log of one path 15 ms (was 2.2 s), blame of one file 161 ms (was 2.
 
 At 10^5 files the working copy's status, profiled on the bench's folder, fell from 4.5–5.9 s to 1.7 s; a plain NIO walk of the same folder takes 0.33–0.5 s. Import, clone, and expiry still grow with the object count until packs land (phase 5).
 
+## 10^5 and 10^6 files with packs (phase 5 merged), and the second PR
+
+Main with packs and the first PR, then the second PR, which makes `show diff`, merges, a glob's listing and blame, and clone follow the changes instead of the workspace size. The 10^6 runs leave out the working copy (`working_copy=false`) and use a 16 GB heap (`WVLET_ENGINE_TEST_HEAP=16g`).
+
+| Step | 10^5, first PR | 10^6, first PR | 10^6, second PR |
+| --- | --- | --- | --- |
+| import / root / open (heap) | 1.2 s / 304 / 176 ms (+85 MB) | 14.3 / 4.9 / 5.0 s (+848 MB) | 12–13 / 3.3–3.5 / 2.3–2.7 s (+849 MB) |
+| replay of the import | 296 ms | 4.4 s | 4.1–4.4 s |
+| ls of one folder / all | 16 / 122 ms | 251 / 942 ms | 2.5–18 / 780–1,190 ms |
+| put / rm of one file | 29 / 20 ms | 31 / 25 ms | 29–36 / 19–111 ms |
+| diff of one commit / of the import | 33 / 175 ms | 317 ms / 1.4 s | 0.6–23 ms / 2.9–3.3 s |
+| merge, one change per side | 257 ms | 3.5 s | 2.8 s (one 10.6 s outlier) |
+| blame / log of one path | 141 / 115 ms | 1.9 / 1.5 s | 0.8 / 1.8–2.3 s |
+| root again / state hash / expiry | 286 / 71 / 67 ms | 5.7 / 3.0 / 1.4 s | 6.1–6.7 / 1.2–1.4 s / 0.5–0.7 s |
+| clone / status cold / warm / one edit | 34 s / 17.8 / 1.6 / 1.4 s | — | 10^5: 9.1 s / 3.5 / 1.2 / 1.2 s |
+
+With packs, a 10^4-file clone takes 4.3 s and a 10^5 one 34 s; the second PR's parallel writes bring them to 0.9 and 9.1 s, and recording the index's hash time after the writes lets the first status skip hashing every file again (10^5: 17.8 to 3.5 s). A status within 2 s of a clone still hashes again, as git's racy-index rule does. History run (10^4 commits over 10^3 files): 30 ms per commit, replay 1.6 s, log of one path 12 ms, blame 21 ms, expiry 1.0 s.
+
+What still grows with the workspace at 10^6: the root write and open (every entry is in the shared `relations` segment), the replay of the import batch, a log of one path whose history includes the import (a `show log` row counts every path of its commit, so it reads the whole batch), and a merge's root write on its target. The per-workspace segments below fix the first two.
+
 ## Design for 10^5 and more entries (later PRs)
 
 The fixes keep every operation of a thousands-file workspace under 100 ms, except uploads (phase 5) and the working copy's walk. Past 10^5 entries, root writes and the heap of open grow with the number of entries, which the format must change for:

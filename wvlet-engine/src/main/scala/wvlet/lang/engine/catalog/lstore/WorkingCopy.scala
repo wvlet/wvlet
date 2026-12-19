@@ -353,7 +353,7 @@ class WorkingCopy private (
             val head    = catalog.latest
             val changed = changes.map(_.path).toSet
             val moved   = LogWorkspaces
-              .diff(baseView.entries(state.workspaceId), head.entries(state.workspaceId))
+              .netChanges(catalog, state.workspaceId, state.base, head.seq)
               .map(_.path)
               .filter(changed)
             // A path whose head equals the local file (this folder's own commit, landed before a
@@ -866,24 +866,41 @@ object WorkingCopy:
     val all = SortedMap.from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
     // A lazy clone leaves out the files stored one per object, at least PackThreshold bytes
     val (later, files) = all.partition((_, e) => lazyFiles && isLarge(e))
-    val entries        = SortedMap.newBuilder[String, IndexEntry]
-    later.foreach((p, e) => entries += p -> IndexEntry(e.sha256, e.mode, None, lazyFile = true))
+    val written        = SortedMap.newBuilder[String, (WorkspaceEntry, LocalFile)]
+    val folders        = collection.mutable.Set.empty[String]
     // One object at a time, so a clone holds one pack's files, not the workspace's
     files
       .toSeq
       .groupBy(_._2.objectPath)
       .foreach { (_, group) =>
         val bytes = w.readEntries(group.map(_._2))
-        group.foreach { (p, e) =>
-          val at = System.currentTimeMillis()
-          val f  = writeLocal(dir, p, bytes(e), e.mode)
-          entries +=
-            p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
-        }
+        group
+          .flatMap((p, _) => folderNames(p))
+          .distinct
+          .sorted
+          .foreach { f =>
+            if folders.add(f) then
+              FileSystem.createDirectoryIfNotExists(dir / f)
+          }
+        val chunks = group.grouped(ScanChunk).toIndexedSeq
+        LogCatalog
+          .parallelCalls(chunks.size)(i =>
+            chunks(i).map((p, e) => p -> (e, writeLocal(dir, p, bytes(e), e.mode, mkdirs = false)))
+          )
+          .foreach(written ++= _)
       }
+    // As in git's index, a written file counts as hashed when the index is written, so a status
+    // hashes again only the files written within RacyMillis of it
+    val indexedAt = System.currentTimeMillis()
+    val entries   =
+      written
+        .result()
+        .map { case (p, (e, f)) =>
+          p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, indexedAt)))
+        } ++ later.map((p, e) => p -> IndexEntry(e.sha256, e.mode, None, lazyFile = true))
     val state = State(root, workspace, id, branch, c.branchId, seq, profile, lazyFiles)
     writeState(dir, state)
-    writeIndex(dir, state, Index(entries.result()), Nil)
+    writeIndex(dir, state, Index(entries), Nil)
     new WorkingCopy(dir, state, options)
 
   end clone
@@ -927,11 +944,20 @@ object WorkingCopy:
     )
 
   // Writes `bytes` to `path` under `dir`, creating its folders, and returns its stat
-  private def writeLocal(dir: IOPath, path: String, bytes: Array[Byte], mode: String): LocalFile =
+  // The folders of `path`, outermost first: `a` and `a/b` for `a/b/c`
+  private def folderNames(path: String): Seq[String] =
     val segments = path.split('/')
-    (1 until segments.length).foreach(n =>
-      FileSystem.createDirectoryIfNotExists(dir / segments.take(n).mkString("/"))
-    )
+    (1 until segments.length).map(n => segments.take(n).mkString("/"))
+
+  private def writeLocal(
+      dir: IOPath,
+      path: String,
+      bytes: Array[Byte],
+      mode: String,
+      mkdirs: Boolean = true
+  ): LocalFile =
+    if mkdirs then
+      folderNames(path).foreach(f => FileSystem.createDirectoryIfNotExists(dir / f))
     val f = dir / path
     FileSystem.writeBytes(f, bytes)
     val info = FileSystem.info(f)
@@ -956,6 +982,8 @@ object WorkingCopy:
       after.lastModified.map(_.toEpochMilli),
       after.permissions.map(_.ownerExecute)
     )
+
+  end writeLocal
 
   // ---- Metadata files ----
 

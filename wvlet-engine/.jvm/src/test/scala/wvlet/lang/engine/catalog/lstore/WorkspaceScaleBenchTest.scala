@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets
   *   - `sizes`: workspace sizes in files (default `1000,10000,100000`)
   *   - `commits`: commits of the history run (default 10000), over `history_files` files (1000)
   *   - `steps`: the steps to run, any of `size,history` (default both)
+  *   - `working_copy=false`: leave out the working-copy steps of the size runs
   *
   * Writes the numbers to `target/lstore-workspace-bench.txt`
   */
@@ -136,25 +137,26 @@ class WorkspaceScaleBenchTest extends UniTest:
             f"rm1 ${removeMs}%7.1f ms, catch-up(12) ${catchUpMs}%7.1f ms"
         )
         flush()
-        // A working copy
-        val dir           = wcBase / s"n${n}"
-        val (wc, cloneMs) = timed(
-          WorkingCopy.clone(root, "ws", dir, profile = opts.profile, options = _ => opts)
-        )
-        val (_, statusMs)  = timed(wc.status())
-        val (_, status2Ms) = timed(wc.status())
-        FileSystem.writeBytes(dir / pathOf(3), text(3, 5))
-        val (_, statusEditMs) = timed(wc.status())
-        val (_, wcDiffMs)     = timed(wc.diff())
-        val (_, commitMs)     = timed(wc.commit(Some("edit")))
-        w.putFiles("ws", Seq(Upload(pathOf(11), text(11, 6))), None)
-        val (_, pullMs) = timed(wc.pull())
-        line(
-          f"         clone ${cloneMs}%9.1f ms, status ${statusMs}%8.1f ms (again ${status2Ms}%8.1f), " +
-            f"status 1 edit ${statusEditMs}%8.1f ms, wc diff ${wcDiffMs}%7.1f ms, commit ${commitMs}%8.1f ms, " +
-            f"pull ${pullMs}%8.1f ms"
-        )
-        flush()
+        // A working copy, unless `working_copy=false`
+        if conf.get("working_copy").forall(_ != "false") then
+          val dir           = wcBase / s"n${n}"
+          val (wc, cloneMs) = timed(
+            WorkingCopy.clone(root, "ws", dir, profile = opts.profile, options = _ => opts)
+          )
+          val (_, statusMs)  = timed(wc.status())
+          val (_, status2Ms) = timed(wc.status())
+          FileSystem.writeBytes(dir / pathOf(3), text(3, 5))
+          val (_, statusEditMs) = timed(wc.status())
+          val (_, wcDiffMs)     = timed(wc.diff())
+          val (_, commitMs)     = timed(wc.commit(Some("edit")))
+          w.putFiles("ws", Seq(Upload(pathOf(11), text(11, 6))), None)
+          val (_, pullMs) = timed(wc.pull())
+          line(
+            f"         clone ${cloneMs}%9.1f ms, status ${statusMs}%8.1f ms (again ${status2Ms}%8.1f), " +
+              f"status 1 edit ${statusEditMs}%8.1f ms, wc diff ${wcDiffMs}%7.1f ms, commit ${commitMs}%8.1f ms, " +
+              f"pull ${pullMs}%8.1f ms"
+          )
+          flush()
         // Diffs, merges, blame, log, expiry
         val head         = w.catalog.head
         val (_, diff1Ms) = timed(w.workspaceChanges("ws", head - 1, head, net = true, "d"))

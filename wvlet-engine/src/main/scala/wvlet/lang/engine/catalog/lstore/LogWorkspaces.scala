@@ -163,26 +163,94 @@ object LogWorkspaces:
         out ++= change(p, Some(x), Some(y), None)
     out.result()
 
+  /** The most batches [[netChanges]] reads to find the paths a range changed */
+  val NetChangeBatches = 256
+
+  /**
+    * The direct diff of workspace `id` from version `from` to `to` of `catalog`, as [[diff]] gives
+    * it. For a short range whose batches are kept, it compares only the paths those batches put or
+    * deleted, so its cost follows the changes, not the workspace's size
+    */
+  def netChanges(catalog: LogCatalog, id: LogId, from: Long, to: Long): Seq[PathChange] =
+    val old = catalog.at(from)
+    val now = catalog.at(to)
+    if now.change(id).exists(_.lastFileChangeSeq <= from) then
+      Nil
+    else if to - from > NetChangeBatches ||
+      from + 1 < LogChangesets.firstKept(catalog, catalog.latest)
+    then
+      diff(old.entries(id), now.entries(id))
+    else
+      val touched = mutable.TreeSet.empty[String]
+      var all     = false
+      catalog
+        .batches(from + 1, to)
+        .foreach { (seq, batch) =>
+          batch
+            .transactions
+            .zipWithIndex
+            .foreach { (tx, i) =>
+              // An operation names a workspace the transaction created by a relative id
+              def isId(w: LogId) = w == id || w.isRelative && LogId(seq, i, w.ord) == id
+              tx.operations
+                .filter(CatalogCodec.changesPaths)
+                .map(CatalogCodec.decode)
+                .foreach {
+                  case PutFiles(w, files) if isId(w) =>
+                    touched ++= files.map(_._1)
+                  case DeleteFiles(w, paths) if isId(w) =>
+                    paths.foreach { p =>
+                      if p == "/" then
+                        all = true
+                      else if p.endsWith("/") then
+                        touched ++= old.entriesUnder(id, p).map(_._1)
+                      else
+                        touched += p
+                    }
+                  case _ =>
+                }
+            }
+        }
+      if all then
+        diff(old.entries(id), now.entries(id))
+      else
+        touched.toSeq.flatMap(p => change(p, old.entry(id, p), now.entry(id, p), None))
+    end if
+
+  end netChanges
+
   /**
     * Each changeset's path changes of workspace `id`, taken against the state the earlier ones left
     * (those of its batch included), starting from `start`, the workspace's state before them. Each
-    * changeset's changes are in path order
+    * changeset's changes are in path order. With `folder` (ending in `/`), only the changes of
+    * paths under it
     */
-  def txChanges(start: CatalogReader, id: LogId, changesets: Seq[Changeset]): Seq[PathChange] =
+  def txChanges(
+      start: CatalogReader,
+      id: LogId,
+      changesets: Seq[Changeset],
+      folder: String = ""
+  ): Seq[PathChange] =
     // The entries changed since `start`: None for a deleted path
     val changed = mutable.TreeMap.empty[String, Option[WorkspaceEntry]]
     def entry(path: String): Option[WorkspaceEntry] = changed.getOrElse(path, start.entry(id, path))
-    // The live paths under folder `prefix` (all of them for "")
+    // The live paths under folder `prefix` (all of them for "") and `folder`
     def under(prefix: String): Seq[String] =
-      val before = start.entriesUnder(id, prefix).map(_._1)
+      val from =
+        if folder.startsWith(prefix) then
+          folder
+        else
+          prefix
+      val before = start.entriesUnder(id, from).map(_._1).filter(_.startsWith(prefix))
       (
         before.filterNot(changed.contains) ++
           changed
-            .rangeFrom(prefix)
+            .rangeFrom(from)
             .iterator
-            .takeWhile(_._1.startsWith(prefix))
-            .collect { case (p, Some(_)) =>
-              p
+            .takeWhile(_._1.startsWith(from))
+            .collect {
+              case (p, Some(_)) if p.startsWith(prefix) =>
+                p
             }
       ).toSeq
     changesets.flatMap { c =>
@@ -190,9 +258,10 @@ object LogWorkspaces:
         .TreeMap
         .empty[String, (Option[WorkspaceEntry], Option[WorkspaceEntry])]
       def set(path: String, e: Option[WorkspaceEntry]): Unit =
-        val before = txChanged.get(path).map(_._1).getOrElse(entry(path))
-        txChanged(path) = (before, e)
-        changed(path) = e
+        if path.startsWith(folder) then
+          val before = txChanged.get(path).map(_._1).getOrElse(entry(path))
+          txChanged(path) = (before, e)
+          changed(path) = e
       c.operations
         .foreach {
           case PutFiles(w, files) if w == id =>
@@ -214,16 +283,23 @@ object LogWorkspaces:
   end txChanges
 
   /**
-    * The path changes of workspace `id` that the batches at `seqs` (ascending) made, as
-    * [[txChanges]] gives them, reading only those batches: each against the state before it
+    * The path changes of workspace `id` (under `folder`) that the batches at `seqs` (ascending)
+    * made, as [[txChanges]] gives them, reading only those batches: each against the state before
+    * it
     */
-  def changesAt(catalog: LogCatalog, id: LogId, seqs: Seq[Long]): Seq[PathChange] = catalog
+  def changesAt(
+      catalog: LogCatalog,
+      id: LogId,
+      seqs: Seq[Long],
+      folder: String = ""
+  ): Seq[PathChange] = catalog
     .batchesAt(seqs)
     .flatMap { (s, batch) =>
       txChanges(
         catalog.at(s - 1),
         id,
-        batch.transactions.zipWithIndex.map((tx, i) => Changeset(s, i, batch, tx))
+        batch.transactions.zipWithIndex.map((tx, i) => Changeset(s, i, batch, tx)),
+        folder
       )
     }
 
@@ -270,11 +346,12 @@ object LogWorkspaces:
   def entries(
       view: CatalogReader,
       id: LogId,
-      matches: String => Boolean = _ => true
+      matches: String => Boolean = _ => true,
+      folder: String = ""
   ): Iterator[(String, WorkspaceEntry, Long)] =
-    val seqs = view.pathChanges(id, "").buffered
+    val seqs = view.pathChangesUnder(id, folder).buffered
     view
-      .entries(id)
+      .entriesUnder(id, folder)
       .filter((p, _) => matches(p))
       .map { (p, e) =>
         while seqs.hasNext && seqs.head._1 < p do
@@ -282,6 +359,14 @@ object LogWorkspaces:
         val v = seqs.headOption.filter(_._1 == p).map(_._2).getOrElse(0L)
         (p, e, v)
       }
+
+  /**
+    * The folder (ending in `/`, or `""`) that holds every path [[glob]] of `pattern` matches: the
+    * pattern's part before its first wildcard, up to its last `/`
+    */
+  def globFolder(pattern: String): String =
+    val literal = pattern.takeWhile(c => c != '*' && c != '?')
+    literal.substring(0, literal.lastIndexOf('/') + 1)
 
   /**
     * A matcher of logical paths for a glob: `*` and `?` match within one path segment, and `**`

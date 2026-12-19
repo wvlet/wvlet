@@ -146,6 +146,44 @@ class LogWorkspacesTest extends UniTest:
       messages("/") shouldBe Seq("c4", "c3", "c2", "c1")
   }
 
+  test("should give the full diff and folder changes from the batches of a range") {
+    val w    = warehouse()
+    val rand = scala.util.Random(7)
+    val docs = w.catalog.latest.tableId("docs").get
+    val base = w.catalog.head
+    val live = collection.mutable.Set.empty[String]
+    for i <- 0 until 60 do
+      val path = s"${"abc" (rand.nextInt(3))}/${rand.nextInt(4)}.md"
+      rand.nextInt(6) match
+        case 0 if live.exists(_.startsWith("a/")) =>
+          w.removeFiles("docs", Seq("a/"))
+          live.filterInPlace(!_.startsWith("a/"))
+        case 1 if live.contains(path) =>
+          w.removeFiles("docs", Seq(path))
+          live -= path
+        case 2 =>
+          w.beginTransaction()
+          w.putFiles("docs", Seq(text(path, s"${i}")))
+          w.putFiles("docs", Seq(text("b/x.md", s"${i}")))
+          w.endTransaction(publish = true)
+          live ++= Seq(path, "b/x.md")
+        case _ =>
+          w.putFiles("docs", Seq(text(path, s"${i % 3}")))
+          live += path
+    val c    = w.catalog
+    val head = c.head
+    for
+      from <- base to head
+      to   <- from to head
+    do
+      LogWorkspaces.netChanges(c, docs, from, to) shouldBe
+        LogWorkspaces.diff(c.at(from).entries(docs), c.at(to).entries(docs))
+    val all = LogWorkspaces.txChanges(c.at(base), docs, LogChangesets.read(c, base, head))
+    for folder <- Seq("a/", "b/", "c/") do
+      LogWorkspaces.changesAt(c, docs, (base + 1 to head), folder) shouldBe
+        all.filter(_.path.startsWith(folder))
+  }
+
   test("should count workspace puts and deletes toward compaction") {
     val w = new LogWarehouse("memory", LogCatalog.create(MemoryLogStorage()), compactionBytes = 200)
     w.createWorkspace("docs", Map.empty, ifNotExists = false)

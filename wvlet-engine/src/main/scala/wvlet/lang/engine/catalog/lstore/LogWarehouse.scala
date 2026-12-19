@@ -1268,8 +1268,11 @@ class LogWarehouse(
     val id   = requireWorkspace(view, key)
     CatalogExpiry.checkRetained(catalog, Some(id), seq, nameOf(key))
     val matches = glob.map(LogWorkspaces.glob).getOrElse((_: String) => true)
+    val folder  = glob.map(LogWorkspaces.globFolder).getOrElse("")
     if content.contains("blame") then
-      val rows = WorkspaceBlame.rows(WorkspaceBlame.of(catalog, view, id, matches, readEntry))
+      val rows = WorkspaceBlame.rows(
+        WorkspaceBlame.of(catalog, view, id, matches, readEntry, folder)
+      )
       return MemTable(
         as,
         WorkspaceBlame.schema,
@@ -1278,7 +1281,7 @@ class LogWarehouse(
       )
     val rows =
       LogWorkspaces
-        .entries(view, id, matches)
+        .entries(view, id, matches, folder)
         .map { (p, e, v) =>
           val row = LogWorkspaces.entryRow(p, e, v)
           content match
@@ -1877,7 +1880,7 @@ class LogWarehouse(
     val old     = catalog.at(from)
     val changes =
       if net then
-        LogWorkspaces.diff(old.entries(id), now.entries(id))
+        LogWorkspaces.netChanges(catalog, id, from, to)
       else
         val first = LogChangesets.firstKept(catalog, catalog.latest)
         if from + 1 < first then
