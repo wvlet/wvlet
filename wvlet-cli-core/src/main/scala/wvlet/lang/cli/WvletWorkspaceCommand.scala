@@ -42,7 +42,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
 
   @command(description = "Show the usage of workspace commands", isDefault = true)
   def help: Unit = println(
-    "Usage: wvlet workspace (ls|get|put|rm|log|diff|blame) <database path> <workspace> ... " +
+    "Usage: wvlet workspace (ls|get|put|rm|log|diff|blame|repack) <database path> <workspace> ... " +
       "[--profile <AWS profile>]\n" +
       "       wvlet workspace create <database path> <workspace> [--template source]\n" +
       "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>] " +
@@ -421,6 +421,26 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit = println(s"Aborted merge ${open(database, profile).abortMerge(merge, into)}")
+
+  @command(description =
+    "Move the live files of mostly dead pack objects, and lone small files, into new packs"
+  )
+  def repack(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The workspace: docs, or sales.docs in schema sales")
+      workspace: String,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val r = open(database, profile).repack(workspace)
+    println(
+      r.version
+        .fold("Nothing to repack")(v =>
+          s"Committed version ${v}: ${r.entries} files from ${r.objects} objects " +
+            s"(${r.bytesBefore} bytes) into ${r.bytesAfter} bytes of packs"
+        )
+    )
 
   @command(description = "List a workspace's files as JSON lines")
   def ls(

@@ -1511,6 +1511,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         )
       case "rewrite_files" =>
         List(db, name, "ok", rewriteFiles(w, c))
+      case "repack" =>
+        outsideTransaction("call repack")
+        val ws = tableArgs(c, Set.empty)("table")
+        List(db, name, "ok", w.repack(w.keyOfArg(ws)).toJSON)
       case "export_iceberg" =>
         val args    = tableArgs(c, Set("version"))
         val version = args
@@ -3729,6 +3733,7 @@ object WvletEngineSession:
   val procedures: Seq[String] = Seq(
     "compact_catalog",
     "rewrite_files",
+    "repack",
     "check",
     "expire",
     "remove_orphans",

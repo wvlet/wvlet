@@ -62,6 +62,50 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
         // committed in between reads as another error
         Some(fs.readBytes(target))
 
+  override def readRange(path: String, offset: Long, length: Long): Option[Array[Byte]] =
+    LogStorage.checkPath(path)
+    val target = resolve(path)
+    if !fs.isFile(target) then
+      None
+    else
+      val in = fs.readStream(target)
+      try
+        // skip() may stop short; reading advances until the offset or the end of the file
+        var skipped = 0L
+        var eof     = false
+        val scratch = Array.ofDim[Byte](8192)
+        while skipped < offset && !eof do
+          val n = in.skip(offset - skipped)
+          if n > 0 then
+            skipped += n
+          else
+            val r = in.read(scratch, 0, (offset - skipped).min(scratch.length).toInt)
+            if r < 0 then
+              eof = true
+            else
+              skipped += r
+        val buf  = Array.ofDim[Byte](length.min(Int.MaxValue).toInt)
+        var read = 0
+        var n    = 0
+        while read < buf.length && {
+            n = in.read(buf, read, buf.length - read)
+            n > 0
+          }
+        do
+          read += n
+        Some(
+          if read == buf.length then
+            buf
+          else
+            java.util.Arrays.copyOf(buf, read)
+        )
+      finally
+        in.close()
+      end try
+    end if
+
+  end readRange
+
   override def readChunks(path: String, chunkSize: Int): Option[Iterator[Array[Byte]]] =
     LogStorage.checkPath(path)
     val target = resolve(path)

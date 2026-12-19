@@ -223,6 +223,15 @@ private class BranchLogStorage(root: LogStorage, prefix: String, forkSeq: Long, 
       case None =>
         root.read(shared(path))
 
+  override def readRange(path: String, offset: Long, length: Long): Option[Array[Byte]] =
+    ownSeq(path) match
+      case Some(seq) if seq <= forkSeq =>
+        parent.readRange(path, offset, length)
+      case Some(_) =>
+        root.readRange(own(path), offset, length)
+      case None =>
+        root.readRange(shared(path), offset, length)
+
   override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
     ownSeq(path) match
       case Some(seq) if seq <= forkSeq && isLog(path) =>

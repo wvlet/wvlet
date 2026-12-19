@@ -158,6 +158,10 @@ class FaultyLogStorage(underlying: LogStorage, plan: FaultPlan) extends LogStora
     beforeCall(StorageCall.Read, path)
     underlying.read(path)
 
+  override def readRange(path: String, offset: Long, length: Long): Option[Array[Byte]] =
+    beforeCall(StorageCall.Read, path)
+    underlying.readRange(path, offset, length)
+
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] =
     beforeCall(StorageCall.List, prefix)
     underlying.list(prefix, after, limit)

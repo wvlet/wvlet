@@ -254,7 +254,9 @@ class WorkingCopy private (
     * since the base into the folder, so the folder equals the new version. Fails with
     * `COMMIT_CONFLICT` when another writer changed one of the paths: [[pull]] first
     */
-  def commit(message: Option[String]): CommitResult =
+  def commit(message: Option[String]): CommitResult = commitOnce(message, retry = true)
+
+  private def commitOnce(message: Option[String], retry: Boolean): CommitResult =
     if conflicts.nonEmpty then
       throw StatusCode
         .COMMIT_CONFLICT
@@ -302,18 +304,29 @@ class WorkingCopy private (
           )
         catch
           case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+            val head    = catalog.latest
             val changed = changes.map(_.path).toSet
             val moved   = LogWorkspaces
-              .diff(baseView.entries(state.workspaceId), catalog.latest.entries(state.workspaceId))
+              .diff(baseView.entries(state.workspaceId), head.entries(state.workspaceId))
               .map(_.path)
               .filter(changed)
+            // A path whose head equals the local file (this folder's own commit, landed before a
+            // crash) isn't a conflict, nor one whose content didn't change (a repack): the diff
+            // leaves the latter out. Then the folder moves to the head and commits again
+            val real = moved.filterNot(p =>
+              head.entry(state.workspaceId, p).map(t => (t.sha256, t.mode)) ==
+                local.get(p).map(l => (l.sha256, l.mode))
+            )
+            if real.isEmpty && retry && head.seq > state.base then
+              update(head, local)
+              return commitOnce(message, retry = false)
             throw StatusCode
               .COMMIT_CONFLICT
               .newException(
-                if moved.isEmpty then
+                if real.isEmpty then
                   e.getMessage
                 else
-                  s"Branch ${state.branch} changed ${moved.mkString(", ")} after version ${state
+                  s"Branch ${state.branch} changed ${real.mkString(", ")} after version ${state
                       .base}: run wvlet workspace pull, then commit again"
               )
       // What we uploaded is what we hashed, whatever the file holds now
@@ -326,7 +339,7 @@ class WorkingCopy private (
       CommitResult(Some(seq), changes, r.updated)
     end if
 
-  end commit
+  end commitOnce
 
   /**
     * Brings the branch's changes since the base into the folder: a path changed on one side takes
@@ -481,7 +494,15 @@ class WorkingCopy private (
     val paths = (index.entries.keySet ++ theirs.keySet ++ local.keySet).toSeq.sorted
     // Every read happens before the first write, so a failed read leaves the folder as it was
     val deletes = mutable.ArrayBuffer.empty[String]
-    val writes  = mutable.ArrayBuffer.empty[(String, Array[Byte], String, Boolean)]
+    val writes  = mutable.ArrayBuffer.empty[(String, () => Array[Byte], String, Boolean)]
+    // The target's entries taken whole, read together so each pack is fetched once
+    lazy val taken = warehouse.readEntries(
+      writes
+        .collect { case (p, _, _, true) =>
+          theirs(p)
+        }
+        .toSeq
+    )
     paths.foreach { p =>
       val b = index.entries.get(p).map(e => key(e.sha256, e.mode))
       val l = local.get(p).map(s => key(s.sha256, s.mode))
@@ -495,7 +516,7 @@ class WorkingCopy private (
           case None =>
             deletes += p
           case Some(e) =>
-            writes += ((p, warehouse.readEntry(e), e.mode, true))
+            writes += ((p, () => taken(e), e.mode, true))
       else
         // Changed on both sides
         val ours        = local.get(p).map(_ => FileSystem.readBytes(dir / p))
@@ -518,7 +539,8 @@ class WorkingCopy private (
               String(o, StandardCharsets.UTF_8),
               String(t, StandardCharsets.UTF_8)
             )
-            writes += ((p, r.text.getBytes(StandardCharsets.UTF_8), local(p).mode, false))
+            val text = r.text.getBytes(StandardCharsets.UTF_8)
+            writes += ((p, () => text, local(p).mode, false))
             merged += p
             if !r.isClean then
               found += Conflict(p, ConflictReason.Text)
@@ -528,6 +550,7 @@ class WorkingCopy private (
             found += Conflict(p, ConflictReason.Deleted)
       end if
     }
+    taken // Read before the first change of the folder
     // Deletions first, so a folder that replaces a file finds the file gone
     deletes.foreach { p =>
       deleteFile(p)
@@ -538,7 +561,7 @@ class WorkingCopy private (
         found += Conflict(p, ConflictReason.Folder)
       else
         val at = System.currentTimeMillis()
-        val f  = writeFile(p, bytes, mode)
+        val f  = writeFile(p, bytes(), mode)
         if taken then
           clean(p) = (f, at)
           updated += p
@@ -704,16 +727,24 @@ object WorkingCopy:
       )
     CatalogExpiry.checkRetained(c, Some(id), seq, workspace)
     FileSystem.createDirectoryIfNotExists(dir)
-    val entries = SortedMap
-      .from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
-      .map { (p, e) =>
-        val at = System.currentTimeMillis()
-        val f  = writeLocal(dir, p, w.readEntry(e), e.mode)
-        p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
+    val files   = SortedMap.from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
+    val entries = SortedMap.newBuilder[String, IndexEntry]
+    // One object at a time, so a clone holds one pack's files, not the workspace's
+    files
+      .toSeq
+      .groupBy(_._2.objectPath)
+      .foreach { (_, group) =>
+        val bytes = w.readEntries(group.map(_._2))
+        group.foreach { (p, e) =>
+          val at = System.currentTimeMillis()
+          val f  = writeLocal(dir, p, bytes(e), e.mode)
+          entries +=
+            p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
+        }
       }
     val state = State(root, workspace, id, branch, c.branchId, seq, profile)
     writeState(dir, state)
-    writeIndex(dir, state, Index(entries), Nil)
+    writeIndex(dir, state, Index(entries.result()), Nil)
     new WorkingCopy(dir, state, options)
 
   end clone

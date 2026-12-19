@@ -185,6 +185,7 @@ wvlet workspace rm data/prod docs tmp/ old.md -m 'clean'       # files and folde
 wvlet workspace log data/prod docs                             # the commits that changed it, newest first
 wvlet workspace blame data/prod docs 'notes/*.md'              # each line with the commit that last changed it
 wvlet workspace diff data/prod docs --from 120 [--to 130]      # the net path changes as JSON lines
+wvlet workspace repack data/prod docs                          # move the live files of mostly dead packs into new ones
 ```
 
 - `put` skips files whose content, mode, and metadata are unchanged and commits nothing when none changed. A folder's files and a glob's matches keep their paths below the folder (for a glob, the part before its first wildcard), under `--to` when it names a folder.

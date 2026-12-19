@@ -353,27 +353,107 @@ object LogWorkspaces:
       metadata: Seq[(String, String)] = Seq.empty
   )
 
+  /** Files smaller than this are packed with the others of their commit */
+  val PackThreshold: Long = 256L * 1024
+
+  /** The most bytes a pack object holds */
+  val PackMaxBytes: Long = 64L * 1024 * 1024
+
+  /** The most live bytes one repack commit reads and rewrites */
+  val RepackBatchBytes: Long = 256L * 1024 * 1024
+
   /**
-    * The bytes of an entry, read from its object in `storage` (a range of it when packed) and
+    * The bytes of an entry, read from its object in `storage` (only its range when packed) and
     * checked against the entry's CRC32 and size
     */
   def readEntry(storage: LogStorage, e: WorkspaceEntry): Array[Byte] =
-    val obj = storage
-      .read(e.objectPath)
-      .getOrElse(
-        throw StatusCode.FILE_NOT_FOUND.newException(s"Workspace object not found: ${e.objectPath}")
-      )
-    val off = e.offset.getOrElse(0L)
+    val bytes =
+      e.offset match
+        case Some(_) if e.bytes == 0 =>
+          // A zero-length range isn't a valid ranged GET
+          Array.emptyByteArray
+        case Some(off) =>
+          storage.readRange(e.objectPath, off, e.bytes).getOrElse(throw missing(e))
+        case None =>
+          storage.read(e.objectPath).getOrElse(throw missing(e))
+    checked(e, bytes, 0L)
+
+  /**
+    * The bytes of each entry, as [[readEntry]] reads them. Entries of one object are read with one
+    * ranged read of the span they cover when they fill at least half of it (a working copy fetches
+    * packs, not files), and one range each otherwise
+    */
+  def readEntries(
+      storage: LogStorage,
+      entries: Seq[WorkspaceEntry]
+  ): Map[WorkspaceEntry, Array[Byte]] =
+    entries
+      .distinct
+      .groupBy(_.objectPath)
+      .toSeq
+      .flatMap {
+        case (_, Seq(e)) =>
+          Seq(e -> readEntry(storage, e))
+        case (path, es) if es.forall(_.offset.isDefined) =>
+          val start  = es.map(_.offset.get).min
+          val end    = es.map(e => e.offset.get + e.bytes).max
+          val wanted = es.distinctBy(e => (e.offset, e.bytes)).map(_.bytes).sum
+          if wanted * 2 >= end - start then
+            val span = storage.readRange(path, start, end - start).getOrElse(throw missing(es.head))
+            es.map(e => e -> checked(e, span, e.offset.get - start))
+          else
+            es.map(e => e -> readEntry(storage, e))
+        case (path, es) =>
+          // Copies of one whole object
+          val obj = storage.read(path).getOrElse(throw missing(es.head))
+          es.map(e => e -> checked(e, obj, e.offset.getOrElse(0L)))
+      }
+      .toMap
+
+  private def missing(e: WorkspaceEntry) = StatusCode
+    .FILE_NOT_FOUND
+    .newException(s"Workspace object not found: ${e.objectPath}")
+
+  // The entry's bytes at `off` of `obj`, checked against its size and CRC32
+  private def checked(e: WorkspaceEntry, obj: Array[Byte], off: Long): Array[Byte] =
     if off < 0 || off + e.bytes > obj.length then
       throw StatusCode
         .UNEXPECTED_STATE
         .newException(s"Workspace object ${e.objectPath} is shorter than its entry")
-    val bytes = java.util.Arrays.copyOfRange(obj, off.toInt, (off + e.bytes).toInt)
+    val bytes =
+      if off == 0 && e.bytes == obj.length then
+        obj
+      else
+        java.util.Arrays.copyOfRange(obj, off.toInt, (off + e.bytes).toInt)
     if LogFiles.checksum(bytes) != e.crc32 then
       throw StatusCode
         .UNEXPECTED_STATE
         .newException(s"The CRC32 of workspace object ${e.objectPath} doesn't match its entry")
     bytes
+
+  /**
+    * What a repack did: its version (None: nothing to repack), the objects it emptied, the entries
+    * it moved, and the bytes of those objects before and of the moved entries after
+    */
+  case class RepackResult(
+      version: Option[Long],
+      objects: Int,
+      entries: Int,
+      bytesBefore: Long,
+      bytesAfter: Long
+  ):
+    def toJSON: String =
+      JSON
+        .JSONObject(
+          Seq(
+            "version"      -> version.fold[JSON.JSONValue](JSON.JSONNull())(JSON.JSONLong(_)),
+            "objects"      -> JSON.JSONLong(objects),
+            "entries"      -> JSON.JSONLong(entries),
+            "bytes_before" -> JSON.JSONLong(bytesBefore),
+            "bytes_after"  -> JSON.JSONLong(bytesAfter)
+          )
+        )
+        .toJSON
 
   /** What a put did: the version it committed (None: nothing changed), and the paths it wrote */
   case class PutResult(version: Option[Long], written: Seq[String], unchanged: Seq[String])
