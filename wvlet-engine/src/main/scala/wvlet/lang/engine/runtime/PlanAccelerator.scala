@@ -86,3 +86,13 @@ trait PlanAcceleratorProvider:
     * the user
     */
   def create(): Either[String, PlanAccelerator]
+
+  /**
+    * [[create]] with some of the accelerator's own features turned off by name, to compare it with
+    * and without them (`engine-bench --gpu-ab`). A provider without such features refuses any
+    */
+  def create(disabledFeatures: Set[String]): Either[String, PlanAccelerator] =
+    if disabledFeatures.isEmpty then
+      create()
+    else
+      Left(s"${name} has no features to turn off: ${disabledFeatures.mkString(", ")}")

@@ -12,6 +12,7 @@
  * limitations under the License.
  */
 package wvlet.lang.engine
+package bench
 
 import wvlet.uni.test.UniTest
 

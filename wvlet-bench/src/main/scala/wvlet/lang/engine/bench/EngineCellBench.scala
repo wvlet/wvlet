@@ -12,6 +12,7 @@
  * limitations under the License.
  */
 package wvlet.lang.engine
+package bench
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
@@ -46,7 +47,7 @@ import scala.util.Using
   *   - `refs`: the folder of DuckDB's cached rows
   */
 object EngineCellBench:
-  import EngineTPCHBench.*
+  import EngineBench.*
 
   val arms: IndexedSeq[String] = IndexedSeq("off", "off2", "on", "on2")
 

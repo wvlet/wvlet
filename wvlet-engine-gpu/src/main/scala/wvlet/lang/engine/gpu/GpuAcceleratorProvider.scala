@@ -30,3 +30,15 @@ class GpuAcceleratorProvider extends PlanAcceleratorProvider:
         Left(why)
       case None =>
         Right(GpuAccelerator())
+
+  override def create(disabledFeatures: Set[String]): Either[String, PlanAccelerator] =
+    GpuRuntime.unavailableReason match
+      case Some(why) =>
+        Left(why)
+      case None =>
+        val config = GpuConfig.fromEnv()
+        Right(
+          GpuAccelerator(
+            config.withDisabled(config.disabled ++ GpuFeature.parse(disabledFeatures.mkString(",")))
+          )
+        )

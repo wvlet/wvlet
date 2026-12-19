@@ -12,10 +12,11 @@
  * limitations under the License.
  */
 package wvlet.lang.engine
+package bench
 
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
-import wvlet.lang.engine.BenchContents.*
+import wvlet.lang.engine.bench.BenchContents.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
@@ -185,7 +186,7 @@ class BenchContentsTest extends UniTest:
   }
 
   test("fail the benchmark unless every comparison completed without a mismatch") {
-    def check(s: ContentsStatus*): Unit = EngineTPCHBench.failOnContents(
+    def check(s: ContentsStatus*): Unit = EngineBench.failOnContents(
       s.zipWithIndex.map((x, i) => s"q${i}" -> ContentsCheck(x))
     )
     check(Match, MatchTies, OrderUnverified, Empty)
@@ -196,7 +197,7 @@ class BenchContentsTest extends UniTest:
 
   test("reject a contents check without DuckDB") {
     intercept[IllegalArgumentException] {
-      EngineTPCHBench.BenchOptions(1, 1, None, None, 1, false, engineOnly = true, contents = true)
+      EngineBench.BenchOptions(1, 1, None, None, 1, false, engineOnly = true, contents = true)
     }
   }
 
@@ -207,14 +208,14 @@ class BenchContentsTest extends UniTest:
     val compiler = Compiler(
       CompilerOptions(sourceFolders = List(specPath), workEnv = WorkEnv(specPath))
     )
-    val unit = EngineTPCHBench.benchUnit(
+    val unit = EngineBench.benchUnit(
       compiler.localCompilationUnits.find(_.sourceFile.fileName == s"${name}.wv").get,
       specPath,
       sf
     )
     val compiled  = compiler.compileSingleUnit(unit)
     given Context = compiled.context
-    val q         = EngineTPCHBench.queryOf(unit).get
+    val q         = EngineBench.queryOf(unit).get
     f(q, GenSQL.generateSQLFromRelation(q, addHeader = false).sql)
 
   private def withEngines[A](f: (WvletEngine, Connection) => A): A =
@@ -222,11 +223,11 @@ class BenchContentsTest extends UniTest:
     val conn = DriverManager.getConnection("jdbc:duckdb:")
     try
       val engine = WvletEngine(baseDir = specPath)
-      EngineTPCHBench
+      EngineBench
         .tables
         .foreach { t =>
           val path = s"${specPath}/data/${t}.parquet"
-          EngineTPCHBench.execute(conn, s"create view ${t} as select * from '${path}'")
+          EngineBench.execute(conn, s"create view ${t} as select * from '${path}'")
           engine.catalog.registerParquet(t, path)
         }
       f(engine, conn)
@@ -239,7 +240,7 @@ class BenchContentsTest extends UniTest:
         val dir = Files.createTempDirectory(File("target").toPath, "bench-contents").toFile
         val c   = BenchContents(dir)
         def record(): Unit =
-          val r = EngineTPCHBench.plannedRun(engine, q, keepResult = true).result.get
+          val r = EngineBench.plannedRun(engine, q, keepResult = true).result.get
           c.record("q1", "engine", r.schema, r.batches)
         try
           c.start("q1")
@@ -283,7 +284,7 @@ class BenchContentsTest extends UniTest:
     Seq(10.0, 100.0).foreach(sf => sqlAt(sf).contains("0.0001000000") shouldBe false)
     // Other queries are the spec's own
     val q1 = CompilationUnit.fromPath(specPath).find(_.sourceFile.fileName == "q1.wv").get
-    EngineTPCHBench.benchUnit(q1, specPath, 100) shouldBeTheSameInstanceAs q1
+    EngineBench.benchUnit(q1, specPath, 100) shouldBeTheSameInstanceAs q1
   }
 
 end BenchContentsTest

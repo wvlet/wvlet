@@ -77,14 +77,14 @@ use device gpu   -- and on the GPU again
 
 ### From the repository
 
-With JDK 17+ and the repository checked out, the GPU tests and benchmarks run with sbt:
+With JDK 17+ and the repository checked out, the GPU tests run with sbt, and the benchmark is the `engine-bench` command built with cudf on its class path:
 
 ```sh
 ./sbt "engineGpu/testOnly *GpuTPCHTest"     # conformance against DuckDB, printing the GPU subtrees per query
-WVLET_ENGINE_BENCH_SF=10 WVLET_ENGINE_BENCH_RUNS=3 WVLET_ENGINE_BENCH_AB=gpu_offload \
-  ./sbt "engineGpu/testOnly *GpuTPCHBench"  # GPU on and off in one JVM
+./sbt engineGpu/pack
+wvlet-engine-gpu/target/pack/bin/engine-bench tpch --sf 10 --runs 3 --gpu --ab gpu_offload   # GPU on and off in one JVM
 ```
 
-Set `WVLET_GPU_SCAN_FORMAT=arrow` (or `parquet`) on either command to pin how columns reach the GPU, and compare the `engine_first_ms` column of `target/engine-bench/tpch-gpu-sf10.tsv`, which includes filling the cache.
+`--gpu-ab <feature>,...` compares the GPU executor with and without some of its features instead. See [Benchmarking](../development/benchmark.md) for the other options. Set `WVLET_GPU_SCAN_FORMAT=arrow` (or `parquet`) on either command to pin how columns reach the GPU, and compare the `engine_first_ms` column of `target/engine-bench/tpch-gpu-sf10.tsv`, which includes filling the cache.
 
 `CUDF_CLASSIFIER` picks the cudf build (default `cuda13-arm64`; `cuda12` for x86_64 with CUDA 12). The [example README](https://github.com/wvlet/wvlet/tree/main/examples/dgx-spark) lists the memory and scan settings.

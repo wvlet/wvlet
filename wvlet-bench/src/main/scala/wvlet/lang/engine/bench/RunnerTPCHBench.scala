@@ -11,7 +11,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-package wvlet.lang.runner
+package wvlet.lang.engine.bench
 
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.Compiler
@@ -19,33 +19,17 @@ import wvlet.lang.compiler.CompilerOptions
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.runner.connector.ConnectorProvider
-import wvlet.uni.test.UniTest
+import wvlet.lang.runner.QueryExecutor
+import wvlet.uni.log.LogSupport
 
 /**
-  * Opt-in timing probe for the TPC-H queries in spec/tpch on DuckDB, in the spirit of TyperBench:
-  * no assertion, the numbers are logged for before/after comparison on one machine.
-  *
-  * Run with the scale factor in the environment (sbt forks the test JVM, so a -D property would not
-  * reach it):
-  * {{{
-  *   WVLET_TPCH_BENCH_SF=1 ./sbt "runnerJVM/testOnly *TPCHBench"
-  * }}}
-  * `WVLET_TPCH_BENCH_RUNS` (default 3) sets the number of timed executions per query after one
-  * warm-up run. Without `WVLET_TPCH_BENCH_SF` the probe is ignored, so it never runs in CI.
+  * The TPC-H queries of spec/tpch through the runner's [[QueryExecutor]] on DuckDB, with DuckDB's
+  * generated data (`engine-bench runner`): compile time, then the min, median, and max of `runs`
+  * executions per query after one warm-up. No assertion; the numbers are logged.
   */
-class TPCHBench extends UniTest:
+object RunnerTPCHBench extends LogSupport:
 
-  test("time spec/tpch queries on DuckDB") {
-    sys.env.get("WVLET_TPCH_BENCH_SF").map(_.toDouble) match
-      case None =>
-        ignore("Set WVLET_TPCH_BENCH_SF=<scale factor> (e.g. 1) to run the TPC-H timing probe")
-      case Some(sf) =>
-        val runs = sys.env.get("WVLET_TPCH_BENCH_RUNS").map(_.toInt).getOrElse(3)
-        require(runs >= 1, s"WVLET_TPCH_BENCH_RUNS must be at least 1, but got ${runs}")
-        runBench(sf, runs)
-  }
-
-  private def runBench(sf: Double, runs: Int): Unit =
+  def run(sf: Double, runs: Int): Unit =
     val specPath = "spec/tpch"
     val workEnv  = WorkEnv(path = specPath, logLevel = logger.getLogLevel)
     val profile  = Profile
@@ -104,6 +88,6 @@ class TPCHBench extends UniTest:
       connectorProvider.close()
     end try
 
-  end runBench
+  end run
 
-end TPCHBench
+end RunnerTPCHBench

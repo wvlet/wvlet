@@ -104,12 +104,16 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -f
+          extra=""
           case "$SHARD" in
             engine-io) selection="engineJVM/testOnly ${ENGINE_IO}" ;;
-            engine) selection="engineJVM/testOnly * $(printf -- '-%s ' ${ENGINE_IO})" ;;
+            # engine-bench's tests are in wvlet.lang.engine.bench, which others leaves out
+            engine) selection="engineJVM/testOnly * $(printf -- '-%s ' ${ENGINE_IO})"
+              extra="bench/testOnly wvlet.lang.engine.bench.*" ;;
             others) selection="projectJVM/testOnly * -wvlet.lang.engine.*" ;;
           esac
-          ./sbt "${selection} -- --exclude-tags integration"
+          ./sbt "${selection} -- --exclude-tags integration" \
+            ${extra:+"${extra} -- --exclude-tags integration"}
       - name: Read the cudf version
         if: ${{ matrix.shard == 'engine' }}
         id: cudf
