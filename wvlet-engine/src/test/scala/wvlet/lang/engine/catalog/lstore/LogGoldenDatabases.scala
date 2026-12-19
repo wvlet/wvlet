@@ -36,8 +36,7 @@ import java.nio.charset.StandardCharsets
   */
 object LogGoldenDatabases:
   /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
-  val releases: Seq[String] =
-    Seq("1.0", "1.0-truncated", "1.0-picks", "1.0-forever-truncated")
+  val releases: Seq[String] = Seq("1.0", "1.0-truncated", "1.0-picks", "1.0-forever-truncated")
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
   def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
