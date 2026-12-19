@@ -318,10 +318,10 @@ class WvletWorkspaceCommandTest extends UniTest:
       Thread.sleep(50)
     // Until the daemon holds its lock, checkpoint commits directly, which is fine too
     FileSystem.writeString(IOPath.parse(s"${dir}/a.md"), "mounted")
-    output("workspace", "checkpoint", "-m", "save", "--dir", dir) shouldContain "Checkpoint"
+    output("workspace", "checkpoint", "-m", "save", "--dir", dir) shouldContain "version 2"
     output("workspace", "get", mdb, "docs", "a.md") shouldBe "mounted"
     FileSystem.writeString(IOPath.parse(s"${dir}/b.md"), "last")
-    output("workspace", "unmount", "--dir", dir) shouldContain "Done"
+    output("workspace", "unmount", "--dir", dir) shouldContain "Unmounted: checkpoint version"
     mount.join(30000)
     mount.isAlive shouldBe false
     // The last edit committed at unmount

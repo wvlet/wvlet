@@ -121,6 +121,9 @@ class WorkspaceMountTest extends UniTest:
     FileSystem.readString(dir / "a.md") shouldBe "ours\n"
     headText(root, "a.md", "main_conflict_1") shouldBe "ours\n"
     m.copy.status().conflicts.map(_.reason) shouldBe Seq(ConflictReason.Parked)
+    // Parked paths don't block a merge into the folder's branch
+    m.copy.merge("main_conflict_1", None)._1.isInstanceOf[StagedMerges.Outcome.Conflicts] shouldBe
+      true
     // Later checkpoints leave it out until it is resolved
     FileSystem.writeString(dir / "a.md", "ours, more\n")
     m.checkpointNow(None).get.commit.version shouldBe None
@@ -145,6 +148,21 @@ class WorkspaceMountTest extends UniTest:
     intercept[WvletLangException](m.copy.pull()).statusCode shouldBe StatusCode.INVALID_ARGUMENT
     m.stop()
     FileSystem.info(dir / "a.md").permissions.foreach(_.ownerWrite shouldBe true)
+  }
+
+  test("should refuse to mount a folder in another mode than it was mounted in") {
+    val root = database()
+    writer(root).createSnapshot("s1")
+    val dir = folder()
+    mount(root, dir).stop()
+    intercept[WvletLangException](mount(root, dir, _.copy(readOnly = true)))
+      .getMessage shouldContain "a read-write working copy"
+    intercept[WvletLangException](mount(root, dir, _.copy(at = Some(1L)))).statusCode shouldBe
+      StatusCode.INVALID_ARGUMENT
+    val pinned = folder()
+    mount(root, pinned, _.copy(snapshot = Some("s1"))).stop()
+    mount(root, pinned, _.copy(snapshot = Some("s1"))).stop()
+    intercept[WvletLangException](mount(root, pinned)).getMessage shouldContain "read-only mount"
   }
 
   test("should follow a branch read-only") {
@@ -185,6 +203,8 @@ class WorkspaceMountTest extends UniTest:
       while !m.stopRequested do
         m.tick()
         Thread.sleep(20)
+      m.stop()
+      ()
     )
     loop.start()
     FileSystem.writeString(dir / "a.md", "named\n")
@@ -192,9 +212,13 @@ class WorkspaceMountTest extends UniTest:
     answer("ok") shouldBe JSONBoolean(true)
     answer.contains("version") shouldBe true
     headText(root, "a.md") shouldBe "named\n"
-    WorkspaceMount.request(dir, "unmount").get("ok") shouldBe JSONBoolean(true)
+    // The unmount is answered after the last checkpoint, which committed b.md
+    FileSystem.writeString(dir / "b.md", "at unmount\n")
+    val bye = WorkspaceMount.request(dir, "unmount").get
+    bye("ok") shouldBe JSONBoolean(true)
+    bye.contains("version") shouldBe true
+    headText(root, "b.md") shouldBe "at unmount\n"
     loop.join(10000)
-    m.stop()
     // No daemon: the caller acts itself
     WorkspaceMount.request(dir, "checkpoint") shouldBe None
   }

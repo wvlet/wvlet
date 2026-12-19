@@ -53,6 +53,9 @@ class WorkspaceMount private (
   @volatile
   private var stopAsked = false
 
+  // Where to answer the unmount requests, at stop
+  private var unmountAnswers = List.empty[IOPath]
+
   /** Whether a request or [[requestStop]] asked the mount to stop */
   def stopRequested: Boolean = stopAsked
 
@@ -105,7 +108,7 @@ class WorkspaceMount private (
     */
   def tick(now: Long = System.currentTimeMillis()): Option[WorkingCopy.Checkpoint] =
     if stopped then
-      throw StatusCode.INVALID_ARGUMENT.newException(s"The mount of  has stopped")
+      throw StatusCode.INVALID_ARGUMENT.newException(s"The mount of ${dir} has stopped")
     answerRequests()
     options.checkpointMillis match
       case Some(quiet) if writable =>
@@ -141,16 +144,27 @@ class WorkspaceMount private (
     if stopped then
       None
     else
+      var answer: JSONObject = failure(StatusCode.UNEXPECTED_STATE, "The mount stopped")
       try
-        if writable then
-          checkpointNow(None)
-        else
-          copy.makeWritable()
-          None
+        val c =
+          if writable then
+            checkpointNow(None)
+          else
+            copy.makeWritable()
+            None
+        answer = ok(c)
+        c
+      catch
+        case NonFatal(e) =>
+          answer = failure(e)
+          throw e
       finally
         stopped = true
         watcher.foreach(w => w.close())
         FileSystem.deleteIfExists(dir / WorkingCopy.MetaFolder / StatusFile)
+        // An unmount request is answered with the last checkpoint, once it is made
+        unmountAnswers.foreach(writeAtomic(_, answer.toJSON))
+        unmountAnswers = Nil
         release()
 
   // Drops the mount without a last checkpoint, as a killed process would (for tests)
@@ -171,6 +185,7 @@ class WorkspaceMount private (
         .foreach { name =>
           val f      = folder / name
           val id     = name.stripSuffix(".json")
+          val done   = folder / s"${id}.done"
           val answer =
             try
               val m =
@@ -186,18 +201,23 @@ class WorkspaceMount private (
                     .collect { case JSONString(s) =>
                       s
                     }
-                  val c = checkpointNow(msg)
-                  ok(c)
+                  Some(ok(checkpointNow(msg)))
                 case Some(JSONString("unmount")) =>
                   requestStop()
-                  ok(None)
+                  unmountAnswers ::= done
+                  None
                 case other =>
-                  failure(s"Unknown request: ${other.getOrElse("none")}")
+                  Some(
+                    failure(
+                      StatusCode.INVALID_ARGUMENT,
+                      s"Unknown request: ${other.getOrElse("none")}"
+                    )
+                  )
             catch
-              case e: WvletLangException =>
-                failure(e.getMessage)
+              case NonFatal(e) =>
+                Some(failure(e))
           FileSystem.deleteIfExists(f)
-          writeAtomic(folder / s"${id}.done", answer.toJSON)
+          answer.foreach(a => writeAtomic(done, a.toJSON))
         }
     end if
 
@@ -216,9 +236,16 @@ class WorkspaceMount private (
         )
   )
 
-  private def failure(message: String): JSONObject = JSONObject(
-    Seq("ok" -> JSONBoolean(false), "error" -> JSONString(message))
+  private def failure(code: StatusCode, message: String): JSONObject = JSONObject(
+    Seq("ok" -> JSONBoolean(false), "code" -> JSONString(code.name), "error" -> JSONString(message))
   )
+
+  private def failure(e: Throwable): JSONObject =
+    e match
+      case w: WvletLangException =>
+        failure(w.statusCode, w.getMessage)
+      case other =>
+        failure(StatusCode.UNEXPECTED_STATE, String.valueOf(other.getMessage))
 
   // .wvlet/mount.json: what `status` shows of a running mount
   private def writeStatus(): Unit = writeAtomic(
@@ -297,12 +324,30 @@ object WorkspaceMount:
     val meta = spec.dir / WorkingCopy.MetaFolder / "workspace.json"
     val copy =
       if FileSystem.isFile(meta) then
-        val wc   = WorkingCopy.open(spec.dir, spec.profile, storeOptions)
-        val want = spec.fork.orElse(spec.branch).getOrElse(LogBranches.Main)
-        if !pinned && wc.branch != want then
-          throw StatusCode
-            .INVALID_ARGUMENT
-            .newException(s"${spec.dir} follows branch ${wc.branch}, not ${want}")
+        val wc                     = WorkingCopy.open(spec.dir, spec.profile, storeOptions)
+        val want                   = spec.fork.orElse(spec.branch).getOrElse(LogBranches.Main)
+        def mismatch(what: String) = StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${spec.dir} holds ${what}: mount it as it was, or into a new folder")
+        if wc.branch != want && (spec.fork.isDefined || spec.branch.isDefined || !pinned) then
+          throw mismatch(s"branch ${wc.branch}, not ${want}")
+        if wc.isPinned != pinned || wc.isReadOnly != (spec.readOnly || pinned) then
+          throw mismatch(
+            if wc.isPinned then
+              s"a read-only mount of version ${wc.base}"
+            else if wc.isReadOnly then
+              "a read-only mount"
+            else
+              "a read-write working copy"
+          )
+        if pinned then
+          val root = spec.database.stripSuffix("/")
+          val w    = new LogWarehouse(root, LogWarehouse.open(root, storeOptions(spec.profile)))
+          if wc.branch != LogBranches.Main then
+            w.useBranch(wc.branch)
+          val at = versionOf(w, spec)
+          if !at.contains(wc.base) then
+            throw mismatch(s"version ${wc.base}, not ${at.getOrElse("?")}")
         wc
       else
         val root = spec.database.stripSuffix("/")
@@ -310,16 +355,7 @@ object WorkspaceMount:
         val w    = new LogWarehouse(root, LogWarehouse.open(root, storeOptions(spec.profile)))
         if from != LogBranches.Main then
           w.useBranch(from)
-        val at = spec
-          .snapshot
-          .map(s =>
-            w.catalog
-              .latest
-              .snapshot(s)
-              .map(_.seq)
-              .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"No snapshot ${s}"))
-          )
-          .orElse(spec.at)
+        val at     = versionOf(w, spec)
         val branch =
           spec.fork match
             case Some(name) =>
@@ -399,6 +435,18 @@ object WorkspaceMount:
     end if
 
   end request
+
+  // The version a pinned mount shows: --at, or --snapshot's
+  private def versionOf(w: LogWarehouse, spec: Spec): Option[Long] = spec
+    .snapshot
+    .map(s =>
+      w.catalog
+        .latest
+        .snapshot(s)
+        .map(_.seq)
+        .getOrElse(throw StatusCode.INVALID_ARGUMENT.newException(s"No snapshot ${s}"))
+    )
+    .orElse(spec.at)
 
   // Writes a file at once, so a reader sees the old or the new one
   private def writeAtomic(f: IOPath, text: String): Unit =

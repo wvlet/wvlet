@@ -52,23 +52,29 @@ class WorkingCopy private (
   // Replaces index.json with the state, index, and conflicts held now
   private def save(): Unit = writeIndex(dir, state, index, conflicts)
 
-  private var lockDepth = 0
+  // The thread holding the folder's lock through this instance, for reentrant calls
+  private var owner = Option.empty[Thread]
 
   /**
     * Runs `body` holding the folder's lock (`.wvlet/lock`), after reading the metadata again, so a
-    * mount daemon and commands in other processes take turns and each sees the others' updates
+    * mount daemon and commands in other threads and processes take turns and each sees the others'
+    * updates
     */
   private[lstore] def locked[A](body: => A): A =
-    if lockDepth > 0 then
+    if synchronized(owner.contains(Thread.currentThread())) then
       body
     else
       val release = acquire(dir / MetaFolder / "lock")
-      lockDepth += 1
+      synchronized {
+        owner = Some(Thread.currentThread())
+      }
       try
         reload()
         body
       finally
-        lockDepth -= 1
+        synchronized {
+          owner = None
+        }
         release()
 
   // Reads the metadata another process may have replaced, keeping the profile given at open
@@ -658,7 +664,7 @@ class WorkingCopy private (
       source: String,
       message: Option[String]
   ): (StagedMerges.Outcome, Option[UpdateResult]) =
-    if conflicts.nonEmpty then
+    if conflicts.exists(_.reason != ConflictReason.Parked) then
       throw StatusCode
         .COMMIT_CONFLICT
         .newException(
@@ -1228,8 +1234,8 @@ object WorkingCopy:
           try
             FileSystem.tryLock(file)
           catch
-            case NonFatal(_) =>
-              // No file locks here: exclude this process only
+            case _: UnsupportedOperationException =>
+              // No file locks here (Scala.js): exclude this process only
               Some(null)
         l match
           case Some(x) =>

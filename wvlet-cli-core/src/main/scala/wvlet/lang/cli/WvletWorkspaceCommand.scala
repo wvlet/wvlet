@@ -150,6 +150,10 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
+    if !WvletMountCompat.supported then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException("wvlet workspace mount needs the JVM or native CLI")
     val options = WorkspaceMount.Options(
       checkpointMillis = checkpoint.fold(Some(30000L))(parseInterval),
       resolver = resolver
@@ -175,7 +179,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       s"Mounted ${workspace} (branch ${m.copy.branch}, version ${m.copy.base}, ${m
           .mode}) at ${dir}: " + "stop with wvlet workspace unmount or Ctrl-C"
     )
-    WvletWorkspaceCompat.runMount(m, c => printCheckpoint("Checkpoint", c))
+    WvletMountCompat.run(m, c => printCheckpoint("Checkpoint", c))
     println(s"Unmounted ${dir}")
 
   end mount
@@ -192,7 +196,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     val folder = IOPath.parse(dir.getOrElse("."))
     WorkspaceMount.request(folder, "checkpoint", message) match
       case Some(answer) =>
-        printAnswer(answer)
+        printAnswer(answer, "Committed")
       case None =>
         printCheckpoint("Checkpoint", workingCopy(dir, profile).checkpoint(message))
 
@@ -204,7 +208,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     val folder = IOPath.parse(dir.getOrElse("."))
     WorkspaceMount.request(folder, "unmount") match
       case Some(answer) =>
-        printAnswer(answer)
+        printAnswer(answer, "Unmounted")
       case None =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"No mount runs at ${folder}")
 
@@ -946,16 +950,23 @@ object WvletWorkspaceCommand:
     if c.settled.nonEmpty then
       println(s"The resolver settled ${c.settled.mkString(", ")}")
 
-  private def printAnswer(answer: Map[String, JSON.JSONValue]): Unit =
+  private def printAnswer(answer: Map[String, JSON.JSONValue], done: String): Unit =
     answer.get("error") match
       case Some(JSON.JSONString(e)) =>
-        throw StatusCode.INVALID_ARGUMENT.newException(e)
+        val code = answer
+          .get("code")
+          .collect { case JSON.JSONString(c) =>
+            c
+          }
+          .flatMap(c => StatusCode.values.find(_.name == c))
+          .getOrElse(StatusCode.UNEXPECTED_STATE)
+        throw code.newException(e)
       case _ =>
         answer.get("version") match
           case Some(JSON.JSONLong(v)) =>
-            println(s"Checkpoint version ${v}")
+            println(s"${done}: checkpoint version ${v}")
           case _ =>
-            println("Done")
+            println(s"${done}: nothing to commit")
         answer
           .get("parked")
           .foreach {
