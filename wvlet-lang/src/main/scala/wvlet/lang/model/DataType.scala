@@ -249,6 +249,8 @@ object DataType extends LogSupport:
     t match
       case IntType | LongType =>
         "bigint"
+      case ShortType | ByteType =>
+        t.sqlExpr
       case FloatType | RealType | DoubleType =>
         dbType match
           case DBType.DuckDB =>
@@ -627,10 +629,17 @@ object DataType extends LogSupport:
   abstract class NumericType(name: String) extends PrimitiveType(name):
     override def isResolved: Boolean = true
 
-  case object ByteType  extends NumericType("byte")
-  case object ShortType extends NumericType("short")
-  case object IntType   extends NumericType("int")
-  case object LongType  extends NumericType("long")
+  // SQL names of the integer types: DuckDB alone accepts byte, short, and long
+  case object ByteType extends NumericType("byte"):
+    override def sqlExpr: String = "tinyint"
+
+  case object ShortType extends NumericType("short"):
+    override def sqlExpr: String = "smallint"
+
+  case object IntType extends NumericType("int")
+
+  case object LongType extends NumericType("long"):
+    override def sqlExpr: String = "bigint"
 
   abstract class FractionType(name: String) extends NumericType(name):
     override def isResolved: Boolean = true

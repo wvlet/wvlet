@@ -1,0 +1,11 @@
+-- run flow writes its summary table on Trino, which has no temporary tables
+create schema main if not exists
+
+flow TrinoRunFlowPipeline = {
+  stage src = from [[1, 'a'], [2, 'b']] as t(id, name)
+  stage picked = from src | where name = 'a'
+}
+
+run flow TrinoRunFlowPipeline
+| where state = 'success'
+test _.size should be 2
