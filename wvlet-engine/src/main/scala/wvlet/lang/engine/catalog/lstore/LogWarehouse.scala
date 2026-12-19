@@ -1183,9 +1183,12 @@ class LogWarehouse(
       .sorted
 
   /**
-    * `create workspace <key> [with k: v]`: a new workspace, sharing its schema's names with tables
+    * `create workspace <key> [with k: v]`: a new workspace, sharing its schema's names with tables.
+    * Property `template` expands to the properties of a kind of workspace
+    * ([[LogWorkspaces.templateProperties]])
     */
-  def createWorkspace(key: String, properties: Map[String, String], ifNotExists: Boolean): Unit =
+  def createWorkspace(key: String, options: Map[String, String], ifNotExists: Boolean): Unit =
+    val properties = LogWorkspaces.withTemplate(options)
     checkProperties(properties)
     if !(ifNotExists && workspaceIn(current, key).nonEmpty) then
       commit(key) { (tx, view) =>
@@ -1211,9 +1214,20 @@ class LogWarehouse(
     }
     touch(key)
 
-  private def checkProperties(properties: Map[String, String]): Unit = LogMerges
-    .checkProperties(properties)
-    .foreach(why => throw StatusCode.INVALID_ARGUMENT.newException(why))
+  private def checkProperties(properties: Map[String, String]): Unit =
+    LogMerges
+      .checkProperties(properties)
+      .foreach(why => throw StatusCode.INVALID_ARGUMENT.newException(why))
+    properties
+      .get(RetentionPolicy.DaysProperty)
+      .filter(d => RetentionPolicy.parseDays(d).forall(_ < 0))
+      .foreach(d =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Invalid ${RetentionPolicy.DaysProperty} '${d}': use a number of days, or inf"
+          )
+      )
 
   // Workspace `key`, whose files this branch may change without a merge. The committer checks the
   // same rule; this one fails before any upload, and isn't a conflict to retry
@@ -2245,6 +2259,12 @@ class LogWarehouse(
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(e.getMessage.stripPrefix("requirement failed: "))
+    if droppedDays.exists(_.isInfinite) || key.isEmpty && days.exists(_.isInfinite) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "Infinite retention is for one table or workspace: call set_retention(table: 't', days: 'inf')"
+        )
     key match
       case None =>
         val p = policyOf(base)
@@ -2265,7 +2285,7 @@ class LogWarehouse(
               SetProperties(
                 tx.ref(relationOf(view)._1),
                 Map(
-                  RetentionPolicy.DaysProperty     -> p.days.toString,
+                  RetentionPolicy.DaysProperty     -> RetentionPolicy.daysText(p.days),
                   RetentionPolicy.VersionsProperty -> p.versions.toString
                 )
               )

@@ -44,6 +44,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   def help: Unit = println(
     "Usage: wvlet workspace (ls|get|put|rm|log|diff|blame) <database path> <workspace> ... " +
       "[--profile <AWS profile>]\n" +
+      "       wvlet workspace create <database path> <workspace> [--template source]\n" +
       "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>] " +
       "[--resolver <command>]\n" +
       "       wvlet workspace merge-conflicts <database path> [--into <branch>]\n" +
@@ -484,6 +485,30 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
           s"Committed version ${v}: ${r.written.size} " + s"written, ${r.unchanged.size} unchanged"
         )
     )
+
+  @command(description = "Create a workspace; --template source keeps history forever")
+  def create(
+      @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
+      database: String,
+      @argument(description = "The workspace: docs, or sales.docs in schema sales")
+      workspace: String,
+      @option(
+        prefix = "--template",
+        description =
+          "source: main takes merges only, and every version is kept (retention.days = inf)"
+      )
+      template: Option[String] = None,
+      @option(prefix = "--if-not-exists", description = "Do nothing when the workspace exists")
+      ifNotExists: Boolean = false,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    open(database, profile).createWorkspace(
+      workspace,
+      template.map(LogWorkspaces.TemplateOption -> _).toMap,
+      ifNotExists
+    )
+    println(s"Created workspace ${workspace}${template.fold("")(t => s" (template ${t})")}")
 
   @command(description = "Remove files and folders (ending in /) as one commit")
   def rm(

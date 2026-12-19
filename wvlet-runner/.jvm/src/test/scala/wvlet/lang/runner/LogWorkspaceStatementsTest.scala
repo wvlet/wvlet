@@ -159,6 +159,19 @@ class LogWorkspaceStatementsTest extends UniTest:
     }
   }
 
+  test("should keep a source workspace's history forever") {
+    withDocs { (e, src) =>
+      e.query("create workspace src with template: 'source'")
+      // main takes merges only
+      errorOf(e, s"put '${src}' to src").statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.query("call set_retention(table: 'src', versions: 1)").rows.flatten.mkString shouldContain
+        "\"days\":\"inf\""
+      e.query("call set_retention(table: 'docs', days: 'inf')").rows.flatten.mkString shouldContain
+        "\"days\":\"inf\""
+      errorOf(e, "call set_retention(days: 'inf')").statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    }
+  }
+
   test("should read brackets in a local path literally") {
     withDocs { (e, src) =>
       e.query(s"put '${src}-other/[draft].md' to docs/'d.md'")

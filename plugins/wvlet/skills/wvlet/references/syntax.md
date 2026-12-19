@@ -383,6 +383,7 @@ call rewrite_files('events', sort_by: 'time')  -- merge small data files (under 
 call export_iceberg('orders')              -- write iceberg/orders/ for other engines (version: 120 to fix one; 'sales.orders' writes iceberg/sales.orders/); call drop_iceberg_export('orders') removes it
 call check()                               -- check the log, data files, and roots (status ok or failed)
 call set_retention(days: 30, versions: 5)  -- keep 30 days of versions (table: 'events' for one table)
+call set_retention(table: 'src', days: 'inf')  -- one table or workspace keeps every version from its creation
 call expire()                              -- delete files no retained version reads (also automatic after writes, blocks, builds)
 call remove_orphans()                      -- delete garbage older than 3 days: failed writes, stale staging, dropped branches
 restore table orders                       -- restore the latest dropped orders with its versions (as orders_old: another name)
@@ -429,6 +430,7 @@ revert changeset 12                        -- undo version 12's file changes as 
 cherry-pick changeset 30 from branch dev   -- apply dev's changeset here; conflicts stage as in a merge
 rebase branch dev onto main as dev2        -- replay dev's changesets onto main's head (no `as`: re-create dev); after a conflict, resolve on dev2 and run it again
 call set_workspace('docs', main_commits: 'merges')  -- main takes docs' changes only by merges
+create workspace src with template: 'source'  -- main_commits: 'merges' and retention_days: 'inf' (history kept forever)
 ```
 
 `import` gives something a new name (a module, or a database by path: `import database 'data/prod'` names it `prod`, the path's last part without a database file extension (`.duckdb`, `.ddb`, `.db`, `.sqlite`); add `as x` for another name or when that part isn't a plain name; `import 'path' as x` is the short form); `use` switches the current context, with an explicit kind: `use connector c`, `use schema s`, `use database prod`, `use branch b`, `use device gpu|cpu`. Bare `use x` is a shorthand. Devices, imported databases, and profile connectors never share a name: an import alias can't be a connector name, and connectors can't be named `system`, `tpch`, `tpcds`, `gpu`, or `cpu`. Versions go on reads (`from t at version n`), never on `import` or `use`. An L-Store `import` or `create database` works under any connector: under Trino or Snowflake it opens on the profile's wvlet engine, and a query reading only `prod.main.t` runs there, and a join with the active connector's tables runs as a federated query.

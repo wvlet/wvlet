@@ -151,7 +151,7 @@ class LogCatalogWorkspaceRetentionTest extends UniTest:
     w.refresh()
     val id = w.catalog.latest.tableId("docs").get
     w.catalog.latest.workspace(id).get.properties shouldBe
-      Map(RetentionPolicy.DaysProperty -> "30.0", RetentionPolicy.VersionsProperty -> "1")
+      Map(RetentionPolicy.DaysProperty -> "30", RetentionPolicy.VersionsProperty -> "1")
   }
 
   test("should restore the latest dropped workspace of a name") {
@@ -182,6 +182,76 @@ class LogCatalogWorkspaceRetentionTest extends UniTest:
     w.restoresWorkspace("docs", Some(v1)) shouldBe true
     intercept[WvletLangException](w.restoreWorkspace("docs", Some(v1), Some("old")))
       .statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("should keep every version of a workspace with retention.days = inf") {
+    val (storage, c, w, s1) = withDocs(Map(RetentionPolicy.DaysProperty -> "inf"))
+    // Other commits move the database's floor past the workspace's versions
+    commit(c, "t3", Seq(CreateWorkspace("other", Map.empty)))
+    val later = System.currentTimeMillis() + 10000 * day
+    c.expire(Some(RetentionPolicy(0, 1)), now = later)
+    c.expire(Some(RetentionPolicy(0, 1)), now = later + 4 * day)
+    (c.floor.of(w) < s1) shouldBe true
+    CatalogExpiry.checkRetained(c, Some(w), s1, "docs")
+    c.at(s1).entry(w, "a.md").map(_.objectPath) shouldBe Some("workspaces/w/t1-0")
+    objects(storage) shouldBe Seq("workspaces/w/t1-0", "workspaces/w/t2-0")
+  }
+
+  test("should parse inf and numbers as retention days") {
+    RetentionPolicy.parseDays("inf") shouldBe Some(Double.PositiveInfinity)
+    RetentionPolicy.parseDays("Infinity") shouldBe Some(Double.PositiveInfinity)
+    RetentionPolicy.parseDays("30") shouldBe Some(30.0)
+    RetentionPolicy.parseDays("NaN") shouldBe None
+    RetentionPolicy.parseDays("forever") shouldBe None
+    RetentionPolicy.daysText(Double.PositiveInfinity) shouldBe "inf"
+    RetentionPolicy
+      .ofTable(Map(RetentionPolicy.DaysProperty -> "inf"), RetentionPolicy())
+      .map(_.days) shouldBe Some(Double.PositiveInfinity)
+    RetentionPolicy(Double.PositiveInfinity).toString shouldBe "inf days, 1 versions"
+  }
+
+  test("should set infinite retention on a workspace, not on the database") {
+    val w = warehouse()
+    w.setRetention(Some("docs"), Some(Double.PositiveInfinity), None).days shouldBe
+      Double.PositiveInfinity
+    w.refresh()
+    val id = w.catalog.latest.tableId("docs").get
+    w.catalog.latest.workspace(id).get.properties.get(RetentionPolicy.DaysProperty) shouldBe
+      Some("inf")
+    intercept[WvletLangException](w.setRetention(None, Some(Double.PositiveInfinity), None))
+      .statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    intercept[WvletLangException](w.setRetention(None, None, None, Some(Double.PositiveInfinity)))
+      .statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should create a source workspace from its template") {
+    val w = warehouse()
+    w.createWorkspace("src", Map(LogWorkspaces.TemplateOption -> "source"), ifNotExists = false)
+    w.refresh()
+    val id = w.catalog.latest.tableId("src").get
+    w.catalog.latest.workspace(id).get.properties shouldBe
+      Map(
+        LogMerges.MainCommitsProperty -> LogMerges.MergesOnly,
+        RetentionPolicy.DaysProperty  -> "inf"
+      )
+    intercept[WvletLangException](
+      w.createWorkspace("x", Map(LogWorkspaces.TemplateOption -> "nope"), ifNotExists = false)
+    ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+    intercept[WvletLangException](
+      w.createWorkspace("y", Map(RetentionPolicy.DaysProperty -> "forever"), ifNotExists = false)
+    ).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+  }
+
+  test("should show no restorable_until for a dropped table kept forever") {
+    val storage = MemoryLogStorage()
+    val c       = LogCatalog.create(storage)
+    commit(c, "t0", Seq(CreateTable("t", Seq(ColumnDef("id", "long")))))
+    val t = c.latest.tableId("t").get
+    commit(c, "t1", Seq(SetProperties(t, Map(RetentionPolicy.DaysProperty -> "inf"))))
+    commit(c, "t2", Seq(DropTable(t)))
+    val rows = LogSystemTables.droppedRows(c, c.head)
+    rows.size shouldBe 1
+    rows.head.last shouldBe null
   }
 
 end LogCatalogWorkspaceRetentionTest

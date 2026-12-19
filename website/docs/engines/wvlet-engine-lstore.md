@@ -358,6 +358,14 @@ create workspace docs with main_commits: 'merges'
 call set_workspace('docs', main_commits: 'direct')   -- change it later
 ```
 
+A workspace that holds source code keeps its whole history, as a git repository does. `template: 'source'` sets both `main_commits: 'merges'` and `retention_days: 'inf'`, which keeps every version of the workspace from its creation, whatever the database's retention:
+
+```wvlet
+create workspace src with template: 'source'
+```
+
+From the shell, `wvlet workspace create <database path> src --template source` does the same.
+
 With an access policy on a server, `merge`, `resolve`, `abort`, `revert`, `cherry-pick`, and `rebase` need an admin.
 
 ### Revert and cherry-pick {#revert}
@@ -567,12 +575,13 @@ To change the policy, or to expire now:
 ```wvlet
 call set_retention(days: 30, versions: 5)               -- the database keeps 30 days, and at least 5 versions
 call set_retention(table: 'events', days: 90)           -- one table or workspace keeps more (or fewer) of its own versions
+call set_retention(table: 'src', days: 'inf')           -- one table or workspace keeps every version from its creation
 call set_retention(dropped_days: 30)                    -- keep dropped tables restorable for 30 days (0 turns it off)
 call expire()                                           -- expire now (call prod.expire() for an imported database)
 call remove_orphans()                                   -- remove only the garbage (see below)
 ```
 
-`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, then the garbage removed, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0,"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0,"log_batches_deleted":40}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted.
+`call expire()` returns one row whose `content` gives the oldest version still readable and, per table, the versions expired and the files and bytes deleted, then the garbage removed, such as `{"floor":120,"tables":[{"table":"orders","versions":3,"files":3,"bytes":5120}],"partition_sets":0,"orphan_files":2,"orphan_bytes":4096,"staging":1,"branches":0,"log_batches_deleted":40}`. A table's own policy counts that table's versions and is stored as table properties (`retention.days`, `retention.versions`). `days: 'inf'` is for one table or workspace, not the database: it keeps every version since the table or workspace was created, and its dropped copies show no `restorable_until`. `days: 0` keeps only the last versions. From the shell, `wvlet catalog expire <database path>` does the same and prints a table of what it deleted.
 
 Expiry can't be undone. Reading an expired version, with `at version` or `create table … clone … at version`, fails with `VERSION_EXPIRED` and names the oldest readable version. A long-running reader that holds a version past the window can lose its files, so keep the window longer than your longest query or job, or create a snapshot for a version you need later.
 
