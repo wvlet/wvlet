@@ -358,7 +358,8 @@ object GenSQL extends Phase("generate-sql"):
     def has(n: String) = tableNames.exists(_.equalsIgnoreCase(n))
     val names          = fields.map(_.name.name)
     if tableNames.isEmpty || fields.isEmpty || !input.relationType.isResolved ||
-      names.exists(n => n.isEmpty || n == "*")
+      // Unnamed columns have placeholder names such as <empty>
+      names.exists(n => n.isEmpty || n == "*" || n.startsWith("<"))
     then
       None
     else if names.size == tableNames.size && names.zip(tableNames).forall(_.equalsIgnoreCase(_)) ||
@@ -378,8 +379,16 @@ object GenSQL extends Phase("generate-sql"):
                   .mkString(", ")})",
             a.sourceLocation
           )
+      if names.distinctBy(_.toLowerCase).size != names.size then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(
+            s"The appended rows have duplicate column names: ${names.mkString(", ")}",
+            a.sourceLocation
+          )
       val gen = sqlGeneratorFor(context.dbType)
       Some(names.map(n => gen.print(UnquotedIdentifier(n, a.span))))
+    end if
 
   end appendColumnsByName
 
