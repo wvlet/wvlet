@@ -43,7 +43,8 @@ class CatalogRootStateTest extends UniTest:
     val tables                                = v.tables.toIndexedSeq
     def pick[A](xs: IndexedSeq[A]): Option[A] = Option.when(xs.nonEmpty)(xs(r.nextInt(xs.size)))
     val table                                 = pick(tables)
-    r.nextInt(12) match
+    val workspace                             = pick(v.workspaces.map(_._1).toIndexedSeq)
+    r.nextInt(16) match
       case 0 | 1 =>
         Seq(CreateTable(s"t${n}", Seq(ColumnDef("id", "long"), ColumnDef("name", "string"))))
       case 2 | 3 | 4 =>
@@ -68,6 +69,25 @@ class CatalogRootStateTest extends UniTest:
         table.map((id, _) => CloneTable(s"c${n}", id, (c.head - r.nextInt(3)).max(id.seq))).toSeq
       case 10 =>
         Seq(CreateSnapshot(s"s${n}", table.map(_._1), (c.head - r.nextInt(3)).max(1L)))
+      case 12 =>
+        Seq(CreateWorkspace(s"w${n}", Map.empty))
+      case 13 | 14 =>
+        // Paths of a few chunks, so roots reuse some chunks and cut others again
+        workspace
+          .map(w =>
+            PutFiles(
+              w,
+              (0 to r.nextInt(6))
+                .map(_ => f"p${r.nextInt(40)}%02d")
+                .distinct
+                .map(p => p -> WorkspaceEntry(s"workspaces/w/tx${n}-${p}", n, n, "0" * 64))
+            )
+          )
+          .toSeq
+      case 15 =>
+        workspace
+          .flatMap(w => pick(v.entries(w).map(_._1).toIndexedSeq).map(p => DeleteFiles(w, Seq(p))))
+          .toSeq
       case _ =>
         table
           .map((id, t) =>
@@ -81,6 +101,17 @@ class CatalogRootStateTest extends UniTest:
 
   end randomOps
 
+  // Commits `randomOps` as transaction `tx<n>`, whose workspace objects it names
+  private def step(c: LogCatalog, r: Random, n: Int): Unit = c.commitAll(
+    Seq(c.transaction(randomOps(c, r, n), Nil, txId = s"tx${n}"))
+  )
+
+  // A catalog that writes workspace chunks of 3 paths
+  private def create(storage: LogStorage): LogCatalog =
+    val c = LogCatalog.create(storage)
+    c.rootChunkPaths = 3
+    c
+
   // Everything a read at each version sees: the state hash and the system relations
   private def reads(c: LogCatalog, from: Long = 0L) = (from to c.head).map { s =>
     val v = c.at(s)
@@ -90,7 +121,8 @@ class CatalogRootStateTest extends UniTest:
       v.commits.toSeq,
       v.snapshots.toSeq,
       v.sets.toSeq,
-      v.partitions.toSeq.map((k, p) => (k, p.file.path, p.file.rows, p.schemaVersion))
+      v.partitions.toSeq.map((k, p) => (k, p.file.path, p.file.rows, p.schemaVersion)),
+      v.workspaces.toSeq.map((w, _) => (w, v.entries(w).toSeq, v.pathChanges(w, "").toSeq))
     )
   }
 
@@ -106,11 +138,11 @@ class CatalogRootStateTest extends UniTest:
   test("should read every version from a root and the tail as from full replay") {
     for seed <- 1 to 8 do
       val storage = newStorage()
-      val c       = LogCatalog.create(storage)
+      val c       = create(storage)
       val r       = Random(seed)
       val roots   = Seq.newBuilder[Long]
       for n <- 1 to 40 do
-        c.commit(randomOps(c, r, n))
+        step(c, r, n)
         if r.nextInt(5) == 0 then
           c.compact(stateHash = r.nextBoolean()).foreach(root => roots += root.seq)
       c.head > 25 shouldBe true
@@ -127,16 +159,16 @@ class CatalogRootStateTest extends UniTest:
 
   test("should commit on a catalog opened from a root as on a replayed one") {
     val storage = newStorage()
-    val c       = LogCatalog.create(storage)
+    val c       = create(storage)
     val r       = Random(42)
     for n <- 1 to 30 do
-      c.commit(randomOps(c, r, n))
+      step(c, r, n)
     c.compact()
     val opened = LogCatalog.open(storage)
     opened.root.isDefined shouldBe true
     // New commits validate against the root's state
     for n <- 31 to 50 do
-      opened.commit(randomOps(opened, r, n))
+      step(opened, r, n)
     reads(opened) shouldBe reads(LogCatalog.open(storage, maxRootSeq = 0))
     // A retried transaction of a commit the root holds stays idempotent
     val (txId, row) = opened.latest.commits.toSeq.head
@@ -162,12 +194,53 @@ class CatalogRootStateTest extends UniTest:
     second.commits.size shouldBe first.commits.size + 1
   }
 
+  test("should reuse the chunks of workspace paths no change touched") {
+    val storage = newStorage()
+    val c       = create(storage)
+    c.commit(Seq(CreateWorkspace("docs", Map.empty)))
+    val w                                 = c.latest.tableId("docs").get
+    def put(n: Int, paths: String*): Unit = c.commitAll(
+      Seq(
+        c.transaction(
+          Seq(
+            PutFiles(
+              w,
+              paths.map(p => p -> WorkspaceEntry(s"workspaces/w/t${n}-${p}", 1, 1, "0" * 64))
+            )
+          ),
+          Nil,
+          txId = s"t${n}"
+        )
+      )
+    )
+    put(1, (0 until 12).map(i => f"p${i}%02d")*)
+    val first = c.compact().get.state.workspaces(w)
+    first.map(ch => (ch.first, ch.last)) shouldBe
+      Seq(("p00", "p02"), ("p03", "p05"), ("p06", "p08"), ("p09", "p11"))
+    // A change in the second chunk's range, and one after the last chunk
+    put(2, "p04", "p07a")
+    c.commit(Seq(DeleteFiles(w, Seq("p10"))))
+    put(4, "q")
+    val second = c.compact().get.state.workspaces(w)
+    second(0) shouldBe first(0)
+    second.map(ch => (ch.first, ch.last)) shouldBe
+      Seq(("p00", "p02"), ("p03", "p05"), ("p06", "p07a"), ("p08", "p10"), ("p11", "q"))
+    // The changed chunks in a row are cut again together
+    second.drop(1).map(_.segment).intersect(first.map(_.segment)) shouldBe Nil
+    // A path before the first chunk touches it
+    put(5, "a")
+    val third = c.compact().get.state.workspaces(w)
+    third.drop(1) shouldBe second.drop(1)
+    third.head.first shouldBe "a"
+    reads(LogCatalog.open(storage)) shouldBe reads(LogCatalog.open(storage, maxRootSeq = 0))
+  }
+
   test("should fall back to replay when a segment of a root is missing") {
     val storage = newStorage()
-    val c       = LogCatalog.create(storage)
+    val c       = create(storage)
     val r       = Random(7)
     for n <- 1 to 10 do
-      c.commit(randomOps(c, r, n))
+      step(c, r, n)
     val root = c.compact().get
     storage.delete(root.state.relations.path)
     val opened = LogCatalog.open(storage)
@@ -177,17 +250,17 @@ class CatalogRootStateTest extends UniTest:
 
   test("should open a branch from its parent's root up to the fork") {
     val storage = newStorage()
-    val c       = LogCatalog.create(storage)
+    val c       = create(storage)
     val r       = Random(11)
     for n <- 1 to 15 do
-      c.commit(randomOps(c, r, n))
+      step(c, r, n)
     val root = c.compact().get
-    c.commit(randomOps(c, r, 16))
+    step(c, r, 16)
     c.createBranch("dev")
     val dev = LogCatalog.open(storage, branch = "dev")
     dev.root.map(_.seq) shouldBe Some(root.seq)
     for n <- 17 to 25 do
-      dev.commit(randomOps(dev, r, n))
+      step(dev, r, n)
     reads(dev) shouldBe reads(LogCatalog.open(storage, branch = "dev", maxRootSeq = 0))
   }
 

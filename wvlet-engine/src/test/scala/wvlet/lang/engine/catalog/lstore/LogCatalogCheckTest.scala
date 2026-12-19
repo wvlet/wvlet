@@ -97,12 +97,18 @@ class LogCatalogCheckTest extends UniTest:
         retiredFiles = 2,
         SegmentRef("segments/3-a", 1L, 5),
         Map(t -> files),
-        Seq(CommitChunk(0, 3, SegmentRef("segments/3-c", 3L, 3)))
+        Seq(CommitChunk(0, 3, SegmentRef("segments/3-c", 3L, 3))),
+        Map(
+          LogId(2, 0, 0) -> Seq(WorkspaceChunk("a.md", "b/c.md", SegmentRef("segments/3-d", 4L, 4)))
+        )
       ),
       Some("0123456789abcdef")
     )
     hex(CatalogRoots.encode(r)) shouldBe goldenRoot
     CatalogRoots.decode(unhex(goldenRoot)) shouldBe r
+    // A format 1 root has no workspace chunks: its `relations` segment holds every workspace row
+    CatalogRoots.decode(unhex(goldenRootFormat1)) shouldBe
+      r.copy(state = r.state.copy(workspaces = Map.empty))
   }
 
   test("should read a partition set's checksum column, null when unknown") {
@@ -260,6 +266,13 @@ class LogCatalogCheckTest extends UniTest:
   }
 
   private val goldenRoot =
+    "575652540302939193930100009196d927706172746974696f6e5f736574732f312e302e302f726f" +
+      "6f742d332d782d302e706172717565740214cd04d290c390b0303132333435363738396162636465" +
+      "6698cd03e8010a0293ac7365676d656e74732f332d61010591929301000093ac7365676d656e7473" +
+      "2f332d6202049193000393ac7365676d656e74732f332d6303039192930200009195a4612e6d64a6" +
+      "622f632e6d64ac7365676d656e74732f332d6404048379d6cf"
+
+  private val goldenRootFormat1 =
     "575652540301939193930100009196d927706172746974696f6e5f736574732f312e302e302f726f" +
       "6f742d332d782d302e706172717565740214cd04d290c390b0303132333435363738396162636465" +
       "6697cd03e8010a0293ac7365676d656e74732f332d61010591929301000093ac7365676d656e7473" +

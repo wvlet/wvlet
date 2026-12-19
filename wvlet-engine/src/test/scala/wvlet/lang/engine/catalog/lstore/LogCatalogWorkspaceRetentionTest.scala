@@ -69,6 +69,21 @@ class LogCatalogWorkspaceRetentionTest extends UniTest:
     objects(storage) shouldBe Seq("workspaces/w/t1-0", "workspaces/w/t2-0")
   }
 
+  test("should write a workspace's chunks again without the versions a moved horizon prunes") {
+    val (storage, c, w, _) = withDocs(Map.empty)
+    val before             = c.compact().get.state.workspaces(w)
+    c.relations.workspaceFiles.versions((w, "a.md")).size shouldBe 2
+    c.expire(Some(RetentionPolicy(0, 1)), now = afterGrace)
+    c.expire(Some(RetentionPolicy(0, 1)), now = afterGrace + 4 * day)
+    val after = c.compact().get.state.workspaces(w)
+    after.map(_.segment).intersect(before.map(_.segment)) shouldBe Nil
+    // The root alone holds only the version a read at or above the horizon sees
+    val opened = LogCatalog.open(storage)
+    opened.root.map(_.seq) shouldBe c.root.map(_.seq)
+    opened.relations.workspaceFiles.versions((w, "a.md")).map(_.row.objectPath) shouldBe
+      Seq("workspaces/w/t2-0")
+  }
+
   test("should count a workspace's own versions for its retention.versions") {
     val (storage, c, w, s1) = withDocs(Map(RetentionPolicy.VersionsProperty -> "2"))
     // Commits to another workspace don't count as its versions

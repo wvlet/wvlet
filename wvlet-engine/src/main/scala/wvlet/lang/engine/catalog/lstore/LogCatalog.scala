@@ -134,6 +134,10 @@ class LogCatalog private (
       relations.adopt(r, 0L)
     }
 
+  /** The number of paths per workspace chunk the roots this catalog writes hold */
+  @volatile
+  private[lstore] var rootChunkPaths: Int = CatalogSegments.chunkPaths
+
   /** The last applied seq, without reading the log */
   def appliedSeq: Long = state.appliedSeq
 
@@ -338,7 +342,8 @@ class LogCatalog private (
         retiredBytes,
         retiredFiles,
         database,
-        pruning
+        pruning,
+        rootChunkPaths
       )
       val built = CatalogRoots
         .build(relations, relations.root, seq, content, database, pruning)
