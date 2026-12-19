@@ -65,7 +65,9 @@ object PreprocessLocalExpr extends Phase("preprocess-local-expr") with LogSuppor
       case p: ParenthesizedExpression =>
         integerValue(p.child)
       case u: ArithmeticUnaryExpr if u.sign == Sign.Negative =>
-        integerValue(u.child).map(v => -v)
+        integerValue(u.child).flatMap(v => exact(Math.negateExact(v)))
+      case u: ArithmeticUnaryExpr if u.sign == Sign.Positive =>
+        integerValue(u.child)
       case b: ArithmeticBinaryExpr =>
         for
           l <- integerValue(b.left)
@@ -73,15 +75,23 @@ object PreprocessLocalExpr extends Phase("preprocess-local-expr") with LogSuppor
           v <-
             b.exprType match
               case BinaryExprType.Add =>
-                Some(l + r)
+                exact(Math.addExact(l, r))
               case BinaryExprType.Subtract =>
-                Some(l - r)
+                exact(Math.subtractExact(l, r))
               case BinaryExprType.Multiply =>
-                Some(l * r)
+                exact(Math.multiplyExact(l, r))
               case _ =>
                 None
         yield v
       case _ =>
+        None
+
+  // An overflowing value is left unevaluated
+  private def exact(v: => Long): Option[Long] =
+    try
+      Some(v)
+    catch
+      case _: ArithmeticException =>
         None
 
 end PreprocessLocalExpr
