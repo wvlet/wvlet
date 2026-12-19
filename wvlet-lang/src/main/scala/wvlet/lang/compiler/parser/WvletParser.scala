@@ -4866,6 +4866,18 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             primaryExpressionRest(DotRef(expr, next, DataType.UnknownType, spanFrom(t)))
       case WvletToken.L_PAREN =>
         expr match
+          case n: NameExpr
+              if n.nameParts.size == 1 &&
+                (n.leafName.equalsIgnoreCase("cast") || n.leafName.equalsIgnoreCase("try_cast")) =>
+            // SQL-style cast(x as type), the same as x::type
+            consume(WvletToken.L_PAREN)
+            val e = expression()
+            consume(WvletToken.AS)
+            val tpe = dataType()
+            consume(WvletToken.R_PAREN)
+            primaryExpressionRest(
+              Cast(e, tpe, tryCast = n.leafName.equalsIgnoreCase("try_cast"), spanFrom(t))
+            )
           case n: NameExpr =>
             consume(WvletToken.L_PAREN)
             val args = functionArgs()

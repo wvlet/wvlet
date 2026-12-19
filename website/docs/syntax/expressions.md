@@ -45,7 +45,7 @@ SQL uses single quotes for strings and double quotes for names, so `"name"` mean
 A single colon gives a type to something you declare. A double colon converts a value at run time:
 
 - `:` is a **type annotation**, in declarations such as `param: int` and `val name: string`. After a string literal, it makes a typed literal: `'2025-01-01':date` is a date, and `'7 days':duration` is a duration.
-- `::` is a **type cast**. `expr::type` converts a value to the target type, the same as `cast(expr as type)` in SQL: `'2025-01-01'::date`, `price::int`.
+- `::` is a **type cast**. `expr::type` converts a value to the target type, the same as `cast(expr as type)` in SQL: `'2025-01-01'::date`, `price::int`. The SQL forms `cast(expr as type)` and `try_cast(expr as type)` also work; `try_cast` returns NULL when the value can't be converted.
 
 ```wvlet run
 select
