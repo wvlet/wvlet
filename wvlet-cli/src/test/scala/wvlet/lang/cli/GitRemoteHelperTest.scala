@@ -204,6 +204,21 @@ class GitRemoteHelperTest extends UniTest:
     db.file("feature_x", "src/b.wv") shouldBe "from u\n"
     git(c2, "fetch", "-q", "origin")
     tip(c2, "origin/feature_x") shouldBe feature
+
+    // One push of new commits and of a branch that starts at them
+    write(c1, "src/c.wv", "from v\n")
+    val third = commit(c1, "Add c")
+    git(c1, "push", "-q", "origin", "feature_x", "feature_x:feature_z")
+    db.file("feature_z", "src/c.wv") shouldBe "from v\n"
+    git(c2, "fetch", "-q", "origin")
+    tip(c2, "origin/feature_z") shouldBe third
+  }
+
+  test("should refuse a relative database path") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      GitRemoteHelper.parseUrl("./db#src")
+    }
+    GitRemoteHelper.parseUrl("s3://bucket/db#src") shouldBe ("s3://bucket/db", "src")
   }
 
   test("should reject a push to a branch that moved since the fetch") {

@@ -219,14 +219,17 @@ class GitRemoteHelper(
         case GitStreamCommand.Done =>
           done = true
         case _ =>
-    val shas    = awaitGitMarks(byRef.values.flatten.flatMap(_.mark).toSet)
-    val marks   = readOurMarks()
+    val shas = awaitGitMarks(byRef.values.flatten.flatMap(_.mark).toSet)
+    // Grows with each ref, so a new branch can start from a commit another ref just pushed
+    val marks   = mutable.Map.from(readOurMarks())
     val state   = readState()
     val records = Seq.newBuilder[MarkRecord]
     byRef.foreach { (ref, commits) =>
       val answer =
         try
-          records ++= pushRef(ref, commits, resets.get(ref).flatten, blobs, shas, marks, state)
+          val pushed = pushRef(ref, commits, resets.get(ref).flatten, blobs, shas, marks, state)
+          pushed.foreach(r => marks(r.mark) = r)
+          records ++= pushed
           s"ok ${ref}"
         catch
           case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
@@ -249,7 +252,7 @@ class GitRemoteHelper(
       reset: Option[GitCommitRef],
       blobs: collection.Map[Int, Array[Byte]],
       shas: Map[Int, GitSha],
-      marks: Map[Int, MarkRecord],
+      marks: collection.Map[Int, MarkRecord],
       state: mutable.Map[String, (Long, Option[Int])]
   ): Seq[MarkRecord] =
     if !ref.startsWith("refs/heads/") then
@@ -279,7 +282,7 @@ class GitRemoteHelper(
             Some(v)
           case Some(_) =>
             throw StatusCode.COMMIT_CONFLICT.newException("fetch first")
-          case None if !history.branches.contains(branch) && base.isEmpty =>
+          case None if base.isEmpty && !history.hasHistory(branch) =>
             // A branch whose workspace has no commits yet takes a root commit
             None
           case None =>
@@ -394,7 +397,15 @@ object GitRemoteHelper:
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"A wvlet remote is wvlet::<database>#<workspace>, not wvlet::${url}")
-    (url.substring(0, i), url.substring(i + 1))
+    val database = url.substring(0, i)
+    // git runs the helper from the clone's top folder, so a relative path would move
+    if !database.contains("://") && !database.startsWith("/") then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"The database of a wvlet remote is an absolute path or a URI, not ${database}"
+        )
+    (database, url.substring(i + 1))
 
   /** The hidden command `git-remote-wvlet` runs, which `wvlet --help` doesn't list */
   val Command = "git-remote-helper"

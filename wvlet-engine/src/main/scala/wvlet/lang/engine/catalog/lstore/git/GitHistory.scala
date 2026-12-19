@@ -63,6 +63,9 @@ class GitHistory(
     val names = LogBranches.Main +: warehouse.catalog.branches.map(_.name).sorted
     names.filter(b => hasHistory(open(b)))
 
+  /** Whether branch `branch` has a commit of the workspace */
+  def hasHistory(branch: String): Boolean = hasBranch(branch) && hasHistory(open(branch))
+
   private def hasHistory(w: LogWarehouse): Boolean =
     val head = w.catalog.head
     w.workspaceIdAt(workspace, head)
