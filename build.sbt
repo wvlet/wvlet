@@ -43,6 +43,9 @@ ThisBuild / resolvers += "wvlet" at "https://repo.wvlet.org/maven2/"
 
 Global / onChangedBuildSource := ReloadOnSourceChanges
 Global / scalaVersion         := SCALA_3
+// One Scala.js link at a time: parallel links of the large test bundles overflowed CI's 4 GB heap
+Global / concurrentRestrictions +=
+  Tags.limit(org.scalajs.sbtplugin.ScalaJSPlugin.autoImport.ScalaJSTags.Link, 1)
 
 // Versions are YYYY.(milestone).patch, so the first two components form the binary-compatible series
 ThisBuild / versionScheme := Some("pvp")
