@@ -917,10 +917,9 @@ object FunctionInliner extends ContextLogSupport:
     * functions, a target that checks function names ([[DBType.checksFunctionNames]]) rejects a
     * fragment only other engines define, and other targets take its first variant
     */
-  private def partialQueryVariant(
-      info: PartialQuerySymbolInfo,
-      p: PartialQueryApply
-  )(using context: Context): PartialQuerySymbolInfo =
+  private def partialQueryVariant(info: PartialQuerySymbolInfo, p: PartialQueryApply)(using
+      context: Context
+  ): PartialQuerySymbolInfo =
     val best = info.variants.maxBy(v => contextScore(v.contextNames, context))
     if context.dbType.checksFunctionNames && contextScore(best.contextNames, context) == 0 then
       throw StatusCode
