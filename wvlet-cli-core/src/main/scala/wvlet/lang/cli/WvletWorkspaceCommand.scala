@@ -56,7 +56,8 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       "       wvlet workspace cherry-pick <database path> <version>[.<tx>] [--from <branch>] " +
       "[--into <branch>]\n" +
       "       wvlet workspace rebase <database path> <branch> [--onto <branch>] [--as <branch>]\n" +
-      "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b]\n" +
+      "       wvlet workspace clone <database path> <workspace> [<folder>] [--branch b] [--lazy]\n" +
+      "       wvlet workspace fetch [<glob>...] [--dir <folder>]\n" +
       "       wvlet workspace (status|diff|commit -m <message>|pull|checkout <branch>|" +
       "branch <name>|merge <branch>|log [<path>]|blame [<glob>]|resolve <path>... [--theirs]) [--dir <folder>]"
   )
@@ -75,6 +76,11 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       branch: Option[String] = None,
       @option(prefix = "--at", description = "The version to start from (default: the latest)")
       at: Option[Long] = None,
+      @option(
+        prefix = "--lazy",
+        description = "Leave files of 256 KB or more out until fetched (wvlet workspace fetch)"
+      )
+      lazyFiles: Boolean = false,
       @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
       profile: Option[String] = None
   ): Unit =
@@ -86,9 +92,29 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       branch.getOrElse(LogBranches.Main),
       at,
       profile,
-      WvletCatalogCompactCommand.options
+      WvletCatalogCompactCommand.options,
+      lazyFiles
     )
     println(s"Cloned ${workspace} (branch ${wc.branch}, version ${wc.base}) into ${folder}")
+
+  end clone
+
+  @command(description = "Download the files a lazy clone left out (all, or those matching globs)")
+  def fetch(
+      @argument(description = "Globs of the paths to fetch: * and ? in a folder, ** across")
+      globs: Seq[String] = Nil,
+      @option(prefix = "--dir", description = "The workspace folder (default: the current one)")
+      dir: Option[String] = None,
+      @option(prefix = "--profile", description = "The AWS profile of an s3:// database")
+      profile: Option[String] = None
+  ): Unit =
+    val fetched = workingCopy(dir, profile).fetch(globs)
+    println(
+      if fetched.isEmpty then
+        "Nothing to fetch"
+      else
+        s"Fetched ${fetched.size} files"
+    )
 
   @command(description = "Show a workspace folder's changes against its version, and conflicts")
   def status(
@@ -106,6 +132,8 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     st.conflicts.foreach(c => println(s"C ${c.path} (${c.reason.toString.toLowerCase} conflict)"))
     if st.changes.isEmpty && st.conflicts.isEmpty then
       println("No local changes")
+    if st.unfetched.nonEmpty then
+      println(s"${st.unfetched.size} files not fetched yet (wvlet workspace fetch)")
 
   @command(description = "Commit a workspace folder's changes to its branch, as one push")
   def commit(

@@ -282,4 +282,26 @@ class WvletWorkspaceCommandTest extends UniTest:
       "\"entries\":2"
   }
 
+  test("should clone lazily and fetch the files left out") {
+    val ldb = s"${base}/ldb"
+    val big = s"${base}/l/model.bin"
+    FileSystem.writeBytes(IOPath.parse(big), Array.fill[Byte](300 * 1024)(5))
+    WvletMain.main(
+      Array(
+        "run",
+        s"""create database '${ldb}' as d
+           |use d
+           |create workspace docs
+           |put '${big}' to docs/'model.bin'""".stripMargin
+      )
+    )
+    val wc = s"${base}/lwc"
+    output("workspace", "clone", ldb, "docs", wc, "--lazy") shouldContain "Cloned docs"
+    FileSystem.exists(IOPath.parse(s"${wc}/model.bin")) shouldBe false
+    output("workspace", "status", "--dir", wc) shouldContain "1 files not fetched yet"
+    output("workspace", "fetch", "--dir", wc) shouldContain "Fetched 1 files"
+    FileSystem.readBytes(IOPath.parse(s"${wc}/model.bin")).length shouldBe 300 * 1024
+    output("workspace", "fetch", "--dir", wc) shouldContain "Nothing to fetch"
+  }
+
 end WvletWorkspaceCommandTest
