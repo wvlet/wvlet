@@ -1479,6 +1479,15 @@ enum Optimization(val name: String):
     */
   case CseFunctionIds extends Optimization("cse_function_ids")
 
+  /**
+    * `substring(s, start, len)` with constant `start` and `len` computes over the whole string
+    * vector, cutting strings without surrogate chars by char index instead of counting code points
+    * per row, and returning cached strings for one-char results
+    * ([[wvlet.lang.engine.expr.SubstringKernel]]). A per-row `substring(h, i, 1)` over a hex digest
+    * spent ~10% of its CPU building substrings
+    */
+  case VectorSubstring extends Optimization("vector_substring")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */
