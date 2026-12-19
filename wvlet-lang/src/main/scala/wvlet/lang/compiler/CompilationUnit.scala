@@ -110,6 +110,9 @@ case class CompilationUnit(
         cachedDefinitions = Some((plan, found))
         found
 
+  // Columns of the tables this unit's earlier statements save, set by the typer
+  var savedTableTypes: Map[String, wvlet.lang.model.DataType.SchemaType] = Map.empty
+
   // Fully-typed plan tree
   var resolvedPlan: LogicalPlan        = LogicalPlan.empty
   var modelDependencies: DependencyDAG = DependencyDAG.empty

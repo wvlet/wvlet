@@ -107,6 +107,7 @@ object Typer extends Phase("typer") with LogSupport:
   override def run(unit: CompilationUnit, context: Context): CompilationUnit =
     trace(s"Running new typer on ${unit.sourceFile.fileName}")
 
+    unit.savedTableTypes = Map.empty
     // Phase 1: Pre-scan to register symbols
     val preScanCtx = preScan(unit.unresolvedPlan)(using context)
 
@@ -1289,6 +1290,7 @@ object Typer extends Phase("typer") with LogSupport:
       val typedStmt = removeCasts(typePlan(stmt)(using currentCtx))
       // Update context for imports
       currentCtx = updateContextForStatement(typedStmt, currentCtx)
+      RelationRefResolver.recordSavedTable(typedStmt)(using currentCtx)
       // Point the symbol to the typed tree so later references (e.g. ModelScan) see it
       typedStmt match
         case m: ModelDef =>
@@ -1312,6 +1314,8 @@ object Typer extends Phase("typer") with LogSupport:
       }
       typedStmt
     }
+
+  end typeStatements
 
   /**
     * Type a for-loop: the iterable is typed in the enclosing context, and the body once in a child
