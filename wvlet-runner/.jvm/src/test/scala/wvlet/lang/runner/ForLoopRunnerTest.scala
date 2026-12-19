@@ -65,6 +65,19 @@ class ForLoopRunnerTest extends UniTest:
     lastRows(result) shouldBe List(List("20", "b"))
   }
 
+  test("read the table the previous pass saved through an interpolated expression") {
+    val result = run("""from [[1]] as t(a)
+        |save to for_loop_pass_0
+        |
+        |for i in [1, 2] {
+        |  from s`for_loop_pass_${i - 1}`
+        |  select a * 10 as a
+        |  save to s`for_loop_pass_${i}`
+        |}
+        |from for_loop_pass_2""".stripMargin)
+    lastRows(result) shouldBe List(List("100"))
+  }
+
   test("stop a loop once its until query returns a row") {
     val result = run("""from [[0]] as t(n)
         |save to for_loop_until_passes

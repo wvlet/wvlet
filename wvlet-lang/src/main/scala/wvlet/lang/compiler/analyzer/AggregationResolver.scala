@@ -407,7 +407,14 @@ object AggregationResolver extends ContextLogSupport:
                   )
 
               val referencedGroupingKey = agg.groupingKeys(index)
-              SingleColumn(referencedGroupingKey.name, expr = referencedGroupingKey, attr.span)
+              // A qualified key (group by l.node) is named by its column, as in SQL
+              val name =
+                (referencedGroupingKey.name, referencedGroupingKey.child) match
+                  case (n, d: DotRef) if n.isEmpty =>
+                    d.name
+                  case (n, _) =>
+                    n
+              SingleColumn(name, expr = referencedGroupingKey, attr.span)
           }
           resolved.asInstanceOf[Relation]
         case None =>

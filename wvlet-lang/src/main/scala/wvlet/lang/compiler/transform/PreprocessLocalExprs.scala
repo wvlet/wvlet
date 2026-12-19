@@ -50,7 +50,38 @@ object PreprocessLocalExpr extends Phase("preprocess-local-expr") with LogSuppor
       case s: Literal =>
         Some(s.unquotedValue)
       case other =>
-        ctx.workEnv.errorLogger.warn(s"can't evaluate expression: ${other}")
+        integerValue(other) match
+          case Some(v) =>
+            Some(v.toString)
+          case None =>
+            ctx.workEnv.errorLogger.warn(s"can't evaluate expression: ${other}")
+            None
+
+  // Integer arithmetic over literals, e.g. a loop variable's value minus one in s`t_${i - 1}`
+  private def integerValue(e: Expression): Option[Long] =
+    e match
+      case n: LongLiteral =>
+        Some(n.value)
+      case p: ParenthesizedExpression =>
+        integerValue(p.child)
+      case u: ArithmeticUnaryExpr if u.sign == Sign.Negative =>
+        integerValue(u.child).map(v => -v)
+      case b: ArithmeticBinaryExpr =>
+        for
+          l <- integerValue(b.left)
+          r <- integerValue(b.right)
+          v <-
+            b.exprType match
+              case BinaryExprType.Add =>
+                Some(l + r)
+              case BinaryExprType.Subtract =>
+                Some(l - r)
+              case BinaryExprType.Multiply =>
+                Some(l * r)
+              case _ =>
+                None
+        yield v
+      case _ =>
         None
 
 end PreprocessLocalExpr
