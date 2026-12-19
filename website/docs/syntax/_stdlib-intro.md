@@ -25,7 +25,7 @@ select message.trim.lower.replace('error', 'warning') as normalized
 
 Stdlib timestamps are UTC wall-clock times. `ts.to_time_zone(zone)` converts one to the wall-clock time in an IANA zone, such as `'Asia/Tokyo'`, and `ts.from_time_zone(zone)` converts the zone's wall-clock time back to UTC. A wall-clock time skipped by a daylight-saving transition uses the offset before it, and a repeated one the offset after it.
 
-`current_date` and `current_timestamp`, written without parentheses, give today's date and the current time in UTC.
+`current_date` and `current_timestamp`, written without parentheses, give today's date and the current time in UTC. `now()` is the same time as `current_timestamp`.
 
 ```wvlet
 from events

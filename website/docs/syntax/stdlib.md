@@ -45,7 +45,7 @@ select message.trim.lower.replace('error', 'warning') as normalized
 
 Stdlib timestamps are UTC wall-clock times. `ts.to_time_zone(zone)` converts one to the wall-clock time in an IANA zone, such as `'Asia/Tokyo'`, and `ts.from_time_zone(zone)` converts the zone's wall-clock time back to UTC. A wall-clock time skipped by a daylight-saving transition uses the offset before it, and a repeated one the offset after it.
 
-`current_date` and `current_timestamp`, written without parentheses, give today's date and the current time in UTC.
+`current_date` and `current_timestamp`, written without parentheses, give today's date and the current time in UTC. `now()` is the same time as `current_timestamp`.
 
 ```wvlet
 from events
@@ -141,7 +141,7 @@ BigQuery).
 | [Text](#text) | 27 |
 | [Pattern Matching](#pattern-matching) | 10 |
 | [Numeric](#numeric) | 37 |
-| [Date and Time](#date-time) | 39 |
+| [Date and Time](#date-time) | 40 |
 | [Units](#units) | 34 |
 | [Type Conversion](#conversion) | 10 |
 | [Comparison and Null Handling](#comparison) | 7 |
@@ -980,7 +980,7 @@ Drop the fractional part of this value
 
 Extract parts of dates and timestamps, shift and truncate them, and format them as text.
 
-<StdlibIndex items={[["date-time-from_unixtime", "from_unixtime"], ["date-time-within", "within(duration)"], ["date-time-td_time_string", "td_time_string(format)"], ["date-time-td_interval", "td_interval(duration)"], ["date-time-try_to_timestamp", "try_to_timestamp(format)"], ["date-time-extract", "extract(field)"], ["date-time-year", "year"], ["date-time-month", "month"], ["date-time-day", "day"], ["date-time-quarter", "quarter"], ["date-time-week", "week"], ["date-time-truncate_to", "truncate_to(unit)"], ["date-time-diff_days", "diff_days(other)"], ["date-time-diff_months", "diff_months(other)"], ["date-time-diff_years", "diff_years(other)"], ["date-time-day_of_week", "day_of_week"], ["date-time-day_of_year", "day_of_year"], ["date-time-add_days", "add_days(n)"], ["date-time-add_months", "add_months(n)"], ["date-time-add_years", "add_years(n)"], ["date-time-format", "format(pattern)"], ["date-time-last_day", "last_day"], ["date-time-day_name", "day_name"], ["date-time-month_name", "month_name"], ["date-time-iso_year", "iso_year"], ["date-time-hour", "hour"], ["date-time-minute", "minute"], ["date-time-second", "second"], ["date-time-diff_seconds", "diff_seconds(other)"], ["date-time-diff_minutes", "diff_minutes(other)"], ["date-time-diff_hours", "diff_hours(other)"], ["date-time-add_seconds", "add_seconds(n)"], ["date-time-add_minutes", "add_minutes(n)"], ["date-time-add_hours", "add_hours(n)"], ["date-time-to_unixtime", "to_unixtime"], ["date-time-to_time_zone", "to_time_zone(zone)"], ["date-time-from_time_zone", "from_time_zone(zone)"], ["date-time-current_date", "current_date"], ["date-time-current_timestamp", "current_timestamp"]]} />
+<StdlibIndex items={[["date-time-from_unixtime", "from_unixtime"], ["date-time-within", "within(duration)"], ["date-time-td_time_string", "td_time_string(format)"], ["date-time-td_interval", "td_interval(duration)"], ["date-time-try_to_timestamp", "try_to_timestamp(format)"], ["date-time-extract", "extract(field)"], ["date-time-year", "year"], ["date-time-month", "month"], ["date-time-day", "day"], ["date-time-quarter", "quarter"], ["date-time-week", "week"], ["date-time-truncate_to", "truncate_to(unit)"], ["date-time-diff_days", "diff_days(other)"], ["date-time-diff_months", "diff_months(other)"], ["date-time-diff_years", "diff_years(other)"], ["date-time-day_of_week", "day_of_week"], ["date-time-day_of_year", "day_of_year"], ["date-time-add_days", "add_days(n)"], ["date-time-add_months", "add_months(n)"], ["date-time-add_years", "add_years(n)"], ["date-time-format", "format(pattern)"], ["date-time-last_day", "last_day"], ["date-time-day_name", "day_name"], ["date-time-month_name", "month_name"], ["date-time-iso_year", "iso_year"], ["date-time-hour", "hour"], ["date-time-minute", "minute"], ["date-time-second", "second"], ["date-time-diff_seconds", "diff_seconds(other)"], ["date-time-diff_minutes", "diff_minutes(other)"], ["date-time-diff_hours", "diff_hours(other)"], ["date-time-add_seconds", "add_seconds(n)"], ["date-time-add_minutes", "add_minutes(n)"], ["date-time-add_hours", "add_hours(n)"], ["date-time-to_unixtime", "to_unixtime"], ["date-time-to_time_zone", "to_time_zone(zone)"], ["date-time-from_time_zone", "from_time_zone(zone)"], ["date-time-current_date", "current_date"], ["date-time-current_timestamp", "current_timestamp"], ["date-time-now", "now"]]} />
 
 <StdlibFn id={"date-time-from_unixtime"}>
 
@@ -1436,6 +1436,16 @@ current_date / current_timestamp: today's date and the current time, in UTC (std
 <StdlibFn id={"date-time-current_timestamp"}>
 
 `current_timestamp: timestamp`
+
+<StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
+
+</StdlibFn>
+
+<StdlibFn id={"date-time-now"}>
+
+`now: timestamp`
+
+now(): the current time as a UTC wall-clock timestamp, the same as current_timestamp
 
 <StdlibMeta engines={"duckdb, trino, snowflake, bigquery"} />
 

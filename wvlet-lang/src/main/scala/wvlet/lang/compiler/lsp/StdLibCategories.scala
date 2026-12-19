@@ -233,7 +233,7 @@ object StdLibCategories:
       PatternMatching
     else if comparisonNames(n) then
       Comparison
-    else if dateTimeNames(n) || n.startsWith("current_") then
+    else if dateTimeNames(n) || n.startsWith("current_") || n == "now" then
       DateTime
     else if n == "type_of" || (n.startsWith("to_") && !notConversion(n)) then
       Conversion

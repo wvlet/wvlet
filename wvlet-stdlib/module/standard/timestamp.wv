@@ -234,3 +234,8 @@ def current_timestamp in duckdb: timestamp = sql"now() AT TIME ZONE 'UTC'"
 def current_timestamp in trino: timestamp = sql"cast(current_timestamp AT TIME ZONE 'UTC' as timestamp(6))"
 def current_timestamp in snowflake: timestamp = sql"sysdate()"
 def current_timestamp in bigquery: timestamp = sql"current_timestamp()"
+-- now(): the current time as a UTC wall-clock timestamp, the same as current_timestamp
+def now in duckdb: timestamp = sql"now() AT TIME ZONE 'UTC'"
+def now in trino: timestamp = sql"cast(current_timestamp AT TIME ZONE 'UTC' as timestamp(6))"
+def now in snowflake: timestamp = sql"sysdate()"
+def now in bigquery: timestamp = sql"current_timestamp()"
