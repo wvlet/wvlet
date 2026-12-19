@@ -113,7 +113,8 @@ and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see model
 ```
 
 Use `${ENV_VAR}` for secrets; never write credentials into a profile. Select a profile with
-`--profile dev`. Address a connector's tables with `from td.www_access`, and switch engines in a
+`--profile dev`. Trino connectors use HTTPS (port 443) unless they set `"useHttps": false`; pass
+`--no-https` with `--host` for a plain-HTTP coordinator such as a local Trino on port 8080. Address a connector's tables with `from td.www_access`, and switch engines in a
 script with `use local`. A query may join tables of several connectors without `use` (a
 federated query, JVM CLI only): tables all on one connector run there whole; otherwise the wvlet
 engine sends each connector a query over its own tables, with the query's filters, columns,

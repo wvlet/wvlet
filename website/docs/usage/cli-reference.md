@@ -302,7 +302,7 @@ wvlet run [options] [query]
 | `-p, --profile <name>` | Run with a connection profile |
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
-| `--host`, `--port`, `--user`, `--https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). Passwords and tokens come from the profile only |
+| `--host`, `--port`, `--user`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). Trino uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`; a wvlet server uses HTTP unless you pass `--https`. Passwords and tokens come from the profile only |
 | `--allow-udf-dir <dir>` | Run [script functions](../syntax/user-defined-functions.md#script-functions) whose files are in this folder (after symlinks). Repeatable (default: none) |
 | `--udf-env <NAME>` | Pass this environment variable to script functions, which otherwise see only `PATH` and `LANG`. Repeatable |
 | `--udf-launcher "<command>"` | Run script functions under this command, such as an OS sandbox (`bwrap ...`, `sandbox-exec ...`), split at spaces |

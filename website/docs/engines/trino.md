@@ -23,7 +23,7 @@ The profile file is parsed as JSONC, so `// line comments`, `/* block comments *
           "type": "trino",
           "user": "(user name)",
           "password": "(password)",
-          "host": "(trino host name, e.g., localhost:8080)",
+          "host": "(trino host name)",
           "port": 443,
           "catalog": "(your Trino catalog name)",
           "schema": "(your database)"
@@ -39,11 +39,17 @@ $ wvlet repl -p trino
 wv>
 ```
 
+Wvlet connects to Trino over HTTPS on port 443 by default. To reach a coordinator over plain HTTP, such as a local Trino on port 8080, set `"useHttps": false` on the connector, or pass `--no-https` with `--host`:
+
+```bash
+$ wvlet run -t trino --host localhost --port 8080 --no-https "show catalogs"
+```
+
 ## Authentication
 
 Two authentication methods are supported. Values support `${ENV_VAR}` interpolation, so secrets can stay out of `profiles.json`:
 
-- **Password (basic auth)** — set `"password"` on the connector. Requires `"useHttps": true`; Trino coordinators reject password credentials over insecure connections.
+- **Password (basic auth)** — set `"password"` on the connector. Requires HTTPS (the default); Trino coordinators reject password credentials over insecure connections.
 - **Bearer token (JWT / OAuth2)** — set a `"token"` property. Takes the place of a password (setting both is rejected).
 
 ```jsonc title='~/.wvlet/profiles.json'
