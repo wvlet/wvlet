@@ -388,8 +388,14 @@ class GitHubRemote(location: String, repo: GitHubRepo, http: GitHubHttp)
                 Seq(
                   "path" -> JSONString(p),
                   "mode" -> JSONString(GitHubRemote.modeOf(base(p)._1)),
-                  "type" -> JSONString("blob"),
-                  "sha"  -> JSONNull()
+                  "type" ->
+                    JSONString(
+                      if base(p)._1 == GitMode.Gitlink then
+                        "commit"
+                      else
+                        "blob"
+                    ),
+                  "sha" -> JSONNull()
                 )
               )
             }
@@ -459,6 +465,9 @@ class GitHubRemote(location: String, repo: GitHubRepo, http: GitHubHttp)
           )
     val r = http.send(method, u, Some(body.toJSON.getBytes(StandardCharsets.UTF_8)))
     if r.isSuccessful then
+      None
+    else if (r.statusCode == 422 || r.statusCode == 409) && readRef(branch).contains(tip) then
+      // A retry of an update whose answer was lost
       None
     else if r.statusCode == 422 || r.statusCode == 409 then
       Some(s"${url} ${branch} moved during the push (HTTP ${r.statusCode}): fetch first")

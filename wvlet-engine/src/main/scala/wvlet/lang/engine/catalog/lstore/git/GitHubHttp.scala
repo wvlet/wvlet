@@ -129,7 +129,10 @@ class GitHubHttp(
       response match
         case Right(r) if isRateLimited(r) && n < pacing.maxRetries =>
           val w = waitOf(r, n)
-          warn(s"${method} ${target}: rate limited (HTTP ${r.statusCode}), waiting ${w} ms")
+          warn(
+            s"${method} ${GitHubHttp.shown(target)}: rate limited (HTTP ${r
+                .statusCode}), waiting ${w} ms"
+          )
           sleep(w)
           attempt(n + 1, target, redirects, auth)
         case Right(r) if isTransient(r.statusCode) && n < pacing.maxRetries.min(4) =>
@@ -146,7 +149,7 @@ class GitHubHttp(
             n,
             next,
             redirects + 1,
-            auth && GitHubHttp.hostOf(next) == GitHubHttp.hostOf(target)
+            auth && GitHubHttp.originOf(next) == GitHubHttp.originOf(target)
           )
         case Right(r) =>
           r
@@ -157,7 +160,9 @@ class GitHubHttp(
           throw StatusCode
             .UNEXPECTED_STATE
             .newException(
-              s"${method} ${target} failed: ${Option(e.getMessage).getOrElse(e.toString)}",
+              s"${method} ${GitHubHttp.shown(target)} failed: ${Option(e.getMessage).getOrElse(
+                  e.toString
+                )}",
               e
             )
       end match
@@ -204,6 +209,19 @@ object GitHubHttp:
         rest.substring(0, end)
     ).split('@').last.toLowerCase
 
+  /** The scheme, host, and port of `url`: where credentials may go */
+  def originOf(url: String): String =
+    val s      = url.indexOf("://")
+    val scheme =
+      if s < 0 then
+        ""
+      else
+        url.substring(0, s).toLowerCase
+    s"${scheme}://${hostOf(url)}"
+
+  /** `url` as messages show it: no credentials, and no query, which may hold a signature */
+  def shown(url: String): String = GitRemote.redact(url.takeWhile(c => c != '?' && c != '#'))
+
   private[git] def resolve(base: String, location: String): String =
     if location.contains("://") then
       location
@@ -249,6 +267,6 @@ object GitHubHttp:
           StatusCode.PERMISSION_DENIED
         case _ =>
           StatusCode.UNEXPECTED_STATE
-    code.newException(s"${method} ${url} failed with HTTP ${r.statusCode}${message}")
+    code.newException(s"${method} ${shown(url)} failed with HTTP ${r.statusCode}${message}")
 
 end GitHubHttp

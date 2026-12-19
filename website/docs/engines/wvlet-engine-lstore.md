@@ -417,7 +417,7 @@ wvlet workspace sync ./db src --remote https://github.com/org/repo.git --follow
 
 #### Sync through the GitHub API {#git-sync-api}
 
-Where no `git` binary is installed, such as in a sandbox, `sync` talks to GitHub's Git Database API instead. `--via api` picks it; without `--via`, `sync` uses `git` when it is installed and the API otherwise.
+Where no `git` binary is installed, such as in a sandbox, `sync` talks to GitHub's Git Database API instead. `--via api` picks it; without `--via`, `sync` uses `git` when it is installed, and otherwise the API for a github.com remote (or one with `--api-url`).
 
 ```bash
 export GITHUB_TOKEN=...   # a token that can write the repository's contents
@@ -437,7 +437,7 @@ GitHub refuses files over 100 MB. When a repository tracks a path with Git LFS i
 
 - On export, a file over `--lfs-threshold` (default `50MB`) that `.gitattributes` tracks is uploaded to the LFS server and exported as a pointer. The server reports the files it holds already, so an unchanged file is never uploaded twice. A file over the threshold that LFS doesn't track is skipped, with a warning in the round's output.
 - On import, each pointer at a tracked path becomes the file it points to, downloaded from the LFS server, so the workspace holds the files, not pointers. When the server can't be reached, the round fails, and the next round tries again.
-- The LFS server is `<remote>.git/info/lfs` for an HTTPS or SSH remote, as `git lfs` finds it; `--lfs-url` sets another one. Both `--via git` and `--via api` use it, with no `git lfs` installed. `GITHUB_TOKEN` authorizes it when the server is on the remote's host.
+- The LFS server is `<remote>.git/info/lfs` for an HTTPS or SSH remote, as `git lfs` finds it; `--lfs-url` sets another one. Both `--via git` and `--via api` use it, with no `git lfs` installed. `GITHUB_TOKEN` authorizes the default endpoint of a GitHub remote (github.com, `--via api`, or `--api-url`); it never goes to another LFS server.
 
 ### Clone, fetch, and push with git {#git-remote}
 

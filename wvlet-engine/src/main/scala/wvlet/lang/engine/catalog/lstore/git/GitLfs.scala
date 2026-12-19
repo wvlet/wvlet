@@ -47,14 +47,18 @@ object GitLfs:
         Some(url)
       else if url.startsWith("ssh://") then
         Some(s"https://${url.stripPrefix("ssh://").split('@').last.replaceFirst(":[0-9]+/", "/")}")
-      else if !url.contains("://") && url.indexOf(':') > 0 && !url.startsWith("/") &&
-        url.indexOf(':') < url.indexOf('/').max(url.length) && url.indexOf('@') < url.indexOf(':')
-      then
+      else if isScpLike(url) then
         // scp-like `git@host:owner/repo.git`
         Some(s"https://${url.split('@').last.replaceFirst(":", "/")}")
       else
         None
     https.map(u => s"${GitRemote.redact(u).stripSuffix("/").stripSuffix(".git")}.git/info/lfs")
+
+  // `host:path` with the colon before any slash; a one-letter host is a Windows drive
+  private def isScpLike(url: String): Boolean =
+    val colon = url.indexOf(':')
+    val slash = url.indexOf('/')
+    !url.contains("://") && colon > 1 && (slash < 0 || colon < slash) && !url.contains('\\')
 
 /**
   * A client of the Git LFS batch API (`<endpoint>/objects/batch`) with the basic transfer: the
@@ -142,7 +146,7 @@ class GitLfsClient(endpoint: String, http: GitHubHttp) extends GitLfs:
 
   // An action's own headers authorize it; else the endpoint's credentials go to its host only
   private def ownsCredentials(href: String, headers: Seq[(String, String)]): Boolean =
-    headers.isEmpty && GitHubHttp.hostOf(href) == GitHubHttp.hostOf(endpoint)
+    headers.isEmpty && GitHubHttp.originOf(href) == GitHubHttp.originOf(endpoint)
 
   private def oidOf(o: JSONObject): String =
     o.get("oid") match

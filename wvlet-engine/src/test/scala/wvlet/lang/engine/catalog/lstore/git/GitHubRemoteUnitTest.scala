@@ -41,6 +41,10 @@ class GitHubRemoteUnitTest extends UniTest:
     GitLfs.endpointOf("https://x:token@github.com/org/repo") shouldBe
       Some("https://github.com/org/repo.git/info/lfs")
     GitLfs.endpointOf("/tmp/repo.git") shouldBe None
+    GitLfs.endpointOf("work/a:b/repo") shouldBe None
+    GitLfs.endpointOf("C:\\repos\\r.git") shouldBe None
+    GitHubHttp.shown("https://u:p@s3.example.com/o?X-Amz-Signature=abc") shouldBe
+      "https://s3.example.com/o"
     GitLfs.endpointOf("file:///tmp/repo.git") shouldBe None
   }
 

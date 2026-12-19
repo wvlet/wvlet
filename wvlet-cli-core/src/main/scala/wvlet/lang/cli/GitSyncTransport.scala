@@ -30,8 +30,22 @@ object GitSyncTransport:
     case Git,
       Api
 
-  /** `--via`: `git` or `api`, else git when a `git` binary runs here, else the API */
-  def viaOf(via: Option[String], gitAvailable: => Boolean): Via =
+  /** Whether GITHUB_TOKEN may go to `url`'s host: github.com, or a host named as GitHub */
+  def isGitHub(url: String, via: Option[String], apiUrl: Option[String]): Boolean =
+    val host = GitHubHttp.hostOf(url)
+    host == "github.com" || host == "www.github.com" || apiUrl.isDefined ||
+    via.exists(_.trim.equalsIgnoreCase("api"))
+
+  /**
+    * `--via`: `git` or `api`, else git when a `git` binary runs here, else the API, which is chosen
+    * on its own only for a GitHub remote, so the token never goes to a host that isn't GitHub
+    */
+  def viaOf(
+      via: Option[String],
+      gitAvailable: => Boolean,
+      url: String = "github.com",
+      apiUrl: Option[String] = None
+  ): Via =
     via.map(_.trim.toLowerCase) match
       case Some("git") =>
         Via.Git
@@ -42,8 +56,15 @@ object GitSyncTransport:
       case None =>
         if gitAvailable then
           Via.Git
-        else
+        else if isGitHub(url, None, apiUrl) then
           Via.Api
+        else
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"No git command here, and ${GitRemote.redact(url)} isn't on github.com: " +
+                "pass --via api with --api-url for GitHub Enterprise, or install git"
+            )
 
   /** A remote given as `github.com/org/repo` is its HTTPS URL, which both transports take */
   def normalize(url: String): String =
@@ -76,15 +97,23 @@ object GitSyncTransport:
 
   /**
     * The LFS server of remote `url`: `lfsUrl`, else git's default endpoint for the URL. The token
-    * goes only to an endpoint on the remote's own host
+    * goes only to a GitHub remote's own endpoint
     */
-  def lfs(url: String, lfsUrl: Option[String], token: Option[String]): Option[GitLfs] = lfsUrl
+  def lfs(
+      url: String,
+      lfsUrl: Option[String],
+      token: Option[String],
+      gitHub: Boolean
+  ): Option[GitLfs] = lfsUrl
+    .map(GitRemote.redact)
     .orElse(GitLfs.endpointOf(url))
     .map { endpoint =>
-      val sameHost = GitLfs
-        .endpointOf(url)
-        .exists(d => GitHubHttp.hostOf(d) == GitHubHttp.hostOf(endpoint))
-      val auth = token.filter(_ => sameHost).map(t => GitHubHttp.basic("x-access-token", t))
+      val trusted =
+        gitHub &&
+          GitLfs
+            .endpointOf(url)
+            .exists(d => GitHubHttp.originOf(d) == GitHubHttp.originOf(endpoint))
+      val auth = token.filter(_ => trusted).map(t => GitHubHttp.basic("x-access-token", t))
       GitLfsClient(endpoint, GitHubHttp(auth, GitHubPacing().withWriteIntervalMillis(0)))
     }
 

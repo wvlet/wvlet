@@ -543,7 +543,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   ): Unit =
     // Parse --every before touching the database or the remote
     val everyMillis = every.map(GitSyncLoop.parseEvery)
-    val url = GitSyncTransport.normalize(
+    val url         = GitSyncTransport.normalize(
       remote.getOrElse(
         throw StatusCode.INVALID_ARGUMENT.newException("wvlet workspace sync needs --remote <url>")
       )
@@ -552,7 +552,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
     val token = sys.env.get("GITHUB_TOKEN").filter(_.nonEmpty)
     val git   = GitSyncTransport.remote(
       url,
-      GitSyncTransport.viaOf(via, GitProcessCompat.isAvailable),
+      GitSyncTransport.viaOf(via, GitProcessCompat.isAvailable, url, apiUrl),
       apiUrl,
       token,
       IOPath.parse(s"${home}/.cache/wvlet/git")
@@ -563,7 +563,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       .withAllowUnrelated(allowUnrelated)
     val withLfs =
       lfsThreshold.fold(options)(s => options.withLfsThreshold(GitSyncTransport.parseSize(s)))
-    val lfs  = GitSyncTransport.lfs(url, lfsUrl, token)
+    val lfs  = GitSyncTransport.lfs(url, lfsUrl, token, GitSyncTransport.isGitHub(url, via, apiUrl))
     val w    = open(database, profile)
     val sync = GitSync(w, workspace, git, withLfs, lfs)
     if everyMillis.isEmpty && !follow then

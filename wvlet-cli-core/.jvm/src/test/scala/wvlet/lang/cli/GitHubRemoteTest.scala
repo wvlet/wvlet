@@ -119,7 +119,7 @@ class GitHubRemoteTest extends UniTest:
         def push(b: String, c: Seq[GitStreamCommand], m: Int, e: Option[GitSha]): GitPushResult = r
           .push(b, c, m, e)
 
-    def lfs: Option[GitLfs] = GitSyncTransport.lfs(server.repoUrl, None, Some(token))
+    def lfs: Option[GitLfs] = GitSyncTransport.lfs(server.repoUrl, None, Some(token), gitHub = true)
 
     /** A copy of this repository as it is now, for an export through git to compare with */
     def cloneTo(name: String): File =
@@ -519,7 +519,16 @@ class GitHubRemoteTest extends UniTest:
     GitSyncTransport.parseSize("512k") shouldBe 512L * 1024
     GitSyncTransport.parseSize("100") shouldBe 100L
     GitSyncTransport.normalize("github.com/org/repo") shouldBe "https://github.com/org/repo"
-    GitSyncTransport.lfs("/tmp/repo.git", None, Some(token)) shouldBe None
+    GitSyncTransport.lfs("/tmp/repo.git", None, Some(token), gitHub = true) shouldBe None
+    // Without git, only a GitHub remote picks the API on its own
+    intercept[WvletLangException](GitSyncTransport.viaOf(None, false, "https://example.org/o/r"))
+    GitSyncTransport.viaOf(
+      None,
+      false,
+      "https://example.org/o/r",
+      Some("https://example.org/api")
+    ) shouldBe GitSyncTransport.Via.Api
+    GitSyncTransport.isGitHub("https://gitlab.com/o/r", None, None) shouldBe false
   }
 
 end GitHubRemoteTest
