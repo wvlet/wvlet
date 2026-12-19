@@ -489,7 +489,7 @@ object LogWorkspaces:
     val prefix = path
       .map(_.stripPrefix("./").stripPrefix("/").stripSuffix("/"))
       .filter(p => p.nonEmpty && p != ".")
-    val first = LogChangesets.firstKept(catalog, view)
+    val first                                  = LogChangesets.firstKept(catalog, view)
     val changes: Seq[(LogId, Seq[PathChange])] =
       prefix match
         case Some(p) =>

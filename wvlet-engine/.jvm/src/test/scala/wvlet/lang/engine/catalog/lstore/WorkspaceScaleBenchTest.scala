@@ -75,8 +75,8 @@ class WorkspaceScaleBenchTest extends UniTest:
     val steps        = conf.getOrElse("steps", "size,history").split(",").map(_.trim).toSet
     val run          = ULID.newULIDString.toLowerCase
     val store        = conf.getOrElse("store", "local")
-    val local   = store == "local"
-    val base    =
+    val local        = store == "local"
+    val base         =
       if local then
         s"${FileSystem.currentDirectory}/target/lstore-workspace-bench-db/${run}"
       else
