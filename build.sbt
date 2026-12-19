@@ -682,10 +682,6 @@ lazy val cli = project
         IO.delete(plugins)
         packGpuPlugin.value.foreach(f => IO.copyFile(f, plugins / "wvlet-engine-gpu.jar"))
         useBundledRuntime(dir, packMain.value.keys)
-        // git runs git-remote-wvlet for wvlet:: remotes; it runs `wvlet git-remote-helper`
-        val helper = dir / "bin" / "git-remote-wvlet"
-        IO.copyFile(baseDirectory.value / "src" / "pack" / "bin" / "git-remote-wvlet", helper)
-        helper.setExecutable(true, false)
         dir
       },
     packMain :=
