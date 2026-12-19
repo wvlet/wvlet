@@ -372,9 +372,13 @@ class GitSync(
           state(from) = None
           if valid(to) then
             f.foreach(u => state(to) = Some(u.copy(path = to)))
+          else
+            skips += s"${to}: not a workspace path"
         case GitFileChange.Copy(from, to) =>
           if valid(to) then
             current(from).foreach(u => state(to) = Some(u.copy(path = to)))
+          else
+            skips += s"${to}: not a workspace path"
         case GitFileChange.DeleteAll =>
           deleteAll()
       }
@@ -638,6 +642,8 @@ object GitSync:
   ):
     def withBranch(b: String): Options                      = copy(branch = b)
     def withAllowUnrelated(b: Boolean): Options             = copy(allowUnrelated = b)
+    def withCommitterName(name: String): Options            = copy(committerName = name)
+    def withCommitterEmail(email: String): Options          = copy(committerEmail = email)
     def withCommitter(name: String, email: String): Options = copy(
       committerName = name,
       committerEmail = email

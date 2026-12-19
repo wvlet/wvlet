@@ -401,11 +401,15 @@ class GitSyncTest extends UniTest:
     GitSync.importBranchOf("feature/x") shouldNotBe GitSync.importBranchOf("feature_x")
   }
 
-  test("should drop credentials from remote URLs") {
+  test("should drop credentials from remote URLs and resolve local paths") {
     LocalGitRemote.redact("https://user:token@github.com/org/repo.git") shouldBe
       "https://github.com/org/repo.git"
     LocalGitRemote.redact("/tmp/repo.git") shouldBe "/tmp/repo.git"
     LocalGitRemote.redact("git@github.com:org/repo.git") shouldBe "git@github.com:org/repo.git"
+    LocalGitRemote.resolve("git@github.com:org/repo.git") shouldBe "git@github.com:org/repo.git"
+    LocalGitRemote.resolve("https://github.com/org/repo.git") shouldBe
+      "https://github.com/org/repo.git"
+    LocalGitRemote.resolve("repo.git") shouldBe File("repo.git").getAbsolutePath
   }
 
 end GitSyncTest

@@ -18,6 +18,9 @@ import java.nio.file.Files
 
 /** Runs the `git` command, through `ProcessBuilder` on the JVM and Native */
 object GitProcessCompat:
+  /** `path` made absolute against the current folder */
+  def absolutePath(path: String): String = File(path).getAbsolutePath
+
   /** This process's id, to name scratch refs in a mirror other processes share */
   def pid: Long = ProcessHandle.current().pid()
 

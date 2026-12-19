@@ -17,6 +17,8 @@ import wvlet.lang.api.StatusCode
 
 /** Node has no `git` process here: sync runs on the JVM and Native CLIs */
 object GitProcessCompat:
+  def absolutePath(path: String): String = path
+
   def pid: Long = 0L
 
   def run(args: Seq[String], cwd: Option[String], stdin: Array[Byte]): GitProcessOutput =

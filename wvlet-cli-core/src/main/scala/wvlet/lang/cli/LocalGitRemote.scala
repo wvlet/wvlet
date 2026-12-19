@@ -37,7 +37,10 @@ case class GitProcessOutput(exitCode: Int, stdout: Array[Byte], stderr: String):
   * `push --force-with-lease` write new ones. The URL is passed on each command line and never
   * stored in the mirror's config, and [[url]] drops any credentials it has
   */
-class LocalGitRemote(location: String, mirrors: IOPath) extends GitRemote:
+class LocalGitRemote(remote: String, mirrors: IOPath) extends GitRemote:
+  // A local path resolves against the current folder, not the mirror git runs in
+  private val location: String = LocalGitRemote.resolve(remote)
+
   override val url: String = LocalGitRemote.redact(location)
 
   private val mirror: IOPath =
@@ -55,11 +58,14 @@ class LocalGitRemote(location: String, mirrors: IOPath) extends GitRemote:
       )
     GitProcessCompat.run(Seq("-C", mirror.toString) ++ args, None, stdin)
 
+  private def fail(o: GitProcessOutput, what: String): Nothing =
+    throw StatusCode
+      .UNEXPECTED_STATE
+      .newException(s"git ${what} failed for ${url}: ${o.stderr.replace(location, url).trim}")
+
   private def check(o: GitProcessOutput, what: String): GitProcessOutput =
     if o.exitCode != 0 then
-      throw StatusCode
-        .UNEXPECTED_STATE
-        .newException(s"git ${what} failed for ${url}: ${o.stderr.replace(location, url).trim}")
+      fail(o, what)
     o
 
   // A ref name no other round of this machine uses in the shared mirror
@@ -73,34 +79,32 @@ class LocalGitRemote(location: String, mirrors: IOPath) extends GitRemote:
       if o.stderr.contains("couldn't find remote ref") then
         None
       else
-        check(o, "fetch")
-        None
+        fail(o, "fetch")
     else
       try Some(GitSha(check(git("rev-parse", ref), "rev-parse").text.trim))
       finally git("update-ref", "-d", ref)
 
   override def firstParents(tip: GitSha): Iterator[GitLogEntry] =
-    val o = check(git("log", "--first-parent", "-z", "--format=%H %P%n%B", tip.hex), "log")
-    o.text
-      .split('\u0000')
-      .iterator
-      .filter(_.nonEmpty)
-      .map { record =>
-        val nl     = record.indexOf('\n')
-        val header =
-          (
-            if nl < 0 then
-              record
-            else
-              record.substring(0, nl)
-          ).trim.split(' ')
-        val body =
-          if nl < 0 then
-            ""
-          else
-            record.substring(nl + 1)
-        GitLogEntry(GitSha(header.head), header.tail.filter(_.nonEmpty).map(GitSha(_)).toSeq, body)
+    // Pages of the chain, since a walk usually stops within a few commits
+    val pageSize = 256
+    Iterator
+      .iterate(0)(_ + pageSize)
+      .map { skip =>
+        check(
+          git(
+            "log",
+            "--first-parent",
+            "-z",
+            s"--max-count=${pageSize}",
+            s"--skip=${skip}",
+            "--format=%H %P%n%B",
+            tip.hex
+          ),
+          "log"
+        ).text.split('\u0000').toSeq.filter(_.nonEmpty).map(LocalGitRemote.logEntry)
       }
+      .takeWhile(_.nonEmpty)
+      .flatten
 
   override def fetch(after: Option[GitSha], tip: GitSha): Seq[GitStreamCommand] =
     val ref = scratch("fetch")
@@ -127,16 +131,27 @@ class LocalGitRemote(location: String, mirrors: IOPath) extends GitRemote:
       expected: Option[GitSha]
   ): GitPushResult =
     val marks = mirror / s"wvlet-marks-${GitProcessCompat.pid}-${System.nanoTime()}"
-    check(
-      gitIn(
-        Seq("fast-import", "--quiet", "--force", s"--export-marks=${marks}"),
-        GitFastImport.toBytes(commands)
-      ),
-      "fast-import"
-    )
+    // The commits go to a ref of this round alone, deleted once the marks name them
+    val ref    = scratch("export")
+    val scoped = commands.map {
+      case c: GitStreamCommand.Commit =>
+        c.copy(ref = ref)
+      case other =>
+        other
+    }
     val written =
-      try FileSystem.readString(marks)
-      finally FileSystem.deleteIfExists(marks)
+      try
+        check(
+          gitIn(
+            Seq("fast-import", "--quiet", "--force", s"--export-marks=${marks}"),
+            GitFastImport.toBytes(scoped)
+          ),
+          "fast-import"
+        )
+        FileSystem.readString(marks)
+      finally
+        FileSystem.deleteIfExists(marks)
+        git("update-ref", "-d", ref)
     val shas =
       written
         .linesIterator
@@ -159,14 +174,42 @@ class LocalGitRemote(location: String, mirrors: IOPath) extends GitRemote:
       if all.contains("stale info") || all.contains("rejected") || all.contains("fetch first") then
         GitPushResult.Rejected(all.replace(location, url).trim)
       else
-        check(o, "push")
-        GitPushResult.Rejected(o.stderr)
+        fail(o, "push")
 
   end push
 
 end LocalGitRemote
 
 object LocalGitRemote:
+  /**
+    * `remote` as git runs it from the mirror: a local path made absolute, and a URL (`scheme://`)
+    * or scp-like address (`host:path`) as is
+    */
+  def resolve(remote: String): String =
+    val colon = remote.indexOf(':')
+    val slash = remote.indexOf('/')
+    if remote.contains("://") || (colon > 0 && (slash < 0 || colon < slash)) then
+      remote
+    else
+      GitProcessCompat.absolutePath(remote)
+
+  // A record of `git log -z --format=%H %P%n%B`
+  private def logEntry(record: String): GitLogEntry =
+    val nl     = record.indexOf('\n')
+    val header =
+      (
+        if nl < 0 then
+          record
+        else
+          record.substring(0, nl)
+      ).trim.split(' ')
+    val body =
+      if nl < 0 then
+        ""
+      else
+        record.substring(nl + 1)
+    GitLogEntry(GitSha(header.head), header.tail.filter(_.nonEmpty).map(GitSha(_)).toSeq, body)
+
   /** `url` without a user or password (`https://token@host/...` becomes `https://host/...`) */
   def redact(url: String): String =
     val scheme = url.indexOf("://")
@@ -185,3 +228,5 @@ object LocalGitRemote:
         url.substring(0, scheme + 3) + rest.substring(at + 1)
       else
         url
+
+end LocalGitRemote
