@@ -476,20 +476,24 @@ class GitSyncTest extends UniTest:
           calls += 1
           calls match
             case 1 =>
+              // A change the failed round leaves pending
+              db.agent("Add a", "a.md" -> "a")
               throw StatusCode.UNEXPECTED_STATE.newException("git fetch failed")
             case 3 =>
               throw StatusCode.INVALID_ARGUMENT.newException("a user error")
             case _ =>
               r.readRef(branch)
-    db.agent("Add a", "a.md" -> "a")
-    val t       = Ticks(db, flaky, GitSyncLoop.Options())(_ => ())
+    // Following: the change still pending after a failure doesn't skip the wait
+    val t       = Ticks(db, flaky, GitSyncLoop.Options().withFollow(true))(_ => ())
     var results = Seq.empty[GitSync.Result]
     val e       = intercept[WvletLangException] {
       t.loop.run(r => results :+= r)
     }
     e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
     results.map(_.exported.size) shouldBe Seq(1)
-    t.sleeps shouldBe Seq(60000L, 60000L)
+    // The full wait after the failure, then polls of the tail until the next remote check
+    t.sleeps.head shouldBe 60000L
+    t.sleeps.tail shouldBe Seq.fill(60)(1000L)
   }
 
   test("should parse --every durations") {
@@ -499,7 +503,7 @@ class GitSyncTest extends UniTest:
     GitSyncLoop.parseEvery("500ms") shouldBe 500L
     GitSyncLoop.parseEvery("2 hours") shouldBe 7200000L
     GitSyncLoop.parseEvery("1 day") shouldBe 86400000L
-    Seq("0s", "abc", "5 weeks", "-1m").foreach { s =>
+    Seq("0s", "abc", "5 weeks", "-1m", "99999999999999999999s", "9999999999999999d").foreach { s =>
       intercept[WvletLangException](GitSyncLoop.parseEvery(s)).statusCode shouldBe
         StatusCode.INVALID_ARGUMENT
     }

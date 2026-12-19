@@ -714,11 +714,6 @@ object GitSync:
   )
 
   /**
-    * The branch that takes the commits of git branch `branch`: `github_` and the name lower-cased,
-    * other characters than letters, digits, and `_` as `_`, with a short hash of the name when that
-    * changed it
-    */
-  /**
     * The name of [[GitSync.wakeName]]: `git_` and a hash of the workspace, the remote's URL, and
     * the branch, so each pair of a workspace and a branch has its own
     */
@@ -729,6 +724,11 @@ object GitSync:
       .take(16)
     s"git_${h}"
 
+  /**
+    * The branch that takes the commits of git branch `branch`: `github_` and the name lower-cased,
+    * other characters than letters, digits, and `_` as `_`, with a short hash of the name when that
+    * changed it
+    */
   def importBranchOf(branch: String): String =
     val escaped = branch
       .toLowerCase

@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog.lstore.git
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.LogSubscriptions
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.catalog.lstore.SubscriptionRecord
 import wvlet.lang.lstore.LogBranches
@@ -63,14 +64,19 @@ class GitSyncLoop(
     var n = 0L
     while n < rounds do
       val head = main.catalog.head
-      roundOrRetry().foreach { r =>
+      val done = roundOrRetry()
+      done.foreach { r =>
         onRound(r)
         if options.follow then
           caughtUp(head)
       }
       n += 1
       if n < rounds then
-        waitForNext()
+        // After a failure, the changes still pending would wake the next round at once
+        if done.isEmpty then
+          sleep(options.everyMillis)
+        else
+          waitForNext()
 
   private def roundOrRetry(): Option[GitSync.Result] =
     try
@@ -152,11 +158,10 @@ object GitSyncLoop:
     code == StatusCode.UNEXPECTED_STATE || code == StatusCode.COMMIT_CONFLICT
 
   private val ShortPattern = "([0-9]+)\\s*(ms|s|m|h|d)".r
-  private val LongPattern  = "([0-9]+(?:\\.[0-9]+)?)\\s*([a-z]+)".r
 
   /**
-    * The milliseconds of an `--every` value: `30s`, `5m`, `1h`, `1d`, `500ms`, or `30 seconds`, `5
-    * minutes`, `2 hours`, `1 day`
+    * The milliseconds of an `--every` value: `30s`, `5m`, `1h`, `1d`, `500ms`, or what a `max_lag`
+    * takes, such as `30 seconds`, `5 minutes`, `2 hours`, `1 day`
     */
   def parseEvery(text: String): Long =
     def invalid = StatusCode
@@ -165,38 +170,26 @@ object GitSyncLoop:
         s"Invalid --every: '${text}': use a positive duration such as 30s, 5m, 1h, or 2 hours"
       )
     val millis =
-      text.trim.toLowerCase match
-        case ShortPattern(n, unit) =>
-          n.toLong * (
-            unit match
-              case "ms" =>
-                1L
-              case "s" =>
-                1000L
-              case "m" =>
-                60000L
-              case "h" =>
-                3600000L
-              case _ =>
-                86400000L
-          )
-        case LongPattern(n, unit) =>
-          val per =
-            unit.stripSuffix("s") match
-              case "millisecond" =>
-                1.0
-              case "second" =>
-                1000.0
-              case "minute" =>
-                60000.0
-              case "hour" =>
-                3600000.0
-              case "day" =>
-                86400000.0
-              case _ =>
-                throw invalid
-          (n.toDouble * per).toLong
-        case _ =>
+      try
+        text.trim.toLowerCase match
+          case ShortPattern(n, unit) =>
+            val per =
+              unit match
+                case "ms" =>
+                  1L
+                case "s" =>
+                  1000L
+                case "m" =>
+                  60000L
+                case "h" =>
+                  3600000L
+                case _ =>
+                  86400000L
+            Math.multiplyExact(n.toLong, per)
+          case _ =>
+            LogSubscriptions.parseMaxLag(text)
+      catch
+        case _: NumberFormatException | _: ArithmeticException | _: WvletLangException =>
           throw invalid
     if millis <= 0 then
       throw invalid
