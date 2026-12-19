@@ -57,6 +57,10 @@ class FakeGitHub(bare: File, token: String):
   @volatile
   var lfsDown = false
 
+  /** The LFS batch API takes requests without credentials */
+  @volatile
+  var lfsAnonymous = false
+
   /** LFS objects by oid, and how many uploads each got */
   val lfs     = ConcurrentHashMap[String, Array[Byte]]()
   val uploads = AtomicInteger(0)
@@ -152,7 +156,7 @@ class FakeGitHub(bare: File, token: String):
       else if path.startsWith("/org/repo.git/info/lfs/") then
         if lfsDown then
           message(503, "LFS is down")
-        else if r.header("Authorization") != Some(GitHubAuth.basic(token)) then
+        else if !lfsAnonymous && r.header("Authorization") != Some(GitHubAuth.basic(token)) then
           message(401, "Bad credentials")
         else
           lfsBatch(r)

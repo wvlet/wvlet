@@ -302,36 +302,8 @@ class GitSync(
     c,
     blobs,
     remote.readBlob,
-    (state, current) => resolveLfs(c, state, current)
+    resolveLfs(lfs, c, s"${remote.url} has no LFS server: pass --lfs-url")
   )
-
-  // Replaces the LFS pointers of commit `c` at paths `.gitattributes` tracks with their content
-  private def resolveLfs(
-      c: GitStreamCommand.Commit,
-      state: mutable.Map[String, Option[LogWorkspaces.Upload]],
-      current: String => Option[LogWorkspaces.Upload]
-  ): Unit =
-    def attributes(p: String): Option[String] = current(p).map(u => Encoding.utf8(u.bytes))
-    val pointers                              = state
-      .toSeq
-      .flatMap {
-        case (p, Some(u)) =>
-          GitLfsPointer.parse(u.bytes).map(ptr => (p, u, ptr))
-        case _ =>
-          None
-      }
-      .filter((p, _, _) => GitAttributes.isLfs(p, attributes))
-    if pointers.nonEmpty then
-      val server = lfs.getOrElse(
-        throw StatusCode
-          .INVALID_ARGUMENT
-          .newException(
-            s"Commit ${c.originalOid.fold("")(_.abbreviated(10))} has Git LFS file " +
-              s"${pointers.head._1}, and ${remote.url} has no LFS server: pass --lfs-url"
-          )
-      )
-      val content = server.download(pointers.map(_._3).distinct)
-      pointers.foreach((p, u, ptr) => state(p) = Some(u.copy(bytes = content(ptr.oid))))
 
   // ---- Export ----
 
@@ -423,31 +395,23 @@ class GitSync(
         .toSeq
         .flatMap {
           case (p, Some(e)) =>
-            val mode =
-              if e.mode == WorkspaceEntry.ExecutableMode then
-                GitMode.Executable
-              else
-                GitMode.File
-            if e.bytes <= options.lfsThreshold then
-              Some(GitFileChange.Modify(mode, GitDataRef.Inline(main.readEntry(e)), p))
-            else
-              val why =
-                if !GitAttributes.isLfs(p, attributes) then
-                  Some("over the LFS threshold, and .gitattributes doesn't give it filter=lfs")
-                else if lfs.isEmpty then
-                  Some(s"tracked by Git LFS, and ${remote.url} has no LFS server")
-                else
-                  None
-              why match
-                case Some(w) =>
-                  val s = s"${p}: ${e.bytes} bytes, ${w}"
-                  warn(s"Skipped ${s}")
-                  skipped += s
-                  None
-                case None =>
-                  val ptr = GitLfsPointer(e.sha256, e.bytes)
-                  uploads += ptr -> (() => main.readEntry(e))
-                  Some(GitFileChange.Modify(mode, GitDataRef.Inline(ptr.toBytes), p))
+            exportAs(
+              p,
+              e,
+              attributes,
+              lfs.isDefined,
+              s"${remote.url} has no LFS server",
+              options
+            ) match
+              case ExportAs.Content =>
+                Some(GitFileChange.Modify(modeOf(e), GitDataRef.Inline(main.readEntry(e)), p))
+              case ExportAs.Pointer(ptr) =>
+                uploads += ptr -> (() => main.readEntry(e))
+                Some(GitFileChange.Modify(modeOf(e), GitDataRef.Inline(ptr.toBytes), p))
+              case ExportAs.Skipped(why) =>
+                warn(s"Skipped ${why}")
+                skipped += why
+                None
           case (p, None) =>
             Some(GitFileChange.Delete(p))
         }
@@ -816,6 +780,80 @@ object GitSync:
     (puts, deletes, skips.result())
 
   end changesOf
+
+  /** How a workspace file exports to git */
+  enum ExportAs:
+    /** As its content */
+    case Content
+
+    /** As Git LFS pointer `pointer`, after its content goes to the LFS server */
+    case Pointer(pointer: GitLfsPointer)
+
+    /** Not at all, for reason `why` (`<path>: <bytes> bytes, <reason>`) */
+    case Skipped(why: String)
+
+  /**
+    * How file `e` at `path` exports: a file over `options.lfsThreshold` becomes an LFS pointer when
+    * the `.gitattributes` files that `attributes` reads (by path) give it `filter=lfs` and there is
+    * an LFS server (`hasLfs`; `noLfs` says why not), and is skipped otherwise
+    */
+  def exportAs(
+      path: String,
+      e: WorkspaceEntry,
+      attributes: String => Option[String],
+      hasLfs: Boolean,
+      noLfs: => String,
+      options: Options
+  ): ExportAs =
+    if e.bytes <= options.lfsThreshold then
+      ExportAs.Content
+    else if !GitAttributes.isLfs(path, attributes) then
+      ExportAs.Skipped(
+        s"${path}: ${e.bytes} bytes, over the LFS threshold, and .gitattributes doesn't give it " +
+          "filter=lfs"
+      )
+    else if !hasLfs then
+      ExportAs.Skipped(s"${path}: ${e.bytes} bytes, tracked by Git LFS, and ${noLfs}")
+    else
+      ExportAs.Pointer(GitLfsPointer(e.sha256, e.bytes))
+
+  /** The git mode of workspace file `e` */
+  def modeOf(e: WorkspaceEntry): GitMode =
+    if e.mode == WorkspaceEntry.ExecutableMode then
+      GitMode.Executable
+    else
+      GitMode.File
+
+  /**
+    * A `resolve` hook of [[changesOf]] that replaces the LFS pointers of commit `c` at paths
+    * `.gitattributes` tracks with their content from `lfs`. Without a server, such a pointer fails
+    * the commit, with `noLfs` saying why
+    */
+  def resolveLfs(lfs: Option[GitLfs], c: GitStreamCommand.Commit, noLfs: => String)(
+      state: mutable.Map[String, Option[LogWorkspaces.Upload]],
+      current: String => Option[LogWorkspaces.Upload]
+  ): Unit =
+    def attributes(p: String): Option[String] = current(p).map(u => Encoding.utf8(u.bytes))
+    val pointers                              = state
+      .toSeq
+      .flatMap {
+        case (p, Some(u)) =>
+          GitLfsPointer.parse(u.bytes).map(ptr => (p, u, ptr))
+        case _ =>
+          None
+      }
+      .filter((p, _, _) => GitAttributes.isLfs(p, attributes))
+    if pointers.nonEmpty then
+      val server = lfs.getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Commit ${c.originalOid.fold("")(_.abbreviated(10))} has Git LFS file " +
+              s"${pointers.head._1}, and ${noLfs}"
+          )
+      )
+      val content = server.download(pointers.map(_._3).distinct)
+      pointers.foreach((p, u, ptr) => state(p) = Some(u.copy(bytes = content(ptr.oid))))
 
   /**
     * The author, committer, and message of the commit that exports `group` (changesets of branch

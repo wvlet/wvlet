@@ -87,6 +87,7 @@ Lane: Standard (new CLI commands, a retention rule, a merge rule, and a new bina
 - Fetch streams commits made by the export code, reading recorded groups from `$git`, so a clone and a sync agree on shas. A changeset imported from git is re-created from its `$git` lines, so a linear, unsigned commit keeps its sha; a signed or merge commit gets a new one.
 - Push applies the stream as changesets on the branch under `NoPathChangeSince` from the version the helper last served, so a moved branch rejects the push (`fetch first`). It refuses a merge commit (rebase or squash), a git branch name that isn't a valid L-Store branch name, and a push to `main` of a workspace that takes merges only.
 - Shipped as a `git-remote-wvlet` launcher next to `wvlet` in the CLI package.
+- Exports LFS pointers as `sync` does, so a clone and a sync agree on ids for an LFS-tracked workspace; the LFS server and threshold come from git config `lfs.url` (or `remote.<name>.lfsurl`) and `wvlet.lfsThreshold`, since git passes a remote helper no options.
 
 ### Forever retention
 
