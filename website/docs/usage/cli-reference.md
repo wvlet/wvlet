@@ -438,6 +438,21 @@ wvlet import dbt <dbt project folder> -o <output folder> [--force]
 | `-o, --output <folder>` | Folder to write the Wvlet project to. It must be empty or missing |
 | `--force` | Write into a non-empty folder, overwriting the files the import writes |
 
+### `wvlet model extract`
+
+Read query files and propose shared models for the scans, joins, and aggregations that several of them repeat, with each query rewritten to read its model. See [Extract models from your queries](../syntax/model-pipelines.md#extracting-models).
+
+```bash
+wvlet model extract <.wv or .sql files and folders> [-o <output folder>] [--force] [--verify] [-p <profile>]
+```
+
+| Option | Description |
+|--------|-------------|
+| `-o, --output <folder>` | Write each model to `<model>.wv` and each rewritten query to `<query>.wv`. The folder must be empty or missing. Input files are never changed |
+| `--force` | Write into a non-empty folder, overwriting the files the command writes |
+| `--verify` | Run each original query and its rewrite and compare their rows; exits with an error when any differ |
+| `-p, --profile <name>`, `-t, --target <engine>` | Where `--verify` runs the queries: a DuckDB or Trino profile. DuckDB by default |
+
 ### `wvlet server`
 
 *JVM CLI.* Start the wvlet server: it runs queries for remote clients and serves the [web UI](./ui.md). It needs JDK 25 or later, which Homebrew and the platform packages bundle.

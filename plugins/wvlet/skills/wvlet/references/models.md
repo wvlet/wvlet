@@ -70,6 +70,10 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   `--schema` override it. `wvlet run`, `compile`, and the REPL ignore it. `wvlet deploy` uploads
   a named project to a wvlet server as a revision; the server runs its `schedule:` flows from the
   active revision, `wvlet project run <flow>` starts one, and a rollback switches them (see cli.md).
+- `wvlet model extract <query files or folders> [-o <folder>] [--verify]` proposes shared models
+  for work that several queries repeat (same tables grouped by the same keys, or the same inner
+  joins), rewriting each query as `from <model> | where <flag> | select ...`; run `--verify`
+  before adopting them.
 - `wvlet import dbt <dbt project> -o <folder>` converts a dbt project: one `model` per dbt model
   with its materialization, `ref()` and `source()` as names, `is_incremental()` blocks removed,
   and `schema.yml` tests as `test _.size should be 0` queries. Rewrite the `TODO(dbt)` items

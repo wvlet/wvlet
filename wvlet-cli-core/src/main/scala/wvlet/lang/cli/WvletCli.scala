@@ -57,6 +57,13 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
     finally
       provider.close()
 
+  /** Run a query on `profile` with every row, for commands that compare query results */
+  def runAllRows(opt: WvletCliCompileOption, profile: Profile): QueryResult = runLocally(
+    opt,
+    profile,
+    allRows = true
+  )
+
   /**
     * Builds models one at a time on the caller with the cross-platform [[ModelBuilder]]
     */
@@ -133,6 +140,10 @@ object WvletCli:
       "List, read, and change the files of an L-Store workspace"
     )
     .addModule[WvletImportCommand]("import", "Convert a dbt project into Wvlet models")
+    .addModule[WvletModelCommand](
+      "model",
+      "Propose shared models for the work that several queries repeat"
+    )
     .addModule[WvletProjectCommand](
       "project",
       "List deployed projects and their revisions, or roll back"
