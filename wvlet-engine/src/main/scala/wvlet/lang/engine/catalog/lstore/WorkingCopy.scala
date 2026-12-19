@@ -52,6 +52,48 @@ class WorkingCopy private (
   // Replaces index.json with the state, index, and conflicts held now
   private def save(): Unit = writeIndex(dir, state, index, conflicts)
 
+  // The thread holding the folder's lock through this instance, for reentrant calls
+  private var owner = Option.empty[Thread]
+
+  /**
+    * Runs `body` holding the folder's lock (`.wvlet/lock`), after reading the metadata again, so a
+    * mount daemon and commands in other threads and processes take turns and each sees the others'
+    * updates
+    */
+  private[lstore] def locked[A](body: => A): A =
+    if synchronized(owner.contains(Thread.currentThread())) then
+      body
+    else
+      val release = acquire(dir / MetaFolder / "lock")
+      synchronized {
+        owner = Some(Thread.currentThread())
+      }
+      try
+        reload()
+        body
+      finally
+        synchronized {
+          owner = None
+        }
+        release()
+
+  // Reads the metadata another process may have replaced, keeping the profile given at open
+  private def reload(): Unit =
+    val before = state
+    state = readState(dir).copy(profile = before.profile)
+    val (i, c) = readIndex(dir)
+    index = i
+    conflicts = c
+    if state.branch != before.branch then
+      warehouse.useBranch(state.branch)
+
+  // Refuses changes of a read-only mount
+  private def checkWritable(): Unit =
+    if state.readOnly then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${dir} is a read-only mount: its files can't be committed")
+
   private lazy val warehouse: LogWarehouse =
     val w =
       new LogWarehouse(state.database, LogWarehouse.open(state.database, options(state.profile)))
@@ -64,6 +106,12 @@ class WorkingCopy private (
 
   /** The version the folder's unedited files equal */
   def base: Long = state.base
+
+  /** Whether the folder is a read-only mount, whose files never commit */
+  def isReadOnly: Boolean = state.readOnly
+
+  /** Whether the folder is a read-only mount pinned to its version (`--at`, `--snapshot`) */
+  def isPinned: Boolean = state.pinned
 
   /** The paths a pull left in conflict */
   def conflicted: Seq[Conflict] = conflicts
@@ -225,7 +273,11 @@ class WorkingCopy private (
       }
 
   /** The local changes against the base version, and the paths in conflict */
-  def status(): Status =
+  def status(): Status = locked {
+    statusLocked()
+  }
+
+  private def statusLocked(): Status =
     val local = localState()
     Status(
       state.branch,
@@ -244,7 +296,11 @@ class WorkingCopy private (
     * A unified diff of each changed text file against the base version, for the paths given (all
     * without), and a line saying binary files differ for others
     */
-  def diff(paths: Seq[String] = Nil): String =
+  def diff(paths: Seq[String] = Nil): String = locked {
+    diffLocked(paths)
+  }
+
+  private def diffLocked(paths: Seq[String]): String =
     val local = localState()
     val view  = catalog.at(state.base)
     val out   = StringBuilder()
@@ -290,7 +346,7 @@ class WorkingCopy private (
       }
     out.result()
 
-  end diff
+  end diffLocked
 
   // ---- Syncing with the branch ----
 
@@ -300,53 +356,85 @@ class WorkingCopy private (
     * since the base into the folder, so the folder equals the new version. Fails with
     * `COMMIT_CONFLICT` when another writer changed one of the paths: [[pull]] first
     */
-  def commit(message: Option[String]): CommitResult = commitOnce(message, retry = true)
+  def commit(message: Option[String]): CommitResult = locked {
+    tryCommit(message, retry = true) match
+      case Right(r) =>
+        r
+      case Left(real) =>
+        throw StatusCode
+          .COMMIT_CONFLICT
+          .newException(
+            s"Branch ${state.branch} changed ${real.mkString(", ")} after version ${state
+                .base}: run wvlet workspace pull, then commit again"
+          )
+  }
 
-  private def commitOnce(message: Option[String], retry: Boolean): CommitResult =
-    if conflicts.nonEmpty then
+  /**
+    * Commits the local changes as [[commit]] does, as a checkpoint (no message unless given), but
+    * never merges: when another writer changed some of the paths, their local versions go to a new
+    * branch `<branch>_conflict_<n>` forked from the base, those paths are parked (kept as they are,
+    * left out of checkpoints, and listed as conflicts until [[resolve]]d), and the other changes
+    * commit. With `resolver`, the conflict branch is then merged into the folder's branch with it
+    * ([[LogWarehouse.resolveWith]]), and the paths it settles are brought into the folder
+    */
+  def checkpoint(message: Option[String] = None, resolver: Option[String] = None): Checkpoint =
+    locked {
+      checkWritable()
+      var parked = Seq.empty[Conflict]
+      var result = Option.empty[CommitResult]
+      var rounds = 0
+      while result.isEmpty do
+        rounds += 1
+        tryCommit(message, retry = true) match
+          case Right(r) =>
+            result = Some(r)
+          case Left(_) if rounds > 3 =>
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(s"Branch ${state.branch} keeps changing: checkpoint again later")
+          case Left(real) =>
+            parked ++= park(real, message)
+      val settled = resolver
+        .toSeq
+        .flatMap(cmd => parked.flatMap(_.branch).distinct.flatMap(settle(_, cmd)))
+      Checkpoint(result.get, parked.filterNot(c => settled.contains(c.path)), settled)
+    }
+
+  // Commits the local changes but parked paths; Left gives the paths another writer changed
+  private def tryCommit(
+      message: Option[String],
+      retry: Boolean
+  ): Either[Seq[String], CommitResult] =
+    checkWritable()
+    val open = conflicts.filter(_.reason != ConflictReason.Parked)
+    if open.nonEmpty then
       throw StatusCode
         .COMMIT_CONFLICT
         .newException(
-          s"Resolve the conflicts first (wvlet workspace resolve): ${conflicts
+          s"Resolve the conflicts first (wvlet workspace resolve): ${open
               .map(_.path)
               .mkString(", ")}"
         )
-    checkWorkspace(catalog.head)
     val local   = localState()
-    val changes = changesOf(local)
+    val changes = changesOf(local).filterNot(c => parkedPaths(c.path))
     if changes.isEmpty then
-      CommitResult(None, Nil, Nil)
+      Right(CommitResult(None, Nil, Nil))
     else
-      val baseView = catalog.at(state.base)
-      val readAt   = mutable.Map.empty[String, Long]
-      val puts     = changes
-        .filter(_.kind != ChangeKind.Deleted)
-        .map { c =>
-          readAt(c.path) = System.currentTimeMillis()
-          val bytes = FileSystem.readBytes(dir / c.path)
-          val sha   = Encoding.sha256(bytes)
-          val prev  = baseView.entry(state.workspaceId, c.path)
-          (
-            LogWorkspaces.Upload(
-              c.path,
-              bytes,
-              prev.flatMap(_.contentType),
-              local(c.path).mode,
-              prev.map(_.metadata).getOrElse(Nil)
-            ),
-            sha
-          )
-        }
-      val deletes = changes.filter(_.kind == ChangeKind.Deleted).map(_.path)
-      val seq     =
+      checkWorkspace(catalog.head)
+      val baseView      = catalog.at(state.base)
+      val (puts, reads) = uploadsOf(changes, local, baseView)
+      val deletes       = changes.filter(_.kind == ChangeKind.Deleted).map(_.path)
+      val seq           =
         try
-          warehouse.commitPaths(
-            state.workspace,
-            state.workspaceId,
-            state.base,
-            puts,
-            deletes,
-            message
+          Right(
+            warehouse.commitPaths(
+              state.workspace,
+              state.workspaceId,
+              state.base,
+              puts,
+              deletes,
+              message
+            )
           )
         catch
           case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
@@ -363,29 +451,128 @@ class WorkingCopy private (
               head.entry(state.workspaceId, p).map(t => (t.sha256, t.mode)) ==
                 local.get(p).map(l => (l.sha256, l.mode))
             )
-            if real.isEmpty && retry && head.seq > state.base then
+            if real.nonEmpty then
+              Left(real)
+            else if retry && head.seq > state.base then
               update(head, local)
-              return commitOnce(message, retry = false)
-            throw StatusCode
-              .COMMIT_CONFLICT
-              .newException(
-                if real.isEmpty then
-                  e.getMessage
-                else
-                  s"Branch ${state.branch} changed ${real.mkString(", ")} after version ${state
-                      .base}: run wvlet workspace pull, then commit again"
+              Left(Nil)
+            else
+              throw e
+      seq match
+        case Left(Nil) =>
+          tryCommit(message, retry = false)
+        case Left(real) =>
+          Left(real)
+        case Right(v) =>
+          // What we uploaded is what we hashed, whatever the file holds now
+          val committed =
+            local ++
+              puts.map((u, sha) =>
+                u.path -> local(u.path).copy(sha256 = sha, hashedAt = reads(u.path))
               )
-      // What we uploaded is what we hashed, whatever the file holds now
-      val committed =
-        local ++
-          puts.map((u, sha) =>
-            u.path -> local(u.path).copy(sha256 = sha, hashedAt = readAt(u.path))
-          )
-      val r = update(catalog.at(seq), committed)
-      CommitResult(Some(seq), changes, r.updated)
+          val r = update(catalog.at(v), committed)
+          Right(CommitResult(Some(v), changes, r.updated))
     end if
 
-  end commitOnce
+  end tryCommit
+
+  // The upload of each changed file, with its SHA-256 as read, and when it was read
+  private def uploadsOf(
+      changes: Seq[Change],
+      local: SortedMap[String, LocalState],
+      baseView: CatalogView
+  ): (Seq[(LogWorkspaces.Upload, String)], Map[String, Long]) =
+    val readAt = mutable.Map.empty[String, Long]
+    val puts   = changes
+      .filter(_.kind != ChangeKind.Deleted)
+      .map { c =>
+        readAt(c.path) = System.currentTimeMillis()
+        val bytes = FileSystem.readBytes(dir / c.path)
+        val prev  = baseView.entry(state.workspaceId, c.path)
+        (
+          LogWorkspaces.Upload(
+            c.path,
+            bytes,
+            prev.flatMap(_.contentType),
+            local(c.path).mode,
+            prev.map(_.metadata).getOrElse(Nil)
+          ),
+          Encoding.sha256(bytes)
+        )
+      }
+    (puts, readAt.toMap)
+
+  private def parkedPaths: Set[String] =
+    conflicts.filter(_.reason == ConflictReason.Parked).map(_.path).toSet
+
+  // Commits the local versions of `paths` to a new branch forked from the base, and parks them
+  private def park(paths: Seq[String], message: Option[String]): Seq[Conflict] =
+    val local    = localState()
+    val baseView = catalog.at(state.base)
+    val changes  = changesOf(local).filter(c => paths.contains(c.path))
+    val name     =
+      Iterator
+        .from(1)
+        .map(n => s"${state.branch}_conflict_${n}")
+        .find(n => !catalog.branches.exists(_.name == n))
+        .get
+    catalog.createBranch(name, Some(state.base))
+    val side =
+      new LogWarehouse(state.database, LogWarehouse.open(state.database, options(state.profile)))
+    side.useBranch(name)
+    val (puts, _) = uploadsOf(changes, local, baseView)
+    side.commitPaths(
+      state.workspace,
+      state.workspaceId,
+      state.base,
+      puts,
+      changes.filter(_.kind == ChangeKind.Deleted).map(_.path),
+      Some(
+        message.getOrElse(
+          s"Checkpoint of ${state.branch} that conflicted at ${changes.map(_.path).mkString(", ")}"
+        )
+      )
+    )
+    val found = changes.map(c => Conflict(c.path, ConflictReason.Parked, Some(name)))
+    conflicts = (conflicts.filterNot(c => paths.contains(c.path)) ++ found).sortBy(_.path)
+    save()
+    found
+
+  end park
+
+  // Merges conflict branch `name` into the folder's branch with resolver `cmd`, and brings each
+  // parked path it settled into the folder when the local file is still what was parked
+  private def settle(name: String, cmd: String): Seq[String] =
+    val paths    = conflicts.filter(_.branch.contains(name)).map(_.path)
+    val parkedAt = paths.flatMap(p => localState().get(p).map(p -> _.sha256)).toMap
+    val merged   =
+      warehouse.mergeBranch(name, None, Some(s"Merge ${name}")) match
+        case _: StagedMerges.Outcome.Merged =>
+          true
+        case _ =>
+          warehouse.resolveWith(cmd, None, None) match
+            case _: StagedMerges.Outcome.Merged =>
+              true
+            case _ =>
+              false
+    if !merged then
+      Nil
+    else
+      conflicts = conflicts.filterNot(c => c.branch.contains(name))
+      val head  = catalog.latest
+      val local = localState()
+      paths.foreach { p =>
+        if local.get(p).map(_.sha256) == parkedAt.get(p) then
+          head.entry(state.workspaceId, p) match
+            case Some(e) =>
+              writeFile(p, warehouse.readEntry(e), e.mode)
+            case None =>
+              deleteFile(p)
+      }
+      update(head, localState())
+      paths
+
+  end settle
 
   /**
     * Brings the branch's changes since the base into the folder: a path changed on one side takes
@@ -393,8 +580,12 @@ class WorkingCopy private (
     * where the changes overlap; anything else changed on both sides keeps the local version and is
     * a conflict that [[resolve]] clears
     */
-  def pull(): UpdateResult =
-    if conflicts.nonEmpty then
+  def pull(): UpdateResult = locked {
+    if state.pinned then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"${dir} is mounted at a fixed version, which never moves")
+    if conflicts.exists(_.reason != ConflictReason.Parked) then
       throw StatusCode
         .COMMIT_CONFLICT
         .newException(
@@ -405,12 +596,18 @@ class WorkingCopy private (
     val head = catalog.head
     checkWorkspace(head)
     update(catalog.at(head), localState())
+  }
 
   /**
     * Switches the folder to the latest version of branch `name`; refused while the folder has local
     * changes or conflicts
     */
-  def checkout(name: String): UpdateResult =
+  def checkout(name: String): UpdateResult = locked {
+    checkWritable()
+    checkoutLocked(name)
+  }
+
+  private def checkoutLocked(name: String): UpdateResult =
     val local   = localState()
     val pending = changesOf(local)
     if pending.nonEmpty || conflicts.nonEmpty then
@@ -440,7 +637,12 @@ class WorkingCopy private (
     * Starts branch `name` at the folder's base version and switches the folder to it, keeping local
     * changes and conflicts, so the next commit goes to the new branch
     */
-  def startBranch(name: String): Unit =
+  def startBranch(name: String): Unit = locked {
+    checkWritable()
+    startBranchLocked(name)
+  }
+
+  private def startBranchLocked(name: String): Unit =
     checkWorkspace(state.base)
     catalog.createBranch(name, Some(state.base))
     warehouse.useBranch(name)
@@ -453,7 +655,16 @@ class WorkingCopy private (
     * ([[StagedMerges.merge]]) and leaves the folder as it is
     */
   def merge(source: String, message: Option[String]): (StagedMerges.Outcome, Option[UpdateResult]) =
-    if conflicts.nonEmpty then
+    locked {
+      checkWritable()
+      mergeLocked(source, message)
+    }
+
+  private def mergeLocked(
+      source: String,
+      message: Option[String]
+  ): (StagedMerges.Outcome, Option[UpdateResult]) =
+    if conflicts.exists(_.reason != ConflictReason.Parked) then
       throw StatusCode
         .COMMIT_CONFLICT
         .newException(
@@ -500,7 +711,12 @@ class WorkingCopy private (
     * Marks conflicts resolved: with `theirs`, the path takes the branch's version; otherwise the
     * local file is the resolution, refused while a text conflict still holds markers
     */
-  def resolve(paths: Seq[String], theirs: Boolean = false): Unit =
+  def resolve(paths: Seq[String], theirs: Boolean = false): Unit = locked {
+    checkWritable()
+    resolveLocked(paths, theirs)
+  }
+
+  private def resolveLocked(paths: Seq[String], theirs: Boolean): Unit =
     val byPath = conflicts.map(c => c.path -> c).toMap
     paths.foreach { p =>
       val c = byPath.getOrElse(
@@ -527,7 +743,11 @@ class WorkingCopy private (
     * Downloads the files a lazy clone left out that match one of `globs` (every one without), as of
     * the base version. Returns the paths written
     */
-  def fetch(globs: Seq[String] = Nil): Seq[String] =
+  def fetch(globs: Seq[String] = Nil): Seq[String] = locked {
+    fetchLocked(globs)
+  }
+
+  private def fetchLocked(globs: Seq[String]): Seq[String] =
     val matchers = globs.map(LogWorkspaces.glob)
     val wanted   =
       localState()
@@ -564,13 +784,14 @@ class WorkingCopy private (
     * The bytes of the folder's file at `path`, fetched first when a lazy clone left it out: how
     * in-process readers read a lazily cloned folder
     */
-  def read(path: String): Array[Byte] =
+  def read(path: String): Array[Byte] = locked {
     val f = dir / path
     if !FileSystem.isFile(f) && index.entries.get(path).exists(_.lazyFile) then
       fetchPaths(Seq(path))
     if !FileSystem.isFile(f) then
       throw StatusCode.FILE_NOT_FOUND.newException(s"No file at ${path} in ${dir}")
     FileSystem.readBytes(f)
+  }
 
   /**
     * Moves the folder from the base to `target` (a version of the branch this folder now follows),
@@ -588,7 +809,11 @@ class WorkingCopy private (
     val clean = mutable.Map.empty[String, (LocalFile, Long)]
     // Unfetched lazy paths, which stay lazy at the target's entry
     val stillLazy = mutable.Set.empty[String]
-    val paths     = (index.entries.keySet ++ theirs.keySet ++ local.keySet).toSeq.sorted
+    val parked    = conflicts.filter(_.reason == ConflictReason.Parked)
+    val paths     = (index.entries.keySet ++ theirs.keySet ++ local.keySet)
+      .toSeq
+      .sorted
+      .filterNot(p => parked.exists(_.path == p))
     // Every read happens before the first write, so a failed read leaves the folder as it was
     val deletes = mutable.ArrayBuffer.empty[String]
     val writes  = mutable.ArrayBuffer.empty[(String, () => Array[Byte], String, Boolean)]
@@ -683,7 +908,7 @@ class WorkingCopy private (
     }
     index = Index(entries)
     state = state.copy(base = target.seq)
-    conflicts = found.result().sortBy(_.path)
+    conflicts = (found.result() ++ parked).sortBy(_.path)
     save()
     UpdateResult(target.seq, updated.result(), merged.result(), conflicts)
 
@@ -701,8 +926,19 @@ class WorkingCopy private (
     dir,
     p,
     bytes,
-    mode
+    mode,
+    state.readOnly
   )
+
+  /** Gives every file of a read-only mount its write permission back, as an unmount does */
+  def makeWritable(): Unit = index
+    .entries
+    .keys
+    .foreach { p =>
+      val f = dir / p
+      if FileSystem.isFile(f) then
+        setWritable(f, true)
+    }
 
   private def deleteFile(p: String): Unit =
     FileSystem.deleteIfExists(dir / p)
@@ -727,8 +963,9 @@ object WorkingCopy:
   val RacyMillis = 2000L
 
   /**
-    * What a working copy follows: the database, workspace, branch, and base version, and whether it
-    * is a lazy clone, whose large files stay out until fetched
+    * What a working copy follows: the database, workspace, branch, and base version; whether it is
+    * a read-only mount, and whether that mount is pinned to its version (`--at`, `--snapshot`); and
+    * whether it is a lazy clone, whose large files stay out until fetched
     */
   case class State(
       database: String,
@@ -738,6 +975,8 @@ object WorkingCopy:
       branchId: String,
       base: Long,
       profile: Option[String] = None,
+      readOnly: Boolean = false,
+      pinned: Boolean = false,
       lazyFiles: Boolean = false
   )
 
@@ -796,8 +1035,20 @@ object WorkingCopy:
     /** A file on one side is a folder, or an untracked file, on the other */
     case Folder
 
-  /** A path that a pull couldn't merge */
-  case class Conflict(path: String, reason: ConflictReason)
+    /**
+      * A checkpoint found the path changed on the branch: the local version went to a conflict
+      * branch, and the file stays as it is, out of checkpoints, until resolved
+      */
+    case Parked
+
+  /** A path that a pull couldn't merge, or a checkpoint parked on conflict branch `branch` */
+  case class Conflict(path: String, reason: ConflictReason, branch: Option[String] = None)
+
+  /**
+    * What a checkpoint did: the commit of the changes that didn't conflict, the paths it parked
+    * (each with its conflict branch), and the paths a resolver settled
+    */
+  case class Checkpoint(commit: CommitResult, parked: Seq[Conflict], settled: Seq[String])
 
   /**
     * The branch and base of a working copy, its local changes, its conflicts, and the paths a lazy
@@ -840,7 +1091,9 @@ object WorkingCopy:
       at: Option[Long] = None,
       profile: Option[String] = None,
       options: Option[String] => DatabaseStoreOptions = _ => DatabaseStoreOptions.default,
-      lazyFiles: Boolean = false
+      lazyFiles: Boolean = false,
+      readOnly: Boolean = false,
+      pinned: Boolean = false
   ): WorkingCopy =
     if FileSystem.exists(dir) && !(
         FileSystem.isDirectory(dir) &&
@@ -885,7 +1138,9 @@ object WorkingCopy:
         val chunks = group.grouped(ScanChunk).toIndexedSeq
         LogCatalog
           .parallelCalls(chunks.size)(i =>
-            chunks(i).map((p, e) => p -> (e, writeLocal(dir, p, bytes(e), e.mode, mkdirs = false)))
+            chunks(i).map((p, e) =>
+              p -> (e, writeLocal(dir, p, bytes(e), e.mode, readOnly || pinned, mkdirs = false))
+            )
           )
           .foreach(written ++= _)
       }
@@ -898,7 +1153,18 @@ object WorkingCopy:
         .map { case (p, (e, f)) =>
           p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, indexedAt)))
         } ++ later.map((p, e) => p -> IndexEntry(e.sha256, e.mode, None, lazyFile = true))
-    val state = State(root, workspace, id, branch, c.branchId, seq, profile, lazyFiles)
+    val state = State(
+      root,
+      workspace,
+      id,
+      branch,
+      c.branchId,
+      seq,
+      profile,
+      readOnly || pinned,
+      pinned,
+      lazyFiles
+    )
     writeState(dir, state)
     writeIndex(dir, state, Index(entries), Nil)
     new WorkingCopy(dir, state, options)
@@ -932,6 +1198,61 @@ object WorkingCopy:
     val state = readState(root)
     new WorkingCopy(root, profile.fold(state)(p => state.copy(profile = Some(p))), options)
 
+  // Paths whose lock a working copy of this process holds: file locks don't exclude in-process
+  private val held = mutable.Set.empty[String]
+
+  /** How long a command waits for another process's lock on a folder */
+  val LockWaitMillis = 120000L
+
+  /**
+    * Locks `file` for this process and others, waiting up to [[LockWaitMillis]]. Returns the
+    * release. Where the platform has no file locks, only this process is excluded
+    */
+  private[lstore] def acquire(file: IOPath, waitMillis: Long = LockWaitMillis): () => Unit =
+    val key      = file.path
+    val deadline = System.currentTimeMillis() + waitMillis
+    def busy()   = StatusCode
+      .INVALID_ARGUMENT
+      .newException(
+        s"${file
+            .parent
+            .flatMap(_.parent)
+            .getOrElse(file)} is busy: another command or mount holds it"
+      )
+    var lock = Option.empty[wvlet.uni.io.FileLock]
+    var got  = false
+    while !got do
+      val mine = held.synchronized(
+        if held.contains(key) then
+          false
+        else
+          held += key;
+          true
+      )
+      if mine then
+        val l =
+          try
+            FileSystem.tryLock(file)
+          catch
+            case _: UnsupportedOperationException =>
+              // No file locks here (Scala.js): exclude this process only
+              Some(null)
+        l match
+          case Some(x) =>
+            lock = Option(x)
+            got = true
+          case None =>
+            held.synchronized(held -= key)
+      if !got then
+        if !WorkingCopyCompat.canWait || System.currentTimeMillis() > deadline then
+          throw busy()
+        WorkingCopyCompat.sleep(50)
+    () =>
+      try lock.foreach(_.close())
+      finally held.synchronized(held -= key)
+
+  end acquire
+
   // Whether a lazy clone leaves the entry's file out until it is read
   private def isLarge(e: WorkspaceEntry): Boolean =
     e.offset.isEmpty && e.bytes >= LogWorkspaces.PackThreshold
@@ -954,11 +1275,15 @@ object WorkingCopy:
       path: String,
       bytes: Array[Byte],
       mode: String,
+      readOnly: Boolean = false,
       mkdirs: Boolean = true
   ): LocalFile =
     if mkdirs then
       folderNames(path).foreach(f => FileSystem.createDirectoryIfNotExists(dir / f))
     val f = dir / path
+    // A read-only mount's file takes the branch's new version
+    if FileSystem.isFile(f) then
+      setWritable(f, true)
     FileSystem.writeBytes(f, bytes)
     val info = FileSystem.info(f)
     val exec = info.permissions.map(_.ownerExecute)
@@ -976,6 +1301,8 @@ object WorkingCopy:
       catch
         case NonFatal(_) =>
         // A file system without modes keeps the file as it is
+    if readOnly then
+      setWritable(f, false)
     val after = FileSystem.info(f)
     LocalFile(
       after.size,
@@ -984,6 +1311,27 @@ object WorkingCopy:
     )
 
   end writeLocal
+
+  // Adds or removes write permission of `f`, where the file system has modes
+  private def setWritable(f: IOPath, writable: Boolean): Unit =
+    try
+      FileSystem
+        .info(f)
+        .permissions
+        .filter(_.ownerWrite != writable)
+        .foreach { p =>
+          val w = PermSet(PermSet.OwnerWrite | PermSet.GroupWrite | PermSet.OtherWrite)
+          FileSystem.setPermissions(
+            f,
+            if writable then
+              p | PermSet(PermSet.OwnerWrite)
+            else
+              p.diff(w)
+          )
+        }
+    catch
+      case NonFatal(_) =>
+        ()
 
   // ---- Metadata files ----
 
@@ -1032,6 +1380,8 @@ object WorkingCopy:
     JSONObject(
       Seq("database" -> JSONString(s.database), "workspace" -> JSONString(s.workspace)) ++
         s.profile.map(p => "profile" -> JSONString(p)).toSeq ++
+        Option.when(s.readOnly)("read_only" -> JSONBoolean(true)).toSeq ++
+        Option.when(s.pinned)("pinned" -> JSONBoolean(true)).toSeq ++
         Option.when(s.lazyFiles)("lazy" -> JSONBoolean(true)).toSeq
     )
   )
@@ -1059,6 +1409,8 @@ object WorkingCopy:
         .collect { case JSONString(p) =>
           p
         },
+      m.get("read_only").contains(JSONBoolean(true)),
+      m.get("pinned").contains(JSONBoolean(true)),
       m.get("lazy").contains(JSONBoolean(true))
     )
 
@@ -1079,7 +1431,7 @@ object WorkingCopy:
                   Seq(
                     "path"   -> JSONString(c.path),
                     "reason" -> JSONString(c.reason.toString.toLowerCase)
-                  )
+                  ) ++ c.branch.map(b => "branch" -> JSONString(b)).toSeq
                 )
               )
               .toIndexedSeq
@@ -1154,7 +1506,11 @@ object WorkingCopy:
         ConflictReason
           .values
           .find(_.toString.equalsIgnoreCase(str(c, "reason", f)))
-          .getOrElse(throw invalid(f))
+          .getOrElse(throw invalid(f)),
+        c.get("branch")
+          .collect { case JSONString(b) =>
+            b
+          }
       )
     }
     (Index(SortedMap.from(entries)), conflicts)

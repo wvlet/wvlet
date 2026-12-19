@@ -51,7 +51,7 @@ Lane: Standard. This adds new commands, a daemon, and a change in how commits st
 - A lock file (`.wvlet/lock`) serializes the daemon and CLI commands on the folder. `.wvlet/mount.json` records the mode, the interval, the daemon's pid, and the last checkpoint. `checkpoint` and `unmount` write request files that the daemon watches, then wait for its answer file. Without a running daemon, `checkpoint` commits directly.
 - **Two writers on one branch** (a convention violation) never merge unattended:
   - The checkpoint commits the paths that didn't conflict.
-  - It commits the conflicting local versions to a new branch `<branch>-conflict-<n>`, forked from the folder's base.
+  - It commits the conflicting local versions to a new branch `<branch>_conflict_<n>`, forked from the folder's base.
   - It parks those paths: they keep the local file, checkpoints skip them, and `status` lists them as conflicts with the branch name. No conflict markers are written.
   - `resolve <path>` keeps the local file as an edit against the head, and `resolve --theirs` takes the head's version. With `--resolver <cmd>`, the daemon instead merges the conflict branch with phase 4's resolver and pulls the result.
 - **Read-only mounts** record `read_only` in `workspace.json`, so commit, checkpoint, and resolve refuse. Files and folders lose write permission where the platform has modes, and `unmount` restores it.

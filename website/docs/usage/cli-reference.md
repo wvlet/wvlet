@@ -231,6 +231,15 @@ wvlet workspace log [notes/]              # the branch's commits as JSON lines, 
 wvlet workspace blame a.md                # each line of the branch's a.md with the commit that last changed it
 ```
 
+A mount is a working copy that commits its edits as checkpoints until unmounted (JVM and native CLIs). See [mounts](../engines/wvlet-engine-lstore.md#mounts):
+
+```bash
+wvlet workspace mount data/prod docs /work/docs [--fork agent_1|--branch b|--at 12|--snapshot s] \
+  [--read-only] [--lazy] [--checkpoint 30s|manual] [--resolver <command>]
+wvlet workspace checkpoint [-m 'Draft done'] [--dir /work/docs]   # commit now (directly when no mount runs)
+wvlet workspace unmount [--dir /work/docs]                         # commit the last edits and stop the mount
+```
+
 - `commit` fails if another writer changed one of your changed files after your folder's version. Run `pull`, then `commit` again. If other writers changed only other files, the commit succeeds, and their changes are written into the folder.
 - `pull` takes each file that changed on one side only. If both sides changed a text file, `pull` merges it by lines. Where the changes overlap, it writes git-style conflict markers (`<<<<<<< ours`, `||||||| base`, `=======`, `>>>>>>> theirs`). If both sides changed a binary file, or one side deleted a file the other changed, `pull` keeps your version. Either way, the file is reported as a conflict. `commit` and `pull` refuse to run until you clear every conflict with `resolve`.
 - A `.wvletignore` file at the folder's root keeps local files out of the workspace. It uses `.gitignore` syntax. Files the workspace already holds are never ignored. `.wvlet/` and `.git/` are always ignored.
