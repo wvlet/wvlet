@@ -164,4 +164,34 @@ class WorkspacePackTest extends UniTest:
     reopened.base shouldBe writer(root).catalog.head
   }
 
+  test("should not take its own landed delete for a conflict") {
+    val root = database()
+    writer(root).putFiles("docs", Seq(upload("a.md", "a\n"), upload("b.md", "b\n")))
+    val dir   = IOPath.parse(s"${base}/wc-del${n}")
+    val wc    = WorkingCopy.clone(root, "docs", dir)
+    val index = FileSystem.readString(dir / ".wvlet/index.json")
+    FileSystem.delete(dir / "a.md")
+    wc.commit(Some("rm")).version.isDefined shouldBe true
+    FileSystem.writeString(dir / ".wvlet/index.json", index)
+    val reopened = WorkingCopy.open(dir)
+    reopened.commit(None).version shouldBe None
+    reopened.status().changes shouldBe Nil
+  }
+
+  test("should read an empty packed file and a few files of a large pack") {
+    val root = database()
+    val w    = writer(root)
+    w.putFiles(
+      "docs",
+      Seq(upload("empty.txt", "")) ++ (0 until 200).map(i => upload(f"f${i}%03d.txt", "x" * 1000))
+    )
+    headEntries(root)("empty.txt").offset.isDefined shouldBe true
+    headText(root, "empty.txt") shouldBe ""
+    // Two files far apart in one pack are read as two ranges, not the whole pack
+    val es    = headEntries(root)
+    val picks = Seq(es("f000.txt"), es("f199.txt"))
+    LogWorkspaces.readEntries(w.catalog.database, picks).values.map(_.length).toSeq shouldBe
+      Seq(1000, 1000)
+  }
+
 end WorkspacePackTest

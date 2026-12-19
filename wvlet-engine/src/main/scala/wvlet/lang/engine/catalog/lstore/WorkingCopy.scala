@@ -314,9 +314,8 @@ class WorkingCopy private (
             // crash) isn't a conflict, nor one whose content didn't change (a repack): the diff
             // leaves the latter out. Then the folder moves to the head and commits again
             val real = moved.filterNot(p =>
-              head
-                .entry(state.workspaceId, p)
-                .exists(t => local.get(p).exists(l => l.sha256 == t.sha256 && l.mode == t.mode))
+              head.entry(state.workspaceId, p).map(t => (t.sha256, t.mode)) ==
+                local.get(p).map(l => (l.sha256, l.mode))
             )
             if real.isEmpty && retry && head.seq > state.base then
               update(head, local)
@@ -729,15 +728,23 @@ object WorkingCopy:
     CatalogExpiry.checkRetained(c, Some(id), seq, workspace)
     FileSystem.createDirectoryIfNotExists(dir)
     val files   = SortedMap.from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
-    val bytes   = w.readEntries(files.values.toSeq)
-    val entries = files.map { (p, e) =>
-      val at = System.currentTimeMillis()
-      val f  = writeLocal(dir, p, bytes(e), e.mode)
-      p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
-    }
+    val entries = SortedMap.newBuilder[String, IndexEntry]
+    // One object at a time, so a clone holds one pack's files, not the workspace's
+    files
+      .toSeq
+      .groupBy(_._2.objectPath)
+      .foreach { (_, group) =>
+        val bytes = w.readEntries(group.map(_._2))
+        group.foreach { (p, e) =>
+          val at = System.currentTimeMillis()
+          val f  = writeLocal(dir, p, bytes(e), e.mode)
+          entries +=
+            p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
+        }
+      }
     val state = State(root, workspace, id, branch, c.branchId, seq, profile)
     writeState(dir, state)
-    writeIndex(dir, state, Index(entries), Nil)
+    writeIndex(dir, state, Index(entries.result()), Nil)
     new WorkingCopy(dir, state, options)
 
   end clone

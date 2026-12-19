@@ -298,6 +298,8 @@ call repack('docs')                        -- one commit; returns {"version","ob
 
 - It rewrites a pack when its live files take less than half its bytes. Contents, SHA-256, modes, and metadata stay the same, so `show log` and `changes(docs, ...)` show no change.
 - The old packs are deleted once [expiry](#retention-and-expiry) no longer keeps a version that reads them. A workspace with long retention gains nothing from a repack until then.
+- It commits at most 256 MB of files at a time, so a large repack is several commits.
+- On `main` of a workspace with `main_commits: 'merges'`, run it on a branch and merge, as for any change.
 - A working copy whose files a repack moved commits as before: see [working copies](#working-copies).
 - From a shell: `wvlet workspace repack <database path> <workspace>`.
 

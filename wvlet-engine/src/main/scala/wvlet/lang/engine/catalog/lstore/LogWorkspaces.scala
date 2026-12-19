@@ -359,6 +359,9 @@ object LogWorkspaces:
   /** The most bytes a pack object holds */
   val PackMaxBytes: Long = 64L * 1024 * 1024
 
+  /** The most live bytes one repack commit reads and rewrites */
+  val RepackBatchBytes: Long = 256L * 1024 * 1024
+
   /**
     * The bytes of an entry, read from its object in `storage` (only its range when packed) and
     * checked against the entry's CRC32 and size
@@ -366,6 +369,9 @@ object LogWorkspaces:
   def readEntry(storage: LogStorage, e: WorkspaceEntry): Array[Byte] =
     val bytes =
       e.offset match
+        case Some(_) if e.bytes == 0 =>
+          // A zero-length range isn't a valid ranged GET
+          Array.emptyByteArray
         case Some(off) =>
           storage.readRange(e.objectPath, off, e.bytes).getOrElse(throw missing(e))
         case None =>
@@ -373,8 +379,9 @@ object LogWorkspaces:
     checked(e, bytes, 0L)
 
   /**
-    * The bytes of each entry, as [[readEntry]] reads them, reading an object once for all the
-    * entries it holds: a working copy fetches packs, not files
+    * The bytes of each entry, as [[readEntry]] reads them. Entries of one object are read with one
+    * ranged read of the span they cover when they fill at least half of it (a working copy fetches
+    * packs, not files), and one range each otherwise
     */
   def readEntries(
       storage: LogStorage,
@@ -387,7 +394,17 @@ object LogWorkspaces:
       .flatMap {
         case (_, Seq(e)) =>
           Seq(e -> readEntry(storage, e))
+        case (path, es) if es.forall(_.offset.isDefined) =>
+          val start  = es.map(_.offset.get).min
+          val end    = es.map(e => e.offset.get + e.bytes).max
+          val wanted = es.distinctBy(e => (e.offset, e.bytes)).map(_.bytes).sum
+          if wanted * 2 >= end - start then
+            val span = storage.readRange(path, start, end - start).getOrElse(throw missing(es.head))
+            es.map(e => e -> checked(e, span, e.offset.get - start))
+          else
+            es.map(e => e -> readEntry(storage, e))
         case (path, es) =>
+          // Copies of one whole object
           val obj = storage.read(path).getOrElse(throw missing(es.head))
           es.map(e => e -> checked(e, obj, e.offset.getOrElse(0L)))
       }

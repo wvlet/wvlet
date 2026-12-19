@@ -70,15 +70,20 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
     else
       val in = fs.readStream(target)
       try
+        // skip() may stop short; reading advances until the offset or the end of the file
         var skipped = 0L
-        while skipped < offset && {
-            val n = in.skip(offset - skipped)
+        var eof     = false
+        val scratch = Array.ofDim[Byte](8192)
+        while skipped < offset && !eof do
+          val n = in.skip(offset - skipped)
+          if n > 0 then
             skipped += n
-            n > 0
-          }
-        do
-          (
-        )
+          else
+            val r = in.read(scratch, 0, (offset - skipped).min(scratch.length).toInt)
+            if r < 0 then
+              eof = true
+            else
+              skipped += r
         val buf  = Array.ofDim[Byte](length.min(Int.MaxValue).toInt)
         var read = 0
         var n    = 0
@@ -96,6 +101,7 @@ class LocalLogStorage(val root: IOPath) extends LogStorage:
         )
       finally
         in.close()
+      end try
     end if
 
   end readRange

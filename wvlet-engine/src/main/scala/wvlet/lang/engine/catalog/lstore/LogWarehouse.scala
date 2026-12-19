@@ -1503,11 +1503,30 @@ class LogWarehouse(
         .INVALID_ARGUMENT
         .newException("repack can't run inside a transaction block: call it after the block")
     // A writer that changed a moved path wins; the second attempt leaves that path out
-    try
-      repackOnce(key)
-    catch
-      case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+    def once(): LogWorkspaces.RepackResult =
+      try
         repackOnce(key)
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+          repackOnce(key)
+    // One commit per batch of at most RepackBatchBytes live bytes, so memory stays bounded
+    var total = LogWorkspaces.RepackResult(None, 0, 0, 0L, 0L)
+    var done  = false
+    while !done do
+      val r = once()
+      if r.version.isEmpty then
+        done = true
+      else
+        total = LogWorkspaces.RepackResult(
+          r.version,
+          total.objects + r.objects,
+          total.entries + r.entries,
+          total.bytesBefore + r.bytesBefore,
+          total.bytesAfter + r.bytesAfter
+        )
+    total
+
+  end repack
 
   private def repackOnce(key: String): LogWorkspaces.RepackResult =
     var result = LogWorkspaces.RepackResult(None, 0, 0, 0L, 0L)
@@ -1525,8 +1544,8 @@ class LogWarehouse(
               .map(_.size)
               .getOrElse(catalog.database.read(path).map(_.length.toLong).getOrElse(0L))
           )
-          val byObject = entries.groupBy(_._2.objectPath)
-          val chosen   = byObject
+          val byObject   = entries.groupBy(_._2.objectPath)
+          val candidates = byObject
             .filter { (obj, es) =>
               val live = es.map(_._2).distinctBy(e => (e.offset, e.bytes)).map(_.bytes).sum
               if es.exists(_._2.offset.isDefined) then
@@ -1537,6 +1556,13 @@ class LogWarehouse(
             }
             .toSeq
             .sortBy(_._1)
+          // At most RepackBatchBytes of live bytes per commit; repack() commits the rest after
+          var taken  = 0L
+          val chosen = candidates.takeWhile { (_, es) =>
+            val first = taken == 0L
+            taken += es.map(_._2).distinctBy(e => (e.offset, e.bytes)).map(_.bytes).sum
+            first || taken <= LogWorkspaces.RepackBatchBytes
+          }
           // Lone objects gain from a repack only when two or more share a pack
           if !chosen.exists(_._2.exists(_._2.offset.isDefined)) && chosen.size < 2 then
             throw LogWarehouse.NothingToPut
@@ -1626,9 +1652,16 @@ class LogWarehouse(
                   metadata = f.metadata.sortBy(_._1)
                 )
             }
+        // A path already gone changed after `base`, so the condition below fails the commit with
+        // COMMIT_CONFLICT; deleting it would fail staging first, with another error
+        val present = deletes.filter(p => view.entry(id, p).isDefined)
+        if puts.isEmpty && present.isEmpty then
+          throw StatusCode
+            .COMMIT_CONFLICT
+            .newException(s"Workspace ${key} changed ${deletes.mkString(", ")} after ${base}")
         val ops =
           Option.when(puts.nonEmpty)(PutFiles(w, entries.sortBy(_._1))).toSeq ++
-            Option.when(deletes.nonEmpty)(DeleteFiles(w, deletes)).toSeq ++
+            Option.when(present.nonEmpty)(DeleteFiles(w, present)).toSeq ++
             message.map(CommitMessage(_)).toSeq
         val paths   = puts.map(_._1.path) ++ deletes
         val objects = reused.map((_, sha) => known(sha).objectPath).distinct.sorted
