@@ -509,12 +509,18 @@ class WorkingCopy private (
             p
         }
         .toSeq
-    if wanted.isEmpty then
+    fetchPaths(wanted)
+
+  // Writes the base version's files at `paths`, one object at a time; returns the paths written
+  private def fetchPaths(paths: Seq[String]): Seq[String] =
+    if paths.isEmpty then
       Nil
     else
       val view = catalog.at(state.base)
-      wanted
-        .flatMap(p => view.entry(state.workspaceId, p).map(p -> _))
+      checkWorkspace(view.seq)
+      CatalogExpiry.checkRetained(catalog, Some(state.workspaceId), state.base, state.workspace)
+      val found = paths.flatMap(p => view.entry(state.workspaceId, p).map(p -> _))
+      found
         .groupBy(_._2.objectPath)
         .foreach { (_, group) =>
           val bytes = warehouse.readEntries(group.map(_._2))
@@ -525,7 +531,7 @@ class WorkingCopy private (
           }
         }
       save()
-      wanted
+      found.map(_._1)
 
   /**
     * The bytes of the folder's file at `path`, fetched first when a lazy clone left it out: how
@@ -534,7 +540,7 @@ class WorkingCopy private (
   def read(path: String): Array[Byte] =
     val f = dir / path
     if !FileSystem.isFile(f) && index.entries.get(path).exists(_.lazyFile) then
-      fetch(Seq(path))
+      fetchPaths(Seq(path))
     if !FileSystem.isFile(f) then
       throw StatusCode.FILE_NOT_FOUND.newException(s"No file at ${path} in ${dir}")
     FileSystem.readBytes(f)
@@ -582,6 +588,11 @@ class WorkingCopy private (
         theirs.get(p) match
           case None =>
             deletes += p
+          case Some(e) if state.lazyFiles && isLarge(e) =>
+            // A lazy clone leaves the branch's new large files out too
+            if l.nonEmpty then
+              deletes += p
+            stillLazy += p
           case Some(e) =>
             writes += ((p, () => taken(e), e.mode, true))
       else
@@ -685,7 +696,10 @@ object WorkingCopy:
   /** A file's hash is trusted from the index only when it was hashed this long after its mtime */
   val RacyMillis = 2000L
 
-  /** What a working copy follows: the database, workspace, branch, and base version */
+  /**
+    * What a working copy follows: the database, workspace, branch, and base version, and whether it
+    * is a lazy clone, whose large files stay out until fetched
+    */
   case class State(
       database: String,
       workspace: String,
@@ -693,7 +707,8 @@ object WorkingCopy:
       branch: String,
       branchId: String,
       base: Long,
-      profile: Option[String] = None
+      profile: Option[String] = None,
+      lazyFiles: Boolean = false
   )
 
   /** What was hashed of a local file: its size, mtime, SHA-256, and when it was hashed */
@@ -836,7 +851,7 @@ object WorkingCopy:
             p -> IndexEntry(e.sha256, e.mode, f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
         }
       }
-    val state = State(root, workspace, id, branch, c.branchId, seq, profile)
+    val state = State(root, workspace, id, branch, c.branchId, seq, profile, lazyFiles)
     writeState(dir, state)
     writeIndex(dir, state, Index(entries.result()), Nil)
     new WorkingCopy(dir, state, options)
@@ -958,7 +973,8 @@ object WorkingCopy:
     "workspace.json",
     JSONObject(
       Seq("database" -> JSONString(s.database), "workspace" -> JSONString(s.workspace)) ++
-        s.profile.map(p => "profile" -> JSONString(p)).toSeq
+        s.profile.map(p => "profile" -> JSONString(p)).toSeq ++
+        Option.when(s.lazyFiles)("lazy" -> JSONBoolean(true)).toSeq
     )
   )
 
@@ -984,7 +1000,8 @@ object WorkingCopy:
       m.get("profile")
         .collect { case JSONString(p) =>
           p
-        }
+        },
+      m.get("lazy").contains(JSONBoolean(true))
     )
 
   // index.json: the branch and base version, their entries, and the conflicts, replaced at once

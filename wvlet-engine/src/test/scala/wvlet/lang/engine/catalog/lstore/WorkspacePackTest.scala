@@ -229,6 +229,14 @@ class WorkspacePackTest extends UniTest:
     wc.read("model.bin").toSeq shouldBe big2.toSeq
     FileSystem.isFile(dir / "model.bin") shouldBe true
     WorkingCopy.open(dir).status().unfetched shouldBe Nil
+    // A large file new on the branch stays out too, and so does a fetched one the branch replaced
+    writer(root).putFiles("docs", Seq(Upload("new.bin", big), Upload("model.bin", big)))
+    val pulled = WorkingCopy.open(dir)
+    pulled.pull()
+    FileSystem.exists(dir / "new.bin") shouldBe false
+    FileSystem.exists(dir / "model.bin") shouldBe false
+    pulled.status().unfetched shouldBe Seq("model.bin", "new.bin")
+    pulled.status().changes shouldBe Nil
   }
 
   test("should fetch lazy files by glob and commit a lazy path written locally") {
