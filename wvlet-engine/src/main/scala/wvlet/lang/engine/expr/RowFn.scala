@@ -99,12 +99,26 @@ case class RowFn private[expr] (
     val vs  = args.map(_.eval(b)).toArray
     val out = VecBuilder(ptype, b.size)
     val row = new Array[Any](vs.length)
-    var i   = 0
+    // The value of each constant argument, read (and boxed) once instead of per row
+    val fixed  = new Array[Boolean](vs.length)
+    val consts = new Array[Any](vs.length)
+    if b.size > 0 then
+      var j = 0
+      while j < vs.length do
+        if args(j).isInstanceOf[Const] then
+          fixed(j) = true
+          consts(j) = vs(j).get(0)
+        j += 1
+    var i = 0
     while i < b.size do
       var hasNull = false
       var j       = 0
       while j < vs.length do
-        val v = vs(j).get(i)
+        val v =
+          if fixed(j) then
+            consts(j)
+          else
+            vs(j).get(i)
         if v == null then
           hasNull = true
         row(j) = v
@@ -115,6 +129,8 @@ case class RowFn private[expr] (
         out.add(f(row))
       i += 1
     out.result()
+
+  end eval
 
 end RowFn
 

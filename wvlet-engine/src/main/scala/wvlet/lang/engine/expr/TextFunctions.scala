@@ -82,6 +82,22 @@ object TextFunctions extends TextCompatImpl:
 
   def translate(s: String, from: String, to: String): String = translate(s, translation(from, to))
 
+  /** The text of the non-NULL values, in order, in one buffer of the total length */
+  def concat(a: Array[Any]): String =
+    var len = 0
+    var i   = 0
+    while i < a.length do
+      if a(i) != null then
+        len += a(i).toString.length
+      i += 1
+    val sb = java.lang.StringBuilder(len)
+    i = 0
+    while i < a.length do
+      if a(i) != null then
+        sb.append(a(i).toString)
+      i += 1
+    sb.toString
+
   def octetLength(s: String): Long = s.getBytes(StandardCharsets.UTF_8).length.toLong
 
   private val HexUpper = "0123456789ABCDEF"

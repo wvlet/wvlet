@@ -919,12 +919,10 @@ object ScalarFunctions:
         }
       else
         // DuckDB's concat skips NULL arguments
-        nullSafeFn("concat", args.map(str), PType.Str)(a =>
-          a.iterator.filter(_ != null).map(_.toString).mkString
-        )
+        nullSafeFn("concat", args.map(str), PType.Str)(a => TextFunctions.concat(a))
     }
     reg("||", "__wv_concat")(atLeast(1)) { args =>
-      fn("||", args.map(str), PType.Str)(a => a.mkString)
+      fn("||", args.map(str), PType.Str)(a => TextFunctions.concat(a))
     }
     reg("concat_ws")(atLeast(1)) { args =>
       // A list argument adds its elements, skipping NULLs, as in DuckDB
