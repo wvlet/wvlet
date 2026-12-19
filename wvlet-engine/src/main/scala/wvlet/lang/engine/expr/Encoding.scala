@@ -86,7 +86,7 @@ object Encoding:
       case _: CharacterCodingException =>
         throw StatusCode.INVALID_ARGUMENT.newException("The decoded bytes are not valid UTF-8")
 
-  /** Pad a message for SHA-1/SHA-256: 0x80, zeros, and the big-endian bit length */
+  /** Pad a message for SHA-256: 0x80, zeros, and the big-endian bit length */
   private def pad(msg: Array[Byte]): Array[Byte] =
     val bitLen = msg.length.toLong * 8
     val padLen = ((msg.length + 8) / 64 + 1) * 64
@@ -117,57 +117,10 @@ object Encoding:
     hex(bytes)
 
   /** Lowercase hex SHA-1 digest of the string's UTF-8 bytes */
-  def sha1(s: String): String =
-    val buf   = pad(s.getBytes(StandardCharsets.UTF_8))
-    val h     = Array(0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0)
-    val w     = new Array[Int](80)
-    var chunk = 0
-    while chunk < buf.length do
-      var t = 0
-      while t < 16 do
-        w(t) = word(buf, chunk + 4 * t)
-        t += 1
-      while t < 80 do
-        w(t) = Integer.rotateLeft(w(t - 3) ^ w(t - 8) ^ w(t - 14) ^ w(t - 16), 1)
-        t += 1
-      var a = h(0)
-      var b = h(1)
-      var c = h(2)
-      var d = h(3)
-      var e = h(4)
-      t = 0
-      while t < 80 do
-        var f = 0
-        var k = 0
-        if t < 20 then
-          f = (b & c) | (~b & d)
-          k = 0x5a827999
-        else if t < 40 then
-          f = b ^ c ^ d
-          k = 0x6ed9eba1
-        else if t < 60 then
-          f = (b & c) | (b & d) | (c & d)
-          k = 0x8f1bbcdc
-        else
-          f = b ^ c ^ d
-          k = 0xca62c1d6
-        val tmp = Integer.rotateLeft(a, 5) + f + e + k + w(t)
-        e = d
-        d = c
-        c = Integer.rotateLeft(b, 30)
-        b = a
-        a = tmp
-        t += 1
-      h(0) += a
-      h(1) += b
-      h(2) += c
-      h(3) += d
-      h(4) += e
-      chunk += 64
-    end while
-    hexWords(h)
+  def sha1(s: String): String = sha1(s.getBytes(StandardCharsets.UTF_8))
 
-  end sha1
+  /** Lowercase hex SHA-1 digest of `bytes` */
+  def sha1(bytes: Array[Byte]): String = Sha1().update(bytes).hexDigest()
 
   private val K256 = Array(
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
