@@ -81,6 +81,8 @@ object EngineBenchMain:
           throw other
     try
       run(args.toSeq)
+      // A query that outlived --timeout may still hold a non-daemon worker thread
+      sys.exit(0)
     catch
       case e: Throwable =>
         report(e)
@@ -503,7 +505,6 @@ end EngineBenchOption
 class EngineBenchMain:
   import EngineBenchMain.*
 
-  // The queries and probes read spec/ relative to the working folder
   private def requireRepoRoot(path: String): Unit =
     if !Files.isDirectory(Paths.get(path)) then
       throw StatusCode

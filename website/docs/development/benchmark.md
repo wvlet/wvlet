@@ -68,7 +68,7 @@ An option given on the command line overrides the preset's value, e.g. `--preset
 
 ### Several JVMs and the spread
 
-Each run starts a fresh JVM with the command's class path and JVM flags, plus `--heap 32g` (`-Xmx`) and `--jvm-opt=<flag>` (repeatable). `--jvms N` runs N of them one after another. With one JVM, the reports are written to `--out-dir` (default `target/engine-bench`). With N, each JVM writes to `<out>/jvm<i>/` and the command merges them into `<out>/`:
+Each run starts a fresh JVM with the command's class path and JVM flags, plus `--heap 32g` (`-Xmx`) and `--jvm-opt=<flag>` (repeatable). `--jvms N` runs N of them one after another. With one JVM, the reports are written to `--out-dir` (default `target/engine-bench`). With N, each JVM writes to `<out>/jvm1/` … `<out>/jvmN/` and the command merges them into `<out>/`:
 
 - `<suite>-sf<sf>.tsv` holds, per query, the median across JVMs of each number. Row counts and the contents check must agree across JVMs, or the command fails.
 - `<suite>-sf<sf>.spread.tsv` holds, per query and for the suite total, the min, first quartile, median, third quartile, and max across JVMs of each JVM's median time, for DuckDB and the engine.

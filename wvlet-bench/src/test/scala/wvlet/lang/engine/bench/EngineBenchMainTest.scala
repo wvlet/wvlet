@@ -105,6 +105,18 @@ class EngineBenchMainTest extends UniTest:
     )
     differ.mismatches.size shouldBe 1
     differ.mismatches.head shouldContain "engine_rows"
+
+    val gap = mergeTables(
+      Seq(
+        t(
+          Seq("q1", "1.0", "1.0", "1.00", "4", "match"),
+          Seq("q2", "2.0", "2.0", "1.00", "1", "match")
+        ),
+        t(Seq("q2", "4.0", "4.0", "1.00", "1", "match"))
+      )
+    )
+    gap.rows shouldBe Seq(Seq("q2", "3.0", "3.0", "1.00", "1", "match"))
+    gap.mismatches shouldBe Seq("not in every JVM's report: q1")
   }
 
   test("report the spread across JVMs per query and for the total") {

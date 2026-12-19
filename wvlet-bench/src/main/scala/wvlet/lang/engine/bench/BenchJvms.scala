@@ -118,7 +118,9 @@ object BenchJvms extends LogSupport:
     val command = EngineBenchMain.commandLine
     val java    = javaCommand(jvm)
     val failed  = Seq.newBuilder[String]
-    val dirs    = (0 until n).map(i => reports.map(r => s"${r.outDir}/jvm${i}"))
+    val dirs    = (1 to n).map(i => reports.map(r => s"${r.outDir}/jvm${i}"))
+    if n > 1 then
+      dirs.flatten.foreach(d => deleteRecursively(File(d)))
     (0 until n).foreach { i =>
       val props =
         Seq(s"-D${CommandProperty}=${encodeCommand(command)}", s"-D${JvmProperty}=${i + 1}/${n}") ++
@@ -148,6 +150,31 @@ object BenchJvms extends LogSupport:
         throw BenchFailed(fs.mkString("; "))
 
   end launch
+
+  private def deleteRecursively(f: File): Unit =
+    Option(f.listFiles()).foreach(_.foreach(deleteRecursively))
+    f.delete()
+
+  /**
+    * Each table's rows keyed by their first column (the query) and its occurrence, so a query one
+    * JVM left out doesn't shift the others
+    */
+  private def keyed(t: Table): Seq[((String, Int), Seq[String])] =
+    val seen = scala.collection.mutable.Map.empty[String, Int].withDefaultValue(0)
+    t.rows
+      .map { row =>
+        val q = row.headOption.getOrElse("")
+        seen(q) += 1
+        ((q, seen(q)), row)
+      }
+
+  /** The keys present in every table, in the first table's order, with each table's row */
+  private def aligned(tables: Seq[Table]): (Seq[Seq[Seq[String]]], Seq[String]) =
+    val maps    = tables.map(t => keyed(t).toMap)
+    val keys    = keyed(tables.head).map(_._1)
+    val all     = tables.flatMap(keyed(_).map(_._1)).distinct
+    val missing = all.filterNot(k => maps.forall(_.contains(k))).map(_._1)
+    (keys.filter(k => maps.forall(_.contains(k))).map(k => maps.map(_(k))), missing.distinct)
 
   /** Merge the reports the JVMs wrote to `dirs` into `r.outDir` */
   def merge(r: Reports, dirs: Seq[String]): Unit =
@@ -224,13 +251,12 @@ object BenchJvms extends LogSupport:
     val header     = tables.head.header
     val mismatches = Seq.newBuilder[String]
     require(tables.forall(_.header == header), "the JVMs' reports have different columns")
-    val n = tables.map(_.rows.size).min
-    if tables.exists(_.rows.size != n) then
-      mismatches += s"different numbers of rows: ${tables.map(_.rows.size).mkString(", ")}"
-    val rows = (0 until n).map { i =>
-      val cells = tables.map(_.rows(i))
-      val key   = cells.head.headOption.getOrElse("")
-      val row   = header
+    val (matched, missing) = aligned(tables)
+    if missing.nonEmpty then
+      mismatches += s"not in every JVM's report: ${missing.mkString(", ")}"
+    val rows = matched.map { cells =>
+      val key = cells.head.headOption.getOrElse("")
+      val row = header
         .indices
         .map { c =>
           val values = cells.map(_.lift(c).getOrElse(""))
@@ -297,17 +323,15 @@ object BenchJvms extends LogSupport:
     val header                        = tables.head.header
     val errorCol                      = Option(header.indexOf("error")).filter(_ >= 0)
     def ok(row: Seq[String]): Boolean = errorCol.forall(c => row.lift(c).forall(_.isEmpty))
-    val n                             = tables.map(_.rows.size).min
-    val good                          = (0 until n).filter(i => tables.forall(t => ok(t.rows(i))))
+    val good                          = aligned(tables)._1.filter(_.forall(ok))
     def stats(name: String, metric: String, xs: Seq[Double]): Seq[String] =
       val s = xs.sorted
       Seq(name, metric, s.size.toString) ++
         Seq(0.0, 0.25, 0.5, 0.75, 1.0).map(q => f"${quantile(s, q)}%.1f")
     columns.flatMap { c =>
-      val idx                         = header.indexOf(c)
-      def values(i: Int): Seq[Double] = tables.flatMap(t => number(t.rows(i)(idx)))
-      good.map(i => stats(tables.head.rows(i).head, c, values(i))) :+
-        stats("total", c, tables.map(t => good.flatMap(i => number(t.rows(i)(idx))).sum))
+      val idx = header.indexOf(c)
+      good.map(cells => stats(cells.head.head, c, cells.flatMap(r => number(r(idx))))) :+
+        stats("total", c, tables.indices.map(j => good.flatMap(cells => number(cells(j)(idx))).sum))
     }
 
 end BenchJvms
