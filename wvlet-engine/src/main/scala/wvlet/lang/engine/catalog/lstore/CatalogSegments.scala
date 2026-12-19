@@ -896,14 +896,18 @@ object CatalogSegments:
       (w, c.last),
       c.segment.path,
       () =>
-        relations
-          .workspaceLock
-          .synchronized {
-            if relations.workspaceFiles.isUnloaded(first) then
-              val ps = chunkParts(w, c, read).toMap
-              relations.workspaceFiles.fill(first, chunkRows("workspace_files", workspaceFiles, ps))
-              relations.pathChanges.fill(first, chunkRows("path_changes", pathChanges, ps))
-          },
+        // Read outside the lock, which writes take too; a concurrent load of the same chunk
+        // fills it once
+        if relations.workspaceFiles.isUnloaded(first) then
+          val ps    = chunkParts(w, c, read).toMap
+          val files = chunkRows("workspace_files", workspaceFiles, ps)
+          val paths = chunkRows("path_changes", pathChanges, ps)
+          relations
+            .workspaceLock
+            .synchronized {
+              relations.workspaceFiles.fill(first, files)
+              relations.pathChanges.fill(first, paths)
+            },
       () => chunkRows(name, codec, chunkParts(w, c, read).toMap)
     )
 

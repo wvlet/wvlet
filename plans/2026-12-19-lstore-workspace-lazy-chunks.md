@@ -34,3 +34,24 @@
 - **Load lazily in `CatalogView` instead of `LogRelation`:** the applier writes through the relations, not the view, so every write path would need its own check. A guard in the relation covers reads and writes in one place.
 - **Load chunks in the background after open:** heap still ends at +850 MB. That gives a faster open, but not the memory goal.
 - **Fall back to a newer root when a chunk is missing:** the newer chunk's versions overlap the ones replay already applied. That needs merging rules for a case orphan removal's grace period already covers.
+
+## Numbers
+
+These come from `WorkspaceScaleBenchTest` (`steps=size`, `working_copy=false`, 16 GB heap), one run each with the toggle on and off, on a machine other sessions were also using, so expect ±50% noise on steps that lazy loading doesn't change (import, root, replay).
+
+| Step | 10^5 off | 10^5 on | 10^6 off | 10^6 on |
+| --- | --- | --- | --- | --- |
+| open | 409 ms (+85 MB) | 16 ms (+0.2 MB) | 3.2 s (+851 MB) | 4 ms (+0.2 MB) |
+| ls one folder, first | 18 ms | 35 ms | 4 ms | 18 ms |
+| ls another folder | 1.5 ms | 14 ms | 0.5 ms | 14 ms |
+| read 1 file | 2.0 ms | 1.4 ms | 1.5 ms | 1.6 ms |
+| ls all (loads every chunk) | 162 ms | 299 ms | 1.6 s | 5.1 s |
+| put 1 file | 35 ms | 27 ms | 31 ms | 31 ms |
+| merge 1+1 | 302 ms | 73 ms | 3.2 s | 69 ms |
+| expire (GC reads every chunk) | 101 ms | 226 ms | 1.1 s | 3.3 s |
+
+- Open no longer grows with the workspace.
+- The first touch of a folder costs one chunk read, about 14 ms.
+- Whole-workspace reads pay the load that open used to pay.
+- Expiry decodes every unread chunk on each pass instead of keeping them in the heap. That costs +2.2 s per pass at 10^6, the price of not holding 850 MB.
+- Merge is faster with the toggle on in both runs. I haven't looked into why.

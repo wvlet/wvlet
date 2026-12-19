@@ -106,32 +106,29 @@ object WorkspaceGc extends LogSupport:
   def kept(c: LogCatalog, floor: BranchFloor, head: Long): Set[String] =
     val relations = c.relations
     val out       = collection.mutable.Set.empty[String]
-    // Unread root chunks are read without keeping them, so a pass leaves the heap as it was
-    def versions(id: LogId) = relations
-      .workspaceFiles
-      .peekEntriesWhile((id, ""))(_._1 == id)
-      .flatMap(_._2)
-    def liveAt(id: LogId, seq: Long) = versions(id).filter(_.visibleAt(seq)).map(_.row)
+    val snapshots = c.at(head).snapshots.map(_._2).toSeq
     relations
       .workspaces
       .entries
       .foreach { (id, vs) =>
         val ft = floor.of(id).min(head)
-        if vs.exists(_.removedSeq > ft) then
-          versions(id)
-            .filter(v => v.visibleAt(ft) || v.addedSeq > ft)
-            .foreach(v => out += v.row.objectPath)
-      }
-    c.at(head)
-      .snapshots
-      .foreach { (_, s) =>
-        s.table match
-          case Some(id) =>
-            liveAt(id, s.seq).foreach(e => out += e.objectPath)
-          case None =>
-            c.at(s.seq)
-              .workspaces
-              .foreach((id, _) => liveAt(id, s.seq).foreach(e => out += e.objectPath))
+        // The versions a snapshot of this workspace, or of the whole database, reads
+        val pinned = snapshots
+          .filter(s => s.table.contains(id) || (s.table.isEmpty && vs.exists(_.visibleAt(s.seq))))
+          .map(_.seq)
+        val recent = vs.exists(_.removedSeq > ft)
+        if recent || pinned.nonEmpty then
+          // One pass over unread root chunks, without keeping them, leaves the heap as it was
+          relations
+            .workspaceFiles
+            .peekEntriesWhile((id, ""))(_._1 == id)
+            .foreach((_, es) =>
+              es.foreach(v =>
+                if (recent && (v.visibleAt(ft) || v.addedSeq > ft)) || pinned.exists(v.visibleAt)
+                then
+                  out += v.row.objectPath
+              )
+            )
       }
     out.toSet
 

@@ -119,9 +119,9 @@ class LogRelation[K, R](val name: String, lock: Option[AnyRef] = None)(using ord
 
   /** [[entriesWhile]] reading unloaded ranges without loading them */
   def peekEntriesWhile(key: K)(p: K => Boolean): Iterator[(K, Seq[RowVersion[R]])] =
-    val loaded = rows
+    // `unloaded` before `rows`, as in `loading`: a range loaded in between is read twice
     val ranges = unloaded
-    // Unloaded keys aren't loaded ones: a write loads its range first
+    val loaded = rows
     val peeked = (
       ranges.rangeTo(key).lastOption.map(_._2).filter(r => ord.gteq(r.last, key)) ++
         ranges.iteratorFrom(key).map(_._2).takeWhile(r => p(r.first))
@@ -210,8 +210,10 @@ class LogRelation[K, R](val name: String, lock: Option[AnyRef] = None)(using ord
       rows.iteratorFrom(from).takeWhile((k, _) => p(k))
     else
       new Iterator[(K, Vector[RowVersion[R]])]:
-        private var it                  = rows.iteratorFrom(from).buffered
+        // `unloaded` before `rows`: a load publishes its rows first, so a range loaded in
+        // between is in both, never in neither
         private var upcoming: Option[K] = nextRange(from)
+        private var it                  = rows.iteratorFrom(from).buffered
         private var done                = false
         private def nextRange(k: K)     = unloaded.iteratorFrom(k).nextOption().map(_._1)
         override def hasNext: Boolean   =
@@ -219,8 +221,8 @@ class LogRelation[K, R](val name: String, lock: Option[AnyRef] = None)(using ord
             val n = upcoming.get
             if p(n) then
               unloaded.get(n).foreach(_.load())
+              upcoming = nextRange(n)
               it = rows.iteratorFrom(n).buffered
-              upcoming = unloaded.iteratorFrom(n).nextOption().map(_._1)
             else
               upcoming = None
           if !done && !(it.hasNext && p(it.head._1)) then
