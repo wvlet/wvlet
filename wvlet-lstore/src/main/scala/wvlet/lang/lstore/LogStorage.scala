@@ -82,6 +82,17 @@ trait LogStorage:
   def readChunks(path: String, chunkSize: Int = 8 << 20): Option[Iterator[Array[Byte]]] = read(path)
     .map(Iterator.single)
 
+  /**
+    * `length` bytes of `path` from `offset`, or None when nothing is there. Fewer bytes come back
+    * when the file ends before them. Stores with ranged reads fetch only the range
+    */
+  def readRange(path: String, offset: Long, length: Long): Option[Array[Byte]] = read(path).map(b =>
+    java
+      .util
+      .Arrays
+      .copyOfRange(b, offset.min(b.length).toInt, (offset + length).min(b.length).toInt)
+  )
+
   /** Paths starting with `prefix`, sorted, after `after` when given, at most `limit` of them */
   def list(prefix: String, after: Option[String] = None, limit: Int = 1000): Seq[String]
 

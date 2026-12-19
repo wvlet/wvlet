@@ -693,6 +693,12 @@ private class LogUpTo(base: LogStorage, maxSeq: Long) extends LogStorage:
     else
       base.read(path)
 
+  override def readRange(path: String, offset: Long, length: Long): Option[Array[Byte]] =
+    if hidden(path) then
+      None
+    else
+      base.readRange(path, offset, length)
+
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = base
     .list(prefix, after, limit)
     .filterNot(hidden)

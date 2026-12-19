@@ -250,4 +250,36 @@ class WvletWorkspaceCommandTest extends UniTest:
         .statusCode shouldBe StatusCode.INVALID_ARGUMENT
   }
 
+  test("should repack lone small files with the CLI and call repack()") {
+    val rdb                                      = s"${base}/rdb"
+    def file(name: String, text: String): String =
+      val f = s"${base}/r/${name}"
+      FileSystem.writeString(IOPath.parse(f), text)
+      f
+    WvletMain.main(
+      Array(
+        "run",
+        s"""create database '${rdb}' as d
+           |use d
+           |create workspace docs
+           |put '${file("a.md", "a")}' to docs/'a.md'
+           |put '${file("b.md", "b")}' to docs/'b.md'""".stripMargin
+      )
+    )
+    output("workspace", "repack", rdb, "docs") shouldContain "2 files from 2 objects"
+    output("workspace", "repack", rdb, "docs") shouldContain "Nothing to repack"
+    output("workspace", "get", rdb, "docs", "b.md") shouldBe "b"
+    WvletMain.main(
+      Array(
+        "run",
+        s"""import database '${rdb}' as d
+           |use d
+           |put '${file("c.md", "c")}' to docs/'c.md'
+           |put '${file("d.md", "d")}' to docs/'d.md'""".stripMargin
+      )
+    )
+    output("run", s"import database '${rdb}' as d\ncall d.repack('docs')") shouldContain
+      "\"entries\":2"
+  }
+
 end WvletWorkspaceCommandTest

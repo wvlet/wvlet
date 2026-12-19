@@ -79,6 +79,16 @@ class ObjectLogStorage(
           None
     }
 
+  override def readRange(path: String, offset: Long, length: Long): Option[Array[Byte]] =
+    LogStorage.checkPath(path)
+    call("readRange", path) {
+      try
+        Some(store.getRange(uriOf(path), offset, length))
+      catch
+        case e: StorageException if e.isNotFound =>
+          None
+    }
+
   /**
     * True when this call created the object. A put retried after a lost answer can find its own
     * object and return false: callers that must know read the path back, as the committer does

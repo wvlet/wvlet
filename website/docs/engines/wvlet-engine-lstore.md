@@ -286,6 +286,21 @@ from read_bytes(docs, 'img/*.png')         -- then base64, each file's bytes in 
 
 `version` is the version that last wrote the file, and `object_path` the object that holds its bytes in the database folder.
 
+### Small files and repack {#repack}
+
+A commit stores files under 256 KB together in pack objects of up to 64 MB, and each larger file in an object of its own. A commit of 10,000 small files then makes a few uploads instead of 10,000, and a clone downloads a few objects. Reads fetch only a file's range of its pack.
+
+When most files of a pack are replaced or removed, the pack still holds their old bytes for older versions. `repack` moves the live files of such packs, and small files stored one per object, into new packs:
+
+```wvlet
+call repack('docs')                        -- one commit; returns {"version","objects","entries","bytes_before","bytes_after"}
+```
+
+- It rewrites a pack when its live files take less than half its bytes. Contents, SHA-256, modes, and metadata stay the same, so `show log` and `changes(docs, ...)` show no change.
+- The old packs are deleted once [expiry](#retention-and-expiry) no longer keeps a version that reads them. A workspace with long retention gains nothing from a repack until then.
+- A working copy whose files a repack moved commits as before: see [working copies](#working-copies).
+- From a shell: `wvlet workspace repack <database path> <workspace>`.
+
 ### History and diffs
 
 ```wvlet
@@ -397,7 +412,7 @@ rebase branch dev onto main           -- re-create dev itself with the result
 - Without `as`, a conflict leaves `dev` as it was: rebase it `as` another branch to settle the conflicts. `dev` is re-created only when no other branch starts from it and nobody committed to it during the rebase, as a new branch of the same name. If that step fails, the error names the branch `dev_rebase_…` that holds the result.
 - As with cherry-pick, a branch whose changesets create, drop, or rename workspaces, or change tables, can't be rebased: merge it instead.
 
-### Working copies
+### Working copies {#working-copies}
 
 To edit files with editors, agents, or other tools, clone a workspace into a local folder, then commit and pull with [`wvlet workspace`](../usage/cli-reference.md#wvlet-workspace):
 
@@ -411,6 +426,7 @@ wvlet workspace commit -m 'Update notes' --dir docs-wc
 - `pull` merges text files by lines, as `git merge-file` does. Overlapping edits leave conflict markers, and `resolve` marks them done.
 - `branch exp` starts branch `exp` at the folder's version and switches the folder to it, keeping your edits, so the next `commit` goes to `exp`. `merge exp` merges branch `exp` into the folder's branch and pulls the result. `log [path]` lists the commits of the folder's branch, or those that changed one file or folder.
 - A committed file whose content the workspace already holds, such as a renamed or copied file, points to the stored copy instead of uploading the bytes again.
+- A file that changed on the branch only in where its bytes are stored, as after a [repack](#repack), isn't a conflict: `commit` moves the folder to the branch's latest version and commits. So does a commit that landed before the process stopped, when the folder didn't record it.
 
 ## Commit several tables at once {#transactions}
 

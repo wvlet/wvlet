@@ -1311,6 +1311,10 @@ class LogWarehouse(
     */
   def readEntry(e: WorkspaceEntry): Array[Byte] = LogWorkspaces.readEntry(catalog.database, e)
 
+  /** The bytes of each entry, reading each object once ([[LogWorkspaces.readEntries]]) */
+  def readEntries(es: Seq[WorkspaceEntry]): Map[WorkspaceEntry, Array[Byte]] = LogWorkspaces
+    .readEntries(catalog.database, es)
+
   /** The entry at `path` of workspace `key` at version `seq`, with its bytes */
   def readFile(key: String, path: String, seq: Long): (WorkspaceEntry, Array[Byte]) =
     val view = catalog.at(seq)
@@ -1396,7 +1400,9 @@ class LogWarehouse(
     touch(key)
     committedVersion(after)
 
-  // Uploads each file to a fresh object of workspace `w` (a reference of `tx`), giving its entry
+  // Uploads the files to fresh objects of workspace `w` (a reference of `tx`), giving their entries
+  // in the order given: files under [[LogWorkspaces.PackThreshold]] share pack objects
+  // ([[writePacks]]), and larger ones get one object each
   private def uploadEntries(
       tx: StagedChanges,
       w: LogId,
@@ -1404,23 +1410,170 @@ class LogWarehouse(
   ): Seq[(String, WorkspaceEntry)] =
     val folder = tx.tableFolder(w)
     val n      = tx.operations.size
-    files
+    def entryOf(f: LogWorkspaces.Upload, sha: String, rel: String, offset: Option[Long]) =
+      f.path ->
+        WorkspaceEntry(
+          rel,
+          f.bytes.length.toLong,
+          LogFiles.checksum(f.bytes),
+          sha,
+          f.contentType.orElse(LogWorkspaces.contentTypeOf(f.path)),
+          f.mode,
+          f.metadata.sortBy(_._1),
+          offset
+        )
+    val (small, large) = files
       .zipWithIndex
-      .map { case ((f, sha), k) =>
-        val ext = LogWorkspaces.extensionOf(f.path).fold("")(e => s".${e}")
-        val rel = s"workspaces/${folder}/${tx.txId}-${n}-${k}${ext}"
-        catalog.database.put(rel, f.bytes)
-        f.path ->
-          WorkspaceEntry(
-            rel,
-            f.bytes.length.toLong,
-            LogFiles.checksum(f.bytes),
-            sha,
-            f.contentType.orElse(LogWorkspaces.contentTypeOf(f.path)),
-            f.mode,
-            f.metadata.sortBy(_._1)
-          )
+      .partition((f, _) => f._1.bytes.length < LogWorkspaces.PackThreshold)
+    val packed = writePacks(tx, w, small.map((f, _) => (f._1.path, f._1.bytes)))
+    val out    = Array.ofDim[(String, WorkspaceEntry)](files.size)
+    small
+      .zip(packed)
+      .foreach { case (((f, sha), i), (rel, off)) =>
+        out(i) = entryOf(f, sha, rel, off)
       }
+    large.foreach { case ((f, sha), i) =>
+      val ext = LogWorkspaces.extensionOf(f.path).fold("")(e => s".${e}")
+      val rel = s"workspaces/${folder}/${tx.txId}-${n}-${i}${ext}"
+      catalog.database.put(rel, f.bytes)
+      out(i) = entryOf(f, sha, rel, None)
+    }
+    out.toSeq
+
+  end uploadEntries
+
+  // Writes `blobs` (each with its logical path) into pack objects of workspace `w` of up to
+  // [[LogWorkspaces.PackMaxBytes]], in path order so a folder's files share a pack, and gives the
+  // object and offset of each blob in the order given. A blob alone in its pack gets an object of
+  // its own, with no offset
+  private def writePacks(
+      tx: StagedChanges,
+      w: LogId,
+      blobs: Seq[(String, Array[Byte])]
+  ): Seq[(String, Option[Long])] =
+    val folder = tx.tableFolder(w)
+    val n      = tx.operations.size
+    val packs  = mutable.ArrayBuffer.empty[mutable.ArrayBuffer[Int]]
+    var bytes  = 0L
+    blobs
+      .indices
+      .sortBy(blobs(_)._1)
+      .foreach { i =>
+        val size = blobs(i)._2.length.toLong
+        if packs.isEmpty || bytes + size > LogWorkspaces.PackMaxBytes then
+          packs += mutable.ArrayBuffer.empty
+          bytes = 0L
+        packs.last += i
+        bytes += size
+      }
+    val out = Array.ofDim[(String, Option[Long])](blobs.size)
+    packs
+      .zipWithIndex
+      .foreach { (pack, k) =>
+        if pack.size == 1 then
+          val (path, b) = blobs(pack.head)
+          val ext       = LogWorkspaces.extensionOf(path).fold("")(e => s".${e}")
+          val rel       = s"workspaces/${folder}/${tx.txId}-${n}-p${k}${ext}"
+          catalog.database.put(rel, b)
+          out(pack.head) = (rel, None)
+        else
+          val rel = s"workspaces/${folder}/${tx.txId}-${n}-pack-${k}"
+          val buf = java.io.ByteArrayOutputStream()
+          pack.foreach { i =>
+            out(i) = (rel, Some(buf.size().toLong))
+            buf.write(blobs(i)._2)
+          }
+          catalog.database.put(rel, buf.toByteArray)
+      }
+    out.toSeq
+
+  end writePacks
+
+  /**
+    * Repacks workspace `key` (`call repack(<workspace>)`): the live entries of each pack whose live
+    * bytes are under half its size, and of objects under [[LogWorkspaces.PackThreshold]] that hold
+    * one entry each, move into new packs, as one commit under `NoPathChangeSince` on their paths.
+    * Contents, SHA-256, modes, and metadata stay as they are; the old objects go once expiry no
+    * longer keeps a version naming them. Nothing commits when no pack and fewer than two lone
+    * objects qualify
+    */
+  def repack(key: String): LogWorkspaces.RepackResult =
+    if inTransaction then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("repack can't run inside a transaction block: call it after the block")
+    // A writer that changed a moved path wins; the second attempt leaves that path out
+    try
+      repackOnce(key)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+        repackOnce(key)
+
+  private def repackOnce(key: String): LogWorkspaces.RepackResult =
+    var result = LogWorkspaces.RepackResult(None, 0, 0, 0L, 0L)
+    try
+      val after =
+        commit(key) { (tx, view) =>
+          val id                             = requireDirectCommits(view, key)
+          val entries                        = view.entries(id).toSeq
+          val sizeOf                         = mutable.Map.empty[String, Long]
+          def objectSize(path: String): Long = sizeOf.getOrElseUpdate(
+            path,
+            catalog
+              .database
+              .info(path)
+              .map(_.size)
+              .getOrElse(catalog.database.read(path).map(_.length.toLong).getOrElse(0L))
+          )
+          val byObject = entries.groupBy(_._2.objectPath)
+          val chosen   = byObject
+            .filter { (obj, es) =>
+              val live = es.map(_._2).distinctBy(e => (e.offset, e.bytes)).map(_.bytes).sum
+              if es.exists(_._2.offset.isDefined) then
+                live * 2 < objectSize(obj)
+              else
+                es.forall(_._2.bytes < LogWorkspaces.PackThreshold) &&
+                es.map(_._2).distinctBy(e => (e.offset, e.bytes)).size == 1
+            }
+            .toSeq
+            .sortBy(_._1)
+          // Lone objects gain from a repack only when two or more share a pack
+          if !chosen.exists(_._2.exists(_._2.offset.isDefined)) && chosen.size < 2 then
+            throw LogWarehouse.NothingToPut
+          // Entries naming the same bytes (copies) keep sharing them
+          def at(e: WorkspaceEntry) = (e.objectPath, e.offset, e.bytes)
+          val blobs                 = chosen.flatMap(_._2).distinctBy((_, e) => at(e))
+          val read                  = readEntries(blobs.map(_._2))
+          val moved                 = writePacks(tx, tx.ref(id), blobs.map((p, e) => (p, read(e))))
+          val where                 = blobs.zip(moved).map((b, m) => at(b._2) -> m).toMap
+          val puts                  = chosen
+            .flatMap(_._2)
+            .map { (p, e) =>
+              val (rel, off) = where(at(e))
+              p -> e.copy(objectPath = rel, offset = off)
+            }
+            .sortBy(_._1)
+          val w = tx.ref(id)
+          tx.stage(
+            Seq(PutFiles(w, puts)),
+            Seq(CatalogCondition.NoPathChangeSince(w, tx.base, puts.map(_._1)))
+          )
+          result = LogWorkspaces.RepackResult(
+            None,
+            chosen.size,
+            puts.size,
+            chosen.map((obj, _) => objectSize(obj)).sum,
+            blobs.map(_._2.bytes).sum
+          )
+        }
+      touch(key)
+      result.copy(version = committedVersion(after))
+    catch
+      case LogWarehouse.NothingToPut =>
+        result
+    end try
+
+  end repackOnce
 
   /** The id of workspace `key` at version `seq` of this warehouse's branch, if it names one */
   def workspaceIdAt(key: String, seq: Long): Option[LogId] = workspaceIn(catalog.at(seq), key)
