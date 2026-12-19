@@ -407,7 +407,27 @@ object AggregationResolver extends ContextLogSupport:
                   )
 
               val referencedGroupingKey = agg.groupingKeys(index)
-              SingleColumn(referencedGroupingKey.name, expr = referencedGroupingKey, attr.span)
+              // A qualified key (group by l.node) is named by its column, as in SQL, unless
+              // another key has the same column name (group by l.id, r.id)
+              def leafName(k: GroupingKey): NameExpr =
+                (k.name, k.child) match
+                  case (n, d: DotRef) if n.isEmpty =>
+                    d.name
+                  case (n, _) =>
+                    n
+              val name   = leafName(referencedGroupingKey)
+              val shared =
+                agg.groupingKeys.count(k => leafName(k).leafName.equalsIgnoreCase(name.leafName)) >
+                  1
+              SingleColumn(
+                if shared then
+                  referencedGroupingKey.name
+                else
+                  name
+                ,
+                expr = referencedGroupingKey,
+                attr.span
+              )
           }
           resolved.asInstanceOf[Relation]
         case None =>

@@ -73,7 +73,7 @@ for d in ['2026_09_01', '2026_09_02', '2026_09_03'] {
 }
 ```
 
-The loop variable behaves like a `val` that is visible only inside the loop body. You can use it in expressions, in `s"..."` strings, and in backquote-interpolated table names, including `save to` and `append to` targets.
+The loop variable behaves like a `val` that is visible only inside the loop body. You can use it in expressions, in `s"..."` strings, and in backquote-interpolated table names, including `save to` and `append to` targets. An interpolated name can do integer arithmetic, so a pass can read the table that the previous pass saved: `` from s`pass_${i - 1}` ``.
 
 The values can come from an array, a `val` holding an array, an array computed by a function such as `range(1, 4)` (integers from 1 up to, but not including, 4), or a parenthesized query. A computed array or a query is evaluated once before the loop starts. For a single-column query, the loop variable is bound to each value. For a query with several columns, it is bound to each row, and the body reads the columns as fields (`p.dt`):
 
