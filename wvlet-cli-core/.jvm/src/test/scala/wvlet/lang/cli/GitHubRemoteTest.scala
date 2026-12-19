@@ -47,7 +47,16 @@ class GitHubRemoteTest extends UniTest:
         "-c",
         "user.email=test@example.com",
         "-c",
-        "init.defaultBranch=main"
+        "init.defaultBranch=main",
+        // The oracle must see LFS pointers as committed, even where git-lfs is installed (CI)
+        "-c",
+        "filter.lfs.process=",
+        "-c",
+        "filter.lfs.smudge=",
+        "-c",
+        "filter.lfs.clean=",
+        "-c",
+        "filter.lfs.required=false"
       ) ++ args,
       Some(dir.getPath),
       Array.emptyByteArray
