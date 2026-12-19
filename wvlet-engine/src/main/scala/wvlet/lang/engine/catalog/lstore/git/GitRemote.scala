@@ -61,3 +61,23 @@ trait GitRemote:
   ): GitPushResult
 
 end GitRemote
+
+object GitRemote:
+  /** `url` without a user or password (`https://token@host/...` becomes `https://host/...`) */
+  def redact(url: String): String =
+    val scheme = url.indexOf("://")
+    if scheme < 0 then
+      url
+    else
+      val rest = url.substring(scheme + 3)
+      val at   = rest.indexOf('@')
+      val end  =
+        rest.indexOf('/') match
+          case -1 =>
+            rest.length
+          case i =>
+            i
+      if at >= 0 && at < end then
+        url.substring(0, scheme + 3) + rest.substring(at + 1)
+      else
+        url

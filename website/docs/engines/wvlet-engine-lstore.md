@@ -415,6 +415,30 @@ wvlet workspace sync ./db src --remote https://github.com/org/repo.git --follow
 - `--follow` also runs a round as soon as the workspace changes on `main`, so new changesets reach git within a second or so. It checks the remote every minute, or every `--every`. It waits on a subscription of the workspace named `git_` and a hash, which it creates and advances itself.
 - A round that fails because `git` or the remote failed is tried again at the next check. Merge conflicts stop the loop: settle them, then start it again.
 
+#### Sync through the GitHub API {#git-sync-api}
+
+Where no `git` binary is installed, such as in a sandbox, `sync` talks to GitHub's Git Database API instead. `--via api` picks it; without `--via`, `sync` uses `git` when it is installed, and otherwise the API for a github.com remote (or one with `--api-url`).
+
+```bash
+export GITHUB_TOKEN=...   # a token that can write the repository's contents
+wvlet workspace sync ./db src --remote github.com/org/repo --via api
+```
+
+- The token comes from `GITHUB_TOKEN`. It goes only into request headers, never into a commit, a mirror, or `src$git`.
+- The API needs no clone: a round reads the commits and trees it needs, and uploads only the files the repository doesn't hold yet.
+- GitHub allows about 80 writes a minute, so a round paces itself and waits out rate limits. Large rounds take longer but finish.
+- `--api-url` sets the API's address for GitHub Enterprise (default `https://<host>/api/v3`).
+- The API can't write to an empty repository: push a first commit with git, or run the first round with `--via git`.
+- The API gives commit times in UTC, so an imported commit keeps its time but not its time zone.
+
+#### Large files with Git LFS {#git-sync-lfs}
+
+GitHub refuses files over 100 MB. When a repository tracks a path with Git LFS in `.gitattributes` (`*.bin filter=lfs diff=lfs merge=lfs -text`), `sync` stores such files on the LFS server and commits a pointer, as `git lfs` does:
+
+- On export, a file over `--lfs-threshold` (default `50MB`) that `.gitattributes` tracks is uploaded to the LFS server and exported as a pointer. The server reports the files it holds already, so an unchanged file is never uploaded twice. A file over the threshold that LFS doesn't track is skipped, with a warning in the round's output.
+- On import, each pointer at a tracked path becomes the file it points to, downloaded from the LFS server, so the workspace holds the files, not pointers. When the server can't be reached, the round fails, and the next round tries again.
+- The LFS server is `<remote>.git/info/lfs` for an HTTPS or SSH remote, as `git lfs` finds it; `--lfs-url` sets another one. Both `--via git` and `--via api` use it, with no `git lfs` installed. `GITHUB_TOKEN` authorizes the default endpoint of a GitHub remote (github.com, `--via api`, or `--api-url`); it never goes to another LFS server.
+
 ### Clone, fetch, and push with git {#git-remote}
 
 To work on a workspace with git directly, with no git server in between, clone it through `git-remote-wvlet`, which the JVM package installs next to `wvlet`. The URL is `wvlet::<database>#<workspace>`, where the database is a folder (an absolute path) or an `s3://`, `gs://`, or `az://` URI:

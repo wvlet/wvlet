@@ -33,6 +33,14 @@ object GitProcessCompat:
     System.setOut(System.err)
     (System.in, out)
 
+  /** Whether a `git` binary runs here */
+  lazy val isAvailable: Boolean =
+    try
+      run(Seq("--version"), None, Array.emptyByteArray).exitCode == 0
+    catch
+      case _: wvlet.lang.api.WvletLangException =>
+        false
+
   /**
     * Runs `git args` in folder `cwd` with `stdin` as its input, waiting for it to exit. Returns the
     * exit code, standard output, and standard error. Prompts for credentials are off

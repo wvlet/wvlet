@@ -48,7 +48,8 @@ class GitSync(
     warehouse: LogWarehouse,
     workspace: String,
     remote: GitRemote,
-    options: GitSync.Options = GitSync.Options()
+    options: GitSync.Options = GitSync.Options(),
+    lfs: Option[GitLfs] = None
 ) extends LogSupport:
   import GitSync.*
 
@@ -154,8 +155,8 @@ class GitSync(
     exportChanges(wsId, tip) match
       case None =>
         result.copy(rejected = true)
-      case Some(e) =>
-        result.copy(exported = e)
+      case Some((e, skips)) =>
+        result.copy(exported = e, skipped = result.skipped ++ skips)
 
   end attempt
 
@@ -300,16 +301,45 @@ class GitSync(
     workspace,
     c,
     blobs,
-    remote.readBlob
+    remote.readBlob,
+    (state, current) => resolveLfs(c, state, current)
   )
+
+  // Replaces the LFS pointers of commit `c` at paths `.gitattributes` tracks with their content
+  private def resolveLfs(
+      c: GitStreamCommand.Commit,
+      state: mutable.Map[String, Option[LogWorkspaces.Upload]],
+      current: String => Option[LogWorkspaces.Upload]
+  ): Unit =
+    def attributes(p: String): Option[String] = current(p).map(u => Encoding.utf8(u.bytes))
+    val pointers                              = state
+      .toSeq
+      .flatMap {
+        case (p, Some(u)) =>
+          GitLfsPointer.parse(u.bytes).map(ptr => (p, u, ptr))
+        case _ =>
+          None
+      }
+      .filter((p, _, _) => GitAttributes.isLfs(p, attributes))
+    if pointers.nonEmpty then
+      val server = lfs.getOrElse(
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Commit ${c.originalOid.fold("")(_.abbreviated(10))} has Git LFS file " +
+              s"${pointers.head._1}, and ${remote.url} has no LFS server: pass --lfs-url"
+          )
+      )
+      val content = server.download(pointers.map(_._3).distinct)
+      pointers.foreach((p, u, ptr) => state(p) = Some(u.copy(bytes = content(ptr.oid))))
 
   // ---- Export ----
 
   /**
     * Exports main's changesets after the newest one the remote holds, and pushes them on `tip`.
-    * Returns the exported shas, or None when the remote moved
+    * Returns the exported shas and the skipped files, or None when the remote moved
     */
-  private def exportChanges(wsId: LogId, tip: Option[GitSha]): Option[Seq[GitSha]] =
+  private def exportChanges(wsId: LogId, tip: Option[GitSha]): Option[(Seq[GitSha], Seq[String])] =
     val c      = main.catalog
     val head   = c.head
     val rows   = rowsOf(main, head).filter(_.remote == remote.url)
@@ -377,25 +407,51 @@ class GitSync(
     var pending  = Vector.empty[Changeset]
     var from: Option[GitCommitRef] = parent.map(GitCommitRef.Object(_))
     var mark                       = 0
+    val skipped                    = Seq.newBuilder[String]
     def emit(group: Vector[Changeset], second: Option[GitSha], title: Option[String]): Unit =
       val last = group.last
       val net  = mutable.TreeMap.empty[String, Option[WorkspaceEntry]]
       group.foreach(g =>
         changes.getOrElse((g.seq, g.ordinal), Nil).foreach(p => net(p.path) = p.neu)
       )
+      lazy val view                             = c.at(last.seq)
+      def attributes(p: String): Option[String] = view
+        .entry(wsId, p)
+        .map(e => Encoding.utf8(main.readEntry(e)))
+      val uploads     = Seq.newBuilder[(GitLfsPointer, () => Array[Byte])]
       val fileChanges = net
         .toSeq
-        .map {
+        .flatMap {
           case (p, Some(e)) =>
             val mode =
               if e.mode == WorkspaceEntry.ExecutableMode then
                 GitMode.Executable
               else
                 GitMode.File
-            GitFileChange.Modify(mode, GitDataRef.Inline(main.readEntry(e)), p)
+            if e.bytes <= options.lfsThreshold then
+              Some(GitFileChange.Modify(mode, GitDataRef.Inline(main.readEntry(e)), p))
+            else
+              val why =
+                if !GitAttributes.isLfs(p, attributes) then
+                  Some("over the LFS threshold, and .gitattributes doesn't give it filter=lfs")
+                else if lfs.isEmpty then
+                  Some(s"tracked by Git LFS, and ${remote.url} has no LFS server")
+                else
+                  None
+              why match
+                case Some(w) =>
+                  val s = s"${p}: ${e.bytes} bytes, ${w}"
+                  warn(s"Skipped ${s}")
+                  skipped += s
+                  None
+                case None =>
+                  val ptr = GitLfsPointer(e.sha256, e.bytes)
+                  uploads += ptr -> (() => main.readEntry(e))
+                  Some(GitFileChange.Modify(mode, GitDataRef.Inline(ptr.toBytes), p))
           case (p, None) =>
-            GitFileChange.Delete(p)
+            Some(GitFileChange.Delete(p))
         }
+      lfs.foreach(_.upload(uploads.result()))
       val (author, committer, message) = exportFields(group, title, databaseId, mainId, options)
       mark += 1
       commands +=
@@ -459,7 +515,7 @@ class GitSync(
     val pendingRows = backfill.result() ++ mappings.result()
     if emitted.isEmpty then
       appendRows(pendingRows)
-      return Some(Nil)
+      return Some((Nil, skipped.result()))
     remote.push(options.branch, commands.result(), mark, tip) match
       case GitPushResult.Rejected(reason) =>
         info(s"Push to ${remote.url} rejected: ${reason}")
@@ -472,7 +528,7 @@ class GitSync(
               exportRow(shas(m), first, last, a.format, cm.format)
             )
         )
-        Some(pushed)
+        Some((pushed, skipped.result()))
 
   end exportChanges
 
@@ -519,7 +575,8 @@ object GitSync:
       allowUnrelated: Boolean = false,
       committerName: String = "Wvlet",
       committerEmail: String = "noreply@wvlet.org",
-      maxAttempts: Int = 3
+      maxAttempts: Int = 3,
+      lfsThreshold: Long = 50L * 1024 * 1024
   ):
     def withBranch(b: String): Options                      = copy(branch = b)
     def withAllowUnrelated(b: Boolean): Options             = copy(allowUnrelated = b)
@@ -531,6 +588,9 @@ object GitSync:
     )
 
     def withMaxAttempts(n: Int): Options = copy(maxAttempts = n)
+
+    /** Files larger than `bytes` export as Git LFS pointers, or are skipped without LFS */
+    def withLfsThreshold(bytes: Long): Options = copy(lfsThreshold = bytes)
 
   /** What a round did */
   case class Result(
@@ -647,14 +707,19 @@ object GitSync:
 
   /**
     * The puts, deletes, and skipped paths (with why) of commit `c` against the head of `imp`'s
-    * workspace `workspace`: blobs by mark come from `blobs`, and by id from `readBlob`
+    * workspace `workspace`: blobs by mark come from `blobs`, and by id from `readBlob`; `resolve`
+    * may replace the files the commit leaves (Git LFS pointers) before the no-op filter
     */
   def changesOf(
       imp: LogWarehouse,
       workspace: String,
       c: GitStreamCommand.Commit,
       blobs: collection.Map[Int, Array[Byte]],
-      readBlob: GitSha => Array[Byte]
+      readBlob: GitSha => Array[Byte],
+      resolve: (
+          mutable.Map[String, Option[LogWorkspaces.Upload]],
+          String => Option[LogWorkspaces.Upload]
+      ) => Unit = (_, _) => ()
   ): (Seq[LogWorkspaces.Upload], Seq[String], Seq[String]) =
     val view  = imp.catalog.latest
     val id    = imp.workspaceIdAt(workspace, view.seq).get
@@ -729,6 +794,7 @@ object GitSync:
         case GitFileChange.DeleteAll =>
           deleteAll()
       }
+    resolve(state, current)
     // A put of what the path holds already is no change
     val puts =
       state
