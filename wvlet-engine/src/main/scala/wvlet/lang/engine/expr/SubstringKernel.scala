@@ -44,7 +44,7 @@ final case class SubstringKernel(start: Long, len: Long) extends (Array[Any] => 
     var i   = 0
     while i < n do
       if !v.isNull(i) then
-        out(i) = substring(v.values(i))
+        out(i) = substring(v.str(i))
       i += 1
     StrVec(out, v.nulls)
 
