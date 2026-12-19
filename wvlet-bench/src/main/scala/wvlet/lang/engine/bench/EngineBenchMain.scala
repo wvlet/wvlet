@@ -513,7 +513,7 @@ class EngineBenchMain:
 
   @command(description = "Show the commands", isDefault = true)
   def help: Unit = println(
-    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner> [options] (--help for options)"
+    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|dist> [options] (--help for options)"
   )
 
   @command(description = "Time spec/tpch on the engine and DuckDB over the same Parquet files")
@@ -596,6 +596,24 @@ class EngineBenchMain:
       RunnerTPCHBench.run(sf, runs)
     }
 
+  @command(description =
+    "Time spec/tpch on worker processes on several hosts against the local engine, checking " +
+      "that the rows match (reports in target/distributed-bench)"
+  )
+  def dist(opts: DistBenchOption, jvm: JvmOption): Unit =
+    requireRepoRoot("spec/tpch")
+    require(jvm.jvms == 1, s"dist runs in one JVM: leave out --jvms (got ${jvm.jvms})")
+    opts.validate()
+    BenchJvms.runOrLaunch(jvm, None) {
+      DistributedTPCHBench.run(opts, commandLines)
+    }
+
+  private def commandLines: Seq[String] =
+    Seq(
+      s"command: engine-bench ${commandLine.mkString(" ")}",
+      s"expanded: engine-bench ${expandedLine.mkString(" ")}"
+    ) ++ BenchJvms.jvmLabel.map(l => s"jvm: ${l}")
+
   private def runSuite(name: String, typed: EngineBenchOption, jvm: JvmOption): Unit =
     val suite = suites(name)
     val opts  = BenchJvms.childOutDir.fold(typed)(d => typed.copy(outDir = d))
@@ -604,12 +622,7 @@ class EngineBenchMain:
     // Check the options before starting JVMs
     opts.benchOptions(Nil)
     BenchJvms.runOrLaunch(jvm, Some(BenchJvms.Reports(typed.outDir, label, opts.sf))) {
-      val env =
-        Seq(
-          s"command: engine-bench ${commandLine.mkString(" ")}",
-          s"expanded: engine-bench ${expandedLine.mkString(" ")}"
-        ) ++ BenchJvms.jvmLabel.map(l => s"jvm: ${l}")
-      val bench                   = opts.benchOptions(env)
+      val bench                   = opts.benchOptions(commandLines)
       val (accelerator, offAccel) = opts.accelerators
       val dataDir = Option(opts.dataDir).filter(_.nonEmpty).getOrElse(suite.generate(opts.sf))
       val tables  = suite.tablesIn(dataDir)
