@@ -451,6 +451,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // LogDeleteFilesTest and LogCatalogConformanceTest read the same rows with the flag on and off
     Optimization.LStoreDeletePruning ->
       "Changes which delete files an L-Store data file reads, not plans",
+    // CatalogRootStateTest and LogCatalogConformanceTest read the same with the flag on and off
+    Optimization.LStoreLazyWorkspaceChunks ->
+      "Changes when an L-Store catalog reads its workspace chunks, not plans",
     // EngineMaskedCaseWhenTest checks that the flag reaches the projections, and CaseWhenTest that
     // masking gives the same values as the branch choice
     Optimization.MaskedCaseWhen -> "Changes how CASE expressions build their output, not the plan",

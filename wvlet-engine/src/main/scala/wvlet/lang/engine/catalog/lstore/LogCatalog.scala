@@ -15,6 +15,8 @@ package wvlet.lang.engine.catalog.lstore
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.lstore.CommitBackoff
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.Committer
@@ -124,7 +126,15 @@ class LogCatalog private (
   // Adopt the latest root before replaying, so replay keeps no statistics the root holds and only
   // later batches are replayed
   CatalogRoots
-    .load(storage, database, maxRootSeq, readAll, rootHint, Some(tailWindow))
+    .load(
+      storage,
+      database,
+      maxRootSeq,
+      readAll,
+      rootHint,
+      Some(tailWindow),
+      OptimizerOptions.fromSystem().isEnabled(Optimization.LStoreLazyWorkspaceChunks)
+    )
     .foreach { (r, loaded) =>
       state.adopt(r.seq, r.state.timeMillis) {
         CatalogSegments.restore(loaded, relations)

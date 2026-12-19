@@ -218,10 +218,11 @@ object CatalogRoots extends LogSupport:
       maxSeq: Long,
       readAll: Option[Seq[String] => Seq[Option[Array[Byte]]]] = None,
       hint: Option[RootHint] = None,
-      tail: Option[TailWindow] = None
+      tail: Option[TailWindow] = None,
+      lazyChunks: Boolean = false
   ): Option[(CatalogRoot, LoadedState)] =
     def segmentsOf(r: CatalogRoot, read: String => Option[Array[Byte]]): LoadedState =
-      CatalogSegments.load(r.state, read)
+      CatalogSegments.load(r.state, read, Option.when(lazyChunks)(database.read))
     // Only for the latest root: below a bound, the hint may name an older root than the bound's
     val h = Option.when(maxSeq == Long.MaxValue)(hint.getOrElse(readHint(storage)))
     h.flatMap(_.seq) match
@@ -229,11 +230,14 @@ object CatalogRoots extends LogSupport:
       case Some(0L) if storage.read(LogStorage.logPath(1)).isDefined =>
         None
       case Some(seq) if seq > 0 =>
-        readAt(storage, database, seq, segments = true, h.flatMap(_.bytes), tail)(segmentsOf)
-          .filter((r, _) => followed(storage, r, readAll))
-          .orElse(readWith(storage, database, maxSeq, segments = true, tail)(segmentsOf))
+        readAt(storage, database, seq, segments = true, h.flatMap(_.bytes), tail, lazyChunks)(
+          segmentsOf
+        ).filter((r, _) => followed(storage, r, readAll))
+          .orElse(
+            readWith(storage, database, maxSeq, segments = true, tail, lazyChunks)(segmentsOf)
+          )
       case _ =>
-        readWith(storage, database, maxSeq, segments = true, tail)(segmentsOf)
+        readWith(storage, database, maxSeq, segments = true, tail, lazyChunks)(segmentsOf)
 
   /**
     * Whether the log still holds every batch after root `r`, so a reader can start from it without
@@ -253,13 +257,16 @@ object CatalogRoots extends LogSupport:
       database: LogStorage,
       maxSeq: Long,
       segments: Boolean,
-      tail: Option[TailWindow] = None
+      tail: Option[TailWindow] = None,
+      lazyChunks: Boolean = false
   )(load: (CatalogRoot, String => Option[Array[Byte]]) => A): Option[(CatalogRoot, A)] =
     LogRootCodec
       .seqs(storage)
       .iterator
       .filter(_ <= maxSeq)
-      .flatMap(seq => readAt(storage, database, seq, segments, tail = tail)(load))
+      .flatMap(seq =>
+        readAt(storage, database, seq, segments, tail = tail, lazyChunks = lazyChunks)(load)
+      )
       .nextOption()
 
   // Root `seq` with what `load` reads of it, or None when it is missing or fails a check
@@ -269,7 +276,8 @@ object CatalogRoots extends LogSupport:
       seq: Long,
       segments: Boolean,
       known: Option[Array[Byte]] = None,
-      tail: Option[TailWindow] = None
+      tail: Option[TailWindow] = None,
+      lazyChunks: Boolean = false
   )(load: (CatalogRoot, String => Option[Array[Byte]]) => A): Option[(CatalogRoot, A)] =
     try
       val path  = LogStorage.rootPath(seq)
@@ -280,8 +288,14 @@ object CatalogRoots extends LogSupport:
       if root.seq != seq then
         throw StatusCode.CORRUPTED_LOG_RECORD.newException(s"${path} is of seq ${root.seq}")
       val sets  = root.tables.values.flatMap(_.sets).toIndexedSeq
-      val paths = (sets.map(_.set.path) ++ root.state.segments.filter(_ => segments).map(_.path))
-        .distinct
+      val named =
+        if !segments then
+          Nil
+        else if lazyChunks then
+          root.state.sharedSegments
+        else
+          root.state.segments
+      val paths = (sets.map(_.set.path) ++ named.map(_.path)).distinct
       // The batches after the root, which the opener replays next, in the same round
       val logs =
         tail.fold(IndexedSeq.empty[String])(t =>

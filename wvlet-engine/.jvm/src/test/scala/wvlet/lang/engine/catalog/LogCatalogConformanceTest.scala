@@ -1523,3 +1523,12 @@ class LogCatalogConformanceTest extends UniTest:
   }
 
 end LogCatalogConformanceTest
+
+/** [[LogCatalogConformanceTest]] with every root's workspace chunks read at open */
+class LogCatalogEagerChunksConformanceTest extends LogCatalogConformanceTest:
+  override protected def beforeAll: Unit =
+    sys.props(wvlet.lang.engine.plan.OptimizerOptions.PropertyName) = "lstore_lazy_workspace_chunks"
+
+  override protected def afterAll: Unit = sys
+    .props
+    .remove(wvlet.lang.engine.plan.OptimizerOptions.PropertyName)

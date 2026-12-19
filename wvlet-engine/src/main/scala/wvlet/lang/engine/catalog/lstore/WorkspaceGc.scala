@@ -106,30 +106,32 @@ object WorkspaceGc extends LogSupport:
   def kept(c: LogCatalog, floor: BranchFloor, head: Long): Set[String] =
     val relations = c.relations
     val out       = collection.mutable.Set.empty[String]
+    // Unread root chunks are read without keeping them, so a pass leaves the heap as it was
+    def versions(id: LogId) = relations
+      .workspaceFiles
+      .peekEntriesWhile((id, ""))(_._1 == id)
+      .flatMap(_._2)
+    def liveAt(id: LogId, seq: Long) = versions(id).filter(_.visibleAt(seq)).map(_.row)
     relations
       .workspaces
       .entries
-      .foreach { (id, versions) =>
+      .foreach { (id, vs) =>
         val ft = floor.of(id).min(head)
-        if versions.exists(_.removedSeq > ft) then
-          c.at(ft).entries(id).foreach((_, e) => out += e.objectPath)
-          relations
-            .workspaceFiles
-            .entriesFrom((id, ""))
-            .takeWhile(_._1._1 == id)
-            .foreach((_, vs) => vs.filter(_.addedSeq > ft).foreach(v => out += v.row.objectPath))
+        if vs.exists(_.removedSeq > ft) then
+          versions(id)
+            .filter(v => v.visibleAt(ft) || v.addedSeq > ft)
+            .foreach(v => out += v.row.objectPath)
       }
     c.at(head)
       .snapshots
       .foreach { (_, s) =>
-        val view = c.at(s.seq)
         s.table match
           case Some(id) =>
-            view.entries(id).foreach((_, e) => out += e.objectPath)
+            liveAt(id, s.seq).foreach(e => out += e.objectPath)
           case None =>
-            view
+            c.at(s.seq)
               .workspaces
-              .foreach((id, _) => view.entries(id).foreach((_, e) => out += e.objectPath))
+              .foreach((id, _) => liveAt(id, s.seq).foreach(e => out += e.objectPath))
       }
     out.toSet
 
@@ -139,7 +141,7 @@ object WorkspaceGc extends LogSupport:
   def namedAfter(c: LogCatalog, seq: Long): Set[String] =
     c.relations
       .workspaceFiles
-      .entries
+      .peekEntriesWhile((LogId.min, ""))(_ => true)
       .flatMap((_, vs) => vs.filter(_.addedSeq > seq).map(_.row.objectPath))
       .toSet
 

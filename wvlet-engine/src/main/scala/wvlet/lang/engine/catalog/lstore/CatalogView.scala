@@ -78,11 +78,17 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
   val commits       = LogRelation[String, CommitRow]("system.commits")
   val schemas       = LogRelation[LogId, String]("system.schemas")
   // The log's horizon (`SetHorizon`), under the one key `CatalogRelations.horizonKey`
-  val horizons       = LogRelation[String, Long]("horizon")
-  val workspaces     = LogRelation[LogId, WorkspaceRow]("system.workspaces")
-  val workspaceFiles = LogRelation[(LogId, String), WorkspaceEntry]("system.workspace_files")
+  val horizons   = LogRelation[String, Long]("horizon")
+  val workspaces = LogRelation[LogId, WorkspaceRow]("system.workspaces")
+  // Loads a root's unread workspace chunk into both relations it fills
+  private[lstore] val workspaceLock = Object()
+  val workspaceFiles                = LogRelation[(LogId, String), WorkspaceEntry](
+    "system.workspace_files",
+    Some(workspaceLock)
+  )
+
   // The seq of the last put or delete at each path of a workspace (`NoPathChangeSince`)
-  val pathChanges = LogRelation[(LogId, String), Long]("path_changes")
+  val pathChanges = LogRelation[(LogId, String), Long]("path_changes", Some(workspaceLock))
   // Every `MergeFrom` of this branch and, up to its fork, its parent's, by operation id
   val merges = LogRelation[LogId, MergeRow]("merges")
 
@@ -130,11 +136,37 @@ class CatalogRelations(val setSource: PartitionSetSource = PartitionSetSource.no
     * the latest applied seq. Call while no batch is applied
     */
   private[lstore] def adopt(r: CatalogRoot, covered: Long): Unit =
+    // Orphan removal keeps only the adopted root's chunks
+    val named = r.state.segments.map(_.path).toSet
+    workspaceFiles.unloadedRanges.filterNot(u => named(u.source)).foreach(_.load())
     adopted = Some(r)
     tailBytes = (tailBytes - covered).max(0L)
     partitions.replaceRows((k, p) =>
       Option.when(r.covers(k._2) && p.file.stats.nonEmpty && !p.isDelete)(p.withoutStats)
     )
+
+  /** Loads the unloaded workspace chunks that hold `path` of workspace `w` or its folders */
+  private[lstore] def preloadPut(w: LogId, path: String): Unit =
+    val segments = path.split("/")
+    (1 to segments.size).foreach(n => workspaceFiles.preload((w, segments.take(n).mkString("/"))))
+    preloadUnder(w, s"${path}/")
+
+  /**
+    * Loads the unloaded workspace chunks a path of `DeleteFiles` or `NoPathChangeSince` matches:
+    * every path under a folder `p/`, or the whole workspace for `/`
+    */
+  private[lstore] def preloadMatched(w: LogId, path: String): Unit =
+    if path == "/" then
+      preloadUnder(w, "")
+    else if path.endsWith("/") then
+      preloadUnder(w, path)
+    else
+      workspaceFiles.preload((w, path))
+
+  private def preloadUnder(w: LogId, folder: String): Unit = workspaceFiles.preload(
+    (w, folder),
+    k => k._1 == w && k._2.startsWith(folder)
+  )
 
 end CatalogRelations
 
@@ -490,8 +522,7 @@ class CatalogView(relations: CatalogRelations, val seq: Long) extends CatalogRea
     SortedSet.from(
       relations
         .pathChanges
-        .entriesFrom((id, path))
-        .takeWhile((k, _) => k._1 == id && k._2.startsWith(path))
+        .entriesWhile((id, path))(k => k._1 == id && k._2.startsWith(path))
         .filter((k, _) => k._2 == path || k._2.startsWith(folder))
         .flatMap(_._2.iterator.map(_.addedSeq).filter(s => s > from && s <= seq))
     )

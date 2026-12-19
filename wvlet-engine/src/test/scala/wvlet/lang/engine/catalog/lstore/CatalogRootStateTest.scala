@@ -265,3 +265,12 @@ class CatalogRootStateTest extends UniTest:
   }
 
 end CatalogRootStateTest
+
+/** [[CatalogRootStateTest]] with every root's workspace chunks read at open */
+class CatalogRootStateEagerChunksTest extends CatalogRootStateTest:
+  override protected def beforeAll: Unit =
+    sys.props(wvlet.lang.engine.plan.OptimizerOptions.PropertyName) = "lstore_lazy_workspace_chunks"
+
+  override protected def afterAll: Unit = sys
+    .props
+    .remove(wvlet.lang.engine.plan.OptimizerOptions.PropertyName)
