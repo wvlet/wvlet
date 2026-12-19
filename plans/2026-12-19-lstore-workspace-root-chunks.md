@@ -38,3 +38,17 @@ Lane: Standard (format change), with the direction and merge authorization given
 - **A protocol reader feature.** Features exist for builds that would misread released data; no release reads L-Store, and an older build already skips a root of an unknown format.
 - **Chunk by a fixed path prefix (folders).** Folder sizes are unbounded and uneven; key-count cuts keep every chunk near the target.
 - **Index the changed paths in memory instead of scanning for changes.** Worth it only if the scan shows up in the numbers; lazy loading gives the changed set for free (the paths applied after the root).
+
+## Numbers (step 1)
+
+`WorkspaceScaleBenchTest` with `steps=size`, `working_copy=false`, `WVLET_ENGINE_TEST_HEAP=16g`, local APFS, M-series Mac. 10^5 on origin/main was run alongside; 10^6 on main is the second PR's runs from the phase 7 plan.
+
+| Step | 10^5 main | 10^5 chunks | 10^6 main | 10^6 chunks |
+| --- | --- | --- | --- | --- |
+| first root (every chunk written) | 281 ms | 468 ms | 3.3–3.5 s | 3.6 s |
+| root again (after puts, a remove, a merge) | 244 ms | 136 ms | 6.1–6.7 s | 1.4 s |
+| open from a root (heap) | 258 ms (+84 MB) | 296 ms (+85 MB) | 2.3–2.7 s (+849 MB) | 2.1 s (+850 MB) |
+| merge, one change per side | 212 ms | 291 ms | 2.8 s | 2.5 s |
+
+- A root after a few changes now costs the changed chunks plus a scan of the workspace's row versions in memory for changes; at 10^6 that scan is most of the remaining 1.4 s.
+- Open still decodes every chunk (2.1 s, +850 MB at 10^6), so lazy prefix loading (step 2) is still justified: the next PR.

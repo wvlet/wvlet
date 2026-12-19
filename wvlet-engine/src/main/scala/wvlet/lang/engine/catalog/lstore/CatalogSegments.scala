@@ -645,8 +645,7 @@ object CatalogSegments:
     def rewrite(lo: Option[String], hi: Option[String]): Seq[WorkspaceChunk] =
       val files   = range(relations.workspaceFiles, w, lo, hi).buffered
       val changes = range(relations.pathChanges, w, lo, hi).buffered
-      // Both relations' rows by path, in path order
-      val paths =
+      val paths   =
         Iterator
           .continually {
             val f = files.headOption.map(_._1)
@@ -708,9 +707,8 @@ object CatalogSegments:
         changedIn(range(relations.workspaceFiles, w, los(i), his(i)), prevSeq, seq) ||
           changedIn(range(relations.pathChanges, w, los(i), his(i)), prevSeq, seq)
       val marks = prev.indices.map(touched)
-      // Each unchanged chunk as is, and each run of changed ones written again over its range
-      val out = Seq.newBuilder[WorkspaceChunk]
-      var i   = 0
+      val out   = Seq.newBuilder[WorkspaceChunk]
+      var i     = 0
       while i < prev.size do
         if !marks(i) then
           out += prev(i)
@@ -734,6 +732,12 @@ object CatalogSegments:
       .workspaces
       .toSeq
       .flatMap { (w, cs) =>
+        if cs.exists(c => c.first > c.last) ||
+          cs.zip(cs.drop(1)).exists((a, b) => a.last >= b.first)
+        then
+          throw StatusCode
+            .CORRUPTED_LOG_RECORD
+            .newException(s"The chunks of workspace ${w} overlap or are out of order")
         cs.flatMap { c =>
           parts(c.segment, read, chunked.map(_._1)).map { (name, es) =>
             name ->
@@ -908,7 +912,7 @@ object CatalogSegments:
             case _ =>
               bad("workspace chunks", w)
         )
-        .toMap
+        .groupMapReduce(_._1)(_._2)((_, _) => bad("root state", ArrayValue(workspaces)))
     )
     (rootFormat, v) match
       case (
