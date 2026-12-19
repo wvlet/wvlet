@@ -161,40 +161,34 @@ class WorkingCopy private (
         .parallelCalls(level.size) { i =>
           val (folder, rel) = level(i)
           FileSystem
-            .list(folder, ListOptions(includeHidden = true))
-            .map { p =>
+            .listInfo(folder)
+            .map { info =>
+              val name = info.path.fileName
               val path =
                 if rel.isEmpty then
-                  p.fileName
+                  name
                 else
-                  s"${rel}/${p.fileName}"
-              p -> path
+                  s"${rel}/${name}"
+              info -> path
             }
         }
         .flatten
         .filterNot((_, path) => isReserved(path))
-      val chunks = children.grouped(ScanChunk).toIndexedSeq
-      val infos  =
-        LogCatalog
-          .parallelCalls(chunks.size)(i => chunks(i).map((p, _) => FileSystem.info(p)))
-          .flatten
       val next = Seq.newBuilder[(IOPath, String)]
-      children
-        .zip(infos)
-        .foreach { case ((p, path), info) =>
-          if info.isSymbolicLink then
-            ()
-          else if info.isDirectory then
-            if !(rules.ignores(path, isFolder = true) && !trackedUnder(path)) then
-              next += p -> path
-          else if info.isFile && (tracked(path) || !rules.ignores(path, isFolder = false)) then
-            out += path ->
-              LocalFile(
-                info.size,
-                info.lastModified.map(_.toEpochMilli),
-                info.permissions.map(_.ownerExecute)
-              )
-        }
+      children.foreach { (info, path) =>
+        if info.isSymbolicLink then
+          ()
+        else if info.isDirectory then
+          if !(rules.ignores(path, isFolder = true) && !trackedUnder(path)) then
+            next += info.path -> path
+        else if info.isFile && (tracked(path) || !rules.ignores(path, isFolder = false)) then
+          out += path ->
+            LocalFile(
+              info.size,
+              info.lastModified.map(_.toEpochMilli),
+              info.permissions.map(_.ownerExecute)
+            )
+      }
       level = next.result()
     end while
     out.result()
