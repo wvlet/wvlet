@@ -27,7 +27,6 @@ import wvlet.uni.log.LogSupport
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
-import scala.jdk.CollectionConverters.*
 import scala.util.control.NonFatal
 
 /** The options of `engine-bench dist` */
@@ -146,16 +145,21 @@ case class DistBenchOption(
       throw StatusCode.INVALID_ARGUMENT.newException("--data is required")
     if !File(data).isDirectory then
       throw StatusCode.INVALID_ARGUMENT.newException(s"--data ${data} is not a folder")
-    require(runs >= 0, s"--runs must be at least 0, but got ${runs}")
-    workerList
-    OptimizerOptions.parse(disable)
+    if runs < 0 then
+      throw StatusCode.INVALID_ARGUMENT.newException(s"--runs must be at least 0, but got ${runs}")
+    workerList.foreach { w =>
+      val (kind, at) = w.span(_ != '@')
+      if !(kind == "local" || kind.startsWith("ssh:") && kind.length > 4) || at.count(_ == '@') > 1
+      then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"--workers: ${w} is not local or ssh:<host>, with an optional @<address>")
+    }
+    disabled
 
   def workerList: Seq[String] = EngineBenchMain.list(workers)
 
-  def disabled: Set[Optimization] = Option(disable)
-    .filter(_.nonEmpty)
-    .map(OptimizerOptions.parse(_).disabled)
-    .getOrElse(Set.empty)
+  def disabled: Set[Optimization] = OptimizerOptions.parse(disable).disabled
 
 end DistBenchOption
 
@@ -226,23 +230,8 @@ object DistributedTPCHBench extends LogSupport:
   ): Unit =
     val rt    = Runtime.getRuntime
     val lines =
-      command ++
+      command ++ EngineBench.machineLines ++
         Seq(
-          s"machine: ${sys.props.getOrElse("os.name", "")} ${sys
-              .props
-              .getOrElse("os.arch", "")}, ${rt.availableProcessors()} processors",
-          s"jvm: ${sys.props.getOrElse("java.vm.name", "")} ${sys
-              .props
-              .getOrElse("java.version", "")}, max heap ${rt.maxMemory() / 1048576} MB",
-          s"jvm flags: ${java
-              .lang
-              .management
-              .ManagementFactory
-              .getRuntimeMXBean
-              .getInputArguments
-              .asScala
-              .filterNot(_.startsWith("-Dwvlet.engine.bench."))
-              .mkString(" ")}",
           s"engine: parallelism ${TaskRunner.configuredParallelism(rt.availableProcessors())}",
           s"cluster: workers ${opts.workerList.mkString(",")}, " +
             Seq(options.slots, options.tasks, options.buckets)
@@ -273,7 +262,6 @@ object DistributedTPCHBench extends LogSupport:
       .getOrElse(base)
       .withMergeJoins(opts.mergeJoins)
       .withWaitForJoinInputs(opts.waitForJoinInputs)
-    val runs        = opts.runs
     val coordinator = Option(opts.coordinator)
       .filter(_.nonEmpty)
       .getOrElse(ClusterWorkerConfig.localHostName)

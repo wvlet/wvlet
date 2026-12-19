@@ -1029,6 +1029,26 @@ object EngineBench extends LogSupport:
     else
       rows
 
+  /** The env file's lines on this machine and JVM */
+  private[bench] def machineLines: Seq[String] =
+    val rt = Runtime.getRuntime
+    Seq(
+      s"machine: ${sys.props.getOrElse("os.name", "")} ${sys.props.getOrElse("os.arch", "")}, ${rt
+          .availableProcessors()} processors",
+      s"jvm: ${sys.props.getOrElse("java.vm.name", "")} ${sys
+          .props
+          .getOrElse("java.version", "")}, max heap ${rt.maxMemory() / 1048576} MB",
+      s"jvm flags: ${java
+          .lang
+          .management
+          .ManagementFactory
+          .getRuntimeMXBean
+          .getInputArguments
+          .asScala
+          .filterNot(_.startsWith("-Dwvlet.engine.bench."))
+          .mkString(" ")}"
+    )
+
   /**
     * Logs and writes `target/engine-bench/<label>-sf<sf>.env.txt`: the machine, the JVM, the
     * engine's parallelism, and DuckDB's version and settings for this run
@@ -1048,23 +1068,8 @@ object EngineBench extends LogSupport:
       st.close()
     val rt    = Runtime.getRuntime
     val lines =
-      opts.environment ++
+      opts.environment ++ machineLines ++
         Seq(
-          s"machine: ${sys.props.getOrElse("os.name", "")} ${sys
-              .props
-              .getOrElse("os.arch", "")}, ${rt.availableProcessors()} processors",
-          s"jvm: ${sys.props.getOrElse("java.vm.name", "")} ${sys
-              .props
-              .getOrElse("java.version", "")}, max heap ${rt.maxMemory() / 1048576} MB",
-          s"jvm flags: ${java
-              .lang
-              .management
-              .ManagementFactory
-              .getRuntimeMXBean
-              .getInputArguments
-              .asScala
-              .filterNot(_.startsWith("-Dwvlet.engine.bench."))
-              .mkString(" ")}",
           s"engine: parallelism ${exec
               .TaskRunner
               .configuredParallelism(rt.availableProcessors())}, keys ${opts.keys}, cold ${opts
