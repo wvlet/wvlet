@@ -215,6 +215,8 @@ To edit a workspace with ordinary tools, clone it into a folder and sync the fol
 
 ```bash
 wvlet workspace clone data/prod docs notes-wc [--branch exp]  # the files, plus metadata in notes-wc/.wvlet/
+                                          # --lazy: leave files of 256 KB or more out until fetched
+wvlet workspace fetch ['models/**']       # download the files a lazy clone left out
 cd notes-wc
 wvlet workspace status                    # M, A, D per changed path against the cloned version; C for conflicts
 wvlet workspace diff                      # a unified diff of the local changes

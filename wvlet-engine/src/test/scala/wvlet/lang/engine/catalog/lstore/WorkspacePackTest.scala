@@ -203,4 +203,49 @@ class WorkspacePackTest extends UniTest:
       Seq(1000, 1000)
   }
 
+  test("should leave large files out of a lazy clone until they are fetched or read") {
+    val root = database()
+    val w    = writer(root)
+    val big  = Array.fill[Byte](300 * 1024)(1)
+    w.putFiles("docs", Seq(upload("a.md", "a\n"), Upload("model.bin", big)))
+    val dir = IOPath.parse(s"${base}/wc-lazy${n}")
+    val wc  = WorkingCopy.clone(root, "docs", dir, lazyFiles = true)
+    FileSystem.readString(dir / "a.md") shouldBe "a\n"
+    FileSystem.exists(dir / "model.bin") shouldBe false
+    val st = wc.status()
+    st.changes shouldBe Nil
+    st.unfetched shouldBe Seq("model.bin")
+    // A commit of other edits leaves the lazy file alone
+    FileSystem.writeString(dir / "a.md", "a2\n")
+    wc.commit(Some("edit")).version.isDefined shouldBe true
+    FileSystem.exists(dir / "model.bin") shouldBe false
+    // A change on the branch keeps the path lazy, at the new version
+    val big2 = Array.fill[Byte](300 * 1024)(2)
+    writer(root).putFiles("docs", Seq(Upload("model.bin", big2)))
+    wc.pull()
+    FileSystem.exists(dir / "model.bin") shouldBe false
+    wc.status().changes shouldBe Nil
+    // Reading fetches it at the folder's version
+    wc.read("model.bin").toSeq shouldBe big2.toSeq
+    FileSystem.isFile(dir / "model.bin") shouldBe true
+    WorkingCopy.open(dir).status().unfetched shouldBe Nil
+  }
+
+  test("should fetch lazy files by glob and commit a lazy path written locally") {
+    val root = database()
+    val big  = Array.fill[Byte](300 * 1024)(3)
+    writer(root).putFiles("docs", Seq(Upload("m/a.bin", big), Upload("m/b.bin", big)))
+    val dir = IOPath.parse(s"${base}/wc-fetch${n}")
+    val wc  = WorkingCopy.clone(root, "docs", dir, lazyFiles = true)
+    wc.fetch(Seq("m/a.*")) shouldBe Seq("m/a.bin")
+    FileSystem.isFile(dir / "m/a.bin") shouldBe true
+    WorkingCopy.open(dir).status().unfetched shouldBe Seq("m/b.bin")
+    // Writing a file at a lazy path is a local edit
+    FileSystem.writeString(dir / "m/b.bin", "small now")
+    val wc2 = WorkingCopy.open(dir)
+    wc2.status().changes.map(_.path) shouldBe Seq("m/b.bin")
+    wc2.commit(Some("replace")).version.isDefined shouldBe true
+    headText(root, "m/b.bin") shouldBe "small now"
+  }
+
 end WorkspacePackTest

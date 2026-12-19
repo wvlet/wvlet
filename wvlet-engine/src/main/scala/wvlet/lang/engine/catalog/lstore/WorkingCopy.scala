@@ -168,9 +168,15 @@ class WorkingCopy private (
             index.entries.get(path).map(_.mode).getOrElse(WorkspaceEntry.FileMode)
       path -> LocalState(sha, mode, f, hashedAt)
     }
+    val unfetched = index
+      .entries
+      .collect {
+        case (p, e) if e.lazyFile && !state.contains(p) && !FileSystem.exists(dir / p) =>
+          p -> LocalState(e.sha256, e.mode, LocalFile(0L, None, None), 0L, unfetched = true)
+      }
     if refreshed then
       save()
-    state
+    state ++ unfetched
 
   end localState
 
@@ -192,7 +198,20 @@ class WorkingCopy private (
       }
 
   /** The local changes against the base version, and the paths in conflict */
-  def status(): Status = Status(state.branch, state.base, changesOf(localState()), conflicts)
+  def status(): Status =
+    val local = localState()
+    Status(
+      state.branch,
+      state.base,
+      changesOf(local),
+      conflicts,
+      local
+        .collect {
+          case (p, s) if s.unfetched =>
+            p
+        }
+        .toSeq
+    )
 
   /**
     * A unified diff of each changed text file against the base version, for the paths given (all
@@ -478,6 +497,49 @@ class WorkingCopy private (
     save()
 
   /**
+    * Downloads the files a lazy clone left out that match one of `globs` (every one without), as of
+    * the base version. Returns the paths written
+    */
+  def fetch(globs: Seq[String] = Nil): Seq[String] =
+    val matchers = globs.map(LogWorkspaces.glob)
+    val wanted   =
+      localState()
+        .collect {
+          case (p, s) if s.unfetched && (matchers.isEmpty || matchers.exists(_(p))) =>
+            p
+        }
+        .toSeq
+    if wanted.isEmpty then
+      Nil
+    else
+      val view = catalog.at(state.base)
+      wanted
+        .flatMap(p => view.entry(state.workspaceId, p).map(p -> _))
+        .groupBy(_._2.objectPath)
+        .foreach { (_, group) =>
+          val bytes = warehouse.readEntries(group.map(_._2))
+          group.foreach { (p, e) =>
+            val at = System.currentTimeMillis()
+            val f  = writeFile(p, bytes(e), e.mode)
+            index = index.record(p, index.entries(p), f, e.sha256, at)
+          }
+        }
+      save()
+      wanted
+
+  /**
+    * The bytes of the folder's file at `path`, fetched first when a lazy clone left it out: how
+    * in-process readers read a lazily cloned folder
+    */
+  def read(path: String): Array[Byte] =
+    val f = dir / path
+    if !FileSystem.isFile(f) && index.entries.get(path).exists(_.lazyFile) then
+      fetch(Seq(path))
+    if !FileSystem.isFile(f) then
+      throw StatusCode.FILE_NOT_FOUND.newException(s"No file at ${path} in ${dir}")
+    FileSystem.readBytes(f)
+
+  /**
     * Moves the folder from the base to `target` (a version of the branch this folder now follows),
     * with `local` the state of its files, then records `target` as the base
     */
@@ -491,7 +553,9 @@ class WorkingCopy private (
     val found                          = Seq.newBuilder[Conflict]
     // Paths whose local file is known to equal the target's entry, with when that was known
     val clean = mutable.Map.empty[String, (LocalFile, Long)]
-    val paths = (index.entries.keySet ++ theirs.keySet ++ local.keySet).toSeq.sorted
+    // Unfetched lazy paths, which stay lazy at the target's entry
+    val stillLazy = mutable.Set.empty[String]
+    val paths     = (index.entries.keySet ++ theirs.keySet ++ local.keySet).toSeq.sorted
     // Every read happens before the first write, so a failed read leaves the folder as it was
     val deletes = mutable.ArrayBuffer.empty[String]
     val writes  = mutable.ArrayBuffer.empty[(String, () => Array[Byte], String, Boolean)]
@@ -507,7 +571,10 @@ class WorkingCopy private (
       val b = index.entries.get(p).map(e => key(e.sha256, e.mode))
       val l = local.get(p).map(s => key(s.sha256, s.mode))
       val t = theirs.get(p).map(e => key(e.sha256, e.mode))
-      if l == t then
+      if local.get(p).exists(_.unfetched) then
+        if t.nonEmpty then
+          stillLazy += p
+      else if l == t then
         local.get(p).foreach(s => clean(p) = (s.file, s.hashedAt))
       else if b == t then
         ()
@@ -572,7 +639,8 @@ class WorkingCopy private (
         IndexEntry(
           e.sha256,
           e.mode,
-          clean.get(p).flatMap((f, at) => f.mtime.map(m => Stat(f.size, m, e.sha256, at)))
+          clean.get(p).flatMap((f, at) => f.mtime.map(m => Stat(f.size, m, e.sha256, at))),
+          stillLazy(p)
         )
     }
     index = Index(entries)
@@ -631,20 +699,33 @@ object WorkingCopy:
   /** What was hashed of a local file: its size, mtime, SHA-256, and when it was hashed */
   case class Stat(size: Long, mtime: Long, sha256: String, hashedAt: Long)
 
-  /** A path of the base version: its entry's SHA-256 and mode, and its local file's last hash */
-  case class IndexEntry(sha256: String, mode: String, stat: Option[Stat])
+  /**
+    * A path of the base version: its entry's SHA-256 and mode, its local file's last hash, and
+    * whether its file was left out by a lazy clone and not fetched yet
+    */
+  case class IndexEntry(sha256: String, mode: String, stat: Option[Stat], lazyFile: Boolean = false)
 
   /** The base version's paths */
   case class Index(entries: SortedMap[String, IndexEntry]):
     def record(path: String, e: IndexEntry, f: LocalFile, sha: String, at: Long): Index = Index(
-      entries.updated(path, e.copy(stat = f.mtime.map(m => Stat(f.size, m, sha, at))))
+      entries.updated(
+        path,
+        e.copy(stat = f.mtime.map(m => Stat(f.size, m, sha, at)), lazyFile = false)
+      )
     )
 
   /** A local file's size, and its mtime and whether it is executable, where the platform says */
   case class LocalFile(size: Long, mtime: Option[Long], executable: Option[Boolean])
 
-  // A local file's SHA-256, taken at `hashedAt` (or before), and mode
-  private case class LocalState(sha256: String, mode: String, file: LocalFile, hashedAt: Long)
+  // A local file's SHA-256, taken at `hashedAt` (or before), and mode. A lazy path not fetched yet
+  // has no file and stands for its base entry (`unfetched`)
+  private case class LocalState(
+      sha256: String,
+      mode: String,
+      file: LocalFile,
+      hashedAt: Long,
+      unfetched: Boolean = false
+  )
 
   /** Whether a workspace path falls in the folder's metadata folder, which never syncs */
   def isReserved(path: String): Boolean = path == MetaFolder || path.startsWith(s"${MetaFolder}/")
@@ -673,8 +754,17 @@ object WorkingCopy:
   /** A path that a pull couldn't merge */
   case class Conflict(path: String, reason: ConflictReason)
 
-  /** The branch and base of a working copy, its local changes, and its conflicts */
-  case class Status(branch: String, base: Long, changes: Seq[Change], conflicts: Seq[Conflict])
+  /**
+    * The branch and base of a working copy, its local changes, its conflicts, and the paths a lazy
+    * clone left out that aren't fetched yet
+    */
+  case class Status(
+      branch: String,
+      base: Long,
+      changes: Seq[Change],
+      conflicts: Seq[Conflict],
+      unfetched: Seq[String] = Nil
+  )
 
   /**
     * What a pull or checkout did: the version the folder now follows, the paths it wrote or
@@ -704,7 +794,8 @@ object WorkingCopy:
       branch: String = LogBranches.Main,
       at: Option[Long] = None,
       profile: Option[String] = None,
-      options: Option[String] => DatabaseStoreOptions = _ => DatabaseStoreOptions.default
+      options: Option[String] => DatabaseStoreOptions = _ => DatabaseStoreOptions.default,
+      lazyFiles: Boolean = false
   ): WorkingCopy =
     if FileSystem.exists(dir) && !(
         FileSystem.isDirectory(dir) &&
@@ -727,8 +818,11 @@ object WorkingCopy:
       )
     CatalogExpiry.checkRetained(c, Some(id), seq, workspace)
     FileSystem.createDirectoryIfNotExists(dir)
-    val files   = SortedMap.from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
-    val entries = SortedMap.newBuilder[String, IndexEntry]
+    val all = SortedMap.from(c.at(seq).entries(id).filterNot((p, _) => isReserved(p)))
+    // A lazy clone leaves out the files stored one per object, at least PackThreshold bytes
+    val (later, files) = all.partition((_, e) => lazyFiles && isLarge(e))
+    val entries        = SortedMap.newBuilder[String, IndexEntry]
+    later.foreach((p, e) => entries += p -> IndexEntry(e.sha256, e.mode, None, lazyFile = true))
     // One object at a time, so a clone holds one pack's files, not the workspace's
     files
       .toSeq
@@ -775,6 +869,10 @@ object WorkingCopy:
     )
     val state = readState(root)
     new WorkingCopy(root, profile.fold(state)(p => state.copy(profile = Some(p))), options)
+
+  // Whether a lazy clone leaves the entry's file out until it is read
+  private def isLarge(e: WorkspaceEntry): Boolean =
+    e.offset.isEmpty && e.bytes >= LogWorkspaces.PackThreshold
 
   /** Whether `text` holds a line of git's conflict markers */
   def hasMarkers(text: String): Boolean = TextLines
@@ -931,7 +1029,7 @@ object WorkingCopy:
                           "local_sha256" -> JSONString(s.sha256),
                           "hashed_at"    -> JSONLong(s.hashedAt)
                         )
-                      )
+                      ) ++ Option.when(e.lazyFile)("lazy" -> JSONBoolean(true)).toSeq
                 )
               }
               .toIndexedSeq
@@ -967,7 +1065,13 @@ object WorkingCopy:
             long(e, "hashed_at", f)
           )
         )
-      str(e, "path", f) -> IndexEntry(str(e, "sha256", f), str(e, "mode", f), stat)
+      str(e, "path", f) ->
+        IndexEntry(
+          str(e, "sha256", f),
+          str(e, "mode", f),
+          stat,
+          e.get("lazy").contains(JSONBoolean(true))
+        )
     }
     val conflicts = objects("conflicts").map { c =>
       Conflict(
