@@ -2595,6 +2595,64 @@ class LogWarehouse(
       replace: Boolean
   ): WarehouseTable = write(key, schema, Nil, properties, mustBeNew = !replace)
 
+  /**
+    * Creates the git sync table `key` (a name ending in `$git`, which `create table` refuses) with
+    * `schema`, unless it exists. Merges, rebases, reverts, and cherry-picks leave such tables out
+    */
+  def createSyncTable(key: String, schema: Schema): Unit =
+    if lookup(current, key).isEmpty then
+      try
+        write(key, schema, Nil, Map.empty, mustBeNew = true, reserved = true)
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.TABLE_ALREADY_EXISTS =>
+          ()
+
+  /**
+    * Commits one git commit imported into workspace `key` by `author`: `puts`, `deletes` (paths the
+    * workspace doesn't hold are left out), `message`, and `row` appended to its sync table
+    * `syncKey` (columns `schema`), as one transaction under `NoFileChangeSince(base)` on that
+    * table, so of two importers that read it at `base`, one fails with `COMMIT_CONFLICT`. Returns
+    * the version
+    */
+  def importChangeset(
+      key: String,
+      syncKey: String,
+      puts: Seq[LogWorkspaces.Upload],
+      deletes: Seq[String],
+      message: String,
+      author: String,
+      schema: Schema,
+      row: Seq[Any],
+      base: Long
+  ): Long =
+    puts.foreach(f => LogWorkspaces.checkPath(f.path))
+    val tx = catalog.begin(author)
+    try
+      val view        = catalog.at(tx.base)
+      val id          = requireDirectCommits(view, key)
+      val w           = tx.ref(id)
+      val (gid, grow) = require(view, syncKey)
+      val g           = tx.ref(gid)
+      val entries     = uploadEntries(
+        tx,
+        w,
+        puts.map(f => (f, wvlet.lang.engine.expr.Encoding.sha256(f.bytes)))
+      )
+      val gone = deletes.filter(p => view.entry(id, p).isDefined)
+      val ops  =
+        Option.when(entries.nonEmpty)(PutFiles(w, entries.sortBy(_._1))).toSeq ++
+          Option.when(gone.nonEmpty)(DeleteFiles(w, gone)).toSeq :+ CommitMessage(message)
+      tx.stage(ops, Seq(CatalogCondition.NoFileChangeSince(g, base)))
+      val files = writeFiles(tx, g, schema, Seq(LogSystemTables.batchOf(schema, Seq(row))))
+      tx.append(filesOp(tx, g, grow.schemaVersion, files))
+    catch
+      case e: Throwable =>
+        tx.discard()
+        throw e
+    committedSeq(tx, s"the import into ${key}")
+
+  end importChangeset
+
   override def replace(
       key: String,
       schema: Schema,
@@ -2608,13 +2666,16 @@ class LogWarehouse(
       schema: Schema,
       batches: Seq[Batch],
       properties: Map[String, String],
-      mustBeNew: Boolean
+      mustBeNew: Boolean,
+      reserved: Boolean = false
   ): WarehouseTable =
     committed(key) { (tx, view) =>
       lookup(view, key) match
         case Some(_) if mustBeNew =>
           throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
         case None =>
+          if !reserved then
+            LogWarehouse.checkTableName(nameOf(key))
           val in = requireSchema(view, key).map(tx.ref)
           val t  = LogId.created(tx.stage(Seq(CreateTable(nameOf(key), columnDefs(schema), in))))
           if properties.nonEmpty then
@@ -2915,6 +2976,7 @@ class LogWarehouse(
     if lookup(current, to).isDefined then
       throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${to} already exists")
     val name = nameOf(to)
+    LogWarehouse.checkTableName(name)
     val view =
       commit(key) { (tx, view) =>
         val in = requireSchema(view, to).map(tx.ref)
@@ -3060,6 +3122,21 @@ object LogWarehouse:
 
   /** Inline rows of one statement and table above this many log bytes go to a partition set */
   val DefaultMaxInlineFileBytes = 64 * 1024
+
+  /** The suffix of the git sync tables' names (`<workspace>$git`), which only sync creates */
+  val SyncTableSuffix = "$git"
+
+  /** Whether `name` names a git sync table, which merges leave out */
+  def isSyncTable(name: String): Boolean = name.toLowerCase.endsWith(SyncTableSuffix)
+
+  /** Fails when a table may not take `name`: names ending in `$git` are reserved for git sync */
+  def checkTableName(name: String): Unit =
+    if isSyncTable(name) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Table names ending in ${SyncTableSuffix} are reserved for git sync: ${name}"
+        )
 
   /** The data file bytes retired since the last expiry that make a write expire */
   val DefaultExpiryBytes: Long = 256L * 1024 * 1024

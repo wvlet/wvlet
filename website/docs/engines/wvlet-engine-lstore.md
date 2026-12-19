@@ -385,6 +385,25 @@ From the shell, `wvlet workspace create <database path> src --template source` d
 
 With an access policy on a server, `merge`, `resolve`, `abort`, `revert`, `cherry-pick`, and `rebase` need an admin.
 
+### Sync with a git repository {#git-sync}
+
+A source workspace can sync both ways with a git branch, so people keep using git and pull requests while agents commit on L-Store branches. Make the workspace with `--template source`, then run a round:
+
+```bash
+wvlet workspace create ./db src --template source
+wvlet workspace sync ./db src --remote https://github.com/org/repo.git --branch main
+```
+
+Each round does three things:
+
+- It imports the branch's new commits (first parents only) as changesets on branch `github_main` (for git branch `feature/X`: `github_feature_x_` and a short hash), each with a `Git-Commit: <sha>` trailer, then merges that branch into `main`. A conflict stays staged as any merge's: settle it with `merge-resolve`, and the next round exports the result.
+- It exports `main`'s new changesets as git commits, each with a `Wvlet-Changeset` trailer. Changesets without a message fold into the next one with a message. A merge of imported commits that changed nothing else exports nothing; one with changes on both sides becomes a git merge commit.
+- It pushes only when the branch hasn't moved since the round read it. When someone pushed meanwhile, the round imports again and retries.
+
+Every commit crosses once, even after a crash or when two rounds run at once. The first round imports the whole branch into an empty workspace, or exports the whole workspace into an empty repository. When both have history, it stops unless you pass `--allow-unrelated`, which merges the two; paths both sides added differently conflict.
+
+Symlinks, submodules, and paths a workspace can't hold are skipped with a warning. The round's bookkeeping is the table `src$git` on each branch; names ending in `$git` are reserved for it, and merges leave these tables out. `sync` runs `git` (it keeps a mirror under `~/.cache/wvlet/git`) on the JVM and native CLIs, and uses the credentials your `git` has.
+
 ### Revert and cherry-pick {#revert}
 
 A changeset is a version, or one transaction of it (`version.tx_ordinal`, as `show log in docs` lists them). Undo one, or apply it to another branch, as a new commit on the current branch:

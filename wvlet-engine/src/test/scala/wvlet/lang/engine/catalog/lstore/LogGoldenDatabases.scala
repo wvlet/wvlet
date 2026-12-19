@@ -36,7 +36,13 @@ import java.nio.charset.StandardCharsets
   */
 object LogGoldenDatabases:
   /** The golden databases, oldest first; each is a folder of `spec/lstore/` */
-  val releases: Seq[String] = Seq("1.0", "1.0-truncated", "1.0-picks", "1.0-forever-truncated")
+  val releases: Seq[String] = Seq(
+    "1.0",
+    "1.0-truncated",
+    "1.0-picks",
+    "1.0-forever-truncated",
+    "1.0-git"
+  )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
   def folder(release: String): IOPath = Seq(s"spec/lstore/${release}", s"../spec/lstore/${release}")
@@ -90,7 +96,8 @@ object LogGoldenDatabases:
     * (`gc_marks/<n>.json`). Then subscriptions (`subscriptions/<branch id>/<name>/<n>.json`): one
     * advanced, one of every table, a stale one, a dropped one, and one of branch dev. Then merges
     * of branch dev, and staged merges (`merges/<branch id>/<merge id>/<n>.json`), with staged picks
-    * among them
+    * among them. Then git sync: a source workspace's sync table (`repo$git`) on main and on branch
+    * github_main, an import there, and its merge into main, which leaves the table out
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -664,6 +671,70 @@ object LogGoldenDatabases:
       )
     )
     record("golden-4", 2, StagedMerges.Record.End(committed = false, run.time))
+
+    // Git sync: a source workspace with its sync table, an import on branch github_main (a file
+    // and a sync row in one transaction), and its merge into main, which leaves the table out
+    import git.GitSync
+    val repoKey = "repo"
+    val syncKey = s"${repoKey}${LogWarehouse.SyncTableSuffix}"
+    w.createWorkspace(repoKey, Map("workspace.main_commits" -> "merges"), ifNotExists = false)
+    w.createSyncTable(syncKey, GitSync.schema)
+    c.createBranch("github_main")
+    val gh = new LogWarehouse(root, LogWarehouse.open(root))
+    gh.useBranch("github_main")
+    val sha = "0123456789abcdef0123456789abcdef01234567"
+    gh.importChangeset(
+      repoKey,
+      syncKey,
+      Seq(LogWorkspaces.Upload("README.md", "# Repo\n".getBytes(StandardCharsets.UTF_8))),
+      Nil,
+      s"Start\n\nGit-Commit: ${sha}\n",
+      "Ann <ann@example.com>",
+      GitSync.schema,
+      Seq(
+        sha,
+        GitSync.Import,
+        "https://example.com/repo.git",
+        "main",
+        null,
+        null,
+        null,
+        null,
+        "Ann <ann@example.com> 1700000000 +0000",
+        "Ann <ann@example.com> 1700000000 +0000",
+        "link.md: a symlink"
+      ),
+      gh.catalog.head
+    )
+    val m = new LogWarehouse(root, LogWarehouse.open(root))
+    m.mergeBranch("github_main") match
+      case StagedMerges.Outcome.Merged(v, _) =>
+        m.append(
+          syncKey,
+          GitSync.schema,
+          Seq(
+            batch(
+              GitSync.schema,
+              Seq(
+                Seq(
+                  sha,
+                  GitSync.Merge,
+                  "https://example.com/repo.git",
+                  "main",
+                  v,
+                  0L,
+                  v,
+                  0L,
+                  "",
+                  "",
+                  ""
+                )
+              )
+            ).head
+          )
+        )
+      case other =>
+        throw IllegalStateException(s"The merge of github_main didn't commit: ${other}")
 
   end write
 

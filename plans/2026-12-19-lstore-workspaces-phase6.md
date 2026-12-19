@@ -38,20 +38,24 @@ Lane: Standard (new CLI commands, a retention rule, a merge rule, and a new bina
 - Export trailer: `Wvlet-Changeset: <database id>/<branch id>@<version>.<tx ordinal>`, naming the last changeset the commit holds. Import trailer in the changeset's message: `Git-Commit: <sha>`.
 - **One walk gives both cursors.** A round walks the remote branch's first parents back to the newest commit that either has this database and branch's export trailer, or is a sha that `$git` records as imported. Commits above it are imported; `main`'s changesets after the one it maps to are exported. A crash after a push re-reads the pushed trailer.
 - **The `<workspace>$git` table makes imports exactly once.** Each import commits its paths, its message, and a `$git` row (sha, direction, remote, git ref, the changeset, the author and committer lines, skipped paths) in one transaction, under `NoFileChangeSince` on `$git`, so two importers of one commit can't both land. Exports append rows after the push, recording each commit's group of changesets.
-- `$git` tables are sync bookkeeping, local to each branch: merges, rebases, reverts, and cherry-picks leave them out, where any other changed table fails. Table names ending in `$git` are reserved for this; `create table` refuses them. This changes the spec's merge rule.
+- `$git` rows and both cursors are scoped by the remote's URL (without credentials), so one workspace can sync with several repositories. Each branch creates its own `$git` table when it first needs one.
+- A crash after a push and before its bookkeeping is recovered by the next walk: it appends the `export` rows of the trailer commits it finds unrecorded.
+- `$git` tables are sync bookkeeping, local to each branch: merges, rebases, reverts, and cherry-picks leave them out, where any other changed table fails. A pick (and so a rebase) may carry `AddFiles` or `AttachPartitionSet` of a `$git` table: it takes the files and leaves the row out. Table names ending in `$git` are reserved for this; `create table` refuses them. This changes the spec's merge rule.
 - Imported changesets are never exported, and exported commits are never imported, by their trailers.
 
 ### Export
 
 - `main`'s changesets after the cursor that changed the workspace, in commit order. Checkpoints (no message) fold into the next changeset with one; a trailing run exports as one commit titled with its count.
 - Author from the transaction's author (`Name <email>`, or a `noreply` address made from it), time from the batch time, committer the sync's identity. Two exports of the same group give the same sha; groups already exported are read from `$git`, never recomputed.
-- A merge of `github_<branch>` into a `main` that had no other change since the base exports nothing: `$git` maps it to the imported sha, and the cursor walk treats that sha as its export. A merge with changes on both sides exports as a git merge commit whose second parent is the imported sha, so the push is a fast-forward.
+- A merge of `github_<branch>` into a `main` that had no other change since the export cursor (and whose workspace then equals the import branch's at the merged version) exports nothing: `$git` maps it to the imported sha, and the cursor walk treats that sha as its export. A merge with changes on both sides exports as a git merge commit whose second parent is the imported sha, so the push is a fast-forward.
 - The first export's parent is the imported tip, or none on an empty repository.
 - The push is a compare-and-swap on the ref. When the remote moved, the round imports first, then exports again.
 
 ### Import
 
 - First-parent commits above the cursor, each as one changeset on branch `github_<branch>` (the git name lower-cased, other characters as `_`, with a short hash when that changed it), forked from `main` at the first round; then one merge into `main`.
+- Before importing, the import branch takes `main`'s state (a merge of `main` into it, clean because it has nothing unmerged), so a human commit on top of an export maps to itself instead of coming back as an extra merge commit.
+- With `--allow-unrelated`, the import branch forks at the workspace's creation version (where it is empty), so the merge sees both sides as additions. A root commit's import replaces the branch's tree.
 - Symlinks, submodules, and paths the workspace refuses are skipped with a warning, recorded in the `$git` row, so one such commit never blocks later rounds.
 
 ### Transports

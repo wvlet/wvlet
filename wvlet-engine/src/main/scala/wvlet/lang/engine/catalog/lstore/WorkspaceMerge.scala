@@ -255,8 +255,9 @@ object WorkspaceMerge:
 
   /**
     * The tables `side` changed after version `since`, which both sides of the merge have: those
-    * created, altered, written, or dropped. Earlier merges carried no table change, so this is what
-    * changed since the merge base
+    * created, altered, written, or dropped, except git sync tables (`<workspace>$git`), each
+    * branch's own bookkeeping. Earlier merges carried no table change, so this is what changed
+    * since the merge base
     */
   private def changedTables(side: Side, since: Long): Seq[String] =
     val r = side.catalog.relations
@@ -264,10 +265,12 @@ object WorkspaceMerge:
       .entries
       .collect {
         case (id, vs)
-            if vs.exists(v =>
-              v.addedSeq <= side.seq &&
-                (v.addedSeq > since || (v.removedSeq > since && v.removedSeq <= side.seq))
-            ) || side.view.change(id).exists(_.lastChangeSeq > since) =>
+            if !LogWarehouse.isSyncTable(vs.last.row.name) && (
+              vs.exists(v =>
+                v.addedSeq <= side.seq &&
+                  (v.addedSeq > since || (v.removedSeq > since && v.removedSeq <= side.seq))
+              ) || side.view.change(id).exists(_.lastChangeSeq > since)
+            ) =>
           vs.last.row.name
       }
       .toSeq
@@ -548,10 +551,17 @@ object WorkspaceMerge:
     val picked = txs.filter(t => p.ordinal.forall(_ == t.ordinal))
     if picked.isEmpty then
       throw cannot(s"version ${p.seq} has transactions 0 to ${txs.size - 1}")
+    // Rows of a git sync table are the source branch's bookkeeping, which a pick leaves out
+    val after                 = c.at(p.seq)
+    def isSyncTable(t: LogId) = after.table(t).exists(r => LogWarehouse.isSyncTable(r.name))
     picked
       .flatMap(_.operations)
       .foreach {
         case _: PutFiles | _: DeleteFiles | _: CommitMessage | _: MergeFrom =>
+          ()
+        case op: AddFiles if isSyncTable(op.table) =>
+          ()
+        case op: AttachPartitionSet if isSyncTable(op.table) =>
           ()
         case op =>
           throw cannot(
