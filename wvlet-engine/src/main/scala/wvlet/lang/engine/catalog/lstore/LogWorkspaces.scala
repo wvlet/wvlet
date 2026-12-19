@@ -696,14 +696,17 @@ object LogWorkspaces:
 
   /**
     * The properties of each kind of workspace: `source` keeps a repository's history forever
-    * (`retention.days = inf`), with work arriving on `main` only through merges
+    * (`retention.days = inf`), with work arriving on `main` only through merges; `cache` (a cache
+    * drive: build outputs, downloaded packages) keeps only its latest version, so expiry deletes
+    * replaced files whatever the database's retention
     */
   val templateProperties: Map[String, Map[String, String]] = Map(
     "source" ->
       Map(
         LogMerges.MainCommitsProperty -> LogMerges.MergesOnly,
         RetentionPolicy.DaysProperty  -> RetentionPolicy.Forever
-      )
+      ),
+    "cache" -> Map(RetentionPolicy.DaysProperty -> "0", RetentionPolicy.VersionsProperty -> "1")
   )
 
   /** `options` with `template` replaced by its properties; options given too take precedence */

@@ -49,7 +49,7 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
   def help: Unit = println(
     "Usage: wvlet workspace (ls|get|put|rm|log|diff|blame|repack) <database path> <workspace> ... " +
       "[--profile <AWS profile>]\n" +
-      "       wvlet workspace create <database path> <workspace> [--template source]\n" +
+      "       wvlet workspace create <database path> <workspace> [--template source|cache]\n" +
       "       wvlet workspace merge <database path> <branch> [--into <branch>] [-m <message>] " +
       "[--resolver <command>]\n" +
       "       wvlet workspace merge-conflicts <database path> [--into <branch>]\n" +
@@ -752,7 +752,9 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
         )
     )
 
-  @command(description = "Create a workspace; --template source keeps history forever")
+  @command(description =
+    "Create a workspace; --template source keeps history forever, cache only the latest version"
+  )
   def create(
       @argument(description = "The L-Store database folder, or its s3://, gs://, or az:// URI")
       database: String,
@@ -761,7 +763,8 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
       @option(
         prefix = "--template",
         description =
-          "source: main takes merges only, and every version is kept (retention.days = inf)"
+          "source: main takes merges only, and every version is kept (retention.days = inf); " +
+            "cache: only the latest version is kept (a cache drive)"
       )
       template: Option[String] = None,
       @option(prefix = "--if-not-exists", description = "Do nothing when the workspace exists")

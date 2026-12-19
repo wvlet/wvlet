@@ -108,6 +108,16 @@ class LogCatalogWorkspaceRetentionTest extends UniTest:
     objects(storage) shouldBe Seq("workspaces/w/t2-0")
   }
 
+  test("should keep only the latest version of a cache drive") {
+    val (storage, c, w, s1) = withDocs(LogWorkspaces.withTemplate(Map("template" -> "cache")))
+    val first               = afterGrace
+    // The database keeps 30 days; the cache drive keeps its latest version only
+    c.expire(Some(RetentionPolicy(30, 1)), now = first)
+    c.expire(Some(RetentionPolicy(30, 1)), now = first + 4 * day)
+    c.floor.of(w) shouldBe s1 + 1
+    objects(storage) shouldBe Seq("workspaces/w/t2-0")
+  }
+
   test("should keep a dropped workspace restorable for dropped_days") {
     val (storage, c, w, _) = withDocs(Map.empty)
     val drop               = commit(c, "t3", Seq(DropTable(w)))
