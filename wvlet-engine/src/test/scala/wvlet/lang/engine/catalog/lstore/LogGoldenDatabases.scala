@@ -41,7 +41,8 @@ object LogGoldenDatabases:
     "1.0-truncated",
     "1.0-picks",
     "1.0-forever-truncated",
-    "1.0-git"
+    "1.0-git",
+    "1.0-chunks"
   )
 
   /** The folder of `spec/lstore/<release>` from the test's working folder */
@@ -92,12 +93,13 @@ object LogGoldenDatabases:
     * workspaces: puts, a replace, deletes by path and folder, packed entries, a copy that reuses an
     * object, a commit under `NoPathChangeSince` with a message, a snapshot, a rename, a drop and a
     * restore, a workspace in a schema, puts on branch dev, a workspace kept forever, and a root
-    * after them. Then an upload no commit names, which a garbage collection pass marks
-    * (`gc_marks/<n>.json`). Then subscriptions (`subscriptions/<branch id>/<name>/<n>.json`): one
-    * advanced, one of every table, a stale one, a dropped one, and one of branch dev. Then merges
-    * of branch dev, and staged merges (`merges/<branch id>/<merge id>/<n>.json`), with staged picks
-    * among them. Then git sync: a source workspace's sync table (`repo$git`) on main and on branch
-    * github_main, an import there, and its merge into main, which leaves the table out
+    * after them, whose workspace chunks hold 2 paths each, so a later root reuses some. Then an
+    * upload no commit names, which a garbage collection pass marks (`gc_marks/<n>.json`). Then
+    * subscriptions (`subscriptions/<branch id>/<name>/<n>.json`): one advanced, one of every table,
+    * a stale one, a dropped one, and one of branch dev. Then merges of branch dev, and staged
+    * merges (`merges/<branch id>/<merge id>/<n>.json`), with staged picks among them. Then git
+    * sync: a source workspace's sync table (`repo$git`) on main and on branch github_main, an
+    * import there, and its merge into main, which leaves the table out
     */
   def write(root: String): Unit =
     FileSystem.createDirectoryIfNotExists(IOPath.parse(root))
@@ -385,7 +387,8 @@ object LogGoldenDatabases:
     c.compact(stateHash = true)
     upsert(Seq(1L), Seq(Seq(1L, 12L)))
 
-    // Workspaces
+    // Workspaces, whose roots hold chunks of 2 paths, so the later root reuses some
+    c.rootChunkPaths = 2
     def wsCommit(
         cat: LogCatalog,
         txId: String,

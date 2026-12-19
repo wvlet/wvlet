@@ -62,8 +62,8 @@ case class CatalogRoot(
 
 /** Writes, reads, and builds roots of the catalog */
 object CatalogRoots extends LogSupport:
-  /** The format of the root payload this build writes and reads */
-  val formatVersion = 1
+  /** The format of the root payload this build writes; it reads format 1 roots too */
+  val formatVersion = 2
 
   /** A table's partition sets under this many files are rewritten into its root sets */
   val maxAbsorbedFiles = 1024
@@ -117,16 +117,16 @@ object CatalogRoots extends LogSupport:
     val r                         = LogRootCodec.decode(bytes)
     def bad(v: LogValue): Nothing =
       throw StatusCode.UNSUPPORTED_LOG_FORMAT.newException(s"Invalid root entry: ${v}")
-    if r.version != formatVersion then
+    if r.version != 1 && r.version != formatVersion then
       throw StatusCode
         .UNSUPPORTED_LOG_FORMAT
         .newException(s"Root format ${r.version} isn't supported (expected ${formatVersion})")
     val (tablesValue, stateHash, state) =
       r.payload match
         case ArrayValue(Seq(ts, StringValue(h), s)) =>
-          (ts, Some(h), CatalogSegments.decode(s))
+          (ts, Some(h), CatalogSegments.decode(s, r.version))
         case ArrayValue(Seq(ts, NullValue, s)) =>
-          (ts, None, CatalogSegments.decode(s))
+          (ts, None, CatalogSegments.decode(s, r.version))
         case other =>
           bad(other)
     val tables =

@@ -29,9 +29,16 @@ case class SegmentRef(path: String, checksum: Long, keys: Long)
 case class CommitChunk(from: Long, to: Long, segment: SegmentRef)
 
 /**
+  * The `workspace_files` and `path_changes` rows of one workspace's paths from `first` to `last`,
+  * which a segment holds keyed by path
+  */
+case class WorkspaceChunk(first: String, last: String, segment: SegmentRef)
+
+/**
   * The part of a root beyond statistics: the state of every relation at the root's seq, in
-  * segments. `files` holds each table's data file entries and removal rows, `relations` the other
-  * relations but commits, and `commits` the commits in chunks by seq that later roots reuse.
+  * segments. `files` holds each table's data file entries and removal rows, `workspaces` each
+  * workspace's entries and path changes in chunks by path, `relations` the other relations but
+  * commits, and `commits` the commits in chunks by seq; later roots reuse what didn't change.
   * `timeMillis`, `revision`, `retiredBytes`, and `retiredFiles` are what replay would have at the
   * root's seq: the batch time, the newest protocol revision committed, and the bytes and files
   * retired
@@ -43,10 +50,13 @@ case class RootState(
     retiredFiles: Long,
     relations: SegmentRef,
     files: Map[LogId, SegmentRef],
-    commits: Seq[CommitChunk]
+    commits: Seq[CommitChunk],
+    workspaces: Map[LogId, Seq[WorkspaceChunk]] = Map.empty
 ):
   /** Every segment the root names */
-  def segments: Seq[SegmentRef] = Seq(relations) ++ files.values ++ commits.map(_.segment)
+  def segments: Seq[SegmentRef] =
+    Seq(relations) ++ files.values ++ commits.map(_.segment) ++
+      workspaces.values.flatten.map(_.segment)
 
 /** Relation rows decoded from the segments of a root, which replace the relations' rows */
 private[lstore] class LoadedState(
@@ -64,6 +74,9 @@ object CatalogSegments:
 
   /** More commit chunks than this are merged into one */
   val maxCommitChunks = 8
+
+  /** The number of paths a writer puts in one workspace chunk */
+  val chunkPaths = 4096
 
   // ---- Row encodings, per relation ----
 
@@ -390,10 +403,11 @@ object CatalogSegments:
     "horizon",
     "schemas",
     "workspaces",
-    "workspace_files",
-    "path_changes",
     "merges"
   )
+
+  // The relations of a workspace chunk, keyed by path
+  private val chunked = Seq("workspace_files" -> workspaceFiles, "path_changes" -> pathChanges)
 
   // ---- Versions as of a seq ----
 
@@ -491,7 +505,8 @@ object CatalogSegments:
       retiredBytes: Long,
       retiredFiles: Long,
       database: LogStorage,
-      pruning: RootPruning = RootPruning.none
+      pruning: RootPruning = RootPruning.none,
+      chunkPaths: Int = chunkPaths
   ): RootState =
     val shared_ = write(
       database,
@@ -555,63 +570,242 @@ object CatalogSegments:
         Seq(chunk(0L))
       else
         kept :+ chunk(fromSeq)
-    RootState(timeMillis, revision, retiredBytes, retiredFiles, shared_, files.toMap, chunks)
+    val workspaces = workspaceIds(relations).flatMap { w =>
+      val prevChunks = prevFull.flatMap(_._2.workspaces.get(w)).getOrElse(Nil)
+      val written    = workspaceChunks(
+        relations,
+        w,
+        prevChunks,
+        prevFull.fold(-1L)(_._1),
+        seq,
+        database,
+        pruning,
+        chunkPaths
+      )
+      Option.when(written.nonEmpty)(w -> written)
+    }
+    RootState(
+      timeMillis,
+      revision,
+      retiredBytes,
+      retiredFiles,
+      shared_,
+      files.toMap,
+      chunks,
+      workspaces.toMap
+    )
 
   end build
 
+  // ---- Workspace chunks ----
+
+  // Every workspace id with rows in `workspace_files` or `path_changes`, found by seeking past each
+  private def workspaceIds(relations: CatalogRelations): Seq[LogId] =
+    def after(w: LogId): LogId =
+      if w.ord < Int.MaxValue then
+        w.copy(ord = w.ord + 1)
+      else if w.tx < Int.MaxValue then
+        LogId(w.seq, w.tx + 1, Int.MinValue)
+      else
+        LogId(w.seq + 1, Int.MinValue, Int.MinValue)
+    def ids[R](relation: LogRelation[(LogId, String), R]): Iterator[LogId] =
+      Iterator.unfold(LogId.min)(from =>
+        relation.entriesFrom((from, "")).nextOption().map((k, _) => k._1 -> after(k._1))
+      )
+    (ids(relations.workspaceFiles) ++ ids(relations.pathChanges)).toSeq.distinct.sorted
+
+  // The rows of workspace `w` with a path in [`lo`, `hi`), None for no bound, keyed by path
+  private def range[R](
+      relation: LogRelation[(LogId, String), R],
+      w: LogId,
+      lo: Option[String],
+      hi: Option[String]
+  ): Iterator[(String, Seq[RowVersion[R]])] = relation
+    .entriesFrom((w, lo.getOrElse("")))
+    .takeWhile((k, _) => k._1 == w && hi.forall(k._2 < _))
+    .map((k, vs) => k._2 -> vs)
+
+  /**
+    * The chunks of workspace `w` in a root at `seq`. Chunk `i` of `prev` (the previous root's,
+    * under the same horizon, at `prevSeq`) owns the paths from its first path to the next chunk's,
+    * the first chunk also those before it and the last those after it. A chunk none of whose paths
+    * changed after `prevSeq` is reused; each run of changed ones is written again, cut into chunks
+    * of `chunkPaths` paths, the last merged into the one before when under half of that
+    */
+  private def workspaceChunks(
+      relations: CatalogRelations,
+      w: LogId,
+      prev: Seq[WorkspaceChunk],
+      prevSeq: Long,
+      seq: Long,
+      database: LogStorage,
+      pruning: RootPruning,
+      chunkPaths: Int
+  ): Seq[WorkspaceChunk] =
+    def rewrite(lo: Option[String], hi: Option[String]): Seq[WorkspaceChunk] =
+      val files   = range(relations.workspaceFiles, w, lo, hi).buffered
+      val changes = range(relations.pathChanges, w, lo, hi).buffered
+      // Both relations' rows by path, in path order
+      val paths =
+        Iterator
+          .continually {
+            val f = files.headOption.map(_._1)
+            val c = changes.headOption.map(_._1)
+            (f, c) match
+              case (None, None) =>
+                None
+              case _ =>
+                val p  = (f ++ c).min
+                val fv =
+                  if f.contains(p) then
+                    files.next()._2
+                  else
+                    Nil
+                val cv =
+                  if c.contains(p) then
+                    changes.next()._2
+                  else
+                    Nil
+                Some((p, asOf(fv, seq, pruning.keep), asOf(cv, seq, pruning.keep)))
+          }
+          .takeWhile(_.isDefined)
+          .flatten
+          .filter((_, fv, cv) => fv.nonEmpty || cv.nonEmpty)
+          .toVector
+      val groups = paths.grouped(chunkPaths).toVector
+      val cut    =
+        if groups.size > 1 && groups.last.size * 2 < chunkPaths then
+          groups.dropRight(2) :+ (groups(groups.size - 2) ++ groups.last)
+        else
+          groups
+      cut.map { g =>
+        val ref = write(
+          database,
+          seq,
+          Seq(
+            "workspace_files" ->
+              g.collect {
+                case (p, fv, _) if fv.nonEmpty =>
+                  ArrayValue(Seq(StringValue(p), versionsValue(fv, workspaceFiles.row)))
+              },
+            "path_changes" ->
+              g.collect {
+                case (p, _, cv) if cv.nonEmpty =>
+                  ArrayValue(Seq(StringValue(p), versionsValue(cv, pathChanges.row)))
+              }
+          )
+        )
+        WorkspaceChunk(g.head._1, g.last._1, ref)
+      }
+    end rewrite
+
+    if prev.isEmpty then
+      rewrite(None, None)
+    else
+      val los                      = None +: prev.tail.map(c => Some(c.first))
+      val his                      = prev.tail.map(c => Some(c.first)) :+ None
+      def touched(i: Int): Boolean =
+        changedIn(range(relations.workspaceFiles, w, los(i), his(i)), prevSeq, seq) ||
+          changedIn(range(relations.pathChanges, w, los(i), his(i)), prevSeq, seq)
+      val marks = prev.indices.map(touched)
+      // Each unchanged chunk as is, and each run of changed ones written again over its range
+      val out = Seq.newBuilder[WorkspaceChunk]
+      var i   = 0
+      while i < prev.size do
+        if !marks(i) then
+          out += prev(i)
+          i += 1
+        else
+          var j = i
+          while j + 1 < prev.size && marks(j + 1) do
+            j += 1
+          out ++= rewrite(los(i), his(j))
+          i = j + 1
+      out.result()
+    end if
+
+  end workspaceChunks
+
   /** Decodes every segment of `state`, read by `read`; fails on a missing or bad one */
   private[lstore] def load(state: RootState, read: String => Option[Array[Byte]]): LoadedState =
-    val all = state
-      .segments
-      .flatMap { ref =>
-        val bytes = read(ref.path).getOrElse(
-          throw StatusCode.UNEXPECTED_STATE.newException(s"Root segment ${ref.path} is missing")
-        )
-        if PartitionSets.checksum(bytes) != ref.checksum then
-          throw StatusCode
-            .CORRUPTED_LOG_RECORD
-            .newException(s"Root segment ${ref.path} fails its checksum")
-        val (version, payload) = LogSegmentCodec.decode(bytes)
-        if version != formatVersion then
-          throw StatusCode
-            .UNSUPPORTED_LOG_FORMAT
-            .newException(s"Root segment format ${version} isn't supported")
-        payload match
-          case ArrayValue(parts) =>
-            parts.map { p =>
-              fields(p, 2, "relation") match
-                case Seq(StringValue(name), ArrayValue(es)) if codecs.exists(_._1 == name) =>
-                  name ->
-                    es.map(e =>
-                      fields(e, 2, "entry") match
-                        case Seq(k, ArrayValue(vs)) =>
-                          k ->
-                            vs.map(v =>
-                              fields(v, 3, "version") match
-                                case Seq(a, r, row) =>
-                                  RowVersion(
-                                    long(a),
-                                    if r == NullValue then
-                                      Long.MaxValue
-                                    else
-                                      long(r)
-                                    ,
-                                    row
-                                  )
-                            )
-                        case _ =>
-                          bad("entry", e)
+    val plain = (Seq(state.relations) ++ state.files.values ++ state.commits.map(_.segment))
+      .flatMap(ref => parts(ref, read, codecs.map(_._1)))
+    val chunks = state
+      .workspaces
+      .toSeq
+      .flatMap { (w, cs) =>
+        cs.flatMap { c =>
+          parts(c.segment, read, chunked.map(_._1)).map { (name, es) =>
+            name ->
+              es.map { (k, vs) =>
+                val path = str(k)
+                if path < c.first || path > c.last then
+                  throw StatusCode
+                    .CORRUPTED_LOG_RECORD
+                    .newException(
+                      s"Root segment ${c.segment.path} holds ${path}, outside its chunk"
                     )
-                case _ =>
-                  bad("relation", p)
-            }
-          case other =>
-            bad("payload", other)
-        end match
+                pathKey((w, path)) -> vs
+              }
+          }
+        }
       }
-    LoadedState(state, all.groupMapReduce(_._1)(_._2)(_ ++ _))
+    LoadedState(state, (plain ++ chunks).groupMap(_._1)(_._2).view.mapValues(_.flatten).toMap)
 
   end load
+
+  // The relations of segment `ref`, each a name in `names` with its keys and their versions
+  private def parts(
+      ref: SegmentRef,
+      read: String => Option[Array[Byte]],
+      names: Seq[String]
+  ): Seq[(String, Seq[(LogValue, Seq[RowVersion[LogValue]])])] =
+    val bytes = read(ref.path).getOrElse(
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Root segment ${ref.path} is missing")
+    )
+    if PartitionSets.checksum(bytes) != ref.checksum then
+      throw StatusCode
+        .CORRUPTED_LOG_RECORD
+        .newException(s"Root segment ${ref.path} fails its checksum")
+    val (version, payload) = LogSegmentCodec.decode(bytes)
+    if version != formatVersion then
+      throw StatusCode
+        .UNSUPPORTED_LOG_FORMAT
+        .newException(s"Root segment format ${version} isn't supported")
+    payload match
+      case ArrayValue(ps) =>
+        ps.map { p =>
+          fields(p, 2, "relation") match
+            case Seq(StringValue(name), ArrayValue(es)) if names.contains(name) =>
+              name ->
+                es.map(e =>
+                  fields(e, 2, "entry") match
+                    case Seq(k, ArrayValue(vs)) =>
+                      k ->
+                        vs.map(v =>
+                          fields(v, 3, "version") match
+                            case Seq(a, r, row) =>
+                              RowVersion(
+                                long(a),
+                                if r == NullValue then
+                                  Long.MaxValue
+                                else
+                                  long(r)
+                                ,
+                                row
+                              )
+                        )
+                    case _ =>
+                      bad("entry", e)
+                )
+            case _ =>
+              bad("relation", p)
+        }
+      case other =>
+        bad("payload", other)
+    end match
+
+  end parts
 
   /** Replaces the rows of every relation with `loaded`'s; only before any batch is applied */
   private[lstore] def restore(loaded: LoadedState, relations: CatalogRelations): Unit = codecs
@@ -636,7 +830,22 @@ object CatalogSegments:
       case Seq(p, c, k) =>
         SegmentRef(str(p), long(c), long(k))
 
-  /** The root payload's value of `s` */
+  private def chunkValue(c: WorkspaceChunk): LogValue = ArrayValue(
+    Seq(
+      StringValue(c.first),
+      StringValue(c.last),
+      StringValue(c.segment.path),
+      LongValue(c.segment.checksum),
+      LongValue(c.segment.keys)
+    )
+  )
+
+  private def toChunk(v: LogValue): WorkspaceChunk =
+    fields(v, 5, "workspace chunk") match
+      case Seq(first, last, p, c, k) =>
+        WorkspaceChunk(str(first), str(last), SegmentRef(str(p), long(c), long(k)))
+
+  /** The root payload's value of `s`, in root format 2 */
   def encode(s: RootState): LogValue = ArrayValue(
     Seq(
       LongValue(s.timeMillis),
@@ -649,32 +858,80 @@ object CatalogSegments:
       ),
       ArrayValue(
         s.commits.map(c => ArrayValue(Seq(LongValue(c.from), LongValue(c.to), refValue(c.segment))))
+      ),
+      ArrayValue(
+        s.workspaces
+          .toSeq
+          .sortBy(_._1)
+          .map((w, cs) => ArrayValue(Seq(CatalogCodec.id(w), ArrayValue(cs.map(chunkValue)))))
       )
     )
   )
 
-  def decode(v: LogValue): RootState =
-    fields(v, 7, "root state") match
-      case Seq(time, rev, bytes, retired, rels, ArrayValue(files), ArrayValue(chunks)) =>
-        RootState(
-          long(time),
-          long(rev),
-          long(bytes),
-          long(retired),
-          toRef(rels),
-          files
-            .map(f =>
-              fields(f, 2, "file segment") match
-                case Seq(t, r) =>
-                  CatalogCodec.toId(t) -> toRef(r)
-            )
-            .toMap,
-          chunks.map(c =>
-            fields(c, 3, "commit chunk") match
-              case Seq(a, b, r) =>
-                CommitChunk(long(a), long(b), toRef(r))
-          )
+  /**
+    * The state of a root of `rootFormat`: format 1 has no workspace chunks, its `relations` segment
+    * holding every workspace's rows; format 2 names them last
+    */
+  def decode(v: LogValue, rootFormat: Int): RootState =
+    def state(
+        time: LogValue,
+        rev: LogValue,
+        bytes: LogValue,
+        retired: LogValue,
+        rels: LogValue,
+        files: Seq[LogValue],
+        chunks: Seq[LogValue],
+        workspaces: Seq[LogValue]
+    ) = RootState(
+      long(time),
+      long(rev),
+      long(bytes),
+      long(retired),
+      toRef(rels),
+      files
+        .map(f =>
+          fields(f, 2, "file segment") match
+            case Seq(t, r) =>
+              CatalogCodec.toId(t) -> toRef(r)
         )
+        .toMap,
+      chunks.map(c =>
+        fields(c, 3, "commit chunk") match
+          case Seq(a, b, r) =>
+            CommitChunk(long(a), long(b), toRef(r))
+      ),
+      workspaces
+        .map(w =>
+          fields(w, 2, "workspace chunks") match
+            case Seq(id, ArrayValue(cs)) =>
+              CatalogCodec.toId(id) -> cs.map(toChunk)
+            case _ =>
+              bad("workspace chunks", w)
+        )
+        .toMap
+    )
+    (rootFormat, v) match
+      case (
+            1,
+            ArrayValue(Seq(time, rev, bytes, retired, rels, ArrayValue(files), ArrayValue(cs)))
+          ) =>
+        state(time, rev, bytes, retired, rels, files, cs, Nil)
+      case (
+            2,
+            ArrayValue(
+              Seq(
+                time,
+                rev,
+                bytes,
+                retired,
+                rels,
+                ArrayValue(files),
+                ArrayValue(cs),
+                ArrayValue(ws)
+              )
+            )
+          ) =>
+        state(time, rev, bytes, retired, rels, files, cs, ws)
       case _ =>
         bad("root state", v)
 
