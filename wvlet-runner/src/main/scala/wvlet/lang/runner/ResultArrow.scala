@@ -99,7 +99,7 @@ object ResultArrow:
         field(ArrowType.Timestamp(ArrowTimeUnit.MICROSECOND, None))
       case PType.TimestampTz =>
         field(ArrowType.Timestamp(ArrowTimeUnit.MICROSECOND, Some("UTC")))
-      case PType.IntervalT =>
+      case PType.IntervalT | PType.BinaryT =>
         field(ArrowType.Utf8)
       case _ =>
         field(ArrowType.Utf8, Map(JsonMetadataKey -> "true"))
@@ -217,7 +217,7 @@ object ResultArrow:
           ValueOps.toDouble(v)
         case _: PType.Decimal =>
           ValueOps.toBigDecimal(v)
-        case PType.Str | PType.Null | PType.IntervalT =>
+        case PType.Str | PType.Null | PType.IntervalT | PType.BinaryT =>
           v.toString
         case _ =>
           v
@@ -287,7 +287,7 @@ object ResultArrow:
       case (PType.Str, s: StrVec) =>
         val values = s.values
         textColumn(field, n, nulls, i => values(i))
-      case (PType.Str | PType.Null | PType.IntervalT, _) =>
+      case (PType.Str | PType.Null | PType.IntervalT | PType.BinaryT, _) =>
         textColumn(field, n, nulls, i => String.valueOf(v.get(i)))
       case _ =>
         textColumn(field, n, nulls, i => jsonOf(ValueOps.toExternal(v.get(i), ptype)))

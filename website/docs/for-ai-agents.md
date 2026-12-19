@@ -128,6 +128,7 @@ Expressions:
 - Window functions: `row_number() over (partition by customer_id order by amount desc)`.
 - Arrays: `xs.transform(x -> x * 2)`, `xs.filter(x -> x > 0)`, `xs.reduce((a, b) -> a + b)`, `xs.reduce(init, (acc, x) -> ...)`, `xs.exists(x -> x > 0)`, `xs.forall(x -> x > 0)`, and `xs.zip_with(ys, (x, y) -> x * y)` take a lambda, and chain like Scala collections. The lambda parameter has the array's element type, so `names.filter(s -> s.length > 3)` calls the string `length`.
 - Ids: `uuid`, `uuidv7` (time-ordered), and `nanoid` / `nanoid(10)` give a new string per row; `id.to_base62` shortens a `uuid` to 22 characters and `s.from_base62` restores it; `s.to_uuid` makes a `uuid` from a string. NanoId and Base62 run on the wvlet engine only.
+- Binary: `s.to_utf8` (or `to_utf8(s)`) and `from_hex('48656c')` make bytes; `b.sha256`, `b.md5`, `b.substring(start, length)` (1-based) keep them binary, and `b.to_hex` (lowercase), `b.to_base64`, `b.to_base64url`, `b.to_utf8_string`, `b.length` read them; a 64-bit hash id is `k::string.to_utf8.sha256.substring(1, 8).from_big_endian_64`, and `n.to_big_endian_64` / `from_big_endian_64(b)` and `a.xor(b)` / `bitwise_xor(a, b)` work the same on DuckDB, Trino, and the Wvlet engine. Use these methods rather than `sha256(x)`: DuckDB's top-level `sha256` returns hex text, Trino's returns bytes.
 - Comments: `-- line comment`. `---` starts a Markdown doc comment block.
 
 See [Syntax](./syntax/index.md) for every operator, and [How a Wvlet query works](./syntax/how-queries-work.md) for the rules that connect them.

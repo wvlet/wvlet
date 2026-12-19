@@ -312,7 +312,7 @@ object ScalarFunctions:
     * A string argument of an encoding function. Other types are rejected rather than cast, since
     * e.g. DuckDB's hex of an integer encodes the number, not the bytes of its text
     */
-  private def stringArg(name: String, e: VExpr): VExpr =
+  private[expr] def stringArg(name: String, e: VExpr): VExpr =
     e.ptype match
       // AnyT holds e.g. elements of a non-constant list, which are strings here at run time
       case PType.Str | PType.Null | PType.AnyT =>
@@ -420,6 +420,8 @@ object ScalarFunctions:
       val bi = s.offsetByCodePoints(0, b.toInt)
       val ei = s.offsetByCodePoints(bi, (e - b).toInt)
       s.substring(bi, ei)
+
+  end utf8Substring
 
   private def datePart(part: String, ptype: PType, v: Any): Long =
     val micros: Long =
@@ -642,6 +644,8 @@ object ScalarFunctions:
       else
         sb.append(c)
         i += 1
+      end if
+    end while
     sb.toString
 
   end strftime
@@ -807,6 +811,19 @@ object ScalarFunctions:
 
   end numericRound
 
+  private[expr] def textSubstring(args: Seq[VExpr]): VExpr =
+    val in = str(args(0)) +: args.tail.map(toLong)
+    fn("substring", in, PType.Str) { a =>
+      utf8Substring(
+        a(0).asInstanceOf[String],
+        a(1).asInstanceOf[Long],
+        if a.length > 2 then
+          Some(a(2).asInstanceOf[Long])
+        else
+          None
+      )
+    }
+
   private val registry: Map[String, Function] =
     val m                                                       = Map.newBuilder[String, Function]
     def reg(names: String*)(counts: ArgCount)(b: Builder): Unit = names.foreach(n =>
@@ -827,6 +844,8 @@ object ScalarFunctions:
               case other =>
                 other.toString.length.toLong
           }
+        case PType.BinaryT =>
+          fn("length", args, PType.Int64)(a => a(0).asInstanceOf[Blob].length.toLong)
         case _ =>
           fn("length", Seq(str(args.head)), PType.Int64)(a =>
             a(0).asInstanceOf[String].codePointCount(0, a(0).asInstanceOf[String].length).toLong
@@ -864,19 +883,6 @@ object ScalarFunctions:
     trimFn("rtrim", left = false)(TrimSpaces.rtrim)
     reg("reverse")(exactly(1)) { args =>
       fn("reverse", Seq(str(args.head)), PType.Str)(a => a(0).asInstanceOf[String].reverse)
-    }
-    reg("substring", "substr")(exactly(2, 3)) { args =>
-      val in = str(args(0)) +: args.tail.map(toLong)
-      fn("substring", in, PType.Str) { a =>
-        utf8Substring(
-          a(0).asInstanceOf[String],
-          a(1).asInstanceOf[Long],
-          if a.length > 2 then
-            Some(a(2).asInstanceOf[Long])
-          else
-            None
-        )
-      }
     }
     reg("left")(exactly(2)) { args =>
       fn("left", Seq(str(args(0)), toLong(args(1))), PType.Str) { a =>
@@ -1194,9 +1200,6 @@ object ScalarFunctions:
           ""
       }
     }
-    reg("md5")(exactly(1)) { args =>
-      fn("md5", Seq(str(args.head)), PType.Str)(a => MD5.hex(a(0).asInstanceOf[String]))
-    }
     // DuckDB's strlen counts UTF-8 bytes, unlike length
     reg("strlen")(exactly(1)) { args =>
       fn("strlen", Seq(stringArg("strlen", args.head)), PType.Int64)(a =>
@@ -1270,43 +1273,7 @@ object ScalarFunctions:
           TextFunctions.regexpSplit(s, p)
       }
     }
-    reg("sha1")(exactly(1)) { args =>
-      fn("sha1", Seq(stringArg("sha1", args.head)), PType.Str)(a =>
-        Encoding.sha1(a(0).asInstanceOf[String])
-      )
-    }
-    reg("sha256")(exactly(1)) { args =>
-      fn("sha256", Seq(stringArg("sha256", args.head)), PType.Str)(a =>
-        Encoding.sha256(a(0).asInstanceOf[String])
-      )
-    }
-    // The engine has no binary type: DuckDB's encode/decode (VARCHAR <-> BLOB) pass strings
-    // through, and the decoders below return the decoded UTF-8 string
-    for name <- Seq("encode", "decode") do
-      reg(name)(exactly(1)) { args =>
-        stringArg(name, args.head)
-      }
-    reg("to_base64")(exactly(1)) { args =>
-      fn("to_base64", Seq(stringArg("to_base64", args.head)), PType.Str)(a =>
-        Encoding.toBase64(a(0).asInstanceOf[String])
-      )
-    }
-    reg("from_base64")(exactly(1)) { args =>
-      fn("from_base64", Seq(stringArg("from_base64", args.head)), PType.Str)(a =>
-        Encoding.utf8(Encoding.fromBase64(a(0).asInstanceOf[String]))
-      )
-    }
-    reg("hex")(exactly(1)) { args =>
-      // Uppercase, as DuckDB's hex of a string's bytes
-      fn("hex", Seq(stringArg("hex", args.head)), PType.Str)(a =>
-        Encoding.hex(a(0).asInstanceOf[String].getBytes("UTF-8")).toUpperCase
-      )
-    }
-    reg("unhex")(exactly(1)) { args =>
-      fn("unhex", Seq(stringArg("unhex", args.head)), PType.Str)(a =>
-        Encoding.utf8(Encoding.unhex(a(0).asInstanceOf[String]))
-      )
-    }
+    BinaryFunctions.registrations.foreach((names, counts, b) => reg(names*)(counts)(b))
     reg("uuid")(exactly(0)) { args =>
       RowFn("uuid", Nil, PType.Str, _ => randomUUID(), nullSafe = true)
     }
@@ -2279,6 +2246,8 @@ object ScalarFunctions:
         "TIME"
       case PType.IntervalT =>
         "INTERVAL"
+      case PType.BinaryT =>
+        "BLOB"
       case PType.Null =>
         "\"NULL\""
       case PType.Decimal(p, s) =>
@@ -2311,8 +2280,10 @@ object MD5:
 
   private val K = Array.tabulate(64)(i => (math.abs(math.sin(i + 1.0)) * 4294967296.0).toLong.toInt)
 
-  def hex(s: String): String =
-    val msg    = s.getBytes("UTF-8")
+  def hex(s: String): String = hex(s.getBytes("UTF-8"))
+
+  /** Lowercase hex MD5 digest of `msg` */
+  def hex(msg: Array[Byte]): String =
     val bitLen = msg.length.toLong * 8
     val padLen = ((msg.length + 8) / 64 + 1) * 64
     val buf    = new Array[Byte](padLen)
@@ -2362,6 +2333,7 @@ object MD5:
         b = b + Integer.rotateLeft(a + f + K(k) + m(g), S(k))
         a = tmp
         k += 1
+      end while
       a0 += a
       b0 += b
       c0 += c

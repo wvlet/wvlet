@@ -105,6 +105,7 @@ Each operator, its options, and expressions are in [references/syntax.md](refere
   `x.max_by(y)`, `x.to_array`; SQL calls such as `sum(x)` and `count(*)` work too.
 - Units: `n.bytes.pretty` (`1.46MB`), `t.millis.pretty` (`1.50s`), `n.pretty_count` (`1.50M`); convert with `n.megabytes.to_gigabytes`; read text with `'2.5GB'.to_data_size.to_bytes`, `'2.5h'.to_duration.to_minutes`, `'1.5M'.to_count` (`try_to_*` gives NULL on other text). Calculate and aggregate before adding the unit: `x.sum.bytes.pretty`. Elapsed times are `duration` values (SQL's interval): compare them with durations (`t > 1.seconds`).
 - Ids: `uuid`, `uuidv7` (time-ordered), `nanoid(10)` (new per row); `uuidv7.to_base62` (22 characters) and `s.from_base62`; `s.to_uuid` for a string column. NanoId and Base62 run on the wvlet engine only.
+- Binary: `s.to_utf8` / `from_hex('..')` make bytes; `b.sha256`, `b.md5`, `b.substring(1, 8)`, `b.to_hex`, `b.to_base64url`, `b.to_utf8_string`, `b.length`; 64-bit hash id: `k::string.to_utf8.sha256.substring(1, 8).from_big_endian_64` (same on DuckDB, Trino, engine; not top-level `sha256(x)`); `n.to_big_endian_64`, `a.xor(b)` / `bitwise_xor(a, b)`.
 - Conditions: `in (...)`, `not in`, `between a and b`, `like`, `is null`, `is not null`,
   `and`, `or`, `not`, `exists { ... }`.
 - Values: `[1, 2]` (1-origin index `a[1]`), `{k: 1}`, `map {'a': 1}`, `'2026-01-01'::date`,

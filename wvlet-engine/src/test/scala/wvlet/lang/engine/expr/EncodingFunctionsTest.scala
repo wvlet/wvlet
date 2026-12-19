@@ -28,6 +28,8 @@ class EncodingFunctionsTest extends UniTest:
         Const(s, PType.Str)
       case l: Long =>
         Const(l, PType.Int64)
+      case b: Blob =>
+        Const(b, PType.BinaryT)
       case null =>
         Const(null, PType.Str)
       case other =>
@@ -48,10 +50,62 @@ class EncodingFunctionsTest extends UniTest:
 
   test("should round-trip base64 and hex over UTF-8 bytes") {
     call("to_base64", "日本") shouldBe "5pel5pys"
-    call("from_base64", "5pel5pys") shouldBe "日本"
+    call("from_base64", "5pel5pys") shouldBe Blob.utf8("日本")
     call("hex", "wv") shouldBe "7776"
-    call("unhex", "7776") shouldBe "wv"
-    call("unhex", "777") shouldBe "\u0007w"
+    call("unhex", "7776") shouldBe Blob.utf8("wv")
+    call("unhex", "777") shouldBe Blob.utf8("\u0007w")
+    call("decode", call("unhex", "7776")) shouldBe "wv"
+  }
+
+  test("should hash and encode binary values as DuckDB does") {
+    val abc = Blob.utf8("abc")
+    call("encode", "abc") shouldBe abc
+    call("sha256", abc) shouldBe call("sha256", "abc")
+    call("md5", abc) shouldBe "900150983cd24fb0d6963f7d28e17f72"
+    call("sha1", abc) shouldBe "a9993e364706816aba3e25717850c26c9cd0d89d"
+    call("hex", call("unhex", "0aff")) shouldBe "0AFF"
+    call("to_hex", call("unhex", "0aff")) shouldBe "0AFF"
+    call("to_base64", call("unhex", "fbff")) shouldBe "+/8="
+    call("octet_length", Blob.utf8("é")) shouldBe 2L
+    call("xor", 12L, 10L) shouldBe 6L
+  }
+
+  test("should compute Trino's varbinary functions") {
+    call("to_utf8", "é") shouldBe Blob.utf8("é")
+    call("from_utf8", Blob.utf8("é")) shouldBe "é"
+    call("from_utf8", call("unhex", "ff")) shouldBe "\ufffd"
+    call("to_base64url", call("unhex", "fbff")) shouldBe "-_8="
+    call("bitwise_xor", -5L, 3L) shouldBe -8L
+    call("length", Blob.utf8("é")) shouldBe 2L
+    val digest = call("unhex", call("sha256", "1"))
+    call("from_big_endian_64", call("substr", digest, 1L, 8L)) shouldBe 7748076420210162913L
+    call("from_big_endian_64", call("to_big_endian_64", -2L)) shouldBe -2L
+    call("hex", call("to_big_endian_64", 255L)) shouldBe "00000000000000FF"
+    intercept[WvletLangException] {
+      call("from_big_endian_64", Blob.utf8("short"))
+    }.getMessage shouldContain "8 bytes"
+  }
+
+  test("should take substrings of binary values as Trino does") {
+    val b = Blob.utf8("Hello")
+    call("substring", b, 2L, 3L) shouldBe Blob.utf8("ell")
+    call("substr", b, 4L) shouldBe Blob.utf8("lo")
+    call("substr", b, -2L, 5L) shouldBe Blob.utf8("lo")
+    call("substr", b, 0L, 2L) shouldBe Blob.empty
+    call("substr", b, 6L, 2L) shouldBe Blob.empty
+    call("substr", b, 1L, 100L) shouldBe b
+  }
+
+  test("should render, cast, and order binary values as DuckDB does") {
+    call("unhex", "41ff5c").toString shouldBe "A\\xFF\\x5C"
+    ValueOps.cast("a\\xAB", PType.Str, PType.BinaryT) shouldBe call("unhex", "61ab")
+    ValueOps.cast(call("unhex", "61ab"), PType.BinaryT, PType.Str) shouldBe "a\\xAB"
+    intercept[WvletLangException] {
+      ValueOps.cast("é", PType.Str, PType.BinaryT)
+    }.getMessage shouldContain "non-ASCII"
+    ValueOps.compare(call("unhex", "ff"), call("unhex", "01")) > 0 shouldBe true
+    ValueOps.compare(Blob.utf8("a"), Blob.utf8("ab")) < 0 shouldBe true
+    Blob.utf8("a").hashCode shouldBe Blob.utf8("a").hashCode
   }
 
   test("should fail on invalid base64 or hex input") {
@@ -68,7 +122,7 @@ class EncodingFunctionsTest extends UniTest:
 
   test("should fail when the decoded bytes are not UTF-8") {
     intercept[WvletLangException] {
-      call("unhex", "ff")
+      call("decode", call("unhex", "ff"))
     }.getMessage shouldContain "not valid UTF-8"
   }
 
