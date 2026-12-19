@@ -231,6 +231,12 @@ object WorkspaceMerge:
     lazy val view: CatalogView = catalog.at(seq)
     def label: String          = s"${catalog.branch}@${seq}"
 
+  // Whether `c` reads the version of side `s` as `s` does: on its own branch, or on its parent's
+  // up to its fork
+  private def readsOn(c: LogCatalog, s: Side): Boolean =
+    s.catalog.branchId == c.branchId ||
+      c.branchInfo.exists(b => b.parentId == s.catalog.branchId && s.seq <= b.forkSeq)
+
   /** What names a workspace on every branch: the branch log and id it was created with */
   private[lstore] type Identity = (String, LogId)
 
@@ -436,10 +442,16 @@ object WorkspaceMerge:
               b.map(h => (p: String) => base.toOption.flatten.flatMap(_.view.entry(h.id, p)))
                 .getOrElse(_ => None),
               if base.isRight then
-                LogWorkspaces
-                  .diff(
-                    b.map(entriesOf(base.toOption.flatten, _)).getOrElse(Iterator.empty),
-                    sv.entries(t.id)
+                base
+                  .toOption
+                  .flatten
+                  .filter(bs => b.exists(_.id == t.id) && readsOn(source.catalog, bs))
+                  .map(bs => LogWorkspaces.netChanges(source.catalog, t.id, bs.seq, source.seq))
+                  .getOrElse(
+                    LogWorkspaces.diff(
+                      b.map(entriesOf(base.toOption.flatten, _)).getOrElse(Iterator.empty),
+                      sv.entries(t.id)
+                    )
                   )
                   .map(_.path)
               else

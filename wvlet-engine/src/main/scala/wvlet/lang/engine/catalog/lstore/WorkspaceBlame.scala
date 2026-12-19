@@ -46,21 +46,23 @@ object WorkspaceBlame:
 
   /**
     * The lines of each text file of workspace `id` at `view` whose path `matches`, in path order;
-    * `read` reads an entry's bytes. Binary files are left out
+    * `read` reads an entry's bytes. Binary files are left out. Every matching path is under
+    * `folder` (`""` for all)
     */
   def of(
       catalog: LogCatalog,
       view: CatalogView,
       id: LogId,
       matches: String => Boolean,
-      read: WorkspaceEntry => Array[Byte]
+      read: WorkspaceEntry => Array[Byte],
+      folder: String = ""
   ): Seq[(String, IndexedSeq[Line])] =
     // Objects of versions below the retention floor may be deleted already
     val from = (LogChangesets.firstKept(catalog, view) - 1).max(
       catalog.retention.floorOf(catalog.branchId).of(id)
     )
     val start = catalog.at(from)
-    val now   = LogWorkspaces.entries(view, id, matches).map((p, e, _) => p -> e).toSeq
+    val now   = LogWorkspaces.entries(view, id, matches, folder).map((p, e, _) => p -> e).toSeq
     def decode(e: WorkspaceEntry): Option[IndexedSeq[String]] =
       if e.bytes > TextLines.MaxTextBytes || !TextLines.textType(e.contentType) then
         None
@@ -80,13 +82,13 @@ object WorkspaceBlame:
       return Nil
     val lines = scala.collection.mutable.Map.empty[String, IndexedSeq[Line]]
     LogWorkspaces
-      .entries(start, id, texts)
+      .entries(start, id, texts, folder)
       .foreach { (p, e, _) =>
         lines(p) = textOf(e).getOrElse(IndexedSeq.empty).map(Line(_, from, None))
       }
     val seqs = texts.iterator.flatMap(view.pathChangeSeqs(id, _, from)).toSeq.distinct.sorted
     LogWorkspaces
-      .changesAt(catalog, id, seqs)
+      .changesAt(catalog, id, seqs, folder)
       .filter(c => texts(c.path))
       .foreach { c =>
         c.neu match
