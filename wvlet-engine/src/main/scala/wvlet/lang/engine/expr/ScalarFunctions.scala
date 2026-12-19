@@ -2268,7 +2268,7 @@ object ScalarFunctions:
 
 end ScalarFunctions
 
-/** A small MD5 implementation so the engine has no platform-specific digest dependency */
+/** MD5 in pure Scala, for platforms without the JDK's MessageDigest */
 object MD5:
   private val S = Array(
     7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,

@@ -48,6 +48,31 @@ class EncodingFunctionsTest extends UniTest:
       "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
   }
 
+  test("should compute MD5 and SHA-1/SHA-256 vectors over a million bytes") {
+    val million = Blob.wrap(Array.fill[Byte](1000000)('a'.toByte))
+    call("md5", "") shouldBe "d41d8cd98f00b204e9800998ecf8427e"
+    call("sha1", million) shouldBe "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
+    call("sha256", million) shouldBe
+      "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+  }
+
+  test("should digest strings and binary values as the portable implementation does") {
+    val rnd = scala.util.Random(42)
+    // Lengths around the padding edges (55, 56, 64 bytes) and a few multi-block inputs
+    val lengths = (0 to 130) ++ Seq(255, 256, 1000, 4097)
+    for n <- lengths do
+      val bytes = Array.fill[Byte](n)(rnd.nextInt(256).toByte)
+      val blob  = Blob.wrap(bytes)
+      call("sha256", blob) shouldBe PortableDigests.sha256Hex(bytes)
+      call("sha1", blob) shouldBe PortableDigests.sha1Hex(bytes)
+      call("md5", blob) shouldBe PortableDigests.md5Hex(bytes)
+      val text = rnd.nextString(n)
+      val utf8 = text.getBytes("UTF-8")
+      call("sha256", text) shouldBe PortableDigests.sha256Hex(utf8)
+      call("sha1", text) shouldBe PortableDigests.sha1Hex(utf8)
+      call("md5", text) shouldBe PortableDigests.md5Hex(utf8)
+  }
+
   test("should round-trip base64 and hex over UTF-8 bytes") {
     call("to_base64", "日本") shouldBe "5pel5pys"
     call("from_base64", "5pel5pys") shouldBe Blob.utf8("日本")
