@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.analyzer.trino
 
+import wvlet.lang.catalog.ConnectorConfig
+
 /**
   * Connection parameters for the Trino REST client.
   *
@@ -49,7 +51,7 @@ object TrinoConfig:
     * Whether a Trino connector uses HTTPS: its `useHttps` field, else the legacy `useSSL` property,
     * else HTTPS
     */
-  def useHttpsOf(config: wvlet.lang.catalog.ConnectorConfig): Boolean = config
+  def useHttpsOf(config: ConnectorConfig): Boolean = config
     .useHttps
     .orElse(config.properties.get("useSSL").flatMap(parseBoolean))
     .getOrElse(true)

@@ -14,6 +14,7 @@
 package wvlet.lang.connector.trino
 
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.analyzer.trino.TrinoConfig as TrinoXPConfig
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.ConnectorFactory
@@ -22,7 +23,7 @@ object TrinoConnectorFactory extends ConnectorFactory:
   override def connectorType: String = "trino"
 
   override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector =
-    val useSSL      = wvlet.lang.compiler.analyzer.trino.TrinoConfig.useHttpsOf(config)
+    val useSSL      = TrinoXPConfig.useHttpsOf(config)
     val host        = config.host.getOrElse("localhost")
     val hostAndPort =
       if host.contains(":") then
