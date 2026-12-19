@@ -130,6 +130,15 @@ class WorkspacePackTest extends UniTest:
     (0 until 5).foreach(i => headText(root, s"f${i}.txt") shouldBe text(i))
   }
 
+  test("should refuse to repack a workspace that keeps every version") {
+    val root = database()
+    val w    = writer(root)
+    w.setRetention(Some(w.keyOfArg("docs")), Some(Double.PositiveInfinity), None, None)
+    (0 until 2).foreach(i => w.putFiles("docs", Seq(upload(s"f${i}.txt", text(i)))))
+    intercept[wvlet.lang.api.WvletLangException](writer(root).repack("docs"))
+      .getMessage shouldContain "retention.days = inf"
+  }
+
   test("should commit from a working copy after a repack moved its paths") {
     val root = database()
     val w    = writer(root)

@@ -36,7 +36,7 @@ Lane: Standard. This adds new commands, a daemon, and a change in how commits st
 - `uploadEntries` (used by `putFiles`, `commitPaths`, merges, picks, and rebases) packs files under 256 KB into objects `workspaces/<prefix>/<tx_id>-<n>-pack-<k>` of up to 64 MB, each entry naming its offset. Larger files keep one object each. This needs no format change: the spec already allows packed objects and any `<k>`.
 - A working copy or mount reads a pack once for all the entries it needs from that pack.
 - `call repack(<workspace>)` and `wvlet workspace repack <db> <ws>`: one commit that rewrites, under `NoPathChangeSince`, the live entries of each pack whose live bytes are under half its size, and small files stored one per object (written before packing, or alone in their commit), into new packs. SHA-256 stays the same and the old packs go through expiry.
-- Retention has no "forever" setting (only a long `days`), so repack isn't refused for long retention (only on `main` of a `main_commits: 'merges'` workspace, as any direct commit is). The docs say it reclaims nothing until expiry drops the versions that read the old packs.
+- Repack is refused on a workspace that keeps every version (`retention.days = inf`, phase 6's #3394), where it would only add bytes, and on `main` of a `main_commits: 'merges'` workspace, as any direct commit is. Under long finite retention it reclaims nothing until expiry drops the versions that read the old packs.
 - The automatic trigger after writes is deferred. No automatic rewrite trigger exists to follow yet.
 
 ### Working copy changes

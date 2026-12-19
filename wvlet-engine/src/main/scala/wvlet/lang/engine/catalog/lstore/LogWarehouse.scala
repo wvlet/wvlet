@@ -1533,7 +1533,20 @@ class LogWarehouse(
     try
       val after =
         commit(key) { (tx, view) =>
-          val id                             = requireDirectCommits(view, key)
+          val id = requireDirectCommits(view, key)
+          // Every version stays, so the old packs would never go: a repack only adds bytes
+          if view
+              .workspace(id)
+              .flatMap(_.properties.get(RetentionPolicy.DaysProperty))
+              .flatMap(RetentionPolicy.parseDays)
+              .exists(_.isPosInfinity)
+          then
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"Workspace ${key} keeps every version (retention.days = inf), so a repack " +
+                  "would free nothing and only add bytes"
+              )
           val entries                        = view.entries(id).toSeq
           val sizeOf                         = mutable.Map.empty[String, Long]
           def objectSize(path: String): Long = sizeOf.getOrElseUpdate(
