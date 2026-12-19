@@ -201,6 +201,11 @@ class CoalesceCastTest extends UniTest:
     val min = IntVec(PType.Int32, Array(Int.MinValue), null)
     val neg = IntVec(PType.Int32, Array(-1), null)
     intercept[ArithmeticException](Kernels.arith(ArithOp.IntDiv, min, neg, PType.Int32))
+    // Division by zero fails before an overflow in an earlier row
+    val both = IntVec(PType.Int32, Array(-1, 0), null)
+    val mins = IntVec(PType.Int32, Array(Int.MinValue, 5), null)
+    intercept[Exception](Kernels.arith(ArithOp.IntDiv, mins, both, PType.Int32))
+      .getMessage shouldContain "Division by zero"
     val zero = IntVec(PType.Int32, Array(0), null)
     intercept[Exception](Kernels.arith(ArithOp.Mod, max, zero, PType.Int32))
       .getMessage shouldContain "Division by zero"
