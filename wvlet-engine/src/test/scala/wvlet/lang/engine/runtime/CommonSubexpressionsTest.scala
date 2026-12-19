@@ -199,4 +199,21 @@ class CommonSubexpressionsTest extends UniTest:
     FoldConstants(e) shouldBe e
   }
 
+  test("should share calls of the same function made apart, as inlined defs repeat them") {
+    val text                 = CastExpr(n, PType.Str)
+    def hash: VExpr          = ScalarFunctions.lookup("sha256", Seq(text)).getOrElse(fail("sha256"))
+    def digit(i: Int): VExpr = ScalarFunctions
+      .lookup("substring", Seq(hash, Const(i.toLong, PType.Int64), Const(1L, PType.Int64)))
+      .getOrElse(fail("substring"))
+    // Each call is looked up again, with its own closure, as each inlined copy is
+    val exprs = IndexedSeq(digit(1), digit(1), digit(2), digit(2))
+    // Without function ids, no two calls are equal: only the cast is shared
+    CommonSubexpressions.share(input, exprs)._1.schema.size shouldBe 5
+    val (op, es) = CommonSubexpressions.share(input, exprs, byFunctionId = true)
+    // sha256 once, and each digit once
+    op.schema.size shouldBe 7
+    es.map(_.display).distinct.size shouldBe 2
+    rows(op, es) shouldBe rows(input, exprs)
+  }
+
 end CommonSubexpressionsTest

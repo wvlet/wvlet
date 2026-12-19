@@ -117,6 +117,7 @@ object Lowering:
       fusedDecimalArith: Boolean = false,
       semiAntiOneProbe: Boolean = false,
       cseHashedKeys: Boolean = false,
+      cseFunctionIds: Boolean = false,
       mergeJoin: Boolean = false,
       mergeAnyKey: Boolean = false,
       mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows
@@ -156,6 +157,7 @@ object Lowering:
       fusedDecimalArith,
       semiAntiOneProbe,
       cseHashedKeys,
+      cseFunctionIds,
       mergeJoin,
       mergeAnyKey,
       mergeMinBuildRows
@@ -213,6 +215,7 @@ object Lowering:
       fusedDecimalArith: Boolean,
       semiAntiOneProbe: Boolean,
       cseHashedKeys: Boolean,
+      cseFunctionIds: Boolean,
       mergeJoin: Boolean,
       mergeAnyKey: Boolean,
       mergeMinBuildRows: Double
@@ -253,6 +256,7 @@ object Lowering:
               footerCache = footerCache,
               commonSubexpressions = commonSubexpressions,
               cseHashedKeys = cseHashedKeys,
+              cseFunctionIds = cseFunctionIds,
               foldConstants = foldConstants,
               scanRowFilters = scanRowFilters,
               dictionaryCodes = dictionaryCodes,
@@ -310,7 +314,7 @@ object Lowering:
       */
     private def shared(input: Operator, exprs: IndexedSeq[VExpr]): (Operator, IndexedSeq[VExpr]) =
       if commonSubexpressions then
-        CommonSubexpressions.share(input, exprs, cseHashedKeys)
+        CommonSubexpressions.share(input, exprs, cseHashedKeys, cseFunctionIds)
       else
         (input, exprs)
 

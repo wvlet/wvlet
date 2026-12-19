@@ -59,6 +59,7 @@ trait PhysicalSteps:
     windowKernels = enabled(Optimization.RunningWindowKernels),
     commonSubexpressions = enabled(Optimization.CommonSubexpressions),
     cseHashedKeys = enabled(Optimization.CseHashedKeys),
+    cseFunctionIds = enabled(Optimization.CseFunctionIds),
     foldConstants = enabled(Optimization.FoldConstants),
     windowSortKernels = enabled(Optimization.WindowSortKernels),
     scanRowFilters = enabled(Optimization.ScanRowFilters),
