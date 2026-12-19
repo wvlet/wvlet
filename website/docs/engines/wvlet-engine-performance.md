@@ -51,4 +51,11 @@ The same queries (as SQL for the other engines), on the same SF10 Parquet data a
 
 ## Reproduce
 
-The benchmark is opt-in and never gates CI: `WVLET_ENGINE_BENCH_SF=1 ./sbt "engineJVM/testOnly *EngineTPCHBench"` (or `*EngineTPCDSBench`). Set `WVLET_ENGINE_BENCH_COLD=1` to drop the statistics between runs, or `WVLET_ENGINE_BENCH_KEYS=none` to drop the declared keys. Compare numbers from one machine only.
+The benchmark is opt-in and never gates CI. Build the `engine-bench` command, then run it from the root of the repository:
+
+```bash
+./sbt bench/pack
+wvlet-bench/target/pack/bin/engine-bench tpch --sf 10    # or tpcds
+```
+
+The settings above are its defaults. `--cold` drops the statistics between runs, and `--keys none` drops the declared keys. `--preset fair` gives the engine no more than DuckDB knows and times compilation too, and `--jvms 5` repeats the run in five fresh JVMs and reports the spread across them; see [Benchmarking](../development/benchmark.md#the-fair-configuration). Compare numbers from one machine only.

@@ -750,7 +750,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
   .jvmSettings(
     jvmNativeSharedSources,
     specRunnerSettings,
-    // WVLET_ENGINE_TEST_HEAP sets the test JVM's -Xmx (e.g. 32g for SF100 benchmarks); without
+    // WVLET_ENGINE_TEST_HEAP sets the test JVM's -Xmx (e.g. 32g for SF100 tests); without
     // it, the JVM default (a quarter of RAM) applies. Uncached: sbt's task cache doesn't see
     // environment variables
     Test / javaOptions ++=
@@ -785,6 +785,7 @@ lazy val engine = crossProject(JVMPlatform, JSPlatform, NativePlatform)
 
 lazy val engineGpu = project
   .in(file("wvlet-engine-gpu"))
+  .enablePlugins(PackPlugin)
   .settings(
     buildSettings,
     skipPublish,
@@ -814,9 +815,10 @@ lazy val engineGpu = project
           "--enable-native-access=ALL-UNNAMED",
           s"-Xmx${sys.env.getOrElse("WVLET_GPU_TEST_HEAP", "16g")}"
         )
-      )
+      ),
+    BenchPack.gpuSettings
   )
-  .dependsOn(engine.jvm % "compile->compile;test->test")
+  .dependsOn(engine.jvm % "compile->compile;test->test", bench % "runtime->compile")
 
 // Capability-based Connector traits, the ServiceLoader-based factory registry, and the built-in
 // connectors (Trino over REST, Slack, DuckDB, Snowflake). The DuckDB and Snowflake JDBC drivers are
@@ -944,9 +946,8 @@ lazy val spec = project
   )
   .dependsOn(runner.jvm, testUtil % Test)
 
-// cdp-bench (spec/cdp-bench): the data generator, the benchmark driver, and the `cdp-bench`
-// command (`bench/pack` writes wvlet-bench/target/pack/bin/cdp-bench). DuckDB is the oracle of
-// the checks and a variant of the graph benchmark
+// cdp-bench (spec/cdp-bench: the data generator, the benchmark driver; DuckDB is the oracle of the
+// checks and a variant of the graph benchmark) and engine-bench (project/BenchPack.scala)
 lazy val bench = project
   .in(file("wvlet-bench"))
   .enablePlugins(PackPlugin)
@@ -958,14 +959,7 @@ lazy val bench = project
     name                               := "wvlet-bench",
     libraryDependencies += "org.duckdb" % "duckdb_jdbc" % DUCKDB_JDBC_VERSION,
     Test / javaOptions += "--enable-native-access=ALL-UNNAMED",
-    packMain                   := Map("cdp-bench" -> "wvlet.lang.cdpbench.CdpBenchMain"),
-    packJvmVersionSpecificOpts :=
-      Map(
-        "cdp-bench" ->
-          Map(
-            25 -> Seq("--sun-misc-unsafe-memory-access=allow", "--enable-native-access=ALL-UNNAMED")
-          )
-      )
+    BenchPack.settings
   )
   .dependsOn(runner.jvm, testUtil % Test)
 

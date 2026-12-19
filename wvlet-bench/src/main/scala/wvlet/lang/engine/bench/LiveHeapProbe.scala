@@ -1,4 +1,5 @@
 package wvlet.lang.engine
+package bench
 
 import com.sun.management.GarbageCollectionNotificationInfo
 

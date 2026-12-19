@@ -23,7 +23,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 HOSTS = Path(os.environ.get("WVLET_BENCH_HOSTS", Path.home() / ".wvlet-bench" / "hosts.json"))
-MAIN = "wvlet.lang.engine.EngineCellBench"
+MAIN = "wvlet.lang.engine.bench.EngineCellBench"
 ARMS = ("off", "off2", "on", "on2")
 MIN_EFFECT = 0.05
 HIGH_LOAD = 12
@@ -397,9 +397,9 @@ def build(_):
     kit = REPO / "target" / "bench-kit" / commit
     shutil.rmtree(kit, ignore_errors=True)
     (kit / "jars").mkdir(parents=True)
-    sbt = subprocess.run(["./sbt", "-batch", "export engineJVM/Test/fullClasspathAsJars"], cwd=REPO,
+    sbt = subprocess.run(["./sbt", "-batch", "export bench/Compile/fullClasspathAsJars"], cwd=REPO,
                          capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    paths = [l for l in sbt.stdout.splitlines() if "wvlet-engine_3-tests.jar" in l]
+    paths = [l for l in sbt.stdout.splitlines() if "wvlet-bench_3" in l]
     if sbt.returncode != 0 or len(paths) != 1:
         sys.exit(f"sbt failed:\n{sbt.stdout[-3000:]}{sbt.stderr[-1000:]}")
     for j in class_path(paths[0]):

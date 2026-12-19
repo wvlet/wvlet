@@ -12,6 +12,7 @@
  * limitations under the License.
  */
 package wvlet.lang.engine
+package bench
 
 import wvlet.lang.compiler.Context
 import wvlet.lang.engine.distributed.ClusterAccelerator
@@ -29,29 +30,28 @@ import java.io.File
 import java.nio.file.Files
 
 /**
-  * The bench's cluster mode (`WVLET_ENGINE_BENCH_CLUSTER=1,2,4,8`): each query runs on the plain
+  * The bench's cluster mode (`engine-bench tpch --cluster 1,2,4,8`): each query runs on the plain
   * engine ("local") and on an in-JVM [[LocalCluster]] per listed worker count ("cN"), in a rotating
   * order run by run in the same JVM. Each worker of an N-worker cluster runs its operators on a
   * pool of its own with 1/N of the engine's threads, so every variant has the same threads.
-  * `WVLET_ENGINE_BENCH_CLUSTER_SLOTS`, `_TASKS`, `_BUCKETS`, `_BROADCAST_ROWS` and
-  * `_BROADCAST_BYTES` override [[ClusterOptions]]' defaults (task slots per worker, tasks per
-  * stage, hash buckets, the largest estimated join input broadcast in rows, and in bytes over its
-  * readers), and `WVLET_ENGINE_BENCH_CLUSTER_ONLY=1` leaves out the plain engine (to profile the
-  * clusters alone; ratios are then to the first cluster).
-  * `WVLET_ENGINE_BENCH_CLUSTER_AB=<optimizations>` (comma-separated) adds a "cN-off" variant per
-  * worker count, whose engine and cluster run with those optimizations off: a one-JVM A/B of a
-  * distributed toggle. `WVLET_ENGINE_BENCH_CLUSTER_DURABLE=1` adds a "cN-durable" variant per
-  * worker count, whose exchanges are `durable` in an in-memory object store (its request counters
-  * are logged with the cluster's); `=stages` runs it stage by stage.
+  * `--cluster-slots`, `--cluster-tasks`, `--cluster-buckets`, `--cluster-broadcast-rows` and
+  * `--cluster-broadcast-bytes` override [[ClusterOptions]]' defaults (task slots per worker, tasks
+  * per stage, hash buckets, the largest estimated join input broadcast in rows, and in bytes over
+  * its readers), and `--cluster-only` leaves out the plain engine (to profile the clusters alone;
+  * ratios are then to the first cluster). `--cluster-ab <optimizations>` (comma-separated) adds a
+  * "cN-off" variant per worker count, whose engine and cluster run with those optimizations off: a
+  * one-JVM A/B of a distributed toggle. `--cluster-durable exchanges` adds a "cN-durable" variant
+  * per worker count, whose exchanges are `durable` in an in-memory object store (its request
+  * counters are logged with the cluster's); `--cluster-durable stages` runs it stage by stage.
   *
   * Logs, per query and variant, the fastest wall time, process CPU, the live heap
   * ([[LiveHeapProbe]]), and the cluster's counters per run ([[QueryCluster.counters]]), and writes
-  * `target/engine-bench/<suite>-sf<sf>-cluster.tsv`. [[variants]] takes the cluster to run as a
-  * factory, an in-JVM [[LocalCluster]] by default.
+  * `<out>/<suite>-sf<sf>-cluster.tsv`. [[variants]] takes the cluster to run as a factory, an
+  * in-JVM [[LocalCluster]] by default.
   */
 object ClusterBench extends LogSupport:
 
-  /** The cluster settings read from the environment, or None without a worker list */
+  /** The cluster settings of `engine-bench --cluster` */
   case class Settings(
       workers: Seq[Int],
       slots: Option[Int],
@@ -84,32 +84,6 @@ object ClusterBench extends LogSupport:
       .withStageByStage(durable.contains("stages"))
 
   end Settings
-
-  object Settings:
-    def fromEnv(): Option[Settings] = sys
-      .env
-      .get("WVLET_ENGINE_BENCH_CLUSTER")
-      .map(_.split(",").map(_.trim).filter(_.nonEmpty).map(_.toInt).toSeq)
-      .filter(_.nonEmpty)
-      .map { ws =>
-        def int(name: String) = sys.env.get(s"WVLET_ENGINE_BENCH_CLUSTER_${name}").map(_.toInt)
-        Settings(
-          ws,
-          int("SLOTS"),
-          int("TASKS"),
-          int("BUCKETS"),
-          sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_BROADCAST_ROWS").map(_.toDouble),
-          sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_BROADCAST_BYTES").map(_.toLong),
-          withLocal =
-            !sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_ONLY").exists(v => v == "1" || v == "true"),
-          abOff = sys
-            .env
-            .get("WVLET_ENGINE_BENCH_CLUSTER_AB")
-            .map(OptimizerOptions.parse(_).disabled.toSeq)
-            .getOrElse(Nil),
-          durable = sys.env.get("WVLET_ENGINE_BENCH_CLUSTER_DURABLE").filter(_ != "0")
-        )
-      }
 
   /** One way of running the queries: the plain engine, or an engine over a cluster */
   final class Variant(
@@ -181,7 +155,7 @@ object ClusterBench extends LogSupport:
       runs: Int,
       contents: Option[BenchContents]
   )(using Context): Seq[Timing] =
-    import EngineTPCHBench.*
+    import EngineBench.*
     def once(v: Variant): (Double, Double, Double, Long) =
       val cpu0       = processCpuNanos()
       val heap       = LiveHeapProbe.start()
@@ -265,6 +239,7 @@ object ClusterBench extends LogSupport:
   def report(
       label: String,
       sf: String,
+      outDir: String,
       results: Seq[Seq[Timing]],
       failed: Seq[String],
       contentsOf: String => ContentsCheck
@@ -290,7 +265,7 @@ object ClusterBench extends LogSupport:
       lines += s"  failed: ${failed.mkString(", ")}"
     info(lines.result().mkString("\n"))
     val statKeys = results.flatMap(_.flatMap(_.stats.map(_._1))).distinct
-    val tsv      = File("target/engine-bench", s"${label}-sf${sf}-cluster.tsv")
+    val tsv      = File(outDir, s"${label}-sf${sf}-cluster.tsv")
     val header   = (
       Seq(
         "query",
@@ -311,7 +286,7 @@ object ClusterBench extends LogSupport:
             t.name,
             t.variant,
             f"${t.minMs}%.1f",
-            f"${EngineTPCHBench.median(t.ms)}%.1f",
+            f"${EngineBench.median(t.ms)}%.1f",
             f"${t.minCpuMs}%.1f",
             f"${t.liveHeapMb}%.1f",
             t.rows.toString,

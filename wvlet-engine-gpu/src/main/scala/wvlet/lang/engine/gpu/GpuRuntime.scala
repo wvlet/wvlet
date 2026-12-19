@@ -36,8 +36,8 @@ import scala.util.control.NonFatal
 
 /**
   * Optional parts of the GPU executor, each on by default. A feature can be turned off with
-  * `WVLET_GPU_DISABLE=<name>,...`, and `WVLET_GPU_BENCH_AB=<name>,...` compares on and off in the
-  * GPU benchmark.
+  * `WVLET_GPU_DISABLE=<name>,...`, and `engine-bench --gpu-ab <name>,...` compares on and off in
+  * the GPU benchmark.
   */
 enum GpuFeature(val featureName: String):
   /** Sum decimals as two INT64 halves, so that the group-by stays on cudf's hash path */

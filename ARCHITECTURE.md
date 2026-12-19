@@ -40,7 +40,7 @@ flowchart LR
 | `vscode-wvlet`, `prismjs-wvlet`, `highlightjs-wvlet`, `website` | JS | Editor extension (language server and query runner), syntax highlighters, docs site |
 | `wvlet-stdlib` | `.wv` | Standard function library ([design](design/stdlib.md)) |
 | `spec/`, `wvlet-spec` | — | Spec-driven test cases and their runners ([design](design/testing.md)) |
-| `wvlet-bench` | JVM | cdp-bench: the data generator, the benchmark driver over `spec/cdp-bench`, and the `cdp-bench` command ([README](spec/cdp-bench/README.md)) |
+| `wvlet-bench` | JVM | Benchmark commands: `cdp-bench` (the data generator and the benchmark driver over `spec/cdp-bench`, [README](spec/cdp-bench/README.md)) and `engine-bench` (the engine against DuckDB on TPC-H and TPC-DS, [guide](website/docs/development/benchmark.md)) |
 | `formal/` | Lean 4 | Machine-checked models replayed by conformance tests ([design](design/formal-verification.md)) |
 
 Build logic is in `build.sbt` (`projectJVM`, `projectJS`, `projectNative` aggregate each platform); sbt plugins are in `project/`.

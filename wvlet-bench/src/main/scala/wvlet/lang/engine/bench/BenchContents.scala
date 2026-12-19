@@ -12,6 +12,7 @@
  * limitations under the License.
  */
 package wvlet.lang.engine
+package bench
 
 import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
@@ -183,9 +184,7 @@ object BenchContents:
     write(out, schema.names) { row =>
       batches.foreach { b =>
         (0 until b.size).foreach { i =>
-          row(
-            types.indices.map(c => EngineConformance.normalizeEngine(b.column(c).get(i), types(c)))
-          )
+          row(types.indices.map(c => ResultValues.normalizeEngine(b.column(c).get(i), types(c))))
         }
       }
     }
@@ -198,7 +197,7 @@ object BenchContents:
       val n  = md.getColumnCount
       write(out, (1 to n).map(md.getColumnLabel)) { row =>
         while rs.next() do
-          row((1 to n).map(i => EngineConformance.readJdbc(rs, i)))
+          row((1 to n).map(i => ResultValues.readJdbc(rs, i)))
       }
     finally
       st.close()

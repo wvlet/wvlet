@@ -12,6 +12,7 @@
  * limitations under the License.
  */
 package wvlet.lang.engine
+package bench
 
 import wvlet.lang.compiler.*
 import wvlet.lang.engine.exec.TaskGroup
@@ -19,69 +20,44 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.model.plan.Relation
 import wvlet.uni.log.LogSupport
-import wvlet.uni.test.UniTest
 
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
-  * Opt-in benchmark of short-query latency next to a long query, with and without
-  * `fair_task_scheduling`. A stream of short TPC-H queries runs one after another, first alone,
-  * then while another thread runs the long query in a loop; rounds alternate between the toggle on
-  * and off in one JVM. Logs the short query's median and 90th-percentile latency in each case and
-  * how many long runs finished
-  *
-  * {{{
-  *   WVLET_ENGINE_BENCH_SF=10 WVLET_ENGINE_MIXED_BENCH=1 ./sbt "engineJVM/testOnly *EngineMixedWorkloadBench"
-  * }}}
-  *
-  * Environment variables:
-  *   - `WVLET_ENGINE_BENCH_SF`: TPC-H scale factor, as for [[EngineTPCHBench]]
-  *   - `WVLET_ENGINE_MIXED_BENCH`: set 1 to run (the probe is ignored otherwise)
-  *   - `WVLET_ENGINE_MIXED_LONG`, `WVLET_ENGINE_MIXED_SHORT`: a spec/tpch query name (`q6`) or SQL
-  *     text. The long query defaults to a group-by of lineitem on (l_partkey, l_suppkey), about 1 s
-  *     at SF10, since no TPC-H query runs long enough there to leave the first levels; the short
-  *     one to q6
-  *   - `WVLET_ENGINE_MIXED_RUNS`: short queries timed per case (default 20)
-  *   - `WVLET_ENGINE_MIXED_ROUNDS`: on/off rounds (default 2)
-  *   - `WVLET_ENGINE_MIXED_TOGGLE`: the toggles to turn off in the "off" rounds, comma-separated
-  *     (default `fair_task_scheduling`), e.g. `fair_coordinators`
-  *
-  * Each round also logs the GC pauses while the queries ran together: their count, total, and the
-  * longest one
+  * Short-query latency next to a long query, with and without `fair_task_scheduling` (`engine-bench
+  * mixed`). A stream of short TPC-H queries runs one after another, first alone, then while another
+  * thread runs the long query in a loop; rounds alternate between the toggles on and off in one
+  * JVM. Logs the short query's median and 90th-percentile latency in each case, how many long runs
+  * finished, and the GC pauses while the queries ran together: their count, total, and the longest
+  * one
   */
-class EngineMixedWorkloadBench extends UniTest with LogSupport:
-  import EngineTPCHBench.*
+object MixedWorkloadBench extends LogSupport:
+  import EngineBench.*
 
-  test("time short queries next to a long one, with and without fair task scheduling") {
-    val sf = sys.env.get("WVLET_ENGINE_BENCH_SF")
-    if sf.isEmpty || !sys.env.get("WVLET_ENGINE_MIXED_BENCH").contains("1") then
-      ignore("Set WVLET_ENGINE_BENCH_SF=<sf> and WVLET_ENGINE_MIXED_BENCH=1 to run")
-    val dataDir  = prepareData(sf.get.toDouble)
-    val longName = sys
-      .env
-      .getOrElse(
-        "WVLET_ENGINE_MIXED_LONG",
-        "select l_partkey, l_suppkey, count(*) as n, sum(l_extendedprice) as s from lineitem " +
-          "group by l_partkey, l_suppkey order by n desc, s desc limit 10"
-      )
-    val shortName = sys.env.getOrElse("WVLET_ENGINE_MIXED_SHORT", "q6")
-    val runs      = sys.env.get("WVLET_ENGINE_MIXED_RUNS").map(_.toInt).getOrElse(20)
-    val rounds    = sys.env.get("WVLET_ENGINE_MIXED_ROUNDS").map(_.toInt).getOrElse(2)
+  /** The long query by default: about 1 s at SF10, since no TPC-H query leaves the first levels */
+  val defaultLong: String =
+    "select l_partkey, l_suppkey, count(*) as n, sum(l_extendedprice) as s from lineitem " +
+      "group by l_partkey, l_suppkey order by n desc, s desc limit 10"
 
+  /**
+    * Run the probe over the TPC-H files of `dataDir`. `longName` and `shortName` are a spec/tpch
+    * query name (`q6`) or SQL text; `toggles` are the optimizations the "off" rounds disable
+    */
+  def run(
+      sf: Double,
+      dataDir: String,
+      longName: String,
+      shortName: String,
+      runs: Int,
+      rounds: Int,
+      toggleNames: Seq[String]
+  ): Unit =
     val on = WvletEngine(baseDir = "spec/tpch")
     tables.foreach(t => on.catalog.registerParquet(t, s"${dataDir}/${t}.parquet"))
-    val toggles =
-      sys
-        .env
-        .getOrElse("WVLET_ENGINE_MIXED_TOGGLE", Optimization.FairTaskScheduling.name)
-        .split(",")
-        .map(_.trim)
-        .filter(_.nonEmpty)
-        .map(n =>
-          Optimization.fromName(n).getOrElse(throw IllegalArgumentException(s"No toggle ${n}"))
-        )
-        .toSeq
+    val toggles = toggleNames.map(n =>
+      Optimization.fromName(n).getOrElse(throw IllegalArgumentException(s"No toggle ${n}"))
+    )
     info(s"off rounds disable ${toggles.map(_.name).mkString(", ")}")
     val off    = on.withOptimizer(OptimizerOptions().withDisabled(toggles*))
     val pauses = GcPauses()
@@ -97,7 +73,7 @@ class EngineMixedWorkloadBench extends UniTest with LogSupport:
           compiler
             .localCompilationUnits
             .find(_.sourceFile.fileName == s"${name}.wv")
-            .map(benchUnit(_, "spec/tpch", sf.get.toDouble))
+            .map(benchUnit(_, "spec/tpch", sf))
             .getOrElse(throw IllegalArgumentException(s"No spec/tpch/${name}.wv"))
       val ctx = compiler.compileSingleUnit(unit).context
       (queryOf(unit).get, ctx)
@@ -177,9 +153,10 @@ class EngineMixedWorkloadBench extends UniTest with LogSupport:
         }
       }
     finally pauses.close()
-  }
 
-end EngineMixedWorkloadBench
+  end run
+
+end MixedWorkloadBench
 
 /** Collects the stop-the-world GC pauses the JVM reports, from GC notifications */
 private class GcPauses:
