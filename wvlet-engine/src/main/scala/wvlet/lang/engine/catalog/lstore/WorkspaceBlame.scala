@@ -84,7 +84,6 @@ object WorkspaceBlame:
       .foreach { (p, e, _) =>
         lines(p) = textOf(e).getOrElse(IndexedSeq.empty).map(Line(_, from, None))
       }
-    // Only the batches that changed a text file, which the files' entry versions name
     val seqs = texts.iterator.flatMap(view.pathChangeSeqs(id, _, from)).toSeq.distinct.sorted
     LogWorkspaces
       .changesAt(catalog, id, seqs)

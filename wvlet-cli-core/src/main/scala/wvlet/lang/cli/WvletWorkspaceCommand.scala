@@ -233,7 +233,6 @@ class WvletWorkspaceCommand(opts: WvletCliGlobalOption):
               w.resolveWith(resolver.get, into, Some(c.id))
             case o =>
               o
-        w.compactAfterWrite()
         printMerge(o, into)
       case None if resolver.isDefined =>
         throw StatusCode

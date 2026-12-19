@@ -490,8 +490,6 @@ object LogWorkspaces:
       .map(_.stripPrefix("./").stripPrefix("/").stripSuffix("/"))
       .filter(p => p.nonEmpty && p != ".")
     val first = LogChangesets.firstKept(catalog, view)
-    // Each workspace's path changes: with a path, only of the batches that changed it, which its
-    // entries' versions name
     val changes: Seq[(LogId, Seq[PathChange])] =
       prefix match
         case Some(p) =>

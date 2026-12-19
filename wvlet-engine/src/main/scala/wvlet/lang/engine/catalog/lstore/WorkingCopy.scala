@@ -107,8 +107,6 @@ class WorkingCopy private (
     def trackedUnder(folder: String): Boolean =
       val prefix = s"${folder}/"
       index.entries.rangeFrom(prefix).headOption.exists(_._1.startsWith(prefix))
-    // One folder depth at a time: list its folders, then stat their children, both in parallel,
-    // since a stat costs several system calls and working copies hold 10^5 files
     var level = Seq(dir -> "")
     while level.nonEmpty do
       val children = LogCatalog
@@ -169,7 +167,6 @@ class WorkingCopy private (
       .filter(s =>
         s.size == f.size && f.mtime.contains(s.mtime) && s.hashedAt - s.mtime > RacyMillis
       )
-    // Files without a trusted hash are read and hashed in parallel
     val stale  = files.filter((p, f) => cached(p, f).isEmpty).keys.toIndexedSeq
     val chunks = stale.grouped(ScanChunk).toIndexedSeq
     val hashed =

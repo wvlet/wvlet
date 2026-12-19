@@ -75,7 +75,6 @@ class WorkspaceScaleBenchTest extends UniTest:
     val steps        = conf.getOrElse("steps", "size,history").split(",").map(_.trim).toSet
     val run          = ULID.newULIDString.toLowerCase
     val store        = conf.getOrElse("store", "local")
-    val options = DatabaseStoreOptions(profile = conf.get("profile"), region = conf.get("region"))
     val local   = store == "local"
     val base    =
       if local then
@@ -86,7 +85,7 @@ class WorkspaceScaleBenchTest extends UniTest:
       if local then
         DatabaseStoreOptions.default
       else
-        options
+        DatabaseStoreOptions(profile = conf.get("profile"), region = conf.get("region"))
     val wcBase = FileSystem.currentDirectory / s"target/lstore-workspace-bench-wc/${run}"
 
     val out = StringBuilder()
@@ -200,7 +199,7 @@ class WorkspaceScaleBenchTest extends UniTest:
       )
       val storage       = LogDatabases.storage(root, opts)
       val heap0         = heapMB()
-      val (c, replayMs) = timed(LogCatalog.open(storage, maxRootSeq = 0L))
+      val (_, replayMs) = timed(LogCatalog.open(storage, maxRootSeq = 0L))
       val heap1         = heapMB()
       val (_, rootMs)   = timed(w.compactNow())
       val (_, openMs)   = timed(LogWarehouse.open(root, opts))
@@ -218,12 +217,13 @@ class WorkspaceScaleBenchTest extends UniTest:
           f"open ${openMs}%8.1f ms, log 1 path ${logMs}%8.1f ms, log all ${logAllMs}%8.1f ms, " +
           f"blame 1 file ${blameMs}%8.1f ms, diff all ${diffMs}%8.1f ms, expire ${expireMs}%8.1f ms"
       )
-      if c.head < 0 then
-        fail("unreachable")
       flush()
     end if
 
-    if !local then
+    if local then
+      FileSystem.deleteRecursively(IOPath.parse(base))
+      FileSystem.deleteRecursively(wcBase)
+    else
       val all = LogDatabases.storage(base, opts)
       all.deleteAll(all.list("", limit = Int.MaxValue))
     flush()
