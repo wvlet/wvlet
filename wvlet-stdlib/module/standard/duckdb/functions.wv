@@ -612,7 +612,6 @@ def nfc_normalize(a1: string) in duckdb: string = native
 def normalized_interval(a1: duration) in duckdb: duration = native
 def not_ilike_escape(a1: string, a2: string, a3: string) in duckdb: boolean = native
 def not_like_escape(a1: string, a2: string, a3: string) in duckdb: boolean = native
-def now in duckdb: timestamp = native
 def nth_value(a1: any, a2: long) in duckdb: any = native
 def octet_length(a1: any) in duckdb: long = native
 def ord(a1: string) in duckdb: int = native

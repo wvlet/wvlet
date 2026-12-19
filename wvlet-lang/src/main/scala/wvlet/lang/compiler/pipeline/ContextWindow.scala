@@ -30,13 +30,14 @@ object ContextWindow:
 
   // SQL text reading the build's time, as stdlib's `current_date` does on the engine
   private val contextSql =
-    "(?i)\\b(?:now\\s*\\(\\s*\\)|current_date\\b|current_timestamp\\b|localtimestamp\\b)".r
+    "(?i)\\b(?:now\\s*\\(\\s*\\)|sysdate\\s*\\(\\s*\\)|current_date\\b|current_timestamp\\b|localtimestamp\\b)"
+      .r
 
   // Other functions whose result changes between builds, in SQL text
   private lazy val otherVolatileSql =
     val names =
       IncrementalSources.volatileFunctions --
-        Set("now", "current_date", "current_timestamp", "localtimestamp")
+        Set("now", "sysdate", "current_date", "current_timestamp", "localtimestamp")
     s"(?i)\\b(?:${names.toList.sorted.mkString("|")})\\b".r
 
   /** Whether `e` itself reads the build's time */

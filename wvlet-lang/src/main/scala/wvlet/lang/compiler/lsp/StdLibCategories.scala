@@ -158,7 +158,8 @@ object StdLibCategories:
     "td_interval",
     "to_unixtime",
     "to_time_zone",
-    "from_time_zone"
+    "from_time_zone",
+    "now"
   )
 
   // Conversions are `to_<type>` casts; these `to_` names do more than cast
