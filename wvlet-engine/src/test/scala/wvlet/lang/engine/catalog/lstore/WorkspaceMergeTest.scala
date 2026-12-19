@@ -506,6 +506,48 @@ class WorkspaceMergeTest extends UniTest:
     db.files("main") shouldBe Map("a.md" -> "a", "c.md" -> "c")
   }
 
+  test("should leave git sync tables out of merges and picks") {
+    val db = withDev("a.md" -> "a")
+    db.on("main").catalog.createBranch("other")
+    db.on("dev").createSyncTable("docs$git", git.GitSync.schema)
+    // An import on dev: a file and a row of the sync table in one transaction
+    val dev = db.on("dev")
+    val v   = dev.importChangeset(
+      "docs",
+      "docs$git",
+      Seq(Upload("b.md", bytes("b"))),
+      Nil,
+      "Imported\n",
+      "Ann <ann@example.com>",
+      git.GitSync.schema,
+      Seq("a" * 40, "import", "repo", "main", null, null, null, null, "", "", ""),
+      dev.catalog.head
+    )
+    db.on("dev").catalog.commit(Seq(CatalogOp.CreateTable("dev$git", Seq(ColumnDef("id", "int")))))
+    db.put("main", "c.md", "c")
+    db.on("main").createSyncTable("main$git", git.GitSync.schema)
+    merged(db.merge("dev"))
+    db.files("main") shouldBe Map("a.md" -> "a", "b.md" -> "b", "c.md" -> "c")
+    db.on("main").catalog.latest.tableNamed("dev$git", None) shouldBe None
+    merged(db.merge("main", into = "dev"))
+    db.on("dev").catalog.latest.tableNamed("main$git", None) shouldBe None
+    // A pick of the import takes its file, not its row
+    merged(db.on("other").pickChangeset(WorkspaceMerge.PickOp.CherryPick, v, None, Some("dev")))
+    db.files("other") shouldBe Map("a.md" -> "a", "b.md" -> "b")
+  }
+
+  test("should reserve table names ending in $git for git sync") {
+    val db     = withDev("a.md" -> "a")
+    val schema = git.GitSync.schema
+    failure(db.on("main").create("t$git", schema, Map.empty, replace = false)) shouldContain
+      "reserved for git sync"
+    db.on("main").create("t", schema, Map.empty, replace = false)
+    failure(db.on("main").rename("t", "t$GIT")) shouldContain "reserved for git sync"
+    db.on("main").createSyncTable("docs$git", schema)
+    db.on("main").createSyncTable("docs$git", schema)
+    db.on("main").exists("docs$git") shouldBe true
+  }
+
   test("should follow workspaces created, renamed, or dropped on one side") {
     val db = withDev("a.md" -> "a")
     db.on("main").createWorkspace("old", Map.empty, ifNotExists = false)
