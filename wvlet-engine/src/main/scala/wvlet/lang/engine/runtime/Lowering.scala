@@ -23,6 +23,7 @@ import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.DeferredNullChecks
 import wvlet.lang.engine.expr.SubstringKernel
+import wvlet.lang.engine.expr.Utf8Kernel
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Planner
 import wvlet.lang.engine.plan.ScanFilters
@@ -123,6 +124,7 @@ object Lowering:
       cseHashedKeys: Boolean = false,
       cseFunctionIds: Boolean = false,
       vectorSubstring: Boolean = false,
+      vectorUtf8: Boolean = false,
       mergeJoin: Boolean = false,
       mergeAnyKey: Boolean = false,
       mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows
@@ -165,6 +167,7 @@ object Lowering:
       cseHashedKeys,
       cseFunctionIds,
       vectorSubstring,
+      vectorUtf8,
       mergeJoin,
       mergeAnyKey,
       mergeMinBuildRows
@@ -225,6 +228,7 @@ object Lowering:
       cseHashedKeys: Boolean,
       cseFunctionIds: Boolean,
       vectorSubstring: Boolean,
+      vectorUtf8: Boolean,
       mergeJoin: Boolean,
       mergeAnyKey: Boolean,
       mergeMinBuildRows: Double
@@ -281,6 +285,7 @@ object Lowering:
               routedAggFilters = routedAggFilters,
               substringInLists = substringInLists,
               vectorSubstring = vectorSubstring,
+              vectorUtf8 = vectorUtf8,
               valueSelectivity = valueSelectivity,
               columnImpliedRowFilters = columnImpliedRowFilters,
               deferredNullChecks = deferredNullChecks
@@ -319,11 +324,16 @@ object Lowering:
           SubstringInLists(masked)
         else
           masked
-      val kernels =
+      val substrings =
         if vectorSubstring then
           SubstringKernel.rewrite(regions)
         else
           regions
+      val kernels =
+        if vectorUtf8 then
+          Utf8Kernel.rewrite(substrings)
+        else
+          substrings
       if deferredNullChecks then
         DeferredNullChecks(kernels)
       else

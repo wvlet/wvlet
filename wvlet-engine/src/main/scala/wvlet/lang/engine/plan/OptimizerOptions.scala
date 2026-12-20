@@ -1504,6 +1504,14 @@ enum Optimization(val name: String):
     */
   case CaseLookup extends Optimization("case_lookup")
 
+  /**
+    * `to_utf8(s)` and `encode(s)` compute over the whole string vector without boxing each row, and
+    * over `i::string` of an INTEGER or BIGINT write the digits as bytes without building the String
+    * ([[wvlet.lang.engine.expr.Utf8Kernel]]). The cast and the per-row call cost about 0.8 s more
+    * than DuckDB over 40M keys
+    */
+  case VectorUtf8 extends Optimization("vector_utf8")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */
