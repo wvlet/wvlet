@@ -28,6 +28,11 @@ agg _.count as n, d.sum as ds, r.avg as ra
 order by g
 limit 3
 
+from 'aot-training.parquet'
+add (k % 13 * 3 + k % 7) / 2.0 as r
+add ((k % 16 - k % 8) / 8)::int + k % 5 * 2 as q
+agg r.sum as rs, q.sum as qs, (r * 2 - q).max as m
+
 from 'aot-training.parquet' as a
 join {
   from 'aot-training.parquet' select k, k * 3 as m

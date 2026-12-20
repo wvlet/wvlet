@@ -227,6 +227,7 @@ class OptimizerOptionsTest extends UniTest:
         "const_case_select",
         "dense_selected_rows",
         "fused_decimal_arith",
+        "fused_arith",
         "cse_hashed_keys",
         "cse_function_ids",
         "vector_substring",

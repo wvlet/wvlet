@@ -89,6 +89,7 @@ trait PhysicalSteps:
     columnImpliedRowFilters = enabled(Optimization.ColumnImpliedRowFilters),
     deferredNullChecks = enabled(Optimization.DeferredNullChecks),
     fusedDecimalArith = enabled(Optimization.FusedDecimalArith),
+    fusedArith = enabled(Optimization.FusedArith),
     semiAntiOneProbe = enabled(Optimization.SemiAntiOneProbe),
     mergeJoin = enabled(Optimization.MergeJoin),
     mergeAnyKey = enabled(Optimization.MergeJoinAnyKey),

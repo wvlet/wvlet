@@ -480,6 +480,9 @@ private[distributed] class FragmentWriter(
         ptype(r.ptype)
         bool(r.nullSafe)
         fnRef(r)
+      // Workers lower the tree again
+      case FusedArith(tree) =>
+        expr(tree)
       case FusedDecimalMul(x, inner, innerLeft, t) =>
         int(T.FusedDecimalMul)
         expr(x)

@@ -1498,6 +1498,14 @@ enum Optimization(val name: String):
   case FusedDecimalArith extends Optimization("fused_decimal_arith")
 
   /**
+    * A tree of INTEGER, BIGINT, and DOUBLE arithmetic, negation, and casts among them, with at
+    * least two operators, evaluates in one pass per batch over chunk-sized registers instead of a
+    * vector per operator ([[wvlet.lang.engine.expr.FusedArith]]). A per-row hex-digit query ran
+    * ~400 vector operations per row
+    */
+  case FusedArith extends Optimization("fused_arith")
+
+  /**
     * Common subexpression elimination counts subexpressions by a structural hash computed once per
     * node, bottom-up (`cse_hashed_keys`), instead of hashing each subtree again at every ancestor.
     * TPC-DS q41's filter, an OR of eight ANDs, spent ~20% of its planning hashing them

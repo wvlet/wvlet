@@ -414,6 +414,8 @@ object ExprSamples:
             )
           ) ++ of("innerLeft")(x.copy(innerLeft = !x.innerLeft)) ++
           of("ptype")(x.copy(ptype = PType.Decimal(38, 4)))
+      case x: FusedArith =>
+        of("tree")(x.copy(tree = Negate(x.tree)))
       case x: CommonSubexpressions.SharedRef =>
         of("k")(x.copy(k = x.k + 1)) ++
           of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*)
@@ -525,6 +527,14 @@ object ExprSamples:
       Coalesce(Seq(s, Const("x", PType.Str)), PType.Str),
       like,
       FusedDecimalMul(d, inner, innerLeft = false, PType.Decimal(21, 4)),
+      FusedArith(
+        Arith(
+          ArithOp.Mul,
+          Arith(ArithOp.Add, col(PType.Int64), col(PType.Int64), PType.Int64),
+          col(PType.Int64),
+          PType.Int64
+        )
+      ),
       CommonSubexpressions.SharedRef(0, PType.Str),
       PerDictEntry(like, 0, like),
       PerSharedDictEntry(like, 0, like),
