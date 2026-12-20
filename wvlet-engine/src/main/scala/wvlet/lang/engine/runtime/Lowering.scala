@@ -20,6 +20,7 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.JoinOrderOptimizer
 import wvlet.lang.engine.expr.AndExpr
+import wvlet.lang.engine.expr.AsciiBytesKernel
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.DeferredNullChecks
 import wvlet.lang.engine.expr.SubstringKernel
@@ -127,6 +128,9 @@ object Lowering:
       vectorSubstring: Boolean = false,
       vectorUtf8: Boolean = false,
       integerTextBytes: Boolean = false,
+      concatBytes: Boolean = false,
+      substringBytes: Boolean = false,
+      caseMapBytes: Boolean = false,
       mergeJoin: Boolean = false,
       mergeAnyKey: Boolean = false,
       mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows
@@ -171,6 +175,9 @@ object Lowering:
       vectorSubstring,
       vectorUtf8,
       integerTextBytes,
+      concatBytes,
+      substringBytes,
+      caseMapBytes,
       mergeJoin,
       mergeAnyKey,
       mergeMinBuildRows
@@ -233,6 +240,9 @@ object Lowering:
       vectorSubstring: Boolean,
       vectorUtf8: Boolean,
       integerTextBytes: Boolean,
+      concatBytes: Boolean,
+      substringBytes: Boolean,
+      caseMapBytes: Boolean,
       mergeJoin: Boolean,
       mergeAnyKey: Boolean,
       mergeMinBuildRows: Double
@@ -291,6 +301,9 @@ object Lowering:
               vectorSubstring = vectorSubstring,
               vectorUtf8 = vectorUtf8,
               integerTextBytes = integerTextBytes,
+              concatBytes = concatBytes,
+              substringBytes = substringBytes,
+              caseMapBytes = caseMapBytes,
               valueSelectivity = valueSelectivity,
               columnImpliedRowFilters = columnImpliedRowFilters,
               deferredNullChecks = deferredNullChecks
@@ -331,7 +344,7 @@ object Lowering:
           masked
       val substrings =
         if vectorSubstring then
-          SubstringKernel.rewrite(regions)
+          SubstringKernel.rewrite(regions, bytes = substringBytes)
         else
           regions
       val kernels =
@@ -344,10 +357,20 @@ object Lowering:
           IntegerTextBytes.rewrite(kernels)
         else
           kernels
+      val concats =
+        if concatBytes then
+          AsciiBytesKernel.rewriteConcat(texts)
+        else
+          texts
+      val cases =
+        if caseMapBytes then
+          AsciiBytesKernel.rewriteCaseMap(concats)
+        else
+          concats
       if deferredNullChecks then
-        DeferredNullChecks(texts)
+        DeferredNullChecks(cases)
       else
-        texts
+        cases
 
     end expr
 

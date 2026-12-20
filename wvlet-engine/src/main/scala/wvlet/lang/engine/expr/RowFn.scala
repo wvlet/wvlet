@@ -78,7 +78,7 @@ case class RowFn private[expr] (
     */
   private[engine] def withFunctionOf(other: RowFn): RowFn =
     f match
-      case _: SubstringKernel | Utf8Kernel =>
+      case _: SubstringKernel | Utf8Kernel | _: AsciiBytesKernel =>
         this
       case _ =>
         copy(f = other.f)
@@ -109,11 +109,17 @@ case class RowFn private[expr] (
         k.eval(Kernels.asStrVec(args.head.eval(b)), b.size)
       case Utf8Kernel if Utf8Kernel.accepts(args) =>
         Utf8Kernel.eval(args.head, b)
+      case k: AsciiBytesKernel =>
+        val vs  = args.map(_.eval(b)).toArray
+        val out = k.evalBytes(args, vs, b.size)
+        if out != null then
+          out
+        else
+          evalRows(b, vs)
       case _ =>
-        evalRows(b)
+        evalRows(b, args.map(_.eval(b)).toArray)
 
-  private def evalRows(b: Batch): Vec =
-    val vs  = args.map(_.eval(b)).toArray
+  private def evalRows(b: Batch, vs: Array[Vec]): Vec =
     val out = VecBuilder(ptype, b.size)
     val row = new Array[Any](vs.length)
     // The value of each constant argument, read (and boxed) once instead of per row
