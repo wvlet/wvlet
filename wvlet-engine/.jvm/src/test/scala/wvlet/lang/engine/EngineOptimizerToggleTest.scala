@@ -192,6 +192,8 @@ class EngineOptimizerToggleTest extends UniTest:
     * tests that check that they take effect
     */
   private val noPlanChange: Map[Optimization, String] = Map(
+    Optimization.FuseAllAggregates ->
+      "Every TPC-H and TPC-DS subquery aggregate skips NULLs (FuseAggregatesConformanceTest)",
     // EngineWindowRewritesTest checks the five window rewrites' plans and rows
     Optimization.CollapseWindowFrames -> "No TPC-H or TPC-DS window has such a frame or partition",
     Optimization.WindowPartitionFilters -> "No TPC-H or TPC-DS window has such a filter above it",
@@ -477,6 +479,10 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineStringBytesTest checks that the flag reaches the aggregations and joins, and
     // GroupTableByteKeysTest that byte keys group and hash as their Strings
     Optimization.StringKeyBytes -> "Changes how string keys are hashed and kept, not the plan",
+    // EngineStringBytesTest checks that the flag reaches the calls and IN lists, and
+    // AsciiByteReadersTest that the byte readers give the same values as the Strings
+    Optimization.AsciiByteReaders ->
+      "Changes how string lengths, digests and IN lists read ASCII bytes, not the plan",
     // EngineStringProducersTest checks that each flag reaches its calls and returns the same rows,
     // and AsciiBytesKernelTest that the bytes hold the same text as the Strings
     Optimization.ConcatBytes    -> "Changes how concatenations hold their output, not the plan",

@@ -25,6 +25,7 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.DeferredNullChecks
 import wvlet.lang.engine.expr.SubstringKernel
 import wvlet.lang.engine.expr.IntegerTextBytes
+import wvlet.lang.engine.expr.AsciiByteReaders
 import wvlet.lang.engine.expr.Utf8Kernel
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Planner
@@ -128,6 +129,7 @@ object Lowering:
       vectorSubstring: Boolean = false,
       vectorUtf8: Boolean = false,
       integerTextBytes: Boolean = false,
+      asciiByteReaders: Boolean = false,
       concatBytes: Boolean = false,
       substringBytes: Boolean = false,
       caseMapBytes: Boolean = false,
@@ -175,6 +177,7 @@ object Lowering:
       vectorSubstring,
       vectorUtf8,
       integerTextBytes,
+      asciiByteReaders,
       concatBytes,
       substringBytes,
       caseMapBytes,
@@ -240,6 +243,7 @@ object Lowering:
       vectorSubstring: Boolean,
       vectorUtf8: Boolean,
       integerTextBytes: Boolean,
+      asciiByteReaders: Boolean,
       concatBytes: Boolean,
       substringBytes: Boolean,
       caseMapBytes: Boolean,
@@ -301,6 +305,7 @@ object Lowering:
               vectorSubstring = vectorSubstring,
               vectorUtf8 = vectorUtf8,
               integerTextBytes = integerTextBytes,
+              asciiByteReaders = asciiByteReaders,
               concatBytes = concatBytes,
               substringBytes = substringBytes,
               caseMapBytes = caseMapBytes,
@@ -357,7 +362,16 @@ object Lowering:
           IntegerTextBytes.rewrite(kernels)
         else
           kernels
-      val producers = AsciiBytesKernel.rewrite(texts, concat = concatBytes, caseMap = caseMapBytes)
+      val readers =
+        if asciiByteReaders then
+          AsciiByteReaders.rewrite(texts)
+        else
+          texts
+      val producers = AsciiBytesKernel.rewrite(
+        readers,
+        concat = concatBytes,
+        caseMap = caseMapBytes
+      )
       if deferredNullChecks then
         DeferredNullChecks(producers)
       else

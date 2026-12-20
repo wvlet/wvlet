@@ -14,8 +14,10 @@ min, max, avg, and their distinct forms, which read only the non-NULL values) th
 same values (`masked_eq`). `count(*)` counts rows, not values: it becomes `count_if(W)`
 (`countStar_eq`), and `count_if(c)` becomes `count_if(c and W)` (`countIf_eq`). An aggregate
 that keeps NULLs, such as `array_agg`, would see the masked-out rows as NULLs (`arrayAgg_differs`),
-so the rule refuses it. The engine reads the same rows through a FILTER clause,
-`f(x) filter (where W)` over the rows of U (`filterClause_eq`).
+so the `if` form refuses it. The engine reads the rows through a FILTER clause instead,
+`f(args) filter (where W)` over the rows of U, which are the rows of W in the same order
+(`filterRows_eq`): any aggregate keeps its value, of any arguments (`filterClause_rows`), and a
+call's own FILTER `c` becomes `c and W` (`filterClause_and`).
 
 A global aggregation (no grouping, no HAVING) returns exactly one row, so a cross join of such
 rows is one row too (`cross_one_row`): fusing the inputs of a cross join into one aggregation keeps
@@ -67,12 +69,9 @@ theorem masked_eq {α : Type} (f : List Value → α) (hf : SkipsNull f) (w u : 
     f ((filter u rs).map (mask w x)) = f ((filter w rs).map (· x)) := by
   rw [hf, nonNull_masked w u x h rs, ← hf]
 
-/-- `f(x) filter (where W)` over the rows of `where U`: the rows of U where W holds are the rows
-of W, so any aggregate, NULL-skipping or not, keeps its value. -/
-theorem filterClause_eq {α : Type} (f : List Value → α) (w u : Cond) (x : Col) (h : Implies w u)
-    (rs : Rel) :
-    f (((filter u rs).filter w.holds).map (· x)) = f ((filter w rs).map (· x)) := by
-  congr 2
+/-- The rows of `where U` where W holds are the rows of `where W`, in the same order. -/
+theorem filterRows_eq (w u : Cond) (h : Implies w u) (rs : Rel) :
+    (filter u rs).filter w.holds = filter w rs := by
   induction rs with
   | nil => rfl
   | cons r rs ih =>
@@ -84,6 +83,25 @@ theorem filterClause_eq {α : Type} (f : List Value → α) (w u : Cond) (x : Co
       · simp [hu, hw', ih]
       · have hu' : u.holds r = false := by simpa using hu
         simp [hu', hw', ih]
+
+/-- `f(args) filter (where W)` over the rows of `where U` is f over the rows of `where W`, for any
+aggregate f of the rows: NULL-skipping or not, of any arguments, sensitive to order or not. -/
+theorem filterClause_rows {α : Type} (f : Rel → α) (w u : Cond) (h : Implies w u) (rs : Rel) :
+    f ((filter u rs).filter w.holds) = f (filter w rs) := by
+  rw [filterRows_eq w u h rs]
+
+/-- The one-column form of `filterClause_rows`: `f(x) filter (where W)`. -/
+theorem filterClause_eq {α : Type} (f : List Value → α) (w u : Cond) (x : Col) (h : Implies w u)
+    (rs : Rel) :
+    f (((filter u rs).filter w.holds).map (· x)) = f ((filter w rs).map (· x)) := by
+  rw [filterRows_eq w u h rs]
+
+/-- A call with its own FILTER `c` reads the rows where both `c` and W hold: its filter becomes
+`c and W`. -/
+theorem filterClause_and {α : Type} (f : Rel → α) (c : Row → Bool) (w u : Cond) (h : Implies w u)
+    (rs : Rel) :
+    f ((filter u rs).filter fun r => c r && w.holds r) = f ((filter w rs).filter c) := by
+  rw [← filterRows_eq w u h rs, List.filter_filter]
 
 /-- `count(*)` over `where W` is `count_if(W)` over `where U`. -/
 theorem countStar_eq (w u : Cond) (h : Implies w u) (rs : Rel) :

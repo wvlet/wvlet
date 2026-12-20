@@ -355,7 +355,8 @@ object ExprSamples:
           of("values order")(Option.when(x.values.size > 1)(x.copy(values = reversed)).toSeq*) ++
           of("hasNullValue")(x.copy(hasNullValue = !x.hasNullValue)) ++
           of("negate")(x.copy(negate = !x.negate)) ++
-          of("substringRegions")(x.copy(substringRegions = !x.substringRegions))
+          of("substringRegions")(x.copy(substringRegions = !x.substringRegions)) ++
+          of("asciiBytes")(x.copy(asciiBytes = !x.asciiBytes))
       case x: InExprs =>
         of("child")(x.copy(child = otherChild(x.child))) ++
           of("list")(
@@ -444,6 +445,7 @@ object ExprSamples:
     "RowFn.f"                   -> "made again of its reference",
     "IsNullExpr.deferred"       -> "a way to evaluate",
     "InList.substringRegions"   -> "a way to evaluate",
+    "InList.asciiBytes"         -> "a way to evaluate",
     "InList.values order"       -> "a set",
     "CaseWhen.maskNulls"        -> "a way to evaluate",
     "CaseWhen.selectConsts"     -> "a way to evaluate",
