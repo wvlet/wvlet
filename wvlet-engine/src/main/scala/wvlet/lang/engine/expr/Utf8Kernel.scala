@@ -32,9 +32,9 @@ case object Utf8Kernel extends (Array[Any] => Any):
       case CastExpr(i, PType.Str, _, _) if isInteger(i.ptype) =>
         i.eval(b) match
           case v: LongVec if v.ptype == PType.Int64 =>
-            digits(v.values, v.nulls, b.size)
+            digits(v.nulls, b.size, k => v.values(k))
           case v: IntVec if v.ptype == PType.Int32 =>
-            digits(v.values.map(_.toLong), v.nulls, b.size)
+            digits(v.nulls, b.size, k => v.values(k).toLong)
           case v =>
             text(Kernels.asStrVec(Kernels.cast(v, PType.Str, tryCast = false)), b.size)
       case _ =>
@@ -89,41 +89,37 @@ case object Utf8Kernel extends (Array[Any] => Any):
       k += 1
     Blob.wrap(a)
 
-  private def digits(values: Array[Long], nulls: Array[Boolean], n: Int): Vec =
+  private inline def digits(nulls: Array[Boolean], n: Int, inline value: Int => Long): Vec =
     val out = new Array[AnyRef](n)
+    val buf = new Array[Byte](20)
     var i   = 0
     while i < n do
       if nulls == null || !nulls(i) then
-        out(i) = Blob.wrap(ascii(values(i)))
+        out(i) = Blob.wrap(ascii(value(i), buf))
       i += 1
     ObjVec(PType.BinaryT, out, nulls)
 
-  /** The bytes of `java.lang.Long.toString(v)` */
-  private[expr] def ascii(v: Long): Array[Byte] =
-    // Counted on the negative value, whose range holds Long.MinValue
+  /** The bytes of `java.lang.Long.toString(v)`, written backwards into `buf` (20 bytes) first */
+  private[expr] def ascii(v: Long, buf: Array[Byte] = new Array[Byte](20)): Array[Byte] =
+    // Digits of the negative value, whose range holds Long.MinValue
     var q =
       if v < 0 then
         v
       else
         -v
-    var len =
-      if v < 0 then
-        2
-      else
-        1
-    var t = q / 10
-    while t != 0 do
-      len += 1
-      t /= 10
-    val a = new Array[Byte](len)
-    var k = len - 1
-    while k >= 0 && (q != 0 || k == len - 1) do
+    var k = buf.length
+    while
       val r = q / 10
-      a(k) = ('0' - (q - r * 10)).toByte
-      q = r
       k -= 1
+      buf(k) = ('0' - (q - r * 10)).toByte
+      q = r
+      q != 0
+    do
+      (
+    )
     if v < 0 then
-      a(0) = '-'.toByte
-    a
+      k -= 1
+      buf(k) = '-'.toByte
+    java.util.Arrays.copyOfRange(buf, k, buf.length)
 
 end Utf8Kernel
