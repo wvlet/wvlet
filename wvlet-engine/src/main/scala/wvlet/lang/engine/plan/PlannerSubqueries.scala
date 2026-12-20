@@ -1085,7 +1085,7 @@ trait PlannerSubqueries:
     val cols    = types.indices.map(i => Kernels.comparedIn(b.columns(i), types(i)))
     val rows    = (0 until b.size).map(r => cols.map(_.get(r)))
     // The subquery's text, as bindings of it may read other rows (random(), a limit)
-    val key = MD5.hex(KeyedFn.textOf(sub))
+    val key = Encoding.md5(KeyedFn.textOf(sub))
     RowFns(
       if negate then
         "tuple_not_in"

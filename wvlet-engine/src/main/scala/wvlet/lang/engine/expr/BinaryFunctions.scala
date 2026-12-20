@@ -47,10 +47,10 @@ object BinaryFunctions:
       exactly(1),
       { args =>
         if args.head.ptype == PType.BinaryT then
-          fn("md5", args, PType.Str)(a => MD5.hex(a(0).asInstanceOf[Blob].array))
+          fn("md5", args, PType.Str)(a => Encoding.md5(a(0).asInstanceOf[Blob].array))
         else
           fn("md5", Seq(ScalarFunctions.stringArg("md5", args.head)), PType.Str)(a =>
-            MD5.hex(a(0).asInstanceOf[String])
+            Encoding.md5(a(0).asInstanceOf[String])
           )
       }
     ),
