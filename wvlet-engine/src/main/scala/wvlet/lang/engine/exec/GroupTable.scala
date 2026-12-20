@@ -1097,8 +1097,11 @@ object GroupTable:
           starts = new Array[Int](values.length)
           ends = new Array[Int](values.length)
           arena = new Array[Byte](math.max(256, len * 16))
-        if used + len > arena.length then
-          val cap = math.max(used + len, arena.length.toLong * 2).min(Int.MaxValue - 16).toInt
+        val need = used.toLong + len
+        if need > arena.length then
+          if need > Int.MaxValue - 16 then
+            throw IllegalStateException("string keys of one group table exceed 2 GiB")
+          val cap = math.max(need, arena.length.toLong * 2).min(Int.MaxValue - 16).toInt
           arena = java.util.Arrays.copyOf(arena, cap)
         System.arraycopy(hb.data, from, arena, used, len)
         starts(g) = used

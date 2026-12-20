@@ -464,11 +464,6 @@ trait PhysicalWalkers:
     op.sharedInputs.foreach(setAggKeyOptions(_, pack, longDecimals))
 
   /**
-    * Make the hash aggregations of a physical plan, and those of its partitioned aggregations,
-    * update each aggregate on its own (`fused_accumulators`). The partial aggregates that two-phase
-    * aggregations create per part get the option from [[Parallelizer]]
-    */
-  /**
     * Make the aggregations and DISTINCTs of a physical plan group string keys as Strings
     * (`string_key_bytes` off). Joins take the option in [[configureJoin]]
     */
@@ -484,6 +479,11 @@ trait PhysicalWalkers:
     op.children.foreach(disableStringKeyBytes)
     op.sharedInputs.foreach(disableStringKeyBytes)
 
+  /**
+    * Make the hash aggregations of a physical plan, and those of its partitioned aggregations,
+    * update each aggregate on its own (`fused_accumulators`). The partial aggregates that two-phase
+    * aggregations create per part get the option from [[Parallelizer]]
+    */
   private[engine] def disableFusedAccumulators(op: Operator): Unit =
     op match
       case a: HashAggOp =>

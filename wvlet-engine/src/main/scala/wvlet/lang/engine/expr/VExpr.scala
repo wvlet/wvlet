@@ -131,11 +131,9 @@ end Const
 
 /**
   * A cast to `ptype`. `checked` marks an explicit CAST, whose value must fit a DECIMAL's precision
-  * ([[Kernels.cast]]); the binder's implicit casts to a common type are unchecked
-  */
-/**
-  * `child` as `ptype`. With `textBytes` (`integer_text_bytes`), an INTEGER or BIGINT cast to a
-  * string is written as ASCII bytes ([[IntegerTextBytes]]) instead of one String per row
+  * ([[Kernels.cast]]); the binder's implicit casts to a common type are unchecked. With `textBytes`
+  * (`integer_text_bytes`), an INTEGER or BIGINT cast to a string is written as ASCII bytes
+  * ([[IntegerTextBytes]]) instead of one String per row
   */
 case class CastExpr(
     child: VExpr,
