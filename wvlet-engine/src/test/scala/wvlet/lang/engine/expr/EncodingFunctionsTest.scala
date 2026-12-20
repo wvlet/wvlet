@@ -96,6 +96,16 @@ class EncodingFunctionsTest extends UniTest:
     call("xor", 12L, 10L) shouldBe 6L
   }
 
+  test("should return digests as bytes for the stdlib's binary methods") {
+    for input <- Seq("", "abc", "1", "x" * 200) do
+      val b = Blob.utf8(input)
+      call("sha256_binary", b) shouldBe call("unhex", call("sha256", b))
+      call("md5_binary", b) shouldBe call("unhex", call("md5", b))
+    intercept[WvletLangException] {
+      call("sha256_binary", "abc")
+    }
+  }
+
   test("should compute Trino's varbinary functions") {
     call("to_utf8", "é") shouldBe Blob.utf8("é")
     call("from_utf8", Blob.utf8("é")) shouldBe "é"

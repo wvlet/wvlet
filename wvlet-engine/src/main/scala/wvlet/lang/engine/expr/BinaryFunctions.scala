@@ -79,6 +79,25 @@ object BinaryFunctions:
           )
       }
     ),
+    // The digests as bytes, for the stdlib's binary.sha256 and binary.md5: no hex text per row
+    (
+      Seq("sha256_binary"),
+      exactly(1),
+      { args =>
+        fn("sha256_binary", Seq(binaryArg("sha256_binary", args.head)), PType.BinaryT)(a =>
+          Blob.wrap(Encoding.sha256Bytes(a(0).asInstanceOf[Blob].array))
+        )
+      }
+    ),
+    (
+      Seq("md5_binary"),
+      exactly(1),
+      { args =>
+        fn("md5_binary", Seq(binaryArg("md5_binary", args.head)), PType.BinaryT)(a =>
+          Blob.wrap(Encoding.md5Bytes(a(0).asInstanceOf[Blob].array))
+        )
+      }
+    ),
     // DuckDB's encode (VARCHAR -> BLOB) and decode (BLOB -> VARCHAR, failing on invalid UTF-8).
     // decode passes text through
     (

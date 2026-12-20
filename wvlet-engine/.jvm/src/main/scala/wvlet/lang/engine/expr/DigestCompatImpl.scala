@@ -24,6 +24,6 @@ trait DigestCompatImpl extends DigestCompat:
   private val sha1Digest   = ThreadLocal.withInitial(() => MessageDigest.getInstance("SHA-1"))
   private val md5Digest    = ThreadLocal.withInitial(() => MessageDigest.getInstance("MD5"))
 
-  def sha256(bytes: Array[Byte]): String = Encoding.hex(sha256Digest.get().digest(bytes))
-  def sha1(bytes: Array[Byte]): String   = Encoding.hex(sha1Digest.get().digest(bytes))
-  def md5(bytes: Array[Byte]): String    = Encoding.hex(md5Digest.get().digest(bytes))
+  def sha256Bytes(bytes: Array[Byte]): Array[Byte] = sha256Digest.get().digest(bytes)
+  def sha1Bytes(bytes: Array[Byte]): Array[Byte]   = sha1Digest.get().digest(bytes)
+  def md5Bytes(bytes: Array[Byte]): Array[Byte]    = md5Digest.get().digest(bytes)

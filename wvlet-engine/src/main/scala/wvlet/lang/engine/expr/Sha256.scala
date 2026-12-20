@@ -34,7 +34,7 @@ object Sha256:
       ((buf(o + 2) & 0xff) << 8) |
       (buf(o + 3) & 0xff)
 
-  private def hexWords(h: Array[Int]): String =
+  private def wordBytes(h: Array[Int]): Array[Byte] =
     val bytes = new Array[Byte](h.length * 4)
     var i     = 0
     while i < h.length do
@@ -43,7 +43,7 @@ object Sha256:
       bytes(4 * i + 2) = (h(i) >>> 8).toByte
       bytes(4 * i + 3) = h(i).toByte
       i += 1
-    Encoding.hex(bytes)
+    bytes
 
   private val K256 = Array(
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -57,7 +57,10 @@ object Sha256:
   )
 
   /** Lowercase hex SHA-256 digest of `bytes` */
-  def hex(bytes: Array[Byte]): String =
+  def hex(bytes: Array[Byte]): String = Encoding.hex(digest(bytes))
+
+  /** The 32-byte SHA-256 digest of `bytes` */
+  def digest(bytes: Array[Byte]): Array[Byte] =
     val buf = pad(bytes)
     val h   = Array(
       0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
@@ -111,8 +114,8 @@ object Sha256:
       h(7) += hh
       chunk += 64
     end while
-    hexWords(h)
+    wordBytes(h)
 
-  end hex
+  end digest
 
 end Sha256

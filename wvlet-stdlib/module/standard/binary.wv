@@ -10,10 +10,12 @@ trait binary = {
   -- The SHA-256 digest of the bytes: 32 bytes
   -- @example 'abc'.to_utf8.sha256.to_hex
   def sha256: binary = sql"unhex(sha256(${this}))"
+  def sha256 in wvlet: binary = sql"sha256_binary(${this})"
   def sha256 in trino: binary = sql"sha256(${this})"
   -- The MD5 digest of the bytes: 16 bytes
   -- @example 'abc'.to_utf8.md5.to_hex
   def md5: binary = sql"unhex(md5(${this}))"
+  def md5 in wvlet: binary = sql"md5_binary(${this})"
   def md5 in trino: binary = sql"md5(${this})"
   -- The bytes from position start (1-based) for length bytes
   -- @example 'Hello'.to_utf8.substring(2, 3).to_hex
