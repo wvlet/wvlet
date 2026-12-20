@@ -27,18 +27,24 @@ case object Utf8Kernel extends (Array[Any] => Any):
   def accepts(args: Seq[VExpr]): Boolean = args.size == 1 && args.head.ptype == PType.Str
 
   /** The UTF-8 bytes of every row of `arg`, NULL where it is NULL */
-  def eval(arg: VExpr, b: Batch): Vec =
+  def eval(arg: VExpr, b: Batch): Vec = map(arg, b)(bytes => bytes)
+
+  /**
+    * `digest` of the UTF-8 bytes of every row of `arg`, without holding those bytes for the whole
+    * batch: each row's bytes are dropped once digested
+    */
+  private[expr] inline def map(arg: VExpr, b: Batch)(inline g: Array[Byte] => Array[Byte]): Vec =
     arg match
       case CastExpr(i, PType.Str, _, _, _) if isInteger(i.ptype) =>
         i.eval(b) match
           case v: LongVec if v.ptype == PType.Int64 =>
-            digits(v.nulls, b.size, k => v.values(k))
+            digits(v.nulls, b.size, k => v.values(k), g)
           case v: IntVec if v.ptype == PType.Int32 =>
-            digits(v.nulls, b.size, k => v.values(k).toLong)
+            digits(v.nulls, b.size, k => v.values(k).toLong, g)
           case v =>
-            text(Kernels.asStrVec(Kernels.cast(v, PType.Str, tryCast = false)), b.size)
+            text(Kernels.asStrVec(Kernels.cast(v, PType.Str, tryCast = false)), b.size, g)
       case _ =>
-        text(Kernels.asStrVec(arg.eval(b)), b.size)
+        text(Kernels.asStrVec(arg.eval(b)), b.size, g)
 
   /** `e` with each `to_utf8` and `encode` of a string evaluated by this kernel */
   def rewrite(e: VExpr): VExpr =
@@ -49,6 +55,8 @@ case object Utf8Kernel extends (Array[Any] => Any):
         wvlet.lang.engine.plan.VExprs.mapChildren(e, rewrite) match
           case r: RowFn if applies(r) =>
             r.copy(f = this)
+          case r: RowFn if Utf8Digest.applies(r) =>
+            r.copy(f = Utf8Digest.of(r.name))
           case other =>
             other
       catch
@@ -68,7 +76,7 @@ case object Utf8Kernel extends (Array[Any] => Any):
 
   private def isInteger(t: PType): Boolean = t == PType.Int64 || t == PType.Int32
 
-  private def text(v: StrVec, n: Int): Vec =
+  private inline def text(v: StrVec, n: Int, inline g: Array[Byte] => Array[Byte]): Vec =
     val out = new Array[AnyRef](n)
     val hb  = StrVec.asciiBytes(v)
     var i   = 0
@@ -78,13 +86,13 @@ case object Utf8Kernel extends (Array[Any] => Any):
         val r = hb.rowOf(i)
         if r >= 0 && !v.isNull(i) then
           out(i) = Blob.wrap(
-            java.util.Arrays.copyOfRange(hb.data, hb.offsets(r), hb.offsets(r + 1))
+            g(java.util.Arrays.copyOfRange(hb.data, hb.offsets(r), hb.offsets(r + 1)))
           )
         i += 1
     else
       while i < n do
         if !v.isNull(i) then
-          out(i) = encode(v.str(i))
+          out(i) = Blob.wrap(g(encode(v.str(i)).array))
         i += 1
     ObjVec(PType.BinaryT, out, v.nulls)
 
@@ -100,13 +108,18 @@ case object Utf8Kernel extends (Array[Any] => Any):
       k += 1
     Blob.wrap(a)
 
-  private inline def digits(nulls: Array[Boolean], n: Int, inline value: Int => Long): Vec =
+  private inline def digits(
+      nulls: Array[Boolean],
+      n: Int,
+      inline value: Int => Long,
+      inline g: Array[Byte] => Array[Byte]
+  ): Vec =
     val out = new Array[AnyRef](n)
     val buf = new Array[Byte](20)
     var i   = 0
     while i < n do
       if nulls == null || !nulls(i) then
-        out(i) = Blob.wrap(ascii(value(i), buf))
+        out(i) = Blob.wrap(g(ascii(value(i), buf)))
       i += 1
     ObjVec(PType.BinaryT, out, nulls)
 
@@ -134,3 +147,43 @@ case object Utf8Kernel extends (Array[Any] => Any):
     java.util.Arrays.copyOfRange(buf, k, buf.length)
 
 end Utf8Kernel
+
+/**
+  * `sha256` or `md5` (as bytes) of `to_utf8(s)` evaluated by [[Utf8Kernel]] (`vector_utf8`),
+  * computed in the same pass, so the bytes of `s` are not kept for the whole batch before the
+  * digest reads them
+  */
+sealed abstract class Utf8Digest(digest: Array[Byte] => Array[Byte]) extends (Array[Any] => Any):
+  def apply(a: Array[Any]): Any = Blob.wrap(digest(a(0).asInstanceOf[Blob].array))
+
+  /** Whether `args` are one [[Utf8Kernel]] call, whose argument [[eval]] reads */
+  def accepts(args: Seq[VExpr]): Boolean =
+    args.size == 1 && (
+      args.head match
+        case r: RowFn =>
+          r.f == Utf8Kernel && Utf8Kernel.accepts(r.args)
+        case _ =>
+          false
+    )
+
+  def eval(arg: VExpr, b: Batch): Vec = Utf8Kernel.map(arg.children.head, b)(digest)
+
+object Utf8Digest:
+  case object Sha256 extends Utf8Digest(bytes => Encoding.sha256Bytes(bytes))
+  case object Md5    extends Utf8Digest(bytes => Encoding.md5Bytes(bytes))
+
+  private def named(name: String): Option[Utf8Digest] =
+    name match
+      case "sha256_binary" =>
+        Some(Sha256)
+      case "md5_binary" =>
+        Some(Md5)
+      case _ =>
+        None
+
+  def of(name: String): Utf8Digest = named(name).get
+
+  /** Whether `r` digests a [[Utf8Kernel]] call, so that it reads the call's argument in one pass */
+  def applies(r: RowFn): Boolean = named(r.name).exists(d =>
+    r.f != d && !r.nullSafe && r.ptype == PType.BinaryT && d.accepts(r.args)
+  )

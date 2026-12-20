@@ -78,7 +78,7 @@ case class RowFn private[expr] (
     */
   private[engine] def withFunctionOf(other: RowFn): RowFn =
     f match
-      case _: SubstringKernel | Utf8Kernel =>
+      case _: SubstringKernel | Utf8Kernel | _: Utf8Digest =>
         this
       case _ =>
         copy(f = other.f)
@@ -109,6 +109,8 @@ case class RowFn private[expr] (
         k.eval(Kernels.asStrVec(args.head.eval(b)), b.size)
       case Utf8Kernel if Utf8Kernel.accepts(args) =>
         Utf8Kernel.eval(args.head, b)
+      case d: Utf8Digest if d.accepts(args) =>
+        d.eval(args.head, b)
       case _ =>
         evalRows(b)
 
