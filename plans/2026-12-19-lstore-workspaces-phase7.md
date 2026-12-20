@@ -96,7 +96,7 @@ The fixes keep every operation of a thousands-file workspace under 100 ms, excep
 - **Lazy prefix loading:** a reader that adopts a root loads a workspace's chunks on first touch of their key range: a lookup loads one chunk, a listing or diff of a folder the chunks that overlap it. Replay after the root still applies in memory on top. Every read still equals full replay (`FullRoots.lean`); the Lean model treats a chunk as part of the root, so only the conformance test changes, to open with lazy loading too.
 - **Lazy history for forever-retained workspaces:** row versions removed before the latest root stay in the chunks and leave memory, so the heap holds the live entries plus the versions after the root. Path history (log, blame) reads the versions from the chunks of the paths asked.
 - **Bulk import as a partition set:** an import of 10^5 entries is one `PutFiles` today, which lands in the log batch (about 25 MB for 10^5 entries) and in every replay until a root. A later operation could point at a chunk written before the commit, as `AttachPartitionSet` does for tables. Wait for packs and roots to land first: with both, an import costs one batch plus one root.
-- **uni `listInfo` for local folders:** one listing call that returns each child's size, mtime, and type from the directory walk, which would bring status to NIO's 0.3 s at 10^5 files. It needs a uni release.
+- **uni `listInfo` for local folders (done):** uni 2026.12.8 adds `FileSystem.listInfo`, which reads a folder once and each child's attributes once. `WorkingCopy.scan` uses it per folder. Local bench, 10^5 files: warm status 1,586 → 691 ms, status after one edit 1,969 → 951 ms; at 10^4, status after one edit 240 → 103 ms.
 
 ## Tests
 
