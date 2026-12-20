@@ -210,6 +210,7 @@ class OptimizerOptionsTest extends UniTest:
         "sorted_group_runs",
         "sorted_agg_splits",
         "union_distinct_once",
+        "parallel_distinct_aggs",
         "column_major_fused_sums",
         "packed_agg_routing",
         "window_top_n",
