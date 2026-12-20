@@ -111,6 +111,7 @@ object IdDisagreements:
     "InList.values NaN"         -> "NaN is one value",
     "IsNullExpr.deferred"       -> "a way to evaluate",
     "InList.substringRegions"   -> "a way to evaluate",
+    "InList.asciiBytes"         -> "a way to evaluate",
     "CaseWhen.maskNulls"        -> "a way to evaluate",
     "CaseWhen.selectConsts"     -> "a way to evaluate",
     "CaseWhen.lookup"           -> "a way to evaluate",

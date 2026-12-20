@@ -1537,6 +1537,13 @@ enum Optimization(val name: String):
     */
   case StringKeyBytes extends Optimization("string_key_bytes")
 
+  /**
+    * `length`, `strlen`, the `sha256`, `md5` and `sha1` digests, and IN lists over a string held as
+    * ASCII bytes (`integer_text_bytes`) read the bytes
+    * ([[wvlet.lang.engine.expr.AsciiByteReaders]]) instead of building a String per row
+    */
+  case AsciiByteReaders extends Optimization("ascii_byte_readers")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */

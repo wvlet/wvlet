@@ -99,7 +99,7 @@ object GpuExprs:
         isBool(c) && supports(c)
       case IsNullExpr(c, _, _) =>
         supports(c)
-      case InList(c, values, _, _, _) =>
+      case InList(c, values, _, _, _, _) =>
         supports(c) && inListType(c.ptype) && values.forall(v => v != null)
       case l: LikeExpr =>
         !l.caseInsensitive && l.escape.isEmpty && l.child.ptype == PType.Str && supports(l.child)
@@ -359,7 +359,7 @@ object GpuExprs:
               cv.isNull()
           )
         }
-      case InList(c, values, hasNull, negate, _) =>
+      case InList(c, values, hasNull, negate, _, _) =>
         inList(c, values, hasNull, negate, input, rows)
       case l: LikeExpr =>
         withColumn(eval(l.child, input, rows), rows) { cv =>
