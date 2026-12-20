@@ -50,11 +50,13 @@ class FragmentCodecTest extends UniTest:
       PType.Str
     ),
     InList(s, Set("a_x", "c"), hasNullValue = false, negate = true),
+    InList(s, Set("10", "c"), hasNullValue = true, negate = false, asciiBytes = true),
     LikeExpr(s, "a!_%", negate = false, escape = Some('!')),
     LikeExpr(s, "\uD800%", negate = true),
     Coalesce(Seq(s, Const("none", PType.Str)), PType.Str),
     IsNullExpr(n, negate = true),
     CastExpr(n, PType.Decimal(10, 2)),
+    CastExpr(n, PType.Str, textBytes = true),
     Const(Interval(1, 2, 3L), PType.IntervalT),
     Const(List(1L, "x", Map("k" -> 2L)), PType.AnyT),
     RowFns("struct", Seq(n, s), PType.AnyT, nullSafe = true)("struct", List("a", "b")),
@@ -100,6 +102,25 @@ class FragmentCodecTest extends UniTest:
     decoded.explain shouldBe plan.explain
     rowsOf(decoded) shouldBe rowsOf(plan)
     FragmentCodec.encode(decoded).toSeq shouldBe bytes.toSeq
+  }
+
+  test("should keep how casts and IN lists read and write string bytes") {
+    FragmentCodec.decode(FragmentCodec.encode(plan)) shouldMatch {
+      case RuntimePlan.Project(_, es, _) =>
+        val decoded = es.map(_.expr)
+        decoded.collect { case c: CastExpr =>
+          c
+        } shouldBe
+          exprs.collect { case c: CastExpr =>
+            c
+          }
+        decoded.collect { case x: InList =>
+          x
+        } shouldBe
+          exprs.collect { case x: InList =>
+            x
+          }
+    }
   }
 
   test("should decode a reachable walk with its seed and depth bound") {

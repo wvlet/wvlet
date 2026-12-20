@@ -385,6 +385,12 @@ object DataFileWriter extends LogSupport:
   private def columnOf(field: ParquetField, ptype: PType, v: Vec): ColumnVector =
     val n     = v.size
     val nulls = nullsOf(v, n)
+    // Read once: the vector may drop its bytes while another reader builds its Strings
+    val ascii =
+      if ptype == PType.Str then
+        StrVec.asciiBytes(v)
+      else
+        null
     (ptype, v) match
       case (PType.Bool, b: BoolVec) =>
         ColumnVector.BooleanColumn(field, b.values, nulls)
@@ -435,6 +441,8 @@ object DataFileWriter extends LogSupport:
           ),
           nulls
         )
+      case (PType.Str, _) if ascii != null =>
+        asciiColumn(field, ascii, nulls, n)
       case _ =>
         binaryColumn(
           field,
@@ -530,6 +538,46 @@ object DataFileWriter extends LogSupport:
     end match
 
   end decimalColumn
+
+  /**
+    * A string column from rows held as ASCII bytes ([[StrVec.asciiBytes]]), which are their own
+    * UTF-8: no row builds a String. The bytes are shared when they are exactly the rows, in order
+    */
+  private def asciiColumn(
+      field: ParquetField,
+      hb: StrVec.Bytes,
+      nulls: Array[Boolean],
+      n: Int
+  ): ColumnVector =
+    val src    = hb.offsets
+    var shared = hb.index == null && src.length == n + 1 && src(0) == 0 && hb.data.length == src(n)
+    var i      = 0
+    while shared && i < n do
+      shared = !nulls(i) || src(i) == src(i + 1)
+      i += 1
+    if shared then
+      ColumnVector.BinaryColumn(field, src, hb.data, nulls, true)
+    else
+      val offsets = new Array[Int](n + 1)
+      var total   = 0
+      i = 0
+      while i < n do
+        offsets(i) = total
+        val r = hb.rowOf(i)
+        if r >= 0 && !nulls(i) then
+          total += src(r + 1) - src(r)
+        i += 1
+      offsets(n) = total
+      val data = new Array[Byte](total)
+      i = 0
+      while i < n do
+        val r = hb.rowOf(i)
+        if r >= 0 && !nulls(i) then
+          System.arraycopy(hb.data, src(r), data, offsets(i), src(r + 1) - src(r))
+        i += 1
+      ColumnVector.BinaryColumn(field, offsets, data, nulls, true)
+
+  end asciiColumn
 
   private def binaryColumn(
       field: ParquetField,

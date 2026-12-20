@@ -297,7 +297,7 @@ private[distributed] class FragmentReader(
         val t = ptype()
         Const(value(), t)
       case T.CastExpr =>
-        CastExpr(expr(), ptype(), bool(), bool())
+        CastExpr(expr(), ptype(), bool(), bool(), bool())
       case T.Arith =>
         Arith(ArithOp.fromOrdinal(int()), expr(), expr(), ptype())
       case T.Negate =>
@@ -319,7 +319,7 @@ private[distributed] class FragmentReader(
         val n      = int()
         val b      = blob()
         val values = SpillValues.decode(b, 0, b.length, n).toSet[Any]
-        InList(child, values, bool(), bool(), bool())
+        InList(child, values, bool(), bool(), bool(), bool())
       case T.InExprs =>
         InExprs(expr(), seq(expr()), bool())
       case T.Materialized =>

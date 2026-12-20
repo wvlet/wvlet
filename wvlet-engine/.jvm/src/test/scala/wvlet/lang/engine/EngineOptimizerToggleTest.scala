@@ -479,6 +479,13 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineStringBytesTest checks that the flag reaches the aggregations and joins, and
     // GroupTableByteKeysTest that byte keys group and hash as their Strings
     Optimization.StringKeyBytes -> "Changes how string keys are hashed and kept, not the plan",
+    // EngineStringBytesTest checks that the flag reaches the calls and IN lists, and
+    // AsciiByteReadersTest that the byte readers give the same values as the Strings
+    Optimization.AsciiByteReaders ->
+      "Changes how string lengths, digests and IN lists read ASCII bytes, not the plan",
+    // EngineStringBytesTest checks that saves write the same file with the flag on and off, and
+    // DataFileWriterTest that the bytes are written as the Strings would be
+    Optimization.StringWriteBytes -> "Changes how writers encode string columns, not the plan",
     // EngineDictionaryAggFiltersTest checks that the flag reaches the aggregates, and
     // PerSharedDictEntryTest that per-entry results give the same values as per-row evaluation
     Optimization.DictionaryAggFilters ->
