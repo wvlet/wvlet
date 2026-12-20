@@ -17,6 +17,11 @@ add s.substring(1, 2) + '-' + (k % 10)::string as tag
 agg _.count as n, id.max as mx, id.min as mn, len.sum as total, tag.max as tmax
 
 from 'aot-training.parquet'
+add k::string.to_utf8.sha256 as h
+add h.substring(1, 8).from_big_endian_64 as id
+agg _.count as n, id.max as mx
+
+from 'aot-training.parquet'
 add k % 97 as g, k * 2 as d, k / 3.0 as r
 group by g
 agg _.count as n, d.sum as ds, r.avg as ra
