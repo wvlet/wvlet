@@ -377,7 +377,8 @@ object ExprSamples:
                 x.copy(elseExpr = Some(v))
           ) ++ of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*) ++
           of("maskNulls")(x.copy(maskNulls = !x.maskNulls)) ++
-          of("selectConsts")(x.copy(selectConsts = !x.selectConsts))
+          of("selectConsts")(x.copy(selectConsts = !x.selectConsts)) ++
+          of("lookup")(x.copy(lookup = !x.lookup))
       case x: Coalesce =>
         of("args")(
           x.copy(args = x.args.reverse :+ otherChild(x.args.head)),
@@ -444,6 +445,7 @@ object ExprSamples:
     "InList.values order"       -> "a set",
     "CaseWhen.maskNulls"        -> "a way to evaluate",
     "CaseWhen.selectConsts"     -> "a way to evaluate",
+    "CaseWhen.lookup"           -> "a way to evaluate",
     "PerDictEntry.column"       -> "inner has the value",
     "PerDictEntry.local"        -> "inner has the value",
     "PerSharedDictEntry.column" -> "inner has the value",

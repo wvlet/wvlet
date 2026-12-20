@@ -366,18 +366,28 @@ end FoldConstants
 /**
   * Mark every CASE WHEN of an expression to mask the THEN vector of a single WHEN without ELSE
   * (`masked_case_when`, [[CaseWhen.maskNulls]]) and to pick between constant THEN and ELSE values
-  * per row (`const_case_select`, [[CaseWhen.selectConsts]]). Parts of unknown expression types stay
-  * as they are
+  * per row (`const_case_select`, [[CaseWhen.selectConsts]]), and to look up the branch of each row
+  * when the conditions test one operand for equality with constants (`case_lookup`,
+  * [[CaseWhen.lookup]]). Parts of unknown expression types stay as they are
   */
 object MaskCaseWhen:
-  def apply(e: VExpr, mask: Boolean = true, consts: Boolean = false): VExpr =
-    if !(mask || consts) || !contains(e) then
+  def apply(
+      e: VExpr,
+      mask: Boolean = true,
+      consts: Boolean = false,
+      lookup: Boolean = false
+  ): VExpr =
+    if !(mask || consts || lookup) || !contains(e) then
       e
     else
       try
-        VExprs.mapChildren(e, apply(_, mask, consts)) match
+        VExprs.mapChildren(e, apply(_, mask, consts, lookup)) match
           case c: CaseWhen =>
-            c.copy(maskNulls = c.maskNulls || mask, selectConsts = c.selectConsts || consts)
+            c.copy(
+              maskNulls = c.maskNulls || mask,
+              selectConsts = c.selectConsts || consts,
+              lookup = c.lookup || lookup
+            )
           case other =>
             other
       catch
@@ -437,7 +447,7 @@ object CaseAggFilters:
       c
     else
       c.args.head match
-        case CaseWhen(Seq((cond, value)), elseExpr, ptype, _, _) if elseExpr.forall(isNull) =>
+        case CaseWhen(Seq((cond, value)), elseExpr, ptype, _, _, _) if elseExpr.forall(isNull) =>
           val arg =
             if value.ptype == ptype then
               value

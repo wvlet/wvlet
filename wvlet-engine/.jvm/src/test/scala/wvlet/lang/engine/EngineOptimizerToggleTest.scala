@@ -464,6 +464,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // SubstringKernelTest that the kernel gives the same values as the row function
     Optimization.VectorSubstring ->
       "Changes how substring calls compute their output, not the plan",
+    // EngineCaseLookupTest checks that the flag reaches the projections, and CaseWhenTest that
+    // looked-up branches give the same values as the comparison passes
+    Optimization.CaseLookup -> "Changes how CASE expressions choose their branches, not the plan",
     // EngineDictionaryAggFiltersTest checks that the flag reaches the aggregates, and
     // PerSharedDictEntryTest that per-entry results give the same values as per-row evaluation
     Optimization.DictionaryAggFilters ->

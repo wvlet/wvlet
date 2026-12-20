@@ -1487,6 +1487,15 @@ enum Optimization(val name: String):
     */
   case VectorSubstring extends Optimization("vector_substring")
 
+  /**
+    * A CASE of three or more WHENs that all test one string or integer operand for equality with
+    * constants (`case c when '0' then 0 when '1' then 1 ...`) evaluates the operand once and looks
+    * each row's branch up in a table, instead of one comparison pass per WHEN over the rows no
+    * earlier WHEN took. A 17-branch hex-digit CASE spent about 28% of a per-row benchmark's CPU in
+    * those passes
+    */
+  case CaseLookup extends Optimization("case_lookup")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */

@@ -445,7 +445,7 @@ private[distributed] class FragmentWriter(
       case Materialized(v) =>
         int(T.Materialized)
         batch(Batch(Array(v), v.size))
-      case CaseWhen(whens, elseExpr, t, maskNulls, selectConsts) =>
+      case CaseWhen(whens, elseExpr, t, maskNulls, selectConsts, lookup) =>
         int(T.CaseWhen)
         seq(whens) { (c, v) =>
           expr(c)
@@ -455,6 +455,7 @@ private[distributed] class FragmentWriter(
         ptype(t)
         bool(maskNulls)
         bool(selectConsts)
+        bool(lookup)
       case Coalesce(args, t) =>
         int(T.Coalesce)
         seq(args)(expr)

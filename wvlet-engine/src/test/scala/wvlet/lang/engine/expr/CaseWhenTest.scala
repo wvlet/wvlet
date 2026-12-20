@@ -228,6 +228,112 @@ class CaseWhenTest extends UniTest:
     rows(eval(c, sel)) shouldBe Seq(0, 0, 0, 0)
   }
 
+  // A CASE with and without the branch table must give the same rows
+  private def lookedUp(c: CaseWhen, cols: Vec*): Seq[Any] =
+    val v = rows(eval(c.copy(lookup = true), cols*))
+    v shouldBe rows(eval(c, cols*))
+    v
+
+  test("should look up integer branches, with NULL and unmatched operands taking ELSE") {
+    val keys = IntVec(PType.Int32, Array(3, 1, 7, 2, 0), Array(false, false, false, false, true))
+    val k    = ColRef(0, PType.Int32, "k")
+    def eq(c: Int): VExpr = Compare(CmpOp.Eq, k, Const(c, PType.Int32))
+    val c                 = CaseWhen(
+      Seq(
+        eq(1) -> Const("a", PType.Str),
+        eq(2) -> Const("b", PType.Str),
+        eq(3) -> Const("c", PType.Str)
+      ),
+      Some(Const("z", PType.Str)),
+      PType.Str
+    )
+    CaseWhen.Lookup.of(c.whens.map(_._1)) shouldNotBe null
+    lookedUp(c, keys) shouldBe Seq("c", "a", "z", "b", "z")
+    // Without ELSE, rows no WHEN takes are NULL
+    lookedUp(c.copy(elseExpr = None), keys) shouldBe Seq("c", "a", null, "b", null)
+    // BIGINT operands
+    val longs = LongVec(
+      PType.Int64,
+      Array(3L, 1L, 7L, 2L, 0L),
+      Array(false, false, false, false, true)
+    )
+    val l  = ColRef(0, PType.Int64, "l")
+    val cl = CaseWhen(
+      (1 to 3).map(i =>
+        Compare(CmpOp.Eq, l, Const(i.toLong, PType.Int64)) -> Const(i * 10, PType.Int32)
+      ),
+      None,
+      PType.Int32
+    )
+    lookedUp(cl, longs) shouldBe Seq(30, 10, null, 20, null)
+  }
+
+  test("should look up string branches, taking the first WHEN of a repeated constant") {
+    val digits = StrVec(Array("0", "f", null, "9", "x"), Array(false, false, true, false, false))
+    val d      = ColRef(0, PType.Str, "d")
+    // The constant may be on either side; '0' repeats, and its first WHEN wins
+    val whens = Seq(
+      Compare(CmpOp.Eq, d, Const("0", PType.Str)) -> Const(0, PType.Int32),
+      Compare(CmpOp.Eq, Const("9", PType.Str), d) -> Const(9, PType.Int32),
+      Compare(CmpOp.Eq, d, Const("0", PType.Str)) -> Const(-1, PType.Int32),
+      Compare(CmpOp.Eq, d, Const("f", PType.Str)) -> Const(15, PType.Int32)
+    )
+    lookedUp(CaseWhen(whens, Some(Const(-9, PType.Int32)), PType.Int32), digits) shouldBe
+      Seq(0, 15, -9, 9, -9)
+  }
+
+  test("should evaluate the operand once and the THEN values only on the rows that take them") {
+    var evaluated = 0
+    val probe     = RowFn(
+      "probe",
+      Seq(selRef),
+      PType.Int32,
+      a =>
+        evaluated += 1
+        a(0)
+    )
+    // A THEN value that fails on the rows no WHEN gives it, as `case when d <> 0 then n / d`
+    val strict = RowFn(
+      "strict",
+      Seq(selRef),
+      PType.Int32,
+      a =>
+        if a(0) != 1 then
+          throw IllegalArgumentException("not 1")
+        a(0)
+    )
+    def eq(c: Int): VExpr = Compare(CmpOp.Eq, probe, Const(c, PType.Int32))
+    val c                 = CaseWhen(
+      Seq(eq(1) -> strict, eq(2) -> Const(20, PType.Int32), eq(3) -> Const(30, PType.Int32)),
+      None,
+      PType.Int32,
+      lookup = true
+    )
+    rows(eval(c, sel)) shouldBe Seq(1, 20, 30, null)
+    // One pass over the four rows; the NULL row doesn't call the function
+    evaluated shouldBe 3
+  }
+
+  test("should keep the comparison passes unless every WHEN tests one operand for equality") {
+    val k                 = ColRef(0, PType.Int32, "k")
+    def eq(c: Int): VExpr = Compare(CmpOp.Eq, k, Const(c, PType.Int32))
+    val other             = ColRef(1, PType.Int32, "o")
+    Seq(
+      // Too few WHENs
+      Seq(eq(1), eq(2)),
+      // Another operator, operand, or a NULL constant
+      Seq(eq(1), eq(2), Compare(CmpOp.Lt, k, Const(3, PType.Int32))),
+      Seq(eq(1), eq(2), Compare(CmpOp.Eq, other, Const(3, PType.Int32))),
+      Seq(eq(1), eq(2), Compare(CmpOp.Eq, k, Const(null, PType.Int32))),
+      // A constant expression that isn't a literal, which may fail if evaluated
+      Seq(eq(1), eq(2), Compare(CmpOp.Eq, k, CastExpr(Const("x", PType.Str), PType.Int32))),
+      // Doubles compare NaN and -0.0 by their own rules
+      (1 to 3).map(i =>
+        Compare(CmpOp.Eq, ColRef(0, PType.Float64, "x"), Const(i.toDouble, PType.Float64))
+      )
+    ).foreach(conds => CaseWhen.Lookup.of(conds) shouldBe null)
+  }
+
 end CaseWhenTest
 
 class LogicalKernelsTest extends UniTest:
