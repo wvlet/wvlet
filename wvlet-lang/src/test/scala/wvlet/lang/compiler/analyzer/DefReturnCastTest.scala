@@ -1,0 +1,146 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.compiler.analyzer
+
+import wvlet.uni.test.UniTest
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.Compiler
+import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.codegen.GenSQL
+
+/** A def's declared return type casts its body: `def f(...): int = expr` means `(expr)::int` */
+class DefReturnCastTest extends UniTest:
+
+  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
+    val unit     = CompilationUnit.fromWvletString(wv)
+    val result   = compiler.compileSingleUnit(unit)
+    result.reportAllErrors
+    GenSQL.generateSQL(unit)(using result.context).toLowerCase
+
+  test("cast a body whose type differs from the declared return type") {
+    val query =
+      """def ratio_rc(a: int, b: int): int = a / b
+        |from [[7, 2]] as t_rc(x, y)
+        |select ratio_rc(x::int, y::int) as r
+        |""".stripMargin
+    for dbType <- List(DBType.DuckDB, DBType.Trino, DBType.Hive) do
+      val sql = generateSQL(query, dbType)
+      sql shouldContain "cast("
+      sql shouldContain "cast(cast(x as int) / cast(y as int) as int)"
+  }
+
+  test("add no cast when the body already has the declared type") {
+    val query =
+      """def succ_rc(a: int): int = a + 1
+        |from [[7]] as t_rc(x)
+        |select succ_rc(x::int) as r
+        |""".stripMargin
+    generateSQL(query) shouldContain "select cast(x as int) + 1 as r"
+  }
+
+  test("cast an integer division nested in arithmetic, which is a double") {
+    val query =
+      """def bit_rc(a: int, p: int): int = (a % (2 * p) - a % p) / p
+        |def bits_rc(a: int): int = bit_rc(a, 1) + bit_rc(a, 2) * 2
+        |from [[7]] as t_rc(x)
+        |select bits_rc(x::int) as r
+        |""".stripMargin
+    val sql = generateSQL(query)
+    // Each bit_rc call casts its quotient; bits_rc's body is then an int
+    "/ 1 as int\\)".r.findAllIn(sql).size shouldBe 1
+    "/ 2 as int\\)".r.findAllIn(sql).size shouldBe 1
+    sql shouldNotContain "as int) * 2 as int)"
+  }
+
+  test("add no cast for a body with no declared return type") {
+    val query =
+      """def raw_rc(a: int, b: int) = a / b
+        |from [[7, 2]] as t_rc(x, y)
+        |select raw_rc(x::int, y::int) as r
+        |""".stripMargin
+    generateSQL(query) shouldContain "select cast(x as int) / cast(y as int) as r"
+  }
+
+  test("add no cast when the declared type is a string subtype") {
+    val query =
+      """def id_rc(s: string): uuid = s
+        |from [['a']] as t_rc(x)
+        |select id_rc(x) as r
+        |""".stripMargin
+    generateSQL(query) shouldNotContain "cast("
+  }
+
+  test("add no cast for a sql template body") {
+    val query =
+      """def half_rc(a: int): int = sql"${a} / 2"
+        |from [[7]] as t_rc(x)
+        |select half_rc(x::int) as r
+        |""".stripMargin
+    generateSQL(query) shouldNotContain "/ 2 as int)"
+  }
+
+  test("cast the body of the engine variant only where it differs") {
+    val query =
+      """def half_ev(a: int): int = a / 2
+        |def half_ev(a: int) in trino: int = sql"${a} / 2"
+        |from [[7]] as t_rc(x)
+        |select half_ev(x::int) as r
+        |""".stripMargin
+    generateSQL(query, DBType.DuckDB) shouldContain "cast(cast(x as int) / 2 as int)"
+    generateSQL(query, DBType.Trino) shouldNotContain "/ 2 as int)"
+  }
+
+  test("apply each nested def's declared type to its own body") {
+    val query =
+      """def third_rc(a: int): double = a / 3
+        |def third_int_rc(a: int): int = third_rc(a) * 3
+        |from [[7]] as t_rc(x)
+        |select third_int_rc(x::int) as r
+        |""".stripMargin
+    // third_rc's body is already a double, so only the outer int cast remains
+    generateSQL(query) shouldContain "select cast(cast(x as int) / 3 * 3 as int) as r"
+  }
+
+  test("cast the body of a zero-argument def called without parentheses") {
+    val query =
+      """def seven_halves_rc: int = 7 / 2
+        |select seven_halves_rc as r, seven_halves_rc() as r2
+        |""".stripMargin
+    val sql = generateSQL(query)
+    sql shouldContain "cast(7 / 2 as int) as r,"
+    sql shouldContain "cast(7 / 2 as int) as r2"
+  }
+
+  test("cast a def's body bound to a val") {
+    val query =
+      """def seven_halves_v: int = 7 / 2
+        |val v2 = seven_halves_v
+        |select v2 as a2
+        |""".stripMargin
+    generateSQL(query) shouldContain "cast(7 / 2 as int) as a2"
+  }
+
+  test("leave query fragment defs unchanged") {
+    val query =
+      """def small_rc(n: int) = where x < n
+        |from [[7], [1]] as t_rc(x)
+        |small_rc(5)
+        |""".stripMargin
+    generateSQL(query) shouldNotContain "cast("
+  }
+
+end DefReturnCastTest

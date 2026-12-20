@@ -32,6 +32,7 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.NameExpr
+import wvlet.lang.model.expr.TypedExpression
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.analyzer.AggregationResolver
@@ -435,7 +436,19 @@ object Typer extends Phase("typer") with LogSupport:
             copied.copyMetadataFrom(v)
             copied
         TyperRules.typeStatement(typedValDef)
-        typedValDef
+        // A bare def call in the bound expression is typed now: cast it to its declared type
+        val castExpr = typedValDef
+          .expr
+          .transformUpExpression { case t: TypedExpression =>
+            FunctionInliner.declaredReturnCast(t).getOrElse(t)
+          }
+        if castExpr eq typedValDef.expr then
+          typedValDef
+        else
+          val copied = typedValDef.copy(expr = castExpr)
+          copied.copyMetadataFrom(typedValDef)
+          TyperRules.typeStatement(copied)
+          copied
       case u: UseSchema =>
         // The name in `use <schema>` is a namespace reference, not a value expression: mark it
         // typed so it doesn't surface as an unresolved expression
@@ -725,6 +738,9 @@ object Typer extends Phase("typer") with LogSupport:
                         None
                     }
                     .getOrElse(id)
+                case t: TypedExpression =>
+                  // The body was typed in the round after it was inlined
+                  FunctionInliner.declaredReturnCast(t).getOrElse(t)
                 case done =>
                   done
           end match

@@ -30,6 +30,7 @@ import wvlet.lang.compiler.TypeSymbolInfo
 import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.compiler.ContextUtil.*
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.typer.TyperRules
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.ext.NativeFunction
 import wvlet.lang.model.DataType
@@ -756,7 +757,13 @@ object FunctionInliner extends ContextLogSupport:
       val rt = m.ft.returnType
       if rt.isResolved || lookupType(rt.typeName, context).isDefined then
         newExpr.tpe = rt
-    newExpr
+    // The Typer casts the body to the declared type once the body is typed (declaredReturnCast)
+    if !(newExpr eq base) && isCastableScalar(m.ft.returnType) &&
+      m.body.exists(!_.isInstanceOf[InterpolatedString])
+    then
+      TypedExpression(newExpr, m.ft.returnType, newExpr.span)
+    else
+      newExpr
 
   end inlineFunctionBody
 
@@ -899,13 +906,81 @@ object FunctionInliner extends ContextLogSupport:
         // Resolve identifiers in the function body with the given function arguments
         val expr = inlineFunctionBody(f.base, m, resolvedArgs, activeFunctions)
 
+        // A new node rather than withDataType: when the body is itself a call of another def,
+        // that def's declared type must still apply to its own body
+        val typed =
+          expr match
+            case t: TypedExpression if t.targetType == m.ft.returnType =>
+              t
+            case _ =>
+              TypedExpression(expr, m.ft.returnType, expr.span)
         f.window match
           case Some(w) =>
-            WindowApply(expr.withDataType(m.ft.returnType), w, None, expr.span)
+            WindowApply(typed, w, None, expr.span)
           case None =>
-            expr.withDataType(m.ft.returnType)
+            typed
     end match
   end inlineFunctionApply
+
+  /**
+    * The cast that makes an inlined def body return its declared type: `def f(...): int = expr`
+    * means `(expr)::int`. None when the body's type is unknown or already the declared one, or when
+    * either is not a scalar type that a cast converts (strings and their subtypes, `any`,
+    * collections, `sql"..."` templates)
+    */
+  def declaredReturnCast(t: TypedExpression): Option[Cast] =
+    val bodyType = valueType(t.child)
+    Option.when(
+      bodyType != t.targetType && isCastableScalar(bodyType) && isCastableScalar(t.targetType) &&
+        !(isStringLike(bodyType) && isStringLike(t.targetType))
+    )(Cast(t.child, t.targetType, span = t.span))
+
+  /**
+    * The type of the value an expression yields, as DuckDB and the Wvlet engine compute it. The
+    * Typer types `int / int` as an integer and every integer literal as a long, but `/` of two
+    * integers is a double, and an integer literal in the int range is an int
+    */
+  private def valueType(e: Expression): DataType =
+    e match
+      case p: ParenthesizedExpression =>
+        valueType(p.child)
+      case l: LongLiteral if l.value.isValidInt =>
+        DataType.IntType
+      case a: ArithmeticBinaryExpr if a.dataType.isNumeric =>
+        val l = valueType(a.left)
+        val r = valueType(a.right)
+        if a.exprType == BinaryExprType.Divide && isInteger(l) && isInteger(r) then
+          DataType.DoubleType
+        else
+          TyperRules.arithmeticType(a.exprType, l, r) match
+            case t: DataType if t.isNumeric =>
+              t
+            case _ =>
+              a.dataType
+      case other =>
+        other.dataType
+
+  private def isInteger(dt: DataType): Boolean =
+    dt match
+      case DataType.ByteType | DataType.ShortType | DataType.IntType | DataType.LongType =>
+        true
+      case _ =>
+        false
+
+  private def isCastableScalar(dt: DataType): Boolean =
+    dt match
+      case DataType.BooleanType | DataType.ByteType | DataType.ShortType | DataType.IntType |
+          DataType.LongType | DataType.FloatType | DataType.RealType | DataType.DoubleType |
+          DataType.StringType | DataType.DateType =>
+        true
+      case d: DataType.DecimalType =>
+        d.isResolved
+      case _: DataType.TimestampType =>
+        true
+      case _ =>
+        false
+
+  private def isStringLike(dt: DataType): Boolean = dt == DataType.StringType
 
   /** True if a definition of this name is in scope, which shadows a built-in operator */
   def isDefinedInScope(name: String)(using context: Context): Boolean =

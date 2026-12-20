@@ -262,6 +262,7 @@ agg _.count as customers
 ```
 
 - Functions are inlined into the query at compile time, so they run on the Wvlet engine and in the generated SQL alike.
+- A declared return type converts the result: `def f(...): int = expr` returns `expr::int`. `def half(n: int): int = n / 2` returns `4` for `7`, because `7 / 2` is `3.5` and a cast to `int` rounds it. Without a return type, the result keeps the body's type. A body written as `sql"..."` returns whatever the SQL gives, and its declared type only tells the compiler what to expect.
 - A query fragment applies to any input that has the columns it uses, so `in_segment` works on `tpch.tiny.customer` and on any model built from it.
 - Built-in operators such as [`reachable`](reachable.md) and [`interval_depth`](intervals.md) are applied the same way: `apply reachable(manager, employee)`.
 - `apply` is optional: a fragment's name alone on a line, or after `|`, applies it too.
