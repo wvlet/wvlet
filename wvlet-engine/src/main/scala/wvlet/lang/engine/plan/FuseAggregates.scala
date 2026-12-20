@@ -17,7 +17,7 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.fusion.AggregateMask
 import wvlet.lang.compiler.fusion.ExprKey
 import wvlet.lang.engine.catalog.ColumnPartRange
-import wvlet.lang.engine.expr.AndExpr
+import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.runtime.BExpr
@@ -47,11 +47,11 @@ private[engine] object FuseAggregates extends LogSupport:
 
   /**
     * Estimated cost weights, per row: reading a row of the input (its scan and joins), updating an
-    * aggregate, and evaluating a masked aggregate, which runs on every row of the fused filter
+    * aggregate, and evaluating an aggregate's FILTER, which runs on every row of the fused `or`
     */
   private val ReadCost       = 1.0
   private val AggregateCost  = 0.1
-  private val MaskedAggCost  = 0.15
+  private val FilterCost     = 0.1
   private val MaxFusedGroups = 64
 
   /** Scalar subqueries over the same input (same filter), with the input split at its filters */
@@ -61,8 +61,7 @@ private[engine] object FuseAggregates extends LogSupport:
       conjuncts: List[Expression],
       keys: List[String],
       cost: Cost
-  ):
-    def aggregates: Int = members.size
+  )
 
   /**
     * The estimated work of a group read on its own: the rows it reads after row-group pruning, the
@@ -73,9 +72,11 @@ private[engine] object FuseAggregates extends LogSupport:
       readRows: Double,
       passRows: Double,
       parts: Option[(IndexedSeq[ColumnPartRange], Set[Int])]
-  ):
-    def separate(aggregates: Int): Double =
-      readRows * ReadCost + passRows * aggregates * AggregateCost
+  )
+
+  /** The estimated cost of a group read alone */
+  private def separateCost(g: Group): Double =
+    g.cost.readRows * ReadCost + g.cost.passRows * g.members.size * AggregateCost
 
   /**
     * The fused groups of scalar subqueries: each entry is the one query to evaluate and the
@@ -104,14 +105,19 @@ private[engine] object FuseAggregates extends LogSupport:
       }
     plain ++ byBase
 
-  private def merged(ps: List[Project]): (Project, List[Project]) =
+  /** The subqueries over one exact input as one query of their items */
+  def merged(ps: List[Project]): (Project, List[Project]) =
     Project(ps.head.child, ps.map(_.selectItems.head), NoSpan) -> ps
 
   /** A group with its input split into base and conjuncts, or None when it can't fuse */
   private def groupOf(planner: Planner, ps: List[Project]): Option[Group] =
     val (base, conds) = split(ps.head.child)
     val keys          = conds.map(ExprKey.of)
-    if keys.exists(_.isEmpty) || !ps.forall(maskable) then
+    // A DISTINCT aggregate can't run in two phases (`TwoPhaseAgg.supportsCalls`): fused, the
+    // other groups' rows would reach its one thread too (TPC-DS q28)
+    if grouped(base) || keys.exists(_.isEmpty) || !ps.forall(maskable) ||
+      ps.exists(p => hasDistinct(p.selectItems.head))
+    then
       None
     else
       costOf(planner, ps.head.child).map(c => Group(ps, base, conds, keys.flatten, c))
@@ -119,7 +125,7 @@ private[engine] object FuseAggregates extends LogSupport:
   /** The relation under the filters at the top of `r`, and their conjuncts */
   private def split(r: Relation): (Relation, List[Expression]) =
     r match
-      case f: Filter =>
+      case f: Filter if !grouped(f.child) =>
         val (b, cs) = split(f.child)
         (b, cs ++ ExprKey.conjuncts(f.filterExpr))
       case other =>
@@ -131,12 +137,12 @@ private[engine] object FuseAggregates extends LogSupport:
     val out     = List.newBuilder[List[Group]]
     while pending.nonEmpty do
       var cluster = List(pending.head)
-      var cost    = pending.head.cost.separate(pending.head.aggregates)
+      var cost    = separateCost(pending.head)
       pending
         .tail
         .foreach { g =>
           val next = fusedCost(cluster :+ g)
-          if next <= cost + g.cost.separate(g.aggregates) then
+          if next <= cost + separateCost(g) then
             cluster = cluster :+ g
             cost = next
         }
@@ -147,7 +153,7 @@ private[engine] object FuseAggregates extends LogSupport:
   /** The estimated cost of reading the groups' base once and masking each group's aggregates */
   private def fusedCost(gs: List[Group]): Double =
     if gs.size == 1 then
-      gs.head.cost.separate(gs.head.aggregates)
+      separateCost(gs.head)
     else
       val baseRows = gs.map(_.cost.baseRows).max
       val readRows =
@@ -160,7 +166,10 @@ private[engine] object FuseAggregates extends LogSupport:
           // Pruning by different columns, or none: the fused `or` is taken to prune nothing
           baseRows
       val passRows = math.min(readRows, gs.map(_.cost.passRows).sum)
-      readRows * ReadCost + passRows * gs.map(_.aggregates).sum * MaskedAggCost
+      // Every aggregate's FILTER runs on the rows of the `or`; the aggregate on its own rows
+      val filters    = passRows * gs.map(_.members.size).sum * FilterCost
+      val aggregates = gs.map(g => g.cost.passRows * g.members.size * AggregateCost).sum
+      readRows * ReadCost + filters + aggregates
 
   /**
     * The estimated cost of a group's input read alone: the rows of its base, the rows that
@@ -188,16 +197,9 @@ private[engine] object FuseAggregates extends LogSupport:
     p match
       case RuntimePlan.Filter(child, cond, _) =>
         val (b, cs) = peel(child)
-        (b, cs ++ andConjuncts(cond.expr))
+        (b, cs ++ ScanFilters.conjuncts(cond.expr))
       case other =>
         (other, Nil)
-
-  private def andConjuncts(e: VExpr): List[VExpr] =
-    e match
-      case AndExpr(l, r) =>
-        andConjuncts(l) ++ andConjuncts(r)
-      case _ =>
-        List(e)
 
   /**
     * The parts that range conjuncts over one column keep, with the rows of each part, when the
@@ -208,9 +210,12 @@ private[engine] object FuseAggregates extends LogSupport:
       base: RuntimePlan,
       conds: List[VExpr]
   ): Option[(IndexedSeq[ColumnPartRange], Set[Int])] =
-    val bounds = conds.flatMap(c => RangeSelectivity.bounds(c).toList.flatten)
-    bounds.groupBy(_.column).toList match
-      case List((col, bs)) =>
+    val bounds = conds.flatMap(c => RangeSelectivity.bounds(c).orElse(equality(c)).toList.flatten)
+    // The column whose bounds leave the fewest rows to read
+    bounds
+      .groupBy(_.column)
+      .toList
+      .flatMap { (col, bs) =>
         Stats
           .partRanges(base, ColumnId(col))
           .filter(_.size > 1)
@@ -218,6 +223,14 @@ private[engine] object FuseAggregates extends LogSupport:
             val kept = parts.indices.filter(i => overlaps(bs, parts(i).min, parts(i).max)).toSet
             (parts, kept)
           }
+      }
+      .minByOption((parts, kept) => kept.toSeq.map(parts(_).rows).sum)
+
+  /** `column = value` over an integer column, as the bounds `>= value` and `<= value` */
+  private def equality(e: VExpr): Option[Seq[RangeSelectivity.Bound]] =
+    e match
+      case Compare(CmpOp.Eq, l, r) =>
+        RangeSelectivity.bound(Compare(CmpOp.Le, l, r)).map(b => Seq(b, b.copy(op = CmpOp.Ge)))
       case _ =>
         None
 
@@ -279,7 +292,7 @@ private[engine] object FuseAggregates extends LogSupport:
 
   private def maskItem(a: Attribute, w: Expression): Attribute =
     def m(e: Expression): Expression =
-      AggregateMask.mask(e, w)(
+      AggregateMask.filter(e, w)(
         keep = _ => false,
         isColumn = {
           case _: Identifier | _: DotRef =>
@@ -309,16 +322,27 @@ private[engine] object FuseAggregates extends LogSupport:
       case j: Join if isCross(j) =>
         joins += j
     }
-    val targets = java.util.IdentityHashMap[Project, Unit]()
+    val targets  = java.util.IdentityHashMap[Project, Unit]()
+    val cteNames = planner.cteNamesIn(r)
     joins
       .result()
       .foreach { j =>
-        crossInputs(j)
+        // Each input as the group of its items' scalar subqueries, as prefetch would see them
+        val leaves = crossInputs(j)
           .flatMap(globalAggregate(planner, _))
-          .groupBy(p => planner.inputKey(split(p.child)._1))
+          .filterNot(p => planner.readsCTE(p.child, cteNames))
+          .flatMap { p =>
+            groupOf(planner, p.selectItems.map(s => Project(p.child, List(s), NoSpan))).map(p -> _)
+          }
+        leaves
+          .groupBy((_, g) => planner.inputKey(g.base))
           .foreach {
-            case (Some(_), ps) if ps.size > 1 =>
-              ps.foreach(targets.put(_, ()))
+            case (Some(_), ls) if ls.size > 1 =>
+              val fusedGroups = clusters(ls.map(_._2)).filter(_.size > 1).flatten
+              ls.foreach((p, g) =>
+                if fusedGroups.exists(_ eq g) then
+                  targets.put(p, ())
+              )
             case _ =>
           }
       }
@@ -344,6 +368,14 @@ private[engine] object FuseAggregates extends LogSupport:
         .asInstanceOf[Relation]
 
   end crossJoinLeaves
+
+  /** A grouping, whose filter above is a HAVING and whose aggregates return a row per group */
+  private def grouped(r: Relation): Boolean =
+    r match
+      case _: GroupBy | _: Agg =>
+        true
+      case _ =>
+        false
 
   private def isCross(j: Join): Boolean =
     j.joinType == JoinType.CrossJoin ||
@@ -394,6 +426,14 @@ private[engine] object FuseAggregates extends LogSupport:
       },
     NoSpan
   )
+
+  private def hasDistinct(e: Expression): Boolean =
+    var found = false
+    e.traverseExpressions {
+      case x if AggregateMask.callOf(x).exists(_.distinct) =>
+        found = true
+    }
+    found
 
   /** Whether every select item can be masked: maskable aggregates over columns, and constants */
   def maskable(p: Project): Boolean =

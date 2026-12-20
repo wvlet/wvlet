@@ -14,7 +14,8 @@ min, max, avg, and their distinct forms, which read only the non-NULL values) th
 same values (`masked_eq`). `count(*)` counts rows, not values: it becomes `count_if(W)`
 (`countStar_eq`), and `count_if(c)` becomes `count_if(c and W)` (`countIf_eq`). An aggregate
 that keeps NULLs, such as `array_agg`, would see the masked-out rows as NULLs (`arrayAgg_differs`),
-so the rule refuses it.
+so the rule refuses it. The engine reads the same rows through a FILTER clause,
+`f(x) filter (where W)` over the rows of U (`filterClause_eq`).
 
 A global aggregation (no grouping, no HAVING) returns exactly one row, so a cross join of such
 rows is one row too (`cross_one_row`): fusing the inputs of a cross join into one aggregation keeps
@@ -65,6 +66,24 @@ theorem masked_eq {α : Type} (f : List Value → α) (hf : SkipsNull f) (w u : 
     (h : Implies w u) (rs : Rel) :
     f ((filter u rs).map (mask w x)) = f ((filter w rs).map (· x)) := by
   rw [hf, nonNull_masked w u x h rs, ← hf]
+
+/-- `f(x) filter (where W)` over the rows of `where U`: the rows of U where W holds are the rows
+of W, so any aggregate, NULL-skipping or not, keeps its value. -/
+theorem filterClause_eq {α : Type} (f : List Value → α) (w u : Cond) (x : Col) (h : Implies w u)
+    (rs : Rel) :
+    f (((filter u rs).filter w.holds).map (· x)) = f ((filter w rs).map (· x)) := by
+  congr 2
+  induction rs with
+  | nil => rfl
+  | cons r rs ih =>
+    simp only [filter] at ih ⊢
+    by_cases hw : w.holds r = true
+    · simp [h r hw, hw, ih]
+    · have hw' : w.holds r = false := by simpa using hw
+      by_cases hu : u.holds r = true
+      · simp [hu, hw', ih]
+      · have hu' : u.holds r = false := by simpa using hu
+        simp [hu', hw', ih]
 
 /-- `count(*)` over `where W` is `count_if(W)` over `where U`. -/
 theorem countStar_eq (w u : Cond) (h : Implies w u) (rs : Rel) :

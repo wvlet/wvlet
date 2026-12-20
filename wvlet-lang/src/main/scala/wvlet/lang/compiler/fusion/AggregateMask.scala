@@ -87,6 +87,29 @@ object AggregateMask:
   def mask(e: Expression, w: Expression)(
       keep: Expression => Boolean,
       isColumn: Expression => Boolean
+  ): Expression = rewrite(e, keep, isColumn)(maskCall(_, w))
+
+  /**
+    * `e` with each maskable aggregate call reading only the rows where `w` is TRUE through a FILTER
+    * clause, `f(x) filter (where w)`, which an engine evaluates without visiting the other rows. It
+    * has the value of [[mask]], and the same refusals
+    */
+  def filter(e: Expression, w: Expression)(
+      keep: Expression => Boolean,
+      isColumn: Expression => Boolean
+  ): Expression = rewrite(e, keep, isColumn)(filterCall(_, w))
+
+  /** The call `c` with a FILTER clause of `w` */
+  def filterCall(c: Call, w: Expression): Expression = FunctionApply(
+    ident(c.name),
+    c.args.map(a => FunctionArg(None, a, isDistinct = c.distinct, span = NoSpan)),
+    None,
+    filter = Some(w),
+    span = NoSpan
+  )
+
+  private def rewrite(e: Expression, keep: Expression => Boolean, isColumn: Expression => Boolean)(
+      masked: Call => Expression
   ): Expression =
     def go(x: Expression): Expression =
       if keep(x) then
@@ -94,7 +117,7 @@ object AggregateMask:
       else
         callOf(x) match
           case Some(c) =>
-            maskCall(c, w)
+            masked(c)
           case None =>
             x match
               case _ if isColumn(x) =>

@@ -195,6 +195,22 @@ class FuseAggregatesConformanceTest extends UniTest:
     .map((w, i) => s"(select ${call(agg)} as v${i} from t where ${w}) as q${i}")
     .mkString(s"select ${filters.indices.map(i => s"v${i}").mkString(", ")} from ", ", ", "")
 
+  /** The masked form of `call(agg)` over the rows of `w`, as the model's `fused` computes it */
+  private def masked(agg: String, w: String): String =
+    agg match
+      case "count_star" =>
+        s"count_if(${w})"
+      case "count_distinct" =>
+        s"count(distinct if(${w}, x, null))"
+      case other =>
+        s"${other}(if(${w}, x, null))"
+
+  /** One aggregation over the rows of the `or` of the traced filters, masked per filter */
+  private def fusedQuery(agg: String): String = filters
+    .zipWithIndex
+    .map((w, i) => s"${masked(agg, w)} as v${i}")
+    .mkString("select ", ", ", s" from t where ${filters.map(w => s"(${w})").mkString(" or ")}")
+
   private val cases = arr(fixture("cases")).map(obj)
 
   test("the fixture has traces") {
@@ -212,9 +228,16 @@ class FuseAggregatesConformanceTest extends UniTest:
       onRows shouldBe offRows
       if masks then
         onRows shouldBe Seq(arr(c("rows")).map(cell))
+        run(engine, fusedQuery(agg))._1 shouldBe Seq(arr(c("fused")).map(cell))
         arr(c("fused")).map(cell) shouldBe arr(c("rows")).map(cell)
         matchesDuckDB(query) shouldBe true
-        scans shouldBe 1
+        // A DISTINCT aggregation runs on one thread, so it keeps its own read
+        scans shouldBe (
+          if agg == "count_distinct" then
+            filters.size
+          else
+            1
+        )
       else
         // array_agg keeps NULLs: its masked form would see the other filters' rows
         arr(c("fused")) shouldNotBe arr(c("rows"))
@@ -244,7 +267,7 @@ class FuseAggregatesConformanceTest extends UniTest:
         |    then (select avg(x) from t where a < 3) else (select sum(x) from t where a < 3) end as b1,
         |  case when (select count(*) from t where b = 1) > 2
         |    then (select max(x) from t where b = 1) else (select min(x) from t where b = 1) end as b2,
-        |  (select count(distinct x) from t where a is null or b is null) as b3
+        |  (select count(x) from t where a is null or b is null) as b3
         |""".stripMargin
     val (onRows, onScans)   = run(engine, query)
     val (offRows, offScans) = run(off, query)
@@ -263,6 +286,22 @@ class FuseAggregatesConformanceTest extends UniTest:
     val (onRows, onScans) = run(engine, query)
     onRows shouldBe run(off, query)._1
     onScans shouldBe 2
+  }
+
+  test("leave grouped and HAVING inputs of a cross join as they are") {
+    // A row per group, and no row when HAVING fails: neither is one row as a select of scalars
+    Seq(
+      """select * from (select a, count(*) as c from t where b = 1 group by a) as q1,
+        |  (select a as a2, sum(x) as s from t where b = 2 group by a) as q2""".stripMargin,
+      """select * from (select count(*) as c from t where a < 3 having count(*) > 100) as q1,
+        |  (select sum(x) as s from t where b = 1) as q2""".stripMargin,
+      """select * from (select count(*) as c from t having count(*) > 1) as q1,
+        |  (select sum(x) as s from t having sum(x) > 1000) as q2""".stripMargin
+    ).foreach { query =>
+      run(engine, query)._1.sortBy(_.mkString(",")) shouldBe
+        run(off, query)._1.sortBy(_.mkString(","))
+      matchesDuckDB(query) shouldBe true
+    }
   }
 
   /**

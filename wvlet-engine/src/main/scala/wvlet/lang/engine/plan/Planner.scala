@@ -652,9 +652,7 @@ class Planner(
       if enabled(Optimization.FuseAggregates) then
         FuseAggregates.fuse(this, exact)
       else
-        exact
-          .filter(_.size > 1)
-          .map(ps => Project(ps.head.child, ps.map(_.selectItems.head), NoSpan) -> ps)
+        exact.filter(_.size > 1).map(FuseAggregates.merged)
     queries.foreach { (merged, ps) =>
       val op =
         try
