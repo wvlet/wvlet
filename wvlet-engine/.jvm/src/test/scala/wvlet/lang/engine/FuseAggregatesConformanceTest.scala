@@ -44,7 +44,8 @@ import scala.util.Using
   * that `array_agg` doesn't; with a FILTER clause, as the engine fuses, every aggregate does. Each
   * traced aggregate runs as a cross join of one global aggregation per traced filter, with the rule
   * on and off: both must return the traced rows and DuckDB's, and with the rule on, the table must
-  * be read once, except for `count(distinct x)`, whose aggregation runs on one thread.
+  * be read once, except for `count(distinct x)` and `array_agg`, whose aggregations run on one
+  * thread.
   */
 class FuseAggregatesConformanceTest extends UniTest:
 
@@ -243,9 +244,9 @@ class FuseAggregatesConformanceTest extends UniTest:
         // array_agg's cells print as lists, and an empty one as NULL, unlike the model's JSON
         onRows shouldBe Seq(arr(c("rows")).map(cell))
       matchesDuckDB(query) shouldBe true
-      // A DISTINCT aggregation runs on one thread, so it keeps its own read
+      // An aggregation that runs on one thread (DISTINCT, array_agg) keeps its own read
       scans shouldBe (
-        if agg == "count_distinct" then
+        if agg == "count_distinct" || agg == "array_agg" then
           filters.size
         else
           1
@@ -291,18 +292,20 @@ class FuseAggregatesConformanceTest extends UniTest:
     offScans shouldBe 3
   }
 
-  test("fuse aggregates that keep NULLs or take several arguments, with their own FILTER") {
+  test("fuse calls with their own FILTER, and keep aggregates that run on one thread apart") {
     val query =
       """select (select sum(x) from t where a < 3) as s,
+        |  (select count(*) filter (where x > 15) from t where b = 2) as c,
+        |  (select max(x) filter (where a is not null) from t where b = 1) as m,
         |  (select string_agg(cast(x as varchar), ',' order by x) from t where a = 1) as l,
-        |  (select max_by(a, x) from t where b = 1) as m,
-        |  (select count(*) filter (where x > 15) from t where b = 2) as c
+        |  (select max_by(a, x) from t where b = 1) as mb
         |""".stripMargin
     val (onRows, onScans) = run(engine, query)
     onRows shouldBe run(off, query)._1
     matchesDuckDB(query) shouldBe true
-    onScans shouldBe 1
-    // Without fuse_all_aggregates, only the sum takes a mask: every subquery reads t
+    // sum, count, and max read t once; string_agg and max_by each read it alone
+    onScans shouldBe 3
+    // Without fuse_all_aggregates, only the sum takes a mask; m and mb read the same exact input
     val (rows, scans) = run(nullSkippingOnly, query)
     rows shouldBe onRows
     scans shouldBe 4

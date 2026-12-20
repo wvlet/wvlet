@@ -116,10 +116,10 @@ private[engine] object FuseAggregates extends LogSupport:
     val (base, conds) = split(ps.head.child)
     val keys          = conds.map(ExprKey.of)
     val all           = allAggregates(planner)
-    // A DISTINCT aggregate can't run in two phases (`TwoPhaseAgg.supportsCalls`): fused, the
-    // other groups' rows would reach its one thread too (TPC-DS q28)
+    // An aggregate that can't run in two phases (`TwoPhaseAgg.supportsCalls`) runs on one thread:
+    // fused, the other groups' rows would reach it too (TPC-DS q28's DISTINCT)
     if grouped(base) || keys.exists(_.isEmpty) || !ps.forall(maskable(_, all)) ||
-      ps.exists(p => hasDistinct(p.selectItems.head))
+      ps.exists(p => serial(p.selectItems.head))
     then
       None
     else
@@ -430,23 +430,27 @@ private[engine] object FuseAggregates extends LogSupport:
     NoSpan
   )
 
-  /**
-    * Aggregates that take a FILTER over the fused rows: every aggregate the engine binds but the
-    * approximate ones, whose values may change with the order and partitioning of the rows
-    */
   private def allAggregates(planner: Planner): Boolean = planner.enabled(
     Optimization.FuseAllAggregates
   )
 
-  private def filterable(name: String): Boolean =
-    Aggregates.isAggregate(name) && !name.startsWith("approx_")
+  /** Aggregates that take a FILTER over the fused rows: every aggregate the engine binds */
+  private def filterable(name: String): Boolean = Aggregates.isAggregate(name)
 
-  private def hasDistinct(e: Expression): Boolean =
+  /** Aggregates whose partial results combine, as `TwoPhaseAgg.supportsCalls` allows */
+  private val twoPhase = Set("count", "count_if", "countif", "sum", "min", "max", "avg", "mean")
+
+  /** Whether `e` calls an aggregate that runs on one thread: DISTINCT, ordered, or not two-phase */
+  private def serial(e: Expression): Boolean =
     var found = false
     e.traverseExpressions {
       case x if AggregateMask.callOf(x).exists(_.distinct) =>
         found = true
-      case f: FunctionApply if f.args.exists(_.isDistinct) =>
+      case f: FunctionApply if f.args.exists(a => a.isDistinct || a.orderBy.nonEmpty) =>
+        found = true
+      case f @ FunctionApply(i: Identifier, _, None, _, _, _)
+          if Aggregates.isAggregate(i.unquotedValue) &&
+            !twoPhase.contains(i.unquotedValue.toLowerCase) =>
         found = true
     }
     found

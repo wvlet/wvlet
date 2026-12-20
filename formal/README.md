@@ -359,7 +359,7 @@ behavior as traces:
   over those rows (`filtered`). `FuseAggregatesConformanceTest` (engineJVM) runs a cross join of one
   global aggregation per filter with `fuse_aggregates` on and off, compares rows with the model and
   DuckDB, runs the FILTER form against `filtered`, and checks that the table is read once, except
-  for count distinct, whose aggregation runs on one thread; the `if` form differs for array_agg.
+  for count distinct and array_agg, whose aggregations run on one thread; the `if` form differs for array_agg.
 - `lake exe log-catalog-traces` writes
   `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json`: 13
   scenarios (recreate of a dropped name, rename then reuse of the old name, one name created twice
