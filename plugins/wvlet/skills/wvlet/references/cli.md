@@ -14,7 +14,7 @@
   a connector's `gpu: false|true` sets the default (`wvlet server` needs `gpu: true`), and
   `WVLET_GPU=off` skips the plugin.
 - `npm install -g @wvlet/cli` (Node.js 22+): `wvlet version`, `compile`, `to_wvlet`, `run`, `repl`,
-  `build`, `skill`, `import dbt`, with no JDK and no bundled DuckDB (`-t duckdb` there needs a
+  `build`, `skill`, `import dbt`, `model extract`, with no JDK and no bundled DuckDB (`-t duckdb` there needs a
   system libduckdb, e.g. `brew install duckdb`, or `WVLET_LIBDUCKDB`); its `install` says it needs
   the JVM CLI. Its `build` runs one model at a time, doesn't enforce `timeout`, and records no runs.
   `server`, `flow`, and `catalog` there exit with a message naming the JVM CLI.
@@ -30,6 +30,7 @@
 | `wvlet run -f q.wv --format csv` | Print every row of the last result as CSV. The default box shows 40 rows, and `10,000+ rows` means the total was not counted |
 | `wvlet to_wvlet "<sql>"` | Convert SQL to Wvlet |
 | `wvlet import dbt <dbt project> -o <folder> [--force]` | Convert a dbt project into Wvlet models (`models/`), seeds as values (`seeds/`), and `test` queries (`tests/`); what it can't convert stays as a `TODO(dbt)` comment listed in `dbt-import-report.md` |
+| `wvlet model extract <files or folders> [-o <folder>] [--verify] [-p profile]` | Propose shared models for the scans, joins, and aggregations that several `.wv`/`.sql` queries repeat, with each query rewritten to read one; `--verify` compares each query's rows with its rewrite's (DuckDB or Trino profile) |
 | `wvlet build [-s sel] [--dry-run] [--full-refresh]` | Build materialized models in dependency order; `--full-refresh` rebuilds `incremental` models instead of skipping them or applying only changed rows |
 | `wvlet catalog import` | Generate `table` declarations from a live database |
 | `wvlet catalog compact-catalog <database path>` | Compact an L-Store database's file statistics into a root and print it (same as `call compact_catalog()`) |

@@ -286,6 +286,58 @@ The server runs a project's flows from its active revision:
 - With an access policy, starting, resuming, or cancelling a run needs `trigger` on the project or an admin of the org that deployed it, and its runs are shown to users with any grant on it (`usage` included), to admins of that org, and to server admins. Runs always execute as the project's `runAs`, whoever starts them.
 - The server doesn't apply `keep_runs:` to project runs yet, and runs of different projects don't satisfy each other's `depends on`.
 
+## Extract models from your queries {#extracting-models}
+
+Dashboards and query logs often scan and aggregate the same tables again and again, each time with a different filter or measure. `wvlet model extract` finds that repeated work and proposes models that compute it once:
+
+```bash
+wvlet model extract queries/ -o models/
+```
+
+```sql title='queries/paid.sql'
+select ss_item_sk, sum(ss_net_paid) as paid
+from store_sales where ss_quantity between 1 and 20 group by ss_item_sk
+```
+
+```wvlet title='queries/large.wv'
+from store_sales
+where ss_quantity > 40
+group by ss_item_sk
+agg _.count as orders
+```
+
+Both queries group `store_sales` by `ss_item_sk`, so they share one model that reads the table once. Each aggregate counts only the rows of its own query, and `rows_q1` keeps the items that only the first query's filter selects:
+
+```wvlet
+model store_sales_by_ss_item_sk = {
+  from store_sales
+  where (ss_quantity between 1 and 20 or ss_quantity > 40)
+  group by ss_item_sk
+  select
+    ss_item_sk,
+    sum(if ss_quantity between 1 and 20 then ss_net_paid else null) as paid,
+    count_if(ss_quantity between 1 and 20) as rows_q1,
+    count_if(ss_quantity > 40) as orders
+}
+```
+
+The queries become reads of the model, and return the same rows as before:
+
+```wvlet
+from store_sales_by_ss_item_sk
+where rows_q1 > 0
+select ss_item_sk, paid
+```
+
+- Queries that group the same tables by the same keys share an aggregated model. Queries over the same joined tables share a model of the joined rows, with an `in_q<n>` column per query for its filter.
+- It reads `.wv` and `.sql` files, so a folder of SQL from a query log works as input. It needs no connection: tables are matched by name.
+- `--verify` runs every query and its rewrite on your profile and compares the rows. Run it before replacing queries in production.
+- A query is left out, with the reason, when it uses an outer join, a subquery in its `from`, a self join, `random()` or another volatile function, or an aggregate the model would change, such as `array_agg` under a different filter.
+
+:::warning
+A model of joined rows holds every row that any of its queries reads. When one query has no filter, the report warns that the model holds every joined row: [materialize](#materializing-models) it only if that size is acceptable.
+:::
+
 ## Migrating from dbt
 
 `wvlet import dbt` turns a dbt project into a folder of Wvlet models that `wvlet build` builds in the same order dbt does. dbt doesn't need to be installed:
