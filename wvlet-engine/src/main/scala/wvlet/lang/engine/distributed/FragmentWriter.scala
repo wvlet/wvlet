@@ -387,12 +387,13 @@ private[distributed] class FragmentWriter(
         int(T.Const)
         ptype(t)
         value(v)
-      case CastExpr(child, t, tryCast, checked, _) =>
+      case CastExpr(child, t, tryCast, checked, textBytes) =>
         int(T.CastExpr)
         expr(child)
         ptype(t)
         bool(tryCast)
         bool(checked)
+        bool(textBytes)
       case Arith(op, l, r, t) =>
         int(T.Arith)
         int(op.ordinal)
@@ -428,7 +429,7 @@ private[distributed] class FragmentWriter(
         expr(child)
         bool(negate)
         bool(deferred)
-      case InList(child, values, hasNullValue, negate, substringRegions) =>
+      case InList(child, values, hasNullValue, negate, substringRegions, asciiBytes) =>
         int(T.InList)
         expr(child)
         val vs = values.toIndexedSeq
@@ -437,6 +438,7 @@ private[distributed] class FragmentWriter(
         bool(hasNullValue)
         bool(negate)
         bool(substringRegions)
+        bool(asciiBytes)
       case InExprs(child, list, negate) =>
         int(T.InExprs)
         expr(child)

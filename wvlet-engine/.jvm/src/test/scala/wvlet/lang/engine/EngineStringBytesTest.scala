@@ -21,7 +21,11 @@ import wvlet.lang.engine.exec.HashJoinOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.PartitionedAggOp
 import wvlet.lang.engine.exec.ProjectOp
+import wvlet.lang.engine.exec.FilterOp
+import wvlet.lang.engine.expr.AsciiByteReaders
 import wvlet.lang.engine.expr.CastExpr
+import wvlet.lang.engine.expr.InList
+import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -31,15 +35,20 @@ import wvlet.uni.test.UniTest
 
 /**
   * `integer_text_bytes` writes integer casts to string as ASCII bytes, and `string_key_bytes`
-  * groups and joins such keys by their bytes; every combination returns the same rows
+  * groups and joins such keys by their bytes, and `ascii_byte_readers` reads lengths, digests and
+  * IN lists from the bytes; every combination returns the same rows
   */
 class EngineStringBytesTest extends UniTest:
-  private val options = OptimizerOptions().withValidatePlans(true)
-  private val on      = WvletEngine(optimizer = options)
-  private val noText  = on.withOptimizer(options.withDisabled(Optimization.IntegerTextBytes))
-  private val noKeys  = on.withOptimizer(options.withDisabled(Optimization.StringKeyBytes))
-  private val neither = on.withOptimizer(
-    options.withDisabled(Optimization.IntegerTextBytes).withDisabled(Optimization.StringKeyBytes)
+  private val options   = OptimizerOptions().withValidatePlans(true)
+  private val on        = WvletEngine(optimizer = options)
+  private val noText    = on.withOptimizer(options.withDisabled(Optimization.IntegerTextBytes))
+  private val noKeys    = on.withOptimizer(options.withDisabled(Optimization.StringKeyBytes))
+  private val noReaders = on.withOptimizer(options.withDisabled(Optimization.AsciiByteReaders))
+  private val neither   = on.withOptimizer(
+    options
+      .withDisabled(Optimization.IntegerTextBytes)
+      .withDisabled(Optimization.StringKeyBytes)
+      .withDisabled(Optimization.AsciiByteReaders)
   )
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
@@ -93,7 +102,20 @@ class EngineStringBytesTest extends UniTest:
        |order by id, id2""".stripMargin,
     s"""${keys("t")}
        |select distinct k::string as s
-       |order by s""".stripMargin
+       |order by s""".stripMargin,
+    s"""${keys("t")}
+       |add k::string as s
+       |select id, s.length as l, s.octet_length as o, s.sha256 as h, s.md5 as m, s.sha1 as h1
+       |order by id""".stripMargin,
+    s"""${keys("t")}
+       |add k::string as s
+       |where s in ('10', '-3', '日本', '9223372036854775807')
+       |select id, s
+       |order by id""".stripMargin,
+    s"""${keys("t")}
+       |add k::string as s
+       |select id, s not in ('10', '0') as a, s in ('-3', null) as b
+       |order by id""".stripMargin
   )
 
   private def relation(query: String): (Relation, Context) =
@@ -147,6 +169,7 @@ class EngineStringBytesTest extends UniTest:
       rows(on, q) shouldBe expected
       rows(noText, q) shouldBe expected
       rows(noKeys, q) shouldBe expected
+      rows(noReaders, q) shouldBe expected
     }
   }
 
@@ -180,6 +203,34 @@ class EngineStringBytesTest extends UniTest:
     joinFlags(on, join).nonEmpty shouldBe true
     joinFlags(on, join).forall(identity) shouldBe true
     joinFlags(noKeys, join).exists(identity) shouldBe false
+  }
+
+  test("read lengths, digests and IN lists by bytes only with ascii_byte_readers") {
+    def exprs(op: Operator): Seq[VExpr] =
+      def all(x: VExpr): Seq[VExpr] = x +: x.children.flatMap(all)
+      operators(op).flatMap {
+        case p: ProjectOp =>
+          p.exprs.flatMap(all)
+        case f: FilterOp =>
+          all(f.cond)
+        case _ =>
+          Nil
+      }
+    def kernels(e: WvletEngine, q: String): Seq[String] = exprs(physical(e, q)).collect {
+      case r: RowFn if r.f.isInstanceOf[AsciiByteReaders.Kernel] =>
+        r.name
+    }
+    def inLists(e: WvletEngine, q: String): Seq[Boolean] = exprs(physical(e, q)).collect {
+      case x: InList =>
+        x.asciiBytes
+    }
+    val calls = queries(8)
+    kernels(on, calls).toSet shouldBe Set("length", "strlen", "sha256", "md5", "sha1")
+    kernels(noReaders, calls) shouldBe Nil
+    val in = queries(9)
+    inLists(on, in).nonEmpty shouldBe true
+    inLists(on, in).forall(identity) shouldBe true
+    inLists(noReaders, in).exists(identity) shouldBe false
   }
 
 end EngineStringBytesTest

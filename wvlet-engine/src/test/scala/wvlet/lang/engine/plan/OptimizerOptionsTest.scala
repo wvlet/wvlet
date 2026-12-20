@@ -231,6 +231,7 @@ class OptimizerOptionsTest extends UniTest:
         "vector_utf8",
         "integer_text_bytes",
         "string_key_bytes",
+        "ascii_byte_readers",
         "parallelize",
         "parallel_above_breakers",
         "gpu_offload",
