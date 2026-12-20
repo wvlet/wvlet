@@ -467,6 +467,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineCaseLookupTest checks that the flag reaches the projections, and CaseWhenTest that
     // looked-up branches give the same values as the comparison passes
     Optimization.CaseLookup -> "Changes how CASE expressions choose their branches, not the plan",
+    // EngineVectorUtf8Test checks that the flag reaches the to_utf8 calls, and Utf8KernelTest that
+    // the kernel gives the same bytes as the row function
+    Optimization.VectorUtf8 -> "Changes how to_utf8 calls compute their output, not the plan",
     // EngineDictionaryAggFiltersTest checks that the flag reaches the aggregates, and
     // PerSharedDictEntryTest that per-entry results give the same values as per-row evaluation
     Optimization.DictionaryAggFilters ->
