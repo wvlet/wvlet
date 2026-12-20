@@ -387,7 +387,7 @@ private[distributed] class FragmentWriter(
         int(T.Const)
         ptype(t)
         value(v)
-      case CastExpr(child, t, tryCast, checked, _) =>
+      case CastExpr(child, t, tryCast, checked, _, _) =>
         int(T.CastExpr)
         expr(child)
         ptype(t)

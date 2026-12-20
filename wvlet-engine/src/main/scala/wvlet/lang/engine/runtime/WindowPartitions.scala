@@ -168,7 +168,7 @@ private[runtime] object WindowPartitions:
     e match
       case c: ColRef =>
         Some(c.index)
-      case CastExpr(x, PType.Int64, false, _, _) if x.ptype == PType.Int32 =>
+      case CastExpr(x, PType.Int64, false, _, _, _) if x.ptype == PType.Int32 =>
         injectiveIn(x)
       case Arith(ArithOp.Add, x, c: Const, PType.Int32 | PType.Int64) if c.value != null =>
         integer(x)
@@ -193,7 +193,7 @@ private[runtime] object WindowPartitions:
           if isDate(c.ptype) && unitOrder.contains(b.unit) &&
             (c.ptype != PType.Date || unitOrder.indexOf(b.unit) >= unitOrder.indexOf("day")) =>
         Some((c, b.unit))
-      case CastExpr(c: ColRef, PType.Date, false, _, _) if c.ptype == PType.Timestamp =>
+      case CastExpr(c: ColRef, PType.Date, false, _, _, _) if c.ptype == PType.Timestamp =>
         Some((c, "day"))
       case _ =>
         None

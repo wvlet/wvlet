@@ -29,7 +29,7 @@ case object Utf8Kernel extends (Array[Any] => Any):
   /** The UTF-8 bytes of every row of `arg`, NULL where it is NULL */
   def eval(arg: VExpr, b: Batch): Vec =
     arg match
-      case CastExpr(i, PType.Str, _, _, _) if isInteger(i.ptype) =>
+      case CastExpr(i, PType.Str, _, _, _, _) if isInteger(i.ptype) =>
         i.eval(b) match
           case v: LongVec if v.ptype == PType.Int64 =>
             digits(v.nulls, b.size, k => v.values(k))

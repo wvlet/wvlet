@@ -63,6 +63,7 @@ trait PhysicalSteps:
     vectorSubstring = enabled(Optimization.VectorSubstring),
     vectorUtf8 = enabled(Optimization.VectorUtf8),
     integerTextBytes = enabled(Optimization.IntegerTextBytes),
+    intQuotient = enabled(Optimization.IntQuotient),
     foldConstants = enabled(Optimization.FoldConstants),
     windowSortKernels = enabled(Optimization.WindowSortKernels),
     scanRowFilters = enabled(Optimization.ScanRowFilters),

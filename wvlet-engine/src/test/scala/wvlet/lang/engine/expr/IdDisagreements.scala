@@ -88,6 +88,7 @@ object IdDisagreements:
     "Coalesce.ptype"        -> "sig leaves the type out",
     "FusedDecimalMul.ptype" -> "sig leaves the type out",
     "CastExpr.textBytes"    -> "sig leaves it out: the rows hold the same text either way",
+    "CastExpr.intQuotient"  -> "sig leaves it out: the rows hold the same values either way",
     "Const.value"           -> "sig of a typed constant doesn't print the value's class",
     "InList.values"         -> "sig of a typed list doesn't print the values' classes"
   )

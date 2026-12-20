@@ -236,7 +236,7 @@ object EagerAggregation extends Pass:
         safe(l) && safe(r)
       case Arith(ArithOp.Div | ArithOp.IntDiv | ArithOp.Mod, l, Const(v: Number, _), _) =>
         v.doubleValue != 0 && safe(l)
-      case CastExpr(child, to, tryCast, _, _) =>
+      case CastExpr(child, to, tryCast, _, _, _) =>
         val widens =
           (child.ptype, to) match
             case (PType.Int32 | PType.Int64 | _: PType.Decimal, PType.Float64) =>

@@ -24,6 +24,7 @@ import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.DeferredNullChecks
 import wvlet.lang.engine.expr.SubstringKernel
 import wvlet.lang.engine.expr.IntegerTextBytes
+import wvlet.lang.engine.expr.IntQuotient
 import wvlet.lang.engine.expr.Utf8Kernel
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Planner
@@ -127,6 +128,7 @@ object Lowering:
       vectorSubstring: Boolean = false,
       vectorUtf8: Boolean = false,
       integerTextBytes: Boolean = false,
+      intQuotient: Boolean = false,
       mergeJoin: Boolean = false,
       mergeAnyKey: Boolean = false,
       mergeMinBuildRows: Double = MergeJoinOp.MinBuildRows
@@ -171,6 +173,7 @@ object Lowering:
       vectorSubstring,
       vectorUtf8,
       integerTextBytes,
+      intQuotient,
       mergeJoin,
       mergeAnyKey,
       mergeMinBuildRows
@@ -233,6 +236,7 @@ object Lowering:
       vectorSubstring: Boolean,
       vectorUtf8: Boolean,
       integerTextBytes: Boolean,
+      intQuotient: Boolean,
       mergeJoin: Boolean,
       mergeAnyKey: Boolean,
       mergeMinBuildRows: Double
@@ -291,6 +295,7 @@ object Lowering:
               vectorSubstring = vectorSubstring,
               vectorUtf8 = vectorUtf8,
               integerTextBytes = integerTextBytes,
+              intQuotient = intQuotient,
               valueSelectivity = valueSelectivity,
               columnImpliedRowFilters = columnImpliedRowFilters,
               deferredNullChecks = deferredNullChecks
@@ -344,10 +349,15 @@ object Lowering:
           IntegerTextBytes.rewrite(kernels)
         else
           kernels
+      val quotients =
+        if intQuotient then
+          IntQuotient.rewrite(texts)
+        else
+          texts
       if deferredNullChecks then
-        DeferredNullChecks(texts)
+        DeferredNullChecks(quotients)
       else
-        texts
+        quotients
 
     end expr
 

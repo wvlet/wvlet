@@ -133,14 +133,17 @@ end Const
   * A cast to `ptype`. `checked` marks an explicit CAST, whose value must fit a DECIMAL's precision
   * ([[Kernels.cast]]); the binder's implicit casts to a common type are unchecked. With `textBytes`
   * (`integer_text_bytes`), an INTEGER or BIGINT cast to a string is written as ASCII bytes
-  * ([[IntegerTextBytes]]) instead of one String per row
+  * ([[IntegerTextBytes]]) instead of one String per row. With `intQuotient` (`int_quotient`), an
+  * INTEGER or BIGINT cast of `/` over two INTEGER values rounds the quotient in integers
+  * ([[IntQuotient]])
   */
 case class CastExpr(
     child: VExpr,
     ptype: PType,
     tryCast: Boolean = false,
     checked: Boolean = false,
-    textBytes: Boolean = false
+    textBytes: Boolean = false,
+    intQuotient: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def display: String               =
@@ -156,9 +159,16 @@ case class CastExpr(
         ""
     s"${prefix}${name}(${child.display} as ${ptype})"
 
-  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked, textBytes), Seq(child))
+  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked, textBytes, intQuotient), Seq(child))
 
   def eval(b: Batch): Vec =
+    child match
+      case a: Arith if intQuotient =>
+        IntQuotient.eval(this, a, b)
+      case _ =>
+        evalChild(b)
+
+  private def evalChild(b: Batch): Vec =
     val v = child.eval(b)
     if v.ptype == ptype then
       v
@@ -1670,31 +1680,34 @@ object Kernels:
         if b(i) == 0 && (nulls == null || !nulls(i)) then
           divisionByZero()
         i += 1
-      i = 0
+    // One loop per operator: comparing enum cases per row calls equals
+    op match
+      case ArithOp.Add =>
+        intLoop(n, o, nulls)(i => a(i).toLong + b(i))
+      case ArithOp.Sub =>
+        intLoop(n, o, nulls)(i => a(i).toLong - b(i))
+      case ArithOp.Mul =>
+        intLoop(n, o, nulls)(i => a(i).toLong * b(i))
+      case ArithOp.Mod =>
+        intLoop(n, o, nulls)(i => a(i).toLong % b(i))
+      case _ =>
+        intLoop(n, o, nulls)(i => a(i).toLong / b(i))
+    o
+
+  end intArith
+
+  /** `o(i) = f(i)` for each non-NULL row, failing when a result leaves the INTEGER range */
+  private inline def intLoop(n: Int, o: Array[Int], nulls: Array[Boolean])(
+      inline f: Int => Long
+  ): Unit =
+    var i = 0
     while i < n do
       if nulls == null || !nulls(i) then
-        val x = a(i).toLong
-        val y = b(i).toLong
-        val v =
-          op match
-            case ArithOp.Add =>
-              x + y
-            case ArithOp.Sub =>
-              x - y
-            case ArithOp.Mul =>
-              x * y
-            case _ =>
-              if op == ArithOp.Mod then
-                x % y
-              else
-                x / y
+        val v = f(i)
         if v != v.toInt then
           throw ArithmeticException("integer overflow")
         o(i) = v.toInt
       i += 1
-    o
-
-  end intArith
 
   private def arithOf(op: ArithOp, l: Vec, r: Vec, out: PType, nulls: Array[Boolean]): Vec =
     val n = l.size

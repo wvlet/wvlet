@@ -308,7 +308,8 @@ object ExprSamples:
           of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*) ++
           of("tryCast")(x.copy(tryCast = !x.tryCast)) ++
           of("checked")(x.copy(checked = !x.checked)) ++
-          of("textBytes")(x.copy(textBytes = !x.textBytes))
+          of("textBytes")(x.copy(textBytes = !x.textBytes)) ++
+          of("intQuotient")(x.copy(intQuotient = !x.intQuotient))
       case x: Arith =>
         of("op")(ops(ArithOp.values, x.op).map(o => x.copy(op = o))*) ++
           of("left")(x.copy(left = otherChild(x.left))) ++

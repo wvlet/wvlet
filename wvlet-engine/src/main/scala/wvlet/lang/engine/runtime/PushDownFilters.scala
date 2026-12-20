@@ -586,7 +586,7 @@ object PushDownFilters extends Pass:
     e match
       case c: ColRef =>
         cols.contains(ColumnId(c.index))
-      case CastExpr(c, _, _, _, _) =>
+      case CastExpr(c, _, _, _, _, _) =>
         isColumnOf(c, cols)
       case _ =>
         false

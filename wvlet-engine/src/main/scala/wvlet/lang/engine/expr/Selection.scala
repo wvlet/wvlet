@@ -141,7 +141,7 @@ object Selection:
           true
         case Arith(op, _, _, PType.Float64) =>
           op == ArithOp.Add || op == ArithOp.Sub || op == ArithOp.Mul
-        case CastExpr(child, t, tryCast, _, _) =>
+        case CastExpr(child, t, tryCast, _, _, _) =>
           tryCast || child.ptype == t || isWidening(child.ptype, t)
         case _ =>
           // Integer and decimal arithmetic overflows and divides by zero; row functions are opaque

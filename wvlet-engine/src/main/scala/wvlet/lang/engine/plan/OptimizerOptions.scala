@@ -1537,6 +1537,13 @@ enum Optimization(val name: String):
     */
   case StringKeyBytes extends Optimization("string_key_bytes")
 
+  /**
+    * An INTEGER or BIGINT cast of `a / b` over INTEGER values (the `/` itself returns a double)
+    * rounds the quotient in integers ([[wvlet.lang.engine.expr.IntQuotient]]), with the same
+    * results, instead of converting both sides to doubles, dividing, and rounding back
+    */
+  case IntQuotient extends Optimization("int_quotient")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */
