@@ -127,21 +127,31 @@ object ModelExtractor:
         SqlParser(unit).parse()
       else
         WvletParser(unit).parse()
-    val queries =
+    val statements =
       plan match
         case p: PackageDef =>
           p.statements
-            .collect { case q: Query =>
-              q
-            }
-        case q: Query =>
-          List(q)
-        case _ =>
-          Nil
+        case other =>
+          List(other)
+    val queries = statements.collect { case q: Query =>
+      q
+    }
+    val local =
+      statements
+        .collect {
+          case m: ModelDef =>
+            m.name.name
+          case v: ValDef =>
+            v.name.name
+        }
+        .map(_.toLowerCase)
+        .toSet
     if queries.size == 1 then
-      List(QuerySource(input.name, queries.head, Some(input.name)))
+      List(QuerySource(input.name, queries.head, Some(input.name), local))
     else
-      queries.zipWithIndex.map((q, i) => QuerySource(s"${input.name}#${i + 1}", q))
+      queries.zipWithIndex.map((q, i) => QuerySource(s"${input.name}#${i + 1}", q, None, local))
+
+  end parse
 
   /** The .wv and .sql files of the given files and folders, searched recursively */
   def readInputs(paths: Seq[String]): List[ExtractionInput] =
@@ -214,12 +224,13 @@ object ModelExtractor:
       n
     def labels(n: Int): List[String] = (1 to n).map(i => s"q${i}").toList
 
-    val groups = blocks
+    val position = sources.map(_.name).zipWithIndex.toMap
+    val groups   = blocks
       .result()
       .groupBy(_.tableKey)
       .values
       .toList
-      .sortBy(g => sources.indexOf(g.head.source))
+      .sortBy(g => position(g.head.source.name))
     groups.foreach { group =>
       if group.size < 2 then
         group.foreach(b => skipped += b.source.name -> "no other query reads the same tables")
@@ -246,7 +257,7 @@ object ModelExtractor:
               else
                 s"${main}_by_${keyNames.mkString("_")}"
             QueryFusion.fuseAggregates(base, part, labels(part.size)) match
-              case Right((model, _)) =>
+              case Right(model) =>
                 val named = rename(model, modelName(base))
                 models += named
                 remaining = remaining.filterNot(b => named.queries.exists(_.block eq b))
@@ -284,8 +295,10 @@ object ModelExtractor:
           skipped += b.source.name -> reason
         }
     }
-    val order = sources.map(_.name)
-    ExtractionReport(models.result(), skipped.result().sortBy(s => order.indexOf(s._1)))
+    // A query a model left out says why, instead of the generic reason
+    val leftOut = models.result().flatMap(_.leftOut).toMap
+    val reasons = skipped.result().map((n, r) => n -> leftOut.getOrElse(n, r))
+    ExtractionReport(models.result(), reasons.sortBy(s => position(s._1)))
 
   end extractFrom
 

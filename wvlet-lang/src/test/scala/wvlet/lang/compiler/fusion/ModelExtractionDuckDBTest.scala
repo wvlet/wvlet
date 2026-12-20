@@ -40,6 +40,11 @@ class ModelExtractionDuckDBTest extends UniTest:
     """create table s as select * from (values
       |  (1, 100, 1.5), (2, 200, 2.5), (1, 300, null), (3, 400, 4.0), (9, 500, 1.0)
       |) as v(dk, i, p)""".stripMargin,
+    """create table t2 as select * from (values
+      |  (date '2024-01-03', 1, 1), (date '2024-01-20', 2, 2), (date '2024-02-01', 3, 1),
+      |  (date '2024-03-05', null, 2)
+      |) as v(dt, b, c)""".stripMargin,
+    """create table p as select * from (values (1, 10.5), (2, 20.0), (3, null)) as v(k, "Amount Paid")""",
     """create table d as select * from (values
       |  (1, 2000, 12, 'd1'), (2, 2001, 12, 'd2'), (3, 2000, 1, 'd3')
       |) as v(k, y, m, dt)""".stripMargin
@@ -67,6 +72,17 @@ class ModelExtractionDuckDBTest extends UniTest:
       "select a as k, count_if(b > 5) as big from t as x where x.c = 2 group by 1 having count(*) > 0 order by k limit 3",
       true
     ),
+    // An expression key named by its select item, and unnamed aggregates
+    ExtractionInput(
+      "e1.sql",
+      "select date_trunc('month', dt) as mo, sum(b), count(*) from t2 where c = 1 group by 1",
+      true
+    ),
+    ExtractionInput(
+      "e2.sql",
+      "select date_trunc('month', dt) as month, max(b) as mx from t2 where c = 2 group by 1",
+      true
+    ),
     // Over all rows
     ExtractionInput(
       "s1.sql",
@@ -89,7 +105,28 @@ class ModelExtractionDuckDBTest extends UniTest:
       "from s as x join d as z on x.dk = z.k where z.m = 12 select x.i, z.dt",
       false
     ),
-    ExtractionInput("j3.sql", "select s.i, d.m from s join d on s.dk = d.k order by s.i desc", true)
+    ExtractionInput(
+      "j3.sql",
+      "select s.i, d.m from s join d on s.dk = d.k order by s.i desc",
+      true
+    ),
+    // A quoted column name
+    ExtractionInput(
+      "p1.sql",
+      "select d.y, sum(p.\"Amount Paid\") as paid from p join d on p.k = d.k where d.m = 12 group by d.y",
+      true
+    ),
+    ExtractionInput(
+      "p2.sql",
+      "select p.\"Amount Paid\", d.dt from p join d on p.k = d.k where d.y = 2000",
+      true
+    ),
+    // An order by over input columns, which the model doesn't have
+    ExtractionInput(
+      "o1.sql",
+      "select x.a, sum(x.b) as s from t as x where c = 3 group by x.a order by sum(x.b) desc",
+      true
+    )
   )
 
   private def compile(wv: String): String =
@@ -108,7 +145,9 @@ class ModelExtractionDuckDBTest extends UniTest:
     val report = ModelExtractor.extract(inputs)
     debug(report.render)
     report.models.map(_.kind).toSet shouldBe Set(FusionKind.Aggregate, FusionKind.Rows)
-    report.models.flatMap(_.queries).size shouldBe inputs.size
+    report.skipped.map(_._1) shouldBe List("o1.sql")
+    report.skipped.head._2 shouldContain "reads input column"
+    report.models.flatMap(_.queries).size shouldBe inputs.size - 1
 
     val conn = DuckDBSqlConnector.withNewSession()
     try

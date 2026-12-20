@@ -38,11 +38,11 @@ object ColumnRefs:
     e match
       case d @ DotRef(q: Identifier, n: Identifier, _, _)
           if aliases.contains(q.unquotedValue.toLowerCase) =>
-        Some(ColumnRef(Some(q.unquotedValue.toLowerCase), n.unquotedValue.toLowerCase))
+        Some(ColumnRef(Some(q.unquotedValue.toLowerCase), nameOf(n)))
       case _: Wildcard | _: DigitIdentifier | _: ContextInputRef =>
         None
       case i: Identifier =>
-        Some(ColumnRef(None, i.unquotedValue.toLowerCase))
+        Some(ColumnRef(None, nameOf(i)))
       case _ =>
         None
 
@@ -145,6 +145,19 @@ object ColumnRefs:
         None
     }
 
-  def ident(name: String): Identifier = UnquotedIdentifier(name, NoSpan)
+  /** A column's name: lowercase when unquoted, as engines fold it, and as written when quoted */
+  private def nameOf(i: Identifier): String =
+    i match
+      case u: UnquotedIdentifier =>
+        u.unquotedValue.toLowerCase
+      case other =>
+        other.unquotedValue
+
+  /** An identifier for `name`, quoted unless it is a lowercase plain name */
+  def ident(name: String): Identifier =
+    if name.matches("[a-z_][a-z0-9_]*") then
+      UnquotedIdentifier(name, NoSpan)
+    else
+      BackQuotedIdentifier(name, DataType.UnknownType, NoSpan)
 
 end ColumnRefs

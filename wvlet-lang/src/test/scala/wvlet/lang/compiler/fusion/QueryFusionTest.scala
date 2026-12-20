@@ -133,13 +133,25 @@ class QueryFusionTest extends UniTest:
 
   test("don't mask an aggregate that fusion doesn't know") {
     val r = extract(
-      sql("q1.sql", "select a, array_agg(b) as l from t where c = 1 group by a"),
+      sql("q1.sql", "select a, sum(b) as s1, array_agg(b) as l from t where c = 1 group by a"),
       sql("q2.sql", "select a, sum(b) as s from t where c = 2 group by a"),
       sql("q3.sql", "select a, max(b) as m from t where c = 3 group by a")
     )
     r.models.size shouldBe 1
     r.models.head.queries.map(_.block.source.name) shouldBe List("q2.sql", "q3.sql")
-    r.skipped.map(_._1) shouldBe List("q1.sql")
+    r.skipped shouldBe List("q1.sql" -> "unsupported: an unknown function")
+    // The columns q1 added before it was left out are gone too
+    r.render shouldNotContain "s1"
+  }
+
+  test("don't fuse queries over a model their own file defines") {
+    val q = "model base = { from t }\nfrom base where c = 1 group by a agg b.sum as s"
+    val r = extract(
+      ExtractionInput("a.wv", q, false),
+      ExtractionInput("b.wv", q.replace("c = 1", "c = 2"), false)
+    )
+    r.models shouldBe Nil
+    r.skipped.map(_._2).head shouldContain "which its file defines"
   }
 
   test("don't fuse different grouping keys or join conditions") {

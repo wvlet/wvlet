@@ -53,13 +53,16 @@ case class FusedQuery(block: QueryBlock, rewritten: Query)
   *   the queries rewritten to read it
   * @param warnings
   *   what to check before adopting the model
+  * @param leftOut
+  *   the queries considered but left out, by source name, with the reason
   */
 case class FusedModel(
     name: String,
     kind: FusionKind,
     body: Query,
     queries: List[FusedQuery],
-    warnings: List[String]
+    warnings: List[String],
+    leftOut: List[(String, String)] = Nil
 ):
   /** The model definition */
   def modelDef: ModelDef = ModelDef(TableName(name), Nil, None, body, NoSpan)
@@ -169,13 +172,13 @@ object QueryFusion:
 
   /**
     * Fuse aggregating blocks with equal grouping keys into one aggregated model. Blocks whose items
-    * can't be masked (an unknown function over a non-key column) are left out and returned
+    * can't be masked (an unknown function over a non-key column) are left out of the model
     */
   def fuseAggregates(
       name: String,
       blocks: List[QueryBlock],
       labels: List[String]
-  ): Either[String, (FusedModel, List[QueryBlock])] =
+  ): Either[String, FusedModel] =
     try
       val ms0       = members(blocks, labels)
       val ref       = ms0.head
@@ -206,14 +209,17 @@ object QueryFusion:
         val k = ExprKey.of(e).getOrElse(refuse("a volatile call"))
         columns.getOrElseUpdate(k, (uniqueName(preferred), e))._1
 
-      val dropped  = List.newBuilder[QueryBlock]
       val restores = List.newBuilder[(Member, Expression, List[Attribute])]
+      val leftOut  = List.newBuilder[(String, String)]
       ms0
         .zip(residuals)
         .foreach { (m, w) =>
           val mask                       = ExprKey.andAll(w.map(m.canon))
           val keyIndex: Map[String, Int] = m.block.agg.get.keys.map(m.key).zipWithIndex.toMap
+          val savedNames                 = names.clone()
+          val savedColumns               = columns.clone()
           try
+            checkTail(m.block)
             val outputs = m
               .block
               .items
@@ -241,15 +247,18 @@ object QueryFusion:
                 restore += ident(column(h, s"having_${m.label}"))
               }
             val items = outputs.map { (item, i, target) =>
-              val outName = item.outputName(i)
-              SingleColumn(ident(outName), ident(target), NoSpan): Attribute
+              // An unnamed item takes the model column's unique name
+              SingleColumn(ident(item.name.getOrElse(target)), ident(target), NoSpan): Attribute
             }
             restores += ((m, ExprKey.andAll(restore.result()).orNull, items))
           catch
-            case e: ColumnRefs.Opaque =>
-              dropped += m.block
-            case e: Unmaskable =>
-              dropped += m.block
+            case e @ (_: ColumnRefs.Opaque | _: Unmaskable) =>
+              leftOut += m.block.source.name -> s"unsupported: ${e.getMessage}"
+              // Left out, with the columns it added: the model serves the other queries
+              names.clear()
+              names ++= savedNames
+              columns.clear()
+              columns ++= savedColumns
           end try
         }
 
@@ -266,29 +275,23 @@ object QueryFusion:
           else
             GroupBy(
               input,
-              keyExprs.zip(keyNames).map((k, n) => UnresolvedGroupingKey(ident(n), k, NoSpan)),
+              keyExprs.map(k => UnresolvedGroupingKey(NameExpr.EmptyName, k, NoSpan)),
               NoSpan
             )
-        val keyItems =
+        val keyItems = keyExprs.zip(keyNames).map((k, n) => SingleColumn(ident(n), k, NoSpan))
+        val aggItems = columns.values.map((n, e) => SingleColumn(ident(n), e, NoSpan)).toList
+        // Keys go in the select so they carry their names: `group by` prints only expressions
+        val body =
           if scalarAgg then
-            Nil
+            Query(Agg(grouped, Nil, aggItems, NoSpan), NoSpan)
           else
-            keyNames.map(n => SingleColumn(ident(n), ident(n), NoSpan))
-        val body = Query(
-          Agg(
-            grouped,
-            keyItems,
-            columns.values.map((n, e) => SingleColumn(ident(n), e, NoSpan)).toList,
-            NoSpan
-          ),
-          NoSpan
-        )
+            Query(Project(grouped, keyItems ++ aggItems, NoSpan), NoSpan)
         val queries = used.map { (m, restore, items) =>
           val src: Relation = TableRef(ident(name), NoSpan)
           val restored      = Project(filtered(src, Option(restore)), items, NoSpan)
           FusedQuery(m.block, replace(m.block.source.query, m.block.itemsNode.get, restored))
         }
-        Right((FusedModel(name, FusionKind.Aggregate, body, queries, Nil), dropped.result()))
+        Right(FusedModel(name, FusionKind.Aggregate, body, queries, Nil, leftOut.result()))
       end if
     catch
       case e: Refused =>
@@ -380,6 +383,26 @@ object QueryFusion:
         Left(e.getMessage)
       case e: ColumnRefs.Opaque =>
         Left(e.getMessage)
+
+  /**
+    * Refuse a block whose nodes above its items read anything but its output columns, such as SQL's
+    * `order by sum(x.b)`: the model has no input columns to read
+    */
+  private def checkTail(b: QueryBlock): Unit =
+    val outputs                  = b.items.get.zipWithIndex.map((it, i) => it.outputName(i)).toSet
+    def go(p: LogicalPlan): Unit =
+      if !b.itemsNode.exists(_ eq p) then
+        p.childExpressions
+          .foreach { e =>
+            ColumnRefs
+              .collect(e, b.aliases)
+              .foreach { r =>
+                if r.qualifier.isDefined || !outputs.contains(r.name) then
+                  throw Unmaskable(s"${p.nodeName} reads input column ${r}")
+              }
+          }
+        p.children.foreach(go)
+    go(b.source.query.body)
 
   /** The filter conjuncts all members share (as the first member writes them), and each rest */
   private def splitFilters(ms: List[Member]): (List[Expression], List[List[Expression]]) =

@@ -26,8 +26,16 @@ import wvlet.lang.model.plan.*
   *   the parsed query
   * @param file
   *   the file, when it holds this query alone
+  * @param localNames
+  *   the lowercase names of the models and values its file defines, which a rewrite elsewhere can't
+  *   read
   */
-case class QuerySource(name: String, query: Query, file: Option[String] = None)
+case class QuerySource(
+    name: String,
+    query: Query,
+    file: Option[String] = None,
+    localNames: Set[String] = Set.empty
+)
 
 /**
   * A table that a query block reads
@@ -54,17 +62,13 @@ object BlockItem:
         d.name.leafName.toLowerCase
       case f: FunctionApply =>
         val fn   = ExprKey.functionName(f).getOrElse("f")
-        val args = f
-          .args
-          .map(_.value)
-          .collect {
-            case n: NameExpr if !n.isInstanceOf[Wildcard] =>
-              n.leafName.toLowerCase
-          }
+        val args = f.args.map(_.value).filterNot(_.isInstanceOf[Wildcard])
         if args.isEmpty then
           s"${fn}_all"
+        else if args.forall(_.isInstanceOf[Identifier]) then
+          (fn :: args.map(_.asInstanceOf[Identifier].leafName.toLowerCase)).mkString("_")
         else
-          (fn :: args).mkString("_")
+          s"${fn}_${i + 1}"
       case _ =>
         s"col${i + 1}"
 
@@ -249,6 +253,9 @@ object QueryBlock:
       unsupported("a table read twice under one name")
     if tables.map(_.name).distinct.size != tables.size then
       unsupported("a self join")
+    tables
+      .find(t => src.localNames.contains(t.name))
+      .foreach(t => unsupported(s"reads ${t.name}, which its file defines"))
     QueryBlock(src, n, tables, joinConds, where, agg, items, itemsNode, rowsNode)
 
   end extract

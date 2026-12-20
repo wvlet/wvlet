@@ -10,7 +10,8 @@
   - A grouped query whose filter differs from the shared one is restored by `count_if(W) > 0`. Without it, a masked aggregation returns groups that only the other queries' rows formed.
   - Join conditions (and filter conjuncts over two tables) must be equal across the fused queries. Otherwise the model's `or` of them would compute a cross join.
 - `where W` drops rows where `W` is NULL, as the original filter did. Keep compensations as filters over flag or count columns, never as `W = true` or `coalesce`.
-- Only the outermost block of each query fuses; the nodes above it (`order by`, `limit`, `add`, ...) stay in the rewrite as they were.
+- Only the outermost block of each query fuses; the nodes above it (`order by`, `limit`, `add`, ...) stay in the rewrite as they were, so a query whose tail reads anything but its output columns (SQL's `order by sum(x.b)`) is left out.
+- A rewrite reads the model only by names: grouping keys and every column are named in the model's `select`, and a query is left out when it reads a model or value its own file defines.
 - Masks print with existing functions, so the output is Wvlet any release parses. The formatter writes `count_if((c = 1))`: in a call, `c = 1` would otherwise name an argument.
 
 ## Gates

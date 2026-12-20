@@ -313,7 +313,8 @@ model store_sales_by_ss_item_sk = {
   from store_sales
   where (ss_quantity between 1 and 20 or ss_quantity > 40)
   group by ss_item_sk
-  agg
+  select
+    ss_item_sk,
     sum(if ss_quantity between 1 and 20 then ss_net_paid else null) as paid,
     count_if(ss_quantity between 1 and 20) as rows_q1,
     count_if(ss_quantity > 40) as orders
