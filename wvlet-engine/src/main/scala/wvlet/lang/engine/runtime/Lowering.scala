@@ -23,6 +23,7 @@ import wvlet.lang.engine.expr.AndExpr
 import wvlet.lang.engine.expr.AsciiBytesKernel
 import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.DeferredNullChecks
+import wvlet.lang.engine.expr.FusedArith
 import wvlet.lang.engine.expr.SubstringKernel
 import wvlet.lang.engine.expr.IntegerTextBytes
 import wvlet.lang.engine.expr.AsciiByteReaders
@@ -85,7 +86,9 @@ object Lowering:
     * takes the per-column filters implied by a multi-column `or` conjunct
     * ([[ScanFilters.columnImplied]]). With `deferredNullChecks`, IS NULL of a column not gathered
     * yet reads the column's positions and source nulls ([[DeferredNullChecks]]). With
-    * `fusedDecimalArith`, decimal `x * (c ± y)` computes in one loop ([[FuseDecimalArith]])
+    * `fusedDecimalArith`, decimal `x * (c ± y)` computes in one loop ([[FuseDecimalArith]]). With
+    * `fusedArith`, numeric operator trees of projections and filters evaluate in one pass per
+    * batch, after common subexpressions are shared ([[FusedArith]])
     */
   def apply(
       p: RuntimePlan,
@@ -123,6 +126,7 @@ object Lowering:
       columnImpliedRowFilters: Boolean = false,
       deferredNullChecks: Boolean = false,
       fusedDecimalArith: Boolean = false,
+      fusedArith: Boolean = false,
       semiAntiOneProbe: Boolean = false,
       cseHashedKeys: Boolean = false,
       cseFunctionIds: Boolean = false,
@@ -171,6 +175,7 @@ object Lowering:
       columnImpliedRowFilters,
       deferredNullChecks,
       fusedDecimalArith,
+      fusedArith,
       semiAntiOneProbe,
       cseHashedKeys,
       cseFunctionIds,
@@ -237,6 +242,7 @@ object Lowering:
       columnImpliedRowFilters: Boolean,
       deferredNullChecks: Boolean,
       fusedDecimalArith: Boolean,
+      fusedArith: Boolean,
       semiAntiOneProbe: Boolean,
       cseHashedKeys: Boolean,
       cseFunctionIds: Boolean,
@@ -381,17 +387,27 @@ object Lowering:
 
     /**
       * The input with the common subexpressions of `exprs` appended ([[CommonSubexpressions]]), and
-      * the expressions over it
+      * the expressions over it. With `fuse` and `fusedArith`, their numeric operator trees are
+      * fused ([[FusedArith]])
       */
-    private def shared(input: Operator, exprs: IndexedSeq[VExpr]): (Operator, IndexedSeq[VExpr]) =
+    private def shared(
+        input: Operator,
+        exprs: IndexedSeq[VExpr],
+        fuse: Boolean = false
+    ): (Operator, IndexedSeq[VExpr]) =
+      val finish: VExpr => VExpr =
+        if fuse && fusedArith then
+          FusedArith.rewrite
+        else
+          identity
       if commonSubexpressions then
-        CommonSubexpressions.share(input, exprs, cseHashedKeys, cseFunctionIds)
+        CommonSubexpressions.share(input, exprs, cseHashedKeys, cseFunctionIds, finish)
       else
-        (input, exprs)
+        (input, exprs.map(finish))
 
     /** Rows of `in` for which `cond` is true, with its common subexpressions computed once */
     private def filterOver(in: Operator, cond: VExpr): Operator =
-      val (input, conds) = shared(in, IndexedSeq(cond))
+      val (input, conds) = shared(in, IndexedSeq(cond), fuse = true)
       if input eq in then
         FilterOp(in, conds.head)
       else
@@ -490,7 +506,7 @@ object Lowering:
           filterOver(lower(child), expr(cond, positions(child)))
         case Project(child, exprs, _) =>
           val pos         = positions(child)
-          val (input, es) = shared(lower(child), exprs.map(expr(_, pos)))
+          val (input, es) = shared(lower(child), exprs.map(expr(_, pos)), fuse = true)
           ProjectOp(input, es, p.schema)
         case Sort(child, keys, limit) =>
           val pos = positions(child)

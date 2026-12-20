@@ -117,6 +117,8 @@ class ExprIdTest extends UniTest:
       case f: FusedDecimalMul =>
         f.id shouldBe Arith(ArithOp.Mul, f.x, f.inner, f.ptype).id
         f.copy(innerLeft = true).id shouldBe Arith(ArithOp.Mul, f.inner, f.x, f.ptype).id
+      case f: FusedArith =>
+        f.id shouldBe f.tree.id
       case p: PerDictEntry =>
         p.id shouldBe p.inner.id
       case p: PerSharedDictEntry =>
@@ -470,6 +472,7 @@ class ExprIdTest extends UniTest:
           "Materialized",
           "SharedRef",
           "FusedDecimalMul",
+          "FusedArith",
           "PerDictEntry",
           "PerSharedDictEntry",
           "InKeyBloom",

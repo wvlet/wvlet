@@ -315,6 +315,8 @@ private[exec] object DenseSelectedRows:
       case f: FusedDecimalMul =>
         // Decimal products and sums of decimals don't divide
         total(f.x) && total(f.inner)
+      case f: FusedArith =>
+        total(f.tree)
       case _ =>
         false
 

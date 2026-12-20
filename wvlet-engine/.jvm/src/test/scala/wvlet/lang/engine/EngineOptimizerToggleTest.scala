@@ -370,6 +370,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // the projections
     Optimization.FusedDecimalArith ->
       "Changes how decimal products of a constant sum evaluate; they print as before",
+    // FusedArithTest checks that fused trees equal their kernels' values and errors, and
+    // EngineFusedArithTest that the flag reaches projections and filters
+    Optimization.FusedArith -> "Changes how numeric operator trees evaluate; they print as before",
     // EngineAdaptivePartialAggsTest checks that the flag reaches the hash aggregations, and
     // FusedAccumulatorsTest that the column-major fold gives the same counts and sums
     Optimization.ColumnMajorFusedSums ->
