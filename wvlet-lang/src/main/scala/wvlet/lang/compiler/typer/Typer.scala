@@ -33,6 +33,7 @@ import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.model.expr.ArrayConstructor
 import wvlet.lang.model.expr.NameExpr
 import wvlet.lang.model.expr.TypedExpression
+import wvlet.lang.model.expr.WindowApply
 import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.compiler.analyzer.AggregationFunctions
 import wvlet.lang.compiler.analyzer.AggregationResolver
@@ -645,9 +646,18 @@ object Typer extends Phase("typer") with LogSupport:
         // resolves only to a no-arg variant
         // A bare zero-argument def expands only where the input columns are all known: with an
         // unknown schema (e.g. a table missing from the catalog), the identifier may be a column
-        var expandBareDefs                        = true
+        var expandBareDefs = true
+        // f(x) over (...): the declared type of f applies to the windowed value
+        def hoistDeclaredType(w: WindowApply, t: TypedExpression): Expression = TypedExpression(
+          w.copy(base = t.child),
+          t.targetType,
+          t.span
+        )
         def inlineExpr(e: Expression): Expression =
           e match
+            case w @ WindowApply(t: TypedExpression, _, _, _) =>
+              // Before the children, which would cast the body inside the window
+              inlineExpr(hoistDeclaredType(w, t))
             case f: FunctionApply =>
               val newBase =
                 f.base match
@@ -741,6 +751,8 @@ object Typer extends Phase("typer") with LogSupport:
                 case t: TypedExpression =>
                   // The body was typed in the round after it was inlined
                   FunctionInliner.declaredReturnCast(t).getOrElse(t)
+                case w @ WindowApply(t: TypedExpression, _, _, _) =>
+                  hoistDeclaredType(w, t)
                 case done =>
                   done
           end match

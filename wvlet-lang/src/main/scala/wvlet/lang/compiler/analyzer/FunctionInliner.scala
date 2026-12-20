@@ -908,17 +908,18 @@ object FunctionInliner extends ContextLogSupport:
 
         // A new node rather than withDataType: when the body is itself a call of another def,
         // that def's declared type must still apply to its own body
-        val typed =
-          expr match
-            case t: TypedExpression if t.targetType == m.ft.returnType =>
-              t
-            case _ =>
-              TypedExpression(expr, m.ft.returnType, expr.span)
-        f.window match
-          case Some(w) =>
-            WindowApply(typed, w, None, expr.span)
-          case None =>
-            typed
+        // The cast of a windowed call goes around the window: cast(f(x) over (...) as T)
+        val result =
+          f.window match
+            case Some(w) =>
+              WindowApply(expr, w, None, expr.span)
+            case None =>
+              expr
+        result match
+          case t: TypedExpression if t.targetType == m.ft.returnType =>
+            t
+          case _ =>
+            TypedExpression(result, m.ft.returnType, expr.span)
     end match
   end inlineFunctionApply
 
@@ -930,9 +931,16 @@ object FunctionInliner extends ContextLogSupport:
     */
   def declaredReturnCast(t: TypedExpression): Option[Cast] =
     val bodyType = valueType(t.child)
+    // An integer literal takes any integer type it fits: def page: long = 5 needs no cast
+    val literalFits =
+      t.child match
+        case _: LongLiteral =>
+          isInteger(t.targetType)
+        case _ =>
+          false
     Option.when(
-      bodyType != t.targetType && isCastableScalar(bodyType) && isCastableScalar(t.targetType) &&
-        !(isStringLike(bodyType) && isStringLike(t.targetType))
+      bodyType != t.targetType && !literalFits && isCastableScalar(bodyType) &&
+        isCastableScalar(t.targetType)
     )(Cast(t.child, t.targetType, span = t.span))
 
   /**
@@ -979,8 +987,6 @@ object FunctionInliner extends ContextLogSupport:
         true
       case _ =>
         false
-
-  private def isStringLike(dt: DataType): Boolean = dt == DataType.StringType
 
   /** True if a definition of this name is in scope, which shadows a built-in operator */
   def isDefinedInScope(name: String)(using context: Context): Boolean =

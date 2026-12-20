@@ -134,6 +134,29 @@ class DefReturnCastTest extends UniTest:
     generateSQL(query) shouldContain "cast(7 / 2 as int) as a2"
   }
 
+  test("cast a windowed call around its window") {
+    val query =
+      """def count_w(x: long): int = count(x)
+        |from [[1, 'a'], [2, 'a']] as t_rc(v, k)
+        |select count_w(v) over (partition by k) as c
+        |""".stripMargin
+    generateSQL(query) shouldContain "cast(count(v) over (partition by k) as int) as c"
+  }
+
+  test("add no cast for an integer literal body, and fold a def in limit") {
+    val query =
+      """def page_rc: long = 5
+        |def half_page_rc: int = 20 / 2
+        |val lim_rc = half_page_rc
+        |from [[1], [2]] as t_rc(v)
+        |select page_rc as p
+        |limit lim_rc
+        |""".stripMargin
+    val sql = generateSQL(query)
+    sql shouldContain "select 5 as p"
+    sql shouldContain "limit 10"
+  }
+
   test("leave query fragment defs unchanged") {
     val query =
       """def small_rc(n: int) = where x < n

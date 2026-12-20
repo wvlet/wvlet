@@ -941,6 +941,12 @@ object GenSQL extends Phase("generate-sql"):
           eval(a.value)
         case t: TypedExpression =>
           eval(t.child)
+        // A def declared as an integer casts its body
+        case c: Cast
+            if Set[DataType](DataType.IntType, DataType.LongType, DataType.ShortType).contains(
+              c.castType
+            ) =>
+          eval(c.child)
         case u: ArithmeticUnaryExpr =>
           u.sign match
             case Sign.Negative =>
