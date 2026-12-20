@@ -65,7 +65,7 @@ User flow (operators and query writers):
 | Semi / anti join (EXISTS, IN) | Same subquery input with different filters: one probe | Each side checks its own residual on the matched rows. Through `self_join_aggregate` when the condition is `<>` on the same table (q16, q94) |
 | Global aggregate | One aggregation, FILTER per item (#3420) | — |
 | Group by, same keys | One aggregation, FILTER per item | Each side keeps the groups where `count_if(wᵢ) > 0`. HAVING applies after that check |
-| Group by, different keys | Grouping sets over the shared input (q27, q36) | Each side reads its grouping set |
+| Group by, different keys | Grouping sets over the shared input | Each side reads its grouping set. Not built: q27 and q36 have no headroom (see Later PRs) |
 | SELECT DISTINCT / dedup | As a group by with no aggregates | The same group check |
 | Window | Only aggregate windows over the whole partition or a RANGE frame, when both residuals depend on partition keys alone | Ranking and offset functions (rank, row_number, lag/lead, ntile) and ROWS frames see the other side's rows: not fused |
 | UNION ALL of branches over one input | One read, one copy per branch a row matches (an unnest of branch tags) | Each branch's consumer reads its own copies |
@@ -109,7 +109,10 @@ Later PRs, one rule each:
 - **JoinOnKeys:** grouped fusion with the `count_if(wᵢ) > 0` check, for readers of one input joined on its keys (q04, q11, q74, q31).
 - **Extend `aggregate_windows`:** comparisons other than `=`, arithmetic over the aggregate, and sum and count (q01, q30, q81).
 - **Neighbor joins to lag/lead** (q47, q57).
-- **Grouping sets for rollup levels concatenated over one input** (q27, q36).
+- **Grouping sets for rollup levels concatenated over one input** (q27, q36): measured and dropped (2026-12-20).
+  - Only q27 and q36 have this shape. q05, q70, q77, q80 and q86 use `rollup`, which already runs as one aggregation feeding the coarser levels (`GroupingSetPartials`).
+  - Upper bound on spark, SF10, warm, 3 interleaved runs of 30: keeping only the finest level, which skips the coarser aggregations entirely, moved the median from 91.0 to 87.0 ms for q27 and from 86.3 to 85.0 ms for q36, inside the 83–95 ms spread.
+  - The repeated aggregations read small inputs: q36's CTE is already grouped to about 100 rows, and q27's is the filtered join. Revisit only for a workload that concatenates rollup levels over a large input.
 - **UNION ALL fusion with branch copies:** waits for a workload that shows it.
 - **Parallel DISTINCT aggregates:** lets q28 fuse.
 
