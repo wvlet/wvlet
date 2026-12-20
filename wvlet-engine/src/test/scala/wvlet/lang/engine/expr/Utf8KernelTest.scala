@@ -138,6 +138,25 @@ class Utf8KernelTest extends UniTest:
       Utf8Kernel.ascii(v).toSeq shouldBe v.toString.getBytes("UTF-8").toSeq
   }
 
+  test("should digest to_utf8 rows in the same pass") {
+    val args = Seq(
+      (CastExpr(ColRef(0, PType.Int64, "k"), PType.Str), longBatch),
+      (CastExpr(ColRef(0, PType.Int32, "k"), PType.Str), intBatch),
+      (ColRef(0, PType.Str, "s"), strBatch)
+    )
+    for
+      (name, kernel) <- Seq("sha256_binary" -> Utf8Digest.Sha256, "md5_binary" -> Utf8Digest.Md5)
+      (arg, b)       <- args
+    do
+      val plain = call(name, call("to_utf8", arg))
+      val fused = Utf8Kernel.rewrite(plain)
+      fused.asInstanceOf[RowFn].f shouldBe kernel
+      val expected = results(plain, b)
+      results(fused, b) shouldBe expected
+      // The integer-text byte form of the cast reads the same rows
+      results(IntegerTextBytes.rewrite(fused), b) shouldBe expected
+  }
+
   test("should leave other functions to their row functions") {
     val plain = call("md5", ColRef(0, PType.Str, "s"))
     Utf8Kernel.rewrite(plain) shouldBeTheSameInstanceAs plain

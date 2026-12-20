@@ -1533,7 +1533,9 @@ enum Optimization(val name: String):
     * `to_utf8(s)` and `encode(s)` compute over the whole string vector without boxing each row, and
     * over `i::string` of an INTEGER or BIGINT write the digits as bytes without building the String
     * ([[wvlet.lang.engine.expr.Utf8Kernel]]). The cast and the per-row call cost about 0.8 s more
-    * than DuckDB over 40M keys
+    * than DuckDB over 40M keys. A `sha256` or `md5` (as bytes) of such a call digests each row in
+    * the same pass ([[wvlet.lang.engine.expr.Utf8Digest]]): computed apart, the batch of encoded
+    * rows cost about 2 CPU-s more over 4M keys than the per-row call it replaced
     */
   case VectorUtf8 extends Optimization("vector_utf8")
 
