@@ -696,6 +696,25 @@ object StrVec:
       k += 1
     h
 
+  /** Whether bytes `a(aFrom until aTo)` equal `b(bFrom until bTo)` */
+  def bytesEqual(
+      a: Array[Byte],
+      aFrom: Int,
+      aTo: Int,
+      b: Array[Byte],
+      bFrom: Int,
+      bTo: Int
+  ): Boolean =
+    val n = aTo - aFrom
+    if n != bTo - bFrom then
+      return false
+    var k = 0
+    while k < n do
+      if a(aFrom + k) != b(bFrom + k) then
+        return false
+      k += 1
+    true
+
   /** Whether `s` is the text of the ASCII bytes from `from` until `to` */
   def asciiEquals(s: String, data: Array[Byte], from: Int, to: Int): Boolean =
     val n = to - from

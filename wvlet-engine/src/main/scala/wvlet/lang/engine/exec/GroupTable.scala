@@ -1076,7 +1076,7 @@ object GroupTable:
           if s != null then
             StrVec.asciiEquals(s, hb.data, from, to)
           else
-            java.util.Arrays.equals(arena, starts(g), ends(g), hb.data, from, to)
+            StrVec.bytesEqual(arena, starts(g), ends(g), hb.data, from, to)
         else
           val x = v.asInstanceOf[StrVec].str(i)
           if s != null then
