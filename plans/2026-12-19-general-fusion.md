@@ -70,7 +70,8 @@ User flow (operators and query writers):
 | Window | Only aggregate windows over the whole partition or a RANGE frame, when both residuals depend on partition keys alone | Ranking and offset functions (rank, row_number, lag/lead, ntile) and ROWS frames see the other side's rows: not fused |
 | UNION ALL of branches over one input | One read, one copy per branch a row matches (an unnest of branch tags) | Each branch's consumer reads its own copies |
 | INTERSECT / EXCEPT | Not fused | They join different inputs. No TPC-DS shape gains (q14, q38, q87 compare different tables) |
-| LIMIT / TOP-N, volatile expressions, outer references, DISTINCT aggregates | Not fused | DISTINCT waits for a parallel DISTINCT aggregation |
+| LIMIT / TOP-N, volatile expressions, outer references | Not fused | |
+| DISTINCT aggregates | Fused when every fused DISTINCT call takes the same arguments (`fuse_distinct_aggregates`) | `parallel_distinct_aggs` runs them in parallel |
 
 ### Cost guard
 
