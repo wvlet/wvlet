@@ -235,13 +235,21 @@ class Planner(
   private def planInScope(rel: Relation): Operator =
     planDepth += 1
     try
+      // Before the rewrites that key nodes by identity: this one copies the tree
+      val crossFused =
+        if planDepth == 1 && enabled(Optimization.FuseAggregates) &&
+          enabled(Optimization.PrefetchScalarSubqueries)
+        then
+          FuseAggregates.crossJoinLeaves(this, rel)
+        else
+          rel
       val deduped =
         if planDepth == 1 && enabled(Optimization.ShareDuplicateSubqueries) &&
           enabled(Optimization.ShareCTEs)
         then
-          DuplicateSubqueries.rewrite(this, rel)
+          DuplicateSubqueries.rewrite(this, crossFused)
         else
-          rel
+          crossFused
       val r =
         if planDepth == 1 && enabled(Optimization.ShareSubqueryScans) &&
           enabled(Optimization.ShareCTEs)
@@ -259,6 +267,9 @@ class Planner(
         optimizePhysical(planRelation(r))
     finally
       planDepth -= 1
+    end try
+
+  end planInScope
 
   /**
     * Plan the outermost relation: lower it, then the shared CTE bodies for the columns and rows its
@@ -636,35 +647,35 @@ class Planner(
             inputKey(p.child).foreach(k => subs += k -> p)
         case _ =>
     }
-    subs
-      .groupBy(_._1)
-      .values
-      .map(_.map(_._2))
-      .filter(_.size > 1)
-      .foreach { ps =>
-        val merged = Project(ps.head.child, ps.map(_.selectItems.head).toList, NoSpan)
-        val op     =
-          try
-            Option.when(!isCorrelated(merged, Schema.empty))(Planner.nested(this).plan(merged))
-          catch
-            case e: Exception =>
-              // Each subquery is planned and evaluated on its own instead
-              debug(s"Could not merge scalar subqueries: ${e.getMessage}")
-              None
-        op.foreach { op =>
-          val b = Operator.materialize(op)
-          if b.size <= 1 then
-            ps.indices
-              .foreach { i =>
-                val v =
-                  if b.size == 0 then
-                    null
-                  else
-                    b.columns(i).get(0)
-                scalarResults.put(ps(i), Const(v, op.schema(i).ptype))
-              }
-        }
+    val exact   = subs.groupBy(_._1).values.map(_.map(_._2).toList).toList
+    val queries =
+      if enabled(Optimization.FuseAggregates) then
+        FuseAggregates.fuse(this, exact)
+      else
+        exact.filter(_.size > 1).map(FuseAggregates.merged)
+    queries.foreach { (merged, ps) =>
+      val op =
+        try
+          Option.when(!isCorrelated(merged, Schema.empty))(Planner.nested(this).plan(merged))
+        catch
+          case e: Exception =>
+            // Each subquery is planned and evaluated on its own instead
+            debug(s"Could not merge scalar subqueries: ${e.getMessage}")
+            None
+      op.foreach { op =>
+        val b = Operator.materialize(op)
+        if b.size <= 1 then
+          ps.indices
+            .foreach { i =>
+              val v =
+                if b.size == 0 then
+                  null
+                else
+                  b.columns(i).get(0)
+              scalarResults.put(ps(i), Const(v, op.schema(i).ptype))
+            }
       }
+    }
 
   end prefetchScalarSubqueries
 

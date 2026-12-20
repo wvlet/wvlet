@@ -167,6 +167,8 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/SelfJoinAggregate/Traces.lean`, `SelfJoinAggregateTraces.lean` | — | exports the self-join aggregation conformance fixture |
 | `WvletFormal/AggregateWindows/Rule.lean` | `part`: the rows of a key; `mult`: the rows of E of a key; `joined`: I joined with E on I's group key alone (O); `total`: a total of a function over values | `part_joined`: O's partition of a non-NULL key, read at x, is I's group of the key with each row repeated once per row of E of the key; `total_scales`: every total (a value's count, a sum, the non-NULL count) over the partition is that multiple of the group's; `avg_eq`: an avg agrees; `mem_iff`: the partition and the group hold the same values, so a min or max agrees; `covered`: every row of O has a non-NULL key held by I and E. Gap: the engine's plan matching (O's and I's leaves and conditions up to column ids, the semi join by a relation covering O's keys) is not modeled |
 | `WvletFormal/AggregateWindows/Traces.lean`, `AggregateWindowsTraces.lean` | — | exports the aggregate windows conformance fixture |
+| `WvletFormal/Fusion/Rule.lean` | `mask`: `if W then x else null`; `SkipsNull`: an aggregate that reads only non-NULL values; count, sum, min, max, avg, count distinct, and array_agg over values | `masked_eq`: an aggregate that skips NULLs over `where W` equals its masked form over the rows of any filter W implies (`implies_or_left`/`right`: each filter implies their `or`); `countStar_eq`, `countIf_eq`: `count(*)` and `count_if(c)` become `count_if(W)` and `count_if(c and W)`; `filterClause_eq`: `f(x) filter (where W)` over the rows of U equals f over W's rows, for any f; `arrayAgg_differs`: array_agg sees masked-out rows; `cross_one_row`: a cross join of one-row relations is one row. Gap: which inputs the engine groups (bound plans equal up to their top filters) and its cost guard are not modeled |
+| `WvletFormal/Fusion/Traces.lean`, `FusionTraces.lean` | — | exports the aggregate fusion conformance fixture |
 | `WvletFormal/WindowFilter/Rule.lean` | `part`: a window partition; `window`: each row with a value of its partition; `Determined`: one value per partition key | `push`: a determined filter commutes with the window; `pushImplied`: a determined filter implied by another may run below; `split_changes`: one that splits a partition can't |
 | `WvletFormal/SemiAntiProbe/Rule.lean` | `fused`: the left rows with a right row satisfying the EXISTS's condition `m` and none satisfying the NOT EXISTS's `e`, in one pass over the right rows | `anti_semi_eq`: an anti join over a semi join of the same right rows, each filtered by a condition over the right columns (`q`, `p`), keeps the rows `fused` keeps with `q and on₁` and `p and on₂`, in order, duplicates included; `semi_anti_eq`: so does the other nesting. Gap: the engine's plan matching (the same source and keys, column ids across the two scans, the union of their columns and row-group filters) is not modeled |
 | `WvletFormal/SemiAntiProbe/Traces.lean`, `SemiAntiProbeTraces.lean` | — | exports the one-probe EXISTS / NOT EXISTS conformance fixture |
@@ -350,6 +352,13 @@ behavior as traces:
   window) and over i's group. `AggregateWindowsConformanceTest` (engineJVM) runs each query with
   `aggregate_windows` on and off, compares rows with the model and DuckDB, and checks that the rule
   turned min, max, and avg into windows and left the sum, whose two values differ.
+- `lake exe fusion-traces` writes `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/fusion-traces.json`:
+  a table `t(a, b, x)` with NULLs in the filter columns and in x, 4 filters (one keeping no rows),
+  and for count(*), count, count distinct, sum, min, max, avg, and array_agg the value over each
+  filter's rows and the masked value over the rows of their `or`. `FuseAggregatesConformanceTest`
+  (engineJVM) runs a cross join of one global aggregation per filter with `fuse_aggregates` on and
+  off, compares rows with the model and DuckDB, and checks that the table is read once, except for
+  array_agg, whose two values differ.
 - `lake exe log-catalog-traces` writes
   `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/catalog/log-catalog-traces.json`: 13
   scenarios (recreate of a dropped name, rename then reuse of the old name, one name created twice

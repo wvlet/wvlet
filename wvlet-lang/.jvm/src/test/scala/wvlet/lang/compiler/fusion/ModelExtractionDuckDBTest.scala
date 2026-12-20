@@ -83,7 +83,7 @@ class ModelExtractionDuckDBTest extends UniTest:
       "select date_trunc('month', dt) as month, max(b) as mx from t2 where c = 2 group by 1",
       true
     ),
-    // Over all rows
+    // Over all rows; count(distinct) skips NULLs, so its masked form keeps its value
     ExtractionInput(
       "s1.sql",
       "select count(*) as c1, avg(b) as a1 from t where c between 1 and 1",
@@ -91,7 +91,7 @@ class ModelExtractionDuckDBTest extends UniTest:
     ),
     ExtractionInput(
       "s2.sql",
-      "select count(*) as c2, min(d) as m2 from t where c between 2 and 3",
+      "select count(*) as c2, min(d) as m2, count(distinct a) as da from t where c between 2 and 3",
       true
     ),
     // Over joined tables

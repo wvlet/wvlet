@@ -145,6 +145,14 @@ enum Optimization(val name: String):
     */
   case MatchCopiedSubqueryScans extends Optimization("match_copied_subquery_scans")
 
+  /**
+    * Evaluate uncorrelated scalar subqueries and cross-joined global aggregations over the same
+    * input with different filters as one aggregation over the `or` of the filters, each aggregate
+    * masked by its own filter, when the estimated cost doesn't grow (TPC-DS q09, q28, q88, q90;
+    * [[FuseAggregates]]). Needs `prefetch_scalar_subqueries`
+    */
+  case FuseAggregates extends Optimization("fuse_aggregates")
+
   // --- Binding: subqueries, aggregations, and constants bound into the runtime plan ------------
 
   /**
