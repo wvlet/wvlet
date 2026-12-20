@@ -41,9 +41,10 @@ import scala.util.Using
   * Replays the traces of the Lean model of aggregate fusion (formal/, exported by `lake exe
   * fusion-traces`) against the engine's `fuse_aggregates`. The model proves that an aggregate that
   * skips NULLs over the rows of `where W` equals its masked form over the rows of a wider `or`, and
-  * that `array_agg` doesn't. Each traced aggregate runs as a cross join of one global aggregation
-  * per traced filter, with the rule on and off: both must return the traced rows and DuckDB's, and
-  * with the rule on, the table must be read once, except for `array_agg`, which the rule leaves.
+  * that `array_agg` doesn't; with a FILTER clause, as the engine fuses, every aggregate does. Each
+  * traced aggregate runs as a cross join of one global aggregation per traced filter, with the rule
+  * on and off: both must return the traced rows and DuckDB's, and with the rule on, the table must
+  * be read once, except for `count(distinct x)`, whose aggregation runs on one thread.
   */
 class FuseAggregatesConformanceTest extends UniTest:
 
@@ -135,6 +136,9 @@ class FuseAggregatesConformanceTest extends UniTest:
 
   private val engine = conformance.engine
   private val off    = engine.withOptimizer(options.withDisabled(Optimization.FuseAggregates))
+  private val nullSkippingOnly = engine.withOptimizer(
+    options.withDisabled(Optimization.FuseAllAggregates)
+  )
 
   override def afterAll: Unit = conformance.close()
 
@@ -211,6 +215,12 @@ class FuseAggregatesConformanceTest extends UniTest:
     .map((w, i) => s"${masked(agg, w)} as v${i}")
     .mkString("select ", ", ", s" from t where ${filters.map(w => s"(${w})").mkString(" or ")}")
 
+  /** One aggregation over the rows of the `or` of the traced filters, with a FILTER per filter */
+  private def filteredQuery(agg: String): String = filters
+    .zipWithIndex
+    .map((w, i) => s"${call(agg)} filter (where ${w}) as v${i}")
+    .mkString("select ", ", ", s" from t where ${filters.map(w => s"(${w})").mkString(" or ")}")
+
   private val cases = arr(fixture("cases")).map(obj)
 
   test("the fixture has traces") {
@@ -226,22 +236,26 @@ class FuseAggregatesConformanceTest extends UniTest:
       val (onRows, scans) = run(engine, query)
       val (offRows, _)    = run(off, query)
       onRows shouldBe offRows
+      // The engine's FILTER form keeps every aggregate's value
+      arr(c("filtered")).map(cell) shouldBe arr(c("rows")).map(cell)
+      run(engine, filteredQuery(agg))._1 shouldBe onRows
       if masks then
+        // array_agg's cells print as lists, and an empty one as NULL, unlike the model's JSON
         onRows shouldBe Seq(arr(c("rows")).map(cell))
+      matchesDuckDB(query) shouldBe true
+      // A DISTINCT aggregation runs on one thread, so it keeps its own read
+      scans shouldBe (
+        if agg == "count_distinct" then
+          filters.size
+        else
+          1
+      )
+      if masks then
         run(engine, fusedQuery(agg))._1 shouldBe Seq(arr(c("fused")).map(cell))
         arr(c("fused")).map(cell) shouldBe arr(c("rows")).map(cell)
-        matchesDuckDB(query) shouldBe true
-        // A DISTINCT aggregation runs on one thread, so it keeps its own read
-        scans shouldBe (
-          if agg == "count_distinct" then
-            filters.size
-          else
-            1
-        )
       else
-        // array_agg keeps NULLs: its masked form would see the other filters' rows
+        // array_agg keeps NULLs: its `if` form would see the other filters' rows
         arr(c("fused")) shouldNotBe arr(c("rows"))
-        scans shouldBe filters.size
     }
   }
 
@@ -277,11 +291,28 @@ class FuseAggregatesConformanceTest extends UniTest:
     offScans shouldBe 3
   }
 
-  test("keep a subquery whose aggregate can't be masked out of the fused read") {
+  test("fuse aggregates that keep NULLs or take several arguments, with their own FILTER") {
+    val query =
+      """select (select sum(x) from t where a < 3) as s,
+        |  (select string_agg(cast(x as varchar), ',' order by x) from t where a = 1) as l,
+        |  (select max_by(a, x) from t where b = 1) as m,
+        |  (select count(*) filter (where x > 15) from t where b = 2) as c
+        |""".stripMargin
+    val (onRows, onScans) = run(engine, query)
+    onRows shouldBe run(off, query)._1
+    matchesDuckDB(query) shouldBe true
+    onScans shouldBe 1
+    // Without fuse_all_aggregates, only the sum takes a mask: every subquery reads t
+    val (rows, scans) = run(nullSkippingOnly, query)
+    rows shouldBe onRows
+    scans shouldBe 4
+  }
+
+  test("keep a subquery whose aggregate can't take the fused FILTER out of the fused read") {
     val query =
       """select (select sum(x) from t where a < 3) as s,
         |  (select max(x) from t where b = 1) as m,
-        |  (select string_agg(cast(x as varchar), ',') from t where a = 1) as l
+        |  (select approx_count_distinct(x) from t where a = 1) as d
         |""".stripMargin
     val (onRows, onScans) = run(engine, query)
     onRows shouldBe run(off, query)._1

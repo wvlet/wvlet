@@ -17,6 +17,7 @@ import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.fusion.AggregateMask
 import wvlet.lang.compiler.fusion.ExprKey
 import wvlet.lang.engine.catalog.ColumnPartRange
+import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.CmpOp
 import wvlet.lang.engine.expr.VExpr
@@ -60,7 +61,8 @@ private[engine] object FuseAggregates extends LogSupport:
       base: Relation,
       conjuncts: List[Expression],
       keys: List[String],
-      cost: Cost
+      cost: Cost,
+      allAggregates: Boolean
   )
 
   /**
@@ -113,14 +115,15 @@ private[engine] object FuseAggregates extends LogSupport:
   private def groupOf(planner: Planner, ps: List[Project]): Option[Group] =
     val (base, conds) = split(ps.head.child)
     val keys          = conds.map(ExprKey.of)
+    val all           = allAggregates(planner)
     // A DISTINCT aggregate can't run in two phases (`TwoPhaseAgg.supportsCalls`): fused, the
     // other groups' rows would reach its one thread too (TPC-DS q28)
-    if grouped(base) || keys.exists(_.isEmpty) || !ps.forall(maskable) ||
+    if grouped(base) || keys.exists(_.isEmpty) || !ps.forall(maskable(_, all)) ||
       ps.exists(p => hasDistinct(p.selectItems.head))
     then
       None
     else
-      costOf(planner, ps.head.child).map(c => Group(ps, base, conds, keys.flatten, c))
+      costOf(planner, ps.head.child).map(c => Group(ps, base, conds, keys.flatten, c, all))
 
   /** The relation under the filters at the top of `r`, and their conjuncts */
   private def split(r: Relation): (Relation, List[Expression]) =
@@ -285,14 +288,14 @@ private[engine] object FuseAggregates extends LogSupport:
                 case None =>
                   p.selectItems.head
                 case Some(w) =>
-                  maskItem(p.selectItems.head, w)
+                  maskItem(p.selectItems.head, w, gs.head.allAggregates)
             }
         }
       Project(input, items, NoSpan) -> gs.flatMap(_.members)
 
-  private def maskItem(a: Attribute, w: Expression): Attribute =
+  private def maskItem(a: Attribute, w: Expression, all: Boolean): Attribute =
     def m(e: Expression): Expression =
-      AggregateMask.filter(e, w)(
+      AggregateMask.filter(e, w, name => all && filterable(name))(
         keep = _ => false,
         isColumn = {
           case _: Identifier | _: DotRef =>
@@ -406,7 +409,7 @@ private[engine] object FuseAggregates extends LogSupport:
                 case s: SingleColumn =>
                   !s.nameExpr.isEmpty && Binder.containsAggregate(s.expr) &&
                   !Binder.containsWindow(s.expr) && !planner.callsVolatile(s.expr) &&
-                  maskable(Project(p.child, List(s), NoSpan))
+                  maskable(Project(p.child, List(s), NoSpan), allAggregates(planner))
                 case _ =>
                   false
               } =>
@@ -427,18 +430,31 @@ private[engine] object FuseAggregates extends LogSupport:
     NoSpan
   )
 
+  /**
+    * Aggregates that take a FILTER over the fused rows: every aggregate the engine binds but the
+    * approximate ones, whose values may change with the order and partitioning of the rows
+    */
+  private def allAggregates(planner: Planner): Boolean = planner.enabled(
+    Optimization.FuseAllAggregates
+  )
+
+  private def filterable(name: String): Boolean =
+    Aggregates.isAggregate(name) && !name.startsWith("approx_")
+
   private def hasDistinct(e: Expression): Boolean =
     var found = false
     e.traverseExpressions {
       case x if AggregateMask.callOf(x).exists(_.distinct) =>
         found = true
+      case f: FunctionApply if f.args.exists(_.isDistinct) =>
+        found = true
     }
     found
 
   /** Whether every select item can be masked: maskable aggregates over columns, and constants */
-  def maskable(p: Project): Boolean =
+  def maskable(p: Project, all: Boolean): Boolean =
     try
-      maskItem(p.selectItems.head, TrueLiteral(NoSpan))
+      maskItem(p.selectItems.head, TrueLiteral(NoSpan), all)
       true
     catch
       case _: AggregateMask.Unmaskable =>

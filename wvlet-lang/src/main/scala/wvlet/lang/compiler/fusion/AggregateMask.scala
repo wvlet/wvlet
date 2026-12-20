@@ -90,14 +90,16 @@ object AggregateMask:
   ): Expression = rewrite(e, keep, isColumn)(maskCall(_, w))
 
   /**
-    * `e` with each maskable aggregate call reading only the rows where `w` is TRUE through a FILTER
-    * clause, `f(x) filter (where w)`, which an engine evaluates without visiting the other rows. It
-    * has the value of [[mask]], and the same refusals
+    * `e` with each aggregate call reading only the rows where `w` is TRUE through a FILTER clause,
+    * `f(args) filter (where w)`, which an engine evaluates without visiting the other rows. Unlike
+    * [[mask]], it keeps the value of any aggregate, NULL-skipping or not, of any arguments
+    * (`filterClause_rows` in the Lean model): a call `f(…)` whose name `isAggregate` accepts takes
+    * the FILTER, ANDed with its own. It refuses what [[mask]] refuses otherwise
     */
-  def filter(e: Expression, w: Expression)(
+  def filter(e: Expression, w: Expression, isAggregate: String => Boolean)(
       keep: Expression => Boolean,
       isColumn: Expression => Boolean
-  ): Expression = rewrite(e, keep, isColumn)(filterCall(_, w))
+  ): Expression = rewrite(e, keep, isColumn, filterable(isAggregate, w))(filterCall(_, w))
 
   /** The call `c` with a FILTER clause of `w` */
   def filterCall(c: Call, w: Expression): Expression = FunctionApply(
@@ -108,12 +110,33 @@ object AggregateMask:
     span = NoSpan
   )
 
-  private def rewrite(e: Expression, keep: Expression => Boolean, isColumn: Expression => Boolean)(
-      masked: Call => Expression
-  ): Expression =
+  /** A plain call `f(…)` of an aggregate `isAggregate` accepts, with `w` ANDed into its FILTER */
+  private def filterable(
+      isAggregate: String => Boolean,
+      w: Expression
+  ): PartialFunction[Expression, Expression] = {
+    case f: FunctionApply
+        if f.window.isEmpty && (
+          f.base match
+            case i: Identifier =>
+              isAggregate(i.unquotedValue.toLowerCase)
+            case _ =>
+              false
+        ) =>
+      f.copy(filter = Some(f.filter.fold(w)(c => And(paren(c), paren(w), NoSpan))))
+  }
+
+  private def rewrite(
+      e: Expression,
+      keep: Expression => Boolean,
+      isColumn: Expression => Boolean,
+      direct: PartialFunction[Expression, Expression] = PartialFunction.empty
+  )(masked: Call => Expression): Expression =
     def go(x: Expression): Expression =
       if keep(x) then
         x
+      else if direct.isDefinedAt(x) then
+        direct(x)
       else
         callOf(x) match
           case Some(c) =>
