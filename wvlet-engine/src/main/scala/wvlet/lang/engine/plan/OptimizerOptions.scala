@@ -1569,6 +1569,25 @@ enum Optimization(val name: String):
     */
   case StringWriteBytes extends Optimization("string_write_bytes")
 
+  /**
+    * A concatenation (`||`, `concat`, Wvlet's `+` and string interpolation) whose string arguments
+    * are held as ASCII bytes (`integer_text_bytes`) or are ASCII constants writes its result as
+    * ASCII bytes ([[wvlet.lang.engine.expr.AsciiBytesKernel]]) instead of one String per row
+    */
+  case ConcatBytes extends Optimization("concat_bytes")
+
+  /**
+    * A `substring` with constant bounds (`vector_substring`) over a string held as ASCII bytes cuts
+    * the bytes into an ASCII bytes vector ([[wvlet.lang.engine.expr.SubstringKernel]])
+    */
+  case SubstringBytes extends Optimization("substring_bytes")
+
+  /**
+    * `lower` and `upper` over a string held as ASCII bytes map the bytes into an ASCII bytes vector
+    * ([[wvlet.lang.engine.expr.AsciiBytesKernel]])
+    */
+  case CaseMapBytes extends Optimization("case_map_bytes")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */

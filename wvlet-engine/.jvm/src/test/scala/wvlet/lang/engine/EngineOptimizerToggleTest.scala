@@ -486,6 +486,11 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineStringBytesTest checks that saves write the same file with the flag on and off, and
     // DataFileWriterTest that the bytes are written as the Strings would be
     Optimization.StringWriteBytes -> "Changes how writers encode string columns, not the plan",
+    // EngineStringProducersTest checks that each flag reaches its calls and returns the same rows,
+    // and AsciiBytesKernelTest that the bytes hold the same text as the Strings
+    Optimization.ConcatBytes    -> "Changes how concatenations hold their output, not the plan",
+    Optimization.SubstringBytes -> "Changes how substrings hold their output, not the plan",
+    Optimization.CaseMapBytes   -> "Changes how lower and upper hold their output, not the plan",
     // EngineDictionaryAggFiltersTest checks that the flag reaches the aggregates, and
     // PerSharedDictEntryTest that per-entry results give the same values as per-row evaluation
     Optimization.DictionaryAggFilters ->

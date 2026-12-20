@@ -74,12 +74,20 @@ case class RowFn private[expr] (
 
   /**
     * This call with the function of `other`, which has the same [[functionId]]. A
-    * [[SubstringKernel]] holds this call's constants, so it stays: equal kernels are already `==`
+    * [[SubstringKernel]] holds this call's constants, so it stays: equal kernels are already `==`.
+    * An [[AsciiBytesKernel]] takes `other`'s kernel of the same op, whose fallback is equal in
+    * behavior
     */
   private[engine] def withFunctionOf(other: RowFn): RowFn =
     f match
       case _: SubstringKernel | Utf8Kernel | _: Utf8Digest | _: AsciiByteReaders.Kernel =>
         this
+      case k: AsciiBytesKernel =>
+        other.f match
+          case o: AsciiBytesKernel if o.op == k.op =>
+            copy(f = o)
+          case _ =>
+            this
       case _ =>
         copy(f = other.f)
 
@@ -113,11 +121,17 @@ case class RowFn private[expr] (
         d.eval(args.head, b)
       case k: AsciiByteReaders.Kernel if k.accepts(args) =>
         k.eval(args.head, b)
+      case k: AsciiBytesKernel =>
+        val vs  = args.map(_.eval(b)).toArray
+        val out = k.evalBytes(args, vs, b.size)
+        if out != null then
+          out
+        else
+          evalRows(b, vs)
       case _ =>
-        evalRows(b)
+        evalRows(b, args.map(_.eval(b)).toArray)
 
-  private def evalRows(b: Batch): Vec =
-    val vs  = args.map(_.eval(b)).toArray
+  private def evalRows(b: Batch, vs: Array[Vec]): Vec =
     val out = VecBuilder(ptype, b.size)
     val row = new Array[Any](vs.length)
     // The value of each constant argument, read (and boxed) once instead of per row
