@@ -29,14 +29,18 @@ import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.StrVec
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 /**
-  * `integer_text_bytes` writes integer casts to string as ASCII bytes, and `string_key_bytes`
-  * groups and joins such keys by their bytes, and `ascii_byte_readers` reads lengths, digests and
-  * IN lists from the bytes; every combination returns the same rows
+  * `integer_text_bytes` writes integer casts to string as ASCII bytes, `string_key_bytes` groups
+  * and joins such keys by their bytes, `ascii_byte_readers` reads lengths, digests and IN lists
+  * from the bytes, and `string_write_bytes` writes them to files as their bytes; every combination
+  * returns the same rows
   */
 class EngineStringBytesTest extends UniTest:
   private val options   = OptimizerOptions().withValidatePlans(true)
@@ -44,6 +48,7 @@ class EngineStringBytesTest extends UniTest:
   private val noText    = on.withOptimizer(options.withDisabled(Optimization.IntegerTextBytes))
   private val noKeys    = on.withOptimizer(options.withDisabled(Optimization.StringKeyBytes))
   private val noReaders = on.withOptimizer(options.withDisabled(Optimization.AsciiByteReaders))
+  private val noWrite   = on.withOptimizer(options.withDisabled(Optimization.StringWriteBytes))
   private val neither   = on.withOptimizer(
     options
       .withDisabled(Optimization.IntegerTextBytes)
@@ -231,6 +236,64 @@ class EngineStringBytesTest extends UniTest:
     inLists(on, in).nonEmpty shouldBe true
     inLists(on, in).forall(identity) shouldBe true
     inLists(noReaders, in).exists(identity) shouldBe false
+  }
+
+  // Saves of computed strings: in order (the bytes as they are), reordered and filtered (views)
+  private val saves = Seq(
+    s"""${keys("t")}
+       |select id, k::string as s, i::string as si""".stripMargin,
+    s"""${keys("t")}
+       |add k::string as s, i::string as si
+       |where id != 2
+       |order by s desc, id
+       |select id, s, si""".stripMargin
+  )
+
+  private def save(e: WvletEngine, query: String, path: String): Unit =
+    val (q, ctx)  = relation(query)
+    given Context = ctx
+    TableWriter(e, _ => None).saveToFile(path, q)
+
+  test("save the same Parquet file with string_write_bytes on or off") {
+    val dir = java.nio.file.Files.createDirectories(java.nio.file.Path.of("target/string-write"))
+    saves
+      .zipWithIndex
+      .foreach { (q, i) =>
+        val withBytes   = dir.resolve(s"bytes-${i}.parquet").toString
+        val withStrings = dir.resolve(s"strings-${i}.parquet").toString
+        save(on, q, withBytes)
+        save(noWrite, q, withStrings)
+        val read =
+          ParquetSource(withBytes, withBytes)
+            .scan(ScanSpec())
+            .flatMap(b => Iterator.range(0, b.size).map(r => b.row(r).mkString(",")))
+            .toSeq
+        read shouldBe rows(neither, q)
+        java
+          .util
+          .Arrays
+          .equals(
+            java.nio.file.Files.readAllBytes(java.nio.file.Path.of(withBytes)),
+            java.nio.file.Files.readAllBytes(java.nio.file.Path.of(withStrings))
+          ) shouldBe true
+      }
+  }
+
+  test("hand writers the bytes only with string_write_bytes") {
+    def held(e: WvletEngine): Seq[Boolean] =
+      val (q, ctx)  = relation(saves.head)
+      given Context = ctx
+      TableWriter(e, _ => None)
+        .written(e.execute(q).batches)
+        .flatMap(
+          _.columns
+            .collect { case s: StrVec =>
+              s.holdsBytes
+            }
+        )
+    held(on).nonEmpty shouldBe true
+    held(on).forall(identity) shouldBe true
+    held(noWrite).exists(identity) shouldBe false
   }
 
 end EngineStringBytesTest
