@@ -62,6 +62,7 @@ trait PhysicalSteps:
     cseFunctionIds = enabled(Optimization.CseFunctionIds),
     vectorSubstring = enabled(Optimization.VectorSubstring),
     vectorUtf8 = enabled(Optimization.VectorUtf8),
+    integerTextBytes = enabled(Optimization.IntegerTextBytes),
     foldConstants = enabled(Optimization.FoldConstants),
     windowSortKernels = enabled(Optimization.WindowSortKernels),
     scanRowFilters = enabled(Optimization.ScanRowFilters),
@@ -127,6 +128,8 @@ trait PhysicalSteps:
       j.withNarrowEntries(false)
     if !enabled(Optimization.LargeFlatTables) then
       j.withLargeFlatTables(false)
+    if !enabled(Optimization.StringKeyBytes) then
+      j.withStringKeyBytes(false)
     if !enabled(Optimization.ParallelJoinBuild) then
       j.withParallelBuild(false)
     if !enabled(Optimization.ParallelJoinKeys) then
@@ -208,6 +211,8 @@ trait PhysicalSteps:
     // Before parallelizing: the per-part aggregations take the option from these operators
     if !enabled(Optimization.ColumnMajorFusedSums) then
       Planner.disableColumnMajorSums(pruned)
+    if !enabled(Optimization.StringKeyBytes) then
+      Planner.disableStringKeyBytes(pruned)
     val physical =
       if enabled(Optimization.Parallelize) then
         Parallelizer(
@@ -246,6 +251,8 @@ trait PhysicalSteps:
       Planner.setAggKeyOptions(physical, streamPack, longDecimals)
     if !enabled(Optimization.FusedAccumulators) then
       Planner.disableFusedAccumulators(physical)
+    if !enabled(Optimization.StringKeyBytes) then
+      Planner.disableStringKeyBytes(physical)
     if !enabled(Optimization.AggregateSelectedRows) then
       Planner.disableSelectedInputs(physical)
     if !enabled(Optimization.ColumnMajorFusedSums) then
@@ -455,6 +462,22 @@ trait PhysicalWalkers:
       case _ =>
     op.children.foreach(setAggKeyOptions(_, pack, longDecimals))
     op.sharedInputs.foreach(setAggKeyOptions(_, pack, longDecimals))
+
+  /**
+    * Make the aggregations and DISTINCTs of a physical plan group string keys as Strings
+    * (`string_key_bytes` off). Joins take the option in [[configureJoin]]
+    */
+  private[engine] def disableStringKeyBytes(op: Operator): Unit =
+    op match
+      case a: HashAggOp =>
+        a.withStringKeyBytes(false)
+      case d: DistinctOp =>
+        d.withStringKeyBytes(false)
+      case a: PartitionedAggOp =>
+        a.withStringKeyBytes(false)
+      case _ =>
+    op.children.foreach(disableStringKeyBytes)
+    op.sharedInputs.foreach(disableStringKeyBytes)
 
   /**
     * Make the hash aggregations of a physical plan, and those of its partitioned aggregations,

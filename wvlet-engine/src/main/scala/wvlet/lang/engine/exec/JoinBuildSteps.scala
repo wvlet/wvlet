@@ -246,7 +246,12 @@ object JoinBuildSteps:
         else if pt == PType.Float64 && vs.forall(_.isInstanceOf[DoubleVec]) then
           DoubleVec(typed(vs.map(_.asInstanceOf[DoubleVec].values)), nullsOf(vs))
         else if pt == PType.Str && vs.forall(_.isInstanceOf[StrVec]) then
-          StrVec(typed(vs.map(_.asInstanceOf[StrVec].values)), nullsOf(vs))
+          // Rows held as ASCII bytes stay bytes, for keys grouped by them (`string_key_bytes`)
+          val bytes = StrVec.concatAscii(vs, total)
+          if bytes != null then
+            bytes
+          else
+            StrVec(typed(vs.map(_.asInstanceOf[StrVec].values)), nullsOf(vs))
         else if pt == PType.Bool && vs.forall(_.isInstanceOf[BoolVec]) then
           BoolVec(typed(vs.map(_.asInstanceOf[BoolVec].values)), nullsOf(vs))
         else

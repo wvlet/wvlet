@@ -470,6 +470,13 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineVectorUtf8Test checks that the flag reaches the to_utf8 calls, and Utf8KernelTest that
     // the kernel gives the same bytes as the row function
     Optimization.VectorUtf8 -> "Changes how to_utf8 calls compute their output, not the plan",
+    // EngineStringBytesTest checks that the flag reaches the casts, and IntegerTextBytesTest that
+    // the bytes hold the same text as the Strings
+    Optimization.IntegerTextBytes ->
+      "Changes how integer casts to string hold their output, not the plan",
+    // EngineStringBytesTest checks that the flag reaches the aggregations and joins, and
+    // GroupTableByteKeysTest that byte keys group and hash as their Strings
+    Optimization.StringKeyBytes -> "Changes how string keys are hashed and kept, not the plan",
     // EngineDictionaryAggFiltersTest checks that the flag reaches the aggregates, and
     // PerSharedDictEntryTest that per-entry results give the same values as per-row evaluation
     Optimization.DictionaryAggFilters ->

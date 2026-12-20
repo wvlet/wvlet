@@ -29,7 +29,7 @@ case object Utf8Kernel extends (Array[Any] => Any):
   /** The UTF-8 bytes of every row of `arg`, NULL where it is NULL */
   def eval(arg: VExpr, b: Batch): Vec =
     arg match
-      case CastExpr(i, PType.Str, _, _) if isInteger(i.ptype) =>
+      case CastExpr(i, PType.Str, _, _, _) if isInteger(i.ptype) =>
         i.eval(b) match
           case v: LongVec if v.ptype == PType.Int64 =>
             digits(v.nulls, b.size, k => v.values(k))
@@ -70,11 +70,22 @@ case object Utf8Kernel extends (Array[Any] => Any):
 
   private def text(v: StrVec, n: Int): Vec =
     val out = new Array[AnyRef](n)
+    val hb  = StrVec.asciiBytes(v)
     var i   = 0
-    while i < n do
-      if !v.isNull(i) then
-        out(i) = encode(v.str(i))
-      i += 1
+    if hb != null then
+      // ASCII rows held as bytes (`integer_text_bytes`) are their own UTF-8
+      while i < n do
+        val r = hb.rowOf(i)
+        if r >= 0 && !v.isNull(i) then
+          out(i) = Blob.wrap(
+            java.util.Arrays.copyOfRange(hb.data, hb.offsets(r), hb.offsets(r + 1))
+          )
+        i += 1
+    else
+      while i < n do
+        if !v.isNull(i) then
+          out(i) = encode(v.str(i))
+        i += 1
     ObjVec(PType.BinaryT, out, v.nulls)
 
   private def encode(s: String): Blob =

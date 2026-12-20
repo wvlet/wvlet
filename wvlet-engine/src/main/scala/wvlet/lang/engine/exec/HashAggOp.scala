@@ -131,6 +131,17 @@ class HashAggOp(
     this
 
   /**
+    * Whether string keys held as ASCII bytes are grouped by their bytes (`string_key_bytes`,
+    * [[GroupTable.StrStore]])
+    */
+  var stringKeyBytes: Boolean = true
+
+  /** Set [[stringKeyBytes]] */
+  def withStringKeyBytes(enabled: Boolean): this.type =
+    stringKeyBytes = enabled
+    this
+
+  /**
     * Whether a [[LongGroupTable]] groups runs of non-decreasing keys without hashing them while the
     * keys come in that order (`sorted_group_runs`)
     */
@@ -361,7 +372,8 @@ class HashAggOp(
       longDecimalKeys,
       stableCodes = true,
       longTables = longGroupTables,
-      sortedRuns = sortedGroupRuns
+      sortedRuns = sortedGroupRuns,
+      byteKeys = stringKeyBytes
     )
     val accs = aggs.map(_.newAccumulator())
     var b    = child.next()

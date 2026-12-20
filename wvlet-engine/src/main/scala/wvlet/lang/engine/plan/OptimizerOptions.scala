@@ -1512,6 +1512,22 @@ enum Optimization(val name: String):
     */
   case VectorUtf8 extends Optimization("vector_utf8")
 
+  /**
+    * An INTEGER or BIGINT cast to a string writes its digits into one byte array with offsets
+    * ([[wvlet.lang.engine.expr.IntegerTextBytes]]) instead of one String per row. Readers of the
+    * bytes (`to_utf8`, equality with a constant, and group and join keys with `string_key_bytes`)
+    * never build the Strings; other readers build them once per vector
+    */
+  case IntegerTextBytes extends Optimization("integer_text_bytes")
+
+  /**
+    * Aggregations, DISTINCTs, and hash joins hash, compare, and keep string keys held as ASCII
+    * bytes (`integer_text_bytes`) as their bytes ([[wvlet.lang.engine.exec.GroupTable.StrStore]]),
+    * without building a String per row. Byte keys hash as their Strings do, so tables with and
+    * without it agree
+    */
+  case StringKeyBytes extends Optimization("string_key_bytes")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */

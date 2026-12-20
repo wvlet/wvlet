@@ -105,6 +105,17 @@ class PartitionedAggOp(
     this
 
   /**
+    * Whether string keys held as ASCII bytes are grouped by their bytes (`string_key_bytes`,
+    * [[GroupTable.StrStore]])
+    */
+  var stringKeyBytes: Boolean = true
+
+  /** Set [[stringKeyBytes]] */
+  def withStringKeyBytes(enabled: Boolean): this.type =
+    stringKeyBytes = enabled
+    this
+
+  /**
     * Whether the partitions group runs of non-decreasing single Int64 keys without hashing them
     * (`sorted_group_runs`). Partials of a scan sorted by the key arrive in part order, so each
     * partition's rows keep the order
@@ -356,6 +367,7 @@ class PartitionedAggOp(
           .withColumnMajorSums(columnMajorSums)
           .withLongGroupTables(longGroupTables)
           .withSortedGroupRuns(sortedGroupRuns)
+          .withStringKeyBytes(stringKeyBytes)
         // The partition's table returns its groups once drained; its output counts here
         try ctx.drain(op)
         finally op.close()
@@ -474,7 +486,7 @@ class PartitionedAggOp(
         if packing.isDefined then
           GroupTable(IndexedSeq(PType.Int64), 0, false)
         else
-          GroupTable(types, 0, longDecimalKeys)
+          GroupTable(types, 0, longDecimalKeys, byteKeys = stringKeyBytes)
       val out = Array.fill(parts)(mutable.ArrayBuffer.empty[Batch])
       run.foreach { i =>
         // Copying each partition's rows from compact columns is cheaper than composing every
