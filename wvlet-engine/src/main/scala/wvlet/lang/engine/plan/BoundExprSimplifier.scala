@@ -77,11 +77,11 @@ object BoundExprSimplifier:
     */
   def unwrapCompare(op: CmpOp, l: VExpr, r: VExpr, round: Boolean = false): VExpr =
     (l, r) match
-      case (CastExpr(x, t, false, false), Const(v, kt)) if v != null && kt == t =>
+      case (CastExpr(x, t, false, false, _), Const(v, kt)) if v != null && kt == t =>
         unwrapped(op, x, t, v, round)
           .map(c => Compare(op, x, Const(c, x.ptype)))
           .getOrElse(Compare(op, l, r))
-      case (Const(v, kt), CastExpr(x, t, false, false)) if v != null && kt == t =>
+      case (Const(v, kt), CastExpr(x, t, false, false, _)) if v != null && kt == t =>
         // `k op x` is `x op' k` with the operator flipped
         unwrapped(op.flip, x, t, v, round)
           .map(c => Compare(op, Const(c, x.ptype), x))
@@ -97,10 +97,10 @@ object BoundExprSimplifier:
     */
   def unwrapDateCompare(op: CmpOp, l: VExpr, r: VExpr): Option[VExpr] =
     (l, r) match
-      case (CastExpr(x, PType.Timestamp, false, _), Const(v: Long, PType.Timestamp))
+      case (CastExpr(x, PType.Timestamp, false, _, _), Const(v: Long, PType.Timestamp))
           if x.ptype == PType.Date =>
         dateOf(op, v).map(k => Compare(op, x, Const(k, PType.Date)))
-      case (Const(v: Long, PType.Timestamp), CastExpr(x, PType.Timestamp, false, _))
+      case (Const(v: Long, PType.Timestamp), CastExpr(x, PType.Timestamp, false, _, _))
           if x.ptype == PType.Date =>
         dateOf(op.flip, v).map(k => Compare(op, Const(k, PType.Date), x))
       case _ =>
@@ -119,7 +119,7 @@ object BoundExprSimplifier:
       negate: Boolean
   ): Option[VExpr] =
     target match
-      case CastExpr(x, PType.Timestamp, false, _)
+      case CastExpr(x, PType.Timestamp, false, _, _)
           if x.ptype == PType.Date && values.forall(_.isInstanceOf[Long]) =>
         val days = values.flatMap(v => dateOf(CmpOp.Eq, v.asInstanceOf[Long]): Option[Any])
         Option.when(days.nonEmpty)(InList(x, days, hasNull, negate))
@@ -211,7 +211,7 @@ object BoundExprSimplifier:
       negate: Boolean
   ): Option[VExpr] =
     target match
-      case CastExpr(x, t, false, _) if x.ptype.isIntegral =>
+      case CastExpr(x, t, false, _, _) if x.ptype.isIntegral =>
         val converted = values.toSeq.map(v => narrowed(x.ptype, t, v))
         Option.when(converted.forall(_.isDefined)) {
           InList(x, converted.flatten.toSet, hasNull, negate)

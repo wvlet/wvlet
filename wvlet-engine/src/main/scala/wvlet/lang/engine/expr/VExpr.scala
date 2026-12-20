@@ -133,8 +133,17 @@ end Const
   * A cast to `ptype`. `checked` marks an explicit CAST, whose value must fit a DECIMAL's precision
   * ([[Kernels.cast]]); the binder's implicit casts to a common type are unchecked
   */
-case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false, checked: Boolean = false)
-    extends VExpr:
+/**
+  * `child` as `ptype`. With `textBytes` (`integer_text_bytes`), an INTEGER or BIGINT cast to a
+  * string is written as ASCII bytes ([[IntegerTextBytes]]) instead of one String per row
+  */
+case class CastExpr(
+    child: VExpr,
+    ptype: PType,
+    tryCast: Boolean = false,
+    checked: Boolean = false,
+    textBytes: Boolean = false
+) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def display: String               =
     val name =
@@ -149,14 +158,18 @@ case class CastExpr(child: VExpr, ptype: PType, tryCast: Boolean = false, checke
         ""
     s"${prefix}${name}(${child.display} as ${ptype})"
 
-  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked), Seq(child))
+  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked, textBytes), Seq(child))
 
   def eval(b: Batch): Vec =
     val v = child.eval(b)
     if v.ptype == ptype then
       v
+    else if textBytes then
+      IntegerTextBytes.cast(v, ptype, tryCast, checked)
     else
       Kernels.cast(v, ptype, tryCast, checked)
+
+end CastExpr
 
 enum ArithOp(val symbol: String):
   case Add    extends ArithOp("+")
@@ -1993,6 +2006,10 @@ object Kernels:
         val y = ValueOps.toDouble(v)
         Doubles.compareScalar(op, x, y, n, o)
         BoolVec(o, a.nulls)
+      case a: StrVec
+          if vt == PType.Str && (op == CmpOp.Eq || op == CmpOp.Ne) &&
+            StrVec.asciiBytes(a) != null =>
+        IntegerTextBytes.equalTo(a, v.toString, op == CmpOp.Eq, o)
       case a: StrVec if vt == PType.Str =>
         val x     = a.values
         val y     = v.toString

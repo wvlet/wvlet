@@ -221,6 +221,12 @@ final class JoinBuild(
   var narrowEntries: Boolean = true
 
   /**
+    * Whether the hash tables of string keys held as ASCII bytes hash and keep their bytes
+    * (`string_key_bytes`, [[GroupTable.StrStore]])
+    */
+  var stringKeyBytes: Boolean = true
+
+  /**
     * Whether a flat table of one-Long entries may take twice [[LongJoinTable.MaxSlots]] slots
     * (`large_flat_tables`)
     */
@@ -673,7 +679,7 @@ final class JoinBuild(
       if parts == 1 then
         Array(java.util.Arrays.copyOf(valid, nv))
       else
-        hasher = GroupTable(types)
+        hasher = GroupTable(types, byteKeys = stringKeyBytes)
         val h     = hasher.keyHashes(keyVecs.map(_.gather(valid, nv)), nv)
         val byPos = GroupTable.partitionRows(h, nv, parts)
         hashesOf = new Array[Array[Int]](parts)
@@ -697,7 +703,11 @@ final class JoinBuild(
       val rows = rowsOf(p)
       val n    = rows.length
       // A partition has at most one group per row
-      val table   = GroupTable(types, math.min(n, GroupTable.MaxPresizeGroups))
+      val table = GroupTable(
+        types,
+        math.min(n, GroupTable.MaxPresizeGroups),
+        byteKeys = stringKeyBytes
+      )
       val partKey = keyVecs.map(_.gather(rows, n))
       // Hashes passed in, so the table, which lives through the probes, keeps no hash buffer
       val hashes =
@@ -719,6 +729,7 @@ final class JoinBuild(
       tables(p) = table
       heads(p) = head
       uniqueParts(p) = table.numGroups == n
+    end buildPart
     if parts == 1 then
       buildPart(0)
     else

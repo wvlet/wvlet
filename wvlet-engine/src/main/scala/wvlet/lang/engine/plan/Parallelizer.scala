@@ -1187,6 +1187,7 @@ private[plan] object TwoPhaseAgg:
       .withScratchBuffers(a.scratch != null)
       .withLongGroupTables(longGroupTables)
       .withSortedGroupRuns(sortedGroupRuns)
+      .withStringKeyBytes(a.stringKeyBytes)
     val partial = MorselOp(
       segments.map(s =>
         s.copy(pipeline =
@@ -1208,6 +1209,7 @@ private[plan] object TwoPhaseAgg:
               .withScratchBuffers(a.scratch != null)
               .withLongGroupTables(longGroupTables)
               .withSortedGroupRuns(sortedGroupRuns)
+              .withStringKeyBytes(a.stringKeyBytes)
         )
       ),
       partialSchema,

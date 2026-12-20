@@ -326,6 +326,17 @@ class DistinctOp(val child: Operator) extends Operator:
     longDecimalKeys = longDecimals
     this
 
+  /**
+    * Whether string keys held as ASCII bytes are grouped by their bytes (`string_key_bytes`,
+    * [[GroupTable.StrStore]])
+    */
+  var stringKeyBytes: Boolean = true
+
+  /** Set [[stringKeyBytes]] */
+  def withStringKeyBytes(enabled: Boolean): this.type =
+    stringKeyBytes = enabled
+    this
+
   def schema: Schema                   = child.schema
   override def children: Seq[Operator] = Seq(child)
   def next(): Batch                    =
@@ -343,7 +354,8 @@ class DistinctOp(val child: Operator) extends Operator:
           0,
           packKeys,
           longDecimalKeys,
-          stableCodes = true
+          stableCodes = true,
+          byteKeys = stringKeyBytes
         )
       val before = table.numGroups
       val ids    = table.groupIds(b.columns, b.size)
