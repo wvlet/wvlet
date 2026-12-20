@@ -1528,6 +1528,13 @@ enum Optimization(val name: String):
     */
   case StringKeyBytes extends Optimization("string_key_bytes")
 
+  /**
+    * The Parquet and Iceberg writers write string columns held as ASCII bytes
+    * (`integer_text_bytes`) as their bytes, without building a String per row
+    * ([[wvlet.lang.engine.TableWriter]])
+    */
+  case StringWriteBytes extends Optimization("string_write_bytes")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */

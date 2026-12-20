@@ -184,7 +184,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       Context
   ): Seq[TableSource] =
     val result = engine.execute(query)
-    DataFileWriter.write(path, unqualified(result.schema), result.batches, options)
+    DataFileWriter.write(path, unqualified(result.schema), written(result.batches), options)
     if IcebergWriter.isTable(path) then
       reopenFolders()
     else
@@ -234,9 +234,9 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
       val spec = declaredSpec(table)
       checkConstraints(path, schema, existingForKeys(spec, table) ++ added, added, spec)
-      IcebergWriter.append(path, schema, added)
+      IcebergWriter.append(path, schema, written(added))
     else if !SourceIO.existsFile(path) then
-      DataFileWriter.write(path, unqualified(result.schema), result.batches)
+      DataFileWriter.write(path, unqualified(result.schema), written(result.batches))
     else
       DataFileFormat.of(path) match
         case DataFileFormat.Parquet =>
@@ -248,7 +248,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           val newBatches = result
             .batches
             .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
-          DataFileWriter.replace(path, schema, oldBatches ++ newBatches)
+          DataFileWriter.replace(path, schema, oldBatches ++ written(newBatches))
         case format =>
           // The file's column names (JSON keys, CSV header); values keep their query types
           val fileSchema =
@@ -295,7 +295,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           specProperties(None)
         else
           Map.empty[String, String]
-      register(wh(name).replace(name, unqualified(result.schema), result.batches, props))
+      register(wh(name).replace(name, unqualified(result.schema), written(result.batches), props))
     else
       register(MemTable(name, unqualified(result.schema), result.batches))
 
@@ -315,7 +315,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     val result = engine.execute(query)
     catalog.find(name) match
       case None if persistent(name) =>
-        register(wh(name).replace(name, unqualified(result.schema), result.batches))
+        register(wh(name).replace(name, unqualified(result.schema), written(result.batches)))
       case None =>
         register(MemTable(name, unqualified(result.schema), result.batches))
       case Some(target) =>
@@ -457,7 +457,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       if added.isEmpty then
         catalog.get(name)
       else
-        register(wh(name).append(name, schema, added))
+        register(wh(name).append(name, schema, written(added)))
     end if
 
   end applyChanges
@@ -515,7 +515,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           if added.isEmpty then
             catalog.get(name)
           else
-            register(wh(name).append(name, schema, added))
+            register(wh(name).append(name, schema, written(added)))
         else
           register(
             wh(name).replaceFiles(
@@ -870,7 +870,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       val added = result.batches.map(b => castBatch(b, result.schema, schema, sourceOf, defaults))
       val existing = existingForKeys(specOf(name), table)
       checkConstraints(name, schema, existing ++ added, notNullOf = added)
-      register(wh(name).append(name, schema, added))
+      register(wh(name).append(name, schema, written(added)))
     else
       val m        = mergeInput(name, schema, result, columns, keys, defaults)
       val keyNames = m.keyIdx.map(schema(_).name)
@@ -995,6 +995,22 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           )
 
   private def batchesOf(table: TableSource): Seq[Batch] = table.scan(ScanSpec()).toSeq
+
+  // The batches a writer takes: without `string_write_bytes`, string columns held as bytes build
+  // their Strings first, so the writer encodes the Strings as before
+  private[engine] def written(batches: Seq[Batch]): Seq[Batch] =
+    if engine.optimizer.isEnabled(Optimization.StringWriteBytes) then
+      batches
+    else
+      batches.map { b =>
+        b.columns
+          .foreach {
+            case s: StrVec if s.holdsBytes =>
+              s.values
+            case _ =>
+          }
+        b
+      }
 
   private def indexOfColumn(names: Seq[String], name: String): Int = names.indexWhere(
     _.equalsIgnoreCase(name)
