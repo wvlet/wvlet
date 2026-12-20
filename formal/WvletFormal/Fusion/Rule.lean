@@ -197,4 +197,113 @@ theorem cross_one_row (L : List Col) (a b : Row) :
     innerJoin L always [a] [b] = [Row.merge L a b] := by
   simp [innerJoin, matchesOf, always, Cond.holds, Cond.eval, Term.eval]
 
+/-! ### An extra inner join on a unique key
+
+Two aggregates over the same join, one with an extra inner join to a table T (TPC-DS q61's
+`promotion`), fuse over the shared join left-joined to T, with every condition that reads T in
+the ON clause. The side with the extra join masks its aggregates by `k is not null`, k a key
+column of T that the ON clause compares by `=`: a padded row has NULL there, a matched row the
+non-NULL key, so the matched rows are the inner join's rows (`leftJoin_matched`). The other side
+must see its rows unchanged: when the ON clause compares a unique key of T (`UniqueKey`), a row
+has at most one match (`matches_le_one`), and the left join keeps each left row once, with its
+own columns (`leftJoin_restrict`). Without a unique key a row with two matches would be counted
+twice by the other side. -/
+
+/-- The mask of the side with the extra join: `k is not null`. -/
+def matched (k : Col) : Cond := .not (.isNull (.col k))
+
+theorem matched_holds (k : Col) (r : Row) : (matched k).holds r = (r k != .null) := by
+  by_cases h : r k = .null <;> simp [matched, Cond.holds, Cond.eval, Term.eval, h, Tri.not]
+
+/-- The left join's rows where T matched are the inner join's rows, when every match has a
+non-NULL value in T's column k. -/
+theorem leftJoin_matched (L : List Col) (on : Cond) (k : Col) (hk : k ∉ L) (ls rs : Rel)
+    (hon : ∀ x y, on.holds (Row.merge L x y) = true → y k ≠ .null) :
+    filter (matched k) (leftJoin L on ls rs) = innerJoin L on ls rs := by
+  induction ls with
+  | nil => rfl
+  | cons x ls ih =>
+    simp only [filter, leftJoin, innerJoin, List.flatMap_cons, List.filter_append] at ih ⊢
+    rw [ih]
+    congr 1
+    have hm : (matchesOf L on x rs).filter (matched k).holds = matchesOf L on x rs := by
+      simp only [matchesOf, List.filter_map]
+      congr 1
+      apply List.filter_eq_self.mpr
+      intro y hy
+      have hy' := (List.mem_filter.mp hy).2
+      simp [Function.comp, matched_holds, Row.merge, hk, hon x y hy']
+    by_cases he : (matchesOf L on x rs).isEmpty
+    · have h0 : matchesOf L on x rs = [] := List.isEmpty_iff.mp he
+      simp [h0, matched_holds, Row.merge, Row.null, hk]
+    · simp [he, hm]
+
+/-- No two rows of `rs` share a non-NULL value of column k. -/
+def UniqueKey (k : Col) (rs : Rel) : Prop := rs.Pairwise fun y z => y k ≠ .null → y k ≠ z k
+
+/-- A left row matches at most one row of T when the ON clause compares T's unique key k with the
+left row's column j by `=` (which is TRUE only for non-NULL values). -/
+theorem matches_le_one (L : List Col) (on : Cond) (j k : Col) (rs : Rel) (hu : UniqueKey k rs)
+    (hon : ∀ x y, on.holds (Row.merge L x y) = true → y k ≠ .null ∧ y k = x j) (x : Row) :
+    (matchesOf L on x rs).length ≤ 1 := by
+  simp only [matchesOf, List.length_map]
+  induction rs with
+  | nil => simp
+  | cons y rs ih =>
+    rcases List.pairwise_cons.mp hu with ⟨hy, hrs⟩
+    by_cases hp : on.holds (Row.merge L x y) = true
+    · have hnil : rs.filter (fun z => on.holds (Row.merge L x z)) = [] := by
+        apply List.filter_eq_nil_iff.mpr
+        intro z hz hz'
+        have ⟨hyn, hyk⟩ := hon x y hp
+        have ⟨_, hzk⟩ := hon x z (by simpa using hz')
+        exact hy z hz hyn (by rw [hyk, hzk])
+      simp [hp, hnil]
+    · simp [hp]
+      exact ih hrs
+
+/-- The columns of L, the others NULL: the row a query over the left input reads. -/
+def restrict (L : List Col) (r : Row) : Row := fun c => if c ∈ L then r c else .null
+
+theorem restrict_merge (L : List Col) (x y : Row) :
+    restrict L (Row.merge L x y) = restrict L x := by
+  funext c
+  by_cases h : c ∈ L <;> simp [restrict, Row.merge, h]
+
+private theorem padded_restrict (L : List Col) (x : Row) (m : Rel)
+    (hm : ∀ r ∈ m, restrict L r = restrict L x) (hl : m.length ≤ 1) :
+    (if m.isEmpty then [Row.merge L x Row.null] else m).map (restrict L) = [restrict L x] := by
+  match m, hm, hl with
+  | [], _, _ => simp [restrict_merge]
+  | [r], hm, _ => simp [hm r (List.mem_singleton_self r)]
+  | _ :: _ :: _, _, hl => simp at hl
+
+/-- With at most one match per left row, the left join keeps each left row once, in order, with
+its own columns: a query over the left input reads the same rows. -/
+theorem leftJoin_restrict (L : List Col) (on : Cond) (ls rs : Rel)
+    (h : ∀ x ∈ ls, (matchesOf L on x rs).length ≤ 1) :
+    (leftJoin L on ls rs).map (restrict L) = ls.map (restrict L) := by
+  induction ls with
+  | nil => rfl
+  | cons x ls ih =>
+    have ih' := ih (fun y hy => h y (List.mem_cons_of_mem _ hy))
+    simp only [leftJoin, List.flatMap_cons, List.map_append, List.map_cons] at ih' ⊢
+    rw [ih']
+    have hx := h x (List.mem_cons_self ..)
+    have hr : ∀ r ∈ matchesOf L on x rs, restrict L r = restrict L x := by
+      intro r hr
+      simp only [matchesOf, List.mem_map] at hr
+      obtain ⟨y, _, rfl⟩ := hr
+      exact restrict_merge L x y
+    rw [padded_restrict L x _ hr hx]
+    rfl
+
+/-- An aggregate of the side with the extra join, with its FILTER `k is not null` over the left
+join, is the aggregate over the inner join. -/
+theorem extraJoin_filterClause {α : Type} (f : Rel → α) (L : List Col) (on : Cond) (k : Col)
+    (hk : k ∉ L) (ls rs : Rel)
+    (hon : ∀ x y, on.holds (Row.merge L x y) = true → y k ≠ .null) :
+    f (filter (matched k) (leftJoin L on ls rs)) = f (innerJoin L on ls rs) := by
+  rw [leftJoin_matched L on k hk ls rs hon]
+
 end Wvlet.Fusion

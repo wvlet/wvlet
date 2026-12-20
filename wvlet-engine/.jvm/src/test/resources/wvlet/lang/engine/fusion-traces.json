@@ -11,5 +11,14 @@
     {"agg": "max", "masks": true, "rows": [20, 50, 60, null], "fused": [20, 50, 60, null], "filtered": [20, 50, 60, null]},
     {"agg": "avg", "masks": true, "rows": [[40, 3], [110, 4], [110, 3], null], "fused": [[40, 3], [110, 4], [110, 3], null], "filtered": [[40, 3], [110, 4], [110, 3], null]},
     {"agg": "array_agg", "masks": false, "rows": [[10, 10, 20, null], [10, 20, null, 30, 50], [10, 40, 60], []], "fused": [[10, 10, 20, null, null, null, null, null], [10, null, 20, null, 30, null, 50, null], [null, 10, null, null, null, 40, null, 60], [null, null, null, null, null, null, null, null]], "filtered": [[10, 10, 20, null], [10, 20, null, 30, 50], [10, 40, 60], []]}
+  ],
+  "d": [[1, 1], [2, 0], [3, 1], [null, 1], [5, null]],
+  "joins": [
+    {"agg": "count_star", "rows": [2, 6], "fused": [2, 6]},
+    {"agg": "count", "rows": [1, 5], "fused": [1, 5]},
+    {"agg": "sum", "rows": [10, 120], "fused": [10, 120]},
+    {"agg": "min", "rows": [10, 10], "fused": [10, 10]},
+    {"agg": "max", "rows": [10, 40], "fused": [10, 40]},
+    {"agg": "avg", "rows": [[10, 1], [120, 5]], "fused": [[10, 1], [120, 5]]}
   ]
 }

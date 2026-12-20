@@ -20,6 +20,7 @@ import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.exec.Aggregates
 import wvlet.lang.engine.expr.Compare
 import wvlet.lang.engine.expr.CmpOp
+import wvlet.lang.engine.expr.ColRef
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.runtime.BExpr
 import wvlet.lang.engine.runtime.ColumnId
@@ -43,6 +44,9 @@ import wvlet.uni.log.LogSupport
   * Fusion trades n reads of the input for one read that evaluates every mask on every row of the
   * wider filter. A group of subqueries joins a fused set only while the estimated cost doesn't grow
   * ([[Cost]]): a filter that prunes most row groups of a sorted table stays a separate read.
+  *
+  * With `fuse_joined_aggregates`, inputs that differ by an extra inner join to a table on a unique
+  * key of that table (TPC-DS q61's `promotion`) fuse too ([[Extra]]).
   */
 private[engine] object FuseAggregates extends LogSupport:
 
@@ -62,7 +66,23 @@ private[engine] object FuseAggregates extends LogSupport:
       conjuncts: List[Expression],
       keys: List[String],
       cost: Cost,
-      allAggregates: Boolean
+      allAggregates: Boolean,
+      extra: Option[Extra] = None
+  )
+
+  /**
+    * An inner join to a table that a group's input has on top of its base, which the fused read
+    * takes as a left join: the table, the conjuncts that read it (the ON clause), and `k is not
+    * null` for a key column k of the table that the ON clause compares by `=`, TRUE on the rows the
+    * table matched. One of the ON clause's `=` covers a unique key of the table, so the left join
+    * repeats no row of the base (Lean `leftJoin_restrict`), and the masked rows are the inner
+    * join's (`leftJoin_matched`)
+    */
+  private case class Extra(
+      table: Relation,
+      on: List[Expression],
+      matched: Expression,
+      key: (Any, List[String])
   )
 
   /**
@@ -92,11 +112,12 @@ private[engine] object FuseAggregates extends LogSupport:
       case (ps, None) if ps.size > 1 =>
         merged(ps)
     }
-    val byBase = groups
-      .collect { case (_, Some(g)) =>
+    val byBase = withExtras(
+      planner,
+      groups.collect { case (_, Some(g)) =>
         g
       }
-      .groupBy(g => planner.inputKey(g.base))
+    ).groupBy(g => planner.inputKey(g.base))
       .toList
       .flatMap {
         case (None, gs) =>
@@ -145,13 +166,21 @@ private[engine] object FuseAggregates extends LogSupport:
         .tail
         .foreach { g =>
           val next = fusedCost(cluster :+ g)
-          if next <= cost + separateCost(g) then
+          if compatible(cluster :+ g) && next <= cost + separateCost(g) then
             cluster = cluster :+ g
             cost = next
         }
       out += cluster
       pending = pending.filterNot(g => cluster.exists(_ eq g))
     out.result().filter(c => c.size > 1 || c.head.members.size > 1)
+
+  /**
+    * Groups that left-join at most one extra table, with the same conditions, and when they do, a
+    * group reads the base without it: groups that all join it read their inner join as it was
+    */
+  private def compatible(gs: List[Group]): Boolean =
+    val extras = gs.flatMap(_.extra).map(_.key)
+    extras.isEmpty || (extras.distinct.size == 1 && gs.exists(_.extra.isEmpty))
 
   /** The estimated cost of reading the groups' base once and masking each group's aggregates */
   private def fusedCost(gs: List[Group]): Double =
@@ -277,9 +306,33 @@ private[engine] object FuseAggregates extends LogSupport:
               .map(r => paren(ExprKey.andAll(r).get))
               .reduce((a, b) => Or(a, b, NoSpan): Expression)
           )
-      val filter = ExprKey.andAll(shared ++ union.map(paren))
-      val input  = filter.map(f => Filter(head.base, f, NoSpan)).getOrElse(head.base)
-      val items  = gs
+      val input =
+        gs.flatMap(_.extra).headOption match
+          case None =>
+            val filter = ExprKey.andAll(shared ++ union.map(paren))
+            filter.map(f => Filter(head.base, f, NoSpan)).getOrElse(head.base)
+          case Some(e) =>
+            // The shared conjuncts filter the base below the left join; `k is not null`, when
+            // every group has it, and the `or` filter its rows
+            val matchedKey     = ExprKey.of(e.matched)
+            val (above, below) = shared.partition(c => ExprKey.of(c) == matchedKey)
+            val base           = ExprKey
+              .andAll(below)
+              .map(f => Filter(head.base, f, NoSpan))
+              .getOrElse(head.base)
+            val joined = Join(
+              JoinType.LeftOuterJoin,
+              base,
+              e.table,
+              JoinOn(ExprKey.andAll(e.on).get, NoSpan),
+              asof = false,
+              NoSpan
+            )
+            ExprKey
+              .andAll(above ++ union.map(paren))
+              .map(f => Filter(joined, f, NoSpan))
+              .getOrElse(joined)
+      val items = gs
         .zip(residuals)
         .flatMap { (g, r) =>
           g.members
@@ -331,12 +384,13 @@ private[engine] object FuseAggregates extends LogSupport:
       .result()
       .foreach { j =>
         // Each input as the group of its items' scalar subqueries, as prefetch would see them
-        val leaves = crossInputs(j)
+        val found = crossInputs(j)
           .flatMap(globalAggregate(planner, _))
           .filterNot(p => planner.readsCTE(p.child, cteNames))
           .flatMap { p =>
             groupOf(planner, p.selectItems.map(s => Project(p.child, List(s), NoSpan))).map(p -> _)
           }
+        val leaves = found.map(_._1).zip(withExtras(planner, found.map(_._2)))
         leaves
           .groupBy((_, g) => planner.inputKey(g.base))
           .foreach {
@@ -371,6 +425,168 @@ private[engine] object FuseAggregates extends LogSupport:
         .asInstanceOf[Relation]
 
   end crossJoinLeaves
+
+  /**
+    * The groups, each whose base is another group's base plus an inner join to one more table on a
+    * unique key of that table taken as a group over that other base with an [[Extra]] join
+    * (`fuse_joined_aggregates`)
+    */
+  private def withExtras(planner: Planner, gs: List[Group]): List[Group] =
+    if !planner.enabled(Optimization.FuseJoinedAggregates) || gs.size < 2 then
+      gs
+    else
+      val keys = gs.map(g => planner.inputKey(g.base))
+      // One base (q88, q90): no group has another's base plus a join
+      if keys.flatten.distinct.size < 2 then
+        gs
+      else
+        gs.indices
+          .map { i =>
+            val others = keys.indices.filter(_ != i).flatMap(keys(_)).toSet
+            extended(planner, gs(i), others).getOrElse(gs(i))
+          }
+          .toList
+
+  /** The group as one over a base of `others` and an extra join to one of its tables */
+  private def extended(planner: Planner, g: Group, others: Set[Any]): Option[Group] =
+    val leaves = joinLeaves(g.base)
+    if leaves.size < 2 then
+      None
+    else
+      leaves
+        .iterator
+        .flatMap { t =>
+          val core = without(g.base, t)
+          planner.inputKey(core).filter(others).flatMap(_ => extraOf(planner, g, core, t))
+        }
+        .nextOption()
+
+  /**
+    * The group over `core` with `t` as its extra join, when every column a conjunct names is a
+    * column of only one of them, and the conjuncts that read t (its ON clause) compare a unique key
+    * of t with columns of core
+    */
+  private def extraOf(planner: Planner, g: Group, core: Relation, t: Relation): Option[Group] =
+    for
+      pt <- planner.boundInput(t)
+      pc <- planner.boundInput(core)
+      sides = g.conjuncts.map(readsTable(_, pt, pc))
+      if sides.forall(_.isDefined)
+      (tConds, rest) =
+        g.conjuncts.zip(sides).partition(_._2.get) match
+          case (a, b) =>
+            (a.map(_._1), b.map(_._1))
+      keys = tConds.flatMap(keyColumn(_, pt, pc))
+      if keys.nonEmpty
+      cover = Stats.keyCoverage(
+        pt,
+        keys.map((_, i) => ColRef(pt.output(i).id.value, pt.output(i).ptype, pt.output(i).name))
+      )
+      if cover.isInstanceOf[KeyCoverage.Unique]
+      matched  = IsNotNull(keys.head._1, NoSpan)
+      conds    = rest :+ matched
+      condKeys = conds.map(ExprKey.of)
+      if condKeys.forall(_.isDefined)
+      tKey <- planner.inputKey(t)
+      onKeys = tConds.flatMap(ExprKey.of).sorted
+    yield g.copy(
+      base = core,
+      conjuncts = conds,
+      keys = condKeys.flatten,
+      extra = Some(Extra(t, tConds, matched, (tKey, onKeys)))
+    )
+
+  /** Whether `c` reads columns of t (Some(true)) or only of core (Some(false)); None when unsure */
+  private def readsTable(c: Expression, pt: RuntimePlan, pc: RuntimePlan): Option[Boolean] =
+    val refs = columnRefs(c)
+    refs.flatMap(r => owner(r, pt, pc)) match
+      case owners if owners.size != refs.size =>
+        None
+      case owners =>
+        Some(owners.contains(true))
+
+  /** Some(true) when the column is t's alone, Some(false) when core's alone */
+  private def owner(ref: List[String], pt: RuntimePlan, pc: RuntimePlan): Option[Boolean] =
+    (columnIndex(pt, ref).isDefined, columnIndex(pc, ref).isDefined) match
+      case (true, false) =>
+        Some(true)
+      case (false, true) =>
+        Some(false)
+      case _ =>
+        None
+
+  /** `a = b`, where one side is a column of t and the other reads columns of core */
+  private def keyColumn(
+      c: Expression,
+      pt: RuntimePlan,
+      pc: RuntimePlan
+  ): Option[(Expression, Int)] =
+    def tColumn(e: Expression, other: Expression): Option[(Expression, Int)] =
+      val otherRefs = columnRefs(other)
+      columnRef(e)
+        .flatMap(r => columnIndex(pt, r).filter(_ => owner(r, pt, pc).contains(true)))
+        .filter(_ => otherRefs.nonEmpty && otherRefs.forall(r => owner(r, pt, pc).contains(false)))
+        .map(e -> _)
+    c match
+      case Eq(l, r, _) =>
+        tColumn(l, r).orElse(tColumn(r, l))
+      case _ =>
+        None
+
+  /** The index of the one output column of p that the name parts (qualifiers, then name) name */
+  private def columnIndex(p: RuntimePlan, ref: List[String]): Option[Int] =
+    val out  = p.output
+    val name = ref.last
+    val qual = ref.init.lastOption
+    val js   = out
+      .indices
+      .filter { j =>
+        out(j).name.equalsIgnoreCase(name) &&
+        qual.forall(q => out(j).qualifiers.exists(_.equalsIgnoreCase(q)))
+      }
+    Option.when(js.size == 1)(js.head)
+
+  private def columnRef(e: Expression): Option[List[String]] =
+    e match
+      case i: Identifier =>
+        Some(List(i.unquotedValue))
+      case d: DotRef =>
+        Some(d.nameParts)
+      case _ =>
+        None
+
+  /** The column references of a condition, as name parts; a function's name is not one */
+  private def columnRefs(e: Expression): List[List[String]] =
+    columnRef(e) match
+      case Some(r) =>
+        List(r)
+      case None =>
+        e match
+          case f: FunctionApply =>
+            f.args.flatMap(a => columnRefs(a.value)) ++ f.filter.toList.flatMap(columnRefs)
+          case other =>
+            other.children.toList.flatMap(columnRefs)
+
+  /** The inputs of a tree of implicit or cross joins */
+  private def joinLeaves(r: Relation): List[Relation] =
+    r match
+      case j: Join if isCross(j) =>
+        joinLeaves(j.left) ++ joinLeaves(j.right)
+      case other =>
+        List(other)
+
+  /** The tree of cross joins without the input t */
+  private def without(r: Relation, t: Relation): Relation =
+    r match
+      case j: Join if isCross(j) =>
+        if j.left eq t then
+          j.right
+        else if j.right eq t then
+          j.left
+        else
+          j.copy(left = without(j.left, t), right = without(j.right, t))
+      case other =>
+        other
 
   /** A grouping, whose filter above is a HAVING and whose aggregates return a row per group */
   private def grouped(r: Relation): Boolean =
