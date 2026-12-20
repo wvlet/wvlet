@@ -236,6 +236,7 @@ trait PhysicalSteps:
           longGroupTables = enabled(Optimization.LongGroupTables),
           sortedGroupRuns = enabled(Optimization.SortedGroupRuns),
           unionDistinctOnce = enabled(Optimization.UnionDistinctOnce),
+          parallelDistinctAggs = enabled(Optimization.ParallelDistinctAggs),
           anyValuePartials = enabled(Optimization.DependentGroupKeys),
           parallelOuterTail = enabled(Optimization.ParallelOuterTail),
           sliceSingleBatches = enabled(Optimization.SliceSingleBatchProbes),

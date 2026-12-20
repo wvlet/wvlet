@@ -1366,6 +1366,14 @@ enum Optimization(val name: String):
   case UnionDistinctOnce extends Optimization("union_distinct_once")
 
   /**
+    * A global aggregation with DISTINCT aggregates over the same arguments runs as an aggregation
+    * grouped by those arguments, in parallel, then one over its distinct rows, instead of on one
+    * thread. Each DISTINCT call's FILTER becomes a count of its rows per distinct value, and the
+    * other aggregates run in two phases across both. TPC-DS q16, q28, q94, q95
+    */
+  case ParallelDistinctAggs extends Optimization("parallel_distinct_aggs")
+
+  /**
     * The fused fold of `fused_accumulators` adds one sum at a time over the batch, into four
     * partial sums per group that consecutive rows rotate over, with one overflow check per group
     * when the values' magnitudes bound the batch's sum, instead of updating every accumulator per

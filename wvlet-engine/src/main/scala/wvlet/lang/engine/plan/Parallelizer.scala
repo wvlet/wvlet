@@ -56,6 +56,7 @@ object Parallelizer:
       longGroupTables: Boolean = true,
       sortedGroupRuns: Boolean = true,
       unionDistinctOnce: Boolean = true,
+      parallelDistinctAggs: Boolean = true,
       anyValuePartials: Boolean = true,
       parallelOuterTail: Boolean = true,
       sliceSingleBatches: Boolean = true,
@@ -85,6 +86,7 @@ object Parallelizer:
         longGroupTables,
         sortedGroupRuns,
         unionDistinctOnce,
+        parallelDistinctAggs,
         anyValuePartials,
         parallelOuterTail,
         sliceSingleBatches,
@@ -118,6 +120,7 @@ object Parallelizer:
       longGroupTables: Boolean,
       sortedGroupRuns: Boolean,
       unionDistinctOnce: Boolean,
+      parallelDistinctAggs: Boolean,
       // any_value splits into two phases (`dependent_group_keys`, which emits it)
       anyValuePartials: Boolean,
       parallelOuterTail: Boolean,
@@ -730,7 +733,17 @@ object Parallelizer:
         packKeys = o.packAggKeys
       )
     else
-      HashAggOp(r(a.child), a.keys, a.aggs, a.schema, a.expectedGroups)
+      val split =
+        if o.parallelDistinctAggs then
+          DistinctAggSplit(a, o.anyValuePartials, o.sharedPartials)
+        else
+          None
+      split match
+        case Some(s) =>
+          // The DISTINCT arguments group the rows in parallel; one row per distinct value remains
+          s.outer(aggregate(s.inner, runner))
+        case None =>
+          HashAggOp(r(a.child), a.keys, a.aggs, a.schema, a.expectedGroups)
     end if
 
   end aggregate
