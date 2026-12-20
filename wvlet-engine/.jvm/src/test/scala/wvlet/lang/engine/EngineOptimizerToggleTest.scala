@@ -192,6 +192,8 @@ class EngineOptimizerToggleTest extends UniTest:
     * tests that check that they take effect
     */
   private val noPlanChange: Map[Optimization, String] = Map(
+    Optimization.FuseAllAggregates ->
+      "Every TPC-H and TPC-DS subquery aggregate skips NULLs (FuseAggregatesConformanceTest)",
     // EngineWindowRewritesTest checks the five window rewrites' plans and rows
     Optimization.CollapseWindowFrames -> "No TPC-H or TPC-DS window has such a frame or partition",
     Optimization.WindowPartitionFilters -> "No TPC-H or TPC-DS window has such a filter above it",

@@ -153,6 +153,15 @@ enum Optimization(val name: String):
     */
   case FuseAggregates extends Optimization("fuse_aggregates")
 
+  /**
+    * With `fuse_aggregates`, fuse any aggregate the engine binds through its FILTER clause, not
+    * only the NULL-skipping calls of the `if` form: calls with their own FILTER, and any aggregate
+    * that runs in two phases. One that runs on one thread (DISTINCT, ordered, `array_agg`,
+    * `string_agg`, `max_by`, …) keeps its own read: fused, it would aggregate every group's rows on
+    * that thread
+    */
+  case FuseAllAggregates extends Optimization("fuse_all_aggregates")
+
   // --- Binding: subqueries, aggregations, and constants bound into the runtime plan ------------
 
   /**

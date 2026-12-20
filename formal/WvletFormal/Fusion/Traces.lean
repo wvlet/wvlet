@@ -9,8 +9,10 @@ query
   `from {from t where W1 select f(x)} as q1, {from t where W2 select f(x)} as q2, ...`
 
 `rows` lists f over the rows of each `W i` (the original branches), `fused` the masked f over the
-rows of their `or` (the fused aggregation). They agree for the aggregates that skip NULLs
-(`masked_eq`, `countStar_eq`) and differ for `array_agg`, which the rule refuses (`masks`).
+rows of their `or` (the `if` form of `wvlet model extract`), and `filtered` f with a FILTER clause
+over the rows of their `or` (the engine's form). `fused` agrees with `rows` for the aggregates that
+skip NULLs (`masked_eq`, `countStar_eq`) and differs for `array_agg`, which the `if` form refuses
+(`masks`); `filtered` agrees for every aggregate (`filterClause_rows`).
 -/
 import WvletFormal.Fusion.Rule
 
@@ -94,12 +96,19 @@ def fusedOf (f : String) : String :=
     if f == "count_star" then toString ((filter union tRel).countP br.cond.holds)
     else aggJson f ((filter union tRel).map (mask br.cond x)))
 
+def filteredOf (f : String) : String :=
+  jarr (branches.map fun br =>
+    let rs := (filter union tRel).filter br.cond.holds
+    if f == "count_star" then toString rs.length
+    else aggJson f (rs.map (· x)))
+
 def aggs : List (String × Bool) :=
   [("count_star", true), ("count", true), ("count_distinct", true), ("sum", true), ("min", true),
    ("max", true), ("avg", true), ("array_agg", false)]
 
 def caseJson (f : String) (masks : Bool) : String :=
-  jobj [("agg", jstr f), ("masks", toString masks), ("rows", rowsOf f), ("fused", fusedOf f)]
+  jobj [("agg", jstr f), ("masks", toString masks), ("rows", rowsOf f), ("fused", fusedOf f),
+    ("filtered", filteredOf f)]
 
 /-- The fixture document. -/
 def fixture : String :=
