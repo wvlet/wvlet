@@ -522,7 +522,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               name,
               schema,
               touched.map(_._1),
-              ZSet.batchOf(schema, touched.flatMap(_._2)) +: added,
+              ZSet.batchOf(schema, touched.flatMap(_._2)) +: written(added),
               keyFilter
             )
           )

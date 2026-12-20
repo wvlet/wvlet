@@ -385,6 +385,12 @@ object DataFileWriter extends LogSupport:
   private def columnOf(field: ParquetField, ptype: PType, v: Vec): ColumnVector =
     val n     = v.size
     val nulls = nullsOf(v, n)
+    // Read once: the vector may drop its bytes while another reader builds its Strings
+    val ascii =
+      if ptype == PType.Str then
+        StrVec.asciiBytes(v)
+      else
+        null
     (ptype, v) match
       case (PType.Bool, b: BoolVec) =>
         ColumnVector.BooleanColumn(field, b.values, nulls)
@@ -435,8 +441,8 @@ object DataFileWriter extends LogSupport:
           ),
           nulls
         )
-      case (PType.Str, s: StrVec) if StrVec.asciiBytes(s) != null =>
-        asciiColumn(field, StrVec.asciiBytes(s), nulls, n)
+      case (PType.Str, _) if ascii != null =>
+        asciiColumn(field, ascii, nulls, n)
       case _ =>
         binaryColumn(
           field,
