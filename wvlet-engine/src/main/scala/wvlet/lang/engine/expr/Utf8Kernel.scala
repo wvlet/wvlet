@@ -92,21 +92,21 @@ case object Utf8Kernel extends (Array[Any] => Any):
     else
       while i < n do
         if !v.isNull(i) then
-          out(i) = Blob.wrap(g(encode(v.str(i)).array))
+          out(i) = Blob.wrap(g(encode(v.str(i))))
         i += 1
     ObjVec(PType.BinaryT, out, v.nulls)
 
-  private def encode(s: String): Blob =
+  private def encode(s: String): Array[Byte] =
     val n = s.length
     val a = new Array[Byte](n)
     var k = 0
     while k < n do
       val c = s.charAt(k)
       if c >= 0x80 then
-        return Blob.utf8(s)
+        return s.getBytes(java.nio.charset.StandardCharsets.UTF_8)
       a(k) = c.toByte
       k += 1
-    Blob.wrap(a)
+    a
 
   private inline def digits(
       nulls: Array[Boolean],
