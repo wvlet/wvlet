@@ -1545,6 +1545,13 @@ enum Optimization(val name: String):
   case AsciiByteReaders extends Optimization("ascii_byte_readers")
 
   /**
+    * The Parquet and Iceberg writers write string columns held as ASCII bytes
+    * (`integer_text_bytes`) as their bytes, without building a String per row
+    * ([[wvlet.lang.engine.TableWriter]])
+    */
+  case StringWriteBytes extends Optimization("string_write_bytes")
+
+  /**
     * A concatenation (`||`, `concat`, Wvlet's `+` and string interpolation) whose string arguments
     * are held as ASCII bytes (`integer_text_bytes`) or are ASCII constants writes its result as
     * ASCII bytes ([[wvlet.lang.engine.expr.AsciiBytesKernel]]) instead of one String per row

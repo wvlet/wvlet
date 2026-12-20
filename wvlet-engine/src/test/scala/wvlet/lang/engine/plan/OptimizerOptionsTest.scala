@@ -233,6 +233,7 @@ class OptimizerOptionsTest extends UniTest:
         "integer_text_bytes",
         "string_key_bytes",
         "ascii_byte_readers",
+        "string_write_bytes",
         "concat_bytes",
         "substring_bytes",
         "case_map_bytes",

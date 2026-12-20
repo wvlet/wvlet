@@ -483,6 +483,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // AsciiByteReadersTest that the byte readers give the same values as the Strings
     Optimization.AsciiByteReaders ->
       "Changes how string lengths, digests and IN lists read ASCII bytes, not the plan",
+    // EngineStringBytesTest checks that saves write the same file with the flag on and off, and
+    // DataFileWriterTest that the bytes are written as the Strings would be
+    Optimization.StringWriteBytes -> "Changes how writers encode string columns, not the plan",
     // EngineStringProducersTest checks that each flag reaches its calls and returns the same rows,
     // and AsciiBytesKernelTest that the bytes hold the same text as the Strings
     Optimization.ConcatBytes    -> "Changes how concatenations hold their output, not the plan",
