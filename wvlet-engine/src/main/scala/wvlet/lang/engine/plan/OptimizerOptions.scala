@@ -163,6 +163,14 @@ enum Optimization(val name: String):
   case FuseAllAggregates extends Optimization("fuse_all_aggregates")
 
   /**
+    * `fuse_aggregates` fuses subqueries with DISTINCT aggregates (in the FILTER form of
+    * `fuse_all_aggregates`) when every fused DISTINCT call takes the same arguments, so that
+    * `parallel_distinct_aggs` runs the fused aggregation in parallel. TPC-DS q28's six buckets of
+    * `count(distinct ss_list_price)` read store_sales once
+    */
+  case FuseDistinctAggregates extends Optimization("fuse_distinct_aggregates")
+
+  /**
     * With `fuse_aggregates`, fuse aggregates whose inputs differ by an extra inner join to a table
     * T on a unique key of T (TPC-DS q61's `promotion`): the fused read left-joins T, with every
     * condition over T in the ON clause, and the side with the join masks its aggregates by T's key

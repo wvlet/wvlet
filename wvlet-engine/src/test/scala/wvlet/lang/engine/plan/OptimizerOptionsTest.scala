@@ -56,6 +56,7 @@ class OptimizerOptionsTest extends UniTest:
         "match_copied_subquery_scans",
         "fuse_aggregates",
         "fuse_all_aggregates",
+        "fuse_distinct_aggregates",
         "fuse_joined_aggregates",
         "decorrelate",
         "place_semi_joins",

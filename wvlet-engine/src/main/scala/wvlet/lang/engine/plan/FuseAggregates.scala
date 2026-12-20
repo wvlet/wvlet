@@ -67,7 +67,9 @@ private[engine] object FuseAggregates extends LogSupport:
       keys: List[String],
       cost: Cost,
       allAggregates: Boolean,
-      extra: Option[Extra] = None
+      extra: Option[Extra] = None,
+      // The arguments of its DISTINCT calls, as keys: at most one
+      distinctArgs: Set[String] = Set.empty
   )
 
   /**
@@ -137,14 +139,23 @@ private[engine] object FuseAggregates extends LogSupport:
     val (base, conds) = split(ps.head.child)
     val keys          = conds.map(ExprKey.of)
     val all           = allAggregates(planner)
+    // DISTINCT calls over the same arguments, with FILTERs, run in parallel
+    // (`parallel_distinct_aggs`)
+    val parallelDistinct =
+      all && planner.enabled(Optimization.FuseDistinctAggregates) &&
+        planner.enabled(Optimization.ParallelDistinctAggs)
+    val distinct = ps.flatMap(p => distinctArgs(p.selectItems.head))
     // An aggregate that can't run in two phases (`TwoPhaseAgg.supportsCalls`) runs on one thread:
     // fused, the other groups' rows would reach it too (TPC-DS q28's DISTINCT)
     if grouped(base) || keys.exists(_.isEmpty) || !ps.forall(maskable(_, all)) ||
-      ps.exists(p => serial(p.selectItems.head))
+      ps.exists(p => serial(p.selectItems.head, parallelDistinct)) || distinct.exists(_.isEmpty) ||
+      distinct.distinct.size > 1
     then
       None
     else
-      costOf(planner, ps.head.child).map(c => Group(ps, base, conds, keys.flatten, c, all))
+      costOf(planner, ps.head.child).map(c =>
+        Group(ps, base, conds, keys.flatten, c, all, distinctArgs = distinct.flatten.toSet)
+      )
 
   /** The relation under the filters at the top of `r`, and their conjuncts */
   private def split(r: Relation): (Relation, List[Expression]) =
@@ -180,7 +191,9 @@ private[engine] object FuseAggregates extends LogSupport:
     */
   private def compatible(gs: List[Group]): Boolean =
     val extras = gs.flatMap(_.extra).map(_.key)
-    extras.isEmpty || (extras.distinct.size == 1 && gs.exists(_.extra.isEmpty))
+    // The fused DISTINCT calls must share their arguments to run in parallel
+    gs.flatMap(_.distinctArgs).distinct.size <= 1 &&
+    (extras.isEmpty || (extras.distinct.size == 1 && gs.exists(_.extra.isEmpty)))
 
   /** The estimated cost of reading the groups' base once and masking each group's aggregates */
   private def fusedCost(gs: List[Group]): Double =
@@ -656,13 +669,17 @@ private[engine] object FuseAggregates extends LogSupport:
   /** Aggregates whose partial results combine, as `TwoPhaseAgg.supportsCalls` allows */
   private val twoPhase = Set("count", "count_if", "countif", "sum", "min", "max", "avg", "mean")
 
-  /** Whether `e` calls an aggregate that runs on one thread: DISTINCT, ordered, or not two-phase */
-  private def serial(e: Expression): Boolean =
+  /**
+    * Whether `e` calls an aggregate that runs on one thread: ordered, not two-phase, or DISTINCT
+    * unless `parallelDistinct`
+    */
+  private def serial(e: Expression, parallelDistinct: Boolean): Boolean =
     var found = false
     e.traverseExpressions {
-      case x if AggregateMask.callOf(x).exists(_.distinct) =>
+      case x if !parallelDistinct && AggregateMask.callOf(x).exists(_.distinct) =>
         found = true
-      case f: FunctionApply if f.args.exists(a => a.isDistinct || a.orderBy.nonEmpty) =>
+      case f: FunctionApply
+          if f.args.exists(a => a.isDistinct && !parallelDistinct || a.orderBy.nonEmpty) =>
         found = true
       case f @ FunctionApply(i: Identifier, _, None, _, _, _)
           if Aggregates.isAggregate(i.unquotedValue) &&
@@ -670,6 +687,21 @@ private[engine] object FuseAggregates extends LogSupport:
         found = true
     }
     found
+
+  /** The arguments of each DISTINCT call in `e`, as a key (None when one has no key) */
+  private def distinctArgs(e: Expression): List[Option[String]] =
+    val out = List.newBuilder[Option[String]]
+    e.traverseExpressions {
+      case f: FunctionApply if f.args.exists(_.isDistinct) =>
+        val keys = f.args.map(a => ExprKey.of(a.value))
+        out += (
+          if keys.forall(_.isDefined) then
+            Some(keys.flatten.mkString(","))
+          else
+            None
+        )
+    }
+    out.result()
 
   /** Whether every select item can be masked: maskable aggregates over columns, and constants */
   def maskable(p: Project, all: Boolean): Boolean =

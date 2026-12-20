@@ -44,8 +44,8 @@ import scala.util.Using
   * that `array_agg` doesn't; with a FILTER clause, as the engine fuses, every aggregate does. Each
   * traced aggregate runs as a cross join of one global aggregation per traced filter, with the rule
   * on and off: both must return the traced rows and DuckDB's, and with the rule on, the table must
-  * be read once, except for `count(distinct x)` and `array_agg`, whose aggregations run on one
-  * thread.
+  * be read once, except for `array_agg`, whose aggregation runs on one thread, and for
+  * `count(distinct x)` with `fuse_distinct_aggregates` off.
   */
 class FuseAggregatesConformanceTest extends UniTest:
 
@@ -162,6 +162,10 @@ class FuseAggregatesConformanceTest extends UniTest:
     options.withDisabled(Optimization.FuseJoinedAggregates)
   )
 
+  private val serialDistinct = engine.withOptimizer(
+    options.withDisabled(Optimization.FuseDistinctAggregates)
+  )
+
   private val nullSkippingOnly = engine.withOptimizer(
     options.withDisabled(Optimization.FuseAllAggregates)
   )
@@ -269,13 +273,18 @@ class FuseAggregatesConformanceTest extends UniTest:
         // array_agg's cells print as lists, and an empty one as NULL, unlike the model's JSON
         onRows shouldBe Seq(arr(c("rows")).map(cell))
       matchesDuckDB(query) shouldBe true
-      // An aggregation that runs on one thread (DISTINCT, array_agg) keeps its own read
+      // An aggregation that runs on one thread (array_agg) keeps its own read
       scans shouldBe (
-        if agg == "count_distinct" || agg == "array_agg" then
+        if agg == "array_agg" then
           filters.size
         else
           1
       )
+      if agg == "count_distinct" then
+        // Without fuse_distinct_aggregates, DISTINCT runs on one thread and keeps its own reads
+        val (rows, serialScans) = run(serialDistinct, query)
+        rows shouldBe onRows
+        serialScans shouldBe filters.size
       if masks then
         run(engine, fusedQuery(agg))._1 shouldBe Seq(arr(c("fused")).map(cell))
         arr(c("fused")).map(cell) shouldBe arr(c("rows")).map(cell)
