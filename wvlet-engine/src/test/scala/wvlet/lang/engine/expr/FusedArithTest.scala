@@ -25,12 +25,32 @@ class FusedArithTest extends UniTest:
   private def nonZero(rnd: Random): Int = (rnd.nextInt(20) + 1) * (rnd.nextInt(2) * 2 - 1)
 
   // Two columns of each type: small values, and values with edge cases
+  // NULL slots hold 0, which divides by zero unless the NULL is skipped
   private def column(t: PType, edge: Boolean, n: Int, rnd: Random): Vec =
     val nulls =
       if rnd.nextBoolean() then
         Array.fill(n)(rnd.nextInt(7) == 0)
       else
         null
+    def zeroNulls(v: Vec): Vec =
+      if nulls != null then
+        nulls
+          .indices
+          .filter(nulls(_))
+          .foreach { i =>
+            v match
+              case x: IntVec =>
+                x.values(i) = 0
+              case x: LongVec =>
+                x.values(i) = 0
+              case x: DoubleVec =>
+                x.values(i) = 0
+              case _ =>
+          }
+      v
+    zeroNulls(valuesOf(t, edge, n, rnd, nulls))
+
+  private def valuesOf(t: PType, edge: Boolean, n: Int, rnd: Random, nulls: Array[Boolean]): Vec =
     t match
       case PType.Int32 =>
         val edges = Array(Int.MinValue, Int.MaxValue, 0, -1, 1, 46341)
@@ -69,7 +89,7 @@ class FusedArithTest extends UniTest:
         )
     end match
 
-  end column
+  end valuesOf
 
   private def batch(edge: Boolean, n: Int, seed: Int): Batch =
     val rnd = Random(seed)

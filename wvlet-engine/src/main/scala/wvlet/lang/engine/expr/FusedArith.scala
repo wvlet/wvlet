@@ -132,12 +132,19 @@ object FusedArith:
         Mod
 
   /** Registers and leaf values of one evaluation */
-  private[expr] final class Frame(longRegs: Int, doubleRegs: Int, leaves: Int):
+  private[expr] final class Frame(longRegs: Int, doubleRegs: Int, leaves: Int, masks: Int):
     val longs: Array[Array[Long]]     = Array.fill(longRegs)(new Array[Long](Chunk))
     val doubles: Array[Array[Double]] = Array.fill(doubleRegs)(new Array[Double](Chunk))
     val leafInts                      = new Array[Array[Int]](leaves)
     val leafLongs                     = new Array[Array[Long]](leaves)
     val leafDoubles                   = new Array[Array[Double]](leaves)
+    // The NULLs of the operands of each step that checks its rows (null for none)
+    val nulls = new Array[Array[Boolean]](masks)
+
+  // Whether row k is NULL in a step's operands, whose checks then don't apply, as in the kernels
+  private inline def isNull(f: Frame, mask: Int, k: Int): Boolean =
+    val m = f.nulls(mask)
+    m != null && m(k)
 
   /** One loop over rows s until s + n of a chunk */
   private[expr] sealed trait Step:
@@ -189,7 +196,7 @@ object FusedArith:
     * Doubles rounded half to even into INTEGER (`int32`) or BIGINT values, as [[Kernels.cast]]
     * rounds them; NaN and values past the type bail
     */
-  private final class ToLong(src: Int, dst: Int, int32: Boolean) extends Step:
+  private final class ToLong(src: Int, dst: Int, int32: Boolean, mask: Int) extends Step:
     private val (lo, hi) =
       if int32 then
         (Int.MinValue.toDouble, Int.MaxValue.toDouble + 1)
@@ -205,7 +212,7 @@ object FusedArith:
       var ok = true
       while i < n do
         val r = Math.rint(a(i))
-        ok &= r >= l && r < h
+        ok &= (r >= l && r < h) || isNull(f, mask, s + i)
         o(i) = r.toLong
         i += 1
       if !ok then
@@ -253,11 +260,12 @@ object FusedArith:
   // One loop of `fn` over register or constant operands into dst
   private inline def loopLong(
       f: Frame,
+      s: Int,
       n: Int,
       dst: Int,
       a: Operand,
       b: Operand,
-      inline fn: (Long, Long) => Long
+      inline fn: (Long, Long, Int) => Long
   ): Unit =
     val o = f.longs(dst)
     var i = 0
@@ -265,28 +273,29 @@ object FusedArith:
       val x  = a.l
       val ys = f.longs(b.reg)
       while i < n do
-        o(i) = fn(x, ys(i))
+        o(i) = fn(x, ys(i), s + i)
         i += 1
     else if b.isConst then
       val xs = f.longs(a.reg)
       val y  = b.l
       while i < n do
-        o(i) = fn(xs(i), y)
+        o(i) = fn(xs(i), y, s + i)
         i += 1
     else
       val xs = f.longs(a.reg)
       val ys = f.longs(b.reg)
       while i < n do
-        o(i) = fn(xs(i), ys(i))
+        o(i) = fn(xs(i), ys(i), s + i)
         i += 1
 
   private inline def loopDouble(
       f: Frame,
+      s: Int,
       n: Int,
       dst: Int,
       a: Operand,
       b: Operand,
-      inline fn: (Double, Double) => Double
+      inline fn: (Double, Double, Int) => Double
   ): Unit =
     val o = f.doubles(dst)
     var i = 0
@@ -294,72 +303,85 @@ object FusedArith:
       val x  = a.d
       val ys = f.doubles(b.reg)
       while i < n do
-        o(i) = fn(x, ys(i))
+        o(i) = fn(x, ys(i), s + i)
         i += 1
     else if b.isConst then
       val xs = f.doubles(a.reg)
       val y  = b.d
       while i < n do
-        o(i) = fn(xs(i), y)
+        o(i) = fn(xs(i), y, s + i)
         i += 1
     else
       val xs = f.doubles(a.reg)
       val ys = f.doubles(b.reg)
       while i < n do
-        o(i) = fn(xs(i), ys(i))
+        o(i) = fn(xs(i), ys(i), s + i)
         i += 1
 
   // A quotient that the kernels compute otherwise: by zero (an error, or NULL for `/`), or the
-  // overflowing Long.MinValue / -1
-  private inline def quotient(x: Long, y: Long): Long =
+  // overflowing Long.MinValue / -1. A NULL row's value is never read
+  private inline def quotient(f: Frame, mask: Int, x: Long, y: Long, k: Int): Long =
     if y == 0 || (y == -1 && x == Long.MinValue) then
-      throw Bail
-    x / y
+      if !isNull(f, mask, k) then
+        throw Bail
+      0L
+    else
+      x / y
 
-  private inline def remainder(x: Long, y: Long): Long =
+  private inline def remainder(f: Frame, mask: Int, x: Long, y: Long, k: Int): Long =
     if y == 0 then
-      throw Bail
-    x % y
+      if !isNull(f, mask, k) then
+        throw Bail
+      0L
+    else
+      x % y
 
   /** INTEGER or BIGINT arithmetic, exact: an overflow bails */
-  private final class LongArith(op: Int, a: Operand, b: Operand, dst: Int, int32: Boolean)
-      extends Step:
+  private final class LongArith(
+      op: Int,
+      a: Operand,
+      b: Operand,
+      dst: Int,
+      int32: Boolean,
+      mask: Int
+  ) extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
       op match
         case Add =>
-          loopLong(f, n, dst, a, b, Math.addExact)
+          loopLong(f, s, n, dst, a, b, (x, y, _) => Math.addExact(x, y))
         case Sub =>
-          loopLong(f, n, dst, a, b, Math.subtractExact)
+          loopLong(f, s, n, dst, a, b, (x, y, _) => Math.subtractExact(x, y))
         case Mul =>
-          loopLong(f, n, dst, a, b, Math.multiplyExact)
+          loopLong(f, s, n, dst, a, b, (x, y, _) => Math.multiplyExact(x, y))
         case Mod =>
-          loopLong(f, n, dst, a, b, remainder)
+          loopLong(f, s, n, dst, a, b, (x, y, k) => remainder(f, mask, x, y, k))
         case _ =>
-          loopLong(f, n, dst, a, b, quotient)
+          loopLong(f, s, n, dst, a, b, (x, y, k) => quotient(f, mask, x, y, k))
       if int32 then
         checkInts(f.longs(dst), n)
 
-  private inline def floorQuotient(x: Double, y: Double): Double =
-    if y == 0.0 then
+  private inline def floorQuotient(f: Frame, mask: Int, x: Double, y: Double, k: Int): Double =
+    if y == 0.0 && !isNull(f, mask, k) then
       throw Bail
     math.floor(x / y)
 
   /** DOUBLE arithmetic, as [[Kernels.arith]] computes it */
-  private final class DoubleArith(op: Int, a: Operand, b: Operand, dst: Int) extends Step:
+  private final class DoubleArith(op: Int, a: Operand, b: Operand, dst: Int, mask: Int)
+      extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
       op match
         case Add =>
-          loopDouble(f, n, dst, a, b, _ + _)
+          loopDouble(f, s, n, dst, a, b, (x, y, _) => x + y)
         case Sub =>
-          loopDouble(f, n, dst, a, b, _ - _)
+          loopDouble(f, s, n, dst, a, b, (x, y, _) => x - y)
         case Mul =>
-          loopDouble(f, n, dst, a, b, _ * _)
+          loopDouble(f, s, n, dst, a, b, (x, y, _) => x * y)
         case Div =>
-          loopDouble(f, n, dst, a, b, _ / _)
+          loopDouble(f, s, n, dst, a, b, (x, y, _) => x / y)
         case Mod =>
-          loopDouble(f, n, dst, a, b, _ % _)
+          loopDouble(f, s, n, dst, a, b, (x, y, _) => x % y)
         case _ =>
-          loopDouble(f, n, dst, a, b, floorQuotient)
+          loopDouble(f, s, n, dst, a, b, (x, y, k) => floorQuotient(f, mask, x, y, k))
 
   /** The compiled tree: its leaves, its steps, and the register holding the result */
   private[expr] final class Program(
@@ -367,13 +389,14 @@ object FusedArith:
       leaves: IndexedSeq[VExpr],
       leafOf: java.util.IdentityHashMap[VExpr, Integer],
       steps: Array[Step],
+      masks: IndexedSeq[Array[Int]],
       result: Int,
       longRegs: Int,
       doubleRegs: Int
   ):
     private val frames =
       new ThreadLocal[Frame]:
-        override def initialValue(): Frame = Frame(longRegs, doubleRegs, leaves.size)
+        override def initialValue(): Frame = Frame(longRegs, doubleRegs, leaves.size, masks.size)
 
     def eval(b: Batch): Vec =
       val n     = b.size
@@ -397,6 +420,12 @@ object FusedArith:
                 case _ =>
                   f.leafLongs(k) = Kernels.asLongs(v)
           }
+        var m = 0
+        while m < masks.size do
+          var u = null: Array[Boolean]
+          masks(m).foreach(k => u = Kernels.orNulls(u, vs(k).nulls, n))
+          f.nulls(m) = u
+          m += 1
         run(f, n, nulls)
       catch
         case _: ArithmeticException =>
@@ -407,6 +436,8 @@ object FusedArith:
         java.util.Arrays.fill(f.leafInts.asInstanceOf[Array[AnyRef]], null)
         java.util.Arrays.fill(f.leafLongs.asInstanceOf[Array[AnyRef]], null)
         java.util.Arrays.fill(f.leafDoubles.asInstanceOf[Array[AnyRef]], null)
+        java.util.Arrays.fill(f.nulls.asInstanceOf[Array[AnyRef]], null)
+      end try
 
     end eval
 
@@ -459,6 +490,7 @@ object FusedArith:
     val leaves           = mutable.ArrayBuffer.empty[VExpr]
     val leafOf           = java.util.IdentityHashMap[VExpr, Integer]()
     val steps            = mutable.ArrayBuffer.empty[Step]
+    val masks            = mutable.ArrayBuffer.empty[Array[Int]]
     val freeLongs        = mutable.Stack.empty[Int]
     val freeDoubles      = mutable.Stack.empty[Int]
     var longRegs         = 0
@@ -542,6 +574,24 @@ object FusedArith:
         steps += FillLong(v.l, r)
         Operand(r, 0, 0)
 
+    // The leaves under e, whose NULLs are the NULLs of e's value; called after e is generated
+    def maskOf(e: VExpr): Int =
+      val under                 = mutable.SortedSet.empty[Int]
+      def visit(x: VExpr): Unit =
+        val k = leafOf.get(x)
+        if k != null then
+          under += k
+        else
+          x.children.foreach(visit)
+      visit(e)
+      val a = under.toArray
+      val i = masks.indexWhere(_.sameElements(a))
+      if i >= 0 then
+        i
+      else
+        masks += a
+        masks.size - 1
+
     def genOp(e: VExpr, double: Boolean): Operand =
       e match
         case Arith(op, l, r, t) =>
@@ -554,12 +604,22 @@ object FusedArith:
           release(a, double)
           release(b, double)
           if double then
-            val d = allocDouble()
-            steps += DoubleArith(opCode(op), a, b, d)
+            val d    = allocDouble()
+            val mask =
+              if op == ArithOp.IntDiv then
+                maskOf(e)
+              else
+                -1
+            steps += DoubleArith(opCode(op), a, b, d, mask)
             Operand(d, 0, 0)
           else
-            val d = allocLong()
-            steps += LongArith(opCode(op), a, b, d, int32 = t == PType.Int32)
+            val d    = allocLong()
+            val mask =
+              if op == ArithOp.Div || op == ArithOp.IntDiv || op == ArithOp.Mod then
+                maskOf(e)
+              else
+                -1
+            steps += LongArith(opCode(op), a, b, d, int32 = t == PType.Int32, mask)
             Operand(d, 0, 0)
         case Negate(c) =>
           val v = inRegister(gen(c, double), double)
@@ -573,7 +633,7 @@ object FusedArith:
           if from == PType.Float64 && !double then
             val v = inRegister(gen(c.child, double = true), double = true)
             val r = allocLong()
-            steps += ToLong(v.reg, r, int32 = c.ptype == PType.Int32)
+            steps += ToLong(v.reg, r, int32 = c.ptype == PType.Int32, maskOf(c.child))
             release(v, double = true)
             Operand(r, 0, 0)
           else
@@ -589,7 +649,16 @@ object FusedArith:
           throw IllegalStateException(s"Not a fused operator: ${other}")
 
     val root = inRegister(gen(tree, tree.ptype == PType.Float64), tree.ptype == PType.Float64)
-    Program(tree, leaves.toIndexedSeq, leafOf, steps.toArray, root.reg, longRegs, doubleRegs)
+    Program(
+      tree,
+      leaves.toIndexedSeq,
+      leafOf,
+      steps.toArray,
+      masks.toIndexedSeq,
+      root.reg,
+      longRegs,
+      doubleRegs
+    )
 
   end compile
 
