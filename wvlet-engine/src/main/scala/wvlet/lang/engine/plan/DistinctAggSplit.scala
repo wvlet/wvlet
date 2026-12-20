@@ -72,7 +72,10 @@ private[plan] object DistinctAggSplit:
         flagAggs.indices.map(i => Field(s"__filter_${i}", PType.Int64)) ++
         partialAggs.zipWithIndex.map((c, i) => Field(s"__partial_${i}", c.ptype))
     )
-    val inner = HashAggOp(a.child, args.toIndexedSeq, flagAggs ++ partialAggs, innerSchema)
+    val inner = options(
+      a,
+      HashAggOp(a.child, args.toIndexedSeq, flagAggs ++ partialAggs, innerSchema)
+    )
 
     def col(i: Int): VExpr = ColRef(i, innerSchema(i).ptype, innerSchema(i).name)
     val distinctArgs       = (0 until nk).map(col)
@@ -121,12 +124,19 @@ private[plan] object DistinctAggSplit:
       inner,
       in =>
         ProjectOp(
-          HashAggOp(in, IndexedSeq.empty, outerAggs, outerSchema),
+          options(a, HashAggOp(in, IndexedSeq.empty, outerAggs, outerSchema)),
           outputs.toIndexedSeq,
           a.schema
         )
     )
 
   end split
+
+  /** `op` with the options the physical steps set on `a` before parallelizing */
+  private def options(a: HashAggOp, op: HashAggOp): HashAggOp = op
+    .withColumnMajorSums(a.columnMajorSums)
+    .withDenseSelected(a.denseSelected)
+    .withScratchBuffers(a.scratch != null)
+    .withStringKeyBytes(a.stringKeyBytes)
 
 end DistinctAggSplit
