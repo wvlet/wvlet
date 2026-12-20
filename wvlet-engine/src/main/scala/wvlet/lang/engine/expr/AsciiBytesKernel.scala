@@ -63,10 +63,9 @@ object AsciiBytesKernel:
   // String.toLowerCase/toUpperCase use the default locale, which maps ASCII letters as the byte
   // path does in every locale but Turkish and Azeri (dotted and dotless i)
   private val asciiCaseIsRoot: Boolean =
-    val letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    letters.toLowerCase == letters.toLowerCase(java.util.Locale.ROOT) &&
-    letters.toLowerCase.toUpperCase == letters
-  end asciiCaseIsRoot
+    val upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    val lower = "abcdefghijklmnopqrstuvwxyz"
+    upper.toLowerCase == lower && lower.toUpperCase == upper
 
   private def concatOp(r: RowFn): Option[Op] =
     r.name match
