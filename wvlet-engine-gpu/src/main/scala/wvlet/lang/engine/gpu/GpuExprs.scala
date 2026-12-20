@@ -262,7 +262,7 @@ object GpuExprs:
     e match
       case Const(n: (Int | Long | Short | Byte), _) =>
         Some(n.asInstanceOf[Number].longValue())
-      case CastExpr(c: Const, p, false, _, _, _)
+      case CastExpr(c: Const, p, false, _, _)
           if p.isIntegral && cfg.isEnabled(GpuFeature.ConstantCasts) =>
         constLong(c)
       case _ =>

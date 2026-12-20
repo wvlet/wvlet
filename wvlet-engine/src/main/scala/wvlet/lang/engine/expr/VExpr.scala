@@ -133,17 +133,14 @@ end Const
   * A cast to `ptype`. `checked` marks an explicit CAST, whose value must fit a DECIMAL's precision
   * ([[Kernels.cast]]); the binder's implicit casts to a common type are unchecked. With `textBytes`
   * (`integer_text_bytes`), an INTEGER or BIGINT cast to a string is written as ASCII bytes
-  * ([[IntegerTextBytes]]) instead of one String per row. With `intQuotient` (`int_quotient`), an
-  * INTEGER or BIGINT cast of `/` over two INTEGER values rounds the quotient in integers
-  * ([[IntQuotient]])
+  * ([[IntegerTextBytes]]) instead of one String per row
   */
 case class CastExpr(
     child: VExpr,
     ptype: PType,
     tryCast: Boolean = false,
     checked: Boolean = false,
-    textBytes: Boolean = false,
-    intQuotient: Boolean = false
+    textBytes: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def display: String               =
@@ -159,16 +156,9 @@ case class CastExpr(
         ""
     s"${prefix}${name}(${child.display} as ${ptype})"
 
-  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked, textBytes, intQuotient), Seq(child))
+  def id: ExprId = ExprId.of("cast", ptype, (tryCast, checked, textBytes), Seq(child))
 
   def eval(b: Batch): Vec =
-    child match
-      case a: Arith if intQuotient =>
-        IntQuotient.eval(this, a, b)
-      case _ =>
-        evalChild(b)
-
-  private def evalChild(b: Batch): Vec =
     val v = child.eval(b)
     if v.ptype == ptype then
       v
@@ -1674,12 +1664,6 @@ object Kernels:
     val n = a.length
     val o = new Array[Int](n)
     var i = 0
-    // A zero divisor fails before any overflow, as in the 64-bit path
-    if op == ArithOp.IntDiv || op == ArithOp.Mod then
-      while i < n do
-        if b(i) == 0 && (nulls == null || !nulls(i)) then
-          divisionByZero()
-        i += 1
     // One loop per operator: comparing enum cases per row calls equals
     op match
       case ArithOp.Add =>
@@ -1689,8 +1673,20 @@ object Kernels:
       case ArithOp.Mul =>
         intLoop(n, o, nulls)(i => a(i).toLong * b(i))
       case ArithOp.Mod =>
-        intLoop(n, o, nulls)(i => a(i).toLong % b(i))
+        // A remainder is never past the INTEGER range: the zero check is the only error
+        while i < n do
+          if nulls == null || !nulls(i) then
+            val y = b(i)
+            if y == 0 then
+              divisionByZero()
+            o(i) = a(i) % y
+          i += 1
       case _ =>
+        // A zero divisor fails before any overflow, as in the 64-bit path
+        while i < n do
+          if b(i) == 0 && (nulls == null || !nulls(i)) then
+            divisionByZero()
+          i += 1
         intLoop(n, o, nulls)(i => a(i).toLong / b(i))
     o
 
@@ -1708,6 +1704,28 @@ object Kernels:
           throw ArithmeticException("integer overflow")
         o(i) = v.toInt
       i += 1
+
+  /**
+    * `x % y` of doubles, as the JVM computes it (fmod, a runtime call), through a long remainder
+    * when both are whole numbers below 2^53, where it is exact; a zero remainder keeps the sign of
+    * `x`, as fmod's does
+    */
+  private[expr] inline def doubleMod(x: Double, y: Double): Double =
+    if Math.abs(x) < WholeDoubleLimit && Math.abs(y) < WholeDoubleLimit then
+      val xl = x.toLong
+      val yl = y.toLong
+      if xl == x && yl == y && yl != 0 then
+        val r = xl % yl
+        if r == 0 then
+          Math.copySign(0.0, x)
+        else
+          r.toDouble
+      else
+        x % y
+    else
+      x % y
+
+  private final val WholeDoubleLimit = 9007199254740992.0
 
   private def arithOf(op: ArithOp, l: Vec, r: Vec, out: PType, nulls: Array[Boolean]): Vec =
     val n = l.size
@@ -1787,7 +1805,7 @@ object Kernels:
               i += 1
           case ArithOp.Mod =>
             while i < n do
-              o(i) = a(i) % b(i)
+              o(i) = doubleMod(a(i), b(i))
               i += 1
           case ArithOp.IntDiv =>
             while i < n do
