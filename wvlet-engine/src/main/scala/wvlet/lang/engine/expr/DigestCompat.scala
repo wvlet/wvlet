@@ -31,3 +31,5 @@ object PortableDigests extends DigestCompat:
   def sha256Bytes(bytes: Array[Byte]): Array[Byte] = Sha256.digest(bytes)
   def sha1Bytes(bytes: Array[Byte]): Array[Byte]   = Sha1().update(bytes).digest()
   def md5Bytes(bytes: Array[Byte]): Array[Byte]    = Encoding.unhex(MD5.hex(bytes))
+  // MD5 is built as hex text, so skip the bytes round trip for the hex form
+  override def md5(bytes: Array[Byte]): String = MD5.hex(bytes)
