@@ -80,7 +80,7 @@ object AsciiByteReaders:
     def ofAscii(data: Array[Byte], from: Int, to: Int): Any = (to - from).toLong
     override def eval(arg: VExpr, b: Batch): Vec            = lengths(this, arg, b)
 
-  /** `strlen` (UTF-8 bytes) */
+  /** `strlen` and `octet_length` of a string (UTF-8 bytes) */
   case object OctetLength extends Kernel:
     def name                                                = "strlen"
     def ptype                                               = PType.Int64
@@ -116,7 +116,8 @@ object AsciiByteReaders:
     )
 
   private val kernels: Map[String, Kernel] =
-    Seq(Length, OctetLength, Sha256Hex, Md5Hex, Sha1Hex).map(k => k.name -> k).toMap
+    Seq(Length, OctetLength, Sha256Hex, Md5Hex, Sha1Hex).map(k => k.name -> k).toMap +
+      ("octet_length" -> OctetLength)
 
   // Lengths into a long array, with no boxing per row
   private def lengths(k: Kernel, arg: VExpr, b: Batch): Vec =
