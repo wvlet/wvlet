@@ -357,20 +357,11 @@ object Lowering:
           IntegerTextBytes.rewrite(kernels)
         else
           kernels
-      val concats =
-        if concatBytes then
-          AsciiBytesKernel.rewriteConcat(texts)
-        else
-          texts
-      val cases =
-        if caseMapBytes then
-          AsciiBytesKernel.rewriteCaseMap(concats)
-        else
-          concats
+      val producers = AsciiBytesKernel.rewrite(texts, concat = concatBytes, caseMap = caseMapBytes)
       if deferredNullChecks then
-        DeferredNullChecks(cases)
+        DeferredNullChecks(producers)
       else
-        cases
+        producers
 
     end expr
 

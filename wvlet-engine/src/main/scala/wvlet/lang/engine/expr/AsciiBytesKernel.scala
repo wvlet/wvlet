@@ -50,15 +50,26 @@ object AsciiBytesKernel:
     case Lower
     case Upper
 
-  /** `e` with each concatenation of strings writing ASCII bytes (`concat_bytes`) */
-  def rewriteConcat(e: VExpr): VExpr = rewrite(e, concatOp)
-
-  /** `e` with each `lower` and `upper` writing ASCII bytes (`case_map_bytes`) */
-  def rewriteCaseMap(e: VExpr): VExpr =
-    if asciiCaseIsRoot then
-      rewrite(e, caseOp)
-    else
+  /**
+    * `e` with each concatenation of strings (`concat`) and each `lower` and `upper` (`caseMap`)
+    * writing ASCII bytes
+    */
+  def rewrite(e: VExpr, concat: Boolean, caseMap: Boolean): VExpr =
+    val cases = caseMap && asciiCaseIsRoot
+    if !concat && !cases then
       e
+    else
+      val concats =
+        if concat then
+          concatOp
+        else
+          (_: RowFn) => None
+      val maps =
+        if cases then
+          caseOp
+        else
+          (_: RowFn) => None
+      rewrite(e, r => concats(r).orElse(maps(r)))
 
   // String.toLowerCase/toUpperCase use the default locale, which maps ASCII letters as the byte
   // path does in every locale but Turkish and Azeri (dotted and dotless i)
@@ -88,14 +99,17 @@ object AsciiBytesKernel:
 
   private def rewrite(e: VExpr, opOf: RowFn => Option[Op]): VExpr =
     def kernelOf(r: RowFn): Option[AsciiBytesKernel] =
-      if r.ptype != PType.Str || r.f.isInstanceOf[AsciiBytesKernel] then
-        None
-      else
+      if applies(r) then
         opOf(r).map(AsciiBytesKernel(_, r.f))
+      else
+        None
+
+    def applies(r: RowFn): Boolean =
+      r.ptype == PType.Str && !r.f.isInstanceOf[AsciiBytesKernel] && opOf(r).isDefined
 
     def contains(e: VExpr): Boolean =
       e match
-        case r: RowFn if kernelOf(r).isDefined =>
+        case r: RowFn if applies(r) =>
           true
         case _ =>
           e.children.exists(contains)
@@ -237,6 +251,8 @@ object AsciiBytesKernel:
       val r = hb.rowOf(i)
       if r >= 0 && (nulls == null || !nulls(i)) then
         total += hb.offsets(r + 1) - hb.offsets(r)
+        if total > Int.MaxValue - 16 then
+          return null
       offsets(i + 1) = total.toInt
       i += 1
     val data = new Array[Byte](total.toInt)

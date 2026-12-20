@@ -74,12 +74,20 @@ case class RowFn private[expr] (
 
   /**
     * This call with the function of `other`, which has the same [[functionId]]. A
-    * [[SubstringKernel]] holds this call's constants, so it stays: equal kernels are already `==`
+    * [[SubstringKernel]] holds this call's constants, so it stays: equal kernels are already `==`.
+    * An [[AsciiBytesKernel]] takes `other`'s kernel of the same op, whose fallback is equal in
+    * behavior
     */
   private[engine] def withFunctionOf(other: RowFn): RowFn =
     f match
-      case _: SubstringKernel | Utf8Kernel | _: AsciiBytesKernel =>
+      case _: SubstringKernel | Utf8Kernel =>
         this
+      case k: AsciiBytesKernel =>
+        other.f match
+          case o: AsciiBytesKernel if o.op == k.op =>
+            copy(f = o)
+          case _ =>
+            this
       case _ =>
         copy(f = other.f)
 
