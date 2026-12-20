@@ -174,9 +174,13 @@ private[engine] object FuseAggregates extends LogSupport:
       pending = pending.filterNot(g => cluster.exists(_ eq g))
     out.result().filter(c => c.size > 1 || c.head.members.size > 1)
 
-  /** Groups that left-join at most one extra table, with the same conditions */
+  /**
+    * Groups that left-join at most one extra table, with the same conditions, and when they do, a
+    * group reads the base without it: groups that all join it read their inner join as it was
+    */
   private def compatible(gs: List[Group]): Boolean =
-    gs.flatMap(_.extra).map(_.key).distinct.size <= 1
+    val extras = gs.flatMap(_.extra).map(_.key)
+    extras.isEmpty || (extras.distinct.size == 1 && gs.exists(_.extra.isEmpty))
 
   /** The estimated cost of reading the groups' base once and masking each group's aggregates */
   private def fusedCost(gs: List[Group]): Double =
@@ -432,12 +436,16 @@ private[engine] object FuseAggregates extends LogSupport:
       gs
     else
       val keys = gs.map(g => planner.inputKey(g.base))
-      gs.indices
-        .map { i =>
-          val others = keys.indices.filter(_ != i).flatMap(keys(_)).toSet
-          extended(planner, gs(i), others).getOrElse(gs(i))
-        }
-        .toList
+      // One base (q88, q90): no group has another's base plus a join
+      if keys.flatten.distinct.size < 2 then
+        gs
+      else
+        gs.indices
+          .map { i =>
+            val others = keys.indices.filter(_ != i).flatMap(keys(_)).toSet
+            extended(planner, gs(i), others).getOrElse(gs(i))
+          }
+          .toList
 
   /** The group as one over a base of `others` and an extra join to one of its tables */
   private def extended(planner: Planner, g: Group, others: Set[Any]): Option[Group] =
@@ -454,8 +462,9 @@ private[engine] object FuseAggregates extends LogSupport:
         .nextOption()
 
   /**
-    * The group over `core` with `t` as its extra join, when every conjunct reads columns of only
-    * one of them and the conjuncts that read t compare a unique key of t with columns of core
+    * The group over `core` with `t` as its extra join, when every column a conjunct names is a
+    * column of only one of them, and the conjuncts that read t (its ON clause) compare a unique key
+    * of t with columns of core
     */
   private def extraOf(planner: Planner, g: Group, core: Relation, t: Relation): Option[Group] =
     for
