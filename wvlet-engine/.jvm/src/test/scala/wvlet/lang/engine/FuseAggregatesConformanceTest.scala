@@ -102,8 +102,22 @@ class FuseAggregatesConformanceTest extends UniTest:
     )
     .mkString("values ", ", ", "")
 
+  private val dValues = arr(fixture("d"))
+    .map(r =>
+      arr(r)
+        .map {
+          case _: JSONNull =>
+            "cast(null as bigint)"
+          case v =>
+            v.toJSON
+        }
+        .mkString("(", ", ", ")")
+    )
+    .mkString("values ", ", ", "")
+
   private val dir   = s"target/fuse-aggregates/${ProcessHandle.current().pid()}"
   private val tPath = s"${dir}/t.parquet"
+  private val dPath = s"${dir}/d.parquet"
   // A table sorted on k and j, written in one part: [[Sorted]] reports 10 parts of it
   private val sortedPath = s"${dir}/sorted.parquet"
 
@@ -125,18 +139,29 @@ class FuseAggregatesConformanceTest extends UniTest:
     Seq(
       s"create table t as select * from (${tValues}) as v(a, b, x)",
       s"copy t to '${tPath}' (format parquet)",
+      s"create table d as select * from (${dValues}) as v(k, f)",
+      "create table dn as select * from d",
+      s"copy d to '${dPath}' (format parquet)",
       s"copy (select i as k, 999 - i as j, i % 7 as x from range(1000) as r(i)) to '${sortedPath}' (format parquet)"
     ),
     e =>
       val parquet = ParquetSource("t", tPath)
       t = Counting("t", parquet.scan(ScanSpec()).toSeq, parquet.schema)
       e.catalog.register(t)
+      val d = ParquetSource("d", dPath)
+      // d declares its key k unique; dn has the same rows and declares no key
+      e.catalog.register(MemTable("d", d.schema, d.scan(ScanSpec()).toSeq, Seq(Seq("k"))))
+      e.catalog.register(MemTable("dn", d.schema, d.scan(ScanSpec()).toSeq))
     ,
     options
   )
 
-  private val engine = conformance.engine
-  private val off    = engine.withOptimizer(options.withDisabled(Optimization.FuseAggregates))
+  private val engine  = conformance.engine
+  private val off     = engine.withOptimizer(options.withDisabled(Optimization.FuseAggregates))
+  private val noJoins = engine.withOptimizer(
+    options.withDisabled(Optimization.FuseJoinedAggregates)
+  )
+
   private val nullSkippingOnly = engine.withOptimizer(
     options.withDisabled(Optimization.FuseAllAggregates)
   )
@@ -258,6 +283,43 @@ class FuseAggregatesConformanceTest extends UniTest:
         // array_agg keeps NULLs: its `if` form would see the other filters' rows
         arr(c("fused")) shouldNotBe arr(c("rows"))
     }
+  }
+
+  private val joinCases = arr(fixture("joins")).map(obj)
+
+  /** An aggregate over t joined to `d` on its key, and the same aggregate over t alone */
+  private def joined(agg: String, d: String): String =
+    s"""select v0, v1 from (select ${call(
+        agg
+      )} as v0 from t, ${d} where a < 4 and b = k and f = 1) as q0,
+       |  (select ${call(agg)} as v1 from t where a < 4) as q1""".stripMargin
+
+  test("the fixture has join traces") {
+    joinCases.size shouldBe 6
+  }
+
+  joinCases.foreach { c =>
+    val agg = str(c("agg"))
+    test(s"${agg} over an extra join to a table on its unique key, fused as a left join") {
+      val query           = joined(agg, "d")
+      val (onRows, scans) = run(engine, query)
+      onRows shouldBe Seq(arr(c("rows")).map(cell))
+      arr(c("fused")).map(cell) shouldBe arr(c("rows")).map(cell)
+      run(off, query)._1 shouldBe onRows
+      val (noJoinRows, noJoinScans) = run(noJoins, query)
+      noJoinRows shouldBe onRows
+      matchesDuckDB(query) shouldBe true
+      scans shouldBe 1
+      noJoinScans shouldBe 2
+    }
+  }
+
+  test("keep an extra join apart when the joined table declares no unique key") {
+    val query         = joined("sum", "dn")
+    val (rows, scans) = run(engine, query)
+    rows shouldBe run(off, query)._1
+    matchesDuckDB(query) shouldBe true
+    scans shouldBe 2
   }
 
   test("the masks cover exactly the aggregates the model proves") {

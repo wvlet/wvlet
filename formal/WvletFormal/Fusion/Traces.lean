@@ -13,6 +13,14 @@ rows of their `or` (the `if` form of `wvlet model extract`), and `filtered` f wi
 over the rows of their `or` (the engine's form). `fused` agrees with `rows` for the aggregates that
 skip NULLs (`masked_eq`, `countStar_eq`) and differs for `array_agg`, which the `if` form refuses
 (`masks`); `filtered` agrees for every aggregate (`filterClause_rows`).
+
+`joins` adds a table `d(k, f)` with a unique key k (NULL in one row) and the branches
+
+  `{from t, d where a < 4 and b = k and f = 1 select f(x)}`, `{from t where a < 4 select f(x)}`
+
+`rows` lists f over the inner join and over t, `fused` f over the left join of t to d on
+`b = k and f = 1`, the first masked by `k is not null` (`leftJoin_matched`) and the second
+unmasked (`leftJoin_restrict`).
 -/
 import WvletFormal.Fusion.Rule
 
@@ -110,14 +118,47 @@ def caseJson (f : String) (masks : Bool) : String :=
   jobj [("agg", jstr f), ("masks", toString masks), ("rows", rowsOf f), ("fused", fusedOf f),
     ("filtered", filteredOf f)]
 
+/-! ### The extra join -/
+
+def k : Col := 3
+def fcol : Col := 4
+
+/-- The rows of d: (k, f), k unique where not NULL. -/
+def ds : List (Option Int × Option Int) :=
+  [(some 1, some 1), (some 2, some 0), (some 3, some 1), (none, some 1), (some 5, none)]
+
+def dRel : Rel := ds.map fun (p, q) => fun c =>
+  if c = k then v p else if c = fcol then v q else .null
+
+def tCols : List Col := [a, b, x]
+def onCond : Cond := .and (.eq (.col b) (.col k)) (.eq (.col fcol) (lit 1))
+def common : Cond := .lt (.col a) (lit 4)
+
+def joinedRows : Rel := filter common (innerJoin tCols onCond tRel dRel)
+def baseRows : Rel := filter common tRel
+def leftRows : Rel := leftJoin tCols onCond (filter common tRel) dRel
+
+def joinValues (f : String) (rs : Rel) : String :=
+  if f == "count_star" then toString rs.length else aggJson f (rs.map (· x))
+
+def joinCaseJson (f : String) : String :=
+  jobj [("agg", jstr f),
+    ("rows", jarr [joinValues f joinedRows, joinValues f baseRows]),
+    ("fused", jarr [joinValues f (filter (matched k) leftRows), joinValues f leftRows])]
+
+def joinAggs : List String := ["count_star", "count", "sum", "min", "max", "avg"]
+
 /-- The fixture document. -/
 def fixture : String :=
   let cases := aggs.map fun (f, m) => caseJson f m
+  let joinCases := joinAggs.map joinCaseJson
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe fusion-traces (do not edit by hand)\",\n" ++
   "  \"t\": " ++ jarr (ts.map fun (p, q, r) => jarr [jopt p, jopt q, jopt r]) ++ ",\n" ++
   "  \"filters\": " ++ jarr (branches.map fun br => jstr br.sql) ++ ",\n" ++
-  "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ]\n" ++
+  "  \"cases\": [\n" ++ ",\n".intercalate (cases.map ("    " ++ ·)) ++ "\n  ],\n" ++
+  "  \"d\": " ++ jarr (ds.map fun (p, q) => jarr [jopt p, jopt q]) ++ ",\n" ++
+  "  \"joins\": [\n" ++ ",\n".intercalate (joinCases.map ("    " ++ ·)) ++ "\n  ]\n" ++
   "}\n"
 
 end Wvlet.Fusion.Traces

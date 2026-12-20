@@ -162,6 +162,14 @@ enum Optimization(val name: String):
     */
   case FuseAllAggregates extends Optimization("fuse_all_aggregates")
 
+  /**
+    * With `fuse_aggregates`, fuse aggregates whose inputs differ by an extra inner join to a table
+    * T on a unique key of T (TPC-DS q61's `promotion`): the fused read left-joins T, with every
+    * condition over T in the ON clause, and the side with the join masks its aggregates by T's key
+    * being matched. The key is unique, so the left join repeats no row of the other side
+    */
+  case FuseJoinedAggregates extends Optimization("fuse_joined_aggregates")
+
   // --- Binding: subqueries, aggregations, and constants bound into the runtime plan ------------
 
   /**
