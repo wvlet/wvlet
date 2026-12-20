@@ -109,6 +109,45 @@ if ! echo "${result}" | grep -q '│ *4 │'; then
   exit 1
 fi
 
+# AOT cache (JDK 25+): a training run on synthetic data records the classes and method profiles
+# of common queries in runtime/wvlet.aot, which the launcher passes to the bundled runtime, so that
+# a query starts and warms up faster. The JVM ignores the cache when the runtime or the class path
+# differs from the training run's, e.g. when a jar changed.
+aot_cache=""
+if [ "${java_feature%%.*}" -ge 25 ]; then
+  aot_cache="${pack}/runtime/wvlet.aot"
+  training="${work}/aot-training"
+  mkdir -p "${training}/home"
+  cp "$(dirname "$0")/aot-training.wv" "${training}/"
+  (cd "${training}" && JAVA_HOME=/nonexistent \
+    JAVA_OPTS="-Duser.home=${training}/home -XX:AOTCacheOutput=${aot_cache}" \
+    "${pack}/bin/wvlet" run -f aot-training.wv) > "${training}/log" 2>&1 || {
+    cat "${training}/log" >&2
+    echo "error: the AOT training run failed" >&2
+    exit 1
+  }
+  rm -rf "${training}"
+  if [ ! -f "${aot_cache}" ]; then
+    echo "error: the AOT training run wrote no ${aot_cache}" >&2
+    exit 1
+  fi
+fi
+
 # COPYFILE_DISABLE keeps macOS tar from adding ._* AppleDouble entries
 COPYFILE_DISABLE=1 tar -czf "${output}" -C "${work}" "${pack_name}"
+
+# The cache must load from the package extracted elsewhere, as an install does: -XX:AOTMode=on
+# fails instead of running without it
+if [ -n "${aot_cache}" ]; then
+  verify="${work}/verify"
+  mkdir -p "${verify}"
+  tar -xzf "${output}" -C "${verify}"
+  result=$(cd "${verify}" && JAVA_HOME=/nonexistent JAVA_OPTS=-XX:AOTMode=on \
+    "${verify}/${pack_name}/bin/wvlet" run -c 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
+    echo "${result}" >&2
+    echo "error: the extracted package could not use its AOT cache" >&2
+    exit 1
+  }
+  echo "AOT cache: $(du -h "${aot_cache}" | cut -f1)"
+fi
 echo "Wrote ${output} ($(du -h "${output}" | cut -f1); runtime $(du -sh "${pack}/runtime" | cut -f1))"

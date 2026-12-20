@@ -597,6 +597,9 @@ val packQuick = taskKey[Unit]("Run pack task quickly for faster development")
 // runtime/ (.github/scripts/add-jlink-runtime.sh). It goes right before the launcher checks
 // JAVACMD, after sbt-pack's macOS branch has set JAVACMD to the first java on PATH, so it wins
 // over JAVA_HOME and PATH without changing the PATH that child processes see.
+// With the bundled runtime, the class path lists lib/'s jars in byte order instead of lib/*, which
+// the JVM expands in directory order: the runtime's AOT cache (runtime/wvlet.aot, made by
+// add-jlink-runtime.sh) is used only when the class path matches the training run's.
 // See design/releasing.md
 val bundledRuntimeLauncherSnippet =
   """# Prefer the Java runtime bundled in the per-platform packages (runtime/)
@@ -604,9 +607,18 @@ val bundledRuntimeLauncherSnippet =
     |  JAVA_HOME="$PROG_HOME/runtime"
     |  JAVACMD="$JAVA_HOME/bin/java"
     |  export JAVA_HOME
+    |  WVLET_CLASSPATH=$(printf '%s\n' "$PROG_HOME"/lib/*.jar | LC_ALL=C sort | paste -sd: -)
+    |  # The JVM runs without the cache when it doesn't match, e.g. under -Xmx over 32g; quietly
+    |  if [ -f "$PROG_HOME/runtime/wvlet.aot" ] ; then
+    |    JAVA_OPTS="-XX:AOTCache='$PROG_HOME/runtime/wvlet.aot' -Xlog:aot=off -Xlog:cds=off $JAVA_OPTS"
+    |  fi
     |fi
     |
     |""".stripMargin
+
+// The launcher's class path, or the bundled runtime's ordered one
+val launcherClasspath    = "-cp \"'${PROG_HOME}/lib/*${CLASSPATH_SUFFIX}'\""
+val launcherClasspathFix = "-cp \"'${WVLET_CLASSPATH:-${PROG_HOME}/lib/*${CLASSPATH_SUFFIX}}'\""
 
 def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launchers.foreach {
   name =>
@@ -614,8 +626,16 @@ def useBundledRuntime(packDir: File, launchers: Iterable[String]): Unit = launch
     val text   = IO.read(script)
     val marker = "\nif [ ! -x \"$JAVACMD\" ] ; then\n"
     if !text.contains(bundledRuntimeLauncherSnippet) then
-      require(text.contains(marker), s"sbt-pack launcher layout changed: ${script}")
-      IO.write(script, text.replace(marker, s"\n${bundledRuntimeLauncherSnippet}${marker.drop(1)}"))
+      require(
+        text.contains(marker) && text.contains(launcherClasspath),
+        s"sbt-pack launcher layout changed: ${script}"
+      )
+      IO.write(
+        script,
+        text
+          .replace(marker, s"\n${bundledRuntimeLauncherSnippet}${marker.drop(1)}")
+          .replace(launcherClasspath, launcherClasspathFix)
+      )
 }
 
 // The JVM CLI (wvlet-cli-<version>.tar.gz): runs on the wvlet engine, Trino, and the other built-in

@@ -1,0 +1,39 @@
+-- Training workload for the JVM AOT cache of the per-platform CLI packages
+-- (add-jlink-runtime.sh): synthetic rows through the wvlet engine's common paths, so that the
+-- cache holds the classes and method profiles that typical queries load and run
+from [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as a(x)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as b(y)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as c(z)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as d(u)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as e(v)
+cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as f(w)
+select (x + 10 * y + 100 * z + 1000 * u + 10000 * v + 100000 * w)::long as k
+save to 'aot-training.parquet'
+
+from 'aot-training.parquet'
+add k::string as s
+add s.to_utf8.sha256 as h
+add h.substring(1, 8).from_big_endian_64.xor(h.substring(9, 8).from_big_endian_64) as id
+add s.length as len
+add s.substring(1, 2) + '-' + (k % 10)::string as tag
+agg _.count as n, id.max as mx, id.min as mn, len.sum as total, tag.max as tmax
+
+from 'aot-training.parquet'
+add k % 97 as g, k * 2 as d, k / 3.0 as r
+group by g
+agg _.count as n, d.sum as ds, r.avg as ra
+order by g
+limit 3
+
+from 'aot-training.parquet' as a
+join {
+  from 'aot-training.parquet' select k, k * 3 as m
+} as b on a.k = b.k
+where a.k % 3 = 0
+agg _.count as n, b.m.max as mm
+
+from 'aot-training.parquet'
+where k < 2000
+select k, k % 5 as p, case k % 3 when 0 then 'a' when 1 then 'b' else 'c' as c
+order by k desc
+limit 3
