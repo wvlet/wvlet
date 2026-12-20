@@ -135,8 +135,6 @@ case class QueryBlock(
 end QueryBlock
 
 object QueryBlock:
-  private val aggregateNames = Set("sum", "avg", "min", "max", "count", "count_if")
-
   /**
     * The block of a query, or the reason it has none: a set operation, an outer join, a subquery in
     * its source, a file scan, or a grouping set
@@ -361,25 +359,12 @@ object QueryBlock:
     found
 
   /**
-    * The aggregate function that `e` calls, when fusion knows it: sum, avg, min, max, count, and
-    * count_if, as `sum(x)` or `x.sum`
+    * The aggregate function that `e` calls, when fusion knows it ([[AggregateMask.callOf]]): sum,
+    * avg, min, max, count, and count_if, as `sum(x)`, `count(distinct x)`, or `x.sum`
     */
-  def aggregateCall(e: Expression): Option[(String, List[Expression])] =
-    e match
-      case f: FunctionApply
-          if f.window.isEmpty && f.filter.isEmpty && f.args.forall(_.isPlainArg) =>
-        f.base match
-          case i: Identifier if aggregateNames.contains(i.unquotedValue.toLowerCase) =>
-            Some((i.unquotedValue.toLowerCase, f.args.map(_.value)))
-          case DotRef(q, name, _, _)
-              if f.args.isEmpty && aggregateNames.contains(name.leafName.toLowerCase) =>
-            Some((name.leafName.toLowerCase, List(q)))
-          case _ =>
-            None
-      case DotRef(q, name, _, _) if aggregateNames.contains(name.leafName.toLowerCase) =>
-        Some((name.leafName.toLowerCase, List(q)))
-      case _ =>
-        None
+  def aggregateCall(e: Expression): Option[(String, List[Expression])] = AggregateMask
+    .callOf(e)
+    .map(c => (c.name, c.args))
 
   def isAggregateCall(e: Expression): Boolean = aggregateCall(e).isDefined
 

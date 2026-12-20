@@ -54,6 +54,7 @@ class OptimizerOptionsTest extends UniTest:
         "folder_file_footer_cache",
         "planning_memo",
         "match_copied_subquery_scans",
+        "fuse_aggregates",
         "decorrelate",
         "place_semi_joins",
         "count_in_subqueries",

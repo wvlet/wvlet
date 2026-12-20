@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.engine.catalog.ColumnPartRange
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.ValueCounts
 import wvlet.lang.engine.exec.GroupTable
@@ -154,6 +155,17 @@ object Stats:
     // returns it to CardinalityEstimator
     _.distinct(_),
     throughGroups
+  )
+
+  /**
+    * The [min, max] and rows of each part (row group, file) of the source column that column `id`
+    * of p reads, if traceable (not for shared CTE results)
+    */
+  def partRanges(p: RuntimePlan, id: ColumnId): Option[IndexedSeq[ColumnPartRange]] = sourceStat(
+    p,
+    id,
+    (s, i) => s.source.partRanges(s.sourceColumnName(i)),
+    (_, _) => None
   )
 
   /**

@@ -443,17 +443,12 @@ object QueryFusion:
     .map(c => Filter(r, c, NoSpan))
     .getOrElse(r)
 
-  private def countIf(cond: Expression): Expression = FunctionApply(
-    ident("count_if"),
-    List(FunctionArg(None, cond, span = NoSpan)),
-    None,
-    span = NoSpan
-  )
+  private def countIf(cond: Expression): Expression = AggregateMask.countIf(cond)
 
   /**
     * An item of `m` over the model's input: its known aggregate calls masked by `mask`, if any.
-    * Refused ("unmaskable") when masking would change a value it can't see into: a column outside
-    * an aggregate that isn't a grouping key, or an unknown function, which may be an aggregate
+    * Refused ("unmaskable") when masking would change a value it can't see into
+    * ([[AggregateMask.mask]])
     */
   private def masked(
       m: Member,
@@ -466,41 +461,14 @@ object QueryFusion:
       case None =>
         c
       case Some(w) =>
-        def go(x: Expression): Expression =
-          if ExprKey.of(x).exists(keys.contains) then
-            x
-          else
-            QueryBlock.aggregateCall(x) match
-              case Some((fn, args)) =>
-                maskCall(fn, args, w)
-              case None =>
-                x match
-                  case _ if ColumnRefs.refOf(x, m.block.aliases).isDefined =>
-                    throw Unmaskable("a column outside an aggregate")
-                  case _ if QueryBlock.isCall(x) =>
-                    throw Unmaskable("an unknown function")
-                  case _: LambdaExpr =>
-                    throw Unmaskable("a lambda")
-                  case _ =>
-                    x.mapChildExpressions(go)
-        go(c)
-
-  private def maskCall(fn: String, args: List[Expression], w: Expression): Expression =
-    def call(name: String, arg: Expression): Expression = FunctionApply(
-      ident(name),
-      List(FunctionArg(None, arg, span = NoSpan)),
-      None,
-      span = NoSpan
-    )
-    (fn, args) match
-      case ("count", Nil) | ("count", List(_: Wildcard)) | ("count", List(_: ContextInputRef)) =>
-        countIf(w)
-      case ("count_if", List(c)) =>
-        call("count_if", And(paren(c), paren(w), NoSpan))
-      case (_, List(x)) =>
-        call(fn, IfExpr(w, x, NullLiteral(NoSpan), NoSpan))
-      case _ =>
-        throw Unmaskable(s"${fn} with ${args.size} arguments")
+        try
+          AggregateMask.mask(c, w)(
+            keep = x => ExprKey.of(x).exists(keys.contains),
+            isColumn = x => ColumnRefs.refOf(x, m.block.aliases).isDefined
+          )
+        catch
+          case e: AggregateMask.Unmaskable =>
+            throw Unmaskable(e.getMessage)
 
   /**
     * Columns read above the block's rows: by its items, keys, and HAVING, and the qualified ones of
