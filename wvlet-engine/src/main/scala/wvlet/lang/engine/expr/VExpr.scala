@@ -344,7 +344,8 @@ case class InList(
     values: Set[Any],
     hasNullValue: Boolean,
     negate: Boolean,
-    substringRegions: Boolean = false
+    substringRegions: Boolean = false,
+    asciiBytes: Boolean = false
 ) extends VExpr:
   override def children: Seq[VExpr] = Seq(child)
   def ptype: PType                  = PType.Bool
@@ -377,15 +378,31 @@ case class InList(
     else
       null
 
+  // The values in a table that rows held as ASCII bytes probe, when `asciiBytes` applies
+  private lazy val asciiSet: AsciiByteReaders.StringSet =
+    if asciiBytes && values.nonEmpty && values.forall(_.isInstanceOf[String]) then
+      AsciiByteReaders.StringSet.of(values)
+    else
+      null
+
   def eval(b: Batch): Vec =
     val r = region
     if r != null then
       r.eval(b, hasNullValue, negate)
     else
-      eachValue(b)
+      val v = child.eval(b)
+      val s = asciiSet
+      val o =
+        if s != null then
+          s.eval(v, b.size, hasNullValue, negate)
+        else
+          null
+      if o != null then
+        o
+      else
+        eachValue(v, b)
 
-  private def eachValue(b: Batch): Vec =
-    val v                     = child.eval(b)
+  private def eachValue(v: Vec, b: Batch): Vec =
     val o                     = new Array[Boolean](b.size)
     var nulls: Array[Boolean] = null
     val noValues              = values.isEmpty && !hasNullValue

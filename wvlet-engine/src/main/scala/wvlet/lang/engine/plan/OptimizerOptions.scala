@@ -153,6 +153,15 @@ enum Optimization(val name: String):
     */
   case FuseAggregates extends Optimization("fuse_aggregates")
 
+  /**
+    * With `fuse_aggregates`, fuse any aggregate the engine binds through its FILTER clause, not
+    * only the NULL-skipping calls of the `if` form: calls with their own FILTER, and any aggregate
+    * that runs in two phases. One that runs on one thread (DISTINCT, ordered, `array_agg`,
+    * `string_agg`, `max_by`, …) keeps its own read: fused, it would aggregate every group's rows on
+    * that thread
+    */
+  case FuseAllAggregates extends Optimization("fuse_all_aggregates")
+
   // --- Binding: subqueries, aggregations, and constants bound into the runtime plan ------------
 
   /**
@@ -1527,6 +1536,13 @@ enum Optimization(val name: String):
     * without it agree
     */
   case StringKeyBytes extends Optimization("string_key_bytes")
+
+  /**
+    * `length`, `strlen`, the `sha256`, `md5` and `sha1` digests, and IN lists over a string held as
+    * ASCII bytes (`integer_text_bytes`) read the bytes
+    * ([[wvlet.lang.engine.expr.AsciiByteReaders]]) instead of building a String per row
+    */
+  case AsciiByteReaders extends Optimization("ascii_byte_readers")
 
   /**
     * The Parquet and Iceberg writers write string columns held as ASCII bytes
