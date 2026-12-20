@@ -109,10 +109,7 @@ if ! echo "${result}" | grep -q '│ *4 │'; then
   exit 1
 fi
 
-# AOT cache (JDK 25+): a training run on synthetic data records the classes and method profiles
-# of common queries in runtime/wvlet.aot, which the launcher passes to the bundled runtime, so that
-# a query starts and warms up faster. The JVM ignores the cache when the runtime or the class path
-# differs from the training run's, e.g. when a jar changed.
+# AOT cache (JDK 25+) for faster startup and warm-up, trained on synthetic data. See design/releasing.md
 aot_cache=""
 if [ "${java_feature%%.*}" -ge 25 ]; then
   aot_cache="${pack}/runtime/wvlet.aot"
@@ -146,6 +143,7 @@ if [ -n "${aot_cache}" ]; then
     "${verify}/${pack_name}/bin/wvlet" run -c 'from [[1],[2]] as t(x) select x * 2 as y' 2>&1) || {
     echo "${result}" >&2
     echo "error: the extracted package could not use its AOT cache" >&2
+    rm -f "${output}"
     exit 1
   }
   echo "AOT cache: $(du -h "${aot_cache}" | cut -f1)"

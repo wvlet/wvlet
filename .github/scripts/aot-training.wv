@@ -1,6 +1,4 @@
--- Training workload for the JVM AOT cache of the per-platform CLI packages
--- (add-jlink-runtime.sh): synthetic rows through the wvlet engine's common paths, so that the
--- cache holds the classes and method profiles that typical queries load and run
+-- AOT cache training workload of add-jlink-runtime.sh: generated rows through common engine paths
 from [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as a(x)
 cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as b(y)
 cross join [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]] as c(z)

@@ -597,12 +597,11 @@ val packQuick = taskKey[Unit]("Run pack task quickly for faster development")
 // runtime/ (.github/scripts/add-jlink-runtime.sh). It goes right before the launcher checks
 // JAVACMD, after sbt-pack's macOS branch has set JAVACMD to the first java on PATH, so it wins
 // over JAVA_HOME and PATH without changing the PATH that child processes see.
-// With the bundled runtime, the class path lists lib/'s jars in byte order instead of lib/*, which
-// the JVM expands in directory order: the runtime's AOT cache (runtime/wvlet.aot, made by
-// add-jlink-runtime.sh) is used only when the class path matches the training run's.
+// The bundled runtime's class path lists jars in byte order: its AOT cache needs the training order.
 // See design/releasing.md
 val bundledRuntimeLauncherSnippet =
   """# Prefer the Java runtime bundled in the per-platform packages (runtime/)
+    |WVLET_CLASSPATH=""
     |if [ -x "$PROG_HOME/runtime/bin/java" ] ; then
     |  JAVA_HOME="$PROG_HOME/runtime"
     |  JAVACMD="$JAVA_HOME/bin/java"
