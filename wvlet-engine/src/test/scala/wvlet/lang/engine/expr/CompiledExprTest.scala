@@ -746,6 +746,49 @@ class CompiledExprTest extends UniTest:
     outcome(c, b) shouldBe outcome(outer, b)
   }
 
+  test("encode a String-held column only as far as its substrings read") {
+    val values = Array(
+      "13-555",
+      "1",
+      "",
+      null,
+      "\u00e9\u00e8x-y",
+      "\uD83D\uDE00\uD83D\uDE01ab",
+      "a\uD83D\uDE00",
+      "ab\uD800",
+      "abc\uD800"
+    )
+    val col                          = StrVec(values, values.map(_ == null))
+    val b                            = Batch(Array(col), values.length)
+    val str                          = ColRef(0, PType.Str, "s")
+    def sub(k: Long, l: Long): VExpr = call(
+      "substring",
+      str,
+      Const(k, PType.Int64),
+      Const(l, PType.Int64)
+    )
+    Seq(
+      call("concat", sub(1, 2), sub(2, 1)),
+      call("concat", sub(1, 3), Const("|", PType.Str)),
+      Compare(CmpOp.Eq, sub(2, 1), Const("\uD83D\uDE01", PType.Str)),
+      // Reads past the prefix: the whole column
+      call("concat", sub(1, 1), str)
+    ).foreach { e =>
+      val c = compiles(e)
+      outcome(c, b) shouldBe outcome(e, b)
+    }
+    // The unpaired surrogates lie past the prefix, so no row falls back
+    (CompiledExpr.compile(call("concat", sub(1, 2), sub(2, 1))).eval(b) != null) shouldBe true
+    (CompiledExpr.compile(call("concat", sub(1, 1), str)).eval(b) == null) shouldBe true
+  }
+
+  test("leave a substring IN list to its region comparison") {
+    val sub = call("substring", s, Const(1L, PType.Int64), Const(2L, PType.Int64))
+    val in  = InList(sub, Set("13", "31"), false, false, substringRegions = true)
+    CompiledExpr.rewrite(in) shouldBe in
+    CompiledExpr.rewriteCondition(AndExpr(in, ok)) shouldBe AndExpr(in, ok)
+  }
+
   test("compile below the top-level ANDs and ORs of a filter condition") {
     val int  = PType.Int32
     val gt   = Compare(CmpOp.Gt, Arith(ArithOp.Add, n, Const(1, int), int), Const(0, int))
