@@ -5,7 +5,7 @@ authors: [xerial]
 tags: [tech, release]
 ---
 
-SQL makes you read a query inside out. The `select` list that you write first runs near the end, and each step after an aggregation wraps the query in one more subquery. [Wvlet](https://wvlet.org/wvlet/), an open-source query language, fixes the order: you write a query in the order that the data flows, read it from top to bottom, and extend it by adding a line. Compare the two in the figure. The Wvlet query (left) maps straight down to its processing steps, while the arrows from the SQL that Wvlet generates for it (right) jump back and forth:
+SQL makes you read a query inside out. The `select` list that you write first runs near the end, and each step after an aggregation wraps the query in one more subquery. [Wvlet](https://wvlet.org/wvlet/), an open-source query language, fixes the order: you write a query in the order that the data flows, and read it from top to bottom:
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
