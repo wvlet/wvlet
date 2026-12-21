@@ -48,19 +48,9 @@ DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on
 
 ## Uni: fast data access on the JVM, in JavaScript, and in native code
 
-The engine reads all its data through Uni. An analytical query spends much of its time reading Parquet files, so the Parquet reader sets how fast a scan can be. The Wvlet engine and Uni's Parquet reader improved together. Each time a profile showed the engine waiting on Parquet, the fix went into Uni:
+The engine reads all its data through Uni, and the two improved together. Each time a profile showed the engine waiting on Parquet, the fix went into Uni: decoding only the rows a query keeps, keeping strings as dictionary codes, and reading the row groups of one file in parallel. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
 
-- **Decode only the rows a query keeps.** Uni decodes the filter columns first, and the other columns only for the rows that pass ([uni#1189](https://github.com/wvlet/uni/pull/1189)).
-- **Keep strings as dictionary codes.** Uni can return a string column as its dictionary entries, without a copy per row ([uni#1198](https://github.com/wvlet/uni/pull/1198)). The engine groups and joins on the codes.
-- **Decode in bulk and reuse buffers.** Uni decodes plain numbers in bulk, reuses page buffers, and decodes dictionary indices in one loop per page ([uni#1173](https://github.com/wvlet/uni/pull/1173), [uni#1200](https://github.com/wvlet/uni/pull/1200)).
-- **Decompress fast.** Uni's own ZSTD decompressor reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
-- **Read row groups in parallel.** Positional reads let many threads scan one file at the same time ([uni#1210](https://github.com/wvlet/uni/pull/1210)). This change alone took TPC-DS q68 from 1.5x of DuckDB's time to 0.9x.
-
-On the JVM, Uni also uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does. None of this work is specific to Wvlet. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
-
-Uni gives the engine one API for files, object storage, HTTP, and compression on the JVM, in JavaScript, and in native code. As a result, about 94% of the engine code is shared by the three builds. The engine compiles with [Scala.js](https://www.scala-js.org/) to about 1.6 MB of JavaScript, and with [Scala Native](https://scala-native.org/) to a native binary.
-
-The first Wvlet Playground compiled your query to SQL and ran the SQL on DuckDB-Wasm. Today, the [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs Wvlet's own engine in the page, as ordinary JavaScript, with no WebAssembly build and no server. The TPC-H Q1 query earlier in this post, and the **Run** buttons in the Wvlet documentation, run on the same engine. The browser version doesn't need the speed of the JVM version. It runs small tables and examples, and it gives the same results as the engine on a server.
+Uni has one API for files, object storage, HTTP, and compression on all three runtimes, so about 94% of the engine code is shared. The [Wvlet Playground](https://wvlet.org/wvlet/playground/) and the query at the top of this post run the same engine, compiled to about 1.6 MB of JavaScript, with no WebAssembly build and no server. The browser version doesn't need the speed of the JVM version. It needs to give the same results.
 
 ## From a SQL generator to a DBMS
 
@@ -68,7 +58,7 @@ Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvle
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
-A language that only generates SQL needs a database before a query can run, and one query can't join tables that live in different engines. So in November 2026, Wvlet added its own engine. `wvlet run` now reads Parquet, Iceberg, JSON, and CSV files directly, and a [federated query](/docs/usage/federated-queries) joins a Trino table with a local CSV file. The compiler still generates SQL from the same typed logical plan, so a query also runs on DuckDB or Trino without changes:
+A language that only generates SQL needs a database before a query can run, and one query can't join tables that live in different engines. The first Wvlet Playground, for example, ran the generated SQL on DuckDB-Wasm. So in November 2026, Wvlet added its own engine. `wvlet run` now reads Parquet, Iceberg, JSON, and CSV files directly, and a [federated query](/docs/usage/federated-queries) joins a Trino table with a local CSV file. The compiler still generates SQL from the same typed logical plan, so a query also runs on DuckDB or Trino without changes:
 
 ![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
