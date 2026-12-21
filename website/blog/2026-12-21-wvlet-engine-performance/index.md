@@ -7,9 +7,7 @@ tags: [tech, release]
 
 [Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language, and now a new DBMS written in Scala. You write a query in the order that the data flows. Wvlet compiles it to SQL for DuckDB, Trino, Snowflake, or Hive, or runs it on its own query engine.
 
-On the JVM, the Wvlet engine runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. The speed comes from two parts. The engine itself is a vectorized, multi-threaded query engine with an optimizer of about 250 rules. Under it is [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library. Uni reads and writes cloud-native data, such as Parquet, Iceberg, Delta Lake, and Arrow, on local disk and on S3, GCS, and Azure, with its own Snappy, ZSTD, LZ4, and GZIP codecs.
-
-Uni has the same API on the JVM, in JavaScript, and in native code. Because Wvlet builds on Uni, Wvlet is cross-platform too: the same code runs on the JVM, compiles to JavaScript, and builds into a native binary. You can try it now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
+On the JVM, the Wvlet engine runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. The engine is a vectorized, multi-threaded query engine with an optimizer of about 250 rules. It is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, which reads and writes cloud-native data, such as Parquet, Iceberg, Delta Lake, and Arrow, with its own Snappy, ZSTD, LZ4, and GZIP codecs. Because Uni has the same API on the JVM, in JavaScript, and in native code, Wvlet runs on all three. You can try it now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
 
 <!-- truncate -->
 
