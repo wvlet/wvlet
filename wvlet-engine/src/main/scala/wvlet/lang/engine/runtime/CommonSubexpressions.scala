@@ -124,8 +124,9 @@ object CommonSubexpressions:
 
     // The definitions a tree reads as an operator's operand, and those it reads otherwise
     private def reads(t: VExpr): (Seq[Int], Seq[Int]) =
-      val op                                      = mutable.ArrayBuffer.empty[Int]
-      val leaf                                    = mutable.ArrayBuffer.empty[Int]
+      val op   = mutable.ArrayBuffer.empty[Int]
+      val leaf = mutable.ArrayBuffer.empty[Int]
+      // Below a leaf, operators are the leaf's kernels: their reads are leaf reads too
       def visit(e: VExpr, operand: Boolean): Unit =
         e match
           case SharedRef(k, _) =>
@@ -133,10 +134,9 @@ object CommonSubexpressions:
               op += k
             else
               leaf += k
-          case _ if CompiledExpr.isOp(e) =>
-            e.children.foreach(visit(_, true))
           case _ =>
-            e.children.foreach(visit(_, false))
+            val inOp = operand && CompiledExpr.isOp(e)
+            e.children.foreach(visit(_, inOp))
       // A tree that is a definition itself, or a leaf, reads its definitions as columns
       visit(t, CompiledExpr.isOp(t))
       (op.distinct.toSeq, leaf.distinct.toSeq)

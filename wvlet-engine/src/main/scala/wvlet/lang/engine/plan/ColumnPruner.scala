@@ -501,11 +501,14 @@ object VExprs:
         x.copy(tree = f(x.tree))
       case x: CompiledExpr =>
         x.copy(tree = f(x.tree))
-      case x: TempColumn =>
+      case x: TempColumn if x.layer == null =>
         x.copy(tree = f(x.tree))
-      case x: CompiledOutput =>
+      case x: CompiledOutput if !x.layer.anchored =>
         // Its layer's program reads other columns too: compiled again on its own
         CompiledExpr.rewrite(f(x.tree))
+      case x @ (_: TempColumn | _: CompiledOutput) =>
+        // An anchored layer's trees read placeholder columns: only CompiledLayer.remap moves it
+        throw IllegalStateException(s"Anchored compiled layer outside its projections: ${x}")
       case x: BetweenExpr =>
         x.mapChildren(f)
       case x: Negate =>

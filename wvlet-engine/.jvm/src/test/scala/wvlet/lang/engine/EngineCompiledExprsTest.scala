@@ -267,6 +267,18 @@ class EngineCompiledExprsTest extends UniTest:
     }
   }
 
+  test("read shared subexpressions inside a function call's arguments as columns") {
+    val q =
+      s"""from ${digits} as a(x)
+         |cross join ${digits} as b(y)
+         |add x + 10 * y as k
+         |add sqrt((k % 7 + 1) * 2) + (k % 7 + 1) * 3 as p, ln((k % 7 + 1) * 3) - (k % 7 + 1) as q
+         |agg p.sum as ps, q.sum as qs, p.max as pm""".stripMargin
+    val rows = runOf(q)(r => on.execute(r)).rows.map(_.toSeq).toSeq
+    rows shouldBe runOf(q)(r => off.execute(r)).rows.map(_.toSeq).toSeq
+    rows.head.forall(_ != null) shouldBe true
+  }
+
   test("print the same plan with and without compiled_exprs") {
     run(q => on.explain(q)) shouldBe run(q => off.explain(q))
   }

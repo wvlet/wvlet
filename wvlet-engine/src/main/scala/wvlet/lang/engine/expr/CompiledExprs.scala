@@ -81,7 +81,7 @@ case class CompiledExpr(tree: VExpr) extends VExpr:
         if k >= CompiledExpr.MinBatchesToDisable && f * CompiledExpr.DisableRatio > k then
           disabled = true
         b.maskPositions(Kernels.trueMask(program.fallback(b)))
-      else if p.length == b.size then
+      else if p eq CompiledExpr.AllRows then
         null
       else
         p
@@ -92,6 +92,9 @@ case class CompiledExpr(tree: VExpr) extends VExpr:
 end CompiledExpr
 
 object CompiledExpr:
+
+  // Every row of a batch, from `Program.positions`
+  private[expr] val AllRows: Array[Int] = new Array[Int](0)
 
   /** Rows per chunk of the registers */
   private[expr] final val Chunk = 1024
@@ -1521,7 +1524,10 @@ object CompiledExpr:
         val f = frames.get()
         val c = f.outCount
         f.outPositions = null
-        java.util.Arrays.copyOf(f.positionBuffer, c)
+        if c == b.size then
+          CompiledExpr.AllRows
+        else
+          java.util.Arrays.copyOf(f.positionBuffer, c)
 
     private def run(b: Batch, positions: Boolean): Array[Vec] =
       val n  = b.size
