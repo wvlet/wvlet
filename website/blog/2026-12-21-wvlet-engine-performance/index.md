@@ -19,7 +19,7 @@ A DBMS on the JVM doesn't have to be slow. On the TPC-H and TPC-DS benchmarks, t
 
 <!-- truncate -->
 
-Try it right here. The query below is the one from the figure, and its result comes from the Wvlet engine running in this page as JavaScript, on the TPC-H tiny tables. Click **Run** to run it again, or **Open in Playground** to change it and see how adding a line changes the result:
+Run the query yourself. The query below is the Wvlet query from the SQL comparison above, and its result comes from the Wvlet engine running in this page as JavaScript, on the TPC-H tiny tables. Click **Run** to run it again, or **Open in Playground** to change it and see how adding a line changes the result:
 
 ```wvlet run
 from tpch.tiny.lineitem
@@ -46,7 +46,7 @@ Individual queries stay close to DuckDB too, not only the average. At SF10, 80 o
 
 ![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. The ratios range from about 0.3x to 2.8x, and 80 of the 99 queries are between 0.67x and 1.5x.](./tpcds-sf10-per-query.svg)
 
-The architecture explains how one language can both generate SQL and run at this speed. The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read their data through Uni:
+The architecture shows where the engine fits. The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read their data through Uni:
 
 ![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
@@ -56,13 +56,13 @@ The speed doesn't come from new tricks. The optimizer has about 250 rules, and m
 
 The biggest wins come from reading less data. The optimizer orders joins with the row counts and value ranges in Parquet footers. It sends the keys of each hash join into the scan of the other input, so a selective join skips most of its large input. It also rewrites queries. For example, an inner join that only filters rows becomes a semi join, which makes TPC-DS q95 10x faster.
 
-A fast engine also needs a fast data reader. Each time a profile showed the engine waiting on Parquet, the fix went into Uni, so any Scala application that reads Parquet with Uni gets the same speed.
+A fast engine also needs a fast data reader. Each time a profile showed the engine waiting on Parquet, the fix went into Uni, so any Scala application that reads Parquet with Uni gets the faster reader too.
 
 DuckDB is still faster in two cases: on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
 ## What's next
 
-So far, we have measured the engine on TPC benchmarks. Next, we will run it on more kinds of workloads and data. The results so far show that a portable DBMS can run at native speed, and that you don't have to choose between a better query language and a fast engine.
+So far, we have measured the engine on TPC benchmarks. Next, we will run it on more kinds of workloads and data. These results already show that a portable DBMS can run at native speed, and that you don't have to choose between a better query language and a fast engine.
 
 ## Try it
 
