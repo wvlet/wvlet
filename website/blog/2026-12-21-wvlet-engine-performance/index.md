@@ -23,32 +23,13 @@ Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvle
 
 In the SQL, the data starts at `from lineitem` on line 9, and the two `select` lists that are written first run near the end (red arrows). Each filter or column added after the aggregation nests the query one level deeper. In Wvlet, the written order and the processing order are the same, and you add a step by adding a line.
 
-The compiler turns a Wvlet query into a typed logical plan, and then into SQL for DuckDB, Trino, Snowflake, or Hive. The first Playground worked the same way: it compiled your query to SQL and ran the SQL on DuckDB-Wasm.
+The compiler turns each Wvlet query into a typed logical plan, and then into SQL for DuckDB, Trino, Snowflake, or Hive.
 
-A language that only generates SQL can do only what the target SQL can do, and it needs a database before it can run anything. So in November 2026, Wvlet added its own columnar engine. The engine runs the same typed logical plan directly, with no SQL in between. The compiler still generates SQL for other engines from that plan, so a query runs on DuckDB, on Trino, or on Wvlet's engine without changes. Today the Playground runs Wvlet's own engine, and DuckDB-Wasm is gone from the page.
+A language that only generates SQL can do only what the target SQL can do, and it needs a database before it can run anything. So in November 2026, Wvlet added its own columnar engine. The engine runs the typed logical plan directly, with no SQL in between. The compiler still generates SQL for other engines from the same plan, so a query runs on DuckDB, on Trino, or on Wvlet's engine without changes.
 
-## Speed on servers, reach in the browser
+## On the JVM, Wvlet runs as fast as engines written in C++
 
-A query engine needs different things on different platforms. On a server or a laptop, it reads large tables, so it has to be fast. In a browser, it runs documentation examples, a playground, and small tables close to the user, so it has to load anywhere and give the same results as the server.
-
-Analytical engines written in C++ or Rust are fast on servers. To reach a browser, they maintain a separate WebAssembly build, as DuckDB-Wasm does. Engines on the JVM, such as Spark and Trino, run on servers but not in a browser.
-
-Scala compiles to three targets: JVM bytecode, JavaScript with [Scala.js](https://www.scala-js.org/), and native code with [Scala Native](https://scala-native.org/). A query engine written in Scala can run on all three, if everything under it runs there too. That is the hard part. An engine needs files, object storage, HTTP, compression, Parquet, and threads, and each platform provides them differently.
-
-## Uni gives the JVM, JavaScript, and native code one API
-
-[Uni](https://github.com/wvlet/uni) is a Scala 3 library for the whole stack, from logging and JSON to HTTP, RPC, and cloud data. It gives the engine one API for each platform service and picks the implementation for the platform:
-
-- **Files and object storage.** One `FileSystem` and `ObjectStore` API reads local disk, S3, GCS, and Azure Blob storage.
-- **HTTP.** The same client uses the JDK's HTTP client on the JVM, `fetch` in the browser, Node.js's HTTP module in Node.js, and curl in a native binary.
-- **Parquet, Iceberg, and Delta Lake.** One reader and writer for the table formats, with its own decoders for Snappy, ZSTD, and LZ4.
-- **The best of each platform.** On the JVM, Uni uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does. Elsewhere, it uses its own Scala code.
-
-As a result, about 94% of the engine code is shared by the JVM, JavaScript, and native builds. The rest, about 7,000 lines, bridges differences in threads and file I/O. A Parquet speedup in Uni speeds up the engine on all three at once. Portable code doesn't have to be slow code either: Uni's ZSTD decompressor, written in Scala, reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
-
-## On the JVM, it is as fast as engines written in C++
-
-The JVM gives the engine a mature just-in-time compiler, threads on every core, and native libraries where they help. We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work, and several of the engine's techniques, such as aggregation over dictionary-encoded columns, follow DuckDB's. Each number is the sum of the median time of each query:
+We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work, and several of the engine's techniques, such as aggregation over dictionary-encoded columns, follow DuckDB's. Each number is the sum of the median time of each query:
 
 | Suite | Wvlet (Scala) | DuckDB (C++) | ClickHouse (C++) | DataFusion (Rust) |
 | --- | ---: | ---: | ---: | ---: |
@@ -63,19 +44,33 @@ Per query, Wvlet's times fall on both sides of DuckDB's. Each bar below is one T
 
 ![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. The ratios range from about 0.3x to 2.8x, and 80 of the 99 queries are between 0.67x and 1.5x.](./tpcds-sf10-per-query.svg)
 
-Two kinds of work got the engine here. Uni's Parquet reader decodes only the rows that a query keeps, keeps strings as dictionary codes, and reads the row groups of one file in parallel. The engine plans joins with the file statistics that Uni reads, sends its join keys into Uni's row filter, and rewrites queries to read less data. DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
+DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
-## In the browser, it is just JavaScript
+## Uni makes the speed possible
 
-The same engine compiles with Scala.js to about 1.6 MB of JavaScript. [Open the Wvlet Playground](https://wvlet.org/wvlet/playground/) to see it: the page runs the engine itself, with no server and no installation, over TPC-H tables that it generates in the browser. The **Run** buttons in the Wvlet documentation run examples on the same engine, right on the page.
+[Uni](https://github.com/wvlet/uni) is a Scala 3 library for the whole stack, from logging and JSON to HTTP, RPC, and cloud data. It reads and writes Parquet, Iceberg, and Delta Lake tables on local disk and on S3, GCS, and Azure Blob storage. On the JVM, Uni uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does.
 
-The browser version doesn't need to match DuckDB's speed, and it doesn't try to. What it needs is to be the same engine as on the JVM, so that a query gives the same result in the documentation, in the Playground, on your laptop, and on a server. Because the engine is JavaScript, there is no WebAssembly module to load and no separate port to maintain. The engine calls the browser's own APIs, such as `fetch`, through Uni.
+An analytical query spends much of its time reading Parquet files, so the Parquet reader sets how fast the engine can be. The Wvlet engine and Uni's Parquet reader improved together. Each time a profile showed the engine waiting on Parquet, the fix went into Uni:
 
-Outside the browser, the same JavaScript runs in Node.js as the `wvlet` command of the npm package `@wvlet/cli`. Scala Native builds the same engine into a native binary.
+- **Decode only the rows a query keeps.** Uni decodes the filter columns first, and the other columns only for the rows that pass ([uni#1189](https://github.com/wvlet/uni/pull/1189)).
+- **Keep strings as dictionary codes.** Uni can return a string column as its dictionary entries, without a copy per row ([uni#1198](https://github.com/wvlet/uni/pull/1198)). The engine groups and joins on the codes.
+- **Decode in bulk and reuse buffers.** Uni decodes plain numbers in bulk, reuses page buffers, and decodes dictionary indices in one loop per page ([uni#1173](https://github.com/wvlet/uni/pull/1173), [uni#1200](https://github.com/wvlet/uni/pull/1200)).
+- **Decompress fast.** Uni's ZSTD decompressor, written in Scala, reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
+- **Read row groups in parallel.** Positional reads let many threads scan one file at the same time ([uni#1210](https://github.com/wvlet/uni/pull/1210)). This change alone took TPC-DS q68 from 1.5x of DuckDB's time to 0.9x.
+
+The engine builds on these features. It plans joins with the file statistics that Uni reads from Parquet footers. It sends its scan predicates and the keys of each hash join into Uni's row filter, so a selective join skips most of the decoding of its large input. It also rewrites queries to read less data. For example, an inner join that only filters rows becomes a semi join, which makes TPC-DS q95 10x faster.
+
+None of the Parquet work is specific to Wvlet. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
+
+## The same code runs in your browser
+
+Uni gives the engine one API for files, object storage, HTTP, and compression on the JVM, in JavaScript, and in native code. As a result, about 94% of the engine code is shared by the three builds. The engine compiles with [Scala.js](https://www.scala-js.org/) to about 1.6 MB of JavaScript, and with [Scala Native](https://scala-native.org/) to a native binary.
+
+The first Wvlet Playground compiled your query to SQL and ran the SQL on DuckDB-Wasm. Today, the [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs Wvlet's own engine in the page, as ordinary JavaScript, with no WebAssembly build and no server. The **Run** buttons in the Wvlet documentation run examples on the same engine. The browser version doesn't need the speed of the JVM version. It runs small tables and examples, and it gives the same results as the engine on a server.
 
 ## What's next
 
-The engine is still a prototype. Before it is a product, it needs spilling to disk for queries larger than memory, workloads beyond TPC benchmarks, and time in production. The results so far show that one portable codebase can reach the performance of engines built for a single platform.
+The engine is still a prototype. Before it is a product, it needs spilling to disk for queries larger than memory, workloads beyond TPC benchmarks, and time in production. The results so far show that a DBMS written in Scala can run at native speed.
 
 ## Try it
 
