@@ -58,11 +58,36 @@ The biggest wins come from reading less data. The optimizer orders joins with th
 
 A fast engine also needs a fast data reader. Each time a profile showed the engine waiting on Parquet, the fix went into Uni, so any Scala application that reads Parquet with Uni gets the faster reader too.
 
-Running on the JVM doesn't mean installing Java. The Homebrew formula and the `wvlet` packages for macOS arm64 and Linux bundle their own Java 25 runtime, which jlink cuts down to the 16 JDK modules that Wvlet uses. The package also ships an ahead-of-time cache of the engine's classes, so a query starts faster. You install one download and nothing else:
+DuckDB is still faster in two cases: on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
+
+## Use it from the command line, the browser, or your own code
+
+Because the engine is built on Uni, the same code runs as a JVM program, as JavaScript, and as a native library. Wvlet uses all three, so you can run a query wherever your data and code already are.
+
+To use the command line on an Apple silicon Mac or Linux, install `wvlet` with Homebrew:
+
+```bash
+brew install wvlet/wvlet/wvlet
+wvlet run "from tpch.sf1.lineitem group by l_returnflag agg _.count"
+```
+
+Running on the JVM doesn't mean installing Java. The Homebrew formula and the `wvlet` packages for macOS arm64 and Linux bundle their own Java 25 runtime, which jlink cuts down to the 16 JDK modules that Wvlet uses. The package also ships an ahead-of-time cache of the engine's classes, so a query starts faster:
 
 ![The Java runtime on disk on macOS arm64. A full JDK 25 takes 385 MB with 71 modules. The runtime that jlink builds for wvlet takes 86 MB with 16 modules, and it is bundled inside the wvlet package.](./jlink-runtime-size.svg)
 
-DuckDB is still faster in two cases: on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
+The same engine also runs in these places:
+
+| Where | How | Build |
+| --- | --- | --- |
+| Browser | [Wvlet Playground](https://wvlet.org/wvlet/playground/) and the Run buttons in the docs | JavaScript |
+| Node.js | `npm install -g @wvlet/cli` | JavaScript |
+| Java and Scala | [Embedded engine](/docs/bindings/jvm) in your JVM process | JVM |
+| BI tools and Spark | [JDBC driver](/docs/bindings/jdbc) for DBeaver, DataGrip, and Spark | JVM |
+| Python | `pip install wvlet`, which [runs queries in your Python process](/docs/bindings/python) | native |
+| C, C++, and Rust | [`libwvlet`](/docs/bindings/c) through a C interface | native |
+| VS Code | The [Wvlet extension](/docs/usage/vscode) runs a query in the editor, with nothing else to install | JavaScript |
+
+See [Language Bindings](/docs/bindings/) for the status of each binding.
 
 ## What's next
 
@@ -71,10 +96,5 @@ So far, we have measured the engine on TPC benchmarks. Next, we will run it on m
 ## Try it
 
 - Open the [Wvlet Playground](https://wvlet.org/wvlet/playground/) and run a query in your browser.
-- Install the `wvlet` command by following [Installation](/docs/usage/install). On Apple silicon Macs and Linux, it needs no Java install. Then query the built-in TPC-H data:
-
-```bash
-wvlet run "from tpch.sf1.lineitem group by l_returnflag agg _.count"
-```
-
+- Install the `wvlet` command with `brew install wvlet/wvlet/wvlet`, or see [Installation](/docs/usage/install) for other ways.
 - To use Uni in your own application, see the [Uni documentation](https://wvlet.org/uni/).
