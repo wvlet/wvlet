@@ -32,7 +32,7 @@ add sum_disc_price / sum_base_price as disc_ratio
 order by disc_ratio desc
 ```
 
-## Building a DBMS engine comparable to DuckDB
+## Building a vectorized columnar DBMS comparable to DuckDB
 
 Few people will switch to a new query language if its engine is slow, so we set the bar at DuckDB, the reference for in-process analytics. We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark: a 20-core Arm CPU (10 Cortex-X925 and 10 Cortex-A725 cores), 128 GB of unified memory, and an NVMe SSD. All engines ran on the CPU. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
 
