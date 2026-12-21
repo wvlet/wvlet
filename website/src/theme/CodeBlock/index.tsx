@@ -51,7 +51,10 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
   const {query, ...codeProps} = props;
   const built = builtResult(props.metastring);
   const runnerUrl = useBaseUrl('/runner/wvlet-runner.js');
-  const playgroundUrl = `${useBaseUrl('/playground/')}#wvlet=${encodeURIComponent(query.trim())}`;
+  const original = query.replace(/\n$/, '');
+  const [text, setText] = useState(original);
+  const [editing, setEditing] = useState(false);
+  const playgroundUrl = `${useBaseUrl('/playground/')}#wvlet=${encodeURIComponent(text.trim())}`;
   const [state, setState] = useState<'idle' | 'loading' | 'running'>('idle');
   const [result, setResult] = useState<RunResult | undefined>(built);
   const [loadError, setLoadError] = useState(false);
@@ -65,7 +68,7 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
       // Let the button repaint before the engine takes the main thread
       await new Promise((resolve) => setTimeout(resolve, 20));
       try {
-        setResult(r.runWvlet(query));
+        setResult(r.runWvlet(text));
       } catch (e) {
         setResult({error: String(e)});
       }
@@ -80,11 +83,46 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
   const label = state === 'loading' ? 'Loading engine…' : state === 'running' ? 'Running…' : 'Run';
   return (
     <div className={styles.runnable}>
-      <CodeBlock {...codeProps} />
+      {editing ? (
+        <textarea
+          className={styles.editor}
+          value={text}
+          spellCheck={false}
+          autoFocus
+          aria-label="Wvlet query"
+          rows={Math.max(text.split('\n').length, 3)}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              if (state === 'idle') run();
+            }
+          }}
+        />
+      ) : (
+        <CodeBlock {...codeProps}>{text}</CodeBlock>
+      )}
       <div className={styles.toolbar}>
         <button type="button" className={styles.runButton} onClick={run} disabled={state !== 'idle'}>
           <span aria-hidden="true">▶</span> {label}
         </button>
+        {!editing && (
+          <button type="button" className={styles.textButton} onClick={() => setEditing(true)}>
+            Edit
+          </button>
+        )}
+        {text !== original && (
+          <button
+            type="button"
+            className={styles.textButton}
+            onClick={() => {
+              setText(original);
+              setEditing(false);
+              setResult(built);
+            }}>
+            Reset
+          </button>
+        )}
         <a className={styles.playgroundLink} href={playgroundUrl} target="_blank" rel="noopener">
           Open in Playground ↗
         </a>
@@ -162,7 +200,7 @@ function ResultView({result}: {result: RunResult}): ReactNode {
 }
 
 /**
- * Adds Run and Open in Playground to ```wvlet run code blocks; every other block renders as before.
+ * Adds Run, Edit, and Open in Playground to ```wvlet run code blocks; every other block renders as before.
  * The engine loads only when a reader clicks Run.
  */
 export default function CodeBlockWrapper(props: Props): ReactNode {

@@ -26,9 +26,9 @@ from tpch.tiny.lineitem
 where l_shipdate <= '1998-09-02'::date
 group by l_returnflag, l_linestatus
 agg
-  sum_base_price = l_extendedprice.sum,
-  sum_disc_price = (l_extendedprice * (1 - l_discount)).sum,
-  count_order    = _.count
+  l_extendedprice.sum as sum_base_price,
+  (l_extendedprice * (1 - l_discount)).sum as sum_disc_price,
+  _.count as count_order
 where count_order > 1000
 add sum_disc_price / sum_base_price as disc_ratio
 order by disc_ratio desc

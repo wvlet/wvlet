@@ -44,6 +44,43 @@
   filter: brightness(1.1);
 }
 
+.textButton {
+  border: none;
+  background: none;
+  color: hsl(var(--wv-ink-2));
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding: 0;
+}
+
+.textButton:hover {
+  color: hsl(var(--wv-ink));
+}
+
+/* The code block in edit mode: same font, size, and padding as the highlighted block */
+.editor {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: var(--ifm-pre-padding);
+  border: none;
+  border-radius: var(--ifm-code-border-radius) var(--ifm-code-border-radius) 0 0;
+  background: var(--wv-code-bg);
+  color: var(--ifm-pre-color);
+  font-family: var(--ifm-font-family-monospace);
+  font-size: var(--ifm-code-font-size);
+  line-height: var(--ifm-pre-line-height);
+  white-space: pre;
+  overflow-x: auto;
+  resize: vertical;
+  tab-size: 2;
+}
+
+.editor:focus {
+  outline: 2px solid hsl(var(--wv-primary) / 0.6);
+  outline-offset: -2px;
+}
+
 .playgroundLink {
   color: hsl(var(--wv-ink-2));
 }
