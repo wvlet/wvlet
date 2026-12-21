@@ -28,7 +28,7 @@ order by disc_ratio desc
 
 ## Building a DBMS engine in Scala comparable to DuckDB
 
-Our goal was a DBMS engine, written in Scala, that runs analytical queries as fast as DuckDB, the reference for in-process analytics. To check it, we measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
+Our goal was a DBMS engine that runs analytical queries as fast as DuckDB, the reference for in-process analytics. To check it, we measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
 
 ![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
 
@@ -74,7 +74,7 @@ The figure below shows the architecture. The query language and the typed logica
 
 ![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
-## How we made Scala fast
+## How we made the engine fast
 
 ### A vectorized engine with about 250 optimizer rules
 
@@ -91,7 +91,7 @@ An analytical query spends much of its time reading Parquet files, so the Parque
 - **Decode only the rows a query keeps.** Uni decodes the filter columns first, and the other columns only for the rows that pass ([uni#1189](https://github.com/wvlet/uni/pull/1189)).
 - **Keep strings as dictionary codes.** Uni can return a string column as its dictionary entries, without a copy per row ([uni#1198](https://github.com/wvlet/uni/pull/1198)). The engine groups and joins on the codes.
 - **Decode in bulk and reuse buffers.** Uni decodes plain numbers in bulk, reuses page buffers, and decodes dictionary indices in one loop per page ([uni#1173](https://github.com/wvlet/uni/pull/1173), [uni#1200](https://github.com/wvlet/uni/pull/1200)).
-- **Decompress fast.** Uni's ZSTD decompressor, written in Scala, reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
+- **Decompress fast.** Uni's own ZSTD decompressor reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
 - **Read row groups in parallel.** Positional reads let many threads scan one file at the same time ([uni#1210](https://github.com/wvlet/uni/pull/1210)). This change alone took TPC-DS q68 from 1.5x of DuckDB's time to 0.9x.
 
 On the JVM, Uni also uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does. None of this work is specific to Wvlet. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
@@ -104,7 +104,7 @@ The first Wvlet Playground compiled your query to SQL and ran the SQL on DuckDB-
 
 ## What's next
 
-The engine is still a prototype. Before it is a product, it needs to prove itself on workloads beyond TPC benchmarks and through time in production. The results so far show that a DBMS written in Scala can run at native speed.
+The engine is still a prototype. Before it is a product, it needs to prove itself on workloads beyond TPC benchmarks and through time in production. The results so far show that a portable DBMS can run at native speed.
 
 ## Try it
 
@@ -115,4 +115,4 @@ The engine is still a prototype. Before it is a product, it needs to prove itsel
 wvlet run "from tpch.sf1.lineitem group by l_returnflag agg _.count"
 ```
 
-- To build your own portable Scala application, see the [Uni documentation](https://wvlet.org/uni/).
+- To use Uni in your own application, see the [Uni documentation](https://wvlet.org/uni/).
