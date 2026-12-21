@@ -17,8 +17,8 @@ import wvlet.lang.ui.playground.PlaygroundEngine
 import wvlet.uni.test.UniTest
 
 /**
-  * Every ```wvlet run block of website/docs runs on the engine the docs site runs it on, and its
-  * `test` lines pass
+  * Every ```wvlet run block of website/docs and website/blog runs on the engine the docs site runs
+  * it on, and its `test` lines pass
   */
 class DocExamplesTest extends UniTest:
   private val engine = PlaygroundEngine()

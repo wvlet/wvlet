@@ -267,7 +267,7 @@ lazy val oltp = crossProject(JVMPlatform, NativePlatform)
   * Generate a Scala object holding every ```wvlet run code fence of the docs site, so a Scala.js
   * test can run them without file access
   */
-def generateDocExamples(docsDir: File): String =
+def generateDocExamples(websiteDir: File, dirs: Seq[String]): String =
   val fence                      = """^(\s*)```wvlet\s+(.*)$""".r
   def literal(s: String): String =
     "\"" +
@@ -283,9 +283,12 @@ def generateDocExamples(docsDir: File): String =
         case c =>
           c.toString
       } + "\""
-  val files    = ((docsDir ** "*.md") +++ (docsDir ** "*.mdx")).get().sortBy(_.getPath)
+  val files = dirs
+    .map(websiteDir / _)
+    .flatMap(d => ((d ** "*.md") +++ (d ** "*.mdx")).get())
+    .sortBy(_.getPath)
   val examples = files.flatMap { f =>
-    val path  = f.relativeTo(docsDir).get.getPath.replace("\\", "/")
+    val path  = f.relativeTo(websiteDir).get.getPath.replace("\\", "/")
     val lines = IO.readLines(f).toIndexedSeq
     lines
       .zipWithIndex
@@ -305,7 +308,7 @@ def generateDocExamples(docsDir: File): String =
   }
   s"""|package wvlet.lang.ui.docs
       |
-      |/** A ```wvlet run block of website/docs: its file, 1-origin fence line, and code */
+      |/** A ```wvlet run block of the docs site: its file, 1-origin fence line, and code */
       |case class DocExample(file: String, line: Int, code: String)
       |
       |object DocExamples:
@@ -1234,9 +1237,9 @@ lazy val docsRunner = project
     description    := "Runs the runnable examples of the docs site on the in-browser engine",
     Test / jsEnv   := Def.uncached(new org.scalajs.jsenv.nodejs.NodeJSEnv()),
     docExamplesGen := {
-      val docsDir    = (ThisBuild / baseDirectory).value / "website" / "docs"
+      val websiteDir = (ThisBuild / baseDirectory).value / "website"
       val targetFile = (Test / sourceManaged).value / "wvlet/lang/ui/docs/DocExamples.scala"
-      IO.write(targetFile, generateDocExamples(docsDir))
+      IO.write(targetFile, generateDocExamples(websiteDir, Seq("docs", "blog")))
       Seq(targetFile)
     },
     Test / sourceGenerators += docExamplesGen.taskValue,

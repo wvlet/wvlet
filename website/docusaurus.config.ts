@@ -188,6 +188,7 @@ const config: Config = {
         },
         blog: {
           showReadingTime: true,
+          beforeDefaultRemarkPlugins: [wvletResults],
           feedOptions: {
             type: ['rss', 'atom'],
             xslt: true,

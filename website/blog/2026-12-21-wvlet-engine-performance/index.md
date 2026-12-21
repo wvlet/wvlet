@@ -13,11 +13,26 @@ Because the engine is Scala, the same code also compiles to JavaScript and to a 
 
 <!-- truncate -->
 
+Here is a Wvlet query based on TPC-H Q1. It reads the `lineitem` table, filters it, aggregates it, filters the groups, adds a column, and sorts. Click **Run** to run it again on the Wvlet engine inside this page, or **Open in Playground** to change it:
+
+```wvlet run
+from tpch.tiny.lineitem
+where l_shipdate <= '1998-09-02'::date
+group by l_returnflag, l_linestatus
+agg
+  sum_base_price = l_extendedprice.sum,
+  sum_disc_price = (l_extendedprice * (1 - l_discount)).sum,
+  count_order    = _.count
+where count_order > 1000
+add sum_disc_price / sum_base_price as disc_ratio
+order by disc_ratio desc
+```
+
 ![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
 
 ## From a SQL generator to a query engine
 
-Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them. The figure below shows a query based on TPC-H Q1 in Wvlet (left) and the SQL that `wvlet compile` generates from it for DuckDB (right). The middle column gives the order in which the steps run:
+Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them. The figure below shows the query from the top of this post, over the full TPC-H data, in Wvlet (left) and the SQL that `wvlet compile` generates from it for DuckDB (right). The middle column gives the order in which the steps run:
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
@@ -29,7 +44,7 @@ A language that only generates SQL can do only what the target SQL can do, and i
 
 ## On the JVM, Wvlet runs as fast as engines written in C++
 
-We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work, and several of the engine's techniques, such as aggregation over dictionary-encoded columns, follow DuckDB's. Each number is the sum of the median time of each query:
+We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work. Each number is the sum of the median time of each query:
 
 | Suite | Wvlet (Scala) | DuckDB (C++) | ClickHouse (C++) | DataFusion (Rust) |
 | --- | ---: | ---: | ---: | ---: |
@@ -46,7 +61,7 @@ Per query, Wvlet's times fall on both sides of DuckDB's. Each bar below is one T
 
 DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
-## Uni makes the speed possible
+## Where the speed comes from
 
 [Uni](https://github.com/wvlet/uni) is a Scala 3 library for the whole stack, from logging and JSON to HTTP, RPC, and cloud data. It reads and writes Parquet, Iceberg, and Delta Lake tables on local disk and on S3, GCS, and Azure Blob storage. On the JVM, Uni uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does.
 
@@ -62,11 +77,13 @@ The engine builds on these features. It plans joins with the file statistics tha
 
 None of the Parquet work is specific to Wvlet. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
 
+Above Uni, the engine's optimizer has about 250 rules, and most of them come from the literature and from other engines. Join ordering enumerates connected join pairs as DPccp does. Eager aggregation follows Yan and Larson's eager group-by. Perfect hash joins and aggregation over dictionary-encoded columns follow DuckDB, and common-subexpression elimination follows DuckDB and DataFusion. Wvlet adopts only techniques that others found generally effective, and it adds no rule for a specific benchmark query. Each rule has its own switch, and we ran TPC-H and TPC-DS with each rule on and off to confirm that it slows no query down.
+
 ## The same code runs in your browser
 
 Uni gives the engine one API for files, object storage, HTTP, and compression on the JVM, in JavaScript, and in native code. As a result, about 94% of the engine code is shared by the three builds. The engine compiles with [Scala.js](https://www.scala-js.org/) to about 1.6 MB of JavaScript, and with [Scala Native](https://scala-native.org/) to a native binary.
 
-The first Wvlet Playground compiled your query to SQL and ran the SQL on DuckDB-Wasm. Today, the [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs Wvlet's own engine in the page, as ordinary JavaScript, with no WebAssembly build and no server. The **Run** buttons in the Wvlet documentation run examples on the same engine. The browser version doesn't need the speed of the JVM version. It runs small tables and examples, and it gives the same results as the engine on a server.
+The first Wvlet Playground compiled your query to SQL and ran the SQL on DuckDB-Wasm. Today, the [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs Wvlet's own engine in the page, as ordinary JavaScript, with no WebAssembly build and no server. The query at the top of this post, and the **Run** buttons in the Wvlet documentation, run on the same engine. The browser version doesn't need the speed of the JVM version. It runs small tables and examples, and it gives the same results as the engine on a server.
 
 ## What's next
 
