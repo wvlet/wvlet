@@ -5,8 +5,6 @@ authors: [xerial]
 tags: [tech, release]
 ---
 
-![A hand-drawn summary of this post as a railway. On the left, SQL is a tangled roller-coaster track, while flow-style queries run on a straight line. An engine shed shows Wvlet's own engine: no database to set up, joins across engines, and SQL generation. In the center, a locomotive with the Wvlet logo speeds past a signal post that reads comparable to DuckDB, about 250 optimizer rules, vectorized on all cores. The track is laid on a stone bed marked Uni, and Unicon, the Uni unicorn, waves the train toward three stations, JVM, JavaScript, and native, under a banner that reads a portable DBMS at native speed.](./visual-summary.jpg)
-
 SQL makes you read a query inside out. The `select` list that you write first runs near the end, and each step after an aggregation wraps the query in one more subquery. [Wvlet](https://wvlet.org/wvlet/), an open-source query language, fixes the order. You write a query in the order that the data flows, and you read it from top to bottom:
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
