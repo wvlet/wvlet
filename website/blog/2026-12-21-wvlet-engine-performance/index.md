@@ -1,6 +1,6 @@
 ---
 slug: wvlet-engine-performance
-title: 'Wvlet: a new DBMS in Scala that runs at native speed'
+title: 'Wvlet: a new DBMS in Scala that runs at native speed like DuckDB'
 authors: [xerial]
 tags: [tech, release]
 ---
