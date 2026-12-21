@@ -1,13 +1,13 @@
 ---
 slug: wvlet-engine-performance
-title: 'One query engine for every platform: faster than DuckDB on the JVM, and in your browser without WASM'
+title: 'Wvlet: a new DBMS written in Scala that beats DuckDB and runs in your browser'
 authors: [xerial]
 tags: [tech, release]
 ---
 
-[Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language. You write a query in the order that the data flows, and Wvlet compiles it to SQL for DuckDB, Trino, Snowflake, or Hive, or runs it on its own query engine.
+[Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language, and now a new DBMS written in Scala. You write a query in the order that the data flows. Wvlet compiles it to SQL for DuckDB, Trino, Snowflake, or Hive, or runs it on its own query engine.
 
-The Wvlet engine is written once, in Scala, and runs everywhere. On the JVM, it runs the TPC-DS benchmark faster than DuckDB, which is written in C++, and much faster than DataFusion, which is written in Rust. The same code compiles to JavaScript and runs in your browser as an ordinary script, with no WebAssembly build. It also runs in Node.js and as a native binary. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what makes one codebase both portable and fast. You can try the engine now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
+One Scala codebase runs the Wvlet engine on the JVM, in your browser, in Node.js, and as a native binary. On the JVM, it runs the TPC-DS benchmark faster than DuckDB, which is written in C++, and much faster than DataFusion, which is written in Rust. In the browser, the same code runs as ordinary JavaScript, with no WebAssembly build. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what makes one codebase both portable and fast. You can try the engine now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
 
 <!-- truncate -->
 
