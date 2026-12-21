@@ -7,7 +7,7 @@ tags: [tech, release]
 
 [Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language, and now a new DBMS written in Scala. You write a query in the order that the data flows. Wvlet compiles it to SQL for DuckDB, Trino, Snowflake, or Hive, or runs it on its own query engine.
 
-On the JVM, the Wvlet engine runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. Much of that speed comes from [Uni](https://wvlet.org/uni/), our Scala 3 library for cloud-native data. Uni reads and writes Parquet, Iceberg, Delta Lake, and Arrow on local disk and on S3, GCS, and Azure. It has its own Snappy, ZSTD, LZ4, and GZIP codecs, and the same code runs on the JVM, in JavaScript, and in native code. The engine reads all its data through Uni, and Uni's Parquet reader was tuned together with the engine.
+On the JVM, the Wvlet engine runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. The speed comes from two parts. The engine itself is a vectorized, multi-threaded query engine with an optimizer of about 250 rules. Under it is [Uni](https://wvlet.org/uni/), our Scala 3 library for cloud-native data. Uni reads and writes Parquet, Iceberg, Delta Lake, and Arrow on local disk and on S3, GCS, and Azure, with its own Snappy, ZSTD, LZ4, and GZIP codecs. The same Uni code runs on the JVM, in JavaScript, and in native code, and its Parquet reader was tuned together with the engine.
 
 Because the engine is Scala, the same code also compiles to JavaScript and to a native binary. You can try it now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
 
@@ -78,9 +78,17 @@ The figure below shows the architecture. The query language and the typed logica
 
 ## Where the speed comes from
 
-[Uni](https://github.com/wvlet/uni) is a Scala 3 library for the whole stack, from logging and JSON to HTTP, RPC, and cloud data. It reads and writes Parquet, Iceberg, and Delta Lake tables on local disk and on S3, GCS, and Azure Blob storage. On the JVM, Uni uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does.
+### A vectorized engine with about 250 optimizer rules
 
-An analytical query spends much of its time reading Parquet files, so the Parquet reader sets how fast the engine can be. The Wvlet engine and Uni's Parquet reader improved together. Each time a profile showed the engine waiting on Parquet, the fix went into Uni:
+The Wvlet engine processes data a batch of column values at a time, not a row at a time. It runs a query on all cores with morsel-driven parallelism: it splits the input into small pieces, such as Parquet row groups, and each thread takes the next piece when it finishes one. Hash joins and aggregations spill to disk when memory runs short.
+
+The optimizer has about 250 rules, and most of them come from the literature and from other engines. Join ordering enumerates connected join pairs as DPccp does. Eager aggregation follows Yan and Larson's eager group-by. Perfect hash joins and aggregation over dictionary-encoded columns follow DuckDB, and common-subexpression elimination follows DuckDB and DataFusion. Wvlet adopts only techniques that others found generally effective, and it adds no rule for a specific benchmark query. Each rule has its own switch, and we ran TPC-H and TPC-DS with each rule on and off to confirm that it slows no query down.
+
+Many rules cut the data that a query reads. The optimizer orders joins with the row counts and value ranges in Parquet footers. It sends the keys of each hash join into the scan of the other input, so a selective join skips most of its large input. It also rewrites queries. For example, an inner join that only filters rows becomes a semi join, which makes TPC-DS q95 10x faster.
+
+### Uni reads cloud-native data fast
+
+An analytical query spends much of its time reading Parquet files, so the Parquet reader sets how fast a scan can be. The Wvlet engine and Uni's Parquet reader improved together. Each time a profile showed the engine waiting on Parquet, the fix went into Uni:
 
 - **Decode only the rows a query keeps.** Uni decodes the filter columns first, and the other columns only for the rows that pass ([uni#1189](https://github.com/wvlet/uni/pull/1189)).
 - **Keep strings as dictionary codes.** Uni can return a string column as its dictionary entries, without a copy per row ([uni#1198](https://github.com/wvlet/uni/pull/1198)). The engine groups and joins on the codes.
@@ -88,11 +96,7 @@ An analytical query spends much of its time reading Parquet files, so the Parque
 - **Decompress fast.** Uni's ZSTD decompressor, written in Scala, reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
 - **Read row groups in parallel.** Positional reads let many threads scan one file at the same time ([uni#1210](https://github.com/wvlet/uni/pull/1210)). This change alone took TPC-DS q68 from 1.5x of DuckDB's time to 0.9x.
 
-The engine builds on these features. It plans joins with the file statistics that Uni reads from Parquet footers. It sends its scan predicates and the keys of each hash join into Uni's row filter, so a selective join skips most of the decoding of its large input. It also rewrites queries to read less data. For example, an inner join that only filters rows becomes a semi join, which makes TPC-DS q95 10x faster.
-
-None of the Parquet work is specific to Wvlet. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
-
-Above Uni, the engine's optimizer has about 250 rules, and most of them come from the literature and from other engines. Join ordering enumerates connected join pairs as DPccp does. Eager aggregation follows Yan and Larson's eager group-by. Perfect hash joins and aggregation over dictionary-encoded columns follow DuckDB, and common-subexpression elimination follows DuckDB and DataFusion. Wvlet adopts only techniques that others found generally effective, and it adds no rule for a specific benchmark query. Each rule has its own switch, and we ran TPC-H and TPC-DS with each rule on and off to confirm that it slows no query down.
+On the JVM, Uni also uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does. None of this work is specific to Wvlet. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
 
 ## The same code runs in your browser
 
@@ -102,7 +106,7 @@ The first Wvlet Playground compiled your query to SQL and ran the SQL on DuckDB-
 
 ## What's next
 
-The engine is still a prototype. Before it is a product, it needs spilling to disk for queries larger than memory, workloads beyond TPC benchmarks, and time in production. The results so far show that a DBMS written in Scala can run at native speed.
+The engine is still a prototype. Before it is a product, it needs to prove itself on workloads beyond TPC benchmarks and through time in production. The results so far show that a DBMS written in Scala can run at native speed.
 
 ## Try it
 
