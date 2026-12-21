@@ -40,7 +40,23 @@ In the SQL, the data starts at `from lineitem` on line 9, and the two `select` l
 
 The compiler turns each Wvlet query into a typed logical plan, and then into SQL for DuckDB, Trino, Snowflake, or Hive.
 
-A language that only generates SQL can do only what the target SQL can do, and it needs a database before it can run anything. So in November 2026, Wvlet added its own columnar engine. The engine runs the typed logical plan directly, with no SQL in between. The compiler still generates SQL for other engines from the same plan, so a query runs on DuckDB, on Trino, or on Wvlet's engine without changes.
+Generating SQL has three limits. A query needs a database before it can run. A query can do only what the target engine's SQL can do. And one query can't read tables that live in different engines, because each engine sees only its own tables.
+
+So in November 2026, Wvlet added its own columnar engine, which runs the typed logical plan directly. The engine removes each limit:
+
+- **No database to set up.** `wvlet run` reads Parquet, Iceberg, JSON, and CSV files on your laptop directly.
+- **One query across engines.** In a [federated query](/docs/usage/federated-queries), each source runs the part of the query that reads its own tables, and the Wvlet engine joins the results. This query joins an access log in Trino with a local CSV file:
+
+  ```wvlet
+  from trino.www_access as a
+  join 'data/plans.csv' as p on a.user_id = p.user_id
+  group by p.plan
+  agg _.count as pv
+  ```
+
+- **New engines without a new language.** Engines for distributed, graph, and incremental processing take the same typed logical plan, so they need no change to the language or the compiler.
+
+The compiler still generates SQL from the same plan, so a query that runs on Wvlet's engine also runs on DuckDB or Trino without changes.
 
 ## On the JVM, Wvlet runs as fast as engines written in C++
 
