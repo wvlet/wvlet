@@ -28,7 +28,8 @@ import wvlet.uni.test.UniTest
 
 /**
   * `concat_bytes`, `substring_bytes`, and `case_map_bytes` write their results over ASCII bytes as
-  * bytes; every combination returns the same rows
+  * bytes; every combination returns the same rows. They apply only with `compiled_exprs` off, which
+  * computes these calls in byte registers otherwise
   */
 class EngineStringProducersTest extends UniTest:
   private val producers = Seq(
@@ -37,11 +38,14 @@ class EngineStringProducersTest extends UniTest:
     Optimization.CaseMapBytes
   )
 
-  private val options = OptimizerOptions().withValidatePlans(true)
-  private val on      = WvletEngine(optimizer = options)
-  private val each    = producers.map(p => p -> on.withOptimizer(options.withDisabled(p))).toMap
-  private val none    = on.withOptimizer(producers.foldLeft(options)(_.withDisabled(_)))
-  private val noText  = on.withOptimizer(options.withDisabled(Optimization.IntegerTextBytes))
+  private val options = OptimizerOptions()
+    .withValidatePlans(true)
+    .withDisabled(Optimization.CompiledExprs)
+
+  private val on     = WvletEngine(optimizer = options)
+  private val each   = producers.map(p => p -> on.withOptimizer(options.withDisabled(p))).toMap
+  private val none   = on.withOptimizer(producers.foldLeft(options)(_.withDisabled(_)))
+  private val noText = on.withOptimizer(options.withDisabled(Optimization.IntegerTextBytes))
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 

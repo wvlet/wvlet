@@ -91,12 +91,14 @@ object CompiledExpr:
   private final val MaxDenseSwitch = 4096
 
   /** Thrown for a row the program doesn't compute as the kernels do, or a failing leaf */
-  private object Bail extends ControlThrowable
+  private[expr] object Bail extends ControlThrowable
 
   // Register kinds
-  private final val B = 0
-  private final val L = 1
-  private final val D = 2
+  private[expr] final val B = 0
+  private[expr] final val L = 1
+  private[expr] final val D = 2
+  // Bytes: strings as UTF-8, and binary values ([[CompiledBytes]])
+  private[expr] final val Y = 3
 
   private def kindOf(t: PType): Int =
     t match
@@ -106,11 +108,13 @@ object CompiledExpr:
         L
       case PType.Float64 =>
         D
+      case PType.Str | PType.BinaryT =>
+        Y
       case _ =>
         -1
 
   // All-false NULLs of a register or leaf without NULLs; never written
-  private val NoNulls = new Array[Boolean](Chunk)
+  private[expr] val NoNulls = new Array[Boolean](Chunk)
 
   /**
     * `e` with each maximal tree of at least [[MinOps]] operators the program computes compiled into
@@ -120,7 +124,7 @@ object CompiledExpr:
     e match
       case _: CompiledExpr | _: FusedArith =>
         e
-      case _ if isOp(e) && ops(e) >= MinOps =>
+      case _ if compilable(e) =>
         CompiledExpr(leavesOf(e))
       case _ if e.children.isEmpty =>
         e
@@ -159,6 +163,32 @@ object CompiledExpr:
     else
       rewrite(e)
 
+  /**
+    * Whether `e` is a tree [[rewrite]] compiles: at least [[MinOps]] operators, or one that a
+    * special kernel would otherwise compute ([[outsideCompiled]]), such as a substring that common
+    * subexpressions leave as a column of its own
+    */
+  private def compilable(e: VExpr): Boolean =
+    isOp(e) && (
+      ops(e) >= MinOps || {
+        e match
+          case r: RowFn =>
+            CompiledBytes
+              .fnOf(r)
+              .exists {
+                case _: CompiledBytes.Fn.Substring | _: CompiledBytes.Fn.Concat |
+                    _: CompiledBytes.Fn.Digest | CompiledBytes.Fn.Utf8 =>
+                  true
+                case _ =>
+                  false
+              }
+          case c: CastExpr =>
+            c.ptype == PType.Str && c.child.ptype != PType.Str
+          case _ =>
+            false
+      }
+    )
+
   private def ops(e: VExpr): Int =
     if isOp(e) then
       1 + e.children.map(ops).sum
@@ -178,13 +208,71 @@ object CompiledExpr:
       (from == PType.Int32 && to == PType.Int64) ||
       (from.isIntegral && to == PType.Float64)
 
+  /**
+    * `e` with `f` applied outside the operator trees that [[rewrite]] compiles: lowering's special
+    * kernels (`vector_substring`, `vector_utf8`, `integer_text_bytes`, ...) would turn their calls
+    * into leaves the program doesn't compute. Their leaves are still rewritten by `f`
+    */
+  def outsideCompiled(e: VExpr, f: VExpr => VExpr): VExpr =
+    def protect(x: VExpr): VExpr =
+      if compilable(x) then
+        Held(regionLeaves(x))
+      else if x.children.isEmpty then
+        x
+      else
+        mapped(x, protect)
+    def regionLeaves(x: VExpr): VExpr =
+      if isOp(x) then
+        mapped(x, regionLeaves)
+      else
+        outsideCompiled(x, f)
+    def release(x: VExpr): VExpr =
+      x match
+        case Held(t) =>
+          t
+        case _ if x.children.isEmpty =>
+          x
+        case _ =>
+          mapped(x, release)
+    def holds(x: VExpr): Boolean = x.isInstanceOf[Held] || x.children.exists(holds)
+    val held                     = protect(e)
+    if !holds(held) then
+      f(e)
+    else
+      val out = release(f(held))
+      // A rewrite that kept a held tree where it can't be released: rewrite all of e instead
+      if holds(out) then
+        f(e)
+      else
+        out
+
+  end outsideCompiled
+
+  /** A compiled tree kept from lowering's rewrites, opaque to them: it has no children */
+  private final case class Held(tree: VExpr) extends VExpr:
+    def ptype: PType        = tree.ptype
+    def display: String     = tree.display
+    def id: ExprId          = tree.id
+    def eval(b: Batch): Vec = tree.eval(b)
+
   /** Whether `e` is an operator the program computes */
-  private[expr] def isOp(e: VExpr): Boolean =
+  private[engine] def isOp(e: VExpr): Boolean =
+    e.children.forall(CompiledBytes.constOk) && isOpOf(e)
+
+  private def isOpOf(e: VExpr): Boolean =
     e match
+      case c: CastExpr if CompiledBytes.isByteCast(c) =>
+        true
       case _: Arith | _: Negate | _: CastExpr =>
         FusedArith.isOp(e)
+      case Compare(op, l, r) if l.ptype == r.ptype && kindOf(l.ptype) == Y =>
+        (op == CmpOp.Eq || op == CmpOp.Ne) && CompiledBytes.constOk(l) && CompiledBytes.constOk(r)
       case Compare(_, l, r) =>
-        l.ptype == r.ptype && kindOf(l.ptype) > B
+        l.ptype == r.ptype && (kindOf(l.ptype) == L || kindOf(l.ptype) == D)
+      case c: InList =>
+        CompiledBytes.isByteIn(c)
+      case r: RowFn =>
+        CompiledBytes.fnOf(r).isDefined
       case AndExpr(l, r) =>
         l.ptype == PType.Bool && r.ptype == PType.Bool && !perDictEntry(e)
       case OrExpr(l, r) =>
@@ -195,13 +283,12 @@ object CompiledExpr:
         !deferred && kindOf(c.ptype) >= 0
       case Coalesce(args, t) =>
         kindOf(t) >= 0 && args.exists(!isNullConst(_)) &&
-        args.forall(a => isNullConst(a) || castable(a.ptype, t))
+        args.forall(a => (isNullConst(a) || castable(a.ptype, t)) && CompiledBytes.constOk(a))
       case c: CaseWhen =>
         def branch(v: VExpr): Boolean = isNullConst(v) || castable(v.ptype, c.ptype)
         kindOf(c.ptype) >= 0 && c.whens.forall((w, v) => w.ptype == PType.Bool && branch(v)) &&
-        c.elseExpr.forall(branch) &&
-        // A table over strings stays with the kernel
-        !(c.lookup && switchOf(c).exists(_.operand.ptype == PType.Str))
+        c.elseExpr.forall(branch) && c.elseExpr.forall(CompiledBytes.constOk) &&
+        c.whens.forall((_, v) => CompiledBytes.constOk(v))
       case _ =>
         false
 
@@ -230,9 +317,19 @@ object CompiledExpr:
       if tests.exists(_.isEmpty) then
         None
       else
-        val ts      = tests.flatten
-        val operand = ts.head._1
-        if ts.forall((x, v) => x == operand && v != null) && !RowFn.callsVolatile(operand) then
+        val ts                        = tests.flatten
+        val operand                   = ts.head._1
+        def constant(v: Any): Boolean =
+          v match
+            case null =>
+              false
+            case s: String =>
+              CompiledBytes.validText(s)
+            case _ =>
+              true
+        if ts.forall((x, v) => x == operand && constant(v)) && !RowFn.callsVolatile(operand) &&
+          (kindOf(operand.ptype) == L || operand.ptype == PType.Str)
+        then
           Some(Switch(operand, ts.map(_._2).toIndexedSeq))
         else
           None
@@ -254,6 +351,17 @@ object CompiledExpr:
     val nulls: Array[Array[Boolean]] = Array.fill(kinds.length)(new Array[Boolean](Chunk))
     val has: Array[Boolean]          = new Array[Boolean](kinds.length)
 
+    // Byte registers: row i of register r is `bases(r)` from `starts(r)(i)` for `lens(r)(i)` bytes,
+    // where `bases(r)` is the register's own `arenas(r)` or an array that outlives the chunk (a
+    // leaf's bytes, a constant, a spill slot). `ascii(r)`: every row is ASCII
+    val starts: Array[Array[Int]]  = regs(Y, new Array[Int](Chunk))
+    val lens: Array[Array[Int]]    = regs(Y, new Array[Int](Chunk))
+    val arenas: Array[Array[Byte]] = regs(Y, new Array[Byte](CompiledBytes.InitArena))
+    val bases: Array[Array[Byte]]  = new Array[Array[Byte]](kinds.length)
+    val ascii: Array[Boolean]      = new Array[Boolean](kinds.length)
+    // An arena a blend writes into before it becomes the register's own
+    var spare: Array[Byte] = new Array[Byte](CompiledBytes.InitArena)
+
     // Leaf values over the whole batch
     val leafInts: Array[Array[Int]]       = new Array[Array[Int]](leafCount)
     val leafLongs: Array[Array[Long]]     = new Array[Array[Long]](leafCount)
@@ -262,12 +370,24 @@ object CompiledExpr:
     val leafNulls: Array[Array[Boolean]]  = new Array[Array[Boolean]](leafCount)
     // A guarded leaf that no row needs: every row is NULL
     val leafAllNull: Array[Boolean] = new Array[Boolean](leafCount)
+    // Byte leaves, as [[StrVec.Bytes]] holds them: row i is source row `leafIndex(i)` (i without an
+    // index), from `leafOffsets(r)` until `leafOffsets(r + 1)` in `leafData`
+    val leafData: Array[Array[Byte]]   = new Array[Array[Byte]](leafCount)
+    val leafOffsets: Array[Array[Int]] = new Array[Array[Int]](leafCount)
+    val leafIndex: Array[Array[Int]]   = new Array[Array[Int]](leafCount)
+    val leafAscii: Array[Boolean]      = new Array[Boolean](leafCount)
 
     // Registers spilled over the whole batch between stages, kept for the next batches
     val slotLongs: Array[Array[Long]]     = new Array[Array[Long]](slotKinds.length)
     val slotDoubles: Array[Array[Double]] = new Array[Array[Double]](slotKinds.length)
     val slotBools: Array[Array[Boolean]]  = new Array[Array[Boolean]](slotKinds.length)
     val slotNulls: Array[Array[Boolean]]  = new Array[Array[Boolean]](slotKinds.length)
+    // Spilled bytes, copied: the register's base may be its arena, which the next chunk reuses
+    val slotStarts: Array[Array[Int]] = new Array[Array[Int]](slotKinds.length)
+    val slotLens: Array[Array[Int]]   = new Array[Array[Int]](slotKinds.length)
+    val slotData: Array[Array[Byte]]  = new Array[Array[Byte]](slotKinds.length)
+    val slotPos: Array[Int]           = new Array[Int](slotKinds.length)
+    val slotAscii: Array[Boolean]     = new Array[Boolean](slotKinds.length)
 
     // The result
     var outInts: Array[Int]       = null
@@ -277,7 +397,11 @@ object CompiledExpr:
     var outNulls: Array[Boolean]  = null
     var outAnyNull: Boolean       = false
     var outLength: Int            = 0
-    def prepare(n: Int): Unit     =
+    // A byte result: row i from `outOffsets(i)` until `outOffsets(i + 1)` in `outData`
+    var outData: Array[Byte]   = null
+    var outOffsets: Array[Int] = null
+    var outAscii: Boolean      = true
+    def prepare(n: Int): Unit  =
       var k = 0
       while k < slotKinds.length do
         if slotNulls(k) == null || slotNulls(k).length < n then
@@ -287,12 +411,20 @@ object CompiledExpr:
               slotLongs(k) = new Array[Long](n)
             case D =>
               slotDoubles(k) = new Array[Double](n)
+            case Y =>
+              slotStarts(k) = new Array[Int](n)
+              slotLens(k) = new Array[Int](n)
+              if slotData(k) == null then
+                slotData(k) = new Array[Byte](CompiledBytes.InitArena)
             case _ =>
               slotBools(k) = new Array[Boolean](n)
+        slotPos(k) = 0
+        slotAscii(k) = true
         k += 1
       outNulls = null
       outAnyNull = false
       outLength = n
+      outAscii = true
 
     def clear(): Unit =
       java.util.Arrays.fill(leafInts.asInstanceOf[Array[AnyRef]], null)
@@ -300,38 +432,44 @@ object CompiledExpr:
       java.util.Arrays.fill(leafDoubles.asInstanceOf[Array[AnyRef]], null)
       java.util.Arrays.fill(leafBools.asInstanceOf[Array[AnyRef]], null)
       java.util.Arrays.fill(leafNulls.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(leafData.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(leafOffsets.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(leafIndex.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(bases.asInstanceOf[Array[AnyRef]], null)
       java.util.Arrays.fill(leafAllNull, false)
       outInts = null
       outLongs = null
       outDoubles = null
       outBools = null
       outNulls = null
+      outData = null
+      outOffsets = null
 
   end Frame
 
   /** One loop over rows s until s + n of a chunk */
-  private[expr] sealed trait Step:
+  private[expr] trait Step:
     def run(f: Frame, s: Int, n: Int): Unit
 
   // NULLs of register r in this chunk, or null for none
-  private inline def nullsOf(f: Frame, r: Int): Array[Boolean] =
+  private[expr] inline def nullsOf(f: Frame, r: Int): Array[Boolean] =
     if f.has(r) then
       f.nulls(r)
     else
       null
 
   // The active rows `act` (-1 for all), or null for all
-  private inline def activeOf(f: Frame, act: Int): Array[Boolean] =
+  private[expr] inline def activeOf(f: Frame, act: Int): Array[Boolean] =
     if act >= 0 then
       f.bools(act)
     else
       null
 
   // Whether row i is NULL or inactive, where the kernels don't check it
-  private inline def skip(nl: Array[Boolean], ac: Array[Boolean], i: Int): Boolean =
+  private[expr] inline def skip(nl: Array[Boolean], ac: Array[Boolean], i: Int): Boolean =
     (nl != null && nl(i)) || (ac != null && !ac(i))
 
-  private def copyNulls(f: Frame, src: Int, dst: Int, n: Int): Unit =
+  private[expr] def copyNulls(f: Frame, src: Int, dst: Int, n: Int): Unit =
     val h = f.has(src)
     if h && src != dst then
       System.arraycopy(f.nulls(src), 0, f.nulls(dst), 0, n)
@@ -341,11 +479,11 @@ object CompiledExpr:
     * An operand of a binary step: a register, or a constant when `reg` is -1. Operands are never
     * both constants, and constants are never NULL
     */
-  private final case class Operand(reg: Int, l: Long, d: Double):
+  private[expr] final case class Operand(reg: Int, l: Long, d: Double):
     def isConst: Boolean = reg < 0
 
   // NULLs of a strict operator over a and b into dst
-  private def strictNulls(f: Frame, a: Operand, b: Operand, dst: Int, n: Int): Unit =
+  private[expr] def strictNulls(f: Frame, a: Operand, b: Operand, dst: Int, n: Int): Unit =
     val ha = !a.isConst && f.has(a.reg)
     val hb = !b.isConst && f.has(b.reg)
     if ha && hb then
@@ -409,13 +547,15 @@ object CompiledExpr:
       f.has(dst) = false
 
   /** Every row NULL */
-  private final class FillNull(dst: Int, kind: Int) extends Step:
+  private[expr] final class FillNull(dst: Int, kind: Int) extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
       kind match
         case L =>
           java.util.Arrays.fill(f.longs(dst), 0, n, 0L)
         case D =>
           java.util.Arrays.fill(f.doubles(dst), 0, n, 0.0)
+        case Y =>
+          CompiledBytes.empty(f, dst, n)
         case _ =>
           java.util.Arrays.fill(f.bools(dst), 0, n, false)
       java.util.Arrays.fill(f.nulls(dst), 0, n, true)
@@ -573,6 +713,7 @@ object CompiledExpr:
   private final val Div    = 3
   private final val IntDiv = 4
   private final val Mod    = 5
+  private final val Xor    = 6
 
   private def opCode(op: ArithOp): Int =
     op match
@@ -632,6 +773,8 @@ object CompiledExpr:
             loopLong(f, n, o, a, b, (x, y, _) => Math.multiplyExact(x, y))
           case Mod =>
             loopLong(f, n, o, a, b, (x, y, _) => remainder(x, y, false))
+          case Xor =>
+            loopLong(f, n, o, a, b, (x, y, _) => x ^ y)
           case _ =>
             loopLong(f, n, o, a, b, (x, y, _) => quotient(x, y, false))
       else
@@ -644,6 +787,8 @@ object CompiledExpr:
             loopLong(f, n, o, a, b, (x, y, i) => exact(skip(nl, ac, i), Math.multiplyExact(x, y)))
           case Mod =>
             loopLong(f, n, o, a, b, (x, y, i) => remainder(x, y, skip(nl, ac, i)))
+          case Xor =>
+            loopLong(f, n, o, a, b, (x, y, _) => x ^ y)
           case _ =>
             loopLong(f, n, o, a, b, (x, y, i) => quotient(x, y, skip(nl, ac, i)))
       if int32 then
@@ -840,6 +985,12 @@ object CompiledExpr:
   /** The value and NULL of src into acc on the rows of `mask` */
   private final class Blend(acc: Int, src: Int, mask: Int, kind: Int) extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
+      if kind == Y then
+        CompiledBytes.blend(f, acc, src, f.bools(mask), n, pending = false)
+      else
+        blend(f, s, n)
+
+    private def blend(f: Frame, s: Int, n: Int): Unit =
       val m  = f.bools(mask)
       val an = f.nulls(acc)
       val sn =
@@ -875,7 +1026,7 @@ object CompiledExpr:
             i += 1
       end match
 
-    end run
+    end blend
 
   end Blend
 
@@ -897,7 +1048,10 @@ object CompiledExpr:
   /** The non-NULL rows of src among `pending` into acc */
   private final class FillPending(acc: Int, src: Int, pending: Int, kind: Int) extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
-      if f.has(acc) then
+      if kind == Y then
+        if f.has(acc) then
+          CompiledBytes.blend(f, acc, src, f.bools(pending), n, pending = true)
+      else if f.has(acc) then
         val p  = f.bools(pending)
         val an = f.nulls(acc)
         val sn =
@@ -1044,7 +1198,8 @@ object CompiledExpr:
       longv: Array[Long],
       doublev: Array[Double],
       boolv: Array[Boolean],
-      nullv: Array[Boolean]
+      nullv: Array[Boolean],
+      bytev: CompiledBytes.Consts
   ) extends Step:
     private val anyNull = nullv.exists(identity)
 
@@ -1073,6 +1228,18 @@ object CompiledExpr:
             o(i) = vs(k)
             on(i) = nv(k)
             i += 1
+        case Y =>
+          val c  = bytev
+          val st = f.starts(dst)
+          val ln = f.lens(dst)
+          while i < n do
+            val k = branchAt(t, e, v, nl, i)
+            st(i) = c.starts(k)
+            ln(i) = c.lens(k)
+            on(i) = nv(k)
+            i += 1
+          f.bases(dst) = c.data
+          f.ascii(dst) = c.ascii
         case _ =>
           val o  = f.bools(dst)
           val vs = boolv
@@ -1096,6 +1263,8 @@ object CompiledExpr:
           System.arraycopy(f.longs(reg), 0, f.slotLongs(slot), s, n)
         case D =>
           System.arraycopy(f.doubles(reg), 0, f.slotDoubles(slot), s, n)
+        case Y =>
+          CompiledBytes.spill(f, reg, slot, s, n)
         case _ =>
           System.arraycopy(f.bools(reg), 0, f.slotBools(slot), s, n)
       if f.has(reg) then
@@ -1110,6 +1279,11 @@ object CompiledExpr:
           System.arraycopy(f.slotLongs(slot), s, f.longs(reg), 0, n)
         case D =>
           System.arraycopy(f.slotDoubles(slot), s, f.doubles(reg), 0, n)
+        case Y =>
+          System.arraycopy(f.slotStarts(slot), s, f.starts(reg), 0, n)
+          System.arraycopy(f.slotLens(slot), s, f.lens(reg), 0, n)
+          f.bases(reg) = f.slotData(slot)
+          f.ascii(reg) = f.slotAscii(slot)
         case _ =>
           System.arraycopy(f.slotBools(slot), s, f.bools(reg), 0, n)
       val sn  = f.slotNulls(slot)
@@ -1139,6 +1313,8 @@ object CompiledExpr:
           while i < n do
             o(s + i) = r(i).toInt
             i += 1
+        case PType.Str | PType.BinaryT =>
+          CompiledBytes.store(f, reg, s, n)
         case _ =>
           // A NULL row's value is FALSE, as readers that skip the NULLs expect nothing else
           val r = f.bools(reg)
@@ -1223,6 +1399,9 @@ object CompiledExpr:
             f.outLongs = new Array[Long](n)
           case PType.Int32 =>
             f.outInts = new Array[Int](n)
+          case PType.Str | PType.BinaryT =>
+            f.outData = new Array[Byte](math.max(16, n * 8))
+            f.outOffsets = new Array[Int](n + 1)
           case _ =>
             f.outBools = new Array[Boolean](n)
         var st = 0
@@ -1263,6 +1442,8 @@ object CompiledExpr:
           LongVec(PType.Int64, f.outLongs, nulls)
         case PType.Int32 =>
           IntVec(PType.Int32, f.outInts, nulls)
+        case PType.Str | PType.BinaryT =>
+          CompiledBytes.result(f, tree.ptype, nulls)
         case _ =>
           BoolVec(f.outBools, nulls)
 
@@ -1279,6 +1460,8 @@ object CompiledExpr:
         case D =>
           f.leafDoubles(k) = Kernels.asDoubles(v)
           f.leafNulls(k) = v.nulls
+        case Y =>
+          CompiledBytes.setLeaf(f, k, v, leaves(k).ptype == PType.BinaryT)
         case _ =>
           val x = Kernels.asBool(v)
           f.leafBools(k) = x.values
@@ -1368,7 +1551,7 @@ object CompiledExpr:
 
   private final class Compiler(tree: VExpr):
     private val kinds = mutable.ArrayBuffer.empty[Int]
-    private val free  = Array.fill(3)(mutable.Stack.empty[Int])
+    private val free  = Array.fill(4)(mutable.Stack.empty[Int])
     // Registers holding a value still to be read, in allocation order
     private val live      = mutable.LinkedHashSet.empty[Int]
     private val leaves    = mutable.ArrayBuffer.empty[VExpr]
@@ -1420,7 +1603,7 @@ object CompiledExpr:
             walk(r, true)
           case c: CaseWhen =>
             switchOf(c) match
-              case Some(sw) if kindOf(sw.operand.ptype) == L =>
+              case Some(sw) =>
                 walk(sw.operand, inGuard)
               case _ =>
                 c.whens.zipWithIndex.foreach((w, k) => walk(w._1, inGuard || k > 0))
@@ -1446,6 +1629,10 @@ object CompiledExpr:
           else
             val self =
               e match
+                case c: CastExpr if CompiledBytes.isByteCast(c) =>
+                  c.ptype != c.child.ptype
+                case r: RowFn =>
+                  CompiledBytes.fnOf(r).exists(_.onActiveRows)
                 case Arith(op, _, _, t) =>
                   t != PType.Float64 || op == ArithOp.IntDiv
                 case Negate(c) =>
@@ -1523,6 +1710,10 @@ object CompiledExpr:
             val r = alloc(B)
             steps += FillBool(b, r)
             reg(r)
+          case c: Const if k == Y =>
+            val r = alloc(Y)
+            steps += ByteSteps.Fill(CompiledBytes.constBytes(c).get, r)
+            reg(r)
           case _ =>
             constOf(e) match
               case Some(c) =>
@@ -1531,6 +1722,7 @@ object CompiledExpr:
                 load(e, act)
               case None =>
                 genOp(e, k, act)
+      end if
 
     end gen
 
@@ -1541,7 +1733,10 @@ object CompiledExpr:
         else
           guardedLeaf(e, act)
       val r = alloc(kindOf(e.ptype))
-      steps += Load(k, r, kindOf(e.ptype))
+      if kindOf(e.ptype) == Y then
+        steps += ByteSteps.Load(k, r)
+      else
+        steps += Load(k, r, kindOf(e.ptype))
       reg(r)
 
     private def preludeLeaf(e: VExpr): Int =
@@ -1580,6 +1775,28 @@ object CompiledExpr:
 
     private def genOp(e: VExpr, k: Int, act: Int): Operand =
       e match
+        case c: CastExpr if CompiledBytes.isByteCast(c) =>
+          byteCast(c, act)
+        case Compare(op, l, r) if kindOf(l.ptype) == Y =>
+          equal(l, r, negate = op == CmpOp.Ne, act)
+        case c: InList =>
+          val a = gen(c.child, Y, act)
+          release(a)
+          val d        = alloc(B)
+          val values   = c.values.toSeq.map(v => CompiledBytes.constBytes(Const(v, PType.Str)).get)
+          val noValues = c.values.isEmpty && !c.hasNullValue
+          steps +=
+            ByteSteps.In(
+              a.reg,
+              CompiledBytes.ByteTable(values.toArray, values.indices.toArray),
+              c.hasNullValue,
+              noValues,
+              c.negate,
+              d
+            )
+          reg(d)
+        case r: RowFn =>
+          byteFn(r, CompiledBytes.fnOf(r).get, k, act)
         case Arith(op, l, r, t) =>
           val a = gen(l, k, act)
           val b =
@@ -1656,12 +1873,128 @@ object CompiledExpr:
           coalesce(args.filterNot(isNullConst), k, act)
         case c: CaseWhen =>
           switchOf(c) match
-            case Some(sw) if kindOf(sw.operand.ptype) == L =>
+            case Some(sw) =>
               switchCase(c, sw, k, act)
             case _ =>
               caseWhen(c, k, act)
         case other =>
           throw IllegalStateException(s"Not a compiled operator: ${other}")
+
+    private def byteCast(c: CastExpr, act: Int): Operand =
+      val from = c.child.ptype
+      if c.ptype == from then
+        gen(c.child, Y, act)
+      else if c.ptype == PType.Str then
+        val v = inRegister(gen(c.child, L, act), L)
+        release(v)
+        val d = alloc(Y)
+        steps += ByteSteps.IntToStr(v.reg, d, act)
+        reg(d)
+      else
+        val v = gen(c.child, Y, act)
+        release(v)
+        val d = alloc(L)
+        steps += ByteSteps.StrToInt(v.reg, d, int32 = c.ptype == PType.Int32, act)
+        reg(d)
+
+    private def equal(l: VExpr, r: VExpr, negate: Boolean, act: Int): Operand =
+      def const(e: VExpr): Option[Array[Byte]] =
+        e match
+          case c: Const =>
+            CompiledBytes.constBytes(c)
+          case _ =>
+            None
+      val (a, b, c) =
+        (const(l), const(r)) match
+          case (None, Some(c)) =>
+            (gen(l, Y, act), -1, c)
+          case (Some(c), None) =>
+            (gen(r, Y, act), -1, c)
+          case _ =>
+            val a = gen(l, Y, act)
+            (a, gen(r, Y, act).reg, null)
+      release(a)
+      if b >= 0 then
+        release(b)
+      val d = alloc(B)
+      steps += ByteSteps.Equal(a.reg, b, c, d, negate)
+      reg(d)
+
+    private def byteFn(r: RowFn, fn: CompiledBytes.Fn, k: Int, act: Int): Operand =
+      fn match
+        case CompiledBytes.Fn.Substring(start, len, binary) =>
+          val v = gen(r.args.head, Y, act)
+          if binary then
+            steps += ByteSteps.SubstrBinary(v.reg, start, len)
+          else
+            steps += ByteSteps.SubstrText(v.reg, start, len)
+          v
+        case CompiledBytes.Fn.Utf8 =>
+          gen(r.args.head, Y, act)
+        case CompiledBytes.Fn.Concat(skipNulls) =>
+          concat(r, skipNulls, act)
+        case CompiledBytes.Fn.Digest(alg, hex) =>
+          val v = gen(r.args.head, Y, act)
+          // Allocated before the source is released: the digest reads it while writing
+          val d = alloc(Y)
+          steps += ByteSteps.Digest(v.reg, d, alg, hex, act)
+          release(v)
+          reg(d)
+        case CompiledBytes.Fn.BigEndian64 =>
+          val v = gen(r.args.head, Y, act)
+          release(v)
+          val d = alloc(L)
+          steps += ByteSteps.BigEndian64(v.reg, d, act)
+          reg(d)
+        case CompiledBytes.Fn.Xor =>
+          val a = gen(r.args(0), L, act)
+          val b =
+            if a.isConst then
+              inRegister(gen(r.args(1), L, act), L)
+            else
+              gen(r.args(1), L, act)
+          release(a)
+          release(b)
+          val d = alloc(L)
+          steps += LongArith(Xor, a, b, d, int32 = false, act)
+          reg(d)
+
+    // A concatenation, with the arguments of nested concatenations of the same kind as its parts
+    private def concat(r: RowFn, skipNulls: Boolean, act: Int): Operand =
+      def parts(e: VExpr): Seq[VExpr] =
+        e match
+          case x: RowFn
+              if isOp(x) && CompiledBytes.fnOf(x).contains(CompiledBytes.Fn.Concat(skipNulls)) =>
+            x.args.flatMap(parts)
+          case other =>
+            Seq(other)
+      val ps = parts(r).filterNot(p => skipNulls && isNullConst(p))
+      if ps.exists(isNullConst) then
+        val d = alloc(Y)
+        steps += FillNull(d, Y)
+        reg(d)
+      else
+        val consts = ps.map {
+          case c: Const =>
+            CompiledBytes.constBytes(c).get
+          case _ =>
+            null
+        }
+        val regs = ps
+          .zip(consts)
+          .map((p, c) =>
+            if c == null then
+              gen(p, Y, act).reg
+            else
+              -1
+          )
+        // Allocated before the parts are released: the concatenation reads them while writing
+        val d = alloc(Y)
+        steps += ByteSteps.Concat(regs.toArray, consts.toArray, d, skipNulls, act)
+        regs.filter(_ >= 0).foreach(release)
+        reg(d)
+
+    end concat
 
     private def logical(l: VExpr, r: VExpr, or: Boolean, act: Int): Operand =
       val a     = gen(l, B, act)
@@ -1739,15 +2072,24 @@ object CompiledExpr:
         release(v)
 
     private def switchCase(c: CaseWhen, sw: Switch, k: Int, act: Int): Operand =
-      val m      = c.whens.size
-      val table  = SwitchTable.of(sw.consts, m)
-      val x      = inRegister(gen(sw.operand, L, act), L)
+      val m = c.whens.size
+      // Over a string, each row's branch first, which a table of branch indexes then reads
+      val (x, table) =
+        if kindOf(sw.operand.ptype) == Y then
+          val v      = gen(sw.operand, Y, act)
+          val branch = alloc(L)
+          val bytes  = sw.consts.map(v => CompiledBytes.constBytes(Const(v, PType.Str)).get)
+          steps += ByteSteps.SwitchBranch(v.reg, CompiledBytes.ByteSwitch(bytes, m), branch, m)
+          release(v)
+          (reg(branch), SwitchTable.of(0 until m, m))
+        else
+          (inRegister(gen(sw.operand, L, act), L), SwitchTable.of(sw.consts, m))
       val values = c.whens.map(_._2) ++ Seq(c.elseExpr.getOrElse(Const(null, c.ptype)))
       val consts = values.forall {
         case Const(_: Boolean, PType.Bool) =>
           true
         case v =>
-          isNullConst(v) || constOf(v).isDefined
+          isNullConst(v) || constOf(v).isDefined || k == Y && CompiledBytes.constBytes(v).isDefined
       }
       if consts then
         // Every branch a constant: one table read per row
@@ -1763,9 +2105,14 @@ object CompiledExpr:
                 false
             }
             .toArray
+        val bytev =
+          if k == Y then
+            CompiledBytes.Consts.of(values.map(CompiledBytes.constBytes))
+          else
+            null
         release(x)
         val d = alloc(k)
-        steps += SwitchConsts(x.reg, table, m, d, k, longv, doublev, boolv, nullv)
+        steps += SwitchConsts(x.reg, table, m, d, k, longv, doublev, boolv, nullv, bytev)
         reg(d)
       else
         val branchReg = alloc(L)

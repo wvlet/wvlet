@@ -29,9 +29,12 @@ import wvlet.uni.test.UniTest
   * same rows as one comparison pass per WHEN
   */
 class EngineCaseLookupTest extends UniTest:
-  private val options = OptimizerOptions().withValidatePlans(true)
-  private val on      = WvletEngine(optimizer = options)
-  private val off     = on.withOptimizer(options.withDisabled(Optimization.CaseLookup))
+  private val options = OptimizerOptions()
+    .withValidatePlans(true)
+    .withDisabled(Optimization.CompiledExprs)
+
+  private val on  = WvletEngine(optimizer = options)
+  private val off = on.withOptimizer(options.withDisabled(Optimization.CaseLookup))
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 

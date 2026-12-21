@@ -1599,10 +1599,15 @@ enum Optimization(val name: String):
   /**
     * Scalar expressions of projections and filters with at least two operators the compiler covers
     * (arithmetic and casts among INTEGER, BIGINT, and DOUBLE; comparisons; AND / OR / NOT; IS NULL;
-    * COALESCE; CASE) evaluate as one program of loops over chunk-sized registers with a NULL mask
-    * each ([[wvlet.lang.engine.expr.CompiledExpr]]), instead of a vector per operator. It takes the
-    * trees `fused_arith` takes, which then applies only with this off, and a CASE over an integer
-    * it compiles looks its branches up in its own table instead of `case_lookup`'s
+    * COALESCE; CASE; and over strings and binary values as their bytes, casts to and from text,
+    * substring, concatenation, equality, IN, digests, `to_utf8`, and `from_big_endian_64`) evaluate
+    * as one program of loops over chunk-sized registers with a NULL mask each
+    * ([[wvlet.lang.engine.expr.CompiledExpr]]), instead of a vector per operator. It takes the
+    * trees `fused_arith` takes, which then applies only with this off; a CASE it compiles looks its
+    * branches up in its own table instead of `case_lookup`'s; and the string kernels of
+    * `vector_substring`, `substring_bytes`, `vector_utf8`, `integer_text_bytes`,
+    * `ascii_byte_readers`, `concat_bytes`, and `case_map_bytes` apply only outside the trees it
+    * compiles
     */
   case CompiledExprs extends Optimization("compiled_exprs")
 

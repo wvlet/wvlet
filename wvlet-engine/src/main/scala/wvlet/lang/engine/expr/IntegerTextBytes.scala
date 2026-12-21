@@ -125,7 +125,7 @@ object IntegerTextBytes:
     19 + d
 
   /** Writes the text of `x` into `data`, ending just before `end` */
-  private def write(x: Long, data: Array[Byte], end: Int): Unit =
+  private[expr] def write(x: Long, data: Array[Byte], end: Int): Unit =
     var q =
       if x < 0 then
         x

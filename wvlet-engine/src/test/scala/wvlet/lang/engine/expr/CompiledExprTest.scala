@@ -120,13 +120,230 @@ class CompiledExprTest extends UniTest:
 
   end column
 
+  // Text of every shape a byte register meets: empty, ASCII, digits for casts (one past INTEGER),
+  // multi-byte chars, surrogate pairs, and hex digits for CASE tables
+  private val texts = IndexedSeq(
+    "",
+    "a",
+    "abc",
+    "hello world",
+    "12",
+    "-7",
+    "007",
+    "+3",
+    "99999999999",
+    "x",
+    "é",
+    "日本語",
+    "a😀b",
+    "😀",
+    "Ünïcödé",
+    "0",
+    "9",
+    "a",
+    "f",
+    "g",
+    "1f"
+  )
+
+  private val hexChars = IndexedSeq("0", "1", "2", "7", "9", "a", "c", "f", "g", "", "é", "10")
+
+  private def pick(pool: IndexedSeq[String], rnd: Random): String = pool(rnd.nextInt(pool.size))
+
+  // Text columns held as Strings (9), as UTF-8 bytes (10; a gathered view half of the time), as
+  // dictionary entries (11), and hex digits as Strings (12); binary values (13)
+  private def textColumns(n: Int, rnd: Random): Seq[Vec] =
+    def values(pool: IndexedSeq[String]): (Array[String], Array[Boolean]) =
+      val nulls = nullsOf(n, rnd)
+      (
+        Array.tabulate(n)(i =>
+          if nulls != null && nulls(i) then
+            null
+          else
+            pick(pool, rnd)
+        ),
+        nulls
+      )
+    val (plain, plainNulls) = values(texts)
+    val (bytes, byteNulls)  = values(texts)
+    val (hex, hexNulls)     = values(hexChars)
+    val (bins, binNulls)    = values(texts)
+    val utf8                = bytes.map(s =>
+      if s == null then
+        Array.emptyByteArray
+      else
+        s.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    )
+    val offsets = utf8.scanLeft(0)(_ + _.length)
+    val held    = StrVec.ofBytes(
+      utf8.flatten,
+      offsets,
+      byteNulls,
+      n,
+      ascii = bytes.forall(s => s == null || s.forall(_ < 0x80))
+    )
+    val byteCol =
+      if rnd.nextBoolean() && n > 0 then
+        held.gather(Array.tabulate(n)(i => rnd.nextInt(n)), n)
+      else
+        held
+    val entries   = texts.toArray
+    val codes     = Array.fill(n)(rnd.nextInt(entries.length))
+    val dictNulls = nullsOf(n, rnd)
+    if dictNulls != null then
+      codes
+        .indices
+        .foreach(i =>
+          if dictNulls(i) then
+            codes(i) = -1
+        )
+    Seq(
+      StrVec(plain, plainNulls),
+      byteCol,
+      StrVec.ofEntries(entries, codes, dictNulls, n),
+      StrVec(hex, hexNulls),
+      ObjVec(
+        PType.BinaryT,
+        bins.map(s =>
+          if s == null then
+            null
+          else
+            Blob.utf8(s)
+        ),
+        binNulls
+      )
+    )
+
+  end textColumns
+
   private def batch(n: Int, seed: Int): Batch =
     val rnd  = Random(seed)
     val cols =
       numeric.flatMap(t => Seq(column(t, false, n, rnd), column(t, true, n, rnd))) ++
         Seq(column(PType.Bool, false, n, rnd), column(PType.Bool, false, n, rnd)) ++
-        Seq(column(PType.Str, false, n, rnd))
+        Seq(column(PType.Str, false, n, rnd)) ++ textColumns(n, rnd)
     Batch(cols.toArray, n)
+
+  private def call(name: String, args: VExpr*): VExpr = ScalarFunctions.lookup(name, args).get
+
+  private def textRef(rnd: Random): VExpr =
+    val k = 9 + rnd.nextInt(4)
+    ColRef(k, PType.Str, s"c${k}")
+
+  private def textLeaf(rnd: Random): VExpr =
+    rnd.nextInt(8) match
+      case 0 =>
+        Const(null, PType.Str)
+      case 1 | 2 =>
+        Const(pick(texts, rnd), PType.Str)
+      case _ =>
+        textRef(rnd)
+
+  private def binaryLeaf(rnd: Random): VExpr =
+    rnd.nextInt(6) match
+      case 0 =>
+        Const(null, PType.BinaryT)
+      case 1 =>
+        Const(Blob.utf8(pick(texts, rnd)), PType.BinaryT)
+      case _ =>
+        ColRef(13, PType.BinaryT, "c13")
+
+  private def bound(rnd: Random): VExpr = Const(rnd.nextInt(9) - 3L, PType.Int64)
+
+  // A random text tree
+  private def textTree(depth: Int, rnd: Random): VExpr =
+    if depth == 0 then
+      textLeaf(rnd)
+    else
+      def sub(): VExpr = textTree(depth - 1, rnd)
+      rnd.nextInt(13) match
+        case 0 =>
+          textLeaf(rnd)
+        case 1 | 2 =>
+          if rnd.nextInt(4) == 0 then
+            call("substring", sub(), bound(rnd))
+          else
+            call("substring", sub(), bound(rnd), Const(rnd.nextInt(5).toLong, PType.Int64))
+        case 3 =>
+          val (l, r) = (sub(), sub())
+          RowFns("string_concat", Seq(l, r), PType.Str, nullSafe = true)(
+            "concat_strings",
+            Seq(l.ptype, r.ptype)
+          )
+        case 4 =>
+          call("concat", sub(), Const("-", PType.Str), sub())
+        case 5 =>
+          call("||", sub(), sub())
+        case 6 =>
+          CastExpr(tree(numeric(rnd.nextInt(2)), depth - 1, rnd), PType.Str)
+        case 7 =>
+          call(Seq("sha256", "md5", "sha1")(rnd.nextInt(3)), sub())
+        case 8 =>
+          call("md5", binaryTree(depth - 1, rnd))
+        case 9 =>
+          caseWhen(PType.Str, depth, rnd)
+        case 10 =>
+          textSwitch(PType.Str, depth, rnd)
+        case _ =>
+          Coalesce(Seq.fill(2 + rnd.nextInt(2))(sub()), PType.Str)
+      end match
+
+  // A random binary tree
+  private def binaryTree(depth: Int, rnd: Random): VExpr =
+    if depth == 0 then
+      binaryLeaf(rnd)
+    else
+      rnd.nextInt(6) match
+        case 0 =>
+          binaryLeaf(rnd)
+        case 1 | 2 =>
+          call("to_utf8", textTree(depth - 1, rnd))
+        case 3 =>
+          call(Seq("sha256_binary", "md5_binary")(rnd.nextInt(2)), binaryTree(depth - 1, rnd))
+        case 4 =>
+          call("substring", binaryTree(depth - 1, rnd), bound(rnd), Const(8L, PType.Int64))
+        case _ =>
+          caseWhen(PType.BinaryT, depth, rnd)
+
+  // A random tree reading text or binary values, of numeric or BOOLEAN type t
+  private def overText(t: PType, depth: Int, rnd: Random): VExpr =
+    t match
+      case PType.Bool =>
+        rnd.nextInt(3) match
+          case 0 =>
+            val r =
+              if rnd.nextBoolean() then
+                Const(pick(texts, rnd), PType.Str)
+              else
+                textTree(depth - 1, rnd)
+            Compare(Seq(CmpOp.Eq, CmpOp.Ne)(rnd.nextInt(2)), textTree(depth - 1, rnd), r)
+          case 1 =>
+            InList(
+              textTree(depth - 1, rnd),
+              Seq.fill(rnd.nextInt(4))(pick(texts, rnd)).toSet,
+              hasNullValue = rnd.nextInt(4) == 0,
+              negate = rnd.nextBoolean()
+            )
+          case _ =>
+            textSwitch(t, depth, rnd)
+      case PType.Float64 =>
+        textSwitch(t, depth, rnd)
+      case _ =>
+        rnd.nextInt(3) match
+          case 0 =>
+            CastExpr(textTree(depth - 1, rnd), t, tryCast = rnd.nextInt(4) == 0)
+          case 1 if t == PType.Int64 =>
+            val h = binaryTree(depth - 1, rnd)
+            call(
+              "xor",
+              call(
+                "from_big_endian_64",
+                call("substring", h, Const(1L, PType.Int64), Const(8L, PType.Int64))
+              ),
+              call("from_big_endian_64", call("substring", h, bound(rnd), Const(8L, PType.Int64)))
+            )
+          case _ =>
+            textSwitch(t, depth, rnd)
 
   private def ref(t: PType, rnd: Random): VExpr =
     val k = colOf(t, rnd.nextBoolean())
@@ -164,13 +381,19 @@ class CompiledExprTest extends UniTest:
 
   // A random tree of type t
   private def tree(t: PType, depth: Int, rnd: Random): VExpr =
-    if depth == 0 then
+    if t == PType.Str then
+      textTree(depth, rnd)
+    else if t == PType.BinaryT then
+      binaryTree(depth, rnd)
+    else if depth == 0 then
       leaf(t, rnd)
     else
       def sub(u: PType): VExpr = tree(u, depth - 1, rnd)
-      rnd.nextInt(14) match
+      rnd.nextInt(16) match
         case 0 =>
           leaf(t, rnd)
+        case 14 | 15 =>
+          overText(t, depth, rnd)
         case 1 =>
           caseWhen(t, depth, rnd)
         case 2 =>
@@ -269,6 +492,49 @@ class CompiledExprTest extends UniTest:
 
   end switchCase
 
+  // CASE x WHEN 'c1' ... over a text x: single ASCII chars (a table by byte) or any text (hashed)
+  private def textSwitch(t: PType, depth: Int, rnd: Random): VExpr =
+    val x    = textTree(depth - 1, rnd)
+    val pool =
+      if rnd.nextBoolean() then
+        hexChars
+      else
+        texts
+    val consts         = Seq.fill(3 + rnd.nextInt(5))(Const(pick(pool, rnd), PType.Str))
+    def value(): VExpr =
+      if rnd.nextBoolean() then
+        t match
+          case _ if rnd.nextInt(6) == 0 =>
+            Const(null, t)
+          case PType.Int32 =>
+            Const(rnd.nextInt(16), t)
+          case PType.Int64 =>
+            Const(rnd.nextInt(16).toLong, t)
+          case PType.Float64 =>
+            Const(rnd.nextInt(5) / 2.0, t)
+          case PType.Str =>
+            Const(pick(texts, rnd), t)
+          case _ =>
+            Const(rnd.nextBoolean(), t)
+      else
+        tree(branchType(t, rnd), depth - 1, rnd)
+    val whens    = consts.map(c => (Compare(CmpOp.Eq, x, c), value()))
+    val elseExpr =
+      if rnd.nextBoolean() then
+        Some(value())
+      else
+        None
+    CaseWhen(whens, elseExpr, t, lookup = rnd.nextBoolean())
+
+  end textSwitch
+
+  // Whether a compiled operator of `e` computes text or binary values
+  private def readsBytes(e: VExpr): Boolean =
+    CompiledExpr.isOp(e) && (
+      e.ptype == PType.Str || e.ptype == PType.BinaryT ||
+        e.children.exists(c => c.ptype == PType.Str || c.ptype == PType.BinaryT)
+    ) || e.children.exists(readsBytes)
+
   // The rows of an evaluation, or its error
   private def outcome(e: VExpr, b: Batch): Either[String, Seq[Any]] =
     try
@@ -311,14 +577,19 @@ class CompiledExprTest extends UniTest:
             .getOrElse("rows")} by the kernels"
 
   test("evaluate random trees as their kernels do, with the same values, NULLs, and errors") {
-    val rnd      = Random(17)
-    val types    = numeric :+ PType.Bool
+    val types    = numeric ++ Seq(PType.Bool, PType.Str, PType.BinaryT)
     var compiled = 0
     var direct   = 0
     var ok       = 0
-    (0 until 600).foreach { k =>
-      val t = types(k % types.size)
-      val e = tree(t, 2 + rnd.nextInt(3), rnd)
+    // Of the batches of trees that compute text or binary values in byte registers
+    var byteOk     = 0
+    var byteDirect = 0
+    val seed0      = sys.env.get("COMPILED_EXPR_SEED").map(_.toInt).getOrElse(17)
+    val rnd0       = Random(seed0)
+    (0 until sys.env.get("COMPILED_EXPR_TREES").map(_.toInt).getOrElse(900)).foreach { k =>
+      val rnd = rnd0
+      val t   = types(k % types.size)
+      val e   = tree(t, 2 + rnd.nextInt(3), rnd)
       CompiledExpr.rewrite(e) match
         case c: CompiledExpr =>
           compiled += 1
@@ -332,14 +603,24 @@ class CompiledExprTest extends UniTest:
             if o.isRight && n > 0 then
               ok += 1
               // Without falling back to the kernels
-              if CompiledExpr.compile(c.tree).eval(b) != null then
+              val d = CompiledExpr.compile(c.tree).eval(b) != null
+              if d then
                 direct += 1
+              if readsBytes(c.tree) then
+                byteOk += 1
+                if d then
+                  byteDirect += 1
           }
         case _ =>
     }
-    debug(s"compiled ${compiled}, succeeded ${ok}, of which without fallback ${direct}")
-    (compiled >= 250) shouldBe true
-    (ok >= 400) shouldBe true
+    debug(
+      s"compiled ${compiled}, succeeded ${ok}, of which without fallback ${direct}; " +
+        s"over bytes ${byteOk}, without fallback ${byteDirect}"
+    )
+    (byteOk >= 300) shouldBe true
+    (byteDirect * 2 >= byteOk) shouldBe true
+    (compiled >= 400) shouldBe true
+    (ok >= 600) shouldBe true
     (direct * 2 >= ok) shouldBe true
   }
 
@@ -435,7 +716,7 @@ class CompiledExprTest extends UniTest:
     o.isLeft shouldBe true
   }
 
-  test("look a CASE over one integer up in a table, and leave a table over strings to its kernel") {
+  test("look a CASE over one integer or one string up in a table") {
     val int    = PType.Int32
     val digits = (0 until 5).map(k => (Compare(CmpOp.Eq, n, Const(k, int)), Const(k * 10, int)))
     val sw     = CaseWhen(digits, Some(Arith(ArithOp.Mul, n, Const(2, int), int)), int)
@@ -450,11 +731,19 @@ class CompiledExprTest extends UniTest:
       (Compare(CmpOp.Eq, s, Const(k.toString, PType.Str)), Arith(ArithOp.Add, n, n, int))
     )
     val byString = CaseWhen(strs, None, int, lookup = true)
-    CompiledExpr.rewrite(byString) shouldMatch {
-      case x: CaseWhen if x.lookup =>
+    val cs       = compiles(byString)
+    cs.tree shouldMatch {
+      case x: CaseWhen if !x.lookup =>
     }
-    // Without the kernel's table, the compiler takes it
-    compiles(byString.copy(lookup = false))
+    outcome(cs, b) shouldBe outcome(byString, b)
+  }
+
+  test("keep a nested concatenation of an unpaired surrogate as a leaf") {
+    val inner = call("concat", s, Const("\uD800", PType.Str))
+    val outer = call("concat", s, inner)
+    val c     = compiles(outer)
+    val b     = guardBatch(100)
+    outcome(c, b) shouldBe outcome(outer, b)
   }
 
   test("compile below the top-level ANDs and ORs of a filter condition") {

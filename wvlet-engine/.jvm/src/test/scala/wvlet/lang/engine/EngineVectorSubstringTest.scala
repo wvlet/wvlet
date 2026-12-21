@@ -30,9 +30,12 @@ import wvlet.uni.test.UniTest
   * whole string vector, and returns the same rows as the row function
   */
 class EngineVectorSubstringTest extends UniTest:
-  private val options = OptimizerOptions().withValidatePlans(true)
-  private val on      = WvletEngine(optimizer = options)
-  private val off     = on.withOptimizer(options.withDisabled(Optimization.VectorSubstring))
+  private val options = OptimizerOptions()
+    .withValidatePlans(true)
+    .withDisabled(Optimization.CompiledExprs)
+
+  private val on  = WvletEngine(optimizer = options)
+  private val off = on.withOptimizer(options.withDisabled(Optimization.VectorSubstring))
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 

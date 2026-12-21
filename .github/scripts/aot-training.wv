@@ -54,3 +54,14 @@ add coalesce(m, k % 11, 0) + k % 3 as c
 add case when (k % 3 = 0 and m > 10) or not (k / 2.0 < 100.0) or m is null then 1 else 0 as b
 where (k % 9 + k % 4) * 2 > 3
 agg _.count as n, sw.sum as s1, sv.sum as s2, c.sum as s3, b.sum as s4
+
+from 'aot-training.parquet'
+add (k::string).sha256 as h
+add case h.substring(1, 1) when '0' then 0 when '1' then 1 when 'a' then 10 when 'f' then 15 else 7 as d
+add case (k % 5)::string when '0' then 'zero' when '10' then 'ten' when 'é' then 'e' else 'x' as w
+add d::string + '-' + w + '-' + h.md5.substring(2, 3) + h.sha1.substring(-2, 2) as out
+add k::string.to_utf8.sha256 as b
+add b.substring(1, 8).from_big_endian_64.xor(b.substring(9, 8).from_big_endian_64) as id
+add case when coalesce(case when k % 3 = 0 then null else w, 'n') = 'ten' or (k % 7)::string in ('1', '2') then 1 else 0 as t
+where substring(h, 2, 1) != 'z'
+agg _.count as n, out.max as mx, id.min as mn, d.sum as ds, t.sum as ts
