@@ -55,17 +55,19 @@ object CommonSubexpressions:
 
   /**
     * The input with the shared subexpressions of `exprs` appended as columns, and the expressions
-    * over it, each computed expression passed through `finish`. The input and `exprs` (finished) as
-    * they are when nothing repeats
+    * over it, each computed expression passed through `finish` (the expressions themselves through
+    * `finishRoot`). The input and `exprs` (finished) as they are when nothing repeats
     */
   def share(
       input: Operator,
       exprs: IndexedSeq[VExpr],
       hashedKeys: Boolean = false,
       byFunctionId: Boolean = false,
-      finish: VExpr => VExpr = identity
+      finish: VExpr => VExpr = identity,
+      finishRoot: Option[VExpr => VExpr] = None
   ): (Operator, IndexedSeq[VExpr]) =
-    var roots =
+    val rootFinish = finishRoot.getOrElse(finish)
+    var roots      =
       if byFunctionId then
         sameFunctions(exprs)
       else
@@ -88,9 +90,9 @@ object CommonSubexpressions:
         case None =>
           more = false
     if defs.isEmpty then
-      (input, exprs.map(finish))
+      (input, exprs.map(rootFinish))
     else
-      project(input, roots, defs.toIndexedSeq, finish)
+      project(input, roots, defs.toIndexedSeq, finish, rootFinish)
 
   end share
 
@@ -265,7 +267,8 @@ object CommonSubexpressions:
       input: Operator,
       roots: IndexedSeq[VExpr],
       defs: IndexedSeq[VExpr],
-      finish: VExpr => VExpr
+      finish: VExpr => VExpr,
+      rootFinish: VExpr => VExpr
   ): (Operator, IndexedSeq[VExpr]) =
     val level                    = Array.fill(defs.size)(-1)
     def refs(e: VExpr): Seq[Int] =
@@ -305,7 +308,7 @@ object CommonSubexpressions:
         val fields   = ks.map(k => Field(s"__cse_${position(k) - width}", defs(k).ptype))
         op = ProjectOp(op, pass ++ computed, Schema(in.fields ++ fields))
       }
-    (op, roots.map(e => finish(resolve(e))))
+    (op, roots.map(e => rootFinish(resolve(e))))
 
   end project
 

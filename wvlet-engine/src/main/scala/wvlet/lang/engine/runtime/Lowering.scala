@@ -405,18 +405,19 @@ object Lowering:
     ): (Operator, IndexedSeq[VExpr]) =
       val finish: VExpr => VExpr =
         if fuse && compiledExprs then
-          if condition then
-            CompiledExpr.rewriteCondition
-          else
-            CompiledExpr.rewrite
+          CompiledExpr.rewrite
         else if fuse && fusedArith then
           FusedArith.rewrite
         else
           identity
+      // Shared columns are computed by a projection; only the condition's own top-level ANDs and
+      // ORs are left to Selection
+      val finishRoot =
+        Option.when(fuse && compiledExprs && condition)(CompiledExpr.rewriteCondition)
       if commonSubexpressions then
-        CommonSubexpressions.share(input, exprs, cseHashedKeys, cseFunctionIds, finish)
+        CommonSubexpressions.share(input, exprs, cseHashedKeys, cseFunctionIds, finish, finishRoot)
       else
-        (input, exprs.map(finish))
+        (input, exprs.map(finishRoot.getOrElse(finish)))
 
     /** Rows of `in` for which `cond` is true, with its common subexpressions computed once */
     private def filterOver(in: Operator, cond: VExpr): Operator =
