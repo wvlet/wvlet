@@ -58,7 +58,7 @@ There is still room to grow. DuckDB is faster on scans with little else to do, s
 
 ## In one picture
 
-![A hand-drawn summary of this post as a river of data. At the spring, Wvlet queries flow top to bottom while SQL is a knot of pipes. A mill shows Wvlet's own engine: no database to set up, joins across engines, and SQL generation. In the rapids, Treanya the cat paddles a canoe past a flag that reads comparable to DuckDB, about 250 optimizer rules, vectorized on all cores. The river ends in three harbors, JVM, JavaScript, and native, on a bedrock of Uni, under a banner that reads a portable DBMS at native speed.](./visual-summary.jpg)
+![A hand-drawn summary of this post as a river of data. At the spring, Wvlet queries flow top to bottom while SQL is a knot of pipes. A mill shows Wvlet's own engine: no database to set up, joins across engines, and SQL generation. In the rapids, a canoe speeds past a flag that reads comparable to DuckDB, about 250 optimizer rules, vectorized on all cores. The river ends in three harbors, JVM, JavaScript, and native, on a bedrock of Uni, under a banner that reads a portable DBMS at native speed.](./visual-summary.jpg)
 
 ## What's next
 
