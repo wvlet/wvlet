@@ -28,8 +28,6 @@ add sum_disc_price / sum_base_price as disc_ratio
 order by disc_ratio desc
 ```
 
-![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
-
 ## From a SQL generator to a query engine
 
 Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them. The figure below shows the query from the top of this post, over the full TPC-H data, in Wvlet (left) and the SQL that `wvlet compile` generates from it for DuckDB (right). The middle column gives the order in which the steps run:
@@ -60,14 +58,9 @@ The compiler still generates SQL from the same plan, so a query that runs on Wvl
 
 ## On the JVM, Wvlet runs as fast as engines written in C++
 
-We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work. Each number is the sum of the median time of each query:
+We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
 
-| Suite | Wvlet (Scala) | DuckDB (C++) | ClickHouse (C++) | DataFusion (Rust) |
-| --- | ---: | ---: | ---: | ---: |
-| TPC-DS SF10 (99 queries) | 9.1 s | 10.7 s | 27.9 s | 37.7 s |
-| TPC-DS SF100 (99 queries) | 62.4 s | 71.9 s | 290 s | 835 s |
-| TPC-H SF10 (22 queries) | 4.1 s | 4.0 s | 6.8 s | 7.0 s |
-| TPC-H SF100 (22 queries) | 34.1 s | 29.4 s | 510 s | 70 s |
+![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
 
 ClickHouse and DataFusion ran with their default settings through their Python packages. Both are built for more setups than this one, so read their numbers as references.
 
