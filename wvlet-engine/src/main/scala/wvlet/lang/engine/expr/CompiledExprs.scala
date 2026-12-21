@@ -66,6 +66,26 @@ case class CompiledExpr(tree: VExpr) extends VExpr:
       else
         v
 
+  /**
+    * The positions of the rows of `b` for which this BOOLEAN expression is TRUE, ascending, or null
+    * when every row is, as `b.maskPositions` of its TRUE rows
+    */
+  def positions(b: Batch): Array[Int] =
+    if disabled || b.size == 0 then
+      b.maskPositions(Kernels.trueMask(tree.eval(b)))
+    else
+      val p = program.positions(b)
+      val k = batches.incrementAndGet()
+      if p == null then
+        val f = bails.incrementAndGet()
+        if k >= CompiledExpr.MinBatchesToDisable && f * CompiledExpr.DisableRatio > k then
+          disabled = true
+        b.maskPositions(Kernels.trueMask(program.fallback(b)))
+      else if p.length == b.size then
+        null
+      else
+        p
+
   /** Whether the node evaluates by its kernels after too many fallbacks (for tests) */
   private[expr] def isDisabled: Boolean = disabled
 
@@ -273,7 +293,9 @@ object CompiledExpr:
       case _: Arith | _: Negate | _: CastExpr =>
         FusedArith.isOp(e)
       case Compare(op, l, r) if l.ptype == r.ptype && kindOf(l.ptype) == Y =>
-        (op == CmpOp.Eq || op == CmpOp.Ne) && CompiledBytes.constOk(l) && CompiledBytes.constOk(r)
+        (
+          op == CmpOp.Eq || op == CmpOp.Ne
+        ) && CompiledBytes.constOk(l) && CompiledBytes.constOk(r)
       case Compare(_, l, r) =>
         l.ptype == r.ptype && (kindOf(l.ptype) == L || kindOf(l.ptype) == D)
       case c: InList =>
@@ -290,7 +312,11 @@ object CompiledExpr:
         !deferred && kindOf(c.ptype) >= 0
       case Coalesce(args, t) =>
         kindOf(t) >= 0 && args.exists(!isNullConst(_)) &&
-        args.forall(a => (isNullConst(a) || castable(a.ptype, t)) && CompiledBytes.constOk(a))
+        args.forall(a =>
+          (
+            isNullConst(a) || castable(a.ptype, t)
+          ) && CompiledBytes.constOk(a)
+        )
       case c: CaseWhen =>
         def branch(v: VExpr): Boolean = isNullConst(v) || castable(v.ptype, c.ptype)
         kindOf(c.ptype) >= 0 && c.whens.forall((w, v) => w.ptype == PType.Bool && branch(v)) &&
@@ -413,7 +439,11 @@ object CompiledExpr:
     val outData: Array[Array[Byte]]   = new Array[Array[Byte]](outputCount)
     val outOffsets: Array[Array[Int]] = new Array[Array[Int]](outputCount)
     val outAscii: Array[Boolean]      = new Array[Boolean](outputCount)
-    def prepare(n: Int): Unit         =
+    // In place of the BOOLEAN result of a condition: the positions of its TRUE rows, in order
+    var outPositions: Array[Int]   = null
+    var outCount: Int              = 0
+    var positionBuffer: Array[Int] = null
+    def prepare(n: Int): Unit      =
       var k = 0
       while k < slotKinds.length do
         if slotNulls(k) == null || slotNulls(k).length < n then
@@ -456,6 +486,7 @@ object CompiledExpr:
       java.util.Arrays.fill(outNulls.asInstanceOf[Array[AnyRef]], null)
       java.util.Arrays.fill(outData.asInstanceOf[Array[AnyRef]], null)
       java.util.Arrays.fill(outOffsets.asInstanceOf[Array[AnyRef]], null)
+      outPositions = null
 
   end Frame
 
@@ -479,7 +510,9 @@ object CompiledExpr:
 
   // Whether row i is NULL or inactive, where the kernels don't check it
   private[expr] inline def skip(nl: Array[Boolean], ac: Array[Boolean], i: Int): Boolean =
-    (nl != null && nl(i)) || (ac != null && !ac(i))
+    (
+      nl != null && nl(i)
+    ) || (ac != null && !ac(i))
 
   private[expr] def copyNulls(f: Frame, src: Int, dst: Int, n: Int): Unit =
     val h = f.has(src)
@@ -607,7 +640,9 @@ object CompiledExpr:
       var ok = true
       while i < n do
         val r = Math.rint(a(i))
-        ok &= (r >= l && r < h) || skip(nl, ac, i)
+        ok &= (
+          r >= l && r < h
+        ) || skip(nl, ac, i)
         o(i) = r.toLong
         i += 1
       if !ok then
@@ -905,7 +940,10 @@ object CompiledExpr:
           while i < n do
             val aN = an(i)
             val bN = bn(i)
-            val t  = (av(i) & !aN) | (bv(i) & !bN)
+            val t  =
+              (
+                av(i) & !aN
+              ) | (bv(i) & !bN)
             av(i) = t
             o(i) = !t & (aN | bN)
             i += 1
@@ -916,7 +954,10 @@ object CompiledExpr:
             val aFalse = !av(i) & !aN
             val bFalse = !bv(i) & !bN
             av(i) = av(i) & !aN & bv(i) & !bN
-            o(i) = !(aFalse | bFalse) & (aN | bN)
+            o(i) =
+              !(
+                aFalse | bFalse
+              ) & (aN | bN)
             i += 1
         f.has(l) = true
       end if
@@ -941,7 +982,10 @@ object CompiledExpr:
       val o  = f.bools(dst)
       var i  = 0
       while i < n do
-        o(i) = (nl(i) || v(i) != or) && (ac == null || ac(i))
+        o(i) =
+          (
+            nl(i) || v(i) != or
+          ) && (ac == null || ac(i))
         i += 1
       f.has(dst) = false
 
@@ -1142,7 +1186,13 @@ object CompiledExpr:
       val span = BigInt(hi) - BigInt(lo)
       if span < MaxDenseSwitch then
         val t = Array.fill(span.toInt + 1)(m)
-        firsts.foreach((c, k) => t((c - lo).toInt) = k)
+        firsts.foreach((c, k) =>
+          t(
+            (
+              c - lo
+            ).toInt
+          ) = k
+        )
         SwitchTable(lo, t, null, null, m)
       else
         SwitchTable(0L, null, firsts.map(_._1), firsts.map(_._2), m)
@@ -1333,6 +1383,39 @@ object CompiledExpr:
   private final class Store(reg: Int, ptype: PType, j: Int) extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
       val nl = nullsOf(f, reg)
+      if f.outPositions != null then
+        positions(f, f.bools(reg), nl, s, n)
+      else
+        values(f, nl, s, n)
+
+    // The TRUE rows, of which none is NULL
+    private def positions(f: Frame, r: Array[Boolean], nl: Array[Boolean], s: Int, n: Int): Unit =
+      val o = f.outPositions
+      var c = f.outCount
+      var i = 0
+      if nl == null then
+        while i < n do
+          o(c) = s + i
+          c += (
+            if r(i) then
+              1
+            else
+              0
+          )
+          i += 1
+      else
+        while i < n do
+          o(c) = s + i
+          c += (
+            if r(i) && !nl(i) then
+              1
+            else
+              0
+          )
+          i += 1
+      f.outCount = c
+
+    private def values(f: Frame, nl: Array[Boolean], s: Int, n: Int): Unit =
       ptype match
         case PType.Float64 =>
           System.arraycopy(f.doubles(reg), 0, f.outDoubles(j), s, n)
@@ -1371,7 +1454,7 @@ object CompiledExpr:
           i += 1
         f.outAnyNull(j) |= any
 
-    end run
+    end values
 
   end Store
 
@@ -1425,7 +1508,22 @@ object CompiledExpr:
         vs(0)
 
     /** The outputs' values over `b`, or null when the batch must fall back to the kernels */
-    def evalAll(b: Batch): Array[Vec] =
+    def evalAll(b: Batch): Array[Vec] = run(b, positions = false)
+
+    /**
+      * The positions of the rows of `b` for which the BOOLEAN tree is TRUE, ascending, or null when
+      * the batch must fall back to the kernels
+      */
+    def positions(b: Batch): Array[Int] =
+      if run(b, positions = true) == null then
+        null
+      else
+        val f = frames.get()
+        val c = f.outCount
+        f.outPositions = null
+        java.util.Arrays.copyOf(f.positionBuffer, c)
+
+    private def run(b: Batch, positions: Boolean): Array[Vec] =
       val n  = b.size
       val f  = frames.get()
       val vs = new Array[Vec](prelude.length)
@@ -1443,8 +1541,13 @@ object CompiledExpr:
           setLeaf(f, k, v)
           j += 1
         f.prepare(n)
+        if positions then
+          if f.positionBuffer == null || f.positionBuffer.length < n then
+            f.positionBuffer = new Array[Int](n)
+          f.outPositions = f.positionBuffer
+          f.outCount = 0
         var o = 0
-        while o < outputs.length do
+        while o < outputs.length && !positions do
           val j = o
           outputs(j).ptype match
             case PType.Float64 =>
@@ -1473,7 +1576,10 @@ object CompiledExpr:
               i += 1
             s += k
           st += 1
-        Array.tabulate(outputs.length)(result(f, _))
+        if positions then
+          Array.empty[Vec]
+        else
+          Array.tabulate(outputs.length)(result(f, _))
       catch
         case Bail | _: ArithmeticException =>
           fellBack.set(vs)
@@ -1482,7 +1588,7 @@ object CompiledExpr:
         f.clear()
       end try
 
-    end evalAll
+    end run
 
     private def result(f: Frame, j: Int): Vec =
       val nulls =

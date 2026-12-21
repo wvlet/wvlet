@@ -316,7 +316,11 @@ object Selection:
 
   private def leaf(e: VExpr, c: Int, b: Batch, sel: Array[Int]): Array[Int] =
     if sel == null then
-      b.maskPositions(Kernels.trueMask(e.eval(b)))
+      e match
+        case c: CompiledExpr =>
+          c.positions(b)
+        case _ =>
+          b.maskPositions(Kernels.trueMask(e.eval(b)))
     else
       val n = sel.length
       if n == 0 then

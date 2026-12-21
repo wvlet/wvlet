@@ -728,6 +728,48 @@ class CompiledExprTest extends UniTest:
     (direct >= programs) shouldBe true
   }
 
+  // The positions of the TRUE rows, or the error
+  private def positionsOf(f: => Array[Int]): Either[String, Seq[Int]] =
+    try
+      Right(Option(f).map(_.toSeq).getOrElse(Seq(-1)))
+    catch
+      case e: Exception =>
+        Left(s"${e.getClass.getName}: ${e.getMessage}")
+
+  test("select the positions of the rows of a condition's TRUE values as the kernels do") {
+    val rnd      = Random(43)
+    var compiled = 0
+    var direct   = 0
+    (0 until 400).foreach { k =>
+      val e = tree(PType.Bool, 2 + rnd.nextInt(3), rnd)
+      CompiledExpr.rewrite(e) match
+        case c: CompiledExpr =>
+          compiled += 1
+          sizes.foreach { size =>
+            val b        = batch(size, k * 5 + size)
+            val expected = positionsOf(b.maskPositions(Kernels.trueMask(e.eval(b))))
+            val actual   = positionsOf(CompiledExpr(c.tree).positions(b))
+            val ok       =
+              (actual, expected) match
+                case (Left(x), Left(y)) =>
+                  x.takeWhile(_ != ':') == y.takeWhile(_ != ':')
+                case _ =>
+                  actual == expected
+            if !ok then
+              fail(
+                s"${e.display} over ${size} rows: ${actual} compiled, ${expected} by the kernels"
+              )
+            if expected.isRight && size > 0 && CompiledExpr.compile(c.tree).positions(b) != null
+            then
+              direct += 1
+          }
+        case _ =>
+    }
+    debug(s"compiled ${compiled}, batches without fallback ${direct}")
+    (compiled >= 150) shouldBe true
+    (direct >= compiled) shouldBe true
+  }
+
   private val n  = ColRef(0, PType.Int32, "n")
   private val d  = ColRef(1, PType.Int32, "d")
   private val s  = ColRef(2, PType.Str, "s")
