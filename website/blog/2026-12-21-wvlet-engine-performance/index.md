@@ -7,7 +7,7 @@ tags: [tech, release]
 
 [Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language, and now a new DBMS written in Scala. You write a query in the order that the data flows. Wvlet compiles it to SQL for DuckDB, Trino, Snowflake, or Hive, or runs it on its own query engine.
 
-One Scala codebase runs the Wvlet engine on the JVM, in your browser, in Node.js, and as a native binary. On the JVM, it runs the TPC-DS benchmark faster than DuckDB, which is written in C++, and much faster than DataFusion, which is written in Rust. In the browser, the same code runs as ordinary JavaScript, with no WebAssembly build. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what lets one codebase be fast on the JVM and still run in the browser. You can try the engine now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
+One Scala codebase runs the Wvlet engine on the JVM, in your browser, in Node.js, and as a native binary. On the JVM, it runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. In the browser, the same code runs as ordinary JavaScript, with no WebAssembly build. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what lets one codebase be fast on the JVM and still run in the browser. You can try the engine now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
 
 <!-- truncate -->
 
@@ -44,22 +44,24 @@ Scala compiles to three targets: JVM bytecode, JavaScript with [Scala.js](https:
 
 As a result, about 94% of the engine code is shared by the JVM, JavaScript, and native builds. The rest, about 7,000 lines, bridges differences in threads and file I/O. A Parquet speedup in Uni speeds up the engine on all three at once. Portable code doesn't have to be slow code either: Uni's ZSTD decompressor, written in Scala, reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
 
-## On the JVM, it is fast
+## On the JVM, it is as fast as engines written in C++
 
-The JVM gives the engine a mature just-in-time compiler, threads on every core, and native libraries where they help. We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. Each number is the sum of the median time of each query:
+The JVM gives the engine a mature just-in-time compiler, threads on every core, and native libraries where they help. We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work, and several of the engine's techniques, such as aggregation over dictionary-encoded columns, follow DuckDB's. Each number is the sum of the median time of each query:
 
 | Suite | Wvlet (Scala) | DuckDB (C++) | ClickHouse (C++) | DataFusion (Rust) |
 | --- | ---: | ---: | ---: | ---: |
-| TPC-DS SF10 (99 queries) | **9.1 s** | 10.7 s | 27.9 s | 37.7 s |
-| TPC-DS SF100 (99 queries) | **62.4 s** | 71.9 s | 290 s | 835 s |
-| TPC-H SF10 (22 queries) | 4.1 s | **4.0 s** | 6.8 s | 7.0 s |
-| TPC-H SF100 (22 queries) | 34.1 s | **29.4 s** | 510 s | 70 s |
+| TPC-DS SF10 (99 queries) | 9.1 s | 10.7 s | 27.9 s | 37.7 s |
+| TPC-DS SF100 (99 queries) | 62.4 s | 71.9 s | 290 s | 835 s |
+| TPC-H SF10 (22 queries) | 4.1 s | 4.0 s | 6.8 s | 7.0 s |
+| TPC-H SF100 (22 queries) | 34.1 s | 29.4 s | 510 s | 70 s |
 
-Wvlet is faster than DuckDB on 70 of the 99 TPC-DS queries at SF10. Each bar below is one query, and a bar below the 1x line means that Wvlet was faster:
+ClickHouse and DataFusion ran with their default settings through their Python packages. Both are built for more setups than this one, so read their numbers as references.
 
-![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. Wvlet is faster on 70 of the 99 queries.](./tpcds-sf10-per-query.svg)
+Per query, Wvlet's times fall on both sides of DuckDB's. Each bar below is one TPC-DS query at SF10, as Wvlet's time divided by DuckDB's time:
 
-Two kinds of work got the engine here. Uni's Parquet reader decodes only the rows that a query keeps, keeps strings as dictionary codes, and reads the row groups of one file in parallel. The engine plans joins with the file statistics that Uni reads, sends its join keys into Uni's row filter, and rewrites queries to read less data. It still loses to DuckDB on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
+![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. The ratios range from about 0.3x to 2.8x, and 80 of the 99 queries are between 0.67x and 1.5x.](./tpcds-sf10-per-query.svg)
+
+Two kinds of work got the engine here. Uni's Parquet reader decodes only the rows that a query keeps, keeps strings as dictionary codes, and reads the row groups of one file in parallel. The engine plans joins with the file statistics that Uni reads, sends its join keys into Uni's row filter, and rewrites queries to read less data. DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
 ## In the browser, it is just JavaScript
 
@@ -71,7 +73,7 @@ Outside the browser, the same JavaScript runs in Node.js as the `wvlet` command 
 
 ## What's next
 
-The engine is still a prototype. Before it is a product, it needs spilling to disk for queries larger than memory, workloads beyond TPC benchmarks, and time in production. The results so far show that one portable codebase can compete with engines built for a single platform.
+The engine is still a prototype. Before it is a product, it needs spilling to disk for queries larger than memory, workloads beyond TPC benchmarks, and time in production. The results so far show that one portable codebase can reach the performance of engines built for a single platform.
 
 ## Try it
 
