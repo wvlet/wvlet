@@ -15,7 +15,7 @@ A DBMS on the JVM doesn't have to be slow. On the TPC-H and TPC-DS benchmarks, t
 
 <!-- truncate -->
 
-You can check the portability claim on this page. The result below comes from the query in the figure, run on the TPC-H tiny tables by the Wvlet engine compiled to JavaScript. Click **Run** to run it again, or **Open in Playground** to change it and see how adding a line changes the result:
+Try it right here. The query below is the one from the figure, and its result comes from the Wvlet engine running in this page as JavaScript, on the TPC-H tiny tables. Click **Run** to run it again, or **Open in Playground** to change it and see how adding a line changes the result:
 
 ```wvlet run
 from tpch.tiny.lineitem
