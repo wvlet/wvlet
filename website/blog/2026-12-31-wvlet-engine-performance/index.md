@@ -6,7 +6,7 @@ tags: [tech, release]
 draft: true
 ---
 
-{/* TODO(release): set the folder date, replace every number from the release-tag runs, and remove draft: true. Numbers below: SF10 at 8e1797df (2026-12-20), SF100 at 486f0758 (2026-12-21). */}
+{/* TODO(release): set the folder date, replace every number from the release-tag runs, regenerate the charts with ~/.treasure-work/.claude/skills/wvlet-bench-dashboard/scripts/blog_charts.py, and remove draft: true. Numbers below: SF10 at 8e1797df (2026-12-20), SF100 at 486f0758 (2026-12-21). */}
 
 The Wvlet engine is an in-process columnar query engine written in Scala. It has been the default engine of the `wvlet` command since [2026.12.0](https://github.com/wvlet/wvlet/releases). At scale factor 10, it runs the 99 TPC-DS queries in 0.85x of DuckDB's time, and the 22 TPC-H queries in 1.03x. This post gives the numbers, how we measured them, what makes the engine fast, and where it is still slower.
 
@@ -38,12 +38,18 @@ One slow query can dominate a total. The geometric mean of the ratios to DuckDB 
 | TPC-H SF100 | 1.17x | 3.23x | 2.18x |
 | TPC-DS SF100 | 0.91x | 2.09x | 2.02x |
 
+![Geometric mean of each engine's time divided by DuckDB's time, per suite. Wvlet is at 0.87x and 0.91x on TPC-DS, and at 1.07x and 1.17x on TPC-H. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
+
 - Every engine ran every query with no errors. We compared the contents of Wvlet's results with DuckDB's, not only the row counts.
 - At SF10, Wvlet is faster than DuckDB on 70 of the 99 TPC-DS queries. The largest gains are q88 at 0.28x and q95 at 0.45x.
 - At SF10, Wvlet is faster than DuckDB on 7 of the 22 TPC-H queries, with q22 at 0.51x and q9 at 0.66x.
 - A few queries dominate the totals of the other engines. TPC-DS q72 takes 613 s of DataFusion's SF100 total. TPC-H q5 and q9 take 218 s and 172 s of ClickHouse's SF100 total.
 
-{/* TODO(charts): per-suite bar chart and the sorted per-query ratio chart, generated from the release-tag TSVs. */}
+Each bar in the next two charts is one TPC-DS query. A bar below the 1x line means that Wvlet was faster than DuckDB on that query.
+
+![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. Wvlet is faster on 70 of the 99 queries.](./tpcds-sf10-per-query.svg)
+
+![TPC-DS SF100 queries sorted by Wvlet's time divided by DuckDB's time. Wvlet is faster on 52 of the 99 queries.](./tpcds-sf100-per-query.svg)
 
 ## How we measured
 
@@ -78,6 +84,10 @@ Wvlet beats DuckDB mostly on queries where it reads or computes less, not where 
 Each of these optimizations has an `Optimization` toggle, and we measured each one on and off in the same JVM. [Lean models](https://github.com/wvlet/wvlet/tree/main/formal) check the optimizer rules for join-key filters, `NOT IN`, and decorrelation.
 
 ## Wvlet is still slower on scans and first queries
+
+On TPC-H at SF10, Wvlet is slower than DuckDB on 15 of the 22 queries. Only q1 (2.55x) and q3 (1.63x) take more than 1.5x of DuckDB's time.
+
+![TPC-H SF10 queries sorted by Wvlet's time divided by DuckDB's time. Wvlet is faster on 7 of the 22 queries, and q1 is the slowest at 2.55x.](./tpch-sf10-per-query.svg)
 
 - **Scans with little other work.** TPC-H q1 (2.55x) and q6 (1.44x) read most of `lineitem` and aggregate it, and Parquet decoding takes most of their time. Wvlet decodes Parquet in portable Scala code that also runs in the browser and Node.js. DuckDB decodes it in C++.
 - **The first query of each suite.** TPC-DS q01 (2.78x) and TPC-H q1 include JIT compilation of the engine's code. The CLI packages ship an ahead-of-time cache that reduces this cost for short queries.
