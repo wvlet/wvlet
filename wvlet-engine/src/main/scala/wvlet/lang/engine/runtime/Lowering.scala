@@ -528,8 +528,11 @@ object Lowering:
           filterOver(lower(child), expr(cond, positions(child), compiled = true))
         case Project(child, exprs, _) =>
           val pos         = positions(child)
-          val (input, es) =
-            shared(lower(child), exprs.map(expr(_, pos, compiled = true)), fuse = true)
+          val (input, es) = shared(
+            lower(child),
+            exprs.map(expr(_, pos, compiled = true)),
+            fuse = true
+          )
           ProjectOp(input, es, p.schema)
         case Sort(child, keys, limit) =>
           val pos = positions(child)

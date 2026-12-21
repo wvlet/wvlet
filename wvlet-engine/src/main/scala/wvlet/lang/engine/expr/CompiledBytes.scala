@@ -35,13 +35,13 @@ private[expr] object CompiledBytes:
   /** The most bytes a chunk of one register holds */
   final val MaxArena = 1 << 26
 
-  private val Empty = new Array[Byte](0)
+  private[expr] val Empty = new Array[Byte](0)
 
   private final val Sha256 = 0
   private final val Sha1   = 1
   private final val Md5    = 2
 
-  private def digestLength(alg: Int): Int =
+  private[expr] def digestLength(alg: Int): Int =
     alg match
       case Sha256 =>
         32
@@ -81,7 +81,7 @@ private[expr] object CompiledBytes:
 
   /** The function over bytes `r` computes, if the program computes it */
   def fnOf(r: RowFn): Option[Fn] =
-    def args(ts: PType*): Boolean = r.args.size == ts.size && r.args.map(_.ptype) == ts
+    def args(ts: PType*): Boolean     = r.args.size == ts.size && r.args.map(_.ptype) == ts
     def bound(e: VExpr): Option[Long] =
       e match
         case Const(v: Long, PType.Int64) =>
@@ -97,7 +97,8 @@ private[expr] object CompiledBytes:
           else
             Some(-1L)
         (bound(r.args(1)), len) match
-          case (Some(k), Some(l)) if (r.args.size == 2 || l >= 0) &&
+          case (Some(k), Some(l))
+              if (r.args.size == 2 || l >= 0) &&
                 (r.ptype == PType.Str || binary) && r.args.head.ptype == r.ptype =>
             Some(Fn.Substring(k, l, binary))
           case _ =>
@@ -186,7 +187,7 @@ private[expr] object CompiledBytes:
       case _ =>
         true
 
-  private def isAscii(b: Array[Byte]): Boolean = b.forall(_ >= 0)
+  private[expr] def isAscii(b: Array[Byte]): Boolean = b.forall(_ >= 0)
 
   /** Constant byte values, one after another in `data`, as the branches of a switch */
   final class Consts(val data: Array[Byte], val starts: Array[Int], val lens: Array[Int]):
@@ -214,6 +215,7 @@ private[expr] object CompiledBytes:
       while c < keys.length * 2 do
         c *= 2
       c - 1
+
     private val slots = Array.fill(mask + 1)(-1)
     keys
       .indices
@@ -243,7 +245,7 @@ private[expr] object CompiledBytes:
 
   end ByteTable
 
-  private def hash(data: Array[Byte], from: Int, len: Int): Int =
+  private[expr] def hash(data: Array[Byte], from: Int, len: Int): Int =
     var h = len * 0x9e3779b9
     var k = 0
     while k < len do
@@ -251,7 +253,7 @@ private[expr] object CompiledBytes:
       k += 1
     h ^ (h >>> 16)
 
-  private def same(key: Array[Byte], data: Array[Byte], from: Int, len: Int): Boolean =
+  private[expr] def same(key: Array[Byte], data: Array[Byte], from: Int, len: Int): Boolean =
     if key.length != len then
       false
     else
@@ -260,7 +262,7 @@ private[expr] object CompiledBytes:
         k += 1
       k == len
 
-  private def same(a: Array[Byte], x: Int, b: Array[Byte], y: Int, len: Int): Boolean =
+  private[expr] def same(a: Array[Byte], x: Int, b: Array[Byte], y: Int, len: Int): Boolean =
     var k = 0
     while k < len && a(x + k) == b(y + k) do
       k += 1
@@ -304,7 +306,7 @@ private[expr] object CompiledBytes:
   // ---- Arenas
 
   /** Register r's arena, with room for `need` bytes */
-  private def arena(f: Frame, r: Int, need: Long): Array[Byte] =
+  private[expr] def arena(f: Frame, r: Int, need: Long): Array[Byte] =
     val a = f.arenas(r)
     if a.length >= need then
       a
@@ -315,7 +317,7 @@ private[expr] object CompiledBytes:
       f.arenas(r) = b
       b
 
-  private def grow(a: Array[Byte], need: Long): Array[Byte] =
+  private[expr] def grow(a: Array[Byte], need: Long): Array[Byte] =
     if a.length >= need then
       a
     else
@@ -341,11 +343,11 @@ private[expr] object CompiledBytes:
         f.nulls(src)
       else
         NoNulls
-    val an  = f.nulls(acc)
-    val st  = f.starts(acc)
-    val ln  = f.lens(acc)
-    val sst = f.starts(src)
-    val sln = f.lens(src)
+    val an                           = f.nulls(acc)
+    val st                           = f.starts(acc)
+    val ln                           = f.lens(acc)
+    val sst                          = f.starts(src)
+    val sln                          = f.lens(src)
     inline def take(i: Int): Boolean = mask(i) && !(pending && sn(i))
     val sameBase                     =
       (f.bases(acc) eq f.bases(src)) || {
@@ -378,13 +380,12 @@ private[expr] object CompiledBytes:
     else
       var total = 0L
       while i < n do
-        total +=
-          (
-            if take(i) then
-              sln(i)
-            else
-              ln(i)
-          )
+        total += (
+          if take(i) then
+            sln(i)
+          else
+            ln(i)
+        )
         i += 1
       if total > MaxArena then
         throw Bail
@@ -525,8 +526,8 @@ private[expr] object CompiledBytes:
         val ascii = hb.ascii || validRows(hb.data, hb.offsets, hb.index, nulls, n)
         setBytes(f, k, hb.data, hb.offsets, hb.index, nulls, ascii)
       else if sv.holdsEntries then
-        val entries = sv.entryStrings
-        val codes   = sv.codes
+        val entries                = sv.entryStrings
+        val codes                  = sv.codes
         val (data, offsets, ascii) = encode(entries.length, entries(_))
         setBytes(f, k, data, offsets, codes, withPadding(sv.nulls, codes, n), ascii)
       else
@@ -609,7 +610,7 @@ private[expr] object CompiledBytes:
     ascii
 
   /** Whether bytes `from until to` are well-formed UTF-8 (Unicode table 3-7) */
-  private def validUtf8(d: Array[Byte], from: Int, to: Int): Boolean =
+  private[expr] def validUtf8(d: Array[Byte], from: Int, to: Int): Boolean =
     inline def cont(k: Int, lo: Int = 0x80, hi: Int = 0xbf): Boolean =
       k < to && {
         val b = d(k) & 0xff
@@ -617,7 +618,7 @@ private[expr] object CompiledBytes:
       }
     var k = from
     while k < to do
-      val b = d(k) & 0xff
+      val b    = d(k) & 0xff
       val step =
         if b < 0x80 then
           1
@@ -720,501 +721,5 @@ private[expr] object CompiledBytes:
         l += 3
       k += 1
     l
-
-  // ---- Steps
-
-  /** A byte leaf's rows as views into its bytes */
-  final class Load(leaf: Int, dst: Int) extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      if f.leafAllNull(leaf) then
-        empty(f, dst, n)
-        java.util.Arrays.fill(f.nulls(dst), 0, n, true)
-        f.has(dst) = true
-      else
-        val off = f.leafOffsets(leaf)
-        val idx = f.leafIndex(leaf)
-        val ln  = f.leafNulls(leaf)
-        val st  = f.starts(dst)
-        val le  = f.lens(dst)
-        var i   = 0
-        if idx == null && ln == null then
-          while i < n do
-            val from = off(s + i)
-            st(i) = from
-            le(i) = off(s + i + 1) - from
-            i += 1
-        else
-          while i < n do
-            if ln != null && ln(s + i) then
-              st(i) = 0
-              le(i) = 0
-            else
-              val r =
-                if idx == null then
-                  s + i
-                else
-                  idx(s + i)
-              val from = off(r)
-              st(i) = from
-              le(i) = off(r + 1) - from
-            i += 1
-        f.bases(dst) = f.leafData(leaf)
-        f.ascii(dst) = f.leafAscii(leaf)
-        if ln != null then
-          System.arraycopy(ln, s, f.nulls(dst), 0, n)
-          f.has(dst) = true
-        else
-          f.has(dst) = false
-
-  end Load
-
-  /** A constant in every row */
-  final class Fill(bytes: Array[Byte], dst: Int) extends Step:
-    private val ascii = isAscii(bytes)
-
-    def run(f: Frame, s: Int, n: Int): Unit =
-      java.util.Arrays.fill(f.starts(dst), 0, n, 0)
-      java.util.Arrays.fill(f.lens(dst), 0, n, bytes.length)
-      f.bases(dst) = bytes
-      f.ascii(dst) = ascii
-      f.has(dst) = false
-
-  /** INTEGER or BIGINT values as their decimal text, on the active rows */
-  final class IntToStr(src: Int, dst: Int, act: Int) extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      copyNulls(f, src, dst, n)
-      val v     = f.longs(src)
-      val nl    = nullsOf(f, dst)
-      val ac    = activeOf(f, act)
-      val st    = f.starts(dst)
-      val ln    = f.lens(dst)
-      var total = 0L
-      var i     = 0
-      while i < n do
-        if !skip(nl, ac, i) then
-          total += IntegerTextBytes.size(v(i))
-        i += 1
-      val a  = arena(f, dst, total)
-      var at = 0
-      i = 0
-      while i < n do
-        if skip(nl, ac, i) then
-          st(i) = 0
-          ln(i) = 0
-        else
-          val l = IntegerTextBytes.size(v(i))
-          IntegerTextBytes.write(v(i), a, at + l)
-          st(i) = at
-          ln(i) = l
-          at += l
-        i += 1
-      f.bases(dst) = a
-      f.ascii(dst) = true
-
-  end IntToStr
-
-  /**
-    * Text of an optional sign and decimal digits as INTEGER (`int32`) or BIGINT; any other text,
-    * and a value past the type, is left to the kernels
-    */
-  final class StrToInt(src: Int, dst: Int, int32: Boolean, act: Int) extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      copyNulls(f, src, dst, n)
-      val b  = f.bases(src)
-      val st = f.starts(src)
-      val ln = f.lens(src)
-      val o  = f.longs(dst)
-      val nl = nullsOf(f, dst)
-      val ac = activeOf(f, act)
-      var i  = 0
-      while i < n do
-        o(i) =
-          if skip(nl, ac, i) then
-            0L
-          else
-            val v = parse(b, st(i), ln(i))
-            if int32 && v != v.toInt then
-              throw Bail
-            v
-        i += 1
-
-    private def parse(b: Array[Byte], from: Int, len: Int): Long =
-      var k   = from
-      val end = from + len
-      val neg = k < end && b(k) == '-'
-      if k < end && (b(k) == '-' || b(k) == '+') then
-        k += 1
-      // At most 18 digits, which never overflow
-      if k == end || end - k > 18 then
-        throw Bail
-      var v = 0L
-      while k < end do
-        val d = b(k) - '0'
-        if d < 0 || d > 9 then
-          throw Bail
-        v = v * 10 + d
-        k += 1
-      if neg then
-        -v
-      else
-        v
-
-  end StrToInt
-
-  /**
-    * `substring(s, start, len)` of text, in place: by bytes in an ASCII chunk, else walking code
-    * points, as [[ScalarFunctions.utf8Substring]] counts them
-    */
-  final class SubstrText(reg: Int, start: Long, len: Long) extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      val st = f.starts(reg)
-      val ln = f.lens(reg)
-      var i  = 0
-      if f.ascii(reg) then
-        while i < n do
-          val size  = ln(i)
-          val begin =
-            if start > 0 then
-              start - 1
-            else if start == 0 then
-              -1L
-            else
-              size + start
-          val e =
-            if len < 0 then
-              size.toLong
-            else
-              math.min(size.toLong, ScalarFunctions.regionEnd(begin, len))
-          val b = math.max(0L, begin)
-          if b < e then
-            st(i) += b.toInt
-            ln(i) = (e - b).toInt
-          else
-            ln(i) = 0
-          i += 1
-      else
-        val d = f.bases(reg)
-        while i < n do
-          cut(d, st, ln, i)
-          i += 1
-
-    // One row of UTF-8 by code points
-    private def cut(d: Array[Byte], st: Array[Int], ln: Array[Int], i: Int): Unit =
-      val from  = st(i)
-      val to    = from + ln(i)
-      val begin =
-        if start > 0 then
-          start - 1
-        else if start == 0 then
-          -1L
-        else
-          codePoints(d, from, to) + start
-      val e =
-        if len < 0 then
-          Long.MaxValue
-        else
-          ScalarFunctions.regionEnd(begin, len)
-      val b = math.max(0L, begin)
-      if b >= e then
-        ln(i) = 0
-      else
-        var k  = from
-        var cp = 0L
-        while cp < b && k < to do
-          k += seqLength(d(k))
-          cp += 1
-        val head = k
-        while cp < e && k < to do
-          k += seqLength(d(k))
-          cp += 1
-        st(i) = head
-        ln(i) = k - head
-
-  end SubstrText
-
-  private inline def seqLength(b: Byte): Int =
-    if b >= 0 then
-      1
-    else if (b & 0xe0) == 0xc0 then
-      2
-    else if (b & 0xf0) == 0xe0 then
-      3
-    else
-      4
-
-  private def codePoints(d: Array[Byte], from: Int, to: Int): Long =
-    var c = 0L
-    var k = from
-    while k < to do
-      if (d(k) & 0xc0) != 0x80 then
-        c += 1
-      k += 1
-    c
-
-  /**
-    * Trino's substr of binary values, in place ([[BinaryFunctions.slice]]): `start` counts from the
-    * end when negative, and the result is empty at 0 or past either end
-    */
-  final class SubstrBinary(reg: Int, start: Long, len: Long) extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      val st = f.starts(reg)
-      val ln = f.lens(reg)
-      var i  = 0
-      while i < n do
-        val size = ln(i).toLong
-        val from =
-          if start < 0 then
-            size + start + 1
-          else
-            start
-        if from < 1 || from > size then
-          ln(i) = 0
-        else
-          val l =
-            if len < 0 then
-              size - from + 1
-            else
-              math.min(len, size - from + 1)
-          st(i) += (from - 1).toInt
-          ln(i) = l.toInt
-        i += 1
-
-  end SubstrBinary
-
-  /**
-    * The parts (registers, or constants where `parts(j)` is -1) one after another, on the active
-    * rows. With `skipNulls`, a NULL part adds nothing (its row is empty); without, the row is NULL
-    */
-  final class Concat(
-      parts: Array[Int],
-      consts: Array[Array[Byte]],
-      dst: Int,
-      skipNulls: Boolean,
-      act: Int
-  ) extends Step:
-    private val constLength = consts.map(c => if c == null then 0 else c.length).sum
-    private val constAscii  = consts.forall(c => c == null || isAscii(c))
-    private val regs        = parts.filter(_ >= 0)
-
-    def run(f: Frame, s: Int, n: Int): Unit =
-      // NULLs: none with skipNulls, else those of any part
-      var has = false
-      if !skipNulls then
-        val o = f.nulls(dst)
-        var j = 0
-        while j < regs.length do
-          val r = regs(j)
-          if f.has(r) then
-            val x = f.nulls(r)
-            if !has then
-              System.arraycopy(x, 0, o, 0, n)
-            else
-              var i = 0
-              while i < n do
-                o(i) |= x(i)
-                i += 1
-            has = true
-          j += 1
-      f.has(dst) = has
-      val nl    = nullsOf(f, dst)
-      val ac    = activeOf(f, act)
-      val st    = f.starts(dst)
-      val ln    = f.lens(dst)
-      var total = 0L
-      var ascii = constAscii
-      var i     = 0
-      while i < n do
-        if !skip(nl, ac, i) then
-          var l = constLength.toLong
-          var j = 0
-          while j < regs.length do
-            l += f.lens(regs(j))(i)
-            j += 1
-          if l > MaxRow then
-            throw Bail
-          total += l
-        i += 1
-      var j = 0
-      while j < regs.length do
-        ascii &= f.ascii(regs(j))
-        j += 1
-      val a  = arena(f, dst, total)
-      var at = 0
-      i = 0
-      while i < n do
-        st(i) = at
-        if !skip(nl, ac, i) then
-          var j = 0
-          while j < parts.length do
-            val r = parts(j)
-            if r >= 0 then
-              val l = f.lens(r)(i)
-              System.arraycopy(f.bases(r), f.starts(r)(i), a, at, l)
-              at += l
-            else
-              val c = consts(j)
-              if c != null then
-                System.arraycopy(c, 0, a, at, c.length)
-                at += c.length
-            j += 1
-        ln(i) = at - st(i)
-        i += 1
-      f.bases(dst) = a
-      f.ascii(dst) = ascii
-
-    end run
-
-  end Concat
-
-  /** Equality (or inequality with `negate`) of a and b, or a and the constant `c` when b is -1 */
-  final class Equal(a: Int, b: Int, c: Array[Byte], dst: Int, negate: Boolean) extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      strictNulls(f, Operand(a, 0, 0), Operand(b, 0, 0), dst, n)
-      val o   = f.bools(dst)
-      val ad  = f.bases(a)
-      val ast = f.starts(a)
-      val aln = f.lens(a)
-      var i   = 0
-      if b < 0 then
-        val cl = c.length
-        while i < n do
-          o(i) = (aln(i) == cl && same(c, ad, ast(i), cl)) != negate
-          i += 1
-      else
-        val bd  = f.bases(b)
-        val bst = f.starts(b)
-        val bln = f.lens(b)
-        while i < n do
-          val l = aln(i)
-          o(i) = (l == bln(i) && same(ad, ast(i), bd, bst(i), l)) != negate
-          i += 1
-
-  end Equal
-
-  /** `a IN (values)`, as [[InList]] evaluates it with its NULL rules */
-  final class In(a: Int, values: ByteTable, hasNullValue: Boolean, noValues: Boolean, negate: Boolean, dst: Int)
-      extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      val ad  = f.bases(a)
-      val ast = f.starts(a)
-      val aln = f.lens(a)
-      val an  = nullsOf(f, a)
-      val o   = f.bools(dst)
-      val on  = f.nulls(dst)
-      var has = false
-      var i   = 0
-      while i < n do
-        if an != null && an(i) then
-          o(i) = negate && noValues
-          on(i) = !noValues
-        else
-          val found = values.find(ad, ast(i), aln(i)) >= 0
-          o(i) = found != negate
-          on(i) = !found && hasNullValue
-        has |= on(i)
-        i += 1
-      f.has(dst) = has
-
-  end In
-
-  /** A digest of each active row, as hex text or as bytes */
-  final class Digest(src: Int, dst: Int, alg: Int, hex: Boolean, act: Int) extends Step:
-    private val raw  = digestLength(alg)
-    private val size =
-      if hex then
-        raw * 2
-      else
-        raw
-
-    def run(f: Frame, s: Int, n: Int): Unit =
-      copyNulls(f, src, dst, n)
-      val nl  = nullsOf(f, dst)
-      val ac  = activeOf(f, act)
-      val b   = f.bases(src)
-      val sst = f.starts(src)
-      val sln = f.lens(src)
-      val st  = f.starts(dst)
-      val ln  = f.lens(dst)
-      val a   = arena(f, dst, n.toLong * size)
-      var at  = 0
-      var i   = 0
-      while i < n do
-        if skip(nl, ac, i) then
-          st(i) = 0
-          ln(i) = 0
-        else
-          if hex then
-            // The raw digest into the second half of the row's room, then hex from its start
-            Encoding.digestInto(alg, b, sst(i), sln(i), a, at + raw)
-            var k = 0
-            while k < raw do
-              val v = a(at + raw + k) & 0xff
-              a(at + 2 * k) = HexDigits(v >>> 4)
-              a(at + 2 * k + 1) = HexDigits(v & 0x0f)
-              k += 1
-          else
-            Encoding.digestInto(alg, b, sst(i), sln(i), a, at)
-          st(i) = at
-          ln(i) = size
-          at += size
-        i += 1
-      f.bases(dst) = a
-      f.ascii(dst) = hex
-
-  end Digest
-
-  private val HexDigits: Array[Byte] = Array.tabulate(16)(k => "0123456789abcdef".charAt(k).toByte)
-
-  /** 8 bytes as a big-endian BIGINT; another length is left to the kernels, which fail on it */
-  final class BigEndian64(src: Int, dst: Int, act: Int) extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      copyNulls(f, src, dst, n)
-      val nl = nullsOf(f, dst)
-      val ac = activeOf(f, act)
-      val b  = f.bases(src)
-      val st = f.starts(src)
-      val ln = f.lens(src)
-      val o  = f.longs(dst)
-      var i  = 0
-      while i < n do
-        var v = 0L
-        if !skip(nl, ac, i) then
-          if ln(i) != 8 then
-            throw Bail
-          val k = st(i)
-          var j = 0
-          while j < 8 do
-            v = (v << 8) | (b(k + j) & 0xffL)
-            j += 1
-        o(i) = v
-        i += 1
-
-  end BigEndian64
-
-  /** Each row's branch of a CASE over a string operand x, into dst (a long register) */
-  final class SwitchBranch(x: Int, table: ByteSwitch, dst: Int, m: Int) extends Step:
-    def run(f: Frame, s: Int, n: Int): Unit =
-      val d  = f.bases(x)
-      val st = f.starts(x)
-      val ln = f.lens(x)
-      val nl = nullsOf(f, x)
-      val o  = f.longs(dst)
-      val t  = table
-      var i  = 0
-      if nl == null then
-        while i < n do
-          o(i) = t.branch(d, st(i), ln(i))
-          i += 1
-      else
-        while i < n do
-          o(i) =
-            if nl(i) then
-              m
-            else
-              t.branch(d, st(i), ln(i))
-          i += 1
-      f.has(dst) = false
-
-  end SwitchBranch
 
 end CompiledBytes

@@ -42,10 +42,10 @@ class EngineStringProducersTest extends UniTest:
     .withValidatePlans(true)
     .withDisabled(Optimization.CompiledExprs)
 
-  private val on      = WvletEngine(optimizer = options)
-  private val each    = producers.map(p => p -> on.withOptimizer(options.withDisabled(p))).toMap
-  private val none    = on.withOptimizer(producers.foldLeft(options)(_.withDisabled(_)))
-  private val noText  = on.withOptimizer(options.withDisabled(Optimization.IntegerTextBytes))
+  private val on     = WvletEngine(optimizer = options)
+  private val each   = producers.map(p => p -> on.withOptimizer(options.withDisabled(p))).toMap
+  private val none   = on.withOptimizer(producers.foldLeft(options)(_.withDisabled(_)))
+  private val noText = on.withOptimizer(options.withDisabled(Optimization.IntegerTextBytes))
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 

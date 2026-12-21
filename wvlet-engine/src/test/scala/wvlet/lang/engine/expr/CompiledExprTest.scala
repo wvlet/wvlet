@@ -187,11 +187,16 @@ class CompiledExprTest extends UniTest:
         held.gather(Array.tabulate(n)(i => rnd.nextInt(n)), n)
       else
         held
-    val entries = texts.toArray
-    val codes   = Array.fill(n)(rnd.nextInt(entries.length))
+    val entries   = texts.toArray
+    val codes     = Array.fill(n)(rnd.nextInt(entries.length))
     val dictNulls = nullsOf(n, rnd)
     if dictNulls != null then
-      codes.indices.foreach(i => if dictNulls(i) then codes(i) = -1)
+      codes
+        .indices
+        .foreach(i =>
+          if dictNulls(i) then
+            codes(i) = -1
+        )
     Seq(
       StrVec(plain, plainNulls),
       byteCol,
@@ -331,7 +336,10 @@ class CompiledExprTest extends UniTest:
             val h = binaryTree(depth - 1, rnd)
             call(
               "xor",
-              call("from_big_endian_64", call("substring", h, Const(1L, PType.Int64), Const(8L, PType.Int64))),
+              call(
+                "from_big_endian_64",
+                call("substring", h, Const(1L, PType.Int64), Const(8L, PType.Int64))
+              ),
               call("from_big_endian_64", call("substring", h, bound(rnd), Const(8L, PType.Int64)))
             )
           case _ =>
@@ -486,13 +494,13 @@ class CompiledExprTest extends UniTest:
 
   // CASE x WHEN 'c1' ... over a text x: single ASCII chars (a table by byte) or any text (hashed)
   private def textSwitch(t: PType, depth: Int, rnd: Random): VExpr =
-    val x      = textTree(depth - 1, rnd)
-    val pool   =
+    val x    = textTree(depth - 1, rnd)
+    val pool =
       if rnd.nextBoolean() then
         hexChars
       else
         texts
-    val consts = Seq.fill(3 + rnd.nextInt(5))(Const(pick(pool, rnd), PType.Str))
+    val consts         = Seq.fill(3 + rnd.nextInt(5))(Const(pick(pool, rnd), PType.Str))
     def value(): VExpr =
       if rnd.nextBoolean() then
         t match
@@ -510,7 +518,7 @@ class CompiledExprTest extends UniTest:
             Const(rnd.nextBoolean(), t)
       else
         tree(branchType(t, rnd), depth - 1, rnd)
-    val whens = consts.map(c => (Compare(CmpOp.Eq, x, c), value()))
+    val whens    = consts.map(c => (Compare(CmpOp.Eq, x, c), value()))
     val elseExpr =
       if rnd.nextBoolean() then
         Some(value())
@@ -522,10 +530,10 @@ class CompiledExprTest extends UniTest:
 
   // Whether a compiled operator of `e` computes text or binary values
   private def readsBytes(e: VExpr): Boolean =
-    CompiledExpr.isOp(e) &&
-      (e.ptype == PType.Str || e.ptype == PType.BinaryT ||
-        e.children.exists(c => c.ptype == PType.Str || c.ptype == PType.BinaryT)) ||
-      e.children.exists(readsBytes)
+    CompiledExpr.isOp(e) && (
+      e.ptype == PType.Str || e.ptype == PType.BinaryT ||
+        e.children.exists(c => c.ptype == PType.Str || c.ptype == PType.BinaryT)
+    ) || e.children.exists(readsBytes)
 
   // The rows of an evaluation, or its error
   private def outcome(e: VExpr, b: Batch): Either[String, Seq[Any]] =

@@ -246,6 +246,8 @@ object CompiledExpr:
       else
         out
 
+  end outsideCompiled
+
   /** A compiled tree kept from lowering's rewrites, opaque to them: it has no children */
   private final case class Held(tree: VExpr) extends VExpr:
     def ptype: PType        = tree.ptype
@@ -254,7 +256,8 @@ object CompiledExpr:
     def eval(b: Batch): Vec = tree.eval(b)
 
   /** Whether `e` is an operator the program computes */
-  private[engine] def isOp(e: VExpr): Boolean = e.children.forall(CompiledBytes.constOk) && isOpOf(e)
+  private[engine] def isOp(e: VExpr): Boolean =
+    e.children.forall(CompiledBytes.constOk) && isOpOf(e)
 
   private def isOpOf(e: VExpr): Boolean =
     e match
@@ -314,8 +317,8 @@ object CompiledExpr:
       if tests.exists(_.isEmpty) then
         None
       else
-        val ts      = tests.flatten
-        val operand = ts.head._1
+        val ts                        = tests.flatten
+        val operand                   = ts.head._1
         def constant(v: Any): Boolean =
           v match
             case null =>
@@ -395,10 +398,10 @@ object CompiledExpr:
     var outAnyNull: Boolean       = false
     var outLength: Int            = 0
     // A byte result: row i from `outOffsets(i)` until `outOffsets(i + 1)` in `outData`
-    var outData: Array[Byte]  = null
+    var outData: Array[Byte]   = null
     var outOffsets: Array[Int] = null
-    var outAscii: Boolean     = true
-    def prepare(n: Int): Unit =
+    var outAscii: Boolean      = true
+    def prepare(n: Int): Unit  =
       var k = 0
       while k < slotKinds.length do
         if slotNulls(k) == null || slotNulls(k).length < n then
@@ -1709,7 +1712,7 @@ object CompiledExpr:
             reg(r)
           case c: Const if k == Y =>
             val r = alloc(Y)
-            steps += CompiledBytes.Fill(CompiledBytes.constBytes(c).get, r)
+            steps += ByteSteps.Fill(CompiledBytes.constBytes(c).get, r)
             reg(r)
           case _ =>
             constOf(e) match
@@ -1719,6 +1722,7 @@ object CompiledExpr:
                 load(e, act)
               case None =>
                 genOp(e, k, act)
+      end if
 
     end gen
 
@@ -1730,7 +1734,7 @@ object CompiledExpr:
           guardedLeaf(e, act)
       val r = alloc(kindOf(e.ptype))
       if kindOf(e.ptype) == Y then
-        steps += CompiledBytes.Load(k, r)
+        steps += ByteSteps.Load(k, r)
       else
         steps += Load(k, r, kindOf(e.ptype))
       reg(r)
@@ -1782,7 +1786,7 @@ object CompiledExpr:
           val values   = c.values.toSeq.map(v => CompiledBytes.constBytes(Const(v, PType.Str)).get)
           val noValues = c.values.isEmpty && !c.hasNullValue
           steps +=
-            CompiledBytes.In(
+            ByteSteps.In(
               a.reg,
               CompiledBytes.ByteTable(values.toArray, values.indices.toArray),
               c.hasNullValue,
@@ -1884,13 +1888,13 @@ object CompiledExpr:
         val v = inRegister(gen(c.child, L, act), L)
         release(v)
         val d = alloc(Y)
-        steps += CompiledBytes.IntToStr(v.reg, d, act)
+        steps += ByteSteps.IntToStr(v.reg, d, act)
         reg(d)
       else
         val v = gen(c.child, Y, act)
         release(v)
         val d = alloc(L)
-        steps += CompiledBytes.StrToInt(v.reg, d, int32 = c.ptype == PType.Int32, act)
+        steps += ByteSteps.StrToInt(v.reg, d, int32 = c.ptype == PType.Int32, act)
         reg(d)
 
     private def equal(l: VExpr, r: VExpr, negate: Boolean, act: Int): Operand =
@@ -1913,7 +1917,7 @@ object CompiledExpr:
       if b >= 0 then
         release(b)
       val d = alloc(B)
-      steps += CompiledBytes.Equal(a.reg, b, c, d, negate)
+      steps += ByteSteps.Equal(a.reg, b, c, d, negate)
       reg(d)
 
     private def byteFn(r: RowFn, fn: CompiledBytes.Fn, k: Int, act: Int): Operand =
@@ -1921,9 +1925,9 @@ object CompiledExpr:
         case CompiledBytes.Fn.Substring(start, len, binary) =>
           val v = gen(r.args.head, Y, act)
           if binary then
-            steps += CompiledBytes.SubstrBinary(v.reg, start, len)
+            steps += ByteSteps.SubstrBinary(v.reg, start, len)
           else
-            steps += CompiledBytes.SubstrText(v.reg, start, len)
+            steps += ByteSteps.SubstrText(v.reg, start, len)
           v
         case CompiledBytes.Fn.Utf8 =>
           gen(r.args.head, Y, act)
@@ -1933,14 +1937,14 @@ object CompiledExpr:
           val v = gen(r.args.head, Y, act)
           // Allocated before the source is released: the digest reads it while writing
           val d = alloc(Y)
-          steps += CompiledBytes.Digest(v.reg, d, alg, hex, act)
+          steps += ByteSteps.Digest(v.reg, d, alg, hex, act)
           release(v)
           reg(d)
         case CompiledBytes.Fn.BigEndian64 =>
           val v = gen(r.args.head, Y, act)
           release(v)
           val d = alloc(L)
-          steps += CompiledBytes.BigEndian64(v.reg, d, act)
+          steps += ByteSteps.BigEndian64(v.reg, d, act)
           reg(d)
         case CompiledBytes.Fn.Xor =>
           val a = gen(r.args(0), L, act)
@@ -1985,9 +1989,11 @@ object CompiledExpr:
           )
         // Allocated before the parts are released: the concatenation reads them while writing
         val d = alloc(Y)
-        steps += CompiledBytes.Concat(regs.toArray, consts.toArray, d, skipNulls, act)
+        steps += ByteSteps.Concat(regs.toArray, consts.toArray, d, skipNulls, act)
         regs.filter(_ >= 0).foreach(release)
         reg(d)
+
+    end concat
 
     private def logical(l: VExpr, r: VExpr, or: Boolean, act: Int): Operand =
       val a     = gen(l, B, act)
@@ -2072,7 +2078,7 @@ object CompiledExpr:
           val v      = gen(sw.operand, Y, act)
           val branch = alloc(L)
           val bytes  = sw.consts.map(v => CompiledBytes.constBytes(Const(v, PType.Str)).get)
-          steps += CompiledBytes.SwitchBranch(v.reg, CompiledBytes.ByteSwitch(bytes, m), branch, m)
+          steps += ByteSteps.SwitchBranch(v.reg, CompiledBytes.ByteSwitch(bytes, m), branch, m)
           release(v)
           (reg(branch), SwitchTable.of(0 until m, m))
         else

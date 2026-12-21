@@ -143,7 +143,8 @@ class EngineCompiledExprsTest extends UniTest:
             0
       ) + op.children.map(collect).sum
     runOf(q)(r => collect(e.physicalPlan(r)))
-  private def fused(e: WvletEngine): Int    = count(e, _.isInstanceOf[FusedArith])
+
+  private def fused(e: WvletEngine): Int = count(e, _.isInstanceOf[FusedArith])
 
   test("compile projections and filters only with compiled_exprs, and fuse them otherwise") {
     (compiled(on) >= 3) shouldBe true
