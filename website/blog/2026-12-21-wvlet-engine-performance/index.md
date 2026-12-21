@@ -5,7 +5,7 @@ authors: [xerial]
 tags: [tech, release]
 ---
 
-[Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language. In Wvlet, you write a query in the order that the data flows. In SQL, the `select` list that you write first runs near the end (red arrows), and each step after an aggregation nests the query one level deeper. The figure shows one query, based on TPC-H Q1, in Wvlet (left) and in the SQL that Wvlet generates from it (right):
+[Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language. In SQL, the written order of a query differs from the order in which it runs: the `select` list that you write first runs near the end (red arrows), and each step after an aggregation nests the query one level deeper. To follow a SQL query, you jump between inner and outer subqueries. In Wvlet, you write a query in the order that the data flows, so you read it from top to bottom. You extend it by adding a line at the end, and any first few lines of a query form a valid query, so you can run it up to any step to check the intermediate result. The figure shows one query, based on TPC-H Q1, in Wvlet (left) and in the SQL that Wvlet generates from it (right):
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
