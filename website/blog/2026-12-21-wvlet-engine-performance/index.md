@@ -5,6 +5,8 @@ authors: [xerial]
 tags: [tech, release]
 ---
 
+![A hand-drawn summary of this post as a railway. On the left, SQL is a tangled roller-coaster track, while flow-style queries run on a straight line. An engine shed shows Wvlet's own engine: no database to set up, joins across engines, and SQL generation. In the center, a locomotive with the Wvlet logo speeds past a signal post that reads comparable to DuckDB, about 250 optimizer rules, vectorized on all cores. The track is laid on a stone bed marked Uni, and Unicon, the Uni unicorn, waves the train toward three stations, JVM, JavaScript, and native, under a banner that reads a portable DBMS at native speed.](./visual-summary.jpg)
+
 SQL makes you read a query inside out. The `select` list that you write first runs near the end, and each step after an aggregation wraps the query in one more subquery. [Wvlet](https://wvlet.org/wvlet/), an open-source query language, fixes the order: you write a query in the order that the data flows, and read it from top to bottom:
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
@@ -55,10 +57,6 @@ The biggest wins come from reading less data. The optimizer orders joins with th
 A fast engine also needs a fast data reader. Each time a profile showed the engine waiting on Parquet, the fix went into Uni, so any Scala application that reads Parquet with Uni gets the same speed.
 
 There is still room to grow. DuckDB is faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
-
-## In one picture
-
-![A hand-drawn summary of this post as a railway. On the left, SQL is a tangled roller-coaster track, while flow-style queries run on a straight line. An engine shed shows Wvlet's own engine: no database to set up, joins across engines, and SQL generation. In the center, a locomotive with the Wvlet logo speeds past a signal post that reads comparable to DuckDB, about 250 optimizer rules, vectorized on all cores. The track is laid on a stone bed marked Uni, and Unicon, the Uni unicorn, waves the train toward three stations, JVM, JavaScript, and native, under a banner that reads a portable DBMS at native speed.](./visual-summary.jpg)
 
 ## What's next
 
