@@ -101,6 +101,7 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
   const [state, setState] = useState<'idle' | 'loading' | 'running'>('idle');
   const [result, setResult] = useState<RunResult | undefined>(built);
   const [loadError, setLoadError] = useState(false);
+  const [editorError, setEditorError] = useState(false);
   const staticRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const editor = useRef<MountedEditor | undefined>(undefined);
@@ -140,15 +141,24 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
     if (mode !== 'static') return;
     setMode('opening');
     setLoadError(false);
+    setEditorError(false);
+    let r: Runner;
     try {
-      const r = await loadRunner(runnerUrl);
-      pending.current = {runner: r, offset};
-      setMode('editing');
+      r = await loadRunner(runnerUrl);
     } catch (e) {
       console.error('Failed to load the Wvlet editor', e);
       setLoadError(true);
       setMode('static');
+      return;
     }
+    // A runner cached from before the editor shipped has no mountEditor
+    if (typeof r.mountEditor !== 'function') {
+      setEditorError(true);
+      setMode('static');
+      return;
+    }
+    pending.current = {runner: r, offset};
+    setMode('editing');
   }
 
   // Mount before paint, so the editor replaces the code without a blank frame
@@ -156,13 +166,22 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
     const p = pending.current;
     if (mode !== 'editing' || !p || !hostRef.current || editor.current) return;
     pending.current = undefined;
-    editor.current = p.runner.mountEditor(hostRef.current, textRef.current, {
-      onChange: setText,
-      onRun: () => {
-        if (stateRef.current === 'idle') runRef.current();
-      },
-    });
-    editor.current.focus(p.offset);
+    try {
+      editor.current = p.runner.mountEditor(hostRef.current, textRef.current, {
+        onChange: setText,
+        onRun: () => {
+          if (stateRef.current === 'idle') runRef.current();
+        },
+      });
+      editor.current.focus(p.offset);
+    } catch (e) {
+      console.error('Failed to open the Wvlet editor', e);
+      editor.current?.unmount();
+      editor.current = undefined;
+      hostRef.current.replaceChildren();
+      setEditorError(true);
+      setMode('static');
+    }
   }, [mode]);
 
   useEffect(
@@ -242,6 +261,12 @@ function RunnableWvlet(props: Props & {query: string}): ReactNode {
       {loadError && (
         <div className={styles.error}>
           Couldn't load the Wvlet engine. Check your connection and try again, or open the query in the
+          Playground.
+        </div>
+      )}
+      {editorError && (
+        <div className={styles.error}>
+          Couldn't open the editor. Reload the page to get the latest version, or open the query in the
           Playground.
         </div>
       )}
