@@ -260,6 +260,12 @@ private[expr] object CompiledBytes:
         k += 1
       k == len
 
+  private def same(a: Array[Byte], x: Int, b: Array[Byte], y: Int, len: Int): Boolean =
+    var k = 0
+    while k < len && a(x + k) == b(y + k) do
+      k += 1
+    k == len
+
   /**
     * The branch of a CASE over a string operand: a table indexed by the byte when every constant is
     * one ASCII char, else a hash table; `m` (ELSE) for any other row
@@ -1080,17 +1086,7 @@ private[expr] object CompiledBytes:
         val bln = f.lens(b)
         while i < n do
           val l = aln(i)
-          o(i) =
-            (
-              l == bln(i) && {
-                val x = ast(i)
-                val y = bst(i)
-                var k = 0
-                while k < l && ad(x + k) == bd(y + k) do
-                  k += 1
-                k == l
-              }
-            ) != negate
+          o(i) = (l == bln(i) && same(ad, ast(i), bd, bst(i), l)) != negate
           i += 1
 
   end Equal
@@ -1181,19 +1177,16 @@ private[expr] object CompiledBytes:
       val o  = f.longs(dst)
       var i  = 0
       while i < n do
-        o(i) =
-          if skip(nl, ac, i) then
-            0L
-          else
-            if ln(i) != 8 then
-              throw Bail
-            val k = st(i)
-            var v = 0L
-            var j = 0
-            while j < 8 do
-              v = (v << 8) | (b(k + j) & 0xffL)
-              j += 1
-            v
+        var v = 0L
+        if !skip(nl, ac, i) then
+          if ln(i) != 8 then
+            throw Bail
+          val k = st(i)
+          var j = 0
+          while j < 8 do
+            v = (v << 8) | (b(k + j) & 0xffL)
+            j += 1
+        o(i) = v
         i += 1
 
   end BigEndian64
