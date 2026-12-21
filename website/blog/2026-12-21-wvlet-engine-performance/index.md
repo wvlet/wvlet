@@ -52,13 +52,9 @@ The speed doesn't come from new tricks. The optimizer has about 250 rules, and m
 
 The biggest wins come from reading less data. The optimizer orders joins with the row counts and value ranges in Parquet footers. It sends the keys of each hash join into the scan of the other input, so a selective join skips most of its large input. It also rewrites queries. For example, an inner join that only filters rows becomes a semi join, which makes TPC-DS q95 10x faster.
 
+A fast engine also needs a fast data reader. Each time a profile showed the engine waiting on Parquet, the fix went into Uni, so any Scala application that reads Parquet with Uni gets the same speed.
+
 There is still room to grow. DuckDB is faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
-
-## Uni: fast data access on the JVM, in JavaScript, and in native code
-
-A fast engine is only as fast as its data reader. Each time a profile showed the engine waiting on Parquet, the fix went into Uni: decoding only the rows a query keeps, keeping strings as dictionary codes, and reading the row groups of one file in parallel. Because the fixes live in Uni, not in the engine, any Scala application that reads Parquet or Iceberg with Uni gets the same speed.
-
-Uni also removes the usual cost of portability. It has one API for files, object storage, HTTP, and compression on all three runtimes, so about 94% of the engine code is shared, and a fix on the JVM is a fix in the browser too. The [Wvlet Playground](https://wvlet.org/wvlet/playground/) and the query at the top of this post run the same engine, compiled to about 1.6 MB of JavaScript, with no WebAssembly build and no server. The browser version doesn't need the speed of the JVM version. It needs to give the same results, so you can try a query in the browser and trust it on a server.
 
 ## What's next
 
