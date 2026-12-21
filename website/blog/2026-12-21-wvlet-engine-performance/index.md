@@ -42,35 +42,11 @@ DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on
 
 ## Why a query language needs its own engine
 
-Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them.
-
-The figure below shows the query from the top of this post, over the full TPC-H data, in Wvlet (left) and the SQL that `wvlet compile` generates from it for DuckDB (right). The middle column gives the order in which the steps run:
+Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, the written order of a query is the order in which its steps run. In SQL, the `select` lists written first run near the end (red arrows):
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
-In the SQL, the data starts at `from lineitem` on line 9, and the two `select` lists that are written first run near the end (red arrows). Each filter or column added after the aggregation nests the query one level deeper. In Wvlet, the written order and the processing order are the same, and you add a step by adding a line.
-
-The compiler turns each Wvlet query into a typed logical plan, and then into SQL for DuckDB, Trino, Snowflake, or Hive.
-
-Generating SQL has three limits. A query needs a database before it can run. A query can do only what the target engine's SQL can do. And one query can't read tables that live in different engines, because each engine sees only its own tables.
-
-So in November 2026, Wvlet added its own columnar engine, which runs the typed logical plan directly. The engine removes each limit:
-
-- **No database to set up.** `wvlet run` reads Parquet, Iceberg, JSON, and CSV files on your laptop directly.
-- **One query across engines.** In a [federated query](/docs/usage/federated-queries), each source runs the part of the query that reads its own tables, and the Wvlet engine joins the results. This query joins an access log in Trino with a local CSV file:
-
-  ```wvlet
-  from trino.www_access as a
-  join 'data/plans.csv' as p on a.user_id = p.user_id
-  group by p.plan
-  agg _.count as pv
-  ```
-
-- **New engines without a new language.** Engines for distributed, graph, and incremental processing take the same typed logical plan, so they need no change to the language or the compiler.
-
-The compiler still generates SQL from the same plan, so a query that runs on Wvlet's engine also runs on DuckDB or Trino without changes.
-
-The figure below shows the architecture. The query language and the typed logical plan are shared by every target. Everything that differs per target stays on the right: SQL generation for external engines, Wvlet's own engines, and Uni underneath them. Formal models in Lean 4 and differential tests against DuckDB check the typing, rewrite, and optimization rules.
+A language that only generates SQL needs a database before a query can run, and one query can't join tables that live in different engines. So in November 2026, Wvlet added its own engine. `wvlet run` now reads Parquet, Iceberg, JSON, and CSV files directly, and a [federated query](/docs/usage/federated-queries) joins a Trino table with a local CSV file. The compiler still generates SQL from the same typed logical plan, so a query also runs on DuckDB or Trino without changes:
 
 ![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
