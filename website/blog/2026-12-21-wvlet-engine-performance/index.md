@@ -13,6 +13,24 @@ Because the engine is Scala, the same code also compiles to JavaScript and to a 
 
 <!-- truncate -->
 
+## On the JVM, Wvlet runs as fast as engines written in C++
+
+We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
+
+![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
+
+ClickHouse and DataFusion ran with their default settings through their Python packages. Both are built for more setups than this one, so read their numbers as references.
+
+Per query, Wvlet's times fall on both sides of DuckDB's. Each bar below is one TPC-DS query at SF10, as Wvlet's time divided by DuckDB's time:
+
+![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. The ratios range from about 0.3x to 2.8x, and 80 of the 99 queries are between 0.67x and 1.5x.](./tpcds-sf10-per-query.svg)
+
+DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
+
+## From a SQL generator to a query engine
+
+Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them.
+
 Here is a Wvlet query based on TPC-H Q1. It reads the `lineitem` table, filters it, aggregates it, filters the groups, adds a column, and sorts. Click **Run** to run it again on the Wvlet engine inside this page, or **Open in Playground** to change it:
 
 ```wvlet run
@@ -28,9 +46,7 @@ add sum_disc_price / sum_base_price as disc_ratio
 order by disc_ratio desc
 ```
 
-## From a SQL generator to a query engine
-
-Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them. The figure below shows the query from the top of this post, over the full TPC-H data, in Wvlet (left) and the SQL that `wvlet compile` generates from it for DuckDB (right). The middle column gives the order in which the steps run:
+The figure below shows the same query over the full TPC-H data in Wvlet (left) and the SQL that `wvlet compile` generates from it for DuckDB (right). The middle column gives the order in which the steps run:
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
@@ -56,19 +72,9 @@ So in November 2026, Wvlet added its own columnar engine, which runs the typed l
 
 The compiler still generates SQL from the same plan, so a query that runs on Wvlet's engine also runs on DuckDB or Trino without changes.
 
-## On the JVM, Wvlet runs as fast as engines written in C++
+The figure below shows the architecture. The query language and the typed logical plan are shared by every target. Everything that differs per target stays on the right: SQL generation for external engines, Wvlet's own engines, and Uni underneath them. Formal models in Lean 4 and differential tests against DuckDB check the typing, rewrite, and optimization rules.
 
-We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
-
-![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
-
-ClickHouse and DataFusion ran with their default settings through their Python packages. Both are built for more setups than this one, so read their numbers as references.
-
-Per query, Wvlet's times fall on both sides of DuckDB's. Each bar below is one TPC-DS query at SF10, as Wvlet's time divided by DuckDB's time:
-
-![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. The ratios range from about 0.3x to 2.8x, and 80 of the 99 queries are between 0.67x and 1.5x.](./tpcds-sf10-per-query.svg)
-
-DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
+![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
 ## Where the speed comes from
 
@@ -92,7 +98,7 @@ Above Uni, the engine's optimizer has about 250 rules, and most of them come fro
 
 Uni gives the engine one API for files, object storage, HTTP, and compression on the JVM, in JavaScript, and in native code. As a result, about 94% of the engine code is shared by the three builds. The engine compiles with [Scala.js](https://www.scala-js.org/) to about 1.6 MB of JavaScript, and with [Scala Native](https://scala-native.org/) to a native binary.
 
-The first Wvlet Playground compiled your query to SQL and ran the SQL on DuckDB-Wasm. Today, the [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs Wvlet's own engine in the page, as ordinary JavaScript, with no WebAssembly build and no server. The query at the top of this post, and the **Run** buttons in the Wvlet documentation, run on the same engine. The browser version doesn't need the speed of the JVM version. It runs small tables and examples, and it gives the same results as the engine on a server.
+The first Wvlet Playground compiled your query to SQL and ran the SQL on DuckDB-Wasm. Today, the [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs Wvlet's own engine in the page, as ordinary JavaScript, with no WebAssembly build and no server. The TPC-H Q1 query earlier in this post, and the **Run** buttons in the Wvlet documentation, run on the same engine. The browser version doesn't need the speed of the JVM version. It runs small tables and examples, and it gives the same results as the engine on a server.
 
 ## What's next
 
