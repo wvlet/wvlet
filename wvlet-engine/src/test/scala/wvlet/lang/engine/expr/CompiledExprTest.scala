@@ -13,9 +13,11 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.engine.plan.VExprs
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
+import scala.collection.mutable
 import scala.util.Random
 
 /**
@@ -622,6 +624,150 @@ class CompiledExprTest extends UniTest:
     (compiled >= 400) shouldBe true
     (ok >= 600) shouldBe true
     (direct * 2 >= ok) shouldBe true
+  }
+
+  // The operator subtrees of `e` in an operator's operand position, which a temporary can take
+  private def operands(e: VExpr): Seq[VExpr] =
+    if CompiledExpr.isOp(e) then
+      e.children
+        .flatMap { c =>
+          val own =
+            if CompiledExpr.isOp(c) && CompiledExpr.inRegisters(c.ptype) then
+              Seq(c)
+            else
+              Nil
+          own ++ operands(c)
+        }
+    else
+      Nil
+
+  // `e` reading temporary `k` in the place of each operand equal to `t`
+  private def withTemp(e: VExpr, t: VExpr, k: Int): VExpr =
+    if !CompiledExpr.isOp(e) then
+      e
+    else
+      VExprs.mapChildren(
+        e,
+        c =>
+          if c == t then
+            CompiledExpr.TempRef(k, t.ptype)
+          else
+            withTemp(c, t, k)
+      )
+
+  // `e` over the values of the temporaries, as the columns of common subexpressions hold them
+  private def overTemps(e: VExpr, values: IndexedSeq[Vec]): VExpr =
+    e match
+      case CompiledExpr.TempRef(k, _) =>
+        Materialized(values(k))
+      case _ if e.children.isEmpty =>
+        e
+      case _ =>
+        VExprs.mapChildren(e, overTemps(_, values))
+
+  // The rows of each output of a program, one after another, or its error
+  private def outcomes(vs: => Seq[Vec]): Either[String, Seq[Any]] =
+    try
+      Right(vs.flatMap(v => outcome(Materialized(v), null).toOption.get))
+    catch
+      case e: Exception =>
+        Left(s"${e.getClass.getName}: ${e.getMessage}")
+
+  test("evaluate programs of several outputs over shared temporaries as their kernels do") {
+    val types    = numeric ++ Seq(PType.Bool, PType.Str)
+    val rnd      = Random(31)
+    var programs = 0
+    var direct   = 0
+    (0 until 600).foreach { k =>
+      val e  = tree(types(k % types.size), 3 + rnd.nextInt(2), rnd)
+      val ts = operands(e).distinct
+      if CompiledExpr.isOp(e) && ts.nonEmpty then
+        // Two temporaries, the second reading the first when it contains it
+        val t0     = ts(rnd.nextInt(ts.size))
+        val t1     = ts.find(x => x != t0 && operands(x).contains(t0))
+        val temps0 = t1.toSeq.map(withTemp(_, t0, 0))
+        // A second output reads the first temporary
+        val cast  = CastExpr(CompiledExpr.TempRef(0, t0.ptype), PType.Int64)
+        val plus1 = Arith(ArithOp.Add, Const(1L, PType.Int64), cast, PType.Int64)
+        val outs  =
+          IndexedSeq(
+            withTemp(t1.fold(withTemp(e, t0, 0))(x => withTemp(withTemp(e, x, 1), t0, 0)), t0, 0)
+          ) ++ Option.when(CompiledExpr.isOp(cast) && CompiledExpr.isOp(plus1))(plus1)
+        val temps = IndexedSeq(t0) ++ temps0
+        if CompiledExpr.isOp(outs.head) then
+          programs += 1
+          sizes.foreach { size =>
+            val b      = batch(size, k * 11 + size)
+            val oracle = outcomes {
+              val values = mutable.ArrayBuffer.empty[Vec]
+              temps.foreach(t => values += overTemps(t, values.toIndexedSeq).eval(b))
+              outs.map(overTemps(_, values.toIndexedSeq).eval(b))
+            }
+            val p        = CompiledExpr.compileAll(outs, temps)
+            val compiled = outcomes {
+              val vs = p.evalAll(b)
+              if vs == null then
+                p.fallbackAll(b).toSeq
+              else
+                if size > 0 then
+                  direct += 1
+                vs.toSeq
+            }
+            if !same(compiled, oracle) then
+              fail(
+                s"${outs.map(_.display)} over ${temps.map(_.display)}, ${size} rows: ${difference(
+                    compiled,
+                    oracle
+                  )}"
+              )
+          }
+      end if
+    }
+    debug(s"programs ${programs}, batches without fallback ${direct}")
+    (programs >= 150) shouldBe true
+    (direct >= programs) shouldBe true
+  }
+
+  // The positions of the TRUE rows, or the error
+  private def positionsOf(f: => Array[Int]): Either[String, Seq[Int]] =
+    try
+      Right(Option(f).map(_.toSeq).getOrElse(Seq(-1)))
+    catch
+      case e: Exception =>
+        Left(s"${e.getClass.getName}: ${e.getMessage}")
+
+  test("select the positions of the rows of a condition's TRUE values as the kernels do") {
+    val rnd      = Random(43)
+    var compiled = 0
+    var direct   = 0
+    (0 until 400).foreach { k =>
+      val e = tree(PType.Bool, 2 + rnd.nextInt(3), rnd)
+      CompiledExpr.rewrite(e) match
+        case c: CompiledExpr =>
+          compiled += 1
+          sizes.foreach { size =>
+            val b        = batch(size, k * 5 + size)
+            val expected = positionsOf(b.maskPositions(Kernels.trueMask(e.eval(b))))
+            val actual   = positionsOf(CompiledExpr(c.tree).positions(b))
+            val ok       =
+              (actual, expected) match
+                case (Left(x), Left(y)) =>
+                  x.takeWhile(_ != ':') == y.takeWhile(_ != ':')
+                case _ =>
+                  actual == expected
+            if !ok then
+              fail(
+                s"${e.display} over ${size} rows: ${actual} compiled, ${expected} by the kernels"
+              )
+            if expected.isRight && size > 0 && CompiledExpr.compile(c.tree).positions(b) != null
+            then
+              direct += 1
+          }
+        case _ =>
+    }
+    debug(s"compiled ${compiled}, batches without fallback ${direct}")
+    (compiled >= 150) shouldBe true
+    (direct >= compiled) shouldBe true
   }
 
   private val n  = ColRef(0, PType.Int32, "n")

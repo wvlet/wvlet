@@ -52,7 +52,7 @@ object ColumnPruner:
       if !pruneColumns && !scanFilters then
         op
       else
-        prune(op, all)._1
+        CompiledLayer.remapping(prune(op, all)._1)
     catch
       // An expression this pass can't rewrite (VExprs.remap): run the plan unpruned
       case e: IllegalStateException =>
@@ -133,7 +133,7 @@ object ColumnPruner:
         keep.foreach(i => VExprs.collectRefs(p.exprs(i), need))
         val (child, kept) = prune(p.child, sorted(need))
         val m             = mapping(kept, p.child.schema.size)
-        val exprs         = keep.map(i => VExprs.remap(p.exprs(i), m)).toIndexedSeq
+        val exprs         = CompiledLayer.remap(keep.map(p.exprs(_)).toIndexedSeq, m)
         (ProjectOp(child, exprs, Schema(keep.map(p.schema(_)).toIndexedSeq)), keep)
 
       case l: LimitOp =>
@@ -501,6 +501,14 @@ object VExprs:
         x.copy(tree = f(x.tree))
       case x: CompiledExpr =>
         x.copy(tree = f(x.tree))
+      case x: TempColumn if x.layer == null =>
+        x.copy(tree = f(x.tree))
+      case x: CompiledOutput if !x.layer.anchored =>
+        // Its layer's program reads other columns too: compiled again on its own
+        CompiledExpr.rewrite(f(x.tree))
+      case x @ (_: TempColumn | _: CompiledOutput) =>
+        // An anchored layer's trees read placeholder columns: only CompiledLayer.remap moves it
+        throw IllegalStateException(s"Anchored compiled layer outside its projections: ${x}")
       case x: BetweenExpr =>
         x.mapChildren(f)
       case x: Negate =>

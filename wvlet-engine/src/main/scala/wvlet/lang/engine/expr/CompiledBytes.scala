@@ -439,19 +439,19 @@ private[expr] object CompiledBytes:
     f.slotPos(slot) = at
     f.slotAscii(slot) &= f.ascii(reg)
 
-  /** The result register's chunk into the output */
-  def store(f: Frame, reg: Int, s: Int, n: Int): Unit =
+  /** A result register's chunk into output `j` */
+  def store(f: Frame, reg: Int, s: Int, n: Int, j: Int): Unit =
     val st    = f.starts(reg)
     val ln    = f.lens(reg)
     val b     = f.bases(reg)
-    val off   = f.outOffsets
+    val off   = f.outOffsets(j)
     var total = off(s).toLong
     var i     = 0
     while i < n do
       total += ln(i)
       i += 1
-    val d = grow(f.outData, total)
-    f.outData = d
+    val d = grow(f.outData(j), total)
+    f.outData(j) = d
     var at = off(s)
     i = 0
     while i < n do
@@ -460,28 +460,29 @@ private[expr] object CompiledBytes:
       at += l
       off(s + i + 1) = at
       i += 1
-    f.outAscii &= f.ascii(reg)
+    f.outAscii(j) &= f.ascii(reg)
 
-  /** The output as a vector of `t` */
-  def result(f: Frame, t: PType, nulls: Array[Boolean]): Vec =
+  /** Output `j` as a vector of `t` */
+  def result(f: Frame, t: PType, nulls: Array[Boolean], j: Int): Vec =
     val n    = f.outLength
-    val off  = f.outOffsets
+    val off  = f.outOffsets(j)
     val used = off(n)
+    val out  = f.outData(j)
     if t == PType.Str then
       val data =
-        if f.outData.length > used + used / 4 + 64 then
-          java.util.Arrays.copyOf(f.outData, used)
+        if out.length > used + used / 4 + 64 then
+          java.util.Arrays.copyOf(out, used)
         else
-          f.outData
-      StrVec.ofBytes(data, off, nulls, n, ascii = f.outAscii)
+          out
+      StrVec.ofBytes(data, off, nulls, n, ascii = f.outAscii(j))
     else
-      val out = new Array[AnyRef](n)
-      var i   = 0
+      val blobs = new Array[AnyRef](n)
+      var i     = 0
       while i < n do
         if nulls == null || !nulls(i) then
-          out(i) = Blob.wrap(java.util.Arrays.copyOfRange(f.outData, off(i), off(i + 1)))
+          blobs(i) = Blob.wrap(java.util.Arrays.copyOfRange(out, off(i), off(i + 1)))
         i += 1
-      ObjVec(PType.BinaryT, out, nulls)
+      ObjVec(PType.BinaryT, blobs, nulls)
 
   // ---- Leaves
 

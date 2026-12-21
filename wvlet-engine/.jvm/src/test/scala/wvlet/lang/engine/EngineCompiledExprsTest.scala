@@ -15,12 +15,17 @@ package wvlet.lang.engine
 
 import wvlet.lang.compiler.*
 import wvlet.lang.engine.exec.FilterOp
+import wvlet.lang.engine.exec.HashAggOp
 import wvlet.lang.engine.exec.Operator
+import wvlet.lang.engine.exec.PartitionedAggOp
 import wvlet.lang.engine.exec.ProjectOp
+import wvlet.lang.engine.exec.WindowOp
 import wvlet.lang.engine.expr.AsciiByteReaders
 import wvlet.lang.engine.expr.AsciiBytesKernel
 import wvlet.lang.engine.expr.CastExpr
 import wvlet.lang.engine.expr.CompiledExpr
+import wvlet.lang.engine.expr.CompiledOutput
+import wvlet.lang.engine.expr.TempColumn
 import wvlet.lang.engine.expr.FusedArith
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.SubstringKernel
@@ -118,13 +123,16 @@ class EngineCompiledExprsTest extends UniTest:
       ) + op.children.map(collect).sum
     runOf(q)(r => collect(e.physicalPlan(r)))
 
-  private def compiled(e: WvletEngine): Int = count(e, _.isInstanceOf[CompiledExpr])
+  private def isCompiled(x: VExpr): Boolean =
+    x.isInstanceOf[CompiledExpr] || x.isInstanceOf[CompiledOutput]
+
+  private def compiled(e: WvletEngine): Int = count(e, isCompiled)
 
   // The string calls and casts to text that no compiled expression computes
   private def uncompiledText(e: WvletEngine, q: String): Int =
     def in(x: VExpr): Int =
       x match
-        case _: CompiledExpr =>
+        case _: CompiledExpr | _: CompiledOutput | _: TempColumn =>
           0
         case r: RowFn if Set("substring", "sha256", "concat", "to_utf8").contains(r.name) =>
           1 + r.children.map(in).sum
@@ -174,12 +182,14 @@ class EngineCompiledExprsTest extends UniTest:
 
   test("compile strings and binary values without the special kernels") {
     // The CASE over a hex digit, the casts to text, the concatenation, and the BIGINTs of bytes
-    (count(on, _.isInstanceOf[CompiledExpr], strings) >= 4) shouldBe true
+    (count(on, isCompiled, strings) >= 2) shouldBe true
     count(
       on,
       {
         case c: CompiledExpr =>
           hasSpecial(c.tree)
+        case c: CompiledOutput =>
+          (c.layer.outputs ++ c.layer.temps).exists(hasSpecial)
         case _ =>
           false
       },
@@ -191,6 +201,82 @@ class EngineCompiledExprsTest extends UniTest:
     val rows = runOf(strings)(q => on.execute(q)).rows.map(_.toSeq).toSeq
     rows shouldBe runOf(strings)(q => off.execute(q)).rows.map(_.toSeq).toSeq
     rows.size shouldBe 1
+  }
+
+  test("keep shared subexpressions that only a projection's program reads in registers") {
+    // q4h's shared SHA-256 and its substrings become temporaries, not columns
+    (count(on, _.isInstanceOf[TempColumn], strings) >= 2) shouldBe true
+    (count(on, _.isInstanceOf[CompiledOutput], strings) >= 1) shouldBe true
+    count(off, x => x.isInstanceOf[TempColumn] || x.isInstanceOf[CompiledOutput], strings) shouldBe
+      0
+    runOf(strings)(q => on.explain(q)) shouldBe runOf(strings)(q => off.explain(q))
+  }
+
+  // Aggregate keys, arguments, and FILTERs, and window arguments and keys, over shared parts,
+  // under a condition compiled whole, which selects the positions of its rows
+  private val aggregates =
+    s"""from ${digits} as a(x)
+       |cross join ${digits} as b(y)
+       |cross join ${digits} as c(z)
+       |add x + 10 * y + 100 * z as k
+       |where (k % 7 + k % 3) * 2 > 5
+       |group by (k % 16 - k % 8) / 8 + k % 3
+       |agg _.count as n, ((k % 7) * 2 + k % 5).sum as s, (k % 7 * 3 - k % 5).max as m,
+       |  k.count_if(k % 7 + k % 3 > 2) as c""".stripMargin
+
+  private val windows =
+    s"""from ${digits} as a(x)
+       |cross join ${digits} as b(y)
+       |cross join ${digits} as c(z)
+       |add x + 10 * y + 100 * z as k
+       |select k, (k % 6 * 2 + k % 4).sum over (partition by k % 10 + k % 3 order by k rows[-2,0]) as w
+       |order by k
+       |limit 20""".stripMargin
+
+  /** The compiled expressions of the aggregates' and windows' inputs */
+  private def compiledInputs(e: WvletEngine, q: String): Int =
+    def in(x: VExpr): Int =
+      (
+        if isCompiled(x) then
+          1
+        else
+          0
+      ) + x.children.map(in).sum
+    def collect(op: Operator): Int =
+      (
+        op match
+          case a: HashAggOp =>
+            a.keys.map(in).sum + a.aggs.map(c => c.args.map(in).sum + c.filter.map(in).sum).sum
+          case a: PartitionedAggOp =>
+            a.keys.map(in).sum + a.aggs.map(c => c.args.map(in).sum + c.filter.map(in).sum).sum
+          case w: WindowOp =>
+            w.calls.map(c => c.args.map(in).sum + c.partitionBy.map(in).sum).sum
+          case _ =>
+            0
+      ) + op.children.map(collect).sum
+    runOf(q)(r => collect(e.physicalPlan(r)))
+
+  test("compile the inputs of aggregates and windows, with the same rows and plan") {
+    Seq(aggregates, windows).foreach { q =>
+      (compiledInputs(on, q) >= 1) shouldBe true
+      compiledInputs(off, q) shouldBe 0
+      runOf(q)(r => on.explain(r)) shouldBe runOf(q)(r => off.explain(r))
+      val rows = runOf(q)(r => on.execute(r)).rows.map(_.toSeq).toSeq
+      rows shouldBe runOf(q)(r => off.execute(r)).rows.map(_.toSeq).toSeq
+      (rows.size >= 3) shouldBe true
+    }
+  }
+
+  test("read shared subexpressions inside a function call's arguments as columns") {
+    val q =
+      s"""from ${digits} as a(x)
+         |cross join ${digits} as b(y)
+         |add x + 10 * y as k
+         |add sqrt((k % 7 + 1) * 2) + (k % 7 + 1) * 3 as p, ln((k % 7 + 1) * 3) - (k % 7 + 1) as q
+         |agg p.sum as ps, q.sum as qs, p.max as pm""".stripMargin
+    val rows = runOf(q)(r => on.execute(r)).rows.map(_.toSeq).toSeq
+    rows shouldBe runOf(q)(r => off.execute(r)).rows.map(_.toSeq).toSeq
+    rows.head.forall(_ != null) shouldBe true
   }
 
   test("print the same plan with and without compiled_exprs") {

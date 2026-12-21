@@ -337,8 +337,9 @@ object Lowering:
 
     /**
       * A bound expression over an input whose column of id `i` is at `pos(i)`, folded if enabled.
-      * `compiled`: a projection's or filter's, whose operator trees `compiledExprs` compiles
-      * without the special kernels' rewrites ([[CompiledExpr.outsideCompiled]])
+      * `compiled`: a projection's, filter's, aggregate's, or window's, whose operator trees
+      * `compiledExprs` compiles without the special kernels' rewrites
+      * ([[CompiledExpr.outsideCompiled]])
       */
     private def expr(e: BExpr, pos: Array[Int], compiled: Boolean = false): VExpr =
       val x      = e.lower(pos)
@@ -403,13 +404,52 @@ object Lowering:
       * The input with the common subexpressions of `exprs` appended ([[CommonSubexpressions]]), and
       * the expressions over it. With `fuse`, they compile with `compiledExprs` ([[CompiledExpr]]),
       * below the top-level ANDs and ORs of a `condition`; else their numeric operator trees are
-      * fused with `fusedArith` ([[FusedArith]])
+      * fused with `fusedArith` ([[FusedArith]]). With `conditions` (an aggregate's or window's
+      * inputs, true for a FILTER), they compile with `compiledExprs` only, a FILTER as a
+      * `condition`, and the shared ones in programs ([[CompiledLayer]])
       */
     private def shared(
         input: Operator,
         exprs: IndexedSeq[VExpr],
         fuse: Boolean = false,
-        condition: Boolean = false
+        condition: Boolean = false,
+        conditions: IndexedSeq[Boolean] = null
+    ): (Operator, IndexedSeq[VExpr]) =
+      if conditions != null then
+        if !compiledExprs then
+          shared(input, exprs)
+        else
+          val (in, es) =
+            if commonSubexpressions then
+              CommonSubexpressions.share(
+                input,
+                exprs,
+                cseHashedKeys,
+                cseFunctionIds,
+                CompiledExpr.rewrite,
+                Some(identity),
+                programs = true
+              )
+            else
+              (input, exprs)
+          (
+            in,
+            es.indices
+              .map(i =>
+                if conditions(i) then
+                  CompiledExpr.rewriteCondition(es(i))
+                else
+                  CompiledExpr.rewrite(es(i))
+              )
+          )
+      else
+        sharedExprs(input, exprs, fuse, condition)
+
+    private def sharedExprs(
+        input: Operator,
+        exprs: IndexedSeq[VExpr],
+        fuse: Boolean,
+        condition: Boolean
     ): (Operator, IndexedSeq[VExpr]) =
       val finish: VExpr => VExpr =
         if fuse && compiledExprs then
@@ -423,9 +463,20 @@ object Lowering:
       val finishRoot =
         Option.when(fuse && compiledExprs && condition)(CompiledExpr.rewriteCondition)
       if commonSubexpressions then
-        CommonSubexpressions.share(input, exprs, cseHashedKeys, cseFunctionIds, finish, finishRoot)
+        CommonSubexpressions.share(
+          input,
+          exprs,
+          cseHashedKeys,
+          cseFunctionIds,
+          finish,
+          finishRoot,
+          programs = fuse && compiledExprs,
+          rootsInPrograms = fuse && compiledExprs && !condition
+        )
       else
         (input, exprs.map(finishRoot.getOrElse(finish)))
+
+    end sharedExprs
 
     /** Rows of `in` for which `cond` is true, with its common subexpressions computed once */
     private def filterOver(in: Operator, cond: VExpr): Operator =
@@ -592,11 +643,14 @@ object Lowering:
           )
         case Aggregate(child, keys, calls, _) =>
           val pos = positions(child)
-          val ks  = keys.map(expr(_, pos))
+          val ks  = keys.map(expr(_, pos, compiled = true))
           val cs  = calls.map { c =>
             val l = c
               .lower(pos)
-              .copy(args = c.args.map(expr(_, pos)), filter = c.filter.map(expr(_, pos)))
+              .copy(
+                args = c.args.map(expr(_, pos, compiled = true)),
+                filter = c.filter.map(expr(_, pos, compiled = true))
+              )
             val c2 =
               if caseAggFilters then
                 CaseAggFilters(l)
@@ -608,9 +662,15 @@ object Lowering:
             )
           }
           // Keys, then each call's arguments and filter
-          val (input, es) = shared(lower(child), ks ++ cs.flatMap(c => c.args ++ c.filter))
-          val it          = es.iterator.drop(ks.size)
-          val calls2      = cs.map { c =>
+          val (input, es) = shared(
+            lower(child),
+            ks ++ cs.flatMap(c => c.args ++ c.filter),
+            conditions =
+              ks.map(_ => false) ++
+                cs.flatMap(c => c.args.map(_ => false) ++ c.filter.map(_ => true))
+          )
+          val it     = es.iterator.drop(ks.size)
+          val calls2 = cs.map { c =>
             val args = c.args.map(_ => it.next())
             c.copy(args = args, filter = c.filter.map(_ => it.next()))
           }
@@ -666,9 +726,11 @@ object Lowering:
           val ws  = calls.map { c =>
             c.lower(pos)
               .copy(
-                args = c.args.map(expr(_, pos)),
-                partitionBy = c.partitionBy.map(expr(_, pos)),
-                orderBy = c.orderBy.map(k => k.lower(pos).copy(expr = expr(k.expr, pos)))
+                args = c.args.map(expr(_, pos, compiled = true)),
+                partitionBy = c.partitionBy.map(expr(_, pos, compiled = true)),
+                orderBy = c
+                  .orderBy
+                  .map(k => k.lower(pos).copy(expr = expr(k.expr, pos, compiled = true)))
               )
           }
           // Each call's arguments, partition keys, and sort keys
@@ -676,9 +738,15 @@ object Lowering:
           val exprs       = ws.flatMap(w => w.args ++ w.partitionBy ++ w.orderBy.map(_.expr))
           val (input, es) =
             if topNWindows.containsKey(p) then
-              (in, exprs)
+              (
+                in,
+                if compiledExprs then
+                  exprs.map(CompiledExpr.rewrite)
+                else
+                  exprs
+              )
             else
-              shared(in, exprs)
+              shared(in, exprs, conditions = exprs.map(_ => false))
           val it     = es.iterator
           val calls2 = ws.map { w =>
             w.copy(

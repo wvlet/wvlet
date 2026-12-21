@@ -485,6 +485,10 @@ private[distributed] class FragmentWriter(
         expr(tree)
       case CompiledExpr(tree) =>
         expr(tree)
+      case CompiledOutput(_, _, tree) =>
+        expr(tree)
+      case TempColumn(tree, _) =>
+        expr(tree)
       case FusedDecimalMul(x, inner, innerLeft, t) =>
         int(T.FusedDecimalMul)
         expr(x)

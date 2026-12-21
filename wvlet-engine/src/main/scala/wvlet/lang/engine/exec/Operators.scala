@@ -218,24 +218,30 @@ class FilterOp(val child: Operator, val cond: VExpr, val keep: Array[Int] = null
           b
         else
           b.select(keep)
+      def at(idx: Array[Int]): Batch =
+        if idx == null then
+          in
+        else if lateGather then
+          in.take(idx, idx.length)
+        else
+          in.gather(idx, idx.length)
       val r =
         selection match
           case null =>
-            val mask = Kernels.trueMask(evalCond.eval(b))
-            if lateGather then
-              in.takeWhere(mask)
-            else
-              in.filter(mask)
+            evalCond match
+              case c: CompiledExpr =>
+                at(c.positions(b))
+              case _ =>
+                val mask = Kernels.trueMask(evalCond.eval(b))
+                if lateGather then
+                  in.takeWhere(mask)
+                else
+                  in.filter(mask)
           case node =>
-            val idx = Selection.select(node, b)
-            if idx == null then
-              in
-            else if lateGather then
-              in.take(idx, idx.length)
-            else
-              in.gather(idx, idx.length)
+            at(Selection.select(node, b))
       if r.size > 0 then
         out = r
+    end while
     out
 
   end next

@@ -64,7 +64,9 @@ object CommonSubexpressions:
       hashedKeys: Boolean = false,
       byFunctionId: Boolean = false,
       finish: VExpr => VExpr = identity,
-      finishRoot: Option[VExpr => VExpr] = None
+      finishRoot: Option[VExpr => VExpr] = None,
+      programs: Boolean = false,
+      rootsInPrograms: Boolean = false
   ): (Operator, IndexedSeq[VExpr]) =
     val rootFinish = finishRoot.getOrElse(finish)
     var roots      =
@@ -91,10 +93,250 @@ object CommonSubexpressions:
           more = false
     if defs.isEmpty then
       (input, exprs.map(rootFinish))
+    else if programs then
+      LayerPrograms(input, roots, defs.toIndexedSeq, finish, rootFinish, rootsInPrograms).build()
     else
       project(input, roots, defs.toIndexedSeq, finish, rootFinish)
 
   end share
+
+  /**
+    * The shared subexpressions computed by compiled programs (`compiled_exprs`, [[CompiledLayer]]),
+    * so that one that only operators of the same program read stays in a register (a temporary)
+    * instead of becoming a column. One that a leaf of a program reads (an expression the program
+    * doesn't compute, given its operands as columns), that isn't an operator of a program itself,
+    * that more than one program reads, or that a root outside the programs reads, is a column,
+    * appended by a projection as [[project]] appends them. With `rootsInPrograms` (a projection's
+    * expressions), the roots that are operators compute in one more program, over the temporaries
+    * it alone reads, read by the projection as [[CompiledOutput]]s
+    */
+  private final class LayerPrograms(
+      input: Operator,
+      roots: IndexedSeq[VExpr],
+      defs: IndexedSeq[VExpr],
+      finish: VExpr => VExpr,
+      rootFinish: VExpr => VExpr,
+      rootsInPrograms: Boolean
+  ):
+    private val n = defs.size
+    // Whether a definition is an operator tree a program computes
+    private val prog = defs.map(d => CompiledExpr.inRegisters(d.ptype) && CompiledExpr.isOp(d))
+
+    // The definitions a tree reads as an operator's operand, and those it reads otherwise
+    private def reads(t: VExpr): (Seq[Int], Seq[Int]) =
+      val op   = mutable.ArrayBuffer.empty[Int]
+      val leaf = mutable.ArrayBuffer.empty[Int]
+      // Below a leaf, operators are the leaf's kernels: their reads are leaf reads too
+      def visit(e: VExpr, operand: Boolean): Unit =
+        e match
+          case SharedRef(k, _) =>
+            if operand && prog(k) then
+              op += k
+            else
+              leaf += k
+          case _ =>
+            val inOp = operand && CompiledExpr.isOp(e)
+            e.children.foreach(visit(_, inOp))
+      // A tree that is a definition itself, or a leaf, reads its definitions as columns
+      visit(t, CompiledExpr.isOp(t))
+      (op.distinct.toSeq, leaf.distinct.toSeq)
+
+    private val defReads = defs.map(reads)
+    // Roots computed by the last program
+    private val inProgram = roots.map(r =>
+      rootsInPrograms && CompiledExpr.inRegisters(r.ptype) && CompiledExpr.isOp(r)
+    )
+
+    private val rootReads = roots.map(reads)
+
+    // The definitions that are columns
+    private val columns = mutable.BitSet()
+
+    // The program computing each definition that isn't a column: the level of the columns whose
+    // program reads it, or -1 for the roots' program
+    private val owner = Array.fill(n)(-2)
+
+    private def ownership(): Unit =
+      java.util.Arrays.fill(owner, -2)
+      var shared                    = mutable.BitSet()
+      def own(k: Int, p: Int): Unit = defReads(k)
+        ._1
+        .foreach { j =>
+          if !columns(j) then
+            if owner(j) == -2 then
+              owner(j) = p
+              own(j, p)
+            else if owner(j) != p then
+              shared += j
+        }
+      columns.foreach(k => own(k, level(k)))
+      roots
+        .indices
+        .foreach { i =>
+          if inProgram(i) then
+            rootReads(i)
+              ._1
+              .foreach { j =>
+                if !columns(j) then
+                  if owner(j) == -2 then
+                    owner(j) = -1
+                    own(j, -1)
+                  else if owner(j) != -1 then
+                    shared += j
+              }
+        }
+      if shared.nonEmpty then
+        columns ++= shared
+        ownership()
+
+    end ownership
+
+    // The projection that computes each definition: one after those of the definitions it reads
+    private val level =
+      val lv                       = Array.fill(n)(-1)
+      def refs(e: VExpr): Seq[Int] =
+        e match
+          case SharedRef(k, _) =>
+            Seq(k)
+          case other =>
+            other.children.flatMap(refs)
+      def levelOf(k: Int): Int =
+        if lv(k) < 0 then
+          lv(k) = refs(defs(k)).map(levelOf(_) + 1).maxOption.getOrElse(0)
+        lv(k)
+      defs.indices.foreach(levelOf)
+      lv
+
+    private val order = defs.indices.sortBy(k => (level(k), k))
+
+    // Whether a tree reads a definition that is a column
+    private def readsColumn(t: VExpr): Boolean =
+      t match
+        case SharedRef(j, _) =>
+          columns(j)
+        case _ =>
+          t.children.exists(readsColumn)
+
+    // The trees a program computes, by key (a definition, or -1 - i for root i): the operator
+    // columns of a level, or the roots in programs (-1)
+    private def outputsOf(p: Int): Seq[(VExpr, Int)] =
+      if p < 0 then
+        roots.indices.filter(inProgram).map(i => (roots(i), -1 - i))
+      else
+        order.filter(k => level(k) == p && columns(k) && prog(k)).map(k => (defs(k), k))
+
+    private def tempsOf(p: Int): Seq[Int] = order.filter(j => !columns(j) && owner(j) == p)
+
+    def build(): (Operator, IndexedSeq[VExpr]) =
+      defs
+        .indices
+        .foreach { k =>
+          if !prog(k) then
+            columns += k
+          columns ++= defReads(k)._2
+        }
+      roots
+        .indices
+        .foreach { i =>
+          if inProgram(i) then
+            columns ++= rootReads(i)._2
+          else
+            columns ++= rootReads(i)._1 ++ rootReads(i)._2
+        }
+      ownership()
+      // A program runs where the input columns are, below every column: one that reads a column
+      // computes as it would without programs, its temporaries as columns
+      val ids     = (-1 +: order.map(level(_)).distinct).toIndexedSeq
+      val demoted = mutable.BitSet()
+      var more    = true
+      while more do
+        more = false
+        ids.foreach { p =>
+          val id = p + 1
+          if !demoted(id) then
+            val ts = tempsOf(p)
+            if (outputsOf(p).map(_._1) ++ ts.map(defs)).exists(readsColumn) then
+              demoted += id
+              if ts.nonEmpty then
+                columns ++= ts
+                more = true
+        }
+        if more then
+          ownership()
+      val width    = input.schema.size
+      val position = Array.fill(n)(-1)
+      order.zipWithIndex.foreach((k, i) => position(k) = width + i)
+      val outputs = mutable.HashMap.empty[Int, VExpr]
+      // The layer each temporary at the lowest level anchors
+      val anchors = mutable.HashMap.empty[Int, CompiledLayer]
+      ids.foreach { p =>
+        val trees = outputsOf(p)
+        val ts    = tempsOf(p)
+        if !demoted(p + 1) && trees.nonEmpty && (ts.nonEmpty || trees.size >= 2) then
+          val local                 = ts.zipWithIndex.toMap
+          def body(e: VExpr): VExpr =
+            e match
+              case SharedRef(k, t) =>
+                CompiledExpr.TempRef(local(k), t)
+              case _: ColRef | _: Const | _: Materialized =>
+                e
+              case _ if e.children.isEmpty =>
+                e
+              case _ =>
+                VExprs.mapChildren(e, body)
+          val layer = CompiledLayer(
+            trees.map(t => body(t._1)).toIndexedSeq,
+            ts.map(k => body(defs(k))).toIndexedSeq,
+            anchored = ts.nonEmpty
+          )
+          trees
+            .zipWithIndex
+            .foreach((t, j) => outputs(t._2) = CompiledOutput(layer, j, resolve(t._1, position)))
+          ts.filter(level(_) == 0).foreach(anchors(_) = layer)
+      }
+      // The columns and their positions as [[project]] lays them out, so plans print the same: a
+      // temporary's column is a placeholder that prints as its definition
+      var op = input
+      order
+        .groupBy(level(_))
+        .toSeq
+        .sortBy(_._1)
+        .foreach { (_, ks) =>
+          val in     = op.schema
+          val pass   = in.fields.indices.map(i => ColRef(i, in(i).ptype, in(i).name): VExpr)
+          val values = ks.map { k =>
+            if !columns(k) then
+              TempColumn(resolve(defs(k), position), anchors.getOrElse(k, null))
+            else
+              outputs.getOrElse(k, finish(resolve(defs(k), position)))
+          }
+          val fields = ks.map(k => Field(s"__cse_${position(k) - width}", defs(k).ptype))
+          op = ProjectOp(op, pass ++ values, Schema(in.fields ++ fields))
+        }
+      (
+        op,
+        roots.indices.map(i => outputs.getOrElse(-1 - i, rootFinish(resolve(roots(i), position))))
+      )
+
+    end build
+
+    private def column(k: Int, t: PType, position: Array[Int]): VExpr = ColRef(
+      position(k),
+      t,
+      s"__cse_${position(k) - input.schema.size}"
+    )
+
+    // A tree over the columns only
+    private def resolve(e: VExpr, position: Array[Int]): VExpr =
+      e match
+        case SharedRef(k, t) =>
+          column(k, t, position)
+        case _: ColRef | _: Const | _: Materialized =>
+          e
+        case _ =>
+          VExprs.mapChildren(e, resolve(_, position))
+
+  end LayerPrograms
 
   /**
     * A subexpression keyed by a structural hash computed bottom-up from its class and its
