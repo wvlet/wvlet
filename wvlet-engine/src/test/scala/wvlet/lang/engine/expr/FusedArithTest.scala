@@ -152,6 +152,15 @@ class FusedArithTest extends UniTest:
       case e: Exception =>
         Left(s"${e.getClass.getName}: ${e.getMessage}")
 
+  // Equal outcomes; the JIT throws hot overflows of `Math.addExact` and the like without their
+  // messages, so a missing message matches any of the same class
+  private def same(a: Either[String, Seq[Any]], b: Either[String, Seq[Any]]): Boolean =
+    (a, b) match
+      case (Left(x), Left(y)) if x.endsWith(": null") || y.endsWith(": null") =>
+        x.takeWhile(_ != ':') == y.takeWhile(_ != ':')
+      case _ =>
+        a == b
+
   test("evaluate random trees as their kernels do, with the same errors") {
     val rnd   = Random(11)
     var fused = 0
@@ -165,9 +174,11 @@ class FusedArithTest extends UniTest:
           f.display shouldBe e.display
           f.id shouldBe e.id
           Seq(false, true).foreach { edge =>
-            val b = batch(edge, 2500, k)
-            val o = outcome(f, b)
-            o shouldBe outcome(e, b)
+            val b      = batch(edge, 2500, k)
+            val o      = outcome(f, b)
+            val kernel = outcome(e, b)
+            if !same(o, kernel) then
+              o shouldBe kernel
             if o.isRight then
               ok += 1
           }
