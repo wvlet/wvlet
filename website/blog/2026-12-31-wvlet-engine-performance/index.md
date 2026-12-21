@@ -16,7 +16,43 @@ The Wvlet engine is a columnar query engine written once, in Scala, that runs ev
 
 ## From a SQL generator to a query engine
 
-Wvlet started in 2024 as a flow-style query language that compiles to SQL. You write the operators in the order the data flows, and the compiler turns them into a typed logical plan and then into SQL for DuckDB, Trino, Snowflake, or Hive ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). The first Playground worked the same way: it compiled your query to SQL and ran the SQL on DuckDB-Wasm.
+Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them. This query, based on TPC-H Q1, reads `lineitem`, filters it, aggregates it, filters the groups, adds a column, and sorts:
+
+```wvlet
+from lineitem
+where l_shipdate <= '1998-09-02'::date
+group by l_returnflag, l_linestatus
+agg
+  sum_base_price = l_extendedprice.sum,
+  sum_disc_price = (l_extendedprice * (1 - l_discount)).sum,
+  count_order    = _.count
+where count_order > 1000000
+add sum_disc_price / sum_base_price as disc_ratio
+order by disc_ratio desc
+```
+
+`wvlet compile` turns it into this SQL for DuckDB:
+
+```sql
+select *, sum_disc_price / sum_base_price as disc_ratio
+from (
+  select
+    l_returnflag,
+    l_linestatus,
+    sum(l_extendedprice) as sum_base_price,
+    sum((l_extendedprice * (1 - l_discount))) as sum_disc_price,
+    count(*) as count_order
+  from lineitem
+  where l_shipdate <= cast('1998-09-02' as date)
+  group by l_returnflag, l_linestatus
+)
+where count_order > 1000000
+order by disc_ratio desc
+```
+
+In the SQL, the data starts at `from lineitem` on line 9, and the two `select` lists that are written first run near the end. Each filter or column added after the aggregation nests the query one level deeper. In Wvlet, the written order and the processing order are the same, and you add a step by adding a line.
+
+The compiler turns a Wvlet query into a typed logical plan, and then into SQL for DuckDB, Trino, Snowflake, or Hive. The first Playground worked the same way: it compiled your query to SQL and ran the SQL on DuckDB-Wasm.
 
 A language that only generates SQL can do only what the target SQL can do, and it needs a database before it can run anything. So in November 2026, Wvlet added its own columnar engine. The engine runs the same typed logical plan directly, with no SQL in between. The compiler still generates SQL for other engines from that plan, so a query runs on DuckDB, on Trino, or on Wvlet's engine without changes. Today the Playground runs Wvlet's own engine, and DuckDB-Wasm is gone from the page.
 
