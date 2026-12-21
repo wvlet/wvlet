@@ -40,7 +40,7 @@ Per query, Wvlet's times fall on both sides of DuckDB's. Each bar below is one T
 
 DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
-## From a SQL generator to a query engine
+## Why a query language needs its own engine
 
 Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them.
 
@@ -74,7 +74,7 @@ The figure below shows the architecture. The query language and the typed logica
 
 ![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
-## Where the speed comes from
+## How we made Scala fast
 
 ### A vectorized engine with about 250 optimizer rules
 
@@ -96,7 +96,7 @@ An analytical query spends much of its time reading Parquet files, so the Parque
 
 On the JVM, Uni also uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does. None of this work is specific to Wvlet. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
 
-## The same code runs in your browser
+## One codebase, from the JVM to your browser
 
 Uni gives the engine one API for files, object storage, HTTP, and compression on the JVM, in JavaScript, and in native code. As a result, about 94% of the engine code is shared by the three builds. The engine compiles with [Scala.js](https://www.scala-js.org/) to about 1.6 MB of JavaScript, and with [Scala Native](https://scala-native.org/) to a native binary.
 
