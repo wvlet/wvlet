@@ -3,10 +3,7 @@ slug: wvlet-engine-performance
 title: 'One query engine for every platform: faster than DuckDB on the JVM, and in your browser without WASM'
 authors: [xerial]
 tags: [tech, release]
-draft: true
 ---
-
-{/* TODO(release): set the folder date, replace the numbers with the release-tag runs, regenerate the charts with ~/.treasure-work/.claude/skills/wvlet-bench-dashboard/scripts/blog_charts.py, and remove draft: true. Numbers below: SF10 at 8e1797df (2026-12-20), SF100 at 486f0758 (2026-12-21). */}
 
 [Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language. You write a query in the order that the data flows, and Wvlet compiles it to SQL for DuckDB, Trino, Snowflake, or Hive, or runs it on its own query engine.
 
