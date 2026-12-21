@@ -101,14 +101,8 @@ The same engine also runs in these places:
 | C, C++, and Rust | [`libwvlet`](/docs/bindings/c) through a C interface | native |
 | VS Code | The [Wvlet extension](/docs/usage/vscode) runs a query in the editor, with nothing else to install | JavaScript |
 
-See [Language Bindings](/docs/bindings/) for the status of each binding.
+See [Language Bindings](/docs/bindings/) for the status of each binding. To build your own cross-platform application on the same library, see the [Uni documentation](https://wvlet.org/uni/).
 
 ## What's next
 
 So far, we have measured the engine on TPC benchmarks. Next, we will run it on more kinds of workloads and data. These results already show that a portable DBMS can run at native speed, and that you don't have to choose between a better query language and a fast engine.
-
-## Try it
-
-- Open the [Wvlet Playground](https://wvlet.org/wvlet/playground/) and run a query in your browser.
-- Install the `wvlet` command with `brew install wvlet/wvlet/wvlet`, or see [Installation](/docs/usage/install) for other ways.
-- To use Uni in your own application, see the [Uni documentation](https://wvlet.org/uni/).
