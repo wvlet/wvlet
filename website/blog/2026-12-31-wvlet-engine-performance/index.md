@@ -6,7 +6,7 @@ tags: [tech, release]
 draft: true
 ---
 
-{/* TODO(release): set the folder date, replace every number from the release-tag runs, and remove draft: true. Numbers below: SF10 at 8e1797df (2026-12-20), SF100 at 18ec6a57 (2026-12-01). */}
+{/* TODO(release): set the folder date, replace every number from the release-tag runs, and remove draft: true. Numbers below: SF10 at 8e1797df (2026-12-20), SF100 at 486f0758 (2026-12-21). */}
 
 The Wvlet engine is an in-process columnar query engine written in Scala. It has been the default engine of the `wvlet` command since [2026.12.0](https://github.com/wvlet/wvlet/releases). At scale factor 10, it runs the 99 TPC-DS queries in 0.85x of DuckDB's time, and the 22 TPC-H queries in 1.03x. This post gives the numbers, how we measured them, what makes the engine fast, and where it is still slower.
 
@@ -26,8 +26,8 @@ We ran every engine on one NVIDIA DGX Spark, with JDK 25 and the same Parquet fi
 | --- | ---: | ---: | ---: | ---: |
 | TPC-H SF10 (22 queries) | **4.1 s** (1.03x) | 4.0 s | 6.8 s | 7.0 s |
 | TPC-DS SF10 (99 queries) | **9.1 s** (0.85x) | 10.7 s | 27.9 s | 37.7 s |
-| TPC-H SF100 (22 queries) | **33.6 s** (1.18x) | 28.4 s | 510 s | 70 s |
-| TPC-DS SF100 (99 queries) | **66.5 s** (0.92x) | 72.6 s | 290 s | 835 s |
+| TPC-H SF100 (22 queries) | **34.1 s** (1.16x) | 29.4 s | 510 s | 70 s |
+| TPC-DS SF100 (99 queries) | **62.4 s** (0.87x) | 71.9 s | 290 s | 835 s |
 
 One slow query can dominate a total. The geometric mean of the ratios to DuckDB gives each query the same weight:
 
@@ -36,7 +36,7 @@ One slow query can dominate a total. The geometric mean of the ratios to DuckDB 
 | TPC-H SF10 | 1.07x | 1.66x | 1.66x |
 | TPC-DS SF10 | 0.87x | 1.97x | 1.71x |
 | TPC-H SF100 | 1.17x | 3.23x | 2.18x |
-| TPC-DS SF100 | 0.94x | 2.09x | 2.02x |
+| TPC-DS SF100 | 0.91x | 2.09x | 2.02x |
 
 - Every engine ran every query with no errors. We compared the contents of Wvlet's results with DuckDB's, not only the row counts.
 - At SF10, Wvlet is faster than DuckDB on 70 of the 99 TPC-DS queries. The largest gains are q88 at 0.28x and q95 at 0.45x.
@@ -81,7 +81,7 @@ Each of these optimizations has an `Optimization` toggle, and we measured each o
 
 - **Scans with little other work.** TPC-H q1 (2.55x) and q6 (1.44x) read most of `lineitem` and aggregate it, and Parquet decoding takes most of their time. Wvlet decodes Parquet in portable Scala code that also runs in the browser and Node.js. DuckDB decodes it in C++.
 - **The first query of each suite.** TPC-DS q01 (2.78x) and TPC-H q1 include JIT compilation of the engine's code. The CLI packages ship an ahead-of-time cache that reduces this cost for short queries.
-- **TPC-H at SF100.** Scan-heavy queries take a larger share of the time as the data grows, and Wvlet is at 1.18x.
+- **TPC-H at SF100.** Scan-heavy queries take a larger share of the time as the data grows, and Wvlet is at 1.16x.
 
 ## The engine is a prototype, not yet a product
 
