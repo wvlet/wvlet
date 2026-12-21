@@ -36,7 +36,7 @@ order by disc_ratio desc
 
 ## Building a DBMS engine comparable to DuckDB
 
-A new query language is a hard sell if its engine is slow, so we set the bar at DuckDB, the reference for in-process analytics. We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
+A new query language is a hard sell if its engine is slow, so we set the bar at DuckDB, the reference for in-process analytics. We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark: a 20-core Arm CPU (10 Cortex-X925 and 10 Cortex-A725 cores), 128 GB of unified memory, and an NVMe SSD. All engines ran on the CPU. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
 
 ![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
 
