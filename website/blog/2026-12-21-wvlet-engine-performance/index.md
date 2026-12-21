@@ -56,6 +56,10 @@ A fast engine also needs a fast data reader. Each time a profile showed the engi
 
 There is still room to grow. DuckDB is faster on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
+## In one picture
+
+![A hand-drawn summary of this post as a river of data. At the spring, Wvlet queries flow top to bottom while SQL is a knot of pipes. A mill shows Wvlet's own engine: no database to set up, joins across engines, and SQL generation. In the rapids, Treanya the cat paddles a canoe past a flag that reads comparable to DuckDB, about 250 optimizer rules, vectorized on all cores. The river ends in three harbors, JVM, JavaScript, and native, on a bedrock of Uni, under a banner that reads a portable DBMS at native speed.](./visual-summary.jpg)
+
 ## What's next
 
 The engine is still a prototype. Before it is a product, it needs to prove itself on workloads beyond TPC benchmarks and through time in production. That is where we need you: run Wvlet on your own data, and tell us where it falls short in [GitHub issues](https://github.com/wvlet/wvlet/issues). The results so far show that a portable DBMS can run at native speed, and that you don't have to choose between a better query language and a fast engine.
