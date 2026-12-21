@@ -9,7 +9,9 @@ tags: [tech, release]
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
-Wvlet compiles a query to SQL for DuckDB, Trino, Snowflake, or Hive. It is now also a new DBMS written in Scala, with its own query engine. On the JVM, the engine runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. The engine is a vectorized, multi-threaded query engine with an optimizer of about 250 rules. It is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, which reads and writes cloud-native data, such as Parquet, Iceberg, Delta Lake, and Arrow, with its own Snappy, ZSTD, LZ4, and GZIP codecs. Because Uni has the same API on the JVM, in JavaScript, and in native code, Wvlet runs on all three. You can try it now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
+Wvlet started in 2024 as a compiler from Wvlet to SQL for DuckDB, Trino, Snowflake, and Hive ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). But a language that only generates SQL needs a database before a query can run, and one query can't join tables that live in different engines. So Wvlet is now also a new DBMS written in Scala, with its own query engine. `wvlet run` reads Parquet, Iceberg, JSON, and CSV files directly, and a [federated query](/docs/usage/federated-queries) joins a Trino table with a local CSV file. The compiler still generates SQL from the same plan, so a query also runs on DuckDB or Trino without changes.
+
+On the JVM, the Wvlet engine runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. The engine is a vectorized, multi-threaded query engine with an optimizer of about 250 rules. It is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, which reads and writes cloud-native data, such as Parquet, Iceberg, Delta Lake, and Arrow, with its own Snappy, ZSTD, LZ4, and GZIP codecs. Because Uni has the same API on the JVM, in JavaScript, and in native code, Wvlet runs on all three. You can try it now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
 
 <!-- truncate -->
 
@@ -57,10 +59,6 @@ DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on
 The engine reads all its data through Uni, and the two improved together. Each time a profile showed the engine waiting on Parquet, the fix went into Uni: decoding only the rows a query keeps, keeping strings as dictionary codes, and reading the row groups of one file in parallel. Any Scala application that reads Parquet or Iceberg with Uni gets the same reader.
 
 Uni has one API for files, object storage, HTTP, and compression on all three runtimes, so about 94% of the engine code is shared. The [Wvlet Playground](https://wvlet.org/wvlet/playground/) and the query at the top of this post run the same engine, compiled to about 1.6 MB of JavaScript, with no WebAssembly build and no server. The browser version doesn't need the speed of the JVM version. It needs to give the same results.
-
-## From a SQL generator to a DBMS
-
-Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). A language that only generates SQL needs a database before a query can run, and one query can't join tables that live in different engines. The first Wvlet Playground, for example, ran the generated SQL on DuckDB-Wasm. So in November 2026, Wvlet added its own engine. `wvlet run` now reads Parquet, Iceberg, JSON, and CSV files directly, and a [federated query](/docs/usage/federated-queries) joins a Trino table with a local CSV file. The compiler still generates SQL from the same typed logical plan, so a query also runs on DuckDB or Trino without changes.
 
 ## What's next
 
