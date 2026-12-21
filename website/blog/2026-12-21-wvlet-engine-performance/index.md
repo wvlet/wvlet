@@ -64,11 +64,27 @@ DuckDB is still faster in two cases: on scans with little else to do, such as TP
 
 Because the engine is built on Uni, the same code runs as a JVM program, as JavaScript, and as a native library. Wvlet uses all three, so you can run a query wherever your data and code already are.
 
-To use the command line on an Apple silicon Mac or Linux, install `wvlet` with Homebrew:
+To use the command line on an Apple silicon Mac or Linux, install `wvlet` with Homebrew, and start the REPL with `wv`. It comes with TPC-H data, so you can query right away. A query ends with `;`:
 
 ```bash
 brew install wvlet/wvlet/wvlet
-wvlet run "from tpch.sf1.lineitem group by l_returnflag agg _.count"
+wv
+```
+
+```text
+wv> from tpch.sf1.lineitem
+  │ group by l_returnflag
+  │ agg _.count as n;
+┌──────────────┬─────────┐
+│ l_returnflag │    n    │
+│    string    │  long   │
+├──────────────┼─────────┤
+│ A            │ 1482897 │
+│ N            │ 3039307 │
+│ R            │ 1480782 │
+├──────────────┴─────────┤
+│ 3 rows                 │
+└────────────────────────┘
 ```
 
 Running on the JVM doesn't mean installing Java. The Homebrew formula and the `wvlet` packages for macOS arm64 and Linux bundle their own Java 25 runtime, which jlink cuts down to the 16 JDK modules that Wvlet uses. The package also ships an ahead-of-time cache of the engine's classes, so a query starts faster:
