@@ -62,7 +62,7 @@ There is still room to grow. DuckDB is faster on scans with little else to do, s
 
 ## What's next
 
-TPC benchmarks are a starting point, not the finish line. The next step is your workloads: run Wvlet on your own data, and tell us where it falls short in [GitHub issues](https://github.com/wvlet/wvlet/issues). The results so far show that a portable DBMS can run at native speed, and that you don't have to choose between a better query language and a fast engine.
+TPC benchmarks are a starting point, not the finish line. Next, we will take the engine to more kinds of workloads and data. The results so far show that a portable DBMS can run at native speed, and that you don't have to choose between a better query language and a fast engine.
 
 ## Try it
 
