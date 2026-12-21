@@ -58,6 +58,10 @@ The biggest wins come from reading less data. The optimizer orders joins with th
 
 A fast engine also needs a fast data reader. Each time a profile showed the engine waiting on Parquet, the fix went into Uni, so any Scala application that reads Parquet with Uni gets the faster reader too.
 
+Running on the JVM doesn't mean installing Java. The Homebrew formula and the `wvlet` packages for macOS arm64 and Linux bundle their own Java 25 runtime, which jlink cuts down to the 16 JDK modules that Wvlet uses. The package also ships an ahead-of-time cache of the engine's classes, so a query starts faster. You install one download and nothing else:
+
+![The Java runtime on disk on macOS arm64. A full JDK 25 takes 385 MB with 71 modules. The runtime that jlink builds for wvlet takes 86 MB with 16 modules, and it is bundled inside the wvlet package.](./jlink-runtime-size.svg)
+
 DuckDB is still faster in two cases: on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
 ## What's next
@@ -67,7 +71,7 @@ So far, we have measured the engine on TPC benchmarks. Next, we will run it on m
 ## Try it
 
 - Open the [Wvlet Playground](https://wvlet.org/wvlet/playground/) and run a query in your browser.
-- Install the `wvlet` command by following [Installation](/docs/usage/install), and query the built-in TPC-H data:
+- Install the `wvlet` command by following [Installation](/docs/usage/install). On Apple silicon Macs and Linux, it needs no Java install. Then query the built-in TPC-H data:
 
 ```bash
 wvlet run "from tpch.sf1.lineitem group by l_returnflag agg _.count"
