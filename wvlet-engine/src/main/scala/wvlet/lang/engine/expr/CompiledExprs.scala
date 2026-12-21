@@ -124,6 +124,10 @@ object CompiledExpr:
     e match
       case _: CompiledExpr | _: FusedArith =>
         e
+      case x: InList if x.substringRegions && SubstringInList.of(x.child, x.values) != null =>
+        // Compares each string's region in place (`substring_in_lists`): a compiled substring
+        // would build the substrings, encoding a column held as Strings first
+        x.copy(child = mapped(x.child, rewrite))
       case _ if compilable(e) =>
         CompiledExpr(leavesOf(e))
       case _ if e.children.isEmpty =>
@@ -1359,7 +1363,8 @@ object CompiledExpr:
       leafOf: java.util.IdentityHashMap[VExpr, Integer],
       stages: Array[Stage],
       kinds: Array[Int],
-      slotKinds: Array[Int]
+      slotKinds: Array[Int],
+      leafPrefixes: Array[Int]
   ):
     private val leafKinds = leaves.map(e => kindOf(e.ptype)).toArray
 
@@ -1461,7 +1466,7 @@ object CompiledExpr:
           f.leafDoubles(k) = Kernels.asDoubles(v)
           f.leafNulls(k) = v.nulls
         case Y =>
-          CompiledBytes.setLeaf(f, k, v, leaves(k).ptype == PType.BinaryT)
+          CompiledBytes.setLeaf(f, k, v, leaves(k).ptype == PType.BinaryT, leafPrefixes(k))
         case _ =>
           val x = Kernels.asBool(v)
           f.leafBools(k) = x.values
@@ -1666,8 +1671,50 @@ object CompiledExpr:
         leafOf,
         stages.toArray,
         kinds.toArray,
-        slotKinds.toArray
+        slotKinds.toArray,
+        leaves.map(prefixOf).toArray
       )
+
+    /**
+      * The code points of `leaf` that the program reads when every read is a text substring of
+      * constant bounds from the start (TPC-H q22's `substring(c_phone, 1, 2)`), else -1: a leaf
+      * held as Strings is then encoded up to there only
+      */
+    private def prefixOf(leaf: VExpr): Int =
+      if leaf.ptype != PType.Str then
+        -1
+      else
+        var need                  = 0L
+        var found                 = false
+        def visit(e: VExpr): Unit = e
+          .children
+          .foreach { c =>
+            if isOp(c) then
+              visit(c)
+            else if VExpr.equal(c, leaf) then
+              found = true
+              val read =
+                e match
+                  case r: RowFn if r.args.headOption.exists(_ eq c) =>
+                    CompiledBytes.fnOf(r) match
+                      case Some(CompiledBytes.Fn.Substring(st, len, false))
+                          if st >= 1 && len >= 0 =>
+                        st - 1 + len
+                      case _ =>
+                        -1L
+                  case _ =>
+                    -1L
+              if read < 0 || need < 0 then
+                need = -1
+              else
+                need = math.max(need, read)
+          }
+        if isOp(tree) then
+          visit(tree)
+        if !found || need < 0 || need > Int.MaxValue / 2 then
+          -1
+        else
+          need.toInt
 
     private def constOf(e: VExpr): Option[Number] =
       e match

@@ -490,7 +490,7 @@ private[expr] object CompiledBytes:
     * not known to be ASCII), the entries of a dictionary-coded one, other strings encoded once, and
     * binary values copied
     */
-  def setLeaf(f: Frame, k: Int, v: Vec, binary: Boolean): Unit =
+  def setLeaf(f: Frame, k: Int, v: Vec, binary: Boolean, prefix: Int = -1): Unit =
     val n = v.size
     if binary then
       val blobs = new Array[Blob](n)
@@ -526,7 +526,7 @@ private[expr] object CompiledBytes:
       else if sv.holdsEntries then
         val entries                = sv.entryStrings
         val codes                  = sv.codes
-        val (data, offsets, ascii) = encode(entries.length, entries(_))
+        val (data, offsets, ascii) = encode(entries.length, entries(_), prefix)
         setBytes(f, k, data, offsets, codes, withPadding(sv.nulls, codes, n), ascii)
       else
         val values                 = sv.values
@@ -538,6 +538,8 @@ private[expr] object CompiledBytes:
               null
             else
               values(i)
+          ,
+          prefix
         )
         setBytes(f, k, data, offsets, null, nulls, ascii)
     end if
@@ -648,16 +650,27 @@ private[expr] object CompiledBytes:
     * The UTF-8 bytes of `count` strings (null: empty), with offsets and whether all are ASCII.
     * Fails over to the kernels on an unpaired surrogate, which UTF-8 can't hold
     */
-  private def encode(count: Int, str: Int => String): (Array[Byte], Array[Int], Boolean) =
+  /**
+    * The UTF-8 bytes of `count` strings, each cut after its first `prefix` code points when
+    * `prefix` is not negative (a leaf read only through substrings ending there)
+    */
+  private def encode(
+      count: Int,
+      str: Int => String,
+      prefix: Int = -1
+  ): (Array[Byte], Array[Int], Boolean) =
     val offsets = new Array[Int](count + 1)
+    val ends    = new Array[Int](count)
     var total   = 0L
     var ascii   = true
     var i       = 0
     while i < count do
       val s = str(i)
       if s != null then
-        val l = utf8Length(s)
-        if l != s.length then
+        val end = cutAt(s, prefix)
+        ends(i) = end
+        val l = utf8Length(s, end)
+        if l != end then
           ascii = false
         total += l
         if total > Int.MaxValue - 16 then
@@ -669,9 +682,10 @@ private[expr] object CompiledBytes:
     while i < count do
       val s = str(i)
       if s != null then
-        var at = offsets(i)
-        var k  = 0
-        while k < s.length do
+        val end = ends(i)
+        var at  = offsets(i)
+        var k   = 0
+        while k < end do
           val c = s.charAt(k)
           if c < 0x80 then
             data(at) = c.toByte
@@ -695,21 +709,39 @@ private[expr] object CompiledBytes:
             at += 3
           k += 1
       i += 1
+    end while
     (data, offsets, ascii)
 
   end encode
 
-  private def utf8Length(s: String): Int =
+  // The end, in chars, of the first `prefix` code points of s (all of s when prefix < 0)
+  private def cutAt(s: String, prefix: Int): Int =
+    if prefix < 0 || s.length <= prefix then
+      s.length
+    else
+      var k  = 0
+      var cp = 0
+      while cp < prefix && k < s.length do
+        if Character.isHighSurrogate(s.charAt(k)) && k + 1 < s.length &&
+          Character.isLowSurrogate(s.charAt(k + 1))
+        then
+          k += 2
+        else
+          k += 1
+        cp += 1
+      k
+
+  private def utf8Length(s: String, end: Int): Int =
     var l = 0
     var k = 0
-    while k < s.length do
+    while k < end do
       val c = s.charAt(k)
       if c < 0x80 then
         l += 1
       else if c < 0x800 then
         l += 2
       else if Character.isHighSurrogate(c) then
-        if k + 1 >= s.length || !Character.isLowSurrogate(s.charAt(k + 1)) then
+        if k + 1 >= end || !Character.isLowSurrogate(s.charAt(k + 1)) then
           throw Bail
         l += 4
         k += 1
