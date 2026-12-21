@@ -31,7 +31,7 @@ Fast analytical engines are written in C++ or Rust and compiled for each machine
 
 Scala compiles to three targets: JVM bytecode, JavaScript with [Scala.js](https://www.scala-js.org/), and native code with [Scala Native](https://scala-native.org/). A query engine written in Scala can run on all three, if everything under it runs there too. That is the hard part. An engine needs files, object storage, HTTP, compression, Parquet, and threads, and each platform provides them differently.
 
-## Uni makes every platform look the same
+## Uni gives the JVM, JavaScript, and native code one API
 
 [Uni](https://github.com/wvlet/uni) is a Scala 3 library for the whole stack, from logging and JSON to HTTP, RPC, and cloud data. It gives the engine one API for each platform service and picks the implementation for the platform:
 
@@ -40,7 +40,7 @@ Scala compiles to three targets: JVM bytecode, JavaScript with [Scala.js](https:
 - **Parquet, Iceberg, and Delta Lake.** One reader and writer for the table formats, with its own decoders for Snappy, ZSTD, and LZ4.
 - **The best of each platform.** On the JVM, Uni uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does. Elsewhere, it uses its own Scala code.
 
-As a result, about 94% of the engine code is shared by the JVM, JavaScript, and native builds. The rest, about 7,000 lines, bridges differences in threads and file I/O. A Parquet speedup in Uni speeds up the engine on every platform at once. Portable code doesn't have to be slow code either: Uni's ZSTD decompressor, written in Scala, reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
+As a result, about 94% of the engine code is shared by the JVM, JavaScript, and native builds. The rest, about 7,000 lines, bridges differences in threads and file I/O. A Parquet speedup in Uni speeds up the engine on all three at once. Portable code doesn't have to be slow code either: Uni's ZSTD decompressor, written in Scala, reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
 
 ## On the JVM, it is fast
 
