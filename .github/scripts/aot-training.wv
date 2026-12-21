@@ -45,3 +45,12 @@ where k < 2000
 select k, k % 5 as p, case k % 3 when 0 then 'a' when 1 then 'b' else 'c' as c
 order by k desc
 limit 3
+
+from 'aot-training.parquet'
+add case when k % 7 = 0 then null else k % 100 as m
+add case k % 5 when 0 then 1 when 1 then 3 when 2 then 5 else 0 as sw
+add case k % 4 when 0 then m * 2 when 1 then m + 1 when 2 then -m else k % 3 as sv
+add coalesce(m, k % 11, 0) + k % 3 as c
+add case when (k % 3 = 0 and m > 10) or not (k / 2.0 < 100.0) or m is null then 1 else 0 as b
+where (k % 9 + k % 4) * 2 > 3
+agg _.count as n, sw.sum as s1, sv.sum as s2, c.sum as s3, b.sum as s4

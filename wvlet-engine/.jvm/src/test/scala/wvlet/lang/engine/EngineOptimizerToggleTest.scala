@@ -373,6 +373,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // FusedArithTest checks that fused trees equal their kernels' values and errors, and
     // EngineFusedArithTest that the flag reaches projections and filters
     Optimization.FusedArith -> "Changes how numeric operator trees evaluate; they print as before",
+    // CompiledExprTest checks that compiled trees equal their kernels' values and errors, and
+    // EngineCompiledExprsTest that the flag reaches projections and filters
+    Optimization.CompiledExprs -> "Changes how scalar expressions evaluate; they print as before",
     // EngineAdaptivePartialAggsTest checks that the flag reaches the hash aggregations, and
     // FusedAccumulatorsTest that the column-major fold gives the same counts and sums
     Optimization.ColumnMajorFusedSums ->

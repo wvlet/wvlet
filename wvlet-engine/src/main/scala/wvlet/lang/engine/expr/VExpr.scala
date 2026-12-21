@@ -1713,6 +1713,24 @@ object Kernels:
 
   end intArith
 
+  // o(i) = fn(i) for each row not NULL in `nulls`
+  private inline def exactLoop(
+      n: Int,
+      o: Array[Long],
+      nulls: Array[Boolean],
+      inline fn: Int => Long
+  ): Unit =
+    var i = 0
+    if nulls == null then
+      while i < n do
+        o(i) = fn(i)
+        i += 1
+    else
+      while i < n do
+        if !nulls(i) then
+          o(i) = fn(i)
+        i += 1
+
   private def arithOf(op: ArithOp, l: Vec, r: Vec, out: PType, nulls: Array[Boolean]): Vec =
     val n = l.size
     out match
@@ -1722,19 +1740,15 @@ object Kernels:
         val o           = new Array[Long](n)
         var resultNulls = nulls
         var i           = 0
+        // A NULL row's value is unspecified (a CASE leaves another branch's there), so it never
+        // overflows, as in intArith
         op match
           case ArithOp.Add =>
-            while i < n do
-              o(i) = Math.addExact(a(i), b(i))
-              i += 1
+            exactLoop(n, o, nulls, j => Math.addExact(a(j), b(j)))
           case ArithOp.Sub =>
-            while i < n do
-              o(i) = Math.subtractExact(a(i), b(i))
-              i += 1
+            exactLoop(n, o, nulls, j => Math.subtractExact(a(j), b(j)))
           case ArithOp.Mul =>
-            while i < n do
-              o(i) = Math.multiplyExact(a(i), b(i))
-              i += 1
+            exactLoop(n, o, nulls, j => Math.multiplyExact(a(j), b(j)))
           case ArithOp.IntDiv | ArithOp.Div | ArithOp.Mod =>
             val mod = op == ArithOp.Mod
             // `//` and `%` by zero fail, as in DuckDB; `/` of integers is a double in SQL

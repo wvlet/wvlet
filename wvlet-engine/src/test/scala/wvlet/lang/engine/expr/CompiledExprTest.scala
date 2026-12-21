@@ -1,0 +1,523 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.expr
+
+import wvlet.lang.engine.vector.*
+import wvlet.uni.test.UniTest
+
+import scala.util.Random
+
+/**
+  * `compiled_exprs`: random trees of every instruction the compiler covers evaluate as their
+  * kernels do, with the same values, NULLs, and errors, at batch sizes around the chunk size
+  */
+class CompiledExprTest extends UniTest:
+  private val numeric = IndexedSeq(PType.Int32, PType.Int64, PType.Float64)
+  private val sizes   = Seq(0, 1, 1023, 1024, 1025, 3000)
+
+  // Columns: two of each numeric type (plain, then with edge values), two BOOLEANs, and one string
+  // of numbers and words, which a cast to a number fails on
+  private def colOf(t: PType, edge: Boolean): Int =
+    t match
+      case PType.Bool =>
+        6 + (
+          if edge then
+            1
+          else
+            0
+        )
+      case PType.Str =>
+        8
+      case _ =>
+        numeric.indexOf(t) * 2 + (
+          if edge then
+            1
+          else
+            0
+        )
+
+  // Small values without zero, so that most divisions succeed
+  private def nonZero(rnd: Random): Int = (rnd.nextInt(20) + 1) * (rnd.nextInt(2) * 2 - 1)
+
+  private def nullsOf(n: Int, rnd: Random): Array[Boolean] =
+    if rnd.nextBoolean() then
+      Array.fill(n)(rnd.nextInt(7) == 0)
+    else
+      null
+
+  // NULL slots hold 0, which divides by zero unless the NULL is skipped
+  private def column(t: PType, edge: Boolean, n: Int, rnd: Random): Vec =
+    val nulls                 = nullsOf(n, rnd)
+    def zero(i: Int): Boolean = nulls != null && nulls(i)
+    t match
+      case PType.Int32 =>
+        val edges = Array(Int.MinValue, Int.MaxValue, 0, -1, 1, 46341)
+        IntVec(
+          PType.Int32,
+          Array.tabulate(n)(i =>
+            if zero(i) then
+              0
+            else if edge && rnd.nextInt(300) == 0 then
+              edges(rnd.nextInt(edges.length))
+            else
+              nonZero(rnd)
+          ),
+          nulls
+        )
+      case PType.Int64 =>
+        val edges = Array(Long.MinValue, Long.MaxValue, 0L, -1L, 3037000500L)
+        LongVec(
+          PType.Int64,
+          Array.tabulate(n)(i =>
+            if zero(i) then
+              0L
+            else if edge && rnd.nextInt(300) == 0 then
+              edges(rnd.nextInt(edges.length))
+            else
+              nonZero(rnd).toLong
+          ),
+          nulls
+        )
+      case PType.Float64 =>
+        val edges = Array(Double.NaN, Double.PositiveInfinity, -0.0, 0.0, 3e9, -3e19, 2.5, -2.5)
+        DoubleVec(
+          Array.tabulate(n)(i =>
+            if zero(i) then
+              0.0
+            else if edge && rnd.nextInt(200) == 0 then
+              edges(rnd.nextInt(edges.length))
+            else
+              (rnd.nextInt(401) - 200) / 8.0
+          ),
+          nulls
+        )
+      case PType.Bool =>
+        BoolVec(Array.fill(n)(rnd.nextBoolean()), nulls)
+      case _ =>
+        StrVec(
+          Array.tabulate(n)(i =>
+            if zero(i) then
+              null
+            else if rnd.nextInt(3) == 0 then
+              "x"
+            else
+              (rnd.nextInt(41) - 20).toString
+          ),
+          nulls
+        )
+    end match
+
+  end column
+
+  private def batch(n: Int, seed: Int): Batch =
+    val rnd  = Random(seed)
+    val cols =
+      numeric.flatMap(t => Seq(column(t, false, n, rnd), column(t, true, n, rnd))) ++
+        Seq(column(PType.Bool, false, n, rnd), column(PType.Bool, false, n, rnd)) ++
+        Seq(column(PType.Str, false, n, rnd))
+    Batch(cols.toArray, n)
+
+  private def ref(t: PType, rnd: Random): VExpr =
+    val k = colOf(t, rnd.nextBoolean())
+    ColRef(k, t, s"c${k}")
+
+  private def leaf(t: PType, rnd: Random): VExpr =
+    rnd.nextInt(10) match
+      case 0 =>
+        Const(null, t)
+      case 1 | 2 =>
+        t match
+          case PType.Int32 =>
+            Const(rnd.nextInt(9) - 2, t)
+          case PType.Int64 =>
+            Const(rnd.nextLong(9) - 2, t)
+          case PType.Float64 =>
+            Const((rnd.nextInt(17) - 4) / 2.0, t)
+          case _ =>
+            Const(rnd.nextBoolean(), t)
+      case 3 if t != PType.Bool =>
+        // A leaf the compiler doesn't cover, which fails on the words
+        CastExpr(ref(PType.Str, rnd), t)
+      case _ =>
+        ref(t, rnd)
+
+  // A type whose values cast to t as CASE and COALESCE cast their branches
+  private def branchType(t: PType, rnd: Random): PType =
+    t match
+      case PType.Int64 if rnd.nextBoolean() =>
+        PType.Int32
+      case PType.Float64 if rnd.nextInt(3) == 0 =>
+        numeric(rnd.nextInt(2))
+      case other =>
+        other
+
+  // A random tree of type t
+  private def tree(t: PType, depth: Int, rnd: Random): VExpr =
+    if depth == 0 then
+      leaf(t, rnd)
+    else
+      def sub(u: PType): VExpr = tree(u, depth - 1, rnd)
+      rnd.nextInt(14) match
+        case 0 =>
+          leaf(t, rnd)
+        case 1 =>
+          caseWhen(t, depth, rnd)
+        case 2 =>
+          switchCase(t, depth, rnd)
+        case 3 =>
+          Coalesce(Seq.fill(2 + rnd.nextInt(2))(sub(branchType(t, rnd))), t)
+        case _ if t == PType.Bool =>
+          rnd.nextInt(6) match
+            case 0 =>
+              AndExpr(sub(PType.Bool), sub(PType.Bool))
+            case 1 =>
+              OrExpr(sub(PType.Bool), sub(PType.Bool))
+            case 2 =>
+              NotExpr(sub(PType.Bool))
+            case 3 =>
+              IsNullExpr(sub(numeric(rnd.nextInt(3))), negate = rnd.nextBoolean())
+            case _ =>
+              val u = numeric(rnd.nextInt(3))
+              Compare(CmpOp.values(rnd.nextInt(CmpOp.values.length)), sub(u), sub(u))
+        case 4 =>
+          Negate(sub(t))
+        case 5 =>
+          CastExpr(sub(numeric(rnd.nextInt(3))), t, tryCast = rnd.nextInt(4) == 0)
+        case _ =>
+          val op     = ArithOp.values(rnd.nextInt(ArithOp.values.length))
+          val (l, r) =
+            t match
+              case PType.Float64 =>
+                (numeric(rnd.nextInt(3)), numeric(rnd.nextInt(3)))
+              case PType.Int64 =>
+                (numeric(rnd.nextInt(2)), numeric(rnd.nextInt(2)))
+              case _ =>
+                (PType.Int32, PType.Int32)
+          Arith(op, sub(l), sub(r), t)
+      end match
+
+  private def caseWhen(t: PType, depth: Int, rnd: Random): VExpr =
+    val whens =
+      Seq.fill(1 + rnd.nextInt(3))(
+        (tree(PType.Bool, depth - 1, rnd), tree(branchType(t, rnd), depth - 1, rnd))
+      )
+    val elseExpr =
+      if rnd.nextBoolean() then
+        Some(tree(branchType(t, rnd), depth - 1, rnd))
+      else
+        None
+    CaseWhen(whens, elseExpr, t, lookup = rnd.nextBoolean())
+
+  // CASE x WHEN c1 ... over an integer x: a table of near or of far-apart constants
+  private def switchCase(t: PType, depth: Int, rnd: Random): VExpr =
+    val u      = numeric(rnd.nextInt(2))
+    val x      = tree(u, depth - 1, rnd)
+    val far    = rnd.nextInt(4) == 0
+    val consts =
+      Seq.fill(3 + rnd.nextInt(4)) {
+        val c =
+          if far then
+            rnd.nextLong(1L << 40) - (1L << 39)
+          else
+            rnd.nextInt(11) - 5L
+        if u == PType.Int32 then
+          Const(c.toInt, u)
+        else
+          Const(c, u)
+      }
+    // Constant branches half of the time, which read their values from the table
+    def value(): VExpr =
+      if rnd.nextBoolean() then
+        t match
+          case _ if rnd.nextInt(6) == 0 =>
+            Const(null, t)
+          case PType.Int32 =>
+            Const(rnd.nextInt(5), t)
+          case PType.Int64 =>
+            Const(rnd.nextInt(5).toLong, t)
+          case PType.Float64 =>
+            Const(rnd.nextInt(5) / 2.0, t)
+          case _ =>
+            Const(rnd.nextBoolean(), t)
+      else
+        tree(branchType(t, rnd), depth - 1, rnd)
+    val whens = consts.map { c =>
+      val cond =
+        if rnd.nextBoolean() then
+          Compare(CmpOp.Eq, x, c)
+        else
+          Compare(CmpOp.Eq, c, x)
+      (cond, value())
+    }
+    val elseExpr =
+      if rnd.nextBoolean() then
+        Some(value())
+      else
+        None
+    CaseWhen(whens, elseExpr, t, lookup = rnd.nextBoolean())
+
+  end switchCase
+
+  // The rows of an evaluation, or its error
+  private def outcome(e: VExpr, b: Batch): Either[String, Seq[Any]] =
+    try
+      val v = e.eval(b)
+      Right(
+        (0 until v.size).map { i =>
+          if v.isNull(i) then
+            null
+          else
+            v.get(i) match
+              case d: Double =>
+                java.lang.Double.doubleToLongBits(d)
+              case other =>
+                other
+        }
+      )
+    catch
+      case e: Exception =>
+        Left(s"${e.getClass.getName}: ${e.getMessage}")
+
+  // Equal outcomes; the JIT throws hot overflows of `Math.addExact` and the like without their
+  // messages, so a missing message matches any of the same class
+  private def same(a: Either[String, Seq[Any]], b: Either[String, Seq[Any]]): Boolean =
+    (a, b) match
+      case (Left(x), Left(y)) if x.endsWith(": null") || y.endsWith(": null") =>
+        x.takeWhile(_ != ':') == y.takeWhile(_ != ':')
+      case _ =>
+        a == b
+
+  // The first row in which two outcomes differ, or the outcomes when either is an error
+  private def difference(a: Either[String, Seq[Any]], b: Either[String, Seq[Any]]): String =
+    (a, b) match
+      case (Right(x), Right(y)) =>
+        val i = x.indices.find(i => x(i) != y(i)).getOrElse(-1)
+        s"row ${i}: ${x.lift(i)} compiled, ${y.lift(i)} by the kernels"
+      case _ =>
+        s"${a.left.toOption.getOrElse("rows")} compiled, ${b
+            .left
+            .toOption
+            .getOrElse("rows")} by the kernels"
+
+  test("evaluate random trees as their kernels do, with the same values, NULLs, and errors") {
+    val rnd      = Random(17)
+    val types    = numeric :+ PType.Bool
+    var compiled = 0
+    var direct   = 0
+    var ok       = 0
+    (0 until 600).foreach { k =>
+      val t = types(k % types.size)
+      val e = tree(t, 2 + rnd.nextInt(3), rnd)
+      CompiledExpr.rewrite(e) match
+        case c: CompiledExpr =>
+          compiled += 1
+          c.display shouldBe e.display
+          c.id shouldBe e.id
+          sizes.foreach { n =>
+            val b = batch(n, k * 7 + n)
+            val o = outcome(CompiledExpr(c.tree), b)
+            if !same(o, outcome(e, b)) then
+              fail(s"${e.display} over ${n} rows: ${difference(o, outcome(e, b))}")
+            if o.isRight && n > 0 then
+              ok += 1
+              // Without falling back to the kernels
+              if CompiledExpr.compile(c.tree).eval(b) != null then
+                direct += 1
+          }
+        case _ =>
+    }
+    debug(s"compiled ${compiled}, succeeded ${ok}, of which without fallback ${direct}")
+    (compiled >= 250) shouldBe true
+    (ok >= 400) shouldBe true
+    (direct * 2 >= ok) shouldBe true
+  }
+
+  private val n  = ColRef(0, PType.Int32, "n")
+  private val d  = ColRef(1, PType.Int32, "d")
+  private val s  = ColRef(2, PType.Str, "s")
+  private val ok = ColRef(3, PType.Bool, "ok")
+
+  // Divisors with zeros, and words where `ok` is false
+  private def guardBatch(size: Int): Batch =
+    val rnd = Random(size)
+    val ds  = Array.tabulate(size)(i => rnd.nextInt(5) - 2)
+    val ws  = Array.tabulate(size)(i => rnd.nextInt(3) != 0)
+    Batch(
+      Array(
+        IntVec(PType.Int32, Array.tabulate(size)(i => rnd.nextInt(100) - 50), null),
+        IntVec(PType.Int32, ds, null),
+        StrVec(
+          Array.tabulate(size)(i =>
+            if ws(i) then
+              (i % 50).toString
+            else
+              "x"
+          ),
+          null
+        ),
+        BoolVec(ws, null)
+      ),
+      size
+    )
+
+  private def compiles(e: VExpr): CompiledExpr =
+    CompiledExpr.rewrite(e) match
+      case c: CompiledExpr =>
+        c
+      case other =>
+        fail(s"Not compiled: ${other}")
+
+  test("fail on no row that a guard keeps from a branch") {
+    val int = PType.Int32
+    // CASE WHEN d <> 0 THEN n % d + 1 END: a check the active rows skip
+    val mod = CaseWhen(
+      Seq(
+        (
+          Compare(CmpOp.Ne, d, Const(0, int)),
+          Arith(ArithOp.Add, Arith(ArithOp.Mod, n, d, int), Const(1, int), int)
+        )
+      ),
+      None,
+      int
+    )
+    // CASE WHEN ok THEN cast(s as int) + 1 ELSE -1 END: a failing leaf on the needed rows only
+    val cast = CaseWhen(
+      Seq((ok, Arith(ArithOp.Add, CastExpr(s, int), Const(1, int), int))),
+      Some(Const(-1, int)),
+      int
+    )
+    // NOT ok OR cast(s as int) > 3, and d = 0 OR n // d > 1: right sides guarded by the left
+    val or  = OrExpr(NotExpr(ok), Compare(CmpOp.Gt, CastExpr(s, int), Const(3, int)))
+    val and = AndExpr(
+      Compare(CmpOp.Ne, d, Const(0, int)),
+      Compare(CmpOp.Gt, Arith(ArithOp.IntDiv, n, d, int), Const(1, int))
+    )
+    // COALESCE(CASE WHEN ok THEN NULL ELSE 0 END, cast(s as int) * 2)
+    val coalesce = Coalesce(
+      Seq(
+        CaseWhen(Seq((ok, Const(null, int))), Some(Const(0, int)), int),
+        Arith(ArithOp.Mul, CastExpr(s, int), Const(2, int), int)
+      ),
+      int
+    )
+    Seq(mod, cast, or, and, coalesce).foreach { e =>
+      val c = compiles(e)
+      sizes.foreach { size =>
+        val b = guardBatch(size)
+        val o = outcome(c, b)
+        o shouldBe outcome(e, b)
+        o.isRight shouldBe true
+        if size > 0 then
+          // Without falling back to the kernels
+          (CompiledExpr.compile(c.tree).eval(b) != null) shouldBe true
+      }
+    }
+  }
+
+  test("fail as the kernels do on a row that reaches a failing part") {
+    val int = PType.Int32
+    val e   = Arith(ArithOp.Add, Arith(ArithOp.Mod, n, d, int), Const(1, int), int)
+    val c   = compiles(e)
+    val b   = guardBatch(100)
+    val o   = outcome(c, b)
+    o shouldBe outcome(e, b)
+    o.isLeft shouldBe true
+  }
+
+  test("look a CASE over one integer up in a table, and leave a table over strings to its kernel") {
+    val int    = PType.Int32
+    val digits = (0 until 5).map(k => (Compare(CmpOp.Eq, n, Const(k, int)), Const(k * 10, int)))
+    val sw     = CaseWhen(digits, Some(Arith(ArithOp.Mul, n, Const(2, int), int)), int)
+    val c      = compiles(sw.copy(lookup = true))
+    // The compiled tree leaves the kernel's table out
+    c.tree shouldMatch {
+      case x: CaseWhen if !x.lookup =>
+    }
+    val b = guardBatch(2000)
+    outcome(c, b) shouldBe outcome(sw, b)
+    val strs = (0 until 5).map(k =>
+      (Compare(CmpOp.Eq, s, Const(k.toString, PType.Str)), Arith(ArithOp.Add, n, n, int))
+    )
+    val byString = CaseWhen(strs, None, int, lookup = true)
+    CompiledExpr.rewrite(byString) shouldMatch {
+      case x: CaseWhen if x.lookup =>
+    }
+    // Without the kernel's table, the compiler takes it
+    compiles(byString.copy(lookup = false))
+  }
+
+  test("compile below the top-level ANDs and ORs of a filter condition") {
+    val int  = PType.Int32
+    val gt   = Compare(CmpOp.Gt, Arith(ArithOp.Add, n, Const(1, int), int), Const(0, int))
+    val lt   = Compare(CmpOp.Lt, Arith(ArithOp.Mul, n, d, int), Const(5, int))
+    val cond = AndExpr(gt, OrExpr(lt, NotExpr(ok)))
+    CompiledExpr.rewriteCondition(cond) shouldBe
+      AndExpr(CompiledExpr(gt), OrExpr(CompiledExpr(lt), NotExpr(ok)))
+    CompiledExpr.rewrite(cond) shouldBe CompiledExpr(cond)
+    // A condition over one string column stays for its dictionary entries
+    val strs = NotExpr(
+      OrExpr(
+        Compare(CmpOp.Eq, s, Const("a", PType.Str)),
+        Compare(CmpOp.Eq, s, Const("b", PType.Str))
+      )
+    )
+    CompiledExpr.rewrite(strs) shouldBe strs
+  }
+
+  test("evaluate by the kernels after too many batches fall back") {
+    val int = PType.Int32
+    val e   = Arith(ArithOp.Add, Arith(ArithOp.Mod, n, d, int), Const(1, int), int)
+    val c   = compiles(e)
+    // Divisors without zeros except in a one-row batch
+    val fine = Batch(Array(IntVec(int, Array(4, 5, 6), null), IntVec(int, Array(1, 2, 3), null)), 3)
+    val zero = Batch(Array(IntVec(int, Array(4), null), IntVec(int, Array(0), null)), 1)
+    (0 until 15).foreach(_ => outcome(c, fine) shouldBe outcome(e, fine))
+    c.isDisabled shouldBe false
+    (0 until 2).foreach(_ => outcome(c, zero).isLeft shouldBe true)
+    c.isDisabled shouldBe true
+    outcome(c, fine) shouldBe outcome(e, fine)
+  }
+
+  test("let BIGINT arithmetic overflow in no NULL row, as INTEGER arithmetic does") {
+    // A CASE leaves another branch's value in its NULL rows
+    val l = LongVec(PType.Int64, Array(Long.MaxValue, 1L), Array(true, false))
+    val r = LongVec(PType.Int64, Array(1L, 1L), null)
+    ArithOp
+      .values
+      .filter(op => op == ArithOp.Add || op == ArithOp.Sub || op == ArithOp.Mul)
+      .foreach { op =>
+        val v = Kernels.arith(
+          op,
+          l,
+          op match
+            case ArithOp.Sub =>
+              LongVec(PType.Int64, Array(-1L, 1L), null)
+            case ArithOp.Mul =>
+              LongVec(PType.Int64, Array(2L, 1L), null)
+            case _ =>
+              r
+          ,
+          PType.Int64
+        )
+        v.isNull(0) shouldBe true
+        v.isNull(1) shouldBe false
+      }
+  }
+
+  test("keep a NULL literal branch NULL when a guard evaluates it over some rows") {
+    val b = guardBatch(4)
+    Guarded.onRows(b, PType.Int32, Array(1, 2), _ => null) shouldBe null
+  }
+
+end CompiledExprTest

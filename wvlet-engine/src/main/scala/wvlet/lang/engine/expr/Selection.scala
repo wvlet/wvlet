@@ -133,7 +133,7 @@ object Selection:
   def isSafe(e: VExpr): Boolean =
     val self =
       e match
-        case _: ColRef | _: Const | _: Materialized | _: FusedArith =>
+        case _: ColRef | _: Const | _: Materialized | _: FusedArith | _: CompiledExpr =>
           true
         case _: Compare | _: NullSafeDistinct | _: IsNullExpr | _: InList | _: LikeExpr |
             _: AndExpr | _: OrExpr | _: NotExpr | _: InExprs | _: Coalesce | _: CaseWhen |
@@ -192,7 +192,7 @@ object Selection:
         case _: FusedDecimalMul =>
           // Costs as the decimal Arith it replaces, so that fusing doesn't reorder conjuncts
           3
-        case _: FusedArith =>
+        case _: FusedArith | _: CompiledExpr =>
           // Costs as the tree it holds
           0
         case c: CastExpr =>

@@ -63,7 +63,10 @@ private[engine] object Guarded:
     else
       onRows(b, ptype, idx, f)
 
-  /** `f` over the rows at `idx`, scattered back to their positions, NULL elsewhere */
+  /**
+    * `f` over the rows at `idx`, scattered back to their positions, NULL elsewhere. A null from `f`
+    * (a NULL literal CASE branch) stays null, as over the whole batch
+    */
   def onRows(b: Batch, ptype: PType, idx: Array[Int], f: Batch => Vec): Vec =
     val n = b.size
     val k = idx.length
@@ -71,6 +74,8 @@ private[engine] object Guarded:
       Vec.nullVec(ptype, n)
     else
       val v = f(b.take(idx, k))
+      if v == null then
+        return null
       // Row i reads row inv(i) of v, or NULL (-1)
       val inv = Vec.filledInts(n, -1)
       var j   = 0

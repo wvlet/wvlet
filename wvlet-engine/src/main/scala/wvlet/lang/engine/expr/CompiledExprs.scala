@@ -1,0 +1,1793 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.expr
+
+import wvlet.lang.engine.plan.VExprs
+import wvlet.lang.engine.vector.*
+
+import java.util.concurrent.atomic.AtomicInteger
+import scala.collection.mutable
+import scala.util.control.ControlThrowable
+import scala.util.control.NonFatal
+
+/**
+  * A scalar expression compiled into a program of loops over chunk-sized registers
+  * (`compiled_exprs`): BOOLEAN, INTEGER/BIGINT, and DOUBLE registers, each with its own NULL mask.
+  * The program covers arithmetic, negation, and casts among those types, comparisons, AND / OR /
+  * NOT, IS NULL, COALESCE, and CASE (a CASE testing one integer operand against constants looks
+  * each row's branch up in a table). Any other expression in the tree is a leaf, evaluated by its
+  * kernel.
+  *
+  * The expression prints as, and has the id of, the tree it holds. A leaf that a guard needs on
+  * some rows only (a CASE branch or later condition, a later COALESCE argument, the right side of
+  * AND / OR), and that can fail, is evaluated on those rows only, as [[Guarded]] evaluates it. When
+  * a row would overflow, divide by zero, or cast a value out of range, or a leaf fails, the batch
+  * is evaluated by the tree's own kernels instead, so that errors and NULLs come from the same
+  * code. A node whose batches fall back that way more than once in 16 evaluates by its kernels from
+  * then on.
+  */
+case class CompiledExpr(tree: VExpr) extends VExpr:
+  override def children: Seq[VExpr] = Seq(tree)
+  def ptype: PType                  = tree.ptype
+  def display: String               = tree.display
+  def id: ExprId                    = tree.id
+
+  private lazy val program: CompiledExpr.Program = CompiledExpr.compile(tree)
+
+  // Shared by the operator's parallel morsels: the node is created per query and operator
+  private val batches = AtomicInteger()
+  private val bails   = AtomicInteger()
+  @volatile
+  private var disabled = false
+
+  def eval(b: Batch): Vec =
+    // The kernels evaluate constant operands even over no rows, failing as they do
+    if disabled || b.size == 0 then
+      tree.eval(b)
+    else
+      val v = program.eval(b)
+      val k = batches.incrementAndGet()
+      if v == null then
+        val f = bails.incrementAndGet()
+        if k >= CompiledExpr.MinBatchesToDisable && f * CompiledExpr.DisableRatio > k then
+          disabled = true
+        program.fallback(b)
+      else
+        v
+
+  /** Whether the node evaluates by its kernels after too many fallbacks (for tests) */
+  private[expr] def isDisabled: Boolean = disabled
+
+end CompiledExpr
+
+object CompiledExpr:
+
+  /** Rows per chunk of the registers */
+  private[expr] final val Chunk = 1024
+
+  /** The fewest operators a compiled tree has: one operator writes one vector either way */
+  final val MinOps = 2
+
+  /** More than one fallback in this many batches switches a node to its kernels */
+  private final val DisableRatio = 16
+
+  private final val MinBatchesToDisable = 16
+
+  /** Fewer WHENs than this compare one by one: a branch table pays off only over several */
+  private final val MinSwitchWhens = 3
+
+  // A dense switch table covers constants this close together
+  private final val MaxDenseSwitch = 4096
+
+  /** Thrown for a row the program doesn't compute as the kernels do, or a failing leaf */
+  private object Bail extends ControlThrowable
+
+  // Register kinds
+  private final val B = 0
+  private final val L = 1
+  private final val D = 2
+
+  private def kindOf(t: PType): Int =
+    t match
+      case PType.Bool =>
+        B
+      case PType.Int32 | PType.Int64 =>
+        L
+      case PType.Float64 =>
+        D
+      case _ =>
+        -1
+
+  // All-false NULLs of a register or leaf without NULLs; never written
+  private val NoNulls = new Array[Boolean](Chunk)
+
+  /**
+    * `e` with each maximal tree of at least [[MinOps]] operators the program computes compiled into
+    * a [[CompiledExpr]]. Expression types [[VExprs.mapChildren]] doesn't know stay as they are
+    */
+  def rewrite(e: VExpr): VExpr =
+    e match
+      case _: CompiledExpr | _: FusedArith =>
+        e
+      case _ if isOp(e) && ops(e) >= MinOps =>
+        CompiledExpr(leavesOf(e))
+      case _ if e.children.isEmpty =>
+        e
+      case _ =>
+        mapped(e, rewrite)
+
+  /**
+    * A filter condition rewritten as [[rewrite]] does below its top-level ANDs and ORs, which
+    * [[Selection]] evaluates part by part, short-circuited and reordered
+    */
+  def rewriteCondition(e: VExpr): VExpr =
+    e match
+      case AndExpr(l, r) =>
+        AndExpr(rewriteCondition(l), rewriteCondition(r))
+      case OrExpr(l, r) =>
+        OrExpr(rewriteCondition(l), rewriteCondition(r))
+      case _ =>
+        rewrite(e)
+
+  private def mapped(e: VExpr, f: VExpr => VExpr): VExpr =
+    try
+      VExprs.mapChildren(e, f)
+    catch
+      case _: IllegalStateException =>
+        e
+
+  // The operators of the tree rooted at e, with their leaves rewritten. A CASE the program
+  // computes doesn't look its branches up with the kernel's table (`case_lookup`)
+  private def leavesOf(e: VExpr): VExpr =
+    if isOp(e) then
+      mapped(e, leavesOf) match
+        case c: CaseWhen if c.lookup =>
+          c.copy(lookup = false)
+        case other =>
+          other
+    else
+      rewrite(e)
+
+  private def ops(e: VExpr): Int =
+    if isOp(e) then
+      1 + e.children.map(ops).sum
+    else
+      0
+
+  private def isNullConst(e: VExpr): Boolean =
+    e match
+      case Const(null, _) =>
+        true
+      case _ =>
+        false
+
+  // Whether a branch of type `from` casts to `to` as the program computes it: a widening
+  private def castable(from: PType, to: PType): Boolean =
+    from == to && kindOf(to) >= 0 ||
+      (from == PType.Int32 && to == PType.Int64) ||
+      (from.isIntegral && to == PType.Float64)
+
+  /** Whether `e` is an operator the program computes */
+  private[expr] def isOp(e: VExpr): Boolean =
+    e match
+      case _: Arith | _: Negate | _: CastExpr =>
+        FusedArith.isOp(e)
+      case Compare(_, l, r) =>
+        l.ptype == r.ptype && kindOf(l.ptype) > B
+      case AndExpr(l, r) =>
+        l.ptype == PType.Bool && r.ptype == PType.Bool && !perDictEntry(e)
+      case OrExpr(l, r) =>
+        l.ptype == PType.Bool && r.ptype == PType.Bool && !perDictEntry(e)
+      case NotExpr(c) =>
+        c.ptype == PType.Bool && !perDictEntry(e)
+      case IsNullExpr(c, _, deferred) =>
+        !deferred && kindOf(c.ptype) >= 0
+      case Coalesce(args, t) =>
+        kindOf(t) >= 0 && args.exists(!isNullConst(_)) &&
+        args.forall(a => isNullConst(a) || castable(a.ptype, t))
+      case c: CaseWhen =>
+        def branch(v: VExpr): Boolean = isNullConst(v) || castable(v.ptype, c.ptype)
+        kindOf(c.ptype) >= 0 && c.whens.forall((w, v) => w.ptype == PType.Bool && branch(v)) &&
+        c.elseExpr.forall(branch) &&
+        // A table over strings stays with the kernel
+        !(c.lookup && switchOf(c).exists(_.operand.ptype == PType.Str))
+      case _ =>
+        false
+
+  // A condition that a filter evaluates once per dictionary entry ([[DictionaryPredicates]])
+  private def perDictEntry(e: VExpr): Boolean = DictionaryPredicates.singleStrColumn(e).isDefined
+
+  /** A CASE whose conditions all test one operand for equality with constants */
+  private final case class Switch(operand: VExpr, consts: IndexedSeq[Any])
+
+  private def switchOf(c: CaseWhen): Option[Switch] =
+    if c.whens.size < MinSwitchWhens then
+      None
+    else
+      // Only literal constants, as CaseWhen.Lookup takes them
+      val tests = c
+        .whens
+        .map(_._1)
+        .map {
+          case Compare(CmpOp.Eq, l, Const(v, t)) if t == l.ptype && !l.isInstanceOf[Const] =>
+            Some((l, v))
+          case Compare(CmpOp.Eq, Const(v, t), r) if t == r.ptype && !r.isInstanceOf[Const] =>
+            Some((r, v))
+          case _ =>
+            None
+        }
+      if tests.exists(_.isEmpty) then
+        None
+      else
+        val ts      = tests.flatten
+        val operand = ts.head._1
+        if ts.forall((x, v) => x == operand && v != null) && !RowFn.callsVolatile(operand) then
+          Some(Switch(operand, ts.map(_._2).toIndexedSeq))
+        else
+          None
+
+  /** Registers, leaf values, and spilled values of one evaluation */
+  private[expr] final class Frame(kinds: Array[Int], leafCount: Int, slotKinds: Array[Int]):
+    private def regs[A](k: Int, mk: => A)(using scala.reflect.ClassTag[A]): Array[A] =
+      Array.tabulate(kinds.length)(r =>
+        if kinds(r) == k then
+          mk
+        else
+          null.asInstanceOf[A]
+      )
+
+    val longs: Array[Array[Long]]     = regs(L, new Array[Long](Chunk))
+    val doubles: Array[Array[Double]] = regs(D, new Array[Double](Chunk))
+    val bools: Array[Array[Boolean]]  = regs(B, new Array[Boolean](Chunk))
+    // A register's NULLs in the current chunk are in `nulls` when `has` is set; none otherwise
+    val nulls: Array[Array[Boolean]] = Array.fill(kinds.length)(new Array[Boolean](Chunk))
+    val has: Array[Boolean]          = new Array[Boolean](kinds.length)
+
+    // Leaf values over the whole batch
+    val leafInts: Array[Array[Int]]       = new Array[Array[Int]](leafCount)
+    val leafLongs: Array[Array[Long]]     = new Array[Array[Long]](leafCount)
+    val leafDoubles: Array[Array[Double]] = new Array[Array[Double]](leafCount)
+    val leafBools: Array[Array[Boolean]]  = new Array[Array[Boolean]](leafCount)
+    val leafNulls: Array[Array[Boolean]]  = new Array[Array[Boolean]](leafCount)
+    // A guarded leaf that no row needs: every row is NULL
+    val leafAllNull: Array[Boolean] = new Array[Boolean](leafCount)
+
+    // Registers spilled over the whole batch between stages, kept for the next batches
+    val slotLongs: Array[Array[Long]]     = new Array[Array[Long]](slotKinds.length)
+    val slotDoubles: Array[Array[Double]] = new Array[Array[Double]](slotKinds.length)
+    val slotBools: Array[Array[Boolean]]  = new Array[Array[Boolean]](slotKinds.length)
+    val slotNulls: Array[Array[Boolean]]  = new Array[Array[Boolean]](slotKinds.length)
+
+    // The result
+    var outInts: Array[Int]       = null
+    var outLongs: Array[Long]     = null
+    var outDoubles: Array[Double] = null
+    var outBools: Array[Boolean]  = null
+    var outNulls: Array[Boolean]  = null
+    var outAnyNull: Boolean       = false
+    var outLength: Int            = 0
+    def prepare(n: Int): Unit     =
+      var k = 0
+      while k < slotKinds.length do
+        if slotNulls(k) == null || slotNulls(k).length < n then
+          slotNulls(k) = new Array[Boolean](n)
+          slotKinds(k) match
+            case L =>
+              slotLongs(k) = new Array[Long](n)
+            case D =>
+              slotDoubles(k) = new Array[Double](n)
+            case _ =>
+              slotBools(k) = new Array[Boolean](n)
+        k += 1
+      outNulls = null
+      outAnyNull = false
+      outLength = n
+
+    def clear(): Unit =
+      java.util.Arrays.fill(leafInts.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(leafLongs.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(leafDoubles.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(leafBools.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(leafNulls.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(leafAllNull, false)
+      outInts = null
+      outLongs = null
+      outDoubles = null
+      outBools = null
+      outNulls = null
+
+  end Frame
+
+  /** One loop over rows s until s + n of a chunk */
+  private[expr] sealed trait Step:
+    def run(f: Frame, s: Int, n: Int): Unit
+
+  // NULLs of register r in this chunk, or null for none
+  private inline def nullsOf(f: Frame, r: Int): Array[Boolean] =
+    if f.has(r) then
+      f.nulls(r)
+    else
+      null
+
+  // The active rows `act` (-1 for all), or null for all
+  private inline def activeOf(f: Frame, act: Int): Array[Boolean] =
+    if act >= 0 then
+      f.bools(act)
+    else
+      null
+
+  // Whether row i is NULL or inactive, where the kernels don't check it
+  private inline def skip(nl: Array[Boolean], ac: Array[Boolean], i: Int): Boolean =
+    (nl != null && nl(i)) || (ac != null && !ac(i))
+
+  private def copyNulls(f: Frame, src: Int, dst: Int, n: Int): Unit =
+    val h = f.has(src)
+    if h && src != dst then
+      System.arraycopy(f.nulls(src), 0, f.nulls(dst), 0, n)
+    f.has(dst) = h
+
+  /**
+    * An operand of a binary step: a register, or a constant when `reg` is -1. Operands are never
+    * both constants, and constants are never NULL
+    */
+  private final case class Operand(reg: Int, l: Long, d: Double):
+    def isConst: Boolean = reg < 0
+
+  // NULLs of a strict operator over a and b into dst
+  private def strictNulls(f: Frame, a: Operand, b: Operand, dst: Int, n: Int): Unit =
+    val ha = !a.isConst && f.has(a.reg)
+    val hb = !b.isConst && f.has(b.reg)
+    if ha && hb then
+      val x = f.nulls(a.reg)
+      val y = f.nulls(b.reg)
+      val o = f.nulls(dst)
+      var i = 0
+      while i < n do
+        o(i) = x(i) || y(i)
+        i += 1
+    else if ha then
+      if a.reg != dst then
+        System.arraycopy(f.nulls(a.reg), 0, f.nulls(dst), 0, n)
+    else if hb then
+      if b.reg != dst then
+        System.arraycopy(f.nulls(b.reg), 0, f.nulls(dst), 0, n)
+    f.has(dst) = ha || hb
+
+  /** A leaf's values into a register of its kind */
+  private final class Load(leaf: Int, dst: Int, kind: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      if f.leafAllNull(leaf) then
+        java.util.Arrays.fill(f.nulls(dst), 0, n, true)
+        f.has(dst) = true
+      else
+        kind match
+          case L =>
+            val o  = f.longs(dst)
+            val is = f.leafInts(leaf)
+            if is != null then
+              var i = 0
+              while i < n do
+                o(i) = is(s + i)
+                i += 1
+            else
+              System.arraycopy(f.leafLongs(leaf), s, o, 0, n)
+          case D =>
+            System.arraycopy(f.leafDoubles(leaf), s, f.doubles(dst), 0, n)
+          case _ =>
+            System.arraycopy(f.leafBools(leaf), s, f.bools(dst), 0, n)
+        val ln = f.leafNulls(leaf)
+        if ln != null then
+          System.arraycopy(ln, s, f.nulls(dst), 0, n)
+          f.has(dst) = true
+        else
+          f.has(dst) = false
+
+  private final class FillLong(v: Long, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      java.util.Arrays.fill(f.longs(dst), 0, n, v)
+      f.has(dst) = false
+
+  private final class FillDouble(v: Double, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      java.util.Arrays.fill(f.doubles(dst), 0, n, v)
+      f.has(dst) = false
+
+  private final class FillBool(v: Boolean, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      java.util.Arrays.fill(f.bools(dst), 0, n, v)
+      f.has(dst) = false
+
+  /** Every row NULL */
+  private final class FillNull(dst: Int, kind: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      kind match
+        case L =>
+          java.util.Arrays.fill(f.longs(dst), 0, n, 0L)
+        case D =>
+          java.util.Arrays.fill(f.doubles(dst), 0, n, 0.0)
+        case _ =>
+          java.util.Arrays.fill(f.bools(dst), 0, n, false)
+      java.util.Arrays.fill(f.nulls(dst), 0, n, true)
+      f.has(dst) = true
+
+  /** INTEGER or BIGINT values as doubles, as [[Kernels.asDoubles]] converts them */
+  private final class ToDouble(src: Int, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val a = f.longs(src)
+      val o = f.doubles(dst)
+      var i = 0
+      while i < n do
+        o(i) = a(i).toDouble
+        i += 1
+      copyNulls(f, src, dst, n)
+
+  /**
+    * Doubles rounded half to even into INTEGER (`int32`) or BIGINT values, as [[Kernels.cast]]
+    * rounds them; NaN and values past the type bail
+    */
+  private final class ToLong(src: Int, dst: Int, int32: Boolean, act: Int) extends Step:
+    private val (lo, hi) =
+      if int32 then
+        (Int.MinValue.toDouble, Int.MaxValue.toDouble + 1)
+      else
+        (-9.223372036854775808e18, 9.223372036854775808e18)
+
+    def run(f: Frame, s: Int, n: Int): Unit =
+      copyNulls(f, src, dst, n)
+      val a  = f.doubles(src)
+      val o  = f.longs(dst)
+      val nl = nullsOf(f, dst)
+      val ac = activeOf(f, act)
+      val l  = lo
+      val h  = hi
+      var i  = 0
+      var ok = true
+      while i < n do
+        val r = Math.rint(a(i))
+        ok &= (r >= l && r < h) || skip(nl, ac, i)
+        o(i) = r.toLong
+        i += 1
+      if !ok then
+        throw Bail
+
+  /** Bails for a value past INTEGER */
+  private final class CheckInt(reg: Int, act: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit = checkInts(f, reg, act, n)
+
+  private def checkInts(f: Frame, reg: Int, act: Int, n: Int): Unit =
+    val a  = f.longs(reg)
+    val nl = nullsOf(f, reg)
+    val ac = activeOf(f, act)
+    var i  = 0
+    var ok = true
+    if nl == null && ac == null then
+      while i < n do
+        val v = a(i)
+        ok &= v == v.toInt
+        i += 1
+    else
+      while i < n do
+        val v = a(i)
+        ok &= v == v.toInt || skip(nl, ac, i)
+        i += 1
+    if !ok then
+      throw Bail
+
+  private final class NegateLong(reg: Int, int32: Boolean, act: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val a  = f.longs(reg)
+      val nl = nullsOf(f, reg)
+      val ac = activeOf(f, act)
+      var i  = 0
+      var ok = true
+      while i < n do
+        val x = a(i)
+        ok &= x != Long.MinValue || skip(nl, ac, i)
+        a(i) = -x
+        i += 1
+      if !ok then
+        throw Bail
+      if int32 then
+        checkInts(f, reg, act, n)
+
+  private final class NegateDouble(reg: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val a = f.doubles(reg)
+      var i = 0
+      while i < n do
+        a(i) = -a(i)
+        i += 1
+
+  // One loop of `fn` over register or constant operands into o
+  private inline def loopLong[A](
+      f: Frame,
+      n: Int,
+      o: Array[A],
+      a: Operand,
+      b: Operand,
+      inline fn: (Long, Long, Int) => A
+  ): Unit =
+    var i = 0
+    if a.isConst then
+      val x  = a.l
+      val ys = f.longs(b.reg)
+      while i < n do
+        o(i) = fn(x, ys(i), i)
+        i += 1
+    else if b.isConst then
+      val xs = f.longs(a.reg)
+      val y  = b.l
+      while i < n do
+        o(i) = fn(xs(i), y, i)
+        i += 1
+    else
+      val xs = f.longs(a.reg)
+      val ys = f.longs(b.reg)
+      while i < n do
+        o(i) = fn(xs(i), ys(i), i)
+        i += 1
+
+  private inline def loopDouble[A](
+      f: Frame,
+      n: Int,
+      o: Array[A],
+      a: Operand,
+      b: Operand,
+      inline fn: (Double, Double, Int) => A
+  ): Unit =
+    var i = 0
+    if a.isConst then
+      val x  = a.d
+      val ys = f.doubles(b.reg)
+      while i < n do
+        o(i) = fn(x, ys(i), i)
+        i += 1
+    else if b.isConst then
+      val xs = f.doubles(a.reg)
+      val y  = b.d
+      while i < n do
+        o(i) = fn(xs(i), y, i)
+        i += 1
+    else
+      val xs = f.doubles(a.reg)
+      val ys = f.doubles(b.reg)
+      while i < n do
+        o(i) = fn(xs(i), ys(i), i)
+        i += 1
+
+  // Operations
+  private final val Add    = 0
+  private final val Sub    = 1
+  private final val Mul    = 2
+  private final val Div    = 3
+  private final val IntDiv = 4
+  private final val Mod    = 5
+
+  private def opCode(op: ArithOp): Int =
+    op match
+      case ArithOp.Add =>
+        Add
+      case ArithOp.Sub =>
+        Sub
+      case ArithOp.Mul =>
+        Mul
+      case ArithOp.Div =>
+        Div
+      case ArithOp.IntDiv =>
+        IntDiv
+      case ArithOp.Mod =>
+        Mod
+
+  // A quotient that the kernels compute otherwise: by zero (an error, or NULL for `/`), or the
+  // overflowing Long.MinValue / -1. A skipped row's value is never read
+  private inline def quotient(x: Long, y: Long, skipped: Boolean): Long =
+    if y == 0 || (y == -1 && x == Long.MinValue) then
+      if !skipped then
+        throw Bail
+      0L
+    else
+      x / y
+
+  private inline def remainder(x: Long, y: Long, skipped: Boolean): Long =
+    if y == 0 then
+      if !skipped then
+        throw Bail
+      0L
+    else
+      x % y
+
+  // Exact `fn`, or 0 in a skipped row, where an overflow is no error
+  private inline def exact(skipped: Boolean, inline fn: Long): Long =
+    if skipped then
+      0L
+    else
+      fn
+
+  /** INTEGER or BIGINT arithmetic, exact: an overflow bails */
+  private final class LongArith(op: Int, a: Operand, b: Operand, dst: Int, int32: Boolean, act: Int)
+      extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      strictNulls(f, a, b, dst, n)
+      val o  = f.longs(dst)
+      val nl = nullsOf(f, dst)
+      val ac = activeOf(f, act)
+      if nl == null && ac == null then
+        op match
+          case Add =>
+            loopLong(f, n, o, a, b, (x, y, _) => Math.addExact(x, y))
+          case Sub =>
+            loopLong(f, n, o, a, b, (x, y, _) => Math.subtractExact(x, y))
+          case Mul =>
+            loopLong(f, n, o, a, b, (x, y, _) => Math.multiplyExact(x, y))
+          case Mod =>
+            loopLong(f, n, o, a, b, (x, y, _) => remainder(x, y, false))
+          case _ =>
+            loopLong(f, n, o, a, b, (x, y, _) => quotient(x, y, false))
+      else
+        op match
+          case Add =>
+            loopLong(f, n, o, a, b, (x, y, i) => exact(skip(nl, ac, i), Math.addExact(x, y)))
+          case Sub =>
+            loopLong(f, n, o, a, b, (x, y, i) => exact(skip(nl, ac, i), Math.subtractExact(x, y)))
+          case Mul =>
+            loopLong(f, n, o, a, b, (x, y, i) => exact(skip(nl, ac, i), Math.multiplyExact(x, y)))
+          case Mod =>
+            loopLong(f, n, o, a, b, (x, y, i) => remainder(x, y, skip(nl, ac, i)))
+          case _ =>
+            loopLong(f, n, o, a, b, (x, y, i) => quotient(x, y, skip(nl, ac, i)))
+      if int32 then
+        checkInts(f, dst, act, n)
+
+    end run
+
+  end LongArith
+
+  private inline def floorQuotient(x: Double, y: Double, skipped: Boolean): Double =
+    if y == 0.0 && !skipped then
+      throw Bail
+    math.floor(x / y)
+
+  /** DOUBLE arithmetic, as [[Kernels.arith]] computes it */
+  private final class DoubleArith(op: Int, a: Operand, b: Operand, dst: Int, act: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      strictNulls(f, a, b, dst, n)
+      val o = f.doubles(dst)
+      op match
+        case Add =>
+          loopDouble(f, n, o, a, b, (x, y, _) => x + y)
+        case Sub =>
+          loopDouble(f, n, o, a, b, (x, y, _) => x - y)
+        case Mul =>
+          loopDouble(f, n, o, a, b, (x, y, _) => x * y)
+        case Div =>
+          loopDouble(f, n, o, a, b, (x, y, _) => x / y)
+        case Mod =>
+          loopDouble(f, n, o, a, b, (x, y, _) => x % y)
+        case _ =>
+          val nl = nullsOf(f, dst)
+          val ac = activeOf(f, act)
+          loopDouble(f, n, o, a, b, (x, y, i) => floorQuotient(x, y, skip(nl, ac, i)))
+
+  /** INTEGER or BIGINT comparison */
+  private final class CompareLong(op: CmpOp, a: Operand, b: Operand, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      strictNulls(f, a, b, dst, n)
+      val o = f.bools(dst)
+      op match
+        case CmpOp.Eq =>
+          loopLong(f, n, o, a, b, (x, y, _) => x == y)
+        case CmpOp.Ne =>
+          loopLong(f, n, o, a, b, (x, y, _) => x != y)
+        case CmpOp.Lt =>
+          loopLong(f, n, o, a, b, (x, y, _) => x < y)
+        case CmpOp.Le =>
+          loopLong(f, n, o, a, b, (x, y, _) => x <= y)
+        case CmpOp.Gt =>
+          loopLong(f, n, o, a, b, (x, y, _) => x > y)
+        case CmpOp.Ge =>
+          loopLong(f, n, o, a, b, (x, y, _) => x >= y)
+
+  /** DOUBLE comparison in SQL's order ([[Doubles.compare]]): NaN equals NaN and is above all */
+  private final class CompareDouble(op: CmpOp, a: Operand, b: Operand, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      strictNulls(f, a, b, dst, n)
+      val o = f.bools(dst)
+      op match
+        case CmpOp.Eq =>
+          loopDouble(f, n, o, a, b, (x, y, _) => Doubles.compare(x, y) == 0)
+        case CmpOp.Ne =>
+          loopDouble(f, n, o, a, b, (x, y, _) => Doubles.compare(x, y) != 0)
+        case CmpOp.Lt =>
+          loopDouble(f, n, o, a, b, (x, y, _) => Doubles.compare(x, y) < 0)
+        case CmpOp.Le =>
+          loopDouble(f, n, o, a, b, (x, y, _) => Doubles.compare(x, y) <= 0)
+        case CmpOp.Gt =>
+          loopDouble(f, n, o, a, b, (x, y, _) => Doubles.compare(x, y) > 0)
+        case CmpOp.Ge =>
+          loopDouble(f, n, o, a, b, (x, y, _) => Doubles.compare(x, y) >= 0)
+
+  /** Three-valued AND (or OR with `or`) of registers l and r, into l, as [[Kernels.and]] */
+  private final class Logical(l: Int, r: Int, or: Boolean) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val av = f.bools(l)
+      val bv = f.bools(r)
+      var i  = 0
+      if !f.has(l) && !f.has(r) then
+        if or then
+          while i < n do
+            av(i) = av(i) | bv(i)
+            i += 1
+        else
+          while i < n do
+            av(i) = av(i) & bv(i)
+            i += 1
+      else
+        val an =
+          if f.has(l) then
+            f.nulls(l)
+          else
+            NoNulls
+        val bn =
+          if f.has(r) then
+            f.nulls(r)
+          else
+            NoNulls
+        val o = f.nulls(l)
+        if or then
+          while i < n do
+            val aN = an(i)
+            val bN = bn(i)
+            val t  = (av(i) & !aN) | (bv(i) & !bN)
+            av(i) = t
+            o(i) = !t & (aN | bN)
+            i += 1
+        else
+          while i < n do
+            val aN     = an(i)
+            val bN     = bn(i)
+            val aFalse = !av(i) & !aN
+            val bFalse = !bv(i) & !bN
+            av(i) = av(i) & !aN & bv(i) & !bN
+            o(i) = !(aFalse | bFalse) & (aN | bN)
+            i += 1
+        f.has(l) = true
+      end if
+
+    end run
+
+  end Logical
+
+  /**
+    * The active rows of the right side of AND (or OR with `or`): the rows of `act` where l is not
+    * FALSE (not TRUE), counting NULL as either
+    */
+  private final class RightRows(l: Int, act: Int, dst: Int, or: Boolean) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val v  = f.bools(l)
+      val nl =
+        if f.has(l) then
+          f.nulls(l)
+        else
+          NoNulls
+      val ac = activeOf(f, act)
+      val o  = f.bools(dst)
+      var i  = 0
+      while i < n do
+        o(i) = (nl(i) || v(i) != or) && (ac == null || ac(i))
+        i += 1
+      f.has(dst) = false
+
+  private final class Not(reg: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val a = f.bools(reg)
+      var i = 0
+      while i < n do
+        a(i) = !a(i)
+        i += 1
+
+  private final class IsNull(src: Int, dst: Int, negate: Boolean) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val o = f.bools(dst)
+      if f.has(src) then
+        val nl = f.nulls(src)
+        var i  = 0
+        while i < n do
+          o(i) = nl(i) != negate
+          i += 1
+      else
+        java.util.Arrays.fill(o, 0, n, negate)
+      f.has(dst) = false
+
+  /** A copy of active rows */
+  private final class CopyBool(src: Int, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      System.arraycopy(f.bools(src), 0, f.bools(dst), 0, n)
+      f.has(dst) = false
+
+  /**
+    * The rows of `pending` where condition c is TRUE into `taken`, which leave `pending`: a WHEN
+    * takes the rows no earlier WHEN took
+    */
+  private final class Take(c: Int, pending: Int, taken: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val cv = f.bools(c)
+      val cn =
+        if f.has(c) then
+          f.nulls(c)
+        else
+          NoNulls
+      val p = f.bools(pending)
+      val t = f.bools(taken)
+      var i = 0
+      while i < n do
+        val x = p(i) & cv(i) & !cn(i)
+        t(i) = x
+        p(i) = p(i) & !x
+        i += 1
+      f.has(taken) = false
+
+  /** The value and NULL of src into acc on the rows of `mask` */
+  private final class Blend(acc: Int, src: Int, mask: Int, kind: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val m  = f.bools(mask)
+      val an = f.nulls(acc)
+      val sn =
+        if f.has(src) then
+          f.nulls(src)
+        else
+          NoNulls
+      var i = 0
+      kind match
+        case L =>
+          val o = f.longs(acc)
+          val x = f.longs(src)
+          while i < n do
+            if m(i) then
+              o(i) = x(i)
+              an(i) = sn(i)
+            i += 1
+        case D =>
+          val o = f.doubles(acc)
+          val x = f.doubles(src)
+          while i < n do
+            if m(i) then
+              o(i) = x(i)
+              an(i) = sn(i)
+            i += 1
+        case _ =>
+          val o = f.bools(acc)
+          val x = f.bools(src)
+          while i < n do
+            if m(i) then
+              o(i) = x(i)
+              an(i) = sn(i)
+            i += 1
+      end match
+
+    end run
+
+  end Blend
+
+  /** The rows of `act` where acc is NULL, into `pending`: those a later COALESCE argument fills */
+  private final class NullRows(acc: Int, act: Int, pending: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val o = f.bools(pending)
+      if f.has(acc) then
+        val an = f.nulls(acc)
+        val ac = activeOf(f, act)
+        var i  = 0
+        while i < n do
+          o(i) = an(i) && (ac == null || ac(i))
+          i += 1
+      else
+        java.util.Arrays.fill(o, 0, n, false)
+      f.has(pending) = false
+
+  /** The non-NULL rows of src among `pending` into acc */
+  private final class FillPending(acc: Int, src: Int, pending: Int, kind: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      if f.has(acc) then
+        val p  = f.bools(pending)
+        val an = f.nulls(acc)
+        val sn =
+          if f.has(src) then
+            f.nulls(src)
+          else
+            NoNulls
+        var i = 0
+        kind match
+          case L =>
+            val o = f.longs(acc)
+            val x = f.longs(src)
+            while i < n do
+              if p(i) && !sn(i) then
+                o(i) = x(i)
+                an(i) = false
+              i += 1
+          case D =>
+            val o = f.doubles(acc)
+            val x = f.doubles(src)
+            while i < n do
+              if p(i) && !sn(i) then
+                o(i) = x(i)
+                an(i) = false
+              i += 1
+          case _ =>
+            val o = f.bools(acc)
+            val x = f.bools(src)
+            while i < n do
+              if p(i) && !sn(i) then
+                o(i) = x(i)
+                an(i) = false
+              i += 1
+        end match
+
+  end FillPending
+
+  /**
+    * The branch of a [[Switch]] each row takes, from the operand x's value: `m` (ELSE) for a NULL x
+    * or a value no WHEN tests. A table indexed by `x - base` when the constants are close together,
+    * else a binary search over the sorted constants
+    */
+  private final class SwitchTable(
+      base: Long,
+      dense: Array[Int],
+      keys: Array[Long],
+      whens: Array[Int],
+      m: Int
+  ):
+    inline def branch(x: Long): Int =
+      if dense != null then
+        val k = x - base
+        if k >= 0 && k < dense.length then
+          dense(k.toInt)
+        else
+          m
+      else
+        val j = java.util.Arrays.binarySearch(keys, x)
+        if j < 0 then
+          m
+        else
+          whens(j)
+
+  private object SwitchTable:
+    def of(consts: IndexedSeq[Any], m: Int): SwitchTable =
+      // The first WHEN of each constant, sorted by the constant
+      val firsts = consts
+        .zipWithIndex
+        .map((c, k) => (ValueOps.toLong(c), k))
+        .groupBy(_._1)
+        .map((c, ks) => (c, ks.map(_._2).min))
+        .toArray
+        .sortBy(_._1)
+      val lo   = firsts.head._1
+      val hi   = firsts.last._1
+      val span = BigInt(hi) - BigInt(lo)
+      if span < MaxDenseSwitch then
+        val t = Array.fill(span.toInt + 1)(m)
+        firsts.foreach((c, k) => t((c - lo).toInt) = k)
+        SwitchTable(lo, t, null, null, m)
+      else
+        SwitchTable(0L, null, firsts.map(_._1), firsts.map(_._2), m)
+
+  /** Each row's branch index into dst (a long register without NULLs) */
+  private final class SwitchBranch(x: Int, table: SwitchTable, dst: Int, m: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val v  = f.longs(x)
+      val nl = nullsOf(f, x)
+      val o  = f.longs(dst)
+      var i  = 0
+      if nl == null then
+        while i < n do
+          o(i) = table.branch(v(i))
+          i += 1
+      else
+        while i < n do
+          o(i) =
+            if nl(i) then
+              m
+            else
+              table.branch(v(i))
+          i += 1
+      f.has(dst) = false
+
+  private inline def branchAt(
+      t: SwitchTable,
+      m: Int,
+      v: Array[Long],
+      nl: Array[Boolean],
+      i: Int
+  ): Int =
+    if nl != null && nl(i) then
+      m
+    else
+      t.branch(v(i))
+
+  /** The rows of `act` whose branch is k */
+  private final class TakeBranch(branch: Int, k: Int, act: Int, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val b  = f.longs(branch)
+      val ac = activeOf(f, act)
+      val o  = f.bools(dst)
+      var i  = 0
+      if ac == null then
+        while i < n do
+          o(i) = b(i) == k
+          i += 1
+      else
+        while i < n do
+          o(i) = b(i) == k && ac(i)
+          i += 1
+      f.has(dst) = false
+
+  /**
+    * A switch whose branches are all constants: each row's value read from the table of branch
+    * values (`nullv` marks the NULL branches), without a mask per branch
+    */
+  private final class SwitchConsts(
+      x: Int,
+      table: SwitchTable,
+      m: Int,
+      dst: Int,
+      kind: Int,
+      longv: Array[Long],
+      doublev: Array[Double],
+      boolv: Array[Boolean],
+      nullv: Array[Boolean]
+  ) extends Step:
+    private val anyNull = nullv.exists(identity)
+
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val v  = f.longs(x)
+      val nl = nullsOf(f, x)
+      val on = f.nulls(dst)
+      val nv = nullv
+      val t  = table
+      val e  = m
+      var i  = 0
+      kind match
+        case L =>
+          val o  = f.longs(dst)
+          val vs = longv
+          while i < n do
+            val k = branchAt(t, e, v, nl, i)
+            o(i) = vs(k)
+            on(i) = nv(k)
+            i += 1
+        case D =>
+          val o  = f.doubles(dst)
+          val vs = doublev
+          while i < n do
+            val k = branchAt(t, e, v, nl, i)
+            o(i) = vs(k)
+            on(i) = nv(k)
+            i += 1
+        case _ =>
+          val o  = f.bools(dst)
+          val vs = boolv
+          while i < n do
+            val k = branchAt(t, e, v, nl, i)
+            o(i) = vs(k)
+            on(i) = nv(k)
+            i += 1
+      end match
+      f.has(dst) = anyNull
+
+    end run
+
+  end SwitchConsts
+
+  /** A register's chunk into a slot over the whole batch, kept over a stage boundary */
+  private final class Spill(reg: Int, slot: Int, kind: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      kind match
+        case L =>
+          System.arraycopy(f.longs(reg), 0, f.slotLongs(slot), s, n)
+        case D =>
+          System.arraycopy(f.doubles(reg), 0, f.slotDoubles(slot), s, n)
+        case _ =>
+          System.arraycopy(f.bools(reg), 0, f.slotBools(slot), s, n)
+      if f.has(reg) then
+        System.arraycopy(f.nulls(reg), 0, f.slotNulls(slot), s, n)
+      else
+        java.util.Arrays.fill(f.slotNulls(slot), s, s + n, false)
+
+  private final class Reload(slot: Int, reg: Int, kind: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      kind match
+        case L =>
+          System.arraycopy(f.slotLongs(slot), s, f.longs(reg), 0, n)
+        case D =>
+          System.arraycopy(f.slotDoubles(slot), s, f.doubles(reg), 0, n)
+        case _ =>
+          System.arraycopy(f.slotBools(slot), s, f.bools(reg), 0, n)
+      val sn  = f.slotNulls(slot)
+      val o   = f.nulls(reg)
+      var any = false
+      var i   = 0
+      while i < n do
+        val x = sn(s + i)
+        o(i) = x
+        any |= x
+        i += 1
+      f.has(reg) = any
+
+  /** The result register's chunk into the output */
+  private final class Store(reg: Int, ptype: PType) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val nl = nullsOf(f, reg)
+      ptype match
+        case PType.Float64 =>
+          System.arraycopy(f.doubles(reg), 0, f.outDoubles, s, n)
+        case PType.Int64 =>
+          System.arraycopy(f.longs(reg), 0, f.outLongs, s, n)
+        case PType.Int32 =>
+          val r = f.longs(reg)
+          val o = f.outInts
+          var i = 0
+          while i < n do
+            o(s + i) = r(i).toInt
+            i += 1
+        case _ =>
+          // A NULL row's value is FALSE, as readers that skip the NULLs expect nothing else
+          val r = f.bools(reg)
+          val o = f.outBools
+          var i = 0
+          if nl == null then
+            System.arraycopy(r, 0, o, s, n)
+          else
+            while i < n do
+              o(s + i) = r(i) && !nl(i)
+              i += 1
+      if nl != null then
+        if f.outNulls == null then
+          f.outNulls = new Array[Boolean](f.outLength)
+        val o   = f.outNulls
+        var any = false
+        var i   = 0
+        while i < n do
+          val x = nl(i)
+          o(s + i) = x
+          any |= x
+          i += 1
+        f.outAnyNull |= any
+
+    end run
+
+  end Store
+
+  /**
+    * A leaf that a guard needs on some rows only: evaluated before a stage, on the rows of `need`
+    */
+  private[expr] final case class GuardedLeaf(leaf: Int, need: Int)
+
+  /** Loops run over every chunk, after evaluating the guarded leaves they load */
+  private[expr] final class Stage(val leaves: Array[GuardedLeaf], val steps: Array[Step])
+
+  /** The compiled tree: its leaves, its stages, and the register holding the result */
+  private[expr] final class Program(
+      tree: VExpr,
+      leaves: IndexedSeq[VExpr],
+      prelude: Array[Int],
+      leafOf: java.util.IdentityHashMap[VExpr, Integer],
+      stages: Array[Stage],
+      kinds: Array[Int],
+      slotKinds: Array[Int]
+  ):
+    private val leafKinds = leaves.map(e => kindOf(e.ptype)).toArray
+
+    private val frames =
+      new ThreadLocal[Frame]:
+        override def initialValue(): Frame = Frame(kinds, leaves.size, slotKinds.clone())
+
+    // The values of the prelude leaves of the last batch that fell back, for `fallback`
+    private val fellBack = new ThreadLocal[Array[Vec]]
+
+    /**
+      * The tree's values over `b`, or null when the batch must fall back to the kernels
+      * ([[fallback]])
+      */
+    def eval(b: Batch): Vec =
+      val n  = b.size
+      val f  = frames.get()
+      val vs = new Array[Vec](prelude.length)
+      try
+        var j = 0
+        while j < prelude.length do
+          val k = prelude(j)
+          val v =
+            try
+              leaves(k).eval(b)
+            catch
+              case NonFatal(_) =>
+                throw Bail
+          vs(j) = v
+          setLeaf(f, k, v)
+          j += 1
+        f.prepare(n)
+        tree.ptype match
+          case PType.Float64 =>
+            f.outDoubles = new Array[Double](n)
+          case PType.Int64 =>
+            f.outLongs = new Array[Long](n)
+          case PType.Int32 =>
+            f.outInts = new Array[Int](n)
+          case _ =>
+            f.outBools = new Array[Boolean](n)
+        var st = 0
+        while st < stages.length do
+          val stage = stages(st)
+          stage.leaves.foreach(g => evalGuarded(b, f, g))
+          val steps = stage.steps
+          var s     = 0
+          while s < n do
+            val k = math.min(Chunk, n - s)
+            var i = 0
+            while i < steps.length do
+              steps(i).run(f, s, k)
+              i += 1
+            s += k
+          st += 1
+        result(f)
+      catch
+        case Bail | _: ArithmeticException =>
+          fellBack.set(vs)
+          null
+      finally
+        f.clear()
+      end try
+
+    end eval
+
+    private def result(f: Frame): Vec =
+      val nulls =
+        if f.outAnyNull then
+          f.outNulls
+        else
+          null
+      tree.ptype match
+        case PType.Float64 =>
+          DoubleVec(f.outDoubles, nulls)
+        case PType.Int64 =>
+          LongVec(PType.Int64, f.outLongs, nulls)
+        case PType.Int32 =>
+          IntVec(PType.Int32, f.outInts, nulls)
+        case _ =>
+          BoolVec(f.outBools, nulls)
+
+    private def setLeaf(f: Frame, k: Int, v: Vec): Unit =
+      f.leafAllNull(k) = false
+      leafKinds(k) match
+        case L =>
+          v match
+            case i: IntVec =>
+              f.leafInts(k) = i.values
+            case _ =>
+              f.leafLongs(k) = Kernels.asLongs(v)
+          f.leafNulls(k) = v.nulls
+        case D =>
+          f.leafDoubles(k) = Kernels.asDoubles(v)
+          f.leafNulls(k) = v.nulls
+        case _ =>
+          val x = Kernels.asBool(v)
+          f.leafBools(k) = x.values
+          f.leafNulls(k) = x.nulls
+
+    /**
+      * A guarded leaf over the rows that need it: over the whole batch when most rows do (another
+      * evaluation on the needed rows only after a failure, as [[Guarded]] does), else over those
+      * rows only. Not at all when none does
+      */
+    private def evalGuarded(b: Batch, f: Frame, g: GuardedLeaf): Unit =
+      val n      = b.size
+      val needed = f.slotBools(g.need)
+      var count  = 0
+      var i      = 0
+      while i < n do
+        if needed(i) then
+          count += 1
+        i += 1
+      if count == 0 then
+        f.leafAllNull(g.leaf) = true
+      else
+        val e = leaves(g.leaf)
+        val v =
+          try
+            if count * 2 >= n then
+              Guarded(b, e.ptype, needed)(x => e.eval(x))
+            else
+              Guarded.selected(b, e.ptype, needed, x => e.eval(x))
+          catch
+            case NonFatal(_) =>
+              throw Bail
+        setLeaf(f, g.leaf, v)
+
+    /**
+      * The tree evaluated by its kernels over `b`, with the leaf values the program computed before
+      * falling back on this thread
+      */
+    def fallback(b: Batch): Vec =
+      val vs = fellBack.get()
+      fellBack.remove()
+      // Only where the kernels evaluate over the whole batch: a part under a guard may run again
+      // over some rows only, which a computed vector doesn't follow
+      def sub(e: VExpr, inGuard: Boolean): VExpr =
+        if isOp(e) then
+          val g = kernelGuarded(e)
+          VExprs.mapChildren(e, c => sub(c, inGuard || g.containsKey(c)))
+        else if inGuard then
+          e
+        else
+          val k =
+            val j = leafOf.get(e)
+            if j != null then
+              j.intValue
+            else
+              prelude.indexWhere(p => VExpr.equal(leaves(p), e))
+          if k >= 0 && vs(k) != null then
+            Materialized(vs(k))
+          else
+            e
+      sub(tree, false).eval(b)
+
+  end Program
+
+  /**
+    * The children of operator `e` that its kernel evaluates under a guard ([[Guarded]]), by
+    * identity: a child also read unguarded counts as guarded
+    */
+  private def kernelGuarded(e: VExpr): java.util.IdentityHashMap[VExpr, Unit] =
+    val g = java.util.IdentityHashMap[VExpr, Unit]()
+    e match
+      case AndExpr(_, r) =>
+        g.put(r, ())
+      case OrExpr(_, r) =>
+        g.put(r, ())
+      case c: CaseWhen =>
+        c.whens.drop(1).foreach(w => g.put(w._1, ()))
+        c.whens.foreach(w => g.put(w._2, ()))
+        c.elseExpr.foreach(g.put(_, ()))
+      case Coalesce(args, _) =>
+        args.filterNot(isNullConst).drop(1).foreach(g.put(_, ()))
+      case _ =>
+    g
+
+  /** The program computing `tree`, whose root is an operator */
+  private[expr] def compile(tree: VExpr): Program = Compiler(tree).program()
+
+  private final class Compiler(tree: VExpr):
+    private val kinds = mutable.ArrayBuffer.empty[Int]
+    private val free  = Array.fill(3)(mutable.Stack.empty[Int])
+    // Registers holding a value still to be read, in allocation order
+    private val live      = mutable.LinkedHashSet.empty[Int]
+    private val leaves    = mutable.ArrayBuffer.empty[VExpr]
+    private val prelude   = mutable.ArrayBuffer.empty[Int]
+    private val leafOf    = java.util.IdentityHashMap[VExpr, Integer]()
+    private val slotKinds = mutable.ArrayBuffer.empty[Int]
+    private val stages    = mutable.ArrayBuffer.empty[Stage]
+    private var steps     = mutable.ArrayBuffer.empty[Step]
+    private var guarded   = mutable.ArrayBuffer.empty[GuardedLeaf]
+    // Leaves evaluated over every row: those that never fail, or that some unguarded part reads
+    private val unguarded = mutable.ArrayBuffer.empty[VExpr]
+    private val needs     = java.util.IdentityHashMap[VExpr, java.lang.Boolean]()
+
+    private def alloc(k: Int): Int =
+      val r =
+        if free(k).nonEmpty then
+          free(k).pop()
+        else
+          kinds += k
+          kinds.size - 1
+      live += r
+      r
+
+    private def release(v: Operand): Unit =
+      if !v.isConst then
+        release(v.reg)
+
+    private def release(r: Int): Unit =
+      live -= r
+      free(kinds(r)).push(r)
+
+    private def reg(r: Int): Operand = Operand(r, 0, 0)
+
+    private def isUnguarded(e: VExpr): Boolean =
+      Selection.isSafe(e) || unguarded.exists(VExpr.equal(_, e))
+
+    // Leaves read by a part that every row evaluates
+    private def walk(e: VExpr, inGuard: Boolean): Unit =
+      if !isOp(e) then
+        if !inGuard && !unguarded.exists(VExpr.equal(_, e)) then
+          unguarded += e
+      else
+        e match
+          case AndExpr(l, r) =>
+            walk(l, inGuard)
+            walk(r, true)
+          case OrExpr(l, r) =>
+            walk(l, inGuard)
+            walk(r, true)
+          case c: CaseWhen =>
+            switchOf(c) match
+              case Some(sw) if kindOf(sw.operand.ptype) == L =>
+                walk(sw.operand, inGuard)
+              case _ =>
+                c.whens.zipWithIndex.foreach((w, k) => walk(w._1, inGuard || k > 0))
+            c.whens.foreach(w => walk(w._2, true))
+            c.elseExpr.foreach(walk(_, true))
+          case Coalesce(args, _) =>
+            args.filterNot(isNullConst).zipWithIndex.foreach((a, k) => walk(a, inGuard || k > 0))
+          case _ =>
+            e.children.foreach(walk(_, inGuard))
+
+    /**
+      * Whether evaluating `e` under a guard needs the active rows: it has a check that can fail, or
+      * a leaf that can fail and that no unguarded part reads
+      */
+    private def needsActive(e: VExpr): Boolean =
+      val c = needs.get(e)
+      if c != null then
+        c.booleanValue
+      else
+        val v =
+          if !isOp(e) then
+            !isUnguarded(e)
+          else
+            val self =
+              e match
+                case Arith(op, _, _, t) =>
+                  t != PType.Float64 || op == ArithOp.IntDiv
+                case Negate(c) =>
+                  c.ptype != PType.Float64
+                case CastExpr(c, t, _, _, _) =>
+                  c.ptype == PType.Float64 && t != PType.Float64 ||
+                  (t == PType.Int32 && c.ptype == PType.Int64)
+                case _ =>
+                  false
+            self || e.children.exists(needsActive)
+        needs.put(e, v)
+        v
+
+    // The active rows for a guarded part `e`: `rows` if it needs them, else -1 (computed densely)
+    private def activeFor(e: VExpr, rows: Int): Int =
+      if needsActive(e) then
+        rows
+      else
+        -1
+
+    def program(): Program =
+      walk(tree, false)
+      val k    = kindOf(tree.ptype)
+      val root = inRegister(gen(tree, k, -1), k)
+      steps += Store(root.reg, tree.ptype)
+      stages += Stage(guarded.toArray, steps.toArray)
+      Program(
+        tree,
+        leaves.toIndexedSeq,
+        prelude.toArray,
+        leafOf,
+        stages.toArray,
+        kinds.toArray,
+        slotKinds.toArray
+      )
+
+    private def constOf(e: VExpr): Option[Number] =
+      e match
+        case Const(v: Number, t) if kindOf(t) > B && !v.isInstanceOf[java.math.BigDecimal] =>
+          Some(v)
+        case _ =>
+          None
+
+    private def inRegister(v: Operand, k: Int): Operand =
+      if !v.isConst then
+        v
+      else
+        val r = alloc(k)
+        if k == D then
+          steps += FillDouble(v.d, r)
+        else
+          steps += FillLong(v.l, r)
+        reg(r)
+
+    // The value of e in a register of kind k (or a constant), on the active rows `act`
+    private def gen(e: VExpr, k: Int, act: Int): Operand =
+      val natural = kindOf(e.ptype)
+      if isNullConst(e) then
+        val r = alloc(k)
+        steps += FillNull(r, k)
+        reg(r)
+      else if k == D && natural == L then
+        // An INTEGER or BIGINT value as a double operand
+        val v = gen(e, L, act)
+        if v.isConst then
+          Operand(-1, 0, v.l.toDouble)
+        else
+          val d = alloc(D)
+          steps += ToDouble(v.reg, d)
+          release(v)
+          reg(d)
+      else
+        e match
+          case Const(b: Boolean, PType.Bool) =>
+            val r = alloc(B)
+            steps += FillBool(b, r)
+            reg(r)
+          case _ =>
+            constOf(e) match
+              case Some(c) =>
+                Operand(-1, c.longValue, c.doubleValue)
+              case None if !isOp(e) =>
+                load(e, act)
+              case None =>
+                genOp(e, k, act)
+
+    end gen
+
+    private def load(e: VExpr, act: Int): Operand =
+      val k =
+        if act < 0 || isUnguarded(e) then
+          preludeLeaf(e)
+        else
+          guardedLeaf(e, act)
+      val r = alloc(kindOf(e.ptype))
+      steps += Load(k, r, kindOf(e.ptype))
+      reg(r)
+
+    private def preludeLeaf(e: VExpr): Int =
+      val j = prelude.indexWhere(k => VExpr.equal(leaves(k), e))
+      val p =
+        if j >= 0 then
+          j
+        else
+          leaves += e
+          prelude += leaves.size - 1
+          prelude.size - 1
+      leafOf.put(e, p)
+      prelude(p)
+
+    /**
+      * A leaf evaluated on the rows of `act` only: the live registers spill over the whole batch,
+      * the leaf is evaluated, and a new stage reloads them
+      */
+    private def guardedLeaf(e: VExpr, act: Int): Int =
+      leaves += e
+      val leaf    = leaves.size - 1
+      val spilled = live
+        .toSeq
+        .map { r =>
+          slotKinds += kinds(r)
+          val slot = slotKinds.size - 1
+          steps += Spill(r, slot, kinds(r))
+          (r, slot)
+        }
+      val need = spilled.find(_._1 == act).get._2
+      stages += Stage(guarded.toArray, steps.toArray)
+      steps = mutable.ArrayBuffer.empty[Step]
+      guarded = mutable.ArrayBuffer(GuardedLeaf(leaf, need))
+      spilled.foreach((r, slot) => steps += Reload(slot, r, kinds(r)))
+      leaf
+
+    private def genOp(e: VExpr, k: Int, act: Int): Operand =
+      e match
+        case Arith(op, l, r, t) =>
+          val a = gen(l, k, act)
+          val b =
+            if a.isConst then
+              inRegister(gen(r, k, act), k)
+            else
+              gen(r, k, act)
+          release(a)
+          release(b)
+          val d = alloc(k)
+          if k == D then
+            steps += DoubleArith(opCode(op), a, b, d, act)
+          else
+            steps += LongArith(opCode(op), a, b, d, int32 = t == PType.Int32, act)
+          reg(d)
+        case Negate(c) =>
+          val v = inRegister(gen(c, k, act), k)
+          if k == D then
+            steps += NegateDouble(v.reg)
+          else
+            steps += NegateLong(v.reg, int32 = c.ptype == PType.Int32, act)
+          v
+        case c: CastExpr =>
+          val from = c.child.ptype
+          if from == PType.Float64 && k == L then
+            val v = inRegister(gen(c.child, D, act), D)
+            release(v)
+            val r = alloc(L)
+            steps += ToLong(v.reg, r, int32 = c.ptype == PType.Int32, act)
+            reg(r)
+          else
+            // DOUBLE to DOUBLE, or between INTEGER and BIGINT
+            val v = gen(c.child, k, act)
+            if c.ptype == PType.Int32 && from == PType.Int64 then
+              val r = inRegister(v, L)
+              steps += CheckInt(r.reg, act)
+              r
+            else
+              v
+        case Compare(op, l, r) =>
+          val ok = kindOf(l.ptype)
+          val a  = gen(l, ok, act)
+          val b  =
+            if a.isConst then
+              inRegister(gen(r, ok, act), ok)
+            else
+              gen(r, ok, act)
+          release(a)
+          release(b)
+          val d = alloc(B)
+          if ok == D then
+            steps += CompareDouble(op, a, b, d)
+          else
+            steps += CompareLong(op, a, b, d)
+          reg(d)
+        case AndExpr(l, r) =>
+          logical(l, r, or = false, act)
+        case OrExpr(l, r) =>
+          logical(l, r, or = true, act)
+        case NotExpr(c) =>
+          val v = gen(c, B, act)
+          steps += Not(v.reg)
+          v
+        case IsNullExpr(c, negate, _) =>
+          val v = gen(c, kindOf(c.ptype), act)
+          release(v)
+          val d = alloc(B)
+          if v.isConst then
+            steps += FillBool(negate, d)
+          else
+            steps += IsNull(v.reg, d, negate)
+          reg(d)
+        case Coalesce(args, t) =>
+          coalesce(args.filterNot(isNullConst), k, act)
+        case c: CaseWhen =>
+          switchOf(c) match
+            case Some(sw) if kindOf(sw.operand.ptype) == L =>
+              switchCase(c, sw, k, act)
+            case _ =>
+              caseWhen(c, k, act)
+        case other =>
+          throw IllegalStateException(s"Not a compiled operator: ${other}")
+
+    private def logical(l: VExpr, r: VExpr, or: Boolean, act: Int): Operand =
+      val a     = gen(l, B, act)
+      val right =
+        if needsActive(r) then
+          val rows = alloc(B)
+          steps += RightRows(a.reg, act, rows, or)
+          rows
+        else
+          -1
+      val b = gen(r, B, right)
+      if right >= 0 then
+        release(right)
+      steps += Logical(a.reg, b.reg, or)
+      release(b)
+      a
+
+    private def coalesce(args: Seq[VExpr], k: Int, act: Int): Operand =
+      args.head match
+        case c: Const =>
+          // Never NULL: the later arguments are never read
+          return gen(c, k, act)
+        case _ =>
+      val acc = inRegister(gen(args.head, k, act), k)
+      args
+        .tail
+        .foreach { arg =>
+          val pending = alloc(B)
+          steps += NullRows(acc.reg, act, pending)
+          val v = inRegister(gen(arg, k, activeFor(arg, pending)), k)
+          steps += FillPending(acc.reg, v.reg, pending, k)
+          release(v)
+          release(pending)
+        }
+      acc
+
+    // The rows of `act` (all with -1) as a register of their own
+    private def rowsOf(act: Int): Int =
+      val r = alloc(B)
+      if act >= 0 then
+        steps += CopyBool(act, r)
+      else
+        steps += FillBool(true, r)
+      r
+
+    private def caseWhen(c: CaseWhen, k: Int, act: Int): Operand =
+      val acc = alloc(k)
+      steps += FillNull(acc, k)
+      // The rows no WHEN took yet
+      val pending = rowsOf(act)
+      c.whens
+        .zipWithIndex
+        .foreach { case ((cond, value), j) =>
+          val ca =
+            if j == 0 then
+              act
+            else
+              activeFor(cond, pending)
+          val cv    = gen(cond, B, ca)
+          val taken = alloc(B)
+          steps += Take(cv.reg, pending, taken)
+          release(cv)
+          branch(value, acc, taken, k)
+          release(taken)
+        }
+      c.elseExpr.foreach(branch(_, acc, pending, k))
+      release(pending)
+      reg(acc)
+
+    // A branch's value into acc on the rows of `rows`
+    private def branch(value: VExpr, acc: Int, rows: Int, k: Int): Unit =
+      if !isNullConst(value) then
+        val v = inRegister(gen(value, k, activeFor(value, rows)), k)
+        steps += Blend(acc, v.reg, rows, k)
+        release(v)
+
+    private def switchCase(c: CaseWhen, sw: Switch, k: Int, act: Int): Operand =
+      val m      = c.whens.size
+      val table  = SwitchTable.of(sw.consts, m)
+      val x      = inRegister(gen(sw.operand, L, act), L)
+      val values = c.whens.map(_._2) ++ Seq(c.elseExpr.getOrElse(Const(null, c.ptype)))
+      val consts = values.forall {
+        case Const(_: Boolean, PType.Bool) =>
+          true
+        case v =>
+          isNullConst(v) || constOf(v).isDefined
+      }
+      if consts then
+        // Every branch a constant: one table read per row
+        val nullv   = values.map(isNullConst).toArray
+        val longv   = values.map(v => constOf(v).map(_.longValue).getOrElse(0L)).toArray
+        val doublev = values.map(v => constOf(v).map(_.doubleValue).getOrElse(0.0)).toArray
+        val boolv   =
+          values
+            .map {
+              case Const(b: Boolean, _) =>
+                b
+              case _ =>
+                false
+            }
+            .toArray
+        release(x)
+        val d = alloc(k)
+        steps += SwitchConsts(x.reg, table, m, d, k, longv, doublev, boolv, nullv)
+        reg(d)
+      else
+        val branchReg = alloc(L)
+        steps += SwitchBranch(x.reg, table, branchReg, m)
+        release(x)
+        val acc = alloc(k)
+        steps += FillNull(acc, k)
+        values
+          .zipWithIndex
+          .foreach { (value, j) =>
+            if !isNullConst(value) then
+              val rows = alloc(B)
+              steps += TakeBranch(branchReg, j, act, rows)
+              branch(value, acc, rows, k)
+              release(rows)
+          }
+        release(branchReg)
+        reg(acc)
+      end if
+
+    end switchCase
+
+  end Compiler
+
+end CompiledExpr

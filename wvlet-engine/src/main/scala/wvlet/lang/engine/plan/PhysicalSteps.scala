@@ -90,6 +90,7 @@ trait PhysicalSteps:
     deferredNullChecks = enabled(Optimization.DeferredNullChecks),
     fusedDecimalArith = enabled(Optimization.FusedDecimalArith),
     fusedArith = enabled(Optimization.FusedArith),
+    compiledExprs = enabled(Optimization.CompiledExprs),
     semiAntiOneProbe = enabled(Optimization.SemiAntiOneProbe),
     mergeJoin = enabled(Optimization.MergeJoin),
     mergeAnyKey = enabled(Optimization.MergeJoinAnyKey),

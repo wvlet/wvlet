@@ -416,6 +416,8 @@ object ExprSamples:
           of("ptype")(x.copy(ptype = PType.Decimal(38, 4)))
       case x: FusedArith =>
         of("tree")(x.copy(tree = Negate(x.tree)))
+      case x: CompiledExpr =>
+        of("tree")(x.copy(tree = Negate(x.tree)))
       case x: CommonSubexpressions.SharedRef =>
         of("k")(x.copy(k = x.k + 1)) ++
           of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*)
@@ -530,6 +532,14 @@ object ExprSamples:
       FusedArith(
         Arith(
           ArithOp.Mul,
+          Arith(ArithOp.Add, col(PType.Int64), col(PType.Int64), PType.Int64),
+          col(PType.Int64),
+          PType.Int64
+        )
+      ),
+      CompiledExpr(
+        Arith(
+          ArithOp.Sub,
           Arith(ArithOp.Add, col(PType.Int64), col(PType.Int64), PType.Int64),
           col(PType.Int64),
           PType.Int64

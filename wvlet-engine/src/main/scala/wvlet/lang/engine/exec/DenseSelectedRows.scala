@@ -317,6 +317,8 @@ private[exec] object DenseSelectedRows:
         total(f.x) && total(f.inner)
       case f: FusedArith =>
         total(f.tree)
+      case f: CompiledExpr =>
+        total(f.tree)
       case _ =>
         false
 
