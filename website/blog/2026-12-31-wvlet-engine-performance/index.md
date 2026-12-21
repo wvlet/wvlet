@@ -8,11 +8,17 @@ draft: true
 
 {/* TODO(release): set the folder date, replace the numbers with the release-tag runs, regenerate the charts with ~/.treasure-work/.claude/skills/wvlet-bench-dashboard/scripts/blog_charts.py, and remove draft: true. Numbers below: SF10 at 8e1797df (2026-12-20), SF100 at 486f0758 (2026-12-21). */}
 
-The Wvlet engine is a columnar query engine written once, in Scala, that runs everywhere. On the JVM, it runs the TPC-DS benchmark faster than DuckDB, which is written in C++, and much faster than DataFusion, which is written in Rust. The same code compiles to JavaScript and runs in your browser as an ordinary script, with no WebAssembly build. It also runs in Node.js and as a native binary. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what makes one codebase both portable and fast.
+The Wvlet engine is a columnar query engine written once, in Scala, that runs everywhere. On the JVM, it runs the TPC-DS benchmark faster than DuckDB, which is written in C++, and much faster than DataFusion, which is written in Rust. The same code compiles to JavaScript and runs in your browser as an ordinary script, with no WebAssembly build. It also runs in Node.js and as a native binary. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what makes one codebase both portable and fast. You can try the engine now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
 
 <!-- truncate -->
 
 ![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
+
+## From a SQL generator to a query engine
+
+Wvlet started in 2024 as a flow-style query language that compiles to SQL. You write the operators in the order the data flows, and the compiler turns them into a typed logical plan and then into SQL for DuckDB, Trino, Snowflake, or Hive ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). The first Playground worked the same way: it compiled your query to SQL and ran the SQL on DuckDB-Wasm.
+
+A language that only generates SQL can do only what the target SQL can do, and it needs a database before it can run anything. So in November 2026, Wvlet added its own columnar engine. The engine runs the same typed logical plan directly, with no SQL in between. The compiler still generates SQL for other engines from that plan, so a query runs on DuckDB, on Trino, or on Wvlet's engine without changes. Today the Playground runs Wvlet's own engine, and DuckDB-Wasm is gone from the page.
 
 ## Portable or fast, pick one
 
@@ -29,7 +35,7 @@ Scala compiles to three targets: JVM bytecode, JavaScript with [Scala.js](https:
 - **Parquet, Iceberg, and Delta Lake.** One reader and writer for the table formats, with its own decoders for Snappy, ZSTD, and LZ4.
 - **The best of each platform.** On the JVM, Uni uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does. Elsewhere, it uses its own Scala code.
 
-As a result, the engine itself has no platform-specific I/O code. A Parquet speedup in Uni speeds up the engine on every platform at once.
+As a result, about 94% of the engine code is shared by the JVM, JavaScript, and native builds. The rest, about 7,000 lines, bridges differences in threads and file I/O. A Parquet speedup in Uni speeds up the engine on every platform at once. Portable code doesn't have to be slow code either: Uni's ZSTD decompressor, written in Scala, reaches 86 to 89% of the speed of zstd-jni, which calls the native zstd library.
 
 ## On the JVM, it is fast
 
@@ -50,7 +56,7 @@ Two kinds of work got the engine here. Uni's Parquet reader decodes only the row
 
 ## In the browser, it is just JavaScript
 
-The same engine compiles with Scala.js to about 1.6 MB of JavaScript. The [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs it in the page, with no server and no installation, over TPC-H tables that it generates in the browser. The **Run** buttons in the Wvlet documentation run examples on the same engine, right on the page.
+The same engine compiles with Scala.js to about 1.6 MB of JavaScript. [Open the Wvlet Playground](https://wvlet.org/wvlet/playground/) to see it: the page runs the engine itself, with no server and no installation, over TPC-H tables that it generates in the browser. The **Run** buttons in the Wvlet documentation run examples on the same engine, right on the page.
 
 Because the engine is JavaScript, there is no WebAssembly module to load and no bridge between JavaScript and WebAssembly memory. The engine calls the browser's own APIs, such as `fetch`, through Uni.
 
