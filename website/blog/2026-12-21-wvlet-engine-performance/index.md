@@ -1,13 +1,15 @@
 ---
 slug: wvlet-engine-performance
-title: 'Wvlet: a new DBMS written in Scala'
+title: 'Wvlet: a new DBMS in Scala that runs at native speed'
 authors: [xerial]
 tags: [tech, release]
 ---
 
 [Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language, and now a new DBMS written in Scala. You write a query in the order that the data flows. Wvlet compiles it to SQL for DuckDB, Trino, Snowflake, or Hive, or runs it on its own query engine.
 
-One Scala codebase runs the Wvlet engine on the JVM, in your browser, in Node.js, and as a native binary. On the JVM, it runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. In the browser, the same code runs as ordinary JavaScript, with no WebAssembly build. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what lets one codebase be fast on the JVM and still run in the browser. You can try the engine now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
+On the JVM, the Wvlet engine runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. Much of that speed comes from [Uni](https://wvlet.org/uni/), the Scala 3 library that the engine reads its data with.
+
+Because the engine is Scala, the same code also compiles to JavaScript and to a native binary. You can try it now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
 
 <!-- truncate -->
 
