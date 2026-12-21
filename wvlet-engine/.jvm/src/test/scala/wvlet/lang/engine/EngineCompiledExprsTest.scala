@@ -17,8 +17,15 @@ import wvlet.lang.compiler.*
 import wvlet.lang.engine.exec.FilterOp
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.ProjectOp
+import wvlet.lang.engine.expr.AsciiByteReaders
+import wvlet.lang.engine.expr.AsciiBytesKernel
+import wvlet.lang.engine.expr.CastExpr
 import wvlet.lang.engine.expr.CompiledExpr
 import wvlet.lang.engine.expr.FusedArith
+import wvlet.lang.engine.expr.RowFn
+import wvlet.lang.engine.expr.SubstringKernel
+import wvlet.lang.engine.expr.Utf8Digest
+import wvlet.lang.engine.expr.Utf8Kernel
 import wvlet.lang.engine.expr.VExpr
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -34,7 +41,9 @@ class EngineCompiledExprsTest extends UniTest:
   private val on      = WvletEngine(optimizer = options)
   private val off     = on.withOptimizer(options.withDisabled(Optimization.CompiledExprs))
 
-  private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
+  private val compiler = Compiler(
+    CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = DBType.Wvlet)
+  )
 
   private val digits = "[[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]]"
 
@@ -50,7 +59,29 @@ class EngineCompiledExprsTest extends UniTest:
        |add case when k > 300 and v > 20 then 1 else 0 as big
        |agg _.count as n, v.sum as sv, w.sum as sw, big.sum as sb, v.max as mx""".stripMargin
 
-  private def run[A](body: Relation => Context ?=> A): A =
+  // q4h's shape over generated keys: hex digits of a SHA-256 through a CASE, casts to text and a
+  // concatenation, and s5's: the bytes of a binary SHA-256 as two BIGINTs
+  private val strings =
+    s"""def hexv(c: string): int =
+       |  case c
+       |    when '0' then 0 when '1' then 1 when '2' then 2 when '3' then 3
+       |    when '4' then 4 when '5' then 5 when '6' then 6 when '7' then 7
+       |    when '8' then 8 when '9' then 9 when 'a' then 10 when 'b' then 11
+       |    when 'c' then 12 when 'd' then 13 when 'e' then 14 when 'f' then 15
+       |    else 0
+       |
+       |from ${digits} as a(x)
+       |cross join ${digits} as b(y)
+       |cross join ${digits} as c(z)
+       |add x + 10 * y + 100 * z as k
+       |add (hexv((k::string).sha256.substring(1, 1)) * 16 + hexv((k::string).sha256.substring(2, 1)))::int::string + '-' + (hexv((k::string).sha256.substring(3, 1)) + k)::string as out
+       |add k::string.to_utf8.sha256 as h
+       |add h.substring(1, 8).from_big_endian_64.xor(h.substring(9, 8).from_big_endian_64) as id
+       |agg _.count as n, out.max as mx, out.min as mn, id.max as imx, id.min as imn""".stripMargin
+
+  private def run[A](body: Relation => Context ?=> A): A = runOf(query)(body)
+
+  private def runOf[A](query: String)(body: Relation => Context ?=> A): A =
     val unit           = CompilationUnit.fromWvletString(query)
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
@@ -67,7 +98,7 @@ class EngineCompiledExprsTest extends UniTest:
         None
 
   /** The expressions of the physical plan's projections and filters that are `wrapper`s */
-  private def count(e: WvletEngine, wrapper: VExpr => Boolean): Int =
+  private def count(e: WvletEngine, wrapper: VExpr => Boolean, q: String = query): Int =
     def countIn(x: VExpr): Int =
       (
         if wrapper(x) then
@@ -85,9 +116,33 @@ class EngineCompiledExprsTest extends UniTest:
           case _ =>
             0
       ) + op.children.map(collect).sum
-    run(q => collect(e.physicalPlan(q)))
+    runOf(q)(r => collect(e.physicalPlan(r)))
 
   private def compiled(e: WvletEngine): Int = count(e, _.isInstanceOf[CompiledExpr])
+
+  // The string calls and casts to text that no compiled expression computes
+  private def uncompiledText(e: WvletEngine, q: String): Int =
+    def in(x: VExpr): Int =
+      x match
+        case _: CompiledExpr =>
+          0
+        case r: RowFn if Set("substring", "sha256", "concat", "to_utf8").contains(r.name) =>
+          1 + r.children.map(in).sum
+        case c: CastExpr if c.ptype == wvlet.lang.engine.vector.PType.Str =>
+          1 + c.children.map(in).sum
+        case _ =>
+          x.children.map(in).sum
+    def collect(op: Operator): Int =
+      (
+        op match
+          case p: ProjectOp =>
+            p.exprs.map(in).sum
+          case f: FilterOp =>
+            in(f.cond)
+          case _ =>
+            0
+      ) + op.children.map(collect).sum
+    runOf(q)(r => collect(e.physicalPlan(r)))
   private def fused(e: WvletEngine): Int    = count(e, _.isInstanceOf[FusedArith])
 
   test("compile projections and filters only with compiled_exprs, and fuse them otherwise") {
@@ -95,6 +150,46 @@ class EngineCompiledExprsTest extends UniTest:
     fused(on) shouldBe 0
     compiled(off) shouldBe 0
     (fused(off) >= 1) shouldBe true
+  }
+
+  // A call or cast of the special string and binary kernels
+  private def special(e: VExpr): Boolean =
+    e match
+      case r: RowFn =>
+        r.f match
+          case _: SubstringKernel | Utf8Kernel | _: Utf8Digest | _: AsciiByteReaders.Kernel |
+              _: AsciiBytesKernel =>
+            true
+          case _ =>
+            false
+      case c: CastExpr =>
+        c.textBytes
+      case _ =>
+        false
+
+  // A special kernel among the operators the program computes; leaves keep theirs
+  private def hasSpecial(e: VExpr): Boolean =
+    CompiledExpr.isOp(e) && (special(e) || e.children.exists(hasSpecial))
+
+  test("compile strings and binary values without the special kernels") {
+    // The CASE over a hex digit, the casts to text, the concatenation, and the BIGINTs of bytes
+    (count(on, _.isInstanceOf[CompiledExpr], strings) >= 4) shouldBe true
+    count(
+      on,
+      {
+        case c: CompiledExpr =>
+          hasSpecial(c.tree)
+        case _ =>
+          false
+      },
+      strings
+    ) shouldBe 0
+    // Columns of one substring that common subexpressions share are compiled too
+    uncompiledText(on, strings) shouldBe 0
+    (count(off, special, strings) >= 3) shouldBe true
+    val rows = runOf(strings)(q => on.execute(q)).rows.map(_.toSeq).toSeq
+    rows shouldBe runOf(strings)(q => off.execute(q)).rows.map(_.toSeq).toSeq
+    rows.size shouldBe 1
   }
 
   test("print the same plan with and without compiled_exprs") {

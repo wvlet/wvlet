@@ -40,10 +40,14 @@ import wvlet.uni.test.UniTest
   * `integer_text_bytes` writes integer casts to string as ASCII bytes, `string_key_bytes` groups
   * and joins such keys by their bytes, `ascii_byte_readers` reads lengths, digests and IN lists
   * from the bytes, and `string_write_bytes` writes them to files as their bytes; every combination
-  * returns the same rows
+  * returns the same rows. The expression kernels apply only with `compiled_exprs` off, which
+  * computes these casts and calls in byte registers otherwise
   */
 class EngineStringBytesTest extends UniTest:
-  private val options   = OptimizerOptions().withValidatePlans(true)
+  private val options = OptimizerOptions()
+    .withValidatePlans(true)
+    .withDisabled(Optimization.CompiledExprs)
+
   private val on        = WvletEngine(optimizer = options)
   private val noText    = on.withOptimizer(options.withDisabled(Optimization.IntegerTextBytes))
   private val noKeys    = on.withOptimizer(options.withDisabled(Optimization.StringKeyBytes))

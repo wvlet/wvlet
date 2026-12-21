@@ -27,3 +27,22 @@ trait DigestCompatImpl extends DigestCompat:
   def sha256Bytes(bytes: Array[Byte]): Array[Byte] = sha256Digest.get().digest(bytes)
   def sha1Bytes(bytes: Array[Byte]): Array[Byte]   = sha1Digest.get().digest(bytes)
   def md5Bytes(bytes: Array[Byte]): Array[Byte]    = md5Digest.get().digest(bytes)
+
+  override def digestInto(
+      alg: Int,
+      data: Array[Byte],
+      from: Int,
+      len: Int,
+      out: Array[Byte],
+      at: Int
+  ): Unit =
+    val md =
+      alg match
+        case 0 =>
+          sha256Digest.get()
+        case 1 =>
+          sha1Digest.get()
+        case _ =>
+          md5Digest.get()
+    md.update(data, from, len)
+    md.digest(out, at, md.getDigestLength)

@@ -335,8 +335,12 @@ object Lowering:
 
     end lower
 
-    /** A bound expression over an input whose column of id `i` is at `pos(i)`, folded if enabled */
-    private def expr(e: BExpr, pos: Array[Int]): VExpr =
+    /**
+      * A bound expression over an input whose column of id `i` is at `pos(i)`, folded if enabled.
+      * `compiled`: a projection's or filter's, whose operator trees `compiledExprs` compiles
+      * without the special kernels' rewrites ([[CompiledExpr.outsideCompiled]])
+      */
+    private def expr(e: BExpr, pos: Array[Int], compiled: Boolean = false): VExpr =
       val x      = e.lower(pos)
       val folded =
         if foldConstants then
@@ -359,11 +363,25 @@ object Lowering:
           SubstringInLists(masked)
         else
           masked
+      val producers =
+        if compiled && compiledExprs then
+          CompiledExpr.outsideCompiled(regions, specialKernels)
+        else
+          specialKernels(regions)
+      if deferredNullChecks then
+        DeferredNullChecks(producers)
+      else
+        producers
+
+    end expr
+
+    /** Calls evaluated by the special string and binary kernels, where enabled */
+    private def specialKernels(e: VExpr): VExpr =
       val substrings =
         if vectorSubstring then
-          SubstringKernel.rewrite(regions, bytes = substringBytes)
+          SubstringKernel.rewrite(e, bytes = substringBytes)
         else
-          regions
+          e
       val kernels =
         if vectorUtf8 then
           Utf8Kernel.rewrite(substrings)
@@ -379,17 +397,7 @@ object Lowering:
           AsciiByteReaders.rewrite(texts)
         else
           texts
-      val producers = AsciiBytesKernel.rewrite(
-        readers,
-        concat = concatBytes,
-        caseMap = caseMapBytes
-      )
-      if deferredNullChecks then
-        DeferredNullChecks(producers)
-      else
-        producers
-
-    end expr
+      AsciiBytesKernel.rewrite(readers, concat = concatBytes, caseMap = caseMapBytes)
 
     /**
       * The input with the common subexpressions of `exprs` appended ([[CommonSubexpressions]]), and
@@ -476,7 +484,7 @@ object Lowering:
         case Filter(s: Scan, cond, _) if scanRowFilters && s.source.supportsRowFilter =>
           lower(s) match
             case scan: ScanOp =>
-              val conds = ScanFilters.conjuncts(expr(cond, positions(s)))
+              val conds = ScanFilters.conjuncts(expr(cond, positions(s), compiled = true))
               val name  = (i: Int) => Some(scan.sourceColumnName(i)).filter(s.source.canRowFilterOn)
               val (exactMoved, exactKept) = conds.partitionMap(c =>
                 ScanFilters.exact(c, name).map(f => (c, f)).toLeft(c)
@@ -503,7 +511,7 @@ object Lowering:
                 !selectiveRowFilters || moved.isEmpty ||
                   passRate <= ScanFilters.MaxRowFilterSelectivity
               if !selective then
-                filterOver(scan, expr(cond, positions(s)))
+                filterOver(scan, expr(cond, positions(s), compiled = true))
               else
                 val in =
                   if moved.isEmpty then
@@ -515,12 +523,13 @@ object Lowering:
                     )
                 kept.reduceOption(AndExpr(_, _)).map(filterOver(in, _)).getOrElse(in)
             case other =>
-              filterOver(other, expr(cond, positions(s)))
+              filterOver(other, expr(cond, positions(s), compiled = true))
         case Filter(child, cond, _) =>
-          filterOver(lower(child), expr(cond, positions(child)))
+          filterOver(lower(child), expr(cond, positions(child), compiled = true))
         case Project(child, exprs, _) =>
           val pos         = positions(child)
-          val (input, es) = shared(lower(child), exprs.map(expr(_, pos)), fuse = true)
+          val (input, es) =
+            shared(lower(child), exprs.map(expr(_, pos, compiled = true)), fuse = true)
           ProjectOp(input, es, p.schema)
         case Sort(child, keys, limit) =>
           val pos = positions(child)
