@@ -120,7 +120,7 @@ object IdDisagreements:
     "PerSharedDictEntry.column" -> "a way to evaluate",
     "PerSharedDictEntry.local"  -> "a way to evaluate",
     "class of a wrapper"        ->
-      "FusedDecimalMul, FusedArith, CompiledExpr, and the dictionary wrappers have the id they replace"
+      "FusedDecimalMul, FusedArith, CompiledExpr, CompiledOutput, TempColumn, and the dictionary wrappers have the id they replace"
   )
 
   /** Whether the id leaves out everything in which two expressions differ */
@@ -130,8 +130,8 @@ object IdDisagreements:
 
   private def isWrapper(e: VExpr): Boolean =
     e match
-      case _: FusedDecimalMul | _: FusedArith | _: CompiledExpr | _: PerDictEntry |
-          _: PerSharedDictEntry =>
+      case _: FusedDecimalMul | _: FusedArith | _: CompiledExpr | _: CompiledOutput |
+          _: TempColumn | _: PerDictEntry | _: PerSharedDictEntry =>
         true
       case _ =>
         false

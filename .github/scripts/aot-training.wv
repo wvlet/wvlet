@@ -65,3 +65,16 @@ add b.substring(1, 8).from_big_endian_64.xor(b.substring(9, 8).from_big_endian_6
 add case when coalesce(case when k % 3 = 0 then null else w, 'n') = 'ten' or (k % 7)::string in ('1', '2') then 1 else 0 as t
 where substring(h, 2, 1) != 'z'
 agg _.count as n, out.max as mx, id.min as mn, d.sum as ds, t.sum as ts
+
+from 'aot-training.parquet'
+add (k::string).sha256 as h
+add ((h.substring(1, 1) + h.substring(2, 1)).length * 3 + (h.substring(1, 1) + h.substring(2, 1)).length) % 7 as a
+add ((k % 16 - k % 8) / 8 + (k % 16 - k % 8) / 4)::int::string + '-' + ((k % 4 - k % 2) / 2)::string as p
+group by k % 10
+agg _.count as n, a.sum as s, p.max as pm, (k % 3 * 2 + k % 5).sum as t, k.count_if(k % 7 + k % 3 > 2) as c
+
+from 'aot-training.parquet'
+where k < 5000
+select k, (k % 6 + k % 4).sum over (partition by k % 10 order by k rows[-2,0]) as w
+order by k
+limit 3

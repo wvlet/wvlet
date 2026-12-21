@@ -113,6 +113,9 @@ object CompiledExpr:
       case _ =>
         -1
 
+  /** Whether a value of type `t` can be held in a register */
+  private[engine] def inRegisters(t: PType): Boolean = kindOf(t) >= 0
+
   // All-false NULLs of a register or leaf without NULLs; never written
   private[expr] val NoNulls = new Array[Boolean](Chunk)
 
@@ -339,7 +342,12 @@ object CompiledExpr:
           None
 
   /** Registers, leaf values, and spilled values of one evaluation */
-  private[expr] final class Frame(kinds: Array[Int], leafCount: Int, slotKinds: Array[Int]):
+  private[expr] final class Frame(
+      kinds: Array[Int],
+      leafCount: Int,
+      slotKinds: Array[Int],
+      outputCount: Int = 1
+  ):
     private def regs[A](k: Int, mk: => A)(using scala.reflect.ClassTag[A]): Array[A] =
       Array.tabulate(kinds.length)(r =>
         if kinds(r) == k then
@@ -393,19 +401,19 @@ object CompiledExpr:
     val slotPos: Array[Int]           = new Array[Int](slotKinds.length)
     val slotAscii: Array[Boolean]     = new Array[Boolean](slotKinds.length)
 
-    // The result
-    var outInts: Array[Int]       = null
-    var outLongs: Array[Long]     = null
-    var outDoubles: Array[Double] = null
-    var outBools: Array[Boolean]  = null
-    var outNulls: Array[Boolean]  = null
-    var outAnyNull: Boolean       = false
-    var outLength: Int            = 0
-    // A byte result: row i from `outOffsets(i)` until `outOffsets(i + 1)` in `outData`
-    var outData: Array[Byte]   = null
-    var outOffsets: Array[Int] = null
-    var outAscii: Boolean      = true
-    def prepare(n: Int): Unit  =
+    // The results, one per output of the program
+    val outInts: Array[Array[Int]]       = new Array[Array[Int]](outputCount)
+    val outLongs: Array[Array[Long]]     = new Array[Array[Long]](outputCount)
+    val outDoubles: Array[Array[Double]] = new Array[Array[Double]](outputCount)
+    val outBools: Array[Array[Boolean]]  = new Array[Array[Boolean]](outputCount)
+    val outNulls: Array[Array[Boolean]]  = new Array[Array[Boolean]](outputCount)
+    val outAnyNull: Array[Boolean]       = new Array[Boolean](outputCount)
+    var outLength: Int                   = 0
+    // A byte result: row i from `outOffsets(j)(i)` until `outOffsets(j)(i + 1)` in `outData(j)`
+    val outData: Array[Array[Byte]]   = new Array[Array[Byte]](outputCount)
+    val outOffsets: Array[Array[Int]] = new Array[Array[Int]](outputCount)
+    val outAscii: Array[Boolean]      = new Array[Boolean](outputCount)
+    def prepare(n: Int): Unit         =
       var k = 0
       while k < slotKinds.length do
         if slotNulls(k) == null || slotNulls(k).length < n then
@@ -425,10 +433,10 @@ object CompiledExpr:
         slotPos(k) = 0
         slotAscii(k) = true
         k += 1
-      outNulls = null
-      outAnyNull = false
+      java.util.Arrays.fill(outNulls.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(outAnyNull, false)
+      java.util.Arrays.fill(outAscii, true)
       outLength = n
-      outAscii = true
 
     def clear(): Unit =
       java.util.Arrays.fill(leafInts.asInstanceOf[Array[AnyRef]], null)
@@ -441,13 +449,13 @@ object CompiledExpr:
       java.util.Arrays.fill(leafIndex.asInstanceOf[Array[AnyRef]], null)
       java.util.Arrays.fill(bases.asInstanceOf[Array[AnyRef]], null)
       java.util.Arrays.fill(leafAllNull, false)
-      outInts = null
-      outLongs = null
-      outDoubles = null
-      outBools = null
-      outNulls = null
-      outData = null
-      outOffsets = null
+      java.util.Arrays.fill(outInts.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(outLongs.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(outDoubles.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(outBools.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(outNulls.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(outData.asInstanceOf[Array[AnyRef]], null)
+      java.util.Arrays.fill(outOffsets.asInstanceOf[Array[AnyRef]], null)
 
   end Frame
 
@@ -1301,28 +1309,48 @@ object CompiledExpr:
         i += 1
       f.has(reg) = any
 
-  /** The result register's chunk into the output */
-  private final class Store(reg: Int, ptype: PType) extends Step:
+  /** Register `src`'s chunk into `dst`; byte rows as views of the same base */
+  private final class CopyReg(src: Int, dst: Int, kind: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      kind match
+        case L =>
+          System.arraycopy(f.longs(src), 0, f.longs(dst), 0, n)
+        case D =>
+          System.arraycopy(f.doubles(src), 0, f.doubles(dst), 0, n)
+        case Y =>
+          System.arraycopy(f.starts(src), 0, f.starts(dst), 0, n)
+          System.arraycopy(f.lens(src), 0, f.lens(dst), 0, n)
+          f.bases(dst) = f.bases(src)
+          f.ascii(dst) = f.ascii(src)
+        case _ =>
+          System.arraycopy(f.bools(src), 0, f.bools(dst), 0, n)
+      val any = f.has(src)
+      if any then
+        System.arraycopy(f.nulls(src), 0, f.nulls(dst), 0, n)
+      f.has(dst) = any
+
+  /** A result register's chunk into output `j` */
+  private final class Store(reg: Int, ptype: PType, j: Int) extends Step:
     def run(f: Frame, s: Int, n: Int): Unit =
       val nl = nullsOf(f, reg)
       ptype match
         case PType.Float64 =>
-          System.arraycopy(f.doubles(reg), 0, f.outDoubles, s, n)
+          System.arraycopy(f.doubles(reg), 0, f.outDoubles(j), s, n)
         case PType.Int64 =>
-          System.arraycopy(f.longs(reg), 0, f.outLongs, s, n)
+          System.arraycopy(f.longs(reg), 0, f.outLongs(j), s, n)
         case PType.Int32 =>
           val r = f.longs(reg)
-          val o = f.outInts
+          val o = f.outInts(j)
           var i = 0
           while i < n do
             o(s + i) = r(i).toInt
             i += 1
         case PType.Str | PType.BinaryT =>
-          CompiledBytes.store(f, reg, s, n)
+          CompiledBytes.store(f, reg, s, n, j)
         case _ =>
           // A NULL row's value is FALSE, as readers that skip the NULLs expect nothing else
           val r = f.bools(reg)
-          val o = f.outBools
+          val o = f.outBools(j)
           var i = 0
           if nl == null then
             System.arraycopy(r, 0, o, s, n)
@@ -1331,9 +1359,9 @@ object CompiledExpr:
               o(s + i) = r(i) && !nl(i)
               i += 1
       if nl != null then
-        if f.outNulls == null then
-          f.outNulls = new Array[Boolean](f.outLength)
-        val o   = f.outNulls
+        if f.outNulls(j) == null then
+          f.outNulls(j) = new Array[Boolean](f.outLength)
+        val o   = f.outNulls(j)
         var any = false
         var i   = 0
         while i < n do
@@ -1341,7 +1369,7 @@ object CompiledExpr:
           o(s + i) = x
           any |= x
           i += 1
-        f.outAnyNull |= any
+        f.outAnyNull(j) |= any
 
     end run
 
@@ -1355,9 +1383,13 @@ object CompiledExpr:
   /** Loops run over every chunk, after evaluating the guarded leaves they load */
   private[expr] final class Stage(val leaves: Array[GuardedLeaf], val steps: Array[Step])
 
-  /** The compiled tree: its leaves, its stages, and the register holding the result */
+  /**
+    * The compiled trees: their leaves, their stages, and the registers holding the results. The
+    * `temps` are computed first, in order, over every row; the trees read them as [[TempRef]]s
+    */
   private[expr] final class Program(
-      tree: VExpr,
+      outputs: IndexedSeq[VExpr],
+      temps: IndexedSeq[VExpr],
       leaves: IndexedSeq[VExpr],
       prelude: Array[Int],
       leafOf: java.util.IdentityHashMap[VExpr, Integer],
@@ -1367,10 +1399,16 @@ object CompiledExpr:
       leafPrefixes: Array[Int]
   ):
     private val leafKinds = leaves.map(e => kindOf(e.ptype)).toArray
+    private val tree      = outputs.head
 
     private val frames =
       new ThreadLocal[Frame]:
-        override def initialValue(): Frame = Frame(kinds, leaves.size, slotKinds.clone())
+        override def initialValue(): Frame = Frame(
+          kinds,
+          leaves.size,
+          slotKinds.clone(),
+          outputs.size
+        )
 
     // The values of the prelude leaves of the last batch that fell back, for `fallback`
     private val fellBack = new ThreadLocal[Array[Vec]]
@@ -1380,6 +1418,14 @@ object CompiledExpr:
       * ([[fallback]])
       */
     def eval(b: Batch): Vec =
+      val vs = evalAll(b)
+      if vs == null then
+        null
+      else
+        vs(0)
+
+    /** The outputs' values over `b`, or null when the batch must fall back to the kernels */
+    def evalAll(b: Batch): Array[Vec] =
       val n  = b.size
       val f  = frames.get()
       val vs = new Array[Vec](prelude.length)
@@ -1397,18 +1443,22 @@ object CompiledExpr:
           setLeaf(f, k, v)
           j += 1
         f.prepare(n)
-        tree.ptype match
-          case PType.Float64 =>
-            f.outDoubles = new Array[Double](n)
-          case PType.Int64 =>
-            f.outLongs = new Array[Long](n)
-          case PType.Int32 =>
-            f.outInts = new Array[Int](n)
-          case PType.Str | PType.BinaryT =>
-            f.outData = new Array[Byte](math.max(16, n * 8))
-            f.outOffsets = new Array[Int](n + 1)
-          case _ =>
-            f.outBools = new Array[Boolean](n)
+        var o = 0
+        while o < outputs.length do
+          val j = o
+          outputs(j).ptype match
+            case PType.Float64 =>
+              f.outDoubles(j) = new Array[Double](n)
+            case PType.Int64 =>
+              f.outLongs(j) = new Array[Long](n)
+            case PType.Int32 =>
+              f.outInts(j) = new Array[Int](n)
+            case PType.Str | PType.BinaryT =>
+              f.outData(j) = new Array[Byte](math.max(16, n * 8))
+              f.outOffsets(j) = new Array[Int](n + 1)
+            case _ =>
+              f.outBools(j) = new Array[Boolean](n)
+          o += 1
         var st = 0
         while st < stages.length do
           val stage = stages(st)
@@ -1423,7 +1473,7 @@ object CompiledExpr:
               i += 1
             s += k
           st += 1
-        result(f)
+        Array.tabulate(outputs.length)(result(f, _))
       catch
         case Bail | _: ArithmeticException =>
           fellBack.set(vs)
@@ -1432,25 +1482,26 @@ object CompiledExpr:
         f.clear()
       end try
 
-    end eval
+    end evalAll
 
-    private def result(f: Frame): Vec =
+    private def result(f: Frame, j: Int): Vec =
       val nulls =
-        if f.outAnyNull then
-          f.outNulls
+        if f.outAnyNull(j) then
+          f.outNulls(j)
         else
           null
-      tree.ptype match
+      val t = outputs(j).ptype
+      t match
         case PType.Float64 =>
-          DoubleVec(f.outDoubles, nulls)
+          DoubleVec(f.outDoubles(j), nulls)
         case PType.Int64 =>
-          LongVec(PType.Int64, f.outLongs, nulls)
+          LongVec(PType.Int64, f.outLongs(j), nulls)
         case PType.Int32 =>
-          IntVec(PType.Int32, f.outInts, nulls)
+          IntVec(PType.Int32, f.outInts(j), nulls)
         case PType.Str | PType.BinaryT =>
-          CompiledBytes.result(f, tree.ptype, nulls)
+          CompiledBytes.result(f, t, nulls, j)
         case _ =>
-          BoolVec(f.outBools, nulls)
+          BoolVec(f.outBools(j), nulls)
 
     private def setLeaf(f: Frame, k: Int, v: Vec): Unit =
       f.leafAllNull(k) = false
@@ -1529,7 +1580,40 @@ object CompiledExpr:
             e
       sub(tree, false).eval(b)
 
+    /**
+      * The outputs evaluated by their kernels over `b`: each temporary over every row, in order,
+      * and then the outputs over their values
+      */
+    def fallbackAll(b: Batch): Array[Vec] =
+      if temps.isEmpty && outputs.length == 1 && fellBack.get() != null then
+        Array(fallback(b))
+      else
+        fellBack.remove()
+        val values               = new Array[Vec](temps.length)
+        def sub(e: VExpr): VExpr =
+          e match
+            case TempRef(k, _) =>
+              Materialized(values(k))
+            case _ if !hasTemp(e) =>
+              e
+            case _ =>
+              VExprs.mapChildren(e, sub)
+        temps.indices.foreach(k => values(k) = sub(temps(k)).eval(b))
+        outputs.map(o => sub(o).eval(b)).toArray
+
   end Program
+
+  private def hasTemp(e: VExpr): Boolean = e.isInstanceOf[TempRef] || e.children.exists(hasTemp)
+
+  /**
+    * A value of a program computed before its outputs (a temporary), read by position: it holds a
+    * shared subexpression that only the program reads, so it stays in a register
+    */
+  private[engine] final case class TempRef(k: Int, ptype: PType) extends VExpr:
+    def eval(b: Batch): Vec          = throw IllegalStateException(s"Unresolved temporary ${k}")
+    def display: String              = s"temp${k}"
+    def id: ExprId                   = ExprId.of("temp", ptype, k)
+    override def isConstant: Boolean = false
 
   /**
     * The children of operator `e` that its kernel evaluates under a guard ([[Guarded]]), by
@@ -1552,9 +1636,27 @@ object CompiledExpr:
     g
 
   /** The program computing `tree`, whose root is an operator */
-  private[expr] def compile(tree: VExpr): Program = Compiler(tree).program()
+  private[expr] def compile(tree: VExpr): Program = Compiler(IndexedSeq(tree)).program()
 
-  private final class Compiler(tree: VExpr):
+  /**
+    * The program computing `outputs`, over `temps` computed first in order: a tree reads temporary
+    * k as `TempRef(k)`, in the place of an operator's operand only (never inside a leaf)
+    */
+  private[expr] def compileAll(outputs: IndexedSeq[VExpr], temps: IndexedSeq[VExpr]): Program =
+    if temps.isEmpty then
+      Compiler(outputs).program()
+    else
+      // A first pass counts the reads of each temporary, so the last one can free its register
+      val dry = Compiler(outputs, temps)
+      dry.program()
+      Compiler(outputs, temps, dry.tempReads).program()
+
+  private final class Compiler(
+      outputs: IndexedSeq[VExpr],
+      temps: IndexedSeq[VExpr] = IndexedSeq.empty,
+      reads: Array[Int] = null
+  ):
+    private val tree  = outputs.head
     private val kinds = mutable.ArrayBuffer.empty[Int]
     private val free  = Array.fill(4)(mutable.Stack.empty[Int])
     // Registers holding a value still to be read, in allocation order
@@ -1569,6 +1671,9 @@ object CompiledExpr:
     // Leaves evaluated over every row: those that never fail, or that some unguarded part reads
     private val unguarded = mutable.ArrayBuffer.empty[VExpr]
     private val needs     = java.util.IdentityHashMap[VExpr, java.lang.Boolean]()
+    // The register of each temporary, and its reads so far
+    private val tempRegs                = Array.fill(temps.size)(-1)
+    private[CompiledExpr] val tempReads = new Array[Int](temps.size)
 
     private def alloc(k: Int): Int =
       val r =
@@ -1595,7 +1700,9 @@ object CompiledExpr:
 
     // Leaves read by a part that every row evaluates
     private def walk(e: VExpr, inGuard: Boolean): Unit =
-      if !isOp(e) then
+      if e.isInstanceOf[TempRef] then
+        ()
+      else if !isOp(e) then
         if !inGuard && !unguarded.exists(VExpr.equal(_, e)) then
           unguarded += e
       else
@@ -1629,7 +1736,9 @@ object CompiledExpr:
         c.booleanValue
       else
         val v =
-          if !isOp(e) then
+          if e.isInstanceOf[TempRef] then
+            false
+          else if !isOp(e) then
             !isUnguarded(e)
           else
             val self =
@@ -1659,13 +1768,29 @@ object CompiledExpr:
         -1
 
     def program(): Program =
-      walk(tree, false)
-      val k    = kindOf(tree.ptype)
-      val root = inRegister(gen(tree, k, -1), k)
-      steps += Store(root.reg, tree.ptype)
+      temps.foreach(walk(_, false))
+      outputs.foreach(walk(_, false))
+      temps
+        .indices
+        .foreach { t =>
+          val k = kindOf(temps(t).ptype)
+          tempRegs(t) = inRegister(gen(temps(t), k, -1), k).reg
+          if reads != null && reads(t) == 0 && k != Y then
+            release(tempRegs(t))
+        }
+      outputs
+        .indices
+        .foreach { j =>
+          val o    = outputs(j)
+          val k    = kindOf(o.ptype)
+          val root = inRegister(gen(o, k, -1), k)
+          steps += Store(root.reg, o.ptype, j)
+          release(root)
+        }
       stages += Stage(guarded.toArray, steps.toArray)
       Program(
-        tree,
+        outputs,
+        temps,
         leaves.toIndexedSeq,
         prelude.toArray,
         leafOf,
@@ -1674,6 +1799,8 @@ object CompiledExpr:
         slotKinds.toArray,
         leaves.map(prefixOf).toArray
       )
+
+    end program
 
     /**
       * The code points of `leaf` that the program reads when every read is a text substring of
@@ -1765,6 +1892,8 @@ object CompiledExpr:
             constOf(e) match
               case Some(c) =>
                 Operand(-1, c.longValue, c.doubleValue)
+              case None if e.isInstanceOf[TempRef] =>
+                readTemp(e.asInstanceOf[TempRef].k)
               case None if !isOp(e) =>
                 load(e, act)
               case None =>
@@ -1772,6 +1901,20 @@ object CompiledExpr:
       end if
 
     end gen
+
+    /**
+      * Temporary t copied into a new register, which its reader may overwrite in place. After its
+      * last read, its register is freed; a byte register never is, as copies view its arena
+      */
+    private def readTemp(t: Int): Operand =
+      val src  = tempRegs(t)
+      val kind = kinds(src)
+      val r    = alloc(kind)
+      steps += CopyReg(src, r, kind)
+      tempReads(t) += 1
+      if reads != null && tempReads(t) == reads(t) && kind != Y then
+        release(src)
+      reg(r)
 
     private def load(e: VExpr, act: Int): Operand =
       val k =

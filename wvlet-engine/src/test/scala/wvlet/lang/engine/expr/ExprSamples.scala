@@ -418,6 +418,16 @@ object ExprSamples:
         of("tree")(x.copy(tree = Negate(x.tree)))
       case x: CompiledExpr =>
         of("tree")(x.copy(tree = Negate(x.tree)))
+      case x: CompiledExpr.TempRef =>
+        of("k")(x.copy(k = x.k + 1)) ++
+          of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*)
+      case x: CompiledOutput =>
+        of("tree")(x.copy(tree = Negate(x.tree))) ++
+          of("layer")(
+            x.copy(layer = CompiledLayer(x.layer.outputs, x.layer.temps, anchored = true))
+          ) ++ of("j")(x.copy(j = x.j + 1))
+      case x: TempColumn =>
+        of("tree")(x.copy(tree = Negate(x.tree))) ++ of("layer")(x.copy(layer = layerOf(x.tree)))
       case x: CommonSubexpressions.SharedRef =>
         of("k")(x.copy(k = x.k + 1)) ++
           of("ptype")(otherTypes(x.ptype).map(t => x.copy(ptype = t))*)
@@ -457,7 +467,10 @@ object ExprSamples:
     "PerDictEntry.column"       -> "inner has the value",
     "PerDictEntry.local"        -> "inner has the value",
     "PerSharedDictEntry.column" -> "inner has the value",
-    "PerSharedDictEntry.local"  -> "inner has the value"
+    "PerSharedDictEntry.local"  -> "inner has the value",
+    "CompiledOutput.layer"      -> "tree has the value",
+    "CompiledOutput.j"          -> "tree has the value",
+    "TempColumn.layer"          -> "a way to evaluate"
   )
 
   /**
@@ -545,6 +558,11 @@ object ExprSamples:
           PType.Int64
         )
       ),
+      CompiledExpr.TempRef(0, PType.Int64), {
+        val t = Arith(ArithOp.Mod, col(PType.Int64), Const(7L, PType.Int64), PType.Int64)
+        CompiledOutput(layerOf(t), 0, t)
+      },
+      TempColumn(Arith(ArithOp.Div, col(PType.Int64), Const(3L, PType.Int64), PType.Int64)),
       CommonSubexpressions.SharedRef(0, PType.Str),
       PerDictEntry(like, 0, like),
       PerSharedDictEntry(like, 0, like),
@@ -553,6 +571,13 @@ object ExprSamples:
     )
 
   end oneOfEach
+
+  // A layer of one output over no temporaries
+  private def layerOf(t: VExpr): CompiledLayer = CompiledLayer(
+    IndexedSeq(t),
+    IndexedSeq.empty,
+    anchored = false
+  )
 
   private def udf(name: String): UserScalarFunction =
     UserFunction.scalarRows(name, Seq("s" -> "string"), "long", deterministic = true)(args =>

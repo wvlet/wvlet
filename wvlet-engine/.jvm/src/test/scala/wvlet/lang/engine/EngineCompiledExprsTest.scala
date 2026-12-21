@@ -21,6 +21,8 @@ import wvlet.lang.engine.expr.AsciiByteReaders
 import wvlet.lang.engine.expr.AsciiBytesKernel
 import wvlet.lang.engine.expr.CastExpr
 import wvlet.lang.engine.expr.CompiledExpr
+import wvlet.lang.engine.expr.CompiledOutput
+import wvlet.lang.engine.expr.TempColumn
 import wvlet.lang.engine.expr.FusedArith
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.SubstringKernel
@@ -118,13 +120,16 @@ class EngineCompiledExprsTest extends UniTest:
       ) + op.children.map(collect).sum
     runOf(q)(r => collect(e.physicalPlan(r)))
 
-  private def compiled(e: WvletEngine): Int = count(e, _.isInstanceOf[CompiledExpr])
+  private def isCompiled(x: VExpr): Boolean =
+    x.isInstanceOf[CompiledExpr] || x.isInstanceOf[CompiledOutput]
+
+  private def compiled(e: WvletEngine): Int = count(e, isCompiled)
 
   // The string calls and casts to text that no compiled expression computes
   private def uncompiledText(e: WvletEngine, q: String): Int =
     def in(x: VExpr): Int =
       x match
-        case _: CompiledExpr =>
+        case _: CompiledExpr | _: CompiledOutput | _: TempColumn =>
           0
         case r: RowFn if Set("substring", "sha256", "concat", "to_utf8").contains(r.name) =>
           1 + r.children.map(in).sum
@@ -174,12 +179,14 @@ class EngineCompiledExprsTest extends UniTest:
 
   test("compile strings and binary values without the special kernels") {
     // The CASE over a hex digit, the casts to text, the concatenation, and the BIGINTs of bytes
-    (count(on, _.isInstanceOf[CompiledExpr], strings) >= 4) shouldBe true
+    (count(on, isCompiled, strings) >= 2) shouldBe true
     count(
       on,
       {
         case c: CompiledExpr =>
           hasSpecial(c.tree)
+        case c: CompiledOutput =>
+          (c.layer.outputs ++ c.layer.temps).exists(hasSpecial)
         case _ =>
           false
       },
@@ -191,6 +198,15 @@ class EngineCompiledExprsTest extends UniTest:
     val rows = runOf(strings)(q => on.execute(q)).rows.map(_.toSeq).toSeq
     rows shouldBe runOf(strings)(q => off.execute(q)).rows.map(_.toSeq).toSeq
     rows.size shouldBe 1
+  }
+
+  test("keep shared subexpressions that only a projection's program reads in registers") {
+    // q4h's shared SHA-256 and its substrings become temporaries, not columns
+    (count(on, _.isInstanceOf[TempColumn], strings) >= 2) shouldBe true
+    (count(on, _.isInstanceOf[CompiledOutput], strings) >= 1) shouldBe true
+    count(off, x => x.isInstanceOf[TempColumn] || x.isInstanceOf[CompiledOutput], strings) shouldBe
+      0
+    runOf(strings)(q => on.explain(q)) shouldBe runOf(strings)(q => off.explain(q))
   }
 
   test("print the same plan with and without compiled_exprs") {

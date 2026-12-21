@@ -121,6 +121,10 @@ class ExprIdTest extends UniTest:
         f.id shouldBe f.tree.id
       case c: CompiledExpr =>
         c.id shouldBe c.tree.id
+      case c: CompiledOutput =>
+        c.id shouldBe c.tree.id
+      case c: TempColumn =>
+        c.id shouldBe c.tree.id
       case p: PerDictEntry =>
         p.id shouldBe p.inner.id
       case p: PerSharedDictEntry =>
@@ -476,6 +480,9 @@ class ExprIdTest extends UniTest:
           "FusedDecimalMul",
           "FusedArith",
           "CompiledExpr",
+          "TempRef",
+          "CompiledOutput",
+          "TempColumn",
           "PerDictEntry",
           "PerSharedDictEntry",
           "InKeyBloom",
