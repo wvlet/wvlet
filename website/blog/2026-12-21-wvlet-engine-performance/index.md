@@ -42,7 +42,7 @@ Few people will switch to a new query language if its engine is slow, so we set 
 
 Wvlet's times are close to DuckDB's on both suites. ClickHouse and DataFusion ran with their default settings through their Python packages. Both are built for more setups than this one, so read their numbers as references, not as a ranking.
 
-The average doesn't hide slow outliers. Each bar below is one TPC-DS query at SF10, as Wvlet's time divided by DuckDB's time, and most queries stay close to 1x:
+Individual queries stay close to DuckDB too, not only the average. At SF10, 80 of the 99 TPC-DS queries run within 1.5x of DuckDB's time, faster or slower. Each bar below is one query, as Wvlet's time divided by DuckDB's time:
 
 ![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. The ratios range from about 0.3x to 2.8x, and 80 of the 99 queries are between 0.67x and 1.5x.](./tpcds-sf10-per-query.svg)
 
