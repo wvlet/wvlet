@@ -1,6 +1,6 @@
 ---
 slug: wvlet-engine-performance
-title: 'Wvlet: a new DBMS written in Scala that beats DuckDB and runs in your browser'
+title: 'Wvlet: a new DBMS written in Scala'
 authors: [xerial]
 tags: [tech, release]
 ---
