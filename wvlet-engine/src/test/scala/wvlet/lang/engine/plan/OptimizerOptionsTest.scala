@@ -240,6 +240,7 @@ class OptimizerOptionsTest extends UniTest:
         "concat_bytes",
         "substring_bytes",
         "case_map_bytes",
+        "compiled_exprs",
         "parallelize",
         "parallel_above_breakers",
         "gpu_offload",

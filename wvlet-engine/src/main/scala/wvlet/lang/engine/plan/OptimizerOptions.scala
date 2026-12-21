@@ -1596,6 +1596,16 @@ enum Optimization(val name: String):
     */
   case CaseMapBytes extends Optimization("case_map_bytes")
 
+  /**
+    * Scalar expressions of projections and filters with at least two operators the compiler covers
+    * (arithmetic and casts among INTEGER, BIGINT, and DOUBLE; comparisons; AND / OR / NOT; IS NULL;
+    * COALESCE; CASE) evaluate as one program of loops over chunk-sized registers with a NULL mask
+    * each ([[wvlet.lang.engine.expr.CompiledExpr]]), instead of a vector per operator. It takes the
+    * trees `fused_arith` takes, which then applies only with this off, and a CASE over an integer
+    * it compiles looks its branches up in its own table instead of `case_lookup`'s
+    */
+  case CompiledExprs extends Optimization("compiled_exprs")
+
   // --- Physical: parallel execution ------------------------------------------------------------
 
   /** Parallel scan pipelines and two-phase / partitioned aggregation */

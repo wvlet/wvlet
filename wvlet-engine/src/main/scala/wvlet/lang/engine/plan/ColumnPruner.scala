@@ -499,6 +499,8 @@ object VExprs:
         x.mapChildren(f)
       case x: FusedArith =>
         x.copy(tree = f(x.tree))
+      case x: CompiledExpr =>
+        x.copy(tree = f(x.tree))
       case x: BetweenExpr =>
         x.mapChildren(f)
       case x: Negate =>

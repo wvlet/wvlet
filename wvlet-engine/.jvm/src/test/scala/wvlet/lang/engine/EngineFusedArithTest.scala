@@ -26,12 +26,16 @@ import wvlet.uni.test.UniTest
 
 /**
   * `fused_arith`: lowering fuses the numeric operator trees of projections and filters, after
-  * common subexpressions are shared, with the same rows and plan text
+  * common subexpressions are shared, with the same rows and plan text. It applies only with
+  * `compiled_exprs` off, which takes these trees otherwise
   */
 class EngineFusedArithTest extends UniTest:
-  private val options = OptimizerOptions().withValidatePlans(true)
-  private val on      = WvletEngine(optimizer = options)
-  private val off     = on.withOptimizer(options.withDisabled(Optimization.FusedArith))
+  private val options = OptimizerOptions()
+    .withValidatePlans(true)
+    .withDisabled(Optimization.CompiledExprs)
+
+  private val on  = WvletEngine(optimizer = options)
+  private val off = on.withOptimizer(options.withDisabled(Optimization.FusedArith))
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 
