@@ -1963,7 +1963,8 @@ object CompiledExpr:
     private def concat(r: RowFn, skipNulls: Boolean, act: Int): Operand =
       def parts(e: VExpr): Seq[VExpr] =
         e match
-          case x: RowFn if CompiledBytes.fnOf(x).contains(CompiledBytes.Fn.Concat(skipNulls)) =>
+          case x: RowFn
+              if isOp(x) && CompiledBytes.fnOf(x).contains(CompiledBytes.Fn.Concat(skipNulls)) =>
             x.args.flatMap(parts)
           case other =>
             Seq(other)

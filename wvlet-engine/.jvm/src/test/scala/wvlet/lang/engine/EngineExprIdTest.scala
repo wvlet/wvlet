@@ -334,7 +334,7 @@ class EngineExprIdTest extends UniTest:
     }
     info(s"${found.size} expression classes")
     found.sorted shouldBe
-      (ExprSamples.oneOfEach.map(_.getClass.getSimpleName) :+ "BuildKeyMatch").sorted
+      (ExprSamples.oneOfEach.map(_.getClass.getSimpleName) ++ Seq("BuildKeyMatch", "Held")).sorted
   }
 
 end EngineExprIdTest

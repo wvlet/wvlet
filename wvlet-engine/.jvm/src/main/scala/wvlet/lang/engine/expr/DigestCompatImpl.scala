@@ -38,9 +38,9 @@ trait DigestCompatImpl extends DigestCompat:
   ): Unit =
     val md =
       alg match
-        case 0 =>
+        case DigestCompat.Sha256 =>
           sha256Digest.get()
-        case 1 =>
+        case DigestCompat.Sha1 =>
           sha1Digest.get()
         case _ =>
           md5Digest.get()

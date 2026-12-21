@@ -30,9 +30,12 @@ import wvlet.uni.test.UniTest
   * string directly, and returns the same rows as the row function
   */
 class EngineVectorUtf8Test extends UniTest:
-  private val options = OptimizerOptions().withValidatePlans(true)
-  private val on      = WvletEngine(optimizer = options)
-  private val off     = on.withOptimizer(options.withDisabled(Optimization.VectorUtf8))
+  private val options = OptimizerOptions()
+    .withValidatePlans(true)
+    .withDisabled(Optimization.CompiledExprs)
+
+  private val on  = WvletEngine(optimizer = options)
+  private val off = on.withOptimizer(options.withDisabled(Optimization.VectorUtf8))
 
   private val compiler = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
 

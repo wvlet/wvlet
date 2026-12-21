@@ -738,6 +738,14 @@ class CompiledExprTest extends UniTest:
     outcome(cs, b) shouldBe outcome(byString, b)
   }
 
+  test("keep a nested concatenation of an unpaired surrogate as a leaf") {
+    val inner = call("concat", s, Const("\uD800", PType.Str))
+    val outer = call("concat", s, inner)
+    val c     = compiles(outer)
+    val b     = guardBatch(100)
+    outcome(c, b) shouldBe outcome(outer, b)
+  }
+
   test("compile below the top-level ANDs and ORs of a filter condition") {
     val int  = PType.Int32
     val gt   = Compare(CmpOp.Gt, Arith(ArithOp.Add, n, Const(1, int), int), Const(0, int))

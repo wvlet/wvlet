@@ -37,9 +37,7 @@ private[expr] object CompiledBytes:
 
   private[expr] val Empty = new Array[Byte](0)
 
-  private final val Sha256 = 0
-  private final val Sha1   = 1
-  private final val Md5    = 2
+  import DigestCompat.{Md5, Sha1, Sha256}
 
   private[expr] def digestLength(alg: Int): Int =
     alg match

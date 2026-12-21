@@ -23,8 +23,8 @@ trait DigestCompat:
   def md5Bytes(bytes: Array[Byte]): Array[Byte]
 
   /**
-    * The raw digest of `data(from until from + len)` into `out` at `at`, by algorithm `alg`: 0
-    * SHA-256, 1 SHA-1, 2 MD5
+    * The raw digest of `data(from until from + len)` into `out` at `at`, by algorithm `alg`
+    * ([[DigestCompat.Sha256]], [[DigestCompat.Sha1]], or [[DigestCompat.Md5]])
     */
   def digestInto(
       alg: Int,
@@ -37,9 +37,9 @@ trait DigestCompat:
     val bytes = java.util.Arrays.copyOfRange(data, from, from + len)
     val d     =
       alg match
-        case 0 =>
+        case DigestCompat.Sha256 =>
           sha256Bytes(bytes)
-        case 1 =>
+        case DigestCompat.Sha1 =>
           sha1Bytes(bytes)
         case _ =>
           md5Bytes(bytes)
@@ -50,6 +50,12 @@ trait DigestCompat:
   def md5(bytes: Array[Byte]): String    = Encoding.hex(md5Bytes(bytes))
 
 end DigestCompat
+
+/** The algorithm ids of [[DigestCompat.digestInto]] */
+object DigestCompat:
+  final val Sha256 = 0
+  final val Sha1   = 1
+  final val Md5    = 2
 
 /** The pure-Scala digests, used on Scala.js and Native, and as the JVM tests' reference */
 object PortableDigests extends DigestCompat:
