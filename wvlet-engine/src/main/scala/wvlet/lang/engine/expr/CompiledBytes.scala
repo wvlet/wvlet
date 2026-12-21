@@ -647,12 +647,10 @@ private[expr] object CompiledBytes:
   end validUtf8
 
   /**
-    * The UTF-8 bytes of `count` strings (null: empty), with offsets and whether all are ASCII.
-    * Fails over to the kernels on an unpaired surrogate, which UTF-8 can't hold
-    */
-  /**
-    * The UTF-8 bytes of `count` strings, each cut after its first `prefix` code points when
-    * `prefix` is not negative (a leaf read only through substrings ending there)
+    * The UTF-8 bytes of `count` strings (null: empty), with offsets and whether all are ASCII, each
+    * cut after its first `prefix` code points when `prefix` is not negative (a leaf read only
+    * through substrings ending there). Fails over to the kernels on an unpaired surrogate, which
+    * UTF-8 can't hold
     */
   private def encode(
       count: Int,
@@ -660,15 +658,20 @@ private[expr] object CompiledBytes:
       prefix: Int = -1
   ): (Array[Byte], Array[Int], Boolean) =
     val offsets = new Array[Int](count + 1)
-    val ends    = new Array[Int](count)
-    var total   = 0L
-    var ascii   = true
-    var i       = 0
+    val ends    =
+      if prefix < 0 then
+        null
+      else
+        new Array[Int](count)
+    var total = 0L
+    var ascii = true
+    var i     = 0
     while i < count do
       val s = str(i)
       if s != null then
         val end = cutAt(s, prefix)
-        ends(i) = end
+        if ends != null then
+          ends(i) = end
         val l = utf8Length(s, end)
         if l != end then
           ascii = false
@@ -682,9 +685,13 @@ private[expr] object CompiledBytes:
     while i < count do
       val s = str(i)
       if s != null then
-        val end = ends(i)
-        var at  = offsets(i)
-        var k   = 0
+        val end =
+          if ends == null then
+            s.length
+          else
+            ends(i)
+        var at = offsets(i)
+        var k  = 0
         while k < end do
           val c = s.charAt(k)
           if c < 0x80 then
@@ -708,6 +715,7 @@ private[expr] object CompiledBytes:
             data(at + 2) = (0x80 | (c & 0x3f)).toByte
             at += 3
           k += 1
+      end if
       i += 1
     end while
     (data, offsets, ascii)
