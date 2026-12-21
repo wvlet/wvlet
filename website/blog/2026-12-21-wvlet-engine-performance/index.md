@@ -11,6 +11,21 @@ On the JVM, the Wvlet engine runs the TPC-H and TPC-DS benchmarks at a speed com
 
 <!-- truncate -->
 
+Here is a Wvlet query based on TPC-H Q1. It reads the `lineitem` table, filters it, aggregates it, filters the groups, adds a column, and sorts. The result below comes from the Wvlet engine compiled to JavaScript. Click **Run** to run the query again inside this page, or **Open in Playground** to change it:
+
+```wvlet run
+from tpch.tiny.lineitem
+where l_shipdate <= '1998-09-02'::date
+group by l_returnflag, l_linestatus
+agg
+  sum_base_price = l_extendedprice.sum,
+  sum_disc_price = (l_extendedprice * (1 - l_discount)).sum,
+  count_order    = _.count
+where count_order > 1000
+add sum_disc_price / sum_base_price as disc_ratio
+order by disc_ratio desc
+```
+
 ## On the JVM, Wvlet runs as fast as engines written in C++
 
 We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. DuckDB was our reference throughout this work. The chart gives each engine's query time divided by DuckDB's time, as the geometric mean over the queries of each suite, so 1x is DuckDB's speed:
@@ -29,22 +44,7 @@ DuckDB is still faster on scans with little else to do, such as TPC-H q1, and on
 
 Wvlet started in 2024 as a flow-style query language that compiles to SQL ([Wvlet: Redesigning 50-Year-Old SQL for Modern Data Analytics](/blog/release-2024-9)). In Wvlet, you write the operators in the order that the data flows through them.
 
-Here is a Wvlet query based on TPC-H Q1. It reads the `lineitem` table, filters it, aggregates it, filters the groups, adds a column, and sorts. Click **Run** to run it again on the Wvlet engine inside this page, or **Open in Playground** to change it:
-
-```wvlet run
-from tpch.tiny.lineitem
-where l_shipdate <= '1998-09-02'::date
-group by l_returnflag, l_linestatus
-agg
-  sum_base_price = l_extendedprice.sum,
-  sum_disc_price = (l_extendedprice * (1 - l_discount)).sum,
-  count_order    = _.count
-where count_order > 1000
-add sum_disc_price / sum_base_price as disc_ratio
-order by disc_ratio desc
-```
-
-The figure below shows the same query over the full TPC-H data in Wvlet (left) and the SQL that `wvlet compile` generates from it for DuckDB (right). The middle column gives the order in which the steps run:
+The figure below shows the query from the top of this post, over the full TPC-H data, in Wvlet (left) and the SQL that `wvlet compile` generates from it for DuckDB (right). The middle column gives the order in which the steps run:
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
