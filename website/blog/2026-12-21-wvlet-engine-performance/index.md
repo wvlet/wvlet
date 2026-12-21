@@ -7,7 +7,7 @@ tags: [tech, release]
 
 [Wvlet](https://wvlet.org/wvlet/) is an open-source, flow-style query language, and now a new DBMS written in Scala. You write a query in the order that the data flows. Wvlet compiles it to SQL for DuckDB, Trino, Snowflake, or Hive, or runs it on its own query engine.
 
-One Scala codebase runs the Wvlet engine on the JVM, in your browser, in Node.js, and as a native binary. On the JVM, it runs the TPC-DS benchmark faster than DuckDB, which is written in C++, and much faster than DataFusion, which is written in Rust. In the browser, the same code runs as ordinary JavaScript, with no WebAssembly build. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what makes one codebase both portable and fast. You can try the engine now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
+One Scala codebase runs the Wvlet engine on the JVM, in your browser, in Node.js, and as a native binary. On the JVM, it runs the TPC-DS benchmark faster than DuckDB, which is written in C++, and much faster than DataFusion, which is written in Rust. In the browser, the same code runs as ordinary JavaScript, with no WebAssembly build. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what lets one codebase be fast on the JVM and still run in the browser. You can try the engine now in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), where it runs inside your browser.
 
 <!-- truncate -->
 
@@ -25,9 +25,11 @@ The compiler turns a Wvlet query into a typed logical plan, and then into SQL fo
 
 A language that only generates SQL can do only what the target SQL can do, and it needs a database before it can run anything. So in November 2026, Wvlet added its own columnar engine. The engine runs the same typed logical plan directly, with no SQL in between. The compiler still generates SQL for other engines from that plan, so a query runs on DuckDB, on Trino, or on Wvlet's engine without changes. Today the Playground runs Wvlet's own engine, and DuckDB-Wasm is gone from the page.
 
-## Portable or fast, pick one
+## Speed on servers, reach in the browser
 
-Fast analytical engines are written in C++ or Rust and compiled for each machine. To run in a browser, they compile to WebAssembly, as DuckDB-Wasm does, and ship a separate build with its own limits. Engines on the JVM, such as Spark and Trino, run on servers but not in a browser.
+A query engine needs different things on different platforms. On a server or a laptop, it reads large tables, so it has to be fast. In a browser, it runs documentation examples, a playground, and small tables close to the user, so it has to load anywhere and give the same results as the server.
+
+Analytical engines written in C++ or Rust are fast on servers. To reach a browser, they maintain a separate WebAssembly build, as DuckDB-Wasm does. Engines on the JVM, such as Spark and Trino, run on servers but not in a browser.
 
 Scala compiles to three targets: JVM bytecode, JavaScript with [Scala.js](https://www.scala-js.org/), and native code with [Scala Native](https://scala-native.org/). A query engine written in Scala can run on all three, if everything under it runs there too. That is the hard part. An engine needs files, object storage, HTTP, compression, Parquet, and threads, and each platform provides them differently.
 
@@ -63,7 +65,7 @@ Two kinds of work got the engine here. Uni's Parquet reader decodes only the row
 
 The same engine compiles with Scala.js to about 1.6 MB of JavaScript. [Open the Wvlet Playground](https://wvlet.org/wvlet/playground/) to see it: the page runs the engine itself, with no server and no installation, over TPC-H tables that it generates in the browser. The **Run** buttons in the Wvlet documentation run examples on the same engine, right on the page.
 
-Because the engine is JavaScript, there is no WebAssembly module to load and no bridge between JavaScript and WebAssembly memory. The engine calls the browser's own APIs, such as `fetch`, through Uni.
+The browser version doesn't need to match DuckDB's speed, and it doesn't try to. What it needs is to be the same engine as on the JVM, so that a query gives the same result in the documentation, in the Playground, on your laptop, and on a server. Because the engine is JavaScript, there is no WebAssembly module to load and no separate port to maintain. The engine calls the browser's own APIs, such as `fetch`, through Uni.
 
 Outside the browser, the same JavaScript runs in Node.js as the `wvlet` command of the npm package `@wvlet/cli`. Scala Native builds the same engine into a native binary.
 
