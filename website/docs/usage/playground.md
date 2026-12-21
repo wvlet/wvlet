@@ -7,7 +7,7 @@ sidebar_label: Playground
 
 The [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs Wvlet queries in your browser, with no installation and no server. Queries run on Wvlet's own columnar [engine](../engines/wvlet-engine.md), compiled to JavaScript, over TPC-H tables generated in the page. Use it to try Wvlet before installing it, to follow the tutorial pages, to see the SQL that a query compiles to, or to share a query as a link.
 
-Examples in these docs with a **Run** button run on the same engine, right on the page: **Run** shows the first 100 rows below the query, and **Open in Playground** opens the query here to edit it. The engine downloads (about 1.6 MB) on the first click of Run.
+Examples in these docs with a **Run** button run on the same engine, right on the page: **Run** shows the first 100 rows below the query. Click into the query to edit it in place, in the Playground's editor with highlighting, hover types, and completion; <kbd>Cmd/Ctrl</kbd>+<kbd>Enter</kbd> runs it, and **Reset** brings back the original. **Open in Playground** opens the query, with your edits, here. The engine downloads (about 2 MB compressed) on the first click of Run or into a query.
 
 ## Notebook
 

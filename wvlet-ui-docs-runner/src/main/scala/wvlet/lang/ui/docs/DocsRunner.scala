@@ -13,9 +13,14 @@
  */
 package wvlet.lang.ui.docs
 
+import org.scalajs.dom
 import wvlet.lang.ui.playground.Check
+import wvlet.lang.ui.playground.CodeEditor
 import wvlet.lang.ui.playground.PlaygroundEngine
+import wvlet.lang.ui.playground.PlaygroundUI
 import wvlet.lang.ui.playground.RunOutput
+import wvlet.uni.dom.DomRenderer
+import wvlet.uni.rx.Rx
 
 import scala.scalajs.js
 import scala.scalajs.js.JSConverters.*
@@ -78,5 +83,71 @@ object DocsRunner:
   /** The entry point the site calls: `(await import(url)).runWvlet(query)` */
   @JSExportTopLevel("runWvlet")
   def runWvlet(query: String): js.Object = run(query, engine)
+
+  // Hovers and completions compile against the engine's tables, so the engine starts on the first
+  // hover or completion, not on mount
+  private lazy val editorLanguage = PlaygroundUI.wvletLanguage(engine)
+
+  /**
+    * Mount the playground's Wvlet editor into `element`: highlighting, hover, and completion, sized
+    * to its text. The site calls it when a reader clicks into an example's code.
+    *
+    * @param options
+    *   `{onChange(text), onRun(), minHeight, maxHeight}`: onChange gets each edit, onRun is called
+    *   on Cmd/Ctrl+Enter, and the heights (pixels) bound the editor's size
+    * @return
+    *   `{focus(offset), unmount()}`: focus puts the caret at a 0-origin offset of the text
+    */
+  @JSExportTopLevel("mountEditor")
+  def mountEditor(element: dom.HTMLElement, text: String, options: js.Dynamic): js.Object =
+    def callback(name: String): Option[js.Dynamic] = options
+      .selectDynamic(name)
+      .asInstanceOf[js.UndefOr[js.Dynamic]]
+      .toOption
+      .filter(f => js.typeOf(f) == "function")
+    def height(name: String, default: Int): Int =
+      options.selectDynamic(name).asInstanceOf[js.UndefOr[Double]].toOption.fold(default)(_.toInt)
+    val onChange = callback("onChange")
+    val onRun    = callback("onRun")
+
+    CodeEditor.wvlet = editorLanguage
+    val content = Rx.variable(text)
+    val editor  = CodeEditor(
+      content,
+      Rx.const("wvlet"),
+      onAction = {
+        case "run-query" =>
+          onRun.foreach(_.apply())
+        case _ =>
+      },
+      autoHeight = Some((height("minHeight", 40), height("maxHeight", 100000)))
+    )
+    var last    = text
+    val changes = content.run { t =>
+      if t != last then
+        last = t
+        onChange.foreach(_.apply(t))
+    }
+    val rendered = DomRenderer.renderTo(element, editor)
+    js.Dynamic
+      .literal(
+        focus = { (offset: js.UndefOr[Int]) =>
+          // The editor's textarea holds the caret; uni's focus() waits for its own onMount
+          Option(element.querySelector("textarea"))
+            .map(_.asInstanceOf[dom.HTMLTextAreaElement])
+            .foreach { input =>
+              val at = math.max(0, math.min(offset.getOrElse(0), input.value.length))
+              input.focus()
+              input.setSelectionRange(at, at)
+            }
+        }: js.Function1[js.UndefOr[Int], Unit],
+        unmount = { () =>
+          changes.cancel
+          rendered.cancel
+          element.replaceChildren()
+        }: js.Function0[Unit]
+      )
+
+  end mountEditor
 
 end DocsRunner

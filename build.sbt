@@ -1228,13 +1228,15 @@ lazy val playground = project
 // The engine-only module the docs site loads when a reader runs an example; see
 // website/src/theme/CodeBlock
 lazy val docsRunner = project
-  .enablePlugins(ScalaJSPlugin)
+  // index.js injects uni-ui.css, the editor's styles, when the site mounts an editor
+  .enablePlugins(ScalaJSPlugin, UniPlugin)
   .in(file("wvlet-ui-docs-runner"))
   .settings(
     buildSettings,
     skipPublish,
     name           := "wvlet-ui-docs-runner",
     description    := "Runs the runnable examples of the docs site on the in-browser engine",
+    uniUiCssFile   := baseDirectory.value / "target" / "uni-ui.css",
     Test / jsEnv   := Def.uncached(new org.scalajs.jsenv.nodejs.NodeJSEnv()),
     docExamplesGen := {
       val websiteDir = (ThisBuild / baseDirectory).value / "website"
