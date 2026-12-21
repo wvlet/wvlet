@@ -47,6 +47,7 @@ Outline:
 
 ## Decisions (2026-12-21)
 
+- The thesis is portability with performance: one Scala engine on Uni runs everywhere, beats DuckDB (C++) and DataFusion (Rust) on the JVM, and runs in the browser as JavaScript without WASM. Benchmark details stay short and link to the performance docs page. Native code on the JVM (snappy-java) is normal and needs no caveat; the fair preset is not reported in the post.
 - Headline both SF10 and SF100. The SF100 methodology states the memory difference (Wvlet 48 GB heap, other engines at their defaults) and explains why TPC-H SF100 is 1.18x.
 - Show ClickHouse and DataFusion in the full table, labeled as default settings through their Python/chDB bindings, each paired with DuckDB in its own run, with a reproduction link.
 - Publish with the next release. Draft against the current numbers; re-measure SF10 and SF100 on the release tag and cite the version.

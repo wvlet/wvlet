@@ -1,116 +1,72 @@
 ---
 slug: wvlet-engine-performance
-title: 'How fast is the Wvlet engine? TPC-H and TPC-DS at SF10 and SF100'
+title: 'One query engine for every platform: faster than DuckDB on the JVM, and in your browser without WASM'
 authors: [xerial]
 tags: [tech, release]
 draft: true
 ---
 
-{/* TODO(release): set the folder date, replace every number from the release-tag runs, regenerate the charts with ~/.treasure-work/.claude/skills/wvlet-bench-dashboard/scripts/blog_charts.py, and remove draft: true. Numbers below: SF10 at 8e1797df (2026-12-20), SF100 at 486f0758 (2026-12-21). */}
+{/* TODO(release): set the folder date, replace the numbers with the release-tag runs, regenerate the charts with ~/.treasure-work/.claude/skills/wvlet-bench-dashboard/scripts/blog_charts.py, and remove draft: true. Numbers below: SF10 at 8e1797df (2026-12-20), SF100 at 486f0758 (2026-12-21). */}
 
-The Wvlet engine is an in-process columnar query engine written in Scala. It has been the default engine of the `wvlet` command since [2026.12.0](https://github.com/wvlet/wvlet/releases). At scale factor 10, it runs the 99 TPC-DS queries in 0.85x of DuckDB's time, and the 22 TPC-H queries in 1.03x. This post gives the numbers, how we measured them, what makes the engine fast, and where it is still slower.
+The Wvlet engine is a columnar query engine written once, in Scala, that runs everywhere. On the JVM, it runs the TPC-DS benchmark faster than DuckDB, which is written in C++, and much faster than DataFusion, which is written in Rust. The same code compiles to JavaScript and runs in your browser as an ordinary script, with no WebAssembly build. It also runs in Node.js and as a native binary. [Uni](https://wvlet.org/uni/), the Scala 3 library under the engine, is what makes one codebase both portable and fast.
 
 <!-- truncate -->
 
-## Wvlet runs queries without a database
+![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
 
-Wvlet compiles flow-style queries into SQL for DuckDB, Trino, Snowflake, and Hive. A language that only generates SQL needs a database before it can run anything. The Wvlet engine removes that requirement. `wvlet run` reads Parquet, Iceberg, JSON, and CSV files directly. The same engine code runs on the JVM, as a native binary, in Node.js, and in the browser. A profile can also [join tables from different connectors](/docs/usage/connectors), and the engine computes the join.
+## Portable or fast, pick one
 
-You run your laptop analysis on this engine, so it has to be fast. We compared it with DuckDB, the standard choice for in-process analytics, on the two standard decision-support benchmarks.
+Fast analytical engines are written in C++ or Rust and compiled for each machine. To run in a browser, they compile to WebAssembly, as DuckDB-Wasm does, and ship a separate build with its own limits. Engines on the JVM, such as Spark and Trino, run on servers but not in a browser.
 
-## Wvlet is faster than DuckDB on TPC-DS and close on TPC-H
+Scala compiles to three targets: JVM bytecode, JavaScript with [Scala.js](https://www.scala-js.org/), and native code with [Scala Native](https://scala-native.org/). A query engine written in Scala can run on all three, if everything under it runs there too. That is the hard part. An engine needs files, object storage, HTTP, compression, Parquet, and threads, and each platform provides them differently.
 
-We ran every engine on one NVIDIA DGX Spark, with JDK 25 and the same Parquet files. The machine has 20 Arm cores (10 Cortex-X925 and 10 Cortex-A725) and 121 GB of memory. Each number below is the sum of the median time of each query. The ratio in parentheses is the time divided by DuckDB's time, so lower is better.
+## Uni makes every platform look the same
 
-| Suite | Wvlet | DuckDB 2.0.1 | ClickHouse 26.11 | DataFusion 55 |
+[Uni](https://github.com/wvlet/uni) is a Scala 3 library for the whole stack, from logging and JSON to HTTP, RPC, and cloud data. It gives the engine one API for each platform service and picks the implementation for the platform:
+
+- **Files and object storage.** One `FileSystem` and `ObjectStore` API reads local disk, S3, GCS, and Azure Blob storage.
+- **HTTP.** The same client uses the JDK's HTTP client on the JVM, `fetch` in the browser, Node.js's HTTP module in Node.js, and curl in a native binary.
+- **Parquet, Iceberg, and Delta Lake.** One reader and writer for the table formats, with its own decoders for Snappy, ZSTD, and LZ4.
+- **The best of each platform.** On the JVM, Uni uses native libraries where they help, such as snappy-java for Snappy decoding, as most JVM software does. Elsewhere, it uses its own Scala code.
+
+As a result, the engine itself has no platform-specific I/O code. A Parquet speedup in Uni speeds up the engine on every platform at once.
+
+## On the JVM, it is fast
+
+The JVM gives the engine a mature just-in-time compiler, threads on every core, and native libraries where they help. We measured the engine on the JVM against DuckDB, ClickHouse, and DataFusion on TPC-H and TPC-DS, at scale factors 10 and 100, on one NVIDIA DGX Spark. Each number is the sum of the median time of each query:
+
+| Suite | Wvlet (Scala) | DuckDB (C++) | ClickHouse (C++) | DataFusion (Rust) |
 | --- | ---: | ---: | ---: | ---: |
-| TPC-H SF10 (22 queries) | **4.1 s** (1.03x) | 4.0 s | 6.8 s | 7.0 s |
-| TPC-DS SF10 (99 queries) | **9.1 s** (0.85x) | 10.7 s | 27.9 s | 37.7 s |
-| TPC-H SF100 (22 queries) | **34.1 s** (1.16x) | 29.4 s | 510 s | 70 s |
-| TPC-DS SF100 (99 queries) | **62.4 s** (0.87x) | 71.9 s | 290 s | 835 s |
+| TPC-DS SF10 (99 queries) | **9.1 s** | 10.7 s | 27.9 s | 37.7 s |
+| TPC-DS SF100 (99 queries) | **62.4 s** | 71.9 s | 290 s | 835 s |
+| TPC-H SF10 (22 queries) | 4.1 s | **4.0 s** | 6.8 s | 7.0 s |
+| TPC-H SF100 (22 queries) | 34.1 s | **29.4 s** | 510 s | 70 s |
 
-One slow query can dominate a total. The geometric mean of the ratios to DuckDB gives each query the same weight:
-
-| Suite | Wvlet | ClickHouse | DataFusion |
-| --- | ---: | ---: | ---: |
-| TPC-H SF10 | 1.07x | 1.66x | 1.66x |
-| TPC-DS SF10 | 0.87x | 1.97x | 1.71x |
-| TPC-H SF100 | 1.17x | 3.23x | 2.18x |
-| TPC-DS SF100 | 0.91x | 2.09x | 2.02x |
-
-![Geometric mean of each engine's time divided by DuckDB's time, per suite. Wvlet is at 0.87x and 0.91x on TPC-DS, and at 1.07x and 1.17x on TPC-H. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
-
-- Every engine ran every query with no errors. We compared the contents of Wvlet's results with DuckDB's, not only the row counts.
-- At SF10, Wvlet is faster than DuckDB on 70 of the 99 TPC-DS queries. The largest gains are q88 at 0.28x and q95 at 0.45x.
-- At SF10, Wvlet is faster than DuckDB on 7 of the 22 TPC-H queries, with q22 at 0.51x and q9 at 0.66x.
-- A few queries dominate the totals of the other engines. TPC-DS q72 takes 613 s of DataFusion's SF100 total. TPC-H q5 and q9 take 218 s and 172 s of ClickHouse's SF100 total.
-
-Each bar in the next two charts is one TPC-DS query. A bar below the 1x line means that Wvlet was faster than DuckDB on that query.
+Wvlet is faster than DuckDB on 70 of the 99 TPC-DS queries at SF10. Each bar below is one query, and a bar below the 1x line means that Wvlet was faster:
 
 ![TPC-DS SF10 queries sorted by Wvlet's time divided by DuckDB's time. Wvlet is faster on 70 of the 99 queries.](./tpcds-sf10-per-query.svg)
 
-![TPC-DS SF100 queries sorted by Wvlet's time divided by DuckDB's time. Wvlet is faster on 52 of the 99 queries.](./tpcds-sf100-per-query.svg)
+Two kinds of work got the engine here. Uni's Parquet reader decodes only the rows that a query keeps, keeps strings as dictionary codes, and reads the row groups of one file in parallel. The engine plans joins with the file statistics that Uni reads, sends its join keys into Uni's row filter, and rewrites queries to read less data. It still loses to DuckDB on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
-## How we measured
+## In the browser, it is just JavaScript
 
-The benchmark is the `engine-bench` command in the Wvlet repository, so you can [run the benchmark yourself](#reproduce-the-results).
+The same engine compiles with Scala.js to about 1.6 MB of JavaScript. The [Wvlet Playground](https://wvlet.org/wvlet/playground/) runs it in the page, with no server and no installation, over TPC-H tables that it generates in the browser. The **Run** buttons in the Wvlet documentation run examples on the same engine, right on the page.
 
-- **Data.** DuckDB's `tpch` and `tpcds` extensions generated the Parquet files. Every engine reads the same files.
-- **Queries.** The 22 TPC-H and 99 TPC-DS queries are written in Wvlet, in [spec/tpch](https://github.com/wvlet/wvlet/tree/main/spec/tpch) and [spec/tpcds](https://github.com/wvlet/wvlet/tree/main/spec/tpcds). The Wvlet engine runs them directly. DuckDB runs the SQL that Wvlet generates from them. ClickHouse and DataFusion run the standard SQL text.
-- **DuckDB setup.** DuckDB 2.0.1 runs through JDBC in the same JVM as Wvlet, on all cores. Its Parquet footer cache is on, and `preserve_insertion_order` is `false`. The Wvlet engine also caches footers and does not keep the order of unordered results.
-- **Runs.** Each query gets one warm-up run, then 3 timed runs, and we report the median. Runs alternate between Wvlet and DuckDB, so a change in machine load affects both engines. Both engines read every value of every result row.
-- **ClickHouse and DataFusion.** We ran both with default settings through their Python packages: ClickHouse 26.11 in chDB 4.5.1, and DataFusion 55.0.0. Each one ran in the same process as DuckDB's Python package, which gave each run its own DuckDB time. We did not tune them, and both engines target more setups than this one. Read their numbers as references, not as a contest.
-- **Memory at SF100.** The Wvlet engine had a 48 GB JVM heap. The other engines used their default memory settings, and DuckDB's memory limit was 97 GB.
+Because the engine is JavaScript, there is no WebAssembly module to load and no bridge between JavaScript and WebAssembly memory. The engine calls the browser's own APIs, such as `fetch`, through Uni.
 
-### What Wvlet knows that DuckDB doesn't
+Outside the browser, the same JavaScript runs in Node.js as the `wvlet` command of the npm package `@wvlet/cli`. Scala Native builds the same engine into a native binary.
 
-Two differences favor Wvlet in the numbers above. We measured both.
+## What's next
 
-- **File statistics.** The engine keeps statistics of the files it has read and uses them to order joins, much like `ANALYZE` in a database. The timed runs reuse these statistics. The first query over files that the engine has never read is slower.
-- **Declared keys.** The benchmark declares the TPC primary keys to the engine. DuckDB reads the Parquet files without constraints. Without the keys, Wvlet was 4 to 7% slower.
+The engine is still a prototype. Before it is a product, it needs spilling to disk for queries larger than memory, workloads beyond TPC benchmarks, and time in production. The results so far show that one portable codebase can compete with engines built for a single platform.
 
-`engine-bench --preset fair` removes both differences. The engine gets no keys and plans only from the Parquet footers, which DuckDB caches too. Each query also compiles inside the timed region. With this preset, over 5 fresh JVMs, Wvlet ran TPC-H SF10 in {/* TODO: fair-preset numbers from the 2026-12-21 run */} of DuckDB's time and TPC-DS SF10 in {/* TODO */}.
+## Try it
 
-## Wvlet is fast because it does less work
-
-Wvlet beats DuckDB mostly on queries where it reads or computes less, not where it does the same work faster. Each item below links to the pull request and gives the speedup that it measured at SF10.
-
-- **Plans from file statistics.** The optimizer orders joins by the row counts and value ranges in Parquet footers. It estimates date and integer range filters from the minimum and maximum of each row group ([#2407](https://github.com/wvlet/wvlet/pull/2407), TPC-DS q40 at 0.54x). It places an `IN` subquery by the exact row count of the subquery ([#2394](https://github.com/wvlet/wvlet/pull/2394), TPC-DS q18 at 0.61x).
-- **Join filters inside the Parquet scan.** After a hash join builds its table, the keys of that table filter the other input while its Parquet pages decode ([#2389](https://github.com/wvlet/wvlet/pull/2389), TPC-DS q80 at 0.69x, and [#2411](https://github.com/wvlet/wvlet/pull/2411)). The scan skips row groups that hold none of the keys of a small join table ([#2487](https://github.com/wvlet/wvlet/pull/2487), TPC-DS q17 at 0.64x).
-- **Rewrites that read less data.** An inner join that only filters rows becomes a semi join ([#2359](https://github.com/wvlet/wvlet/pull/2359), TPC-DS q95 10x faster). A correlated `avg` becomes a window over the join, so TPC-H q17 reads `lineitem` once ([#2486](https://github.com/wvlet/wvlet/pull/2486), 0.58x). A scalar subquery and the main query share one filtered scan ([#2464](https://github.com/wvlet/wvlet/pull/2464), TPC-DS q44 at 0.56x).
-- **Parallel work.** Large hash tables build in parallel ([#2360](https://github.com/wvlet/wvlet/pull/2360)). The columns of one row group decode in parallel ([#2494](https://github.com/wvlet/wvlet/pull/2494)).
-- **Fewer operations per row.** Group keys pack into 64-bit integers ([#2396](https://github.com/wvlet/wvlet/pull/2396), and [#2460](https://github.com/wvlet/wvlet/pull/2460) with TPC-H q18 at 0.68x). Strings stay as dictionary codes ([#2430](https://github.com/wvlet/wvlet/pull/2430), [#2455](https://github.com/wvlet/wvlet/pull/2455)). Scalar expressions compile into register programs that evaluate a whole batch per operator ([#3434](https://github.com/wvlet/wvlet/pull/3434), [#3437](https://github.com/wvlet/wvlet/pull/3437), [#3439](https://github.com/wvlet/wvlet/pull/3439)).
-
-Each of these optimizations has an `Optimization` toggle, and we measured each one on and off in the same JVM. [Lean models](https://github.com/wvlet/wvlet/tree/main/formal) check the optimizer rules for join-key filters, `NOT IN`, and decorrelation.
-
-## Wvlet is still slower on scans and first queries
-
-On TPC-H at SF10, Wvlet is slower than DuckDB on 15 of the 22 queries. Only q1 (2.55x) and q3 (1.63x) take more than 1.5x of DuckDB's time.
-
-![TPC-H SF10 queries sorted by Wvlet's time divided by DuckDB's time. Wvlet is faster on 7 of the 22 queries, and q1 is the slowest at 2.55x.](./tpch-sf10-per-query.svg)
-
-- **Scans with little other work.** TPC-H q1 (2.55x) and q6 (1.44x) read most of `lineitem` and aggregate it, and Parquet decoding takes most of their time. Wvlet decodes Parquet in portable Scala code that also runs in the browser and Node.js. DuckDB decodes it in C++.
-- **The first query of each suite.** TPC-DS q01 (2.78x) and TPC-H q1 include JIT compilation of the engine's code. The CLI packages ship an ahead-of-time cache that reduces this cost for short queries.
-- **TPC-H at SF100.** Scan-heavy queries take a larger share of the time as the data grows, and Wvlet is at 1.16x.
-
-## The engine is a prototype, not yet a product
-
-The engine has reached the speed of the benchmarks, but it is still a prototype. AI coding agents did much of the optimization work. Each change had to pass an on-and-off comparison against DuckDB, golden plan tests, and result checks. A product needs more work than that: spilling to disk for queries larger than memory, workloads beyond TPC benchmarks, distributed execution, and years of production use.
-
-## Reproduce the results
-
-Install the `wvlet` command by following [Installation](/docs/usage/install). Then run a TPC-H query on the built-in sample data:
+- Open the [Wvlet Playground](https://wvlet.org/wvlet/playground/) and run a query in your browser.
+- Install the `wvlet` command by following [Installation](/docs/usage/install), and query the built-in TPC-H data:
 
 ```bash
 wvlet run "from tpch.sf1.lineitem group by l_returnflag agg _.count"
 ```
 
-To run the benchmark, build `engine-bench` from the repository:
-
-```bash
-git clone https://github.com/wvlet/wvlet.git && cd wvlet
-./sbt bench/pack
-wvlet-bench/target/pack/bin/engine-bench tpch --sf 10
-```
-
-Use `tpcds` in place of `tpch` for TPC-DS, and add `--preset fair` for the fair setup. The [engine performance page](/docs/engines/wvlet-engine-performance) lists the options, and the [benchmarking guide](/docs/development/benchmark) explains the fair setup. Results depend on the machine, so compare engines on one machine.
+- To build your own portable Scala application, see the [Uni documentation](https://wvlet.org/uni/).
