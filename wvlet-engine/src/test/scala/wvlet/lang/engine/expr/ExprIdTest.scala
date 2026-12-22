@@ -323,10 +323,12 @@ class ExprIdTest extends UniTest:
       "order"    -> agg.copy(order = Seq(SortDir(ascending = true, nullsFirst = true))),
       // Ways to evaluate, with the id of the call itself
       "dictionaryFilter" -> agg.copy(name = "x1"),
-      "routedFilter"     -> agg.copy(name = "x2")
+      "routedFilter"     -> agg.copy(name = "x2"),
+      "byteMinMax"       -> agg.copy(name = "x3")
     )
     agg.copy(dictionaryFilter = true).id shouldBe agg.id
     agg.copy(routedFilter = true).id shouldBe agg.id
+    agg.copy(byteMinMax = true).id shouldBe agg.id
     // An expression and a call never have one id
     Seq(a.id, key.id, window.id, agg.id, frame.id).distinct.size shouldBe 5
   }

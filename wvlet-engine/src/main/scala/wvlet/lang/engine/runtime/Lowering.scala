@@ -78,13 +78,14 @@ object Lowering:
     * with the condition as FILTER ([[CaseAggFilters]]). With `dictionaryAggFilters`, aggregate
     * FILTERs over one string column run once per dictionary entry ([[AggCall.dictionaryFilter]]);
     * with `routedAggFilters`, several such FILTERs over one column route each row by its code in
-    * one pass ([[AggCall.routedFilter]]). With `substringInLists`,
-    * `substring(s, k, n) IN (strings)` compares string regions with the values
-    * ([[SubstringInLists]]). With `windowTopNStream`, a window under a rank bound keeps each input
-    * chunk's top rows as it reads them ([[wvlet.lang.engine.exec.WindowTopN.keepTop]]). With
-    * `valueSelectivity`, the row-filter gate estimates string conjuncts from the source's sampled
-    * values ([[ScanFilters.valueSelectivity]]). With `columnImpliedRowFilters`, a row filter also
-    * takes the per-column filters implied by a multi-column `or` conjunct
+    * one pass ([[AggCall.routedFilter]]). With `byteMinMax`, MIN and MAX compare rows held as bytes
+    * in place ([[AggCall.byteMinMax]]). With `substringInLists`, `substring(s, k, n) IN (strings)`
+    * compares string regions with the values ([[SubstringInLists]]). With `windowTopNStream`, a
+    * window under a rank bound keeps each input chunk's top rows as it reads them
+    * ([[wvlet.lang.engine.exec.WindowTopN.keepTop]]). With `valueSelectivity`, the row-filter gate
+    * estimates string conjuncts from the source's sampled values
+    * ([[ScanFilters.valueSelectivity]]). With `columnImpliedRowFilters`, a row filter also takes
+    * the per-column filters implied by a multi-column `or` conjunct
     * ([[ScanFilters.columnImplied]]). With `deferredNullChecks`, IS NULL of a column not gathered
     * yet reads the column's positions and source nulls ([[DeferredNullChecks]]). With
     * `fusedDecimalArith`, decimal `x * (c ± y)` computes in one loop ([[FuseDecimalArith]]). With
@@ -122,6 +123,7 @@ object Lowering:
       caseAggFilters: Boolean = false,
       dictionaryAggFilters: Boolean = false,
       routedAggFilters: Boolean = false,
+      byteMinMax: Boolean = false,
       substringInLists: Boolean = false,
       windowTopNStream: Boolean = false,
       windowTopNPrefix: Boolean = false,
@@ -172,6 +174,7 @@ object Lowering:
       caseAggFilters,
       dictionaryAggFilters,
       routedAggFilters,
+      byteMinMax,
       substringInLists,
       windowTopNStream,
       windowTopNPrefix,
@@ -240,6 +243,7 @@ object Lowering:
       caseAggFilters: Boolean,
       dictionaryAggFilters: Boolean,
       routedAggFilters: Boolean,
+      byteMinMax: Boolean,
       substringInLists: Boolean,
       windowTopNStream: Boolean,
       windowTopNPrefix: Boolean,
@@ -313,6 +317,7 @@ object Lowering:
               caseAggFilters = caseAggFilters,
               dictionaryAggFilters = dictionaryAggFilters,
               routedAggFilters = routedAggFilters,
+              byteMinMax = byteMinMax,
               substringInLists = substringInLists,
               vectorSubstring = vectorSubstring,
               vectorUtf8 = vectorUtf8,
@@ -658,7 +663,8 @@ object Lowering:
                 l
             c2.copy(
               dictionaryFilter = dictionaryAggFilters && c2.filter.nonEmpty,
-              routedFilter = routedAggFilters && c2.filter.nonEmpty
+              routedFilter = routedAggFilters && c2.filter.nonEmpty,
+              byteMinMax = byteMinMax
             )
           }
           // Keys, then each call's arguments and filter

@@ -468,21 +468,15 @@ private[expr] object CompiledBytes:
     val off  = f.outOffsets(j)
     val used = off(n)
     val out  = f.outData(j)
+    val data =
+      if out.length > used + used / 4 + 64 then
+        java.util.Arrays.copyOf(out, used)
+      else
+        out
     if t == PType.Str then
-      val data =
-        if out.length > used + used / 4 + 64 then
-          java.util.Arrays.copyOf(out, used)
-        else
-          out
       StrVec.ofBytes(data, off, nulls, n, ascii = f.outAscii(j))
     else
-      val blobs = new Array[AnyRef](n)
-      var i     = 0
-      while i < n do
-        if nulls == null || !nulls(i) then
-          blobs(i) = Blob.wrap(java.util.Arrays.copyOfRange(out, off(i), off(i + 1)))
-        i += 1
-      ObjVec(PType.BinaryT, blobs, nulls)
+      ObjVec.ofBinaryBytes(data, off, nulls, n)
 
   // ---- Leaves
 

@@ -74,6 +74,11 @@ group by k % 10
 agg _.count as n, a.sum as s, p.max as pm, (k % 3 * 2 + k % 5).sum as t, k.count_if(k % 7 + k % 3 > 2) as c
 
 from 'aot-training.parquet'
+add k::string.to_utf8 as u
+add (k % 97)::string + '-' + (k % 13)::string as s
+agg _.count as n, u.max as umx, u.min as umn, s.max as smx, s.min as smn
+
+from 'aot-training.parquet'
 where k < 5000
 select k, (k % 6 + k % 4).sum over (partition by k % 10 order by k rows[-2,0]) as w
 order by k

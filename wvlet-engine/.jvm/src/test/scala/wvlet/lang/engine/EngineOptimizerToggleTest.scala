@@ -413,6 +413,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // PartitionedAggOpTest that routing by the packed key gives the same groups
     Optimization.PackedAggRouting ->
       "Changes how partitioned aggregations route rows to partitions, not the plan",
+    // EngineByteMinMaxTest checks that the flag reaches the aggregate calls, and ByteMinMaxTest
+    // that byte comparison gives the same values as Strings and Blobs
+    Optimization.ByteMinMax -> "Changes how MIN and MAX compare rows held as bytes, not the plan",
     // EngineAdaptivePartialAggsTest checks that the flag reaches the partitioned aggregations, and
     // PartitionedAggOpTest that sizing by rows gives the same groups
     Optimization.SizePartitionsByRows ->

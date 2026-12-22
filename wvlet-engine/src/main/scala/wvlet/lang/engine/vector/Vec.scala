@@ -857,10 +857,52 @@ object StrVec:
 
 end StrVec
 
-/** Boxed values: wide decimals (java.math.BigDecimal), and nested or untyped values */
-final class ObjVec(val ptype: PType, val values: Array[AnyRef], val nulls: Array[Boolean])
-    extends Vec:
-  def size: Int        = values.length
+/**
+  * Boxed values: wide decimals (java.math.BigDecimal), and nested or untyped values.
+  *
+  * Binary rows built with [[ObjVec.ofBinaryBytes]] are held as one byte array and offsets until
+  * [[values]] wraps them in [[Blob]]s on first use; readers of [[binaryBytes]] compare them in
+  * place without a Blob per row
+  */
+final class ObjVec(
+    val ptype: PType,
+    initValues: Array[AnyRef],
+    val nulls: Array[Boolean],
+    rows: Int = -1,
+    initBytes: ObjVec.BinaryBytes = null
+) extends Vec:
+  // The rows' bytes until the Blobs are built, then null. Written after `built`, so a reader that
+  // sees null here also sees `built`
+  @volatile
+  private var heldBytes: ObjVec.BinaryBytes = initBytes
+
+  // The Blobs built from the bytes. The holder's final field publishes the array safely
+  private var built: ObjVec.Built = null
+
+  /** The binary rows' bytes, or null once the Blobs are built (or without bytes) */
+  def binaryBytes: ObjVec.BinaryBytes = heldBytes
+
+  /** The value of each row (null for NULL rows), built from the bytes on first use */
+  def values: Array[AnyRef] =
+    if initValues != null then
+      initValues
+    else
+      var b = built
+      if b == null then
+        b = this.synchronized {
+          if built == null then
+            built = ObjVec.Built(heldBytes.blobs(nulls, size))
+            heldBytes = null
+          built
+        }
+      b.values
+
+  val size: Int =
+    if initValues != null then
+      initValues.length
+    else
+      rows
+
   def get(i: Int): Any =
     if isNull(i) then
       null
@@ -868,15 +910,41 @@ final class ObjVec(val ptype: PType, val values: Array[AnyRef], val nulls: Array
       values(i)
 
   def gather(idx: Array[Int], n: Int): Vec =
+    val vs  = values
     val out = new Array[AnyRef](n)
     var i   = 0
     while i < n do
       val k = idx(i)
       if k >= 0 then
-        out(i) = values(k)
+        out(i) = vs(k)
       i += 1
     val outNulls = Vec.nullsWithPadding(nulls, idx, n)
     ObjVec(ptype, out, outNulls)
+
+end ObjVec
+
+object ObjVec:
+  /**
+    * `n` binary rows held as bytes: row i is `data` from `offsets(i)` to `offsets(i + 1)`, or NULL
+    * where `nulls(i)`. The arrays are shared, not copied
+    */
+  def ofBinaryBytes(data: Array[Byte], offsets: Array[Int], nulls: Array[Boolean], n: Int): ObjVec =
+    ObjVec(PType.BinaryT, null, nulls, n, BinaryBytes(data, offsets))
+
+  /** The bytes of binary rows: row i runs from `offsets(i)` to `offsets(i + 1)` in `data` */
+  final class BinaryBytes(val data: Array[Byte], val offsets: Array[Int]):
+    private[vector] def blobs(nulls: Array[Boolean], n: Int): Array[AnyRef] =
+      val out = new Array[AnyRef](n)
+      var i   = 0
+      while i < n do
+        if nulls == null || !nulls(i) then
+          out(i) = Blob.wrap(java.util.Arrays.copyOfRange(data, offsets(i), offsets(i + 1)))
+        i += 1
+      out
+
+  private final class Built(val values: Array[AnyRef])
+
+end ObjVec
 
 /**
   * Appends engine values of one type. Decimal builders start Long-backed and switch to BigDecimal
