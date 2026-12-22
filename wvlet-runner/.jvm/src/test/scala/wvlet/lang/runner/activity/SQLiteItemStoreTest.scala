@@ -1,15 +1,37 @@
 package wvlet.lang.runner.activity
 
+import wvlet.lang.runner.SQLiteFlowRunStore
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class SQLiteItemStoreTest extends UniTest:
 
   private def newStore(): SQLiteItemStore =
     val dir = Files.createTempDirectory("wv-item-store-test")
     SQLiteItemStore(dir.resolve("items.db"))
+
+  test("open a new database from several stores at once") {
+    val pool = Executors.newFixedThreadPool(8)
+    try (1 to 20).foreach { _ =>
+        val dir   = Files.createTempDirectory("wv-item-store-race")
+        val start = CountDownLatch(1)
+        val opens = (1 to 8).map { _ =>
+          pool.submit[Unit] { () =>
+            start.await()
+            SQLiteItemStore(dir.resolve("items.db")).close()
+            SQLiteFlowRunStore(dir.resolve("registry.db")).close()
+          }
+        }
+        start.countDown()
+        opens.foreach(_.get(60, TimeUnit.SECONDS))
+      }
+    finally pool.shutdownNow()
+  }
 
   test("save, get, and list items") {
     val store = newStore()
