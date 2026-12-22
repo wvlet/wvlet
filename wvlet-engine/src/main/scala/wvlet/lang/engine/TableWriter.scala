@@ -929,6 +929,253 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 
   end appendToWarehouse
 
+  /**
+    * `append to <name> on keys when ...`: a merge (SQL MERGE INTO). Each clause applies, in order,
+    * to the first pair of a table row and an incoming row (`matched`), an incoming row with a new
+    * key (`unmatched`), or a table row no incoming row has (`missing`) its condition holds for. A
+    * warehouse table rewrites only the files holding a changed row, and reads only the files that
+    * may hold an incoming key unless a `missing` clause needs them all. `alias` is the name the
+    * clauses use for the table row
+    */
+  def mergeInto(
+      name: String,
+      alias: String,
+      query: Relation,
+      keys: Seq[String],
+      clauses: Seq[MergeClause]
+  )(using Context): TableSource =
+    val table = writable(
+      catalog
+        .find(name)
+        .getOrElse(
+          throw StatusCode
+            .TABLE_NOT_FOUND
+            .newException(s"Table ${name} is not found: a merge with when clauses needs the table")
+        ),
+      "append to"
+    )
+    val schema   = unqualified(table.schema)
+    val result   = engine.execute(query)
+    val defaults = defaultsOf(name, schema)
+    val keyIdx   = keys.map { k =>
+      val i = indexOfColumn(schema.names, k)
+      if i < 0 || indexOfColumn(result.schema.names, k) < 0 then
+        throw StatusCode.SYNTAX_ERROR.newException(s"Key column(s) ${k} not found in table ${name}")
+      i
+    }
+    val allRows = clauses.exists(_.kind == MergeKind.Missing)
+    // The incoming keys in the table's key types; NULL keys never match
+    val keySet =
+      val src = keys.map(indexOfColumn(result.schema.names, _))
+      result
+        .rows
+        .map(r =>
+          keyIdx
+            .indices
+            .map(k =>
+              ValueOps.cast(r(src(k)), result.schema(src(k)).ptype, schema(keyIdx(k)).ptype)
+            )
+        )
+        .filterNot(_.contains(null))
+        .toSet
+    table match
+      case m: WarehouseTable =>
+        val keyNames  = keyIdx.map(schema(_).name)
+        val keyFilter =
+          if allRows then
+            None
+          else
+            keyNames
+              .indices
+              .flatMap { k =>
+                val f = schema(keyIdx(k))
+                ScanFilters.valuesFilter(f.name, f.ptype, keySet.iterator.map(_(k)).toSeq)
+              }
+              .reduceOption(_ && _)
+        val catalogFilter  = keyFilter.filter(_ => catalogPruning)
+        val (parts, close) = wh(name).parts(name, schema, catalogFilter)
+        try
+          val candidates = parts.filter { part =>
+            allRows ||
+            part
+              .scan(ScanSpec(columns = Some(keyNames), filter = keyFilter))
+              .exists(b =>
+                Iterator
+                  .range(0, b.size)
+                  .exists(i => keySet.contains(keyNames.indices.map(k => b.column(k).get(i))))
+              )
+          }
+          val groups = candidates.map { part =>
+            val rows = mutable.ArrayBuffer.empty[Array[Any]]
+            batchesOf(part).foreach(b => Iterator.range(0, b.size).foreach(i => rows += b.row(i)))
+            rows
+          }
+          val (changed, inserted) = mergeRows(
+            name,
+            alias,
+            schema,
+            defaults,
+            result,
+            groups,
+            keys,
+            clauses
+          )
+          val touched = changed.keys.toSeq.sorted
+          val written =
+            touched.map(g => toBatch(schema, changed(g))) ++
+              Option.when(inserted.nonEmpty)(toBatch(schema, inserted))
+          val untouched =
+            if specOf(name).exists(_.uniqueKeys.nonEmpty) then
+              val replaced = touched.map(candidates(_).filePath).toSet
+              parts.filterNot(p => replaced.contains(p.filePath)).flatMap(batchesOf)
+            else
+              Nil
+          checkConstraints(name, schema, untouched ++ written, notNullOf = written)
+          if touched.isEmpty && inserted.isEmpty then
+            table
+          else if touched.isEmpty then
+            register(wh(name).append(name, schema, written))
+          else
+            register(
+              wh(name).replaceFiles(
+                name,
+                schema,
+                touched.map(candidates(_).filePath),
+                written,
+                catalogFilter
+              )
+            )
+        finally
+          close()
+        end try
+      case _ =>
+        val rows = mutable.ArrayBuffer.empty[Array[Any]]
+        batchesOf(table).foreach(b => Iterator.range(0, b.size).foreach(i => rows += b.row(i)))
+        val (changed, inserted) = mergeRows(
+          name,
+          alias,
+          schema,
+          defaults,
+          result,
+          Seq(rows),
+          keys,
+          clauses
+        )
+        val batches = Seq(toBatch(schema, changed.getOrElse(0, rows.toIndexedSeq) ++ inserted))
+        checkConstraints(name, schema, batches, notNullOf = batches)
+        register(MemTable(table.name, schema, batches))
+    end match
+
+  end mergeInto
+
+  /**
+    * Runs the merge of the table rows `groups` (a warehouse table's files) with the incoming rows
+    * `result`, and returns the new rows of each changed group and the inserted rows
+    */
+  private def mergeRows(
+      name: String,
+      alias: String,
+      schema: Schema,
+      defaults: IndexedSeq[Any],
+      result: EngineResult,
+      groups: Seq[mutable.ArrayBuffer[Array[Any]]],
+      keys: Seq[String],
+      clauses: Seq[MergeClause]
+  )(using Context): (Map[Int, IndexedSeq[Array[Any]]], IndexedSeq[Array[Any]]) =
+    val oldName = "__wv_merge_old"
+    val newName = "__wv_merge_new"
+    val pos     = "__wv_merge_pos"
+    val oldRows =
+      groups
+        .zipWithIndex
+        .flatMap((rows, g) => rows.indices.map(r => rows(r) :+ ((g.toLong << 32) | r)))
+        .toIndexedSeq
+    val oldSchema = Schema(schema.fields :+ Field(pos, PType.Int64))
+    val overlay   = catalog
+      .overlay(MemTable(oldName, oldSchema, Seq(toBatch(oldSchema, oldRows))))
+      .overlay(MemTable(newName, unqualified(result.schema), result.batches))
+    val plan = wvlet
+      .lang
+      .compiler
+      .transform
+      .MergePlan
+      .relation(
+        TableRef(UnquotedIdentifier(oldName, NoSpan), NoSpan),
+        alias,
+        TableRef(UnquotedIdentifier(newName, NoSpan), NoSpan),
+        keys,
+        clauses,
+        schema.names,
+        result.schema.names,
+        Seq(pos)
+      )
+    val out       = engine.withCatalog(overlay).execute(plan)
+    val outNames  = out.schema.names
+    val clauseIdx = indexOfColumn(outNames, wvlet.lang.compiler.transform.MergePlan.ClauseColumn)
+    val idIdx = indexOfColumn(outNames, wvlet.lang.compiler.transform.MergePlan.identityColumn(0))
+    val valueIdx = schema
+      .names
+      .indices
+      .map(j => indexOfColumn(outNames, wvlet.lang.compiler.transform.MergePlan.valueColumn(j)))
+    val sourceNames                                                   = result.schema.names
+    def valuesOf(r: IndexedSeq[Any], clause: MergeClause): Array[Any] =
+      Array.tabulate[Any](schema.size) { j =>
+        if valueIdx(j) < 0 || (
+            clause.kind == MergeKind.Unmatched &&
+              !wvlet.lang.compiler.transform.MergePlan.writes(clause, schema(j).name, sourceNames)
+          )
+        then
+          defaults(j)
+        else
+          ValueOps.cast(r(valueIdx(j)), out.schema(valueIdx(j)).ptype, schema(j).ptype)
+      }
+    val seen     = mutable.HashSet.empty[Long]
+    val deleted  = mutable.HashSet.empty[Long]
+    val updated  = mutable.HashMap.empty[Long, Array[Any]]
+    val inserted = IndexedSeq.newBuilder[Array[Any]]
+    out
+      .rows
+      .foreach { r =>
+        val clause = clauses(r(clauseIdx).asInstanceOf[Number].intValue)
+        r(idIdx) match
+          case null =>
+            inserted += valuesOf(r, clause)
+          case p =>
+            val at = p.asInstanceOf[Number].longValue
+            if !seen.add(at) then
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(
+                  s"Several incoming rows match one row of ${name} on (${keys.mkString(", ")})"
+                )
+            clause.action match
+              case MergeAction.Delete =>
+                deleted += at
+              case _ =>
+                updated(at) = valuesOf(r, clause)
+      }
+    val changed = (deleted.iterator ++ updated.keysIterator).map(p => (p >>> 32).toInt).toSet
+    val rows    =
+      changed
+        .iterator
+        .map { g =>
+          val base = g.toLong << 32
+          g ->
+            groups(g)
+              .indices
+              .flatMap { r =>
+                val at = base | r
+                if deleted.contains(at) then
+                  None
+                else
+                  Some(updated.getOrElse(at, groups(g)(r)))
+              }
+        }
+        .toMap
+    (rows, inserted.result())
+
+  end mergeRows
+
   private def register[T <: TableSource](t: T): T =
     catalog.register(t)
     t match
@@ -1193,11 +1440,16 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       .foreach(i =>
         m.keyOf(rows(i)).foreach(k => positions.getOrElseUpdate(k, mutable.ArrayBuffer.empty) += i)
       )
+    val applied = mutable.HashSet.empty[Seq[Any]]
     m.incoming
       .foreach { incoming =>
         m.keyOf(incoming)
-          .flatMap(positions.get)
-          .foreach { matched =>
+          .flatMap(k => positions.get(k).map(k -> _))
+          .foreach { (key, matched) =>
+            if !applied.add(key) then
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"Several incoming rows match one row on key (${key.mkString(", ")})")
             // Unmapped columns keep their values
             matched.foreach { p =>
               val updated = rows(p).clone()

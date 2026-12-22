@@ -209,6 +209,26 @@ class AccessCheckTest extends UniTest:
     sqlOf(newCompiler(alice, ac), "from daily where id = 1 delete") shouldContain "delete"
   }
 
+  test("should need write for a keyed append, and read too for a merge") {
+    val dave = Principal("dave", org = Some("acme"))
+    val ac   = InMemoryAccessControl(policy)
+    Seq(
+      "usage on catalog sales to user dave",
+      "usage on schema sales.analytics to user dave",
+      "read on table sales.analytics.weekly to user dave",
+      "append on table sales.analytics.daily to user dave"
+    ).foreach(g => ac.grant(grantOf(g)))
+    val upsert = "from weekly append to daily on id"
+    val merge  = "from weekly append to daily on id when matched and daily.v = 'x' then delete"
+    failure(newCompiler(dave, ac), upsert).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    ac.grant(grantOf("write on table sales.analytics.daily to user dave"))
+    sqlOf(newCompiler(dave, ac), upsert) shouldContain "merge into"
+    // The when clauses read the table's rows
+    failure(newCompiler(dave, ac), merge).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    ac.grant(grantOf("read on table sales.analytics.daily to user dave"))
+    sqlOf(newCompiler(dave, ac), merge) shouldContain "when matched and __wv_t.v = 'x' then delete"
+  }
+
   test("should deny raw SQL without usage on the connection") {
     failure(newCompiler(alice), """from sql"select 1 as x"""").statusCode shouldBe
       StatusCode.PERMISSION_DENIED

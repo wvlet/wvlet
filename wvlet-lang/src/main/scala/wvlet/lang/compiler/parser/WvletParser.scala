@@ -1955,7 +1955,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         val target  = literalOrQualifiedName()
         val columns = appendColumnList()
         val keys    = appendKeyColumns()
-        AppendTo(blockQuery(), target, columns, spanFrom(t), keyColumns = keys)
+        val clauses = mergeClauses(keys, columns)
+        AppendTo(blockQuery(), target, columns, spanFrom(t), keyColumns = keys, clauses)
       case _ =>
         unexpected(t)
   }
@@ -3022,7 +3023,10 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         val target: StringLiteral | QualifiedName = literalOrQualifiedName()
         val columns                               = appendColumnList()
         val keys                                  = appendKeyColumns()
-        flowOrBlock(child => AppendTo(child, target, columns, spanFrom(t), keyColumns = keys))
+        val clauses                               = mergeClauses(keys, columns)
+        flowOrBlock(child =>
+          AppendTo(child, target, columns, spanFrom(t), keyColumns = keys, clauses)
+        )
       case WvletToken.DELETE =>
         consume(WvletToken.DELETE)
         Delete(r, updateTargetOf(r, "delete", t), spanFrom(t))
@@ -3065,6 +3069,84 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         keys.result()
       case _ =>
         Nil
+
+  /**
+    * The `when matched|unmatched|missing [and cond] then update ... | delete | insert [...]`
+    * clauses after the keys of a keyed append
+    */
+  private def mergeClauses(keys: List[NameExpr], columns: List[NameExpr]): List[MergeClause] =
+    val clauses = List.newBuilder[MergeClause]
+    while keys.nonEmpty && scanner.lookAhead().token == WvletToken.WHEN do
+      val t    = consume(WvletToken.WHEN)
+      val kw   = identifier()
+      val kind = MergeKind
+        .values
+        .find(_.keyword == kw.leafName.toLowerCase)
+        .getOrElse(
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(
+              s"Expected matched, unmatched, or missing after when, but found ${kw.leafName}",
+              kw.sourceLocationOfCompilationUnit
+            )
+        )
+      val cond =
+        scanner.lookAhead().token match
+          case WvletToken.AND =>
+            consume(WvletToken.AND)
+            Some(expression())
+          case _ =>
+            None
+      consume(WvletToken.THEN)
+      val at     = scanner.lookAhead()
+      val action =
+        at.token match
+          case WvletToken.UPDATE =>
+            consume(WvletToken.UPDATE)
+            MergeAction.Update(mergeAssignments())
+          case WvletToken.DELETE =>
+            consume(WvletToken.DELETE)
+            MergeAction.Delete
+          case token if token.isIdentifier && at.str.equalsIgnoreCase("insert") =>
+            identifier()
+            val assignments =
+              if scanner.lookAhead().token.isIdentifier then
+                mergeAssignments()
+              else
+                Nil
+            MergeAction.Insert(assignments)
+          case _ =>
+            unexpected(at)
+      val clause = MergeClause(kind, cond, action, spanFrom(t))
+      MergeClause.validate(clause)
+      if columns.nonEmpty then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(
+            "A merge takes no column list: name the columns in update or insert",
+            clause.sourceLocationOfCompilationUnit
+          )
+      clauses += clause
+    end while
+    clauses.result()
+
+  end mergeClauses
+
+  private def mergeAssignments(): List[UpdateAssignment] =
+    val assignments = List.newBuilder[UpdateAssignment]
+
+    def next(): Unit =
+      val it  = scanner.lookAhead()
+      val col = identifier()
+      consume(WvletToken.EQ)
+      val value = expression()
+      assignments += UpdateAssignment(col, value, spanFrom(it))
+      if scanner.lookAhead().token == WvletToken.COMMA then
+        consume(WvletToken.COMMA)
+        next()
+
+    next()
+    assignments.result()
 
   /**
     * Extract the target table of a flow-form delete/update: the input must be a chain of filtering

@@ -40,6 +40,7 @@ import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
+import wvlet.lang.compiler.transform.MergePlan
 import wvlet.lang.model.plan.JoinType.*
 
 case class GeneratedSQL(sql: String, plan: Relation)
@@ -392,6 +393,83 @@ object GenSQL extends Phase("generate-sql"):
 
   end appendColumnsByName
 
+  /**
+    * The MERGE INTO statement of a merge (`append to t on keys when ...`): the incoming rows are
+    * `__wv_new`, which `new.<c>` in the clauses refers to, and the table row keeps the table's name
+    */
+  private def mergeSQL(
+      a: AppendTo,
+      fullTableName: String,
+      columns: List[String],
+      sourceSQL: String
+  )(using context: Context): String =
+    val dbType = context.dbType
+    if a.mergeClauses.exists(_.kind == MergeKind.Missing) &&
+      !Set(DBType.DuckDB, DBType.PostgreSQL, DBType.SQLServer, DBType.BigQuery).contains(dbType)
+    then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(s"when missing is not supported on ${dbType}", a.sourceLocation)
+    if dbType == DBType.Hive && a.mergeClauses.count(_.kind == MergeKind.Matched) > 2 then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException("Hive allows at most two when matched clauses", a.sourceLocation)
+    MergePlan.checkAssignments(fullTableName, a.mergeClauses, columns)
+    val gen                          = sqlGeneratorFor(dbType)
+    val src                          = "__wv_new"
+    val alias                        = "__wv_t"
+    val keys                         = a.keyColumns.map(_.leafName)
+    val source                       = a.child.relationType.fields.map(_.name.name)
+    def print(e: Expression): String = gen.print(
+      e.transformUpExpression {
+        case d @ DotRef(q: Identifier, n, t, sp) if q.leafName == MergePlan.SourceAlias =>
+          DotRef(UnquotedIdentifier(src, q.span), n, t, sp)
+        case d @ DotRef(q: Identifier, n, t, sp) if q.leafName.equalsIgnoreCase(a.mergeAlias) =>
+          DotRef(UnquotedIdentifier(alias, q.span), n, t, sp)
+      }
+    )
+    def assignments(a: List[UpdateAssignment]): String = a
+      .map(x => s"${x.target.leafName} = ${print(x.expr)}")
+      .mkString(", ")
+    val clauses =
+      a.mergeClauses
+        .map { c =>
+          val kind =
+            c.kind match
+              case MergeKind.Matched =>
+                "matched"
+              case MergeKind.Unmatched =>
+                "not matched"
+              case MergeKind.Missing =>
+                "not matched by source"
+          val cond   = c.condition.map(e => s" and ${print(e)}").getOrElse("")
+          val action =
+            c.action match
+              case MergeAction.Delete =>
+                "delete"
+              case MergeAction.Update(x) =>
+                s"update set ${assignments(x)}"
+              case MergeAction.Insert(Nil) =>
+                val cols = columns.filter(c =>
+                  source.isEmpty || source.exists(_.equalsIgnoreCase(c))
+                )
+                s"insert (${cols.mkString(", ")}) values (${cols
+                    .map(c => s"${src}.${c}")
+                    .mkString(", ")})"
+              case MergeAction.Insert(x) =>
+                s"insert (${x.map(_.target.leafName).mkString(", ")}) values (${x
+                    .map(e => print(e.expr))
+                    .mkString(", ")})"
+          s"\nwhen ${kind}${cond} then ${action}"
+        }
+        .mkString
+    val on = keys.map(k => s"${alias}.${k} = ${src}.${k}").mkString(" and ")
+    s"""merge into ${fullTableName} as ${alias} using (
+       |${sourceSQL}
+       |) as ${src} on ${on}${clauses}""".stripMargin
+
+  end mergeSQL
+
   private def appendToNewTableSQL(
       a: AppendTo,
       fullTableName: String,
@@ -606,6 +684,24 @@ object GenSQL extends Phase("generate-sql"):
               .mkString("(", ", ", ")")
             s"${copySQL} ${opts}"
         statements += withHeader(sql, s.sourceLocation)
+      case a: AppendTo if a.isForTable && a.isMerge =>
+        val baseSQL          = GenSQL.generateSQLFromRelation(save.inputRelation, addHeader = false)
+        val (targetTable, _) = writeTargetOf(a.targetName)(using context)
+        context.catalog.getTable(targetTable) match
+          case Some(t) =>
+            statements +=
+              withHeader(
+                mergeSQL(a, targetTable.fullName, t.columns.map(_.name).toList, baseSQL.sql),
+                a.sourceLocation
+              )
+          case None =>
+            throw StatusCode
+              .TABLE_NOT_FOUND
+              .newException(
+                s"Table ${targetTable
+                    .fullName} is not found: a merge with when clauses needs the table",
+                a.sourceLocation
+              )
       case a: AppendTo if a.isForTable && a.keyColumns.nonEmpty =>
         // Keyed append (`append to t on k1, k2`): insert-or-update, lowered to MERGE INTO.
         // Rows whose keys match an existing row replace its non-key columns; the rest insert

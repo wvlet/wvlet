@@ -355,6 +355,13 @@ append to orders                  -- insert; creates the table if missing
 from new_orders
 append to orders on order_id      -- insert or update by key (MERGE)
 
+from order_changes                -- merge: the first clause whose condition holds applies
+append to orders on order_id
+  when matched and new.op = 'delete' then delete
+  when matched then update qty = orders.qty + new.qty   -- new.<c>: incoming row
+  when unmatched then insert                            -- or insert c = expr, ...
+  when missing then delete        -- table rows absent from the input (not on Trino/Snowflake)
+
 from orders
 where status = 'test'
 delete                            -- delete matching rows of the source table

@@ -43,4 +43,43 @@ class SqlUpdateParserTest extends UniTest:
         fail(s"Unexpected plan: ${other}")
   }
 
+  test("should parse MERGE INTO as a keyed append with when clauses") {
+    parse("""merge into users u using staged s on u.id = s.id
+             |when matched and s.op = 'd' then delete
+             |when matched then update set visits = u.visits + s.visits
+             |when not matched then insert (id, visits) values (s.id, s.visits)
+             |when not matched by source then delete""".stripMargin) match
+      case a: AppendTo =>
+        a.keyColumns.map(_.leafName) shouldBe List("id")
+        a.mergeClauses.map(_.kind) shouldBe
+          List(MergeKind.Matched, MergeKind.Matched, MergeKind.Unmatched, MergeKind.Missing)
+        // The aliases become the table's name and `new`
+        a.mergeClauses.head.condition.get.toString shouldContain "new"
+        a.mergeClauses(1).action.toString shouldContain "users"
+        a.mergeClauses(2).action shouldMatch { case MergeAction.Insert(List(_, _)) =>
+        }
+      case other =>
+        fail(s"Unexpected plan: ${other}")
+  }
+
+  test("should reject MERGE ON conditions other than same-named key columns") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      parse("merge into users u using staged s on u.id = s.user_id when matched then delete")
+    }
+  }
+
+  test("should reject an action its MERGE clause can't take") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      parse("merge into users u using staged s on u.id = s.id when matched then insert values (1)")
+    }
+  }
+
+  test("should take the source table's name as its MERGE alias by default") {
+    parse("merge into users using staged on users.id = staged.id when matched then delete") match
+      case a: AppendTo =>
+        a.keyColumns.map(_.leafName) shouldBe List("id")
+      case other =>
+        fail(s"Unexpected plan: ${other}")
+  }
+
 end SqlUpdateParserTest
