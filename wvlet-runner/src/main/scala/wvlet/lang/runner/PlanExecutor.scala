@@ -82,6 +82,18 @@ class PlanExecutor(
           spooledResults += rows
           rows
         }
+      case (FinalQueryOutput.Consumed(_), q: Relation, Some(session))
+          if !needsExactTotal && holdsFinalRows =>
+        workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
+        sending(TestedError.Sent.Engine) {
+          val rows = session.executeSpooled(
+            session.runProcedures(q),
+            BasePlanExecutor.HeldRowsMemoryBytes,
+            None
+          )
+          spooledResults += rows
+          rows
+        }
       case (FinalQueryOutput.Consumed(sink), q: Relation, Some(session)) if !needsExactTotal =>
         workEnv.info(s"Executing on the wvlet engine:\n${UrlRedaction.redact(q.pp)}")
         sending(TestedError.Sent.Engine) {
@@ -93,6 +105,7 @@ class PlanExecutor(
         executeQuery(plan, n)
       case _ =>
         executeQueryAllRows(plan)
+    end match
 
   end executeFinalQuery
 

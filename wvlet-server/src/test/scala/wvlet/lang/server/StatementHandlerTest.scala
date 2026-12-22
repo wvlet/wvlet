@@ -49,8 +49,13 @@ class StatementHandlerTest extends UniTest:
   private val workEnv      = WorkEnv(path = workDir)
   private val resultFolder = IOPath.parse(s"${workDir}/results")
 
-  private def newService(engine: ConnectorConfig, config: QueryManagerConfig): QueryService =
-    val profile  = Profile(name = "test", connectors = Seq(engine))
+  private def newService(
+      engine: ConnectorConfig,
+      config: QueryManagerConfig,
+      others: Seq[ConnectorConfig] = Nil,
+      folder: IOPath = resultFolder
+  ): QueryService =
+    val profile  = Profile(name = "test", connectors = engine +: others)
     val sessions = ScriptRunnerSessions(
       workEnv,
       WvletScriptRunnerConfig(
@@ -69,7 +74,7 @@ class StatementHandlerTest extends UniTest:
       config,
       QueryEventListener.noOp,
       QueryIdGenerator(),
-      resultFolder = resultFolder
+      resultFolder = folder
     )
 
   private val small = QueryManagerConfig()
@@ -272,5 +277,95 @@ class StatementHandlerTest extends UniTest:
   override def afterAll: Unit =
     engineService.close()
     FileSystem.deleteRecursively(resultFolder)
+
+  private def withOltpHandler[A](body: StatementHandler => A): A =
+    val service = newService(
+      ConnectorConfig(name = "wvlet", `type` = "wvlet", default = true),
+      small.withMaxRunningQueries(4),
+      Seq(
+        ConnectorConfig(
+          name = "app",
+          `type` = "oltp",
+          properties = Map(
+            "ddl" -> "create table accounts (id bigint primary key, balance bigint);"
+          )
+        )
+      ),
+      folder = IOPath.parse(s"${workDir}/results-oltp")
+    )
+    try body(StatementHandler(service))
+    finally service.close()
+
+  private def submitTo(h: StatementHandler, query: String, session: String): Response = h.answer(
+    Request
+      .post(P.BasePath)
+      .withJsonContent(
+        requestCodec.toJson(
+          StatementRequest(query, sessionId = Some(session), waitMillis = Some(30000L))
+        )
+      )
+      .withAttribute(Authenticator.identity, alice)
+  )
+
+  test("should run a whole transaction block in one request") {
+    withOltpHandler { h =>
+      val r = submitTo(
+        h,
+        """transaction {
+          |  append to app.accounts { from [[1, 100], [2, 100]] as t(id, balance) }
+          |  from app.accounts where id = 1 update balance = balance - 30
+          |  from app.accounts where id = 2 update balance = balance + 30
+          |  from app.accounts select id, balance order by id
+          |}""".stripMargin,
+        "s1"
+      )
+      r.statusCode shouldBe 200
+      r.header(P.BatchCountHeader) shouldBe Some("1")
+      ResultArrow.decode(r.contentAsBytes.get).rows shouldBe
+        IndexedSeq(IndexedSeq(1L, 70L), IndexedSeq(2L, 130L))
+      // A block without a last query answers with no batch
+      submitTo(h, "transaction {\n  from app.accounts where id = 1 update balance = 0\n}", "s2")
+        .statusCode shouldBe 204
+      val after = submitTo(h, "from app.accounts where id = 1 select balance", "s2")
+      ResultArrow.decode(after.contentAsBytes.get).rows shouldBe IndexedSeq(IndexedSeq(0L))
+    }
+  }
+
+  test("should re-run the conflicting blocks of concurrent clients") {
+    withOltpHandler { h =>
+      submitTo(h, "append to app.accounts { from [[1, 0]] as t(id, balance) }", "s0")
+      val (clients, rounds) = (4, 25)
+      val pool              = Executors.newFixedThreadPool(clients)
+      val codes             =
+        try (1 to clients)
+            .map { c =>
+              pool.submit(
+                (
+                    () =>
+                      (1 to rounds).map { _ =>
+                        val r = submitTo(
+                          h,
+                          """transaction {
+                            |  from app.accounts where id = 1 update balance = balance + 1
+                            |  from app.accounts where id = 1 select balance
+                            |}""".stripMargin,
+                          s"c${c}"
+                        )
+                        r.header(P.ErrorCodeHeader).getOrElse("OK")
+                      }
+                ): Callable[Seq[String]]
+              )
+            }
+            .flatMap(_.get())
+        finally pool.shutdown()
+      codes.toSet.diff(Set("OK", "COMMIT_CONFLICT")) shouldBe Set.empty
+      val committed = codes.count(_ == "OK")
+      val r         = submitTo(h, "from app.accounts where id = 1 select balance", "s0")
+      ResultArrow.decode(r.contentAsBytes.get).rows shouldBe
+        IndexedSeq(IndexedSeq(committed.toLong))
+      // Without re-runs, about half of these blocks would fail
+      (committed >= clients * rounds * 9 / 10) shouldBe true
+    }
+  }
 
 end StatementHandlerTest
