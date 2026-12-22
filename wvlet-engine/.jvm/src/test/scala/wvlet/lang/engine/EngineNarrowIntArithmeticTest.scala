@@ -96,6 +96,63 @@ class EngineNarrowIntArithmeticTest extends UniTest:
     )
   }
 
+  test("a column keeps its narrow type through subqueries, CTEs, and unions of that type") {
+    fails(
+      "select a + b as x from (select 100::tinyint as a, 100::tinyint as b) t",
+      "with t as (select 100::tinyint as a) select t.a * 2::tinyint as x from t",
+      "with t(k) as (select 100::tinyint) select x.k + y.k as x from t x, t y",
+      "select a + 100::tinyint as x from (select * from (select 100::tinyint as a) t) u where a > 0",
+      "select -a as x from (select (-128)::tinyint as a union all select (-1)::tinyint) t",
+      "select a + a as x from (select 200::utinyint as a) t",
+      "select -t as x from (values ((-128)::tinyint)) v(t)",
+      "select x + x as y from (select a as x from (select 100::tinyint as a) t group by a) u",
+      "select x + x as y from (select max(a) as x from (select 200::utinyint as a) t) u",
+      "select a + a as x from (select 100::tinyint as a) t join (select 100::tinyint as a) u using (a)",
+      "select a + a as x from (select 100::tinyint as a) t join (select 100 as a) u using (a)"
+    )
+    same(
+      "select a + b as x from (select 100::tinyint as a, 27::tinyint as b) t",
+      "select a + 100::tinyint as x from (select 100::tinyint as a union all select 1000::smallint) t",
+      "select a + 100::tinyint as x from (select 100::tinyint as a intersect select 100) t",
+      "select a + b as x from (select 100::tinyint as a, 100 as b) t",
+      "select sum(a) as x from (select 100::tinyint as a union all select 100::tinyint) t",
+      "select a + a as x from (select a::integer as a from (select 100::tinyint as a) t) u",
+      "select -t as x from (values ((-128)::tinyint), (-1000)) v(t)",
+      "select a + a as x from (select 200::utinyint as a union all select 1000) t",
+      "select a + a as x from (values (200::utinyint), (1000)) v(a)",
+      "select a + a as x from (select 100::tinyint as a) t right join (select 100 as a) u using (a)",
+      "select a + a as x from (select 100::tinyint as a) t full join (select 100 as a) u using (a)"
+    )
+  }
+
+  test("a Parquet column has the integer type its file declares") {
+    val dir  = java.nio.file.Files.createTempDirectory("wvlet-narrow")
+    val file = dir.resolve("t.parquet")
+    val conn = generated.DuckDB.connect()
+    try generated
+        .DuckDB
+        .execute(
+          conn,
+          s"""copy (select 100::tinyint as t, 30000::smallint as s, 200::utinyint as ut,
+             |60000::usmallint as us, 4000000000::uinteger as ui, 100 as i)
+             |to '${file}' (format parquet)""".stripMargin
+        )
+    finally conn.close()
+    fails(
+      s"select t + 100::tinyint as x from '${file}'",
+      s"select s + t * 300::smallint as x from '${file}'",
+      s"select ut + ut as x from '${file}'",
+      s"select us * 2 as x from '${file}'",
+      s"select ui + ui as x from '${file}'",
+      s"select x + x as y from (select t as x from '${file}') a"
+    )
+    same(
+      s"select t + 27 as x, s + t as y, t + i as z, ui - 1 as u from '${file}'",
+      s"select sum(t) + 100 as x, max(t) as y from '${file}'",
+      s"select try_cast(i * 3 as tinyint) as x, try_cast(ui as uinteger) as y from '${file}'"
+    )
+  }
+
   test("a sum of negations below a join skips the rows the join drops") {
     same("""select sum(-a.x) as s from (values (1, (-2147483648)::integer), (2, 5::integer)) a(k, x)
         |join (values (2)) b(k) on a.k = b.k""".stripMargin)

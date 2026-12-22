@@ -1600,6 +1600,13 @@ enum Optimization(val name: String):
   case SubstringBytes extends Optimization("substring_bytes")
 
   /**
+    * The range check of arithmetic and casts in TINYINT, SMALLINT, and the unsigned types scans the
+    * integers of a batch and keeps their vector ([[wvlet.lang.engine.expr.IntegerRangeKernel]])
+    * instead of boxing each row
+    */
+  case VectorIntegerRange extends Optimization("vector_integer_range")
+
+  /**
     * `lower` and `upper` over a string held as ASCII bytes map the bytes into an ASCII bytes vector
     * ([[wvlet.lang.engine.expr.AsciiBytesKernel]])
     */

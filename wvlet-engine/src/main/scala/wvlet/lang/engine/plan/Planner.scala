@@ -857,6 +857,13 @@ class Planner(
       }
     Batch(cols.toArray, rows.size)
 
+  /** The [[Field.narrow]] of a column that takes values of columns with these */
+  private[engine] def commonNarrow(types: Seq[Option[String]]): Option[String] =
+    if types.distinct.size == 1 then
+      types.head
+    else
+      None
+
   /**
     * The output schema of a set operation: the names of the first input, and at each position the
     * common type of the inputs
@@ -876,7 +883,8 @@ class Planner(
                 PType.Null
             )
             .reduce(PType.setOperationValue)
-          Field(first(i).name, t)
+          val narrow = commonNarrow(schemas.map(_.fields.lift(i).flatMap(_.narrow)))
+          Field(first(i).name, t, narrow = narrow)
         }
     )
 
@@ -1069,17 +1077,18 @@ class Planner(
       v: Values,
       columnNames: Option[List[wvlet.lang.model.DataType.NamedType]]
   ): (Schema, Batch) =
-    val binder                  = Binder(this, BindScope(Schema.empty))
-    val rows: List[List[VExpr]] = v
+    val binder                        = Binder(this, BindScope(Schema.empty))
+    val items: List[List[Expression]] = v
       .rows
       .map {
         case a: ArrayConstructor =>
-          a.values.map(binder.bind)
+          a.values
         case r: RowConstructor =>
-          r.values.map(binder.bind)
+          r.values
         case other =>
-          List(binder.bind(other))
+          List(other)
       }
+    val rows: List[List[VExpr]]   = items.map(_.map(binder.bind))
     val width                     = rows.headOption.map(_.size).getOrElse(0)
     val names: IndexedSeq[String] = (0 until width).map { i =>
       columnNames
@@ -1101,7 +1110,17 @@ class Planner(
       else
         t
     }
-    val schema = Schema(names.indices.map(i => Field(names(i), types(i))))
+    val schema = Schema(
+      names
+        .indices
+        .map(i =>
+          Field(
+            names(i),
+            types(i),
+            narrow = commonNarrow(items.map(r => binder.narrowTypeOf(r(i))))
+          )
+        )
+    )
     val one    = Batch.ofRows(1)
     val values = rows.map(r =>
       r.zipWithIndex.map((e, i) => ValueOps.cast(e.eval(one).get(0), e.ptype, types(i)))
@@ -1440,7 +1459,8 @@ class Planner(
             nameOf(attr),
             e.ptype,
             input.map(_.qualifiers).getOrElse(Nil),
-            input.exists(_.variant)
+            input.exists(_.variant),
+            binder.narrowTypeOf(attr)
           )
     }
     (exprs.result(), oneInput(fields.result()))

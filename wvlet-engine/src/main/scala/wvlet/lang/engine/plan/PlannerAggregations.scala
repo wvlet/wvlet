@@ -208,7 +208,8 @@ trait PlannerAggregations:
                   Field(
                     baseKeyExprs(i)._1,
                     baseKeyExprs(i)._2.ptype,
-                    variant = aggCtx.variantAt(aggCtx.keyRef(i))
+                    variant = aggCtx.variantAt(aggCtx.keyRef(i)),
+                    narrow = aggCtx.narrowAt(aggCtx.keyRef(i))
                   )
                 )
               )
@@ -246,7 +247,17 @@ trait PlannerAggregations:
             }
         case attr =>
           val e = b.bind(attr)
-          boundItems += ((e, Field(nameOf(attr), e.ptype, variant = aggCtx.variantAt(e))))
+          boundItems += (
+            (
+              e,
+              Field(
+                nameOf(attr),
+                e.ptype,
+                variant = aggCtx.variantAt(e),
+                narrow = aggCtx.narrowAt(e)
+              )
+            )
+          )
       }
       boundItems.toIndexedSeq
     end bindSelectItems
@@ -298,7 +309,8 @@ trait PlannerAggregations:
             val e = aggCtx.addCall(
               AggCall("arbitrary", Seq(c), distinct = false, filter = None, f.ptype)
             )
-            extraItems += ((e, Field(s"arbitrary(${f.name})", f.ptype, variant = f.variant)))
+            extraItems +=
+              ((e, Field(s"arbitrary(${f.name})", f.ptype, variant = f.variant, narrow = f.narrow)))
         }
     // The groups, computed at plan time when scalar subqueries of the condition total them
     // (`having_totals_from_groups`), with the number of calls they compute

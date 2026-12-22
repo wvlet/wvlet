@@ -121,6 +121,12 @@ case class RowFn private[expr] (
         d.eval(args.head, b)
       case k: AsciiByteReaders.Kernel if k.accepts(args) =>
         k.eval(args.head, b)
+      case k: IntegerRangeKernel =>
+        val v = args.head.eval(b)
+        if k.holds(v) then
+          v
+        else
+          evalRows(b, Array(v))
       case k: AsciiBytesKernel =>
         val vs  = args.map(_.eval(b)).toArray
         val out = k.evalBytes(args, vs, b.size)
