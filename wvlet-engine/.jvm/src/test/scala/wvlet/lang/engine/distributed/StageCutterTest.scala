@@ -194,6 +194,52 @@ class StageCutterTest extends UniTest:
     verified(q8(OptimizerOptions(), 1, 4)) shouldBe 0
   }
 
+  test("should broadcast a small table's rows unchecked with distributed_small_source_broadcast") {
+    def verified(p: StagePlan)   = p.stages.count(_.verifyBroadcast)
+    def broadcasts(p: StagePlan) = p.stages.count(_.output == ExchangePartitioning.Broadcast)
+    def cut(
+        build: String,
+        o: OptimizerOptions = OptimizerOptions(),
+        bytes: Long = 1L << 20,
+        tasks: Int = 4
+    ) = StageCutter(
+      CutOptions
+        .of(o)
+        .withBroadcastRows(0)
+        .withBroadcastBytes(bytes)
+        .withTasks(tasks)
+        .withWorkerCopies(1)
+    ).cut(
+      sqlPlan(
+        s"select l_orderkey, s_nationkey from lineitem left join (${build}) s on l_suppkey = s_suppkey"
+      )
+    )
+    val suppliers = "select s_suppkey, s_nationkey from supplier where s_acctbal > 0"
+    val on        = cut(suppliers)
+    debug(on.explain)
+    broadcasts(on) shouldBe 1
+    verified(on) shouldBe 0
+    // On any number of tasks
+    broadcasts(cut(suppliers, tasks = 1_000_000)) shouldBe 1
+    val off = cut(
+      suppliers,
+      OptimizerOptions().withDisabled(Optimization.DistributedSmallSourceBroadcast)
+    )
+    broadcasts(off) shouldBe 0
+    verified(off) shouldBe 1
+    // A string column may be longer than its estimate, so the coordinator checks the size
+    val names = cut("select s_suppkey, s_name as s_nationkey from supplier where s_acctbal > 0")
+    broadcasts(names) shouldBe 0
+    verified(names) shouldBe 1
+    // Nor does a table past the limit broadcast unchecked, however few rows its filter is estimated to keep
+    val few = cut(
+      "select s_suppkey, s_nationkey from supplier where s_suppkey = 1",
+      bytes = 1L << 10
+    )
+    debug(few.explain)
+    broadcasts(few) shouldBe 0
+  }
+
   test("should aggregate in the producer tasks with distributed_partial_aggregation") {
     def aggregates(p: StagePlan) = nodes(p).count(_.isInstanceOf[RuntimePlan.Aggregate])
     // q1's avg is a sum and a count, divided above the merge
