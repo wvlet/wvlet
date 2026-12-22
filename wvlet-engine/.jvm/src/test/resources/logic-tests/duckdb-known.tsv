@@ -4,19 +4,12 @@ BLOB is kept as text	cast/cast_error_location.test	95	the engine accepts what mu
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	16	rows differ	3f3797466cc8	1
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	26	rows differ	d3cea2a9858c	1
 BLOB is kept as text	copy/parquet/parquet_metadata_blob.test	49	rows differ	033235e6dab3	1
-BLOB is kept as text	copy/parquet/union_by_name_varchar_blob.test	59	rows differ	f494ecf16db1	1
 BLOB is kept as text	filter/test_dynamic_filter_nullable.test	13	rows differ	d621ed869693	1
-BLOB is kept as text	function/blob/base64.test	77	rows differ	d2e9a1c5565b	1
-BLOB is kept as text	function/blob/base64.test	84	the engine accepts what must fail	0741f8826cc7	1
 BLOB is kept as text	function/blob/encode.test	16	rows differ	22c943e91848	1
 BLOB is kept as text	function/blob/encode.test	22	rows differ	596b6ac9e8cf	1
 BLOB is kept as text	function/blob/encode.test	28	the engine accepts what must fail	1e7a2245db46	1
 BLOB is kept as text	function/blob/encode.test	53	rows differ	e24b7d8993b4	1
-BLOB is kept as text	function/blob/encode.test	6	rows differ	eefa8ba0b675	1
-BLOB is kept as text	function/blob/from_base64_padding.test	15	rows differ	27521f22ce33	1
-BLOB is kept as text	function/blob/from_base64_padding_order.test	16	same values, other class	6edcfa4ff070	1
 BLOB is kept as text	function/string/hex.test	15	rows differ	a431c8165a97	1
-BLOB is kept as text	function/string/hex.test	31	same values, other class	64df8e81b5d8	1
 BLOB is kept as text	function/string/md5.test	11	rows differ	16be434d9e1c	1
 BLOB is kept as text	function/string/null_byte.test	10	rows differ	b63cde8675c2	1
 BLOB is kept as text	function/string/regex_search.test	93	the engine accepts what must fail	36c42358fb66	1
@@ -398,7 +391,6 @@ text positions: negative, past the end, code points, graphemes	types/nested/list
 text positions: negative, past the end, code points, graphemes	types/nested/list/test_list_extract.test	61	rows differ	92a1cd2f990d	1
 text positions: negative, past the end, code points, graphemes	types/nested/map/test_map_vector_types.test	80	same values, other class	91c798a8d0e9	1
 typeof prints other names	binder/integer_literal_binding.test	22	rows differ	71a816fd4591	1
-typeof prints other names	collate/collate_distinct_aggregate.test	62	rows differ	528216157206	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	194df394479d	1
 typeof prints other names	copy/parquet/writer/parquet_write_signed.test	67	rows differ	50da0ecd407a	1
 typeof prints other names	copy/parquet/writer/parquet_write_timestamp.test	73	rows differ	807a1b050af3	1
