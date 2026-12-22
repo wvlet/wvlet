@@ -26,6 +26,7 @@ import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.ValSymbolInfo
 import wvlet.lang.compiler.analyzer.duckdb.DuckDB
 import wvlet.lang.compiler.ContextUtil.*
+import wvlet.lang.compiler.typer.ArgumentTypeCheck
 import wvlet.lang.compiler.typer.TableShapeDeclaredAsType
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.EmptyRelationType
@@ -441,6 +442,10 @@ object RelationRefResolver extends ContextLogSupport:
         si.tpe match
           case r: RelationType =>
             context.logTrace(s"Resolved model ref: ${ref.name.fullName} as ${r}")
+            sym.tree match
+              case md: ModelDef =>
+                ArgumentTypeCheck.report(md.name.name, boundArgs(md.params, ref.args))
+              case _ =>
             ModelScan(
               TableName(sym.name.name),
               ref.args,
@@ -453,6 +458,15 @@ object RelationRefResolver extends ContextLogSupport:
       case None =>
         context.logTrace(s"Unresolved model ref: ${ref.name.fullName}")
         ref
+
+  private def boundArgs(params: List[DefArg], args: List[FunctionArg]): List[(DefArg, Expression)] =
+    val names = params.map(_.name)
+    args
+      .map(_.bindTo(names))
+      .zipWithIndex
+      .flatMap { (arg, i) =>
+        arg.name.fold(params.lift(i))(n => params.find(_.name == n)).map(_ -> arg.value)
+      }
 
   /** The connector of `model <name> in <connector>` */
   private def modelConnector(sym: Symbol): Option[String] =

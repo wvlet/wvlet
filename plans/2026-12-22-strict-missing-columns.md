@@ -37,6 +37,8 @@ Every file under `spec/` was compiled before and after, with DuckDB's TPC-H and 
 - Without `--strict`, results and generated SQL are identical, apart from the warnings.
 - With `--strict`, the only new errors are in `spec/cdp-bench/oracle`, whose files read `run_cutoff` and other `val`s that `CdpOracle` puts before them. With those `val`s added, all 64 files compile.
 
-## Follow-up
+## Argument types
 
-Type mismatches of arguments, in a separate change: `'A'` for a parameter declared `int`, and `m(n = 'abc')` for `model m(n: int)`, still compile because arguments are not checked against declared types. Comparisons such as `c = 'A'` over an int column come after it: equality is always typed boolean (`equalityType`, modelled in Lean), and engines cast some pairs (`n = '1'`), so the rule for which pairs are errors has to come first.
+An argument of `apply f(...)` or `from m(...)` whose type can't be the parameter's declared one is reported the same way, a warning and an error with `--strict`: `Type mismatch: parameter 'n' of 'm' is int, got string`. `ArgumentTypeCheck` compares kinds (number, string, boolean, date or timestamp), because engines convert within a kind. It accepts a string literal that reads as the declared type (`'1'` for an int), any string literal for a date, `null`, and unknown or other types.
+
+Not covered: calls of scalar functions, whose definitions are chosen by other rules, and comparisons in a body such as `n_code = c` with a string `c`. Equality is always typed boolean (`equalityType`, modelled in Lean), so a check of it needs a rule for which pairs are errors first.
