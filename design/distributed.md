@@ -322,6 +322,14 @@ The cluster is measured as scaling, from one host to two, on data one host can't
 - Per query, 2-host speedup: q15 2.13, q20 2.05, q17 2.04, q14 2.01, q3 2.00, q13 1.96, q21 1.96, q18 1.95, q19 1.94, q7 1.90, q2 1.88, q10 1.86, q8 1.83, q1 1.78, q12 1.73, q5 1.72, q11 1.67, q9 1.66, q6 1.66, q4 1.60, q16 1.54, q22 1.52. The lowest, q16 and q22, take under 10 s on one host, mostly fixed planning and stage start.
 - Known next steps: the queries where Trino leads (see [Comparison with Trino and Spark](#comparison-with-trino-and-spark)). Reusing a source's listing across queries needs the coordinator to pin the files it planned with. TPC-DS SF1000 needs a generator that writes in steps. Runs on cloud workers remain. Check that Wvlet's q19 lineitem scan gets the filters Spark derives from its `or` branches.
 
+### Writes
+
+`save to` of TPC-H `lineitem`, all 16 columns, with `engine-bench dist --write-to` at 10 slots per host and 40 GB heaps. After each write, the table's rows are checked against the source by count and by each column's count, extremes, and sum. Times are medians of 2 or 3 runs after a warm-up.
+
+- SF10 (60M rows, 2.18 GB) to a database in a local folder, on one host: 5.0 s by the workers, 37.3 s by the coordinator's own engine, which encodes one file on one thread.
+- SF100 (600M rows, 22.4 GB in 90 files) to a database on an S3 server (`versitygw`, on the first host's disk), on one host: 51.3 s, 436 MB/s.
+- The coordinator's own engine can't write SF100 `lineitem` with a 40 GB heap, because it holds the query's result in memory. On S3 it can't write SF10 either, because it builds the file in one array of at most 2 GB.
+
 ## Comparison with Trino and Spark
 
 The same TPC-H SF1000 Parquet files on the same two hosts, as the [Scaling](#scaling) setup, with each engine's documented settings and no per-query tuning. Results and configurations are under `~/wvlet-gpu-bench/d9-results/` on spark1 (`trino-sf1000.tsv` and `trino-sf1000-config/`; `spark-sf1000.tsv` and `spark-sf1000-config/`).

@@ -144,11 +144,29 @@ case class DistBenchOption(
     )
     expectedRows: String = "",
     @option(
+      prefix = "--write-to",
+      description =
+        "Instead of the suite's queries, time writing --write-query to new tables of the " +
+          "L-Store database here: a folder that every host shares, or s3://<bucket>/<prefix>, " +
+          "which this process and the workers sign in to on their own"
+    )
+    writeTo: String = "",
+    @option(
+      prefix = "--write-query",
+      description = "The Wvlet query whose rows --write-to writes (default 'from lineitem')"
+    )
+    writeQuery: String = DistBenchOption.DefaultWriteQuery,
+    @option(
+      prefix = "--s3-endpoint",
+      description = "The endpoint of --write-to's S3 server, such as http://10.0.0.1:7070"
+    )
+    s3Endpoint: Option[String] = None,
+    @option(
       prefix = "--out-dir",
       description = "Folder of the reports (default target/distributed-bench)"
     )
     outDir: String = "target/distributed-bench"
-):
+) extends LogSupport:
   /** Check the options before starting a JVM */
   def validate(): Unit =
     if data.isEmpty then
@@ -166,6 +184,18 @@ case class DistBenchOption(
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(s"--expected-rows ${expectedRows} is where the distributed rows are written")
+    if writeTo.isEmpty then
+      if s3Endpoint.isDefined || writeQuery != DistBenchOption.DefaultWriteQuery then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException("--write-query and --s3-endpoint need --write-to")
+    else if expectedRows.nonEmpty || queries.nonEmpty || stages || explain then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          "--write-to runs none of the suite's queries, so it can't take --queries, " +
+            "--expected-rows, --stages, or --explain"
+        )
     if runs < 0 then
       throw StatusCode.INVALID_ARGUMENT.newException(s"--runs must be at least 0, but got ${runs}")
     workerList.foreach { w =>
@@ -178,11 +208,25 @@ case class DistBenchOption(
     }
     disabled
 
+  end validate
+
+  /** Run --before-query's command, if there is one, before `what` */
+  private[bench] def runBeforeQuery(what: String): Unit =
+    if beforeQuery.nonEmpty then
+      val start = System.nanoTime()
+      val rc    = ProcessBuilder("bash", "-c", beforeQuery).inheritIO().start().waitFor()
+      if rc != 0 then
+        throw BenchFailed(s"${what}: --before-query exited with ${rc}")
+      info(f"${what}: before-query command took ${(System.nanoTime() - start) / 1e9}%.1f s")
+
   def workerList: Seq[String] = EngineBenchMain.list(workers)
 
   def disabled: Set[Optimization] = OptimizerOptions.parse(disable).disabled
 
 end DistBenchOption
+
+object DistBenchOption:
+  private[bench] val DefaultWriteQuery = "from lineitem"
 
 /**
   * `engine-bench dist`: TPC-H or TPC-DS on worker processes on several hosts against the local
@@ -375,7 +419,18 @@ object DistributedBench extends LogSupport:
         outDir,
         timeoutMillis = 120_000
       )
-      try runQueries(opts, cluster, outDir)
+      try
+        if opts.writeTo.isEmpty then
+          runQueries(opts, cluster, outDir)
+        else
+          val local = engine(opts)
+          DistributedWriteBench.run(
+            opts,
+            cluster,
+            local,
+            local.withAccelerator(ClusterAccelerator(cluster)),
+            outDir
+          )
       finally launched.foreach(_.stop())
     finally
       cluster.close()
@@ -462,15 +517,7 @@ object DistributedBench extends LogSupport:
           None
         else
           Some(time(local))
-      Option(opts.beforeQuery)
-        .filter(_.nonEmpty)
-        .foreach { cmd =>
-          val start = System.nanoTime()
-          val rc    = ProcessBuilder("bash", "-c", cmd).inheritIO().start().waitFor()
-          if rc != 0 then
-            throw BenchFailed(s"${name}: --before-query exited with ${rc}")
-          info(f"${name}: before-query command took ${(System.nanoTime() - start) / 1e9}%.1f s")
-        }
+      opts.runBeforeQuery(name)
       val before = cluster.stats.bucketJoins.get()
       val d      = time(dist)
       // Per run: every run plans the query again

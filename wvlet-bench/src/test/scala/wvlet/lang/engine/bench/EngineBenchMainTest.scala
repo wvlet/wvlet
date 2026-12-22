@@ -73,6 +73,13 @@ class EngineBenchMainTest extends UniTest:
     intercept[WvletLangException](
       DistBenchOption(data = "spec/tpch", expectedRows = "no-such-dir").validate()
     )
+    intercept[WvletLangException](
+      DistBenchOption(data = "spec/tpch", writeTo = "db", queries = "q1").validate()
+    ).getMessage shouldContain "--write-to"
+    intercept[WvletLangException](
+      DistBenchOption(data = "spec/tpch", writeQuery = "from orders").validate()
+    ).getMessage shouldContain "--write-to"
+    DistBenchOption(data = "spec/tpch", writeTo = "db", writeQuery = "from orders").validate()
     // The distributed rows would replace the expected ones
     val out = Files.createTempDirectory(Paths.get("target"), "dist-rows-test")
     Files.createDirectory(out.resolve("rows"))
@@ -158,6 +165,35 @@ class EngineBenchMainTest extends UniTest:
     Files.writeString(q6, Files.readString(q6).replaceAll("\nn[0-9]+", "\nn7"))
     intercept[BenchFailed](dist("differ")).getMessage shouldContain "q6"
     contents("differ") shouldBe Seq("match", "not_compared", "MISMATCH")
+  }
+
+  test("time writes by the workers and by this process alone, and check the tables") {
+    val out = Files.createTempDirectory(Paths.get("target"), "dist-write-test")
+    EngineBenchMain.run(
+      Seq(
+        "dist",
+        "--data",
+        "spec/tpch/data",
+        "--write-to",
+        out.resolve("db").toAbsolutePath.toString,
+        "--write-query",
+        "from orders where o_orderkey < 30000",
+        "--disable",
+        "distributed_mode_selection,distributed_race_local",
+        "--runs",
+        "1",
+        "--worker-jvm-opt=-Xmx1g",
+        "--slots",
+        "2",
+        "--out-dir",
+        out.resolve("reports").toString,
+        "--in-process"
+      )
+    )
+    val lines = Files.readString(out.resolve("reports/write.tsv")).linesIterator.drop(1).toSeq
+    lines.map(_.split("\t").take(2).toSeq) shouldBe
+      Seq(Seq("cluster", "0"), Seq("local", "0"), Seq("cluster", "1"), Seq("local", "1"))
+    lines.forall(_.endsWith("\ttrue")) shouldBe true
   }
 
   test("give up a DuckDB query at the timeout") {
