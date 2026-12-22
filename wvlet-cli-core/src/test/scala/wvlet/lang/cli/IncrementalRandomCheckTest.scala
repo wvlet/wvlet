@@ -36,19 +36,29 @@ class IncrementalRandomCheckTest extends UniTest with IncrementalBuildSupport:
 
   /**
     * A random change to a source, as statements on its database: its kind and the statements.
-    * `lastId` is the largest order id so far, and `nextId` gives a new one
+    * `lastId` is the largest order id so far, and `nextId` and `nextCustomer` give new ones. Some
+    * orders name customers that come later
     */
-  private def change(r: Random, lastId: Long, nextId: () => Long): (String, String) =
+  private def change(
+      r: Random,
+      lastId: Long,
+      nextId: () => Long,
+      nextCustomer: () => Int
+  ): (String, String) =
     def value[A](xs: A*): A     = xs(r.nextInt(xs.size))
     def order(id: Long): String =
-      s"[${id}, ${value("10", "20", "30", "40", "null")}, ${value("'a'", "'b'", "'c'", "null")}, ${r
-          .nextInt(150)}, '2026-01-${f"${1 + r.nextInt(20)}%02d"}']"
+      s"[${id}, ${value("10", "20", "30", "40", "50", "60", "null")}, ${value(
+          "'a'",
+          "'b'",
+          "'c'",
+          "null"
+        )}, ${r.nextInt(150)}, '2026-01-${f"${1 + r.nextInt(20)}%02d"}']"
     def append(rows: Seq[String]): String =
       s"""from [${rows.mkString(", ")}] as t(id, customer, kind, amount, s)
          |select id::long as id, customer, kind, amount, s::date as day
          |append to d.main.rc_orders""".stripMargin
     val existing = 1 + r.nextInt(lastId.toInt)
-    r.nextInt(8) match
+    r.nextInt(9) match
       case 0 | 1 =>
         "append" -> append(Seq.fill(1 + r.nextInt(4))(order(nextId())))
       case 2 =>
@@ -70,6 +80,9 @@ class IncrementalRandomCheckTest extends UniTest with IncrementalBuildSupport:
              |;
              |from [[${value(10, 20, 30, 40)}, ${value("'east'", "'west'")}]] as t(customer, region)
              |append to d.main.rc_customers""".stripMargin
+      case 7 =>
+        "new customer" ->
+          s"from [[${nextCustomer()}, 'west']] as t(customer, region)\nappend to d.main.rc_customers"
       case _ =>
         "compact customers" -> "call d.rewrite_files('rc_customers')"
 
@@ -77,6 +90,8 @@ class IncrementalRandomCheckTest extends UniTest with IncrementalBuildSupport:
 
   test("keep every incremental model equal to a full rebuild under random source changes") {
     val names = models
+    // Each model's last action other than a refresh of changed rows, until it has one
+    val unapplied = collection.mutable.Map.from(models.map(_ -> "never built"))
     seeds.foreach { seed =>
       val r          = Random(seed)
       val (inc, ref) = (project(IO.readString(modelsFile)), project(IO.readString(modelsFile)))
@@ -89,14 +104,29 @@ class IncrementalRandomCheckTest extends UniTest with IncrementalBuildSupport:
       def nextId(): Long =
         id += 1
         id
+      var customer            = 40
+      def nextCustomer(): Int =
+        customer += 10
+        customer
       (1 to steps).foreach { step =>
-        val (kind, statements) = change(r, id, () => nextId())
+        val (kind, statements) = change(r, id, () => nextId(), () => nextCustomer())
         log += kind
         List(inc, ref).foreach(runOn(_, statements))
         at += day(r.nextInt(3)) - day(0)
         val result = build(inc, names, at = Some(at))
         build(ref, names, fullRefresh = true, at = Some(at))
-        names.foreach(m => result.stageResult(m).flatMap(_.action).foreach(actions += _))
+        names.foreach { m =>
+          result
+            .stageResult(m)
+            .flatMap(_.action)
+            .foreach { a =>
+              actions += a
+              if a.startsWith("incremental") && !a.contains("(0 changes)") then
+                unapplied -= m
+              else if unapplied.contains(m) then
+                unapplied(m) = a
+            }
+        }
         if rowsOf(inc, names) != rowsOf(ref, names) then
           val m = names.find(m => rowsOf(inc, List(m)) != rowsOf(ref, List(m))).getOrElse("?")
           fail(
@@ -110,6 +140,8 @@ class IncrementalRandomCheckTest extends UniTest with IncrementalBuildSupport:
       actions.result().count(a => a.startsWith("incremental") && !a.contains("(0 changes)")) >
         names.size shouldBe true
     }
+    // A model that only ever rebuilds would match a full rebuild without testing its delta rule
+    unapplied.toMap shouldBe Map.empty
   }
 
 end IncrementalRandomCheckTest

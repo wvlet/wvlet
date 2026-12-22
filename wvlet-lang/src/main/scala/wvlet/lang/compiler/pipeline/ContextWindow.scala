@@ -101,7 +101,8 @@ object ContextWindow:
   /**
     * The one filter whose condition reads the build's time, None when the query doesn't read it, or
     * the reason the model is rebuilt fully: the time is read outside a filter, in more than one
-    * filter, or in a filter over an aggregation
+    * filter, in a filter over an aggregation, or in the right side of a left join, whose change
+    * isn't its rows' change
     */
   def of(body: Relation): Either[String, Option[Filter]] =
     val filters = List.newBuilder[Filter]
@@ -128,10 +129,22 @@ object ContextWindow:
         KeyedDelta.of(body) match
           case Some(Right(k)) if !contains(k.input, f) =>
             Left(s"filters an aggregation by ${nameOf(calls(f.filterExpr).head)}")
+          case _ if inLeftJoinRight(body, f) =>
+            Left(s"filters the right side of a left join by ${nameOf(calls(f.filterExpr).head)}")
           case _ =>
             Right(Some(f))
       case (f :: _, Nil) =>
         Left(s"calls ${nameOf(calls(f.filterExpr).head)} in more than one filter")
+
+  end of
+
+  private def inLeftJoinRight(body: Relation, f: Filter): Boolean =
+    var found = false
+    body.traverse {
+      case j: Join if j.joinType == JoinType.LeftOuterJoin && contains(j.right, f) =>
+        found = true
+    }
+    found
 
   private def contains(r: Relation, f: Filter): Boolean =
     var found = false
@@ -168,11 +181,12 @@ object ContextWindow:
     (And(now, Not(before, NoSpan), NoSpan), And(before, Not(now, NoSpan), NoSpan))
 
   /**
-    * The terms of the change of `query` when the time of its window moves: the rows entering the
+    * The term of the change of `query` when the time of its window moves: the rows entering the
     * window (`plus`) or leaving it, through the rest of the query (`window_terms` in the Lean
-    * model). `old` gives a context function's value at the old time. The terms read each source at
-    * its old version, the table `oldOf` gives (None reads the source itself, which no source change
-    * moved), and the empty table `emptyOf` gives where a term reads no rows
+    * model, whose placeholder source is the filter, scanned once). `old` gives a context function's
+    * value at the old time. The term reads each source at its old version, the table `oldOf` gives
+    * (None reads the source itself, which no source change moved), and the empty table `emptyOf`
+    * gives on the other side of each `union all`
     */
   def terms(
       query: Relation,
@@ -181,58 +195,42 @@ object ContextWindow:
       oldOf: String => Option[String],
       emptyOf: String => Option[String]
   ): List[Relation] =
+    def atOld(r: Relation): Relation  = IncrementalDelta.substitute(r, oldOf)
+    def noRows(r: Relation): Relation = IncrementalDelta.noRows(r, emptyOf)
+    // `r` with its filter `f` reading the window's change, or None when it doesn't hold `f`
+    def through(r: Relation, f: Filter, change: Filter): Option[Relation] =
+      def in(child: Relation): Option[Relation] = through(child, f, change)
+      r match
+        case x if x eq f =>
+          Some(change)
+        case j: Join =>
+          in(j.left)
+            .map(l => j.copy(left = l, right = atOld(j.right)))
+            .orElse(in(j.right).map(x => j.copy(left = atOld(j.left), right = x)))
+        case u: Union =>
+          in(u.left)
+            .map(l => u.copy(left = l, right = noRows(u.right)))
+            .orElse(in(u.right).map(x => u.copy(left = noRows(u.left), right = x)))
+        case c: Concat =>
+          in(c.left)
+            .map(l => c.copy(left = l, right = noRows(c.right)))
+            .orElse(in(c.right).map(x => c.copy(left = noRows(c.left), right = x)))
+        case u: UnaryRelation =>
+          in(u.child).map(IncrementalDelta.withChild(u, _))
+        case _ =>
+          None
     of(query) match
       case Right(Some(f)) =>
         val (entering, leaving) = flips(f, old)
-        // The filter's input reads its sources under window names: the window's change
-        val windowOf = scala.collection.mutable.Map.empty[String, String]
-        val input    = IncrementalDelta.substitute(
-          f.child,
-          name =>
-            val w = s"__wvlet_window_${name.replace('.', '_')}".toLowerCase
-            windowOf(w) = name
-            Some(w)
-        )
-        val windowed = replace(
-          query,
-          f,
-          Filter(
-            input,
-            if plus then
-              entering
-            else
-              leaving
-            ,
-            f.span
-          )
-        )
-        def read(name: String, r: DeltaRead): Option[String] =
-          windowOf.get(name.toLowerCase) match
-            case Some(source) =>
-              r match
-                case DeltaRead.Change | DeltaRead.New =>
-                  oldOf(source).orElse(Some(source))
-                case DeltaRead.Old | DeltaRead.Empty =>
-                  emptyOf(source)
-            case None =>
-              r match
-                case DeltaRead.Old | DeltaRead.New =>
-                  oldOf(name)
-                case DeltaRead.Change | DeltaRead.Empty =>
-                  emptyOf(name)
-        IncrementalDelta.terms(windowed, n => windowOf.contains(n.toLowerCase), read)
+        val cond                =
+          if plus then
+            entering
+          else
+            leaving
+        through(query, f, Filter(atOld(f.child), cond, f.span)).toList
       case _ =>
         Nil
 
-  /** `body` with filter `f` replaced by `to` */
-  def replace(body: Relation, f: Filter, to: Relation): Relation =
-    body.transform {
-      case p if p eq f =>
-        to
-    } match
-      case r: Relation =>
-        r
-      case _ =>
-        body
+  end terms
 
 end ContextWindow

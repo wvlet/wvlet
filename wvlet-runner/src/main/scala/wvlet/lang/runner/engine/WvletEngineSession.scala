@@ -2525,7 +2525,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   private def checkUniqueKey(body: Relation, key: String, model: IncrementalModel)(using
       Context
   ): Unit =
-    if model.key.nonEmpty && KeyedDelta.of(body).isEmpty then
+    if model.key.nonEmpty && KeyedDelta.usesDeclaredKey(body) then
       ZSet
         .rowsOf(run(KeyedDelta.repeatedKey(model.key, key, body.span)).batches)
         .toSeq
@@ -2539,9 +2539,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             )
         }
 
-  // Runs the delta plan of a model, each of its terms over the inserted and over the deleted rows
-  // of its sources, cancels the rows both share, and applies the rest to table `key`. A model
-  // ending in an aggregation or `distinct` changes the rows of the keys whose input rows changed
+  // Runs the delta plan of a model, the terms adding rows and those removing them, cancels the rows
+  // both share, and applies the rest to table `key`. A model ending in an aggregation, `distinct`,
+  // or window functions changes the rows of the keys whose input rows changed
   private def applyDelta(
       body: Relation,
       key: String,
@@ -2553,15 +2553,20 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     def sourceOf(name: String): Option[WvletEngineSession.SourceDelta] = sources.get(
       tableKey(name).toLowerCase
     )
-    def sourceTerms(
-        query: Relation,
-        change: WvletEngineSession.SourceDelta => TableSource,
-        rows: WvletEngineSession.SourceDelta => Long
-    ): Seq[EngineResult] =
+    // A term over a change without rows has none either
+    def changed(name: String, inserted: Boolean): Boolean = sourceOf(name).exists(c =>
+      if inserted then
+        c.plusRows > 0
+      else
+        c.minusRows > 0
+    )
+    def sourceTerms(query: Relation, plus: Boolean): Seq[EngineResult] =
       def replace(name: String, read: DeltaRead): Option[String] = sourceOf(name).flatMap { c =>
         read match
-          case DeltaRead.Change =>
-            Some(change(c).name)
+          case DeltaRead.Inserted =>
+            Some(c.plus.name)
+          case DeltaRead.Deleted =>
+            Some(c.minus.name)
           case DeltaRead.Old =>
             c.old.map(_.name)
           case DeltaRead.New =>
@@ -2569,12 +2574,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           case DeltaRead.Empty =>
             Some(c.empty.name)
       }
-      // A term over a side without rows has none either
-      val terms = IncrementalDelta.terms(query, sourceOf(_).exists(rows(_) > 0), replace)
+      val terms = IncrementalDelta.terms(query, changed, replace, plus)
       // Without a term the change is empty: the query over no rows gives its schema
       val queries =
         if terms.isEmpty then
-          List(IncrementalDelta.substitute(query, sourceOf(_).map(_.empty.name)))
+          List(IncrementalDelta.noRows(query, sourceOf(_).map(_.empty.name)))
         else
           terms
       queries.map(run)
@@ -2594,19 +2598,19 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       }
       .map(run)
     def over(query: Relation, plus: Boolean): Seq[EngineResult] =
-      val terms =
-        if plus then
-          sourceTerms(query, _.plus, _.plusRows)
-        else
-          sourceTerms(query, _.minus, _.minusRows)
-      terms ++ windowTerms(query, plus)
+      sourceTerms(query, plus) ++ windowTerms(query, plus)
     try
       tables.foreach(registerTemporary)
       val keyed             = KeyedDelta.of(body)
       val (schema, changes) =
         keyed match
           case Some(Right(k)) =>
-            keyedChanges(body, key, k, delta, over)
+            // Not only when no source lost rows: rows added to the right side of a left join remove
+            // the unmatched rows they match
+            val insertsOnly =
+              delta.window.isEmpty &&
+                IncrementalDelta.terms(body, changed, (_, _) => None, plus = false).isEmpty
+            keyedChanges(body, key, k, insertsOnly, over)
           case _ =>
             val plus  = over(body, plus = true)
             val minus = over(body, plus = false)
@@ -2629,10 +2633,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             deleted.map((r, w) => r -> -w),
             // An aggregation's deletes are its stored rows, applied by whole row
             keys =
-              if keyed.exists(_.isRight) then
-                Nil
-              else
+              if KeyedDelta.usesDeclaredKey(body) then
                 keyColumns
+              else
+                Nil
           )
         )
       )
@@ -2659,7 +2663,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       body: Relation,
       key: String,
       k: KeyedDelta,
-      delta: WvletEngineSession.Delta,
+      insertsOnly: Boolean,
       over: (Relation, Boolean) => Seq[EngineResult]
   )(using Context): (Schema, Seq[(ZSet.Row, Long)]) =
     def rowsOf(results: Seq[EngineResult]): Seq[ZSet.Row] =
@@ -2700,7 +2704,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     // An insert-only change merges into the stored rows
     val merged = k
       .merges
-      .filter(_ => delta.sources.forall(_.minusRows == 0) && delta.window.isEmpty)
+      .filter(_ => insertsOnly)
       .flatMap { kinds =>
         val partials  = over(body, true)
         val schema    = partials.head.schema

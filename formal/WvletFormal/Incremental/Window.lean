@@ -58,14 +58,22 @@ theorem window_correct (q : JQuery σ α) (env : σ → ZSet α) (u : σ) (xs : 
   · subst hs; simp only [bindZ, ↓reduceIte]; exact window_change xs p r
   · simp only [bindZ, hs, ↓reduceIte, List.append_nil]; exact ZEq.refl _
 
-/-- The window's delta is the delta plan's terms over the window's change. -/
+/-- The window's delta is the delta plan's terms over the rows entering and leaving the window. -/
 theorem window_terms (q : JQuery σ α) (env : σ → ZSet α) (u : σ) (xs : List α)
     (p r : α → Bool) :
-    ZEq ((terms q).flatMap (evalZ (termEnvZ (bindZ env u (ofBag (xs.filter p)))
-        (bindZ env u (ofBag (xs.filter r))) (bindZ (fun _ => []) u (windowChange xs p r)))))
+    ZEq (evalTerms (termEnvZ (bindZ env u (ofBag (xs.filter p)))
+        (bindZ env u (ofBag (xs.filter r)))
+        (bindZ (fun _ => []) u (ofBag (xs.filter fun a => r a && !p a)))
+        (bindZ (fun _ => []) u (ofBag (xs.filter fun a => p a && !r a)))) (terms q))
       (delta (bindZ env u (ofBag (xs.filter p))) (bindZ env u (ofBag (xs.filter r)))
-        (bindZ (fun _ => []) u (windowChange xs p r)) q) :=
-  terms_correct _ _ _ q
+        (bindZ (fun _ => []) u (windowChange xs p r)) q) := by
+  have h : (fun s => bindZ (fun _ => []) u (ofBag (xs.filter fun a => r a && !p a)) s ++
+      neg (bindZ (fun _ => []) u (ofBag (xs.filter fun a => p a && !r a)) s)) =
+        bindZ (fun _ => []) u (windowChange xs p r) := by
+    funext s
+    by_cases hs : s = u <;> simp [bindZ, hs, windowChange, change, neg]
+  rw [← h]
+  exact terms_correct _ _ _ _ q
 
 end Window
 

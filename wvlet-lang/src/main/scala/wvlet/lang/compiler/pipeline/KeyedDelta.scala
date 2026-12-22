@@ -37,12 +37,13 @@ enum MergeKind:
 
 /**
   * A model whose query ends in a key-local operator: an aggregation, whose rows of a group depend
-  * only on the input rows of that group, or `distinct`, whose rows are their own keys, followed by
-  * filters and projections that keep the key columns (`formal/WvletFormal/Incremental/
-  * Aggregate.lean`). Its change is the operator's rows of the keys whose input rows changed,
-  * recomputed from the current sources, minus the model's stored rows of those keys. With an
-  * insert-only change and aggregates that all merge, the stored rows are merged with the aggregates
-  * of the inserted rows instead, without rereading the sources
+  * only on the input rows of that group, `distinct`, whose rows are their own keys, or window
+  * functions, whose values depend only on the input rows of their partition, followed by filters
+  * and projections that keep the key columns (`formal/WvletFormal/Incremental/ Aggregate.lean`).
+  * Its change is the operator's rows of the keys whose input rows changed, recomputed from the
+  * current sources, minus the model's stored rows of those keys. With an insert-only change and
+  * aggregates that all merge, the stored rows are merged with the aggregates of the inserted rows
+  * instead, without rereading the sources
   *
   * @param input
   *   The operator's input, a query with a delta rule
@@ -55,12 +56,16 @@ enum MergeKind:
   * @param merges
   *   How each output column merges, when the model's query is the aggregation itself and every
   *   aggregate merges
+  * @param keepsRows
+  *   Whether the operator gives a row for each input row, as window functions do, so that a
+  *   declared primary key is the key of those rows rather than of the groups
   */
 case class KeyedDelta(
     input: Relation,
     keyed: Relation,
     keyNames: List[String],
-    merges: Option[List[MergeKind]]
+    merges: Option[List[MergeKind]],
+    keepsRows: Boolean = false
 ):
   def keyCount: Int = keyNames.size
 
@@ -88,6 +93,10 @@ object KeyedDelta:
               .toLeft(())
               .flatMap(_ => sqlAggregation(g, g.child, items, post = true))
           )
+        case p: Project if windowsOf(p.selectItems).nonEmpty =>
+          Some(windowed(p.child, p.selectItems, p.span))
+        case a: AddColumnsToRelation if windowsOf(a.newColumns).nonEmpty =>
+          Some(windowed(a.child, a.selectItems, a.span))
         // `select ... group by` in Wvlet: the projection's items are the aggregation's
         case g @ GroupBy(p: Project, _, _, _) if p.selectItems.exists(isAggregate) =>
           Some(sqlAggregation(g, p.child, p.selectItems, post))
@@ -128,6 +137,23 @@ object KeyedDelta:
 
   end of
 
+  /**
+    * Whether a declared primary key of a model of `body` is checked, and its changes applied by
+    * that key: not when the model's rows are those of an aggregation or `distinct`
+    */
+  def usesDeclaredKey(body: Relation): Boolean =
+    of(body) match
+      case None =>
+        true
+      case Some(Right(k)) =>
+        k.keepsRows
+      case Some(Left(_)) =>
+        var windows = false
+        body.traverseExpressions { case _: Window =>
+          windows = true
+        }
+        windows
+
   private def keyColumn(i: Int): String = s"__wvlet_key_${i}"
 
   private def isAggregate(a: Attribute): Boolean =
@@ -161,15 +187,7 @@ object KeyedDelta:
     else if keys.size != g.groupingKeys.size then
       Left("aggregation")
     else
-      val span  = g.span
-      val keyed = Project(
-        input,
-        g.groupingKeys
-          .zipWithIndex
-          .map((k, i) => SingleColumn(NameExpr.fromString(keyColumn(i), span), k.child, span)) :+
-          AllColumns(Wildcard(span), None, span),
-        span
-      )
+      val keyed = withKeys(input, g.groupingKeys.map(_.child), g.span)
       val names = keys.map(outputName)
       if names.exists(_.isEmpty) || names.distinct.size != names.size then
         Left("aggregation")
@@ -224,6 +242,99 @@ object KeyedDelta:
         columnName(s.expr)
       case _ =>
         None
+
+  // The windows of the window functions in `items`
+  private def windowsOf(items: List[Attribute]): List[Window] =
+    val windows = List.newBuilder[Window]
+    items.foreach(
+      _.traverseExpressions { case w: Window =>
+        windows += w
+      }
+    )
+    windows.result()
+
+  /**
+    * A projection with window functions, keyed by the columns that every window is partitioned by
+    * and that the projection keeps: each partition lies in one group of those columns
+    */
+  private def windowed(
+      input: Relation,
+      items: List[Attribute],
+      span: Span
+  ): Either[String, KeyedDelta] =
+    val fields                                  = input.relationType.fields.map(_.name.name)
+    def columnOf(e: Expression): Option[String] =
+      e match
+        case i: Identifier if !i.isInstanceOf[Wildcard] =>
+          Some(i.leafName)
+        // Not a field of a struct column
+        case d @ DotRef(q: Identifier, _, _, _)
+            if LeftJoinRestriction.isNamed(input, q.leafName) &&
+              !LeftJoinRestriction.hasField(input, q.leafName) =>
+          Some(d.name.leafName)
+        case p: ParenthesizedExpression =>
+          columnOf(p.child)
+        case _ =>
+          None
+    // An item without an alias has the name of the column it reads, as in `select t.x`
+    def nameOf(s: SingleColumn): Option[String] =
+      if s.nameExpr.isEmpty then
+        columnOf(s.expr)
+      else
+        Some(s.nameExpr.leafName)
+    // Whether the projection gives the column that `key` reads under its own name. Another input
+    // column of that name would make it a different one
+    def kept(name: String, key: Expression): Boolean =
+      fields.count(_.equalsIgnoreCase(name)) <= 1 && {
+        val explicitly = items.collect {
+          case s: SingleColumn if nameOf(s).exists(_.equalsIgnoreCase(name)) =>
+            s
+        }
+        val byWildcard = items.exists(_.isInstanceOf[AllColumns]) && fields.contains(name)
+        explicitly match
+          case Nil =>
+            byWildcard
+          case s :: Nil =>
+            !byWildcard && columnOf(s.expr).contains(name)
+          case _ =>
+            false
+      }
+    val partitions = windowsOf(items).map(_.partitionBy.flatMap(e => columnOf(e).map(_ -> e)).toMap)
+    val keys       = partitions
+      .headOption
+      .toList
+      .flatMap(_.toList)
+      .filter((name, e) => partitions.forall(_.contains(name)) && kept(name, e))
+      .sortBy(_._1)
+    items.flatMap(IncrementalDelta.exprRule(_, allowWindows = true)).headOption match
+      case Some(reason) =>
+        Left(reason)
+      case None if partitions.exists(_.isEmpty) =>
+        Left("a window function")
+      case None if keys.isEmpty =>
+        Left("a window function without its partition keys in the output")
+      case None =>
+        Right(
+          KeyedDelta(
+            input,
+            withKeys(input, keys.map(_._2), span),
+            keys.map(_._1),
+            None,
+            keepsRows = true
+          )
+        )
+
+  end windowed
+
+  // `input` with the values of `keys` as its first columns
+  private def withKeys(input: Relation, keys: List[Expression], span: Span): Relation = Project(
+    input,
+    keys
+      .zipWithIndex
+      .map((k, i) => SingleColumn(NameExpr.fromString(keyColumn(i), span), k, span)) :+
+      AllColumns(Wildcard(span), None, span),
+    span
+  )
 
   private def distinct(input: Relation): Either[String, KeyedDelta] =
     val names = input.relationType.fields.map(_.name.name)

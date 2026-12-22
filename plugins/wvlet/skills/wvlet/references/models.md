@@ -49,9 +49,10 @@ model customer_totals with { materialized: 'table', schema: 'marts' } = {
   `--dry-run` prints the order, SQL, and incremental actions.
 - An `incremental` model is skipped (`no data`) while its definition and its source tables in
   the build's L-Store databases (one per schema under `target/lstore`) are unchanged. When a
-  source changed, a model that only scans, filters, projects, `concat`s, and inner-joins applies
-  the changed rows (`incremental (N changes)`), and one ending in `group by ... agg` or
-  `distinct` updates only the changed groups; others are rebuilt (`full (<reason>)`).
+  source changed, a model that only scans, filters, projects, `concat`s, and inner- or left-joins
+  applies the changed rows (`incremental (N changes)`), and one ending in `group by ... agg`,
+  `distinct`, or window functions with `partition by` (keep those columns in the output) updates
+  only the changed groups; others are rebuilt (`full (<reason>)`).
   `model m extends k with { materialized: 'incremental' }` applies changes by the `primary key`
   columns of declaration `k`; the build fails on a duplicate or missing key. Models
   on Iceberg,
