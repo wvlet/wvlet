@@ -13,6 +13,7 @@
  */
 package wvlet.lang.jdbc
 
+import java.nio.charset.StandardCharsets.UTF_8
 import java.sql.SQLException
 import java.sql.Types
 import scala.jdk.CollectionConverters.*
@@ -211,12 +212,25 @@ private[jdbc] object Values:
       case _ =>
         fail(v, "timestamp with time zone")
 
-  def toBytes(v: Any): Array[Byte] =
+  /**
+    * The bytes of a binary value, whose text writes some of them as `\xAB`, or of a text's UTF-8
+    */
+  def toBytes(v: Any, typeName: String): Array[Byte] =
     v match
       case b: Array[Byte] =>
         b
+      case s: String if JdbcTypes.sqlType(typeName) == Types.VARBINARY =>
+        val escape = java.util.regex.Pattern.compile("\\\\x([0-9A-Fa-f]{2})").matcher(s)
+        val out    = java.io.ByteArrayOutputStream(s.length)
+        var last   = 0
+        while escape.find() do
+          out.writeBytes(s.substring(last, escape.start()).getBytes(UTF_8))
+          out.write(Integer.parseInt(escape.group(1), 16))
+          last = escape.end()
+        out.writeBytes(s.substring(last).getBytes(UTF_8))
+        out.toByteArray
       case s: String =>
-        s.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+        s.getBytes(UTF_8)
       case _ =>
         fail(v, "bytes")
 
@@ -256,7 +270,7 @@ private[jdbc] object Values:
       else if tpe == classOf[java.time.OffsetDateTime] then
         toOffsetDateTime(v)
       else if tpe == classOf[Array[Byte]] then
-        toBytes(v)
+        toBytes(v, typeName)
       else
         val o = toObject(v, typeName)
         if tpe.isInstance(o) then
