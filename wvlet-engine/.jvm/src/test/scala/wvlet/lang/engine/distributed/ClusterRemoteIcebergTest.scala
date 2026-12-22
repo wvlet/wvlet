@@ -169,27 +169,42 @@ class ClusterRemoteIcebergTest extends UniTest:
   }
 
   test("should fail a query whose metadata, manifest, or delete file was replaced") {
-    val names = table.map(_._1)
-    val parts = Seq(
-      names.find(_ == "metadata/v3.metadata.json"),
-      names.find(n => n.startsWith("metadata/") && n.endsWith(".avro")),
-      names.find(_.contains("deletes"))
-    )
-    parts.count(_.isDefined) shouldBe 3
-    for
-      (root, path) <- Seq("/t" -> web, "/bucket/t" -> s3Url)
-      name         <- parts.flatten
-    do
+    Seq("/t" -> web, "/bucket/t" -> s3Url).foreach { (root, path) =>
       fresh()
-      withPlan(path) { (plan, run) =>
-        val at    = s"${root}/${name}"
-        val bytes = server.objects.get(at).bytes.clone()
-        // The same size, with other content
-        bytes(bytes.length / 2) = (bytes(bytes.length / 2) ^ 1).toByte
-        server.put(at, bytes, Some("\"replaced\""))
-        RemoteFiles.clear()
-        intercept[WvletLangException](run()).getMessage shouldContain "changed"
+      // Each file that the server read, by its name under the table
+      val names =
+        descriptorOf(path) match
+          case d: SourceDescriptor.RemoteParquet =>
+            val t = d.table.get
+            (t.digests.map(_._1) ++ t.files.map(_._1)).map(_.stripPrefix(s"${path}/")).distinct
+          case other =>
+            fail(s"Not a remote descriptor: ${other}")
+      names.contains("metadata/v3.metadata.json") shouldBe true
+      // The manifest list, and the manifests of two appends and a delete. The lists of the two
+      // earlier snapshots aren't read
+      table.count(_._1.endsWith(".avro")) shouldBe 6
+      names.count(n => n.startsWith("metadata/") && n.endsWith(".avro")) shouldBe 4
+      names.exists(_.contains("deletes")) shouldBe true
+      names.foreach { name =>
+        fresh()
+        withPlan(path) { (plan, run) =>
+          val at    = s"${root}/${name}"
+          val bytes = server.objects.get(at).bytes.clone()
+          // The same size, with other content
+          bytes(bytes.length / 2) = (bytes(bytes.length / 2) ^ 1).toByte
+          server.put(at, bytes, Some("\"replaced\""))
+          RemoteFiles.clear()
+          val error =
+            try
+              run()
+              "no error"
+            catch
+              case e: WvletLangException =>
+                e.getMessage
+          s"${name}: ${error}" shouldContain "changed"
+        }
       }
+    }
   }
 
   test("should fail a query whose data file was replaced by one of another size") {
