@@ -30,6 +30,7 @@ import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import wvlet.uni.rx.Rx
 
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters.*
 
@@ -38,7 +39,10 @@ import scala.jdk.CollectionConverters.*
   * file rewritten within the file system's clock tick at the same size, or given its old time back,
   * can't be told from the version before
   */
-case class FileVersion(size: Long, lastModified: Long)
+case class FileVersion(size: Long, lastModified: Long):
+  /** The size and the time, to the millisecond that versions are compared by */
+  private[catalog] def describe: String =
+    s"${size} bytes, modified at ${Instant.ofEpochMilli(lastModified)}"
 
 object FileVersion:
   // As many links as Linux follows
@@ -440,9 +444,11 @@ private[engine] object LocalSnapshot:
   def checked[A](p: String, v: Option[FileVersion], discard: A => Unit = (_: A) => ())(
       body: => A
   ): A =
-    def check(): Unit =
-      if v.exists(x => !FileVersion.of(p).contains(x)) then
-        throw changed(p)
+    def check(): Unit = v.foreach { planned =>
+      val found = FileVersion.of(p)
+      if !found.contains(planned) then
+        throw differs(p, planned, found)
+    }
     val a =
       try
         body
@@ -463,6 +469,20 @@ private[engine] object LocalSnapshot:
     .QUERY_EXECUTION_FAILURE
     .newException(
       s"Failed to read ${path}: it changed while the query was reading it. Run the query again"
+    )
+
+  // A process that didn't plan the query can't tell a file changed since from another host's copy
+  private def differs(
+      path: String,
+      planned: FileVersion,
+      found: Option[FileVersion]
+  ): WvletLangException = StatusCode
+    .QUERY_EXECUTION_FAILURE
+    .newException(
+      s"Failed to read ${path}: it isn't the version that the query planned with (planned: ${planned
+          .describe}; found: ${found.fold("no file")(_.describe)}). " +
+        "If it changed while the query was reading it, run the query again. " +
+        "If each host has its own copy, copy the files with their modification times (rsync -a or cp -p)"
     )
 
   /** `body` with the errors of a snapshot as they were raised, which uni may have wrapped */

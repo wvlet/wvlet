@@ -315,6 +315,7 @@ wvlet run [options] [query]
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
 | `--format <type>` | Output format: `box` (default, the first 40 rows; on the wvlet engine, results of more than 10,000 rows are not counted to the end) or `csv` (every row of the last result) |
 | `--host`, `--port`, `--user`, `--https`, `--no-https` | Connect to a Trino coordinator, or with `-t wvlet` to a remote [wvlet server](remote-server.md). Trino uses HTTPS unless you pass `--no-https` or the profile sets `"useHttps": false`; a wvlet server uses HTTP unless you pass `--https`. Passwords and tokens come from the profile only |
+| `--timeout <time>` | Stop the run after `500ms`, `30s`, `5m`, or `1h`, and exit with status 1 and `OPERATION_TIMED_OUT` (default: no timeout). It covers compiling and every statement of the run. On the npm `wvlet`, a DuckDB statement is not stopped midway |
 | `--allow-udf-dir <dir>` | Run [script functions](../syntax/user-defined-functions.md#script-functions) whose files are in this folder (after symlinks). Repeatable (default: none) |
 | `--udf-env <NAME>` | Pass this environment variable to script functions, which otherwise see only `PATH` and `LANG`. Repeatable |
 | `--udf-launcher "<command>"` | Run script functions under this command, such as an OS sandbox (`bwrap ...`, `sandbox-exec ...`), split at spaces |
@@ -475,6 +476,7 @@ wvlet server [options]
 | `--host <address>` | Address to listen on (default: `127.0.0.1`); other addresses need `--api-keys` or `--oidc-issuer` |
 | `--max-running-queries <n>` | Queries running at once; others wait in the queue (default: half the CPUs) |
 | `--max-queued-queries <n>` | Queries waiting to run; submissions past it fail with `RESOURCE_EXHAUSTED` (default: 1000). See [Remote Wvlet Server](./remote-server.md#query-queue-and-logs) |
+| `--queues <file>` | Job queues with their limits, and the rules that choose one for each query (default: the `queues.jsonc` beside `--access-policy` if there is one, else a single queue). See [Queues](./remote-server.md#queues) |
 | `--max-query-memory <size>` | Memory one wvlet-engine query may hold, e.g. `2GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
 | `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
 | `--low-memory-killer-delay <duration>` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
@@ -487,6 +489,7 @@ wvlet server [options]
 | `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` (default: no cluster) |
 | `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
 | `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
+| `--cluster-max-query-memory <size>` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
 
 **Examples:**
 

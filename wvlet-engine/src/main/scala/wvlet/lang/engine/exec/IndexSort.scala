@@ -69,6 +69,8 @@ object IndexSort:
     var dstOff = 0
     var width  = InsertionMax
     while width < n do
+      // Between passes, as a check inside a merge slows sorts by 10% or more
+      QueryToken.check()
       var lo = 0
       while lo < n do
         val mid = math.min(lo + width, n)

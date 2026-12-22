@@ -439,6 +439,8 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       )
   )
   .jvmSettings(
+    // Queries run on threads there (QueryCancelCompat)
+    jvmNativeSharedSources,
     // scala3-compiler is JVM-only; kept out of the shared crossProject deps so `%%` on
     // Scala.js/Native doesn't try to resolve non-existent _sjs1_3 / _native0.5_3 artifacts.
     libraryDependencies ++=
@@ -479,7 +481,7 @@ lazy val lang = crossProject(JVMPlatform, JSPlatform, NativePlatform)
       _.withModuleKind(ModuleKind.CommonJSModule)
     }
   )
-  .nativeSettings(uniNativeCurlLinking)
+  .nativeSettings(uniNativeCurlLinking, jvmNativeSharedSources)
   .dependsOn(api)
 
 val specRunnerSettings = Seq(

@@ -44,16 +44,22 @@ object FlowRows:
           throw IllegalStateException(s"${other}\n${sql}")
     finally conn.close()
 
-  private def compiled[A](flow: String, db: DBType)(body: (CompilationUnit, Context) => A): A =
-    val unit = CompilationUnit.fromWvletString(flow)
-    val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
+  private def compiled[A](unit: CompilationUnit, db: DBType)(
+      body: (CompilationUnit, Context) => A
+  ): A =
+    val r = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
       .compileSingleUnit(unit)
     r.failureReport.headOption.foreach((_, e) => throw e)
     body(unit, r.context)
 
   /** The rows of a flow query on the engine */
-  def engine(flow: String): List[String] =
-    compiled(flow, DBType.Wvlet) { (unit, context) =>
+  def engine(flow: String): List[String] = rows(CompilationUnit.fromWvletString(flow))
+
+  /** The rows of a SQL query on the engine */
+  def engineSql(sql: String): List[String] = rows(CompilationUnit.fromSqlString(sql))
+
+  private def rows(query: CompilationUnit): List[String] =
+    compiled(query, DBType.Wvlet) { (unit, context) =>
       given Context = context
       defineVals(ExecutionPlanner.plan(unit, context))
       val q = EngineTPCHBench.queryOf(unit).get
@@ -70,6 +76,8 @@ object FlowRows:
 
   /** The DuckDB SQL that a flow query compiles to */
   def sql(flow: String): String =
-    compiled(flow, DBType.DuckDB)((u, c) => GenSQL.generateSQL(u)(using c))
+    compiled(CompilationUnit.fromWvletString(flow), DBType.DuckDB)((u, c) =>
+      GenSQL.generateSQL(u)(using c)
+    )
 
 end FlowRows

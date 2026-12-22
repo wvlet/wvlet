@@ -1,0 +1,14 @@
+-- Campaign metadata: each campaign's current version among the rows landed by the cutoff, the
+-- latest by updated_sec, ties to the greatest row (by channel, objective, category with null as
+-- empty, then arrival_sec). A late row older than the current one is landed but doesn't win.
+model cdp_current_campaigns = {
+  from cdp.main.campaign_landing
+  | select campaign_id, channel, objective, category, updated_sec, arrival_sec,
+      row_number() over (
+        partition by campaign_id
+        order by updated_sec desc, channel desc, objective desc, coalesce(category, '') desc,
+          arrival_sec desc
+      ) as pos
+  | where pos = 1
+  | select campaign_id, channel, objective, category, updated_sec, arrival_sec
+}

@@ -22,6 +22,7 @@ import wvlet.lang.catalog.Catalog.TableName
 import wvlet.lang.catalog.Catalog.TableSchema
 import wvlet.lang.compiler.DBType
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
@@ -217,7 +218,7 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     withResource(conn.createStatement()) { stmt =>
       val preWarnings = stmt.getWarnings
       processWarning(stmt.getWarnings())
-      val result       = body(stmt)
+      val result       = QueryCancel.onStop(() => stmt.cancel())(body(stmt))
       val postWarnings = stmt.getWarnings
       if preWarnings != postWarnings then
         processWarning(stmt.getWarnings())

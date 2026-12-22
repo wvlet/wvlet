@@ -746,21 +746,22 @@ object FunctionInliner extends ContextLogSupport:
           // If the function definition has no body expression, return the original expression
           base
     context.logTrace(s"Resolving ${base} => ${newExpr}: ${m.ft.returnType}")
-    // Always record the declared return type when it is known: the inlined SQL body itself
-    // carries no type, and a chained method call on the result (e.g. a.distinct.sort) needs
-    // the qualifier's type to resolve its next member. A generic return type with unbound
-    // type parameters (e.g. array[K] of map.keys) is recorded too when its type symbol is
-    // known, so a chained member call like m.keys.mk_string(',') can still find the member
-    if !newExpr.tpe.isResolved then
-      val rt = m.ft.returnType
-      if rt.isResolved || lookupType(rt.typeName, context).isDefined then
-        newExpr.tpe = rt
-    // The Typer casts the body to the declared type once the body is typed (declaredReturnCast)
+    // The Typer casts the body to the declared type once the body is typed (declaredReturnCast), so
+    // the body keeps its own type
     if !(newExpr eq base) && isCastableScalar(m.ft.returnType) &&
       m.body.exists(!_.isInstanceOf[InterpolatedString])
     then
       TypedExpression(newExpr, m.ft.returnType, newExpr.span)
     else
+      // Always record the declared return type when it is known: the inlined SQL body itself
+      // carries no type, and a chained method call on the result (e.g. a.distinct.sort) needs
+      // the qualifier's type to resolve its next member. A generic return type with unbound
+      // type parameters (e.g. array[K] of map.keys) is recorded too when its type symbol is
+      // known, so a chained member call like m.keys.mk_string(',') can still find the member
+      if !newExpr.tpe.isResolved then
+        val rt = m.ft.returnType
+        if rt.isResolved || lookupType(rt.typeName, context).isDefined then
+          newExpr.tpe = rt
       newExpr
 
   end inlineFunctionBody
@@ -781,9 +782,8 @@ object FunctionInliner extends ContextLogSupport:
     val hiddenVals =
       context
         .outersIterator
-        .map(_.owner)
-        .filter(_.isModelDef)
-        .map(_.tree)
+        // Not isModelDef, which would type the model again while its body is being typed
+        .map(_.owner.tree)
         .collect { case m: ModelDef =>
           m.params.map(_.name.name)
         }
@@ -820,19 +820,96 @@ object FunctionInliner extends ContextLogSupport:
   private def inlineNestedCalls(e: Expression, activeFunctions: List[Symbol])(using
       context: Context
   ): Expression =
-    // Top-down: a bottom-up traversal would visit the base DotRef of a member call like
-    // obj.method(args) before its enclosing FunctionApply and inline the method body without
-    // binding the arguments
-    e.transformExpression {
-      case f: FunctionApply =>
-        resolveFunctionApply(f, activeFunctions)
-      case d: DotRef =>
-        findFunctionDef(d) match
-          case Some(mi: MethodSymbolInfo) =>
-            inlineFunctionBody(d, mi, Nil, activeFunctions)
+    // The receiver of a call comes first, as the method depends on its type. The call comes before
+    // its base DotRef, which would inline the method's body without binding the arguments.
+    // `lambdaParams` are the names that the enclosing lambdas bind
+    def visit(e: Expression, lambdaParams: Set[String]): Expression =
+      def visitChildren(x: Expression): Expression = x.mapChildExpressions(visit(_, lambdaParams))
+
+      def withInlinedReceiver(d: DotRef): DotRef =
+        val q = visit(d.qualifier, lambdaParams)
+        if q eq d.qualifier then
+          d
+        else
+          d.copy(qualifier = q)
+
+      /** `d` with the type of the val that its receiver names, only for finding the method */
+      def withValType(d: DotRef): DotRef =
+        valTypeOf(d.qualifier, lambdaParams).fold(d)(t =>
+          d.copy(qualifier = TypedExpression(d.qualifier, t, d.qualifier.span))
+        )
+
+      def inlineRef(ref: DotRef): Expression =
+        findFunctionDef(withValType(ref)) match
+          case Some(m: MethodSymbolInfo) =>
+            val inlined = inlineFunctionBody(ref, m, Nil, activeFunctions)
+            if inlined eq ref then
+              ref
+            else
+              visitChildren(inlined)
           case _ =>
-            d
-    }
+            ref
+
+      e match
+        case l: LambdaExpr =>
+          l.mapChildExpressions(visit(_, lambdaParams ++ l.args.map(_.leafName)))
+        case d: DotRef =>
+          inlineRef(withInlinedReceiver(d))
+        case f: FunctionApply =>
+          val (call, typed) =
+            f.base match
+              case d: DotRef =>
+                val base = withInlinedReceiver(d)
+                val call =
+                  if base eq d then
+                    f
+                  else
+                    f.copy(base = base)
+                (call, call.copy(base = withValType(base)))
+              case _ =>
+                (f, f)
+          val inlined =
+            findFunctionDef(typed) match
+              case Some(m: MethodSymbolInfo) =>
+                inlineFunctionApply(call, m, activeFunctions)
+              case _ =>
+                call
+          if inlined eq call then
+            call.mapChildExpressions {
+              case d: DotRef if d eq call.base =>
+                inlineRef(d)
+              case other =>
+                visit(other, lambdaParams)
+            }
+          else
+            visitChildren(inlined)
+        case other =>
+          visitChildren(other)
+      end match
+    end visit
+
+    visit(e, Set.empty)
+
+  end inlineNestedCalls
+
+  /** The type of the val that `e` names, which the body of a def reads before it is typed */
+  private def valTypeOf(e: Expression, lambdaParams: Set[String])(using
+      context: Context
+  ): Option[DataType] =
+    e match
+      case p: ParenthesizedExpression =>
+        valTypeOf(p.child, lambdaParams)
+      case i: Identifier if !i.tpe.isResolved && !lambdaParams.contains(i.leafName) =>
+        context
+          .findAllSymbolsByName(i.toTermName)
+          .headOption
+          .map(_.tree)
+          .collect { case v: ValDef =>
+            v.dataType
+          }
+          .filter(_.isResolved)
+      case _ =>
+        None
 
   /**
     * The body of a lambda with its parameters replaced by the given arguments. A parameter

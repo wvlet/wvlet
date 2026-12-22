@@ -16,8 +16,10 @@ package wvlet.lang.engine
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
+import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
 import java.util.concurrent.CountDownLatch
@@ -31,7 +33,16 @@ class EngineCancelTest extends UniTest:
     val unit           = CompilationUnit.fromWvletString(q)
     val r              = compiler.compileSingleUnit(unit)
     given ctx: Context = r.context
-    engine.execute(EngineTPCHBench.queryOf(unit).getOrElse(fail("No query")))
+    engine.execute(queryOf(ExecutionPlanner.plan(unit, ctx)).getOrElse(fail("No query")))
+
+  private def queryOf(e: ExecutionPlan): Option[Relation] =
+    e match
+      case ExecuteQuery(q: Relation) =>
+        Some(q)
+      case ExecuteTasks(ts) =>
+        ts.iterator.flatMap(queryOf).nextOption()
+      case _ =>
+        None
 
   /** Run q on a thread, interrupt it after delayMs, and return its error and the wait in ms */
   private def interrupted(q: String, delayMs: Long): (Option[Throwable], Boolean, Long) =
@@ -64,6 +75,7 @@ class EngineCancelTest extends UniTest:
       "from tpch.sf10.lineitem as a join tpch.sf10.lineitem as b on a.l_orderkey = b.l_orderkey agg _.count as c",
     "subquery" ->
       "from tpch.sf10.orders where o_totalprice > (from tpch.sf10.lineitem group by l_orderkey agg l_extendedprice.sum as s agg s.max as m) agg _.count as c",
+    "sort"   -> "from tpch.sf1.lineitem select l_comment order by l_comment",
     "result" -> "from tpch.sf10.lineitem select l_comment"
   )
 
@@ -82,6 +94,20 @@ class EngineCancelTest extends UniTest:
       debug(s"${name}: ${waited} ms")
       (waited < 5000) shouldBe true
     }
+
+  test("should stop a query at its timeout") {
+    val start = System.nanoTime()
+    val e     = intercept[WvletLangException] {
+      QueryCancel.withTimeout(Some(300))(execute(WvletEngine(), queries.head._2))
+    }
+    e.statusCode shouldBe StatusCode.OPERATION_TIMED_OUT
+    e.getMessage shouldContain "timeout of 300ms"
+    ((System.nanoTime() - start) / 1000000 < 5300) shouldBe true
+    // The next query isn't stopped by the timeout's interrupt
+    Thread.currentThread().isInterrupted shouldBe false
+    execute(WvletEngine(), "from tpch.tiny.orders agg _.count as c").rows.next().head shouldBe
+      15000L
+  }
 
   test("should run the next query on the same engine after a cancel") {
     interrupted(queries.head._2, 300)

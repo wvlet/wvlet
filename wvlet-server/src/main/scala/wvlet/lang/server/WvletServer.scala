@@ -39,7 +39,10 @@ import wvlet.lang.api.v1.job.JobApi
 import wvlet.lang.server.job.JobApiImpl
 import wvlet.lang.server.job.JobRecorder
 import wvlet.lang.server.job.JobStore
+import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.server.job.QueueApiImpl
+import wvlet.lang.server.job.QueueConfig
 import wvlet.uni.design.{Design, Session}
 import wvlet.uni.http.rpc.{RPCRoute, RPCRouter}
 import wvlet.uni.http.{
@@ -152,6 +155,12 @@ case class WvletServerConfig(
     )
     maxQueuedQueries: Option[Int] = None,
     @option(
+      prefix = "--queues",
+      description =
+        "Job queues and the rules that choose one for each query (queues.jsonc). default: the queues.jsonc beside --access-policy if there is one, else a single queue"
+    )
+    queues: Option[String] = None,
+    @option(
       prefix = "--max-query-memory",
       description =
         "Memory one wvlet-engine query may hold (e.g. 2GB) before it fails. default: no limit"
@@ -221,7 +230,13 @@ case class WvletServerConfig(
       description =
         "Where wvlet-engine queries run: auto (large ones on the cluster), local, or cluster. default:auto"
     )
-    clusterMode: String = "auto"
+    clusterMode: String = "auto",
+    @option(
+      prefix = "--cluster-max-query-memory",
+      description =
+        "Memory one query may hold on all cluster workers together (e.g. 64GB) before it fails. default: no limit"
+    )
+    clusterMaxQueryMemory: Option[String] = None
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -260,6 +275,9 @@ case class WvletServerConfig(
               )
           },
         mode
+      ).withMemoryLimits(
+        clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
+        queryManagerConfig.lowMemoryKillerDelay
       )
     }
 
@@ -276,6 +294,23 @@ case class WvletServerConfig(
   def loadAccessControl(): AccessControl = accessPolicy
     .map(AccessControlRegistry.load)
     .getOrElse(AccessControl.allowAll)
+
+  /**
+    * The server's queues: from `--queues`, else from a `queues.jsonc` beside the access policy,
+    * else one `default` queue. An invalid file stops the server
+    */
+  def loadQueueConfig(): QueueConfig = queues
+    .orElse(
+      accessPolicy
+        .map(p =>
+          IOPath.parse(p.stripPrefix("file:")).parent.getOrElse(IOPath.of(".")) /
+            QueueConfig.FileName
+        )
+        .filter(FileSystem.exists)
+        .map(_.path)
+    )
+    .map(QueueConfig.load)
+    .getOrElse(QueueConfig.default)
 
   /** The folder of the projects deployed with `wvlet deploy` */
   def resolvedProjectsDir: String = projectsDir.getOrElse(
@@ -729,9 +764,21 @@ object WvletServer extends LogSupport:
         access,
         // Disposable: a restarted server has no query to serve them for
         IOPath.of(resolvedConf.workEnv.targetFolder, "results"),
-        Some(audit)
+        Some(audit),
+        resolvedConf.loadQueueConfig()
       )
     }
+
+  // Apart from `design`, whose bytecode is near the JVM's limit for one method
+  private def jobDesign: Design = Design
+    .newSilentDesign
+    .bindImpl[JobApi, JobApiImpl]
+    .bindImpl[QueueApi, QueueApiImpl]
+
+  private def jobRouters(session: Session): Seq[RPCRouter] = Seq(
+    RPCRouter.of[JobApi](session.build[JobApi]),
+    RPCRouter.of[QueueApi](session.build[QueueApi])
+  )
 
   def design(config: WvletServerConfig): Design =
     // Before anything can run a query or open a connector's tables. A server's queries come from
@@ -773,7 +820,7 @@ object WvletServer extends LogSupport:
       .bindImpl[FileApi, FileApiImpl]
       .bindImpl[FlowApi, FlowApiImpl]
       .bindImpl[TaskApi, TaskApiImpl]
-      .bindImpl[JobApi, JobApiImpl]
+      .add(jobDesign)
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
       // Durable by default: queued and in-flight attempts survive a server restart
       .bindProvider[WorkEnv, TaskQueue] { (workEnv: WorkEnv) =>
@@ -793,7 +840,6 @@ object WvletServer extends LogSupport:
         val taskApi     = session.build[TaskApi]
         val projectApi  = session.build[ProjectApi]
         val accessApi   = AccessApiImpl(access, audit, session.build[ProjectStore])
-        val jobApi      = session.build[JobApi]
         // Listening before the server is ready, so that workers can join
         session.build[ServerCluster].start()
         session.build[ProjectFlowRuns].start()
@@ -806,9 +852,8 @@ object WvletServer extends LogSupport:
             RPCRouter.of[FrontendApi](frontendApi),
             RPCRouter.of[ProjectApi](projectApi),
             RPCRouter.of[FlowApi](flowApi),
-            RPCRouter.of[AccessApi](accessApi),
-            RPCRouter.of[JobApi](jobApi)
-          ) ++ adminOnly,
+            RPCRouter.of[AccessApi](accessApi)
+          ) ++ jobRouters(session) ++ adminOnly,
           adminOnly,
           access.isAdmin
         )

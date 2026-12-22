@@ -112,6 +112,8 @@ All commands run from the repository root and write under `target/`.
 
    Then come the audiences (members at the end, entries and exits over the run) and the cost of each strategy's prep and journey transactions per epoch, in milliseconds. On six tiny epochs, `L1` isn't faster than `L0`: there is little data to skip, so compilation dominates. Whether incremental Flows pay off is what the sweeps under [Ask a question](#ask-a-question) measure.
 
+   After the step costs, the summary breaks each strategy's epochs down per job (ingestion, unification, audience build, segmentation, statistics, journey) and lists where `B`'s outputs differ from `L0`'s (see [Per-job report](REFERENCE.md#per-job-report)).
+
    Options: `--strategies L1` leaves out `B`. `--fixture generated --sf 0.01 --interval 1h --epochs 24` runs a [generated dataset](REFERENCE.md#generated-datasets) of 10,000 people instead, generated when missing. All options: [Single run](REFERENCE.md#single-run).
 
 4. Open a strategy's database. The run keeps one L-Store database per strategy under `target/cdp-bench/<run>/`, next to the [metrics](REFERENCE.md#metrics) TSV files. Build the Wvlet CLI of this repository (the release CLI may not read the current format), start its REPL, and import the database as `cdp`, the name the Flows write to:

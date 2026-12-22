@@ -226,8 +226,7 @@ trait PlannerAggregations:
             .fields
             .zipWithIndex
             .foreach { (f, i) =>
-              if !isHidden(f) && qualifier.forall(q => f.qualifiers.exists(_.equalsIgnoreCase(q)))
-              then
+              starName(f, qualifier).foreach { name =>
                 val k = aggCtx
                   .keys
                   .indexWhere {
@@ -240,10 +239,10 @@ trait PlannerAggregations:
                   throw StatusCode
                     .INVALID_ARGUMENT
                     .newException(
-                      s"Column ${f
-                          .name} must appear in the GROUP BY clause or be used in an aggregate function"
+                      s"Column ${name} must appear in the GROUP BY clause or be used in an aggregate function"
                     )
-                boundItems += ((aggCtx.keyRef(k), f))
+                boundItems += ((aggCtx.keyRef(k), f.withName(name)))
+              }
             }
         case attr =>
           val e = b.bind(attr)

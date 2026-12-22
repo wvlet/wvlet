@@ -155,6 +155,9 @@ object ServerMetrics:
         .counter("wvlet_cluster_lost_workers", "Workers whose heartbeats stopped")(
           one(s.lostWorkers.get())
         )
+        .counter("wvlet_cluster_memory_kills", "Queries failed to free memory on workers")(
+          one(s.memoryKills.get())
+        )
         .counter("wvlet_cluster_exchange_bytes", "Bytes exchanged between stages")(
           one(s.pageBytes.get())
         )

@@ -33,6 +33,9 @@ trait array[A] = {
   -- Number of rows where the condition is true
   -- @example from [[1], [2], [3]] as t(x) agg x.count_if(x > 1)
   def count_if(cond:boolean): int = sql"count_if(${cond})"
+  -- DuckDB's count_if over no rows is NULL
+  def count_if(cond:boolean) in duckdb: int = sql"count(case when ${cond} then 1 end)"
+  def count_if(cond:boolean) in wvlet: int = sql"count_if(${cond})"
   def count_if(cond:boolean) in hive: int = sql"cast(sum(if(${cond},1,0)) as bigint)"
   def count_if(cond:boolean) in bigquery: int = sql"countif(${cond})"
 

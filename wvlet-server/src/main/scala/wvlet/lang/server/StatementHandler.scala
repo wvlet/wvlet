@@ -157,6 +157,9 @@ class StatementHandler(queryService: QueryService) extends RxHttpHandler with Lo
         maxRows = Some(queryService.config.resultRowCap),
         sessionId = req.sessionId,
         requestId = requestId,
+        queue = req.queue,
+        clientTag = req.clientTag,
+        source = req.source,
         language = req.language
       ),
       principal

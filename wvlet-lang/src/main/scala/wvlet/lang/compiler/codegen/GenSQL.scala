@@ -336,6 +336,10 @@ object GenSQL extends Phase("generate-sql"):
       loc
     )
 
+  // Unnamed columns have placeholder names such as <empty>
+  private def isUnnamed(column: String): Boolean =
+    column.isEmpty || column == "*" || column.startsWith("<")
+
   /**
     * The target columns of `append to` an existing table without a column list: the query's column
     * names, so rows match the table by name. None (by position) when the names are the table's in
@@ -350,8 +354,7 @@ object GenSQL extends Phase("generate-sql"):
     def has(n: String) = tableNames.exists(_.equalsIgnoreCase(n))
     val names          = fields.map(_.name.name)
     if tableNames.isEmpty || fields.isEmpty || !input.relationType.isResolved ||
-      // Unnamed columns have placeholder names such as <empty>
-      names.exists(n => n.isEmpty || n == "*" || n.startsWith("<"))
+      names.exists(isUnnamed)
     then
       None
     else if names.size == tableNames.size && names.zip(tableNames).forall(_.equalsIgnoreCase(_)) ||
@@ -485,8 +488,9 @@ object GenSQL extends Phase("generate-sql"):
           a.columns.map(_.fullName)
         else
           a.child.relationType.fields.map(_.name.name)
+      // Rows with unnamed columns are appended by position, as to an existing table
       val columnList =
-        if columnNames.nonEmpty then
+        if columnNames.nonEmpty && !columnNames.exists(isUnnamed) then
           s" (${columnNames.mkString(", ")})"
         else
           ""

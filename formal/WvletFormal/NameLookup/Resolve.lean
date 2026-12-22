@@ -105,7 +105,8 @@ theorem findSymbol_anywhere (env : Env) (n : Name) (b : Binding) (hb : b ∈ fin
 /-- The kinds of term symbols the lookup distinguishes. -/
 inductive Kind where
   | function   -- MethodSymbolInfo
-  | value      -- ValSymbolInfo of a non-relation value
+  | value      -- ValSymbolInfo of a value that isn't a definition, such as a lambda's parameter
+  | constant   -- ValSymbolInfo of a `val x = ...` of a non-relation value
   | argument   -- ValSymbolInfo of a model argument that isn't a relation, bound by GenSQL
   | tableValue -- ValSymbolInfo of a table value constant (`val t(a, b) = [[...]]`)
   | model      -- ModelSymbolInfo
@@ -128,11 +129,20 @@ body before the body is typed again, so a name left there isn't one of them.
 -/
 def Info.isArgument (i : Info) : Bool := i.kind == .argument && !i.completing
 
-/-- The input relation's column of the name. -/
+/--
+A symbol whose tree is a `ValDef` in `identifierRules`, also while its completion is running.
+-/
+def Info.isConstant (i : Info) : Bool := i.kind == .constant || i.kind == .tableValue
+
+/--
+The input relation's column of the name. The parameters of a model are columns of the input of its
+body.
+-/
 inductive Column where
   | none
   | untyped -- a column whose type isn't resolved
   | typed
+  | parameter -- a parameter of the enclosing model
 deriving Repr, DecidableEq
 
 /-- The symbols that the column shadows. -/
@@ -141,6 +151,7 @@ def Column.shadows (c : Column) (i : Info) : Bool :=
   | .none => false
   | .untyped => i.isLiveFunction || i.isArgument
   | .typed => i.isLiveFunction || i.isArgument
+  | .parameter => i.isLiveFunction || i.isArgument || i.isConstant
 
 inductive IdentResult (α : Type) where
   | column
@@ -156,24 +167,37 @@ def identify {α : Type} (found : Option α) (info : α → Info) (column : Colu
 
 /--
 The precedence of a bare identifier: the column wins exactly when the input relation has it and
-the lookup found nothing, a function definition that is not completing, or a model argument.
+the lookup found nothing, a function definition that is not completing, or a model argument. A model's
+parameter also wins over a `val`.
 -/
 theorem identify_column_iff {α : Type} (found : Option α) (info : α → Info) (column : Column) :
     identify found info column = .column ↔
       column ≠ .none ∧ ∀ b, found = some b →
-        (info b).isLiveFunction = true ∨ (info b).isArgument = true := by
+        (info b).isLiveFunction = true ∨ (info b).isArgument = true ∨
+          (column = .parameter ∧ (info b).isConstant = true) := by
   cases found with
   | none => cases column <;> simp [identify]
   | some b =>
     simp only [identify]
     cases column <;> cases hf : (info b).isLiveFunction <;> cases ha : (info b).isArgument <;>
-      simp [Column.shadows, hf, ha]
+      cases hc : (info b).isConstant <;> simp [Column.shadows, hf, ha, hc]
 
-/-- Any other symbol the lookup finds wins over a same-named column. -/
+/-- Any other symbol the lookup finds wins over a same-named column or parameter. -/
 theorem identify_symbol {α : Type} (b : α) (info : α → Info) (column : Column)
-    (h : (info b).isLiveFunction = false) (ha : (info b).isArgument = false) :
+    (h : (info b).isLiveFunction = false) (ha : (info b).isArgument = false)
+    (hc : (info b).isConstant = false) :
     identify (some b) info column = .symbol b := by
-  cases column <;> simp [identify, Column.shadows, h, ha]
+  cases column <;> simp [identify, Column.shadows, h, ha, hc]
+
+/-- A `val` wins over a column of the input, whose type it replaces. -/
+theorem identify_constant_column {α : Type} (b : α) (info : α → Info)
+    (h : (info b).kind = .constant) : identify (some b) info .typed = .symbol b := by
+  simp [identify, Column.shadows, Info.isLiveFunction, Info.isArgument, h]
+
+/-- In the body of a model, a parameter hides a `val` of the same name. -/
+theorem identify_constant_parameter {α : Type} (b : α) (info : α → Info)
+    (h : (info b).isConstant = true) : identify (some b) info .parameter = .column := by
+  simp [identify, Column.shadows, h]
 
 /--
 A model argument decides what a name denotes only when the input has no column of that name: the
@@ -209,7 +233,7 @@ theorem identify_after_add (env : Env) (n : Name) (x : Sym) (info : Binding → 
 Lambda parameters (`Typer.typeLambda`): the Typer binds each parameter of `xs.transform(x -> ...)`
 as a value with `add` in a child scope of the enclosing expression, so inside the lambda body the
 parameter wins over a same-named input column, an outer local binding, and every top-level
-definition or import.
+definition or import, and a parameter of the enclosing model.
 -/
 theorem identify_lambda_param (env : Env) (n : Name) (x : Sym) (info : Binding → Info)
     (column : Column) (hv : (info (.local x)).kind = .value) :
@@ -218,7 +242,8 @@ theorem identify_lambda_param (env : Env) (n : Name) (x : Sym) (info : Binding �
   have h : findSymbol { env with scope := env.scope.child.add n x } n = [.local x] :=
     findSymbol_local _ _ _ (Scope.lookup_add_self _ _ _)
   rw [h]
-  cases column <;> simp [identify, Column.shadows, Info.isLiveFunction, Info.isArgument, hv]
+  cases column <;>
+    simp [identify, Column.shadows, Info.isLiveFunction, Info.isArgument, Info.isConstant, hv]
 
 /-! ## Relation names -/
 
@@ -241,7 +266,7 @@ def resolveRelation (isLocal : Bool) (found : Option Info) : RelResult :=
     match i.kind with
     | .model => .modelScan
     | .tableValue => .values
-    | .value | .argument => .keep
+    | .value | .constant | .argument => .keep
     | .alias => .aliasRelation
     | .function | .other => .table
 

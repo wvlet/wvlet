@@ -67,27 +67,18 @@ case class CdpChurnCell(
   */
 object CdpChurnReport:
 
-  /** The segmentation time of epoch `e` in strategy `s`, as [[CdpSegmentScaling]] reports it */
-  def segmentationMs(
-      steps: Seq[CdpStepMetric],
-      flows: Seq[CdpFlowMetric],
-      s: String,
-      e: Int
-  ): Double =
-    val prep       = flows.filter(f => f.strategy == s && f.step == "prep" && f.epoch == e)
-    val audiences  = prep.filter(f => CdpBenchSweep.application(f.flow) == "audiences")
-    val flowMs     = audiences.map(_.runMs.toDouble).sum
-    val statements =
-      if s == CdpStrategy.B.name then
-        val exec =
-          steps
-            .filter(m => m.strategy == s && m.step == "prep" && m.epoch == e)
-            .map(_.executeMs)
-            .sum
-        math.max(0.0, exec - prep.map(_.runMs.toDouble).sum)
-      else
-        0.0
-    flowMs + statements
+  /**
+    * The segmentation time of epoch `e` in strategy `s`, as [[CdpSegmentScaling]] reports it: the
+    * prep's audience flows, and `B`'s segment queries
+    */
+  def segmentationMs(flows: Seq[CdpFlowMetric], s: String, e: Int): Double =
+    flows
+      .filter(f =>
+        f.strategy == s && f.step == "prep" && f.epoch == e &&
+          CdpBenchSweep.application(f.flow) == "audiences"
+      )
+      .map(_.runMs.toDouble)
+      .sum
 
   /** The time of `L1`'s backfill flows in epoch `e`'s prep in strategy `s`; 0 without a backfill */
   def backfillMs(flows: Seq[CdpFlowMetric], s: String, e: Int): Double =
@@ -145,7 +136,7 @@ object CdpChurnReport:
           .filter((e, _) => steps.exists(m => m.strategy == s && m.epoch == e && m.step == "prep"))
           .foreach { (e, r) =>
             val backfill = backfillMs(flows, s, e)
-            val evalMs   = math.max(0.0, segmentationMs(steps, flows, s, e) - backfill)
+            val evalMs   = math.max(0.0, segmentationMs(flows, s, e) - backfill)
             val rows     = r.rules.groupBy(_.audience).view.mapValues(_.size).toMap
             val total    = rows.values.sum.max(1)
             rows

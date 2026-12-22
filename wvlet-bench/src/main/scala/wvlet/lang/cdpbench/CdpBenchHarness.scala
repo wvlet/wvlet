@@ -979,10 +979,26 @@ class CdpBenchArm(
 
   // Move the flow runs a step recorded into flowMetrics, and drop them and their run-scoped stage
   // tables as a scheduler's retention sweep would; kept tables slow every later run
-  private def collectFlowRuns(epoch: Int, name: String): Unit = runStore
-    .list()
-    .sortBy(_.startedAtMillis)
-    .foreach { r =>
+  private def collectFlowRuns(epoch: Int, name: String): Unit =
+    val runs = runStore.list().sortBy(_.startedAtMillis)
+    // B's segment queries are plain statements between two flows, so the gap is their time
+    if name == "prep" && strategy.audiences.contains(CdpStrategy.segments) then
+      runs
+        .zip(runs.drop(1))
+        .find(_._2.flowName == "cdp_audiences_full")
+        .foreach { (before, after) =>
+          val ms = before.finishedAtMillis.fold(0L)(after.startedAtMillis - _)
+          flowMetrics +=
+            CdpFlowMetric(
+              arm,
+              epoch,
+              name,
+              CdpStrategy.segments.name,
+              ms,
+              Seq(CdpStageMetric("queries", "success", Some(ms), None))
+            )
+        }
+    runs.foreach { r =>
       flowMetrics +=
         CdpFlowMetric(
           arm,
@@ -1006,6 +1022,8 @@ class CdpBenchArm(
       FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
       runStore.delete(r.runId)
     }
+
+  end collectFlowRuns
 
   /**
     * Record the arm's size after epoch `e`: arrivals sealed in the epoch, events the epoch
@@ -1145,16 +1163,24 @@ class CdpBenchArm(
 
   end unifyEpoch
 
+  private def rowHash(columns: Seq[String]): String =
+    s"hash(${columns.map(c => s"${c}::string").mkString(", ")})"
+
+  private def tableOf(table: String, epoch: Option[Int]): String =
+    s"from cdp.main.${table}${epoch.fold("")(e => s"\nwhere epoch = ${e}")}"
+
   /**
-    * A fingerprint of a table: its row count and the sum of a hash of each row's values as text,
-    * which doesn't depend on row order or column types
+    * A fingerprint of a table, or of its rows of `epoch`: its row count and the sum of a hash of
+    * each row's values as text, which doesn't depend on row order or column types
     */
-  def fingerprint(table: String, columns: Seq[String]): (Long, String) =
-    val r =
-      rows(s"""from cdp.main.${table}
-        |agg _.count as n, sum(hash(${columns.map(c => s"${c}::string").mkString(", ")})) as h
-        |""".stripMargin).head
+  def fingerprint(table: String, columns: Seq[String], epoch: Option[Int] = None): (Long, String) =
+    val r = rows(s"${tableOf(table, epoch)}\nagg _.count as n, sum(${rowHash(columns)}) as h").head
     (r(0).toString.toLong, String.valueOf(r(1)))
+
+  /** The hash of each row that [[fingerprint]] sums, in no particular order */
+  def rowHashes(table: String, columns: Seq[String], epoch: Option[Int] = None): Seq[String] = rows(
+    s"${tableOf(table, epoch)}\nselect ${rowHash(columns)} as h"
+  ).map(r => String.valueOf(r(0)))
 
   /**
     * Create the database, bind the dataset's files and the clock to the raw tables, and normalize
@@ -1590,13 +1616,19 @@ class CdpBenchArm(
   end applyRuleChanges
 
   /** Candidate conditions for generated audiences, counted over the snapshot at the origin */
-  def audienceCandidates(): Seq[CdpAudienceCandidate] = rows(
-    s"from cdp_audience_candidates(${initEpoch.cutoff})"
-  ).map { r =>
-    def s(i: Int): String = Option(r(i)).map(_.toString).getOrElse("")
-    def l(i: Int): Long   = Option(r(i)).map(_.toString.toLong).getOrElse(0L)
-    CdpAudienceCandidate(s(0), s(1), s(2), s(3), s(4), l(5), l(6), l(7))
-  }
+  def audienceCandidates(): Seq[CdpAudienceCandidate] =
+    val models =
+      if run.segmentComplexity.isSimple then
+        Seq("cdp_audience_candidates")
+      else
+        Seq("cdp_audience_candidates", "cdp_catalog_candidates")
+    models
+      .flatMap(m => rows(s"from ${m}(${initEpoch.cutoff})"))
+      .map { r =>
+        def s(i: Int): String = Option(r(i)).map(_.toString).getOrElse("")
+        def l(i: Int): Long   = Option(r(i)).map(_.toString.toLong).getOrElse(0L)
+        CdpAudienceCandidate(s(0), s(1), s(2), s(3), s(4), l(5), l(6), l(7))
+      }
 
   /** The source simulator lands the epoch's arrivals; not part of the measured workload */
   def offer(e: CdpEpoch): Unit =
@@ -2755,6 +2787,10 @@ object CdpBenchArm:
               .describe}\t${m.ms.round}"
         )
       )
+    Files.writeString(
+      p.resolveSibling("jobs.tsv"),
+      CdpJobReport.costsTsv(CdpJobReport.costs(rows, flows))
+    )
     Files.writeString(
       p.resolveSibling("flows.tsv"),
       (

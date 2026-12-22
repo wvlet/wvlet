@@ -5,6 +5,7 @@ import wvlet.lang.BuildInfo
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.QueryTimeout
 import wvlet.lang.compiler.WvletProject
 import wvlet.lang.runner.ModelBuildPlan
 import wvlet.uni.cli.launcher.argument
@@ -190,7 +191,12 @@ case class WvletCliRunOption(
     @option(prefix = "--https", description = "Use HTTPS to reach --host")
     useHttps: Boolean = false,
     @option(prefix = "--no-https", description = "Use HTTP to reach a Trino --host")
-    noHttps: Boolean = false
+    noHttps: Boolean = false,
+    @option(
+      prefix = "--timeout",
+      description = "Stop the query after this time, e.g. 500ms, 30s, 5m, or 1h"
+    )
+    timeout: Option[String] = None
 ):
   def withFormat(format: String): WvletCliRunOption      = copy(format = format)
   def withHost(host: String): WvletCliRunOption          = copy(host = Some(host))
@@ -201,6 +207,11 @@ case class WvletCliRunOption(
   def noUser(): WvletCliRunOption                        = copy(user = None)
   def withUseHttps(useHttps: Boolean): WvletCliRunOption = copy(useHttps = useHttps)
   def withNoHttps(noHttps: Boolean): WvletCliRunOption   = copy(noHttps = noHttps)
+  def withTimeout(timeout: String): WvletCliRunOption    = copy(timeout = Some(timeout))
+  def noTimeout(): WvletCliRunOption                     = copy(timeout = None)
+
+  /** `--timeout` in milliseconds */
+  def timeoutMillis: Option[Long] = timeout.map(QueryTimeout.parseMillis)
 
   /**
     * Apply the connection flags to the profile's default engine. The profile's `useHttps` applies
@@ -249,7 +260,12 @@ case class WvletREPLOption(
     @option(prefix = "--catalog", description = "Context database catalog to use")
     catalog: Option[String] = None,
     @option(prefix = "--schema", description = "Context database schema to use")
-    schema: Option[String] = None
+    schema: Option[String] = None,
+    @option(
+      prefix = "--timeout",
+      description = "Stop each query after this time, e.g. 500ms, 30s, 5m, or 1h"
+    )
+    timeout: Option[String] = None
 ):
   def withProfile(profile: String): WvletREPLOption         = copy(profile = Some(profile))
   def noProfile(): WvletREPLOption                          = copy(profile = None)
@@ -263,6 +279,11 @@ case class WvletREPLOption(
   def noCatalog(): WvletREPLOption                          = copy(catalog = None)
   def withSchema(schema: String): WvletREPLOption           = copy(schema = Some(schema))
   def noSchema(): WvletREPLOption                           = copy(schema = None)
+  def withTimeout(timeout: String): WvletREPLOption         = copy(timeout = Some(timeout))
+  def noTimeout(): WvletREPLOption                          = copy(timeout = None)
+
+  /** `--timeout` in milliseconds */
+  def timeoutMillis: Option[Long] = timeout.map(QueryTimeout.parseMillis)
 
   /**
     * The profile the REPL runs with: `-t` alone picks the engine's default profile, and without

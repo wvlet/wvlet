@@ -86,16 +86,31 @@ case class BindScope(schema: Schema, offset: Int = 0, parent: Option[BindScope] 
     var i = fields.indexWhere(f => matches(f, exact = true))
     if i < 0 then
       i = fields.indexWhere(f => matches(f, exact = false))
+    if i < 0 then
+      i = usingKey(qualifier, name)
     if i >= 0 then
       Some((offset + i, fields(i)))
     else
       parent.flatMap(_.find(qualifier, name))
+
+  /** The position of an input's own key under an outer USING join, or -1 */
+  private def usingKey(qualifier: Option[String], name: String): Int =
+    if qualifier.isEmpty then
+      -1
+    else
+      schema
+        .fields
+        .indexWhere(matches(_, qualifier, s"${BindScope.UsingKeyPrefix}${name}", exact = false))
 
   def hasQualifier(q: String): Boolean =
     schema.fields.exists(_.qualifiers.exists(_.equalsIgnoreCase(q))) ||
       parent.exists(_.hasQualifier(q))
 
 end BindScope
+
+object BindScope:
+  /** The name prefix of an input's own key under an outer USING join, which `u.b` reads */
+  val UsingKeyPrefix = "__wv_using_"
 
 /**
   * A column that doesn't resolve in the binding scope. Planning also binds expressions to test
@@ -105,6 +120,9 @@ end BindScope
 class ColumnNotFound(msg: String, stackTrace: Boolean = true)
     extends Exception(msg, null, true, stackTrace)
     with TracedError
+
+/** A column of the scope that has no such field */
+class FieldNotFound(error: WvletLangException) extends ColumnNotFound(error.getMessage)
 
 /**
   * Aggregation context: grouping keys (bound over the input) and the aggregate calls collected
@@ -1931,11 +1949,18 @@ class Binder(
         // A struct column or a qualifier unknown to this scope
         scope.find(None, q.leafName) match
           case Some((idx, f)) =>
-            structField(ColRef(idx, f.ptype, f.name), name)
+            try
+              structField(ColRef(idx, f.ptype, f.name), name)
+            catch
+              case ex: WvletLangException =>
+                // The qualifier may be a relation of an enclosing query with the name of a column
+                throw FieldNotFound(ex)
           case None =>
             column(Some(q.leafName), name, d)
       case other =>
         structField(bind(other), name)
+
+  end bindDotRef
 
   /**
     * The receiver of a method-style call of an aggregate or window function, `x.f(y)`, which is its
@@ -2566,7 +2591,16 @@ class Binder(
       escape: Option[Expression],
       negate: Boolean
   ): VExpr =
-    val l = bind(left)
+    // As DuckDB: LIKE takes text, and casts nothing to it
+    def requireText(v: VExpr): VExpr =
+      v.ptype match
+        case PType.Str | PType.AnyT | PType.Null =>
+          v
+        case t =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"LIKE needs text, but got a value of type ${t.name}. Cast it to varchar")
+    val l = requireText(bind(left))
     // None for a NULL escape, which makes every result NULL
     val esc: Option[String] =
       escape.map(bindExpr) match
@@ -2584,7 +2618,7 @@ class Binder(
             .newException("Invalid escape string. Escape string must be empty or one character")
         case Some(_) =>
           throw StatusCode.NOT_IMPLEMENTED.newException("The escape of LIKE must be a constant")
-    (bind(right), esc) match
+    (requireText(bind(right)), esc) match
       case (Const(null, _), _) | (_, None) =>
         Const(null, PType.Bool)
       case (Const(p: String, _), Some(e)) =>

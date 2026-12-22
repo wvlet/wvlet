@@ -28,6 +28,12 @@ package wvlet.lang.api.v1.query
   *   a client-chosen id: resubmitting it returns the query it started
   * @param waitMillis
   *   how long the submit waits for the first batch before answering without one
+  * @param queue
+  *   the server queue to wait in, when its rules allow it; the rules choose one otherwise
+  * @param clientTag
+  *   any label, which the server's queue rules can match
+  * @param source
+  *   the client program's name, which the server's queue rules can match
   */
 case class StatementRequest(
     query: String,
@@ -35,7 +41,10 @@ case class StatementRequest(
     sessionId: Option[String] = None,
     profile: Option[String] = None,
     requestId: Option[String] = None,
-    waitMillis: Option[Long] = None
+    waitMillis: Option[Long] = None,
+    queue: Option[String] = None,
+    clientTag: Option[String] = None,
+    source: Option[String] = None
 )
 
 /** The JSON body of an error answer: the status code name and the message */

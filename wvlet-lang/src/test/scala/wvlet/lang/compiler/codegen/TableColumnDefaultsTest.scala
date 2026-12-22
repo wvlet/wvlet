@@ -69,6 +69,19 @@ class TableColumnDefaultsTest extends UniTest:
     sql shouldContain "insert into"
   }
 
+  test("should append rows with unnamed columns to an auto-created table by position") {
+    def insertOf(select: String): String =
+      val sql = compileToSQL(
+        "table du_plain = {\n  id: int\n  name: string\n}\n",
+        s"from [[1, 'a']] as t(id, name)\n${select}\nappend to du_plain\n"
+      )
+      sql.linesIterator.find(_.startsWith("insert into")).getOrElse("")
+    // A qualified column and an expression have no name of their own
+    insertOf("select t.id, t.name") shouldBe "insert into main.du_plain"
+    insertOf("select id + 1, name") shouldBe "insert into main.du_plain"
+    insertOf("select name, id") shouldBe "insert into main.du_plain (name, id)"
+  }
+
   test("should propagate defaults through extends mixins") {
     val sql = compileToSQL(
       """type du_audited = {

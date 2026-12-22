@@ -32,6 +32,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 
 | Case | Rule | Behavior |
 | --- | --- | --- |
+| `count_if` over no rows, in flow | 7 | 0 on every target. DuckDB's own `count_if` gives NULL, so the SQL generated for it counts a `CASE` instead |
 | `-0.0 = 0.0`, in filters, groups, joins, and ranks | 1 | Equal |
 | A boolean compared with a number | 3 | The boolean is 0 or 1 |
 | Parquet UINT64 | 5 | `decimal(20,0)` |
@@ -39,6 +40,7 @@ Changes to oracles, floors, and known differences without a fix still need the m
 | Flow `x.count` | 7 | Counts the non-NULL values of `x`, as `count(x)` |
 | An unqualified column that more than one input has | 1, 4, 7 | An error in SQL and in flow; in flow, join keys equated by ON or USING read as one column |
 | Columns of `NATURAL` and `USING` joins | 1 | The join columns come first, once, as the standard and Trino order them |
+| A key of an outer `USING` join read by an input's name, `u.b` | 1 | The input's own key, NULL in its unmatched rows; unqualified `b` is the merged key |
 | `sum(bigint)` past 64 bits | 4 | An overflow error; DuckDB returns a 128-bit value |
 | `ulid_string()` | 7 | A new value per row and per lambda element |
 | A date or a timestamp `+` a string, in flow | 4, 7 | A compile-time error with a hint (`1.days`, `'1 day':duration`, or `d::string + 'x'`), not a concatenation; Trino rejects `date + varchar`, and DuckDB reads the string as an interval. In SQL, `--strict` reports it |
