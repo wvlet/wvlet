@@ -132,7 +132,7 @@ The file can also tell what the engines behind the queues can take:
 }
 ```
 
-- `engines` limits remote engines by connector name, over all queues. Connectors of the same name in several profiles share the limit. A query counts for the default connector of its profile.
+- `engines` limits remote engines by connector name, over all queues. Connectors of the same name in several profiles share the limit. A query counts for the default connector of its profile, a flow stage for the connector it names with `in`, else the default one.
 - Queries of remote engines (such as Trino, Snowflake, or another Wvlet server) wait for neither the memory nor the CPUs of this server. Those of the Wvlet engine and DuckDB, which run in its process, wait for both.
 - `maxCpuLoad` compares the machine's one-minute load average, divided by its CPUs. In a container the load average may be that of the whole host. Without the setting, CPU load holds no job back. One job runs even above it.
 

@@ -199,7 +199,7 @@ class JobAdmissionTest extends UniTest:
       QueueLimits(Some(10)),
       QueueConfig.parse("""{"engines": {"trino": {"maxRunning": 2}}}"""),
       shortage = () => Some("the server's CPUs are busy"),
-      stageEngine = trino
+      stageEngine = _.fold(trino)(_ => JobEngine.Local)
     )
     val started                               = mutable.ListBuffer.empty[String]
     def submit(id: String, engine: JobEngine) =
@@ -218,6 +218,15 @@ class JobAdmissionTest extends UniTest:
     admission.waitingReason("trino-2") shouldBe Some("engine 'trino' is at 2/2 running")
     stage.close()
     started.last shouldBe "trino-2"
+
+    // A stage that names a connector counts on its engine: local-1 runs, so this one waits
+    val waiter = Thread(() => admission.acquireStage(QueuePath.default, Some("duckdb")).close())
+    waiter.start()
+    waiter.join(200)
+    waiter.isAlive shouldBe true
+    admission.finish("local-1")
+    waiter.join(10000)
+    waiter.isAlive shouldBe false
   }
 
   test("should give each org's queue the changes of the queue it is created from") {

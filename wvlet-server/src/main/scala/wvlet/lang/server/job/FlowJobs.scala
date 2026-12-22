@@ -234,7 +234,7 @@ class FlowJobs(
   // Without a queues file, a run's stages wait for nothing, like the run itself
   private def stageSlotsOf(job: JobInfo): StageSlots =
     if isQueued then
-      () => admission.acquireStage(QueuePath.parse(job.queue))
+      connector => admission.acquireStage(QueuePath.parse(job.queue), connector)
     else
       StageSlots.unlimited
 

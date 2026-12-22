@@ -28,13 +28,13 @@ import scala.collection.mutable
   * @param shortage
   *   what the server's machine is short of, as the reason a job waits; None when it has room
   * @param stageEngine
-  *   the engine that runs the stages of flows
+  *   the engine that runs a flow's stage, by the connector the stage names
   */
 class JobAdmission(
     serverLimits: QueueLimits,
     val config: QueueConfig,
     shortage: () => Option[String] = () => None,
-    stageEngine: JobEngine = JobEngine.Local
+    stageEngine: Option[String] => JobEngine = _ => JobEngine.Local
 ):
   import JobAdmission.*
 
@@ -252,11 +252,12 @@ class JobAdmission(
     * Waits until a stage of a flow run in `queue` may run its query, and returns what frees the
     * slot. An interrupt ends the wait
     */
-  def acquireStage(queue: QueuePath): AutoCloseable =
+  def acquireStage(queue: QueuePath, connector: Option[String] = None): AutoCloseable =
+    val engine  = stageEngine(connector)
     val id      = ULID.newULIDString
     val started = CountDownLatch(1)
     lock.synchronized {
-      stages.submit(id, queue, id, stageEngine)
+      stages.submit(id, queue, id, engine)
       stageStarts += id -> started
       stages.ready(id)
       dispatch()

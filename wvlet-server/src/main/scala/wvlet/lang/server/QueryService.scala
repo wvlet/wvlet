@@ -188,13 +188,13 @@ class QueryService(
     QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries)),
     queueConfig,
     shortage = () => shortage,
-    stageEngine = engineOf(None)
+    stageEngine = sessions.engineOfConnector
   )
 
   // Without a queues file every query waits for the machine's memory, wherever it runs
-  private def engineOf(profile: Option[String]): JobEngine =
+  private def engineOf(profile: Option[String], principal: Principal): JobEngine =
     if queueConfig.isConfigured then
-      sessions.engineOf(profile)
+      sessions.engineOf(profile, principal)
     else
       JobEngine.Local
 
@@ -211,6 +211,8 @@ class QueryService(
             .filter(_ >= max)
             .map(load => f"the server's CPUs are busy (load ${load}%.1f of ${max}%.1f per CPU)")
         )
+
+  sessions.checkEngines(queueConfig.engines.keys)
 
   // Nothing tells when memory or CPUs are free again while no job ends
   private val resourceTimer: Option[ScheduledExecutorService] =
@@ -314,7 +316,7 @@ class QueryService(
     val now        = Instant.now()
     val requestKey = (principal, request.requestId)
     // Reads the profile file, so not under the lock
-    val engine   = engineOf(request.profile)
+    val engine   = engineOf(request.profile, principal)
     val admitted = lock.synchronized {
       evictFinished(now)
       requestIndex.get(requestKey) match

@@ -16,6 +16,8 @@ package wvlet.lang.server.job
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.runner.engine.WvletEngineSession
 
+import java.util.Locale
+
 import java.lang.management.ManagementFactory
 
 /** Where the queries of a job run, which decides what capacity it waits for */
@@ -30,12 +32,18 @@ enum JobEngine:
   case Coordinator
 
 object JobEngine:
+  private val remoteTypes = Set("trino", "snowflake")
+
   /** The engine that queries through `config` run on */
   def of(config: ConnectorConfig): JobEngine =
-    if WvletEngineSession.isInProcess(config) || config.`type`.equalsIgnoreCase("duckdb") then
-      Local
-    else
+    val tpe = config.`type`.toLowerCase(Locale.ROOT)
+    // Any other type runs in this process, on DuckDB if it has no connector of its own
+    if remoteTypes.contains(tpe) ||
+      (tpe == WvletEngineSession.connectorType && !WvletEngineSession.isInProcess(config))
+    then
       Remote(config.name)
+    else
+      Local
 
 /**
   * What the engines can take now.

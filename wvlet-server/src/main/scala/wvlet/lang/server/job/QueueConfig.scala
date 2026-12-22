@@ -379,13 +379,10 @@ object QueueConfig extends LogSupport:
         case None =>
           Map.empty
         case Some(o: JSONObject) =>
-          o.v
-            .map(_._1)
-            .groupBy(identity)
-            .collectFirst {
-              case (name, ns) if ns.size > 1 =>
-                name
-            }
+          val names = o.v.map(_._1)
+          names
+            .diff(names.distinct)
+            .headOption
             .foreach(n => fail(s"engine '${n}' is defined twice"))
           o.v
             .flatMap { (name, body) =>

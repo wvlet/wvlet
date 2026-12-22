@@ -31,6 +31,7 @@ import wvlet.uni.log.LogSupport
 import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.Duration
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * One [[WvletScriptRunner]] (compiler + query executor) per client session, so `use` statements —
@@ -110,16 +111,46 @@ class ScriptRunnerSessions(
 
   end runnerFor
 
-  /**
-    * The engine that queries choosing `profileName` start on. An unknown profile fails later, in
-    * [[runnerFor]]
-    */
-  def engineOf(profileName: Option[String]): JobEngine =
+  /** The engine that queries of `principal` choosing `profileName` start on */
+  def engineOf(profileName: Option[String], principal: Principal): JobEngine =
     profileName.filter(_ != config.profile.name) match
       case None =>
         JobEngine.of(config.profile.defaultEngine)
-      case Some(name) =>
-        Profile.getProfile(name).map(p => JobEngine.of(p.defaultEngine)).getOrElse(JobEngine.Local)
+      case Some(name) if config.accessControl.isAdmin(principal) =>
+        // `runnerFor` reports a profile that can't be read, as the failure of the query
+        try
+          Profile.getProfile(name).fold(JobEngine.Local)(p => JobEngine.of(p.defaultEngine))
+        catch
+          case NonFatal(_) =>
+            JobEngine.Local
+      case _ =>
+        JobEngine.Local
+
+  /** The engine of a connector of the server's profile; without a name, the default one */
+  def engineOfConnector(name: Option[String]): JobEngine = JobEngine.of(
+    name
+      .flatMap(n => config.profile.connectors.find(_.name == n))
+      .getOrElse(config.profile.defaultEngine)
+  )
+
+  /** Warns of limits of the queues file that no connector of the server's profile has */
+  def checkEngines(names: Iterable[String]): Unit =
+    val remote = config
+      .profile
+      .connectors
+      .map(JobEngine.of)
+      .collect { case JobEngine.Remote(name) =>
+        name
+      }
+    names
+      .filterNot(remote.contains)
+      .foreach { n =>
+        warn(
+          s"The queues file limits engine '${n}', but the server's profile '${config
+              .profile
+              .name}' has no remote connector of that name"
+        )
+      }
 
   /** The number of live sessions (for monitoring and tests) */
   def sessionCount: Int = sessions.size()
