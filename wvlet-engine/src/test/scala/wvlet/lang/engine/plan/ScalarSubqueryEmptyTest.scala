@@ -216,12 +216,19 @@ class ScalarSubqueryEmptyTest extends UniTest:
     }
   }
 
+  test("find a column of an outer query in the HAVING of a nested EXISTS") {
+    sql("""select o.a from (values (1), (2)) as o(a) where exists (
+          |  select exists (
+          |    select r.b from (values (1, 5)) as r(b, c) group by r.b having max(r.c) > o.a
+          |  ) as e
+          |  from (values (1)) as m(x) where m.x > 0
+          |)""".stripMargin) shouldBe Seq("1", "2")
+  }
+
   test("reject subqueries of several columns") {
-    // A correlated select item is rejected, but by ColumnNotFound before the count is checked
-    intercept[ColumnNotFound] {
-      sql(s"select l.a, (select max(b), max(c) from ${inner} where r.b = l.a) as v from ${outer}")
-    }
     for q <- Seq(
+        s"select l.a, (select max(b), max(c) from ${inner} where r.b = l.a) as v from ${outer}",
+        s"select l.a, (select b, c from ${inner} where r.b = l.a) + 1 as v from ${outer}",
         s"select (select 1, 2) as v",
         s"select l.a from ${outer} where l.a = (select b, c from ${inner} where r.b = l.a)",
         s"select l.a from ${outer} where l.a in (select b, c from ${inner} where r.b = l.a)",

@@ -121,6 +121,13 @@ class ColumnNotFound(msg: String, stackTrace: Boolean = true)
     extends Exception(msg, null, true, stackTrace)
     with TracedError
 
+/** A subquery used as a value that returns `n` columns instead of one */
+class SubqueryColumnCount(n: Int)
+    extends WvletLangException(
+      StatusCode.INVALID_ARGUMENT,
+      s"The subquery returns ${n} columns, where one is expected"
+    )
+
 /** A column of the scope that has no such field */
 class FieldNotFound(error: WvletLangException) extends ColumnNotFound(error.getMessage)
 
