@@ -1401,7 +1401,13 @@ class Planner(
       // `select *` of a parsed SQL subquery
       case s: SingleColumn if isStar(s.expr) =>
         expandStar(None)
-      case SingleColumn(_, DotRef(q: Identifier, _: Wildcard, _, _), _) =>
+      // Without an input of the name, the binder reports it
+      case SingleColumn(_, DotRef(q: Identifier, _: Wildcard, _, _), _)
+          if binder
+            .scope
+            .schema
+            .fields
+            .exists(_.qualifiers.exists(_.equalsIgnoreCase(q.leafName))) =>
         expandStar(Some(q.leafName))
       case a: AllColumns =>
         val qualifier =

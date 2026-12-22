@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.uni.test.UniTest
 
 /** A key of a USING join read by the name of an input is the input's own, as on DuckDB */
@@ -64,6 +65,12 @@ class UsingJoinKeysTest extends UniTest:
     }
 
   end for
+
+  for sql <- List("select x.* from t", "select x.*", "select t.*, x.* from t left join u using (b)")
+  do
+    test(s"reject ${sql}") {
+      intercept[ColumnNotFound](FlowRows.engineSql(cte + sql))
+    }
 
   private val defs =
     """val t(id, k, b) = [[1, 5, 1], [2, 7, 2], [3, 8, null]]
