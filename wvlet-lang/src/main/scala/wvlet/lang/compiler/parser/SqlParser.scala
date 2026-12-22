@@ -3452,6 +3452,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                   x.span.end == t.offset =>
               val lit = literal()
               primaryExpressionRest(binaryLiteral(lit.unquotedValue, x.span.extendTo(lit.span)))
+            case n: UnquotedIdentifier
+                if n.unquotedValue.equalsIgnoreCase("n") && token == SqlToken.SINGLE_QUOTE_STRING &&
+                  n.span.end == t.offset =>
+              // A national string is a plain one
+              primaryExpressionRest(literal())
             case identifier: Identifier =>
               val lit            = literal()
               val dataType       = DataType.parse(identifier.unquotedValue)

@@ -27,8 +27,6 @@ BLOB is kept as text	json/scalar/test_json_extract.test	121	same values, other c
 BLOB is kept as text	json/scalar/test_json_extract.test	151	same values, other class	66e3a7787dfe	1
 BLOB is kept as text	json/scalar/test_json_value.test	90	same values, other class	c154bb15678b	1
 BLOB is kept as text	json/test_json_cast.test	143	same values, other class	a5639d5e4a92	1
-BLOB is kept as text	parser/hex_string_literal.test	10	rows differ	9caa28f11d87	1
-BLOB is kept as text	parser/hex_string_literal.test	15	rows differ	0fced6179282	1
 BLOB is kept as text	types/blob/test_blob.test	104	same values, other class	db7207a31478	1
 BLOB is kept as text	types/blob/test_blob.test	12	rows differ	eb1bb318d122	1
 BLOB is kept as text	types/blob/test_blob.test	26	rows differ	eb1bb318d122	1
@@ -361,7 +359,7 @@ s[i] of a string is NULL	types/nested/map/test_map_subscript.test	101	rows diffe
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	71	the engine accepts what must fail	2fdad8b57b4b	1
 s[i] of a string is NULL	types/nested/map/test_map_subscript.test	96	rows differ	add04bacde4e	1
 sampling, random and approximate functions	aggregate/aggregates/test_approximate_distinct_count.test	59	rows differ	4ae20df0cf84	1
-string escapes E'...' are not read	parser/reject_accidental_expression_syntax.test	127	rows differ	bb767443e963	1
+BIT is an unknown type	parser/reject_accidental_expression_syntax.test	127	same values, other class	0c6053007cbb	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	49	rows differ	852024b4f768	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	54	rows differ	d157c5a8bbcd	1
 text positions: negative, past the end, code points, graphemes	function/string/test_complex_unicode.test	59	rows differ	4ae7cefe17b1	1

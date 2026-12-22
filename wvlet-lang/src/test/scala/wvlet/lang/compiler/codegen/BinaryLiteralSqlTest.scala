@@ -54,6 +54,11 @@ class BinaryLiteralSqlTest extends UniTest:
       intercept[WvletLangException](parse(sql)).getMessage shouldContain "hexadecimal digits"
   }
 
+  test("should read a national string as a plain one") {
+    printed("select N'abc' as a, n'it''s' as b", DBType.DuckDB) shouldContain
+      "'abc' as a, 'it''s' as b"
+  }
+
   test("should keep a type or an alias named x") {
     var generic = 0
     parse("select x 'a', y.x from y").traverseExpressions { case _: GenericLiteral =>
