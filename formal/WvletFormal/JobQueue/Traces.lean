@@ -68,9 +68,21 @@ def dispatch (cfg : Config) (resources : Bool) : Nat → State → List Nat × S
 
 private def nth {α} (xs : List α) (n : Nat) : Option α := xs[n % (max xs.length 1)]?
 
-/-- One operation chosen by `r`, with the state and the id supply after it. -/
-def randomOp (t : Tree) (r : Nat) (s : State) (next : Nat) : String × State × Nat :=
-  let kind := r / 65536 % 12
+/-- The tree with other limits for its `i`-th queue. -/
+def Tree.withLimits (t : Tree) (i : Nat) (l : Limits) : Tree :=
+  { t with queues := t.queues.zipIdx.map fun ((p, old), k) => (p, if k == i then l else old) }
+
+private def jlimit (name : String) (l : Option Nat) : List (String × String) :=
+  (l.map fun n => (name, toString n)).toList
+
+private def jqueue (p : Path) (l : Limits) : List (String × String) :=
+  [("path", jstr ("/".intercalate p))] ++ jlimit "maxRunning" l.maxRunning ++
+    jlimit "maxQueued" l.maxQueued ++
+    [("weight", toString l.weight), ("priority", toString l.priority)]
+
+/-- One operation chosen by `r`, with the state, the id supply, and the tree after it. -/
+def randomOp (t : Tree) (r : Nat) (s : State) (next : Nat) : String × State × Nat × Tree :=
+  let kind := r / 65536 % 13
   let r1 := nextRandom r
   let r2 := nextRandom r1
   let choice := r1 / 65536
@@ -81,25 +93,35 @@ def randomOp (t : Tree) (r : Nat) (s : State) (next : Nat) : String × State × 
     let common := [("op", jstr "submit"), ("queue", jstr ("/".intercalate path)),
       ("session", toString session)]
     match submit t.config ⟨next, session, path⟩ s with
-    | some s' => (jobj (common ++ [("id", toString next)]), s', next + 1)
-    | none => (jobj common, s, next)
+    | some s' => (jobj (common ++ [("id", toString next)]), s', next + 1, t)
+    | none => (jobj common, s, next, t)
   else if kind < 9 then
     let resources := r2 / 65536 % 5 != 0
     let (ids, s') := dispatch t.config resources s.queued.length s
     (jobj [("op", jstr "dispatch"), ("resources", jbool resources),
-      ("started", jarr (ids.map toString))], s', next)
+      ("started", jarr (ids.map toString))], s', next, t)
   else if kind < 11 then
     let i := id (nth s.running choice)
-    (jobj [("op", jstr "finish"), ("id", toString i)], finish i s, next)
-  else
+    (jobj [("op", jstr "finish"), ("id", toString i)], finish i s, next, t)
+  else if kind < 12 then
     let i := id (nth s.queued choice)
-    (jobj [("op", jstr "cancel"), ("id", toString i)], cancel i s, next)
+    (jobj [("op", jstr "cancel"), ("id", toString i)], cancel i s, next, t)
+  else
+    let i := choice % (max t.queues.length 1)
+    let c := r2 / 65536
+    match t.queues[i]? with
+    | none => (jobj [("op", jstr "cancel"), ("id", "9999")], s, next, t)
+    | some (p, old) =>
+      let l := { old with
+        maxRunning := if c % 7 == 0 then none else some (c % 7 - 1)
+        weight := c / 7 % 3 + 1 }
+      (jobj ([("op", jstr "limits")] ++ jqueue p l), s, next, t.withLimits i l)
 
 def randomRun (t : Tree) : Nat → Nat → State → Nat → List String
   | 0, _, _, _ => []
   | n + 1, r, s, next =>
-    let (json, s', next') := randomOp t r s next
-    json :: randomRun t n (nextRandom (nextRandom (nextRandom r))) s' next'
+    let (json, s', next', t') := randomOp t r s next
+    json :: randomRun t' n (nextRandom (nextRandom (nextRandom r))) s' next'
 
 def runsPerTree : Nat := 40
 def opsPerRun : Nat := 40
@@ -108,14 +130,8 @@ def runTrace (treeIdx : Nat) (t : Tree) (i : Nat) : String :=
   let seed := nextRandom (treeIdx * 7919 + i * 104729 + 17)
   jobj [("tree", jstr t.name), ("ops", jarr (randomRun t opsPerRun seed ⟨[], []⟩ 0))]
 
-private def jlimit (name : String) (l : Option Nat) : List (String × String) :=
-  (l.map fun n => (name, toString n)).toList
-
 def treeJson (t : Tree) : String :=
-  jobj [("name", jstr t.name), ("queues", jarr (t.queues.map fun (p, l) =>
-    jobj ([("path", jstr ("/".intercalate p))] ++ jlimit "maxRunning" l.maxRunning ++
-      jlimit "maxQueued" l.maxQueued ++
-      [("weight", toString l.weight), ("priority", toString l.priority)])))]
+  jobj [("name", jstr t.name), ("queues", jarr (t.queues.map fun (p, l) => jobj (jqueue p l)))]
 
 /-! ## Records -/
 
@@ -136,7 +152,8 @@ def recordTraces : List String :=
     let step (w : Write) (applied : Bool) (r : Record) : String :=
       jobj (writeJson w ++ [("applied", jbool applied), ("state", jstr r.state.name)])
     jobj [("writes", jarr [step w1 a1 r1, step w2 a2 r2]),
-      ("restarted", jstr (restart r2).state.name)]
+      ("restarted", jstr (restart r2).state.name),
+      ("restartedFlow", jstr (restartFlow r2).state.name)]
 
 def fixture : String :=
   let runs := (trees.zipIdx).flatMap fun (t, k) => (List.range runsPerTree).map (runTrace k t)

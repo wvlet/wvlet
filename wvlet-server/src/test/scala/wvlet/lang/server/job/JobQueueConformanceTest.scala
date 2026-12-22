@@ -89,24 +89,16 @@ class JobQueueConformanceTest extends UniTest:
 
   end extension
 
+  private def queueOf(q: Map[String, JSONValue]): (QueuePath, QueueLimits) =
+    QueuePath.parse(q.str("path")) ->
+      QueueLimits(q.intOpt("maxRunning"), q.intOpt("maxQueued"), q.int("weight"), q.int("priority"))
+
   private val trees: Map[String, Map[QueuePath, QueueLimits]] =
     fixture
       .list("trees")
       .map(obj)
       .map { t =>
-        t.str("name") ->
-          t.list("queues")
-            .map(obj)
-            .map(q =>
-              QueuePath.parse(q.str("path")) ->
-                QueueLimits(
-                  q.intOpt("maxRunning"),
-                  q.intOpt("maxQueued"),
-                  q.int("weight"),
-                  q.int("priority")
-                )
-            )
-            .toMap
+        t.str("name") -> t.list("queues").map(obj).map(queueOf).toMap
       }
       .toMap
 
@@ -116,7 +108,8 @@ class JobQueueConformanceTest extends UniTest:
     runs
       .zipWithIndex
       .foreach { (run, i) =>
-        val queues = JobQueues(trees(run.str("tree")))
+        var limits = trees(run.str("tree"))
+        val queues = JobQueues(q => limits(q))
         run
           .list("ops")
           .map(obj)
@@ -142,6 +135,9 @@ class JobQueueConformanceTest extends UniTest:
                 (step, started.result()) shouldBe (step, op.list("started"))
               case "finish" =>
                 queues.finish(op.int("id").toString)
+              case "limits" =>
+                limits += queueOf(op)
+                queues.reloadLimits()
               case "cancel" =>
                 queues.cancel(op.int("id").toString)
           }

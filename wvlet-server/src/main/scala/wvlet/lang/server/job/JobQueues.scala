@@ -76,13 +76,14 @@ case class QueueFull(queue: QueuePath, queued: Int)
   * decides, and isn't thread-safe: the caller holds its own lock and runs the jobs.
   *
   * @param limitsOf
-  *   the settings of each queue, read when a job first enters it while it is empty
+  *   the settings of each queue, read when a job first enters it while it is empty, and again by
+  *   [[JobQueues.reloadLimits]]
   */
 class JobQueues(limitsOf: QueuePath => QueueLimits):
   private class Entry(val jobId: String, val seq: Long, val session: Any, val leaf: Node):
     var ready = false
 
-  private class Node(val path: QueuePath, val parent: Option[Node], val limits: QueueLimits):
+  private class Node(val path: QueuePath, val parent: Option[Node], var limits: QueueLimits):
     val children = mutable.LinkedHashMap.empty[String, Node]
     // The jobs waiting in this leaf, oldest first
     val waiting = mutable.LinkedHashMap.empty[String, Entry]
@@ -120,6 +121,16 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
       n.children.valuesIterator.foreach(visit)
     visit(root)
     counts.result()
+
+  /**
+    * Takes over changed settings. A queue over its new limit keeps its jobs, and starts or accepts
+    * the next one once it is below it
+    */
+  def reloadLimits(): Unit =
+    def visit(n: Node): Unit =
+      n.limits = limitsOf(n.path)
+      n.children.valuesIterator.foreach(visit)
+    visit(root)
 
   /** Jobs waiting to start, without those not [[ready]] yet */
   def queued: Int = readyJobs
