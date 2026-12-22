@@ -56,7 +56,9 @@ object CommonSubexpressions:
   /**
     * The input with the shared subexpressions of `exprs` appended as columns, and the expressions
     * over it, each computed expression passed through `finish` (the expressions themselves through
-    * `finishRoot`). The input and `exprs` (finished) as they are when nothing repeats
+    * `finishRoot`). The input and `exprs` (finished) as they are when nothing repeats. With
+    * `condition`, `exprs` are filter conditions, whose top-level ANDs and ORs [[Selection]]
+    * evaluates part by part
     */
   def share(
       input: Operator,
@@ -66,7 +68,8 @@ object CommonSubexpressions:
       finish: VExpr => VExpr = identity,
       finishRoot: Option[VExpr => VExpr] = None,
       programs: Boolean = false,
-      rootsInPrograms: Boolean = false
+      rootsInPrograms: Boolean = false,
+      condition: Boolean = false
   ): (Operator, IndexedSeq[VExpr]) =
     val rootFinish = finishRoot.getOrElse(finish)
     var roots      =
@@ -83,7 +86,7 @@ object CommonSubexpressions:
         MaxShared
     while more && defs.size < limit do
       // The definitions are evaluated for every row, as the projection computes them
-      mostShared(roots, defs.toSeq, hashedKeys || byFunctionId) match
+      mostShared(roots, defs.toSeq, hashedKeys || byFunctionId, condition) match
         case Some(e) =>
           val ref = SharedRef(defs.size, e.ptype)
           roots = roots.map(replace(_, e, ref))
@@ -380,7 +383,12 @@ object CommonSubexpressions:
     exprs.map(visit)
 
   /** The largest subexpression worth sharing, if any */
-  private def mostShared(roots: Seq[VExpr], defs: Seq[VExpr], hashedKeys: Boolean): Option[VExpr] =
+  private def mostShared(
+      roots: Seq[VExpr],
+      defs: Seq[VExpr],
+      hashedKeys: Boolean,
+      condition: Boolean
+  ): Option[VExpr] =
     // Occurrences, and those evaluated for every row, in first-seen order, with the size: keyed by
     // the expression, or with hashedKeys by its HashedKey
     val counts = mutable.LinkedHashMap.empty[Any, Array[Int]]
@@ -389,8 +397,15 @@ object CommonSubexpressions:
 
     // The size of e, or -1 when e (or a part of it) can't be shared. Under the right side of an
     // AND / OR (`guarded`), which runs only where the left doesn't decide ([[Guarded]]), a part
-    // that can fail counts as conditional
-    def visit(e: VExpr, conditional: Boolean, guarded: Boolean = false): Int =
+    // that can fail counts as conditional. So does an AND or OR of a filter condition's top-level
+    // ones (`selected`): Selection runs an AND's right side only where its left is TRUE, but a
+    // column of it would run the right side where the left is NULL too
+    def visit(
+        e: VExpr,
+        conditional: Boolean,
+        guarded: Boolean = false,
+        selected: Boolean = false
+    ): Int =
       e match
         case _: ColRef | _: Const | _: SharedRef | _: Materialized =>
           if hashedKeys then
@@ -421,7 +436,12 @@ object CommonSubexpressions:
           kids
             .indices
             .foreach { i =>
-              val s = visit(kids(i), conditional || conditionals(i), guarded || i == right)
+              val s = visit(
+                kids(i),
+                conditional || conditionals(i),
+                guarded || i == right,
+                selected && right >= 0
+              )
               if s < 0 then
                 shareable = false
               else
@@ -436,13 +456,13 @@ object CommonSubexpressions:
                 e
             val c = counts.getOrElseUpdate(key, Array(0, 0, size))
             c(0) += 1
-            if !conditional && !(guarded && !Selection.isSafe(e)) then
+            if !conditional && !((guarded || selected && right >= 0) && !Selection.isSafe(e)) then
               c(1) += 1
             hash = h
             size
           else
             -1
-    roots.foreach(visit(_, false))
+    roots.foreach(visit(_, false, selected = condition))
     defs.foreach(visit(_, false))
     var best: Option[VExpr] = None
     var bestSize            = 0

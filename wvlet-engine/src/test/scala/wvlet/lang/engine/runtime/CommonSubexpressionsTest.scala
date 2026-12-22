@@ -107,6 +107,33 @@ class CommonSubexpressionsTest extends UniTest:
     rows(op, es) shouldBe rows(input, IndexedSeq(c1, c2))
   }
 
+  test(
+    "should not share a filter's top-level AND whose right side Selection runs only on TRUE rows"
+  ) {
+    // m is NULL everywhere, so Selection never casts s; a column of `m > 0 AND cast(s) = 1` would
+    val m      = ColRef(0, PType.Int64, "m")
+    val s      = ColRef(1, PType.Str, "s")
+    val schema = Schema(IndexedSeq(Field("m", PType.Int64), Field("s", PType.Str)))
+    val batch  = Batch(
+      Array(LongVec(PType.Int64, Array(0L, 0L), Array(true, true)), StrVec(Array("x", "1"), null)),
+      2
+    )
+    def in: Operator = BatchesOp(schema, Seq(batch))
+    val both         = AndExpr(
+      Compare(CmpOp.Gt, m, Const(0L, PType.Int64)),
+      Compare(CmpOp.Eq, CastExpr(s, PType.Int64), Const(1L, PType.Int64))
+    )
+    // The AND again, in a CASE that runs on the rows it selects
+    val again = IsNullExpr(
+      CaseWhen(Seq(both -> Const(1, PType.Int32)), None, PType.Int32),
+      negate = false
+    )
+    val cond = AndExpr(both, again)
+    FilterOp(in, cond).drain().map(_.size).sum shouldBe 0
+    val (op, cs) = CommonSubexpressions.share(in, IndexedSeq(cond), condition = true)
+    FilterOp(op, cs.head, Array(0, 1)).drain().map(_.size).sum shouldBe 0
+  }
+
   test("should share a subexpression in a CASE branch when it is also evaluated for every row") {
     val d        = mul(price, disc, PType.Decimal(30, 4))
     val guard    = Compare(CmpOp.Gt, n, Const(1L, PType.Int64))
