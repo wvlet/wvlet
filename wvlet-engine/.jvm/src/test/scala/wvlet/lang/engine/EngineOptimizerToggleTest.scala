@@ -695,6 +695,9 @@ class EngineOptimizerToggleTest extends UniTest:
       "Only an HTTP cluster's worker processes read it, not the local plan",
     Optimization.DistributedProvisionalJoinFilters ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    // LocalClusterTest filters a broadcast candidate's probe with the flag on and off
+    Optimization.DistributedCandidateJoinFilters ->
+      "Only a distributed query's coordinator reads it, not the local plan",
     // NestedLoopJoinTest checks the output batches with and without the flag
     Optimization.BoundNestedLoops ->
       "Changes the size of nested-loop joins' output batches, not the plan",
