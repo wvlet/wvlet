@@ -36,6 +36,12 @@ Every `v*` tag uploads these packages to the GitHub release (`.github/workflows/
 - The platform packages carry a JVM AOT cache (`runtime/wvlet.aot`, JEP 483/515), for faster startup and warm-up. `add-jlink-runtime.sh` trains it with the bundled runtime on `.github/scripts/aot-training.wv`, a workload on generated rows, and checks with `-XX:AOTMode=on` that the package extracted elsewhere loads it. The launcher passes the cache, with lib/'s jars listed in byte order since the cache is used only when the class path matches the training run's (the JVM expands `lib/*` in directory order). When the runtime differs, e.g. under `-Xmx` over 32g, the JVM runs without the cache; the launcher turns its `aot` and `cds` log lines off so that this stays quiet.
 - The homebrew job waits for every platform package before opening the formula PR in wvlet/homebrew-wvlet.
 
+## Container image
+
+- `container_image` in `release.yml` publishes `ghcr.io/wvlet/wvlet:<version>` for x64 and arm64 from the Linux platform packages (`packaging/container/Dockerfile`). No step of the Dockerfile may run on the target platform, since the job has no emulator for arm64. There is no `latest` tag: a server refuses workers of another version, so users name one. GitHub may create the package as private on the first push: make it public in the package's settings. The job ends by reading the image without signing in, so it fails until then.
+- `packaging.yml` starts a cluster from the image, from the Kubernetes example (in kind), and from the systemd units (on the runner itself), and stops workers while queries run. It runs on pull requests that change `packaging/`, and weekly. It fails if a query fails, a worker is lost instead of draining, or the startup cache doesn't load in the image.
+- `website/docs/engines/wvlet-engine-cluster-deploy.md` links to the files in `packaging/` on `main`, so they must keep working with the latest release.
+
 ## libwvlet packages
 
 Every `v*` tag uploads `libwvlet-<version>-<platform>.tar.gz` (`.zip` for Windows) for `macos-arm64`, `linux-x64`, `linux-arm64`, `windows-x64`, and `windows-arm64`, plus `libwvlet-<version>-SHA256SUMS.txt`. Each package has `include/wvlet.h`, `lib/`, and `LICENSE`. See [the C bindings page](../website/docs/bindings/c.md) for user requirements.

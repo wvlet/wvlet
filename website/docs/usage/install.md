@@ -32,6 +32,10 @@ Without Homebrew, for example on Windows, download a package from the [release p
 - `wvlet-cli-(version)-(platform).tar.gz` for `macos-arm64`, `linux-x64`, and `linux-arm64`: bundles a Java runtime, so no JDK is needed.
 - `wvlet-cli-(version).tar.gz`: the same command without a runtime; it needs JDK 17 or later in `JAVA_HOME`, and JDK 25 or later for `wvlet server`. Use it on Intel Macs, where neither Homebrew nor a package with a bundled runtime is available.
 
+## Container image
+
+`ghcr.io/wvlet/wvlet:<version>` has the `wvlet` command for x64 and arm64 Linux. See [Deploying a Cluster](../engines/wvlet-engine-cluster-deploy.md#container-image).
+
 ## npm
 
 `wvlet` is also on npm, for machines that have Node.js 22+ but no Homebrew:
