@@ -213,6 +213,39 @@ class ClusterFolderWriteTest extends UniTest:
     leftovers shouldBe Nil
   }
 
+  test("should write to the folder that a link leads to") {
+    withCluster { (_, e) =>
+      val real = Files.createDirectories(dir.resolve("real/t"))
+      val link = Files.createSymbolicLink(dir.resolve("link"), Path.of("real/t"))
+      save(e, s"${copy}\nwhere id < 100", link)
+      append(e, s"${copy}\nwhere id >= 100", link)
+      Files.isSymbolicLink(link) shouldBe true
+      ids(real) shouldBe (0L until Rows.toLong)
+      Files.list(dir.resolve("real")).count() shouldBe 1L
+
+      val dots = dir.resolve("dots")
+      Files.createDirectory(dots)
+      val (q, ctx) = relation(copy)
+      TableWriter(e, _ => None).saveToFile(s"${dots}/./", q, parquet, e)(using ctx)
+      ids(dots).size shouldBe Rows
+      Files.list(dots).noneMatch(_.getFileName.toString.startsWith(".")) shouldBe true
+    }
+    leftovers shouldBe Nil
+  }
+
+  test("should refuse a folder that files can't be moved into, before the query runs") {
+    withCluster { (cluster, e) =>
+      val to = Files.createDirectory(dir.resolve("read-only"))
+      to.toFile.setWritable(false)
+      try
+        failure(save(e, copy, to)).statusCode shouldBe StatusCode.INVALID_ARGUMENT
+        cluster.stats.queries.get() shouldBe 0L
+      finally
+        to.toFile.setWritable(true)
+    }
+    leftovers shouldBe Nil
+  }
+
   test("should write each row once when a worker dies while its tasks write") {
     Seq("copy" -> copy, "grouped" -> grouped).foreach { (name, query) =>
       withCluster(

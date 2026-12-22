@@ -180,7 +180,7 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 
 `FolderTarget` is a new or empty folder, or for an append also a folder of Parquet files, on a local or shared file system.
 
-- The coordinator makes a hidden folder next to the target, `.<name>.<write id>/`, and attempts write in its `attempts/`. To publish, it moves the committed files to `commit/` there and renames that folder to the target. A late attempt may still hold a file open in `attempts/`, so `attempts/` itself is never published.
+- The coordinator makes a hidden folder next to the target, `.<name>.<write id>/`, after following the links of the target's name. If the target exists, it first moves an empty folder into it and deletes that, so a target on another file system (a mount point) fails before the query runs. Attempts write in the hidden folder's `attempts/`. To publish, it moves the committed files to `commit/` there and renames that folder to the target. A late attempt may still hold a file open in `attempts/`, so `attempts/` itself is never published.
 - The rename is the commit. It fails on a folder with files, so of two writers that create one folder, the second gets `COMMIT_CONFLICT`. A `save to` never replaces files: a folder has no other atomic replace, and Iceberg and L-Store tables do.
 - An append to a folder with files renames `commit/` to its sub-folder `append-<write id>/`, also in one step. Readers of the folder read its sub-folders, but a glob `<folder>/*.parquet` doesn't. Folders with partitions (`key=value/`) and Delta tables are refused.
 - A published file is `part-<n>-<write id>.parquet`, in task order, which is how `landed` recognizes the write. A result without rows is one file with its columns.

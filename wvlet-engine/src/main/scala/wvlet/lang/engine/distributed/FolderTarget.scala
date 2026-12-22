@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.lstore.LogProtocol
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
@@ -33,7 +34,8 @@ final class FolderTarget(
 ) extends WriteTarget:
   import FolderTarget.*
 
-  private val root    = IOPath.parse(folder.stripSuffix("/")).posixPath
+  /** Where the folder really is, as neither a rename nor a listing follows a link */
+  val root: String    = resolved(folder)
   private val staging =
     val i = root.lastIndexOf('/')
     s"${root.substring(0, i + 1)}.${root.substring(i + 1)}.${writeId}"
@@ -45,10 +47,28 @@ final class FolderTarget(
   /** Where the attempts write */
   val attempts: String = s"${staging}/attempts"
 
-  // The files join those of the folder, whose columns they were given
-  private val adds = append && !isEmpty(root)
+  /** Whether the files join those of the folder, whose columns they must have */
+  val adds: Boolean = append && !isEmpty(root)
 
-  def prepare(): Unit = FileSystem.createDirectory(attempts)
+  def prepare(): Unit =
+    FileSystem.createDirectory(attempts)
+    if FileSystem.isDirectory(root) then
+      // Now, not after the query
+      val probe = s"${staging}/probe"
+      val moved = IOPath.parse(s"${root}/.probe-${writeId}")
+      FileSystem.createDirectory(probe)
+      try
+        FileSystem.atomicReplace(IOPath.parse(probe), moved)
+        FileSystem.delete(moved)
+      catch
+        case e: Exception =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              s"Cannot write to ${folder}: files next to it can't be moved into it (${e
+                  .getMessage}). If it is a mount point, write to a folder in it",
+              e
+            )
 
   private def partName(i: Int): String = f"part-${i}%05d-${writeId}.parquet"
 
@@ -58,7 +78,7 @@ final class FolderTarget(
       throw StatusCode.INVALID_ARGUMENT.newException(s"Not a folder: ${folder}")
     if !isEmpty(root) then
       if adds then
-        checkParquetFolder(folder)
+        checkParquetFolder(root)
       else
         throw notEmpty
 
@@ -72,7 +92,8 @@ final class FolderTarget(
     )
 
   def version(): Long =
-    check()
+    if !adds && !isEmpty(root) then
+      throw notEmpty
     0L
 
   def publish(base: Long, files: Seq[WrittenFile]): PublishResult =
@@ -120,6 +141,9 @@ final class FolderTarget(
       else
         root
     try
+      // Windows can't rename onto a folder. This fails if it isn't empty anymore
+      if IOPath.isWindows && !adds && FileSystem.isDirectory(root) then
+        FileSystem.delete(root)
       FileSystem.atomicReplace(IOPath.parse(staged), IOPath.parse(to))
       PublishResult.Committed
     catch
@@ -165,13 +189,39 @@ object FolderTarget:
   def isEmpty(folder: String): Boolean =
     !FileSystem.isDirectory(folder) || FileSystem.list(folder, all).isEmpty
 
+  // `folder` as an absolute path, after the links that its last name leads through
+  private def resolved(folder: String): String =
+    def clean(p: IOPath): IOPath =
+      if p.segments.lastOption.contains("..") then
+        p.normalize
+      else
+        IOPath(p.segments.filter(_ != "."), p.isAbsolute)
+    var path  = clean(IOPath.currentDir.resolve(folder.stripSuffix("/")))
+    var links = 0
+    var link  = linkOf(path)
+    while link.isDefined && links < 40 do
+      path = clean(path.parent.fold(link.get)(_.resolve(link.get)))
+      link = linkOf(path)
+      links += 1
+    path.posixPath
+
+  private def linkOf(p: IOPath): Option[IOPath] =
+    try
+      Some(FileSystem.readSymlink(p))
+    catch
+      // Not a link, or nothing there
+      case _: Exception =>
+        None
+
   /** Fail unless files can be added to `folder` as they are: Parquet files without partitions */
-  def checkParquetFolder(folder: String): Unit =
+  private def checkParquetFolder(folder: String): Unit =
     def refuse(why: String) = StatusCode
       .NOT_IMPLEMENTED
       .newException(s"Cannot append to ${folder}: ${why}")
     if FileSystem.isDirectory(s"${folder.stripSuffix("/")}/_delta_log") then
       throw refuse("it is a Delta table")
+    if FileSystem.exists(s"${folder.stripSuffix("/")}/${LogProtocol.path(1)}") then
+      throw refuse("it is an L-Store database")
     val files = FileSystem.list(folder, ListOptions.default.withRecursive(true)).map(_.posixPath)
     val base  = IOPath.parse(folder.stripSuffix("/")).posixPath
     if files.exists(f => f.stripPrefix(base).split('/').dropRight(1).exists(_.contains('='))) then

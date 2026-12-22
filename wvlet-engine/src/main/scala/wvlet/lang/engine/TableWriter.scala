@@ -204,8 +204,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             .NOT_IMPLEMENTED
             .newException(s"Unsupported option for a folder of Parquet files: ${k}")
         }
-      writeFolder(path, query, append = false, folderEngine) { (from, dir) =>
-        WriteSink.of(dir, from, opts.get("compression").map(_.toString))
+      writeFolder(path, query, append = false, folderEngine) { (from, target) =>
+        WriteSink.of(target.attempts, from, opts.get("compression").map(_.toString))
       }
       reopenFolders()
     else
@@ -219,10 +219,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   /**
     * Write the rows of `query`, run on `on`, to a folder of Parquet files in one commit. The tasks
     * of a query on a cluster write them, unless a worker doesn't see the folder. `sinkOf` gives the
-    * sink of the query's columns in a folder
+    * sink of the query's columns for the target
     */
   private def writeFolder(path: String, query: Relation, append: Boolean, on: WvletEngine)(
-      sinkOf: (Schema, String) => WriteSink
+      sinkOf: (Schema, FolderTarget) => WriteSink
   )(using ctx: Context): Unit =
     val writeId         = ULID.newULIDString
     var sink: WriteSink = null
@@ -240,7 +240,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         placed.foreach(ctx.queryProgressMonitor.engineQueryPlaced)
         lazy val planText = op.explain()
         ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
-        sink = sinkOf(op.schema, target.attempts)
+        sink = sinkOf(op.schema, target)
         op match
           case w: WritingOperator if tasksWrite =>
             try
@@ -330,19 +330,12 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       appendToDataFile(path, query)
 
   private def appendToFolder(path: String, query: Relation, on: WvletEngine)(using Context): Unit =
-    val existing =
-      if FolderTarget.isEmpty(path) then
-        None
+    writeFolder(path, query, append = true, on) { (from, target) =>
+      if target.adds then
+        val schema = unqualified(ParquetSource(path, target.root).schema)
+        WriteSink(target.attempts, schema, positionalSources(path, schema, from, Nil).toIndexedSeq)
       else
-        // Before its schema, as it may be no folder of Parquet files
-        FolderTarget.checkParquetFolder(path)
-        Some(unqualified(ParquetSource(path, path).schema))
-    writeFolder(path, query, append = true, on) { (from, dir) =>
-      existing match
-        case Some(schema) =>
-          WriteSink(dir, schema, positionalSources(path, schema, from, Nil).toIndexedSeq)
-        case None =>
-          WriteSink.of(dir, from, None)
+        WriteSink.of(target.attempts, from, None)
     }
     reopenFolders()
 
