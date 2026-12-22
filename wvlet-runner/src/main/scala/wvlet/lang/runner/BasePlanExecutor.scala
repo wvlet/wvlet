@@ -26,7 +26,6 @@ import wvlet.lang.compiler.codegen.SqlGenerator
 import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.compiler.query.QuerySelector
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.Identifier
@@ -600,16 +599,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case ExecuteFlow(flow) =>
           report(executeFlow(flow))
         case ExecuteValDef(v) =>
-          val expr = ExpressionEvaluator.eval(v.expr)(using ctx)
-          v.symbol.symbolInfo = ValSymbolInfo(
-            ctx.owner,
-            v.symbol,
-            v.name,
-            expr.dataType,
-            expr,
-            ctx.compilationUnit
-          )
-          ctx.enter(v.symbol)
+          GenSQL.bindVal(v)
           QueryResult.empty
         case ExecuteTransaction(block, body) =>
           executeTransaction(block) { () =>

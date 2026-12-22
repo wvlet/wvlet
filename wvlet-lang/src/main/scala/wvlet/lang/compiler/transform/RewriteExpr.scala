@@ -4,6 +4,7 @@ import wvlet.lang.compiler.*
 import wvlet.lang.model.DataType
 import wvlet.lang.model.plan.LogicalPlan
 import wvlet.lang.model.plan.Query
+import wvlet.lang.model.plan.ValDef
 import wvlet.lang.model.expr.*
 import wvlet.lang.api.Span
 
@@ -43,8 +44,8 @@ object RewriteExpr extends Phase("rewrite-expr"):
         sqlRewriteRules
       else
         rewriteRules
-    val newPlan: LogicalPlan = plan.transformUp { case q: Query =>
-      RewriteRule.rewriteExpr(q, rules, context)
+    val newPlan: LogicalPlan = plan.transformUp { case p @ (_: Query | _: ValDef) =>
+      RewriteRule.rewriteExpr(p, rules, context)
     }
     newPlan
 

@@ -610,6 +610,66 @@ object SqlGenerator:
       case _ =>
         None
 
+  /**
+    * The name that the columns of a join input keep in a flow query, `a` of
+    * `from x as a where ...`, but lose in the subquery that the input is printed as
+    */
+  private def hiddenName(x: Relation): Option[NameExpr] =
+    // The operators that print a subquery without an alias
+    def subqueryInput(r: Relation): Option[Relation] =
+      r match
+        case a: Agg if a.child.isPivot =>
+          None
+        case _: Filter | _: Sort | _: Limit | _: Offset | _: Dedup | _: Distinct | _: GroupBy |
+            _: Selection =>
+          r.children
+            .collectFirst { case c: Relation =>
+              c
+            }
+        case _ =>
+          None
+
+    @scala.annotation.tailrec
+    def source(r: Relation): Option[NameExpr] =
+      r match
+        case a: AliasedRelation =>
+          Some(a.alias)
+        case t: TableRef =>
+          Some(Expression.newIdentifier(t.name.leafName))
+        case v: Values =>
+          tableNameOf(v)
+        case _ =>
+          subqueryInput(r) match
+            case Some(c) =>
+              source(c)
+            case None =>
+              None
+
+    subqueryInput(x).flatMap(source)
+  end hiddenName
+
+  /** The name of a table val, which its rows are printed with */
+  private def tableNameOf(v: Values): Option[NameExpr] =
+    v.relationType match
+      case s: SchemaType if s.isFullyNamed =>
+        Some(NameExpr.fromString(s.typeName.name))
+      case _ =>
+        None
+
+  /** The names of the inputs of a join, in lower case */
+  private def namesIn(x: Relation): Set[String] =
+    x match
+      case a: AliasedRelation =>
+        Set(a.alias.leafName.toLowerCase)
+      case j: Join =>
+        namesIn(j.left) ++ namesIn(j.right)
+      case t: TableRef =>
+        Set(t.name.leafName.toLowerCase)
+      case v: Values =>
+        tableNameOf(v).map(_.leafName.toLowerCase).toSet
+      case other =>
+        hiddenName(other).map(_.leafName.toLowerCase).toSet
+
   /** The alias of the first branch of a set operation, `a` of `from x as a concat {...}` */
   @scala.annotation.tailrec
   private def leadingAlias(x: Relation): Option[NameExpr] =
@@ -1558,49 +1618,8 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
             val body = query(p.child, SQLBlock())(using InSubQuery)
             selectExpr(body)
       case j: Join =>
-        val asof: Option[Doc] =
-          if j.asof then
-            if dbType.supportAsOfJoin then
-              Some(text("asof") + ws)
-            else
-              syntaxError(s"AsOf join is not supported in ${dbType}")
-          else
-            None
-
-        val joinType: Doc =
-          j.joinType match
-            case InnerJoin =>
-              wsOrNL + asof + text("join")
-            case LeftOuterJoin =>
-              wsOrNL + asof + text("left join")
-            case RightOuterJoin =>
-              wsOrNL + asof + text("right join")
-            case FullOuterJoin =>
-              wsOrNL + asof + text("full outer join")
-            case CrossJoin =>
-              wsOrNL + asof + text("cross join")
-            case ImplicitJoin =>
-              text(",")
-
-        // Generate SQL for left and right relations in a flat structure
-        val l              = relation(j.left, SQLBlock())(using InFromClause)
-        val r              = relation(j.right, SQLBlock())(using InFromClause)
-        val c: Option[Doc] =
-          j.cond match
-            case NoJoinCriteria =>
-              None
-            case NaturalJoin(_) =>
-              None
-            case u: JoinOnTheSameColumns =>
-              Some(wsOrNL + text("using") + ws + paren(cl(u.columns.map(expr))))
-            case JoinOn(e, _) =>
-              Some(wsOrNL + wl("on", expr(e)))
-            case JoinOnEq(keys, _) =>
-              Some(wsOrNL + wl("on", expr(Expression.concatWithEq(keys))))
-        val joinSQL: Doc = group(l + joinType + ws + r + c)
         // Append select * from (left) join (right) where ...
-        val sql = selectAll(joinSQL, block)
-        sql
+        selectAll(joinedInputs(j, Set.empty), block)
       case s: SetOperation =>
         def setOperand(x: Relation, needsParens: Boolean): Doc =
           // Only the rule below puts an operand in parentheses, not the context of the operation
@@ -2580,6 +2599,65 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       wl(call, "with ordinality")
     else
       call
+
+  /**
+    * The inputs of a join in a FROM clause. `outerNames` are the names, in lower case, of the
+    * inputs that the join itself is joined to
+    */
+  private def joinedInputs(j: Join, outerNames: Set[String])(using sc: SyntaxContext): Doc =
+    val asof: Option[Doc] =
+      if j.asof then
+        if dbType.supportAsOfJoin then
+          Some(text("asof") + ws)
+        else
+          syntaxError(s"AsOf join is not supported in ${dbType}")
+      else
+        None
+
+    val joinType: Doc =
+      j.joinType match
+        case InnerJoin =>
+          wsOrNL + asof + text("join")
+        case LeftOuterJoin =>
+          wsOrNL + asof + text("left join")
+        case RightOuterJoin =>
+          wsOrNL + asof + text("right join")
+        case FullOuterJoin =>
+          wsOrNL + asof + text("full outer join")
+        case CrossJoin =>
+          wsOrNL + asof + text("cross join")
+        case ImplicitJoin =>
+          text(",")
+
+    // Generate SQL for left and right relations in a flat structure
+    def input(side: Relation, other: Relation): Doc =
+      val names = outerNames ++ SqlGenerator.namesIn(other)
+      side match
+        case nested: Join =>
+          selectAll(joinedInputs(nested, names), SQLBlock())(using InFromClause)
+        case _ =>
+          val d = relation(side, SQLBlock())(using InFromClause)
+          SqlGenerator
+            .hiddenName(side)
+            .filterNot(n => names.contains(n.leafName.toLowerCase))
+            .fold(d)(n => group(wl(d, "as", expr(n))))
+    val l              = input(j.left, j.right)
+    val r              = input(j.right, j.left)
+    val c: Option[Doc] =
+      j.cond match
+        case NoJoinCriteria =>
+          None
+        case NaturalJoin(_) =>
+          None
+        case u: JoinOnTheSameColumns =>
+          Some(wsOrNL + text("using") + ws + paren(cl(u.columns.map(expr))))
+        case JoinOn(e, _) =>
+          Some(wsOrNL + wl("on", expr(e)))
+        case JoinOnEq(keys, _) =>
+          Some(wsOrNL + wl("on", expr(Expression.concatWithEq(keys))))
+    group(l + joinType + ws + r + c)
+
+  end joinedInputs
 
   private def selectAll(fromStmt: Doc, block: SQLBlock)(using sc: SyntaxContext): Doc =
     def renderSelect(input: Doc): Doc =

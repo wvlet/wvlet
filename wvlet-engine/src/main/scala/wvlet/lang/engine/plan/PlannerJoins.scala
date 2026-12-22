@@ -148,18 +148,30 @@ trait PlannerJoins:
   private[engine] def referencesInput(c: Expression, inputs: List[Schema], i: Int): Boolean =
     // A condition references input i when it does not bind without it
     val others = inputs.indices.filter(_ != i).map(inputs(_)).foldLeft(Schema.empty)(_ ++ _)
-    !bindsIn(c, others) && bindsIn(c, inputs(i) ++ others)
+    !bindsBeside(c, others, inputs(i)) && bindsIn(c, inputs(i) ++ others)
+
+  /**
+    * [[bindsIn]] for one input of a join beside the `other` one, whose name hides a column of the
+    * same name: `b.id` is the column id of the input b, not a field of a column b in `side`
+    */
+  private[engine] def bindsBeside(e: Expression, side: Schema, other: => Schema): Boolean =
+    def isFieldOf(q: Identifier, name: NameExpr): Boolean =
+      val scope = BindScope(side)
+      scope.find(Some(q.leafName), name.leafName).isEmpty && scope.find(None, q.leafName).isDefined
+    var namesOther = false
+    e.traverseExpressions { case DotRef(q: Identifier, name, _, _) =>
+      if !namesOther && isFieldOf(q, name) then
+        namesOther = BindScope(other).find(Some(q.leafName), name.leafName).isDefined
+    }
+    !namesOther && bindsIn(e, side)
 
   private[plan] def isEquiBetween(c: Expression, left: Schema, right: Schema): Boolean =
+    def inLeft(e: Expression)  = bindsBeside(e, left, right)
+    def inRight(e: Expression) = bindsBeside(e, right, left)
     c match
       case eq: Eq =>
-        (
-          bindsIn(eq.left, left) && !bindsIn(eq.left, right) && bindsIn(eq.right, right) &&
-            !bindsIn(eq.right, left)
-        ) || (
-          bindsIn(eq.right, left) && !bindsIn(eq.right, right) && bindsIn(eq.left, right) &&
-            !bindsIn(eq.left, left)
-        )
+        (inLeft(eq.left) && !inRight(eq.left) && inRight(eq.right) && !inLeft(eq.right)) ||
+        (inLeft(eq.right) && !inRight(eq.right) && inRight(eq.left) && !inLeft(eq.left))
       case _ =>
         false
 
@@ -169,7 +181,7 @@ trait PlannerJoins:
       right: Schema
   ): (Expression, Expression) =
     c match
-      case eq: Eq if bindsIn(eq.left, left) && bindsIn(eq.right, right) =>
+      case eq: Eq if bindsBeside(eq.left, left, right) && bindsBeside(eq.right, right, left) =>
         (eq.left, eq.right)
       case eq: Eq =>
         (eq.right, eq.left)
@@ -384,12 +396,14 @@ trait PlannerJoins:
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(s"Unsupported ASOF join condition: ${other}")
-    val conds       = conjuncts(condExpr)
-    val (eqs, rest) = conds.partition(c => isEquiBetween(c, left, right))
+    val conds                  = conjuncts(condExpr)
+    val (eqs, rest)            = conds.partition(c => isEquiBetween(c, left, right))
+    def inLeft(e: Expression)  = bindsBeside(e, left, right)
+    def inRight(e: Expression) = bindsBeside(e, right, left)
     def sides(l: Expression, r: Expression): Option[Boolean] =
-      if bindsIn(l, left) && !bindsIn(l, right) && bindsIn(r, right) then
+      if inLeft(l) && !inRight(l) && inRight(r) then
         Some(true)
-      else if bindsIn(r, left) && !bindsIn(r, right) && bindsIn(l, right) then
+      else if inLeft(r) && !inRight(r) && inRight(l) then
         Some(false)
       else
         None

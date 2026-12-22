@@ -401,6 +401,16 @@ object DataType extends LogSupport:
         NamedType(nt.name, ArrayType(nt.dataType))
       }
 
+    /**
+      * As aggregate functions read it: in `group by upper(s) as k`, a column k of the input hides
+      * the key
+      */
+    def ofAggregates: AggregationType = copy(groupingKeyTypes =
+      groupingKeyTypes.filterNot(k =>
+        !keyColumns.exists(_.column.name == k.name) && valueType.fields.exists(_.name == k.name)
+      )
+    )
+
     override def find(f: Name => Boolean): Option[NamedType] =
       // Resolve aggregated fields as well
       super
@@ -412,6 +422,8 @@ object DataType extends LogSupport:
       groupingKeyTypes :+ NamedType(Name.termName("_"), ArrayType(valueType))
 
     override def isResolved: Boolean = groupingKeyTypes.forall(_.isResolved) && valueType.isResolved
+
+  end AggregationType
 
   /**
     * An input column read as is by a grouping key, with the relation name it was qualified with

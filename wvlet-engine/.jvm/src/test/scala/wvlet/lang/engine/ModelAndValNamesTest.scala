@@ -16,10 +16,7 @@ package wvlet.lang.engine
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.planner.ExecutionPlanner
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.engine.generated.DifferentialRunner
-import wvlet.lang.engine.generated.DuckDB
-import wvlet.lang.engine.generated.Ran
 import wvlet.lang.model.plan.*
 import wvlet.uni.test.UniTest
 
@@ -53,56 +50,9 @@ class ModelAndValNamesTest extends UniTest:
     """with t(id, k, v) as (values (1, 'a', 10), (2, 'b', 20), (3, 'c', 30), (4, null, 40)),
       |u(k, w) as (values ('a', 1), ('b', 2), ('x', 3)) """.stripMargin
 
-  private def duckdb(sql: String): List[String] =
-    val conn = DuckDB.connect()
-    try
-      DifferentialRunner.duckdb(conn, sql, 10000) match
-        case Ran.Ok(r) =>
-          r.rows.map(_.mkString(",")).sorted.toList
-        case other =>
-          throw IllegalStateException(s"${other}\n${sql}")
-    finally conn.close()
-
-  private def defineVals(plan: ExecutionPlan)(using ctx: Context): Unit =
-    plan match
-      case ExecuteTasks(tasks) =>
-        tasks.foreach(defineVals)
-      case ExecuteValDef(v) =>
-        val expr = ExpressionEvaluator.eval(v.expr)
-        v.symbol.symbolInfo = ValSymbolInfo(
-          ctx.owner,
-          v.symbol,
-          v.name,
-          expr.dataType,
-          expr,
-          ctx.compilationUnit
-        )
-        ctx.enter(v.symbol)
-      case _ =>
-
-  private def compiled[A](flow: String, db: DBType)(body: (CompilationUnit, Context) => A): A =
-    val unit = CompilationUnit.fromWvletString(defs + flow)
-    val r    = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))
-      .compileSingleUnit(unit)
-    r.failureReport.headOption.foreach((_, e) => throw e)
-    body(unit, r.context)
-
-  private def engine(flow: String): List[String] =
-    compiled(flow, DBType.Wvlet) { (unit, context) =>
-      given Context = context
-      defineVals(ExecutionPlanner.plan(unit, context))
-      val q = EngineTPCHBench.queryOf(unit).get
-      DifferentialRunner
-        .engineRows(WvletEngine().execute(GenSQL.expand(q, context)))
-        .rows
-        .map(_.mkString(",").replaceAll("(\\d)L\\b", "$1"))
-        .sorted
-        .toList
-    }
-
-  private def generated(flow: String): List[String] = duckdb(
-    compiled(flow, DBType.DuckDB)((u, c) => GenSQL.generateSQL(u)(using c))
-  )
+  private def duckdb(sql: String)     = FlowRows.duckdb(sql)
+  private def engine(flow: String)    = FlowRows.engine(defs + flow)
+  private def generated(flow: String) = FlowRows.generated(defs + flow)
 
   for (name, flow, sql) <- List(
       (
@@ -514,7 +464,7 @@ class ModelAndValNamesTest extends UniTest:
     ).compileMultipleUnits(List(libUnit), unit)
     r.failureReport.headOption.foreach((_, e) => throw e)
     given Context = r.context
-    defineVals(ExecutionPlanner.plan(unit, r.context))
+    FlowRows.defineVals(ExecutionPlanner.plan(unit, r.context))
     DifferentialRunner
       .engineRows(
         WvletEngine().execute(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, r.context))

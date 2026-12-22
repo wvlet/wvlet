@@ -646,8 +646,9 @@ class RuntimeBinder(planner: Planner):
         // join instead, and PushDownFilters moves those conditions
         val conds          = planner.conjuncts(f.filterExpr)
         val leftSchema     = bind(j.left).schema
+        lazy val right     = bind(j.right).schema
         val (pushed, rest) = conds.partition(c =>
-          !planner.hasSubquery(c) && planner.bindsIn(c, leftSchema)
+          !planner.hasSubquery(c) && planner.bindsBeside(c, leftSchema, right)
         )
         if pushed.isEmpty then
           plans.conjuncts(lowered(bind(j)), conds).plan

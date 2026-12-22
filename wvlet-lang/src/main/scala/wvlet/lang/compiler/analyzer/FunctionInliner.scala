@@ -643,6 +643,8 @@ object FunctionInliner extends ContextLogSupport:
       // covers the DotRef member paths that bypass resolveFunctionApply
       return base
 
+    m.body.foreach(checkHiddenVals(_, m.name.name, m.ft.args.map(_.name.name).toSet, base))
+
     val fnSym = m.symbol
     if !fnSym.isNoSymbol && activeFunctions.exists(_ eq fnSym) then
       val cyclePath = (activeFunctions.reverse.map(_.name.name) :+ m.name.name).mkString(" -> ")
@@ -683,11 +685,7 @@ object FunctionInliner extends ContextLogSupport:
           base
 
     def bind(e: Expression, args: List[(TermName, Expression)]): Expression =
-      // The name after a dot is a field or a method, never a parameter
-      val memberNames = java.util.IdentityHashMap[Expression, Expression]()
-      e.traverseExpressions { case d: DotRef =>
-        memberNames.put(d.name, d.name)
-      }
+      val names = StructFields.nonReferences(e)
       e.transformUpExpression {
         case th: This =>
           base match
@@ -699,7 +697,7 @@ object FunctionInliner extends ContextLogSupport:
               callerQualifier
             case _ =>
               th
-        case i: Identifier if !memberNames.containsKey(i) =>
+        case i: Identifier if !names.containsKey(i) =>
           // Replace function arguments to the resolved args
           args.find(_._1 == i.toTermName) match
             case Some((_, expr)) =>
@@ -766,6 +764,57 @@ object FunctionInliner extends ContextLogSupport:
       newExpr
 
   end inlineFunctionBody
+
+  /**
+    * A definition reads the vals around it, so the parameter of a model that calls it can't have
+    * the name of one: inlined into the model, the name would be the parameter
+    */
+  private def checkHiddenVals(
+      body: Expression | Relation,
+      name: String,
+      params: Set[String],
+      at: Expression | Relation
+  )(using context: Context): Unit =
+    def isVal(n: String): Boolean = context
+      .findAllSymbolsByName(Name.termName(n))
+      .exists(_.tree.isInstanceOf[ValDef])
+    val hiddenVals =
+      context
+        .outersIterator
+        .map(_.owner)
+        .filter(_.isModelDef)
+        .map(_.tree)
+        .collect { case m: ModelDef =>
+          m.params.map(_.name.name)
+        }
+        .flatten
+        .filter(n => !params.contains(n) && isVal(n))
+        .toSet
+    if hiddenVals.nonEmpty then
+      val expressions =
+        body match
+          case e: Expression =>
+            List(e)
+          case r: Relation =>
+            val b = List.newBuilder[Expression]
+            r.traverse { case p: Relation =>
+              b ++= p.childExpressions
+            }
+            b.result()
+      expressions.foreach { e =>
+        val names = StructFields.nonReferences(e)
+        e.traverseExpressions {
+          case i: Identifier if hiddenVals.contains(i.leafName) && !names.containsKey(i) =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"'${name}' reads the val '${i.leafName}', which is also the name of a parameter " +
+                  "of the model that calls it. Use another name for one of them",
+                SourceLocator.locationOf(at)
+              )
+        }
+      }
+  end checkHiddenVals
 
   /** Inline the function calls in `e`, with `activeFunctions` as the path of the inlining */
   private def inlineNestedCalls(e: Expression, activeFunctions: List[Symbol])(using
@@ -918,6 +967,9 @@ object FunctionInliner extends ContextLogSupport:
         result match
           case t: TypedExpression if t.targetType == m.ft.returnType =>
             t
+          case _ if m.ft.returnType == UnknownType =>
+            // No declared type to hide the type of the body
+            result
           case _ =>
             TypedExpression(result, m.ft.returnType, expr.span)
     end match
@@ -1062,6 +1114,7 @@ object FunctionInliner extends ContextLogSupport:
 
             // Inline the partial query body
             val body = pqInfo.body
+            checkHiddenVals(body, partialQueryName.name, pqInfo.params.map(_.name.name).toSet, p)
 
             // Substitute parameters if any. Arguments were already resolved in the caller's
             // frame by the bottom-up traversal, so substitute-first keeps caller-side scoping
