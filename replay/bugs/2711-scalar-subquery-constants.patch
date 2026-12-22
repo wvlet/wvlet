@@ -1,7 +1,9 @@
+diff --git a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
+index 1b117c52e..4a88c8f2d 100644
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/PlannerSubqueries.scala
-@@ -470,7 +470,7 @@ trait PlannerSubqueries:
-       .map(i => castExpr(aggCtx.keyRef(i), PType.common(outerKeys(i).ptype, innerKeys(i).ptype)))
+@@ -682,7 +682,7 @@ trait PlannerSubqueries:
+       )
      val joined = b.join(outer, proj, JoinKind.Left, lk, rk, None, buildLeft = false)
      val empty  =
 -      if aggCtx.callsAggregate then

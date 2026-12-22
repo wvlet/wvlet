@@ -1,15 +1,15 @@
 --- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
 +++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
-@@ -1200,7 +1200,7 @@
-           indentedParen(body)
+@@ -1748,7 +1748,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
+           body
          else
-           selectExpr(body)
+           selectAll(body, block)
 -      case s @ Sample(_, _, Rows(n), _, _, _) if dbType == DBType.Trino =>
 +      case s @ Sample(_, _, Rows(n), _, _, _) if false =>
          // Trino's TABLESAMPLE takes only a percentage, so draw the rows by a random order
          val child = relation(s.child, SQLBlock())(using InFromClause)
          val body  = group(
-@@ -1223,14 +1223,14 @@
+@@ -1771,14 +1771,14 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
          val child =
            val c = relation(s.child, SQLBlock())(using InFromClause)
            s.child match
@@ -28,7 +28,7 @@
              case m =>
 --- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
 +++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
-@@ -1482,9 +1482,6 @@
+@@ -1850,9 +1850,6 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
                SamplingSize.Percentage(n.toDouble)
              case _ =>
                method match
