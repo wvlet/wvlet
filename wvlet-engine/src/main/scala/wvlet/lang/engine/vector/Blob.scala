@@ -54,13 +54,16 @@ final class Blob private (private val data: Array[Byte]) extends Ordered[Blob]:
       i += 1
     Integer.compare(data.length, o.data.length)
 
-  /** DuckDB's text of a BLOB: printable ASCII as is, other bytes as `\xAB` */
+  /**
+    * DuckDB's text of a BLOB: printable ASCII other than quotes and backslashes as is, other bytes
+    * as `\xAB`
+    */
   override def toString: String =
     val sb = StringBuilder(data.length)
     var i  = 0
     while i < data.length do
       val b = data(i) & 0xff
-      if b >= 0x20 && b < 0x7f && b != '\\' then
+      if b >= 0x20 && b < 0x7f && b != '\\' && b != '"' && b != '\'' then
         sb.append(b.toChar)
       else
         sb.append("\\x")
