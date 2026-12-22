@@ -254,6 +254,14 @@ class NameLookupConformanceTest extends UniTest:
   private def one = LongLiteral(1, "1", NoSpan)
 
   // The relation an `as` alias stands for
+  private val modelWithParameter = ModelDef(
+    TableName(None, None, "m"),
+    List(DefArg(n0, IntType, None, NoSpan)),
+    None,
+    Query(Values(Nil, rowSchema, NoSpan), NoSpan),
+    NoSpan
+  )
+
   private val aliasedRelation = Values(List(ArrayConstructor(List(one), NoSpan)), rowSchema, NoSpan)
 
   private def infoOf(kind: String, sym: Symbol): SymbolInfo =
@@ -269,7 +277,7 @@ class NameLookupConformanceTest extends UniTest:
           Nil,
           unit
         )
-      case "value" =>
+      case "value" | "constant" =>
         ValSymbolInfo(Symbol.NoSymbol, sym, n0, LongType, one, unit)
       case "argument" =>
         ValSymbolInfo(Symbol.NoSymbol, sym, n0, LongType, one, unit, isModelArgument = true)
@@ -305,6 +313,8 @@ class NameLookupConformanceTest extends UniTest:
         body(None)
       case Some(kind) =>
         val sym = Symbol(1, NoSpan)
+        if kind == "constant" || kind == "tableValue" then
+          sym.tree = ValDef(n0, LongType, one, NoSpan)
         if c.bool("completing") then
           var result: Option[A] = None
           sym.setCompleter(
@@ -329,7 +339,7 @@ class NameLookupConformanceTest extends UniTest:
       val scope = Scope.newScope(0)
       val input =
         c.str("column") match
-          case "typed" =>
+          case "typed" | "parameter" =>
             List(NamedType(n0, IntType))
           case "untyped" =>
             List(NamedType(n0, DataType.UnknownType))
@@ -337,13 +347,19 @@ class NameLookupConformanceTest extends UniTest:
             Nil
           case other =>
             fail(s"Unknown column: ${other}")
-      val ctx = Context(global = newGlobal, scope = scope).withInputType(
-        SchemaType(None, Name.typeName("input"), input)
-      )
+      val outer     = Context(global = newGlobal, scope = scope)
+      val inputType = SchemaType(None, Name.typeName("input"), input)
       val (id, sym) =
         withSymbol(c, scope) { sym =>
+          val ctx =
+            if c.str("column") == "parameter" then
+              val owner = Symbol(2, NoSpan)
+              owner.tree = modelWithParameter
+              outer.newContext(owner)
+            else
+              outer
           val id = UnquotedIdentifier("n0", NoSpan)
-          TyperRules.identifierRules(using ctx)(id)
+          TyperRules.identifierRules(using ctx.withInputType(inputType))(id)
           (id, sym)
         }
       clue(s"case ${c}") {

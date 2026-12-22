@@ -101,6 +101,16 @@ private[compiler] object StructFields:
         renamed.copyMetadataFrom(s)
         nodes.put(renamed.prefix, renamed.prefix)
         renamed
+      // The parameter of a lambda hides what its name is bound to outside
+      case l: LambdaExpr if l.args.exists(bound(_).isDefined) =>
+        val params = l.args.map(_.leafName).toSet
+        l.transformUpExpression {
+          case i: Identifier if params.contains(i.leafName) =>
+            val renamed = ownName(i)
+            renamed.copyMetadataFrom(i)
+            nodes.put(renamed, renamed)
+            renamed
+        }
 
     private def isBoundToValue(name: NameExpr): Boolean =
       name match
