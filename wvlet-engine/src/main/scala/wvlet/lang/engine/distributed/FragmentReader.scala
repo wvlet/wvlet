@@ -15,6 +15,8 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.ObjectVersion
+import wvlet.lang.engine.catalog.RemoteListing
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.StoreAccess
@@ -193,14 +195,25 @@ private[distributed] class FragmentReader(
           Schema(seq(Field(str(), ptype(), seq(str()).toList, bool()))),
           seq(seq(str()))
         )
+      case 8 =>
+        SourceDescriptor.RemoteParquet(
+          str(),
+          str(),
+          s3Settings(),
+          bool(),
+          seq(seq(str())),
+          opt(objectVersion()),
+          seq(RemoteListing(str(), bool(), seq((str(), opt(objectVersion()))))),
+          opt(seq(str()))
+        )
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source descriptor tag ${tag}")
 
-  private def storeAccess(): StoreAccess = StoreAccess(
-    S3Settings(opt(str()), opt(str()), bool(), bool(), bool()),
-    opt(str()),
-    opt(str())
-  )
+  private def storeAccess(): StoreAccess = StoreAccess(s3Settings(), opt(str()), opt(str()))
+
+  private def s3Settings(): S3Settings = S3Settings(opt(str()), opt(str()), bool(), bool(), bool())
+
+  private def objectVersion(): ObjectVersion = ObjectVersion(long(), opt(str()), opt(str()))
 
   private def logColumn(): LogColumn = LogColumn(int(), str(), str())
 

@@ -13,12 +13,17 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.EngineConformance
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.lstore.ObjectLogStorage
+import wvlet.uni.cloud.storage.ObjectStore
+import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.S3Config
 import wvlet.uni.test.UniTest
 import wvlet.uni.util.ULID
 
@@ -26,10 +31,10 @@ import java.io.File
 import scala.util.control.NonFatal
 
 /**
-  * TPC-H on worker processes that read the tables from a real S3 API. Runs only when
-  * `WVLET_LSTORE_S3_TEST` names a prefix (`s3://bucket/prefix`) and `WVLET_LSTORE_S3_ENDPOINT` the
-  * service, as `S3CompatibleStoreTest` does; the workers inherit the AWS environment. The test
-  * deletes what it writes
+  * TPC-H on worker processes that read L-Store tables and Parquet files from a real S3 API. Runs
+  * only when `WVLET_LSTORE_S3_TEST` names a prefix (`s3://bucket/prefix`) and
+  * `WVLET_LSTORE_S3_ENDPOINT` the service, as `S3CompatibleStoreTest` does; the workers inherit the
+  * AWS environment. The test deletes what it writes
   */
 class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
   private val prefix   = sys.env.get("WVLET_LSTORE_S3_TEST")
@@ -56,7 +61,8 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
     finally
       cluster.close()
 
-  test("should run TPC-H over an L-Store database on S3 on worker processes") {
+  // A new prefix, deleted at the end
+  private def withPrefix[A](f: (String, DatabaseStoreOptions) => A): A =
     if prefix.isEmpty || endpoint.isEmpty then
       skip("Set WVLET_LSTORE_S3_TEST and WVLET_LSTORE_S3_ENDPOINT to run")
     val uri     = s"${prefix.get.stripSuffix("/")}/${ULID.newULIDString.toLowerCase}"
@@ -65,28 +71,7 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
       .withEndpoint(endpoint.get)
       .withPathStyle(true)
       .withRegion(sys.env.getOrElse("AWS_REGION", "us-east-1"))
-    try
-      val w = LogTpchTables.fill(new LogWarehouse(uri, LogWarehouse.create(uri, options)))
-      w.table("orders").descriptor match
-        case Some(SourceDescriptor.LStore(files)) =>
-          files.database.flatMap(_.access.s3.endpoint) shouldBe endpoint
-        case other =>
-          fail(s"Not described: ${other}")
-      withCluster(3) { cluster =>
-        val tpch = LogTpchTables.conformance(w, ClusterAccelerator(cluster))
-        try
-          val mismatches =
-            for
-              unit <- tpch.units
-              r    <- tpch.run(unit)
-              if !r.matched
-            yield s"${r.name}: ${r.message}"
-          mismatches shouldBe Nil
-        finally
-          tpch.close()
-        cluster.stats.processBound.get() shouldBe 0L
-        cluster.stats.tasks.get() > cluster.stats.queries.get() shouldBe true
-      }
+    try f(uri, options)
     finally
       LogDatabases.storage(uri, options) match
         case s: ObjectLogStorage =>
@@ -97,7 +82,56 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
               warn(s"Couldn't delete ${uri}: ${e.getMessage}")
         case _ =>
           ()
-    end try
+
+  // TPC-H on 3 worker processes returns DuckDB's rows, with nothing kept in this process
+  private def runTpch(open: ClusterAccelerator => EngineConformance): Unit =
+    withCluster(3) { cluster =>
+      val tpch = open(ClusterAccelerator(cluster))
+      try
+        val mismatches =
+          for
+            unit <- tpch.units
+            r    <- tpch.run(unit)
+            if !r.matched
+          yield s"${r.name}: ${r.message}"
+        mismatches shouldBe Nil
+      finally
+        tpch.close()
+      cluster.stats.processBound.get() shouldBe 0L
+      cluster.stats.tasks.get() > cluster.stats.queries.get() shouldBe true
+    }
+
+  test("should run TPC-H over an L-Store database on S3 on worker processes") {
+    withPrefix { (uri, options) =>
+      val w = LogTpchTables.fill(new LogWarehouse(uri, LogWarehouse.create(uri, options)))
+      w.table("orders").descriptor match
+        case Some(SourceDescriptor.LStore(files)) =>
+          files.database.flatMap(_.access.s3.endpoint) shouldBe endpoint
+        case other =>
+          fail(s"Not described: ${other}")
+      runTpch(LogTpchTables.conformance(w, _))
+    }
+  }
+
+  test("should run TPC-H over Parquet files on S3 on worker processes") {
+    withPrefix { (uri, _) =>
+      val s3 = S3Settings
+        .default
+        .withEndpoint(endpoint.get)
+        .withPathStyle(true)
+        .withRegion(sys.env.getOrElse("AWS_REGION", "us-east-1"))
+      val store = ObjectStore.s3(
+        S3Config.default.withEndpoint(endpoint.get).withPathStyle(true).withRegion(s3.region.get)
+      )
+      // Outside the prefix that `withPrefix` attaches as a database
+      val root  = s"${uri}-files"
+      val files = RemoteTpchFiles.files()
+      try
+        files.foreach((n, bytes) => store.put(ObjectUri.parse(s"${root}/${n}"), bytes))
+        runTpch(RemoteTpchFiles.conformance(root, s3, _))
+      finally
+        files.foreach((n, _) => store.delete(ObjectUri.parse(s"${root}/${n}")))
+    }
   }
 
 end S3CompatibleClusterTest

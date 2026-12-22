@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.cloud.parquet.ByteSource
@@ -323,6 +324,29 @@ object RemoteFiles:
       )
     )
 
+  /**
+    * The file at `path`, pinned to `version`, which another process found: no request is sent, and
+    * the first read of a later version fails. Redirects are followed only `within` the policy of
+    * that process
+    */
+  private[catalog] def openAt(
+      path: String,
+      s3: S3Settings,
+      version: ObjectVersion,
+      within: RemoteAccessPolicy
+  ): RemoteFile =
+    val loc = validate(path)
+    val key = RemoteFile.Key(loc.display, Option.when(!loc.isHttp)(s3))
+    RemoteFile(
+      loc,
+      version,
+      key,
+      if loc.isHttp then
+        httpReader(loc, version, loc, within)
+      else
+        RemoteS3.reader(loc, s3, version)
+    )
+
   /** A data file of a dataset on S3, pinned to its current version */
   private[catalog] def openDataFile(loc: RemoteLocation, s3: S3Settings): RemoteFile =
     val at = RemoteAccess.check(loc)
@@ -377,21 +401,24 @@ object RemoteFiles:
   private def httpReader(
       loc: RemoteLocation,
       version: ObjectVersion,
-      resolved: RemoteLocation
+      resolved: RemoteLocation,
+      within: RemoteAccessPolicy = RemoteAccessPolicy.Open
   ): (Long, Int) => Array[Byte] =
     // Where the redirects of `loc` led last: a signed URL that expires, in a data hub
     @volatile
     var at = resolved
     (offset, length) =>
-      val (first, _) = RemoteHttp.range(at, version, offset, length)
-      val expired    = (at ne loc) && Set(400, 401, 403, 404, 410)(first.statusCode)
-      val resp       =
+      val (first, led) = RemoteHttp.range(at, version, offset, length, within)
+      val expired      = (at ne loc) && Set(400, 401, 403, 404, 410)(first.statusCode)
+      val resp         =
         if expired then
-          val (r, next) = RemoteHttp.range(loc, version, offset, length)
+          val (r, next) = RemoteHttp.range(loc, version, offset, length, within)
           if r.isSuccessful then
             at = next
           r
         else
+          if first.isSuccessful then
+            at = led
           first
       RemoteHttp.rangeBody(loc, version, resp, offset, length)
 

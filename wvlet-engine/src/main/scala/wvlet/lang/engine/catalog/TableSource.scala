@@ -17,6 +17,8 @@ import wvlet.lang.engine.udf.ScriptFunctions
 import wvlet.lang.engine.udf.UserFunction
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.ScanDecodeBudget
 import wvlet.lang.engine.exec.TaskRunner
@@ -387,13 +389,16 @@ class ParquetSource(
   // The version of a data file of a remote dataset, which the dataset's table pinned for the query
   private var pinnedFile: RemoteFile = null
 
+  // The listings of the query's snapshot of a remote glob that another process took
+  private var knownListings: Seq[RemoteListing] = Nil
+
   // The source whose version this one reads, when a query reads one file under several names
   private var pinnedBy: ParquetSource = null
 
   // The snapshot of a remote dataset that this source reads, for its whole life
   private lazy val queryTable: RemoteTable =
     if pinnedBy == null then
-      RemoteTable(path, s3, remoteFileScans)
+      RemoteTable(path, s3, remoteFileScans, knownListings)
     else
       pinnedBy.queryTable
 
@@ -436,6 +441,43 @@ class ParquetSource(
 
   // Subclasses hold more than these values (a catalog version's statistics, a warehouse)
   override def descriptor: Option[SourceDescriptor] =
+    if isRemote && getClass == classOf[ParquetSource] then
+      remoteDescriptor
+    else
+      localDescriptor
+
+  // The versions that this query's source reads. Without a way to tell a later version, or for bytes
+  // that only this process holds, the query stays here
+  private def remoteDescriptor: Option[SourceDescriptor] =
+    if !perQuery || HeldFiles.contains(path) || ObjectDatabases.contains(path) then
+      None
+    else
+      val loc                                                           = RemoteLocation.parse(path)
+      def of(file: Option[ObjectVersion], listings: Seq[RemoteListing]) = SourceDescriptor
+        .RemoteParquet(
+          name,
+          path,
+          if loc.isHttp then
+            S3Settings.default
+          else
+            RemoteS3.resolved(s3, Some(loc.host))
+          ,
+          footerCache,
+          declaredKeys,
+          file,
+          listings,
+          RemoteAccess.policy match
+            case p: RemoteAccessPolicy.AllowPrefixes =>
+              Some(p.paths)
+            case _ =>
+              None
+        )
+      if isSingleFile then
+        Option.when(remoteFile.version.isPinned)(of(Some(remoteFile.version), Nil))
+      else
+        remoteFolder.flatMap(f => queryTable.listingsOf(f.listing.files.map(_._1))).map(of(None, _))
+
+  private def localDescriptor: Option[SourceDescriptor] =
     Option.when(
       getClass == classOf[ParquetSource] && !RemoteAccess.isRemote(path) &&
         !files.exists(_.exists(RemoteAccess.isRemote))
@@ -1864,6 +1906,21 @@ object ParquetSource:
   ): ParquetSource =
     val s = ParquetSource(name, path, footerCache, perQuery = true)
     s.pinnedFile = file
+    s
+
+  /** The remote file or glob that `d` describes, at the versions it holds */
+  private[catalog] def ofRemote(d: SourceDescriptor.RemoteParquet): ParquetSource =
+    val s = ParquetSource(d.name, d.path, d.footerCache, d.declaredKeys, s3 = d.s3, perQuery = true)
+    d.file match
+      case Some(v) =>
+        s.pinnedFile = RemoteFiles.openAt(
+          d.path,
+          d.s3,
+          v,
+          d.allowed.fold(RemoteAccessPolicy.Open)(RemoteAccessPolicy.allowPrefixes)
+        )
+      case None =>
+        s.knownListings = d.listings
     s
 
   /**
