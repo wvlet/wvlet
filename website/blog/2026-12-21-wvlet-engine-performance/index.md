@@ -40,9 +40,9 @@ We compared the engine on the JVM with DuckDB, the reference for in-process anal
 
 ![Geometric mean of each engine's query time divided by DuckDB's time at SF10. Wvlet is at 1.02x on TPC-H and 0.90x on TPC-DS. ClickHouse and DataFusion are between 1.66x and 1.97x.](./ratio-vs-duckdb.svg)
 
-Wvlet returned the same rows as DuckDB for every query. To keep the comparison fair, Wvlet got no primary keys, planned only from Parquet footer statistics as DuckDB does, and counted query compilation in its time. Both engines were warmed up first, and each time is a median over 5 JVMs (commit `18ec6a57` with [#3370](https://github.com/wvlet/wvlet/pull/3370)). ClickHouse and DataFusion ran with default settings against a default DuckDB, so read their bars as references, not as a ranking. The [engine performance page](/docs/engines/wvlet-engine-performance) describes the benchmark.
+Wvlet returned the same rows as DuckDB for every query. To keep the comparison fair, Wvlet got no primary keys, planned only from Parquet footer statistics as DuckDB does, and counted query compilation in its time. Both engines were warmed up first, and each time is a median over 5 JVMs (commit `18ec6a57` with [#3370](https://github.com/wvlet/wvlet/pull/3370)). ClickHouse and DataFusion ran with default settings against a default DuckDB, so read their bars as references, not as a ranking. DuckDB is faster on plain scans, such as TPC-H q1, and on the first query after the JVM starts. The [engine performance page](/docs/engines/wvlet-engine-performance) describes the benchmark.
 
-DuckDB is faster on plain scans, such as TPC-H q1, and on the first query after the JVM starts. At SF100, the engine completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk.
+The engine also handles data larger than its memory. At SF100, it completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, at 1.19x and 1.04x of DuckDB's time. The same plan also runs distributed. On two DGX Sparks, Wvlet runs all 22 TPC-H queries at SF1000, about 337 GB of Parquet per machine, in 433 seconds in total. On the same machines and files, Trino 484 takes 642 seconds and Spark 4.3.0 takes 2,081 seconds, both with their documented settings. Every engine started each query with an empty page cache.
 
 The next figure shows where the engine sits in Wvlet. The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read data through Uni:
 
@@ -97,4 +97,4 @@ See [Language Bindings](/docs/bindings/) for the status of each binding.
 
 ## What's next
 
-A portable DBMS can run at native speed, so you don't have to choose between a better query language and a fast engine. The same plan also runs distributed, and on two DGX Sparks it runs TPC-H at SF1000. We will cover distributed execution, and workloads beyond TPC, in later posts. Try it in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), or run `brew install wvlet/wvlet/wvlet` and query your own Parquet files.
+A portable DBMS can run at native speed, so you don't have to choose between a better query language and a fast engine. We will cover distributed execution, and workloads beyond TPC, in later posts. Try it in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), or run `brew install wvlet/wvlet/wvlet` and query your own Parquet files.
