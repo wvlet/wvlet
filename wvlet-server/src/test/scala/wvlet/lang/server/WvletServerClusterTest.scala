@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.QueryDetail
 import wvlet.lang.api.v1.query.QueryRequest
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
@@ -61,8 +62,14 @@ class WvletServerClusterTest extends UniTest:
     if !cond then
       fail(s"Timed out waiting for ${what}")
 
-  private def run(service: QueryService, q: String): QueryDetail =
-    val id = service.enqueue(QueryRequest(query = q)).queryId
+  private def run(service: QueryService, q: String, sessionId: Option[String] = None): QueryDetail =
+    val id =
+      service
+        .enqueue(
+          // Every statement, as the CLI sends a script
+          QueryRequest(query = q, querySelection = QuerySelection.All, sessionId = sessionId)
+        )
+        .queryId
     eventually(s"query ${id}")(service.detail(id).summary.status.isFinished)
     service.detail(id)
 
@@ -137,6 +144,27 @@ class WvletServerClusterTest extends UniTest:
       val small  = s"from '${region}' select min(r_regionkey) as m"
       val whole  = s"from '${lineitem}' where l_orderkey > (${small}) select max(l_orderkey) as m"
       bytes(whole) > bytes(small) * 10 shouldBe true
+    }
+  }
+
+  test("should let a session choose where its queries run") {
+    withServer(None) { (service, _) =>
+      val a = Some("session-a")
+      val b = Some("session-b")
+      run(service, "use device cluster", a).summary.status shouldBe QueryStatus.FINISHED
+      // No worker joined, so only a query sent to the cluster fails
+      run(service, query, a).errors.head.message shouldContain "No cluster worker is connected"
+      run(service, query, b).summary.status shouldBe QueryStatus.FINISHED
+
+      run(service, "use device local", a)
+      val local = run(service, query, a)
+      local.summary.status shouldBe QueryStatus.FINISHED
+      local.enginePlans.head shouldContain "(forced)"
+    }
+    withServer(Some(ExecutionMode.Distributed)) { (service, _) =>
+      val d = run(service, s"use device auto\n${query}")
+      d.errors.map(_.message) shouldBe Nil
+      d.summary.status shouldBe QueryStatus.FINISHED
     }
   }
 

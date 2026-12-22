@@ -92,7 +92,7 @@ use td.sample_datasets  -- switch connector and schema in one statement
 
 Each kind of name has an explicit form: `use connector td`, `use schema analytics`, and on the
 [Wvlet engine](../engines/wvlet-engine.md) `use database prod` (an [imported
-database](../engines/wvlet-engine-tables.md)), `use device gpu` / `use device cpu`, and `use branch
+database](../engines/wvlet-engine-tables.md)), `use device gpu` / `use device cpu`, `use device cluster` on a [server with a cluster](../engines/wvlet-engine-cluster.md), and `use branch
 exp`. A bare `use <name>` is a shorthand: it switches to the device, imported database, or
 connector of that name, and otherwise behaves like `use schema <name>` (see [CLI
 reference](cli-reference.md) for the schema forms). Devices, imported databases, and connectors

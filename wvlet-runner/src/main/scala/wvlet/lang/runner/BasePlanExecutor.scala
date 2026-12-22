@@ -176,25 +176,52 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
             u.sourceLocation
           )
 
-  /** Handle `use device gpu` or `use device cpu` */
-  protected def executeUseDevice(u: UseDevice)(using Context): QueryResult =
-    val device = u.device.leafName.toLowerCase
-    if !WvletEngineSession.isDevice(device) then
+  /**
+    * Handle `use device gpu|cpu`, and `use device auto|local|cluster` for a process with a cluster
+    */
+  protected def executeUseDevice(u: UseDevice)(using context: Context): QueryResult =
+    val device    = u.device.leafName.toLowerCase
+    val placement = QueryPlacement.of(device)
+    if placement.isEmpty && !WvletEngineSession.isDevice(device) then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
-          s"Unknown device ${u.device.leafName}: write use device gpu or use device cpu",
+          s"Unknown device ${u.device.leafName}: write use device gpu, cpu, auto, local, or " +
+            "cluster",
           u.sourceLocation
         )
     if activeEngineSession.isEmpty then
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException(s"use device ${device} runs only on the wvlet engine", u.sourceLocation)
-    switchDevice(device)
+    placement match
+      case Some(p) =>
+        if p == QueryPlacement.Cluster && !activeEngineSession.exists(_.hasCluster) then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(
+              "This session has no cluster: send the query to a server started with " +
+                "wvlet server --cluster-port",
+              u.sourceLocation
+            )
+        // Not in the engine session, which the sessions of a server share
+        context.global.queryPlacement = placement
+        workEnv.info(s"Switched where queries run: ${p.label}")
+        QueryResult.empty
+      case None =>
+        switchDevice(device)
 
-  private def switchDevice(device: String): QueryResult =
+  end executeUseDevice
+
+  private def switchDevice(device: String)(using context: Context): QueryResult =
     // Switch before logging: info doesn't evaluate its message below the INFO level
     val switched = activeEngineSession.get.useDevice(device)
+    val global   = context.global
+    // The latest choice wins: a session on the cluster doesn't use the GPU
+    if device != WvletEngineSession.CpuDevice &&
+      global.queryPlacement.contains(QueryPlacement.Cluster)
+    then
+      global.queryPlacement = None
     workEnv.info(switched)
     QueryResult.empty
 

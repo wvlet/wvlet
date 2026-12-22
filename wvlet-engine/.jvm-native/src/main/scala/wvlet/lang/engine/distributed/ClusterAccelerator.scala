@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -115,6 +116,11 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         d
       }
   }
+
+  override def withPlacement(p: QueryPlacement): ClusterAccelerator = ClusterAccelerator(
+    cluster,
+    modes.withPlacement(p)
+  )
 
   override def recomputesSharedCTEs: Boolean = true
 

@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.MemoryContext
@@ -58,8 +59,17 @@ final case class ModeOptions(
   require(scanBytesPerMilli > 0, s"A scan rate must be positive: ${scanBytesPerMilli}")
   require(clusterCost > 0, s"A cluster cost must be positive: ${clusterCost}")
 
-  def withMode(m: ExecutionMode): ModeOptions            = copy(mode = Some(m))
-  def noMode(): ModeOptions                              = copy(mode = None)
+  def withMode(m: ExecutionMode): ModeOptions       = copy(mode = Some(m))
+  def noMode(): ModeOptions                         = copy(mode = None)
+  def withPlacement(p: QueryPlacement): ModeOptions =
+    p match
+      case QueryPlacement.Auto =>
+        noMode()
+      case QueryPlacement.Local =>
+        withMode(ExecutionMode.Local)
+      case QueryPlacement.Cluster =>
+        withMode(ExecutionMode.Distributed)
+
   def withDurability(d: ExchangeDurability): ModeOptions = copy(durability = Some(d))
   def noDurability(): ModeOptions                        = copy(durability = None)
   def withDistributeBytes(n: Long): ModeOptions          = copy(distributeBytes = n)

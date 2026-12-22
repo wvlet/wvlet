@@ -1979,7 +1979,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     // - use schema <schema_name>    (explicit schema form)
     // - use connector <name>        (explicit connector form)
     // - use database <name>         (explicit form for an imported database)
-    // - use device gpu|cpu          (explicit device form)
+    // - use device gpu|cpu|auto|local|cluster (explicit device form)
     // - use branch name             (work on a branch of the database)
     // - use 'file.duckdb' [as name] (the old spelling of import 'file.duckdb' [as name])
     // Bare names are resolved at execution time, and fail when they name more than one kind.

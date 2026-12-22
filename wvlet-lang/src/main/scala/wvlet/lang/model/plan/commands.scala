@@ -43,6 +43,7 @@ case class UseSchema(schema: QualifiedName, span: Span, explicit: Boolean = fals
 case class UseDatabase(name: NameExpr, span: Span) extends Command
 
 /**
+  * `use device auto|local|cluster`: choose where later queries run on a server with a cluster.
   * `use device gpu` or `use device cpu`: run later queries on the wvlet engine with or without GPU
   */
 case class UseDevice(device: NameExpr, span: Span) extends Command

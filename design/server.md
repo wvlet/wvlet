@@ -53,7 +53,7 @@
 ## Cluster
 
 - With `--cluster-port`, [`ServerCluster`](../wvlet-server/src/main/scala/wvlet/lang/server/ServerCluster.scala) hosts the coordinator of a [distributed engine](distributed.md) cluster on a port of its own (`--cluster-host`, loopback by default), guarded by the token in `WVLET_CLUSTER_TOKEN` and never by the server's bearer tokens. The server refuses to start without the token.
-- The server's `ConnectorProvider` gives the cluster to its in-process engine sessions, so two servers in one process don't share one. Access checks, UDF limits, and remote-read policy apply before a plan reaches it.
+- The server's `ConnectorProvider` gives the cluster to its in-process engine sessions, so two servers in one process don't share one. A session's own choice (`use device auto|local|cluster`) is in its `GlobalContext.queryPlacement`, since engine sessions are shared between clients. Access checks, UDF limits, and remote-read policy apply before a plan reaches it.
 - `ClusterAccelerator` reports where each statement runs and why (`QueryProgressMonitor.engineQueryPlaced`), and `QueryRecorder` puts it before the statement's plan. Gate: `./sbt "server/testOnly *WvletServerClusterTest"`, with real worker processes.
 
 ## Projects

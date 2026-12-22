@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.runtime
 
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.exec.Operator
 
 /**
@@ -77,6 +78,9 @@ trait PlanAccelerator:
     */
   def reportPlacement(report: String => Unit)(plan: => (Operator, Option[RuntimePlan])): Operator =
     plan._1
+
+  /** This accelerator for a session that chose where its queries run (`use device cluster`) */
+  def withPlacement(p: QueryPlacement): PlanAccelerator = this
 
 end PlanAccelerator
 
