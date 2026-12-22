@@ -911,10 +911,8 @@ object FunctionInliner extends ContextLogSupport:
         context
           .findAllSymbolsByName(i.toTermName)
           .headOption
-          .map(_.tree)
-          .collect { case v: ValDef =>
-            v.dataType
-          }
+          .filter(_.tree.isInstanceOf[ValDef])
+          .map(_.symbolInfo.dataType)
           .filter(_.isResolved)
       case _ =>
         None

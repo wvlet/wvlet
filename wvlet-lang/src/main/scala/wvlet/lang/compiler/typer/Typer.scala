@@ -55,8 +55,10 @@ import wvlet.lang.model.expr.FunctionApply
 import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.expr.LambdaExpr
+import wvlet.lang.model.expr.LongLiteral
 import wvlet.lang.model.expr.NativeExpression
 import wvlet.lang.model.expr.SingleColumn
+import wvlet.lang.model.expr.SortItem
 import wvlet.lang.model.expr.Window
 import wvlet.lang.model.expr.InRelation
 import wvlet.lang.model.expr.NotInRelation
@@ -72,6 +74,7 @@ import wvlet.lang.model.expr.ColumnDef
 import wvlet.lang.model.expr.Expression
 import wvlet.lang.model.expr.QualifiedName
 import wvlet.lang.model.expr.UnquotedIdentifier
+import wvlet.lang.model.expr.UnresolvedGroupingKey
 import wvlet.lang.compiler.parser.DataTypeParser
 import wvlet.lang.model.plan.*
 import wvlet.lang.model.Type
@@ -445,8 +448,11 @@ object Typer extends Phase("typer") with LogSupport:
         // A bare def call in the bound expression is typed now: cast it to its declared type
         val castExpr = typedValDef
           .expr
-          .transformUpExpression { case t: TypedExpression =>
-            FunctionInliner.declaredReturnCast(t).getOrElse(t)
+          .transformUpExpression {
+            case TypedExpression(l: LongLiteral, t, _) if l.dataType == t =>
+              l
+            case t: TypedExpression =>
+              FunctionInliner.declaredReturnCast(t).getOrElse(t)
           }
         val done =
           if castExpr eq typedValDef.expr then
@@ -698,6 +704,13 @@ object Typer extends Phase("typer") with LogSupport:
           t.targetType,
           t.span
         )
+        // A bare integer or val as written is a position, but the result of a def is a value
+        def inlineKey(key: Expression): Expression =
+          inlineExpr(key) match
+            case k @ (_: LongLiteral | _: Identifier) if !(k eq key) =>
+              ParenthesizedExpression(k, k.span)
+            case k =>
+              k
         def inlineExpr(e: Expression): Expression =
           e match
             case w @ WindowApply(t: TypedExpression, _, _, _) =>
@@ -769,6 +782,18 @@ object Typer extends Phase("typer") with LogSupport:
                 val nc = c.copy(expr = e)
                 nc.copyMetadataFrom(c)
                 nc
+            case s: SortItem =>
+              val k = inlineKey(s.sortKey)
+              if k eq s.sortKey then
+                s
+              else
+                s.copy(sortKey = k)
+            case g: UnresolvedGroupingKey if g.name.isEmpty =>
+              val k = inlineKey(g.child)
+              if k eq g.child then
+                g
+              else
+                g.copy(child = k)
             case other =>
               val mapped =
                 try
@@ -860,7 +885,7 @@ object Typer extends Phase("typer") with LogSupport:
         val newDefs  = w
           .queryDefs
           .map { d =>
-            val resolved = prepare(d, cteScope).asInstanceOf[AliasedRelation]
+            val resolved = resolveRelation(d, cteScope).asInstanceOf[AliasedRelation]
             if !(resolved eq d) then
               changed = true
             cteScope += resolved.alias.fullName -> resolved.relationType
@@ -1602,13 +1627,18 @@ object Typer extends Phase("typer") with LogSupport:
     */
   private def typeRelation(r: Relation)(using ctx: Context): Unit =
     // First type children (bottom-up) - in place
-    r.children
-      .foreach {
-        case child: Relation =>
-          typeRelation(child)
-        case child: LogicalPlan =>
-          typePlan(child)
-      }
+    val inputs =
+      r match
+        case w: WithQuery =>
+          w.queryDefs :+ w.queryBody
+        case _ =>
+          r.children
+    inputs.foreach {
+      case child: Relation =>
+        typeRelation(child)
+      case child: LogicalPlan =>
+        typePlan(child)
+    }
 
     // Get input type from children (now typed)
     val inputType = r.inputRelationType

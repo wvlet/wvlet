@@ -1172,6 +1172,14 @@ object GenSQL extends Phase("generate-sql"):
         case _ =>
           i
 
+  /** Whether a sort or grouping key is written as a bare integer or name */
+  private def isPosition(key: Expression): Boolean =
+    key match
+      case _: LongLiteral | _: Identifier =>
+        true
+      case _ =>
+        false
+
   @scala.annotation.tailrec
   private def isIntegerLiteral(e: Expression): Boolean =
     e match
@@ -1181,6 +1189,8 @@ object GenSQL extends Phase("generate-sql"):
         isIntegerLiteral(p.child)
       case a: ArithmeticUnaryExpr =>
         isIntegerLiteral(a.child)
+      case t: TypedExpression =>
+        isIntegerLiteral(t.child)
       case _ =>
         false
 
@@ -1344,11 +1354,23 @@ object GenSQL extends Phase("generate-sql"):
     givenNames.result().foreach(checkName)
 
     val (rename, bind) = bindingRules(tableRefQualifiers.toSet)
-    // `group by v as x` groups by the value of the val, while SQL reads an integer as a position
+    // SQL reads an integer key as a position. In Wvlet, only a key written as a bare integer or val
+    // is one
+    val isSQL                                         = ctx.compilationUnit.isSQL
+    def valueKey(key: Expression): Option[Expression] = Option
+      .when(!isSQL && !isPosition(key))(key.transformUpExpression(bind))
+      .filter(isIntegerLiteral)
+      .map(k => Cast(k, DataType.LongType, false, k.span))
+    val computedKey: PartialFunction[Expression, Expression] =
+      case s: SortItem =>
+        valueKey(s.sortKey).fold(s)(k => s.copy(sortKey = k))
+      case g: UnresolvedGroupingKey if g.name.isEmpty =>
+        valueKey(g.child).fold(g)(k => g.copy(child = k))
     val constantKey: PartialFunction[Expression, Expression] =
       case g: UnresolvedGroupingKey if !g.name.isEmpty && isIntegerLiteral(g.child) =>
         g.copy(child = Cast(g.child, DataType.LongType, false, g.child.span))
     r.transformUpExpressions(rename)
+      .transformUpExpressions(computedKey)
       .transformUpExpressions(bind)
       .transformUpExpressions(constantKey)
       .asInstanceOf[Relation]
