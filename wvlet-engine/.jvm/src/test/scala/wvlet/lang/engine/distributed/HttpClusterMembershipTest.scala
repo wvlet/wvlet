@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterTaskStatus
@@ -30,6 +31,7 @@ import wvlet.uni.test.UniTest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** An [[HttpCluster]] that plans for the workers it has, as a server runs one */
 class HttpClusterMembershipTest extends UniTest:
@@ -204,6 +206,138 @@ class HttpClusterMembershipTest extends UniTest:
         w1.close()
       end try
     }
+
+  // Run `query` with one worker of one slot, and call `f` while its first task waits for the latch
+  private def whileRunning(leaseMillis: Long, query: String = "q3")(
+      f: (HttpCluster, HttpClusterWorker, CountDownLatch, CompletableFuture[Seq[String]]) => Unit
+  ): Unit =
+    withCluster(options.withLeaseMillis(leaseMillis)) { cluster =>
+      val w1      = worker(cluster, "w1", 1)
+      val started = CountDownLatch(1)
+      val release = CountDownLatch(1)
+      w1.setOnTaskStart { _ =>
+        started.countDown()
+        release.await(30, TimeUnit.SECONDS)
+      }
+      val op     = clusterOp(cluster, query)
+      val result = CompletableFuture.supplyAsync(() =>
+        rows(EngineResult(op.schema, cluster.execute(op.plan)))
+      )
+      try
+        started.await(10, TimeUnit.SECONDS) shouldBe true
+        f(cluster, w1, release, result)
+        result.get(30, TimeUnit.SECONDS) shouldBe withQuery(query)(q => rows(engine.execute(q)))
+      finally
+        release.countDown()
+        w1.close()
+    }
+
+  private def statuses(cluster: HttpCluster): Seq[(String, ClusterWorkerStatus)] = cluster
+    .coordinator
+    .status("auto")
+    .workers
+    .map(w => w.id -> w.status)
+
+  private def shouldHaveRetriedNothing(cluster: HttpCluster): Unit =
+    cluster.stats.lostWorkers.get() shouldBe 0L
+    cluster.stats.taskRetries.get() shouldBe 0L
+    cluster.stats.queryRetries.get() shouldBe 0L
+
+  test("should let a draining worker finish its task and hand over its output") {
+    whileRunning(leaseMillis = 10_000) { (cluster, w1, release, result) =>
+      val drained = CompletableFuture.supplyAsync(() => w1.drain(30_000))
+      eventually(statuses(cluster) == Seq("w1" -> ClusterWorkerStatus.DRAINING))
+      cluster.coordinator.liveWorkers shouldBe 0
+      val w2 = worker(cluster, "w2", 1)
+      try
+        val later = AtomicInteger()
+        w1.setOnTaskStart(_ => later.incrementAndGet())
+        eventually(cluster.coordinator.liveWorkers == 1)
+        drained.isDone shouldBe false
+        release.countDown()
+        drained.get(30, TimeUnit.SECONDS) shouldBe true
+        w1.close()
+        result.get(30, TimeUnit.SECONDS)
+        later.get() shouldBe 0
+        statuses(cluster) shouldBe
+          Seq("w1" -> ClusterWorkerStatus.LEFT, "w2" -> ClusterWorkerStatus.ACTIVE)
+        shouldHaveRetriedNothing(cluster)
+      finally
+        w2.close()
+    }
+  }
+
+  test("should let the last worker finish the running query before it leaves") {
+    whileRunning(leaseMillis = 10_000) { (cluster, w1, release, result) =>
+      val drained = CompletableFuture.supplyAsync(() => w1.drain(30_000))
+      eventually(cluster.coordinator.liveWorkers == 0)
+      release.countDown()
+      result.get(30, TimeUnit.SECONDS)
+      drained.get(30, TimeUnit.SECONDS) shouldBe true
+      shouldHaveRetriedNothing(cluster)
+    }
+  }
+
+  test("should stop waiting for a drain at its deadline, and let an idle worker leave at once") {
+    whileRunning(leaseMillis = 10_000) { (cluster, w1, release, _) =>
+      w1.drain(100) shouldBe false
+      release.countDown()
+    }
+    withCluster(options) { cluster =>
+      val w1 = worker(cluster, "w1", 1)
+      eventually(cluster.coordinator.status("auto").workers.exists(_.heapUsedBytes > 0))
+      w1.drain(30_000) shouldBe true
+      w1.close()
+      statuses(cluster) shouldBe Seq("w1" -> ClusterWorkerStatus.LEFT)
+    }
+  }
+
+  test("should run a crashed worker's task again as soon as it restarts under the same id") {
+    // Long before its lease of 60 s ends
+    whileRunning(leaseMillis = 60_000) { (cluster, w1, _, result) =>
+      w1.kill()
+      val again = worker(cluster, "w1", 1)
+      try
+        result.get(30, TimeUnit.SECONDS)
+        cluster.stats.lostWorkers.get() shouldBe 1L
+      finally
+        again.close()
+    }
+  }
+
+  test("should let a draining worker finish a query that starts over") {
+    whileRunning(leaseMillis = 300, query = "q6") { (cluster, w1, _, result) =>
+      CompletableFuture.supplyAsync(() => w1.drain(30_000))
+      eventually(cluster.coordinator.liveWorkers == 0)
+      val w2 = worker(cluster, "w2", 1)
+      try
+        val drained = CompletableFuture.supplyAsync(() => w2.drain(30_000))
+        eventually(statuses(cluster).forall(_._2 == ClusterWorkerStatus.DRAINING))
+        // Holds a partial aggregation that can't be replayed
+        w1.kill()
+        result.get(30, TimeUnit.SECONDS)
+        cluster.stats.queryRetries.get() shouldBe 1L
+        drained.get(30, TimeUnit.SECONDS) shouldBe true
+      finally
+        w2.close()
+    }
+  }
+
+  test("should keep a new worker that took the id of a draining one") {
+    withCluster(options) { cluster =>
+      val c                   = cluster.coordinator
+      def register(port: Int) = c.register(
+        WorkerRegistration(WorkerInfo("w1", s"http://127.0.0.1:${port}"), slots = 1, threads = 1)
+      )
+      register(1)
+      register(2)
+      c.heartbeat("w1", WorkerLoad(), draining = true).released shouldBe true
+      c.heartbeat("w1", WorkerLoad(), draining = false).known shouldBe false
+      register(2)
+      c.heartbeat("w1", WorkerLoad(), draining = false).known shouldBe true
+      c.liveWorkers shouldBe 1
+    }
+  }
 
   test("should report a running query's stages, its retried tasks, and the workers") {
     val done =

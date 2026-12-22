@@ -20,7 +20,10 @@ import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.log.LogSupport
 
+import sun.misc.Signal
+
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
   * How to start a worker process (`wvlet cluster worker`, or [[ClusterWorkerMain]]): the
@@ -39,6 +42,8 @@ final case class ClusterWorkerConfig(
     slots: Option[Int] = None,
     spoolDir: Option[String] = None,
     heartbeatMillis: Long = ClusterOptions().heartbeatMillis,
+    // How long a stopping worker may take to finish its tasks and hand over their output
+    drainMillis: Long = 300_000,
     haltOnTask: Option[String] = None
 ):
   def withId(id: String): ClusterWorkerConfig                = copy(id = Some(id))
@@ -52,6 +57,7 @@ final case class ClusterWorkerConfig(
   def withSpoolDir(dir: String): ClusterWorkerConfig         = copy(spoolDir = Some(dir))
   def noSpoolDir(): ClusterWorkerConfig                      = copy(spoolDir = None)
   def withHeartbeatMillis(ms: Long): ClusterWorkerConfig     = copy(heartbeatMillis = ms)
+  def withDrainMillis(ms: Long): ClusterWorkerConfig         = copy(drainMillis = ms)
   def withHaltOnTask(stageTask: String): ClusterWorkerConfig = copy(haltOnTask = Some(stageTask))
   def noHaltOnTask(): ClusterWorkerConfig                    = copy(haltOnTask = None)
 
@@ -66,6 +72,7 @@ final case class ClusterWorkerConfig(
         "--advertise"        -> advertisedHost,
         "--slots"            -> slots.map(_.toString),
         "--heartbeat-millis" -> Some(heartbeatMillis.toString),
+        "--drain-millis"     -> Some(drainMillis.toString),
         "--spool-dir"        -> spoolDir,
         "--halt-on-task"     -> haltOnTask
       ).flatMap((k, v) => v.toSeq.flatMap(Seq(k, _)))
@@ -123,6 +130,8 @@ object ClusterWorkerConfig:
             c.withSpoolDir(v)
           case "heartbeat-millis" =>
             c.withHeartbeatMillis(v.toLong)
+          case "drain-millis" =>
+            c.withDrainMillis(v.toLong)
           case "halt-on-task" =>
             c.withHaltOnTask(v)
           case _ =>
@@ -135,7 +144,8 @@ end ClusterWorkerConfig
 
 /**
   * A worker process of an [[HttpCluster]]: joins the coordinator and runs tasks until it is
-  * stopped. Prints `wvlet-worker <id> <url>` once it serves pages.
+  * stopped. Prints `wvlet-worker <id> <url>` once it serves pages. SIGTERM and SIGINT drain it
+  * ([[ClusterWorker.drain]]); a second one stops it at once.
   *
   * The token comes from `WVLET_CLUSTER_TOKEN`, or with `--token-from-stdin` from the first line of
   * stdin; the process then exits when stdin closes (its launcher stopped, or its ssh connection
@@ -167,9 +177,36 @@ object ClusterWorkerMain extends LogSupport:
     println(s"wvlet-worker ${worker.info.id} ${worker.info.address}")
     System.out.flush()
     sys.addShutdownHook(worker.close())
+    Seq("TERM", "INT").foreach(drainOn(_, worker, config))
     Thread.currentThread().join()
 
   end main
+
+  private val stopping = AtomicBoolean()
+
+  // Shutdown hooks run all at once and delete the files running tasks spill to, so the drain comes
+  // before the exit
+  private def drainOn(
+      signal: String,
+      worker: HttpClusterWorker,
+      config: ClusterWorkerConfig
+  ): Unit = Signal.handle(
+    Signal(signal),
+    _ =>
+      if !stopping.compareAndSet(false, true) then
+        System.exit(1)
+      val id = worker.info.id
+      info(
+        s"Worker ${id} is stopping: finishing its tasks for up to ${config.drainMillis /
+            1000} s. Stop it again to exit at once"
+      )
+      if worker.drain(config.drainMillis) then
+        info(s"Worker ${id} left the cluster")
+        System.exit(0)
+      else
+        warn(s"Worker ${id} stopped before every query was done with it")
+        System.exit(1)
+  )
 
   // Exit normally (the shutdown hook deletes the spools) once the launcher closes stdin
   private def exitOnEof(in: java.io.Reader): Unit =

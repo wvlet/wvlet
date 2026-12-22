@@ -27,7 +27,7 @@ import java.io.DataOutputStream
   * of another build is rejected, as fragments are.
   */
 object ClusterWire:
-  final val Version: Int = 5
+  final val Version: Int = 6
 
   /** Write a message with `f` */
   def write(f: DataOutputStream => Unit): Array[Byte] =
@@ -362,12 +362,13 @@ object ClusterWire:
         writeAttempt(out, a)
         writeReaders(out, readers)
       }
+    out.writeBoolean(r.released)
 
   def readHeartbeat(in: DataInputStream): HeartbeatReply =
     val ended   = Seq.fill(in.readInt())(in.readUTF()).toSet
     val known   = in.readBoolean()
     val readers = Seq.fill(in.readInt())(readAttempt(in) -> readReaders(in)).toMap
-    HeartbeatReply(ended, known, readers)
+    HeartbeatReply(ended, known, readers, released = in.readBoolean())
 
   /** A task failure: its status code and message, re-made as a [[WvletLangException]] */
   def writeError(out: DataOutputStream, e: Throwable): Unit =

@@ -143,6 +143,9 @@ class HttpClusterWorker(
   /** Call `f` on the task thread as each attempt starts (for tests) */
   def setOnTaskStart(f: AttemptId => Unit): Unit = worker.onTaskStart = f
 
+  /** Leave the cluster without disturbing its queries ([[ClusterWorker.drain]]) */
+  def drain(timeoutMillis: Long): Boolean = worker.drain(timeoutMillis)
+
   /** Stop leasing and serving, as if the process died (for tests) */
   def kill(): Unit =
     worker.kill()

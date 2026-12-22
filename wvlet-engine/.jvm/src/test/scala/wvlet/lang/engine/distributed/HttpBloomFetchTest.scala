@@ -24,10 +24,10 @@ class HttpBloomFetchTest extends UniTest:
   Seq(1L, 42L, 1L << 40).foreach(filter.add)
 
   private object Api extends CoordinatorApi:
-    def register(r: WorkerRegistration): Unit                                         = ()
-    def heartbeat(worker: String, load: WorkerLoad): HeartbeatReply                   = ???
-    def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] = None
-    def locate(task: ProducerTask, avoid: Int, waitMillis: Long): ProducerLocation    = ???
+    def register(r: WorkerRegistration): Unit                                          = ()
+    def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply = ???
+    def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease]  = None
+    def locate(task: ProducerTask, avoid: Int, waitMillis: Long): ProducerLocation     = ???
     def complete(
         worker: String,
         attempt: AttemptId,

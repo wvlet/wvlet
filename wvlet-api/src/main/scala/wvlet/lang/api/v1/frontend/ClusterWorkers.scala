@@ -16,10 +16,20 @@ package wvlet.lang.api.v1.frontend
 import java.time.Instant
 
 /**
+  * Where a worker is. DRAINING ones were told to stop: they take no new tasks and leave once no
+  * query needs them. LEFT ones did so; LOST ones stopped answering
+  */
+enum ClusterWorkerStatus:
+  case ACTIVE,
+    DRAINING,
+    LEFT,
+    LOST
+
+/**
   * A worker process of the server's cluster, as its last heartbeat reported it.
   *
   * @param live
-  *   False once its heartbeats stopped; its tasks were given to other workers
+  *   False once it left, or its heartbeats stopped and its tasks were given to other workers
   * @param slots
   *   Tasks it runs at once
   * @param exchangeMemoryBytes
@@ -39,7 +49,8 @@ case class ClusterWorker(
     heapUsedBytes: Long,
     heapMaxBytes: Long,
     exchangeMemoryBytes: Long,
-    spilledBytes: Long
+    spilledBytes: Long,
+    status: ClusterWorkerStatus = ClusterWorkerStatus.ACTIVE
 )
 
 /**
@@ -48,7 +59,7 @@ case class ClusterWorker(
   * @param queuedTasks
   *   Tasks ready to run that no worker has a free slot for
   * @param workers
-  *   Live workers, and those lost within the last hour
+  *   Live workers, and those that left or were lost within the last hour
   */
 case class WorkerCluster(
     mode: String,

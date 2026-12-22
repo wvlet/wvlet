@@ -266,6 +266,7 @@ class ClusterWorker(
   def start(): Unit =
     try
       coordinator.register(registration)
+      lastContact = System.currentTimeMillis()
     catch
       case e: java.io.IOException =>
         // The heartbeat registers once the coordinator answers
@@ -290,6 +291,33 @@ class ClusterWorker(
     finished.synchronized(finished.clear())
 
   def close(): Unit = kill()
+
+  /**
+    * Leave the cluster without disturbing its queries: take no new tasks, finish the running ones,
+    * and serve their pages until the coordinator says no query needs them, for up to
+    * `timeoutMillis`. Returns whether it got that far; the caller closes the worker either way. A
+    * worker the coordinator no longer answers has nothing to wait for
+    */
+  def drain(timeoutMillis: Long): Boolean =
+    val until = System.currentTimeMillis() + timeoutMillis
+    wake.synchronized {
+      draining = true
+      wake.notifyAll()
+      var left = timeoutMillis
+      while !released && isConnected && left > 0 do
+        wake.wait(math.min(left, options.heartbeatMillis))
+        left = until - System.currentTimeMillis()
+    }
+    released
+
+  // Guards `draining` and `released`, and ends the heartbeat's sleep when they change
+  private val wake = Object()
+
+  @volatile
+  private var draining = false
+
+  @volatile
+  private var released = false
 
   /**
     * The output of `attempt` to serve: Left(true) when this worker no longer has it (dropped, or
@@ -338,24 +366,38 @@ class ClusterWorker(
   private def heartbeatLoop(): Unit =
     try
       while alive do
+        val reported = draining
         try
-          val reply = coordinator.heartbeat(info.id, load())
+          val reply = coordinator.heartbeat(info.id, load(), reported)
           if alive then
             reply.endedQueries.foreach(dropQuery)
             reply.readers.foreach(setReaders)
+            if reply.released then
+              wake.synchronized {
+                released = true
+                wake.notifyAll()
+              }
             if reply.known then
               lastContact = System.currentTimeMillis()
             else
               // Declared lost: every attempt here was given to another worker
               running.keys.asScala.foreach(a => dropAttempt(a))
               outputs.keys.asScala.foreach(a => dropAttempt(a))
-              coordinator.register(registration)
-              warn(s"Worker ${info.id} was declared lost and registered again")
+              if draining then
+                // Nothing here is needed anymore: `drain` ends
+                lastContact = 0L
+              else
+                coordinator.register(registration)
+                warn(s"Worker ${info.id} was declared lost and registered again")
           failures.reset()
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
             failures.report(s"Worker ${info.id} heartbeat failed: ${e}")(warn(_))
-        Thread.sleep(options.heartbeatMillis)
+        wake.synchronized {
+          // Tell the coordinator about a drain at once
+          if draining == reported then
+            wake.wait(options.heartbeatMillis)
+        }
     catch
       case _: InterruptedException =>
         ()

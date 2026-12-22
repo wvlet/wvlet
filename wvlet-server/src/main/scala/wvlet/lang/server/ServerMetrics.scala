@@ -15,6 +15,7 @@ package wvlet.lang.server
 
 import wvlet.lang.api.v1.frontend.ClusterInfo
 import wvlet.lang.api.v1.frontend.ClusterWorker
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.engine.distributed.ClusterStats
 import wvlet.lang.engine.distributed.OpenMetrics
@@ -119,9 +120,13 @@ object ServerMetrics:
         def perWorker(f: ClusterWorker => Double) = live.map(w => Seq("worker" -> w.id) -> f(w))
         val now                                   = Instant.now().toEpochMilli
         m.gauge("wvlet_cluster_workers", "Live workers")(one(live.size))
-          .gauge("wvlet_cluster_slots", "Task slots of the live workers")(
-            one(live.map(_.slots.toLong).sum)
+          .gauge("wvlet_cluster_slots", "Task slots of the workers that take new tasks")(
+            one(live.filter(_.status == ClusterWorkerStatus.ACTIVE).map(_.slots.toLong).sum)
           )
+          .gauge(
+            "wvlet_cluster_workers_draining",
+            "Workers finishing their tasks before they leave"
+          )(one(live.count(_.status == ClusterWorkerStatus.DRAINING)))
           .gauge("wvlet_cluster_queries_running", "Queries running on the cluster")(
             one(c.runningQueries)
           )

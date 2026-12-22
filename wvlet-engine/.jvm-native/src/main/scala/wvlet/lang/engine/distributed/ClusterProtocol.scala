@@ -90,12 +90,15 @@ enum ProducerLocation:
 
 /**
   * The coordinator's answer to a heartbeat: the queries whose tasks the worker stops and forgets,
-  * and the readers of each output bucket of attempts leased before their consumer stage was planned
+  * and the readers of each output bucket of attempts leased before their consumer stage was
+  * planned. `released` tells a draining worker that no query needs it anymore: it has left the
+  * cluster
   */
 final case class HeartbeatReply(
     endedQueries: Set[String],
     known: Boolean = true,
-    readers: Map[AttemptId, IndexedSeq[Set[String]]] = Map.empty
+    readers: Map[AttemptId, IndexedSeq[Set[String]]] = Map.empty,
+    released: Boolean = false
 )
 
 /**
@@ -110,8 +113,11 @@ trait CoordinatorApi:
     */
   def register(registration: WorkerRegistration): Unit
 
-  /** The worker is alive; the reply names the queries it stops */
-  def heartbeat(worker: String, load: WorkerLoad): HeartbeatReply
+  /**
+    * The worker is alive; the reply names the queries it stops. With `draining`, the worker is
+    * about to leave: it gets no new tasks, and the reply releases it once its output was read
+    */
+  def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply
 
   /**
     * Lease the next queued task, waiting up to `waitMillis` for one. With `leafOnly`, only a task

@@ -16,6 +16,7 @@ package wvlet.lang.ui.server
 import wvlet.lang.api.v1.frontend.ClusterActivity
 import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.api.v1.frontend.ClusterWorker
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 
@@ -38,15 +39,18 @@ case class SlotBar(span: ClusterTaskSpan, lane: Int, tone: SlotTone)
   *
   * @param sinceMillis
   *   When it joined, if that is within the time shown, else the start of it
-  * @param lostMillis
-  *   Its last heartbeat, for a lost worker
+  * @param endMillis
+  *   Its last heartbeat, for a worker that left or was lost
+  * @param lost
+  *   Whether it stopped answering, instead of leaving after its work was done
   */
 case class WorkerRow(
     id: String,
     lanes: Int,
     bars: Seq[SlotBar],
     sinceMillis: Long,
-    lostMillis: Option[Long],
+    endMillis: Option[Long],
+    lost: Boolean,
     note: String
 )
 
@@ -98,14 +102,17 @@ object ClusterTimeline:
       val placed = lanes(spans, a.toMillis)
       val used   = placed.map(_._2 + 1).maxOption.getOrElse(0)
       val slots  = worker.map(_.slots).getOrElse(0).max(used).max(1)
-      val lost = worker.filterNot(_.live).map(_.lastHeartbeatAt.toEpochMilli).filter(_ < a.toMillis)
+      val end  = worker.filterNot(_.live).map(_.lastHeartbeatAt.toEpochMilli).filter(_ < a.toMillis)
+      val lost = end.isDefined && worker.exists(_.status == ClusterWorkerStatus.LOST)
       val since = worker.map(_.registeredAt.toEpochMilli).getOrElse(a.fromMillis).max(a.fromMillis)
       val busy  = spans.count(_.endedMillis.isEmpty)
       val note  =
-        if lost.isDefined then
+        if lost then
           "✕ lost"
-        else if worker.isEmpty then
+        else if worker.isEmpty || end.isDefined then
           "left the cluster"
+        else if running && worker.exists(_.status == ClusterWorkerStatus.DRAINING) then
+          s"leaving, ${busy} of ${slots} busy"
         else if !running then
           val ran  = spans.map(s => clip(s, a)).sum
           val time = slots * (a.toMillis - since)
@@ -121,6 +128,7 @@ object ClusterTimeline:
         placed.map((s, lane) => SlotBar(s, lane, tone(s))),
         // A worker that registered again keeps its earlier tasks
         spans.map(_.startedMillis).minOption.fold(since)(_.min(since)).max(a.fromMillis),
+        end,
         lost,
         note
       )

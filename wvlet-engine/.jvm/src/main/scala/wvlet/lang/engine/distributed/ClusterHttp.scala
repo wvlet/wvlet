@@ -220,8 +220,8 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
         api.register(in(readRegistration))
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "heartbeat") =>
-        val (worker, load) = in(i => (i.readUTF(), readLoad(i)))
-        val r              = api.heartbeat(worker, load)
+        val (worker, load, draining) = in(i => (i.readUTF(), readLoad(i), i.readBoolean()))
+        val r                        = api.heartbeat(worker, load, draining)
         Reply.ok(writeHeartbeat(_, r))
       case IndexedSeq("cluster", "lease") =>
         val (worker, leafOnly, wait) = in(i => (i.readUTF(), i.readBoolean(), i.readLong()))
@@ -276,10 +276,11 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
 
   def register(r: WorkerRegistration): Unit = call("register")(writeRegistration(_, r))(_ => ())
 
-  def heartbeat(worker: String, load: WorkerLoad): HeartbeatReply =
+  def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply =
     call("heartbeat") { out =>
       out.writeUTF(worker)
       writeLoad(out, load)
+      out.writeBoolean(draining)
     }(readHeartbeat)
 
   def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] =

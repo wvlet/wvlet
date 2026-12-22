@@ -18,6 +18,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.v1.frontend.ClusterWorker as WorkerInfoSummary
 import wvlet.lang.api.v1.frontend.ClusterTaskSpan
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
@@ -636,42 +637,53 @@ class ClusterCoordinator(
     stats.queries.incrementAndGet()
     var attempt = 1
     var result  = Option.empty[IndexedSeq[Batch]]
+    val asked   = System.currentTimeMillis()
+    lock.synchronized(asking += asked)
     // The runs before this one, whose tasks belong to the same query
     var failedIds = Seq.empty[String]
-    while result.isEmpty do
-      if cancel.isCancelled then
-        throw ClusterCancel.cancelled()
-      val run = start(
-        plan,
-        if attempt == 1 then
-          resumeId
-        else
-          None
-      )
-      val number  = attempt
-      val earlier = failedIds
-      cancel.progress.follow(() => snapshot(run, number, earlier))
-      cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
-      try
-        result = Some(run.readResult())
-        stats.resultRows.addAndGet(result.get.map(_.size.toLong).sum)
-      catch
-        case e: RetryQuery if attempt < options.queryAttempts =>
-          warn(s"Running query ${run.id} again: ${e.getMessage}")
-          stats.queryRetries.incrementAndGet()
-          failedIds :+= run.id
-          attempt += 1
-        case e: RetryQuery =>
-          throw StatusCode
-            .QUERY_EXECUTION_FAILURE
-            .newException(s"The distributed query failed ${attempt} times: ${e.getMessage}", e)
-      finally
-        cancel.progress.end(snapshot(run, number, earlier).stopped)
-        finish(run)
-    end while
-    result.get
+    try
+      while result.isEmpty do
+        if cancel.isCancelled then
+          throw ClusterCancel.cancelled()
+        val run = start(
+          plan,
+          if attempt == 1 then
+            resumeId
+          else
+            None
+          ,
+          asked
+        )
+        val number  = attempt
+        val earlier = failedIds
+        cancel.progress.follow(() => snapshot(run, number, earlier))
+        cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
+        try
+          result = Some(run.readResult())
+          stats.resultRows.addAndGet(result.get.map(_.size.toLong).sum)
+        catch
+          case e: RetryQuery if attempt < options.queryAttempts =>
+            warn(s"Running query ${run.id} again: ${e.getMessage}")
+            stats.queryRetries.incrementAndGet()
+            failedIds :+= run.id
+            attempt += 1
+          case e: RetryQuery =>
+            throw StatusCode
+              .QUERY_EXECUTION_FAILURE
+              .newException(s"The distributed query failed ${attempt} times: ${e.getMessage}", e)
+        finally
+          cancel.progress.end(snapshot(run, number, earlier).stopped)
+          finish(run)
+      end while
+      result.get
+    finally
+      lock.synchronized(asking -= asked)
+    end try
 
   end run
+
+  // When each query of `run` began, also while it is between two runs. With the lock
+  private val asking = mutable.ArrayBuffer.empty[Long]
 
   // Recent attempts of all queries, in the order they started
   private val attempts = mutable.ArrayDeque.empty[Attempt]
@@ -727,12 +739,12 @@ class ClusterCoordinator(
         .map { w =>
           WorkerInfoSummary(
             id = w.info.id,
-            live = !w.lost,
+            live = !w.gone,
             version = w.registration.build,
             slots = w.slots,
             threads = w.registration.threads,
             runningTasks =
-              if w.lost then
+              if w.gone then
                 0
               else
                 running(w.info.id)
@@ -742,7 +754,8 @@ class ClusterCoordinator(
             heapUsedBytes = w.load.heapUsedBytes,
             heapMaxBytes = w.load.heapMaxBytes,
             exchangeMemoryBytes = w.load.exchangeBytes,
-            spilledBytes = w.load.spilledBytes
+            spilledBytes = w.load.spilledBytes,
+            status = w.status
           )
         }
     )
@@ -763,14 +776,16 @@ class ClusterCoordinator(
     }
     monitor.interrupt()
 
-  /** Workers registered and not lost */
+  /** Workers that take new tasks */
   def liveWorkers: Int = lock.synchronized(liveStates.size)
 
-  /** The engine threads of the live workers */
+  /** The engine threads of the workers that take new tasks */
   def liveThreads: Int = lock.synchronized(liveStates.map(_.registration.threads).sum)
 
-  // Called with the lock held
-  private def liveStates: Iterator[WorkerState] = workers.valuesIterator.filter(!_.lost)
+  // The workers that take new tasks. Called with the lock held
+  private def liveStates: Iterator[WorkerState] = workers
+    .valuesIterator
+    .filter(w => !w.gone && !w.draining)
 
   // CoordinatorApi
 
@@ -784,39 +799,69 @@ class ClusterCoordinator(
               .version}: install the same version on every host"
         )
     lock.synchronized {
+      // A process restarted under the same id: the earlier one's attempts are gone
+      workers
+        .get(r.worker.id)
+        .filter(!_.gone)
+        .foreach { w =>
+          if holdsNeeded(w) then
+            workerLost(w)
+          else
+            w.lost = true
+        }
       workers(r.worker.id) = WorkerState(r)
       lock.notifyAll()
     }
 
-  def heartbeat(worker: String, load: WorkerLoad): HeartbeatReply = lock.synchronized {
-    // Ended queries, and failed ones whose tasks may still run
-    val stop = ended.toSet ++ runs.filter(_.isDone).map(_.id)
-    workers.get(worker) match
-      case Some(w) if !w.lost =>
-        w.lastHeartbeat = System.currentTimeMillis()
-        w.load = load
-        // Readers of ended or failed queries' attempts are dropped with them
-        val readers = w.readerUpdates.toMap.filter((a, _) => !stop.contains(a.query))
-        w.readerUpdates.clear()
-        HeartbeatReply(stop, readers = readers)
-      case _ =>
-        // A lost worker's attempts were given to others: it registers again before leasing
-        HeartbeatReply(stop, known = false)
-  }
+  def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply = lock
+    .synchronized {
+      // Ended queries, and failed ones whose tasks may still run
+      val stop = ended.toSet ++ runs.filter(_.isDone).map(_.id)
+      workers.get(worker) match
+        // One that isn't draining took the id of the worker that left, and registers again
+        case Some(w) if w.left && draining =>
+          // The answer that released it got lost
+          HeartbeatReply(stop, released = true)
+        case Some(w) if !w.gone =>
+          w.lastHeartbeat = System.currentTimeMillis()
+          w.load = load
+          if draining && !w.draining then
+            w.drainingSince = w.lastHeartbeat
+            info(s"Worker ${w.info.id} is draining")
+          // Readers of ended or failed queries' attempts are dropped with them
+          val readers = w.readerUpdates.toMap.filter((a, _) => !stop.contains(a.query))
+          w.readerUpdates.clear()
+          // Without another worker, it stays for the queries it may still run, which may start over
+          val awaited  = liveStates.isEmpty && asking.exists(_ <= w.drainingSince)
+          val released = w.draining && !awaited && !holdsNeeded(w)
+          if released then
+            workerLeft(w)
+          HeartbeatReply(stop, readers = readers, released = released)
+        case _ =>
+          // A lost worker's attempts were given to others: it registers again before leasing
+          HeartbeatReply(stop, known = false)
+    }
+
+  /**
+    * Whether worker `w` may run the queued task `p`. A draining one takes no new task, unless no
+    * other worker takes tasks: then it finishes the queries that started before it drained
+    */
+  private def mayRun(w: WorkerState, p: Pending): Boolean =
+    !w.draining || liveStates.isEmpty && p.run.mayRunOn(w)
+
+  // Whether a query still needs an attempt on `w`
+  private def holdsNeeded(w: WorkerState): Boolean = runs.exists(r => !r.isDone && r.needs(w))
 
   def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] = lock
     .synchronized {
-      val pick: Pending => Boolean =
-        if leafOnly then
-          isLeaf
-        else
-          _ => true
-      def leasable = !closed && workers.get(worker).exists(!_.lost) && queue.exists(pick)
+      def state                                    = workers.get(worker).filter(!_.gone)
+      def pick(w: WorkerState): Pending => Boolean = p => (!leafOnly || isLeaf(p)) && mayRun(w, p)
+      def leasable = !closed && state.exists(w => queue.exists(pick(w)))
       if waitMillis > 0 && !leasable then
         lock.wait(waitMillis)
-      val w = workers.get(worker).filter(!_.lost)
-      val i = next(pick)
-      if closed || w.isEmpty || i < 0 then
+      val w = state
+      val i = w.fold(-1)(s => next(pick(s)))
+      if closed || i < 0 then
         None
       else
         val p = queue.remove(i)
@@ -959,9 +1004,9 @@ class ClusterCoordinator(
   // The exchange store of a durable cluster
   private def store: ExchangeStore = options.exchangeStore.get
 
-  private def start(plan: ClusterPlan, resumeId: Option[String]): QueryRun =
+  private def start(plan: ClusterPlan, resumeId: Option[String], asked: Long): QueryRun =
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
-    val run = QueryRun(id, plan, resumed = resumeId.isDefined)
+    val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked)
     run.prefetch()
     if run.durable && resumeId.isEmpty then
       ClusterCoordinator
@@ -1022,8 +1067,31 @@ class ClusterCoordinator(
 
     var lost = false
 
+    // It drained, and no query needed it anymore
+    var left = false
+
+    // When it said it is about to leave (0: it didn't)
+    var drainingSince = 0L
+
+    def draining: Boolean = drainingSince != 0L
+
+    /** It runs no task and serves no page */
+    def gone: Boolean = lost || left
+
+    def status: ClusterWorkerStatus =
+      if left then
+        ClusterWorkerStatus.LEFT
+      else if lost then
+        ClusterWorkerStatus.LOST
+      else if draining then
+        ClusterWorkerStatus.DRAINING
+      else
+        ClusterWorkerStatus.ACTIVE
+
     // Readers decided after this worker leased their attempts, sent with the next heartbeat
     val readerUpdates = mutable.LinkedHashMap.empty[AttemptId, IndexedSeq[Set[String]]]
+
+  end WorkerState
 
   /** One attempt of a task, on a worker */
   private final class Attempt(
@@ -1090,7 +1158,18 @@ class ClusterCoordinator(
 
     def attemptOf(n: Int): Option[Attempt] = Option(current).filter(_.number == n)
 
-  private final class QueryRun(val id: String, initial: ClusterPlan, resumed: Boolean):
+  private final class QueryRun(
+      val id: String,
+      initial: ClusterPlan,
+      resumed: Boolean,
+      askedMillis: Long
+  ):
+    // When a draining worker that may run this query was last there
+    var drainingMillis = 0L
+
+    /** Whether draining worker `w` still runs this query: its first run began before the drain */
+    def mayRunOn(w: WorkerState): Boolean = askedMillis <= w.drainingSince
+
     // The Bloom filters this query's fragments name by id, as KeyBloom.write wrote them
     val sharedBlooms = java.util.concurrent.ConcurrentHashMap[Long, Array[Byte]]()
 
@@ -1760,6 +1839,19 @@ class ClusterCoordinator(
         cs.exists((c, _) => !tasks(c.id).forall(_.committed >= 0))
 
     /**
+      * Whether this query still needs an attempt on worker `w`: one that runs, or whose pages only
+      * `w` has
+      */
+    def needs(w: WorkerState): Boolean = stages
+      .stages
+      .exists(s =>
+        tasks(s.id).exists { ts =>
+          val a = ts.current
+          a != null && (a.worker eq w) && !a.lost && needs(s.id) && !(durable && ts.committed >= 0)
+        }
+      )
+
+    /**
       * The consumers that read each bucket of task `task` of `stage`, from every stage reading it;
       * None while one of those stages waits for a re-planning barrier
       */
@@ -1836,7 +1928,7 @@ class ClusterCoordinator(
         val c  = ts.current
         if durable && ts.committed >= 0 then
           val on = ts.committedOn
-          if on != null && !on.lost && ts.committed != avoid then
+          if on != null && !on.gone && ts.committed != avoid then
             ProducerLocation.At(on.info, ts.committed)
           else
             ProducerLocation.Stored(ts.committed)
@@ -1911,14 +2003,14 @@ class ClusterCoordinator(
         Thread.sleep(options.heartbeatMillis)
         val now  = System.currentTimeMillis()
         val lost = lock.synchronized(
-          workers.values.filter(w => !w.lost && now - w.lastHeartbeat > options.leaseMillis).toSeq
+          workers.values.filter(w => !w.gone && now - w.lastHeartbeat > options.leaseMillis).toSeq
         )
         lost.foreach(workerLost)
         failWithoutWorkers(now)
         // Worker ids are per process, so a server would collect every worker it ever lost
         lock.synchronized(
           workers.filterInPlace((_, w) =>
-            !w.lost || now - w.lastHeartbeat < ClusterCoordinator.LostWorkerKeptMillis
+            !w.gone || now - w.lastHeartbeat < ClusterCoordinator.LostWorkerKeptMillis
           )
         )
     catch
@@ -1930,11 +2022,16 @@ class ClusterCoordinator(
     if liveStates.nonEmpty then
       lastLiveMillis = now
     else
+      // Draining workers finish the queries they work on
+      runs
+        .filter(r => workers.valuesIterator.exists(w => !w.gone && r.mayRunOn(w)))
+        .foreach(_.drainingMillis = now)
       runs
         .toSeq
         .filter(r =>
           !r.isDone && r.needsWorkers &&
-            now - math.max(r.startedMillis, lastLiveMillis) >= options.noWorkerMillis
+            now -
+            r.startedMillis.max(lastLiveMillis).max(r.drainingMillis) >= options.noWorkerMillis
         )
         .foreach(
           _.fail(
@@ -1949,6 +2046,23 @@ class ClusterCoordinator(
           )
         )
   }
+
+  // Worker `w` drained: no query needs its attempts, so none of them runs again
+  private def workerLeft(w: WorkerState): Unit =
+    w.left = true
+    info(s"Worker ${w.info.id} left")
+    for
+      run <- runs
+      row <- run.tasks
+      ts  <- row
+    do
+      if ts.committedOn eq w then
+        ts.committedOn = null
+      val a = ts.current
+      if a != null && (a.worker eq w) && !a.lost then
+        a.lost = true
+        a.end(ClusterTaskStatus.STOPPED)
+    lock.notifyAll()
 
   /**
     * Every attempt of worker `w` is lost: a task whose output some consumer still needs runs again

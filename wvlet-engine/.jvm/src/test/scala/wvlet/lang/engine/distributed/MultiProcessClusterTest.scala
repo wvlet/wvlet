@@ -20,6 +20,10 @@ import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.uni.test.UniTest
 
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
   * TPC-H and TPC-DS on 3 worker processes (child JVMs started by [[WorkerLauncher.LocalProcess]])
@@ -132,6 +136,69 @@ class MultiProcessClusterTest extends UniTest:
       workers.count(!_.isAlive) shouldBe 1
       cluster.stats.lostWorkers.get() shouldBe 1L
       cluster.stats.taskRetries.get() + cluster.stats.queryRetries.get() >= 1L shouldBe true
+    }
+  }
+
+  test("should retry no query while every worker process restarts under load") {
+    val options = ClusterOptions()
+      .withWorkers(2)
+      .withSlots(2)
+      .withTasks(3)
+      .withBuckets(4)
+      .withPageRows(512)
+      .withHeartbeatMillis(50)
+    withCluster(options) { (cluster, workers) =>
+      val clients = Executors.newFixedThreadPool(3)
+      val stop    = AtomicBoolean()
+      val runs    = AtomicInteger()
+      try
+        val load = Seq("q1.wv", "q3.wv", "q9.wv").map { name =>
+          clients.submit { () =>
+            val tpch = EngineConformance.tpch(
+              OptimizerOptions(),
+              declaredKeys = true,
+              accelerator = Some(ClusterAccelerator(cluster))
+            )
+            try
+              val unit = tpch.units.find(_.sourceFile.fileName == name).get
+              Iterator
+                .continually(tpch.run(unit).filterNot(_.matched).map(_.message))
+                .tapEach(_ => runs.incrementAndGet())
+                .takeWhile(_ => !stop.get())
+                .flatten
+                .toSeq
+            finally
+              tpch.close()
+          }
+        }
+        def ranMore(n: Int): Unit =
+          val until = runs.get() + n
+          while runs.get() < until && !load.exists(_.isDone) do
+            Thread.sleep(20)
+        ranMore(3)
+        workers.foreach { w =>
+          val config = w.config.withId(s"${w.config.id.get}-new")
+          WorkerLauncher.startAll(
+            cluster,
+            Seq(WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx1g")) -> config),
+            token,
+            logDir
+          )
+          // SIGTERM alone: Process.destroy closes stdin too, which stops the worker at once
+          w.process.toHandle.destroy()
+          w.process.waitFor(60, TimeUnit.SECONDS) shouldBe true
+          w.process.exitValue() shouldBe 0
+          ranMore(3)
+        }
+        stop.set(true)
+        load.flatMap(_.get(60, TimeUnit.SECONDS)) shouldBe Nil
+      finally
+        stop.set(true)
+        clients.shutdownNow()
+      end try
+      cluster.stats.lostWorkers.get() shouldBe 0L
+      cluster.stats.taskRetries.get() shouldBe 0L
+      cluster.stats.queryRetries.get() shouldBe 0L
     }
   }
 
