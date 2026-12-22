@@ -89,7 +89,7 @@ The same engine also runs in these places:
 
 | Where | How | Build |
 | --- | --- | --- |
-| Browser | [Wvlet Playground](https://wvlet.org/wvlet/playground/) and the Run buttons in the docs | JavaScript |
+| Browser | [Wvlet Playground](https://wvlet.org/wvlet/playground/) | JavaScript |
 | Node.js | `npm install -g @wvlet/cli` | JavaScript |
 | Java and Scala | [Embedded engine](/docs/bindings/jvm) in your JVM process | JVM |
 | BI tools and Spark | [JDBC driver](/docs/bindings/jdbc) for DBeaver, DataGrip, and Spark | JVM |
