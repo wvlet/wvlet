@@ -241,10 +241,10 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
         api.complete(worker, attempt, stats, keys)
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "fail") =>
-        val (worker, attempt, error, retry) = in(i =>
-          (i.readUTF(), readAttempt(i), readError(i), i.readBoolean())
+        val (worker, attempt, error, cause) = in(i =>
+          (i.readUTF(), readAttempt(i), readError(i), TaskFailure.valueOf(i.readUTF()))
         )
-        api.fail(worker, attempt, error, retry)
+        api.fail(worker, attempt, error, cause)
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "bloom") =>
         val (query, id) = in(i => (i.readUTF(), i.readLong()))
@@ -267,8 +267,17 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
   private val client = ClusterHttp.Client(token)
   private val base   = uri.stripSuffix("/")
 
-  private def send(name: String, waitMillis: Long = 0)(f: DataOutputStream => Unit): Array[Byte] =
-    client.send("POST", URI(s"${base}/cluster/${name}"), write(f), timeoutMillis + waitMillis)
+  // Sooner than other calls, so that a worker is heard again soon after a connection died
+  private val heartbeatTimeoutMillis = math.min(timeoutMillis, 10_000L)
+
+  private def send(name: String, waitMillis: Long = 0, timeoutMillis: Long = timeoutMillis)(
+      f: DataOutputStream => Unit
+  ): Array[Byte] =
+    try
+      client.send("POST", URI(s"${base}/cluster/${name}"), write(f), timeoutMillis + waitMillis)
+    catch
+      case e: java.io.IOException =>
+        throw CoordinatorUnreachable(e)
 
   private def call[A](name: String, waitMillis: Long = 0)(f: DataOutputStream => Unit)(
       reply: DataInputStream => A
@@ -277,11 +286,13 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
   def register(r: WorkerRegistration): Unit = call("register")(writeRegistration(_, r))(_ => ())
 
   def heartbeat(worker: String, load: WorkerLoad, draining: Boolean): HeartbeatReply =
-    call("heartbeat") { out =>
-      out.writeUTF(worker)
-      writeLoad(out, load)
-      out.writeBoolean(draining)
-    }(readHeartbeat)
+    read(
+      send("heartbeat", timeoutMillis = heartbeatTimeoutMillis) { out =>
+        out.writeUTF(worker)
+        writeLoad(out, load)
+        out.writeBoolean(draining)
+      }
+    )(readHeartbeat)
 
   def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] =
     call("lease", waitMillis) { out =>
@@ -315,12 +326,12 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
       writeKeyColumns(out, keys)
     }(_ => ())
 
-  def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit =
+  def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit =
     call("fail") { out =>
       out.writeUTF(worker)
       writeAttempt(out, attempt)
       writeError(out, error)
-      out.writeBoolean(retry)
+      out.writeUTF(cause.toString)
     }(_ => ())
 
   def bloom(query: String, id: Long): Array[Byte] =
@@ -421,6 +432,20 @@ final class HttpPageTransport(token: String, waitMillis: Long)
     extends PageTransport
     with LogSupport:
   private val client = ClusterHttp.Client(token)
+
+  override def probe(worker: WorkerInfo): WorkerProbe =
+    val uri    = URI(worker.address)
+    val socket = java.net.Socket()
+    try
+      socket.connect(InetSocketAddress(uri.getHost, uri.getPort), 1_000)
+      WorkerProbe.Reachable
+    catch
+      case e: java.net.ConnectException if String.valueOf(e.getMessage).contains("refused") =>
+        WorkerProbe.Refused
+      case _: java.io.IOException =>
+        WorkerProbe.Unknown
+    finally
+      socket.close()
 
   def fetcher(worker: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String): PageFetcher =
     import ClusterHttp.encode

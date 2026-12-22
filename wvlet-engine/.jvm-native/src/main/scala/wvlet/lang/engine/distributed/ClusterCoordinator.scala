@@ -645,6 +645,8 @@ class ClusterCoordinator(
     lock.synchronized(asking += asked)
     // The runs before this one, whose tasks belong to the same query
     var failedIds = Seq.empty[String]
+    // The worker whose failure the query runs again without
+    var blamed = Option.empty[(WorkerState, TaskFailure)]
     try
       while result.isEmpty do
         if cancel.isCancelled then
@@ -656,7 +658,8 @@ class ClusterCoordinator(
           else
             None
           ,
-          asked
+          asked,
+          blamed.map(_._1)
         )
         val number  = attempt
         val earlier = failedIds
@@ -664,13 +667,20 @@ class ClusterCoordinator(
         cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
         try
           result = Some(run.readResult())
+          // The worker did its part this time, as no other one was left
+          if run.usedAvoided then
+            blamed = None
           stats.resultRows.addAndGet(result.get.map(_.size.toLong).sum)
         catch
           case e: RetryQuery if attempt < options.queryAttempts =>
             warn(s"Running query ${run.id} again: ${e.getMessage}")
             stats.queryRetries.incrementAndGet()
             failedIds :+= run.id
+            blamed = blamed.orElse(run.blamed)
             attempt += 1
+          // The task's own error, which a run elsewhere might have avoided
+          case e: RetryQuery if run.blamed.isDefined =>
+            throw e.getCause
           case e: RetryQuery =>
             throw StatusCode
               .QUERY_EXECUTION_FAILURE
@@ -679,12 +689,19 @@ class ClusterCoordinator(
           cancel.progress.end(snapshot(run, number, earlier).stopped)
           finish(run)
       end while
+      // It worked without that worker, so the worker was at fault
+      blamed.foreach((w, cause) => lock.synchronized(strike(w, cause)))
       result.get
     finally
       lock.synchronized(asking -= asked)
     end try
 
   end run
+
+  private def strike(w: WorkerState, cause: TaskFailure): Unit =
+    w.strikes += System.currentTimeMillis() -> cause
+    if isSuspended(w) then
+      warn(s"Worker ${w.info.id} gets no tasks for a while: ${w.strikeSummary}")
 
   // When each query of `run` began, also while it is between two runs. With the lock
   private val asking = mutable.ArrayBuffer.empty[Long]
@@ -759,7 +776,8 @@ class ClusterCoordinator(
             heapMaxBytes = w.load.heapMaxBytes,
             exchangeMemoryBytes = w.load.exchangeBytes,
             spilledBytes = w.load.spilledBytes,
-            status = w.status
+            status = statusOf(w),
+            statusReason = Option.when(isSuspended(w))(w.strikeSummary)
           )
         }
     )
@@ -787,9 +805,25 @@ class ClusterCoordinator(
   def liveThreads: Int = lock.synchronized(liveStates.map(_.registration.threads).sum)
 
   // The workers that take new tasks. Called with the lock held
-  private def liveStates: Iterator[WorkerState] = workers
-    .valuesIterator
-    .filter(w => !w.gone && !w.draining)
+  private def liveStates: Iterator[WorkerState] =
+    val (struck, healthy) = present.partition(_.isStruck)
+    // Work goes on even if every worker looks bad
+    if healthy.nonEmpty then
+      healthy.iterator
+    else
+      struck.iterator
+
+  private def present: Seq[WorkerState] =
+    workers.valuesIterator.filter(w => !w.gone && !w.draining).toSeq
+
+  private def isSuspended(w: WorkerState): Boolean =
+    !w.gone && !w.draining && w.isStruck && present.exists(!_.isStruck)
+
+  private def statusOf(w: WorkerState): ClusterWorkerStatus =
+    if isSuspended(w) then
+      ClusterWorkerStatus.SUSPENDED
+    else
+      w.status
 
   // CoordinatorApi
 
@@ -803,10 +837,11 @@ class ClusterCoordinator(
               .version}: install the same version on every host"
         )
     lock.synchronized {
-      // A process restarted under the same id: the earlier one's attempts are gone
+      // A process restarted under the same id or address: the earlier one's attempts are gone
       workers
-        .get(r.worker.id)
-        .filter(!_.gone)
+        .values
+        .toSeq
+        .filter(w => !w.gone && (w.info.id == r.worker.id || w.info.address == r.worker.address))
         .foreach { w =>
           if holdsNeeded(w) then
             workerLost(w)
@@ -827,7 +862,7 @@ class ClusterCoordinator(
           // The answer that released it got lost
           HeartbeatReply(stop, released = true)
         case Some(w) if !w.gone =>
-          w.lastHeartbeat = System.currentTimeMillis()
+          w.contacted()
           w.load = load
           if draining && !w.draining then
             w.drainingSince = w.lastHeartbeat
@@ -847,11 +882,18 @@ class ClusterCoordinator(
     }
 
   /**
-    * Whether worker `w` may run the queued task `p`. A draining one takes no new task, unless no
-    * other worker takes tasks: then it finishes the queries that started before it drained
+    * The queued tasks worker `w` may run. A draining one takes no new task, unless no other worker
+    * takes tasks: then it finishes the queries that started before it drained
     */
-  private def mayRun(w: WorkerState, p: Pending): Boolean =
-    !w.draining || liveStates.isEmpty && p.run.mayRunOn(w)
+  private def mayRun(w: WorkerState): Pending => Boolean =
+    val live = liveStates.toSeq
+    if live.isEmpty then
+      p => w.draining && p.run.mayRunOn(w)
+    else if live.exists(_ eq w) then
+      val alone = live.sizeIs == 1
+      p => alone || !p.run.avoid.contains(w)
+    else
+      _ => false
 
   // Whether a query still needs an attempt on `w`
   private def holdsNeeded(w: WorkerState): Boolean = runs.exists(r => !r.isDone && r.needs(w))
@@ -859,8 +901,11 @@ class ClusterCoordinator(
   def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] = lock
     .synchronized {
       def state                                    = workers.get(worker).filter(!_.gone)
-      def pick(w: WorkerState): Pending => Boolean = p => (!leafOnly || isLeaf(p)) && mayRun(w, p)
-      def leasable = !closed && state.exists(w => queue.exists(pick(w)))
+      def pick(w: WorkerState): Pending => Boolean =
+        val may = mayRun(w)
+        p => (!leafOnly || isLeaf(p)) && may(p)
+      state.foreach(_.contacted())
+      def leasable = !closed && queue.nonEmpty && state.exists(w => queue.exists(pick(w)))
       if waitMillis > 0 && !leasable then
         lock.wait(waitMillis)
       val w = state
@@ -957,6 +1002,7 @@ class ClusterCoordinator(
           case _ =>
             None
     lock.synchronized {
+      workers.get(worker).filter(!_.gone).foreach(_.contacted())
       runs
         .find(_.id == attempt.query)
         .foreach { run =>
@@ -994,9 +1040,23 @@ class ClusterCoordinator(
 
   end complete
 
-  def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit = lock
-    .synchronized(runs.find(_.id == attempt.query))
-    .foreach(_.fail(error, retry))
+  def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = lock
+    .synchronized {
+      val on = workers.get(worker).filter(!_.gone)
+      on.foreach(_.contacted())
+      runs
+        .find(_.id == attempt.query)
+        .filter(!_.isDone)
+        .foreach { run =>
+          // Once: a query that fails on a second worker too is at fault itself
+          val elsewhere =
+            cause.fault.isDefined && run.avoid.isEmpty && liveStates.exists(w => !on.contains(w))
+          if elsewhere then
+            run.blamed = on.map(_ -> cause)
+            warn(s"Task ${attempt} failed on worker ${worker}, which ${cause.fault.get}: ${error}")
+          run.fail(error, retry = elsewhere || cause == TaskFailure.LostInput)
+        }
+    }
 
   def bloom(query: String, id: Long): Array[Byte] = lock
     .synchronized(runs.find(_.id == query))
@@ -1008,9 +1068,14 @@ class ClusterCoordinator(
   // The exchange store of a durable cluster
   private def store: ExchangeStore = options.exchangeStore.get
 
-  private def start(plan: ClusterPlan, resumeId: Option[String], asked: Long): QueryRun =
+  private def start(
+      plan: ClusterPlan,
+      resumeId: Option[String],
+      asked: Long,
+      avoid: Option[WorkerState]
+  ): QueryRun =
     val id  = resumeId.getOrElse(s"${idPrefix}${querySeq.incrementAndGet()}")
-    val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked)
+    val run = QueryRun(id, plan, resumed = resumeId.isDefined, asked, avoid)
     run.prefetch()
     if run.durable && resumeId.isEmpty then
       ClusterCoordinator
@@ -1066,6 +1131,43 @@ class ClusterCoordinator(
 
     @volatile
     var lastHeartbeat = System.currentTimeMillis()
+
+    // The lease runs from here: the last call, moved forward by pauses of the coordinator
+    @volatile
+    var heardMillis = lastHeartbeat
+
+    // What answered at its address since its last call
+    @volatile
+    var probe = Option.empty[WorkerProbe]
+
+    @volatile
+    var probing = false
+
+    var probedMillis = 0L
+
+    /** It called the coordinator. With the lock */
+    def contacted(): Unit =
+      lastHeartbeat = System.currentTimeMillis()
+      heardMillis = lastHeartbeat
+      probe = None
+
+    // When queries that failed here worked without this worker, and why they failed
+    val strikes = mutable.ArrayBuffer.empty[(Long, TaskFailure)]
+
+    /** Whether enough of its strikes are recent to give its tasks to others */
+    def isStruck: Boolean =
+      strikes.nonEmpty && {
+        val old = System.currentTimeMillis() - ClusterCoordinator.StrikeKeptMillis
+        strikes.filterInPlace((at, _) => at > old)
+        strikes.size >= ClusterCoordinator.Strikes
+      }
+
+    def strikeSummary: String =
+      s"${strikes.size} queries failed here in ${ClusterCoordinator.StrikeKeptMillis /
+          60_000} minutes and worked on other workers. The last time, it ${strikes
+          .lastOption
+          .flatMap(_._2.fault)
+          .getOrElse("failed")}"
 
     var load = WorkerLoad()
 
@@ -1166,8 +1268,16 @@ class ClusterCoordinator(
       val id: String,
       initial: ClusterPlan,
       resumed: Boolean,
-      askedMillis: Long
+      askedMillis: Long,
+      val avoid: Option[WorkerState]
   ):
+    // The worker whose failure ended this run, if that may be the worker's fault
+    var blamed = Option.empty[(WorkerState, TaskFailure)]
+
+    // Whether `avoid` got a task after all
+    @volatile
+    var usedAvoided = false
+
     // When a draining worker that may run this query was last there
     var drainingMillis = 0L
 
@@ -1899,6 +2009,8 @@ class ClusterCoordinator(
     def newAttempt(stage: Int, task: Int, w: WorkerState): TaskLease =
       val ts = tasks(stage)(task)
       ts.attempts += 1
+      if avoid.contains(w) then
+        usedAvoided = true
       val number = journal.fold(ts.attempts)(_.attempt(epoch, ts.attempts))
       ts.current = Attempt(number, w, id, stage, task)
       remember(ts.current)
@@ -2003,13 +2115,19 @@ class ClusterCoordinator(
 
   private def monitorLoop(): Unit =
     try
+      var last = System.currentTimeMillis()
       while !closed do
         Thread.sleep(options.heartbeatMillis)
         val now  = System.currentTimeMillis()
-        val lost = lock.synchronized(
-          workers.values.filter(w => !w.gone && now - w.lastHeartbeat > options.leaseMillis).toSeq
-        )
-        lost.foreach(workerLost)
+        val late = now - last - options.heartbeatMillis
+        last = now
+        lock.synchronized {
+          val here = workers.values.filter(!_.gone).toSeq
+          // While this process was paused, no worker could be heard
+          if late > options.heartbeatMillis then
+            here.foreach(w => w.heardMillis = math.min(w.heardMillis + late, now))
+          here.filter(isLost(_, now)).foreach(workerLost)
+        }
         failWithoutWorkers(now)
         // Worker ids are per process, so a server would collect every worker it ever lost
         lock.synchronized(
@@ -2020,6 +2138,41 @@ class ClusterCoordinator(
     catch
       case _: InterruptedException =>
         ()
+
+  // Whether silent worker `w` is gone. One whose process still answers may only be paused, so it
+  // gets more time, and one whose process doesn't exist gets none
+  private def isLost(w: WorkerState, now: Long): Boolean =
+    val silent = now - w.heardMillis
+    val apart  = options.heartbeatMillis * ClusterCoordinator.ProbeAfterHeartbeats
+    // A paused process accepts no connection, so probes in quick succession fill its queue
+    if silent > apart && now - w.probedMillis > apart && !w.probing then
+      w.probing = true
+      w.probedMillis = now
+      val t = Thread(
+        () =>
+          try
+            val heard = w.heardMillis
+            val found = transport.probe(w.info)
+            lock.synchronized {
+              if w.heardMillis == heard then
+                w.probe = Some(found)
+            }
+          finally
+            w.probing = false
+        ,
+        s"wvlet-cluster-probe-${w.info.id}"
+      )
+      t.setDaemon(true)
+      t.start()
+    w.probe match
+      case Some(WorkerProbe.Refused) =>
+        true
+      case Some(WorkerProbe.Reachable) =>
+        silent > options.leaseMillis * ClusterCoordinator.PausedLeases
+      case _ =>
+        silent > options.leaseMillis
+
+  end isLost
 
   // Queries that no worker can run: nothing else would ever end them
   private def failWithoutWorkers(now: Long): Unit = lock.synchronized {
@@ -2121,6 +2274,19 @@ object ClusterCoordinator:
   /** How long, and how many, ended attempts are remembered ([[ClusterCoordinator.taskSpans]]) */
   final val AttemptsKeptMillis: Long = 60L * 60 * 1000
   final val AttemptsKept             = 20_000
+
+  /** Missed heartbeats after which the coordinator looks whether the worker's process is there */
+  final val ProbeAfterHeartbeats = 3
+
+  /** Leases a silent worker keeps while its process still accepts connections */
+  final val PausedLeases = 3
+
+  /**
+    * Queries that failed on a worker and worked without it before it gets no tasks, and for how
+    * long each counts
+    */
+  final val Strikes                = 3
+  final val StrikeKeptMillis: Long = 10L * 60 * 1000
 
   /** How long a finished result waits for the root tasks' own reports, which carry their counts */
   final val LastReportMillis: Long = 500L

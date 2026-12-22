@@ -127,6 +127,10 @@ object ServerMetrics:
             "wvlet_cluster_workers_draining",
             "Workers finishing their tasks before they leave"
           )(one(live.count(_.status == ClusterWorkerStatus.DRAINING)))
+          .gauge(
+            "wvlet_cluster_workers_suspended",
+            "Workers that get no tasks because queries kept failing on them"
+          )(one(live.count(_.status == ClusterWorkerStatus.SUSPENDED)))
           .gauge("wvlet_cluster_queries_running", "Queries running on the cluster")(
             one(c.runningQueries)
           )

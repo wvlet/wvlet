@@ -31,6 +31,7 @@ import wvlet.uni.test.UniTest
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** An [[HttpCluster]] that plans for the workers it has, as a server runs one */
@@ -445,6 +446,157 @@ class HttpClusterMembershipTest extends UniTest:
       finally
         w.close()
     }
+  }
+
+  // Register a worker at `port` that never calls again, and wait until it counts as lost
+  private def silentMillis(leaseMillis: Long, port: Int): Long =
+    withCluster(options.withLeaseMillis(leaseMillis)) { cluster =>
+      val started = System.currentTimeMillis()
+      cluster
+        .coordinator
+        .register(
+          WorkerRegistration(WorkerInfo("w1", s"http://127.0.0.1:${port}"), slots = 1, threads = 1)
+        )
+      eventually(cluster.stats.lostWorkers.get() == 1L)
+      System.currentTimeMillis() - started
+    }
+
+  test(
+    "should give a silent worker more time while its process is there, and none once it is gone"
+  ) {
+    val socket = java.net.ServerSocket(0)
+    try silentMillis(leaseMillis = 500, socket.getLocalPort) >= 1_500L shouldBe true
+    finally socket.close()
+    // Nothing listens there now
+    silentMillis(leaseMillis = 60_000, socket.getLocalPort) < 9_000L shouldBe true
+  }
+
+  test("should count any call of a worker as a sign of life") {
+    withCluster(options.withLeaseMillis(200)) { cluster =>
+      val c = cluster.coordinator
+      c.register(WorkerRegistration(WorkerInfo("w1", "local"), slots = 1, threads = 1))
+      (0 until 30).foreach { _ =>
+        c.lease("w1", leafOnly = false, 0)
+        Thread.sleep(20)
+      }
+      c.liveWorkers shouldBe 1
+      eventually(c.liveWorkers == 0)
+    }
+  }
+
+  private def withTwoWorkers(
+      o: ClusterOptions
+  )(f: (HttpCluster, HttpClusterWorker, HttpClusterWorker) => Unit): Unit =
+    withCluster(o) { cluster =>
+      val w1 = worker(cluster, "w1", 1)
+      val w2 = worker(cluster, "w2", 1)
+      try
+        f(cluster, w1, w2)
+      finally
+        w1.close()
+        w2.close()
+    }
+
+  private def runQ3(cluster: HttpCluster): Seq[String] =
+    val op = clusterOp(cluster, "q3")
+    rows(EngineResult(op.schema, cluster.execute(op.plan)))
+
+  test("should run a query again without the worker it failed on, and suspend that worker") {
+    withTwoWorkers(options) { (cluster, w1, _) =>
+      w1.setOnTaskStart(_ => throw java.io.FileNotFoundException("/secret/orders.parquet"))
+      val expected  = withQuery("q3")(q => rows(engine.execute(q)))
+      def suspended = statuses(cluster).contains("w1" -> ClusterWorkerStatus.SUSPENDED)
+      Iterator
+        .continually(runQ3(cluster))
+        .take(50)
+        .takeWhile(_ => !suspended)
+        .foreach(_ shouldBe expected)
+      suspended shouldBe true
+      cluster.stats.queryRetries.get() shouldBe ClusterCoordinator.Strikes.toLong
+      val reason = cluster.coordinator.status("auto").workers.head.statusReason.get
+      reason shouldContain "couldn't read or write files"
+      // Other users see it
+      reason.contains("secret") shouldBe false
+      cluster.coordinator.liveWorkers shouldBe 1
+      runQ3(cluster) shouldBe expected
+      cluster.stats.queryRetries.get() shouldBe ClusterCoordinator.Strikes.toLong
+    }
+  }
+
+  test("should not blame a worker for a query that fails everywhere") {
+    withTwoWorkers(options) { (cluster, w1, w2) =>
+      Seq(w1, w2).foreach(
+        _.setOnTaskStart(_ => throw StatusCode.FILE_NOT_FOUND.newException("orders.parquet"))
+      )
+      (1 to ClusterCoordinator.Strikes).foreach { i =>
+        intercept[WvletLangException](runQ3(cluster)).statusCode shouldBe StatusCode.FILE_NOT_FOUND
+        cluster.stats.queryRetries.get() shouldBe i.toLong
+      }
+      statuses(cluster).map(_._2).distinct shouldBe Seq(ClusterWorkerStatus.ACTIVE)
+    }
+  }
+
+  test("should report a task's own error when no run is left") {
+    withTwoWorkers(options.withQueryAttempts(1)) { (cluster, w1, w2) =>
+      Seq(w1, w2).foreach(
+        _.setOnTaskStart(_ => throw StatusCode.PERMISSION_DENIED.newException("orders.parquet"))
+      )
+      intercept[WvletLangException](runQ3(cluster)).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    }
+  }
+
+  test("should not blame a worker on which the query then worked") {
+    withCluster(options) { cluster =>
+      val w1       = worker(cluster, "w1", 1)
+      val expected = withQuery("q3")(q => rows(engine.execute(q)))
+      try
+        (1 to ClusterCoordinator.Strikes).foreach { i =>
+          val w2      = worker(cluster, s"w2-${i}", 1)
+          val release = CountDownLatch(1)
+          try
+            // w2 is busy until it leaves, so only w1 is there to run the query again
+            w2.setOnTaskStart(_ => release.await(30, TimeUnit.SECONDS))
+            val failed = AtomicBoolean()
+            w1.setOnTaskStart { _ =>
+              if failed.compareAndSet(false, true) then
+                throw java.io.FileNotFoundException("orders.parquet")
+            }
+            val result = CompletableFuture.supplyAsync(() => runQ3(cluster))
+            eventually(cluster.stats.queryRetries.get() == i.toLong)
+            CompletableFuture.supplyAsync(() => w2.drain(30_000))
+            eventually(cluster.coordinator.liveWorkers == 1)
+            release.countDown()
+            result.get(30, TimeUnit.SECONDS) shouldBe expected
+          finally
+            release.countDown()
+            w2.close()
+        }
+        val w3 = worker(cluster, "w3", 1)
+        try statuses(cluster).toMap.apply("w1") shouldBe ClusterWorkerStatus.ACTIVE
+        finally w3.close()
+      finally
+        w1.close()
+    }
+  }
+
+  test("should not run a query again for an error of its own") {
+    withTwoWorkers(options) { (cluster, w1, w2) =>
+      Seq(w1, w2).foreach(_.setOnTaskStart(_ => throw ArithmeticException("/ by zero")))
+      intercept[WvletLangException](runQ3(cluster))
+      cluster.stats.queryRetries.get() shouldBe 0L
+    }
+  }
+
+  test("should tell a worker's failures from a query's") {
+    TaskFailure.of(RuntimeException(java.nio.file.NoSuchFileException("x"))) shouldBe
+      TaskFailure.Files
+    TaskFailure.of(StatusCode.PERMISSION_DENIED.newException("x")) shouldBe TaskFailure.Access
+    TaskFailure.of(CoordinatorUnreachable(java.io.IOException("x"))) shouldBe TaskFailure.LostInput
+    TaskFailure.of(OutOfMemoryError()) shouldBe TaskFailure.Memory
+    TaskFailure.of(NoClassDefFoundError("x")) shouldBe TaskFailure.Environment
+    TaskFailure.of(ProducerLost(ProducerTask("q", 0, 0))) shouldBe TaskFailure.LostInput
+    TaskFailure.of(StatusCode.RESOURCE_EXHAUSTED.newException("x")) shouldBe TaskFailure.Query
+    TaskFailure.of(StackOverflowError()) shouldBe TaskFailure.Query
   }
 
 end HttpClusterMembershipTest

@@ -14,6 +14,8 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.BuildInfo
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 
 /** One attempt of a task, numbered from 1 */
 final case class AttemptId(query: String, stage: Int, task: Int, attempt: Int):
@@ -102,6 +104,70 @@ final case class HeartbeatReply(
 )
 
 /**
+  * Why a task attempt failed. Those with a `fault` may come from the worker's host instead of the
+  * query, so the query runs once more without that worker. After a LostInput (a producer's output,
+  * or the coordinator's answer) it runs again on any worker
+  */
+enum TaskFailure(val fault: Option[String]):
+  case Query       extends TaskFailure(None)
+  case LostInput   extends TaskFailure(None)
+  case Files       extends TaskFailure(Some("couldn't read or write files"))
+  case Access      extends TaskFailure(Some("wasn't allowed to read the data"))
+  case Memory      extends TaskFailure(Some("ran out of memory"))
+  case Environment extends TaskFailure(Some("can't load a part of Wvlet or its setup"))
+
+object TaskFailure:
+  def of(e: Throwable): TaskFailure = Iterator
+    .iterate(e)(_.getCause)
+    .takeWhile(_ != null)
+    .take(20)
+    .map(kind)
+    .find(_ != Query)
+    .getOrElse(Query)
+
+  private def kind(e: Throwable): TaskFailure =
+    e match
+      case _: ProducerLost | _: CoordinatorUnreachable =>
+        LostInput
+      case _: java.nio.file.AccessDeniedException =>
+        Access
+      case _: java.io.IOException | _: java.io.UncheckedIOException =>
+        Files
+      case _: OutOfMemoryError =>
+        Memory
+      case _: LinkageError =>
+        Environment
+      case w: WvletLangException =>
+        w.statusCode match
+          case StatusCode.FILE_NOT_FOUND | StatusCode.CORRUPTED_DATA_FILE =>
+            Files
+          case StatusCode.PERMISSION_DENIED | StatusCode.UNAUTHENTICATED =>
+            Access
+          case StatusCode.CONNECTOR_NOT_INSTALLED =>
+            Environment
+          case _ =>
+            Query
+      case _ =>
+        Query
+
+end TaskFailure
+
+/** A call to the coordinator got no answer: a dropped connection, or a timeout */
+final class CoordinatorUnreachable(cause: java.io.IOException)
+    extends java.io.IOException(cause.toString, cause)
+
+/** What answers at a worker's address when its heartbeats stop */
+enum WorkerProbe:
+  /** Its process, though it may be paused */
+  case Reachable
+
+  /** Its host, which has no such process */
+  case Refused
+
+  /** Nothing, or it can't be told */
+  case Unknown
+
+/**
   * The control plane between workers and the coordinator (`design/distributed.md`, Leases and
   * retry). [[ClusterCoordinator]] implements it; a worker in the coordinator's process calls it
   * directly, and a worker in another process through a client of the same calls.
@@ -142,8 +208,8 @@ trait CoordinatorApi:
       keys: Map[Int, KeyStats]
   ): Unit
 
-  /** The attempt failed with `error`; with `retry`, the query runs again */
-  def fail(worker: String, attempt: AttemptId, error: Throwable, retry: Boolean): Unit
+  /** The attempt failed with `error`; `cause` says whether the query may run again */
+  def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit
 
   /**
     * The Bloom filter `id` of `query`'s fragments ([[KeyBloom.write]]), which they name instead of
@@ -160,6 +226,9 @@ trait PageTransport:
     * that can't be reached answers [[FetchResult.UnknownAttempt]]
     */
   def fetcher(worker: WorkerInfo, task: ProducerTask, attempt: Int, consumer: String): PageFetcher
+
+  /** Whether `worker`'s process is still there, asked when its heartbeats stop */
+  def probe(worker: WorkerInfo): WorkerProbe = WorkerProbe.Unknown
 
 /** Page fetchers that read a worker's attempts in the consumer's process */
 object PageTransport:

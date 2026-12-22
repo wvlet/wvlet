@@ -79,7 +79,7 @@ Runs on the local engine: local, durability none (input 1048576 bytes; local 0 m
 
 Start with **Cluster** in the [web UI](../usage/ui.md#cluster): it shows what every slot worked on and names what holds a query back, such as a skewed key, a slow or lost worker, or other queries using the slots. For scripts and alerts:
 
-- **Workers**: `getClusterInfo` of the [monitoring API](../usage/remote-server.md#monitoring-api) lists the workers with their running tasks, memory, and last heartbeat. Their `status` is `ACTIVE`, `DRAINING` (finishing its tasks before it leaves), `LEFT`, or `LOST`. Workers that left or were lost stay listed for an hour.
+- **Workers**: `getClusterInfo` of the [monitoring API](../usage/remote-server.md#monitoring-api) lists the workers with their running tasks, memory, and last heartbeat. Their `status` is `ACTIVE`, `DRAINING` (finishing its tasks before it leaves), `SUSPENDED` (see [A worker keeps failing](#a-worker-keeps-failing)), `LEFT`, or `LOST`. Workers that left or were lost stay listed for an hour.
 - **Stages of a query**: `getQueryDetail` reports each stage while the query runs. A stage whose slowest task takes much longer than the median, with much more input, is skewed. A task with more than one attempt ran again after its worker was lost.
 - **Past queries**: the [job history](../usage/remote-server.md#job-history) keeps the stages of finished queries, also after a restart. For example, `from wvlet_server.job_stages where max_task_millis > median_task_millis * 5` lists stages with a slow task.
 - **Metrics**: the server's [`/metrics`](../usage/remote-server.md#metrics-and-health-checks) covers the whole cluster. Each worker serves its own at the URL it prints when it starts, with the cluster token as the bearer token. Set `--port` to scrape it at a fixed address.
@@ -125,7 +125,13 @@ Workers take these options:
 
 A stopping worker waits up to 5 minutes; change that with `--drain-seconds`. Give the process manager at least as long before it kills the process: `TimeoutStopSec` in systemd (90 seconds by default) or `terminationGracePeriodSeconds` in Kubernetes (30 seconds by default).
 
-If a worker dies without draining, the server notices after 10 seconds without a heartbeat. Its tasks start again on the others, and some queries start over.
+If a worker's process dies without draining, the server notices within a few seconds. If its host stops answering, that takes 10 seconds, and a process that is only paused, for example by a long garbage collection, gets 30. The tasks of a lost worker start again on the others, and some queries start over.
+
+### A worker keeps failing
+
+One host can be set up wrong: a folder isn't mounted, its disk is full, or it has no credentials for a bucket. When a task fails for such a reason, the query runs once more without that worker. If the query then works, the failure counts against the worker. After three of them within 10 minutes, the worker is `SUSPENDED`: it gets no tasks until the failures are 10 minutes old, and `statusReason` and the Cluster view say what went wrong. The server's log has the full errors.
+
+To bring a worker back sooner, fix the host and restart the worker. If every worker looks bad, none is suspended.
 
 ## Troubleshooting
 

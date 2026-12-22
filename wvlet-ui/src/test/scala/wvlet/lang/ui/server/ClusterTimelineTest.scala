@@ -188,6 +188,17 @@ class ClusterTimelineTest extends UniTest:
       Seq((Some(5_000L), false, "left the cluster"), (None, false, "leaving, 0 of 2 busy"))
   }
 
+  test("should show a suspended worker, and not count its slots") {
+    val bad = worker("a").copy(status = ClusterWorkerStatus.SUSPENDED)
+    val a   = activity(
+      Seq(stage(0, status = QUEUED, queued = 4, finished = 0)),
+      Seq(span("b", 0, 0, 0, None, query = "other"), span("b", 0, 1, 0, None, query = "other")),
+      workers = Seq(bad, worker("b"))
+    )
+    ClusterTimeline.rows(a).map(_.note) shouldBe Seq("▲ suspended", "2 of 2 busy")
+    ClusterStory.of(a).headline shouldBe "This query waits for slots: 4 tasks queued"
+  }
+
   test("should name a skewed task that holds the query") {
     val slow = ClusterTask(3, RUNNING, 1, Some("a"), 31_000, inputBytes = 1200)
     val a    = activity(

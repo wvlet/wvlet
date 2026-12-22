@@ -232,6 +232,7 @@ scrape_configs:
 | `wvlet_memory_pool_reserved_bytes`, `wvlet_heap_used_bytes` | Memory pressure |
 | `wvlet_cluster_workers`, `wvlet_cluster_lost_workers_total` | Workers that died or lost their connection |
 | `wvlet_cluster_workers_draining` | Workers that finish their tasks before they leave |
+| `wvlet_cluster_workers_suspended` | Workers that get no tasks because queries kept failing on them |
 | `wvlet_cluster_tasks_queued` | Tasks waiting for a free slot |
 | `wvlet_cluster_task_retries_total`, `wvlet_cluster_query_retries_total` | Work done twice |
 

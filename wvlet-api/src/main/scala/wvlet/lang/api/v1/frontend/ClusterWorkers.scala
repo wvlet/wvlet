@@ -17,11 +17,13 @@ import java.time.Instant
 
 /**
   * Where a worker is. DRAINING ones were told to stop: they take no new tasks and leave once no
-  * query needs them. LEFT ones did so; LOST ones stopped answering
+  * query needs them, as LEFT ones did. SUSPENDED ones get no tasks for a while, because queries
+  * that failed there worked without them. LOST ones stopped answering
   */
 enum ClusterWorkerStatus:
   case ACTIVE,
     DRAINING,
+    SUSPENDED,
     LEFT,
     LOST
 
@@ -36,6 +38,8 @@ enum ClusterWorkerStatus:
   *   Output of its tasks held in memory until other workers read it
   * @param spilledBytes
   *   Task output written to its spool folder since it started
+  * @param statusReason
+  *   Why it is suspended
   */
 case class ClusterWorker(
     id: String,
@@ -50,7 +54,8 @@ case class ClusterWorker(
     heapMaxBytes: Long,
     exchangeMemoryBytes: Long,
     spilledBytes: Long,
-    status: ClusterWorkerStatus = ClusterWorkerStatus.ACTIVE
+    status: ClusterWorkerStatus = ClusterWorkerStatus.ACTIVE,
+    statusReason: Option[String] = None
 )
 
 /**
