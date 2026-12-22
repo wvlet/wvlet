@@ -269,7 +269,7 @@ For more on Wvlet's motivation and design, see the presentation slides at Trino 
 No single engine fits every workload. An in-process columnar engine suits local files and applications, a GPU suits heavy joins and aggregations, and a warehouse suits data that already lives there. Wvlet keeps one language across these choices, so each workload can run where it runs best:
 
 - The Wvlet engine runs multi-threaded on the JVM and as a native binary, and the same engine compiled to JavaScript runs in Node.js and in the browser; the [playground](./usage/playground.md) runs queries in your browser with no server.
-- An experimental GPU backend offloads joins and aggregations to NVIDIA GPUs (cudf), and falls back to the CPU for what the device can't run.
+- A GPU backend offloads joins and aggregations to NVIDIA GPUs (cudf), and falls back to the CPU for what the device can't run.
 - For data in a warehouse, the compiler generates SQL for DuckDB, Trino, Snowflake, or Hive.
 
 ## Architecture
