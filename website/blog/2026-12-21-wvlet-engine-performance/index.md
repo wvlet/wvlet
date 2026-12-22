@@ -38,7 +38,7 @@ We wanted to know whether a portable engine, written in Scala, could run at nati
 
 ![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
 
-Wvlet's times are close to DuckDB's on both suites. ClickHouse and DataFusion ran with their default settings through their Python packages. Both are built for more setups than this one, so read their numbers as references, not as a ranking.
+Wvlet's times are close to DuckDB's on both suites. ClickHouse ran in-process through chDB, and DataFusion through its Python bindings, which run the same C++ and Rust engines. We timed each against DuckDB in the same Python process, on the same Parquet files. Both used their default settings, and the queries are written in DuckDB's SQL, which ClickHouse runs with extra settings for standard SQL semantics. Neither was tuned for this machine, so read their numbers as references, not as a ranking.
 
 Individual queries stay close to DuckDB too, not only the average. At SF10, 80 of the 99 TPC-DS queries run within 1.5x of DuckDB's time, faster or slower. Each bar below is one query, as Wvlet's time divided by DuckDB's time:
 
