@@ -126,8 +126,8 @@ class QueryService(
     // The text as others see it: a URL in it may be presigned
     lazy val shownQuery: String = UrlRedaction.redact(request.query)
 
-  private val workers: ExecutorService = Executors.newFixedThreadPool(
-    config.maxRunningQueries,
+  // Unbounded, since admission bounds the queries, whose limit an admin may raise
+  private val workers: ExecutorService = Executors.newCachedThreadPool(
     ThreadUtil.newDaemonThreadFactory("wvlet-query-service")
   )
 
@@ -185,7 +185,9 @@ class QueryService(
   val admission: JobAdmission = JobAdmission(
     QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries)),
     queueConfig,
-    hasMemory = () => !memoryPool.isOverCapacity
+    hasMemory = () => !memoryPool.isOverCapacity,
+    memoryUse =
+      () => s" (${memoryPool.reservedBytes * 100 / memoryPool.capacityBytes.max(1L)}% of its pool)"
   )
 
   private val lock = admission.lock

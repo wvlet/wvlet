@@ -20,6 +20,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.uni.log.LogSupport
 import wvlet.lang.server.auth.Authenticator.principalOf
+import wvlet.lang.server.job.QueuePath
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.util.ElapsedTime
 
@@ -76,6 +77,7 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv, cluster: Ser
     val engine                             = TaskRunner.default.load
     val rt                                 = Runtime.getRuntime
     def bounded(bytes: Long): Option[Long] = Option.when(bytes != Long.MaxValue)(bytes)
+    val limits                             = queryService.admission.limitsOf(QueuePath.root)
     ClusterInfo(
       version = BuildInfo.version,
       serverId = queryService.serverId,
@@ -86,8 +88,8 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv, cluster: Ser
         running = stats.running,
         queued = stats.queued,
         finished = stats.finished,
-        maxRunning = config.maxRunningQueries,
-        maxQueued = config.maxQueuedQueries
+        maxRunning = limits.maxRunning.getOrElse(config.maxRunningQueries),
+        maxQueued = limits.maxQueued.getOrElse(config.maxQueuedQueries)
       ),
       memoryPool = MemoryPoolInfo(
         reservedBytes = pool.reservedBytes,
@@ -98,7 +100,7 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv, cluster: Ser
         lowMemoryKillerDelayMillis = pool.killDelay.map(_.toMillis)
       ),
       queryWorkers = ThreadPoolLoad(
-        threads = config.maxRunningQueries,
+        threads = limits.maxRunning.getOrElse(config.maxRunningQueries),
         busy = stats.running,
         waitingTasks = stats.queued
       ),

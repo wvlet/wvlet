@@ -127,7 +127,13 @@ class JobStoreTest extends UniTest:
           JobWrite.Create(job("admins", user = "admin", org = None).copy(ownerAdmin = true))
         )
       )
-      val api              = JobApiImpl(s, AccessControl.allowAll, queries = null, flows = null)
+      val api = JobApiImpl(
+        s,
+        AccessControl.allowAll,
+        queries = null,
+        flows = null,
+        JobAdmission(QueueLimits(), QueueConfig.default)
+      )
       def as(p: Principal) = RequestAttributes.empty.updated(Authenticator.identity, p)
       val alice            = as(Principal("alice", org = Some("a")))
       // A user named like the admin isn't the admin
@@ -232,6 +238,41 @@ class JobStoreTest extends UniTest:
     withStore(keep)(_.movedAside shouldBe None)
   }
 
+  test("should keep changed queue limits over a restart until the queue's configuration changes") {
+    val config = newConfig()
+    val batch  = QueuePath.parse("batch")
+    // Opens a server's store with a queues file that allows `fileLimit` jobs in batch
+    def withLimits(fileLimit: Int)(body: (QueueLimitStore, JobAdmission) => Unit): Unit =
+      withStore(config) { s =>
+        val admission = JobAdmission(
+          QueueLimits(Some(8)),
+          QueueConfig.parse(s"{\"queues\": {\"batch\": {\"maxRunning\": ${fileLimit}}}}")
+        )
+        val limits = QueueLimitStore(s, admission)
+        limits.load()
+        body(limits, admission)
+      }
+
+    withLimits(2) { (limits, admission) =>
+      limits.set(batch, QueueOverride(maxRunning = Some(5)), reset = false)
+      limits.set(batch, QueueOverride(weight = Some(3)), reset = false)
+      limits.set(QueuePath.root, QueueOverride(maxRunning = Some(9)), reset = false)
+      admission.limitsOf(batch) shouldBe QueueLimits(Some(5), weight = 3)
+    }
+    withLimits(2) { (limits, admission) =>
+      admission.limitsOf(batch) shouldBe QueueLimits(Some(5), weight = 3)
+      admission.limitsOf(QueuePath.root).maxRunning shouldBe Some(9)
+    }
+    // The edited file wins, and still does when it is changed back
+    withLimits(4)((limits, admission) => admission.limitsOf(batch) shouldBe QueueLimits(Some(4)))
+    withLimits(2) { (limits, admission) =>
+      admission.limitsOf(batch) shouldBe QueueLimits(Some(2))
+      admission.limitsOf(QueuePath.root).maxRunning shouldBe Some(9)
+      limits.set(QueuePath.root, QueueOverride(), reset = true)
+      admission.limitsOf(QueuePath.root).maxRunning shouldBe Some(8)
+    }
+  }
+
   private def clusterQuery(id: String, stages: Int): ClusterQuery = ClusterQuery(
     id,
     attempt = 1,
@@ -277,7 +318,13 @@ class JobStoreTest extends UniTest:
     withStore(config) { s =>
       s.clusterQueries("q1") shouldBe ran
       s.clusterQueries("q10") shouldBe Nil
-      val api              = JobApiImpl(s, AccessControl.allowAll, queries = null, flows = null)
+      val api = JobApiImpl(
+        s,
+        AccessControl.allowAll,
+        queries = null,
+        flows = null,
+        JobAdmission(QueueLimits(), QueueConfig.default)
+      )
       def as(user: String) = RequestAttributes
         .empty
         .updated(Authenticator.identity, Principal(user, org = Some("a")))

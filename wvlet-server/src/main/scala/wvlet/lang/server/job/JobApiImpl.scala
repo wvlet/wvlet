@@ -45,8 +45,13 @@ import scala.util.Try
   * Reads, cancels, and retries jobs with the visibility of `listQueries`: a caller's own jobs, the
   * org's for an org admin, and all for a server admin ([[QueryService.canSee]])
   */
-class JobApiImpl(store: JobStore, access: AccessControl, queries: QueryService, flows: FlowApi)
-    extends JobApi:
+class JobApiImpl(
+    store: JobStore,
+    access: AccessControl,
+    queries: QueryService,
+    flows: FlowApi,
+    admission: JobAdmission
+) extends JobApi:
   // The jobs that retry requests of flow runs started, so that a request sent again starts no other
   private val flowRetries =
     new java.util.LinkedHashMap[(Principal, ULID), Promise[JobActionResult]]:
@@ -65,15 +70,23 @@ class JobApiImpl(store: JobStore, access: AccessControl, queries: QueryService, 
     store
       .get(request.jobId)
       .filter(visibleTo(viewer))
+      .map(withReason)
       // Others' jobs answer like missing ones, so their ids don't leak
       .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Job not found: ${request.jobId}"))
+
+  private def withReason(job: JobInfo): JobInfo =
+    if job.state == JobState.QUEUED then
+      job.copy(waitingReason = admission.waitingReason(job.jobId))
+    else
+      job
 
   override def getJobStages(request: JobRequest, attributes: RequestAttributes): JobStages =
     val job = getJob(request, attributes)
     JobStages(job.jobId, store.clusterQueries(job.jobId))
 
-  override def listJobs(request: JobListRequest, attributes: RequestAttributes): JobList = store
-    .list(request, visibleTo(principalOf(attributes)))
+  override def listJobs(request: JobListRequest, attributes: RequestAttributes): JobList =
+    val page = store.list(request, visibleTo(principalOf(attributes)))
+    page.copy(jobs = page.jobs.map(withReason))
 
   // A cancelled query is CANCELED in QueryService before its worker reports it to the store
   private def stateOf(job: JobInfo): JobState =

@@ -60,6 +60,44 @@ object QueuePath:
   /** The path of `batch/etl`; empty for the root */
   def parse(path: String): QueuePath = QueuePath(path.split('/').filter(_.nonEmpty).toList)
 
+/** Settings that replace those of a queue; None keeps the queue's own */
+case class QueueOverride(
+    maxRunning: Option[Int] = None,
+    maxQueued: Option[Int] = None,
+    weight: Option[Int] = None,
+    priority: Option[Int] = None
+):
+  def isEmpty: Boolean = this == QueueOverride()
+
+  /** These settings, with those of `other` where it has any */
+  def updated(other: QueueOverride): QueueOverride = QueueOverride(
+    other.maxRunning.orElse(maxRunning),
+    other.maxQueued.orElse(maxQueued),
+    other.weight.orElse(weight),
+    other.priority.orElse(priority)
+  )
+
+  def applyTo(l: QueueLimits): QueueLimits = QueueLimits(
+    maxRunning.orElse(l.maxRunning),
+    maxQueued.orElse(l.maxQueued),
+    weight.getOrElse(l.weight),
+    priority.getOrElse(l.priority)
+  )
+
+/** What keeps a waiting job from running */
+enum JobWait:
+  /** A queue on its path runs as many jobs as it may */
+  case QueueAtLimit(queue: QueuePath, running: Int, maxRunning: Int)
+
+  /** Another job of its session runs */
+  case SessionBusy
+
+  /** The machine is short of what running jobs will free */
+  case Resources
+
+  /** It could run now, and starts with the next dispatch */
+  case Turn
+
 /** The queue on a job's path that had no room for one more waiting job */
 case class QueueFull(queue: QueuePath, queued: Int)
 
@@ -120,6 +158,37 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
       n.children.valuesIterator.foreach(visit)
     visit(root)
     counts.result()
+
+  /** What keeps job `jobId` from running; None unless it waits and is [[ready]] */
+  def waitOf(jobId: String, hasResources: Boolean): Option[JobWait] = waitingJobs
+    .get(jobId)
+    .filter(_.ready)
+    .map { e =>
+      e.leaf
+        .upward
+        .collectFirst {
+          case n if !n.hasSlot =>
+            JobWait.QueueAtLimit(n.path, n.running, n.limits.maxRunning.getOrElse(0))
+        }
+        .getOrElse {
+          if busySessions.contains(e.session) then
+            JobWait.SessionBusy
+          else if !hasResources && root.running > 0 then
+            JobWait.Resources
+          else
+            JobWait.Turn
+        }
+    }
+
+  /** The [[ready]] job that has waited longest in each queue, those below it included */
+  def longestWaiting: Map[QueuePath, String] =
+    waitingJobs
+      .valuesIterator
+      .filter(_.ready)
+      .toSeq
+      .sortBy(-_.seq)
+      .flatMap(e => e.leaf.upward.map(_.path -> e.jobId))
+      .toMap
 
   /**
     * Takes over changed settings. A queue over its new limit keeps its jobs, and starts or accepts
