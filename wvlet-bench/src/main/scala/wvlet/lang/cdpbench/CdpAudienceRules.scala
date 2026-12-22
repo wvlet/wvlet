@@ -240,7 +240,8 @@ object CdpAudienceRules:
     minCount = minCount
   )
 
-  // A product or campaign condition: events whose product's or campaign's attribute is the value
+  // A product, campaign, or order-lines condition: events or lines whose product's or campaign's
+  // attribute is the value
   private def reference(
       kind: String,
       a: String,
@@ -492,8 +493,28 @@ object CdpAudienceRules:
   )
 
   // The candidate conditions of generated audiences: attribute values, event counts of one source,
-  // and event counts of any source
-  private case class Pools(attrConds: Seq[Cond], sourced: Seq[Cond], anySource: Seq[Cond])
+  // event counts of any source, and counts of events or order lines by a product's or campaign's
+  // attribute, by kind
+  private case class Pools(
+      attrConds: Seq[Cond],
+      sourced: Seq[Cond],
+      anySource: Seq[Cond],
+      catalog: Seq[Seq[Cond]]
+  )
+
+  // The kinds that count events or order lines through the catalogs
+  private val catalogKinds: Seq[String] = Seq("product", "campaign", "order_lines")
+
+  // The share of wide audiences' conditions drawn from the catalog kinds
+  private val catalogShare: Double = 0.25
+
+  private def catalogFamily(
+      kind: String,
+      attribute: String,
+      source: String,
+      eventType: String,
+      windowSec: Long
+  ): String = s"c:${kind}/${attribute}/${source}/${eventType}/${windowSec}"
 
   // A generated audience: its rules, estimated share, key, and the families of its conditions
   private case class Pick(
@@ -623,8 +644,8 @@ object CdpAudienceRules:
 
   /**
     * The candidate conditions of generated audiences, each with its share of the population:
-    * attribute values, event counts of one source, and event counts of any source. Refuses
-    * candidates without a population or event counts
+    * attribute values, event counts of one source, event counts of any source, and counts by a
+    * product's or campaign's attribute. Refuses candidates without a population or event counts
     */
   private def pools(candidates: Seq[CdpAudienceCandidate]): Pools =
     val population = candidates.find(_.kind == "population").map(_.members).getOrElse(0L)
@@ -659,7 +680,36 @@ object CdpAudienceRules:
     val sourced = eventsOf(anySource = false)
     if sourced.isEmpty then
       throw StatusCode.INVALID_ARGUMENT.newException("no event counts to curate audiences from")
-    Pools(attrConds, sourced, eventsOf(anySource = true))
+    def catalogOf(kind: String): Seq[Cond] = candidates
+      .filter(c => c.kind == kind && usable(c))
+      .sortBy(c => (c.attribute, c.value, c.eventSource, c.eventType, c.windowSec, c.minCount))
+      .map { c =>
+        val family = catalogFamily(c.kind, c.attribute, c.eventSource, c.eventType, c.windowSec)
+        Cond(
+          (a, g, k) =>
+            reference(
+              c.kind,
+              a,
+              g,
+              k,
+              c.eventSource,
+              c.eventType,
+              c.attribute,
+              c.value,
+              c.windowSec,
+              c.minCount
+            ),
+          share(c),
+          s"${family}/${c.value}/${c.minCount}",
+          family
+        )
+      }
+    Pools(
+      attrConds,
+      sourced,
+      eventsOf(anySource = true),
+      catalogKinds.map(catalogOf).filter(_.nonEmpty)
+    )
 
   end pools
 
@@ -678,8 +728,9 @@ object CdpAudienceRules:
     * shape doesn't depend on other audiences' draws. Its groups target shares that combine by Or to
     * its target, assuming independence; a group adds conditions greedily, each the one bringing the
     * group's estimated share closest to a target stepping geometrically down to the group's, never
-    * two of one family. An events condition has no source with probability `anySource`; conditions
-    * after a group's first may be negated event counts, and every fifth audience starts with a
+    * two of one family. A quarter of the conditions count events or order lines through the
+    * catalogs, each kind as often. An events condition has no source with probability `anySource`;
+    * conditions after a group's first may be negated counts, and every fifth audience starts with a
     * reference to an earlier generated audience: one of the deepest whose chain the reference keeps
     * within `refDepth`, so chains reach the limit, then the closest in share
     */
@@ -731,11 +782,17 @@ object CdpAudienceRules:
     val attrConds = pool.attrConds
     val sourced   = pool.sourced
     val anySource = pool.anySource
-    val out       = collection.mutable.ArrayBuffer.empty[CdpAudienceRule]
-    val groups    = 1 + rnd.nextInt(complexity.groups)
-    val target    = 1 - math.pow(1 - targetShare, 1.0 / groups)
-    var depth     = 0
-    var miss      = 1.0
+    // The simple preset's rule streams keep their conditions
+    val catalog =
+      if complexity.isSimple then
+        Nil
+      else
+        pool.catalog
+    val out    = collection.mutable.ArrayBuffer.empty[CdpAudienceRule]
+    val groups = 1 + rnd.nextInt(complexity.groups)
+    val target = 1 - math.pow(1 - targetShare, 1.0 / groups)
+    var depth  = 0
+    var miss   = 1.0
     // Groups start from the same state, so a group never starts with an earlier group's first
     // condition, or two groups could be the same
     val firsts = collection.mutable.Set.empty[String]
@@ -760,14 +817,21 @@ object CdpAudienceRules:
               anySource
             else
               sourced
-          val choices =
-            if k == 0 then
-              attrConds ++ events
+          def closest(attrs: Seq[Cond], counts: Seq[Cond]): Option[Cond] =
+            val choices =
+              if k == 0 then
+                attrs ++ counts
+              else
+                attrs ++ counts ++ counts.map(negated)
+            choices
+              .filterNot(c => families.contains(c.family) || k == 0 && firsts.contains(c.key))
+              .minByOption(c => distance(share * c.share, goal))
+          val fromCatalog =
+            if catalog.nonEmpty && rnd.nextDouble() < catalogShare then
+              closest(Nil, catalog(rnd.nextInt(catalog.size)))
             else
-              attrConds ++ events ++ events.map(negated)
-          choices
-            .filterNot(c => families.contains(c.family) || k == 0 && firsts.contains(c.key))
-            .minByOption(c => distance(share * c.share, goal)) match
+              None
+          fromCatalog.orElse(closest(attrConds, events)) match
             case Some(c) =>
               if k == 0 then
                 firsts += c.key
@@ -827,6 +891,8 @@ object CdpAudienceRules:
             s"a:${r.attribute}"
           case "events" =>
             s"e:${r.eventSource}/${r.eventType}/${r.windowSec}"
+          case k if catalogKinds.contains(k) =>
+            catalogFamily(k, r.attribute, r.eventSource, r.eventType, r.windowSec)
           case _ =>
             s"r:${r.ref}"
       def replace(r: CdpAudienceRule, by: CdpAudienceRule): Seq[CdpAudienceRule] = rules.map(x =>
@@ -838,7 +904,7 @@ object CdpAudienceRules:
       val groups                  = rules.groupBy(_.grp).toSeq.sortBy(_._1)
       def conds(g: Int): Seq[Int] = rules.filter(_.grp == g).map(_.cond).distinct
       val counts                  = rules
-        .filter(_.kind == "events")
+        .filter(r => r.kind == "events" || catalogKinds.contains(r.kind))
         .map { r => () =>
           val n =
             if r.minCount <= 1 || rnd.nextBoolean() then

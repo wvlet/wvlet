@@ -387,8 +387,10 @@ class CdpGenTest extends UniTest:
       .withAudiences(24)
       .withSegmentComplexity(complexity)
       .withSegmentProbe(probe)
-    val runId    = s"${complexity.name}-${System.nanoTime()}"
-    val arms     = CdpStrategy.all.map(s => CdpBenchArm(s, newDbPath(runId, s.name), run))
+    val runId = s"${complexity.name}-${System.nanoTime()}"
+    val arms  = (CdpStrategy.all :+ CdpStrategy.L2Auto).map(s =>
+      CdpBenchArm(s, newDbPath(runId, s.name), run)
+    )
     val ref      = arms.head
     val baseline = CdpBenchArm(CdpStrategy.B, newDbPath(runId, CdpStrategy.B.name), run)
     val oracle   = CdpOracle(run)
@@ -401,6 +403,9 @@ class CdpGenTest extends UniTest:
       (shapes.map(_.conditions).max > 2) shouldBe true
       (shapes.map(_.anySource).sum > 0) shouldBe true
       CdpAudienceRules.refDepths(ref.audienceRules).values.max shouldBe complexity.refDepth
+      // The curated audiences read the catalogs and order lines
+      ref.audienceRules.filter(_.audience.startsWith("g")).map(_.kind).distinct.sorted shouldBe
+        Seq("attribute", "audience", "campaign", "events", "order_lines", "product")
       val segments = Seq.newBuilder[CdpSegmentWindowRow]
       run
         .clock
@@ -415,15 +420,20 @@ class CdpGenTest extends UniTest:
           oracle.epoch(e)
           CdpOracle.assertAgree(ref.arm, refOutputs, oracle, e)
           segments ++= CdpSegmentCheck.agree(baseline, oracle, e)
-          // Levels 0 to the depth each added audiences, and the last left none pending
-          arms.foreach { a =>
-            CdpChecks
-              .text(a.rows("from cdp.main.audience_levels\nselect level, pending\norder by level"))
-              .map(_.head) shouldBe (0 to complexity.refDepth).map(_.toString)
-            CdpChecks
-              .text(a.rows("from cdp.main.audience_levels\nwhere added = 0 or pending = 0"))
-              .size shouldBe 1
-          }
+          // Levels 0 to the depth each added audiences, and the last left none pending; L2-auto's
+          // models have no levels
+          arms
+            .filterNot(_.strategy == CdpStrategy.L2Auto)
+            .foreach { a =>
+              CdpChecks
+                .text(
+                  a.rows("from cdp.main.audience_levels\nselect level, pending\norder by level")
+                )
+                .map(_.head) shouldBe (0 to complexity.refDepth).map(_.toString)
+              CdpChecks
+                .text(a.rows("from cdp.main.audience_levels\nwhere added = 0 or pending = 0"))
+                .size shouldBe 1
+            }
         }
       val checked = segments.result()
       checked.map(_.audience).distinct.size shouldBe 24
