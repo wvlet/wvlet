@@ -32,6 +32,19 @@ private[engine] object CollectionArguments:
       case _ =>
         mismatch(name, "list", argType, v)
 
+  /**
+    * Fail for an argument whose type is never a list, also when its values are NULL, as DuckDB does
+    */
+  def requireList(name: String, arg: VExpr): Unit =
+    arg.ptype match
+      // A CASE of only NULLs is typed as text; other text fails when it is read
+      case PType.AnyT | PType.Null | PType.Str | _: PType.ListT =>
+        ()
+      case t =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"${name} needs a list, but got a value of type ${t.name}")
+
   /** The value of `arg` as a map. NULL stays null */
   def map(name: String, arg: VExpr, v: Any): Map[Any, Any] =
     v match
