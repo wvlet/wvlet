@@ -572,6 +572,9 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
         case q: ExecuteQuery =>
           processQuery(q)
         case ExecuteSave(save, queryPlan) =>
+          if activeEngineSession.isEmpty then
+            // Before the queries of its tests run
+            GenSQL.checkTarget(GenSQL.bindSaveTarget(save))
           // Evaluate test/debug if exists, which report their own results
           process(queryPlan)
           report(executeSave(save))

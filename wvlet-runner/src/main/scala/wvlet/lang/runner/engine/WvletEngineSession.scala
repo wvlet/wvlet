@@ -54,6 +54,7 @@ import wvlet.lang.engine.catalog.RemoteFiles
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.hosted.HostedCatalog
 import wvlet.lang.engine.catalog.hosted.HostedCompileCatalog
+import wvlet.lang.engine.catalog.hosted.HostedTableWriter
 import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.StringRows
 import wvlet.lang.engine.catalog.TableSource
@@ -469,10 +470,87 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         case _ =>
           None
 
-  // Fails when a statement changes `name` of a hosted catalog
-  private def checkNotHosted(name: String): Unit = hostedOf(name).foreach((h, _, _) =>
-    throw HostedCompileCatalog.readOnly(h)
-  )
+  // Fails when `statement` changes `name` of a hosted catalog
+  private def checkNotHosted(name: String, statement: String = "This statement"): Unit = hostedOf(
+    name
+  ).foreach { (h, _, _) =>
+    h.writer
+    throw HostedCompileCatalog.notSupported(h, statement)
+  }
+
+  // Runs `write` on the hosted catalog that table `name` belongs to; false when it is in none
+  private def onHosted(
+      name: String
+  )(write: (HostedCatalog, HostedTableWriter, String, String) => Unit): Boolean =
+    hostedOf(name) match
+      case Some((h, schema, table)) =>
+        val w = h.writer
+        outsideTransaction(s"Writing to the ${h.kind} ${h.name}")
+        if building then
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"A build can't write to the ${h.kind} ${h.name}")
+        write(h, w, schema, table)
+        true
+      case None =>
+        false
+
+  private def saveToHosted(save: Save)(using Context): Boolean =
+    onHosted(save.targetName) { (h, w, schema, table) =>
+      val name                                   = s"${h.name}.${schema}.${table}"
+      def unsupported(what: String)              = throw HostedCompileCatalog.notSupported(h, what)
+      def rows(): wvlet.lang.engine.EngineResult = queryEngine.execute(save.inputRelation)
+      save match
+        case s: SaveTo if s.saveOptions.nonEmpty =>
+          unsupported(s"The option ${s.saveOptions.head.key.fullName} of save to")
+        case s: SaveTo =>
+          if !s.ifNotExists || h.find(schema, table, name).isEmpty then
+            val (columns, batches) = writer.rowsFor(name, rows())
+            if s.ifNotExists then
+              w.createWith(schema, table, columns, batches)
+            else
+              w.replace(schema, table, columns, batches)
+        case a: AppendTo if a.keyColumns.isEmpty && !a.isMerge =>
+          val existing = h
+            .columns(schema, table)
+            // A missing table is created from its declaration
+            .orElse(
+              TableBindings
+                .declarationFor(a.targetName)
+                .map(d => unconstrained(h, tableSpecOf(a.targetName, d.columns)))
+            )
+          val (columns, batches) = writer.rowsFor(name, rows(), existing, a.columns.map(_.leafName))
+          w.append(schema, table, columns, batches)
+        case _: AppendTo =>
+          unsupported("append to with keys")
+        case other =>
+          unsupported(other.nodeName)
+    }
+
+  private def createHosted(c: CreateTable, spec: TableWriter.TableSpec): Boolean =
+    onHosted(c.table.fullName) { (h, w, schema, table) =>
+      val exists = h.find(schema, table, table).isDefined
+      if exists && !c.ifNotExists && !c.replace then
+        throw StatusCode
+          .TABLE_ALREADY_EXISTS
+          .newException(s"Table ${h.name}.${schema}.${table} already exists")
+      if !exists || c.replace then
+        w.create(schema, table, unconstrained(h, spec), replace = exists)
+    }
+
+  // Other engines write a catalog's tables too, and wouldn't keep Wvlet's constraints and defaults
+  private def unconstrained(h: HostedCatalog, spec: TableWriter.TableSpec): Schema =
+    if spec.uniqueKeys.nonEmpty || spec.columns.exists(s => s.notNull || s.default != null) then
+      throw HostedCompileCatalog.notSupported(h, "A constraint or default of a column")
+    spec.schema
+
+  private def dropHosted(d: DropTable): Boolean =
+    onHosted(d.table.fullName) { (h, w, schema, table) =>
+      if !w.drop(schema, table) && !d.ifExists then
+        throw StatusCode
+          .TABLE_NOT_FOUND
+          .newException(s"Table ${h.name}.${schema}.${table} is not found")
+    }
 
   /** The compile-time catalog of the hosted catalog `name` */
   def hostedCatalog(name: String): Catalog = HostedCompileCatalog(
@@ -2457,12 +2535,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // Runs a save statement
   private def saveStatement(save: Save)(using ctx: Context): Unit =
-    def tableName(s: Save): String =
-      checkNotHosted(s.targetName)
-      tableKey(s.targetName)
+    def tableName(s: Save): String = tableKey(s.targetName)
     guarded {
       GenSQL.bindSaveTarget(pinReads(save)) match
-        case s: SaveTo if s.isForFile =>
+        case s if s.isForTable && saveToHosted(s) =>
+        case s: SaveTo if s.isForFile             =>
           writer
             .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s))
             .foreach(registerSchema)
@@ -3392,9 +3469,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   def ddl(statement: TopLevelStatement)(using ctx: Context): Unit = guarded {
     statement match
       case c: CreateSchema if hostedOf(c.schema.fullName).isDefined =>
-        checkNotHosted(c.schema.fullName)
+        checkNotHosted(c.schema.fullName, "create schema")
       case d: DropSchema if hostedOf(d.schema.fullName).isDefined =>
-        checkNotHosted(d.schema.fullName)
+        checkNotHosted(d.schema.fullName, "drop schema")
       case a: AttachDatabase =>
         outsideTransaction("import database '<path>' as <alias>")
         attach(a)
@@ -3493,7 +3570,6 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               "Table properties are not supported by the wvlet engine",
               c.sourceLocation
             )
-        checkNotHosted(c.table.fullName)
         val key  = tableKey(c.table.fullName)
         val spec = tableSpecOf(
           c.table.fullName,
@@ -3502,15 +3578,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               d
             }
         )
-        writer
-          .createTable(key, spec, ifNotExists = c.ifNotExists, replace = c.replace)
-          .foreach(registerSchema)
-      case d: DropTable =>
-        checkNotHosted(d.table.fullName)
+        if !createHosted(c, spec) then
+          writer
+            .createTable(key, spec, ifNotExists = c.ifNotExists, replace = c.replace)
+            .foreach(registerSchema)
+      case d: DropTable if dropHosted(d) =>
+      case d: DropTable                  =>
         val key = tableKey(d.table.fullName)
         droppingModel(key)(writer.dropTable(key, ifExists = d.ifExists))
       case t: Truncate if t.isForTable =>
-        checkNotHosted(t.targetName)
+        checkNotHosted(t.targetName, "truncate")
         registerSchema(writer.truncate(tableKey(t.targetName)))
       case c: CreateSchema
           if c.location.isEmpty && c.options.isEmpty && c.properties.isEmpty &&
@@ -3582,7 +3659,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             warehouse.foreach(_.dropSchema(name))
           schemas -= name.toLowerCase
       case a: AlterTable =>
-        checkNotHosted(a.table.fullName)
+        checkNotHosted(a.table.fullName, "alter table")
         val key = tableKey(a.table.fullName)
         engine.catalog.find(key) match
           case None if a.ifExists =>

@@ -85,12 +85,14 @@ and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see model
   and `s3Anonymous` override the AWS environment. CSV and JSON files (up to 64 MB) are read whole. No presigned URLs or
   remote writes.
 - Tables of an Iceberg REST catalog (AWS Glue, Polaris) are read on the wvlet engine as
-  `from lake.<schema>.<table>`, read-only, with a profile connector
+  `from lake.<schema>.<table>` with a profile connector
   `{ "name": "lake", "type": "iceberg_rest", "schema": "sales", "properties": { "uri": "https://...",
   "warehouse": "...", "auth": "sigv4", "region": "us-east-1" } }` (`auth`: `none`, `token`,
   `oauth2`, `sigv4`). Explore it with `show schemas in lake` and `show tables in lake.sales`. See
   https://wvlet.org/wvlet/docs/connectors/iceberg-rest
-- A Unity Catalog works the same way: `{ "name": "uc", "type": "unity", "catalog": "main",
+- `save to lake.<schema>.<table>`, `append to` (without keys), and `drop table` write an Iceberg REST
+  catalog, each as one commit, with vended credentials only and not on a server.
+- A Unity Catalog works the same way, read-only: `{ "name": "uc", "type": "unity", "catalog": "main",
   "properties": { "uri": "https://...", "auth": "token", "token": "${DATABRICKS_TOKEN}" } }`
   (`auth`: `none`, `token`, `oauth2`; `"icebergPath": "iceberg"` for the open-source server). Only
   Iceberg tables and Delta tables with UniForm are readable. See

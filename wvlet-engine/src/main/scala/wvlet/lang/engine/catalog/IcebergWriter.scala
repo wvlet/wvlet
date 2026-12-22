@@ -18,8 +18,10 @@ import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.Parquet
+import wvlet.uni.cloud.parquet.ParquetDatasetBatchWriter
 import wvlet.uni.cloud.parquet.ParquetDatasetWriteOptions
 import wvlet.uni.cloud.parquet.ParquetException
+import wvlet.uni.cloud.parquet.ParquetSchema
 import wvlet.uni.cloud.parquet.ParquetTableFormat
 import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.cloud.parquet.ParquetWriteOptions
@@ -140,21 +142,7 @@ object IcebergWriter:
     if replacedFiles.nonEmpty then
       options = options.withReplacedFiles(replacedFiles)
     try
-      val writer = Parquet.newDatasetBatchWriter(path, pschema, options)
-      try
-        batches.foreach { b =>
-          if b.size > 0 then
-            writer.write(DataFileWriter.columnBatchOf(pschema, schema, b))
-        }
-        writer.close()
-      catch
-        case e: Throwable =>
-          try
-            writer.abort()
-          catch
-            case s: Throwable =>
-              e.addSuppressed(s)
-          throw e
+      commit(Parquet.newDatasetBatchWriter(path, pschema, options), pschema, schema, batches)
     catch
       case e: ParquetException =>
         throw StatusCode
@@ -162,5 +150,29 @@ object IcebergWriter:
           .newException(s"Cannot write the Iceberg table ${path}: ${e.getMessage}", e)
 
   end write
+
+  /** Write `batches` with `writer`, whose close commits them; an error takes its files back */
+  private[catalog] def commit(
+      writer: ParquetDatasetBatchWriter,
+      pschema: ParquetSchema,
+      schema: Schema,
+      batches: Seq[Batch],
+      beforeCommit: () => Unit = () => ()
+  ): Unit =
+    try
+      batches.foreach { b =>
+        if b.size > 0 then
+          writer.write(DataFileWriter.columnBatchOf(pschema, schema, b))
+      }
+      beforeCommit()
+      writer.close()
+    catch
+      case e: Throwable =>
+        try
+          writer.abort()
+        catch
+          case s: Throwable =>
+            e.addSuppressed(s)
+        throw e
 
 end IcebergWriter

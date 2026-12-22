@@ -26,6 +26,7 @@ import wvlet.uni.cloud.parquet.ParquetWriteMode
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
+import wvlet.uni.json.JSON.JSONObject
 
 import java.net.InetSocketAddress
 import java.net.URLDecoder
@@ -89,6 +90,21 @@ class FakeIcebergRest extends AutoCloseable:
   @volatile
   var otherTables = Map.empty[String, String]
 
+  /** The tables that requests created in schema `sales`: name -> metadata file and metadata */
+  val stored = scala.collection.concurrent.TrieMap.empty[String, (String, JSONObject)]
+
+  /** Runs before the next commit is checked: another writer */
+  @volatile
+  var beforeCommit: () => Unit = () => ()
+
+  /** Runs after the next commit is applied */
+  @volatile
+  var afterCommit: () => Unit = () => ()
+
+  /** Answer the next commit with this status, after applying it */
+  @volatile
+  var commitStatus = Option.empty[Int]
+
   val loads = AtomicInteger(0)
   val keys  = AtomicInteger(0)
 
@@ -144,6 +160,11 @@ class FakeIcebergRest extends AutoCloseable:
   def reset(): Unit =
     s3.reset()
     s3.objects.clear()
+    s3.writable = true
+    stored.clear()
+    beforeCommit = () => ()
+    afterCommit = () => ()
+    commitStatus = None
     // An S3 client sends the `=` of a key as %3D
     files.foreach((n, b) =>
       s3.put(s"/bucket/orders/${n.replace("=", "%3D")}", b, Some(s"\"${n.hashCode}\""))
@@ -169,6 +190,8 @@ class FakeIcebergRest extends AutoCloseable:
     )
     loads.set(0)
     keys.set(0)
+
+  end reset
 
   def count(suffix: String): Int = requests.asScala.count(_.path.endsWith(suffix))
 
@@ -201,7 +224,13 @@ class FakeIcebergRest extends AutoCloseable:
     val (status, body) = respond(req)
     val bytes          = body.getBytes("UTF-8")
     x.getResponseHeaders.set("Content-Type", "application/json")
-    x.sendResponseHeaders(status, bytes.length)
+    x.sendResponseHeaders(
+      status,
+      if bytes.isEmpty then
+        -1
+      else
+        bytes.length
+    )
     x.getResponseBody.write(bytes)
 
   private val UnityApi       = "/api/2.1/unity-catalog"
@@ -221,6 +250,60 @@ class FakeIcebergRest extends AutoCloseable:
     status,
     s"""{"error": {"message": ${q(message)}, "type": "TestException", "code": ${status}}}"""
   )
+
+  private def store(name: String, metadata: JSONObject): (String, JSONObject) =
+    val folder = FakeTableMetadata.str(metadata, "location").get
+    val file   = s"${folder}/metadata/${java.util.UUID.randomUUID()}.metadata.json"
+    val bytes  = metadata.toJSON.getBytes("UTF-8")
+    s3.put(file.stripPrefix("s3:/"), bytes, Some(s"\"${file.hashCode}\""))
+    stored(name) = (file, metadata)
+    stored(name)
+
+  private def createTable(r: Req): (Int, String) =
+    val o    = JSON.parse(r.body).asInstanceOf[JSONObject]
+    val name = FakeTableMetadata.str(o, "name").get
+    if stored.contains(name) then
+      error(409, s"Table ${name} already exists")
+    else
+      val m = FakeTableMetadata.create(
+        o,
+        s"s3://bucket/wh/${name}",
+        java.util.UUID.randomUUID().toString
+      )
+      if o.get("stage-create").exists(_.toJSON == "true") then
+        (200, answerOf(None, m.toJSON))
+      else
+        val (file, _) = store(name, m)
+        (200, loaded(file, m.toJSON))
+
+  private def commit(r: Req, name: String): (Int, String) =
+    val before = beforeCommit
+    beforeCommit = () => ()
+    before()
+    val o       = JSON.parse(r.body).asInstanceOf[JSONObject]
+    val current = stored.get(name).map(_._2)
+    FakeTableMetadata.failedRequirement(current, FakeTableMetadata.objects(o, "requirements")) match
+      case Some(failed) =>
+        error(409, s"Requirement failed: ${failed}")
+      case None =>
+        val (file, m) = store(
+          name,
+          FakeTableMetadata.applyUpdates(
+            current.getOrElse(JSONObject(Seq.empty)),
+            FakeTableMetadata.objects(o, "updates"),
+            System.currentTimeMillis()
+          )
+        )
+        val after = afterCommit
+        afterCommit = () => ()
+        after()
+        val status = commitStatus
+        commitStatus = None
+        status match
+          case Some(s) =>
+            error(s, "timed out")
+          case None =>
+            (200, loaded(file, m.toJSON))
 
   private def respond(r: Req): (Int, String) =
     val failure = errors.collectFirst {
@@ -268,8 +351,20 @@ class FakeIcebergRest extends AutoCloseable:
             (200, """{"namespaces": [["web"]]}""")
           else
             (200, """{"namespaces": [["sales"]], "next-page-token": "2"}""")
+        case "/v1/p/namespaces/sales/tables" if r.method == "POST" =>
+          createTable(r)
+        case s"/v1/p/namespaces/sales/tables/${t}" if r.method == "POST" =>
+          commit(r, t)
+        case s"/v1/p/namespaces/sales/tables/${t}" if r.method == "DELETE" =>
+          if stored.remove(t).isDefined then
+            (204, "")
+          else
+            error(404, "no such table")
+        case s"/v1/p/namespaces/sales/tables/${t}" if stored.contains(t) =>
+          val (file, m) = stored(t)
+          (200, loaded(file, m.toJSON))
         case "/v1/p/namespaces/sales/tables" =>
-          val names = ("orders" +: otherTables.keys.toSeq.sorted)
+          val names = ("orders" +: (otherTables.keys ++ stored.keys).toSeq.sorted)
           val items = names.map(n => s"""{"namespace": ["sales"], "name": ${q(n)}}""")
           (200, s"""{"identifiers": [${items.mkString(", ")}]}""")
         case "/v1/p/namespaces/sales/tables/orders" |
@@ -287,8 +382,14 @@ class FakeIcebergRest extends AutoCloseable:
 
   end respond
 
-  private def loaded(location: String, metadata: String): String =
-    s"""{"metadata-location": ${q(location)}, "metadata": ${metadata},
+  private def loaded(location: String, metadata: String): String = answerOf(
+    Some(location),
+    metadata
+  )
+
+  private def answerOf(location: Option[String], metadata: String): String =
+    val at = location.map(l => s""""metadata-location": ${q(l)}, """).mkString
+    s"""{${at}"metadata": ${metadata},
        |"config": {}, "storage-credentials": [${credential.mkString}]}""".stripMargin
 
   private def credential: Option[String] =

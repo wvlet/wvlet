@@ -52,6 +52,10 @@ The catalog's answer is a metadata file, `s3://…/metadata/….metadata.json`. 
 
 A query asks the catalog once per table, so a self join reads one snapshot when a commit lands in between.
 
+## Writing
+
+`save to`, `append to`, `create table`, and `drop table` on an Iceberg REST catalog are one commit each, through uni's writer. They need vended credentials and a process without a remote-access policy, so servers don't write. Keyed appends, `delete`, `alter table`, constraints, schemas, transaction blocks, and builds are left out.
+
 ## Storage credentials
 
 - `storageCredentials: vended` (default) asks for credentials per table and reads with those only. A catalog that vends none fails the query: falling back to the process's own AWS credentials would read with rights that the catalog didn't give. `storageCredentials: aws` reads with the credentials that sign the catalog's requests, or the AWS default chain.
@@ -71,7 +75,7 @@ A query asks the catalog once per table, so a self join reads one snapshot when 
 
 ## What fails clearly
 
-- Writes and DDL on a hosted catalog (until step 3), `use lake`, and `at version`.
+- `use lake` and `at version`, every write to a Unity Catalog, and the writes to an Iceberg REST catalog that [Writing](#writing) leaves out.
 - Tables on GCS and Azure, and table features that uni's reader rejects, with uni's message.
 - A missing table, a refused request (401, 403), and an unreachable catalog get their own status codes. Messages pass `UrlRedaction`.
 

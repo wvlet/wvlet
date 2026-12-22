@@ -95,6 +95,10 @@ class RangeServer extends AutoCloseable:
   @volatile
   var contentEncoding = Option.empty[String]
 
+  /** Whether a PUT stores an object and a DELETE removes it */
+  @volatile
+  var writable = false
+
   // Called before each GET is answered
   @volatile
   var beforeGet: Int => Unit = _ => ()
@@ -153,6 +157,7 @@ class RangeServer extends AutoCloseable:
     acceptRanges = Some("bytes")
     rejectHead = false
     lastModified = None
+    writable = false
     beforeGet = _ => ()
     gets.set(0)
     requests.clear()
@@ -206,6 +211,15 @@ class RangeServer extends AutoCloseable:
     else if redirects.containsKey(path) then
       out.set("Location", redirects.get(path))
       send(302)
+    else if writable && x.getRequestMethod == "PUT" then
+      val bytes = x.getRequestBody.readAllBytes()
+      val etag  = s"\"${java.util.Arrays.hashCode(bytes)}\""
+      put(path, bytes, Some(etag))
+      out.set("ETag", etag)
+      send(200)
+    else if writable && x.getRequestMethod == "DELETE" then
+      objects.remove(path)
+      send(204)
     else if query.contains("list-type=2") then
       send(200, listing(path.stripPrefix("/"), query).getBytes("UTF-8"))
     else

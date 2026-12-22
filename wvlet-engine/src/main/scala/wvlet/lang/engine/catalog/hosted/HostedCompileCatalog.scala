@@ -95,6 +95,14 @@ class HostedCompileCatalog(source: HostedCatalog) extends Catalog:
 end HostedCompileCatalog
 
 object HostedCompileCatalog:
+  /** The error of a statement that `c`, a catalog that takes some writes, doesn't take */
+  def notSupported(c: HostedCatalog, statement: String): Exception = StatusCode
+    .NOT_IMPLEMENTED
+    .newException(
+      s"${statement} is not supported on the ${c.kind} ${c.name} (supported: save to, append to, " +
+        "create table, and drop table)"
+    )
+
   /** The error of a statement that changes `c` */
   def readOnly(c: HostedCatalog): Exception = StatusCode
     .NOT_IMPLEMENTED
