@@ -128,6 +128,46 @@ class LocalClusterTest extends UniTest:
     ) shouldBe true
   }
 
+  test("should filter a broadcast candidate's probe when its build stays partitioned") {
+    // Join filters and broadcast switches of the join of lineitem and the parts of one brand, its right input
+    def run(candidateFilters: Boolean, broadcastRows: Double): (Long, Long) =
+      val sql =
+        """select l_orderkey, l_linenumber from lineitem
+          |where l_partkey in (select p_partkey from part where p_brand = 'Brand#12')""".stripMargin
+      val on      = OptimizerOptions().withDisabled(Optimization.DistributedModeSelection)
+      val options =
+        if candidateFilters then
+          on
+        else
+          on.withDisabled(Optimization.DistributedCandidateJoinFilters)
+      val e       = engine(options)
+      val cluster = LocalCluster(
+        e,
+        ClusterOptions()
+          .withWorkers(2)
+          .withBroadcastRows(0)
+          .withBroadcastBytes(0)
+          .withAdaptiveBroadcastRows(broadcastRows)
+      )
+      try
+        withSql(sql) { q =>
+          val expanded               = GenSQL.expand(q, summon[Context])
+          def sorted(x: WvletEngine) =
+            x.execute(expanded).toExternalRows().map(_.mkString("|")).sorted
+          sorted(e.withAccelerator(ClusterAccelerator(cluster))) shouldBe sorted(engine())
+        }
+        (cluster.stats.joinFilters.get(), cluster.stats.broadcastSwitches.get())
+      finally
+        cluster.close()
+
+    end run
+
+    run(candidateFilters = true, broadcastRows = 0) shouldBe (1L, 0L)
+    run(candidateFilters = false, broadcastRows = 0) shouldBe (0L, 0L)
+    // The build is broadcast: the probe merges into the join, whose filter is dropped
+    run(candidateFilters = true, broadcastRows = 1e6) shouldBe (0L, 1L)
+  }
+
   test("should say which stages can't leave this process") {
     val e       = engine()
     val cluster = LocalCluster(e)

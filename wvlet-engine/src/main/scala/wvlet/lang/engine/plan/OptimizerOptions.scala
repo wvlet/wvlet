@@ -2199,6 +2199,12 @@ enum Optimization(val name: String):
       extends Optimization("distributed_provisional_join_filters")
 
   /**
+    * A distributed probe stage that waits to learn whether its join's build is broadcast reads only
+    * the build's join keys when the build stays partitioned (`distributed_bloom_join_filters`)
+    */
+  case DistributedCandidateJoinFilters extends Optimization("distributed_candidate_join_filters")
+
+  /**
     * Cluster workers read L-Store tables, from the list of files of the version the query was
     * planned with. Without it, a query over one runs where it was planned
     */

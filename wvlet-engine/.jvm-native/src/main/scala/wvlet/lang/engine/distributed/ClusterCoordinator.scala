@@ -519,6 +519,12 @@ class ClusterCoordinator(
         .optimizer
         .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedProvisionalJoinFilters)
 
+  private val candidateFilters =
+    bloomJoinFilters &&
+      engine
+        .optimizer
+        .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedCandidateJoinFilters)
+
   private val bloomMaxWords =
     if engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedLargeJoinBlooms)
     then
@@ -1582,11 +1588,14 @@ class ClusterCoordinator(
         // Each candidate filters by one key of a probe's join; the build reports them all
         JoinFilters
           .candidates(stages, maxBuildRows)
-          .filter(fs => !inBroadcast(fs.head.probe) && !inBroadcast(fs.head.build))
+          .filter(fs => !inBroadcast(fs.head.build))
+          .filter(fs => !inBroadcast(fs.head.probe) || candidateFilters && waitsForSwitch(fs.head))
           .foreach { fs =>
             val f    = fs.head
             val firm =
-              joinFilters && JoinFilters.buildRows(stages, f) <= options.joinFilterBuildRows ||
+              // The probe waits for this build anyway, to know whether it is broadcast
+              inBroadcast(f.probe) ||
+                joinFilters && JoinFilters.buildRows(stages, f) <= options.joinFilterBuildRows ||
                 bloomJoinFilters && (
                   JoinFilters.worthWaiting(stages, f, bloomProbeRatio) ||
                     havingBuildFilters && JoinFilters.havingBuild(stages, f)
@@ -1608,6 +1617,11 @@ class ClusterCoordinator(
       advance()
 
     end init
+
+    // Whether the probe stage of `f` waits for the build of `f` as a broadcast candidate
+    private def waitsForSwitch(f: StageJoinFilter): Boolean = broadcastStages.exists(
+      (build, probe, _) => build == f.build && probe == f.probe
+    )
 
     private def hold(fs: IndexedSeq[StageJoinFilter]): Unit =
       val f = fs.head
@@ -1786,7 +1800,7 @@ class ClusterCoordinator(
         pendingFilters
           .toSeq
           .foreach { (probe, fs) =>
-            if committed(fs.head.build) then
+            if committed(fs.head.build) && !inBroadcast(probe) then
               changed = true
               resolveFilter(probe, fs, release = false)
           }
@@ -1848,6 +1862,7 @@ class ClusterCoordinator(
         tasks(probe) = Array.empty
         unmapped -= probe
         unmapped -= c
+        pendingFilters.remove(probe).foreach(releaseKeys)
         if adaptiveBuckets && waitsForStatistics(next.stages(c)) then
           unmapped += c
         stats.broadcastSwitches.incrementAndGet()
@@ -1857,7 +1872,10 @@ class ClusterCoordinator(
       pendingFilters -= probe
       filterProbe(fs, release)
       decided(probe)
-      // The build's keys and Bloom filters are done with
+      releaseKeys(fs)
+
+    // Drop the keys and Bloom filters of the build of `fs`, unless another probe waits for them
+    private def releaseKeys(fs: IndexedSeq[StageJoinFilter]): Unit =
       val build = fs.head.build
       if !pendingFilters.values.exists(_.head.build == build) then
         tasks(build).foreach { t =>
