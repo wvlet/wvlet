@@ -303,6 +303,12 @@ object CompiledExpr:
         l.ptype == r.ptype && (kindOf(l.ptype) == L || kindOf(l.ptype) == D)
       case c: InList =>
         CompiledBytes.isByteIn(c)
+      case l: LikeExpr =>
+        l.child.ptype == PType.Str && LikeBytes.compile(
+          l.pattern,
+          l.caseInsensitive,
+          l.escape
+        ) != null
       case r: RowFn =>
         CompiledBytes.fnOf(r).isDefined
       case AndExpr(l, r) =>
@@ -2097,6 +2103,18 @@ object CompiledExpr:
               d
             )
           reg(d)
+        case l: LikeExpr =>
+          val a = gen(l.child, Y, act)
+          release(a)
+          val d = alloc(B)
+          steps +=
+            ByteSteps.Like(
+              a.reg,
+              LikeBytes.compile(l.pattern, l.caseInsensitive, l.escape),
+              l.negate,
+              d
+            )
+          reg(d)
         case r: RowFn =>
           byteFn(r, CompiledBytes.fnOf(r).get, k, act)
         case Arith(op, l, r, t) =>
@@ -2259,6 +2277,43 @@ object CompiledExpr:
           release(b)
           val d = alloc(L)
           steps += LongArith(Xor, a, b, d, int32 = false, act)
+          reg(d)
+        case CompiledBytes.Fn.Length(binary) =>
+          val v = gen(r.args.head, Y, act)
+          release(v)
+          val d = alloc(L)
+          steps += ByteSteps.Length(v.reg, d, binary)
+          reg(d)
+        case CompiledBytes.Fn.CaseMap(upper) =>
+          val v = gen(r.args.head, Y, act)
+          // Allocated before the source is released: the mapping reads it while writing
+          val d = alloc(Y)
+          steps += ByteSteps.CaseMap(v.reg, d, upper, act)
+          release(v)
+          reg(d)
+        case CompiledBytes.Fn.Trim(left, right) =>
+          val v = gen(r.args.head, Y, act)
+          steps += ByteSteps.Trim(v.reg, left, right)
+          v
+        case CompiledBytes.Fn.StartsWith =>
+          val a      = gen(r.args(0), Y, act)
+          val (b, c) =
+            r.args(1) match
+              case x: Const if x.value != null =>
+                (-1, CompiledBytes.constBytes(x).get)
+              case x =>
+                (gen(x, Y, act).reg, null)
+          release(a)
+          if b >= 0 then
+            release(b)
+          val d = alloc(B)
+          steps += ByteSteps.StartsWith(a.reg, b, c, d)
+          reg(d)
+        case CompiledBytes.Fn.Replace(from, to) =>
+          val v = gen(r.args.head, Y, act)
+          val d = alloc(Y)
+          steps += ByteSteps.Replace(v.reg, from, to, d, act)
+          release(v)
           reg(d)
 
     // A concatenation, with the arguments of nested concatenations of the same kind as its parts

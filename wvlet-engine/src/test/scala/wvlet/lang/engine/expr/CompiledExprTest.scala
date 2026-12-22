@@ -140,6 +140,10 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
     "a😀b",
     "😀",
     "Ünïcödé",
+    " a b ",
+    "\u3000x\u00a0",
+    " Straße",
+    "İı é ",
     "0",
     "9",
     "a",
@@ -149,6 +153,10 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
   )
 
   private val hexChars = IndexedSeq("0", "1", "2", "7", "9", "a", "c", "f", "g", "", "é", "10")
+
+  private val replaced = IndexedSeq("a", " ", "é", "😀", "b ", "", "Ü")
+
+  private val likePatterns = IndexedSeq("a%", "%é%", "%b", "日本%", "%", "a😀b", "%a%b%", "", "a_")
 
   private def pick(pool: IndexedSeq[String], rnd: Random): String = pool(rnd.nextInt(pool.size))
 
@@ -258,7 +266,7 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
       textLeaf(rnd)
     else
       def sub(): VExpr = textTree(depth - 1, rnd)
-      rnd.nextInt(13) match
+      rnd.nextInt(15) match
         case 0 =>
           textLeaf(rnd)
         case 1 | 2 =>
@@ -286,6 +294,12 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
           caseWhen(PType.Str, depth, rnd)
         case 10 =>
           textSwitch(PType.Str, depth, rnd)
+        case 11 =>
+          call(Seq("lower", "upper")(rnd.nextInt(2)), sub())
+        case 12 =>
+          call(Seq("trim", "ltrim", "rtrim")(rnd.nextInt(3)), sub())
+        case 13 =>
+          call("replace", sub(), Const(pick(replaced, rnd), PType.Str), textLeaf(rnd))
         case _ =>
           Coalesce(Seq.fill(2 + rnd.nextInt(2))(sub()), PType.Str)
       end match
@@ -311,7 +325,7 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
   private def overText(t: PType, depth: Int, rnd: Random): VExpr =
     t match
       case PType.Bool =>
-        rnd.nextInt(3) match
+        rnd.nextInt(5) match
           case 0 =>
             val r =
               if rnd.nextBoolean() then
@@ -326,14 +340,28 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
               hasNullValue = rnd.nextInt(4) == 0,
               negate = rnd.nextBoolean()
             )
+          case 2 =>
+            LikeExpr(textTree(depth - 1, rnd), pick(likePatterns, rnd), negate = rnd.nextBoolean())
+          case 3 =>
+            val prefix =
+              if rnd.nextBoolean() then
+                textLeaf(rnd)
+              else
+                textTree(depth - 1, rnd)
+            call("starts_with", textTree(depth - 1, rnd), prefix)
           case _ =>
             textSwitch(t, depth, rnd)
       case PType.Float64 =>
         textSwitch(t, depth, rnd)
       case _ =>
-        rnd.nextInt(3) match
+        rnd.nextInt(4) match
           case 0 =>
             CastExpr(textTree(depth - 1, rnd), t, tryCast = rnd.nextInt(4) == 0)
+          case 2 if t == PType.Int64 =>
+            if rnd.nextBoolean() then
+              call("length", textTree(depth - 1, rnd))
+            else
+              call("length", binaryTree(depth - 1, rnd))
           case 1 if t == PType.Int64 =>
             val h = binaryTree(depth - 1, rnd)
             call(
@@ -861,6 +889,59 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
     val c     = compiles(outer)
     val b     = guardBatch(100)
     shouldBeSame(outcome(c, b), outcome(outer, b))
+  }
+
+  test("compile string functions over bytes as their kernels compute them") {
+    val values = Array(
+      " Ab c ",
+      "",
+      null,
+      "\u3000\u00e9X\u00a0",
+      "\u2000 \u2000",
+      "Straße",
+      "İı",
+      "a\uD83D\uDE00B ",
+      "aaa"
+    )
+    val nulls = values.map(_ == null)
+    val utf8  = values.map(v =>
+      if v == null then
+        Array.emptyByteArray
+      else
+        v.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    )
+    val held = StrVec.ofBytes(utf8.flatten, utf8.scanLeft(0)(_ + _.length), nulls, values.length)
+    val withSurrogate = values :+ "ab\uD800"
+    val batches       = Seq(
+      Batch(Array(StrVec(values, nulls)), values.length),
+      Batch(Array(held), values.length)
+    )
+    val fallback = Batch(
+      Array(StrVec(withSurrogate, withSurrogate.map(_ == null))),
+      withSurrogate.length
+    )
+    val str                   = ColRef(0, PType.Str, "s")
+    def lit(s: String): VExpr = Const(s, PType.Str)
+    Seq(
+      call("length", call("trim", str)),
+      call("length", call("ltrim", call("upper", str))),
+      call("length", call("rtrim", call("lower", str))),
+      Compare(CmpOp.Eq, call("upper", str), lit("STRASSE")),
+      call("starts_with", call("lower", str), lit("a")),
+      call("starts_with", call("trim", str), call("substring", str, Const(1L, PType.Int64))),
+      LikeExpr(call("replace", str, lit("a"), lit("é")), "%é%", negate = false),
+      LikeExpr(call("trim", str), "a%", negate = true),
+      call("length", call("replace", str, lit("aa"), lit(""))),
+      call("length", call("to_utf8", call("upper", str)))
+    ).foreach { e =>
+      val c = compiles(e)
+      batches.foreach { b =>
+        // Over bytes, without falling back to the kernels
+        (CompiledExpr.compile(c.tree).eval(b) != null) shouldBe true
+        outcome(c, b) shouldBe outcome(e, b)
+      }
+      outcome(c, fallback) shouldBe outcome(e, fallback)
+    }
   }
 
   test("encode a String-held column only as far as its substrings read") {

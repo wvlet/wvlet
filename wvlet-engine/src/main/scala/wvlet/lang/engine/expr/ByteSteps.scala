@@ -536,4 +536,294 @@ private[expr] object ByteSteps:
 
   end SwitchBranch
 
+  /** `length` of each row: its code points as text, or its bytes as a binary value */
+  final class Length(src: Int, dst: Int, binary: Boolean) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      copyNulls(f, src, dst, n)
+      val ln = f.lens(src)
+      val o  = f.longs(dst)
+      var i  = 0
+      if binary || f.ascii(src) then
+        while i < n do
+          o(i) = ln(i)
+          i += 1
+      else
+        val d  = f.bases(src)
+        val st = f.starts(src)
+        while i < n do
+          o(i) = codePoints(d, st(i), st(i) + ln(i))
+          i += 1
+
+  end Length
+
+  /**
+    * `lower` or `upper` of each active row: ASCII letters by byte, other rows through their String,
+    * as the kernels map them
+    */
+  final class CaseMap(src: Int, dst: Int, upper: Boolean, act: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      copyNulls(f, src, dst, n)
+      val nl    = nullsOf(f, dst)
+      val ac    = activeOf(f, act)
+      val b     = f.bases(src)
+      val sst   = f.starts(src)
+      val sln   = f.lens(src)
+      val st    = f.starts(dst)
+      val ln    = f.lens(dst)
+      val ascii = f.ascii(src)
+      // Per run: threads share the program's steps
+      val mapped =
+        if ascii then
+          null
+        else
+          new Array[Array[Byte]](n)
+      var total = 0L
+      var i     = 0
+      while i < n do
+        if !skip(nl, ac, i) then
+          if ascii || asciiRow(b, sst(i), sln(i)) then
+            total += sln(i)
+          else
+            val t = String(b, sst(i), sln(i), java.nio.charset.StandardCharsets.UTF_8)
+            val m =
+              if upper then
+                t.toUpperCase
+              else
+                t.toLowerCase
+            val bytes = m.getBytes(java.nio.charset.StandardCharsets.UTF_8)
+            if bytes.length > MaxRow then
+              throw Bail
+            mapped(i) = bytes
+            total += bytes.length
+        i += 1
+      val a  = arena(f, dst, total)
+      val lo =
+        if upper then
+          'a'
+        else
+          'A'
+      val hi = lo + 25
+      val by =
+        if upper then
+          'A' - 'a'
+        else
+          'a' - 'A'
+      var at = 0
+      i = 0
+      while i < n do
+        st(i) = at
+        if skip(nl, ac, i) then
+          ln(i) = 0
+        else
+          val m =
+            if ascii then
+              null
+            else
+              mapped(i)
+          if m == null then
+            val from = sst(i)
+            val l    = sln(i)
+            var k    = 0
+            while k < l do
+              val c = b(from + k)
+              a(at + k) =
+                if c >= lo && c <= hi then
+                  (c + by).toByte
+                else
+                  c
+              k += 1
+            at += l
+          else
+            System.arraycopy(m, 0, a, at, m.length)
+            at += m.length
+          ln(i) = at - st(i)
+        i += 1
+      f.bases(dst) = a
+      f.ascii(dst) = ascii
+
+    end run
+
+  end CaseMap
+
+  private def asciiRow(b: Array[Byte], from: Int, len: Int): Boolean =
+    var k = 0
+    while k < len do
+      if b(from + k) < 0 then
+        return false
+      k += 1
+    true
+
+  /** `trim`, `ltrim`, or `rtrim` of DuckDB's spaces ([[TrimSpaces]]), in place */
+  final class Trim(reg: Int, left: Boolean, right: Boolean) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      val d  = f.bases(reg)
+      val st = f.starts(reg)
+      val ln = f.lens(reg)
+      var i  = 0
+      while i < n do
+        var from = st(i)
+        var to   = from + ln(i)
+        if left then
+          var w = spaceAt(d, from, to)
+          while w > 0 do
+            from += w
+            w = spaceAt(d, from, to)
+        if right then
+          var w = spaceBefore(d, from, to)
+          while w > 0 do
+            to -= w
+            w = spaceBefore(d, from, to)
+        st(i) = from
+        ln(i) = to - from
+        i += 1
+
+  end Trim
+
+  /** The byte length of the space that starts at `k`, or 0 when no space starts there */
+  private def spaceAt(d: Array[Byte], k: Int, to: Int): Int =
+    if k >= to then
+      0
+    else
+      val b = d(k)
+      if b == ' ' then
+        1
+      else if b >= 0 || (b & 0xc0) == 0x80 then
+        0
+      else
+        val l = seqLength(b)
+        if k + l > to then
+          0
+        else if TrimSpaces.isSpace(codePointAt(d, k, l)) then
+          l
+        else
+          0
+
+  /** The byte length of the space that ends at `to`, or 0 when none does */
+  private def spaceBefore(d: Array[Byte], from: Int, to: Int): Int =
+    if to <= from then
+      0
+    else if d(to - 1) == ' ' then
+      1
+    else if d(to - 1) >= 0 then
+      0
+    else
+      var k = to - 1
+      while k > from && (d(k) & 0xc0) == 0x80 do
+        k -= 1
+      val l = to - k
+      if l == seqLength(d(k)) && TrimSpaces.isSpace(codePointAt(d, k, l)) then
+        l
+      else
+        0
+
+  // The code point of the l-byte UTF-8 sequence at k
+  private def codePointAt(d: Array[Byte], k: Int, l: Int): Int =
+    l match
+      case 2 =>
+        (d(k) & 0x1f) << 6 | (d(k + 1) & 0x3f)
+      case 3 =>
+        (d(k) & 0x0f) << 12 | (d(k + 1) & 0x3f) << 6 | (d(k + 2) & 0x3f)
+      case _ =>
+        (d(k) & 0x07) << 18 | (d(k + 1) & 0x3f) << 12 | (d(k + 2) & 0x3f) << 6 | (d(k + 3) & 0x3f)
+
+  /** `starts_with(a, b)`, or with the constant prefix `c` when b is -1 */
+  final class StartsWith(a: Int, b: Int, c: Array[Byte], dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      strictNulls(f, Operand(a, 0, 0), Operand(b, 0, 0), dst, n)
+      val o   = f.bools(dst)
+      val ad  = f.bases(a)
+      val ast = f.starts(a)
+      val aln = f.lens(a)
+      var i   = 0
+      if b < 0 then
+        val cl = c.length
+        while i < n do
+          o(i) = aln(i) >= cl && same(c, ad, ast(i), cl)
+          i += 1
+      else
+        val bd  = f.bases(b)
+        val bst = f.starts(b)
+        val bln = f.lens(b)
+        while i < n do
+          val l = bln(i)
+          o(i) = aln(i) >= l && same(bd, bst(i), ad, ast(i), l)
+          i += 1
+
+  end StartsWith
+
+  /** LIKE of a pattern [[LikeBytes]] matches, over each row's bytes */
+  final class Like(src: Int, matcher: LikeBytes, negate: Boolean, dst: Int) extends Step:
+    def run(f: Frame, s: Int, n: Int): Unit =
+      copyNulls(f, src, dst, n)
+      val o  = f.bools(dst)
+      val d  = f.bases(src)
+      val st = f.starts(src)
+      val ln = f.lens(src)
+      var i  = 0
+      while i < n do
+        o(i) = matcher.matches(d, st(i), st(i) + ln(i)) != negate
+        i += 1
+
+  end Like
+
+  /** `replace(s, from, to)` of each active row, `from` a non-empty constant */
+  final class Replace(src: Int, from: Array[Byte], to: Array[Byte], dst: Int, act: Int)
+      extends Step:
+    private val grows = to.length - from.length
+
+    def run(f: Frame, s: Int, n: Int): Unit =
+      copyNulls(f, src, dst, n)
+      val nl    = nullsOf(f, dst)
+      val ac    = activeOf(f, act)
+      val b     = f.bases(src)
+      val sst   = f.starts(src)
+      val sln   = f.lens(src)
+      val st    = f.starts(dst)
+      val ln    = f.lens(dst)
+      var total = 0L
+      var i     = 0
+      while i < n do
+        if !skip(nl, ac, i) then
+          var l = sln(i).toLong
+          if grows != 0 then
+            l += matches(b, sst(i), sst(i) + sln(i)).toLong * grows
+          if l > MaxRow then
+            throw Bail
+          total += l
+        i += 1
+      val a  = arena(f, dst, total)
+      var at = 0
+      i = 0
+      while i < n do
+        st(i) = at
+        if !skip(nl, ac, i) then
+          var k   = sst(i)
+          val end = k + sln(i)
+          var m   = LikeBytes.indexOf(b, k, end, from)
+          while m >= 0 do
+            System.arraycopy(b, k, a, at, m - k)
+            at += m - k
+            System.arraycopy(to, 0, a, at, to.length)
+            at += to.length
+            k = m + from.length
+            m = LikeBytes.indexOf(b, k, end, from)
+          System.arraycopy(b, k, a, at, end - k)
+          at += end - k
+        ln(i) = at - st(i)
+        i += 1
+      f.bases(dst) = a
+      f.ascii(dst) = f.ascii(src) && isAscii(to)
+
+    end run
+
+    private def matches(b: Array[Byte], from0: Int, end: Int): Int =
+      var c = 0
+      var m = LikeBytes.indexOf(b, from0, end, from)
+      while m >= 0 do
+        c += 1
+        m = LikeBytes.indexOf(b, m + from.length, end, from)
+      c
+
+  end Replace
+
 end ByteSteps

@@ -27,6 +27,7 @@ import wvlet.lang.engine.expr.CompiledExpr
 import wvlet.lang.engine.expr.CompiledOutput
 import wvlet.lang.engine.expr.TempColumn
 import wvlet.lang.engine.expr.FusedArith
+import wvlet.lang.engine.expr.LikeExpr
 import wvlet.lang.engine.expr.RowFn
 import wvlet.lang.engine.expr.SubstringKernel
 import wvlet.lang.engine.expr.Utf8Digest
@@ -128,14 +129,31 @@ class EngineCompiledExprsTest extends UniTest:
 
   private def compiled(e: WvletEngine): Int = count(e, isCompiled)
 
-  // The string calls and casts to text that no compiled expression computes
+  private val textCalls = Set(
+    "substring",
+    "sha256",
+    "concat",
+    "to_utf8",
+    "lower",
+    "upper",
+    "trim",
+    "ltrim",
+    "rtrim",
+    "length",
+    "starts_with",
+    "replace"
+  )
+
+  // The string calls, LIKEs, and casts to text that no compiled expression computes
   private def uncompiledText(e: WvletEngine, q: String): Int =
     def in(x: VExpr): Int =
       x match
         case _: CompiledExpr | _: CompiledOutput | _: TempColumn =>
           0
-        case r: RowFn if Set("substring", "sha256", "concat", "to_utf8").contains(r.name) =>
+        case r: RowFn if textCalls.contains(r.name) =>
           1 + r.children.map(in).sum
+        case l: LikeExpr =>
+          1 + l.children.map(in).sum
         case c: CastExpr if c.ptype == wvlet.lang.engine.vector.PType.Str =>
           1 + c.children.map(in).sum
         case _ =>
@@ -201,6 +219,36 @@ class EngineCompiledExprsTest extends UniTest:
     val rows = runOf(strings)(q => on.execute(q)).rows.map(_.toSeq).toSeq
     rows shouldBe runOf(strings)(q => off.execute(q)).rows.map(_.toSeq).toSeq
     rows.size shouldBe 1
+  }
+
+  // Case mapping, trims, length, prefixes, LIKE, and replace over ASCII and non-ASCII text
+  private val textFunctions =
+    s"""from ${digits} as a(x)
+       |cross join ${digits} as b(y)
+       |cross join ${digits} as c(z)
+       |add x + 10 * y + 100 * z as k
+       |add (k % 37)::string + ' Ab-' + (k % 11)::string + ' ' as s
+       |add if k % 9 = 0 then null else s as sn
+       |add case k % 4 when 0 then 'é' when 1 then '😀' when 2 then '\u3000' else 'Z' as c
+       |add upper(c + s) as u
+       |add trim(lower(c + sn)) as t
+       |add length(rtrim(s + c)) as len
+       |add if starts_with(ltrim(s), '1') then 1 else 0 as sw
+       |add if s + c like '%é%' then 1 else 0 as lk
+       |add length(replace(sn, 'Ab', 'é')) as rl
+       |group by k % 5 as g
+       |select g, u.max as umx, t.min as tmn, len.sum as ls, sw.sum as sws, lk.sum as lks,
+       |  rl.sum as rls
+       |order by g""".stripMargin
+
+  test("compile case mapping, trims, length, prefixes, LIKE, and replace over bytes") {
+    (count(on, isCompiled, textFunctions) >= 1) shouldBe true
+    uncompiledText(on, textFunctions) shouldBe 0
+    (uncompiledText(off, textFunctions) >= 8) shouldBe true
+    runOf(textFunctions)(r => on.explain(r)) shouldBe runOf(textFunctions)(r => off.explain(r))
+    val rows = runOf(textFunctions)(q => on.execute(q)).rows.map(_.toSeq).toSeq
+    rows shouldBe runOf(textFunctions)(q => off.execute(q)).rows.map(_.toSeq).toSeq
+    rows.size shouldBe 5
   }
 
   test("keep shared subexpressions that only a projection's program reads in registers") {
