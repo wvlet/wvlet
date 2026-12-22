@@ -625,7 +625,12 @@ class WvletEngineSession private (
           .filterNot(_.name.startsWith("."))
           .foreach { f =>
             WvletEngineSession
-              .sourceOf(WvletEngineSession.tableNameOf(f.name), f.path, f.isDirectory)
+              .sourceOf(
+                WvletEngineSession.tableNameOf(f.name),
+                f.path,
+                f.isDirectory,
+                binaryAsString = engine.binaryAsString
+              )
               .foreach(register)
           }
       }
@@ -4291,13 +4296,24 @@ object WvletEngineSession:
     engine.hostedCatalogs.map(HostedCatalog.of)
   )
 
+  /** Whether connector `config` reads Parquet columns of bytes as text (`binaryAsString`) */
+  def readsBinaryAsString(config: ConnectorConfig): Boolean = config
+    .properties
+    .get("binaryAsString")
+    .exists(_.toString.toBooleanOption.contains(true))
+
   /**
     * Let `compiler` type the data files that the in-process engine reads relative to `baseDir`, as
     * a session's own catalog does. For builds and flows, whose compilation knows no tables of a
-    * session and may target another dialect: the catalog is otherwise the compiler's default one
+    * session and may target another dialect: the catalog is otherwise the compiler's default one.
+    * `binaryAsString` is the connector's ([[readsBinaryAsString]])
     */
-  def typeFilesWithEngine(compiler: Compiler, baseDir: String): Unit =
-    val engine  = WvletEngine(baseDir = baseDir)
+  def typeFilesWithEngine(
+      compiler: Compiler,
+      baseDir: String,
+      binaryAsString: Boolean = false
+  ): Unit =
+    val engine  = WvletEngine(baseDir = baseDir, binaryAsString = binaryAsString)
     val default = compiler.getDefaultCatalog
     compiler.setDefaultCatalog(
       new InMemoryCatalog(default.catalogName, Nil, default.dbType):

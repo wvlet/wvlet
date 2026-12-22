@@ -84,7 +84,7 @@ private[engine] class DataFilePart(
   override def supportsFilter: Boolean = true
 
   def scan(spec: ScanSpec): Iterator[Batch] =
-    val (cols, types, options) = ParquetSource.readOptions(schema, spec)
+    val (cols, types, options) = ParquetSource.readOptions(schema, spec, binaryAsString = false)
     val one                    = dataset.withFiles(Seq(file))
     ParquetSource.closing(
       one

@@ -114,6 +114,9 @@ abstract class WarehouseCases(property: String) extends UniTest:
     typeOfB("bins", "BLOB")
     typeOfB(s"'${file}'", "BLOB")
     typeOfB(s"'${file}'", "VARCHAR", Map("binaryAsString" -> true))
+    // Tables of a data folder read it the same way
+    typeOfB("bin", "BLOB", Map("dataDir" -> s"${w}-files"))
+    typeOfB("bin", "VARCHAR", Map("dataDir" -> s"${w}-files", "binaryAsString" -> true))
     // The table's own column type wins
     typeOfB("bins", "BLOB", Map("binaryAsString" -> true))
   }

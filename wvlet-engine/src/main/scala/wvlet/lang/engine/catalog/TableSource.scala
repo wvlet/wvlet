@@ -757,7 +757,8 @@ class ParquetSource(
               l,
               ds,
               schema,
-              Some(RemoteRowGroups(queryTable, ds, name, columnTypes, footerCache, binaryAsString))
+              Some(RemoteRowGroups(queryTable, ds, name, columnTypes, footerCache, binaryAsString)),
+              binaryAsString
             )
           else if ds.tableProperties.isEmpty && l.files.nonEmpty &&
             l.files.forall((p, _) => RemoteFiles.isSingleFile(p))
@@ -910,7 +911,7 @@ class ParquetSource(
                 None
           else
             None
-        plain.orElse(DatasetFiles.open(l, ds, schema))
+        plain.orElse(DatasetFiles.open(l, ds, schema, None, binaryAsString))
     else if folderFiles && ds.tableProperties.isEmpty then
       // Files lacking some of the folder's columns only with dataset_file_scans
       ParquetFolder.open(
@@ -2081,7 +2082,7 @@ object ParquetSource:
   def readOptions(
       schema: Schema,
       spec: ScanSpec,
-      binaryAsString: Boolean = false
+      binaryAsString: Boolean
   ): (Seq[String], Seq[PType], ParquetReadOptions) =
     val cols  = spec.columns.getOrElse(schema.names)
     val types = cols.map(c => schema.fields.find(_.name == c).map(_.ptype).getOrElse(PType.AnyT))

@@ -454,8 +454,10 @@ object DataFileWriter extends LogSupport:
             v.get(i) match
               case b: Blob =>
                 b.array
-              case _ =>
+              case null =>
                 null
+              case other =>
+                throw IllegalStateException(s"Not a binary value: ${other.getClass.getName}")
           ),
           nulls,
           asString = false

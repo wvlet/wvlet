@@ -101,8 +101,16 @@ object FlowRunLauncher extends LogSupport:
   ): LoadedFlows =
     val compiler = Compiler(CompilerOptions(sourceFolders = List(workFolder), workEnv = workEnv))
     compiler.setAccessControl(principal, accessControl)
-    if profile.exists(p => WvletEngineSession.isInProcess(p.defaultEngine)) then
-      WvletEngineSession.typeFilesWithEngine(compiler, workEnv.path)
+    profile
+      .map(_.defaultEngine)
+      .filter(WvletEngineSession.isInProcess)
+      .foreach { e =>
+        WvletEngineSession.typeFilesWithEngine(
+          compiler,
+          workEnv.path,
+          WvletEngineSession.readsBinaryAsString(e)
+        )
+      }
     val compileResult = compiler.compile()
     val flows         = List.newBuilder[(CompilationUnit, FlowDef)]
     compileResult
@@ -115,6 +123,8 @@ object FlowRunLauncher extends LogSupport:
           }
       }
     LoadedFlows(flows.result(), compileResult)
+
+  end loadFlows
 
   /**
     * Execute (or resume) a compiled flow. Connectors are resolved through the profile, and run
