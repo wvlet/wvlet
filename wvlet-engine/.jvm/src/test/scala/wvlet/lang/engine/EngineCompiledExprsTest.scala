@@ -141,7 +141,16 @@ class EngineCompiledExprsTest extends UniTest:
     "rtrim",
     "length",
     "starts_with",
-    "replace"
+    "replace",
+    "year",
+    "month",
+    "day",
+    "quarter",
+    "week",
+    "hour",
+    "minute",
+    "second",
+    "date_part"
   )
 
   // The string calls, LIKEs, and casts to text that no compiled expression computes
@@ -248,6 +257,31 @@ class EngineCompiledExprsTest extends UniTest:
     runOf(textFunctions)(r => on.explain(r)) shouldBe runOf(textFunctions)(r => off.explain(r))
     val rows = runOf(textFunctions)(q => on.execute(q)).rows.map(_.toSeq).toSeq
     rows shouldBe runOf(textFunctions)(q => off.execute(q)).rows.map(_.toSeq).toSeq
+    rows.size shouldBe 5
+  }
+
+  // Date parts of a DATE and a TIMESTAMPTZ column, before and after 1970
+  private val dateParts =
+    s"""from ${digits} as a(x)
+       |cross join ${digits} as b(y)
+       |cross join ${digits} as c(z)
+       |add x + 10 * y + 100 * z as k
+       |add date_add('day', k * 37 - 20000, cast('2000-01-01' as date)) as d
+       |add to_timestamp(k::long * 7919 * 3600 - 1000000000) as t
+       |add year(d) * 10000 + month(d) * 100 + day(d) as ymd
+       |add date_part('dow', d) + date_part('doy', d) + week(d) + quarter(d) as dd
+       |add hour(t) * 60 + minute(t) + second(t) + date_part('isodow', t) + year(t) as ht
+       |group by k % 5 as g
+       |select g, ymd.sum as ys, dd.sum as ds, ht.sum as hs, ymd.max as ym
+       |order by g""".stripMargin
+
+  test("compile the date parts of DATE and TIMESTAMP columns") {
+    (count(on, isCompiled, dateParts) >= 1) shouldBe true
+    uncompiledText(on, dateParts) shouldBe 0
+    (uncompiledText(off, dateParts) >= 10) shouldBe true
+    runOf(dateParts)(r => on.explain(r)) shouldBe runOf(dateParts)(r => off.explain(r))
+    val rows = runOf(dateParts)(q => on.execute(q)).rows.map(_.toSeq).toSeq
+    rows shouldBe runOf(dateParts)(q => off.execute(q)).rows.map(_.toSeq).toSeq
     rows.size shouldBe 5
   }
 

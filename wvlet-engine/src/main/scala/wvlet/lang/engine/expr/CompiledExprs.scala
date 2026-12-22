@@ -136,6 +136,13 @@ object CompiledExpr:
       case _ =>
         -1
 
+  // A leaf's register kind: a DATE or TIMESTAMP leaf, which only a date part reads, in a long one
+  private def leafKindOf(t: PType): Int =
+    if DateParts.isTemporal(t) then
+      L
+    else
+      kindOf(t)
+
   /** Whether a value of type `t` can be held in a register */
   private[engine] def inRegisters(t: PType): Boolean = kindOf(t) >= 0
 
@@ -203,6 +210,7 @@ object CompiledExpr:
       ops(e) >= MinOps || {
         e match
           case r: RowFn =>
+            DateParts.of(r) >= 0 ||
             CompiledBytes
               .fnOf(r)
               .exists {
@@ -310,7 +318,7 @@ object CompiledExpr:
           l.escape
         ) != null
       case r: RowFn =>
-        CompiledBytes.fnOf(r).isDefined
+        CompiledBytes.fnOf(r).isDefined || DateParts.of(r) >= 0
       case AndExpr(l, r) =>
         l.ptype == PType.Bool && r.ptype == PType.Bool && !perDictEntry(e)
       case OrExpr(l, r) =>
@@ -1490,7 +1498,7 @@ object CompiledExpr:
       slotKinds: Array[Int],
       leafPrefixes: Array[Int]
   ):
-    private val leafKinds = leaves.map(e => kindOf(e.ptype)).toArray
+    private val leafKinds = leaves.map(e => leafKindOf(e.ptype)).toArray
     private val tree      = outputs.head
 
     private val frames =
@@ -2058,11 +2066,12 @@ object CompiledExpr:
           preludeLeaf(e)
         else
           guardedLeaf(e, act)
-      val r = alloc(kindOf(e.ptype))
-      if kindOf(e.ptype) == Y then
+      val kind = leafKindOf(e.ptype)
+      val r    = alloc(kind)
+      if kind == Y then
         steps += ByteSteps.Load(k, r)
       else
-        steps += Load(k, r, kindOf(e.ptype))
+        steps += Load(k, r, kind)
       reg(r)
 
     private def preludeLeaf(e: VExpr): Int =
@@ -2132,6 +2141,12 @@ object CompiledExpr:
               l.negate,
               d
             )
+          reg(d)
+        case r: RowFn if DateParts.of(r) >= 0 =>
+          val v = gen(r.args.head, L, act)
+          release(v)
+          val d = alloc(L)
+          steps += DateParts.PartStep(v.reg, d, DateParts.of(r), r.args.head.ptype == PType.Date)
           reg(d)
         case r: RowFn =>
           byteFn(r, CompiledBytes.fnOf(r).get, k, act)

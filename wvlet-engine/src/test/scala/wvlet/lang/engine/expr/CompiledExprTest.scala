@@ -231,8 +231,72 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
     val cols =
       numeric.flatMap(t => Seq(column(t, false, n, rnd), column(t, true, n, rnd))) ++
         Seq(column(PType.Bool, false, n, rnd), column(PType.Bool, false, n, rnd)) ++
-        Seq(column(PType.Str, false, n, rnd)) ++ textColumns(n, rnd)
+        Seq(column(PType.Str, false, n, rnd)) ++ textColumns(n, rnd) ++ temporalColumns(n, rnd)
     Batch(cols.toArray, n)
+
+  // DATEs (14), TIMESTAMPs (15), and TIMESTAMPTZs (16): before and after 1970, leap days, and
+  // edges whose microseconds overflow, as the kernels' do
+  private def temporalColumns(n: Int, rnd: Random): Seq[Vec] =
+    val dayEdges = Array(Int.MinValue, Int.MaxValue, -1, 0, 59, 11016, -719468, 2932896)
+    val days     =
+      Array.tabulate(n)(_ =>
+        if rnd.nextInt(100) == 0 then
+          dayEdges(rnd.nextInt(dayEdges.length))
+        else
+          rnd.nextInt(80000) - 30000
+      )
+    def micros(): Array[Long] =
+      Array.tabulate(n)(_ =>
+        rnd.nextInt(200) match
+          case 0 =>
+            Long.MinValue
+          case 1 =>
+            Long.MaxValue
+          case 2 =>
+            -1L
+          case _ => (rnd.nextLong() % (4000L * 365 * 86400L * 1000000L))
+      )
+    Seq(
+      IntVec(PType.Date, days, nullsOf(n, rnd)),
+      LongVec(PType.Timestamp, micros(), nullsOf(n, rnd)),
+      LongVec(PType.TimestampTz, micros(), nullsOf(n, rnd))
+    )
+
+  private val partNames = IndexedSeq(
+    "year",
+    "month",
+    "day",
+    "hour",
+    "minute",
+    "second",
+    "quarter",
+    "dayofweek",
+    "dayofyear",
+    "week",
+    "dayofmonth",
+    "isodow",
+    "weekofyear"
+  )
+
+  private val datePartNames =
+    partNames ++ IndexedSeq("y", "mon", "dow", "doy", "ms", "us", "millisecond", "microseconds")
+
+  // A date part of a DATE, TIMESTAMP, or TIMESTAMPTZ column, as a function, date_part, or EXTRACT
+  private def datePartOf(rnd: Random): VExpr =
+    val (k, t) =
+      Seq((14, PType.Date), (15, PType.Timestamp), (16, PType.TimestampTz))(rnd.nextInt(3))
+    val x = ColRef(k, t, s"c${k}")
+    rnd.nextInt(3) match
+      case 0 =>
+        call(pick(partNames, rnd), x)
+      case 1 =>
+        call("date_part", Const(pick(datePartNames, rnd), PType.Str), x)
+      case _ =>
+        val field = pick(
+          IndexedSeq("year", "quarter", "month", "week", "day", "hour", "minute"),
+          rnd
+        )
+        RowFns(s"extract_${field}", Seq(x), PType.Int64)("extract", field, t, field == "year")
 
   private def call(name: String, args: VExpr*): VExpr = ScalarFunctions.lookup(name, args).get
 
@@ -354,9 +418,11 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
       case PType.Float64 =>
         textSwitch(t, depth, rnd)
       case _ =>
-        rnd.nextInt(4) match
+        rnd.nextInt(5) match
           case 0 =>
             CastExpr(textTree(depth - 1, rnd), t, tryCast = rnd.nextInt(4) == 0)
+          case 3 if t == PType.Int64 =>
+            Arith(ArithOp.Add, datePartOf(rnd), tree(t, depth - 1, rnd), t)
           case 2 if t == PType.Int64 =>
             if rnd.nextBoolean() then
               call("length", textTree(depth - 1, rnd))
@@ -998,6 +1064,63 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
         outcome(c, b) shouldBe outcome(e, b)
       }
       outcome(c, fallback) shouldBe outcome(e, fallback)
+    }
+  }
+
+  test("compile the date parts of DATE and TIMESTAMP leaves as their kernels compute them") {
+    val days   = Array(0, -1, 59, 11016, -719468, 2932896, Int.MaxValue, Int.MinValue, 19723, 0)
+    val micros = Array(
+      0L,
+      -1L,
+      86399999999L,
+      1704067200123456L,
+      -62135596800000000L,
+      Long.MaxValue,
+      Long.MinValue,
+      951782400000001L,
+      253402300799999999L,
+      0L
+    )
+    val nulls = Array.tabulate(days.length)(_ == days.length - 1)
+    val b     = Batch(
+      Array(
+        IntVec(PType.Date, days, nulls),
+        LongVec(PType.Timestamp, micros, nulls),
+        LongVec(PType.TimestampTz, micros, null)
+      ),
+      days.length
+    )
+    val leaves = Seq(
+      ColRef(0, PType.Date, "d"),
+      ColRef(1, PType.Timestamp, "t"),
+      ColRef(2, PType.TimestampTz, "z")
+    )
+    val one = Const(1L, PType.Int64)
+    for
+      x    <- leaves
+      part <- partNames ++ Seq("ms", "us", "doy", "dow")
+    do
+      val fns =
+        Seq(call("date_part", Const(part, PType.Str), x)) ++
+          Option.when(partNames.contains(part))(call(part, x))
+      fns.foreach { f =>
+        val e = Arith(ArithOp.Add, f, one, PType.Int64)
+        val c = compiles(e)
+        (CompiledExpr.compile(c.tree).eval(b) != null) shouldBe true
+        outcome(c, b) shouldBe outcome(e, b)
+      }
+    Seq("year", "quarter", "month", "week", "day", "hour", "minute", "second").foreach { field =>
+      leaves.foreach { x =>
+        val e =
+          RowFns(s"extract_${field}", Seq(x), PType.Int64)(
+            "extract",
+            field,
+            x.ptype,
+            field == "year"
+          )
+        val c = compiles(e)
+        outcome(c, b) shouldBe outcome(e, b)
+      }
     }
   }
 
