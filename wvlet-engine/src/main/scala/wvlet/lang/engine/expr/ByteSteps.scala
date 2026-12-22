@@ -561,8 +561,6 @@ private[expr] object ByteSteps:
     * as the kernels map them
     */
   final class CaseMap(src: Int, dst: Int, upper: Boolean, act: Int) extends Step:
-    private var mapped: Array[Array[Byte]] = new Array[Array[Byte]](0)
-
     def run(f: Frame, s: Int, n: Int): Unit =
       copyNulls(f, src, dst, n)
       val nl    = nullsOf(f, dst)
@@ -573,8 +571,12 @@ private[expr] object ByteSteps:
       val st    = f.starts(dst)
       val ln    = f.lens(dst)
       val ascii = f.ascii(src)
-      if !ascii && mapped.length < n then
-        mapped = new Array[Array[Byte]](n)
+      // Per run: threads share the program's steps
+      val mapped =
+        if ascii then
+          null
+        else
+          new Array[Array[Byte]](n)
       var total = 0L
       var i     = 0
       while i < n do
@@ -634,7 +636,6 @@ private[expr] object ByteSteps:
           else
             System.arraycopy(m, 0, a, at, m.length)
             at += m.length
-            mapped(i) = null
           ln(i) = at - st(i)
         i += 1
       f.bases(dst) = a
