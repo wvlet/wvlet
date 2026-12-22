@@ -131,7 +131,7 @@ class VerificationModesTest extends UniTest:
     ),
     Set.empty,
     minCompared = 24,
-    minDecomposed = 12,
+    minDecomposed = 17,
     minSpilled = 20,
     minSpilledPastSize = 5
   )
@@ -270,6 +270,20 @@ object Decomposition:
     }
     reason
 
+  /** The query without a LIMIT at its end, whose rows any column alone could choose differently */
+  private def withoutLastLimit(q: Relation): Relation =
+    q match
+      case l: Limit =>
+        l.child
+      case q: Query =>
+        withoutLastLimit(q.body) match
+          case c if c eq q.body =>
+            q
+          case c =>
+            q.copy(body = c)
+      case _ =>
+        q
+
   /** A query computing some columns of the whole one, at the positions `columns` */
   private case class Part(relation: Relation, columns: Seq[Int])
 
@@ -326,9 +340,17 @@ object Decomposition:
       case _ =>
         None
 
-  def check(q: Relation, default: Either[Throwable, EngineResult], conformance: EngineConformance)(
-      using Context
-  ): VerificationOutcome =
+  def check(
+      limited: Relation,
+      result: Either[Throwable, EngineResult],
+      conformance: EngineConformance
+  )(using Context): VerificationOutcome =
+    val q       = withoutLastLimit(limited)
+    val default =
+      if (q eq limited) || isUnsafe(q).nonEmpty || result.isLeft then
+        result
+      else
+        ModeVerifier(conformance).default(q)
     default match
       case Left(e) =>
         ModeVerifier(conformance).failedByDefault(q, e)
@@ -364,6 +386,9 @@ object Decomposition:
               Compared
             else
               Failed(failures.mkString("\n"))
+    end match
+
+  end check
 
   private def select(r: EngineResult, columns: Seq[Int]): EngineResult = EngineResult(
     Schema(columns.map(r.schema(_)).toIndexedSeq),

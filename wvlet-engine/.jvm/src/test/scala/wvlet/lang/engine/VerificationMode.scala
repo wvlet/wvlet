@@ -76,7 +76,7 @@ object VerificationMode:
   def runAll: Boolean = sys.env.get("WVLET_ENGINE_VERIFY").contains("all")
 
   /** Partitions aggregations, joins, sorts, and windows at any size */
-  private val anySize =
+  val anySize: Map[String, String] =
     Seq(
       "partitionedAggMinRows",
       "partitionedJoinMinRows",
@@ -191,6 +191,21 @@ object VerificationMode:
     override def uniqueKeys: Seq[Seq[String]] = source.uniqueKeys
     override def noNulls(c: String): Boolean  = source.noNulls(c)
 
+  /** Write the TPC-H sample tables to `dir` in row groups of 2048 rows */
+  def writeSmallRowGroups(dir: String): Unit =
+    Files.createDirectories(Paths.get(dir))
+    Class.forName("org.duckdb.DuckDBDriver")
+    val conn = DriverManager.getConnection("jdbc:duckdb:")
+    try EngineTPCHBench
+        .tables
+        .foreach { t =>
+          EngineTPCHBench.execute(
+            conn,
+            s"copy (select * from 'spec/tpch/data/${t}.parquet') to '${dir}/${t}.parquet' (format parquet, row_group_size 2048)"
+          )
+        }
+    finally conn.close()
+
   /** The TPC-H sample tables stored in other ways, as catalogs */
   def tpchLayouts(): Seq[(String, EngineCatalog)] =
     val tables = EngineTPCHBench.tables
@@ -202,7 +217,6 @@ object VerificationMode:
       EngineTPCHBench.execute(conn, s"copy (${sql}) to '${path}' (format parquet${opts})")
     try tables.foreach { t =>
         val src = s"select * from 'spec/tpch/data/${t}.parquet'"
-        write(s"${dir}/rowgroups/${t}.parquet", src, ", row_group_size 2048")
         write(s"${dir}/plain/${t}.parquet", src, ", dictionary_size_limit 1, compression zstd")
         (0 until 3).foreach { i =>
           write(
@@ -213,6 +227,7 @@ object VerificationMode:
         }
       }
     finally conn.close()
+    writeSmallRowGroups(s"${dir}/rowgroups")
     def catalog(path: String => String): EngineCatalog =
       val c = EngineCatalog()
       tables.foreach(t => c.registerParquet(t, path(t), BenchmarkKeys.tpch(t)))
