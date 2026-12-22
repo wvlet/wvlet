@@ -29,7 +29,7 @@ import wvlet.lang.model.RelationType
 import wvlet.uni.log.LogSupport
 
 import java.nio.charset.StandardCharsets
-import scala.collection.immutable.ListMap
+import scala.collection.mutable
 import scala.collection.mutable.ArrayBuffer
 import scala.util.control.ControlThrowable
 
@@ -162,53 +162,81 @@ object JSONAnalyzer extends LogSupport:
     // The root reads this context's result directly, so nothing to publish on close
     override def closeContext(s: JSONSource, end: Int): Unit = ()
 
-  class TypeCountMap:
-    private var map                       = Map.empty[DataType, Int]
-    def mostFrequentType: DataType        = map.maxBy(_._2)._1
-    override def toString: String         = map.toString()
-    def observe(dataType: DataType): Unit =
-      val count = map.getOrElse(dataType, 0)
-      map = map.updated(dataType, count + 1)
+  /** The types of the values seen in a column, in a field of its structs, or in its lists */
+  private class ValueTypes:
+    private val scalars       = mutable.LinkedHashMap.empty[DataType, Int]
+    private val fields        = mutable.LinkedHashMap.empty[String, ValueTypes]
+    private var objects       = 0
+    private var lists         = 0
+    private lazy val elements = ValueTypes()
 
+    def observe(v: JSONValue): Unit =
+      v match
+        case _: JSONNull   =>
+        case o: JSONObject =>
+          objects += 1
+          o.v.foreach(observeField)
+        case a: JSONArray =>
+          lists += 1
+          a.v.foreach(elements.observe)
+        case _ =>
+          scalars.updateWith(scalarType(v))(n => Some(n.getOrElse(0) + 1))
+
+    def observeField(name: String, v: JSONValue): Unit = fields
+      .getOrElseUpdate(name, ValueTypes())
+      .observe(v)
+
+    def columns: List[NamedType] =
+      fields.map((k, t) => NamedType(Name.termName(k), t.dataType)).toList
+
+    /** The most frequent type, or that of nulls if there is no other value */
+    def dataType: DataType =
+      val numbers = List(DataType.LongType, DataType.DoubleType)
+      if objects + lists + scalars.size == 0 then
+        DataType.NullType
+      else if objects + lists == 0 && scalars.size == 2 && numbers.forall(scalars.contains) then
+        DataType.DoubleType
+      else
+        val candidates =
+          List(
+            // DuckDB has no empty struct
+            (
+              if fields.isEmpty then
+                DataType.AnyType
+              else
+                DataType.RecordType(columns)
+            ) -> objects,
+            DataType.ArrayType(
+              if lists == 0 then
+                DataType.AnyType
+              else
+                elements.dataType
+            ) -> lists
+          ) ++ scalars
+        candidates.maxBy(_._2)._1
+
+  end ValueTypes
+
+  /** The schema of the records of a JSON file: a column for each key, typed by its values */
   def guessSchema(json: JSONValue): RelationType =
-    // json path -> (data type -> count)
-    // Use ListMap to keep the order of the columns
-    var schema = ListMap.empty[String, TypeCountMap]
+    val root = ValueTypes()
 
-    def traverse(path: String, v: JSONValue): Unit =
+    def traverse(v: JSONValue): Unit =
       v match
         case a: JSONArray =>
-          a.v
-            .foreach: x =>
-              traverse(path, x)
+          a.v.foreach(traverse)
         case o: JSONObject =>
-          o.v
-            .foreach: (k, v) =>
-              val nextPath =
-                if path.isEmpty then
-                  k
-                else
-                  s"${path}.${k}"
-              traverse(nextPath, v)
+          o.v.foreach(root.observeField)
         case _ =>
-          val dataType     = guessDataType(v)
-          val typeCountMap = schema.getOrElse(path, TypeCountMap())
-          typeCountMap.observe(dataType)
-          schema = schema.updated(path, typeCountMap)
+          root.observeField("", v)
 
-    traverse("", json)
-    val dataTypes = schema.map: (k, typeMap) =>
-      val mostFrequentType = typeMap.mostFrequentType
-      NamedType(Name.termName(k), mostFrequentType)
-
-    SchemaType(None, Name.typeName(RelationType.newRelationTypeName), dataTypes.toList)
+    traverse(json)
+    SchemaType(None, Name.typeName(RelationType.newRelationTypeName), root.columns)
 
   end guessSchema
 
-  private def guessDataType(v: JSONValue): DataType =
+  private def scalarType(v: JSONValue): DataType =
     v match
-      case _: JSONNull =>
-        DataType.NullType
       case b: JSONBoolean =>
         DataType.BooleanType
       case s: JSONString =>

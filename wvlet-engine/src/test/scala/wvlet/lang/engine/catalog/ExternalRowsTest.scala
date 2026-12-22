@@ -79,6 +79,36 @@ class ExternalRowsTest extends UniTest:
     t.schema.types shouldBe IndexedSeq(PType.Float64, PType.Str)
   }
 
+  test("should infer structs with the fields of every row") {
+    val t = JsonRows.toMemTable(
+      "t",
+      Iterator(
+        """{"a":{"y":1,"in":{"p":1}},"b":null,"c":{},"d":{"x":1}}""",
+        """{"a":{"z":true,"y":2.5,"in":{"p":"s"}},"b":null,"c":{},"d":3}"""
+      )
+    )
+    val in = PType.StructT(List("p" -> PType.Str))
+    t.schema.types shouldBe
+      IndexedSeq(
+        PType.StructT(List("y" -> PType.Float64, "in" -> in, "z" -> PType.Bool)),
+        PType.Null,
+        PType.AnyT,
+        PType.AnyT
+      )
+    val a = t.scan(ScanSpec()).next().column(0)
+    a.get(0).asInstanceOf[Map[String, Any]].toList shouldBe
+      List("y" -> 1.0, "in" -> Map("p" -> "1"), "z" -> null)
+    a.get(1).asInstanceOf[Map[String, Any]].toList shouldBe
+      List("y" -> 2.5, "in" -> Map("p" -> "s"), "z" -> true)
+  }
+
+  test("should not infer a struct of many keys") {
+    val keys = (1 to 150).map(i => s""""k${i}":1""").mkString(",")
+    val more = (151 to 300).map(i => s""""k${i}":1""").mkString(",")
+    val t    = JsonRows.toMemTable("t", Iterator(s"""{"a":{${keys}}}""", s"""{"a":{${more}}}"""))
+    t.schema.types shouldBe IndexedSeq(PType.AnyT)
+  }
+
   test("should build an empty table with the schema's columns") {
     val schema = Schema(IndexedSeq(Field("x", PType.Int64)))
     val t      = JsonRows.toMemTable("t", Iterator.empty, Some(schema))

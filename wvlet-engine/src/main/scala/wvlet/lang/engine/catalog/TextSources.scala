@@ -27,8 +27,14 @@ import wvlet.uni.text.csv.TSV
 import scala.collection.immutable.ListMap
 import scala.collection.mutable
 
-/** Infers column types from sampled values (DuckDB-like: integers, doubles, booleans, strings) */
+/**
+  * Infers column types from sampled values (DuckDB-like: integers, doubles, booleans, strings, and
+  * structs of them). Lists have type any
+  */
 private[catalog] object TypeInference:
+  // An object with more keys than this holds data in its keys, and has type any
+  private val MaxStructFields = 200
+
   def typeOf(v: Any): PType =
     v match
       case null =>
@@ -41,8 +47,16 @@ private[catalog] object TypeInference:
         PType.Float64
       case _: String =>
         PType.Str
+      case m: Map[?, ?] =>
+        structOf(m.iterator.map((k, x) => k.toString -> typeOf(x)).toList)
       case _ =>
         PType.AnyT
+
+  private def structOf(fields: List[(String, PType)]): PType =
+    if fields.sizeIs > MaxStructFields then
+      PType.AnyT
+    else
+      PType.StructT(fields)
 
   def merge(a: PType, b: PType): PType =
     (a, b) match
@@ -56,18 +70,46 @@ private[catalog] object TypeInference:
         PType.Float64
       case (PType.Str, _) | (_, PType.Str) =>
         PType.Str
+      case (PType.StructT(xs), PType.StructT(ys)) =>
+        val types = mutable.LinkedHashMap.from(xs)
+        ys.foreach((n, t) => types.update(n, types.get(n).fold(t)(merge(_, t))))
+        structOf(types.toList)
       case _ =>
         PType.AnyT
+
+  /** The type of a column whose values have the merged type `t`: no struct is empty */
+  private def columnType(t: PType): PType =
+    t match
+      case PType.StructT(Nil) =>
+        PType.AnyT
+      case PType.StructT(fields) =>
+        PType.StructT(fields.map((n, f) => n -> columnType(f)))
+      case other =>
+        other
+
+  /** The value `v` of a column or field of type `t`: a struct has all its fields, in order */
+  private def valueAs(v: Any, t: PType): Any =
+    (v, t) match
+      case (null, _) =>
+        null
+      case (m: Map[?, ?], PType.StructT(fields)) =>
+        val values = m.asInstanceOf[Map[String, Any]]
+        ListMap.from(fields.map((n, f) => n -> valueAs(values.getOrElse(n, null), f)))
+      case (l: Long, PType.Float64) =>
+        l.toDouble
+      case (_: String, PType.Str) =>
+        v
+      case (_, PType.Str) =>
+        jsonText(v)
+      case _ =>
+        v
 
   def build(name: String, rows: Seq[Map[String, Any]], columns: Seq[String]): (Schema, Batch) =
     val types = columns.map { c =>
       QueryToken.check()
-      val t =
+      columnType(
         rows.iterator.map(r => typeOf(r.getOrElse(c, null))).foldLeft(PType.Null: PType)(merge)
-      if t == PType.Null then
-        PType.Str
-      else
-        t
+      )
     }
     val schema = Schema(
       columns.indices.map(i => Field(columns(i), types(i), List(name))).toIndexedSeq
@@ -81,19 +123,11 @@ private[catalog] object TypeInference:
           if (n & 4095) == 0 then
             QueryToken.check()
           n += 1
-          val v = r.getOrElse(columns(i), null)
-          if v == null then
-            b.addNull()
-          else if types(i) == PType.Str then
-            b.add(
-              v match
-                case s: String =>
-                  s
-                case other =>
-                  jsonText(other)
-            )
-          else
-            b.add(v)
+          valueAs(r.getOrElse(columns(i), null), types(i)) match
+            case null =>
+              b.addNull()
+            case v =>
+              b.add(v)
         }
         b.result()
       }
