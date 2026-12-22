@@ -236,6 +236,42 @@ class LogIcebergExportTest extends UniTest:
     duckdb(s"${root}/iceberg/t", "a").foreach(_ shouldBe Seq(0L, 1L, 11L, 12L).map(Seq(_)))
   }
 
+  for (of, pinned) <- Seq("the latest version" -> false, "a given version" -> true) do
+    test(s"export ${of} again above newer exports of the same version") {
+      val root = newRoot()
+      val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+      val s    = schemaOf(a)
+      w.replace("t", s, batchOf(s, Seq(0L)))
+      w.refresh()
+      w.exportIceberg("t")
+      w.append("t", s, batchOf(s, Seq(1L)))
+      w.refresh()
+      val hooked = HookedStorage(LogDatabases.storage(root))
+      val slow   = new LogWarehouse(root, LogCatalog.open(hooked))
+      val other  = new LogWarehouse(root, LogWarehouse.open(root))
+      val at     = Option.when(pinned)(w.catalog.head)
+      // The slow export claimed metadata version 2 with equal files: one export of the same version
+      // shares the claim, and the next takes 3 and deletes the metadata of 2
+      hooked.beforePut = Some { path =>
+        if path == "iceberg/t/metadata/version-hint.text" then
+          hooked.beforePut = None
+          other.exportIceberg("t", at)
+          other.exportIceberg("t", at)
+      }
+      slow.exportIceberg("t", at)
+      hooked.beforePut shouldBe None
+
+      val e    = IcebergExport.read(w.catalog.database, "", "t").get
+      val hint = text(w, "iceberg/t/metadata/version-hint.text").trim
+      hint shouldBe e.metadataVersion.toString
+      text(w, s"iceberg/t/metadata/v${hint}.metadata.json") shouldContain
+        s"\"wvlet.lstore.version\":\"${w.catalog.head}\""
+      metadataOf(w).contains(s"snap-${w.catalog.head}-${hint}.avro") shouldBe true
+      duckdb(s"${root}/iceberg/t", "a").foreach(_ shouldBe Seq(Seq(0L), Seq(1L)))
+    }
+
+  end for
+
   test("sweep export metadata no export names once past the grace period") {
     val root = newRoot()
     val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))

@@ -159,9 +159,9 @@ object IcebergExport:
   // How many times an export claims a metadata version before it gives up on concurrent exports
   private val MaxTries = 16
 
-  // One try of `write`: Left(n) when another export took metadata version n, or (for a following
-  // export) claimed a newer one before this try's metadata became current, so the export retries
-  // above it at the latest version; on the last try, it fails instead or keeps this try's export
+  // One try of `write`: Left(n) when another export took metadata version n, or a newer one before
+  // this try's metadata became current, so the export retries above it (a following export at the
+  // latest version); on the last try, it fails instead or keeps this try's export
   private def attempt(
       c: LogCatalog,
       root: String,
@@ -392,12 +392,17 @@ object IcebergExport:
     prev
       .filter(_.metadataVersion != n)
       .foreach(p => storage.deleteAll(metadataFiles(p).filterNot(isClaim).map(folder + _)))
-    // A newer claim may have made its metadata current first: retry above the newest claim
+    // An export above n may have finished before this hint, and deleted the metadata of n that
+    // another export of the same version wrote: retry above the newest claim. One without metadata
+    // yet writes its own hint later, but a following export can't leave the latest version to it
     val newer =
-      if follow && !last then
-        claimsAbove(storage, folder, n).find((_, m) => !java.util.Arrays.equals(m, manifest))
-      else
+      if last then
         None
+      else
+        claimsAbove(storage, folder, n).find((k, m) =>
+          (follow && !java.util.Arrays.equals(m, manifest)) ||
+            storage.info(folder + s"${MetadataDir}v${k}.metadata.json").isDefined
+        )
     if newer.isDefined then
       Left(topClaim(storage, folder, newer.get._1))
     else
