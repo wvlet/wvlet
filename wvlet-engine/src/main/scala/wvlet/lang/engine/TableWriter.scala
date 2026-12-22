@@ -549,7 +549,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         if from(src).ptype == schema(i).ptype then
           row(src)
         else
-          ValueOps.cast(row(src), from(src).ptype, schema(i).ptype)
+          stored(row(src), from(src).ptype, schema(i).ptype)
       }
     if keys.nonEmpty then
       applyByKey(
@@ -777,10 +777,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
               // The default takes the new type too
               columns = columns.updated(
                 i,
-                columns(i).copy(
-                  ptype = ptype,
-                  default = ValueOps.cast(columns(i).default, from, ptype)
-                )
+                columns(i).copy(ptype = ptype, default = stored(columns(i).default, from, ptype))
               )
               if canWiden(from, ptype) then
                 changes += TableAlteration.WidenColumn(columns(i).name, ptype)
@@ -796,7 +793,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             val i = require(c)
             columns = columns.updated(
               i,
-              columns(i).copy(default = ValueOps.cast(v, vtype, columns(i).ptype))
+              columns(i).copy(default = stored(v, vtype, columns(i).ptype))
             )
           case AlterOp.DropDefault(c) =>
             val i = require(c)
@@ -822,7 +819,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
                 val out = VecBuilder(c.ptype, b.size)
                 var r   = 0
                 while r < b.size do
-                  out.add(ValueOps.cast(b.column(i).get(r), before(i).ptype, c.ptype))
+                  out.add(stored(b.column(i).get(r), before(i).ptype, c.ptype))
                   r += 1
                 out.result()
               case None if c.default == null =>
@@ -1269,7 +1266,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         then
           defaults(j)
         else
-          ValueOps.cast(r(valueIdx(j)), out.schema(valueIdx(j)).ptype, schema(j).ptype)
+          stored(r(valueIdx(j)), out.schema(valueIdx(j)).ptype, schema(j).ptype)
       }
     val seen     = mutable.HashSet.empty[Long]
     val deleted  = mutable.HashSet.empty[Long]
@@ -1527,7 +1524,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
             if src < 0 then
               defaults(i)
             else
-              ValueOps.cast(r(src), fromTypes(src), schema(i).ptype)
+              stored(r(src), fromTypes(src), schema(i).ptype)
           }
         }
         .toIndexedSeq
@@ -1673,6 +1670,19 @@ end TableWriter
 
 object TableWriter:
 
+  /**
+    * `v` in the type of a table's column. A column saved with only nulls has type null, whose
+    * values filters don't read
+    */
+  private[engine] def stored(v: Any, from: PType, to: PType): Any =
+    if v != null && to == PType.Null then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"A column of type null can't hold the value ${v}. Give the column a type when creating the table, such as null::string"
+        )
+    ValueOps.cast(v, from, to)
+
   /** Re-arrange and cast the columns of a query batch into the table schema */
   private[engine] def castBatch(
       b: Batch,
@@ -1701,7 +1711,7 @@ object TableWriter:
           val out = VecBuilder(ptype, b.size)
           var r   = 0
           while r < b.size do
-            out.add(ValueOps.cast(v.get(r), from(src).ptype, ptype))
+            out.add(stored(v.get(r), from(src).ptype, ptype))
             r += 1
           out.result()
       }
