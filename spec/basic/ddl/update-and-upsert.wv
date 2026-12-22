@@ -33,6 +33,17 @@ from ddl3_accounts
 where id = 2
 test _.rows should be [[2, 'bobby', 'active']]
 
+-- Merge: when clauses decide what each row does, in order
+from [[1, 'alice', 'gone'], [3, 'carol', 'vip'], [4, 'dave', 'new']] as t(id, name, status)
+append to ddl3_accounts on id
+  when matched and new.status = 'gone' then delete
+  when matched then update status = new.status
+  when unmatched then insert
+
+from ddl3_accounts
+order by id
+test _.rows should be [[2, 'bobby', 'active'], [3, 'carol', 'vip'], [4, 'dave', 'new']]
+
 -- An unfiltered update touches every row
 from ddl3_accounts
 update status = 'archived'

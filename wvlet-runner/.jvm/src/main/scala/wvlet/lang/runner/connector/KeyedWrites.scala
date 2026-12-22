@@ -86,6 +86,7 @@ object KeyedWrites:
           .newException(s"The appended rows have no value for key column ${target(i)}")
       )
     val partial = sourceOf.contains(-1)
+    val seen    = scala.collection.mutable.Set.empty[Seq[Any]]
     rows.foreach { r =>
       val row =
         Array.tabulate[Any](target.size) { i =>
@@ -98,6 +99,13 @@ object KeyedWrites:
       if keys.isEmpty then
         if txn.get(table.name, key).isDefined then
           throw duplicateKey(table, key)
+      else if !seen.add(key) then
+        // The row a key ends with would depend on the order of the incoming rows
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Several incoming rows match one row of ${table.name} on key (${key.mkString(", ")})"
+          )
       else if partial then
         txn
           .get(table.name, key)
@@ -153,6 +161,78 @@ object KeyedWrites:
     rows.size
 
   end update
+
+  /**
+    * `append to t on k when ...`: applies the rows of the merge query ([[MergePlan]]), named
+    * `names`, in order: a delete removes the table row of its old key, an update replaces it
+    * (moving it when its key changes), and an insert adds a row, failing on a key that exists. Two
+    * rows for one table row fail the merge. Returns the number of rows written
+    */
+  def merge(
+      txn: KeyedTransaction,
+      table: KeyedTable,
+      names: Seq[String],
+      rows: Seq[IndexedSeq[Any]],
+      keys: Seq[String],
+      clauses: Seq[wvlet.lang.model.plan.MergeClause],
+      sourceColumns: Seq[String]
+  ): Int =
+    import wvlet.lang.compiler.transform.MergePlan
+    import wvlet.lang.model.plan.MergeAction
+    if !sameColumns(keys, table.key) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"append to ${table.name} on ${keys.mkString(", ")} must name its primary key: " +
+            table.key.mkString(", ")
+        )
+    val target    = table.columns.map(_._1)
+    val clauseIdx = indexOf(names, MergePlan.ClauseColumn)
+    val idIdx     = table.key.indices.map(i => indexOf(names, MergePlan.identityColumn(i)))
+    val valueIdx  = target.indices.map(j => indexOf(names, MergePlan.valueColumn(j)))
+    val keyIdx    = table.key.map(indexOf(target, _))
+    val seen      = scala.collection.mutable.Set.empty[Seq[Any]]
+    val changes   = rows.map { r =>
+      val clause = clauses(r(clauseIdx).asInstanceOf[Number].intValue)
+      val old    = idIdx.map(r(_))
+      val row    =
+        Array.tabulate[Any](target.size)(j =>
+          if valueIdx(j) < 0 then
+            null
+          else
+            r(valueIdx(j))
+        )
+      if !old.forall(_ == null) && !seen.add(old) then
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Several incoming rows match one row of ${table.name} on (${keys.mkString(", ")})"
+          )
+      (clause.action, old, row)
+    }
+    // Deletes and rows leaving their keys go first, so rows can take the keys others leave
+    changes.foreach { (action, old, row) =>
+      action match
+        case MergeAction.Delete =>
+          txn.delete(table.name, old)
+        case _: MergeAction.Update if keyIdx.map(row(_)) != old =>
+          txn.delete(table.name, old)
+        case _ =>
+    }
+    changes.foreach { (action, old, row) =>
+      action match
+        case MergeAction.Delete                                 =>
+        case _: MergeAction.Update if keyIdx.map(row(_)) == old =>
+          txn.put(table.name, row)
+        case _ =>
+          val key = keyIdx.map(row(_))
+          if txn.get(table.name, key).isDefined then
+            throw duplicateKey(table, key)
+          txn.put(table.name, row)
+    }
+    rows.size
+
+  end merge
 
   /** `delete`: deletes the rows, whose columns are `names`, by key. Returns their number */
   def delete(

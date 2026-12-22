@@ -2366,6 +2366,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           writer.appendToFile(ctx.dataFilePath(a.targetName), a.child)
         case s: SaveTo if s.isForTable =>
           registerSchema(writer.saveTo(tableName(s), s.child, ifNotExists = s.ifNotExists))
+        case a: AppendTo if a.isForTable && a.isMerge =>
+          registerSchema(
+            writer.mergeInto(
+              tableName(a),
+              a.mergeAlias,
+              a.child,
+              a.keyColumns.map(_.leafName),
+              a.mergeClauses
+            )
+          )
         case a: AppendTo if a.isForTable =>
           // Appending to a declared table that doesn't exist yet creates it from the declaration
           if engine.catalog.find(tableName(a)).isEmpty then

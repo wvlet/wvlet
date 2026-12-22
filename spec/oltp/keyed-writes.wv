@@ -51,3 +51,15 @@ from app.stock
 select w_id, item, qty
 order by w_id, item
 test _.rows should be [[1, 'a', 11], [1, 'b', 21], [2, 'a', 30]]
+
+-- A merge: when clauses update, delete, and insert rows by primary key in one transaction
+from [[1, 'a', 5, false], [2, 'b', 0, true], [3, 'c', 7, false]] as t(w_id, item, qty, gone)
+append to app.stock on w_id, item
+  when matched and new.gone then delete
+  when matched then update qty = stock.qty + new.qty
+  when unmatched and new.gone = false then insert
+
+from app.stock
+select w_id, item, qty
+order by w_id, item
+test _.rows should be [[1, 'a', 16], [1, 'b', 21], [2, 'a', 30], [3, 'c', 7]]

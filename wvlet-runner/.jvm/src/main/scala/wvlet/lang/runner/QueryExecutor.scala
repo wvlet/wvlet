@@ -772,6 +772,52 @@ class QueryExecutor(
       using context: Context
   ): Int =
     save match
+      case a: AppendTo if a.isMerge =>
+        val sourceColumns =
+          val fields = a.child.relationType.fields.map(_.name.name)
+          if fields.nonEmpty then
+            fields
+          else
+            engineRowsOf(a.child)._1
+        val plan = wvlet
+          .lang
+          .compiler
+          .transform
+          .MergePlan
+          .relation(
+            {
+              // The table read through its connector, which stages it in this transaction
+              val tpe = SchemaType(
+                None,
+                Name.typeName(table.name),
+                table.columns.map((n, t) => NamedType(Name.termName(n), t)).toList
+              )
+              TableScan(
+                wvlet.lang.catalog.Catalog.TableName(None, None, table.name),
+                tpe,
+                tpe.fields,
+                a.span,
+                connectorName = Some(connector)
+              )
+            },
+            a.mergeAlias,
+            a.child,
+            a.keyColumns.map(_.leafName),
+            a.mergeClauses,
+            table.columns.map(_._1),
+            sourceColumns,
+            table.key
+          )
+        val (names, rows) = engineRowsOf(plan)
+        KeyedWrites.merge(
+          txn,
+          table,
+          names,
+          rows,
+          a.keyColumns.map(_.leafName),
+          a.mergeClauses,
+          sourceColumns
+        )
       case a: AppendTo =>
         val (names, rows) = engineRowsOf(a.child)
         KeyedWrites.append(

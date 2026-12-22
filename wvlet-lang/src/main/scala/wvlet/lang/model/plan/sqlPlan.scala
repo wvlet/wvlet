@@ -52,18 +52,6 @@ case class Insert(target: TableOrFileName, columns: List[NameExpr], query: Relat
 case class Upsert(target: TableOrFileName, columns: List[NameExpr], query: Relation, span: Span)
     extends InsertOps
 
-case class Merge(
-    target: TableOrFileName,
-    alias: Option[NameExpr],
-    using: Relation,
-    on: Expression,
-    whenMatched: Option[List[UpdateAssignment]],
-    whenNotMatchedInsert: Option[Values],
-    span: Span
-) extends Save:
-  override def relationType: RelationType = EmptyRelationType
-  override def child: Relation            = using
-
 case class PrepareStatement(name: NameExpr, statement: LogicalPlan, span: Span) extends DCL
 
 case class ExecuteStatement(name: NameExpr, parameters: List[Expression], span: Span) extends DCL

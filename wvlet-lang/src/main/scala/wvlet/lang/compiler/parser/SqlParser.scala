@@ -28,6 +28,7 @@ import wvlet.lang.model.expr.*
 import wvlet.lang.model.expr.JsonObjectModifier.ABSENT_ON_NULL
 import wvlet.lang.model.expr.NameExpr.EmptyName
 import wvlet.lang.model.plan.*
+import wvlet.lang.compiler.transform.MergePlan
 import wvlet.lang.model.plan.Lateral
 import wvlet.lang.model.plan.ShowType
 import wvlet.lang.model.plan.TableRef
@@ -1410,6 +1411,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             case _ =>
               None
         UpdateRows(target, lst, cond, spanFrom(t))
+      case SqlToken.MERGE =>
+        merge()
       case _ =>
         unexpected(t)
     end match
@@ -1498,45 +1501,129 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val name = identifier()
     DeallocateStatement(name, spanFrom(t))
 
-  def merge(): Merge =
+  /**
+    * `MERGE INTO t [AS a] USING src [AS s] ON a.k = s.k [AND ...] WHEN ...`, as the keyed append
+    * with when clauses it means: the ON condition must compare same-named columns of the two sides,
+    * which become the keys, and `s.<c>` becomes `new.<c>` in the clauses
+    */
+  def merge(): AppendTo =
     val t = consume(SqlToken.MERGE)
     consume(SqlToken.INTO)
-    val target = qualifiedName()
-    val alias  =
+    val target                              = qualifiedName()
+    def optionalAlias(): Option[Identifier] =
+      consumeIfExist(SqlToken.AS)
       scanner.lookAhead().token match
         case id if id.isIdentifier =>
           Some(identifier())
         case _ =>
           None
+    val targetAlias = optionalAlias().map(_.leafName).getOrElse(target.leafName)
     consume(SqlToken.USING)
-    val using = relationPrimary()
+    val source      = relationPrimary()
+    val sourceAlias = optionalAlias().map(_.leafName)
     consume(SqlToken.ON)
-    val on          = expression()
-    val whenMatched =
-      scanner.lookAhead().token match
-        case SqlToken.WHEN =>
-          consume(SqlToken.WHEN)
-          consume(SqlToken.MATCHED)
-          consume(SqlToken.THEN)
-          consume(SqlToken.UPDATE)
-          consume(SqlToken.SET)
-          val lst = assignments()
-          Some(lst)
-        case _ =>
-          None
-    val whenNotMatchedInsert =
-      scanner.lookAhead().token match
-        case SqlToken.WHEN =>
-          consume(SqlToken.WHEN)
-          consume(SqlToken.NOT)
-          consume(SqlToken.MATCHED)
-          consume(SqlToken.THEN)
-          consume(SqlToken.INSERT)
-          val insertValues = values()
-          Some(insertValues)
-        case _ =>
-          None
-    Merge(target, alias, using, on, whenMatched, whenNotMatchedInsert, spanFrom(t))
+    val on = expression()
+    // Qualifiers of the two sides become the table's name and `new`
+    def rename(e: Expression): Expression = e.transformUpExpression {
+      case d @ DotRef(q: Identifier, n, tpe, sp) if q.leafName.equalsIgnoreCase(targetAlias) =>
+        DotRef(UnquotedIdentifier(target.leafName, q.span), n, tpe, sp)
+      case d @ DotRef(q: Identifier, n, tpe, sp)
+          if sourceAlias.exists(q.leafName.equalsIgnoreCase) =>
+        DotRef(UnquotedIdentifier(MergePlan.SourceAlias, q.span), n, tpe, sp)
+    }
+    def conjuncts(e: Expression): List[Expression] =
+      e match
+        case And(a, b, _) =>
+          conjuncts(a) ++ conjuncts(b)
+        case other =>
+          List(other)
+    val keys = conjuncts(rename(on)).map {
+      case Eq(DotRef(a: Identifier, x, _, _), DotRef(b: Identifier, y, _, _), _)
+          if x.leafName.equalsIgnoreCase(y.leafName) &&
+            Set(a.leafName, b.leafName) == Set(target.leafName, MergePlan.SourceAlias) =>
+        x
+      case other =>
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            "MERGE ON supports only equality of same-named columns of the target and the source",
+            other.sourceLocationOfCompilationUnit
+          )
+    }
+    val clauses = List.newBuilder[MergeClause]
+    while scanner.lookAhead().token == SqlToken.WHEN do
+      val w   = consume(SqlToken.WHEN)
+      val not = consumeIfExist(SqlToken.NOT)
+      consume(SqlToken.MATCHED)
+      val kind =
+        if !not then
+          MergeKind.Matched
+        else if scanner.lookAhead().token == SqlToken.BY then
+          consume(SqlToken.BY)
+          val side = identifier().leafName.toLowerCase
+          side match
+            case "source" =>
+              MergeKind.Missing
+            case "target" =>
+              MergeKind.Unmatched
+            case other =>
+              unexpected(
+                scanner.lookAhead(),
+                s"Expected source or target after by, but found ${other}"
+              )
+        else
+          MergeKind.Unmatched
+      val cond =
+        scanner.lookAhead().token match
+          case SqlToken.AND =>
+            consume(SqlToken.AND)
+            Some(rename(expression()))
+          case _ =>
+            None
+      consume(SqlToken.THEN)
+      val at     = scanner.lookAhead()
+      val action =
+        at.token match
+          case SqlToken.UPDATE =>
+            consume(SqlToken.UPDATE)
+            consume(SqlToken.SET)
+            MergeAction.Update(assignments().map(a => a.copy(expr = rename(a.expr))))
+          case SqlToken.DELETE =>
+            consume(SqlToken.DELETE)
+            MergeAction.Delete
+          case SqlToken.INSERT =>
+            consume(SqlToken.INSERT)
+            val columns =
+              if scanner.lookAhead().token == SqlToken.L_PAREN then
+                consume(SqlToken.L_PAREN)
+                val cols = List.newBuilder[Identifier]
+                cols += identifier()
+                while consumeIfExist(SqlToken.COMMA) do
+                  cols += identifier()
+                consume(SqlToken.R_PAREN)
+                cols.result()
+              else
+                Nil
+            consume(SqlToken.VALUES)
+            consume(SqlToken.L_PAREN)
+            val values = expressionList().map(rename)
+            consume(SqlToken.R_PAREN)
+            if columns.size != values.size then
+              throw StatusCode
+                .SYNTAX_ERROR
+                .newException(
+                  s"MERGE INSERT names ${columns.size} columns but gives ${values.size} values",
+                  at.sourceLocation
+                )
+            MergeAction.Insert(columns.zip(values).map((c, v) => UpdateAssignment(c, v, c.span)))
+          case _ =>
+            unexpected(at)
+      val clause = MergeClause(kind, cond, action, spanFrom(w))
+      MergeClause.validate(clause)
+      clauses += clause
+    end while
+    AppendTo(source, target, span = spanFrom(t), keyColumns = keys, mergeClauses = clauses.result())
+
   end merge
 
   def delete(): Delete =

@@ -102,6 +102,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | `model ... with { materialized: ... }` | Persist a model as a `table`, `incremental` table, or `view` with `wvlet build` | `model daily with { materialized: 'table' } = { from orders ... }` |
 | `val` | Define a constant or an inline table | `val t(id, name) = [[1, 'a'], [2, 'b']]` |
 | `save to` / `append to` | Write a table, a file, or an Iceberg folder | `save to daily`, `save to 'out.parquet'`, `save to 'lake/t' with format: 'iceberg'` |
+| `append to t on k when ...` | Merge (MERGE INTO): `when matched [and c] then update ... \| delete`, `when unmatched [and c] then insert`, `when missing [and c] then delete`; `new.<c>` is the incoming row, `t.<c>` the table row | `append to users on id when matched then update visits = users.visits + new.visits when unmatched then insert` |
 | `test` | Assert on the result | `test _.size should be 10` |
 | `show versions in` | List the versions that changed a table of an L-Store database, newest first: `version`, `time`, `change` (create, append, replace, update, alter, rename, properties, rewrite), `row_count`, `author` (wvlet engine) | `show versions in orders` |
 | `at version` / `at snapshot` | Read a table of an L-Store database as of a version (wvlet engine) | `from orders at version 120`, `from orders at snapshot month_close` |

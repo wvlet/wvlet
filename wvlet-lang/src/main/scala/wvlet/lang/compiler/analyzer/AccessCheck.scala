@@ -642,6 +642,9 @@ object AccessCheck extends Phase("access-check"):
       s match
         case s: SaveTo =>
           saveTarget(s.target, Privilege.write, s.span)
+        case a: AppendTo if a.keyColumns.nonEmpty =>
+          // A keyed append replaces (or with when clauses deletes) rows
+          saveTarget(a.target, Privilege.write, a.span)
         case a: AppendTo =>
           saveTarget(a.target, Privilege.append, a.span)
         case i: InsertInto =>

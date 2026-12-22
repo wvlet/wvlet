@@ -321,10 +321,12 @@ class OltpWriteQueryTest extends UniTest:
     )
     try
       compiler.setAccessControl(Principal("alice", org = Some("acme")), policy)
-      run("append to app.kv on k { from [[70, 'seventy']] as t(k, v) }")
+      run("append to app.kv { from [[70, 'seventy']] as t(k, v) }")
+      // A keyed append replaces rows, so it needs write like update and delete
       Seq(
         "from app.kv where k = 70 delete",
         "from app.kv where k = 70 update v = 'x'",
+        "append to app.kv on k { from [[70, 'x']] as t(k, v) }",
         "append to app.accounts on id { from [[70, 'x', 1]] as t(id, name, balance) }"
       ).foreach { s =>
         error(s).statusCode shouldBe StatusCode.PERMISSION_DENIED

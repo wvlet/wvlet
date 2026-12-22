@@ -151,6 +151,39 @@ abstract class WarehouseCases(property: String) extends UniTest:
     )
   }
 
+  test("merge rows into a warehouse table with when clauses") {
+    val w = newWarehouse()
+    run(
+      w,
+      """from [[1, 'a', 10], [2, 'b', 20]] as t(id, name, visits)
+        |save to merged
+        |
+        |from [[3, 'c', 30]] as t(id, name, visits)
+        |append to merged
+        |
+        |from [[1, 'a', 5, false], [3, 'c', 0, true], [4, 'd', 1, false]]
+        |  as t(id, name, visits, gone)
+        |append to merged on id
+        |  when matched and new.gone then delete
+        |  when matched then update visits = merged.visits + new.visits
+        |  when unmatched then insert""".stripMargin
+    )
+    run(
+      w,
+      """from merged
+        |order by id
+        |test _.rows should be [[1, 'a', 15], [2, 'b', 20], [4, 'd', 1]]
+        |
+        |from [[4, 'D', 0]] as t(id, name, visits)
+        |append to merged on id
+        |  when matched then update name = new.name
+        |  when missing then delete
+        |
+        |from merged
+        |test _.rows should be [[4, 'D', 1]]""".stripMargin
+    )
+  }
+
   test("keep declared defaults and constraints across sessions") {
     val w = newWarehouse()
     run(

@@ -398,6 +398,79 @@ class PlanExecutorWvletEngineTest extends UniTest:
     result.getError shouldBe None
   }
 
+  test("merge rows with conditional when clauses") {
+    val result = run(
+      """from [[1, 'alice', 10], [2, 'bob', 20], [3, 'carol', 30]] as t(id, name, visits)
+        |save to merge_t
+        |
+        |from [[1, 'alice', 5, 'upsert'], [2, 'bob', 0, 'delete'], [4, 'dave', 1, 'upsert']]
+        |  as t(id, name, visits, op)
+        |append to merge_t on id
+        |  when matched and new.op = 'delete' then delete
+        |  when matched then update visits = merge_t.visits + new.visits
+        |  when unmatched and new.op != 'delete' then insert
+        |
+        |from merge_t
+        |order by id
+        |test _.rows should be [[1, 'alice', 15], [3, 'carol', 30], [4, 'dave', 1]]""".stripMargin
+    )
+    result.getError shouldBe None
+  }
+
+  test("delete table rows the incoming rows lack with when missing") {
+    val result = run("""from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, name)
+        |save to merge_missing
+        |
+        |from [[1, 'A'], [4, 'D']] as t(id, name)
+        |append to merge_missing on id
+        |  when matched then update name = new.name
+        |  when unmatched then insert
+        |  when missing and merge_missing.id > 2 then delete
+        |
+        |from merge_missing
+        |order by id
+        |test _.rows should be [[1, 'A'], [2, 'b'], [4, 'D']]""".stripMargin)
+    result.getError shouldBe None
+  }
+
+  test("insert assigned columns with a merge, leaving the others NULL") {
+    val result = run("""from [[1, 'a', 10]] as t(id, name, score)
+        |save to merge_assign
+        |
+        |from [[2, 'b']] as t(id, name)
+        |append to merge_assign on id
+        |  when unmatched then insert id = new.id, score = 99
+        |
+        |from merge_assign
+        |order by id
+        |test _.rows should be [[1, 'a', 10], [2, null, 99]]""".stripMargin)
+    result.getError shouldBe None
+  }
+
+  test("fail a merge when several incoming rows match one table row") {
+    val e = intercept[WvletLangException] {
+      run("""from [[1, 'a']] as t(id, name)
+        |save to merge_dup
+        |
+        |from [[1, 'x'], [1, 'y']] as t(id, name)
+        |append to merge_dup on id
+        |  when matched then update name = new.name""".stripMargin)
+    }
+    e.getMessage shouldContain "Several incoming rows"
+  }
+
+  test("fail a keyed append when several incoming rows match one table row") {
+    val e = intercept[WvletLangException] {
+      run("""from [[1, 'a']] as t(id, name)
+        |save to upsert_dup
+        |
+        |append to upsert_dup on id {
+        |  from [[1, 'x'], [1, 'y']] as t(id, name)
+        |}""".stripMargin)
+    }
+    e.getMessage shouldContain "Several incoming rows"
+  }
+
   test("match keyed append columns by name, keeping unmapped columns") {
     val result = run(
       """from [[1, 'alice', 10], [2, 'bob', 20]] as t(id, name, score)

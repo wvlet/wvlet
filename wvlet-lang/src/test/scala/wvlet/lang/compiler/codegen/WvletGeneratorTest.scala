@@ -422,6 +422,35 @@ class WvletGeneratorTest extends UniTest:
     print(printed) shouldContain "append to users on id, name"
   }
 
+  test("should round-trip a merge with when clauses") {
+    val src =
+      """from staged
+        |append to users on id
+        |  when matched and new.op = 'd' then delete
+        |  when matched then update visits = users.visits + new.visits
+        |  when unmatched then insert
+        |  when missing then delete""".stripMargin
+    val printed = print(src)
+    List(
+      "append to users on id",
+      "when matched and new.op = 'd' then delete",
+      "when matched then update visits = users.visits + new.visits",
+      "when unmatched then insert",
+      "when missing then delete"
+    ).foreach { s =>
+      printed shouldContain s
+      print(printed) shouldContain s
+    }
+  }
+
+  test("should reject a merge clause whose action its rows can't take") {
+    intercept[wvlet.lang.api.WvletLangException] {
+      print("""from staged
+          |append to users on id
+          |  when missing then insert""".stripMargin)
+    }
+  }
+
   test("should round-trip SQL-equivalent create table forms") {
     val printed = print("""create table users if not exists
         |create or replace table users""".stripMargin)

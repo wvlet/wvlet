@@ -108,7 +108,27 @@ append to metrics on date, metric_name {
 }
 ```
 
-`append to ... on` matches columns by name, not by position. A row with a NULL key is always inserted. Connectors run it as `MERGE INTO`.
+`append to ... on` matches columns by name, not by position. A row with a NULL key is always inserted. When several incoming rows have the key of one table row, the append fails, since the result would depend on their order. Connectors run it as `MERGE INTO`.
+
+### Merge rows with when clauses {#merge-when-clauses}
+
+Add `when` clauses to decide what happens to each row, for example to apply a feed of changes that marks deleted rows:
+
+```wvlet
+from user_changes
+append to users on user_id
+  when matched and new.op = 'delete' then delete
+  when matched then update visits = users.visits + new.visits, name = new.name
+  when unmatched then insert
+```
+
+- `when matched`: a table row whose key an incoming row has. It takes `update <column> = <expression>, ...` or `delete`.
+- `when unmatched`: an incoming row whose key the table doesn't have. It takes `insert`, which fills the table's columns by name, or `insert <column> = <expression>, ...`.
+- `when missing`: a table row whose key no incoming row has. It takes `update` or `delete`, so a full snapshot can remove the rows it no longer lists: `when missing then delete`.
+- Add `and <condition>` to a clause to apply it to some rows only. Clauses are tried in order, and the first one whose condition holds applies. Rows that no clause applies to stay as they are, so without a `when unmatched` clause nothing is inserted.
+- In the clauses, `new.<column>` is the incoming row and `<table>.<column>` is the table row. A bare column name works when only one of the two rows has that column.
+
+The table must exist. A merge fails when several incoming rows match one table row. Connectors run it as `MERGE INTO`, and SQL `MERGE INTO` statements run as the same merge. `when missing` runs on the Wvlet engine and DuckDB, but not on Trino or Snowflake, which have no `WHEN NOT MATCHED BY SOURCE`.
 
 ## Delete rows
 
@@ -132,7 +152,7 @@ where last_login < current_date() - '1 year':duration
 update status = 'dormant', updated_at = now()
 ```
 
-The Wvlet engine doesn't run `update` yet. Use a [keyed `append to`](#keyed-append-insert-or-update), or run the statement on a connector such as DuckDB.
+The Wvlet engine doesn't run `update` yet. Use a [merge](#merge-when-clauses) with `when matched then update`, or run the statement on a connector such as DuckDB.
 
 ## Declare a table's columns
 
@@ -408,6 +428,7 @@ import database 'archive.duckdb' as archive with read_only: true
 | `save to t if not exists` | Created from the query | Nothing happens (seed once) |
 | `append to t` | Created (with the declared columns, if any), then rows inserted | Rows are appended |
 | `append to t on k` | Created, then rows inserted | Rows with a matching `k` are replaced, other rows are inserted |
+| `append to t on k when ...` | Error | Each `when` clause updates, deletes, or inserts the rows it applies to |
 | `create table t` | Created from the declaration | Error (as in SQL) |
 | `create table t if not exists` | Created from the declaration | Nothing happens |
 | `create or replace table t` | Created from the declaration | Dropped and recreated empty |
@@ -421,7 +442,8 @@ import database 'archive.duckdb' as archive with read_only: true
 | Feature | Wvlet engine | Connectors |
 | --- | --- | --- |
 | Column defaults and constraints in `create table` | Yes, enforced on every write | Engines whose `CREATE TABLE` has no `DEFAULT` clause or column constraints, such as Trino, reject the create at compile time instead of dropping them |
-| `update` | Not yet: use a keyed `append to` | Yes, such as DuckDB |
+| `update` | Not yet: use a merge with `when matched then update` | Yes, such as DuckDB |
+| `when missing` in a merge | Yes | DuckDB; not Trino or Snowflake |
 | Views | Not yet | Yes, such as DuckDB and Trino |
 
 - `create schema ... in '<uri>'` and its `with` options become schema properties on engines that have them, such as Trino's `WITH (location = ...)`. Engines without them, such as DuckDB, reject the statement.

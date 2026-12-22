@@ -777,7 +777,26 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
                 None
               else
                 Some(ws + wl("on", cl(a.keyColumns.map(expr))))
-            group(targetExpr + keys)
+            val clauses = a
+              .mergeClauses
+              .map { c =>
+                def assignments(x: List[UpdateAssignment]) = cl(
+                  x.map(u => wl(expr(u.target), "=", expr(u.expr)))
+                )
+                val action =
+                  c.action match
+                    case MergeAction.Delete =>
+                      text("delete")
+                    case MergeAction.Update(x) =>
+                      wl("update", assignments(x))
+                    case MergeAction.Insert(Nil) =>
+                      text("insert")
+                    case MergeAction.Insert(x) =>
+                      wl("insert", assignments(x))
+                val cond = c.condition.map(e => wl("and", expr(e)))
+                newline + group(wl("when", c.kind.keyword, cond, "then", action))
+              }
+            group(targetExpr + keys) + nest(concat(clauses))
           }
       case u: UpdateColumns =>
         relation(u.child) /
