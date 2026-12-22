@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.RemoteListing
+import wvlet.lang.engine.catalog.RemoteTableVersion
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.StoreAccess
@@ -204,7 +205,8 @@ private[distributed] class FragmentReader(
           seq(seq(str())),
           opt(objectVersion()),
           seq(RemoteListing(str(), bool(), seq((str(), opt(objectVersion()))))),
-          opt(seq(str()))
+          opt(seq(str())),
+          opt(RemoteTableVersion(str(), seq((str(), str())), seq((str(), objectVersion()))))
         )
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source descriptor tag ${tag}")

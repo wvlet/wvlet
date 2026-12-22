@@ -80,10 +80,10 @@ enum SourceDescriptor:
   case EmptyLStore(name: String, path: String, schema: Schema, keys: Seq[Seq[String]])
 
   /**
-    * A Parquet file on https or S3 at the version `file`, or a glob on S3 as `listings` tell its
-    * files' versions. A process that opens it reads those versions or fails, with its own
-    * credentials. It follows a redirect only to the prefixes `allowed`, when the server has such a
-    * policy
+    * A Parquet file on https or S3 at the version `file`, a glob on S3 as `listings` tell its
+    * files' versions, or an Iceberg table on https or S3 at the version `table`. A process that
+    * opens it reads those versions or fails, with its own credentials. It reads, and follows
+    * redirects, only under the prefixes `allowed`, when the server has such a policy
     */
   case RemoteParquet(
       name: String,
@@ -93,7 +93,8 @@ enum SourceDescriptor:
       declaredKeys: Seq[Seq[String]],
       file: Option[ObjectVersion],
       listings: Seq[RemoteListing],
-      allowed: Option[Seq[String]] = None
+      allowed: Option[Seq[String]] = None,
+      table: Option[RemoteTableVersion] = None
   )
 
 end SourceDescriptor

@@ -31,20 +31,24 @@ object BucketedTables:
     val dir = Paths.get(path)
     if Files.exists(dir) then
       Files.walk(dir).sorted(Comparator.reverseOrder()).forEach(Files.delete)
-    val catalog = EngineCatalog()
-    catalog.registerParquet("t", parquet)
-    val source  = catalog.lookup("t", "t").get
-    val schema  = source.schema
-    val pschema = DataFileWriter.parquetSchemaOf(schema)
-    val writer  = Parquet.newDatasetBatchWriter(
+    append(
+      parquet,
       path,
-      pschema,
       ParquetDatasetWriteOptions
         .default
         .withTableFormat(ParquetTableFormat.Iceberg)
         .withMaxRowsPerFile(maxRows)
         .withBucketBy(column, buckets)
     )
+
+  /** Write the rows of the Parquet file `parquet` to the dataset at `path` as `options` say */
+  def append(parquet: String, path: String, options: ParquetDatasetWriteOptions): Unit =
+    val catalog = EngineCatalog()
+    catalog.registerParquet("t", parquet)
+    val source  = catalog.lookup("t", "t").get
+    val schema  = source.schema
+    val pschema = DataFileWriter.parquetSchemaOf(schema)
+    val writer  = Parquet.newDatasetBatchWriter(path, pschema, options)
     try
       source
         .scan(ScanSpec())
@@ -58,6 +62,6 @@ object BucketedTables:
         writer.abort()
         throw e
 
-  end write
+  end append
 
 end BucketedTables

@@ -8,7 +8,7 @@ description: "Run large Wvlet engine queries on several machines: start a wvlet 
 When a query reads more data than one machine handles well, a [wvlet server](../usage/remote-server.md) can split it over worker processes on several hosts. Clients don't change: they send queries to the server, and the server decides where each one runs.
 
 :::note
-Clusters are experimental. Workers read files on a shared file system, Parquet files on S3 and https, and L-Store tables, but not every remote source; see [What runs on the cluster](#what-runs-on-the-cluster).
+Clusters are experimental. Workers read files on a shared file system, Parquet files and Iceberg tables on S3 and https, and L-Store tables, but not every remote source; see [What runs on the cluster](#what-runs-on-the-cluster).
 :::
 
 ## Start a cluster
@@ -89,15 +89,16 @@ Workers open the data themselves, at the path the query names:
 
 - Parquet, CSV, and JSON files, and Iceberg tables, **on a local or shared file system**
 - Parquet files on S3 and https: a file (`s3://bucket/x.parquet`), or a glob on S3 (`s3://bucket/x/*.parquet`)
+- Iceberg tables on S3 and https, with their deletes, at the snapshot the query started with, even if others commit while it runs
 - [L-Store](./wvlet-engine-lstore.md) tables, at the version the query started with, even if the table changes while it runs. The database may be in a folder on a shared file system, or on S3, GCS, or Azure
 
-If a remote file is replaced while a query reads it, the query fails instead of mixing the two versions. Run it again.
+If a remote file is replaced while a query reads it, the query fails instead of mixing the two versions. Run it again. Files and Iceberg tables on a shared file system aren't checked this way: avoid changing them while a query reads them, or keep the data in an L-Store table.
 
 To read from an object store, each worker signs in with its own credentials: set up AWS, Google Cloud, or Azure credentials on the worker's host, including the AWS profile if `create database ... with profile:` names one. The server sends workers the region, endpoint, and profile name, never credentials.
 
 A file that exists only on the server's host fails a query sent to the cluster.
 
-A query that reads anything else, such as inline rows, CSV or JSON files on S3, or an Iceberg table on S3 or https, runs on the server, or runs there in part. The plan names what a worker can't run.
+A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
 The server holds a query's whole result in memory before returning it. Aggregate or limit large results.
 

@@ -392,13 +392,19 @@ class ParquetSource(
   // The listings of the query's snapshot of a remote glob that another process took
   private var knownListings: Seq[RemoteListing] = Nil
 
+  // The version of a remote Iceberg table that another process opened
+  private var knownTable: Option[RemoteTableVersion] = None
+
+  // The policy of that process, which this source reads within
+  private var within: RemoteAccessPolicy = RemoteAccessPolicy.Open
+
   // The source whose version this one reads, when a query reads one file under several names
   private var pinnedBy: ParquetSource = null
 
   // The snapshot of a remote dataset that this source reads, for its whole life
   private lazy val queryTable: RemoteTable =
     if pinnedBy == null then
-      RemoteTable(path, s3, remoteFileScans, knownListings)
+      RemoteTable(path, s3, remoteFileScans, knownListings, knownTable, within)
     else
       pinnedBy.queryTable
 
@@ -452,30 +458,41 @@ class ParquetSource(
     if !perQuery || HeldFiles.contains(path) || ObjectDatabases.contains(path) then
       None
     else
-      val loc                                                           = RemoteLocation.parse(path)
-      def of(file: Option[ObjectVersion], listings: Seq[RemoteListing]) = SourceDescriptor
-        .RemoteParquet(
-          name,
-          path,
-          if loc.isHttp then
-            S3Settings.default
-          else
-            RemoteS3.resolved(s3, Some(loc.host))
-          ,
-          footerCache,
-          declaredKeys,
-          file,
-          listings,
-          RemoteAccess.policy match
-            case p: RemoteAccessPolicy.AllowPrefixes =>
-              Some(p.paths)
-            case _ =>
-              None
-        )
+      val loc = RemoteLocation.parse(path)
+      def of(
+          file: Option[ObjectVersion],
+          listings: Seq[RemoteListing],
+          table: Option[RemoteTableVersion]
+      ) = SourceDescriptor.RemoteParquet(
+        name,
+        path,
+        if loc.isHttp then
+          S3Settings.default
+        else
+          RemoteS3.resolved(s3, Some(loc.host))
+        ,
+        footerCache,
+        declaredKeys,
+        file,
+        listings,
+        RemoteAccess.policy match
+          case p: RemoteAccessPolicy.AllowPrefixes =>
+            Some(p.paths)
+          case _ =>
+            None
+        ,
+        table
+      )
       if isSingleFile then
-        Option.when(remoteFile.version.isPinned)(of(Some(remoteFile.version), Nil))
+        Option.when(remoteFile.version.isPinned)(of(Some(remoteFile.version), Nil, None))
+      else if queryTable.isTable then
+        // Reading the schema opens the table
+        schema
+        queryTable.openedVersion.map(v => of(None, Nil, Some(v)))
       else
-        remoteFolder.flatMap(f => queryTable.listingsOf(f.listing.files.map(_._1))).map(of(None, _))
+        remoteFolder
+          .flatMap(f => queryTable.listingsOf(f.listing.files.map(_._1)))
+          .map(of(None, _, None))
 
   private def localDescriptor: Option[SourceDescriptor] =
     Option.when(
@@ -1908,19 +1925,16 @@ object ParquetSource:
     s.pinnedFile = file
     s
 
-  /** The remote file or glob that `d` describes, at the versions it holds */
+  /** The remote file, glob, or Iceberg table that `d` describes, at the versions it holds */
   private[catalog] def ofRemote(d: SourceDescriptor.RemoteParquet): ParquetSource =
     val s = ParquetSource(d.name, d.path, d.footerCache, d.declaredKeys, s3 = d.s3, perQuery = true)
+    s.within = d.allowed.fold(RemoteAccessPolicy.Open)(RemoteAccessPolicy.allowPrefixes)
     d.file match
       case Some(v) =>
-        s.pinnedFile = RemoteFiles.openAt(
-          d.path,
-          d.s3,
-          v,
-          d.allowed.fold(RemoteAccessPolicy.Open)(RemoteAccessPolicy.allowPrefixes)
-        )
+        s.pinnedFile = RemoteFiles.openAt(d.path, d.s3, v, s.within)
       case None =>
         s.knownListings = d.listings
+        s.knownTable = d.table
     s
 
   /**
