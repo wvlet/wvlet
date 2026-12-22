@@ -2578,7 +2578,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
   private def selectItemsOf(s: Selection)(using sc: SyntaxContext): List[Attribute] =
     def listed(names: List[String], renamed: Map[String, NameExpr] = Map.empty): List[Attribute] =
       names.map { n =>
-        SingleColumn(renamed.getOrElse(n, NameExpr.EmptyName), NameExpr.fromString(n), s.span)
+        SingleColumn(renamed.getOrElse(n, NameExpr.EmptyName), NameExpr.quotedName(n), s.span)
       }
     s match
       case e: ExcludeColumnsFromRelation =>
@@ -2858,7 +2858,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
       case Some(columns) =>
         val cols = cl(
           columns.map { c =>
-            text(sqlName(NameExpr.fromString(c.name.name)))
+            text(sqlName(NameExpr.quotedName(c.name.name)))
           }
         )
         name + paren(cols)
@@ -2992,7 +2992,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
         case NaturalJoin(_) =>
           j.naturalKeys match
             case Some(keys) if keys.nonEmpty =>
-              val names = keys.map(k => text(sqlName(NameExpr.fromString(k))))
+              val names = keys.map(k => text(sqlName(NameExpr.quotedName(k))))
               Some(wsOrNL + text("using") + ws + paren(cl(names)))
             case Some(_) =>
               syntaxError("A NATURAL join needs a column that both inputs have")

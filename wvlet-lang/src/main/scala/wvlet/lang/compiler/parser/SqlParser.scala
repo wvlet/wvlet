@@ -4962,6 +4962,9 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
   def identifier(): Identifier =
     val t = scanner.lookAhead()
     t.token match
+      case SqlToken.BACK_QUOTED_IDENTIFIER =>
+        consume(SqlToken.BACK_QUOTED_IDENTIFIER)
+        NameExpr.quotedName(t.str, spanFrom(t))
       case id if id.isIdentifier =>
         consume(id)
         UnquotedIdentifier(t.str, spanFrom(t))
@@ -4976,7 +4979,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         DigitIdentifier(t.str, spanFrom(t))
       case SqlToken.DOUBLE_QUOTE_STRING =>
         consume(SqlToken.DOUBLE_QUOTE_STRING)
-        DoubleQuotedIdentifier(t.str, spanFrom(t))
+        NameExpr.quotedName(t.str, spanFrom(t))
       case _ =>
         reserved()
 

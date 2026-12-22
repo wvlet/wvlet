@@ -84,6 +84,19 @@ class SqlScannerTest extends UniTest:
     token.length shouldBe 0
   }
 
+  test("read a doubled quote inside a quoted name as one") {
+    val q     = "\""
+    checkTokens(s"${q}my${q}${q}col${q}", SqlToken.DOUBLE_QUOTE_STRING     -> s"my${q}col")
+    checkTokens(s"${q}${q}${q}a${q}${q}${q}", SqlToken.DOUBLE_QUOTE_STRING -> s"${q}a${q}")
+    checkTokens(s"`my``col`", SqlToken.BACK_QUOTED_IDENTIFIER              -> "my`col")
+    checkTokens(s"`a${q}b`", SqlToken.BACK_QUOTED_IDENTIFIER               -> s"a${q}b")
+    checkTokens(
+      s"${q}a${q} ${q}b${q}",
+      SqlToken.DOUBLE_QUOTE_STRING -> "a",
+      SqlToken.DOUBLE_QUOTE_STRING -> "b"
+    )
+  }
+
   test("scan >> as two GT tokens") {
     checkTokens(">>", SqlToken.GT -> ">", SqlToken.GT -> ">")
   }

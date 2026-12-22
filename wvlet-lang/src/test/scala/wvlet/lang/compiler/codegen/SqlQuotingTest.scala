@@ -15,6 +15,7 @@ package wvlet.lang.compiler.codegen
 
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.parser.SqlParser
 import wvlet.lang.compiler.parser.WvletParser
 import wvlet.uni.test.UniTest
 
@@ -48,6 +49,40 @@ class SqlQuotingTest extends UniTest:
   test("preserve trailing newlines of triple-quoted strings") {
     val sql = generateSQL("select \"\"\"hello\n\"\"\" as greeting")
     sql shouldContain "'hello' || chr(10) || ''"
+  }
+
+  private def reprint(sql: String, dbType: DBType = DBType.DuckDB): String =
+    val plan = SqlParser(CompilationUnit.fromSqlString(sql)).parse()
+    SqlGenerator(CodeFormatterConfig(sqlDBType = dbType)).print(plan).replaceAll("\\s+", " ").trim
+
+  private val quotedNames = List(
+    "select t.\"x.y\" as \"p.q\" from t",
+    "select \"*\" from \"s\"\"1\".\"t.u\"",
+    "select \"\"\"a\"\"\" from (values (1)) as t(\"\"\"a\"\"\")",
+    "select \"a.b\" from (values (1)) as t(\"a.b\")",
+    "create table \"a.b\"(\"c.d\" int, \"e\"\"f\" int)"
+  )
+
+  test("print quoted names of SQL as they were written") {
+    for
+      sql    <- quotedNames
+      dbType <- List(DBType.DuckDB, DBType.Trino)
+    do
+      reprint(sql, dbType) shouldBe sql
+  }
+
+  test("read names in backquotes, and print them in the quotes of the dialect") {
+    val sql = "select t.`a``b` as `x.y` from t"
+    reprint(sql) shouldBe "select t.\"a`b\" as \"x.y\" from t"
+    reprint(sql, DBType.Hive) shouldBe sql
+  }
+
+  test("keep quoted names in the flow form of a SQL query") {
+    for sql <- quotedNames.init do
+      val flow = WvletGenerator().print(SqlParser(CompilationUnit.fromSqlString(sql)).parse())
+      val back = WvletParser(CompilationUnit.fromWvletString(flow)).parse()
+      val out  = SqlGenerator(CodeFormatterConfig(sqlDBType = DBType.DuckDB)).print(back)
+      "\"[^ ,()]*\"".r.findAllIn(sql).toSet.filterNot(out.contains) shouldBe Set.empty
   }
 
 end SqlQuotingTest
