@@ -194,12 +194,12 @@ class LogTransactionTest extends UniTest:
     given Context    = ctx
     s.replaceTableWithRows("t", idColumn, Seq(Seq(1L)))
     var attempts = 0
-    s.transaction(rollback = false) {
+    s.transaction(rollback = false) { block =>
       attempts += 1
       if attempts == 1 then
         // Commits a save to of t after the version the block started on
         other.replaceTableWithRows("t", idColumn, Seq(Seq(2L)))(using oct)
-      s.replaceTableWithRows("t", idColumn, Seq(Seq(3L), Seq(4L)))
+      block.replaceTableWithRows("t", idColumn, Seq(Seq(3L), Seq(4L)))
       true
     }
     attempts shouldBe 2
@@ -214,10 +214,10 @@ class LogTransactionTest extends UniTest:
     s.replaceTableWithRows("t", idColumn, Seq(Seq(1L)))
     var attempts = 0
     val err      = intercept[WvletLangException] {
-      s.transaction(rollback = false) {
+      s.transaction(rollback = false) { block =>
         attempts += 1
         other.replaceTableWithRows("t", idColumn, Seq(Seq(10L + attempts)))(using oct)
-        s.replaceTableWithRows("t", idColumn, Seq(Seq(3L)))
+        block.replaceTableWithRows("t", idColumn, Seq(Seq(3L)))
         true
       }
     }
@@ -233,9 +233,10 @@ class LogTransactionTest extends UniTest:
     given Context = ctx
     s.replaceTableWithRows("t", idColumn, Seq(Seq(1L)))
     val before = head(path)
-    s.transaction(rollback = true) {
-      s.replaceTableWithRows("u", idColumn, Seq(Seq(1L)))
-      s.hasTable("u") shouldBe true
+    s.transaction(rollback = true) { block =>
+      block.replaceTableWithRows("u", idColumn, Seq(Seq(1L)))
+      block.hasTable("u") shouldBe true
+      s.hasTable("u") shouldBe false
       true
     }
     head(path) shouldBe before

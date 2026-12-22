@@ -15,12 +15,11 @@ package wvlet.lang.runner.bench
 
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.connector.Connector
 import wvlet.lang.connector.KeyedTableStore
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.bench.O1Workload
 import wvlet.lang.oltp.bench.OltpBench.LongBuffer
-import wvlet.lang.oltp.connector.OltpConnectorFactory
+import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.log.LogLevel
@@ -145,15 +144,13 @@ object O1Bench extends LogSupport:
   def main(args: Array[String]): Unit = println(run(parse(args.toSeq)).report)
 
   /** The OLTP connector the Wvlet and API clients share, on `dir` or in memory */
-  private def openOltp(o: Options, workEnv: WorkEnv): (ConnectorConfig, Connector) =
-    val config = ConnectorConfig(
-      name = "o1",
-      `type` = "oltp",
-      properties =
-        Map("ddl" -> O1Workload.ddl, "isolation" -> o.isolation.toString.toLowerCase) ++
-          o.dir.map("path" -> _)
-    )
-    config -> OltpConnectorFactory.create(config, workEnv)
+  private def oltpConfig(o: Options): ConnectorConfig = ConnectorConfig(
+    name = "o1",
+    `type` = "oltp",
+    properties =
+      Map("ddl" -> O1Workload.ddl, "isolation" -> o.isolation.toString.toLowerCase) ++
+        o.dir.map("path" -> _)
+  )
 
   private def loadOltp(store: KeyedTableStore, workload: O1Workload): Unit = workload
     .initialRows()
@@ -185,21 +182,22 @@ object O1Bench extends LogSupport:
           path = FileSystem.createTempDirectory("o1-work").toString,
           logLevel = LogLevel.WARN
         )
-        val (config, connector) = openOltp(o, workEnv)
+        val config   = oltpConfig(o)
+        val provider = ConnectorProvider(workEnv)
         try
-          val store = connector.keyedTables.get
+          val store = provider.getConnector(config).keyedTables.get
           loadOltp(store, workload)
           info(f"Loaded ${workload.name} in ${(System.nanoTime() - loadStart) / 1e9}%.1f s")
           val statements                = O1Statements(config.name, workload.widths, o.fixedWidth)
           val newClient: () => O1Client =
             if o.target == "wvlet" then
-              () => WvletO1Client(workEnv, config, connector, statements, o.planCache)
+              () => WvletO1Client(workEnv, config, provider, statements, o.planCache)
             else
               () => ApiO1Client(store)
           val r = run(o, workload, newClient)
           r.copy(consistent = Option.when(workload.isTpcc)(oltpConsistent(store, o.warehouses)))
         finally
-          connector.close()
+          provider.close()
       case other =>
         throw IllegalArgumentException(s"Unknown target: ${other}")
     end match

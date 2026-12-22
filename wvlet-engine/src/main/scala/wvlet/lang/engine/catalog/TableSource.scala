@@ -2670,6 +2670,17 @@ class EngineCatalog:
     c
 
   /**
+    * A catalog with the tables, views, and user-defined functions registered now, for an owner that
+    * names tables itself ([[withNameKey]], [[withFallback]]). Later changes of either stay its own
+    */
+  def snapshot(): EngineCatalog =
+    val c = EngineCatalog()
+    tables.synchronized(c.tables ++= tables)
+    functions.synchronized(c.functions ++= functions)
+    c.viewColumns = viewColumns
+    c
+
+  /**
     * The table a reference (`name`, qualified as `fullName`) points to. A registered table comes
     * first, then a built-in benchmark table (`tpch.sf1.lineitem`, see [[BenchmarkCatalogs]])
     */
