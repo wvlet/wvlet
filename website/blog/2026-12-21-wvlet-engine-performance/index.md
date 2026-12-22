@@ -60,7 +60,7 @@ A fast engine also needs a fast data reader. Each time a profile showed the engi
 
 DuckDB is still faster in two cases: on scans with little else to do, such as TPC-H q1, and on the first query, while the JVM compiles the engine's code. The [engine performance page](/docs/engines/wvlet-engine-performance) has the full setup.
 
-## Use it from the command line, the browser, or your own code
+## One portable engine for your terminal, your browser, and your code
 
 Because the engine is built on Uni, the same code runs as a JVM program, as JavaScript, and as a native library. Wvlet uses all three, so you can run a query wherever your data and code already are.
 
