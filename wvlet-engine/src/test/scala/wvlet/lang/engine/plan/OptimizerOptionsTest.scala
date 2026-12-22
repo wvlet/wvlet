@@ -99,6 +99,7 @@ class OptimizerOptionsTest extends UniTest:
         "eager_distinct",
         "outer_count_pushdown",
         "implied_join_equalities",
+        "prune_aggregates",
         "prefix_like_selectivity",
         "eager_join_order",
         "constant_list_selectivity",

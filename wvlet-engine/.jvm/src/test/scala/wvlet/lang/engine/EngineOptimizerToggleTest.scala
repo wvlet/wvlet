@@ -200,6 +200,8 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.WindowSemiJoins  -> "No TPC-H or TPC-DS window has such a semi join above it",
     Optimization.ReduceWindowKeys -> "No TPC-H or TPC-DS window has such keys",
     Optimization.WindowTopNPrefix -> "No TPC-H or TPC-DS window has such a rank bound",
+    // EnginePruneColumnsTest checks the plans and rows
+    Optimization.PruneAggregates -> "Every TPC-H and TPC-DS aggregate is read",
     // EnginePlanningMemoTest checks that a subquery's correlation is checked once
     Optimization.PlanningMemo ->
       "Changes how often planning checks a subquery's correlation, not the plan",
@@ -734,6 +736,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.WindowTopNPrefix,
     Optimization.EagerJoinOrder,
     Optimization.LateColumns,
+    Optimization.PruneAggregates,
     Optimization.ReplanCTEBodies,
     Optimization.RankFilterRows,
     Optimization.SampledStringDistinct,
