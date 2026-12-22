@@ -22,6 +22,12 @@ class DistinctStringAggTest extends UniTest:
         "select string_agg(distinct v, ',') from (values ('1'::VARIANT), (1::VARIANT)) t(v)",
       "values of a VARIANT with one text, apart by the sort key" ->
         "select string_agg(distinct v, ',' order by v) from (values ('1'::VARIANT), (1::VARIANT)) t(v)",
+      "values of a VARIANT with one text and one sort key" ->
+        "select string_agg(distinct v, ',' order by v::varchar) from (values ('1'::VARIANT), (1::VARIANT)) t(v)",
+      "equal numbers of a VARIANT with different texts" ->
+        "select string_agg(distinct v, ',' order by v) from (values (1::VARIANT), (1.0::double::VARIANT)) t(v)",
+      "a sort key that is equal for different texts" ->
+        "select string_agg(distinct v, ',' order by abs(v)) from (values (1), (-1), (1)) t(v)",
       "positive and negative zero" ->
         "select string_agg(distinct v, ',' order by v) from (values (0.0::double), (-0.0::double), (0.0::double)) t(v)",
       "integers in groups" ->

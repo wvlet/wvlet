@@ -981,20 +981,6 @@ class Binder(
 
   end temporalAggregate
 
-  /**
-    * The arguments of a call, where `string_agg(DISTINCT x)` compares the texts of the values and
-    * any ORDER BY keys: 0.0 and -0.0 are two values. Only a VARIANT has different values of one
-    * text, 1 and '1', which a key keeps apart
-    */
-  private def distinctTexts(name: String, args: Seq[VExpr], f: FunctionApply): Seq[VExpr] =
-    name.toLowerCase match
-      case "string_agg" | "listagg" | "group_concat"
-          if f.args.exists(_.isDistinct) &&
-            (args.head.ptype != PType.AnyT || f.args.forall(_.orderBy.isEmpty)) =>
-        castTo(args.head, PType.Str) +: args.tail
-      case _ =>
-        args
-
   /** Bind an aggregate function call (arguments over the aggregation input) */
   def aggCall(f: FunctionApply): AggCall =
     val name     = functionName(f)
@@ -1003,7 +989,13 @@ class Binder(
     val distinct = f.args.exists(_.isDistinct)
     val bound    = (receiver(f) ++ args0).map(input.bindExpr)
     Aggregates.checkArgCount(name, bound.size)
-    val args  = distinctTexts(name, ArgumentRules.check(name, bound), f)
+    val checked = ArgumentRules.check(name, bound)
+    val args    =
+      if distinct && Aggregates.isStringAgg(name) then
+        // DISTINCT compares the texts, as DuckDB does: 0.0 and -0.0 are two values
+        castTo(checked.head, PType.Str) +: checked.tail
+      else
+        checked
     val fname =
       if (name == "count") && args.isEmpty then
         "count_star"
