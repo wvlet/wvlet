@@ -23,7 +23,9 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.ListOptions
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class ReplicatedCommitLogTest extends UniTest:
 
@@ -31,6 +33,14 @@ class ReplicatedCommitLogTest extends UniTest:
   private class Switchable(dir: IOPath, val id: Int) extends LogNodeClient:
     @volatile
     var node: Option[LogNode] = Some(LogNode(id, dir))
+
+    /** Called with the last version of each delivery before the node takes it */
+    @volatile
+    var beforeDelivery: Long => Unit = _ => ()
+
+    /** The last version offered to the node, whether it was up or not */
+    @volatile
+    var offered: Long = 0L
 
     def kill(): Unit =
       node.foreach(_.close())
@@ -40,9 +50,14 @@ class ReplicatedCommitLogTest extends UniTest:
 
     private def up: LogNode = node.getOrElse(throw java.io.IOException(s"Node ${id} is down"))
 
-    override def seal(e: Long)                                            = up.seal(e)
-    override def deliver(e: Long, start: Long, rs: IndexedSeq[TxnRecord]) = up.deliver(e, start, rs)
-    override def truncateBefore(v: Long)                                  = up.truncateBefore(v)
+    override def seal(e: Long) = up.seal(e)
+
+    override def deliver(e: Long, start: Long, rs: IndexedSeq[TxnRecord]) =
+      beforeDelivery(start + rs.size)
+      try up.deliver(e, start, rs)
+      finally offered = start + rs.size
+
+    override def truncateBefore(v: Long) = up.truncateBefore(v)
 
   private class Cluster:
     val root    = OltpTestDirs.newDir("replicated")
@@ -171,7 +186,7 @@ class ReplicatedCommitLogTest extends UniTest:
     c.close()
   }
 
-  test("should keep a node's records after a truncate and a restart", Flaky) {
+  test("should keep a node's records after a truncate and a restart") {
     val c   = Cluster()
     val log = c.openLog("a")
     val s   = OltpStore(OltpConfig(), log, LsmStore.inMemory())
@@ -187,6 +202,26 @@ class ReplicatedCommitLogTest extends UniTest:
     val b = c.openStore("b")
     (1 to 30).foreach(i => value(b, s"k${i}") shouldBe Some(s"v${i}"))
     b.close()
+    c.close()
+  }
+
+  test("should truncate a node that was taking the last truncated version") {
+    val c       = Cluster()
+    val log     = c.openLog("a")
+    val s       = OltpStore(OltpConfig(), log, LsmStore.inMemory())
+    val reached = CountDownLatch(1)
+    val resume  = CountDownLatch(1)
+    c.nodes(2).beforeDelivery =
+      v =>
+        if v == 20L then
+          reached.countDown()
+          resume.await(10, TimeUnit.SECONDS)
+    (1 to 30).foreach(i => put(s, s"k${i}", s"v${i}"))
+    reached.await(10, TimeUnit.SECONDS) shouldBe true
+    log.truncateBefore(21)
+    resume.countDown()
+    s.close()
+    c.nodes.foreach(n => n.node.get.readFrom(1).map(_.version) shouldBe (21L to 30L))
     c.close()
   }
 
@@ -278,8 +313,13 @@ class ReplicatedCommitLogTest extends UniTest:
     c.nodes(0).restart()
     c.nodes(1).restart()
     c.nodes(2).kill()
+    c.nodes(2).offered = 0L
     val b = c.openLog("b")
     b.append(records("b", 1 to 5))
+    // Restart only after the append's delivery to node 2 failed, or node 2 could take it
+    val deadline = System.currentTimeMillis() + 5000
+    while c.nodes(2).offered < 5L && System.currentTimeMillis() < deadline do
+      Thread.sleep(10)
     c.nodes(2).restart()
     b.truncateBefore(4)
     b.close()
