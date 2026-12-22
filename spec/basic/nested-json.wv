@@ -23,3 +23,17 @@ select a.id, v.visits
 test _.rows should be [
   [1, 7],
 ]
+
+-- A field of the objects of a group
+from 'address.json' as a
+group by id
+agg
+  a.address.geo.x.max as x,
+  address.city.to_array as cities,
+  address.zip.max as zip
+order by id
+test _.rows should be [
+  [1, 1.0, ["Oslo"], null],
+  [2, 2.5, ["Rome"], "00100"],
+  [3, null, [null], null],
+]
