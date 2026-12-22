@@ -312,11 +312,12 @@ class WvletWorkspaceCommandTest extends UniTest:
       WvletMain.main(Array("workspace", "mount", mdb, "docs", dir, "--checkpoint", "manual"))
     )
     mount.start()
-    val mounted  = IOPath.parse(s"${dir}/.wvlet/workspace.json")
+    // Written after the mount's first checkpoint, which would commit an edit made before it
+    val mounted  = IOPath.parse(s"${dir}/.wvlet/mount.json")
     val deadline = System.currentTimeMillis() + 30000
     while !FileSystem.exists(mounted) && System.currentTimeMillis() < deadline do
       Thread.sleep(50)
-    // Until the daemon holds its lock, checkpoint commits directly, which is fine too
+    FileSystem.exists(mounted) shouldBe true
     FileSystem.writeString(IOPath.parse(s"${dir}/a.md"), "mounted")
     output("workspace", "checkpoint", "-m", "save", "--dir", dir) shouldContain "version 2"
     output("workspace", "get", mdb, "docs", "a.md") shouldBe "mounted"

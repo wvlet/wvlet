@@ -21,6 +21,7 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON.JSONBoolean
 import wvlet.uni.json.JSON.JSONLong
+import wvlet.uni.json.JSON.JSONValue
 import wvlet.uni.test.UniTest
 
 import java.nio.charset.StandardCharsets
@@ -221,6 +222,33 @@ class WorkspaceMountTest extends UniTest:
     loop.join(10000)
     // No daemon: the caller acts itself
     WorkspaceMount.request(dir, "checkpoint") shouldBe None
+  }
+
+  test("should commit an edit made while the mount starts before answering a checkpoint request") {
+    val root   = database()
+    val dir    = folder()
+    val m      = mount(root, dir)
+    val status = dir / ".wvlet/mount.json"
+    FileSystem.writeString(dir / "a.md", "while starting\n")
+    // In a new folder, the status file appears once the first checkpoint is done
+    FileSystem.exists(status) shouldBe false
+    m.start().get.commit.version.isDefined shouldBe true
+    FileSystem.exists(status) shouldBe true
+
+    @volatile
+    var answer  = Option.empty[Map[String, JSONValue]]
+    val request = Thread(() =>
+      answer = WorkspaceMount.request(dir, "checkpoint", Some("save"), waitMillis = 30000L)
+    )
+    request.start()
+    while request.isAlive do
+      m.tick()
+      Thread.sleep(20)
+    answer.get("ok") shouldBe JSONBoolean(true)
+    // Nothing was left to commit, because the first checkpoint has the edit
+    answer.get.contains("version") shouldBe false
+    headText(root, "a.md") shouldBe "while starting\n"
+    m.stop()
   }
 
 end WorkspaceMountTest
