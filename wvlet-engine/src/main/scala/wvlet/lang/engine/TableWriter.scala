@@ -36,6 +36,9 @@ import wvlet.lang.engine.distributed.WriteCommit
 import wvlet.lang.engine.distributed.WriteFiles
 import wvlet.lang.engine.distributed.WriteFolderMissing
 import wvlet.lang.engine.distributed.WriteSink
+import wvlet.lang.engine.distributed.WriteTarget
+import wvlet.lang.engine.catalog.lstore.LogTableTarget
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.distributed.WritingOperator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.incremental.KeyedDeletes
@@ -217,9 +220,8 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         Nil
 
   /**
-    * Write the rows of `query`, run on `on`, to a folder of Parquet files in one commit. The tasks
-    * of a query on a cluster write them, unless a worker doesn't see the folder. `sinkOf` gives the
-    * sink of the query's columns for the target
+    * Write the rows of `query`, run on `on`, to a folder of Parquet files in one commit. `sinkOf`
+    * gives the sink of the query's columns for the target
     */
   private def writeFolder(path: String, query: Relation, append: Boolean, on: WvletEngine)(
       sinkOf: (Schema, FolderTarget) => WriteSink
@@ -233,6 +235,23 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       writeEmpty = file => sink.writeFile(file, Iterator.empty)
     )
     target.check()
+    writeFiles(path, target, writeId, query, on) { from =>
+      sink = sinkOf(from, target)
+      sink
+    }
+
+  /**
+    * Write the rows of `query`, run on `on`, to files of `target` in one commit. The tasks of a
+    * query on a cluster write them, unless a worker doesn't see the target. `sinkOf` gives the sink
+    * of the query's columns
+    */
+  private def writeFiles(
+      name: String,
+      target: WriteTarget,
+      writeId: String,
+      query: Relation,
+      on: WvletEngine
+  )(sinkOf: Schema => WriteSink)(using ctx: Context): Unit =
     val commit = WriteCommit(writeId, target, tasks = 1)
     // Returns why the query's tasks can't write the rows, if they can't
     def run(tasksWrite: Boolean, placed: Option[String]): Option[String] =
@@ -240,7 +259,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         placed.foreach(ctx.queryProgressMonitor.engineQueryPlaced)
         lazy val planText = op.explain()
         ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
-        sink = sinkOf(op.schema, target)
+        val sink = sinkOf(op.schema)
         op match
           case w: WritingOperator if tasksWrite =>
             try
@@ -269,7 +288,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     try
       target.prepare()
       run(on.optimizer.isEnabled(Optimization.DistributedWrites), None).foreach { why =>
-        warn(s"The coordinator writes ${path}: ${why}")
+        warn(s"The coordinator writes ${name}: ${why}")
         commit.rerun()
         run(tasksWrite = false, Some(s"the cluster, and the coordinator writes the rows: ${why}"))
       }
@@ -283,10 +302,10 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           target.close()
       catch
         case NonFatal(e) =>
-          warn(s"Failed to delete the hidden folder of a write next to ${path}: ${e}")
+          warn(s"Failed to clean up after the write to ${name}: ${e}")
     end try
 
-  end writeFolder
+  end writeFiles
 
   // Every local table folder of the catalog, as a source that has read nothing yet. Paths aren't
   // compared: relative paths, symlinks, and letter case can name one folder in several ways
@@ -388,33 +407,97 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * `save to <name>`: create or replace the table with the query result. With `ifNotExists` (`save
     * to t if not exists`), an existing table is kept as is
     */
-  def saveTo(name: String, query: Relation, ifNotExists: Boolean = false)(using
-      Context
-  ): TableSource =
+  def saveTo(
+      name: String,
+      query: Relation,
+      ifNotExists: Boolean = false,
+      writeEngine: WvletEngine = engine
+  )(using Context): TableSource =
     catalog.find(name) match
       case Some(existing) if ifNotExists =>
         existing
       case _ =>
-        replaceWith(name, query)
+        replaceWith(name, query, writeEngine)
 
-  private def replaceWith(name: String, query: Relation)(using Context): TableSource =
+  private def replaceWith(name: String, query: Relation, on: WvletEngine)(using
+      Context
+  ): TableSource =
     val existing = catalog.find(name)
     // Only the warehouse's own tables are replaced there; a table registered from files stays
     // read-only rather than gaining a warehouse table of the same name
     existing.filter(_ => persistent(name)).foreach(t => writable(t, "save to"))
-    val result = engine.execute(query)
     // A replaced table takes the query's shape, without the declared defaults and constraints
-    val hadSpec = specOf(name).isDefined
-    setSpec(name, None)
-    if persistent(name) then
-      val props =
-        if hadSpec then
-          specProperties(None)
+    val props =
+      if persistent(name) && specOf(name).isDefined then
+        specProperties(None)
+      else
+        Map.empty[String, String]
+    logWarehouseOf(name, append = false, on) match
+      case Some(w) =>
+        val table =
+          writeTable(w, name, query, append = false, props, on)(from =>
+            (unqualified(from), from.fields.indices)
+          )
+        setSpec(name, None)
+        register(table)
+      case None =>
+        val result = engine.execute(query)
+        setSpec(name, None)
+        if persistent(name) then
+          register(
+            wh(name).replace(name, unqualified(result.schema), written(result.batches), props)
+          )
         else
-          Map.empty[String, String]
-      register(wh(name).replace(name, unqualified(result.schema), written(result.batches), props))
+          register(MemTable(name, unqualified(result.schema), result.batches))
+
+  end replaceWith
+
+  /**
+    * Why the workers of a cluster can't write the rows that `save to`, or with `append`,
+    * `append to` without keys, puts into table `name`
+    */
+  def whyNotOnWorkers(name: String, append: Boolean): Option[String] =
+    warehouseOf(name) match
+      case Some(w: LogWarehouse) =>
+        if w.inTransaction then
+          Some("a transaction block writes its tables here")
+        else if append &&
+          specOf(name).exists(s =>
+            s.uniqueKeys.nonEmpty || s.columns.exists(c => c.notNull || c.default != null)
+          )
+        then
+          Some(s"${name} has constraints or column defaults")
+        else
+          None
+      case _ =>
+        Some("workers write only L-Store tables and folders of Parquet files")
+
+  // The database whose table `name` the tasks of `on`'s queries can write
+  private def logWarehouseOf(name: String, append: Boolean, on: WvletEngine): Option[LogWarehouse] =
+    if (on eq engine) || whyNotOnWorkers(name, append).isDefined then
+      None
     else
-      register(MemTable(name, unqualified(result.schema), result.batches))
+      warehouseOf(name).collect { case w: LogWarehouse =>
+        w
+      }
+
+  // Write the rows of `query`, run on `on`, to an L-Store table in one commit. `columnsOf` gives the
+  // columns to write, and the query's column that each is read from
+  private def writeTable(
+      w: LogWarehouse,
+      name: String,
+      query: Relation,
+      append: Boolean,
+      properties: Map[String, String],
+      on: WvletEngine
+  )(columnsOf: Schema => (Schema, IndexedSeq[Int]))(using Context): WarehouseTable =
+    val writeId = ULID.newULIDString
+    val target  = LogTableTarget(w, name, writeId, append, properties)
+    writeFiles(name, target, writeId, query, on) { from =>
+      val (schema, sources) = columnsOf(from)
+      target.sink(schema, sources)
+    }
+    target.table
 
   /**
     * `append to <name> [(columns)] [on keys]`: insert the query rows into the table, creating the
@@ -426,10 +509,44 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * by name, a row whose non-NULL key values match existing rows updates their mapped columns, and
     * the other rows insert
     */
-  def appendTo(name: String, query: Relation, columns: Seq[String] = Nil, keys: Seq[String] = Nil)(
-      using Context
+  def appendTo(
+      name: String,
+      query: Relation,
+      columns: Seq[String] = Nil,
+      keys: Seq[String] = Nil,
+      writeEngine: WvletEngine = engine
+  )(using Context): TableSource =
+    val warehouse =
+      if keys.isEmpty then
+        logWarehouseOf(name, append = true, writeEngine)
+      else
+        None
+    (warehouse, catalog.find(name)) match
+      case (Some(w), None) =>
+        register(
+          writeTable(w, name, query, append = false, Map.empty, writeEngine)(from =>
+            (unqualified(from), from.fields.indices)
+          )
+        )
+      case (Some(w), Some(target)) =>
+        val schema = unqualified(writable(target, "append to").schema)
+        register(
+          writeTable(w, name, query, append = true, Map.empty, writeEngine) { from =>
+            val mapped = appendColumns(name, schema, from, columns)
+            (schema, positionalSources(name, schema, from, mapped).toIndexedSeq)
+          }
+        )
+      case _ =>
+        appendResult(name, engine.execute(query), columns, keys)
+
+  end appendTo
+
+  private def appendResult(
+      name: String,
+      result: EngineResult,
+      columns: Seq[String],
+      keys: Seq[String]
   ): TableSource =
-    val result = engine.execute(query)
     catalog.find(name) match
       case None if persistent(name) =>
         register(wh(name).replace(name, unqualified(result.schema), written(result.batches)))

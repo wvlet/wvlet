@@ -44,37 +44,48 @@ object ColumnStatistics:
       schema: Schema,
       columnIds: IndexedSeq[Option[Int]],
       batches: Seq[Batch]
-  ): Seq[ColumnStats] = schema
-    .fields
-    .indices
-    .flatMap { i =>
-      columnIds(i).flatMap(id => columnStats(id, schema(i).ptype, batches.map(_.column(i))))
-    }
+  ): Seq[ColumnStats] =
+    val c = Collector(schema, columnIds)
+    batches.foreach(c.add)
+    c.result
 
-  private def columnStats(id: Int, ptype: PType, vecs: Seq[Vec]): Option[ColumnStats] =
-    var nulls  = 0L
-    var usable = supported(ptype)
+  /** Collects the statistics that [[of]] gives, from one batch at a time */
+  class Collector(schema: Schema, columnIds: IndexedSeq[Option[Int]]):
+    private val columns = schema
+      .fields
+      .indices
+      .flatMap(i => columnIds(i).map(id => i -> ColumnCollector(id, schema(i).ptype)))
+
+    def add(b: Batch): Unit      = columns.foreach((i, c) => c.add(b.column(i)))
+    def result: Seq[ColumnStats] = columns.flatMap(_._2.result)
+
+  private class ColumnCollector(id: Int, ptype: PType):
+    private var nulls  = 0L
+    private var usable = supported(ptype)
     // Integers and doubles are tracked unboxed; strings and booleans as values
-    var longs                  = false
-    var lMin                   = Long.MaxValue
-    var lMax                   = Long.MinValue
-    var doubles                = false
-    var dMin                   = Double.PositiveInfinity
-    var dMax                   = Double.NegativeInfinity
-    var lo: Any                = null
-    var hi: Any                = null
-    def addLong(x: Long): Unit =
+    private var longs   = false
+    private var lMin    = Long.MaxValue
+    private var lMax    = Long.MinValue
+    private var doubles = false
+    private var dMin    = Double.PositiveInfinity
+    private var dMax    = Double.NegativeInfinity
+    private var lo: Any = null
+    private var hi: Any = null
+
+    private def addLong(x: Long): Unit =
       longs = true
       if x < lMin then
         lMin = x
       if x > lMax then
         lMax = x
-    def add(v: Any): Unit =
+
+    private def addValue(v: Any): Unit =
       if lo == null || less(v, lo) then
         lo = v
       if hi == null || less(hi, v) then
         hi = v
-    vecs.foreach { v =>
+
+    def add(v: Vec): Unit =
       var i = 0
       while usable && i < v.size do
         if v.isNull(i) then
@@ -100,23 +111,26 @@ object ColumnStatistics:
             case other =>
               other.get(i) match
                 case s: String =>
-                  add(s)
+                  addValue(s)
                 case b: Boolean =>
-                  add(b)
+                  addValue(b)
                 case _ =>
                   usable = false
         i += 1
       end while
-    }
-    if longs then
-      add(lMin)
-      add(lMax)
-    if doubles then
-      add(dMin)
-      add(dMax)
-    Option.when(usable)(ColumnStats(id, minValue(lo), maxValue(hi), nulls))
 
-  end columnStats
+    end add
+
+    def result: Option[ColumnStats] =
+      if longs then
+        addValue(lMin)
+        addValue(lMax)
+      if doubles then
+        addValue(dMin)
+        addValue(dMax)
+      Option.when(usable)(ColumnStats(id, minValue(lo), maxValue(hi), nulls))
+
+  end ColumnCollector
 
   private def supported(t: PType): Boolean =
     t match

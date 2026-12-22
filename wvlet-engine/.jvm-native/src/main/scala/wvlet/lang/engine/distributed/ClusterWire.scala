@@ -27,7 +27,7 @@ import java.io.DataOutputStream
   * of another build is rejected, as fragments are.
   */
 object ClusterWire:
-  final val Version: Int = 9
+  final val Version: Int = 10
 
   /** Write a message with `f` */
   def write(f: DataOutputStream => Unit): Array[Byte] =
@@ -238,38 +238,19 @@ object ClusterWire:
 
   private def writeTaskWrite(out: DataOutputStream, w: TaskWrite): Unit =
     out.writeUTF(w.prefix)
-    writeText(out, w.sink.dir)
-    val schema = FragmentCodec.encodeSchema(w.sink.schema)
-    out.writeInt(schema.length)
-    out.write(schema)
-    writeInts(out, w.sink.sources)
-    out.writeUTF(w.sink.compression.getOrElse(""))
+    writeBytes(out, FragmentCodec.encodeSink(w.sink))
 
-  private def readTaskWrite(in: DataInputStream): TaskWrite =
-    val prefix = in.readUTF()
-    val dir    = readText(in)
-    val schema = new Array[Byte](in.readInt())
-    in.readFully(schema)
-    TaskWrite(
-      prefix,
-      WriteSink(
-        dir,
-        FragmentCodec.decodeSchema(schema),
-        readInts(in),
-        Some(in.readUTF()).filter(_.nonEmpty)
-      )
-    )
+  private def readTaskWrite(in: DataInputStream): TaskWrite = TaskWrite(
+    in.readUTF(),
+    FragmentCodec.decodeSink(readBytes(in))
+  )
 
-  def writeFiles(out: DataOutputStream, files: Seq[WrittenFile]): Unit =
-    out.writeInt(files.size)
-    files.foreach { f =>
-      writeText(out, f.path)
-      out.writeLong(f.rows)
-      out.writeLong(f.bytes)
-    }
+  def writeFiles(out: DataOutputStream, files: Seq[WrittenFile]): Unit = writeBytes(
+    out,
+    FragmentCodec.encodeFiles(files)
+  )
 
-  def readFiles(in: DataInputStream): Seq[WrittenFile] =
-    IndexedSeq.fill(in.readInt())(WrittenFile(readText(in), in.readLong(), in.readLong()))
+  def readFiles(in: DataInputStream): Seq[WrittenFile] = FragmentCodec.decodeFiles(readBytes(in))
 
   def readLease(in: DataInputStream): TaskLease =
     val attempt  = readAttempt(in)
@@ -434,6 +415,15 @@ object ClusterWire:
     code.newException(readText(in))
 
   /** Text longer than writeUTF's 64 KB limit (error messages, plans) */
+  private def writeBytes(out: DataOutputStream, b: Array[Byte]): Unit =
+    out.writeInt(b.length)
+    out.write(b)
+
+  private def readBytes(in: DataInputStream): Array[Byte] =
+    val b = new Array[Byte](in.readInt())
+    in.readFully(b)
+    b
+
   def writeText(out: DataOutputStream, s: String): Unit =
     val b = s.getBytes(java.nio.charset.StandardCharsets.UTF_8)
     out.writeInt(b.length)

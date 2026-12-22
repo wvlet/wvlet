@@ -156,7 +156,7 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 ## Distributed writes
 
-The contract for `save to`, CTAS, and `append to` whose result is written by cluster tasks. `WriteCommit` (`distributed/WriteCommit.scala`) is the coordinator's side of it, and a `WriteTarget` is a folder or table that files are committed to. `save to` and `append to` a folder of Parquet files use it ([Parquet folders](#parquet-folders)). Every other write statement runs on the coordinator's engine, not on the cluster, and the query details say why (see [Scope of v1](#scope-of-v1)).
+The contract for `save to`, CTAS, and `append to` whose result is written by cluster tasks. `WriteCommit` (`distributed/WriteCommit.scala`) is the coordinator's side of it, and a `WriteTarget` is a folder or table that files are committed to. `save to` and `append to` a folder of Parquet files use it ([Parquet folders](#parquet-folders)), and so do those of an L-Store table ([L-Store tables](#l-store-tables)). Every other write statement runs on the coordinator's engine, not on the cluster, and the query details say why (see [Scope of v1](#scope-of-v1)).
 
 - The last stage of a write writes data files into the target's storage. A file is named `<write id>-<task>-<attempt>-<part>`, and `WriteCommit.start` never gives an attempt number twice in a write, also when the query runs again. So a late attempt can't overwrite a file that another attempt wrote.
 - An attempt reports its files when it finishes, with its [task commit](#task-commit), and the first attempt of a task wins. The coordinator keeps the list, so a committed write task doesn't run again when its worker is lost. Two attempts may cut the same rows into different files, so the files of two attempts are never mixed.
@@ -187,6 +187,19 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 - Only the coordinator creates the hidden folder, so a worker that doesn't see it doesn't share the path. Its task fails with `NoWriteFolder` before it reads anything, and the coordinator runs the query again and writes the rows itself, with the reason in the query details.
 - Object stores have no atomic rename. A plain folder there stays unsupported, as every write to a remote path.
 - A coordinator that dies leaves the hidden folder behind, and nothing deletes it. Listings skip it, as they do every hidden folder.
+
+### L-Store tables
+
+`LogTableTarget` is a table of an [L-Store](lstore-format.md) database, in a folder that every host shares or on an object store. The write id is the id of the one transaction that commits it.
+
+- Tasks put their files into the table's folder, `data/<table>/<tx id>-<task>-<attempt>-<part>.parquet`. The lease names the database as a scan of its tables does: the region, endpoint, and AWS profile, never credentials.
+- Files carry column ids, and the folder of a new table is named by its transaction. So the coordinator first stages the table's changes in a trial (`StagedChanges.trial`), which stores nothing, to learn the folder and the ids.
+- To publish, it stages the same changes on the version that `begin` read, with `AddFiles` or a partition set of the committed files, and also `RetireAll` for a `save to`. When the table was replaced or created meanwhile, or a written column changed, the folder or an id differs and the write fails with `COMMIT_CONFLICT`. The coordinator's own write of a new table replaces one that was created meanwhile; this one doesn't.
+- The transaction is sent once. Its committer already retries, and a second request could add the files again if the first landed late. After a lost answer, the coordinator only looks for the transaction in the log.
+- A task collects the statistics and the checksum of its files as it writes them. It starts another file at 128 MiB (`DatabaseSink.fileBytes`), as a file for an object store is held in memory until it is put.
+- `call remove_orphans()` deletes the files that a dead coordinator or a late attempt left. It spares those younger than its grace period of three days, which a write must not outlast.
+- A worker that doesn't see a database's folder fails its task with `NoWriteFolder`, and the coordinator writes, as for a Parquet folder.
+- The coordinator writes the rows of a transaction block, of a table with constraints or column defaults, and of an `append to` with keys. These need the block's staged changes, or a check against the table's rows.
 
 ## Leases and retry
 
@@ -342,7 +355,7 @@ Under `durable`, a query's coordinator state lives in the exchange's object stor
 - Workers are plain processes started over ssh.
 - Queries share a cluster's slots (fair leases, under [Leases and retry](#leases-and-retry)); `QueryService` admission limits how many run at once.
 - Under `durable`, the coordinator's state (the stage DAG, re-planning decisions, and task commits) lives in the same object store as the exchange, as `putIfAbsent` objects, so a new coordinator rebuilds it from a listing. No separate database or catalog log is needed.
-- Only `save to` and `append to` a folder of Parquet files run on the cluster ([distributed writes](#distributed-writes)). Other write statements, their queries too, run on the coordinator's engine.
+- Only `save to` and `append to` a folder of Parquet files or an L-Store table run on the cluster ([distributed writes](#distributed-writes)). Other write statements, their queries too, run on the coordinator's engine.
 
 ## Tests
 
