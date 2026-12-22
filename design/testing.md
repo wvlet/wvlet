@@ -174,7 +174,8 @@ sha=$(gh run list -R wvlet/wvlet -w CI -b develop -e push -s success -L 1 --json
 git push origin "${sha:?no passing develop run}:refs/heads/main"
 ```
 
-- Dependabot, Scala Steward, and forks open PRs into `main`, which run full CI. After one is merged, merge `main` into `develop` with a merge commit (`git merge origin/main`), not a squash or a rebase, or `main` can't be fast-forwarded.
+- Dependabot, Scala Steward, and forks open PRs into `main`, which run full CI. After one is merged, `main` can't be fast-forwarded until it is merged into `develop` with a merge commit. A squash or a rebase of it doesn't help. Open the merge commit as a PR into `develop` for its check, then push that same commit to `develop`.
+- To move a PR from `main` to `develop`, change its base (`gh pr edit <n> --base develop`), then merge `origin/develop` into its branch and push. Without the push, GitHub keeps the merge with the old base, and the required "Develop check" doesn't start.
 - A failure on `develop` holds back every later PR. Fix it within about 30 minutes, or revert the PR that caused it.
 
 ## CI runner budget
