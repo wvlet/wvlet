@@ -167,7 +167,7 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 ## Distributed writes
 
-The contract for `save to`, CTAS, and `append to` whose result is written by cluster tasks. `WriteCommit` (`distributed/WriteCommit.scala`) is the coordinator's side of it, and a `WriteTarget` is a folder or table that files are committed to. `save to` and `append to` a folder of Parquet files use it ([Parquet folders](#parquet-folders)), and so do those of an L-Store table ([L-Store tables](#l-store-tables)). Every other write statement runs on the coordinator's engine, not on the cluster, and the query details say why (see [Scope of v1](#scope-of-v1)).
+The contract for `save to`, CTAS, and `append to` whose result is written by cluster tasks. `WriteCommit` (`distributed/WriteCommit.scala`) is the coordinator's side of it, and a `WriteTarget` is a folder or table that files are committed to. `save to` and `append to` a folder of Parquet files use it ([Parquet folders](#parquet-folders)), those of an L-Store table ([L-Store tables](#l-store-tables)), and those of a table in an Iceberg warehouse ([Iceberg tables](#iceberg-tables)). Every other write statement runs on the coordinator's engine, not on the cluster, and the query details say why (see [Scope of v1](#scope-of-v1)).
 
 - The last stage of a write writes data files into the target's storage. A file is named `<write id>-<task>-<attempt>-<part>`, and `WriteCommit.start` never gives an attempt number twice in a write, also when the query runs again. So a late attempt can't overwrite a file that another attempt wrote.
 - An attempt reports its files when it finishes, with its [task commit](#task-commit), and the first attempt of a task wins. The coordinator keeps the list, so a committed write task doesn't run again when its worker is lost. Two attempts may cut the same rows into different files, so the files of two attempts are never mixed.
@@ -211,6 +211,20 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 - `call remove_orphans()` deletes the files that a dead coordinator or a late attempt left. It spares those younger than its grace period of three days, which a write must not outlast.
 - A worker that doesn't see a database's folder fails its task with `NoWriteFolder`, and the coordinator writes, as for a Parquet folder.
 - The coordinator writes the rows of a transaction block, of a table with constraints or column defaults, and of an `append to` with keys. These need the block's staged changes, or a check against the table's rows.
+
+### Iceberg tables
+
+`IcebergTableTarget` is a table of an `IcebergWarehouse`, in a folder that every host shares. The commit is uni's `IcebergFileCommit`: one snapshot of files that other processes wrote.
+
+- Files carry the table's field ids, so the coordinator opens a commit before the query runs, which plans the ids, and writes nothing. A second run of the query keeps that plan.
+- To publish, it opens a second commit on the table as it is then. An append lands after other appends. When the table was dropped, or its columns or their ids changed, the write fails with `COMMIT_CONFLICT`. A new table is committed with the first plan, which fails if another writer created the table meanwhile. As in the coordinator's own write, a lost race inside uni's commit is `NOT_IMPLEMENTED` with uni's message.
+- After a lost answer, uni looks for the snapshot in the table before it sends the commit again.
+- A task sends each file's column metrics and split offsets with its name, so the coordinator writes the manifest without reading the files. It starts another file at 512 MiB (`IcebergSink.fileBytes`).
+- Files go to `data/`. Those of a new table go to `data/_<write id>/`: uni refuses to create a table in a folder with Parquet files, unless a name in their path starts with `_`, so the files of a dead coordinator would block every later create.
+- The coordinator puts a hidden marker file into the folder. A worker that doesn't see it fails its task with `NoWriteFolder`, and the coordinator writes, as for a Parquet folder. Dropping a table deletes the files of a running write with it, so a commit that doesn't find the marker is a `COMMIT_CONFLICT`, even when the table was created again with the same columns.
+- A coordinator that dies leaves its files behind. No snapshot names them, and Wvlet doesn't delete them: another Iceberg engine's orphan cleanup does, but it may skip names that start with `_`.
+- The coordinator writes partitioned tables, tables with constraints or column defaults for an append, and `save to '<folder>' with format: 'iceberg'`. It also writes the tables of a REST catalog: the storage keys that the catalog gives for a table stay on the coordinator.
+- Gate: `ClusterIcebergWriteTest`, and `MultiProcessClusterTest` with a worker killed while it writes.
 
 ## Leases and retry
 
@@ -367,7 +381,7 @@ Under `durable`, a query's coordinator state lives in the exchange's object stor
 - Workers are plain processes started over ssh.
 - Queries share a cluster's slots (fair leases, under [Leases and retry](#leases-and-retry)); `QueryService` admission limits how many run at once.
 - Under `durable`, the coordinator's state (the stage DAG, re-planning decisions, and task commits) lives in the same object store as the exchange, as `putIfAbsent` objects, so a new coordinator rebuilds it from a listing. No separate database or catalog log is needed.
-- Only `save to` and `append to` a folder of Parquet files or an L-Store table run on the cluster ([distributed writes](#distributed-writes)). Other write statements, their queries too, run on the coordinator's engine.
+- Only `save to` and `append to` a folder of Parquet files, an L-Store table, or a table of an Iceberg warehouse run on the cluster ([distributed writes](#distributed-writes)). Other write statements, their queries too, run on the coordinator's engine.
 
 ## Tests
 

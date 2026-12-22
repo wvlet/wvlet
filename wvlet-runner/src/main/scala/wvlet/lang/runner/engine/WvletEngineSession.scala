@@ -2677,7 +2677,7 @@ class WvletEngineSession private (
     val why    =
       save match
         case s if hosted =>
-          Some("workers write only L-Store tables and folders of Parquet files")
+          Some("the storage keys of the catalog's tables stay on this server")
         // Asking the writer for its table's database would pick the block's
         case s if s.isForTable && inTransaction =>
           Some("a transaction block writes its tables here")
@@ -2696,7 +2696,7 @@ class WvletEngineSession private (
         case a: AppendTo if a.isForTable =>
           Some("workers don't delete or update rows")
         case _ =>
-          Some("workers write only L-Store tables and folders of Parquet files")
+          Some("workers write only L-Store and Iceberg tables, and folders of Parquet files")
     why.orElse(
       Option.when(!cpuEngine.optimizer.isEnabled(Optimization.DistributedWrites))(
         "distributed_writes is off"

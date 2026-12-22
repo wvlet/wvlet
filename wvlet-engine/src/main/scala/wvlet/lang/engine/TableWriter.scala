@@ -37,8 +37,6 @@ import wvlet.lang.engine.distributed.WriteFiles
 import wvlet.lang.engine.distributed.WriteFolderMissing
 import wvlet.lang.engine.distributed.WriteSink
 import wvlet.lang.engine.distributed.WriteTarget
-import wvlet.lang.engine.catalog.lstore.LogTableTarget
-import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.distributed.WritingOperator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.incremental.KeyedDeletes
@@ -432,7 +430,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
         specProperties(None)
       else
         Map.empty[String, String]
-    logWarehouseOf(name, append = false, on) match
+    workersWriteTo(name, append = false, on) match
       case Some(w) =>
         val table =
           writeTable(w, name, query, append = false, props, on)(from =>
@@ -458,33 +456,30 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     */
   def whyNotOnWorkers(name: String, append: Boolean): Option[String] =
     warehouseOf(name) match
-      case Some(w: LogWarehouse) =>
-        if w.inTransaction then
-          Some("a transaction block writes its tables here")
-        else if append &&
-          specOf(name).exists(s =>
-            s.uniqueKeys.nonEmpty || s.columns.exists(c => c.notNull || c.default != null)
+      case Some(w) =>
+        w.whyNotOnWorkers(name, append)
+          .orElse(
+            Option.when(
+              append &&
+                specOf(name).exists(s =>
+                  s.uniqueKeys.nonEmpty || s.columns.exists(c => c.notNull || c.default != null)
+                )
+            )(s"${name} has constraints or column defaults")
           )
-        then
-          Some(s"${name} has constraints or column defaults")
-        else
-          None
-      case _ =>
-        Some("workers write only L-Store tables and folders of Parquet files")
+      case None =>
+        Some("workers write only L-Store and Iceberg tables, and folders of Parquet files")
 
-  // The database whose table `name` the tasks of `on`'s queries can write
-  private def logWarehouseOf(name: String, append: Boolean, on: WvletEngine): Option[LogWarehouse] =
+  // The warehouse whose table `name` the tasks of `on`'s queries can write
+  private def workersWriteTo(name: String, append: Boolean, on: WvletEngine): Option[Warehouse] =
     if (on eq engine) || whyNotOnWorkers(name, append).isDefined then
       None
     else
-      warehouseOf(name).collect { case w: LogWarehouse =>
-        w
-      }
+      warehouseOf(name)
 
-  // Write the rows of `query`, run on `on`, to an L-Store table in one commit. `columnsOf` gives the
+  // Write the rows of `query`, run on `on`, to a warehouse table in one commit. `columnsOf` gives the
   // columns to write, and the query's column that each is read from
   private def writeTable(
-      w: LogWarehouse,
+      w: Warehouse,
       name: String,
       query: Relation,
       append: Boolean,
@@ -492,7 +487,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       on: WvletEngine
   )(columnsOf: Schema => (Schema, IndexedSeq[Int]))(using Context): WarehouseTable =
     val writeId = ULID.newULIDString
-    val target  = LogTableTarget(w, name, writeId, append, properties)
+    val target  = w.writeTarget(name, writeId, append, properties)
     writeFiles(name, target, writeId, query, on) { from =>
       val (schema, sources) = columnsOf(from)
       target.sink(schema, sources)
@@ -518,7 +513,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
   )(using Context): TableSource =
     val warehouse =
       if keys.isEmpty then
-        logWarehouseOf(name, append = true, writeEngine)
+        workersWriteTo(name, append = true, writeEngine)
       else
         None
     (warehouse, catalog.find(name)) match

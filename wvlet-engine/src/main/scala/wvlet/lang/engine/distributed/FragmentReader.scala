@@ -41,6 +41,8 @@ import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.CommonSubexpressions.SharedRef
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LogValue
+import wvlet.uni.cloud.iceberg.IcebergColumnMetrics
+import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.cloud.parquet.ParquetFilter
 
 import java.io.ByteArrayInputStream
@@ -267,12 +269,22 @@ private[distributed] class FragmentReader(
     schema(),
     seq(int()),
     opt(str()),
-    opt(DatabaseSink(str(), opt(database()), seq(int()), long()))
+    opt(DatabaseSink(str(), opt(database()), seq(int()), long())),
+    opt(IcebergSink(str(), str(), seq(int()), long()))
   )
 
   def writtenFiles(): Seq[WrittenFile] = seq {
     val f = dataFile()
-    WrittenFile(f.path, f.rows, f.bytes, f.stats, f.checksum)
+    val d = opt {
+      IcebergDataFile(
+        f.path,
+        f.rows,
+        f.bytes,
+        seq(long()),
+        seq(IcebergColumnMetrics(int(), long(), long(), opt(long()), opt(blob()), opt(blob())))
+      )
+    }
+    WrittenFile(f.path, f.rows, f.bytes, f.stats, f.checksum, d)
   }
 
   private def database(): ObjectDatabase = ObjectDatabase(str(), storeAccess())

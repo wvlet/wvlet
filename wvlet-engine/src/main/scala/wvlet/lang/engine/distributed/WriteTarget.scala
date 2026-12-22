@@ -13,6 +13,9 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.catalog.WarehouseTable
+import wvlet.lang.engine.vector.Schema
+
 /** Where one distributed write puts its files and commits them (a folder, or a table) */
 trait WriteTarget:
   /** The target's version now, which [[publish]] checks its commit against */
@@ -36,6 +39,17 @@ trait WriteTarget:
 
   /** Remove what is left of the write but its files, once its outcome is known */
   def close(): Unit = ()
+
+/** A table of a warehouse, as the target of one write */
+trait TableTarget extends WriteTarget:
+  /**
+    * The sink of rows with the columns of `schema`, each read from the query's column at `sources`.
+    * Files carry column ids, so they are for the table's columns as they are now
+    */
+  def sink(schema: Schema, sources: IndexedSeq[Int]): WriteSink
+
+  /** The table with the committed write */
+  def table: WarehouseTable
 
 /** The target's answer to a commit */
 enum PublishResult:
