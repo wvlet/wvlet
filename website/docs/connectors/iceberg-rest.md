@@ -108,5 +108,6 @@ Refer to secrets as `${ENV_VAR}`. An unknown property is an error.
 
 - Tables must be on S3 or an S3-compatible store. See [Iceberg compatibility](../engines/wvlet-engine-tables-reference.md#iceberg-compatibility) for the supported table features.
 - A query reads one snapshot of each table, the latest when it starts. `at version` isn't supported.
+- In `wvlet build` and flows, cast a column of a catalog's table to call its methods: `where (region::string).upper = 'EU'`.
 - A [server](../usage/remote-server.md#remote-files) reads a catalog's tables only when `--allow-remote` covers the S3 folders that hold them.
 - With a Trino or Snowflake connector as the default, the npm and native `wvlet` need the Wvlet engine to read a catalog: run `use wvlet` first.

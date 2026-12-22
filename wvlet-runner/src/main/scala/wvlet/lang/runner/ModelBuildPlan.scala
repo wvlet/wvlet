@@ -115,38 +115,40 @@ case class ModelBuildPlan(
     else
       val sessions = mutable.Map.empty[ConnectorConfig, WvletEngineSession]
       val upstream = mutable.Map.empty[String, RefreshAction]
-      try selected
-        .flatMap { m =>
-          val config  = ModelBuildPlan.engineOf(profile, m)
-          val session =
-            Option.when(WvletEngineSession.isInProcess(config))(
-              sessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path))
-            )
-          val action = build
-            .modelOf(m.targetName)
-            .map { model =>
-              session match
-                case Some(s) =>
-                  s.refreshOf(
-                      ModelBuildPlanner.readPersisted(m.model.child, graph),
-                      model,
-                      build,
-                      upstream.toMap
-                    )
-                    ._1
-                case None =>
-                  RefreshAction.Full(s"no change feed on ${config.`type`}")
-            }
-          if !action.contains(RefreshAction.NoData) then
-            session.foreach(s =>
-              upstream(s.tableKey(m.targetName).toLowerCase) = action.getOrElse(
-                RefreshAction.Full("rebuilt")
+      try
+        selected
+          .flatMap { m =>
+            val config  = ModelBuildPlan.engineOf(profile, m)
+            val session =
+              Option.when(WvletEngineSession.isInProcess(config))(
+                sessions.getOrElseUpdate(config, WvletEngineSession(config, workEnv.path))
               )
-            )
-          action.map(m.name -> _)
-        }
-        .toMap
+            val action = build
+              .modelOf(m.targetName)
+              .map { model =>
+                session match
+                  case Some(s) =>
+                    s.refreshOf(
+                        ModelBuildPlanner.readPersisted(m.model.child, graph),
+                        model,
+                        build,
+                        upstream.toMap
+                      )
+                      ._1
+                  case None =>
+                    RefreshAction.Full(s"no change feed on ${config.`type`}")
+              }
+            if !action.contains(RefreshAction.NoData) then
+              session.foreach(s =>
+                upstream(s.tableKey(m.targetName).toLowerCase) = action.getOrElse(
+                  RefreshAction.Full("rebuilt")
+                )
+              )
+            action.map(m.name -> _)
+          }
+          .toMap
       finally sessions.values.foreach(_.close())
+      end try
     end if
 
   end dryRunActions

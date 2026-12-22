@@ -45,6 +45,7 @@ class WvletCliCompiler(opt: WvletCliCompileOption, profile: Profile) extends Log
       val compiler = Compiler(options)
       if WvletEngineSession.isInProcess(engine) then
         WvletEngineSession.typeFilesWithEngine(compiler, opt.workFolder)
+        WvletEngineSession.registerHostedCatalogs(compiler, engine)
       compiler
 
   private def getInputUnit(forSQL: Boolean): CompilationUnit =

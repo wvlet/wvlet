@@ -228,7 +228,8 @@ class FakeIcebergRest extends AutoCloseable:
           val names = ("orders" +: otherTables.keys.toSeq.sorted)
           val items = names.map(n => s"""{"namespace": ["sales"], "name": ${q(n)}}""")
           (200, s"""{"identifiers": [${items.mkString(", ")}]}""")
-        case "/v1/p/namespaces/sales/tables/orders" | "/v1/p/namespaces/sales%1Femea/tables/orders" =>
+        case "/v1/p/namespaces/sales/tables/orders" |
+            "/v1/p/namespaces/sales%1Femea/tables/orders" =>
           val file = s"metadata/v${versionOf(loads.incrementAndGet())}.metadata.json"
           val json = files.collectFirst { case (`file`, b) =>
             String(b, "UTF-8")

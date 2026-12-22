@@ -483,9 +483,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   )
 
   /** Let `compiler` resolve the tables of the hosted catalogs */
-  def registerHostedCatalogs(compiler: Compiler): Unit = hosted
-    .values
-    .foreach(h => compiler.addHostedCatalog(h.name, HostedCompileCatalog(h), h.defaultSchema))
+  def registerHostedCatalogs(compiler: Compiler): Unit = WvletEngineSession.registerHosted(
+    compiler,
+    hosted.values
+  )
 
   /** Close the clients of the hosted catalogs */
   def close(): Unit = hosted.values.foreach(_.close())
@@ -3953,6 +3954,18 @@ object WvletEngineSession:
   def tableNameOf(fileName: String): String =
     val lower = fileName.toLowerCase
     dataFileSuffixes.find(lower.endsWith).map(s => fileName.dropRight(s.length)).getOrElse(fileName)
+
+  private def registerHosted(compiler: Compiler, catalogs: Iterable[HostedCatalog]): Unit = catalogs
+    .foreach(h => compiler.addHostedCatalog(h.name, HostedCompileCatalog(h), h.defaultSchema))
+
+  /**
+    * Let `compiler` resolve the tables of the hosted catalogs of `engine` without a session of it.
+    * The catalogs stay open, so this is for a command that compiles once
+    */
+  def registerHostedCatalogs(compiler: Compiler, engine: ConnectorConfig): Unit = registerHosted(
+    compiler,
+    engine.hostedCatalogs.map(HostedCatalog.of)
+  )
 
   /**
     * Let `compiler` type the data files that the in-process engine reads relative to `baseDir`, as

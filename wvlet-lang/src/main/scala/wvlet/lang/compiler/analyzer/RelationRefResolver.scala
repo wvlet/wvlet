@@ -84,13 +84,10 @@ object RelationRefResolver extends ContextLogSupport:
         tbl
 
   private def resolveAt(ref: TableRef, pin: TablePin, context: Context): Relation =
-    val parts = nameParts(ref.name)
-    if parts.length > 3 ||
-      parts.length > 1 && context.connectorCatalog(parts.head).exists(_.isHosted)
-    then
+    if nameParts(ref.name).length > 3 then
       ref
     else
-      val tableName = TableName.parse(ref.name.fullName)
+      val tableName = AccessCheck.tableNameOf(ref.name)
       context.catalog.findTableAt(tableName, context.defaultSchema, pin).map(withChanges(pin)) match
         case Some(tbl) =>
           // A catalog may name the version's table on its own (e.g. `t@120`); the reference keeps
@@ -329,7 +326,10 @@ object RelationRefResolver extends ContextLogSupport:
         Nil
 
   private def resolveFromDefaultCatalog(ref: TableRef, context: Context): Relation =
-    if nameParts(ref.name).length > 3 then
+    val parts = nameParts(ref.name)
+    if parts.length > 3 ||
+      parts.length > 1 && context.connectorCatalog(parts.head).exists(_.isHosted)
+    then
       // A 4-part name resolves only through a connector (connector.catalog.schema.table); when
       // that fails, leave the reference unresolved instead of failing TableName.parse, so the
       // error reported downstream points at the reference itself. Nor is a table that its hosted

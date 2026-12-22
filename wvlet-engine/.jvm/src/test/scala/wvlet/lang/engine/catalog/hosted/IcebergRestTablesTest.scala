@@ -93,10 +93,13 @@ class IcebergRestTablesTest extends UniTest:
     fresh()
     withCatalog() { c =>
       val t     = orders(c)
-      val query = t.sharing(t)
+      val query = t.forQuery(true, true)
       query.schema.fields.size shouldBe 2
       query.s3.credentials.isDefined shouldBe true
       query.descriptor shouldBe None
+      // Without them, the same table goes to workers
+      val public = ParquetSource("orders", t.path, s3 = t.s3.noCredentials().withAnonymous(true))
+      public.forQuery(true, true).descriptor.isDefined shouldBe true
     }
   }
 
@@ -154,6 +157,7 @@ class IcebergRestTablesTest extends UniTest:
       fails(StatusCode.UNAUTHENTICATED)(key)
     finally
       c.close()
+    end try
   }
 
   test("should authenticate with a token and with OAuth2") {

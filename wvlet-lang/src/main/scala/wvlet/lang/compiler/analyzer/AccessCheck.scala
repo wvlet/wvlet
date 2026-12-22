@@ -148,7 +148,7 @@ object AccessCheck extends Phase("access-check"):
         case s: TableScan =>
           verify(s.name, s.span)
         case r: TableRef if r.name.nameParts.size <= 3 =>
-          verify(TableName.parse(r.name.fullName), r.span)
+          verify(tableNameOf(r.name), r.span)
       }
 
   /**
@@ -183,6 +183,16 @@ object AccessCheck extends Phase("access-check"):
       s"${ctx.global.principal} has no ${privilege} privilege on ${obj}",
       ctx.sourceLocationAt(span)
     )
+
+  /** The parts of a table reference, where a quoted part may have dots */
+  private[analyzer] def tableNameOf(q: NameExpr): TableName =
+    q.nameParts match
+      case c :: s :: t :: Nil =>
+        TableName(Some(c), Some(s), t)
+      case s :: t :: Nil =>
+        TableName(None, Some(s), t)
+      case _ =>
+        TableName.parse(q.fullName)
 
   /**
     * The table a write target names, and the catalog it is in. A first part naming a profile
@@ -410,12 +420,7 @@ object AccessCheck extends Phase("access-check"):
       else if r.name.nameParts.size > 3 then
         requireAdmin(s"read ${r.name.fullName}", r.span)
       else
-        readObject(
-          targetTable(r.name)._2,
-          TableName.parse(r.name.fullName),
-          r.span,
-          connectionOf(r.name)
-        )
+        readObject(targetTable(r.name)._2, tableNameOf(r.name), r.span, connectionOf(r.name))
 
     /** Check the statements of a unit: definitions leniently, the rest strictly */
     def checkStatements(plan: LogicalPlan): Unit =
