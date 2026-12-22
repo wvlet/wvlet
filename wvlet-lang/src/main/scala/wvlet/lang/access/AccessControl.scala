@@ -72,6 +72,12 @@ trait AccessControl:
     Set[Grantee](Grantee.User(principal.user)) ++ principal.groups.map(Grantee.Group(_)) ++
       principal.org.map(Grantee.Org(_))
 
+  /** The groups of the principal: its own and those the policy puts it in */
+  def groupsOf(principal: Principal): Set[String] = granteesOf(principal).collect {
+    case Grantee.Group(name) =>
+      name
+  }
+
   /** The grants on the given object (not its containers), or all grants when None */
   def listGrants(obj: Option[SecurableObject] = None): Seq[Grant]
 

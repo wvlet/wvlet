@@ -21,7 +21,12 @@ case class QueryRequest(
     // started instead of running it again (safe retries)
     requestId: ULID = ULID.newULID,
     // `wvlet` (when unset), `sql`, or `auto` (SQL or Wvlet, detected from the text)
-    language: Option[String] = None
+    language: Option[String] = None,
+    // The server queue to wait in, when its rules allow it; the rules choose one otherwise
+    queue: Option[String] = None,
+    // Labels the server's queue rules can match: any tag, and the client program's name
+    clientTag: Option[String] = None,
+    source: Option[String] = None
 ):
   def queryLine: String =
     val lines = query.split("\n")

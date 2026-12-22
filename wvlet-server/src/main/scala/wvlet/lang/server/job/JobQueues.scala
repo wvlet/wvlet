@@ -112,6 +112,15 @@ class JobQueues(limitsOf: QueuePath => QueueLimits):
   /** Jobs running now */
   def running: Int = root.running
 
+  /** The running and waiting jobs of every queue that holds any, those below it included */
+  def usage: Map[QueuePath, (Int, Int)] =
+    val counts               = Map.newBuilder[QueuePath, (Int, Int)]
+    def visit(n: Node): Unit =
+      counts += n.path -> (n.running, n.queued)
+      n.children.valuesIterator.foreach(visit)
+    visit(root)
+    counts.result()
+
   /** Jobs waiting to start, without those not [[ready]] yet */
   def queued: Int = readyJobs
 

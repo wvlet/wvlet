@@ -44,6 +44,8 @@ enum QueryEventType:
   *   The query came over the native protocol (`POST /v1/statement`)
   * @param admin
   *   The user is a server admin principal
+  * @param queue
+  *   The queue the query was submitted to
   * @param clusterQueries
   *   What ran on the server's cluster and how it ended, on COMPLETED only
   */
@@ -68,6 +70,7 @@ case class QueryEvent(
     org: Option[String] = None,
     native: Boolean = false,
     admin: Boolean = false,
+    queue: Option[String] = None,
     clusterQueries: Seq[ClusterQuery] = Nil
 )
 

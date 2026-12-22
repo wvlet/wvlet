@@ -76,11 +76,55 @@ The server runs a bounded number of queries at once and queues the rest; a clien
 wvlet server --port 9090 --max-running-queries 4 --max-queued-queries 100 --max-query-memory 2GB
 ```
 
+## Queues
+
+By default all queries wait in one queue, so a batch of slow queries can keep others waiting. A queues file splits the server's slots: each queue has its own limits, and rules choose the queue of each query. Pass it with `--queues queues.jsonc`, or put a `queues.jsonc` beside the `--access-policy` file. Comments and trailing commas are allowed.
+
+```json
+{
+  "queues": {
+    // Up to 6 dashboard queries at once, with three times the share of batch
+    "dashboards": {"maxRunning": 6, "weight": 3},
+    "batch": {
+      "maxRunning": 4,
+      "maxQueued": 500,
+      "queues": {
+        // One queue per org, created on demand: no org takes all of batch
+        "${org}": {"maxRunning": 2}
+      }
+    }
+  },
+  "selectors": [
+    {"source": "nightly-report", "queue": "batch/${org}"},
+    {"group": ["analysts", "sales"], "queue": "dashboards"}
+  ]
+}
+```
+
+A queue has these settings, all optional:
+
+| Setting | Meaning |
+| --- | --- |
+| `maxRunning` | Queries running at once in the queue and the queues inside it, 0 to hold them all (default: no limit of its own) |
+| `maxQueued` | Queries waiting in the queue and the queues inside it; submissions past it fail with `RESOURCE_EXHAUSTED` (default: no limit of its own) |
+| `weight` | Share of free slots against the queues beside it (default: 1). It takes effect when at least two slots are shared |
+| `priority` | Queues with a higher priority go first, even if the others never get a turn (default: 0). Prefer `weight` unless that is what you want |
+| `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org. A queue beside it, such as `"acme": {"maxRunning": 5}`, sets the limits of that one user or org (org names in lowercase) |
+
+- `--max-running-queries` and `--max-queued-queries` still limit all queues together. A queue's unused share goes to the others.
+- The first selector whose conditions all match decides the queue. Conditions are `user`, `group`, `org`, `kind` (`query` or `statement`), `clientTag`, and `source`, each a value or a list of values. A query that no selector matches goes to `default`, which you can also configure.
+- A selector names a queue without queues inside it, such as `batch/${org}`.
+- Clients send `clientTag` and `source` with a query to describe it, so use them to sort work, not to protect a queue: anyone can send any value. `user`, `group`, and `org` come from the [signed-in user](#users-and-sign-in).
+- A client may also ask for a `queue` by name. It gets it only if one of the selectors would send that query there; otherwise the query fails with `PERMISSION_DENIED`.
+- The server reads the file when it starts, and doesn't start if the file has a mistake, such as an unknown setting.
+
+`QueueApi.listQueues` returns the queues with their limits and how many queries run and wait in each. A server admin sees every queue, others the ones their queries can go to. The `queue` of a query is in the query list, the query events, and the job history.
+
 ## Job history
 
 Every query and native-protocol statement the server runs is a job, recorded in a job store under `--jobs-dir` (default: `.wvlet/jobs` in the server's work folder). Unlike the query list, which keeps finished queries for an hour, the job history survives restarts.
 
-- A job has the query's id, a kind (`query` or `statement`), an owner, a queue (`default` for now), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`.
+- A job has the query's id, a kind (`query` or `statement`), an owner, a [queue](#queues), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`.
 - When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again.
 - `JobApi.getJob` and `JobApi.listJobs` read the history, and `JobApi.getJobStages` what a finished job ran on the [cluster](../engines/wvlet-engine-cluster.md) (stages, retries, and task times), with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
 - Finished jobs are deleted after `--job-retention` (default: `90d`).
@@ -245,7 +289,7 @@ Clients that read large results, such as drivers and SDKs, use the native query 
 
 Every request is a `POST` with the same bearer token as the RPC API:
 
-1. `POST /v1/statement` with a JSON body: `query`, and optionally `language` (`wvlet`, `sql`, or `auto`), `sessionId` (so `use` statements persist across queries), `profile`, `requestId` (a [ULID](https://github.com/ulid/spec); resubmitting it returns the same query), and `waitMillis` (default 1000). The answer carries the query id in `X-Wvlet-Query-Id` and a secret slug in `X-Wvlet-Slug`, which the later requests need.
+1. `POST /v1/statement` with a JSON body: `query`, and optionally `language` (`wvlet`, `sql`, or `auto`), `sessionId` (so `use` statements persist across queries), `profile`, `requestId` (a [ULID](https://github.com/ulid/spec); resubmitting it returns the same query), `waitMillis` (default 1000), and `queue`, `clientTag`, and `source` for the server's [queues](#queues). The answer carries the query id in `X-Wvlet-Query-Id` and a secret slug in `X-Wvlet-Slug`, which the later requests need.
 2. `POST /v1/statement/<id>/<slug>/batch/<n>?wait=<ms>` for each batch `n`, starting at 0, or at 1 when the submit's answer held batch 0.
 3. `POST /v1/statement/<id>/<slug>/close` once the rows are read, or `…/cancel` to stop the query.
 

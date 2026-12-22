@@ -1,0 +1,183 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.server.job
+
+import wvlet.lang.access.Principal
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.server.WvletServerConfig
+import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
+import wvlet.uni.io.WriteMode
+import wvlet.uni.test.UniTest
+
+class QueueConfigTest extends UniTest:
+
+  private val config = QueueConfig.parse("""{
+      |  // Interactive work gets three of every four slots
+      |  "queues": {
+      |    "interactive": {"maxRunning": 8, "weight": 3},
+      |    "batch": {
+      |      "maxRunning": 4,
+      |      "maxQueued": 100,
+      |      "priority": -1,
+      |      "queues": {
+      |        "acme": {"maxRunning": 3},
+      |        "${org}": {"maxRunning": 1},
+      |      },
+      |    },
+      |    "users": {"queues": {"${user}": {"maxRunning": 2}}},
+      |  },
+      |  "selectors": [
+      |    {"clientTag": "nightly", "queue": "batch/${org}"},
+      |    {"kind": ["query", "statement"], "group": "analysts", "queue": "interactive"},
+      |    {"org": "beta", "source": "etl", "queue": "users/${user}"},
+      |  ],
+      |}""".stripMargin)
+
+  private def origin(
+      user: String = "alice",
+      org: Option[String] = None,
+      groups: Set[String] = Set.empty,
+      tag: Option[String] = None,
+      source: Option[String] = None
+  ): JobOrigin = JobOrigin(
+    Principal(user, org = org),
+    groups,
+    JobKind.QUERY,
+    clientTag = tag,
+    source = source
+  )
+
+  test("should send a job to the queue of the first matching rule, else to default") {
+    val tag = Some("nightly")
+    config.select(origin()).toString shouldBe "default"
+    config.select(origin(groups = Set("analysts"))).toString shouldBe "interactive"
+    config.select(origin(org = Some("Acme"), groups = Set("analysts"), tag = tag)).toString shouldBe
+      "batch/acme"
+    // A rule for org queues can't take a job without an org
+    config.select(origin(tag = tag)).toString shouldBe "default"
+    config.select(origin(user = "bob", org = Some("beta"), source = Some("etl"))).toString shouldBe
+      "users/bob"
+  }
+
+  test("should give on-demand queues the limits of their placeholder unless named") {
+    def limits(path: String) = config.limitsOf(QueuePath.parse(path))
+    limits("batch/acme").maxRunning shouldBe Some(3)
+    limits("batch/beta").maxRunning shouldBe Some(1)
+    limits("batch").maxQueued shouldBe Some(100)
+    limits("batch").priority shouldBe -1
+    limits("default") shouldBe QueueLimits()
+  }
+
+  test("should limit the queues inside an org's queue also when the org has its own limits") {
+    val c = QueueConfig.parse("""{
+        |  "queues": {"batch": {"queues": {
+        |    "acme": {"maxRunning": 3},
+        |    "${org}": {"maxRunning": 2, "queues": {"${user}": {"maxRunning": 1}}},
+        |  }}},
+        |  "selectors": [{"queue": "batch/${org}/${user}"}],
+        |}""".stripMargin)
+    c.limitsOf(QueuePath.parse("batch/acme")).maxRunning shouldBe Some(3)
+    c.limitsOf(QueuePath.parse("batch/acme/alice")).maxRunning shouldBe Some(1)
+    c.limitsOf(QueuePath.parse("batch/beta")).maxRunning shouldBe Some(2)
+    c.select(origin(org = Some("acme"))).toString shouldBe "batch/acme/alice"
+  }
+
+  test("should keep a slash or a placeholder in a user name inside one queue") {
+    def queueOf(user: String) =
+      config.select(origin(user = user, org = Some("beta"), source = Some("etl"))).names
+    queueOf("a/b") shouldBe List("users", "a%2Fb")
+    queueOf("a%2Fb") shouldBe List("users", "a%252Fb")
+    queueOf("${org}") shouldBe List("users", "%24{org}")
+  }
+
+  test("should let a job name a queue only when a rule would send it there") {
+    val o = origin(org = Some("beta"), groups = Set("analysts"), tag = Some("nightly"))
+    config.select(o).toString shouldBe "batch/beta"
+    config.select(o, Some("interactive")).toString shouldBe "interactive"
+    config.select(o, Some("default")).toString shouldBe "default"
+    Seq("batch/acme", "batch", "nope").foreach { q =>
+      val e = intercept[WvletLangException](config.select(o, Some(q)))
+      e.statusCode shouldBe StatusCode.PERMISSION_DENIED
+      e.getMessage shouldContain "batch/beta, interactive, default"
+    }
+    intercept[WvletLangException](QueueConfig.default.select(origin(), Some("batch")))
+      .statusCode shouldBe StatusCode.PERMISSION_DENIED
+  }
+
+  test("should list the queues an owner's jobs may go to") {
+    config.queuesFor(Principal("bob", org = Some("beta")), Set.empty).map(_.toString) shouldBe
+      Set("batch/beta", "users/bob", "default")
+  }
+
+  test("should find the queues file beside the access policy unless one is given") {
+    val dir = IOPath.of("target", "queue-config-test")
+    FileSystem.createDirectoryIfNotExists(dir)
+    val beside = dir / QueueConfig.FileName
+    val other  = dir / "other.jsonc"
+    FileSystem.deleteIfExists(beside)
+    FileSystem.writeString(other, """{"queues": {"other": {}}}""", WriteMode.Create)
+
+    def queuesOf(c: WvletServerConfig) =
+      c.loadQueueConfig().queues.keySet.map(_.toString) - "default"
+    val policy = WvletServerConfig(accessPolicy = Some((dir / "access.json").path))
+    queuesOf(WvletServerConfig()) shouldBe Set.empty
+    queuesOf(policy) shouldBe Set.empty
+    queuesOf(WvletServerConfig(accessPolicy = Some("custom:policy"))) shouldBe Set.empty
+
+    FileSystem.writeString(beside, """{"queues": {"beside": {}}}""", WriteMode.Create)
+    queuesOf(policy) shouldBe Set("beside")
+    queuesOf(policy.copy(accessPolicy = policy.accessPolicy.map(p => s"file:${p}"))) shouldBe
+      Set("beside")
+    queuesOf(policy.copy(queues = Some(other.path))) shouldBe Set("other")
+    intercept[WvletLangException](
+      queuesOf(policy.copy(queues = Some((dir / "missing.jsonc").path)))
+    ).statusCode shouldBe StatusCode.FILE_NOT_FOUND
+  }
+
+  test("should refuse a file with a mistake instead of ignoring it") {
+    Seq(
+      """{"queue": {}}"""                          -> "unknown key 'queue'",
+      """{"queues": {"a": {"maxRuning": 1}}}"""    -> "unknown key 'maxRuning'",
+      """{"queues": {"a": {"weight": 0}}}"""       -> "at least 1",
+      """{"queues": {"a": {"maxRunning": -1}}}"""  -> "at least 0",
+      """{"queues": {"a": {"maxRunning": "2"}}}""" -> "must be an integer",
+      """{"queues": {"a": {"maxQueued": 0}}}"""    -> "at least 1",
+      """{"queues": {"${user}": {}}}"""            -> "inside another queue",
+      """{"queues": {"a": {"queues": {"${org}": {}, "b": {"queues": {"c": {}}}}}}}""" ->
+        "can't have queues",
+      """{"queues": {"a": {"queues": {"${org}": {}, "Acme": {}}}}}""" -> "lowercase",
+      """{"queues": {"a": {"queues": {"${user}": {}, "b": {}}}}, "selectors": [{"queue": "a/b"}]}""" ->
+        "name 'a/${user}'",
+      """{"queues": {"a/b": {}}}"""                                      -> "invalid queue name",
+      """{"queues": {"org:${org}": {}}}"""                               -> "invalid queue name",
+      """{"queues": {"a": {"queues": {"${user}": {}, "${org}": {}}}}}""" -> "same queue",
+      """{"queues": {"default": {"queues": {"a": {}}}}}"""               -> "can't have queues",
+      """{"selectors": [{"queue": "a"}]}"""                              -> "isn't defined",
+      """{"queues": {"a": {"queues": {"b": {}}}}, "selectors": [{"queue": "a"}]}""" ->
+        "name one of them",
+      """{"selectors": [{"user": "a"}]}"""                       -> "needs a queue",
+      """{"selectors": [{"user": [], "queue": "default"}]}"""    -> "list of strings",
+      """{"selectors": [{"kind": "etl", "queue": "default"}]}""" -> "unknown kind",
+      """{"queues": """                                          -> "malformed JSON"
+    ).foreach { (text, message) =>
+      val e = intercept[WvletLangException](QueueConfig.parse(text))
+      e.statusCode shouldBe StatusCode.INVALID_ARGUMENT
+      e.getMessage shouldContain message
+    }
+  }
+
+end QueueConfigTest
