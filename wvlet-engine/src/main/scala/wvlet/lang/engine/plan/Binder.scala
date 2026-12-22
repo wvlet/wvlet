@@ -86,16 +86,31 @@ case class BindScope(schema: Schema, offset: Int = 0, parent: Option[BindScope] 
     var i = fields.indexWhere(f => matches(f, exact = true))
     if i < 0 then
       i = fields.indexWhere(f => matches(f, exact = false))
+    if i < 0 then
+      i = usingKey(qualifier, name)
     if i >= 0 then
       Some((offset + i, fields(i)))
     else
       parent.flatMap(_.find(qualifier, name))
+
+  /** The position of an input's own key under an outer USING join, or -1 */
+  private def usingKey(qualifier: Option[String], name: String): Int =
+    if qualifier.isEmpty then
+      -1
+    else
+      schema
+        .fields
+        .indexWhere(matches(_, qualifier, s"${BindScope.UsingKeyPrefix}${name}", exact = false))
 
   def hasQualifier(q: String): Boolean =
     schema.fields.exists(_.qualifiers.exists(_.equalsIgnoreCase(q))) ||
       parent.exists(_.hasQualifier(q))
 
 end BindScope
+
+object BindScope:
+  /** The name prefix of an input's own key under an outer USING join, which `u.b` reads */
+  val UsingKeyPrefix = "__wv_using_"
 
 /**
   * A column that doesn't resolve in the binding scope. Planning also binds expressions to test
