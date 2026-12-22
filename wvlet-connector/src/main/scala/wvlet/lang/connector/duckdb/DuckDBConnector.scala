@@ -27,6 +27,7 @@ import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.compiler.connector.QueryHandle
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.connector.ThreadUtil
 import wvlet.lang.connector.DBConnection
 import wvlet.lang.connector.DBConnector
@@ -41,6 +42,7 @@ import java.sql.SQLException
 import java.util.concurrent.atomic.AtomicBoolean
 import scala.util.Try
 import scala.util.Using
+import scala.util.control.NonFatal
 
 /**
   * In-memory DuckDB connector. The connection (and the optional TPC-H/TPC-DS demo data) is prepared
@@ -75,11 +77,23 @@ class DuckDBConnector(
     logger.trace("Initializing DuckDB connection")
     // The first connection in a JVM loads the DuckDB native library, which dominates the
     // session start-up time; log each phase separately so a slow first query is attributable
-    conn = timed("Opened DuckDB connection")(newConnection)
-    if prepareTPCH then
-      timed(s"Loaded TPC-H data (sf=${tpchScaleFactor})")(loadTPCH())
-    if prepareTPCDS then
-      timed(s"Loaded TPC-DS data (sf=${tpcdsScaleFactor})")(loadTPCDS())
+    val opened = timed("Opened DuckDB connection")(newConnection)
+    try
+      if prepareTPCH then
+        timed(s"Loaded TPC-H data (sf=${tpchScaleFactor})")(loadTPCH(opened))
+      if prepareTPCDS then
+        timed(s"Loaded TPC-DS data (sf=${tpcdsScaleFactor})")(loadTPCDS(opened))
+    finally
+      // Queries see the connection only once it is locked, so a failed lock fails them
+      try
+        Using.resource(opened.createStatement()) { stmt =>
+          DuckDBFileAccess.lock(sql => stmt.execute(sql))
+        }
+        conn = opened
+      catch
+        case NonFatal(e) =>
+          logger.error("Failed to lock DuckDB against opening files", e)
+          opened.close()
 
     initialized.set(true)
     logger.trace(s"Finished initializing DuckDB. ${ElapsedTime.nanosSince(nano)}")
@@ -91,13 +105,13 @@ class DuckDBConnector(
     logger.debug(s"${message} in ${ElapsedTime.nanosSince(nano)}")
     result
 
-  def loadTPCH(): Unit =
+  private def loadTPCH(conn: DBConnection): Unit =
     Using.resource(conn.createStatement()): stmt =>
       stmt.execute("install tpch")
       stmt.execute("load tpch")
       stmt.execute(s"call dbgen(sf = ${tpchScaleFactor})")
 
-  def loadTPCDS(): Unit =
+  private def loadTPCDS(conn: DBConnection): Unit =
     Using.resource(conn.createStatement()): stmt =>
       stmt.execute("install tpcds")
       stmt.execute("load tpcds")
@@ -172,6 +186,8 @@ class DuckDBConnector(
     catch
       case e: SQLException if e.getMessage.contains("403") =>
         throw StatusCode.PERMISSION_DENIED.newException(e.getMessage, e)
+      case e: SQLException =>
+        throw DuckDBFileAccess.deniedError(e).getOrElse(e)
 
   override private[lang] def newSession: DBConnection =
     // duplicate() opens a new session over the same (in-memory) database instance, so that
