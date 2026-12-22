@@ -42,6 +42,8 @@ object WvletMain:
       "project",
       "List deployed projects and their revisions, or roll back"
     )
+    .addModule[WvletJobCommand]("job", "List, show, cancel, and retry the jobs of a wvlet server")
+    .addModule[WvletQueueCommand]("queue", "Show the job queues of a wvlet server")
 
   private def wrap(body: => Unit): Unit =
     try

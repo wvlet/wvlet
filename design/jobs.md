@@ -49,6 +49,11 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 - `JobApi.getJob`, `getJobStages`, and `listJobs` use the `listQueries` rule (`QueryService.canSee`): own jobs, the org's for an org admin, all for a server admin. Hidden jobs answer NOT_FOUND like missing ones.
 - The mirror database holds every user's jobs and grants have no row filters, so only server admins should read it (`import database '<jobs-dir>/wvlet_server' as wvlet_server`).
 
+## Actions
+
+- `cancelJob` and `retryJob` act on jobs the caller can see. A cancel goes to `QueryService`, whose state is ahead of the store's. A retry is a new job owned by the caller, checked against the caller's grants and queue rules, so it never lends the owner's access. `JobRetryRequest.requestId` deduplicates a request that an HTTP client resends.
+- `JobSpec.language` is set only when the row holds exactly what ran: the whole text, run as native statements run (`QuerySelection.All`, `isDebugRun`), without redacted credentials. `retryJob` needs it. An RPC query may have run a selected part of its text or a debug run, which the row doesn't tell, so it can't be retried.
+
 ## Tests
 
-- [`JobStoreTest`](../wvlet-server/src/test/scala/wvlet/lang/server/job/JobStoreTest.scala) covers fencing, paging, visibility, restart, retention, the mirror, moving aside, and the lock; [`JobRecorderTest`](../wvlet-server/src/test/scala/wvlet/lang/server/job/JobRecorderTest.scala) the path from `QueryService`: `./sbt "server/testOnly *JobStoreTest *JobRecorderTest"`.
+- [`JobStoreTest`](../wvlet-server/src/test/scala/wvlet/lang/server/job/JobStoreTest.scala) covers fencing, paging, visibility, restart, retention, the mirror, moving aside, and the lock; [`JobRecorderTest`](../wvlet-server/src/test/scala/wvlet/lang/server/job/JobRecorderTest.scala) the path from `QueryService`, and [`JobActionsTest`](../wvlet-server/src/test/scala/wvlet/lang/server/job/JobActionsTest.scala) the RPC actions as several users: `./sbt "server/testOnly *JobStoreTest *JobRecorderTest *JobActionsTest"`.
