@@ -189,18 +189,110 @@ class HostedCatalogQueryTest extends UniTest:
     fails(StatusCode.TABLE_NOT_FOUND)(runner.rows("from lake.nope.orders")) shouldContain "nope"
   }
 
-  test("should not change a catalog") {
+  test("should save, append to, and drop a table") {
     fresh()
+    runner.rows("""from [[1, 'a'], [2, null]] as t(id, name)
+        |save to lake.sales.t""".stripMargin)
+    runner.rows("from lake.sales.t order by id") shouldBe Seq(Seq(1, "a"), Seq(2, null))
+    // By name, in another order, and cast to the table's types
+    runner.rows("from [['c', '3']] as t(name, id)\nappend to lake.sales.t")
+    runner.rows("from [[4]] as t(x)\nappend to lake.t(id)")
+    runner.rows("from lake.t order by id") shouldBe
+      Seq(Seq(1, "a"), Seq(2, null), Seq(3, "c"), Seq(4, null))
+    // A table that reads itself, with other columns
+    runner.rows("from lake.sales.t where id > 2 select id, id * 2 as twice\nsave to lake.sales.t")
+    runner.rows("from lake.sales.t order by id") shouldBe Seq(Seq(3, 6), Seq(4, 8))
+    runner.rows("show tables in lake.sales").flatten.contains("t") shouldBe true
+    runner.rows("from [[9]] as t(id)\nsave to lake.sales.t if not exists")
+    long(runner.rows("from lake.sales.t agg _.count as c")) shouldBe 2
+    fake.s3Keys.forall(_.startsWith("VENDED")) shouldBe true
+    runner.rows("drop table lake.sales.t")
+    fails(StatusCode.TABLE_NOT_FOUND)(runner.rows("from lake.sales.t"))
+    fails(StatusCode.TABLE_NOT_FOUND)(runner.rows("drop table lake.sales.t")) shouldContain "t"
+    runner.rows("drop table lake.sales.t if exists")
+  }
+
+  test("should create a declared table") {
+    fresh()
+    def declared(columns: String) = s"table t in lake.sales = { ${columns} }\n"
+    val t                         = declared("id: long\n name: string")
+    runner.rows(s"${t}create table lake.sales.t")
+    runner.rows("from lake.sales.t") shouldBe Nil
+    runner.rows("from [[1, 'a']] as t(id, name)\nappend to lake.sales.t")
+    fails(StatusCode.TABLE_ALREADY_EXISTS)(runner.rows(s"${t}create table lake.sales.t"))
+    runner.rows(s"${t}create table lake.sales.t if not exists")
+    runner.rows("from lake.sales.t") shouldBe Seq(Seq(1, "a"))
+    runner.rows(s"${t}create or replace table lake.sales.t")
+    runner.rows("from lake.sales.t") shouldBe Nil
+    runner.rows("drop table lake.sales.t")
+    // An append creates the table as declared, too
+    runner.rows(s"${t}from [['7']] as t(id)\nappend to lake.sales.t")
+    runner.rows("from lake.sales.t") shouldBe Seq(Seq(7, null))
+    runner.rows("drop table lake.sales.t")
+    fails(StatusCode.NOT_IMPLEMENTED)(
+      runner.rows(s"${declared("id: long not null")}create table lake.sales.t")
+    ) shouldContain "constraint"
+  }
+
+  test("should read a table that the same script saves") {
+    fresh()
+    long(runner.rows("""from [[1], [2]] as t(id)
+        |save to lake.sales.t
+        |
+        |from lake.sales.t
+        |agg _.count as c""".stripMargin)) shouldBe 2
+  }
+
+  test("should refuse the changes that a catalog doesn't take") {
+    fresh()
+    runner.rows("from [[1, 'a']] as t(id, name)\nsave to lake.sales.t")
+    val requests = fake.requests.asScala.count(_.method != "GET")
     Seq(
-      "from [[1]] as t(id)\nsave to lake.sales.t",
-      "from [[1, 'a']] as t(id, place)\nappend to lake.sales.orders",
-      "from lake.sales.orders where id = 5\ndelete",
-      "drop table lake.sales.orders",
+      "from [[1, 'b']] as t(id, name)\nappend to lake.sales.t on id",
+      "from lake.sales.t where id = 1\ndelete",
       "create schema lake.other"
     ).foreach { q =>
-      fails(StatusCode.NOT_IMPLEMENTED)(runner.rows(q)) shouldContain "read-only"
+      fails(StatusCode.NOT_IMPLEMENTED)(runner.rows(q)) shouldContain "is not supported on the"
     }
-    fake.requests.asScala.forall(_.method == "GET") shouldBe true
+    fake.requests.asScala.count(_.method != "GET") shouldBe requests
+    fails(StatusCode.SCHEMA_NOT_FOUND)(
+      runner.rows("from [[1]] as t(id)\nsave to lake.nope.t")
+    ) shouldContain "lake.nope.t"
+  }
+
+  test("should not write from a server, whose policy lists what queries may read") {
+    fresh()
+    val before = RemoteAccess.policy
+    try
+      RemoteAccess.setProcessPolicy(RemoteAccessPolicy.allowPrefixes(Seq("s3://bucket/")))
+      Seq(
+        "from [[1]] as t(id)\nsave to lake.sales.t",
+        "table t in lake.sales = { id: long }\ncreate table lake.sales.t",
+        "drop table lake.sales.orders"
+      ).foreach(q => fails(StatusCode.PERMISSION_DENIED)(runner.rows(q)) shouldContain "server")
+      fake.requests.asScala.count(_.method != "GET") shouldBe 0
+    finally
+      RemoteAccess.setProcessPolicy(before)
+  }
+
+  test("should say which engine writes to a catalog while another is active") {
+    fresh()
+    val trino = ConnectorConfig(
+      name = "trino",
+      `type` = "trino",
+      default = true,
+      host = Some("localhost"),
+      port = Some(1)
+    )
+    val r = Runner(trino, lake)
+    try Seq(
+        "from lake.sales.orders\nsave to lake.sales.t",
+        "for x in ['t'] {\n  from [[1]] as t(id)\n  append to `lake.sales.${x}`\n}",
+        "drop table lake.sales.t",
+        "truncate lake.sales.t",
+        "drop schema lake.sales"
+      ).foreach(q => fails(StatusCode.NOT_IMPLEMENTED)(r.rows(q)) shouldContain "use wvlet")
+    finally r.close()
   }
 
   test("should read a nested namespace by its quoted name") {
@@ -271,6 +363,14 @@ class HostedCatalogQueryTest extends UniTest:
     // Nor does a request tell the table apart from one that doesn't exist
     fake.requests.size shouldBe 0
     as("carol")("show catalogs").flatten.contains("lake") shouldBe false
+    // Reading a table doesn't allow changing it
+    Seq(
+      "from [[1, 'a']] as t(id, place)\nappend to lake.sales.orders",
+      "from [[1]] as t(id)\nsave to lake.sales.t",
+      "table t in lake.sales = { id: long }\ncreate table lake.sales.t",
+      "drop table lake.sales.orders"
+    ).foreach(w => fails(StatusCode.PERMISSION_DENIED)(as("alice", "staff")(w)))
+    fake.requests.asScala.forall(_.method == "GET") shouldBe true
   }
 
   test("should query a Unity Catalog") {

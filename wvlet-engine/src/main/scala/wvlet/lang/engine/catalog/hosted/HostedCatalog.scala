@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.vector.Batch
 import wvlet.lang.engine.vector.Schema
 
 /**
@@ -41,6 +42,28 @@ trait HostedCatalog extends AutoCloseable:
 
   /** The columns of the current version of a table */
   def columns(schema: String, table: String): Option[Schema]
+
+  /** What writes the tables. Fails when this catalog, or this process, takes no writes */
+  def writer: HostedTableWriter = throw HostedCompileCatalog.readOnly(this)
+
+/** Writes the tables of a [[HostedCatalog]], each call as one commit of the catalog */
+trait HostedTableWriter:
+  /** A table with no rows; with `replace`, in place of an existing one */
+  def create(schema: String, table: String, columns: Schema, replace: Boolean): Unit
+
+  /** Replaces the columns and rows of a table, or creates it with them */
+  def replace(schema: String, table: String, columns: Schema, batches: Seq[Batch]): Unit
+
+  /** Creates a table with rows; false, writing nothing, when there is one by the time it commits */
+  def createWith(schema: String, table: String, columns: Schema, batches: Seq[Batch]): Boolean
+
+  /** Adds rows in the shape of the table's columns; a missing table is created with them */
+  def append(schema: String, table: String, columns: Schema, batches: Seq[Batch]): Unit
+
+  /** Removes a table from the catalog; false when there is none. Its files are the catalog's */
+  def drop(schema: String, table: String): Boolean
+
+end HostedTableWriter
 
 object HostedCatalog:
   /** The schema of `<name>.<table>`: the connector's `schema` */

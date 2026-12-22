@@ -14,7 +14,7 @@ group by region
 agg _.count as orders
 ```
 
-Catalogs are read-only: `save to`, `append to`, `create table`, and other changes fail.
+You can also [write tables](#write-tables) with `save to` and `append to`.
 
 ## Add a catalog
 
@@ -60,6 +60,28 @@ limit 10
 - Quote a nested namespace: ``from lake.`sales.emea`.orders``. `show schemas` lists the top-level ones.
 - Tables of a catalog join with files, L-Store tables, and [tables of other connectors](../usage/federated-queries.md).
 - A catalog runs no queries, so it can't be the `default` connector or a target of `use`.
+
+## Write tables
+
+`save to` creates a table or replaces its columns and rows, and `append to` adds rows. Each write is one commit in the catalog, so readers see all of it or none:
+
+```wvlet
+from staging_orders
+where status = 'paid'
+save to lake.sales.paid_orders
+
+from todays_orders
+append to lake.sales.paid_orders
+
+drop table lake.sales.paid_orders
+```
+
+- If another writer commits first, Wvlet retries on top of its commit.
+- A table keeps its identity and bucket partitions. Tables with other partitions, such as `day(ts)`, and `append to` a table with required columns are errors.
+- `create table` takes its columns from a [declaration](../syntax/table-management.md#bind-a-declaration-to-a-location) such as `table events in lake.sales = { ... }`, without constraints and defaults.
+- `drop table` removes the table from the catalog without asking it to delete the files.
+- Writes use the credentials that the catalog vends, so they don't work with `"storageCredentials": "aws"`. The S3 settings that the catalog sends win over yours.
+- Keyed `append to`, `delete`, `create schema`, transaction blocks, and `wvlet build` can't write to a catalog. A server only reads its tables.
 
 ## AWS Glue {#aws-glue}
 
@@ -110,4 +132,4 @@ Refer to secrets as `${ENV_VAR}`. An unknown property is an error.
 - A query reads one snapshot of each table, the latest when it starts. `at version` isn't supported.
 - In `wvlet build` and flows, cast a column of a catalog's table to call its methods: `where (region::string).upper = 'EU'`.
 - A [server](../usage/remote-server.md#remote-files) reads a catalog's tables only when `--allow-remote` covers the S3 folders that hold them.
-- With a Trino or Snowflake connector as the default, the npm and native `wvlet` need the Wvlet engine to read a catalog: run `use wvlet` first.
+- With a Trino or Snowflake connector as the default, the npm and native `wvlet` need the Wvlet engine to read a catalog: run `use wvlet` first. Writing needs it in every `wvlet`.

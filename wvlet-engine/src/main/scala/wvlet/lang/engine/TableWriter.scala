@@ -325,6 +325,31 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           case table =>
             appendToMemory(name, table, result, columns, keys)
 
+  /**
+    * The rows of `result` for a table of a catalog that commits them itself. With `table`, the
+    * columns of table `name`, they are arranged and cast as for `append to`
+    */
+  def rowsFor(
+      name: String,
+      result: EngineResult,
+      table: Option[Schema] = None,
+      columns: Seq[String] = Nil
+  ): (Schema, Seq[Batch]) =
+    table.map(unqualified) match
+      case None =>
+        (unqualified(result.schema), written(result.batches))
+      case Some(schema) =>
+        val sourceOf = positionalSources(
+          name,
+          schema,
+          result.schema,
+          appendColumns(name, schema, result.schema, columns)
+        )
+        val rows = result
+          .batches
+          .map(b => castBatch(b, result.schema, schema, sourceOf, nulls(schema)))
+        (schema, written(rows))
+
   private def appendToMemory(
       name: String,
       table: TableSource,

@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.hosted
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.catalog.ParquetSource
@@ -190,6 +191,32 @@ private[engine] class IcebergRestTables(
     else
       throw unsupported(full, "the catalog sent an S3 endpoint that isn't an https URL")
 
+  override def writer: HostedTableWriter =
+    // --allow-remote lists what queries may read
+    if RemoteAccess.policy ne RemoteAccessPolicy.Open then
+      throw StatusCode
+        .PERMISSION_DENIED
+        .newException(s"A server doesn't write to the ${kind} ${name}, only reads its tables")
+    if !vended then
+      throw StatusCode
+        .NOT_IMPLEMENTED
+        .newException(
+          s"Writing to the ${kind} ${name} needs the credentials that the catalog gives for a " +
+            "table: remove storageCredentials: aws from the connector"
+        )
+    IcebergRestWriter(
+      name,
+      client,
+      requests,
+      (schema, table) => IcebergTableId(namespaceOf(schema), table),
+      connect = () => settings,
+      // Writes go by the rules of reads: S3 only, and no endpoint that isn't https
+      current =
+        (schema, table) =>
+          settings.get("s3.endpoint").foreach(checkedEndpoint(s"${name}.${schema}.${table}", _))
+          find(schema, table, table).isDefined
+    )
+
   override def close(): Unit =
     credentialIds.forEach(S3Credentials.remove(_))
     credentialIds.clear()
@@ -268,13 +295,23 @@ private[engine] object IcebergRestTables:
     val s3     = p.s3Settings
     if vended && s3.anonymous then
       throw p.invalid("s3Anonymous needs storageCredentials: aws")
+    // For uni's writer: what the catalog sends for a table wins over these. The writer never falls
+    // back to the user's own keys
+    val forWrites = Seq(
+      "client.region"        -> p.string("region"),
+      "s3.region"            -> s3.region,
+      "s3.endpoint"          -> s3.endpoint,
+      "s3.path-style-access" -> Option.when(s3.pathStyle)("true")
+    ).collect { case (k, Some(v)) =>
+      k -> v
+    }
     IcebergRestTables(
       c.name,
       HostedCatalog.defaultSchemaOf(c),
       p.guarded(
         IcebergRestCatalog(
           if vended then
-            signed.withVendedCredentials
+            signed.withVendedCredentials.withVendedWritesOnly.withProperties(forWrites.toMap)
           else
             signed
         )

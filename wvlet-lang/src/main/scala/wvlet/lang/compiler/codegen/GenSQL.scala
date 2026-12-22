@@ -190,7 +190,8 @@ object GenSQL extends Phase("generate-sql"):
   /** Render a side-effecting catalog statement (create/drop schema or table, truncate) as SQL */
   def generateDDLSQL(ddl: TopLevelStatement, context: Context): List[String] =
     given Context = context
-    val gen       = sqlGeneratorFor(context.dbType)
+    checkTarget(ddl)
+    val gen = sqlGeneratorFor(context.dbType)
     ddl match
       // Attachment runs on DuckDB. Generic is the CLI's default (no explicit profile) context
       // type while the default execution engine is DuckDB, so it must pass the guard too
@@ -588,10 +589,49 @@ object GenSQL extends Phase("generate-sql"):
 
   end bindSaveTarget
 
+  /**
+    * Fails for a statement that changes a hosted catalog, which only the wvlet engine writes: a SQL
+    * engine may have another catalog of the same name
+    */
+  def checkTarget(statement: LogicalPlan)(using ctx: Context): Unit =
+    val target =
+      statement match
+        case s: Save if s.isForTable =>
+          Some(s.targetName)
+        case t: Truncate if t.isForTable =>
+          Some(t.targetName)
+        case c: CreateTable =>
+          Some(c.table.fullName)
+        case d: DropTable =>
+          Some(d.table.fullName)
+        case a: AlterTable =>
+          Some(a.table.fullName)
+        case c: CreateSchema =>
+          Some(c.schema.fullName)
+        case d: DropSchema =>
+          Some(d.schema.fullName)
+        case _ =>
+          None
+    target
+      .map(_.split("\\.").toList)
+      .foreach {
+        case catalog :: _ :: _ if ctx.connectorCatalog(catalog).exists(_.isHosted) =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(
+              s"Only the wvlet engine writes to the catalog ${catalog}: switch to the profile's " +
+                "wvlet connector first, as in use wvlet"
+            )
+        case _ =>
+      }
+
+  end checkTarget
+
   def generateSaveSQL(unboundSave: Save, context: Context): List[String] =
     given Context  = context
     val save       = bindSaveTarget(unboundSave)
     val statements = List.newBuilder[String]
+    checkTarget(save)
     save match
       case c: CreateTableAs =>
         val baseSQL = generateSQLFromRelation(c.inputRelation, addHeader = false)
