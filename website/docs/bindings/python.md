@@ -39,7 +39,7 @@ df = t.to_pandas()
 ```
 
 - `wvlet.query(text, base_dir=None)` opens a session for this one call. To keep definitions and tables between queries, call `conn.query_arrow(text)` on a connection.
-- Decimals, dates, and timestamps keep their types (`decimal128`, `date32`, `timestamp`). Lists, maps, and structs are JSON text.
+- Decimals, dates, and timestamps keep their types (`decimal128`, `date32`, `timestamp`). Times are strings, and lists, maps, and structs are JSON text.
 - Rows don't become Python objects, so prefer it to `conn.query()` for large results. The whole result is read into memory.
 - Install `pyarrow` with `pip install "wvlet[arrow]"`. Without it, `conn.query()` still works.
 

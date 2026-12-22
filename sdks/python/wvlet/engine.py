@@ -136,8 +136,8 @@ class Connection:
         """Runs Wvlet statements and returns the rows of the last query as a ``pyarrow.Table``.
 
         Decimals, dates, and timestamps keep their types, and rows don't
-        become Python objects, so this suits large results and pandas or Polars. Lists,
-        maps, and structs are JSON text. Needs ``pyarrow``
+        become Python objects, so this suits large results and pandas or Polars. Times are
+        strings, and lists, maps, and structs are JSON text. Needs ``pyarrow``
         (``pip install wvlet[arrow]``).
 
         Raises
@@ -145,7 +145,8 @@ class Connection:
         QueryError
             If the query fails to compile or run.
         """
-        pa = _require_pyarrow()
+        pa = _udf._arrow("query_arrow")
+        import pyarrow.ipc
         if not hasattr(self._lib, "wvlet_engine_query_arrow"):
             raise NotImplementedError("This wvlet native library has no Arrow results; upgrade wvlet")
         tables = []
@@ -153,7 +154,7 @@ class Connection:
 
         def on_batch(_user_data, data, size):
             try:
-                with pa.ipc.open_stream(ctypes.string_at(data, size)) as reader:
+                with pyarrow.ipc.open_stream(ctypes.string_at(data, size)) as reader:
                     tables.append(reader.read_all())
                 return 0
             except BaseException as e:
@@ -320,14 +321,3 @@ def query(query: str, base_dir: Union[str, "os.PathLike[str]", None] = None) -> 
     """
     with connect(base_dir) as conn:
         return conn.query_arrow(query)
-
-
-def _require_pyarrow():
-    try:
-        import pyarrow
-        import pyarrow.ipc
-    except ImportError as e:
-        raise ImportError(
-            "Arrow results need pyarrow: pip install wvlet[arrow]. "
-            "Connection.query returns rows without it") from e
-    return pyarrow

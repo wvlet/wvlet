@@ -10,7 +10,9 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import scala.scalanative.libc.stdlib
+import scala.scalanative.libc.string
 import scala.scalanative.unsafe.*
+import scala.scalanative.unsigned.*
 
 /**
   * Options of `wvlet_engine_open`, given as a JSON object
@@ -105,6 +107,10 @@ object WvcEngineLib extends LogSupport:
     engine.queryArrow(fromCString(query, StandardCharsets.UTF_8)) { (stream, _) =>
       // The GC may run during the blocking call, so the host reads a copy outside its heap
       val data = stdlib.malloc(stream.length.toCSize)
+      if data == null then
+        throw StatusCode
+          .RESOURCE_EXHAUSTED
+          .newException(s"No memory for a result batch of ${stream.length} bytes")
       try
         string.memcpy(data, stream.at(0), stream.length.toCSize)
         if WvcUdfExtern.wvlet_internal_call_arrow_batch(

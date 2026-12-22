@@ -153,6 +153,23 @@ class ResultArrowTest extends UniTest:
       IndexedSeq(IndexedSeq(1L, "9.50", "a"), IndexedSeq(2L, null, null))
   }
 
+  test("should encode the text of dates and times in rows of another engine") {
+    val out     = ArrayBuffer.empty[Array[Byte]]
+    val encoder = ResultArrow.StreamEncoder(
+      IndexedSeq("d", "ts", "t"),
+      IndexedSeq(PType.Date, PType.Timestamp, PType.TimeT),
+      1L << 20,
+      (b, _) => out += b
+    )
+    val rows = IndexedSeq(
+      IndexedSeq[Any]("2026-12-22", "2026-12-22 01:02:03", "12:34:56"),
+      IndexedSeq[Any](null, null, null)
+    )
+    encoder.addRows(rows)
+    encoder.finish()
+    ResultArrow.decode(out.head).rows shouldBe rows
+  }
+
   test("should reject a stream cut short") {
     val bytes =
       encodeAll(

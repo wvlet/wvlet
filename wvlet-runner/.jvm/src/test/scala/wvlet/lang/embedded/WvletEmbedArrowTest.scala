@@ -65,6 +65,19 @@ class WvletEmbedArrowTest extends UniTest:
     }
   }
 
+  test("should return times as text, and dates of a query with a test") {
+    withEngine { engine =>
+      val out = Seq.newBuilder[DecodedRows]
+      engine.queryArrow("SELECT time '12:34:56' AS t", QueryLanguage.Sql)((s, _) =>
+        out += ResultArrow.decode(s)
+      )
+      out.result().flatMap(_.rows) shouldBe Seq(IndexedSeq("12:34:56"))
+      arrow(engine, "select '2026-12-22'::date as d\ntest _.size should be 1").flatMap(
+        _.rows
+      ) shouldBe Seq(IndexedSeq("2026-12-22"))
+    }
+  }
+
   test("should fail as query does, and stop when the reader fails") {
     withEngine { engine =>
       intercept[WvletLangException](arrow(engine, "from no_such_table"))
