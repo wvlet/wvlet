@@ -16,10 +16,8 @@ package wvlet.lang.runner
 import wvlet.uni.log.LogSupport
 import wvlet.uni.weaver.Weaver
 
-import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.Connection
-import java.sql.DriverManager
 import java.sql.ResultSet
 import scala.util.Using
 import scala.util.control.NonFatal
@@ -33,19 +31,14 @@ import scala.util.control.NonFatal
   * The store keeps one connection per instance; all operations are synchronized on it
   */
 class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
-  Option(dbPath.getParent).foreach(Files.createDirectories(_))
-
   import SQLiteFlowRunStore.RunArgs
 
   // Bound flow arguments are stored as a single JSON object column
   private val argsWeaver = Weaver.of[RunArgs]
 
-  private val conn: Connection = DriverManager.getConnection(s"jdbc:sqlite:${dbPath}")
-
-  Using.resource(conn.createStatement()) { stmt =>
-    stmt.execute("pragma journal_mode = WAL")
-    stmt.execute("pragma busy_timeout = 10000")
-    stmt.execute("""create table if not exists runs(
+  private val conn: Connection =
+    SQLiteDatabase.open(dbPath) { stmt =>
+      stmt.execute("""create table if not exists runs(
         |  run_id           text primary key,
         |  flow_name        text not null,
         |  state            text not null,
@@ -58,22 +51,22 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
         |  project          text,
         |  revision         integer
         |)""".stripMargin)
-    // Migrate databases created before these columns were introduced
-    val existingColumns =
-      Using.resource(stmt.executeQuery("pragma table_info(runs)")) { rs =>
-        Iterator.continually(rs).takeWhile(_.next()).map(_.getString("name").toLowerCase).toSet
+      // Migrate databases created before these columns were introduced
+      val existingColumns =
+        Using.resource(stmt.executeQuery("pragma table_info(runs)")) { rs =>
+          Iterator.continually(rs).takeWhile(_.next()).map(_.getString("name").toLowerCase).toSet
+        }
+      List(
+        "lease_expires_at" -> "integer",
+        "args"             -> "text",
+        "run_time"         -> "integer",
+        "project"          -> "text",
+        "revision"         -> "integer"
+      ).foreach { (column, sqlType) =>
+        if !existingColumns.contains(column) then
+          stmt.execute(s"alter table runs add column ${column} ${sqlType}")
       }
-    List(
-      "lease_expires_at" -> "integer",
-      "args"             -> "text",
-      "run_time"         -> "integer",
-      "project"          -> "text",
-      "revision"         -> "integer"
-    ).foreach { (column, sqlType) =>
-      if !existingColumns.contains(column) then
-        stmt.execute(s"alter table runs add column ${column} ${sqlType}")
-    }
-    stmt.execute("""create table if not exists stages(
+      stmt.execute("""create table if not exists stages(
         |  run_id        text not null,
         |  ordinal       integer not null,
         |  name          text not null,
@@ -88,18 +81,18 @@ class SQLiteFlowRunStore(dbPath: Path) extends FlowRunStore with LogSupport:
         |  row_count     integer,
         |  primary key(run_id, ordinal)
         |)""".stripMargin)
-    // Migrate stage tables created before the sensor-liveness and stage-timing columns
-    val existingStageColumns =
-      Using.resource(stmt.executeQuery("pragma table_info(stages)")) { rs =>
-        Iterator.continually(rs).takeWhile(_.next()).map(_.getString("name").toLowerCase).toSet
-      }
-    SQLiteFlowRunStore
-      .optionalStageColumns
-      .foreach { column =>
-        if !existingStageColumns.contains(column) then
-          stmt.execute(s"alter table stages add column ${column} integer")
-      }
-  }
+      // Migrate stage tables created before the sensor-liveness and stage-timing columns
+      val existingStageColumns =
+        Using.resource(stmt.executeQuery("pragma table_info(stages)")) { rs =>
+          Iterator.continually(rs).takeWhile(_.next()).map(_.getString("name").toLowerCase).toSet
+        }
+      SQLiteFlowRunStore
+        .optionalStageColumns
+        .foreach { column =>
+          if !existingStageColumns.contains(column) then
+            stmt.execute(s"alter table stages add column ${column} integer")
+        }
+    }
 
   override def save(record: FlowRunRecord): Unit = synchronized {
     conn.setAutoCommit(false)
