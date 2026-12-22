@@ -21,6 +21,8 @@ import wvlet.lang.lstore.LogValue
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
+import wvlet.uni.cloud.iceberg.IcebergColumnMetrics
+import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.test.UniTest
 
 /** [[ClusterWire]] messages read back as written */
@@ -94,6 +96,11 @@ class ClusterWireTest extends UniTest:
     )
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(write = Some(table)))
       .write shouldBe Some(table)
+    val iceberg = write.copy(sink =
+      write.sink.copy(iceberg = Some(IcebergSink("/shared/t", "data/.w", IndexedSeq(4, 1, 2), 9L)))
+    )
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(write = Some(iceberg)))
+      .write shouldBe Some(iceberg)
   }
 
   test("should send the files of a write task") {
@@ -109,6 +116,17 @@ class ClusterWireTest extends UniTest:
       )
     )
     roundTrip(ClusterWire.writeFiles, ClusterWire.readFiles)(ofTable) shouldBe ofTable
+
+    val metrics = IcebergColumnMetrics(3, 100L, 10L, Some(2L), Some(Array[Byte](-1, 0)), None)
+    val file    = IcebergDataFile(files.head.path, 10L, 1L << 33, Seq(4L, 90L), Seq(metrics))
+    val read    =
+      roundTrip(ClusterWire.writeFiles, ClusterWire.readFiles)(
+        files.map(_.copy(iceberg = Some(file)))
+      ).head.iceberg.get
+    read.copy(columns = Nil) shouldBe file.copy(columns = Nil)
+    val m = read.columns.head
+    m.copy(lower = None) shouldBe metrics.copy(lower = None)
+    m.lower.get.toSeq shouldBe metrics.lower.get.toSeq
   }
 
   test("should send a worker's registration") {

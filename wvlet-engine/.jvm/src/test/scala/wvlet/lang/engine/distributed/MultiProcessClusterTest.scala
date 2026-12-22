@@ -29,6 +29,7 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.uni.test.UniTest
 
 import java.io.File
@@ -171,6 +172,14 @@ class MultiProcessClusterTest extends UniTest:
       w.catalog.head shouldBe 1L
       val view = w.catalog.latest
       view.files(view.tableNamed("t", None).get._1).map(_._2.file.path).toSet shouldBe files.toSet
+      w.table("t")
+    }
+  }
+
+  test("should write an Iceberg table from worker processes while one of them dies") {
+    writeWhileOneDies { (dir, e, query, ctx) =>
+      val w = IcebergWarehouse(s"${dir}/warehouse")
+      TableWriter(WvletEngine(), _ => Some(w)).saveTo("t", query, writeEngine = e)(using ctx)
       w.table("t")
     }
   }

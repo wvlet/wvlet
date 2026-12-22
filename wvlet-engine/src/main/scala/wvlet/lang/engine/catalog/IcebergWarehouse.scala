@@ -15,6 +15,7 @@ package wvlet.lang.engine.catalog
 
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.vector.*
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
@@ -197,6 +198,26 @@ class IcebergWarehouse(
 
   // ---- Writes: each is one Iceberg commit ----
 
+  /** Fail unless the schema of table `key` exists */
+  private[catalog] def requireSchemaOf(key: String): Unit =
+    val (s, _) = split(key)
+    if !hasSchema(s) then
+      throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${s}")
+
+  override def whyNotOnWorkers(key: String, append: Boolean): Option[String] =
+    def isPartitioned: Boolean =
+      val ds = ParquetSource.openDataset(pathOf(key))
+      try ds.partitionColumns.nonEmpty || ds.bucketCounts.nonEmpty
+      finally ds.close()
+    Option.when(exists(key) && isPartitioned)(s"${key} is partitioned")
+
+  override def writeTarget(
+      key: String,
+      writeId: String,
+      append: Boolean,
+      properties: Map[String, String]
+  ): TableTarget = IcebergTableTarget(this, key, writeId, append, properties)
+
   /** A new table with no rows, or (with `replace`) a snapshot that empties an existing one */
   override def create(
       key: String,
@@ -204,9 +225,7 @@ class IcebergWarehouse(
       properties: Map[String, String],
       replace: Boolean
   ): ManagedTable =
-    val (s, _) = split(key)
-    if !hasSchema(s) then
-      throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${s}")
+    requireSchemaOf(key)
     val mode =
       if replace then
         ParquetWriteMode.Overwrite
@@ -222,9 +241,7 @@ class IcebergWarehouse(
       batches: Seq[Batch],
       properties: Map[String, String]
   ): ManagedTable =
-    val (s, _) = split(key)
-    if !hasSchema(s) then
-      throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${s}")
+    requireSchemaOf(key)
     IcebergWriter.write(
       pathOf(key),
       schema,
@@ -296,7 +313,7 @@ class IcebergWarehouse(
     * deleting the files only they reference. The commit has landed either way, so a failed expiry
     * is logged and retried by the next commit
     */
-  private def committed(key: String): ManagedTable =
+  private[catalog] def committed(key: String): ManagedTable =
     keepSnapshots.foreach { n =>
       try
         Iceberg.expireSnapshots(pathOf(key), n)
@@ -312,9 +329,7 @@ class IcebergWarehouse(
     * folder. Only the current snapshot is kept, so time travel to older snapshots ends
     */
   override def rename(key: String, to: String): ManagedTable =
-    val (s, _) = split(to)
-    if !hasSchema(s) then
-      throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema not found: ${s}")
+    requireSchemaOf(to)
     try
       Iceberg.renameTable(pathOf(key), pathOf(to))
     catch

@@ -18,18 +18,22 @@ import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.log.LogSupport
 
+import wvlet.uni.cloud.iceberg.IcebergDataFile
+
 import scala.util.control.NonFatal
 
 /**
   * A data file that a write task finished, at `path` in its target. A file of an L-Store table has
-  * the statistics and the checksum that its catalog keeps
+  * the statistics and the checksum that its catalog keeps, and one of an Iceberg table what its
+  * manifest records
   */
 final case class WrittenFile(
     path: String,
     rows: Long,
     bytes: Long,
     stats: Seq[ColumnStats] = Nil,
-    checksum: Option[Long] = None
+    checksum: Option[Long] = None,
+    iceberg: Option[IcebergDataFile] = None
 )
 
 /** Names of a write's data files: `<write id>-<task>-<attempt>-<part>` and an extension */

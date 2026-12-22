@@ -49,7 +49,7 @@ class LogTableTarget(
     writeId: String,
     append: Boolean,
     properties: Map[String, String] = Map.empty
-) extends WriteTarget:
+) extends TableTarget:
   private val catalog                                          = warehouse.catalog
   private var planned: Option[(LogTableWrite, LogTableLayout)] = None
   private var sent                                             = false
@@ -57,10 +57,6 @@ class LogTableTarget(
   private var recorded  = false
   private var committed = Option.empty[Long]
 
-  /**
-    * The sink of rows with the columns of `schema`, each read from the query's column at `sources`.
-    * Files carry column ids, so they are for the table's columns as they are now
-    */
   def sink(schema: Schema, sources: IndexedSeq[Int]): WriteSink =
     val write       = LogTableWrite(key, schema, append, properties)
     val (layout, _) = warehouse.stageWrite(StagedChanges.trial(catalog, writeId), write)
@@ -139,7 +135,6 @@ class LogTableTarget(
 
   def delete(paths: Seq[String]): Unit = catalog.database.deleteAll(paths)
 
-  /** The table with the committed write */
   def table: WarehouseTable = warehouse.tableAfter(key, committed.get)
 
 end LogTableTarget

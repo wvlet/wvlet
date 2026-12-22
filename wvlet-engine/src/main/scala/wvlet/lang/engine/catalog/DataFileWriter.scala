@@ -225,7 +225,7 @@ object DataFileWriter extends LogSupport:
       pschema: ParquetSchema,
       schema: Schema,
       batches: IterableOnce[Batch]
-  ): Unit =
+  ): ParquetBatchWriter =
     try
       batches
         .iterator
@@ -234,6 +234,7 @@ object DataFileWriter extends LogSupport:
             writer.write(columnBatchOf(pschema, schema, b))
         }
       writer.close()
+      writer
     catch
       case e: Throwable =>
         writer.abort()
@@ -260,14 +261,15 @@ object DataFileWriter extends LogSupport:
 
   /**
     * Writes one Parquet file of `batches` to `out`, encoding each batch as the iterator yields it,
-    * with the Parquet `field_id`s as [[parquetBytes]] takes them
+    * with the Parquet `field_id`s as [[parquetBytes]] takes them. Returns the closed writer, which
+    * knows the file's statistics
     */
   def writeParquet(
       out: java.io.OutputStream,
       schema: Schema,
       batches: IterableOnce[Batch],
       fieldIds: Seq[Int]
-  ): Unit =
+  ): ParquetBatchWriter =
     val pschema = withFieldIds(parquetSchemaOf(schema), fieldIds)
     writeBatches(
       Parquet.newBatchWriter(out, pschema, writeOptionsOf(Map.empty)),

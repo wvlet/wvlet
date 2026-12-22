@@ -31,6 +31,7 @@ import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.text.TextLines
@@ -2835,6 +2836,16 @@ class LogWarehouse(
     (layout, addRows)
 
   end stageWrite
+
+  override def whyNotOnWorkers(key: String, append: Boolean): Option[String] =
+    Option.when(inTransaction)("a transaction block writes its tables here")
+
+  override def writeTarget(
+      key: String,
+      writeId: String,
+      append: Boolean,
+      properties: Map[String, String]
+  ): TableTarget = LogTableTarget(this, key, writeId, append, properties)
 
   /** Table `key` after a write to it committed as version `seq` outside a transaction block */
   private[lstore] def tableAfter(key: String, seq: Long): WarehouseTable =

@@ -335,9 +335,28 @@ private[distributed] class FragmentWriter(
       seq(d.columnIds)(int)
       long(d.fileBytes)
     }
+    opt(s.iceberg) { t =>
+      str(t.root)
+      str(t.marker)
+      seq(t.fieldIds)(int)
+      long(t.fileBytes)
+    }
 
   def writtenFiles(fs: Seq[WrittenFile]): Unit =
-    seq(fs)(f => dataFile(DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum)))
+    seq(fs) { f =>
+      dataFile(DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
+      opt(f.iceberg) { d =>
+        seq(d.splitOffsets)(long)
+        seq(d.columns) { c =>
+          int(c.fieldId)
+          long(c.compressedSize)
+          long(c.numValues)
+          opt(c.numNulls)(long)
+          opt(c.lower)(blob)
+          opt(c.upper)(blob)
+        }
+      }
+    }
 
   private def database(d: ObjectDatabase): Unit =
     str(d.root)

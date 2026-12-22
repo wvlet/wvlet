@@ -26,27 +26,33 @@ import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogStorage
+import wvlet.uni.cloud.iceberg.IcebergDataFile
 import wvlet.uni.io.FileSystem
+import wvlet.uni.io.IOPath
 
 /**
   * How each task of a write turns its rows into data files: Parquet files in the folder `dir`, with
   * the columns of `schema`, each read from the query's column at `sources` and cast to its type.
-  * With `database`, `dir` is a folder in that L-Store database
+  * With `database`, `dir` is a folder in that L-Store database, and with `iceberg`, in the folder
+  * of that Iceberg table
   */
 final case class WriteSink(
     dir: String,
     schema: Schema,
     sources: IndexedSeq[Int],
     compression: Option[String] = None,
-    database: Option[DatabaseSink] = None
+    database: Option[DatabaseSink] = None,
+    iceberg: Option[IcebergSink] = None
 ):
   /** Fail unless this process sees the folder, which only the coordinator creates */
   def check(): Unit =
     val (folder, visible) =
-      database match
-        case Some(d) =>
+      (database, iceberg) match
+        case (Some(d), _) =>
           (d.root, d.isVisible)
-        case None =>
+        case (_, Some(t)) =>
+          (t.root, t.isVisible)
+        case _ =>
           (dir, FileSystem.isDirectory(dir))
     if !visible then
       throw WriteFolderMissing(s"The folder of the write isn't visible: ${folder}")
@@ -62,10 +68,12 @@ final case class WriteSink(
       val order      = sources.toArray
       val noDefaults = IndexedSeq.fill[Any](schema.size)(null)
       val cast       = rows.map(b => TableWriter.castBatch(b, from, schema, order, noDefaults))
-      database match
-        case Some(d) =>
+      (database, iceberg) match
+        case (Some(d), _) =>
           d.write(s"${dir}/${prefix}", schema, cast)
-        case None =>
+        case (_, Some(t)) =>
+          t.write(s"${dir}/${prefix}", schema, cast)
+        case _ =>
           val path  = s"${dir}/${prefix}0.parquet"
           var count = 0L
           try
@@ -81,6 +89,8 @@ final case class WriteSink(
             case e: Throwable =>
               WriteSink.suppressing(e)(FileSystem.deleteIfExists(path))
               throw e
+
+  end write
 
   /** Write one file, also without rows */
   def writeFile(path: String, batches: Iterator[Batch]): Unit = DataFileWriter.write(
@@ -100,6 +110,28 @@ object WriteSink:
     schema.fields.indices,
     compression
   )
+
+  /**
+    * Write `rows`, which aren't empty, to files named `<prefix><n>.parquet`. `writeOne` writes the
+    * first rows left to a file at a path; an error takes every file back with `delete`
+    */
+  private[distributed] def writeParts(
+      prefix: String,
+      rows: Iterator[Batch],
+      delete: Seq[String] => Unit
+  )(writeOne: String => WrittenFile): Seq[WrittenFile] =
+    val files = Vector.newBuilder[WrittenFile]
+    var paths = List.empty[String]
+    try
+      while rows.hasNext do
+        val path = s"${prefix}${paths.size}.parquet"
+        paths ::= path
+        files += writeOne(path)
+      files.result()
+    catch
+      case e: Throwable =>
+        suppressing(e)(delete(paths))
+        throw e
 
   // Clean up after `e`, which the caller throws whether this works or not
   private[distributed] def suppressing(e: Throwable)(cleanup: => Unit): Unit =
@@ -133,18 +165,7 @@ final case class DatabaseSink(
       rows: Iterator[Batch]
   ): Seq[WrittenFile] =
     val storage = store.fold[LogStorage](LocalLogStorage(root))(LogDatabases.storage)
-    val files   = Vector.newBuilder[WrittenFile]
-    var paths   = List.empty[String]
-    try
-      while rows.hasNext do
-        val path = s"${prefix}${paths.size}.parquet"
-        paths ::= path
-        files += writeOne(storage, path, schema, rows)
-      files.result()
-    catch
-      case e: Throwable =>
-        WriteSink.suppressing(e)(storage.deleteAll(paths))
-        throw e
+    WriteSink.writeParts(prefix, rows, storage.deleteAll)(writeOne(storage, _, schema, rows))
 
   private def writeOne(
       storage: LogStorage,
@@ -183,6 +204,48 @@ end DatabaseSink
 
 object DatabaseSink:
   val DefaultFileBytes: Long = 128L << 20
+
+/**
+  * The Iceberg table in the folder `root` that a [[WriteSink]] writes files to. Only the
+  * coordinator creates the file `marker` in it, so that a worker with another folder at that path
+  * writes nothing. `fieldIds` are the table's ids of the sink's columns. A task starts another file
+  * once one has `fileBytes`
+  */
+final case class IcebergSink(
+    root: String,
+    marker: String,
+    fieldIds: IndexedSeq[Int],
+    fileBytes: Long = IcebergSink.DefaultFileBytes
+):
+  private def at(path: String): IOPath = IOPath.parse(s"${root}/${path}")
+
+  private[distributed] def isVisible: Boolean = FileSystem.exists(at(marker))
+
+  /** Write `rows`, which aren't empty, to files whose paths in the table start with `prefix` */
+  private[distributed] def write(
+      prefix: String,
+      schema: Schema,
+      rows: Iterator[Batch]
+  ): Seq[WrittenFile] =
+    WriteSink.writeParts(prefix, rows, _.foreach(p => FileSystem.deleteIfExists(at(p)))) { path =>
+      val out   = LogFiles.ChecksumStream(FileSystem.writeStream(at(path)))
+      var first = true
+      val part  =
+        new Iterator[Batch]:
+          def hasNext: Boolean = (first || out.size < fileBytes) && rows.hasNext
+          def next(): Batch    =
+            first = false
+            rows.next()
+      val writer = DataFileWriter.writeParquet(out, schema, part, fieldIds)
+      val file   = IcebergDataFile.of(path, writer)
+      WrittenFile(path, file.numRows, file.sizeInBytes, iceberg = Some(file))
+    }
+
+end IcebergSink
+
+object IcebergSink:
+  /** Iceberg's default target size of a data file */
+  val DefaultFileBytes: Long = 512L << 20
 
 /** A process doesn't see the folder that a write's files go to */
 final class WriteFolderMissing(message: String) extends Exception(message)
