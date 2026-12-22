@@ -96,7 +96,7 @@ Workers open the data themselves, at the path the query names:
 
 If a file is replaced or removed while a query reads it, the query fails with an error that says the file changed, instead of mixing the two versions. Run it again. Files added to a folder and commits to an Iceberg table after the query started aren't read.
 
-On a local or shared file system, a file's version is its size and modification time. If each host has its own copy of the files, copy them with their modification times (`rsync -a` or `cp -p`), or queries fail as if the files had changed.
+On a local or shared file system, a file's version is its size and modification time. If each host has its own copy of the files, copy them with their modification times (`rsync -a` or `cp -p`), or queries fail as if the files had changed. Times must match to the millisecond, and some copy tools keep only whole seconds: the error shows the size and time that the query planned with and those it found.
 
 To read from an object store, each worker signs in with its own credentials: set up AWS, Google Cloud, or Azure credentials on the worker's host, including the AWS profile if `create database ... with profile:` names one. The server sends workers the region, endpoint, and profile name, never credentials.
 
