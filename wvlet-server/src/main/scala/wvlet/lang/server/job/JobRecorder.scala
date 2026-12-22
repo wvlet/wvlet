@@ -138,7 +138,7 @@ end JobRecorder
 
 object JobRecorder:
   /** The queue of every job until queues arrive */
-  val DefaultQueue: String = "default"
+  val DefaultQueue: String = QueuePath.default.toString
 
   /** The target of jobs this server's process runs */
   val LocalTarget: String = "local"

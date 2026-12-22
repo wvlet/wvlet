@@ -2,6 +2,8 @@
 
 Machine-checked models of Wvlet behavior where example-based tests sample poorly:
 
+- The server's job admission (`JobQueues` in wvlet-server) and a job's record (`JobStore`): queue
+  limits, fair choice between queues, no job started twice, and fencing across a restart.
 - The activity item state machine: the fenced `ItemStore` operations, `TaskQueue` restarts and
   lease expiry, and `BatchExecutor` restart reconciliation.
 - The compiler's common-type and coercion rules (`TypeInference` in wvlet-lang): `unify`,
@@ -169,6 +171,9 @@ lake exe oltp-traces        # regenerate the OLTP conformance fixture
 | `WvletFormal/AggregateWindows/Traces.lean`, `AggregateWindowsTraces.lean` | — | exports the aggregate windows conformance fixture |
 | `WvletFormal/Fusion/Rule.lean` | `mask`: `if W then x else null`; `SkipsNull`: an aggregate that reads only non-NULL values; count, sum, min, max, avg, count distinct, and array_agg over values | `masked_eq`: an aggregate that skips NULLs over `where W` equals its masked form over the rows of any filter W implies (`implies_or_left`/`right`: each filter implies their `or`); `countStar_eq`, `countIf_eq`: `count(*)` and `count_if(c)` become `count_if(W)` and `count_if(c and W)`; `filterRows_eq`: the rows of U where W holds are W's rows, in order; `filterClause_rows`, `filterClause_eq`: `f(args) filter (where W)` over the rows of U equals f over W's rows, for any aggregate f of the rows; `filterClause_and`: a call's own FILTER `c` becomes `c and W`; `arrayAgg_differs`: array_agg sees masked-out rows; `cross_one_row`: a cross join of one-row relations is one row. Gap: which inputs the engine groups (bound plans equal up to their top filters) and its cost guard are not modeled |
 | `WvletFormal/Fusion/Traces.lean`, `FusionTraces.lean` | — | exports the aggregate fusion conformance fixture |
+| `WvletFormal/JobQueue/Admission.lean` | the server's job admission (`JobQueues`): a tree of queues with `maxRunning`, `maxQueued`, `weight`, and `priority`, jobs waiting in leaves, one running job per session; `submit`, `startNext`, `cancel`, `finish` | under any interleaving: `never_over_limit` (no queue at any level runs more than its limit), `started_once` (no job starts twice), `one_per_session`; `pick_none_iff`: a slot stays free only when no waiting job can start; `pick_fair`: at every level, no sibling with a job to start is served before the chosen one by priority and then `running / weight`; `pick_idle_first`: a queue with nothing running is never passed over for a running sibling of its priority; `pick_single`: with one queue, the oldest startable job goes first. Not modeled: a submitted job that isn't ready to start yet (`JobQueuesTest` covers it), selectors, queues created on demand (the model's exist from the start), limits changed while jobs run |
+| `WvletFormal/JobQueue/Record.lean` | a job's row in `JobStore`: `JobWrite.Start` / `Finish` fenced by the attempt, `failInterrupted` at a restart | `finished_final`: a finished job never changes; `stale_rejected`: another attempt's report changes nothing; `starts_le_one`: a job starts at most once whatever is reported; `restart_final`: nothing the previous process reports applies after a restart |
+| `WvletFormal/JobQueue/Traces.lean`, `JobQueueTraces.lean` | — | exports the job queue conformance fixture |
 | `WvletFormal/WindowFilter/Rule.lean` | `part`: a window partition; `window`: each row with a value of its partition; `Determined`: one value per partition key | `push`: a determined filter commutes with the window; `pushImplied`: a determined filter implied by another may run below; `split_changes`: one that splits a partition can't |
 | `WvletFormal/SemiAntiProbe/Rule.lean` | `fused`: the left rows with a right row satisfying the EXISTS's condition `m` and none satisfying the NOT EXISTS's `e`, in one pass over the right rows | `anti_semi_eq`: an anti join over a semi join of the same right rows, each filtered by a condition over the right columns (`q`, `p`), keeps the rows `fused` keeps with `q and on₁` and `p and on₂`, in order, duplicates included; `semi_anti_eq`: so does the other nesting. Gap: the engine's plan matching (the same source and keys, column ids across the two scans, the union of their columns and row-group filters) is not modeled |
 | `WvletFormal/SemiAntiProbe/Traces.lean`, `SemiAntiProbeTraces.lean` | — | exports the one-probe EXISTS / NOT EXISTS conformance fixture |
@@ -352,6 +357,9 @@ behavior as traces:
   window) and over i's group. `AggregateWindowsConformanceTest` (engineJVM) runs each query with
   `aggregate_windows` on and off, compares rows with the model and DuckDB, and checks that the rule
   turned min, max, and avg into windows and left the sum, whose two values differ.
+- `lake exe job-queue-traces` writes `wvlet-server/src/test/resources/wvlet/lang/server/job/job-queue-traces.json`:
+  160 generated runs of 40 operations over four queue trees, and every pair of writes on a job's
+  row. `JobQueueConformanceTest` replays them against `JobQueues` and `JobStore`.
 - `lake exe fusion-traces` writes `wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/fusion-traces.json`:
   a table `t(a, b, x)` with NULLs in the filter columns and in x, 4 filters (one keeping no rows),
   and for count(*), count, count distinct, sum, min, max, avg, and array_agg the value over each

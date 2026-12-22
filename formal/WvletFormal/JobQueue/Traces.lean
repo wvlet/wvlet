@@ -1,0 +1,147 @@
+/-
+Licensed under the Apache License, Version 2.0.
+
+Conformance traces of the admission model, replayed by `JobQueueConformanceTest` against
+`JobQueues`, and of the record model, replayed against `JobStore`.
+-/
+import WvletFormal.JobQueue.Admission
+import WvletFormal.JobQueue.Record
+
+namespace Wvlet.JobQueue.Traces
+
+open Wvlet.JobQueue
+
+private def jstr (s : String) : String := "\"" ++ s ++ "\""
+private def jbool (b : Bool) : String := if b then "true" else "false"
+private def jobj (fields : List (String × String)) : String :=
+  "{" ++ ", ".intercalate (fields.map fun (k, v) => jstr k ++ ": " ++ v) ++ "}"
+private def jarr (items : List String) : String := "[" ++ ", ".intercalate items ++ "]"
+private def jlines (items : List String) : String :=
+  "[\n" ++ ",\n".intercalate (items.map ("    " ++ ·)) ++ "\n  ]"
+
+/-! ## Queue trees -/
+
+/-- A named tree: its queues in definition order; the ones without a child queue take jobs. -/
+structure Tree where
+  name : String
+  queues : List (Path × Limits)
+
+def Tree.config (t : Tree) : Config := fun p =>
+  ((t.queues.find? (·.1 == p)).map (·.2)).getD {}
+
+def Tree.leaves (t : Tree) : List Path :=
+  (t.queues.map (·.1)).filter fun p =>
+    p != [] && !t.queues.any fun q => q.1.length == p.length + 1 && q.1.take p.length == p
+
+def trees : List Tree := [
+  ⟨"single", [([], { maxRunning := some 2, maxQueued := some 4 }), (["default"], {})]⟩,
+  ⟨"weights", [
+    ([], { maxRunning := some 4, maxQueued := some 12 }),
+    (["a"], { weight := 3 }), (["b"], { weight := 1 }), (["c"], { weight := 2, maxQueued := some 2 })]⟩,
+  ⟨"priorities", [
+    ([], { maxRunning := some 3 }),
+    (["high"], { priority := 1, maxRunning := some 2 }), (["low"], {}), (["low2"], { weight := 2 })]⟩,
+  ⟨"nested", [
+    ([], { maxRunning := some 5, maxQueued := some 14 }),
+    (["interactive"], { maxRunning := some 3, weight := 2 }),
+    (["batch"], { maxRunning := some 3, maxQueued := some 6 }),
+    (["batch", "x"], { maxRunning := some 2, weight := 2 }),
+    (["batch", "y"], { maxRunning := some 1, maxQueued := some 3 }),
+    (["batch", "z"], {}),
+    (["batch", "z", "u"], { priority := 1 }),
+    (["batch", "z", "v"], { weight := 5 })]⟩]
+
+/-! ## Runs -/
+
+/-- A linear congruential generator, so the fixture is the same on every machine. -/
+def nextRandom (r : Nat) : Nat := (r * 1103515245 + 12345) % 2147483648
+
+/-- Starts jobs until none can start, as the dispatcher does. -/
+def dispatch (cfg : Config) (resources : Bool) : Nat → State → List Nat × State
+  | 0, s => ([], s)
+  | fuel + 1, s =>
+    match startNext cfg resources s with
+    | none => ([], s)
+    | some (j, s') =>
+      let (ids, s'') := dispatch cfg resources fuel s'
+      (j.id :: ids, s'')
+
+private def nth {α} (xs : List α) (n : Nat) : Option α := xs[n % (max xs.length 1)]?
+
+/-- One operation chosen by `r`, with the state and the id supply after it. -/
+def randomOp (t : Tree) (r : Nat) (s : State) (next : Nat) : String × State × Nat :=
+  let kind := r / 65536 % 12
+  let r1 := nextRandom r
+  let r2 := nextRandom r1
+  let choice := r1 / 65536
+  let id (o : Option Job) : Nat := (o.map (·.id)).getD 9999
+  if kind < 6 then
+    let path := (nth t.leaves choice).getD []
+    let session := r2 / 65536 % 9
+    let common := [("op", jstr "submit"), ("queue", jstr ("/".intercalate path)),
+      ("session", toString session)]
+    match submit t.config ⟨next, session, path⟩ s with
+    | some s' => (jobj (common ++ [("id", toString next)]), s', next + 1)
+    | none => (jobj common, s, next)
+  else if kind < 9 then
+    let resources := r2 / 65536 % 5 != 0
+    let (ids, s') := dispatch t.config resources s.queued.length s
+    (jobj [("op", jstr "dispatch"), ("resources", jbool resources),
+      ("started", jarr (ids.map toString))], s', next)
+  else if kind < 11 then
+    let i := id (nth s.running choice)
+    (jobj [("op", jstr "finish"), ("id", toString i)], finish i s, next)
+  else
+    let i := id (nth s.queued choice)
+    (jobj [("op", jstr "cancel"), ("id", toString i)], cancel i s, next)
+
+def randomRun (t : Tree) : Nat → Nat → State → Nat → List String
+  | 0, _, _, _ => []
+  | n + 1, r, s, next =>
+    let (json, s', next') := randomOp t r s next
+    json :: randomRun t n (nextRandom (nextRandom (nextRandom r))) s' next'
+
+def runsPerTree : Nat := 40
+def opsPerRun : Nat := 40
+
+def runTrace (treeIdx : Nat) (t : Tree) (i : Nat) : String :=
+  let seed := nextRandom (treeIdx * 7919 + i * 104729 + 17)
+  jobj [("tree", jstr t.name), ("ops", jarr (randomRun t opsPerRun seed ⟨[], []⟩ 0))]
+
+private def jlimit (name : String) (l : Option Nat) : List (String × String) :=
+  (l.map fun n => (name, toString n)).toList
+
+def treeJson (t : Tree) : String :=
+  jobj [("name", jstr t.name), ("queues", jarr (t.queues.map fun (p, l) =>
+    jobj ([("path", jstr ("/".intercalate p))] ++ jlimit "maxRunning" l.maxRunning ++
+      jlimit "maxQueued" l.maxQueued ++
+      [("weight", toString l.weight), ("priority", toString l.priority)])))]
+
+/-! ## Records -/
+
+/-- The writes tried on a record of attempt 0: by that attempt and by a stale one. -/
+def writes : List Write :=
+  [0, 1].flatMap fun a => .start a :: (JobState.all.filter (·.isFinished)).map (.finish a)
+
+def writeJson : Write → List (String × String)
+  | .start a => [("write", jstr "start"), ("attempt", toString a)]
+  | .finish a st => [("write", jstr "finish"), ("attempt", toString a), ("to", jstr st.name)]
+
+/-- Every pair of writes on a queued job, then a restart: which applied, and the state after. -/
+def recordTraces : List String :=
+  writes.flatMap fun w1 => writes.map fun w2 =>
+    let r0 : Record := ⟨.queued, 0⟩
+    let (a1, r1) := w1.apply r0
+    let (a2, r2) := w2.apply r1
+    let step (w : Write) (applied : Bool) (r : Record) : String :=
+      jobj (writeJson w ++ [("applied", jbool applied), ("state", jstr r.state.name)])
+    jobj [("writes", jarr [step w1 a1 r1, step w2 a2 r2]),
+      ("restarted", jstr (restart r2).state.name)]
+
+def fixture : String :=
+  let runs := (trees.zipIdx).flatMap fun (t, k) => (List.range runsPerTree).map (runTrace k t)
+  "{\n  " ++ jstr "trees" ++ ": " ++ jlines (trees.map treeJson) ++
+    ",\n  " ++ jstr "runs" ++ ": " ++ jlines runs ++
+    ",\n  " ++ jstr "records" ++ ": " ++ jlines recordTraces ++ "\n}\n"
+
+end Wvlet.JobQueue.Traces
