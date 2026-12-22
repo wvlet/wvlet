@@ -31,7 +31,9 @@ sudo systemctl daemon-reload
 sudo systemctl start wvlet-server wvlet-worker
 python3 "${here}/check_cluster.py" http://127.0.0.1:9090 1 /srv/wvlet/lineitem.parquet \
   sudo systemctl restart wvlet-worker
-sudo systemctl stop wvlet-worker wvlet-server
+# The worker leaves through the server, so one after the other
+sudo systemctl stop wvlet-worker
+sudo systemctl stop wvlet-server
 for s in wvlet-worker wvlet-server; do
   result=$(systemctl show -p Result --value ${s})
   [ "${result}" = success ] || { echo "FAILED: ${s} stopped with ${result}"; exit 1; }

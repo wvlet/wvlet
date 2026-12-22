@@ -11,7 +11,9 @@ description: "Run a Wvlet cluster as systemd services, in containers, or on Kube
 - [The container image](#container-image), with any container tool
 - [Kubernetes](#kubernetes)
 
-In all three, a worker that is stopped finishes its tasks before it exits, so restarting workers doesn't fail queries. Every host or container must run the same version of Wvlet, and see the data files at the same path; tables in an object store need only credentials.
+In all three, a worker that is stopped finishes its tasks before it exits, so restarting workers doesn't fail queries. Every host or container must run the same version of Wvlet, and see the data files at the same path.
+
+For data in an object store, give the server and every worker credentials for it, and start the server with `--allow-remote <prefix>`, such as `--allow-remote s3://my-bucket/data/`. A server reads no [remote files](../usage/remote-server.md#remote-files) otherwise.
 
 ## Sign-in files
 
@@ -51,6 +53,8 @@ On each host:
    JAVA_OPTS=-XX:MaxRAMPercentage=70
    ```
 
+   The server and the other workers reach a worker by its host name. If they can't resolve it, set `WVLET_WORKER_OPTS=--advertise <address>` on that worker.
+
    Without `JAVA_OPTS`, a process uses a quarter of the host's memory. If the server and a worker share a host, give each a smaller share.
 
 4. Let only the service read the files:
@@ -81,6 +85,7 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
 - A process uses up to 75% of its container's memory limit as Java heap. If you set `JAVA_OPTS`, add `-XX:MaxRAMPercentage=75` or an `-Xmx` to it, since it replaces the image's own.
 - Mount a disk at `/tmp`, where operators and results that don't fit in memory go.
 - Give a stopped worker time to finish its tasks: `docker stop -t 330`.
+- Start a worker with `--advertise <address>`, since the server and the other workers can't usually resolve a container's own host name. Between hosts, also set `--port` and publish that port.
 
 ## Kubernetes
 
@@ -122,5 +127,16 @@ docker run --rm ghcr.io/wvlet/wvlet:<version> version
 ## Upgrade
 
 Workers join only a server of their own version, so upgrade both together: first the server, then the workers. The queries that are running when the server restarts fail. Until the first new worker joins, queries run on the server. With `--cluster-mode cluster` they wait for a worker, for up to 60 seconds.
+
+With systemd, replace the package while the service is stopped. Remove the old one first, or the files of both versions mix:
+
+```bash
+sudo systemctl stop wvlet-worker   # wvlet-server on the server's host
+sudo rm -rf /opt/wvlet && sudo mkdir /opt/wvlet
+sudo tar -xzf wvlet-cli-<version>-linux-x64.tar.gz -C /opt/wvlet --strip-components 1
+sudo systemctl start wvlet-worker
+```
+
+On Kubernetes, change the version in `cluster.yaml` and apply it again.
 
 To change only the workers' settings, restart them: systemd hosts one at a time, or `kubectl rollout restart statefulset/wvlet-worker`, which does the same. No query fails.

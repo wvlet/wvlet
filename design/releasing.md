@@ -38,7 +38,7 @@ Every `v*` tag uploads these packages to the GitHub release (`.github/workflows/
 
 ## Container image
 
-- `container_image` in `release.yml` publishes `ghcr.io/wvlet/wvlet:<version>` for x64 and arm64 from the Linux platform packages (`packaging/container/Dockerfile`). No step of the Dockerfile may run on the target platform, since the job has no emulator for arm64. There is no `latest` tag: a server refuses workers of another version, so users name one.
+- `container_image` in `release.yml` publishes `ghcr.io/wvlet/wvlet:<version>` for x64 and arm64 from the Linux platform packages (`packaging/container/Dockerfile`). No step of the Dockerfile may run on the target platform, since the job has no emulator for arm64. There is no `latest` tag: a server refuses workers of another version, so users name one. GitHub may create the package as private on the first push: make it public in the package's settings. The job ends by reading the image without signing in, so it fails until then.
 - `packaging.yml` starts a cluster from the image, from the Kubernetes example (in kind), and from the systemd units (on the runner itself), and stops workers while queries run. It runs on pull requests that change `packaging/`, and weekly. It fails if a query fails, a worker is lost instead of draining, or the startup cache doesn't load in the image.
 - `website/docs/engines/wvlet-engine-cluster-deploy.md` links to the files in `packaging/` on `main`, so they must keep working with the latest release.
 

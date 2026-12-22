@@ -38,11 +38,16 @@ spec:
           image: ghcr.io/wvlet/wvlet:VERSION
           args:
             - server
+            # Job history, deployed projects, logs, and the files of L-Store tables
+            - -w
+            - /home/wvlet
             - --host=0.0.0.0
             - --api-keys=/etc/wvlet/access/api-keys.json
             - --access-policy=/etc/wvlet/access/access.json
             - --cluster-port=9091
             - --cluster-host=0.0.0.0
+            # To read an object store:
+            # - --allow-remote=s3://my-bucket/data/
           env:
             - name: WVLET_CLUSTER_TOKEN_FILE
               value: /etc/wvlet/cluster/token
@@ -66,8 +71,8 @@ spec:
             limits:
               memory: 16Gi
           volumeMounts:
-            - name: work
-              mountPath: /work
+            - name: home
+              mountPath: /home/wvlet
             - name: tmp
               mountPath: /tmp
             - name: cluster-token
@@ -86,9 +91,8 @@ spec:
           secret:
             secretName: wvlet-access
   volumeClaimTemplates:
-    # Job history and deployed projects
     - metadata:
-        name: work
+        name: home
       spec:
         accessModes: [ReadWriteOnce]
         resources:
