@@ -423,6 +423,13 @@ object ScalarFunctions:
 
   end utf8Substring
 
+  /**
+    * A date part of a value of type `t`, which compiled expressions read the part and type of
+    * ([[DateParts]]). Equal only to itself, as the closure it replaces was
+    */
+  final class DatePartFn(val part: String, val t: PType) extends (Array[Any] => Any):
+    def apply(a: Array[Any]): Any = datePart(part, t, a(0))
+
   private def datePart(part: String, ptype: PType, v: Any): Long =
     val micros: Long =
       ptype match
@@ -1594,11 +1601,9 @@ object ScalarFunctions:
             DateTimeFunctions.timePart(part, ValueOps.toLong(a(0)))
           )
         case "year" | "years" | "y" =>
-          fn("date_part", Seq(args(1)), PType.Int64)(
-            DateBucket("year")(a => datePart(part, t, a(0)))
-          )
+          fn("date_part", Seq(args(1)), PType.Int64)(DateBucket("year")(DatePartFn(part, t)))
         case _ =>
-          fn("date_part", Seq(args(1)), PType.Int64)(a => datePart(part, t, a(0)))
+          fn("date_part", Seq(args(1)), PType.Int64)(DatePartFn(part, t))
     }
     def part(name: String): Unit =
       reg(name)(exactly(1)) { args =>
@@ -1606,9 +1611,9 @@ object ScalarFunctions:
         if t == PType.TimeT then
           fn(name, args, PType.Int64)(a => DateTimeFunctions.timePart(name, ValueOps.toLong(a(0))))
         else if name == "year" then
-          fn(name, args, PType.Int64)(DateBucket("year")(a => datePart(name, t, a(0))))
+          fn(name, args, PType.Int64)(DateBucket("year")(DatePartFn(name, t)))
         else
-          fn(name, args, PType.Int64)(a => datePart(name, t, a(0)))
+          fn(name, args, PType.Int64)(DatePartFn(name, t))
       }
     Seq(
       "year",

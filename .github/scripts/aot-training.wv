@@ -85,6 +85,13 @@ add if s.ltrim.starts_with('ab') or s.like('%é%') then s.replace('Ab', 'x').len
 agg _.count as n, t.max as tmx, l.sum as ls
 
 from 'aot-training.parquet'
+add date_add('day', k % 40000 - 20000, cast('2000-01-01' as date)) as d
+add to_timestamp(k * 7919 - 1000000000) as t
+add year(d) * 10000 + month(d) * 100 + day(d) + date_part('dow', d) as p
+add hour(t) * 60 + minute(t) + date_part('doy', t) as q
+agg _.count as n, p.sum as ps, q.sum as qs
+
+from 'aot-training.parquet'
 where k < 5000
 select k, (k % 6 + k % 4).sum over (partition by k % 10 order by k rows[-2,0]) as w
 order by k
