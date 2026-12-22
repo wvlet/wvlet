@@ -54,6 +54,30 @@ class FlowInlinedTypesTest extends UniTest:
         "select '0' from t"
       ),
       (
+        "read a val with a subquery of a table",
+        "val k = 2\nval n = (from t where id = k select id)",
+        "from t\nselect id + n as x",
+        "select id + 2 from t"
+      ),
+      (
+        "read a val with a subquery of a model",
+        "model m = {\nfrom t\nwhere id = 1\n}\nval n = (from m select s)",
+        "from t\nselect n as x",
+        "select 'x' from t"
+      ),
+      (
+        "read a val that looks a value up in a table and a model",
+        "model m = {\nfrom t\nwhere id = 1\n}\nval n = 1 in (from m select id)\nval k = 1 not in (from t select id)",
+        "from t\nselect n as x, k as y",
+        "select true, false from t"
+      ),
+      (
+        "read a val that tests whether a subquery has rows",
+        "val n = exists { from t where id = 3 }",
+        "from t\nselect n as x",
+        "select false from t"
+      ),
+      (
         "call a method on a column that a def returning an if computes",
         "def f(k: string) = if k = 'Y' then k.lower else k",
         "from t\nselect f(s) as v\nselect v.upper as x",

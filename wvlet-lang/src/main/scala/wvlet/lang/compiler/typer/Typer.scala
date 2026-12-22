@@ -644,7 +644,8 @@ object Typer extends Phase("typer") with LogSupport:
     */
   private def resolveCalls(e: Expression)(using ctx: Context): Expression =
     val hasCalls = (e :: e.collectSubExpressions).exists {
-      case _: FunctionApply | _: DotRef =>
+      case _: FunctionApply | _: DotRef | _: SubQueryExpression | _: InRelation | _: NotInRelation |
+          _: TupleInRelation | _: TupleNotInRelation =>
         true
       case _ =>
         false
