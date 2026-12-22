@@ -60,6 +60,7 @@ What the benchmark asks is how cheaply and how freshly each strategy keeps these
 | `L0` | Reference: recompute every output from all inputs at the cutoff. |
 | `L1`, `L1-retract`, `L1-lazy` | Hand-written incremental Flows: touch only what the epoch changed. Must equal `L0`. |
 | `L2-uf` | `L0` with identity resolved by one `connected_components` step. Must equal `L0`. |
+| `L2-auto` | `L0`'s queries as incremental models: the engine derives every delta itself. Must equal `L0`. Runs when named in `--strategies`. |
 | `B` | Baseline in the shape of a production CDP (capped unification passes, one query per segment, a journey tick over journey definitions). Differences from `L0` are reported as findings. |
 | `L1-tick` | `L1` plus `B`'s journey tick evaluated only for customers that can move. |
 

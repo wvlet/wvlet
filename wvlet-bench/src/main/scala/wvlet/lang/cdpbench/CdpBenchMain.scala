@@ -214,7 +214,8 @@ class CdpBenchMain:
       horizon: Option[String] = None,
       @option(
         prefix = "--strategies",
-        description = "Comma list of strategies besides L0 (default: all but B; B runs if named)"
+        description =
+          "Comma list of strategies besides L0 (default: all but L2-auto and B, which run if named)"
       )
       strategies: Option[String] = None,
       @option(

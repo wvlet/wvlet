@@ -1,0 +1,13 @@
+-- Every landed order line with its status
+model cdp_auto_order_lines with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'order_line_state'
+} = {
+  from cdp.main.order_line_landing as l
+  | left join cdp_auto_cancelled_orders as c on l.order_id = c.order_id
+  | left join cdp_auto_returned_lines as r on l.order_id = r.order_id and l.line_no = r.line_no
+  | select l.order_id as order_id, l.line_no as line_no, l.product_id as product_id,
+      l.quantity as quantity, l.unit_price as unit_price,
+      if c.order_id is not null then 'cancelled'
+      else if r.order_id is not null then 'returned'
+      else 'kept' as status
+}

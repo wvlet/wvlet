@@ -1,0 +1,8 @@
+-- The rank of each attribute's latest value
+model cdp_auto_profile_value_ranks with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_profile_values
+  | group by profile_id, attribute
+  | agg rank_sec.max as rank_sec
+}

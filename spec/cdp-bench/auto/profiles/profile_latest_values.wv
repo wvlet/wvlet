@@ -1,0 +1,11 @@
+-- Each attribute's latest value; ties on rank keep the greatest
+model cdp_auto_profile_latest_values with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_profile_values as a
+  | join cdp_auto_profile_value_ranks as l
+    on a.profile_id = l.profile_id and a.attribute = l.attribute and a.rank_sec = l.rank_sec
+  | select a.profile_id as profile_id, a.attribute as attribute, a.value as value
+  | group by profile_id, attribute
+  | agg value.max as value
+}

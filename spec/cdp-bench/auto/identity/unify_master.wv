@@ -1,0 +1,10 @@
+-- The master table: one row per canonical id
+model cdp_auto_unify_master with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'unify_master'
+} = {
+  from cdp_auto_component_sizes as g
+  | join cdp_auto_oldest_ids as p on g.component_id = p.component_id
+  | left join cdp_auto_component_customers as a on g.component_id = a.component_id
+  | select g.component_id as canonical_id, p.persistent_id as persistent_id,
+      a.customer_id as customer_id, g.ids as ids, g.first_seen_sec as first_seen_sec
+}

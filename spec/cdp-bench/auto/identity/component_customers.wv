@@ -1,0 +1,9 @@
+-- Each component's smallest customer id
+model cdp_auto_component_customers with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_identity_map
+  | where key_type = 'customer_id'
+  | group by component_id
+  | agg key_value.min as customer_id
+}

@@ -1,0 +1,26 @@
+-- The partials of every computed attribute: a time window per definition, ending at the
+-- build's time
+model cdp_auto_attribute_partials with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_candidate_events as e
+  | join cdp.main.computed_attribute_defs as d
+    on d.event_source = e.event_source and (d.event_type = '' or d.event_type = e.event_type)
+  | where d.window_sec = 0
+      or (e.event_sec > now().to_unixtime - d.window_sec
+        and e.event_sec <= now().to_unixtime)
+  | select d.attribute as attribute, d.function as function, e.profile_id as profile_id,
+      e.event_sec as event_sec, e.amount as amount,
+      if d.field = 'product_id' then e.product_id
+      else if d.field = 'event_type' then e.event_type
+      else if d.field = 'currency' then e.currency
+      else null as field_value
+  | where function = 'count' or function = 'first_time' or function = 'last_time'
+      or (function = 'sum' and amount is not null)
+      or ((function = 'distinct_count' or function = 'most_frequent') and field_value is not null)
+  | select attribute, function, profile_id,
+      if function = 'distinct_count' or function = 'most_frequent' then field_value else '' as key,
+      if function = 'sum' then round(amount * 100).to_long else 0 as cents, event_sec
+  | group by attribute, function, profile_id, key
+  | agg _.count as n, cents.sum as total, event_sec.min as first_sec, event_sec.max as last_sec
+}

@@ -14,6 +14,7 @@
 package wvlet.lang.cdpbench
 
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
@@ -742,6 +743,73 @@ class CdpBenchTest extends UniTest:
 
   private def read(f: String): String = Files.readString(Paths.get(tinyRun.dataDir, f))
 
+  test("plan the models of L2-auto, one incremental model per file") {
+    val plan = CdpAutoModels.plan(Paths.get("target", "cdp-bench", newRunId("plan")).toAbsolutePath)
+    plan.selected.forall(_.spec.isIncremental) shouldBe true
+    plan.selected.map(m => CdpAutoModels.applicationOf(m.name)).toSet shouldBe
+      Set("events", "identity", "profiles", "attributes", "window", "audiences")
+    // Every table the prep publishes is a model's, but the ones cdp_audiences_full derives
+    val tables = plan.selected.map(_.targetName.stripPrefix("cdp.main.")).toSet
+    prepTables.flatMap(_._2).filterNot(tables.contains) shouldBe
+      Seq("cart_customers", "audience_members", "audience_changes")
+  }
+
+  test("maintain the applications as incremental models that agree with full recompute") {
+    requireFullTests(ignore)
+    val runId = newRunId("auto")
+    withArm(runId, CdpStrategy.L0) { ref =>
+      withArm(runId, CdpStrategy.L2Auto) { auto =>
+        Seq(ref, auto).foreach(_.init())
+        clock.foreach { e =>
+          Seq(ref, auto).foreach { a =>
+            a.offer(e)
+            a.prep(e)
+            a.journey(e)
+          }
+          assertAgree(ref, Seq(auto), e)
+        }
+        // Only the connected components are rebuilt after the first epoch; their readers take the
+        // rows that differ
+        auto
+          .modelMetrics
+          .filter(m => m.epoch > 1 && m.action.isInstanceOf[RefreshAction.Full])
+          .map(_.model)
+          .distinct
+          .toSeq shouldBe Seq("cdp_auto_identity_components")
+        // Epoch 3 seals nothing: the models without a time window have no new data
+        auto
+          .maintenance
+          .filter(m => m.epoch == 3 && m.table == "identity_map")
+          .map(_.refreshAction)
+          .toSeq shouldBe Seq("no_data")
+        info(s"cdp-bench step metrics: ${writeMetrics(runId, tinyRun, Seq(ref, auto), Nil)}")
+      }
+    }
+  }
+
+  test("finish an L2-auto epoch on a retry after its publish step fails") {
+    requireFullTests(ignore)
+    val runId = newRunId("auto-retry")
+    withArm(runId, CdpStrategy.L0) { ref =>
+      withArm(runId, CdpStrategy.L2Auto) { auto =>
+        Seq(ref, auto).foreach(_.init())
+        clock.foreach { e =>
+          Seq(ref, auto).foreach(_.offer(e))
+          // The last epoch erases c003, whose journey states and intents must go too
+          if e.epoch == clock.last.epoch then
+            intercept[WvletLangException] {
+              auto.prep(e, extraAudit = "from cdp.main.events\n  test _.size should be 0")
+            }
+          Seq(ref, auto).foreach { a =>
+            a.prep(e)
+            a.journey(e)
+          }
+          assertAgree(ref, Seq(auto), e)
+        }
+      }
+    }
+  }
+
   test("erase a customer's records up to its request and keep later ones") {
     requireFullTests(ignore)
     // c005 asks for erasure at 11:25 (epoch 5), instead of c003 at 11:45. That erases its CRM record,
@@ -761,29 +829,32 @@ class CdpBenchTest extends UniTest:
         )
       )
     )
-    runAgreeing(runId, run, Seq(CdpStrategy.L0, CdpStrategy.L1, CdpStrategy.L1Retract)) {
-      (e, ref) =>
-        def keys = components(ref).filter(_.head == "c:c005")
-        if e.epoch == 4 then
-          // c005 is in both journeys and, with its 10:50 cart, in the cart window
-          journeyState(ref).map(_.head) shouldContain "c005"
-          cartWindow(ref).map(_(1)) shouldContain "c005"
-        if e.epoch == 5 then
-          keys shouldBe Seq.empty
-          profiles(ref).map(_.head) shouldNotContain "c:c005"
-          events(ref).map(_.head).filter(Set("e005", "e108", "e109", "e112", "e113")) shouldBe
-            Seq.empty
-          cartWindow(ref).map(_(1)) shouldNotContain "c005"
-          journeyState(ref).map(_.head) shouldNotContain "c005"
-          recoveryState(ref).map(_.head) shouldNotContain "c005"
-          ref.stats(e).toMap.apply("erased_customers") shouldBe 1L
-        if e.epoch == 6 then
-          keys shouldBe Seq(Seq("c:c005", "c:c005 d:a-e5c3"))
-          profiles(ref).filter(_.head == "c:c005") shouldBe
-            Seq(Seq("c:c005", "c005", "null", "null", "null", "null", "null", "null"))
-          profileEvents(ref).filter(_(1) == "c:c005") shouldBe
-            Seq(Seq("orders", "c:c005", "e109"), Seq("web", "c:c005", "e109"))
-          audienceMembers(ref).filter(_(1) == "c:c005") shouldBe Seq(Seq("purchased", "c:c005"))
+    runAgreeing(
+      runId,
+      run,
+      Seq(CdpStrategy.L0, CdpStrategy.L1, CdpStrategy.L1Retract, CdpStrategy.L2Auto)
+    ) { (e, ref) =>
+      def keys = components(ref).filter(_.head == "c:c005")
+      if e.epoch == 4 then
+        // c005 is in both journeys and, with its 10:50 cart, in the cart window
+        journeyState(ref).map(_.head) shouldContain "c005"
+        cartWindow(ref).map(_(1)) shouldContain "c005"
+      if e.epoch == 5 then
+        keys shouldBe Seq.empty
+        profiles(ref).map(_.head) shouldNotContain "c:c005"
+        events(ref).map(_.head).filter(Set("e005", "e108", "e109", "e112", "e113")) shouldBe
+          Seq.empty
+        cartWindow(ref).map(_(1)) shouldNotContain "c005"
+        journeyState(ref).map(_.head) shouldNotContain "c005"
+        recoveryState(ref).map(_.head) shouldNotContain "c005"
+        ref.stats(e).toMap.apply("erased_customers") shouldBe 1L
+      if e.epoch == 6 then
+        keys shouldBe Seq(Seq("c:c005", "c:c005 d:a-e5c3"))
+        profiles(ref).filter(_.head == "c:c005") shouldBe
+          Seq(Seq("c:c005", "c005", "null", "null", "null", "null", "null", "null"))
+        profileEvents(ref).filter(_(1) == "c:c005") shouldBe
+          Seq(Seq("orders", "c:c005", "e109"), Seq("web", "c:c005", "e109"))
+        audienceMembers(ref).filter(_(1) == "c:c005") shouldBe Seq(Seq("purchased", "c:c005"))
     }
   }
 
@@ -812,22 +883,23 @@ class CdpBenchTest extends UniTest:
             )
           )
         ).withMergePolicy(policy)
-        runAgreeing(runId, run, Seq(CdpStrategy.L0, CdpStrategy.L1)) { (e, ref) =>
-          if e.epoch == 6 then
-            val (c004, c005)             = expected(policy)
-            def stage(p: String): String = profiles(ref).find(_.head == p).get(4)
-            (stage("c:c004"), stage("c:c005")) shouldBe (c004, c005)
-            // c004's email opt-in comes from its 11:20 update under every policy
-            profiles(ref).find(_.head == "c:c004").get(7) shouldBe
-              epochSec("2026-03-02 11:20:00").toString
-            val reachable = audienceMembers(ref).filter(_.head == "email_reachable").map(_(1))
-            reachable.contains("c:c004") shouldBe (c004 == "active")
-            reachable.contains("c:c005") shouldBe (c005 == "new")
+        runAgreeing(runId, run, Seq(CdpStrategy.L0, CdpStrategy.L1, CdpStrategy.L2Auto)) {
+          (e, ref) =>
+            if e.epoch == 6 then
+              val (c004, c005)             = expected(policy)
+              def stage(p: String): String = profiles(ref).find(_.head == p).get(4)
+              (stage("c:c004"), stage("c:c005")) shouldBe (c004, c005)
+              // c004's email opt-in comes from its 11:20 update under every policy
+              profiles(ref).find(_.head == "c:c004").get(7) shouldBe
+                epochSec("2026-03-02 11:20:00").toString
+              val reachable = audienceMembers(ref).filter(_.head == "email_reachable").map(_(1))
+              reachable.contains("c:c004") shouldBe (c004 == "active")
+              reachable.contains("c:c005") shouldBe (c005 == "new")
         }
       }
   }
 
-  test("evaluate audience rules given as data, the same in L0 and L1") {
+  test("evaluate audience rules given as data, the same in L0, L1, and L2-auto") {
     requireFullTests(ignore)
     // The base audiences plus one audience per rule shape, with members derived by hand for the
     // last epoch (cutoff 12:00, after c003's erasure left c007 as profile c:c007) from
@@ -878,41 +950,43 @@ class CdpBenchTest extends UniTest:
     )
     val run   = tinyRun.withAudienceRules(CdpAudienceRules.base(w) ++ extra)
     val runId = newRunId("rules")
-    withArm(runId, CdpStrategy.L0, run) { ref =>
-      withArm(runId, CdpStrategy.L1, run) { inc =>
-        Seq(ref, inc).foreach(_.init())
-        run
-          .clock
-          .foreach { e =>
-            Seq(ref, inc).foreach { a =>
-              a.offer(e)
-              a.prep(e)
-              a.journey(e)
+    withArm(runId, CdpStrategy.L2Auto, run) { auto =>
+      withArm(runId, CdpStrategy.L0, run) { ref =>
+        withArm(runId, CdpStrategy.L1, run) { inc =>
+          Seq(ref, inc, auto).foreach(_.init())
+          run
+            .clock
+            .foreach { e =>
+              Seq(ref, inc, auto).foreach { a =>
+                a.offer(e)
+                a.prep(e)
+                a.journey(e)
+              }
+              assertAgree(ref, Seq(inc, auto), e)
             }
-            assertAgree(ref, Seq(inc), e)
-          }
-        // The base audiences keep their hand-derived members
-        val base = CdpAudienceRules.names(CdpAudienceRules.base(w)).toSet
-        audienceMembers(ref).filter(m => base.contains(m.head)) shouldBe
-          expected("audience_members.csv", 6)
-        audienceMembers(ref).filterNot(m => base.contains(m.head)) shouldBe
-          Seq(
-            Seq("big_spender", "c:c001"),
-            Seq("fan_2210", "c:c004"),
-            Seq("jp_or_de_new", "c:c004"),
-            Seq("jp_or_de_new", "c:c005"),
-            Seq("jp_or_de_new", "c:c007"),
-            Seq("reachable_no_order", "c:c004"),
-            Seq("reachable_no_order", "c:c007"),
-            Seq("recent_buyer", "c:c005"),
-            Seq("web_elsewhere", "c:c001"),
-            Seq("web_three", "c:c001"),
-            Seq("web_three", "c:c004"),
-            Seq("web_three", "c:c005")
-          )
-        // Every audience has a churn row, an empty one too
-        ref.stats(clock.last).map(_._1).count(_.startsWith("audience_entered_")) shouldBe
-          CdpAudienceRules.baseCount + 7
+          // The base audiences keep their hand-derived members
+          val base = CdpAudienceRules.names(CdpAudienceRules.base(w)).toSet
+          audienceMembers(ref).filter(m => base.contains(m.head)) shouldBe
+            expected("audience_members.csv", 6)
+          audienceMembers(ref).filterNot(m => base.contains(m.head)) shouldBe
+            Seq(
+              Seq("big_spender", "c:c001"),
+              Seq("fan_2210", "c:c004"),
+              Seq("jp_or_de_new", "c:c004"),
+              Seq("jp_or_de_new", "c:c005"),
+              Seq("jp_or_de_new", "c:c007"),
+              Seq("reachable_no_order", "c:c004"),
+              Seq("reachable_no_order", "c:c007"),
+              Seq("recent_buyer", "c:c005"),
+              Seq("web_elsewhere", "c:c001"),
+              Seq("web_three", "c:c001"),
+              Seq("web_three", "c:c004"),
+              Seq("web_three", "c:c005")
+            )
+          // Every audience has a churn row, an empty one too
+          ref.stats(clock.last).map(_._1).count(_.startsWith("audience_entered_")) shouldBe
+            CdpAudienceRules.baseCount + 7
+        }
       }
     }
   }

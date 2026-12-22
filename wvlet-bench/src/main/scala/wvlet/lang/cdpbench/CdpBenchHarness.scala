@@ -20,7 +20,10 @@ import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
+import wvlet.lang.compiler.Context
 import wvlet.lang.compiler.WorkEnv
+import wvlet.lang.compiler.pipeline.ModelBuildPlanner
+import wvlet.lang.compiler.pipeline.RefreshAction
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.runner.FlowExecutor
 import wvlet.lang.runner.FlowRunStore
@@ -32,6 +35,7 @@ import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.connector.ConnectorCatalogs
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.engine.WvletEngineConnector
 import wvlet.lang.runner.engine.WvletEngineSession
 import wvlet.uni.log.LogLevel
 
@@ -157,6 +161,12 @@ case class CdpRun(
   def keyPriorityStatement: String =
     val rows = keyPriority.zipWithIndex.map((k, i) => s"['${k}', ${i + 1}]").mkString(", ")
     s"from [${rows}] as t(key_type, priority)\nsave to cdp.main.unify_keys"
+
+  /** A statement that saves the run values the models of [[CdpAutoModels]] read, one row */
+  def modelParamsStatement: String =
+    s"""from [['${mergePolicy}', ${activityCap}, ${windowSec}]]
+       |  as t(merge_policy, activity_cap, window_sec)
+       |save to cdp.main.auto_params""".stripMargin
 
   def withRetentionVersions(n: Int): CdpRun = copy(retentionVersions = Some(n))
   def noRetentionVersions(): CdpRun         = copy(retentionVersions = None)
@@ -302,6 +312,9 @@ end CdpFlowCall
   * @param backfill
   *   the flows that evaluate the audiences a rule change rebuilds over every profile, run in an
   *   epoch that rebuilds any; strategies that evaluate every profile need none
+  * @param models
+  *   the engine maintains the applications as incremental models ([[CdpAutoModels]]): prep builds
+  *   them between the erasure and the other flows
   */
 case class CdpStrategy(
     name: String,
@@ -319,7 +332,8 @@ case class CdpStrategy(
     journeyScoped: Boolean = false,
     converges: Boolean = true,
     statsLoop: Boolean = false,
-    backfill: Seq[CdpFlowCall] = Nil
+    backfill: Seq[CdpFlowCall] = Nil,
+    models: Boolean = false
 ):
   /**
     * The flows of every epoch's prep, in order: the shared erasure, then the applications. With
@@ -332,6 +346,8 @@ case class CdpStrategy(
       else
         audiences
     CdpStrategy.erasure +: (events ++ identity ++ profiles ++ attributes ++ window ++ audienceFlows)
+
+end CdpStrategy
 
 object CdpStrategy:
   private def call(name: String, params: String*): CdpFlowCall = CdpFlowCall(name, params)
@@ -591,8 +607,30 @@ object CdpStrategy:
     identity = unifyComponents
   )
 
+  /**
+    * The engine's incremental refresh of `L0`'s queries written as models ([[CdpAutoModels]]), with
+    * no hand-written delta. `L0`'s flows keep what isn't a query over the current sources: the
+    * erasure ledger, the audience levels, and the membership changes. Its outputs must equal `L0`'s
+    * after every epoch
+    */
+  val L2Auto: CdpStrategy = L0.copy(
+    name = "L2-auto",
+    level = "L2",
+    description = "L0's queries as incremental models the engine maintains",
+    events = Seq(call("cdp_auto_publish", eventParams*)),
+    identity = Nil,
+    profiles = Nil,
+    attributes = Nil,
+    window = Nil,
+    audiences = Seq(levels, call("cdp_audiences_full", "epoch")),
+    models = true
+  )
+
   val reference: CdpStrategy = L0
   val all: Seq[CdpStrategy]  = Seq(L0, L1, L1Retract, L1Lazy, L2UF)
+
+  /** The strategies a run can name: [[all]] and those that run only when named */
+  val selectable: Seq[CdpStrategy] = all ++ Seq(L2Auto, baseline)
 
 end CdpStrategy
 
@@ -645,6 +683,21 @@ case class CdpFlowMetric(
     flow: String,
     runMs: Long,
     stages: Seq[CdpStageMetric]
+)
+
+/**
+  * One model's refresh in an epoch's build ([[CdpAutoModels]]): the application it belongs to, the
+  * table it is saved to, the action the engine took (`no data`, `incremental (n changes)`, or
+  * `full (reason)`), and its time
+  */
+case class CdpModelMetric(
+    strategy: String,
+    epoch: Int,
+    application: String,
+    model: String,
+    table: String,
+    action: RefreshAction,
+    ms: Double
 )
 
 case class CdpStageMetric(name: String, state: String, ms: Option[Long], rows: Option[Long])
@@ -843,6 +896,9 @@ class CdpBenchArm(
   /** Flow runs of the steps run so far, in order */
   val flowMetrics: ListBuffer[CdpFlowMetric] = ListBuffer.empty
 
+  /** The model refreshes of the prep steps run so far, in order */
+  val modelMetrics: ListBuffer[CdpModelMetric] = ListBuffer.empty
+
   /** Sizes recorded by [[recordState]], in order */
   val stateMetrics: ListBuffer[CdpStateMetric] = ListBuffer.empty
 
@@ -904,8 +960,14 @@ class CdpBenchArm(
     .getOrElse(Seq.empty)
 
   private[cdpbench] def step(epoch: Int, name: String)(statements: String): Seq[QueryResult] =
+    measuredStep(epoch, name)(execute(statements))
+
+  // Run `body`, which returns its results with its compile and execute times, as one measured step
+  private def measuredStep(epoch: Int, name: String)(
+      body: => (Seq[QueryResult], Double, Double)
+  ): Seq[QueryResult] =
     try
-      val ((results, c, e), cpu, heap) = CdpResources.measure(execute(statements))
+      val ((results, c, e), cpu, heap) = CdpResources.measure(body)
       metrics += CdpStepMetric(arm, epoch, name, "executed", c, e, dbPath, head, cpu, heap)
       results
     catch
@@ -1047,8 +1109,22 @@ class CdpBenchArm(
       components = components,
       maxComponent = sizes.lastOption.map(_._1).getOrElse(0L),
       p99Component = p99,
-      passes = count(s"from cdp.main.unify_passes\nwhere epoch = ${e.epoch}"),
-      incremental = mark.exists(_(0).toString.toBoolean),
+      // The models unify with one operator and record no passes
+      passes =
+        if strategy.models then
+          1
+        else
+          count(s"from cdp.main.unify_passes\nwhere epoch = ${e.epoch}")
+      ,
+      incremental =
+        if strategy.models then
+          modelMetrics.exists(m =>
+            m.epoch == e.epoch && m.table == "cdp_auto_identity_ids" &&
+              !m.action.isInstanceOf[RefreshAction.Full]
+          )
+        else
+          mark.exists(_(0).toString.toBoolean)
+      ,
       sourceRows = mark.map(_(1).toString.toLong).getOrElse(0L),
       canonicalChanged = canonicalChanged,
       persistentChanged = persistentChanged,
@@ -1056,7 +1132,7 @@ class CdpBenchArm(
         flowMetrics
           .filter(f =>
             f.epoch == e.epoch && f.step == "prep" &&
-              (f.flow.startsWith("cdp_unify") || f.flow.startsWith("cdp_identity"))
+              CdpBenchSweep.application(f.flow) == "identity"
           )
           .map(_.runMs)
           .sum,
@@ -1139,6 +1215,7 @@ class CdpBenchArm(
         |    save to cdp.main.raw_truth_identities
         |  from '${clockFile}' save to cdp.main.clock
         |  ${run.keyPriorityStatement.replace("\n", "\n  ")}
+        |  ${run.modelParamsStatement.replace("\n", "\n  ")}
         |  ${CdpAudienceRules.saveStatement(audienceRules).replace("\n", "\n  ")}
         |  ${CdpComputedAttributes.saveStatement(run.computedAttributes).replace("\n", "\n  ")}
         |  ${CdpJourneyDefs.saveStatement(run.journeys).replace("\n", "\n  ")}
@@ -1203,7 +1280,7 @@ class CdpBenchArm(
       0,
       "init",
       prepTables ++ journeyTables ++ statisticsTables,
-      _ => "reinitialize"
+      (_, _) => "reinitialize"
     )
 
   end init
@@ -1551,13 +1628,113 @@ class CdpBenchArm(
     finally finishProbes()
 
   private def prepStep(e: CdpEpoch, extraAudit: String): Long =
-    val rebuild = applyRuleChanges(e).rebuilt.nonEmpty
-    step(e.epoch, "prep")(s"""transaction {
-        |  from cdp.main.batch_progress
+    val rebuild  = applyRuleChanges(e).rebuilt.nonEmpty
+    val notReady =
+      s"""from cdp.main.batch_progress
         |  where epoch = ${e.epoch} and phase = 'prepared'
-        |  test _.size should be 0
+        |  test _.size should be 0""".stripMargin
+    if strategy.models then
+      // The build commits its models in a transaction of its own, so this prep commits three times
+      measuredStep(e.epoch, "prep") {
+        val (_, c1, e1) = execute(s"""transaction {
+            |  ${notReady}
+            |
+            |  ${calls(Seq(CdpStrategy.erasure), e)}
+            |}""".stripMargin)
+        val (c2, e2)          = buildModels(e)
+        val (results, c3, e3) = execute(
+          prepStatements(e, notReady, strategy.prepFlows(rebuild).tail, extraAudit)
+        )
+        (results, c1 + c2 + c3, e1 + e2 + e3)
+      }
+    else
+      step(e.epoch, "prep")(prepStatements(e, notReady, strategy.prepFlows(rebuild), extraAudit))
+    // Replay clock: the epoch is ready at its cutoff and waits for the previous journey
+    epochStartSec = math.max(e.cutoff.toDouble, lastCommitSec)
+    prepCommitSec = epochStartSec + metrics.last.durationSec
+    acceptedTimes = accepted()
+    freshness +=
+      CdpFreshness.of(arm, e, "prep", epochStartSec, prepCommitSec, run.targetLagSec, acceptedTimes)
+    recordMaintenance(e.epoch, "prep", prepTables, refreshAction)
+    head
+
+  end prepStep
+
+  /**
+    * Refresh the incremental models at the cutoff of epoch `e` and record each one's action and
+    * time. Returns the compile and execute times in milliseconds
+    */
+  private def buildModels(e: CdpEpoch): (Double, Double) =
+    val session =
+      connector match
+        case w: WvletEngineConnector =>
+          w.session
+        case other =>
+          throw StatusCode
+            .UNEXPECTED_STATE
+            .newException(s"cdp-bench models need the wvlet engine, not ${other.connectorType}")
+    val t0        = System.nanoTime()
+    val plan      = CdpAutoModels.plan(Paths.get(s"${dbPath}-models").toAbsolutePath)
+    given Context = plan.context
+    val t1        = System.nanoTime()
+    session.beginBuild(
+      plan.incrementalBuild(fullRefresh = false).withContextMicros(e.cutoff * 1000000L)
+    )
+    var built = false
+    val times =
+      try
+        val ms = plan
+          .selected
+          .map { m =>
+            val s = System.nanoTime()
+            try
+              session.save(ModelBuildPlanner.saveStatement(m, plan.graph))
+            catch
+              case ex: WvletLangException =>
+                throw ex.statusCode.newException(s"model ${m.name}: ${ex.getMessage}", ex)
+            m -> (System.nanoTime() - s) / 1e6
+          }
+        built = true
+        ms
+      finally
+        session.finishBuild(publish = built)
+    val actions = session.buildActions
+    times.foreach { (m, ms) =>
+      modelMetrics +=
+        CdpModelMetric(
+          arm,
+          e.epoch,
+          CdpAutoModels.applicationOf(m.name),
+          m.name,
+          m.targetName.stripPrefix("cdp.main."),
+          actions(m.targetName),
+          ms
+        )
+      flowMetrics +=
+        CdpFlowMetric(
+          arm,
+          e.epoch,
+          "prep",
+          m.name,
+          ms.round,
+          Seq(CdpStageMetric("model", "success", Some(ms.round), None))
+        )
+    }
+    ((t1 - t0) / 1e6, (System.nanoTime() - t1) / 1e6)
+
+  end buildModels
+
+  // The flows and audits that publish an epoch's prep, in one transaction
+  private def prepStatements(
+      e: CdpEpoch,
+      notReady: String,
+      flows: Seq[CdpFlowCall],
+      extraAudit: String
+  ): String =
+    s"""transaction {
+        |  ${notReady}
         |
-        |  ${calls(strategy.prepFlows(rebuild), e)}
+        |  ${calls(flows, e)}
         |  ${flowSucceeds(progress(e, "prepared"))}
         |
         |  from cdp.main.events
@@ -1610,17 +1787,7 @@ class CdpBenchArm(
         |  where n > 1
         |  test _.size should be 0
         |  ${extraAudit}
-        |}""".stripMargin)
-    // Replay clock: the epoch is ready at its cutoff and waits for the previous journey
-    epochStartSec = math.max(e.cutoff.toDouble, lastCommitSec)
-    prepCommitSec = epochStartSec + metrics.last.durationSec
-    acceptedTimes = accepted()
-    freshness +=
-      CdpFreshness.of(arm, e, "prep", epochStartSec, prepCommitSec, run.targetLagSec, acceptedTimes)
-    recordMaintenance(e.epoch, "prep", prepTables, refreshAction)
-    head
-
-  end prepStep
+        |}""".stripMargin
 
   private def initEpoch: CdpEpoch =
     val origin = run.origin.toEpochSecond(ZoneOffset.UTC)
@@ -1944,9 +2111,23 @@ class CdpBenchArm(
   /**
     * The refresh action of an application in an epoch: full recompute flows are `full`; maintained
     * ones are `incremental`, or `no_data` in an epoch that sealed nothing. The journeys are step
-    * functions whose timers fire on empty epochs too
+    * functions whose timers fire on empty epochs too. A model's table has the action the engine
+    * took
     */
-  private def refreshAction(application: String): String =
+  private def refreshAction(application: String, table: String): String =
+    modelMetrics
+      .findLast(m => m.epoch == metrics.last.epoch && m.table == table)
+      .map(_.action) match
+      case Some(RefreshAction.NoData) =>
+        "no_data"
+      case Some(_: RefreshAction.Incremental) =>
+        "incremental"
+      case Some(_: RefreshAction.Full) =>
+        "full"
+      case None =>
+        flowRefreshAction(application)
+
+  private def flowRefreshAction(application: String): String =
     val flows =
       application match
         case "events" =>
@@ -1972,6 +2153,8 @@ class CdpBenchArm(
     else
       "incremental"
 
+  end flowRefreshAction
+
   /**
     * Record what the last step did to the output tables of `applications`, from the tables' data
     * files before and after it. A table the strategy doesn't keep is skipped
@@ -1980,7 +2163,7 @@ class CdpBenchArm(
       epoch: Int,
       stepName: String,
       applications: Seq[(String, Seq[String])],
-      action: String => String
+      action: (String, String) => String
   ): Unit =
     val m     = metrics.last
     val after = currentTableStates()
@@ -1998,7 +2181,7 @@ class CdpBenchArm(
           stepName,
           app,
           t,
-          action(app),
+          action(app, t),
           ins,
           del,
           kept,
@@ -2409,9 +2592,9 @@ object CdpBenchArm:
       ruleChurn: Seq[CdpRuleChurnRow] = Nil,
       ruleStream: Seq[CdpRuleChange] = Nil,
       probes: Seq[CdpProbeRow] = Nil,
-      probeStream: Seq[CdpProbe] = Nil
+      probeStream: Seq[CdpProbe] = Nil,
+      models: Seq[CdpModelMetric] = Nil
   ): Path =
-    def names(calls: Seq[CdpFlowCall]): String = calls.mkString("+")
     val p = Paths.get("target", "cdp-bench", runId, "metrics.tsv")
     Files.createDirectories(p.getParent)
     def write(name: String, header: String, lines: Seq[String]): Unit = Files.writeString(
@@ -2463,11 +2646,13 @@ object CdpBenchArm:
       ).map((k, v) => s"${k}\t${v}").mkString("", "\n", "\n") +
         strategies
           .map(s =>
-            s"strategy.${s.name}\t${s.level}: ${s.description} (events ${names(
-                s.events
-              )}, identity ${names(s.identity)}, profiles ${names(s.profiles)}, attributes ${names(
-                s.attributes
-              )}, window ${names(s.window)}, stats ${
+            s"strategy.${s.name}\t${s.level}: ${s.description} (${Seq(
+                "events",
+                "identity",
+                "profiles",
+                "attributes",
+                "window"
+              ).map(a => s"${a} ${CdpBenchSweep.flowOf(s, a)}").mkString(", ")}, stats ${
                 if s.lazyStats then
                   "lazy"
                 else
@@ -2560,6 +2745,16 @@ object CdpBenchArm:
         )
       )
     def opt(v: Option[Long]): String = v.map(_.toString).getOrElse("")
+    if models.nonEmpty then
+      write(
+        "models.tsv",
+        "strategy\tepoch\tapplication\tmodel\ttable\taction\tms",
+        models.map(m =>
+          s"${m.strategy}\t${m.epoch}\t${m.application}\t${m.model}\t${m.table}\t${m
+              .action
+              .describe}\t${m.ms.round}"
+        )
+      )
     Files.writeString(
       p.resolveSibling("flows.tsv"),
       (
@@ -2676,7 +2871,8 @@ object CdpBenchArm:
     arms.flatMap(_.ruleChurnRows).filter(_ => arms.exists(_.ruleStream.nonEmpty)),
     arms.headOption.map(_.ruleStream).getOrElse(Nil),
     arms.flatMap(_.probeRows),
-    arms.headOption.map(_.probeStream).getOrElse(Nil)
+    arms.headOption.map(_.probeStream).getOrElse(Nil),
+    arms.flatMap(_.modelMetrics)
   )
 
   private def mb(bytes: Long): String = f"${bytes / 1048576.0}%.1f"

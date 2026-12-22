@@ -1,0 +1,19 @@
+-- The events that product rules count, by the product's current attributes
+model cdp_auto_product_events with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_profile_events as e
+  | join cdp_auto_product_catalog as c on c.product_id = e.product_id
+  | join cdp.main.audience_rules as r
+    on (r.event_source = '' or r.event_source = e.event_source)
+      and (r.event_type = '' or r.event_type = e.event_type)
+  | where r.kind = 'product'
+      and (r.window_sec = 0
+        or (e.event_sec > now().to_unixtime - r.window_sec
+          and e.event_sec <= now().to_unixtime))
+      and ((r.attribute = 'category' and c.category = r.value)
+        or (r.attribute = 'brand' and c.brand = r.value)
+        or (r.attribute = 'price_tier' and c.price_tier = r.value))
+  | select distinct r.audience as audience, r.grp as grp, r.cond as cond, r.negate as negate,
+      r.min_count as min_count, e.profile_id as profile_id, e.event_id as event_id
+}

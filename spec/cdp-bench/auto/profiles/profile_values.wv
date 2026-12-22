@@ -1,0 +1,51 @@
+-- Every value of each profile's attributes, from the CRM and the attribute updates
+model cdp_auto_profile_values with {
+  materialized: 'incremental', schema: 'cdp.main'
+} = {
+  from cdp_auto_crm_profiles
+  | where email is not null
+  | select profile_id, 'email' as attribute, email as value,
+      attr_sec, rank_sec
+  concat {
+    from cdp_auto_crm_profiles
+    | where country is not null
+    | select profile_id, 'country' as attribute, country as value,
+        attr_sec, rank_sec
+  }
+  concat {
+    from cdp_auto_crm_profiles
+    | where lifecycle_stage is not null
+    | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value,
+        attr_sec, rank_sec
+  }
+  concat {
+    from cdp_auto_crm_profiles
+    | where email_opt_in is not null
+    | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value,
+        attr_sec, rank_sec
+  }
+  concat {
+    from cdp_auto_crm_profiles
+    | where push_opt_in is not null
+    | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value,
+        attr_sec, rank_sec
+  }
+  concat {
+    from cdp_auto_update_profiles
+    | where lifecycle_stage is not null
+    | select profile_id, 'lifecycle_stage' as attribute, lifecycle_stage as value,
+        attr_sec, rank_sec
+  }
+  concat {
+    from cdp_auto_update_profiles
+    | where email_opt_in is not null
+    | select profile_id, 'email_opt_in' as attribute, email_opt_in.to_string as value,
+        attr_sec, rank_sec
+  }
+  concat {
+    from cdp_auto_update_profiles
+    | where push_opt_in is not null
+    | select profile_id, 'push_opt_in' as attribute, push_opt_in.to_string as value,
+        attr_sec, rank_sec
+  }
+}

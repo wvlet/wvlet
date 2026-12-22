@@ -1,0 +1,20 @@
+-- The accepted events: the snapshot, and each streamed event at the epoch that sealed it
+model cdp_auto_events with {
+  materialized: 'incremental', schema: 'cdp.main', alias: 'events'
+} = {
+  from cdp_auto_kept_snapshot
+  | select event_id, anonymous_id, customer_id, session_id, source, event_type, product_id,
+      amount, currency, campaign_id, event_sec, arrival_sec, 0 as sealed_epoch, false as is_late
+  concat {
+    from cdp_auto_first_arrivals as a
+    | join cdp.main.clock as c
+      on a.arrival_sec > c.prev_cutoff_sec and a.arrival_sec <= c.cutoff_sec
+    | left join cdp_auto_kept_snapshot as s on a.event_id = s.event_id
+    | where s.event_id is null
+    | select a.event_id as event_id, a.anonymous_id as anonymous_id, a.customer_id as customer_id,
+        a.session_id as session_id, a.source as source, a.event_type as event_type,
+        a.product_id as product_id, a.amount as amount, a.currency as currency,
+        a.campaign_id as campaign_id, a.event_sec as event_sec, a.arrival_sec as arrival_sec,
+        c.epoch as sealed_epoch, a.event_sec <= c.prev_cutoff_sec as is_late
+  }
+}
