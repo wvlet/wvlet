@@ -42,7 +42,7 @@ We compared the engine on the JVM with DuckDB, the reference for in-process anal
 
 Wvlet returned the same rows as DuckDB for every query. To keep the comparison fair, Wvlet got no primary keys, planned only from Parquet footer statistics as DuckDB does, and counted query compilation in its time. Both engines were warmed up first, and each time is a median over 5 JVMs (commit `18ec6a57` with [#3370](https://github.com/wvlet/wvlet/pull/3370)). ClickHouse and DataFusion ran with default settings against a default DuckDB, so read their bars as references, not as a ranking. The [engine performance page](/docs/engines/wvlet-engine-performance) describes the benchmark.
 
-DuckDB is faster on plain scans, such as TPC-H q1, and on the first query after the JVM starts. At SF100, the engine completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, though it is slower than DuckDB on the queries that spill.
+DuckDB is faster on plain scans, such as TPC-H q1, and on the first query after the JVM starts. At SF100, the engine completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk.
 
 The next figure shows where the engine sits in Wvlet. The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read data through Uni:
 
