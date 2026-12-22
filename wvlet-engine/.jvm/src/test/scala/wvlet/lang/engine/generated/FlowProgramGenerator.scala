@@ -45,7 +45,6 @@ object FlowProgramGenerator:
   private case class Env(
       cols: List[C],
       params: List[(String, E, Boolean)] = Nil,
-      vals: Boolean = true,
       functions: Boolean = true
   )
 
@@ -83,7 +82,8 @@ object FlowProgramGenerator:
       case other =>
         other.withChildren(other.children.map(mapParams(_, level)(f)))
 
-  private def bind(e: E, args: Map[String, E], level: Int = 0): E =
+  /** The expression of a definition's body when the definition is used with these arguments */
+  def bind(e: E, args: Map[String, E], level: Int = 0): E =
     mapParams(e, level)((n, v) => E.Named(Form.Param(n), args.getOrElse(n, v)))
 
   /** The expression with the subquery of this pipe */
@@ -488,8 +488,9 @@ object FlowProgramGenerator:
       .map(c => SortKey(c.name, r.nextBoolean(), r.nextBoolean()))
 
     private def limit(env: Env): E =
+      // Not a parameter: the argument of a call may be negative
       val named = names(env, T.Int32).filter {
-        case E.Named(_, _) =>
+        case E.Named(Form.Val(_), _) =>
           true
         case _ =>
           false
@@ -501,7 +502,7 @@ object FlowProgramGenerator:
           case _ =>
             false
       )
-      if counts.nonEmpty && env.params.isEmpty && chance(60) then
+      if counts.nonEmpty && chance(60) then
         pick(counts)
       else
         int(
@@ -572,7 +573,7 @@ object FlowProgramGenerator:
               y <- rs
               if x.e.t == y.e.t && x.e.use == Use.Any && y.e.use == Use.Any
             yield (x, y)
-          val env  = Env(both, params, vals = false)
+          val env  = Env(both, params)
           val kind = pick(
             Seq(
               JoinType.Inner,
@@ -602,7 +603,7 @@ object FlowProgramGenerator:
                   E.Cmp("=", y.e, x.e)
               JoinOn.Condition(
                 if chance(35) then
-                  E.And(eq, bool(Env(pick(Seq(l, rs)), params, vals = false), 1))
+                  E.And(eq, bool(Env(pick(Seq(l, rs)), params), 1))
                 else
                   eq
               )
@@ -812,13 +813,10 @@ object FlowProgramGenerator:
             case (n, v, s) if v.t == t && (s || !small) && !hidden(n) =>
               E.Named(Form.Param(n), v)
           } ++ (
-          if env.vals then
-            vals.collect {
-              case (n, v, s) if v.t == t && (s || !small) && !hidden(n) && !ps(n) =>
-                E.Named(Form.Val(n), v)
-            }
-          else
-            Nil
+          vals.collect {
+            case (n, v, s) if v.t == t && (s || !small) && !hidden(n) && !ps(n) =>
+              E.Named(Form.Val(n), v)
+          }
         )
 
     private def nameOr(env: Env, t: T, small: Boolean, other: => E): E =

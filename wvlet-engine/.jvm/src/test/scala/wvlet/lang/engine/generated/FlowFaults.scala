@@ -98,7 +98,13 @@ object FlowFaults:
     "named arguments by position" ->
       sources {
         case m: FlowSource.Model if m.named && m.params.size == 2 =>
-          m.copy(named = false, args = m.args.reverse)
+          val args  = m.args.reverse
+          val bound = m.params.map(_._1).zip(args).toMap
+          m.copy(
+            named = false,
+            args = args,
+            body = m.body.mapExprs((e, level) => FlowProgramGenerator.bind(e, bound, level))
+          )
       },
     "a dropped return type" ->
       exprs { case E.Named(Form.Function(n, ps, args, Some(_)), E.Cast(body, _)) =>

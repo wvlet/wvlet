@@ -439,7 +439,8 @@ class DifferentialRunner(
     val program = written.getOrElse(p)
     compare(p.meaning, route)(runProgram(text(program, storage), route)) match
       case Outcome.OneSideFails("Wvlet", m)
-          if nameClash.findFirstMatchIn(m).exists(x => program.sharedNames(x.group(1))) =>
+          if columnClash.findFirstMatchIn(m).exists(x => program.namesOfColumnsToo(x.group(1))) ||
+            modelClash.findFirstMatchIn(m).exists(x => program.namesOfModelParamsToo(x.group(1))) =>
         Outcome.Unsupported("a name of two things")
       case other =>
         other
@@ -909,9 +910,11 @@ object DifferentialRunner:
 
   private val duckdbValueErrors = List("Conversion Error", "Out of Range Error")
 
-  /** Wvlet asks to rename a val or parameter that also names a column, an alias, or each other */
-  private val nameClash =
-    "'(\\w+)'(?: is|, which is) also the name of a (?:val or a model parameter|parameter of)".r
+  /** Wvlet asks to rename a column or an alias with the name of a val or a model parameter */
+  private val columnClash = "'(\\w+)' is also the name of a val or a model parameter".r
+
+  /** Wvlet asks to rename a val that a function reads in a model with a parameter of its name */
+  private val modelClash = "'(\\w+)', which is also the name of a parameter of the model".r
 
   /** The NOT_IMPLEMENTED messages that count as unsupported, with the reason */
   val unsupported: List[(Set[Route], String, String)] = List(

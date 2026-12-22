@@ -96,7 +96,7 @@ class GeneratedFlowTest extends UniTest:
             .compare(p, Route.Flow, Storage.Parquet, Some(fault(p)))
             .isInstanceOf[Outcome.Differs] &&
           // The difference is the fault's: without it, the rows match
-          !runner.compare(p, Route.Flow, Storage.Parquet).isFailure
+          runner.compare(p, Route.Flow, Storage.Parquet) == Outcome.Compared
         }
       noticed.isDefined shouldBe true
     }
@@ -225,48 +225,48 @@ end FlowReport
 object FlowReport:
   /** Non-empty comparisons of the full run on the route and storage with the fewest */
   val floors: Map[String, Int] = Map(
-    ".is_not_null"               -> 216,
-    ".is_null"                   -> 212,
-    ".lower"                     -> 136,
-    ".or_else"                   -> 703,
-    ".replace"                   -> 140,
-    ".starts_with"               -> 66,
-    ".substring"                 -> 126,
-    ".to_string"                 -> 146,
-    ".upper"                     -> 324,
-    "add"                        -> 1392,
-    "agg"                        -> 877,
-    "braces"                     -> 73,
+    ".is_not_null"               -> 211,
+    ".is_null"                   -> 206,
+    ".lower"                     -> 134,
+    ".or_else"                   -> 701,
+    ".replace"                   -> 135,
+    ".starts_with"               -> 67,
+    ".substring"                 -> 125,
+    ".to_string"                 -> 147,
+    ".upper"                     -> 325,
+    "add"                        -> 1385,
+    "agg"                        -> 870,
+    "braces"                     -> 74,
     "count line"                 -> 201,
-    "count_if"                   -> 256,
-    "dedup"                      -> 204,
-    "def"                        -> 245,
-    "def with a return type"     -> 154,
-    "exclude"                    -> 449,
-    "flow subquery"              -> 280,
-    "fragment"                   -> 1566,
-    "interpolated string"        -> 147,
-    "join line"                  -> 166,
-    "join on a key"              -> 53,
-    "limit by a name"            -> 34,
-    "method"                     -> 1297,
-    "model"                      -> 299,
-    "model with arguments"       -> 349,
-    "model with named arguments" -> 191,
+    "count_if"                   -> 252,
+    "dedup"                      -> 205,
+    "def"                        -> 242,
+    "def with a return type"     -> 152,
+    "exclude"                    -> 453,
+    "flow subquery"              -> 279,
+    "fragment"                   -> 1565,
+    "interpolated string"        -> 146,
+    "join line"                  -> 161,
+    "join on a key"              -> 51,
+    "limit by a name"            -> 33,
+    "method"                     -> 1290,
+    "model"                      -> 296,
+    "model with arguments"       -> 345,
+    "model with named arguments" -> 194,
     "name = value"               -> 1599,
-    "order by line"              -> 523,
-    "parameter"                  -> 504,
-    "pivot"                      -> 181,
-    "rename"                     -> 482,
-    "select line"                -> 1613,
-    "set operation line"         -> 158,
+    "order by line"              -> 525,
+    "parameter"                  -> 500,
+    "pivot"                      -> 183,
+    "rename"                     -> 477,
+    "select line"                -> 1611,
+    "set operation line"         -> 159,
     "shift"                      -> 464,
     "table"                      -> 2567,
-    "val"                        -> 1171,
+    "val"                        -> 1166,
     "where after agg"            -> 326,
     "where after limit"          -> 8,
-    "where line"                 -> 1644,
-    "with"                       -> 182
+    "where line"                 -> 1641,
+    "with"                       -> 184
   )
 
 end FlowReport

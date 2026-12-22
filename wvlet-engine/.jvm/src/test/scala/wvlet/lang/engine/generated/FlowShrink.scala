@@ -30,15 +30,23 @@ object FlowShrink:
     FlowProgramGenerator.mapParams(e, level)((_, v) => v)
   )
 
+  /** The operators of a source where it is used. Braces are of the definition around them */
+  private def bodyOf(s: FlowSource): Option[FlowPipe] =
+    s match
+      case FlowSource.Braces(b) =>
+        Some(b)
+      case _ =>
+        s.pipe.map(withoutParams)
+
   private def pipes(p: FlowPipe): LazyList[FlowPipe] =
-    LazyList.from(p.source.pipe).map(withoutParams) #:::
+    LazyList.from(bodyOf(p.source)) #:::
       LazyList
         .from(p.ops)
         .flatMap {
           case FlowOp.SetOp(_, _, right) =>
             Some(right)
           case FlowOp.Join(_, right, _, _, _, _) =>
-            right.pipe.map(withoutParams)
+            bodyOf(right)
           case _ =>
             None
         } #::: LazyList.tabulate(p.ops.size)(i => p.copy(ops = p.ops.take(i))) #:::
@@ -54,13 +62,12 @@ object FlowShrink:
       case FlowSource.Table(_) =>
         LazyList.empty
       case _ =>
-        val body = withoutParams(s.pipe.get)
         LazyList(FlowSource.Table("t1")) #::: (
           s match
             case FlowSource.Braces(_) =>
               LazyList.empty
             case _ =>
-              LazyList(FlowSource.Braces(body))
+              LazyList.from(bodyOf(s)).map(FlowSource.Braces(_))
         ) #::: pipes(s.pipe.get).map(s.withPipe)
 
   private def operators(o: FlowOp): LazyList[List[FlowOp]] =
@@ -149,9 +156,14 @@ object FlowShrink:
 
   /** Smaller expressions of the same type */
   private def exprs(e: E): LazyList[E] =
-    def descendants(x: E): LazyList[E] = LazyList
-      .from(x.children)
-      .flatMap(c => c #:: descendants(c))
+    def descendants(x: E): LazyList[E] =
+      val children =
+        x match
+          case E.Named(_: Form.Function, _) =>
+            x.children.map(FlowProgramGenerator.mapParams(_)((_, v) => v))
+          case _ =>
+            x.children
+      LazyList.from(children).flatMap(c => c #:: descendants(c))
     descendants(e).filter(_.t == e.t) #::: (
       e match
         case E.Named(Form.Subquery(p), v) =>

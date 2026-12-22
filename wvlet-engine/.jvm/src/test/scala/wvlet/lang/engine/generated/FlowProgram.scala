@@ -402,26 +402,35 @@ case class FlowProgram(pipe: FlowPipe):
         false
 
   /** The forms, and what [[Query.features]] doesn't tell apart */
-  def forms: Set[String] = walked._1
+  def forms: Set[String] = walked.forms
 
-  /** The names of vals and parameters that also name a column, an alias, or each other */
-  def sharedNames: Set[String] = walked._2
+  /** The names of vals and model parameters that also name a column or an alias */
+  def namesOfColumnsToo: Set[String] = (walked.vals ++ walked.modelParams) & walked.others
 
-  private lazy val walked: (Set[String], Set[String]) =
-    val out                                     = Set.newBuilder[String]
-    val bound                                   = mutable.HashSet.empty[(String, String)]
-    val others                                  = mutable.HashSet.empty[String]
-    def bind(of: String, ps: List[(String, T)]) = bound ++= ps.map(p => p._1 -> of)
-    def expr(e: E): Unit                        = e.foreach {
+  /** The names of vals that also name a parameter of a model */
+  def namesOfModelParamsToo: Set[String] = walked.vals & walked.modelParams
+
+  private case class Walked(
+      forms: Set[String],
+      vals: Set[String],
+      modelParams: Set[String],
+      others: Set[String]
+  )
+
+  private lazy val walked: Walked =
+    val out              = Set.newBuilder[String]
+    val vals             = Set.newBuilder[String]
+    val modelParams      = Set.newBuilder[String]
+    val others           = mutable.HashSet.empty[String]
+    def expr(e: E): Unit = e.foreach {
       case E.Named(f, _) =>
         out += f.feature
         f match
           case Form.Subquery(p) =>
             walk(p)
           case Form.Val(n) =>
-            bound += n -> "val"
-          case Form.Function(n, ps, args, returns) =>
-            bind(n, ps)
+            vals += n
+          case Form.Function(_, _, args, returns) =>
             args.foreach(expr)
             if returns.nonEmpty then
               out += "def with a return type"
@@ -433,8 +442,8 @@ case class FlowProgram(pipe: FlowPipe):
     def source(s: FlowSource): Unit =
       out += s.feature
       s match
-        case FlowSource.Model(n, ps, args, _, _) =>
-          bind(n, ps)
+        case FlowSource.Model(_, ps, args, _, _) =>
+          modelParams ++= ps.map(_._1)
           args.foreach(expr)
         case _ =>
       s.pipe.foreach(walk)
@@ -491,16 +500,14 @@ case class FlowProgram(pipe: FlowPipe):
                 case JoinOn.Key(_) =>
                   out += "join on a key"
                 case _ =>
-            case FlowOp.Apply(n, ps, args, _) =>
-              bind(n, ps)
+            case FlowOp.Apply(_, _, args, _) =>
               args.foreach(expr)
             case _ =>
           end match
         }
     end walk
     walk(pipe)
-    val names = bound.toList.map(_._1)
-    (out.result(), names.filter(n => others(n) || names.count(_ == n) > 1).toSet)
+    Walked(out.result(), vals.result(), modelParams.result(), others.toSet)
 
   end walked
 
@@ -524,43 +531,47 @@ end FlowProgram
 
 /** Whether names of vals and parameters are visible where they are used */
 object FlowScope:
-  private case class Env(cols: Set[String], params: Set[String]):
+  /** The columns, and the parameters with the values that the definition around them binds */
+  private case class Env(cols: Set[String], params: Map[String, E]):
     def sees(e: E): Boolean =
       e match
         case E.Named(Form.Val(n), _) =>
-          !cols(n) && !params(n)
-        case E.Named(Form.Param(n), _) =>
-          !cols(n) && params(n)
+          !cols(n) && !params.contains(n)
+        case E.Named(Form.Param(n), v) =>
+          !cols(n) && params.get(n).contains(v)
         case E.Named(Form.Function(_, ps, args, _), body) =>
-          args.forall(sees) && Env(Set.empty, ps.map(_._1).toSet).sees(body)
+          args.forall(sees) && Env(Set.empty, bound(ps, args)).sees(body)
         case E.Named(Form.Subquery(p), v) =>
           v.children.forall(sees) && pipe(p, cols, params)
         case E.Col("", n, _, _) =>
-          cols(n) && !params(n)
+          cols(n) && !params.contains(n)
         case other =>
           other.children.forall(sees)
 
-  def isWellNamed(p: FlowPipe): Boolean = pipe(p, Set.empty, Set.empty)
+  private def bound(ps: List[(String, T)], args: List[E]): Map[String, E] =
+    ps.map(_._1).zip(args).toMap
 
-  private def source(s: FlowSource, outer: Set[String], params: Set[String]): Boolean =
+  def isWellNamed(p: FlowPipe): Boolean = pipe(p, Set.empty, Map.empty)
+
+  private def source(s: FlowSource, outer: Set[String], params: Map[String, E]): Boolean =
     s match
       case FlowSource.Table(_) =>
         true
       case FlowSource.Model(_, ps, args, _, b) =>
-        args.forall(Env(outer, params).sees) && pipe(b, Set.empty, ps.map(_._1).toSet)
+        args.forall(Env(outer, params).sees) && pipe(b, Set.empty, bound(ps, args))
       case FlowSource.With(_, b) =>
         pipe(b, Set.empty, params)
       case FlowSource.Braces(b) =>
         pipe(b, outer, params)
 
-  private def pipe(p: FlowPipe, outer: Set[String], params: Set[String]): Boolean =
+  private def pipe(p: FlowPipe, outer: Set[String], params: Map[String, E]): Boolean =
     source(p.source, outer, params) && ops(p.copy(ops = Nil), p.ops, outer, params)
 
   private def ops(
       above: FlowPipe,
       rest: List[FlowOp],
       outer: Set[String],
-      params: Set[String]
+      params: Map[String, E]
   ): Boolean =
     rest match
       case Nil =>
@@ -600,7 +611,7 @@ object FlowScope:
                     true
               ) && filter.forall(both.sees) && items.forall(i => both.sees(i.e))
             case FlowOp.Apply(_, ps, args, body) =>
-              args.forall(env.sees) && ops(above, body, Set.empty, ps.map(_._1).toSet)
+              args.forall(env.sees) && ops(above, body, Set.empty, bound(ps, args))
             case _ =>
               true
         ok && {
