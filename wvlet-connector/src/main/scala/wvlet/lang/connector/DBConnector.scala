@@ -25,6 +25,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.SqlConnector
+import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
@@ -164,8 +165,13 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
   /** Run the body with a dedicated session sharing this connector's database state */
   private[lang] def withSession[U](body: DBConnection => U): U =
     val conn = newSession
-    try body(conn)
-    finally conn.close()
+    try
+      body(conn)
+    catch
+      case e: SQLException =>
+        throw DuckDBFileAccess.deniedError(e).getOrElse(e)
+    finally
+      conn.close()
 
   /**
     * Execute a DDL/DML statement on a dedicated session, exposing a cancellation handle while the

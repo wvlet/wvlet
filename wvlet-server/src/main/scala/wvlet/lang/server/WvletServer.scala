@@ -1,6 +1,7 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.{StatusCode, UrlRedaction}
+import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.api.v1.access.AccessApi
@@ -184,6 +185,12 @@ case class WvletServerConfig(
         "Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none"
     )
     allowRemote: Seq[String] = Nil,
+    @option(
+      prefix = "--duckdb-external-access",
+      description =
+        "Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off"
+    )
+    duckdbExternalAccess: Boolean = false,
     @option(
       prefix = "--allow-driver-install",
       description =
@@ -782,6 +789,12 @@ object WvletServer extends LogSupport:
     // Before anything can run a query or open a connector's tables. A server's queries come from
     // others, so this is never undone for the life of the process
     RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
+    DuckDBFileAccess.setProcessAllowed(config.duckdbExternalAccess)
+    if config.duckdbExternalAccess then
+      warn(
+        "Queries on DuckDB connectors may open any local or remote file with this server's access " +
+          "(--duckdb-external-access)"
+      )
     // Queries of others run no user code
     UdfPolicy.restrictProcess(UdfPolicy.server)
     JdbcDriver.setAutoInstall(config.allowDriverInstall)

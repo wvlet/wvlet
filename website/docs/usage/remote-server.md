@@ -145,7 +145,9 @@ wvlet server --allow-remote s3://bucket/sales/ --allow-remote https://data.examp
 - Anything else fails with `PERMISSION_DENIED`, including a connector's `tables` that name a path outside the prefixes, and tables of an [Iceberg REST catalog](../connectors/iceberg-rest.md) whose files are outside them.
 - Remote paths are never written.
 - Query strings and user info of URLs are hidden in the query list, errors, and event logs.
-- This covers file paths in Wvlet queries and what the wvlet engine reads. A DuckDB or Trino connector opens what its own table functions and raw SQL name: restrict it in that engine.
+- A DuckDB connector on a server opens no files, local or remote, even under an allowed prefix: `read_csv(...)`, `copy ... to`, `attach`, installing extensions, and changing DuckDB settings fail with `PERMISSION_DENIED`. Its in-memory tables work as usual, but a query that needs more memory than DuckDB has fails instead of using the disk. Read files with the wvlet engine, the server's default.
+- `--duckdb-external-access` lifts this for every user of the server, who can then open any file and URL that the server can. Copying tables of a source connector (such as Slack) into DuckDB and writing files from flow stages on DuckDB need it.
+- Trino and Snowflake read files with their own access, not the server's, so these options don't apply to what raw SQL and table functions name there. Restrict it in that engine, and grant `usage` on the connection (see [Access control](#access-control)) only to users who may use it. A server shared by users you don't trust needs `--access-policy`.
 
 ## Access control
 
