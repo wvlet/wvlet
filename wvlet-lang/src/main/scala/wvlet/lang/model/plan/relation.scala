@@ -889,7 +889,8 @@ case class Pivot(
         NamedType(Name.NoName, k.dataType)
     },
     // TODO Add expanded pivotKey values as fields
-    child.relationType
+    child.relationType,
+    isPivot = true
   )
 
 case class PivotKey(name: Identifier, values: List[Literal], span: Span) extends Expression:

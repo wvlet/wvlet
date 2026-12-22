@@ -15,9 +15,9 @@ package wvlet.lang.compiler.typer
 
 import wvlet.lang.api.Span
 import wvlet.lang.api.SourceLocation
+import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.Context
 import wvlet.lang.model.expr.Expression
-import wvlet.lang.model.expr.Identifier
 import wvlet.lang.model.Type
 
 object TyperError:
@@ -36,14 +36,56 @@ sealed trait TyperError:
   def message: String
   def span: Span
   def severity: TyperError.Severity                      = TyperError.Severity.Error
+  def statusCode: StatusCode                             = StatusCode.TYPE_ERROR
   def sourceLocation(using ctx: Context): SourceLocation = ctx.sourceLocationAt(span)
 
 /**
-  * Error for unresolved identifiers
+  * Error for a column that the input of an operator doesn't have
+  *
+  * @param available
+  *   the columns that the input has
+  * @param appliedFragment
+  *   the name of the fragment that reads the column, and where the query applies it
+  * @param location
+  *   the place of the column, which can be in another file than the query
+  * @param span
+  *   the span to mark in the file of the query
   */
-case class UnresolvedIdentifier(id: Identifier) extends TyperError:
-  def message: String = s"Unresolved identifier: ${id.leafName}"
-  def span: Span      = id.span
+case class ColumnNotFound(
+    name: String,
+    available: List[String],
+    appliedFragment: Option[(String, SourceLocation)],
+    location: SourceLocation,
+    span: Span,
+    override val severity: TyperError.Severity
+) extends TyperError:
+  override def statusCode: StatusCode = StatusCode.COLUMN_NOT_FOUND
+
+  override def sourceLocation(using ctx: Context): SourceLocation =
+    if location == SourceLocation.NoSourceLocation then
+      super.sourceLocation
+    else
+      location
+
+  def message: String =
+    val shown   = available.take(ColumnNotFound.maxShownColumns)
+    val more    = available.size - shown.size
+    val columns =
+      shown.mkString(", ") + (
+        if more > 0 then
+          s", and ${more} more"
+        else
+          ""
+      )
+    val fragment = appliedFragment
+      .map((f, at) => s" in '${f}' applied at ${at.locationString}")
+      .getOrElse("")
+    s"Column not found: ${name}${fragment} (available: ${columns})"
+
+end ColumnNotFound
+
+object ColumnNotFound:
+  private inline val maxShownColumns = 20
 
 /**
   * Error for type mismatches
