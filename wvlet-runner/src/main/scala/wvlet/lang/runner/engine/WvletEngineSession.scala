@@ -13,6 +13,7 @@
  */
 package wvlet.lang.runner.engine
 
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.Span
 import wvlet.lang.api.StatusCode
@@ -718,12 +719,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   /** Offer the queries of this session that don't use the GPU to the cluster behind `a` */
   def useCluster(a: PlanAccelerator): Unit = cluster = Some(a)
 
+  /** Whether queries may run on a cluster */
+  def hasCluster: Boolean = cluster.isDefined
+
   /** Whether queries of this session offload to the GPU */
   def usesGpu: Boolean = gpuOn
 
-  private def queryEngine: WvletEngine =
-    if !gpuOn then
-      cluster.fold(cpuEngine)(cpuEngine.withAccelerator)
+  private def queryEngine(using ctx: Context): WvletEngine =
+    val placement = ctx.global.queryPlacement
+    // A session that asked for the cluster gets it, also when the connector uses the GPU
+    if !gpuOn || (cluster.isDefined && placement.contains(QueryPlacement.Cluster)) then
+      cluster.fold(cpuEngine)(a => cpuEngine.withAccelerator(placement.fold(a)(a.withPlacement)))
     else
       gpuEngine.getOrElse {
         synchronized {

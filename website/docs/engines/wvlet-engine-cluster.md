@@ -57,6 +57,14 @@ The cluster port and the workers' ports use plain HTTP. The token keeps stranger
 | `cluster` | On the cluster, whatever their size. Use it to test a cluster with small data |
 | `local` | On the server |
 
+A session can choose for its own following queries, whatever the server's setting:
+
+```wvlet skip
+use device cluster   -- on the cluster
+use device local     -- on the server
+use device auto      -- by input size
+```
+
 Smaller queries stay on the server because starting them on a cluster takes longer than running them.
 
 ## Check where a query ran

@@ -88,6 +88,8 @@ case class GlobalContext(compilerOptions: CompilerOptions):
 
   var defaultCatalog: Catalog = loadCatalog(compilerOptions)
   var defaultSchema: String   = compilerOptions.schema.getOrElse("main")
+  // Set by `use device auto|local|cluster`; None: as the process's cluster is configured
+  var queryPlacement: Option[QueryPlacement] = None
 
   // Connector-name -> catalog registry for resolving `from <connector>.<table>` references
   // against the connectors activated by the current profile (#1861 Phase 2)

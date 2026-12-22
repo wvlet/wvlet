@@ -77,6 +77,12 @@ class PlanExecutorWvletEngineTest extends UniTest:
     rows.map(_("y").toString) shouldBe List("2", "4")
   }
 
+  test("should refuse use device cluster without a cluster") {
+    intercept[WvletLangException] {
+      run("use device cluster\nfrom [[1]] as t(x)")
+    }.getMessage shouldContain "--cluster-port"
+  }
+
   test("should run the queries after use device cpu on the CPU") {
     val rows = tables(run("use device cpu\nfrom [[1], [2]] as t(x) select x * 2 as y")).flatMap(
       _.rows
