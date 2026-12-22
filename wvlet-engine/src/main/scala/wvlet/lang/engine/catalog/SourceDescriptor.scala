@@ -113,10 +113,10 @@ object SourceDescriptor:
         files.open(parallelFooters)
 
   /**
-    * A new source that reads the files `d` describes, with its folder listed (and its files
-    * opened) before it is returned, so that the tasks sharing it don't each list it. With
-    * `sharedPlanning`, a folder of plain files also selects each scan's row groups once for those
-    * tasks, reading footers in parallel ([[ParquetFolder.sharedPlanning]]). With `parallelFooters`
+    * A new source that reads the files `d` describes, with its folder listed (and its files opened)
+    * before it is returned, so that the tasks sharing it don't each list it. With `sharedPlanning`,
+    * a folder of plain files also selects each scan's row groups once for those tasks, reading
+    * footers in parallel ([[ParquetFolder.sharedPlanning]]). With `parallelFooters`
     * (`parallel_folder_footers`), the folder reads its files' footers in parallel as it opens
     */
   def openListed(

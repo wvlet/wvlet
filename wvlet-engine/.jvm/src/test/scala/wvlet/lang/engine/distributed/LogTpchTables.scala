@@ -42,10 +42,10 @@ object LogTpchTables:
     EngineTPCHBench
       .tables
       .foreach { t =>
-        val (schema, rows)       = table(t)
-        val half                 = rows.size / 2
-        val (first, second)      = (rows.slice(0, half), rows.slice(half, rows.size))
-        def renamed(to: String)  = schema.mapFields(f =>
+        val (schema, rows)      = table(t)
+        val half                = rows.size / 2
+        val (first, second)     = (rows.slice(0, half), rows.slice(half, rows.size))
+        def renamed(to: String) = schema.mapFields(f =>
           if f.name == "n_name" then
             f.withName(to)
           else

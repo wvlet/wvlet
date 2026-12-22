@@ -66,7 +66,10 @@ case class LogTableFiles(
         parts,
         columns,
         Some(
-          LogTable.SizeCheck(name, files.map(_.file) ++ files.flatMap(_.deletes).map(_.file).distinct)
+          LogTable.SizeCheck(
+            name,
+            files.map(_.file) ++ files.flatMap(_.deletes).map(_.file).distinct
+          )
         )
       )
     else
@@ -112,9 +115,9 @@ object LogTableFiles:
         LogValue.NullValue
 
   /**
-    * The descriptor of the files `t` with absolute paths and only the statistics that a [[LogTable]]
-    * plans from (null counts, and integer and date bounds), since every task decodes them; None for a database on an object store,
-    * which a worker has no credentials for
+    * The descriptor of the files `t` with absolute paths and only the statistics that a
+    * [[LogTable]] plans from (null counts, and integer and date bounds), since every task decodes
+    * them; None for a database on an object store, which a worker has no credentials for
     */
   private[lstore] def descriptor(t: LogTableFiles): Option[SourceDescriptor] =
     Option.when(!RemoteAccess.isRemote(t.location)) {

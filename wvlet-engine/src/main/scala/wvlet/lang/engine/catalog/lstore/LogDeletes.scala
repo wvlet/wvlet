@@ -328,3 +328,5 @@ class DeletedLogTable(
   override def explainDetail(indent: Int): Option[String] = Some(
     s"${"  " * indent}catalog files: ${parts.size}, with delete files"
   )
+
+end DeletedLogTable

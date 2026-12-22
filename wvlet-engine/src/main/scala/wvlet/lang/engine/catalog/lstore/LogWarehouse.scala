@@ -286,7 +286,7 @@ class LogWarehouse(
       key: Option[String] = None,
       only: Option[Seq[(FileId, PartitionRow)]] = None
   ): WarehouseTable =
-    val name   = key.getOrElse(keyOf(view, row))
+    val name    = key.getOrElse(keyOf(view, row))
     val columns = columnsOf(view, id)
     val schema  = LogTableFiles.schemaOf(columns)
     val keys    =

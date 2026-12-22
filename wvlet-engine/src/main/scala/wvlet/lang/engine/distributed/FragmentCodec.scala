@@ -48,8 +48,8 @@ object FragmentCodec:
     w.result
 
   /**
-    * The plan of bytes written by [[encode]], with references into `locals`, its file sources
-    * from `files`, and the Bloom filters written as ids from `blooms`
+    * The plan of bytes written by [[encode]], with references into `locals`, its file sources from
+    * `files`, and the Bloom filters written as ids from `blooms`
     */
   def decode(
       bytes: Array[Byte],

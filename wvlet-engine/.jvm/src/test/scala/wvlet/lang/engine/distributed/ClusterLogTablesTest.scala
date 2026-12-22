@@ -68,8 +68,8 @@ class ClusterLogTablesTest extends UniTest:
 
   // The plan of a query that reads every row of t
   private def withPlan[A](e: WvletEngine)(f: RuntimePlan => A): A =
-    val unit      = CompilationUnit.fromWvletString("from t select id, v")
-    val r         = compiler.compileSingleUnit(unit)
+    val unit = CompilationUnit.fromWvletString("from t select id, v")
+    val r    = compiler.compileSingleUnit(unit)
     if r.hasFailures then
       fail(r.failureReport.values.mkString("\n"))
     given Context = r.context
@@ -91,14 +91,10 @@ class ClusterLogTablesTest extends UniTest:
 
   // The source a worker opens from the bytes of a fragment that scans `s`
   private def shipped(s: TableSource): TableSource =
-    val columns = s
-      .schema
-      .fields
-      .zipWithIndex
-      .map((f, i) => Column(ColumnId(i), f.name, f.ptype))
-    val plan  = RuntimePlan.Scan(s, columns)
-    val bytes = FragmentCodec.encode(plan)
-    val back  = FragmentCodec.decode(bytes)
+    val columns = s.schema.fields.zipWithIndex.map((f, i) => Column(ColumnId(i), f.name, f.ptype))
+    val plan    = RuntimePlan.Scan(s, columns)
+    val bytes   = FragmentCodec.encode(plan)
+    val back    = FragmentCodec.decode(bytes)
     back.explain shouldBe plan.explain
     FragmentCodec.encode(back).toSeq shouldBe bytes.toSeq
     back match
@@ -165,19 +161,16 @@ class ClusterLogTablesTest extends UniTest:
   test("should fail a query whose data or delete file was removed or replaced after planning") {
     def failure(w: LogWarehouse, change: File => Unit)(
         files: SourceDescriptor.LStore => Seq[String]
-    ): WvletLangException = withCluster(w) { (e, cluster) =>
-      withPlan(e) { p =>
-        val plan = cluster.prepare(p)
-        val d    = w.table("t").descriptor.get.asInstanceOf[SourceDescriptor.LStore]
-        change(File(files(d).head))
-        intercept[WvletLangException](result(cluster, plan))
+    ): WvletLangException =
+      withCluster(w) { (e, cluster) =>
+        withPlan(e) { p =>
+          val plan = cluster.prepare(p)
+          val d    = w.table("t").descriptor.get.asInstanceOf[SourceDescriptor.LStore]
+          change(File(files(d).head))
+          intercept[WvletLangException](result(cluster, plan))
+        }
       }
-    }
-    def replace(f: File): Unit                             = java
-      .nio
-      .file
-      .Files
-      .write(f.toPath, "replaced".getBytes)
+    def replace(f: File): Unit = java.nio.file.Files.write(f.toPath, "replaced".getBytes)
     def dataFiles(d: SourceDescriptor.LStore): Seq[String]   = d.files.files.map(_.file.path)
     def deleteFiles(d: SourceDescriptor.LStore): Seq[String] = d
       .files

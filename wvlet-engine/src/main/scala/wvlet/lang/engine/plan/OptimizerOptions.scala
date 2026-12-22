@@ -2160,8 +2160,9 @@ enum Optimization(val name: String):
       extends Optimization("distributed_provisional_join_filters")
 
   /**
-    * Cluster workers read L-Store tables on a local or shared file system, from the list of files of
-    * the version the query was planned with. Without it, a query over one runs where it was planned
+    * Cluster workers read L-Store tables on a local or shared file system, from the list of files
+    * of the version the query was planned with. Without it, a query over one runs where it was
+    * planned
     */
   case DistributedLStoreTables extends Optimization("distributed_lstore_tables")
 
