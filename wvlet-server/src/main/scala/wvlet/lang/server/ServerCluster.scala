@@ -14,6 +14,7 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.ClusterAccelerator
 import wvlet.lang.engine.distributed.ClusterOptions
@@ -49,17 +50,14 @@ case class ServerClusterConfig(
 object ServerClusterConfig:
   /** Parse `--cluster-mode`; None for `auto` */
   def parseMode(s: String): Option[ExecutionMode] =
-    s.trim.toLowerCase match
-      case "auto" =>
-        None
-      case "local" =>
-        Some(ExecutionMode.Local)
-      case "cluster" =>
-        Some(ExecutionMode.Distributed)
-      case _ =>
+    val placement = QueryPlacement
+      .of(s)
+      .getOrElse {
         throw StatusCode
           .INVALID_ARGUMENT
           .newException(s"Invalid --cluster-mode: ${s} (use auto, local, or cluster)")
+      }
+    ModeOptions().withPlacement(placement).mode
 
 /**
   * Hosts the coordinator that `wvlet cluster worker` processes join. Does nothing without a config
