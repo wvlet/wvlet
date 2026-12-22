@@ -156,7 +156,7 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 
 ## Distributed writes
 
-The contract for `save to`, CTAS, and `append to` whose result is written by cluster tasks. `WriteCommit` (`distributed/WriteCommit.scala`) is the coordinator's side of it, and a `WriteTarget` is a folder or table that files are committed to. No statement uses it yet: the coordinator still writes every result (see [Scope of v1](#scope-of-v1)).
+The contract for `save to`, CTAS, and `append to` whose result is written by cluster tasks. `WriteCommit` (`distributed/WriteCommit.scala`) is the coordinator's side of it, and a `WriteTarget` is a folder or table that files are committed to. `save to` and `append to` a folder of Parquet files use it ([Parquet folders](#parquet-folders)). Every other write statement runs on the coordinator's engine, not on the cluster, and the query details say why (see [Scope of v1](#scope-of-v1)).
 
 - The last stage of a write writes data files into the target's storage. A file is named `<write id>-<task>-<attempt>-<part>`, and `WriteCommit.start` never gives an attempt number twice in a write, also when the query runs again. So a late attempt can't overwrite a file that another attempt wrote.
 - An attempt reports its files when it finishes, with its [task commit](#task-commit), and the first attempt of a task wins. The coordinator keeps the list, so a committed write task doesn't run again when its worker is lost. Two attempts may cut the same rows into different files, so the files of two attempts are never mixed.
@@ -167,6 +167,26 @@ The contract for `save to`, CTAS, and `append to` whose result is written by clu
 - `cleanup` deletes the files that the commit doesn't name and can't come to name. A late attempt may write one more file after it. No reader sees that file, and the target's own orphan cleanup removes it. That cleanup must spare the files of a running write, which no commit names yet, by their age.
 - A query that writes isn't resumed after its coordinator is lost.
 - Model: `WvletFormal/Exchange/Write.lean` proves that the target takes the write at most once, with the files of exactly one attempt per task, all of them readable; that a failed write leaves the target unchanged; and that a replace never drops a commit it didn't see. It shows that attempt names, publishing only committed attempts, keeping files while the outcome is unknown, and looking up a lost commit are each needed. `WriteConformanceTest` replays its traces against `WriteCommit`.
+
+### Write tasks
+
+- Toggle: `distributed_writes`. Without it, a write statement runs on the coordinator's engine.
+- The planner is unchanged. A query whose whole plan runs on the cluster is a `WritingOperator`, and `TableWriter` has it write its rows (`writeRows`) instead of reading them. A query that the cluster runs only in part returns its rows, and the coordinator writes them.
+- The tasks of the last stage get a `TaskWrite` in their lease: the start of their file names and a `WriteSink`, which casts the columns to the target's types and writes them. They send no pages, and `complete` carries their files. The number of tasks is known once the stage is queued (`WriteCommit.plan`).
+- A write runs its exchanges at durability `none`: a commit marker in the exchange store wouldn't name the files. A lost worker costs a write what it costs a query at `none`, except that its committed write tasks stay committed.
+- A query near the threshold of mode selection doesn't race a write: only the cluster runs it.
+
+### Parquet folders
+
+`FolderTarget` is a new or empty folder, or for an append also a folder of Parquet files, on a local or shared file system.
+
+- The coordinator makes a hidden folder next to the target, `.<name>.<write id>/`, and attempts write in its `attempts/`. To publish, it moves the committed files to `commit/` there and renames that folder to the target. A late attempt may still hold a file open in `attempts/`, so `attempts/` itself is never published.
+- The rename is the commit. It fails on a folder with files, so of two writers that create one folder, the second gets `COMMIT_CONFLICT`. A `save to` never replaces files: a folder has no other atomic replace, and Iceberg and L-Store tables do.
+- An append to a folder with files renames `commit/` to its sub-folder `append-<write id>/`, also in one step. Readers of the folder read its sub-folders, but a glob `<folder>/*.parquet` doesn't. Folders with partitions (`key=value/`) and Delta tables are refused.
+- A published file is `part-<n>-<write id>.parquet`, in task order, which is how `landed` recognizes the write. A result without rows is one file with its columns.
+- Only the coordinator creates the hidden folder, so a worker that doesn't see it doesn't share the path. Its task fails with `NoWriteFolder` before it reads anything, and the coordinator runs the query again and writes the rows itself, with the reason in the query details.
+- Object stores have no atomic rename. A plain folder there stays unsupported, as every write to a remote path.
+- A coordinator that dies leaves the hidden folder behind, and nothing deletes it. Listings skip it, as they do every hidden folder.
 
 ## Leases and retry
 
@@ -322,7 +342,7 @@ Under `durable`, a query's coordinator state lives in the exchange's object stor
 - Workers are plain processes started over ssh.
 - Queries share a cluster's slots (fair leases, under [Leases and retry](#leases-and-retry)); `QueryService` admission limits how many run at once.
 - Under `durable`, the coordinator's state (the stage DAG, re-planning decisions, and task commits) lives in the same object store as the exchange, as `putIfAbsent` objects, so a new coordinator rebuilds it from a listing. No separate database or catalog log is needed.
-- `save to`, CTAS, and `append to` run their reads distributed and write the result on the coordinator, until [distributed writes](#distributed-writes) are wired in.
+- Only `save to` and `append to` a folder of Parquet files run on the cluster ([distributed writes](#distributed-writes)). Other write statements, their queries too, run on the coordinator's engine.
 
 ## Tests
 

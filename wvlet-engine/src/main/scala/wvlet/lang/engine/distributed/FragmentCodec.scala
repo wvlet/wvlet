@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.runtime.RuntimePlan
+import wvlet.lang.engine.vector.Schema
 
 /**
   * A [[RuntimePlan]] as bytes that another process of the same build decodes into a plan that runs
@@ -60,6 +61,18 @@ object FragmentCodec:
     val r = FragmentReader(bytes, locals, files, blooms)
     r.header()
     r.plan()
+
+  /** The bytes of a schema, read by [[decodeSchema]] of the same build */
+  def encodeSchema(schema: Schema): Array[Byte] =
+    val w = FragmentWriter(LocalObjects.none)
+    w.header()
+    w.schema(schema)
+    w.result
+
+  def decodeSchema(bytes: Array[Byte]): Schema =
+    val r = FragmentReader(bytes, LocalObjects.none)
+    r.header()
+    r.schema()
 
   /** For fragments with no Bloom filter written as an id */
   val noBlooms: Long => KeyBloom =

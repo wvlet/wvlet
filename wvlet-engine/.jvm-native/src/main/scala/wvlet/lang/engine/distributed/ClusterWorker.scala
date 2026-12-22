@@ -574,14 +574,16 @@ class ClusterWorker(
       rt.check()
       stats.tasks.incrementAndGet()
       onTaskStart(a)
+      // Before the query's work, which the coordinator would repeat
+      lease.write.foreach(_.sink.check())
       val start = System.nanoTime()
       val plan  = TaskBinder.bind(
         FragmentCodec.decode(lease.fragment, lease.locals, sources(a.query), blooms(a.query)),
         slice(rt)
       )
       stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
-      val keys = lease.keyColumns.map(c => c -> KeyStatsCollector(c, lease.keyBloomWords))
-      runPlan(rt, out, plan, keys)
+      val keys  = lease.keyColumns.map(c => c -> KeyStatsCollector(c, lease.keyBloomWords))
+      val files = runPlan(rt, out, plan, keys)
       rt.check()
       out.signal()
       val buckets =
@@ -594,7 +596,7 @@ class ClusterWorker(
       else
         spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
       val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
-      report(rt)(coordinator.complete(info.id, a, buckets, keyStats))
+      report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files))
       if spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {
           // Attempts dropped or with every page released hold nothing to spill
@@ -707,15 +709,15 @@ class ClusterWorker(
       out: AttemptOutput,
       plan: RuntimePlan,
       keys: IndexedSeq[(Int, KeyStatsCollector)]
-  ): Unit = engine.asQuery {
+  ): Seq[WrittenFile] = engine.asQuery {
     QueryToken.asQuery { token =>
       rt.runsAs(token)
       val memory = engine.newQueryMemory(taskSpillBytes)
       rt.memory = memory
       try
         MemoryContext.withCurrent(memory) {
-          val op = engine.fragmentOperator(plan, runner)
-          try
+          val op                = engine.fragmentOperator(plan, runner)
+          def sendPages(): Unit =
             val sink = ExchangeSink(
               op.schema,
               rt.lease.output,
@@ -737,6 +739,26 @@ class ClusterWorker(
             val t0 = System.nanoTime()
             sink.finish()
             stats.sinkNanos.addAndGet(System.nanoTime() - t0)
+          end sendPages
+          def writeFiles(w: TaskWrite): Seq[WrittenFile] = w
+            .sink
+            .write(
+              w.prefix,
+              op.schema,
+              Iterator
+                .continually {
+                  rt.check()
+                  op.next()
+                }
+                .takeWhile(_ != null)
+            )
+          try
+            rt.lease.write match
+              case Some(w) =>
+                writeFiles(w)
+              case None =>
+                sendPages()
+                Nil
           catch
             case e: Throwable =>
               token.abandon()

@@ -2193,6 +2193,13 @@ enum Optimization(val name: String):
     */
   case DistributedLocalVersions extends Optimization("distributed_local_versions")
 
+  /**
+    * The tasks of a query that runs on a cluster write the files of `save to` and `append to` a
+    * folder of Parquet files, and the coordinator publishes them in one commit. Without it, the
+    * statement runs on the coordinator's engine
+    */
+  case DistributedWrites extends Optimization("distributed_writes")
+
 end Optimization
 
 object Optimization:

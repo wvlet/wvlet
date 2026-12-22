@@ -7,7 +7,7 @@
 
 ## Background
 
-- Today the reads run on the cluster and the coordinator collects the rows and writes them ([distributed.md](../design/distributed.md), Scope of v1).
+- Today a write statement doesn't use the cluster at all: its query and its write run on the coordinator's engine ([distributed.md](../design/distributed.md), Scope of v1).
 - The exchange already has first-commit-wins task commits. A write needs more: its output outlives the query, other writers change the same target, and a commit's answer can be lost.
 - Every target already has an atomic commit except a plain Parquet folder: L-Store appends to its log, Iceberg swaps its metadata file.
 
@@ -23,6 +23,10 @@ Lane: Standard. The user approved the direction and auto-merge on 2026-12-22, an
 - When the commit's answer is lost, the coordinator asks the target whether the write's id landed before it tries again, and deletes nothing until it knows.
 - Cleanup deletes the write's files that no commit names. A file a late attempt writes after the cleanup is never visible, and is left to the target's orphan cleanup.
 - Statements the workers can't write stay on the coordinator, with the reason shown: keyed appends, merges, tables with constraints or defaults to check, and CSV or JSON files.
+- Parquet folders: files are written in a hidden folder next to the target, and one rename makes it the target, which must be new or empty. An append renames into a sub-folder.
+  - The syntax is a trailing slash: `save to 'dir/' with format: 'parquet'`. The local engine writes the same layout, as one file.
+  - A folder on an object store stays unsupported, as nothing there renames in one step. Iceberg and L-Store are the answer for those.
+  - When a worker doesn't share the path, the coordinator writes, and the query details say so.
 - Order: the Lean model and `WriteCommit`, Parquet folders, L-Store, Iceberg, then docs and the measurement.
 
 ## Alternatives and Why Not?

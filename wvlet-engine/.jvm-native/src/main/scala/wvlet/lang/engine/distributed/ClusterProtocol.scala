@@ -82,10 +82,15 @@ final case class TaskLease(
     keyColumns: IndexedSeq[Int] = IndexedSeq.empty,
     keyBloomWords: Int = 0,
     // Every task of every input stage had committed when the task was leased
-    inputsCommitted: Boolean = false
+    inputsCommitted: Boolean = false,
+    // The task writes its rows to files instead of returning them
+    write: Option[TaskWrite] = None
 ):
   /** The consumer id this attempt's task reads its inputs as */
   def consumer: String = ClusterCoordinator.consumerId(attempt.stage, attempt.task)
+
+/** The files of a write's task attempt: their sink, and what their names start with */
+final case class TaskWrite(prefix: String, sink: WriteSink)
 
 /** Where a producer task's pages can be fetched now */
 enum ProducerLocation:
@@ -129,6 +134,8 @@ enum TaskFailure(val fault: Option[String]):
   case Access      extends TaskFailure(Some("wasn't allowed to read the data"))
   case Memory      extends TaskFailure(Some("ran out of memory"))
   case Environment extends TaskFailure(Some("can't load a part of Wvlet or its setup"))
+  // The coordinator writes the rows itself then
+  case NoWriteFolder extends TaskFailure(None)
 
 object TaskFailure:
   def of(e: Throwable): TaskFailure = Iterator
@@ -143,6 +150,8 @@ object TaskFailure:
     e match
       case _: ProducerLost | _: CoordinatorUnreachable =>
         LostInput
+      case _: WriteFolderMissing =>
+        NoWriteFolder
       case _: java.nio.file.AccessDeniedException =>
         Access
       case _: java.io.IOException | _: java.io.UncheckedIOException =>
@@ -213,13 +222,15 @@ trait CoordinatorApi:
 
   /**
     * The attempt finished with `stats` per output bucket, and the keys of its lease's `keyColumns`
-    * (those of integer values); the first attempt of a task to complete commits
+    * (those of integer values), and the `files` of a [[TaskWrite]]; the first attempt of a task to
+    * complete commits
     */
   def complete(
       worker: String,
       attempt: AttemptId,
       stats: IndexedSeq[BucketStats],
-      keys: Map[Int, KeyStats]
+      keys: Map[Int, KeyStats],
+      files: Seq[WrittenFile]
   ): Unit
 
   /** The attempt failed with `error`; `cause` says whether the query may run again */

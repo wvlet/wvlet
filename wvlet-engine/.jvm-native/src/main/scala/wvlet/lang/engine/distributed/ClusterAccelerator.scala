@@ -172,7 +172,7 @@ end ClusterAccelerator
   * row once
   */
 class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Schema)
-    extends Operator:
+    extends WritingOperator:
   private var rows: Iterator[Batch] = null
   private var result: SpooledResult = null
 
@@ -194,11 +194,17 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
     else
       null
 
+  private def execute(): SpooledResult = cancellable(cluster.run(plan, _))
+
+  def writeRows(sink: WriteSink, commit: WriteCommit): Unit = cancellable(
+    cluster.write(plan, ClusterWrite(sink, commit), _)
+  )
+
   // Cancelling the enclosing query stops the cluster's tasks
-  private def execute(): SpooledResult =
+  private def cancellable[A](f: ClusterCancel => A): A =
     val cancel = ClusterCancel(progress)
     val hook   = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
-    try cluster.run(plan, cancel)
+    try f(cancel)
     finally hook.foreach(_.close())
 
   override def close(): Unit =

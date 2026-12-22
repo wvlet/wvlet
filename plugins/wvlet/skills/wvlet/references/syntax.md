@@ -346,6 +346,7 @@ save to daily_orders              -- create or replace a table
 
 from orders
 save to 'out/orders.parquet'      -- write a file
+save to 'out/orders/' with format: 'parquet'  -- a new folder of Parquet files (wvlet engine)
 
 from 'data/events.parquet'        -- Parquet to an Iceberg table (wvlet engine, local folder)
 save to 'lake/events' with format: 'iceberg', partition_by: 'country'

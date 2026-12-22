@@ -31,6 +31,13 @@ import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.engine.distributed.FolderTarget
+import wvlet.lang.engine.distributed.WriteCommit
+import wvlet.lang.engine.distributed.WriteFiles
+import wvlet.lang.engine.distributed.WriteFolderMissing
+import wvlet.lang.engine.distributed.WriteSink
+import wvlet.lang.engine.distributed.WritingOperator
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.incremental.KeyedDeletes
 import wvlet.lang.engine.incremental.RowDeletes
 import wvlet.lang.engine.incremental.ZSet
@@ -44,6 +51,7 @@ import wvlet.lang.engine.vector.*
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 import wvlet.uni.log.LogSupport
+import wvlet.uni.util.ULID
 
 import scala.collection.mutable
 import scala.util.control.NonFatal
@@ -180,15 +188,105 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * lines file chosen by the extension (or the `format` option), replacing the file. Returns the
     * tables registered again because the save may have replaced their folder, with new columns
     */
-  def saveToFile(path: String, query: Relation, options: Map[String, Any] = Map.empty)(using
-      Context
-  ): Seq[TableSource] =
-    val result = engine.execute(query)
-    DataFileWriter.write(path, unqualified(result.schema), written(result.batches), options)
-    if IcebergWriter.isTable(path) then
+  def saveToFile(
+      path: String,
+      query: Relation,
+      options: Map[String, Any] = Map.empty,
+      folderEngine: WvletEngine = engine
+  )(using Context): Seq[TableSource] =
+    if TableWriter.isParquetFolder(path, options) then
+      val opts = options.map((k, v) => k.toLowerCase -> v)
+      opts
+        .keys
+        .filterNot(Set("format", "compression"))
+        .foreach { k =>
+          throw StatusCode
+            .NOT_IMPLEMENTED
+            .newException(s"Unsupported option for a folder of Parquet files: ${k}")
+        }
+      writeFolder(path, query, append = false, folderEngine) { (from, dir) =>
+        WriteSink.of(dir, from, opts.get("compression").map(_.toString))
+      }
       reopenFolders()
     else
-      Nil
+      val result = engine.execute(query)
+      DataFileWriter.write(path, unqualified(result.schema), written(result.batches), options)
+      if IcebergWriter.isTable(path) then
+        reopenFolders()
+      else
+        Nil
+
+  /**
+    * Write the rows of `query`, run on `on`, to a folder of Parquet files in one commit. The tasks
+    * of a query on a cluster write them, unless a worker doesn't see the folder. `sinkOf` gives the
+    * sink of the query's columns in a folder
+    */
+  private def writeFolder(path: String, query: Relation, append: Boolean, on: WvletEngine)(
+      sinkOf: (Schema, String) => WriteSink
+  )(using ctx: Context): Unit =
+    val writeId         = ULID.newULIDString
+    var sink: WriteSink = null
+    val target          = FolderTarget(
+      path,
+      writeId,
+      append,
+      writeEmpty = file => sink.writeFile(file, Iterator.empty)
+    )
+    target.check()
+    val commit = WriteCommit(writeId, target, tasks = 1)
+    // Returns why the query's tasks can't write the rows, if they can't
+    def run(tasksWrite: Boolean, placed: Option[String]): Option[String] =
+      on.runQuery(query) { (op, memory) =>
+        placed.foreach(ctx.queryProgressMonitor.engineQueryPlaced)
+        lazy val planText = op.explain()
+        ctx.queryProgressMonitor.engineQueryStarted(planText, memory)
+        sink = sinkOf(op.schema, target.attempts)
+        op match
+          case w: WritingOperator if tasksWrite =>
+            try
+              w.writeRows(sink, commit)
+              None
+            catch
+              case e: WriteFolderMissing =>
+                Some(e.getMessage)
+          case _ =>
+            commit.plan(1)
+            commit
+              .start(0)
+              .foreach { attempt =>
+                val rows = Iterator
+                  .continually {
+                    memory.checkKilled()
+                    QueryToken.check()
+                    op.next()
+                  }
+                  .takeWhile(_ != null)
+                val files = sink.write(WriteFiles.prefix(writeId, 0, attempt), op.schema, rows)
+                commit.complete(0, attempt, files)
+              }
+            None
+      }
+    try
+      target.prepare()
+      run(on.optimizer.isEnabled(Optimization.DistributedWrites), None).foreach { why =>
+        warn(s"The coordinator writes ${path}: ${why}")
+        commit.rerun()
+        run(tasksWrite = false, Some(s"the cluster, and the coordinator writes the rows: ${why}"))
+      }
+      commit.commit()
+    finally
+      commit.fail()
+      // The commit decided already, and a late attempt may still write there
+      try
+        commit.cleanup()
+        if commit.phase != WriteCommit.Phase.Unknown then
+          target.close()
+      catch
+        case NonFatal(e) =>
+          warn(s"Failed to delete the hidden folder of a write next to ${path}: ${e}")
+    end try
+
+  end writeFolder
 
   // Every local table folder of the catalog, as a source that has read nothing yet. Paths aren't
   // compared: relative paths, symlinks, and letter case can name one folder in several ways
@@ -214,15 +312,41 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
     * appended as text, leaving the existing rows untouched; Parquet files are rewritten with the
     * new rows cast to the file's column types, through a temporary file. A folder holding an
     * Iceberg table gets the rows, cast to the table's column types, as a new snapshot, when they
-    * satisfy the constraints that `create table` kept in the table's properties
+    * satisfy the constraints that `create table` kept in the table's properties. A folder of
+    * Parquet files gets them in new files, written by the tasks of `folderEngine`'s query
     */
-  def appendToFile(path: String, query: Relation)(using Context): Unit =
+  def appendToFile(path: String, query: Relation, folderEngine: WvletEngine = engine)(using
+      Context
+  ): Unit =
     if path.toLowerCase.endsWith(".metadata.json") then
       throw StatusCode
         .INVALID_ARGUMENT
         .newException(
           s"Cannot append to the Iceberg metadata file ${path}: append to the table folder instead"
         )
+    if TableWriter.isParquetFolder(path) then
+      appendToFolder(path, query, folderEngine)
+    else
+      appendToDataFile(path, query)
+
+  private def appendToFolder(path: String, query: Relation, on: WvletEngine)(using Context): Unit =
+    val existing =
+      if FolderTarget.isEmpty(path) then
+        None
+      else
+        // Before its schema, as it may be no folder of Parquet files
+        FolderTarget.checkParquetFolder(path)
+        Some(unqualified(ParquetSource(path, path).schema))
+    writeFolder(path, query, append = true, on) { (from, dir) =>
+      existing match
+        case Some(schema) =>
+          WriteSink(dir, schema, positionalSources(path, schema, from, Nil).toIndexedSeq)
+        case None =>
+          WriteSink.of(dir, from, None)
+    }
+    reopenFolders()
+
+  private def appendToDataFile(path: String, query: Relation)(using Context): Unit =
     val result = engine.execute(query)
     if IcebergWriter.isTable(path) then
       // Read from the folder, not the session: it may be no table of this warehouse
@@ -265,7 +389,7 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
           DataFileWriter.appendText(path, schema, result.batches)
     end if
 
-  end appendToFile
+  end appendToDataFile
 
   /**
     * `save to <name>`: create or replace the table with the query result. With `ifNotExists` (`save
@@ -1359,42 +1483,6 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
       requireColumns(name, schema, columns)
       Array.tabulate(schema.size)(i => indexOfColumn(columns, schema(i).name))
 
-  // Re-arrange and cast the columns of a query batch into the table schema
-  private def castBatch(
-      b: Batch,
-      from: Schema,
-      to: Schema,
-      sourceOf: Array[Int],
-      defaults: IndexedSeq[Any]
-  ): Batch =
-    val cols =
-      Array.tabulate(to.size) { i =>
-        val src   = sourceOf(i)
-        val ptype = to(i).ptype
-        if src < 0 && defaults(i) == null then
-          Vec.nullVec(ptype, b.size)
-        else if src < 0 then
-          val out = VecBuilder(ptype, b.size)
-          var r   = 0
-          while r < b.size do
-            out.add(defaults(i))
-            r += 1
-          out.result()
-        else if from(src).ptype == ptype then
-          b.columns(src)
-        else
-          val v   = b.columns(src)
-          val out = VecBuilder(ptype, b.size)
-          var r   = 0
-          while r < b.size do
-            out.add(ValueOps.cast(v.get(r), from(src).ptype, ptype))
-            r += 1
-          out.result()
-      }
-    Batch(cols, b.size)
-
-  end castBatch
-
   // The rows of a keyed append, cast to the table schema, and how they match existing rows
   private case class MergeInput(
       sourceOf: Array[Int],
@@ -1591,6 +1679,58 @@ class TableWriter(engine: WvletEngine, warehouseOf: String => Option[Warehouse])
 end TableWriter
 
 object TableWriter:
+
+  /** Re-arrange and cast the columns of a query batch into the table schema */
+  private[engine] def castBatch(
+      b: Batch,
+      from: Schema,
+      to: Schema,
+      sourceOf: Array[Int],
+      defaults: IndexedSeq[Any]
+  ): Batch =
+    val cols =
+      Array.tabulate(to.size) { i =>
+        val src   = sourceOf(i)
+        val ptype = to(i).ptype
+        if src < 0 && defaults(i) == null then
+          Vec.nullVec(ptype, b.size)
+        else if src < 0 then
+          val out = VecBuilder(ptype, b.size)
+          var r   = 0
+          while r < b.size do
+            out.add(defaults(i))
+            r += 1
+          out.result()
+        else if from(src).ptype == ptype then
+          b.columns(src)
+        else
+          val v   = b.columns(src)
+          val out = VecBuilder(ptype, b.size)
+          var r   = 0
+          while r < b.size do
+            out.add(ValueOps.cast(v.get(r), from(src).ptype, ptype))
+            r += 1
+          out.result()
+      }
+    Batch(cols, b.size)
+
+  end castBatch
+
+  /**
+    * Whether a save or an append to `path` writes a folder of Parquet files: a path that ends with
+    * a slash, given as Parquet if it is saved with options, or an existing folder for an append
+    */
+  def isParquetFolder(path: String, options: Map[String, Any]): Boolean =
+    path.endsWith("/") && !path.contains("://") &&
+      options.exists((k, v) =>
+        k.equalsIgnoreCase("format") && v.toString.equalsIgnoreCase("parquet")
+      )
+
+  /** Whether an append to `path` adds to a folder of Parquet files */
+  def isParquetFolder(path: String): Boolean =
+    !path.contains("://") &&
+      (path.endsWith("/") || SourceIO.isDirectory(path)) && !IcebergWriter.isTable(path)
+
   /** The table property that keeps a warehouse table's declared defaults and constraints */
   val SpecProperty = "wvlet.table-spec"
 

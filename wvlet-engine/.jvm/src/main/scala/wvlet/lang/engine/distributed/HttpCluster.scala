@@ -61,6 +61,9 @@ class HttpCluster(
 
   def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = coordinator.run(plan, cancel)
 
+  def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = coordinator
+    .write(plan, write, cancel)
+
   def close(): Unit =
     coordinator.close()
     server.close()
