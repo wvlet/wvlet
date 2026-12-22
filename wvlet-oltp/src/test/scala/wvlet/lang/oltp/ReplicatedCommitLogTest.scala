@@ -313,6 +313,7 @@ class ReplicatedCommitLogTest extends UniTest:
     c.nodes(0).restart()
     c.nodes(1).restart()
     c.nodes(2).kill()
+    c.nodes(2).offered = 0L
     val b = c.openLog("b")
     b.append(records("b", 1 to 5))
     // Restart only after the append's delivery to node 2 failed, or node 2 could take it
