@@ -21,6 +21,7 @@ import wvlet.lang.engine.distributed.*
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.model.plan.Relation
 import wvlet.uni.cli.launcher.option
 import wvlet.uni.log.LogSupport
 
@@ -31,10 +32,12 @@ import scala.util.control.NonFatal
 
 /** The options of `engine-bench dist` */
 case class DistBenchOption(
+    @option(prefix = "--suite", description = "The queries to run: tpch or tpcds (default tpch)")
+    suite: String = "tpch",
     @option(
       prefix = "--data",
       description =
-        "A folder of TPC-H <table>.parquet files, or <table>/ folders of Parquet files, at " +
+        "A folder of the suite's <table>.parquet files, or <table>/ folders of Parquet files, at " +
           "the same path on every host (required)"
     )
     data: String = "",
@@ -134,6 +137,13 @@ case class DistBenchOption(
     )
     skipLocal: Boolean = false,
     @option(
+      prefix = "--expected-rows",
+      description =
+        "A folder that `engine-bench duckdb-rows` wrote: compare each query's distributed rows " +
+          "with DuckDB's there (the contents column); a mismatch fails the bench"
+    )
+    expectedRows: String = "",
+    @option(
       prefix = "--out-dir",
       description = "Folder of the reports (default target/distributed-bench)"
     )
@@ -145,6 +155,11 @@ case class DistBenchOption(
       throw StatusCode.INVALID_ARGUMENT.newException("--data is required")
     if !File(data).isDirectory then
       throw StatusCode.INVALID_ARGUMENT.newException(s"--data ${data} is not a folder")
+    DistributedBench.suiteOf(suite)
+    if expectedRows.nonEmpty && !File(expectedRows).isDirectory then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"--expected-rows ${expectedRows} is not a folder")
     if runs < 0 then
       throw StatusCode.INVALID_ARGUMENT.newException(s"--runs must be at least 0, but got ${runs}")
     workerList.foreach { w =>
@@ -164,23 +179,75 @@ case class DistBenchOption(
 end DistBenchOption
 
 /**
-  * `engine-bench dist`: TPC-H on worker processes on several hosts against the local engine. Each
-  * query's rows must match, and `<out>/tpch.tsv` gets each one's local and distributed times (best
-  * of the timed runs after a warm-up) and bucket joins per run. A query that fails on either engine
-  * gets its error in the `matched` column, and the next query runs. Each query's line is also
-  * appended to `<out>/progress.tsv` as soon as it finishes, and `<out>/env.txt` records the command
-  * line, the machine, and the cluster's settings.
+  * `engine-bench dist`: TPC-H or TPC-DS on worker processes on several hosts against the local
+  * engine. Each query's rows must match, and `<out>/<suite>.tsv` gets each one's local and
+  * distributed times (best of the timed runs after a warm-up) and bucket joins per run. A query
+  * that fails on either engine gets its error in the `matched` column, and the next query runs.
+  * Each query's line is also appended to `<out>/progress.tsv` as soon as it finishes, and
+  * `<out>/env.txt` records the command line, the machine, and the cluster's settings. `<out>/rows`
+  * keeps each query's distributed rows.
   */
-object DistributedTPCHBench extends LogSupport:
-  private val specPath = "spec/tpch"
+object DistributedBench extends LogSupport:
+  /** The suites that run on a cluster */
+  private[bench] def suiteOf(name: String): EngineBenchMain.Suite = EngineBenchMain
+    .suites
+    .get(name)
+    .filter(s => s.name == "tpch" || s.name == "tpcds")
+    .getOrElse(
+      throw StatusCode.INVALID_ARGUMENT.newException(s"--suite ${name} is not tpch or tpcds")
+    )
+
+  /** A suite's query, expanded for the engines, with the context it compiled in */
+  private[bench] case class SuiteQuery(name: String, query: Relation, context: Context)
+
+  /** Compile a suite's queries at a scale factor, all of them without `names` */
+  private[bench] def queriesOf(
+      suite: EngineBenchMain.Suite,
+      names: Seq[String],
+      sf: Double
+  ): Seq[SuiteQuery] =
+    val specPath = suite.specPath
+    val compiler = Compiler(
+      CompilerOptions(sourceFolders = List(specPath), workEnv = WorkEnv(specPath))
+    )
+    val units = compiler
+      .localCompilationUnits
+      .filter(_.sourceFile.fileName.matches("q[0-9]+\\.wv"))
+      .map(u => u.sourceFile.fileName.stripSuffix(".wv") -> u)
+    val wanted  = names.map(_.stripSuffix(".wv"))
+    val unknown = wanted.filterNot(units.map(_._1).toSet)
+    if unknown.nonEmpty then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"--queries: no ${unknown.mkString(", ")} in ${specPath}")
+    units
+      .filter((name, _) => wanted.isEmpty || wanted.contains(name))
+      .sortBy((name, _) => BenchmarkQueries.queryNumber(name))
+      .map { (name, u) =>
+        val unit     = BenchmarkQueries.benchUnit(u, specPath, sf)
+        val compiled = compiler.compileSingleUnit(unit)
+        if compiled.hasFailures then
+          throw BenchFailed(s"${name}: ${compiled.failureReport}")
+        val query = BenchmarkQueries
+          .queryOf(unit)
+          .getOrElse(
+            throw BenchFailed(
+              s"No query in ${name}: ${compiled.context.compilationUnit.executionPlan}"
+            )
+          )
+        SuiteQuery(name, GenSQL.expand(query, compiled.context), compiled.context)
+      }
+
+  end queriesOf
 
   private def engine(opts: DistBenchOption): WvletEngine =
-    val e = WvletEngine(
-      baseDir = specPath,
+    val suite = suiteOf(opts.suite)
+    val e     = WvletEngine(
+      baseDir = suite.specPath,
       optimizer = OptimizerOptions.fromSystem().withDisabled(opts.disabled.toSeq*)
     )
-    EngineBench
-      .tables
+    suite
+      .tablesIn(opts.data)
       .foreach { t =>
         val folder = File(opts.data, t)
         val path   =
@@ -311,54 +378,40 @@ object DistributedTPCHBench extends LogSupport:
   end run
 
   private def runQueries(opts: DistBenchOption, cluster: HttpCluster, outDir: File): Unit =
-    val runs     = opts.runs
-    val local    = engine(opts)
-    val dist     = engine(opts).withAccelerator(ClusterAccelerator(cluster))
-    val compiler = Compiler(
-      CompilerOptions(sourceFolders = List(specPath), workEnv = WorkEnv(specPath))
-    )
-    val names = Option(EngineBenchMain.list(opts.queries).map(_.stripSuffix(".wv")).toSet).filter(
-      _.nonEmpty
-    )
-    val units = compiler
-      .localCompilationUnits
-      .filter(u => u.sourceFile.fileName.matches("q[0-9]+\\.wv"))
-      .filter(u => names.forall(_.contains(u.sourceFile.fileName.stripSuffix(".wv"))))
-      .sortBy(_.sourceFile.fileName.stripPrefix("q").stripSuffix(".wv").toInt)
-      .map(u =>
-        u.sourceFile.fileName.stripSuffix(".wv") -> BenchmarkQueries.benchUnit(u, specPath, opts.sf)
-      )
+    val runs    = opts.runs
+    val local   = engine(opts)
+    val dist    = engine(opts).withAccelerator(ClusterAccelerator(cluster))
+    val suite   = suiteOf(opts.suite)
+    val rowsDir = File(outDir, "rows")
+    rowsDir.mkdirs()
     val lines    = Seq.newBuilder[String]
     val progress = File(outDir, "progress.tsv").toPath
     Files.deleteIfExists(progress)
-    lines += "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched\tbucket_joins\tdigest"
+    lines += "query\tlocal_ms\tdistributed_ms\tratio\trows\tmatched\tbucket_joins\tdigest\tcontents"
     val stageLines = Seq.newBuilder[String]
     val taskLines  = Seq.newBuilder[String]
     taskLines += "query\tstage\ttask\tleased_ms\tms\tin_mb\tout_mb"
     stageLines +=
       "query\tstage\ttasks\tmax_ms\tmedian_ms\tratio\tmax_in_mb\tmedian_in_mb\tidle_slots\tlabel"
-    for (name, unit) <- units do
-      val compiled = compiler.compileSingleUnit(unit)
-      if compiled.hasFailures then
-        throw BenchFailed(s"${name}: ${compiled.failureReport}")
-      given Context = compiled.context
-      val query     = BenchmarkQueries
-        .queryOf(unit)
-        .getOrElse(
-          throw BenchFailed(
-            s"No query in ${name}: ${summon[Context].compilationUnit.executionPlan}"
-          )
-        )
-      val sql = GenSQL.expand(query, summon[Context])
-      def time(e: WvletEngine): Either[String, (Long, Seq[String])] =
+    val checks = Seq.newBuilder[(String, ContentsCheck)]
+    for SuiteQuery(name, sql, context) <- queriesOf(
+        suite,
+        EngineBenchMain.list(opts.queries),
+        opts.sf
+      )
+    do
+      given Context                                                               = context
+      def time(e: WvletEngine): Either[String, (Long, Seq[String], EngineResult)] =
         try
-          var rows = Seq.empty[String]
-          val ms   = (0 to runs).map { _ =>
+          var rows                 = Seq.empty[String]
+          var result: EngineResult = null
+          val ms                   = (0 to runs).map { _ =>
             val start = System.nanoTime()
-            rows = e.execute(sql).toExternalRows().map(_.mkString("|")).sorted
+            result = e.execute(sql)
+            rows = result.toExternalRows().map(_.mkString("|")).sorted
             (System.nanoTime() - start) / 1_000_000
           }
-          Right((ms.drop(1).minOption.getOrElse(ms.head), rows))
+          Right((ms.drop(1).minOption.getOrElse(ms.head), rows, result))
         catch
           case NonFatal(err) =>
             Left(
@@ -367,7 +420,7 @@ object DistributedTPCHBench extends LogSupport:
       if opts.explain then
         Files.writeString(
           File(outDir, s"${name}.plan").toPath,
-          cluster.prepare(dist.runtimePlan(query)).explain
+          cluster.prepare(dist.runtimePlan(sql)).explain
         )
       val l =
         if opts.skipLocal then
@@ -401,14 +454,27 @@ object DistributedTPCHBench extends LogSupport:
             s"local error: ${err}"
           case (_, Left(err)) =>
             s"error: ${err}"
-          case (Some(Right((_, lr))), Right((_, dr))) =>
+          case (Some(Right((_, lr, _))), Right((_, dr, _))) =>
             (lr == dr).toString
           case _ =>
             ""
+      val rowsFile = File(rowsDir, s"${name}.rows")
+      Files.deleteIfExists(rowsFile.toPath)
+      d.foreach((_, _, r) => BenchContents.writeEngine(rowsFile, r.schema, r.batches))
+      val check =
+        if opts.expectedRows.isEmpty || d.isLeft then
+          ContentsCheck(ContentsStatus.NotCompared)
+        else
+          DuckDBRows.compareWith(File(opts.expectedRows), name, sql, rowsFile)
+      checks += name -> check
+      if check.detail.nonEmpty then
+        info(s"${name}: ${check.detail}")
       val line =
         s"${name}\t${lt.getOrElse(-1L)}\t${dt.getOrElse(-1L)}\t${ratio}\t${rows
             .map(_.size)
-            .getOrElse(-1)}\t${matched}\t${bucketJoins}\t${rows.map(digest).getOrElse("")}"
+            .getOrElse(-1)}\t${matched}\t${bucketJoins}\t${rows.map(digest).getOrElse("")}\t${check
+            .status
+            .label}"
       info(line)
       lines += line
       Files.writeString(progress, line + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND)
@@ -444,7 +510,7 @@ object DistributedTPCHBench extends LogSupport:
         File(outDir, "tasks.tsv").toPath,
         taskLines.result().mkString("", "\n", "\n")
       )
-    val out = File(outDir, "tpch.tsv")
+    val out = File(outDir, s"${suite.name}.tsv")
     Files.writeString(out.toPath, lines.result().mkString("", "\n", "\n"))
     info(
       s"Wrote ${out}; ${cluster.stats.lostWorkers.get()} lost workers, " +
@@ -452,7 +518,10 @@ object DistributedTPCHBench extends LogSupport:
     )
     if cluster.stats.lostWorkers.get() != 0L then
       throw BenchFailed(s"${cluster.stats.lostWorkers.get()} workers were lost")
+    val failed = checks.result().filter(_._2.status.failed).map(_._1)
+    if failed.nonEmpty then
+      throw BenchFailed(s"Rows differ from DuckDB's: ${failed.mkString(", ")}")
 
   end runQueries
 
-end DistributedTPCHBench
+end DistributedBench
