@@ -224,7 +224,8 @@ Each run writes, next to `run.tsv` under `target/cdp-bench/<run>/`:
 
 - `metrics.tsv`: per strategy, epoch, and step (init, offer, prep, journey, statistics, lazy stats), compile and execute time, status, process CPU-seconds, peak heap, and the database's version.
 - `scores.tsv`: per strategy and epoch, identity precision, recall, and F1, and the partition scores: persons and components over the mapped keys, persons split across components, components merging persons, persons whose keys are exactly one component, and whether the partition is exact.
-- `flows.tsv`: every flow run's wall time and each stage's state, time, and output rows, read from the arm's own flow-run records under `<arm>-work/`.
+- `flows.tsv`: every flow run's wall time and each stage's state, time, and output rows, read from the arm's own flow-run records under `<arm>-work/`. `B`'s segment queries are statements, not flows; their row `segment_queries` is the time between the flows before and after them.
+- `jobs.tsv`: per strategy, epoch, and job, its time (see [Per-job report](#per-job-report)).
 - `models.tsv` with `L2-auto`: per epoch and model, its application, its table, the action the engine took (`no data`, `incremental (n changes)`, or `full (reason)`), and its time.
 - `state.tsv`: per epoch, arrivals, accepted events, events in state, bytes on disk of the database and warehouse, the head version, and the files on disk of the database; and for unification, the identifiers and identity edges, the components with the largest and 99th-percentile size, the passes, whether the extraction was incremental and the source rows it read, the identifiers kept from the previous epoch whose canonical or persistent id changed, and the wall time of the unification flows against the prep step's (each pass's own time and rows are in `flows.tsv`); and for reference data, the products, campaigns, and orders with a row sealed in the epoch (`ref_products`, `ref_campaigns`, `ref_orders`, the same in every strategy), the profiles the audience step evaluated (`scope_profiles`) and those with an event accepted in the epoch (`event_profiles`), and for `L1` the profiles a reference change put in scope (`reference_profiles`) and those only it did (`reference_added`, saved by the scope flow in `reference_scope(profile_id, added)`). A recategorization of a product many profiles touched makes `reference_added` large in an epoch with few events: that fan-out is the cost of `L1`'s rule-independent scope.
 - `freshness.tsv`: per strategy, epoch, and stage (`prep`, `journey`), the accepted events, queue delay, commit time after the cutoff, the stage's maximum lag, whether it met the target, pipeline lag and end-to-end lag at p50/p95/p99, and the journey's intents with their reaction time at p50/p95/p99.
@@ -280,6 +281,24 @@ Production insert statistics run each segment's full query, so their cost grows 
 - `segment_scaling.tsv`: the same rows sorted by strategy, complexity, and audiences, plus `segmentation_exponent` and `statistics_exponent`: per strategy and complexity, the least-squares slope of log time over log audiences. 1 means time grows linearly with the segment count; `B` near 1 with a larger slope at higher complexity means each segment's query got heavier, and an `L*` slope well below 1 means its per-pass cost dominates.
 - `cdp-bench report <sweep dirs>` merges the `segment_cells.tsv` of finished sweeps into one `segment_scaling.tsv` next to the report.
 - Read `B`'s rows with `segment_cost.tsv`: `compile_ms` and `plan_nodes` show what each segment costs before it runs, and `probe_ms` (with `--segment-probe`) what its count query costs alone, so a slow statistics step can be traced to its segments.
+
+## Per-job report
+
+`cdp-bench run` ends its `summary.md` with the cost of each production job in each strategy, and with `B`'s divergence from `L0` when `B` runs. Every run and sweep cell writes the costs per epoch to `jobs.tsv`; `run` writes every comparison to `job_findings.tsv`.
+
+| Job | Work |
+| --- | --- |
+| ingestion | the erasure ledger and the events |
+| unification | identity and the job's other outputs |
+| audience build | profiles, behavior tables, activities, computed attributes |
+| segmentation | the cart window, the catalogs and order lines the rules read, the audiences and their changes |
+| statistics | the epoch statistics and the insert statistics |
+| journey | the reminder and recovery journeys, or the journey tick |
+
+- A job's time is the wall time of its flows, or of its models in `L2-auto`. Statistics add the whole `statistics` step and the lazy reads, compilation included, because `B`'s count loop is one statement block.
+- `overhead` is the rest of the prep and journey steps: compilation, audits, progress records, and commits. They can't be split over the jobs, which share a transaction. The offer and rule-change steps are left out.
+- The summary shows the median over the epochs after the first, because the first one builds `B`'s and `L2-auto`'s state in full.
+- A finding counts the rows only one side has, per output table and epoch. A table is read row by row only when its fingerprint differs. Journeys are compared by their counts of entries, actions, and outcomes, since `B`'s tick keeps its own state tables.
 
 ## Unification benchmarks
 

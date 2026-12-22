@@ -1324,6 +1324,11 @@ class CdpBenchTest extends UniTest:
                 0
             unconvergedEdges(b1) shouldBe unconverged
             splitPersons(ref, b1) shouldBe unconverged
+            // The per-job report names the split as a finding of unification
+            def differing(b: CdpBenchArm): Set[String] =
+              CdpJobReport.findings(ref, b, e).filter(_.differs).map(_.job).toSet
+            differing(b1).contains(CdpJobReport.unification) shouldBe (e.epoch == 5)
+            (differing(b3) - CdpJobReport.journey) shouldBe Set.empty
           }
           def passes(a: CdpBenchArm): Seq[Seq[String]] = text(a.rows("""from cdp.main.unify_passes
               |select epoch, pass, updated_count

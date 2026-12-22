@@ -979,10 +979,26 @@ class CdpBenchArm(
 
   // Move the flow runs a step recorded into flowMetrics, and drop them and their run-scoped stage
   // tables as a scheduler's retention sweep would; kept tables slow every later run
-  private def collectFlowRuns(epoch: Int, name: String): Unit = runStore
-    .list()
-    .sortBy(_.startedAtMillis)
-    .foreach { r =>
+  private def collectFlowRuns(epoch: Int, name: String): Unit =
+    val runs = runStore.list().sortBy(_.startedAtMillis)
+    // B's segment queries are plain statements between two flows, so the gap is their time
+    if name == "prep" && strategy.audiences.contains(CdpStrategy.segments) then
+      runs
+        .zip(runs.drop(1))
+        .find(_._2.flowName == "cdp_audiences_full")
+        .foreach { (before, after) =>
+          val ms = before.finishedAtMillis.fold(0L)(after.startedAtMillis - _)
+          flowMetrics +=
+            CdpFlowMetric(
+              arm,
+              epoch,
+              name,
+              CdpStrategy.segments.name,
+              ms,
+              Seq(CdpStageMetric("queries", "success", Some(ms), None))
+            )
+        }
+    runs.foreach { r =>
       flowMetrics +=
         CdpFlowMetric(
           arm,
@@ -1006,6 +1022,8 @@ class CdpBenchArm(
       FlowExecutor.dropRunTables(connector, r.runId, r.stages.map(_.name))
       runStore.delete(r.runId)
     }
+
+  end collectFlowRuns
 
   /**
     * Record the arm's size after epoch `e`: arrivals sealed in the epoch, events the epoch
@@ -2755,6 +2773,10 @@ object CdpBenchArm:
               .describe}\t${m.ms.round}"
         )
       )
+    Files.writeString(
+      p.resolveSibling("jobs.tsv"),
+      CdpJobReport.costsTsv(CdpJobReport.costs(rows, flows))
+    )
     Files.writeString(
       p.resolveSibling("flows.tsv"),
       (

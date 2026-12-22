@@ -384,7 +384,7 @@ object CdpBenchSweep:
         "attributes"
       case f if f.startsWith("cdp_window") =>
         "window"
-      case f if f.startsWith("cdp_audience") =>
+      case f if f.startsWith("cdp_audience") || f == CdpStrategy.segments.name =>
         "audiences"
       case "cdp_auto_publish" =>
         "events"
