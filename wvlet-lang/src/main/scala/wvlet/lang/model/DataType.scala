@@ -387,12 +387,15 @@ object DataType extends LogSupport:
     * @param keyColumns
     *   the input columns that the keys read as is, e.g. `s` of `group by t.s as k`, which have one
     *   value in each group
+    * @param isPivot
+    *   whether the values of a pivot column are also columns, which [[fields]] doesn't list
     */
   case class AggregationType(
       override val typeName: TypeName,
       groupingKeyTypes: List[NamedType],
       valueType: RelationType,
-      keyColumns: List[KeyColumn] = Nil
+      keyColumns: List[KeyColumn] = Nil,
+      isPivot: Boolean = false
   ) extends RelationType(typeName, Nil):
 
     private lazy val aggregatedFields: List[NamedType] = valueType
