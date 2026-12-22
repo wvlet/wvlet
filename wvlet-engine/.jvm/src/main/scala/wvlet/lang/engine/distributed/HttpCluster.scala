@@ -33,7 +33,7 @@ class HttpCluster(
     val options: ClusterOptions,
     host: String,
     port: Int,
-    token: String
+    token: ClusterToken
 ) extends QueryCluster
     with AutoCloseable:
   private val transport = HttpPageTransport(token, options.heartbeatMillis * 10)
@@ -77,7 +77,7 @@ class HttpClusterWorker(
     host: String,
     port: Int,
     advertisedHost: String,
-    token: String,
+    token: ClusterToken,
     options: ClusterOptions,
     spoolDir: Option[File]
 ) extends AutoCloseable:

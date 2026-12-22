@@ -44,7 +44,7 @@ class S3CompatibleClusterTest extends UniTest with wvlet.uni.log.LogSupport:
 
   private def withCluster[A](workers: Int)(f: HttpCluster => A): A =
     val options = ClusterOptions().withWorkers(workers).withSlots(2).withTasks(workers)
-    val cluster = HttpCluster(WvletEngine(), options, "127.0.0.1", 0, token)
+    val cluster = HttpCluster(WvletEngine(), options, "127.0.0.1", 0, ClusterToken(token))
     try
       val launcher = WorkerLauncher.LocalProcess(jvmOptions = Seq("-Xmx1g"))
       val configs  = (0 until workers).map { i =>

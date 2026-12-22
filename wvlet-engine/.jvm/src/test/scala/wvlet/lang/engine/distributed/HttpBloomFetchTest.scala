@@ -42,8 +42,11 @@ class HttpBloomFetchTest extends UniTest:
       else
         Array.emptyByteArray
 
-  private val server = CoordinatorServer(Api, "127.0.0.1", 0, "t")
-  private val client = HttpCoordinatorClient(s"http://127.0.0.1:${server.boundPort}", "t")
+  private val server = CoordinatorServer(Api, "127.0.0.1", 0, ClusterToken("t"))
+  private val client = HttpCoordinatorClient(
+    s"http://127.0.0.1:${server.boundPort}",
+    ClusterToken("t")
+  )
 
   override def afterAll: Unit = server.close()
 

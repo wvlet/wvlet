@@ -28,9 +28,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
   * How to start a worker process (`wvlet cluster worker`, or [[ClusterWorkerMain]]): the
   * coordinator's URL, where to listen and the host name other processes reach it by, task slots,
-  * and the spool directory. The cluster token comes from the `WVLET_CLUSTER_TOKEN` environment
-  * variable, so it never appears in a process list. `haltOnTask` (`<stage>.<task>`) makes the
-  * process exit as the first attempt of that task starts: a fault injection for tests.
+  * and the spool directory. The cluster token comes from the environment
+  * ([[ClusterToken.fromEnv]]), so it never appears in a process list. `haltOnTask`
+  * (`<stage>.<task>`) makes the process exit as the first attempt of that task starts: a fault
+  * injection for tests.
   */
 final case class ClusterWorkerConfig(
     coordinator: String,
@@ -80,8 +81,6 @@ final case class ClusterWorkerConfig(
 end ClusterWorkerConfig
 
 object ClusterWorkerConfig:
-  final val TokenEnv = "WVLET_CLUSTER_TOKEN"
-
   /** The flag that makes a worker read its token from stdin and exit when stdin closes */
   final val TokenFromStdin = "--token-from-stdin"
 
@@ -147,9 +146,9 @@ end ClusterWorkerConfig
   * stopped. Prints `wvlet-worker <id> <url>` once it serves pages. SIGTERM and SIGINT drain it
   * ([[ClusterWorker.drain]]); a second one stops it at once.
   *
-  * The token comes from `WVLET_CLUSTER_TOKEN`, or with `--token-from-stdin` from the first line of
-  * stdin; the process then exits when stdin closes (its launcher stopped, or its ssh connection
-  * dropped).
+  * The token comes from the environment ([[ClusterToken.fromEnv]]), or with `--token-from-stdin`
+  * from the first line of stdin; the process then exits when stdin closes (its launcher stopped, or
+  * its ssh connection dropped).
   */
 object ClusterWorkerMain extends LogSupport:
   def main(args: Array[String]): Unit =
@@ -163,16 +162,18 @@ object ClusterWorkerMain extends LogSupport:
         val watcher = Thread(() => exitOnEof(in), "wvlet-worker-stdin")
         watcher.setDaemon(true)
         watcher.start()
-        line
+        ClusterToken(line)
       else
-        sys
-          .env
-          .getOrElse(
-            ClusterWorkerConfig.TokenEnv,
+        ClusterToken
+          .fromEnv()
+          .getOrElse {
             throw StatusCode
               .INVALID_ARGUMENT
-              .newException(s"Set the cluster token in ${ClusterWorkerConfig.TokenEnv}")
-          )
+              .newException(
+                s"Set the cluster token in ${ClusterToken.Env} or a file named by ${ClusterToken
+                    .FileEnv}"
+              )
+          }
     val worker = start(config, token)
     println(s"wvlet-worker ${worker.info.id} ${worker.info.address}")
     System.out.flush()
@@ -220,7 +221,7 @@ object ClusterWorkerMain extends LogSupport:
     * (with `distributed_sized_tasks`, a slot per 2 threads), so no worker leases more than its
     * share of a stage's tasks
     */
-  def start(config: ClusterWorkerConfig, token: String): HttpClusterWorker =
+  def start(config: ClusterWorkerConfig, token: ClusterToken): HttpClusterWorker =
     val id      = config.resolvedId
     val engine  = WvletEngine()
     val options = ClusterOptions()

@@ -54,7 +54,8 @@ case class WvletClusterWorkerOption(
 /**
   * `wvlet cluster` subcommands: `worker` joins a distributed cluster as a worker process (the
   * command a coordinator's ssh launcher runs on each host). The cluster token comes from
-  * `WVLET_CLUSTER_TOKEN`, or from stdin with `--token-from-stdin`
+  * `WVLET_CLUSTER_TOKEN` or the file `WVLET_CLUSTER_TOKEN_FILE` names, or from stdin with
+  * `--token-from-stdin`
   */
 class WvletClusterCommand(opts: WvletCliGlobalOption) extends LogSupport:
 

@@ -19,6 +19,7 @@ import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.ClusterAccelerator
 import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.HttpCluster
 import wvlet.lang.engine.distributed.ModeOptions
@@ -37,13 +38,13 @@ import scala.concurrent.duration.FiniteDuration
 case class ServerClusterConfig(
     host: String,
     port: Int,
-    token: String,
+    token: ClusterToken,
     mode: Option[ExecutionMode] = None,
     options: ClusterOptions = ClusterOptions().withLiveSizing(true)
 ):
   def withHost(host: String): ServerClusterConfig               = copy(host = host)
   def withPort(port: Int): ServerClusterConfig                  = copy(port = port)
-  def withToken(token: String): ServerClusterConfig             = copy(token = token)
+  def withToken(token: ClusterToken): ServerClusterConfig       = copy(token = token)
   def withMode(mode: ExecutionMode): ServerClusterConfig        = copy(mode = Some(mode))
   def noMode(): ServerClusterConfig                             = copy(mode = None)
   def withOptions(options: ClusterOptions): ServerClusterConfig = copy(options = options)

@@ -25,7 +25,7 @@ import wvlet.uni.test.UniTest
   * consumers read them from the spools; TPC-DS on 4 workers with small joins broadcast.
   */
 class HttpClusterTest extends UniTest:
-  private val token    = "test-token"
+  private val token    = ClusterToken("test-token")
   private val spoolDir = java.io.File("target/http-cluster-test")
 
   private class Cluster(options: ClusterOptions):
@@ -99,8 +99,10 @@ class HttpClusterTest extends UniTest:
 
   test("should refuse a request without the cluster token") {
     val e = intercept[wvlet.lang.api.WvletLangException] {
-      HttpCoordinatorClient(s"http://127.0.0.1:${tpchCluster.coordinator.boundPort}", "wrong")
-        .heartbeat("w0", WorkerLoad(), draining = false)
+      HttpCoordinatorClient(
+        s"http://127.0.0.1:${tpchCluster.coordinator.boundPort}",
+        ClusterToken("wrong")
+      ).heartbeat("w0", WorkerLoad(), draining = false)
     }
     e.getMessage shouldContain "refused the cluster token"
   }

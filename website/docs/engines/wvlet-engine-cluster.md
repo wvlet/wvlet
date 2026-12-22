@@ -142,9 +142,19 @@ One host can be set up wrong: a folder isn't mounted, its disk is full, or it ha
 
 To bring a worker back sooner, fix the host and restart the worker. If every worker looks bad, none is suspended.
 
+## Change the token
+
+Keep the token in a file to change it while the cluster runs. On every host, set `WVLET_CLUSTER_TOKEN_FILE` to the file's path instead of setting `WVLET_CLUSTER_TOKEN`. The file has one token per line: a process sends the first one and accepts all of them. It reads the file again within a second or so of a change, so nothing restarts.
+
+1. Add the new token as the second line on every host.
+2. Move the new token to the first line on every host, and give it to the scrapers of the workers' `/metrics`.
+3. Remove the old token from every host.
+
+Before you start the next step, check that the file has changed on every host, and then wait a few seconds. Otherwise some requests are refused and queries can fail. A mounted Kubernetes secret can take a minute or more to change. Make the file readable only by the user that runs Wvlet. If the file is empty or can't be read, a running process keeps the tokens it has, and a new one doesn't start.
+
 ## Troubleshooting
 
 - **`No cluster worker is connected`**: with `--cluster-mode cluster`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
 - **`Worker … runs wvlet X, but the coordinator runs Y`**: install the same version on every host.
-- **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and `WVLET_CLUSTER_TOKEN`.
+- **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and the token on both hosts.
 - **A query fails with a missing file**: the path doesn't exist on that worker's host.
