@@ -3,6 +3,8 @@ slug: wvlet-engine-performance
 title: 'Wvlet: a new DBMS in Scala that runs at native speed like DuckDB'
 authors: [xerial]
 tags: [tech, release]
+description: Wvlet's own query engine runs TPC-H and TPC-DS at about DuckDB's speed on the JVM, and the same engine runs in your browser, in Python, and as a native library.
+image: ./social-card.png
 ---
 
 [Wvlet](https://wvlet.org/wvlet/) is an open-source query language that you write in the order the data flows, and read from top to bottom. SQL, by contrast, makes you read a query inside out. The `select` list that you write first runs near the end, and each step after an aggregation wraps the query in one more subquery:
@@ -13,7 +15,7 @@ Wvlet started in 2024 as a compiler from Wvlet to SQL for DuckDB, Trino, Snowfla
 
 With Wvlet's own DBMS engine, you can query Parquet, Iceberg, JSON, or CSV files with `wvlet run`, with no database to set up. You can also join a Trino table with a local CSV file in one [federated query](/docs/usage/federated-queries). SQL generation still works. The compiler generates SQL from the same plan, so the same query runs on DuckDB or Trino without changes.
 
-The Wvlet engine is written in Scala and runs on the JVM, and it runs the TPC-H and TPC-DS benchmarks at a speed comparable to DuckDB, an engine written in C++. And because the engine is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, the same code also runs as JavaScript and as native code, including inside your browser in the [Wvlet Playground](https://wvlet.org/wvlet/playground/).
+The Wvlet engine is written in Scala and runs on the JVM. On the TPC-H and TPC-DS benchmarks, its average query time is between 0.87x and 1.17x of DuckDB's, an engine written in C++. And because the engine is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, the same code also runs as JavaScript and as native code, including inside your browser in the [Wvlet Playground](https://wvlet.org/wvlet/playground/).
 
 <!-- truncate -->
 
@@ -38,7 +40,7 @@ We wanted to know whether a portable engine, written in Scala, could run at nati
 
 ![Geometric mean of each engine's query time divided by DuckDB's time. On TPC-DS, Wvlet is at 0.87x at SF10 and 0.91x at SF100. ClickHouse and DataFusion are between 1.66x and 3.23x.](./ratio-vs-duckdb.svg)
 
-Wvlet's times are close to DuckDB's on both suites. We ran ClickHouse and DataFusion in-process on the same Parquet files, each timed against DuckDB in the same run. Both used their default settings, and the queries are written in DuckDB's SQL, which ClickHouse runs with extra settings for standard SQL semantics. Neither was tuned for this machine, so read their numbers as references, not as a ranking.
+Wvlet stays between 0.87x and 1.17x of DuckDB's time on both suites at both scale factors. We ran ClickHouse and DataFusion in-process on the same Parquet files, each timed against DuckDB in the same run. Both used their default settings, and the queries are written in DuckDB's SQL, which ClickHouse runs with extra settings for standard SQL semantics. Neither was tuned for this machine, so read their numbers as references, not as a ranking.
 
 Individual queries stay close to DuckDB too, not only the average. At SF10, 80 of the 99 TPC-DS queries run within 1.5x of DuckDB's time, faster or slower. Each bar below is one query, as Wvlet's time divided by DuckDB's time:
 
@@ -105,4 +107,4 @@ See [Language Bindings](/docs/bindings/) for the status of each binding. To buil
 
 ## What's next
 
-So far, we have measured the engine on TPC benchmarks. Next, we will run it on more kinds of workloads and data. These results already show that a portable DBMS can run at native speed, and that you don't have to choose between a better query language and a fast engine.
+So far, we have measured the engine on TPC benchmarks. Next, we will run it on more kinds of workloads and data. These results already show that a portable DBMS can run at native speed, and that you don't have to choose between a better query language and a fast engine. Try it in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), or run `brew install wvlet/wvlet/wvlet` and query your own Parquet files.
