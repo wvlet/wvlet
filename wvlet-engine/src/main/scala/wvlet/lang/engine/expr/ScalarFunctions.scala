@@ -718,6 +718,20 @@ object ScalarFunctions:
     else
       math.abs(x)
 
+  /** |v| in the type of `v`, failing for a value whose absolute value the type can't hold */
+  private def absOf(v: Any): Any =
+    v match
+      case i: Int =>
+        Math.toIntExact(absExact("abs", i.toLong))
+      case l: Long =>
+        absExact("abs", l)
+      case d: Double =>
+        math.abs(d)
+      case b: JBigDecimal =>
+        b.abs()
+      case other =>
+        other
+
   /** Greatest common divisor, non-negative (0 for gcd(0, 0)) */
   private def gcd(x: Long, y: Long): Long =
     var a = absExact("gcd", x)
@@ -1320,19 +1334,7 @@ object ScalarFunctions:
     // ---- numbers ----
     reg("abs")(exactly(1)) { args =>
       val x = args.head
-      fn("abs", args, x.ptype) { a =>
-        a(0) match
-          case i: Int =>
-            math.abs(i)
-          case l: Long =>
-            math.abs(l)
-          case d: Double =>
-            math.abs(d)
-          case b: JBigDecimal =>
-            b.abs()
-          case other =>
-            other
-      }
+      fn("abs", args, x.ptype)(a => absOf(a(0)))
     }
     reg("round")(exactly(1, 2)) { args =>
       numericRound("round", args, RoundingMode.HALF_UP)

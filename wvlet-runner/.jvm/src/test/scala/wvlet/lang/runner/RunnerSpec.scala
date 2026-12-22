@@ -154,7 +154,7 @@ class RunnerSpecTPCDS extends RunnerSpec("spec/tpcds", prepareTPCDS = true)
   * Negative tests: each file states the error it must fail with in an `-- error: CODE text` line,
   * where the text is a part of the message
   */
-class RunnerSpecNeg extends RunnerSpec("spec/neg"):
+trait NegativeSpec extends RunnerSpec:
   override protected def runSpec(unit: CompilationUnit): QueryResult =
     val actual =
       try
@@ -167,6 +167,8 @@ class RunnerSpecNeg extends RunnerSpec("spec/neg"):
 
   // Failures of the expectation aren't errors that the file expects
   override protected def handleError: Throwable => Unit = e => throw e
+
+class RunnerSpecNeg extends RunnerSpec("spec/neg") with NegativeSpec
 
 object RunnerSpecNeg:
   private val Expected = """(?m)^\s*-- error: (\w+) (\S.*)$""".r

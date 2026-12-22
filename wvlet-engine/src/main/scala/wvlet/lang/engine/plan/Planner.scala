@@ -1018,7 +1018,12 @@ class Planner(
     sources
       .fileSource(path)
       .getOrElse {
-        throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported file format: ${path}")
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException(
+            s"Unsupported file format: ${path}. The wvlet engine reads Parquet, CSV, TSV, and " +
+              "JSON files, and folders of Parquet files"
+          )
       }
   )
 

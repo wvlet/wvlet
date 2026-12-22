@@ -82,6 +82,11 @@ class RunnerSpecOltp
       )
     )
 
+/** Queries of spec/engine-neg, which the wvlet engine must fail with the error they state */
+class RunnerSpecWvletEngineNeg
+    extends RunnerSpec("spec/engine-neg", engineProfile = Some(WvletEngineProfiles.of()))
+    with NegativeSpec
+
 /** spec/basic on the wvlet engine, except for specs using features the engine lacks */
 class RunnerSpecWvletEngineBasic
     extends RunnerSpec(

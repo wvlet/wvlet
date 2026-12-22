@@ -61,7 +61,8 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
       // A streamed query cancelled between reads
       case e: WvletLangException if e.statusCode == StatusCode.QUERY_CANCELLED =>
         throw WvletConnection.toSQLException(e)
-      case e: WvletLangException =>
+      // E.g., the result is closed
+      case e: WvletLangException if e.statusCode == StatusCode.INVALID_ARGUMENT =>
         throw SQLException(e.getMessage, "24000", e)
       case NonFatal(e) =>
         throw SQLException(Option(e.getMessage).getOrElse(e.toString), "HY000", e)

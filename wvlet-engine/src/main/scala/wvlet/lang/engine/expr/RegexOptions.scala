@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.vector.*
 
 import java.util.regex.Pattern
+import java.util.regex.PatternSyntaxException
 import scala.collection.mutable
 
 /**
@@ -50,11 +51,17 @@ case class RegexOptions(
           else
             p
         val folding = TextFunctions.regexCaseFolding
-        TextFunctions.compileRegex(
-          RegexSyntax.toJava(re, caseInsensitive, TextFunctions.regexLookaround, folding),
-          caseInsensitive && folding != CaseFolding.Expanded,
-          dotAll
-        )
+        try
+          TextFunctions.compileRegex(
+            RegexSyntax.toJava(re, caseInsensitive, TextFunctions.regexLookaround, folding),
+            caseInsensitive && folding != CaseFolding.Expanded,
+            dotAll
+          )
+        catch
+          case e: PatternSyntaxException =>
+            throw StatusCode
+              .INVALID_ARGUMENT
+              .newException(s"Invalid regular expression '${p}': ${e.getDescription}", e)
       }
     )
   }

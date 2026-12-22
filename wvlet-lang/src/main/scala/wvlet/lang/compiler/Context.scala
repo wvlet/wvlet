@@ -539,11 +539,9 @@ case class Context(
     foundSymbol
   end findSymbolByName
 
-  def findDataFile(path: String): Option[String] = global
-    .compilerOptions
-    .sourceFolders
-    .map(folder => dataFilePath(path))
-    .find(file => SourceIO.existsFile(file))
+  def findDataFile(path: String): Option[String] = Some(dataFilePath(path)).filter(
+    SourceIO.existsFile
+  )
 
   def findCompilationUnit(path: String): Option[CompilationUnit] = global
     .getAllCompilationUnits
