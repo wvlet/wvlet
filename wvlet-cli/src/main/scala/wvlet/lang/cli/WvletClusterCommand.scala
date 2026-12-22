@@ -40,6 +40,11 @@ case class WvletClusterWorkerOption(
     @option(prefix = "--heartbeat-millis", description = "Heartbeat interval")
     heartbeatMillis: Option[String] = None,
     @option(
+      prefix = "--drain-seconds",
+      description = "How long a stopping worker may take to finish its tasks (default: 300)"
+    )
+    drainSeconds: Option[Int] = None,
+    @option(
       prefix = "--token-from-stdin",
       description = "Read the cluster token from stdin, and exit when stdin closes"
     )
@@ -69,7 +74,8 @@ class WvletClusterCommand(opts: WvletCliGlobalOption) extends LogSupport:
         "--advertise"        -> o.advertise,
         "--slots"            -> o.slots,
         "--spool-dir"        -> o.spoolDir,
-        "--heartbeat-millis" -> o.heartbeatMillis
+        "--heartbeat-millis" -> o.heartbeatMillis,
+        "--drain-millis"     -> o.drainSeconds.map(s => (s * 1000L).toString)
       ).flatMap((k, v) => v.toSeq.flatMap(Seq(k, _))) ++ (
         if o.tokenFromStdin then
           Seq(ClusterWorkerConfig.TokenFromStdin)

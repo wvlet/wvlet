@@ -115,7 +115,7 @@ class ClusterView(conn: ServerConnection, selected: Option[String], openStages: 
       div(cls -> "wv-slots__id", titleAttr -> r.id, r.id),
       div(
         cls -> (
-          if r.lostMillis.isDefined then
+          if r.lost then
             "wv-slots__note wv-slots__note--bad"
           else
             "wv-slots__note"
@@ -130,12 +130,13 @@ class ClusterView(conn: ServerConnection, selected: Option[String], openStages: 
           cls -> "wv-slot",
           span(
             cls       -> "wv-slot__track",
-            styleAttr -> box(r.sinceMillis, r.lostMillis.getOrElse(a.toMillis), a)
+            styleAttr -> box(r.sinceMillis, r.endMillis.getOrElse(a.toMillis), a)
           ),
           r.bars.filter(_.lane == i).map(bar(_, a))
         )
       },
-      r.lostMillis
+      r.endMillis
+        .filter(_ => r.lost)
         .map { t =>
           val text = s"✕ No heartbeat since ${Fmt.clock(java.time.Instant.ofEpochMilli(t))}"
           div(

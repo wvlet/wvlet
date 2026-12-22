@@ -79,7 +79,7 @@ Runs on the local engine: local, durability none (input 1048576 bytes; local 0 m
 
 Start with **Cluster** in the [web UI](../usage/ui.md#cluster): it shows what every slot worked on and names what holds a query back, such as a skewed key, a slow or lost worker, or other queries using the slots. For scripts and alerts:
 
-- **Workers**: `getClusterInfo` of the [monitoring API](../usage/remote-server.md#monitoring-api) lists the workers with their running tasks, memory, and last heartbeat. A lost worker stays listed for an hour.
+- **Workers**: `getClusterInfo` of the [monitoring API](../usage/remote-server.md#monitoring-api) lists the workers with their running tasks, memory, and last heartbeat. Their `status` is `ACTIVE`, `DRAINING` (finishing its tasks before it leaves), `LEFT`, or `LOST`. Workers that left or were lost stay listed for an hour.
 - **Stages of a query**: `getQueryDetail` reports each stage while the query runs. A stage whose slowest task takes much longer than the median, with much more input, is skewed. A task with more than one attempt ran again after its worker was lost.
 - **Past queries**: the [job history](../usage/remote-server.md#job-history) keeps the stages of finished queries, also after a restart. For example, `from wvlet_server.job_stages where max_task_millis > median_task_millis * 5` lists stages with a slow task.
 - **Metrics**: the server's [`/metrics`](../usage/remote-server.md#metrics-and-health-checks) covers the whole cluster. Each worker serves its own at the URL it prints when it starts, with the cluster token as the bearer token. Set `--port` to scrape it at a fixed address.
@@ -107,7 +107,8 @@ The server holds a query's whole result in memory before returning it. Aggregate
 ## Add and remove workers
 
 - **Add** a worker at any time. The next query uses it.
-- **Remove** a worker by stopping its process. Its running tasks start again on the others, and some queries start over. Stop workers when the cluster is idle to avoid that.
+- **Remove** a worker with Ctrl-C or `SIGTERM` (`kill <pid>`), which systemd and Kubernetes send too. It takes no new tasks, finishes the running ones, and exits once no query needs their output, so no query fails or starts over. Stop it a second time to exit at once.
+- **Restart workers one at a time**, for example to upgrade the host: start the new worker, then stop the old one. If you set `--id`, give the new one another id. The last worker of a cluster also finishes the queries that are already running.
 - **Restart the server**, and the workers join again by themselves. Its running queries fail.
 
 Workers take these options:
@@ -117,7 +118,12 @@ Workers take these options:
 | `--slots <n>` | Tasks the worker runs at once (default: one per two CPUs) |
 | `--advertise <host>` | Host name the server and other workers reach it by (default: its host name) |
 | `--port <port>` | Port of its pages (default: any free port). Set it to open one port in a firewall |
+| `--drain-seconds <n>` | How long a stopping worker may take to finish its tasks (default: 300) |
 | `--spool-dir <dir>` | Folder for pages that don't fit in memory (default: the system's temporary folder) |
+
+A stopping worker waits up to 5 minutes; change that with `--drain-seconds`. Give the process manager at least as long before it kills the process: `TimeoutStopSec` in systemd (90 seconds by default) or `terminationGracePeriodSeconds` in Kubernetes (30 seconds by default).
+
+If a worker dies without draining, the server notices after 10 seconds without a heartbeat. Its tasks start again on the others, and some queries start over.
 
 ## Troubleshooting
 

@@ -14,6 +14,7 @@
 package wvlet.lang.ui.server
 
 import wvlet.lang.api.v1.frontend.ClusterActivity
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
@@ -121,18 +122,22 @@ object ClusterFinding:
 
   end slowWorker
 
-  private def liveSlots(a: ClusterActivity): Int = a
-    .cluster
-    .map(_.workers.filter(_.live).map(_.slots).sum)
-    .getOrElse(0)
-
   private def waiting(a: ClusterActivity): Option[ClusterFinding] =
-    val stages  = a.parts.filter(_.running).flatMap(_.stages)
-    val queued  = stages.map(_.queuedTasks).sum
-    val running = stages.map(_.runningTasks).sum
-    val slots   = liveSlots(a)
-    val own     = ClusterTimeline.ownIds(a)
-    val others  = a.spans.count(s => s.endedMillis.isEmpty && !own.contains(s.clusterQueryId))
+    val queued = a.parts.filter(_.running).flatMap(_.stages).map(_.queuedTasks).sum
+    // Slots of a draining worker are no longer there to wait for
+    val active = a
+      .cluster
+      .map(_.workers.filter(_.status == ClusterWorkerStatus.ACTIVE))
+      .getOrElse(Nil)
+    val slots         = active.map(_.slots).sum
+    val ids           = active.map(_.id).toSet
+    val own           = ClusterTimeline.ownIds(a)
+    val (mine, other) = a
+      .spans
+      .filter(s => s.endedMillis.isEmpty && ids.contains(s.worker))
+      .partition(s => own.contains(s.clusterQueryId))
+    val running = mine.size
+    val others  = other.size
     Option.when(queued > 0 && others > running && others + running >= slots)(
       WaitingForSlots(queued, others, slots)
     )

@@ -34,7 +34,7 @@ Run-time bars compare a run with earlier runs of the same plan signature (querie
 On a server that [coordinates a cluster](../engines/wvlet-engine-cluster.md), **Cluster** shows what every worker slot did while one query ran: the newest one, or the one you pick from the list below the chart (`#/cluster/<query id>`).
 
 - **The headline** names what holds the query: tasks waiting for slots that other queries use, a worker slower than the others, or one task far behind its stage. For a slow task it compares the input with the median, so you can tell a skewed key, which more workers won't help, from other causes.
-- **Slot rows** have one bar per task, labeled with its stage number. Point at a bar to see its task, worker, and time. Gaps are idle time, hatched bars are other queries' tasks, `↻` marks tasks that ran again, and a red band starts at a lost worker's last heartbeat.
+- **Slot rows** have one bar per task, labeled with its stage number. Point at a bar to see its task, worker, and time. Gaps are idle time, hatched bars are other queries' tasks, `↻` marks tasks that ran again, and a red band starts at a lost worker's last heartbeat. A worker that is stopping shows as *leaving* until its tasks are done.
 - **Stages of this query** opens the query's **Stages** tab.
 
 The server keeps the last hour of tasks, so older queries have stages but no bars. A task of a query you may not see shows only that the slot was busy.

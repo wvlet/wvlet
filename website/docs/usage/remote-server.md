@@ -208,7 +208,7 @@ The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendA
 
 - `listQueries` lists running, queued, and kept finished queries, newest first. Filter by `statuses`, `sessionId`, `profile`, `createdAfter` / `createdBefore`, and `text` (case-insensitive); page with `limit` (default 100, at most 1000) and the response's `nextPageToken`. Each entry has the status, session, profile, the first 200 characters of the query, times, queued and run milliseconds (up to now while waiting or running), result rows, the first error, and memory.
 - `getQueryDetail` returns one query's full text, the SQL it sent to DuckDB or Trino, the in-process engine's physical plan of each statement (with where it ran, on a server with a [cluster](../engines/wvlet-engine-cluster.md)), its errors, and memory. For what ran on the cluster, `clusterQueries` has each stage's status, tasks, retries, output, and the median and maximum of its tasks' time and input. Memory is the bytes held now and the peak of one statement. `memory.tracked` is false for queries on other engines, which the server does not count. Result rows stay in `getQueryInfo`.
-- `getClusterInfo` reports running, queued, and kept finished query counts against `--max-running-queries` / `--max-queued-queries`, the engine memory pool (held bytes, capacity, per-query limit, open queries, queries the low-memory killer failed), the load of query workers and engine task threads, the JVM heap, and the uptime. With a cluster, `cluster` lists its workers (whether they are live, slots, running tasks, memory, spilled bytes, and last heartbeat) and counts running and waiting tasks.
+- `getClusterInfo` reports running, queued, and kept finished query counts against `--max-running-queries` / `--max-queued-queries`, the engine memory pool (held bytes, capacity, per-query limit, open queries, queries the low-memory killer failed), the load of query workers and engine task threads, the JVM heap, and the uptime. With a cluster, `cluster` lists its workers (whether they are live, draining, or gone, slots, running tasks, memory, spilled bytes, and last heartbeat) and counts running and waiting tasks.
 
 Each user lists, reads, and cancels only their own queries; an org admin sees the org's, and a server admin sees all. Another user's query id answers "not found".
 
@@ -230,7 +230,8 @@ scrape_configs:
 | `wvlet_queries_running`, `wvlet_queries_queued` | Load against `wvlet_queries_max_running` |
 | `wvlet_queries_ended_total{status="failed"}` | Failing queries |
 | `wvlet_memory_pool_reserved_bytes`, `wvlet_heap_used_bytes` | Memory pressure |
-| `wvlet_cluster_workers`, `wvlet_cluster_lost_workers_total` | Workers that left |
+| `wvlet_cluster_workers`, `wvlet_cluster_lost_workers_total` | Workers that died or lost their connection |
+| `wvlet_cluster_workers_draining` | Workers that finish their tasks before they leave |
 | `wvlet_cluster_tasks_queued` | Tasks waiting for a free slot |
 | `wvlet_cluster_task_retries_total`, `wvlet_cluster_query_retries_total` | Work done twice |
 

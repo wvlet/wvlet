@@ -16,6 +16,7 @@ package wvlet.lang.ui.server
 import wvlet.lang.api.v1.frontend.ClusterActivity
 import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.api.v1.frontend.ClusterWorker
+import wvlet.lang.api.v1.frontend.ClusterWorkerStatus
 import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
@@ -42,7 +43,11 @@ class ClusterTimelineTest extends UniTest:
     0,
     0,
     0,
-    0
+    0,
+    if lostAt.isDefined then
+      ClusterWorkerStatus.LOST
+    else
+      ClusterWorkerStatus.ACTIVE
   )
 
   private def span(
@@ -147,7 +152,7 @@ class ClusterTimelineTest extends UniTest:
       )
     )
     rows.map(_.id) shouldBe Seq("a", "b")
-    rows.map(_.lostMillis) shouldBe Seq(None, Some(12_000L))
+    rows.map(r => (r.endMillis, r.lost)) shouldBe Seq((None, false), (Some(12_000L), true))
     rows.flatMap(_.bars.map(_.tone)) shouldBe Seq(SlotTone.Again, SlotTone.Lost)
     rows.head.lanes shouldBe 2
     rows.head.note shouldBe "idle 25.0 s"
@@ -169,7 +174,18 @@ class ClusterTimelineTest extends UniTest:
       workers = Seq(worker("b", lostAt = Some(90_000))),
       status = QueryStatus.FINISHED
     )
-    ClusterTimeline.rows(a).map(r => (r.lostMillis, r.note)) shouldBe Seq((None, "25% busy"))
+    ClusterTimeline.rows(a).map(r => (r.endMillis, r.note)) shouldBe Seq((None, "25% busy"))
+  }
+
+  test("should not call a worker lost that drained and left during the query") {
+    val left = worker("a", lostAt = Some(5_000)).copy(status = ClusterWorkerStatus.LEFT)
+    val a    = activity(
+      Seq(stage(0)),
+      Seq(span("a", 0, 0, 0, Some(4_000))),
+      workers = Seq(left, worker("b").copy(status = ClusterWorkerStatus.DRAINING))
+    )
+    ClusterTimeline.rows(a).map(r => (r.endMillis, r.lost, r.note)) shouldBe
+      Seq((Some(5_000L), false, "left the cluster"), (None, false, "leaving, 0 of 2 busy"))
   }
 
   test("should name a skewed task that holds the query") {
