@@ -21,7 +21,7 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 - [`QueueConfig`](../wvlet-server/src/main/scala/wvlet/lang/server/job/QueueConfig.scala) reads `queues.jsonc` (`--queues`, else beside `--access-policy`) at start. A mistake stops the server, unknown keys included: a dropped limit or condition would make a queue wider than its author meant.
 - Selectors choose the queue at submission, first match first, else `default`. They name leaves only, because `JobQueues` refuses a job for a queue with queues below it. A new condition goes in `QueueSelector`, `selectorKeys`, and the user docs.
 - `clientTag` and `source` are whatever the client sent. A requested `queue` is granted only when a selector resolves to it for that job, so naming a queue never widens access.
-- `${user}` and `${org}` queues are created on demand. Names are escaped (`QueueConfig.nameOf`), so a `/` in a user name can't reach another queue; org names are lowercased, as `Principal` compares them.
+- `${user}` and `${org}` queues are created on demand. Names are escaped (`QueueConfig.nameOf`), so a `/` in a user name can't reach another queue; org names are lowercased, as `Principal` compares them. A literal queue beside a placeholder only overrides that user's or org's limits: it has no queues and no selector names it, and no placeholder is at the top level beside `default`. Otherwise a user named like a queue would get its slots, or make it a queue with queues below it.
 - `QueueApi` shows a non-admin the queues their jobs may go to and the ones above. Another user's or org's on-demand queue answers NOT_FOUND.
 - Gate: `./sbt "server/testOnly *QueueConfigTest *JobQueuesTest *QueryManagerTest"`.
 

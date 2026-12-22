@@ -117,11 +117,15 @@ case class QueueConfig(
   def definitionOf(path: QueuePath): Option[QueuePath] =
     path
       .names
-      .foldLeft(Option(QueuePath.root)) { (at, name) =>
-        at.flatMap { p =>
-          Seq(name, UserQueue, OrgQueue).map(p / _).find(queues.contains)
-        }
+      .foldLeft(List(QueuePath.root)) { (parents, name) =>
+        // A user's or org's own settings come first, but only the placeholder has queues inside it
+        for
+          n <- List(name, UserQueue, OrgQueue)
+          p <- parents
+          if queues.contains(p / n)
+        yield p / n
       }
+      .headOption
 
   /** The settings of a queue other than the root */
   def limitsOf(path: QueuePath): QueueLimits = definitionOf(path)
@@ -229,6 +233,10 @@ object QueueConfig extends LogSupport:
           names.diff(names.distinct).headOption.foreach(n => fail(s"queue '${n}' is defined twice"))
           if names.contains(UserQueue) && names.contains(OrgQueue) then
             fail(s"${UserQueue} and ${OrgQueue} can't be in the same queue")
+          val placeholder = names.find(isPlaceholder)
+          // Else a user named `default` would get the queue of the jobs no selector matches
+          if parent.isRoot then
+            placeholder.foreach(p => fail(s"${p} must be inside another queue"))
           o.v
             .flatMap { (name, body) =>
               val queue = parent / name
@@ -236,10 +244,18 @@ object QueueConfig extends LogSupport:
               if name.isEmpty || name.contains('/') || (name.contains('$') && !isPlaceholder(name))
               then
                 fail(s"invalid queue name '${name}'")
-              val m      = fields(body, what, queueKeys)
+              val m = fields(body, what, queueKeys)
+              placeholder
+                .filter(_ != name)
+                .foreach { p =>
+                  if m.contains("queues") then
+                    fail(s"${what} sets the limits of one ${p}, so it can't have queues")
+                  if p == OrgQueue && name != name.toLowerCase(Locale.ROOT) then
+                    fail(s"${what} is beside ${p}, so it must be the org's name in lowercase")
+                }
               val limits = QueueLimits(
                 number(m, "maxRunning", what, 0),
-                number(m, "maxQueued", what, 0),
+                number(m, "maxQueued", what, 1),
                 number(m, "weight", what, 1).getOrElse(1),
                 number(m, "priority", what, Int.MinValue).getOrElse(0)
               )
@@ -298,6 +314,12 @@ object QueueConfig extends LogSupport:
                 fail(s"a selector names queue '${queue}', which isn't defined")
               if !isLeaf(queue) then
                 fail(s"a selector names queue '${queue}', which has queues; name one of them")
+              // Whoever has that name would share the queue with the jobs of this selector
+              if !isPlaceholder(queue.names.last) then
+                val parent = QueuePath(queue.names.init)
+                Seq(UserQueue, OrgQueue)
+                  .find(p => queues.contains(parent / p))
+                  .foreach(p => fail(s"a selector names queue '${queue}'; name '${parent / p}'"))
               QueueSelector(
                 queue,
                 users = strings(m, "user"),

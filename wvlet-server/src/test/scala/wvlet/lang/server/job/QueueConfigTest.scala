@@ -82,6 +82,20 @@ class QueueConfigTest extends UniTest:
     limits("default") shouldBe QueueLimits()
   }
 
+  test("should limit the queues inside an org's queue also when the org has its own limits") {
+    val c = QueueConfig.parse("""{
+        |  "queues": {"batch": {"queues": {
+        |    "acme": {"maxRunning": 3},
+        |    "${org}": {"maxRunning": 2, "queues": {"${user}": {"maxRunning": 1}}},
+        |  }}},
+        |  "selectors": [{"queue": "batch/${org}/${user}"}],
+        |}""".stripMargin)
+    c.limitsOf(QueuePath.parse("batch/acme")).maxRunning shouldBe Some(3)
+    c.limitsOf(QueuePath.parse("batch/acme/alice")).maxRunning shouldBe Some(1)
+    c.limitsOf(QueuePath.parse("batch/beta")).maxRunning shouldBe Some(2)
+    c.select(origin(org = Some("acme"))).toString shouldBe "batch/acme/alice"
+  }
+
   test("should keep a slash or a placeholder in a user name inside one queue") {
     def queueOf(user: String) =
       config.select(origin(user = user, org = Some("beta"), source = Some("etl"))).names
@@ -141,8 +155,15 @@ class QueueConfigTest extends UniTest:
       """{"queues": {"a": {"weight": 0}}}"""       -> "at least 1",
       """{"queues": {"a": {"maxRunning": -1}}}"""  -> "at least 0",
       """{"queues": {"a": {"maxRunning": "2"}}}""" -> "must be an integer",
-      """{"queues": {"a/b": {}}}"""                -> "invalid queue name",
-      """{"queues": {"org:${org}": {}}}"""         -> "invalid queue name",
+      """{"queues": {"a": {"maxQueued": 0}}}"""    -> "at least 1",
+      """{"queues": {"${user}": {}}}"""            -> "inside another queue",
+      """{"queues": {"a": {"queues": {"${org}": {}, "b": {"queues": {"c": {}}}}}}}""" ->
+        "can't have queues",
+      """{"queues": {"a": {"queues": {"${org}": {}, "Acme": {}}}}}""" -> "lowercase",
+      """{"queues": {"a": {"queues": {"${user}": {}, "b": {}}}}, "selectors": [{"queue": "a/b"}]}""" ->
+        "name 'a/${user}'",
+      """{"queues": {"a/b": {}}}"""                                      -> "invalid queue name",
+      """{"queues": {"org:${org}": {}}}"""                               -> "invalid queue name",
       """{"queues": {"a": {"queues": {"${user}": {}, "${org}": {}}}}}""" -> "same queue",
       """{"queues": {"default": {"queues": {"a": {}}}}}"""               -> "can't have queues",
       """{"selectors": [{"queue": "a"}]}"""                              -> "isn't defined",

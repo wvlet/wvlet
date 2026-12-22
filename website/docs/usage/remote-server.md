@@ -105,11 +105,11 @@ A queue has these settings, all optional:
 
 | Setting | Meaning |
 | --- | --- |
-| `maxRunning` | Queries running at once in the queue and the queues inside it (default: no limit of its own) |
+| `maxRunning` | Queries running at once in the queue and the queues inside it, 0 to hold them all (default: no limit of its own) |
 | `maxQueued` | Queries waiting in the queue and the queues inside it; submissions past it fail with `RESOURCE_EXHAUSTED` (default: no limit of its own) |
 | `weight` | Share of free slots against the queues beside it (default: 1). It takes effect when at least two slots are shared |
 | `priority` | Queues with a higher priority go first, even if the others never get a turn (default: 0). Prefer `weight` unless that is what you want |
-| `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org |
+| `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org. A queue beside it, such as `"acme": {"maxRunning": 5}`, sets the limits of that one user or org (org names in lowercase) |
 
 - `--max-running-queries` and `--max-queued-queries` still limit all queues together. A queue's unused share goes to the others.
 - The first selector whose conditions all match decides the queue. Conditions are `user`, `group`, `org`, `kind` (`query` or `statement`), `clientTag`, and `source`, each a value or a list of values. A query that no selector matches goes to `default`, which you can also configure.
