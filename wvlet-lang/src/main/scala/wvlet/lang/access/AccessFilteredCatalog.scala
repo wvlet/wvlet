@@ -27,12 +27,16 @@ import wvlet.lang.model.plan.TablePin
   *
   * @param served
   *   false for a catalog its connection doesn't serve, which shows nothing to non-admins
+  * @param ownTablesOnly
+  *   whether every table of `underlying` is in its own catalog. A hidden schema is then not looked
+  *   up at all, so that no request to a service tells a hidden table from a missing one
   */
 class AccessFilteredCatalog(
     val underlying: Catalog,
     principal: Principal,
     accessControl: AccessControl,
-    served: Boolean = true
+    served: Boolean = true,
+    ownTablesOnly: Boolean = false
 ) extends Catalog:
   override def catalogName: String = underlying.catalogName
   override def dbType: DBType      = underlying.dbType
@@ -84,15 +88,20 @@ class AccessFilteredCatalog(
       Nil
 
   override def findTable(schemaName: String, tableName: String): Option[Catalog.TableDef] =
-    keepVisible(underlying.findTable(schemaName, tableName), schemaName)
+    if ownTablesOnly && !schemaVisible(catalogName, schemaName) then
+      None
+    else
+      keepVisible(underlying.findTable(schemaName, tableName), schemaName)
 
   override def findTable(
       tableName: Catalog.TableName,
       defaultSchema: String
-  ): Option[Catalog.TableDef] = keepVisible(
-    underlying.findTable(tableName, defaultSchema),
-    tableName.schema.getOrElse(defaultSchema)
-  )
+  ): Option[Catalog.TableDef] =
+    val schema = tableName.schema.getOrElse(defaultSchema)
+    if tableName.catalog.exists(!schemaVisible(_, schema)) then
+      None
+    else
+      keepVisible(underlying.findTable(tableName, defaultSchema), schema)
 
   override def findTableAt(
       tableName: Catalog.TableName,

@@ -29,7 +29,7 @@ class WvletEngineConnector(config: ConnectorConfig, workEnv: WorkEnv) extends Co
 
   override def name: String          = config.name
   override def connectorType: String = WvletEngineSession.connectorType
-  override def close(): Unit         = ()
+  override def close(): Unit         = session.close()
 
 object WvletEngineConnectorFactory extends ConnectorFactory:
   override def connectorType: String = WvletEngineSession.connectorType

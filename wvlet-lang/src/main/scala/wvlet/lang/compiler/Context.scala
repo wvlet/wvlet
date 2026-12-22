@@ -95,11 +95,14 @@ case class GlobalContext(compilerOptions: CompilerOptions):
   // against the connectors activated by the current profile (#1861 Phase 2)
   val connectorCatalogs = scala.collection.mutable.Map.empty[String, ConnectorCatalogEntry]
 
-  /** Register a database imported on the in-process wvlet engine under its alias */
-  def addEngineDatabase(alias: String, catalog: Catalog): Unit =
+  /**
+    * Register a database whose tables the in-process wvlet engine reads under its alias: an
+    * imported L-Store database, or a hosted catalog of the profile
+    */
+  def addEngineDatabase(alias: String, catalog: Catalog, defaultSchema: String = "main"): Unit =
     connectorCatalogs(alias.toLowerCase) = ConnectorCatalogEntry(
       catalog,
-      "main",
+      defaultSchema,
       site = CatalogSite.Engine
     )
 
@@ -234,7 +237,17 @@ case class GlobalContext(compilerOptions: CompilerOptions):
             e
           case _ =>
             val e = entry.copy(
-              catalog = visibleCatalog(entry.catalog),
+              catalog =
+                if entry.site == CatalogSite.Engine then
+                  AccessFilteredCatalog(
+                    entry.catalog,
+                    accessPrincipal,
+                    accessPolicy,
+                    ownTablesOnly = true
+                  )
+                else
+                  visibleCatalog(entry.catalog)
+              ,
               catalogProvider = entry.catalogProvider.map(f => (n: String) => filtered(f(n)))
             )
             filteredCatalogs.put(entry, e)

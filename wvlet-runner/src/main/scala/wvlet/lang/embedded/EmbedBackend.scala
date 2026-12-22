@@ -75,14 +75,16 @@ private[lang] object EmbedBackend:
     * or else [[engineConfig]] beside its connectors
     */
   def withEngine(profile: Profile): Profile =
-    if profile.connectors.nonEmpty && WvletEngineSession.isInProcess(profile.defaultEngine) then
-      profile
-    else
-      Profile(
-        profile.name,
-        engineConfig +:
-          profile.connectors.filterNot(_.name == engineConfig.name).map(_.copy(default = false))
-      )
+    val withDefault =
+      if profile.connectors.nonEmpty && WvletEngineSession.isInProcess(profile.defaultEngine) then
+        profile
+      else
+        Profile(
+          profile.name,
+          engineConfig +:
+            profile.connectors.filterNot(_.name == engineConfig.name).map(_.copy(default = false))
+        )
+    withDefault.withHostedCatalogs()
 
   /** Statements on [[PlanExecutor]], with the profile's SQL engines and no plan cache */
   def planExecutor(baseDir: String, workEnv: WorkEnv, profile: Profile): EmbedBackend =

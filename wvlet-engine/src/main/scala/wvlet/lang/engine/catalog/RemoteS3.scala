@@ -56,7 +56,7 @@ private[engine] object RemoteS3:
         if s.anonymous then
           c.withCredentials(AwsCredentialsProvider.anonymous)
         else
-          c
+          s.credentials.fold(c)(id => c.withCredentials(S3Credentials.provider(id)))
       }
     )
   }

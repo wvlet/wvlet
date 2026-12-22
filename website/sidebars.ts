@@ -91,6 +91,7 @@ const sidebars: SidebarsConfig = {
         'engines/duckdb',
         'engines/trino',
         'engines/snowflake',
+        'connectors/iceberg-rest',
         'connectors/oltp',
         'usage/connectors',
         'usage/federated-queries',

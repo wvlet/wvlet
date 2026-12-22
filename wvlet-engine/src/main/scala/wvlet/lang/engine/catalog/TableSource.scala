@@ -453,9 +453,11 @@ class ParquetSource(
       localDescriptor
 
   // The versions that this query's source reads. Without a way to tell a later version, or for bytes
-  // that only this process holds, the query stays here
+  // or credentials that only this process holds, the query stays here
   private def remoteDescriptor: Option[SourceDescriptor] =
-    if !perQuery || HeldFiles.contains(path) || ObjectDatabases.contains(path) then
+    if !perQuery || s3.credentials.isDefined || HeldFiles.contains(path) ||
+      ObjectDatabases.contains(path)
+    then
       None
     else
       val loc = RemoteLocation.parse(path)

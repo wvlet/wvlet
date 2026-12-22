@@ -1,0 +1,312 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package wvlet.lang.engine.catalog.hosted
+
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.UrlRedaction
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.catalog.ConnectorConfig
+import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.S3Credentials
+import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.exec.RemoteCall
+import wvlet.lang.engine.vector.Schema
+import wvlet.uni.cloud.AwsCredentials
+import wvlet.uni.cloud.AwsCredentialsProvider
+import wvlet.uni.cloud.CloudErrorCode
+import wvlet.uni.cloud.CloudException
+import wvlet.uni.cloud.iceberg.IcebergLoadedTable
+import wvlet.uni.cloud.iceberg.IcebergNamespace
+import wvlet.uni.cloud.iceberg.IcebergRestCatalog
+import wvlet.uni.cloud.iceberg.IcebergRestConfig
+import wvlet.uni.cloud.iceberg.IcebergTableId
+import wvlet.uni.util.ULID
+
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+  * The tables of an Iceberg REST catalog.
+  *
+  * @param vended
+  *   read a table's files with the credentials that the catalog gives for it, and with no others
+  * @param ownCredentials
+  *   what signs the reads otherwise; None for the AWS default chain
+  * @param s3
+  *   the S3 settings of the connector, which win over those that the catalog sends
+  * @param secrets
+  *   what no message may quote, should the service send it back
+  */
+private[engine] class IcebergRestTables(
+    override val name: String,
+    override val defaultSchema: String,
+    client: IcebergRestCatalog,
+    vended: Boolean,
+    ownCredentials: Option[AwsCredentialsProvider],
+    s3: S3Settings,
+    secrets: Seq[String] = Nil,
+    clock: () => Long = () => System.currentTimeMillis()
+) extends HostedCatalog:
+  import IcebergRestTables.*
+
+  override def kind: String = "Iceberg REST catalog"
+
+  // Two catalogs of one name, in two profiles, never share credentials or what was read with them
+  private val id = s"${name}/${ULID.newULIDString}"
+
+  private val credentialIds = ConcurrentHashMap.newKeySet[String]()
+
+  // Metadata files never change, so neither do the columns of one
+  private val columnsOf =
+    new java.util.LinkedHashMap[String, Schema](16, 0.75f, true):
+      override def removeEldestEntry(e: java.util.Map.Entry[String, Schema]): Boolean =
+        size() > MaxSchemas
+
+  private def namespaceOf(schema: String): IcebergNamespace = IcebergNamespace(
+    schema.split('.').toSeq
+  )
+
+  // The catalog's settings, asked for once. A wrong uri fails here, not as a missing table
+  private def settings: Map[String, String] =
+    try
+      call(s"connect to catalog ${name}")(client.properties)
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+        throw StatusCode.CATALOG_NOT_FOUND.newException(e.getMessage)
+
+  override def schemas: Seq[String] =
+    settings
+    call(s"list the schemas of ${name}")(client.listNamespaces()).map(_.toString)
+
+  override def tables(schema: String): Seq[String] =
+    settings
+    try
+      call(s"list the tables of ${name}.${schema}")(client.listTables(namespaceOf(schema))).map(
+        _.name
+      )
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+        throw StatusCode.SCHEMA_NOT_FOUND.newException(s"Schema ${name}.${schema} is not found")
+
+  override def find(schema: String, table: String, as: String): Option[ParquetSource] =
+    settings
+    try
+      val tableId = IcebergTableId(namespaceOf(schema), table)
+      val full    = s"${name}.${schema}.${table}"
+      val loaded  = call(s"load table ${full}")(client.loadTable(tableId))
+      Some(sourceOf(loaded, full, as))
+    catch
+      case e: WvletLangException if e.statusCode == StatusCode.TABLE_NOT_FOUND =>
+        None
+
+  override def columns(schema: String, table: String): Option[Schema] = find(schema, table, table)
+    .map { t =>
+      columnsOf.synchronized(Option(columnsOf.get(t.path))) match
+        case Some(s) =>
+          s
+        case None =>
+          val s = t.schema
+          columnsOf.synchronized(columnsOf.put(t.path, s))
+          s
+    }
+
+  private def sourceOf(t: IcebergLoadedTable, full: String, as: String): ParquetSource =
+    val location = t
+      .metadataLocation
+      .getOrElse(throw failed(s"${full} has no metadata file in the ${kind}"))
+    val loc =
+      try
+        RemoteLocation.parse(location)
+      catch
+        case _: WvletLangException =>
+          throw unsupported(full, "its files are not in an object store")
+    if loc.scheme != "s3" then
+      throw unsupported(full, s"tables on ${loc.scheme}:// are not supported yet")
+    ParquetSource(as, location, s3 = settingsOf(t, full, location))
+
+  private def settingsOf(t: IcebergLoadedTable, full: String, location: String): S3Settings =
+    val sent   = settings ++ t.storageConfigFor(location)
+    val region = s3.region.orElse(sent.get("s3.region")).orElse(sent.get("client.region"))
+    if !vended then
+      // Signed with the process's own credentials, so an endpoint that the catalog sends, which
+      // would receive them, is not used
+      val own = s3.copy(region = region)
+      ownCredentials.filterNot(_ => s3.anonymous).fold(own)(p => own.withCredentials(use(id, p)))
+    else
+      def none(): Throwable = StatusCode
+        .UNAUTHENTICATED
+        .newException(
+          s"The ${kind} ${name} gave no storage credentials for ${full}. Allow the principal to " +
+            "read its data in the catalog, or set storageCredentials: aws in the connector to " +
+            "read with your own AWS credentials"
+        )
+      val initial = credentialsOf(sent).getOrElse(throw none())
+      def fresh() = credentialsOf(
+        call(s"get storage credentials for ${full}") {
+          t.copy(config = Map.empty, storageCredentials = client.loadCredentials(t.id))
+            .storageConfigFor(location)
+        }
+      )
+      val provider = VendedCredentials(initial, () => fresh(), () => none(), clock)
+      S3Settings(
+        region = region,
+        endpoint = s3.endpoint.orElse(sent.get("s3.endpoint").map(checkedEndpoint(full, _))),
+        pathStyle =
+          s3.pathStyle || sent.get("s3.path-style-access").exists(_.equalsIgnoreCase("true"))
+      ).withCredentials(use(s"${id}/${t.id}", provider))
+
+  end settingsOf
+
+  private def use(id: String, p: AwsCredentialsProvider): String =
+    credentialIds.add(id)
+    S3Credentials.register(id, p)
+    id
+
+  private def checkedEndpoint(full: String, url: String): String =
+    if S3Settings.isEndpoint(url) && RemoteAccessPolicy.Open.allows(RemoteLocation.parse(url)) then
+      url.stripSuffix("/")
+    else
+      throw unsupported(full, "the catalog sent an S3 endpoint that isn't an https URL")
+
+  /** Ask the service, as part of the query: a cancel doesn't wait for it */
+  private def call[A](what: String)(body: => A): A =
+    try
+      RemoteCall.run(body)
+    catch
+      case e: CloudException =>
+        throw errorOf(what, e)
+      case e: WvletLangException =>
+        throw e
+      case e: InterruptedException =>
+        throw e
+      case e: Exception =>
+        throw failed(
+          s"Failed to ${what}: the ${kind} can't be reached (${e.getClass.getSimpleName})"
+        )
+
+  private def errorOf(what: String, e: CloudException): WvletLangException =
+    // AWS goes on with the signed request, headers included, after the first line
+    val said =
+      secrets.foldLeft(
+        UrlRedaction.redact(e.getMessage.linesIterator.nextOption().getOrElse("").take(500))
+      )(_.replace(_, "***"))
+    e.code match
+      case CloudErrorCode.NotFound =>
+        StatusCode.TABLE_NOT_FOUND.newException(s"Failed to ${what}: ${said}")
+      case CloudErrorCode.AccessDenied =>
+        StatusCode.PERMISSION_DENIED.newException(s"Failed to ${what}: ${said}")
+      case CloudErrorCode.NoCredentials =>
+        StatusCode.UNAUTHENTICATED.newException(s"Failed to ${what}: ${said}")
+      case _ =>
+        failed(s"Failed to ${what}: ${said}")
+
+  override def close(): Unit =
+    credentialIds.forEach(S3Credentials.remove(_))
+    credentialIds.clear()
+    client.close()
+
+end IcebergRestTables
+
+private[engine] object IcebergRestTables:
+  // How many tables' columns a catalog keeps
+  private val MaxSchemas: Int = 1024
+
+  private def failed(message: String): WvletLangException = StatusCode
+    .QUERY_EXECUTION_FAILURE
+    .newException(message)
+
+  private def unsupported(table: String, why: String): WvletLangException = StatusCode
+    .NOT_IMPLEMENTED
+    .newException(s"The wvlet engine can't read ${table}: ${why}")
+
+  private def credentialsOf(settings: Map[String, String]): Option[AwsCredentials] =
+    for
+      key    <- settings.get("s3.access-key-id").filter(_.nonEmpty)
+      secret <- settings.get("s3.secret-access-key").filter(_.nonEmpty)
+    yield AwsCredentials(
+      key,
+      secret,
+      settings.get("s3.session-token").filter(_.nonEmpty),
+      settings.get("s3.session-token-expires-at-ms").flatMap(_.toLongOption)
+    )
+
+  def of(c: ConnectorConfig): IcebergRestTables =
+    val p = CatalogProperties(
+      c,
+      Set(
+        "uri",
+        "warehouse",
+        "auth",
+        "token",
+        "clientId",
+        "clientSecret",
+        "scope",
+        "oauth2ServerUri",
+        "region",
+        "service",
+        "awsProfile",
+        "roleArn",
+        "externalId",
+        "storageCredentials",
+        "s3Region",
+        "s3Endpoint",
+        "s3PathStyle",
+        "s3Anonymous"
+      )
+    )
+    val base   = IcebergRestConfig().withUri(p.uri)
+    val config = p.string("warehouse").fold(base)(base.withWarehouse)
+    val auth   = p.oneOf("auth", "none", "token", "oauth2", "sigv4")
+    p.onlyWith("auth", auth, "token", "token")
+    p.onlyWith("auth", auth, "oauth2", "clientId", "clientSecret", "scope", "oauth2ServerUri")
+    p.onlyWith("auth", auth, "sigv4", "region", "service", "awsProfile", "roleArn", "externalId")
+    // What signs the catalog's requests also signs reads of files with storageCredentials: aws
+    val aws    = Option.when(auth == "sigv4")(p.awsCredentials)
+    val signed =
+      auth match
+        case "token" =>
+          config.withBearerToken(p.required("token"))
+        case "oauth2" =>
+          val o = config.withOAuth2(p.required("clientId"), p.required("clientSecret"))
+          val s = p.string("scope").fold(o)(o.withOAuth2Scope)
+          p.string("oauth2ServerUri").fold(s)(s.withOAuth2ServerUri)
+        case "sigv4" =>
+          config.withSigV4(p.required("region"), p.string("service").getOrElse("glue"), aws.get)
+        case _ =>
+          config
+    val vended = p.oneOf("storageCredentials", "vended", "aws") == "vended"
+    val s3     = p.s3Settings
+    if vended && s3.anonymous then
+      throw p.invalid("s3Anonymous needs storageCredentials: aws")
+    IcebergRestTables(
+      c.name,
+      HostedCatalog.defaultSchemaOf(c),
+      p.guarded(
+        IcebergRestCatalog(
+          if vended then
+            signed.withVendedCredentials
+          else
+            signed
+        )
+      ),
+      vended,
+      aws,
+      s3.copy(region = s3.region.orElse(p.string("region"))),
+      secrets = Seq("token", "clientSecret").flatMap(p.string)
+    )
+
+  end of
+
+end IcebergRestTables

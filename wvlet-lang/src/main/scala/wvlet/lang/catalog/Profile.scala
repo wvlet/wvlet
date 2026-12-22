@@ -45,6 +45,24 @@ case class ConnectorConfig(
   def dbType: DBType = DBType.fromString(`type`)
 
   /**
+    * Whether this is a catalog that a service hosts, such as an Iceberg REST catalog. It runs no
+    * query: the profile's in-process wvlet engine reads its tables
+    */
+  def isHostedCatalog: Boolean = ConnectorConfig.hostedCatalogTypes.contains(`type`.toLowerCase)
+
+  /**
+    * The hosted catalogs whose tables this in-process engine reads (`Profile.withHostedCatalogs`)
+    */
+  def hostedCatalogs: Seq[ConnectorConfig] =
+    properties.get(ConnectorConfig.HostedCatalogsKey) match
+      case Some(cs: Seq[?]) =>
+        cs.collect { case c: ConnectorConfig =>
+          c
+        }
+      case _ =>
+        Nil
+
+  /**
     * The catalogs the `catalogs` property lists, as a list or a comma-separated string: the other
     * catalogs this connection serves under an access policy
     */
@@ -85,6 +103,15 @@ case class ConnectorConfig(
 
 end ConnectorConfig
 
+object ConnectorConfig:
+  /** The connector type of an Iceberg REST catalog */
+  val IcebergRest: String = "iceberg_rest"
+
+  val hostedCatalogTypes: Set[String] = Set(IcebergRest)
+
+  // A profile file can't write a ConnectorConfig here, so a property of this name does nothing
+  private[catalog] val HostedCatalogsKey: String = "$hostedCatalogs"
+
 /**
   * A named environment activating a set of connectors simultaneously. Selected with `--profile`;
   * one connector (explicit `default: true`, or the first one) is the default engine that queries
@@ -93,14 +120,66 @@ end ConnectorConfig
 case class Profile(name: String, connectors: Seq[ConnectorConfig]):
   /**
     * The engine queries compile and execute against: the connector marked `default: true`, or the
-    * first connector when none is marked.
+    * first connector when none is marked. A hosted catalog runs no query, so it is never the first
     */
   def defaultEngine: ConnectorConfig = connectors
     .find(_.default)
+    .orElse(connectors.find(!_.isHostedCatalog))
     .orElse(connectors.headOption)
     .getOrElse(
       throw StatusCode.INVALID_ARGUMENT.newException(s"Profile '${name}' has no connectors")
     )
+
+  /**
+    * Give the profile's hosted catalogs to its in-process wvlet engines, which read their tables. A
+    * profile without such an engine gets one, last, so that it is the default only when the profile
+    * has no other engine
+    */
+  def withHostedCatalogs(): Profile =
+    val hosted = connectors.filter(_.isHostedCatalog)
+    hosted
+      .find(_.default)
+      .foreach { c =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(
+            s"Connector '${c.name}' of profile '${name}' can't be the default: a catalog of type " +
+              s"${c.`type`} runs no queries. The profile's wvlet connector reads its tables"
+          )
+      }
+    hosted
+      .groupBy(_.name.toLowerCase)
+      .find(_._2.size > 1)
+      .foreach { (_, cs) =>
+        throw StatusCode
+          .INVALID_ARGUMENT
+          .newException(s"Profile '${name}' has two catalogs named '${cs.head.name}'")
+      }
+    if hosted.isEmpty then
+      this
+    else
+      def isEngine(c: ConnectorConfig) =
+        c.`type`.equalsIgnoreCase(Profile.wvletType) && c.host.isEmpty
+      val withEngine =
+        if connectors.exists(isEngine) then
+          connectors
+        else
+          val engineName =
+            Iterator
+              .iterate(Profile.wvletType)(n => s"${n}_engine")
+              .find(n => !connectors.exists(_.name.equalsIgnoreCase(n)))
+              .get
+          connectors :+ ConnectorConfig(name = engineName, `type` = Profile.wvletType)
+      copy(connectors =
+        withEngine.map { c =>
+          if isEngine(c) then
+            c.withProperty(ConnectorConfig.HostedCatalogsKey, hosted)
+          else
+            c
+        }
+      )
+
+  end withHostedCatalogs
 
   /**
     * Reject connector names that would collide with other catalog names in qualified table names
@@ -317,7 +396,10 @@ object Profile extends LogSupport:
   def getProfile(profile: String, configDir: String): Option[Profile] =
     resolveConfigPath(configDir) match
       case Some(configPath) =>
-        readProfileConfig(configPath).profiles.find(_.name == profile).map(_.checkConnectorNames())
+        readProfileConfig(configPath)
+          .profiles
+          .find(_.name == profile)
+          .map(_.withHostedCatalogs().checkConnectorNames())
       case None =>
         None
 
