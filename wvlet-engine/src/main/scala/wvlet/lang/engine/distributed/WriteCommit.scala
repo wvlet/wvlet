@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.log.LogSupport
 
 import scala.util.control.NonFatal
@@ -24,8 +26,11 @@ final case class WrittenFile(path: String, rows: Long, bytes: Long)
 enum PublishResult:
   case Committed
 
-  /** Another writer's commit came first: nothing changed */
-  case Conflict(reason: String)
+  /**
+    * The commit isn't in the target and won't be: another writer's commit came first, or the target
+    * can't take it. Only for an answer of the target; an error without one is [[Unknown]]
+    */
+  case Refused(error: WvletLangException)
 
   /** No answer: the commit may be in the target or not */
   case Unknown(reason: String)
@@ -41,7 +46,9 @@ trait WriteTarget:
   /** Whether a commit of this write is in the target */
   def landed(): Boolean
 
-  /** Every file whose name starts with this write's id, committed or not */
+  /**
+    * The files of this write, committed or not. It may list other files too, which are left alone
+    */
   def files(): Seq[String]
 
   def delete(paths: Seq[String]): Unit
@@ -68,8 +75,8 @@ object WriteFiles:
   * which attempt's files are each task's, and the one commit that publishes them. The Lean model is
   * `WvletFormal/Exchange/Write.lean`; change it first.
   *
-  * [[start]], [[complete]], [[rerun]], and [[fail]] may be called from any thread. [[publish]] and
-  * [[cleanup]] do I/O, and only the thread that runs the query calls them.
+  * [[start]], [[complete]], [[rerun]], and [[fail]] may be called from any thread. [[begin]],
+  * [[publish]], and [[cleanup]] do I/O, and only the thread that runs the query calls them.
   */
 final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) extends LogSupport:
   import WriteCommit.*
@@ -157,7 +164,9 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
   def publish(): PublishResult =
     val before = phase
     if before != Phase.Publishing && before != Phase.Unknown then
-      throw IllegalStateException(s"Write ${writeId} can't publish while ${before}")
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(s"Write ${writeId} can't publish while ${before}")
     // An interrupt or an error from here on may leave the commit in the target
     synchronized {
       current = Phase.Unknown
@@ -177,7 +186,7 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
         result match
           case PublishResult.Committed =>
             Phase.Published
-          case _: PublishResult.Conflict =>
+          case _: PublishResult.Refused =>
             Phase.Failed
           case _: PublishResult.Unknown =>
             Phase.Unknown
@@ -192,15 +201,22 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
     */
   def cleanup(): Unit =
     val (now, from, tasks) = synchronized((current, floor, committed))
-    val garbage            =
-      now match
-        case Phase.Published =>
-          val named = tasks.valuesIterator.flatMap(_.files).map(_.path).toSet
-          target.files().filterNot(named.contains)
-        case Phase.Failed =>
-          target.files()
-        case _ =>
-          target.files().filter(f => WriteFiles.attemptOf(writeId, f).exists(_ < from))
+    val named              = tasks.valuesIterator.flatMap(_.files).map(_.path).toSet
+    val garbage            = target
+      .files()
+      .filter { f =>
+        WriteFiles
+          .attemptOf(writeId, f)
+          .exists { attempt =>
+            now match
+              case Phase.Published =>
+                !named.contains(f)
+              case Phase.Failed =>
+                true
+              case _ =>
+                attempt < from
+          }
+      }
     if garbage.nonEmpty then
       target.delete(garbage)
 

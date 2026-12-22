@@ -148,12 +148,15 @@ inductive Outcome where
   | answerLost
   /-- It never reached the target. -/
   | requestLost
+  /-- The target answered that it can't take it (no access, or the table is gone). -/
+  | refused
   deriving DecidableEq, Repr
 
 def Outcome.name : Outcome → String
   | .answered => "answered"
   | .answerLost => "answerLost"
   | .requestLost => "requestLost"
+  | .refused => "refused"
 
 inductive Event where
   /-- The coordinator leases a new attempt of task `t`, which hasn't committed. -/
@@ -221,6 +224,7 @@ def Event.apply (c : Config) (e : Event) (s : Sys) : Bool × Sys :=
   | .publish o =>
     if s.phase = .publishing ∨ s.phase = .unknown then
       if c.checkLanded = true ∧ s.landed = true then (true, { s with phase := .published })
+      else if o = .refused then (true, { s with phase := .failed })
       else if o = .requestLost then (true, { s with phase := .unknown })
       else if c.mode = .replace ∧ s.base ≠ some s.log.length then
         (true, { s with phase := if o = .answered then .failed else .unknown })
@@ -556,6 +560,13 @@ theorem Inv.step {c : Config} (hc : c.Shipping) {s : Sys} (e : Event) (h : Inv c
         have hzero : s.log.countP Commit.isMine = 0 := by
           have : ¬ 0 < s.log.countP Commit.isMine := fun hh => hl ⟨hcheck, (landed_iff s).mpr hh⟩
           omega
+        split
+        · exact { h with
+            kept := by simp [Phase.isOpen]
+            readable := by simp
+            begun := by simp [Phase.isBegun]
+            mine := fun fs hfs => absurd hfs (hno fs)
+            landed := by simp }
         split
         · exact { h with
             kept := fun _ => h.kept hopen

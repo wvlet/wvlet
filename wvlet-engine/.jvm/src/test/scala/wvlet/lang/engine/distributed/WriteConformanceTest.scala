@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
 import wvlet.uni.json.JSON.JSONBoolean
@@ -107,8 +109,10 @@ class WriteConformanceTest extends UniTest:
       if outcome == "requestLost" then
         throw java.io.IOException("connection refused")
       val result =
-        if replaces && base != log then
-          PublishResult.Conflict("the target changed")
+        if outcome == "refused" then
+          PublishResult.Refused(StatusCode.PERMISSION_DENIED.newException("read-only"))
+        else if replaces && base != log then
+          PublishResult.Refused(StatusCode.COMMIT_CONFLICT.newException("the target changed"))
         else
           log += 1
           mine += 1
@@ -197,7 +201,7 @@ class WriteConformanceTest extends UniTest:
             commit.publish()
             true
           catch
-            case _: IllegalStateException =>
+            case e: WvletLangException if e.statusCode == StatusCode.UNEXPECTED_STATE =>
               false
         case "cleanup" =>
           commit.cleanup()
@@ -235,7 +239,7 @@ class WriteConformanceTest extends UniTest:
   )
 
   test("should replay every write trace of the model on WriteCommit") {
-    writes.size shouldBe 138
+    writes.size shouldBe 142
     val phases = mutable.Map.empty[String, Int].withDefaultValue(0)
     writes.foreach { trace =>
       val name  = str(trace("name"))
@@ -269,6 +273,17 @@ class WriteConformanceTest extends UniTest:
     commit.complete(0, a, Nil) shouldBe true
     intercept[java.io.IOException](commit.begin())
     commit.phase shouldBe WriteCommit.Phase.Failed
+  }
+
+  test("should clean up only the files of its own write") {
+    val target = MemoryTarget(replaces = false)
+    val other  = s"data/${writeId}0-0-0-0.parquet"
+    val own    = pathOf(0, 0, 0)
+    target.store ++= Seq(other -> 0, own -> 0, "data/part-0.parquet" -> 0)
+    val commit = WriteCommit(writeId, target, tasks = 1)
+    commit.fail() shouldBe true
+    commit.cleanup()
+    target.store.keySet.toSet shouldBe Set(other, "data/part-0.parquet")
   }
 
 end WriteConformanceTest

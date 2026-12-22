@@ -319,9 +319,10 @@ def pick (c : Write.Config) (s : Write.Sys) (r : Nat) : Write.Event :=
   let k := (r / 32) % (max s.runs.length 1)
   let busy := (s.runs.findIdx? fun x => x.alive && !x.done).getD k
   let open? := ((List.range c.tasks).find? fun t => (s.marker t).isNone).getD ((r / 32) % c.tasks)
-  let o : Outcome := match (r / 32) % 4 with
-    | 0 => .answerLost
-    | 1 => .requestLost
+  let o : Outcome := match (r / 32) % 8 with
+    | 0 | 1 => .answerLost
+    | 2 | 3 => .requestLost
+    | 4 => .refused
     | _ => .answered
   if s.phase = .running then
     match r % 24 with
@@ -381,7 +382,13 @@ def scripted : List String :=
           .cleanup],
       writeTraceJson s!"write-lost-request-{m.name}" c
         [.start 0, .commit 0, .begin, .publish .requestLost, .other false, .cleanup,
-          .publish .answered, .cleanup] ]
+          .publish .answered, .cleanup],
+      writeTraceJson s!"write-refused-{m.name}" c
+        [.start 0, .write 0, .commit 0, .begin, .publish .requestLost, .cleanup, .publish .refused,
+          .publish .answered, .cleanup],
+      writeTraceJson s!"write-landed-then-refused-{m.name}" c
+        [.start 0, .write 0, .commit 0, .begin, .publish .answerLost, .publish .refused,
+          .cleanup] ]
 
 end Wr
 
