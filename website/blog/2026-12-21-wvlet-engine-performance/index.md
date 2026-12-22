@@ -13,7 +13,7 @@ Wvlet started in 2024 as a compiler from Wvlet to SQL for DuckDB, Trino, Snowfla
 
 With the engine, you can query Parquet, Iceberg, JSON, or CSV files with `wvlet run`, with no database to set up. You can also join a Trino table with a local CSV file in one [federated query](/docs/usage/federated-queries). SQL generation still works. The compiler generates SQL from the same plan, so the same query runs on DuckDB or Trino without changes.
 
-A DBMS on the JVM doesn't have to be slow. On the TPC-H and TPC-DS benchmarks, the Wvlet engine runs at a speed comparable to DuckDB, an engine written in C++. The engine is vectorized and multi-threaded, and its optimizer has about 250 rules. It is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library. Uni reads and writes cloud-native data, such as Parquet, Iceberg, Delta Lake, and Arrow, with its own Snappy, ZSTD, LZ4, and GZIP codecs. Because Uni has the same API on the JVM, in JavaScript, and in native code, the same engine runs on all three, including inside your browser in the [Wvlet Playground](https://wvlet.org/wvlet/playground/).
+A DBMS on the JVM doesn't have to be slow. On the TPC-H and TPC-DS benchmarks, the Wvlet engine runs at a speed comparable to DuckDB, an engine written in C++. And because the engine is built on [Uni](https://wvlet.org/uni/), our cross-platform Scala 3 library, the same code also runs as JavaScript and as native code, including inside your browser in the [Wvlet Playground](https://wvlet.org/wvlet/playground/).
 
 <!-- truncate -->
 
