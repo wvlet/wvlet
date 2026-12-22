@@ -197,6 +197,14 @@ class MissingColumnCheckTest extends UniTest:
       // The engines run the sort before the projection
       "select id\norder by name",
       "select id as k\norder by k, name",
+      "exclude name\norder by name",
+      "rename name as n\norder by name",
+      "select id\nwhere id > 1\norder by name",
+      // Units of time are words in some targets
+      "select datediff(day, id, id) as d",
+      // The name of a relation is its row
+      "select t",
+      "select to_json(t) as j",
       // Some engines read earlier aliases
       "select id as a, a + 1 as b",
       // Engines ignore the case
@@ -220,6 +228,32 @@ class MissingColumnCheckTest extends UniTest:
     compile(s"model m(x: int) = {\n  ${values}  where id = x\n}\nfrom m(1)")
     compile(s"for x in [1, 2] {\n  ${values}  where id = x\n}")
     compile(s"def f(x: int) = where id = x\n${values}apply f(1)")
+  }
+
+  test("not check the plan of an imported query file") {
+    // Some engines let `where` read an alias of the select list
+    val sql = CompilationUnit.fromSqlString(
+      "select id + 1 as k from (values (1)) as t(id) where k > 1"
+    )
+    val query = CompilationUnit.fromWvletString(s"from '${sql.sourceFile.fileName}'\nwhere k = 2")
+    Compiler(CompilerOptions(workEnv = WorkEnv("spec/empty")).withFailOnTypeErrors(true))
+      .compileMultipleUnits(List(sql), query)
+      .reportAllErrors
+    query.typerErrors shouldBe Nil
+  }
+
+  test("accept the columns that a short list of aliases leaves out") {
+    compile(s"${nation}from nation as t(a)\nwhere n_code = 1 and a = 'x'")
+  }
+
+  test("check models that join themselves in time") {
+    val models = (1 to 24).map { i =>
+      s"model m${i} = {\n  from m${i - 1} as a\n  join m${i - 1} as b on a.id = b.id\n" +
+        "  select a.id, b.v\n}\n"
+    }
+    compile(
+      s"model m0 = {\n  from [[1, 2]] as t(id, v)\n}\n${models.mkString}from m24\nwhere v > 1"
+    )
   }
 
   test("report the file of a fragment defined in another file") {

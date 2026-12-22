@@ -31,6 +31,8 @@ import wvlet.lang.model.Type.ErrorType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
+import scala.util.control.NonFatal
+
 /**
   * Finds the columns that a typed query reads but its input doesn't have. They are warnings, and
   * errors with `--strict`.
@@ -115,58 +117,78 @@ private[typer] object MissingColumnCheck:
     finder.result
 
   /**
-    * Whether the type may lack some columns. A projection keeps no record of whether it lists its
-    * columns or passes the input's through, so one over an open input counts as open
+    * The columns of relation types, each computed once, as types of self-joins share their inputs
     */
-  private def isOpen(t: RelationType): Boolean =
-    t match
-      case _ if t.hasUnknownColumns || t == EmptyRelationType =>
-        true
-      case a: AliasedType =>
-        isOpen(a.baseType)
-      case c: ConcatType =>
-        c.inputTypes.exists(isOpen)
-      case l: RelationTypeList =>
-        l.inputRelationTypes.exists(isOpen)
-      case a: AggregationType =>
-        a.isPivot || isOpen(a.valueType)
-      case p: ProjectedType =>
-        isOpen(p.baseType)
-      case s: SchemaType =>
-        s.parent.isDefined
-      case _ =>
-        true
+  private class KnownColumns:
+    private val open    = java.util.IdentityHashMap[RelationType, Boolean]()
+    private val columns = java.util.IdentityHashMap[RelationType, Option[List[String]]]()
 
-  /**
-    * The names of all columns of the type, or None if some are unknown. A name may be listed that
-    * the relation doesn't have, but not the other way around
-    */
-  private def columnsOf(t: RelationType): Option[List[String]] =
-    def all(inputs: List[RelationType]): Option[List[String]] =
-      val columns = inputs.map(columnsOf)
-      Option.when(columns.forall(_.isDefined))(columns.flatten.flatten)
+    private def memoized[A](memo: java.util.IdentityHashMap[RelationType, A], t: RelationType)(
+        value: => A
+    ): A =
+      if !memo.containsKey(t) then
+        memo.put(t, value)
+      memo.get(t)
 
-    if isOpen(t) then
-      None
-    else
-      val names =
-        t match
-          case a: AggregationType =>
-            // The columns of the rows are read as arrays
-            columnsOf(a.valueType).map(_ ++ a.groupingKeyTypes.map(_.name.name))
-          case a: AliasedType =>
-            columnsOf(a.baseType)
-          case c: ConcatType =>
-            all(c.inputTypes)
-          case l: RelationTypeList =>
-            all(l.inputRelationTypes)
-          case p: ProjectedType if p.fields.exists(_.name.name.endsWith("*")) =>
-            // `select *, x + 1 as y` before the star is expanded
-            columnsOf(p.baseType).map(p.fields.map(_.name.name).filterNot(_.endsWith("*")) ++ _)
-          case _ =>
-            Some(t.fields.map(_.name.name))
-      // An unnamed column gets its name from the engine
-      names.filter(ns => ns.nonEmpty && !ns.exists(n => n.isEmpty || n == "<empty>" || n == "_"))
+    /**
+      * Whether the type may lack some columns. A projection keeps no record of whether it lists its
+      * columns or passes the input's through, so one over an open input counts as open
+      */
+    private def isOpen(t: RelationType): Boolean = memoized(open, t)(computeIsOpen(t))
+
+    private def computeIsOpen(t: RelationType): Boolean =
+      t match
+        case _ if t.hasUnknownColumns || t == EmptyRelationType =>
+          true
+        case a: AliasedType =>
+          isOpen(a.baseType)
+        case c: ConcatType =>
+          c.inputTypes.exists(isOpen)
+        case l: RelationTypeList =>
+          l.inputRelationTypes.exists(isOpen)
+        case a: AggregationType =>
+          a.isPivot || isOpen(a.valueType)
+        case p: ProjectedType =>
+          isOpen(p.baseType)
+        case s: SchemaType =>
+          s.parent.isDefined
+        case _ =>
+          true
+
+    /**
+      * The names of all columns of the type, or None if some are unknown. A name may be listed that
+      * the relation doesn't have, but not the other way around
+      */
+    def columnsOf(t: RelationType): Option[List[String]] = memoized(columns, t)(computeColumnsOf(t))
+
+    private def computeColumnsOf(t: RelationType): Option[List[String]] =
+      def all(inputs: List[RelationType]): Option[List[String]] =
+        val names = inputs.map(columnsOf)
+        Option.when(names.forall(_.isDefined))(names.flatten.flatten)
+
+      if isOpen(t) then
+        None
+      else
+        val names =
+          t match
+            case a: AggregationType =>
+              // The columns of the rows are read as arrays
+              columnsOf(a.valueType).map(_ ++ a.groupingKeyTypes.map(_.name.name))
+            case a: AliasedType =>
+              columnsOf(a.baseType)
+            case c: ConcatType =>
+              all(c.inputTypes)
+            case l: RelationTypeList =>
+              all(l.inputRelationTypes)
+            case p: ProjectedType if p.fields.exists(_.name.name.endsWith("*")) =>
+              // `select *, x + 1 as y` before the star is expanded
+              columnsOf(p.baseType).map(p.fields.map(_.name.name).filterNot(_.endsWith("*")) ++ _)
+            case _ =>
+              Some(t.fields.map(_.name.name))
+        // An unnamed column gets its name from the engine
+        names.filter(ns => ns.nonEmpty && !ns.exists(n => n.isEmpty || n == "<empty>" || n == "_"))
+
+  end KnownColumns
 
   private def symbolInfos(si: SymbolInfo): List[SymbolInfo] =
     si match
@@ -198,10 +220,56 @@ private[typer] object MissingColumnCheck:
     "user"
   )
 
+  /** Units of time, which some targets take as bare words in calls */
+  private val dateParts: Set[String] =
+    val units = List(
+      "nanosecond",
+      "microsecond",
+      "millisecond",
+      "second",
+      "minute",
+      "hour",
+      "day",
+      "week",
+      "month",
+      "quarter",
+      "year",
+      "decade",
+      "century",
+      "millennium"
+    )
+    (
+      units ++ units.map(u => s"${u}s") ++
+        List(
+          "date",
+          "dayofweek",
+          "dayofweekiso",
+          "dayofyear",
+          "dow",
+          "doy",
+          "dd",
+          "epoch",
+          "isoweek",
+          "isoyear",
+          "mm",
+          "ms",
+          "ns",
+          "us",
+          "weekiso",
+          "yearofweek",
+          "yearofweekiso",
+          "yy",
+          "yyyy"
+        )
+    ).toSet
+
+  end dateParts
+
   private def isEngineName(name: String): Boolean =
     name.contains("$") || engineNames.contains(name.toLowerCase)
 
   private class Finder(using ctx: Context):
+    private val known         = KnownColumns()
     private val missing       = List.newBuilder[Missing]
     def result: List[Missing] = missing.result()
 
@@ -221,6 +289,8 @@ private[typer] object MissingColumnCheck:
         case t: TestRelation =>
           // The test expression reads the result through pseudo members, such as _.size
           visitPlan(t.child, outer, bound)
+        case b: BracedRelation if ctx.typerState.isImportedQuery(b.span) =>
+        // `from 'query.wv'` is checked in its own file, and `from 'query.sql'` isn't checked
         case j: Join =>
           visitPlan(j.left, outer, bound)
           // The right side may be lateral
@@ -292,8 +362,8 @@ private[typer] object MissingColumnCheck:
     end visitExpressions
 
     /**
-      * Rows below the input that a sort key may also read: those before a `select`, and after `agg`
-      * the grouped rows in an aggregation
+      * Rows below the input that a sort key may also read, as one SELECT can hold both: those
+      * before a `select` or `exclude`, and after `agg` the grouped rows in an aggregation
       */
     private def sortInputs(input: Relation, key: Expression): List[RelationType] =
       def aggregates: Boolean =
@@ -304,12 +374,17 @@ private[typer] object MissingColumnCheck:
         }
         found
       input match
-        case p: Project =>
-          p.inputRelationType :: sortInputs(p.child, key)
+        case a: Agg =>
+          if aggregates then
+            List(a.inputRelationType)
+          else
+            Nil
+        case s: Selection =>
+          s.inputRelationType :: sortInputs(s.child, key)
         case d: Distinct =>
           sortInputs(d.child, key)
-        case a: Agg if aggregates =>
-          List(a.inputRelationType)
+        case f: Filter =>
+          sortInputs(f.child, key)
         case _ =>
           Nil
 
@@ -338,11 +413,8 @@ private[typer] object MissingColumnCheck:
               d.qualifier match
                 case q: Identifier =>
                   // `x.f()` of a known method reads x. With arguments, x may be a schema (`x.f(y)`)
-                  if f.args.isEmpty && f.tpe.isResolved &&
-                    !scope.exists(RelationType.findRelation(_, q.leafName).isDefined) &&
-                    !isNamespace(q)
-                  then
-                    visit(q)
+                  if f.args.isEmpty && f.tpe.isResolved then
+                    missingIn(q, scope, bound).filterNot(_ => isNamespace(q)).foreach(missing += _)
                 case other =>
                   visit(other)
             case _: Identifier =>
@@ -356,6 +428,8 @@ private[typer] object MissingColumnCheck:
             case (Some(_), eq: Eq) =>
               // `f(x = v)` names a parameter x that the compiler doesn't know, or compares x
               visit(eq.right)
+            case (_, i: Identifier) if dateParts.contains(lower(i)) =>
+            // `datediff(day, a, b)`
             case _ =>
               visit(a.value)
           a.orderBy.foreach(visit)
@@ -378,15 +452,28 @@ private[typer] object MissingColumnCheck:
                 BackquoteInterpolatedIdentifier
             ) =>
         case i: Identifier =>
-          if !i.isEmpty && !i.leafName.matches("_[0-9]*") && !bound.contains(lower(i)) then
-            columnsIn(scope).foreach { columns =>
-              if !hasColumn(columns, i) && !isEngineName(i.leafName) && !isDefined(i) then
-                missing += Missing(i, i.leafName, columns)
-            }
+          missingIn(i, scope, bound).foreach(missing += _)
         case other =>
           other.children.foreach(visit)
       end match
     end visitExpr
+
+    private def missingIn(
+        i: Identifier,
+        scope: List[RelationType],
+        bound: Set[String]
+    ): Option[Missing] =
+      if i.isEmpty || i.leafName.matches("_[0-9]*") || bound.contains(lower(i)) ||
+        isEngineName(i.leafName)
+      then
+        None
+      else
+        columnsIn(scope)
+          .filterNot(hasColumn(_, i))
+          // The name of a relation is its row
+          .filterNot(_ => scope.exists(RelationType.findRelation(_, i.leafName).isDefined))
+          .filterNot(_ => isDefined(i))
+          .map(Missing(i, i.leafName, _))
 
     /** `t.x`, where t is a relation of the input. Any other qualifier is left to the engine */
     private def visitDotRef(d: DotRef, scope: List[RelationType], bound: Set[String]): Unit =
@@ -396,7 +483,7 @@ private[typer] object MissingColumnCheck:
           if !isValue && d.tpe.isInstanceOf[ErrorType] then
             for
               r <- scope.iterator.flatMap(RelationType.findRelation(_, q.leafName)).nextOption()
-              columns <- columnsOf(r)
+              columns <- known.columnsOf(r)
               if !hasColumn(columns, d.name) && !isEngineName(d.name.leafName) &&
                 !d.name.isInstanceOf[Wildcard]
             do
@@ -417,12 +504,17 @@ private[typer] object MissingColumnCheck:
     )
 
     private def columnsIn(scope: List[RelationType]): Option[List[String]] =
-      val columns = scope.map(columnsOf)
+      val columns = scope.map(known.columnsOf)
       Option.when(columns.nonEmpty && columns.forall(_.isDefined))(columns.flatten.flatten.distinct)
 
+    /** This may connect to the database, so it is asked only of a name that would be reported */
     private def isNamespace(q: Identifier): Boolean =
-      ctx.catalog.catalogName.equalsIgnoreCase(q.leafName) ||
-        ctx.connectorCatalog(q.leafName).isDefined || ctx.catalog.schemaExists(q.leafName)
+      try
+        ctx.catalog.catalogName.equalsIgnoreCase(q.leafName) ||
+          ctx.connectorCatalog(q.leafName).isDefined || ctx.catalog.schemaExists(q.leafName)
+      catch
+        case NonFatal(_) =>
+          true
 
     /** Whether the name is a value without being a column: a val, a parameter, or a bare def */
     private def isDefined(i: Identifier): Boolean =

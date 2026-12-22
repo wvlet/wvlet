@@ -1422,6 +1422,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Replace with the resolved plan
         compiledUnit.resolvedPlan match
           case PackageDef(_, List(rel: Relation), _, _) =>
+            ctx.typerState.addImportedQuery(r.span)
             BracedRelation(rel, r.span)
           case other =>
             throw StatusCode
