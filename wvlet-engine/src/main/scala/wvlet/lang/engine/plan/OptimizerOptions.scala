@@ -2139,6 +2139,12 @@ enum Optimization(val name: String):
   case DistributedBuildFirstLeases extends Optimization("distributed_build_first_leases")
 
   /**
+    * A cluster gives a free slot to the query that runs the fewest tasks, instead of to the one
+    * that queued its tasks first, so that a short query doesn't wait for all of a long one's tasks
+    */
+  case DistributedFairLeases extends Optimization("distributed_fair_leases")
+
+  /**
     * With `distributed_bloom_join_filters`, a probe stage also waits for a build stage that ends in
     * a HAVING filter over its aggregation, whose output no estimate bounds: TPC-H q18's orders then
     * read only the orders whose lineitem quantity passes `> 300`

@@ -104,6 +104,8 @@ A file that exists only on the server's host fails a query sent to the cluster.
 
 A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
+Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
+
 The server holds a query's whole result in memory before returning it. Aggregate or limit large results.
 
 ## Add and remove workers

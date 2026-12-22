@@ -477,6 +477,10 @@ class ClusterCoordinator(
     .optimizer
     .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedStageOrderLeases)
 
+  private val fairLeases = engine
+    .optimizer
+    .isEnabled(wvlet.lang.engine.plan.Optimization.DistributedFairLeases)
+
   private val buildFirstLeases =
     stageOrderLeases &&
       engine.optimizer.isEnabled(wvlet.lang.engine.plan.Optimization.DistributedBuildFirstLeases)
@@ -915,20 +919,37 @@ class ClusterCoordinator(
       else
         val p = queue.remove(i)
         val l = p.run.newAttempt(p.stage, p.task, w.get)
-        stats.tasks.incrementAndGet()
+        p.run.lastLease = stats.tasks.incrementAndGet()
         lock.notifyAll()
         Some(l)
     }
 
+  // The first queued task to pick, of the run with the fewest tasks running, and of those the one
+  // that got a slot the longest ago. A lost worker's task goes first, as its consumers hold slots
+  private def firstOfFairRun(pick: Pending => Boolean): Int =
+    val first = queue.indexWhere(pick)
+    if !fairLeases || first < 0 || queue(first).retry || runs.sizeIs < 2 then
+      first
+    else
+      val firsts = mutable.LinkedHashMap.empty[QueryRun, Int]
+      var i      = first
+      while i < queue.size do
+        val p = queue(i)
+        if !firsts.contains(p.run) && pick(p) then
+          firsts(p.run) = i
+        i += 1
+      firsts.minBy((r, i) => (r.runningTasks, r.lastLease, i))._2
+
   /**
-    * The queued task to lease next: the first, or with `distributed_stage_order_leases` the first
-    * of the lowest stage of the first query's run, as producers are numbered before their
-    * consumers. With `distributed_build_first_leases`, the run's probes held for a join filter and
-    * their builds go before its other stages, those of the largest probe first, once no stage they
-    * read has a queued task. A lost worker's task queued again goes first either way
+    * The queued task to lease next: the first of the query whose turn it is (see
+    * `distributed_fair_leases`), or with `distributed_stage_order_leases` the first of the lowest
+    * stage of that query's run, as producers are numbered before their consumers. With
+    * `distributed_build_first_leases`, the run's probes held for a join filter and their builds go
+    * before its other stages, those of the largest probe first, once no stage they read has a
+    * queued task. A lost worker's task queued again goes first either way
     */
   private def next(pick: Pending => Boolean): Int =
-    val first = queue.indexWhere(pick)
+    val first = firstOfFairRun(pick)
     if !stageOrderLeases || first < 0 || queue(first).retry then
       first
     else
@@ -1277,6 +1298,11 @@ class ClusterCoordinator(
     // Whether `avoid` got a task after all
     @volatile
     var usedAvoided = false
+
+    // The number of its latest lease among all queries' (0: none yet)
+    var lastLease = 0L
+
+    def runningTasks: Int = tasks.iterator.map(_.count(_.isRunning)).sum
 
     // When a draining worker that may run this query was last there
     var drainingMillis = 0L
