@@ -77,13 +77,17 @@ private[catalog] object TypeInference:
       case _ =>
         PType.AnyT
 
-  /** The type of a column whose values have the merged type `t`: no struct is empty */
+  /**
+    * The type of a column whose values have the merged type `t`: no struct is empty, or only null
+    */
   private def columnType(t: PType): PType =
     t match
       case PType.StructT(Nil) =>
         PType.AnyT
       case PType.StructT(fields) =>
         PType.StructT(fields.map((n, f) => n -> columnType(f)))
+      case PType.Null =>
+        PType.Str
       case other =>
         other
 
@@ -93,7 +97,8 @@ private[catalog] object TypeInference:
       case (null, _) =>
         null
       case (m: Map[?, ?], PType.StructT(fields)) =>
-        val values = m.asInstanceOf[Map[String, Any]]
+        // A ListMap finds a key by a scan
+        val values = mutable.HashMap.from(m.asInstanceOf[Map[String, Any]])
         ListMap.from(fields.map((n, f) => n -> valueAs(values.getOrElse(n, null), f)))
       case (l: Long, PType.Float64) =>
         l.toDouble
@@ -104,12 +109,22 @@ private[catalog] object TypeInference:
       case _ =>
         v
 
-  def build(name: String, rows: Seq[Map[String, Any]], columns: Seq[String]): (Schema, Batch) =
+  /** A table of `rows`. Without `structs`, a column of objects has type any */
+  def build(
+      name: String,
+      rows: Seq[Map[String, Any]],
+      columns: Seq[String],
+      structs: Boolean
+  ): (Schema, Batch) =
     val types = columns.map { c =>
       QueryToken.check()
-      columnType(
+      val t = columnType(
         rows.iterator.map(r => typeOf(r.getOrElse(c, null))).foldLeft(PType.Null: PType)(merge)
       )
+      if structs || !t.isNested then
+        t
+      else
+        PType.AnyT
     }
     val schema = Schema(
       columns.indices.map(i => Field(columns(i), types(i), List(name))).toIndexedSeq
@@ -191,7 +206,8 @@ object JsonRows:
       case None =>
         val columns = mutable.LinkedHashSet.empty[String]
         rows.foreach(r => columns ++= r.keys)
-        val (s, b) = TypeInference.build(name, rows, columns.toSeq)
+        // Which optional fields the fetched rows have must not decide whether a query can read one
+        val (s, b) = TypeInference.build(name, rows, columns.toSeq, structs = false)
         MemTable(name, s, Seq(b))
 
   end toMemTable
@@ -327,7 +343,7 @@ class JsonSource(
     val columns = mutable.LinkedHashSet.empty[String]
     rows.foreach(r => columns ++= r.keys)
     beforeRows(rows.size, columns.size)
-    TypeInference.build(name, rows, columns.toSeq)
+    TypeInference.build(name, rows, columns.toSeq, structs = true)
 
   def schema: Schema = loaded._1
 

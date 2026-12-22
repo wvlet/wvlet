@@ -15,3 +15,11 @@ from 'address.json'
 rename address as a
 shift a
 test _.columns should be ['a', 'id']
+
+-- Objects are equal by the names of their fields, and a missing field is null
+from 'address.json' as a
+join 'address-visits.json' as v on a.address = v.address
+select a.id, v.visits
+test _.rows should be [
+  [1, 7],
+]
