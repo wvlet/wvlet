@@ -21,9 +21,12 @@ import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
 import wvlet.lang.engine.exec.OperatorStats
+import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.ScanDecodeBudget
 import wvlet.lang.engine.exec.TaskRunner
+import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.vector.*
 import wvlet.lang.model.DataType
 import wvlet.uni.cloud.parquet.*
@@ -981,7 +984,7 @@ class ParquetSource(
         if cached then
           ParquetFooterCache.open(path)
         else
-          ParquetFooterCache.Opened(Parquet.open(path), None, false)
+          ParquetFooterCache.Opened(ParquetFooterCache.read(path), None, false)
       local.fold(open())(
         _.checked(filePath, (o: ParquetFooterCache.Opened) => o.file.close())(open())
       )
@@ -1359,15 +1362,20 @@ class ParquetSource(
     * cache is computed once per source (a source lives for one query)
     */
   private def cachedPerVersion[A](column: String, stat: String)(compute: => Option[A]): Option[A] =
+    // A cancelled read gives no estimate: don't keep that for later queries
+    def computed: Option[A] =
+      val d = compute
+      QueryToken.check()
+      d
     if !isSingleFile then
       // A folder read as its files: once per listing
-      folder.flatMap(_.cached(column, stat)(compute))
+      folder.flatMap(_.cached(column, stat)(computed))
     else
       fileVersion() match
         case None =>
           // A file whose rewrites can't be told apart: not shared with other queries
           localStats
-            .synchronized(localStats.getOrElseUpdate((column, stat), compute))
+            .synchronized(localStats.getOrElseUpdate((column, stat), computed))
             .asInstanceOf[Option[A]]
         case Some(v) =>
           ParquetSource.cachedStat(statPath, column, stat, v) match
@@ -1375,7 +1383,7 @@ class ParquetSource(
               d.asInstanceOf[Option[A]]
             case None =>
               // Computed outside the lock, so that a scan doesn't block other planners
-              val d = compute
+              val d = computed
               ParquetSource.putStat(statPath, column, stat, v, d)
               d
 
@@ -1432,28 +1440,23 @@ class ParquetSource(
 
   private def computeRunLength(column: String): Option[Double] =
     try
-      var rows = 0L
-      var runs = 0L
-      sampleColumn(column, ParquetSource.ValueSampleRowGroups).foreach { b =>
-        if b.size > 0 then
-          // A run starts at each row group's first row: the sampled groups aren't adjacent
-          val v = b.column(0)
-          rows += b.size
-          runs += 1
-          var i = 1
-          while i < b.size do
-            if v.isNull(i) != v.isNull(i - 1) || !v.isNull(i) && v.get(i) != v.get(i - 1) then
-              runs += 1
-            i += 1
-      }
-      Option.when(runs > 0)(rows.toDouble / runs)
+      if isSingleFile then
+        val f = openFile(footerCache).file
+        try
+          val groups = sampledGroups(f, ParquetSource.ValueSampleRowGroups)
+          ColumnSample.meanOf(eachRowGroup(f, column, groups)(ColumnSample.runsOf))
+        finally
+          f.close()
+      else
+        ColumnSample.meanRunLength(sampleColumn(column, ParquetSource.ValueSampleRowGroups))
     catch
       case _: Exception =>
         None
 
   /**
     * Column `column` of up to `samples` row groups spread over the file (or over a folder's files,
-    * [[ParquetFolder.sampleColumn]]), as [[sampleBatches]] reads them
+    * [[ParquetFolder.sampleColumn]]), string pages as dictionary codes where they are
+    * dictionary-encoded
     */
   private[catalog] def sampleColumn(column: String, samples: Int): Iterator[Batch] =
     folder match
@@ -1461,7 +1464,7 @@ class ParquetSource(
         d.sampleColumn(column, samples)
       case None =>
         val f = openFile(footerCache).file
-        try sampleBatches(f, column, samples).toVector.iterator
+        try eachRowGroup(f, column, sampledGroups(f, samples))(identity).iterator
         finally f.close()
 
   /** The single file's row group count */
@@ -1470,36 +1473,77 @@ class ParquetSource(
   /** Column `column` of the single file's row groups `groups`, read for sampling */
   private[catalog] def sampleRowGroups(column: String, groups: Seq[Int]): Iterator[Batch] =
     val f = openFile(footerCache).file
-    try
-      val (cols, types, options) = readOptions(ScanSpec(Some(Seq(column))))
-      groups
-        .map(g =>
-          ParquetSource.toBatch(rowGroup(f, g, options), cols, types, dictionaryCodes = true)
-        )
-        .iterator
-    finally
-      f.close()
+    try eachRowGroup(f, column, groups.toIndexedSeq)(identity).iterator
+    finally f.close()
 
   /**
-    * Column `column` of up to `samples` row groups spread over the file, until
-    * [[ParquetSource.ValueSampleRows]] rows, string pages as dictionary codes where they are
-    * dictionary-encoded
+    * Up to `samples` row groups of `f` spread over it, until [[ParquetSource.ValueSampleRows]] rows
     */
-  private def sampleBatches(f: ParquetFile, column: String, samples: Int): Iterator[Batch] =
+  private def sampledGroups(f: ParquetFile, samples: Int): IndexedSeq[Int] =
     val groups = f.rowGroups
     val n      = groups.size
     val picks  = math.min(n, samples)
     // Spread over the file: generated and appended data is often ordered by a key
-    val picked                 = (0 until picks).map(i => (i.toLong * n / picks).toInt).distinct
-    val (cols, types, options) = readOptions(ScanSpec(Some(Seq(column))))
-    var sampled                = 0L
-    picked
-      .iterator
-      .takeWhile(_ => sampled < ParquetSource.ValueSampleRows)
-      .map { g =>
-        sampled += groups(g).numRows
-        ParquetSource.toBatch(rowGroup(f, g, options), cols, types, dictionaryCodes = true)
-      }
+    val picked = (0 until picks).map(i => (i.toLong * n / picks).toInt).distinct
+    val before = picked.scanLeft(0L)((rows, g) => rows + groups(g).numRows)
+    picked.zip(before).takeWhile((_, rows) => rows < ParquetSource.ValueSampleRows).map(_._1)
+
+  /** Reads `column` of a row group of `f` for its statistics */
+  private def readSample(f: ParquetFile, column: String): Int => Batch =
+    val spec                   = ParquetSource.sampleSpec(column)
+    val (cols, types, options) = readOptions(spec)
+    g =>
+      ParquetSource.toBatch(
+        rowGroup(f, g, options),
+        cols,
+        types,
+        spec.dictionaryCodes,
+        spec.lazyStrings,
+        spec.plainStringBytes
+      )
+
+  /**
+    * `stat` of `column` in each of the row groups `groups` of `f`, decoding as many at once as fit
+    * in the scans' budget (`parallel_column_samples`)
+    */
+  private def eachRowGroup[A](f: ParquetFile, column: String, groups: IndexedSeq[Int])(
+      stat: Batch => A
+  ): IndexedSeq[A] =
+    val read = readSample(f, column)
+    if ParquetSource.parallelSamples then
+      val bytes = groups.map(g => ParquetSource.decodeBytes(f.rowGroups(g), Set(column)))
+      ColumnSample
+        .withinBudget(bytes, ScanDecodeBudget.process.capacityBytes)
+        .flatMap(r =>
+          TaskRunner.inParallel(TaskRunner.default, r.size)(i => stat(read(groups(r(i)))))
+        )
+    else
+      groups.map(g => stat(read(g)))
+
+  /** The distinct strings of `column`, in every row */
+  private def distinctStrings(column: String): Int =
+    if isSingleFile then
+      val f = openFile(footerCache).file
+      try
+        val parts =
+          eachRowGroup(f, column, f.rowGroups.indices) { b =>
+            val seen = ColumnSample.StringHashes()
+            seen.addAll(b.column(0), b.size)
+            seen
+          }
+        parts
+          .reduceOption { (a, b) =>
+            a.addAll(b)
+            a
+          }
+          .map(_.size)
+          .getOrElse(0)
+      finally
+        f.close()
+    else
+      ColumnSample.distinctStrings(
+        scan(ParquetSource.sampleSpec(column).copy(footerCache = footerCache))
+      )
 
   private def computeDistinct(column: String): Option[Double] =
     try
@@ -1528,17 +1572,7 @@ class ParquetSource(
       case Some(PType.Int32 | PType.Int64 | PType.Date) =>
         columnRange(column).map((min, max) => math.min(nonNull, max.toDouble - min.toDouble + 1))
       case Some(PType.Str) if rows <= ParquetSource.DistinctScanLimit =>
-        val seen = scala.collection.mutable.HashSet.empty[Any]
-        scan(ScanSpec(Some(Seq(column)), footerCache = footerCache)).foreach { b =>
-          val v = b.columns(0)
-          var i = 0
-          while i < b.size do
-            val x = v.get(i)
-            if x != null then
-              seen += x
-            i += 1
-        }
-        Some(math.max(1.0, seen.size.toDouble))
+        Some(math.max(1.0, distinctStrings(column).toDouble))
       case _ =>
         None
 
@@ -1911,6 +1945,20 @@ object ParquetSource:
 
   /** After how many sampled rows no further row group is read for [[ValueCounts]] */
   val ValueSampleRows: Long = 250000
+
+  /** Reads `column` for statistics: strings only as the dictionary entries its rows use */
+  private[catalog] def sampleSpec(column: String): ScanSpec = ScanSpec(
+    Some(Seq(column)),
+    dictionaryCodes = true,
+    dictionaryEntries = true,
+    lazyStrings = true,
+    plainStringBytes = true
+  )
+
+  // The statistics are shared by the process's queries, so this isn't a query's option
+  private lazy val parallelSamples: Boolean = OptimizerOptions
+    .fromSystem()
+    .isEnabled(Optimization.ParallelColumnSamples)
 
   /** Up to how many distinct strings a [[ValueCounts]] sample holds */
   val MaxSampleValues: Int = 4096
