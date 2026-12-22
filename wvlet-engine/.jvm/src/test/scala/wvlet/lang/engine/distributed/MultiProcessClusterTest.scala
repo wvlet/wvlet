@@ -13,6 +13,10 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.compiler.Context
+import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.LogWarehouse
+import wvlet.lang.model.plan.Relation
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -25,6 +29,7 @@ import wvlet.lang.engine.catalog.ParquetSource
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
+import wvlet.lang.engine.catalog.IcebergWarehouse
 import wvlet.uni.test.UniTest
 
 import java.io.File
@@ -147,6 +152,43 @@ class MultiProcessClusterTest extends UniTest:
   }
 
   test("should write a folder from worker processes while one of them dies") {
+    writeWhileOneDies { (dir, e, query, ctx) =>
+      TableWriter(e, _ => None).saveToFile(s"${dir}/out/", query, Map("format" -> "parquet"), e)(
+        using ctx
+      )
+      java.nio.file.Files.list(dir.resolve("out")).count() > 1L shouldBe true
+      ParquetSource("t", s"${dir}/out")
+    }
+  }
+
+  test("should write an L-Store table from worker processes while one of them dies") {
+    writeWhileOneDies { (dir, e, query, ctx) =>
+      val root = s"${dir}/db"
+      val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+      TableWriter(WvletEngine(), _ => Some(w)).saveTo("t", query, writeEngine = e)(using ctx)
+      // Every file there is the table's
+      val files = w.catalog.database.list("data/")
+      files.size > 1 shouldBe true
+      w.catalog.head shouldBe 1L
+      val view = w.catalog.latest
+      view.files(view.tableNamed("t", None).get._1).map(_._2.file.path).toSet shouldBe files.toSet
+      w.table("t")
+    }
+  }
+
+  test("should write an Iceberg table from worker processes while one of them dies") {
+    writeWhileOneDies { (dir, e, query, ctx) =>
+      val w = IcebergWarehouse(s"${dir}/warehouse")
+      TableWriter(WvletEngine(), _ => Some(w)).saveTo("t", query, writeEngine = e)(using ctx)
+      w.table("t")
+    }
+  }
+
+  // Runs `write` for a query that reads 12000 rows, on three worker processes of which one halts as
+  // it starts a write task, and checks the rows of the table that it returns
+  private def writeWhileOneDies(
+      write: (java.nio.file.Path, WvletEngine, Relation, Context) => TableSource
+  ): Unit =
     val dir  = java.nio.file.Files.createTempDirectory("wvlet-multi-process-write").toRealPath()
     val rows = 12_000
     val c    = java.sql.DriverManager.getConnection("jdbc:duckdb:")
@@ -170,23 +212,17 @@ class MultiProcessClusterTest extends UniTest:
         Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv(".")))
           .compileSingleUnit(unit)
           .context
-      val e = WvletEngine(accelerator = Some(ClusterAccelerator(cluster)))
-      TableWriter(e, _ => None).saveToFile(
-        s"${dir}/out/",
-        EngineTPCHBench.queryOf(unit).get,
-        Map("format" -> "parquet"),
-        e
-      )(using ctx)
+      val e       = WvletEngine(accelerator = Some(ClusterAccelerator(cluster)))
+      val written = write(dir, e, EngineTPCHBench.queryOf(unit).get, ctx)
       workers.count(!_.isAlive) shouldBe 1
       cluster.stats.resultRows.get() shouldBe 0L
-      java.nio.file.Files.list(dir.resolve("out")).count() > 1L shouldBe true
-      ParquetSource("t", s"${dir}/out")
+      written
         .scan(ScanSpec())
         .flatMap(b => Iterator.range(0, b.size).map(i => (b.row(i)(0), b.row(i)(1).toString)))
         .toSeq
         .sortBy(_._1.asInstanceOf[Long]) shouldBe (0 until rows).map(i => (i.toLong, s"n${i}"))
     }
-  }
+  end writeWhileOneDies
 
   test("should retry no query while every worker process restarts under load") {
     val options = ClusterOptions()

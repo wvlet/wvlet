@@ -1,7 +1,7 @@
 --- a/wvlet-lang/src/main/scala/wvlet/lang/model/expr/exprs.scala
 +++ b/wvlet-lang/src/main/scala/wvlet/lang/model/expr/exprs.scala
-@@ -155,7 +155,7 @@ object NameExpr:
-   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
+@@ -167,7 +167,7 @@ object NameExpr:
+     s"${q}${s.replace(q, q + q)}${q}"
  
    def requiresQuotation(s: String): Boolean =
 -    !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)

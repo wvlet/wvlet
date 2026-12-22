@@ -31,6 +31,7 @@ import wvlet.lang.engine.catalog.Warehouse
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.catalog.lstore.CatalogOp.*
+import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.vector.*
 import wvlet.lang.lstore.CommitResult
 import wvlet.lang.lstore.text.TextLines
@@ -2055,14 +2056,17 @@ class LogWarehouse(
             tx.discard()
             throw e
         val seq = committedSeq(tx, s"the change of table ${key}")
-        synchronized {
-          // Nothing else committed since the pinned version, so the registered tables stay current
-          if advancePin && seq == pinned + 1 then
-            pinned = seq
-        }
+        if advancePin then
+          advancePinTo(seq)
         catalog.at(seq)
 
   end commit
+
+  // Nothing else committed since the pinned version, so the registered tables stay current
+  private def advancePinTo(seq: Long): Unit = synchronized {
+    if seq == pinned + 1 then
+      pinned = seq
+  }
 
   // Commits `tx`, returning its version
   private def committedSeq(tx: StagedChanges, what: String): Long =
@@ -2746,6 +2750,23 @@ class LogWarehouse(
       reserved: Boolean = false
   ): WarehouseTable =
     committed(key) { (tx, view) =>
+      val s = stageTable(tx, view, key, schema, properties, mustBeNew, reserved)
+      stageRows(tx, s, writeFiles(tx, s.table, schema, batches))
+    }
+
+  // A table as a write stages it before its files: `created`, or else to be replaced
+  private case class StagedTable(table: LogId, version: Int, created: Boolean)
+
+  private def stageTable(
+      tx: StagedChanges,
+      view: CatalogReader,
+      key: String,
+      schema: Schema,
+      properties: Map[String, String],
+      mustBeNew: Boolean = false,
+      reserved: Boolean = false
+  ): StagedTable =
+    val staged =
       lookup(view, key) match
         case Some(_) if mustBeNew =>
           throw StatusCode.TABLE_ALREADY_EXISTS.newException(s"Table ${key} already exists")
@@ -2754,11 +2775,7 @@ class LogWarehouse(
             LogWarehouse.checkTableName(nameOf(key))
           val in = requireSchema(view, key).map(tx.ref)
           val t  = LogId.created(tx.stage(Seq(CreateTable(nameOf(key), columnDefs(schema), in))))
-          if properties.nonEmpty then
-            tx.stage(Seq(SetProperties(t, properties)))
-          val files = writeFiles(tx, t, schema, batches)
-          if files.nonEmpty then
-            tx.append(filesOp(tx, t, 1, files))
+          StagedTable(t, 1, created = true)
         case Some((id, row)) =>
           val t       = tx.ref(id)
           val version =
@@ -2768,10 +2785,74 @@ class LogWarehouse(
                 row.schemaVersion + 1
               case None =>
                 row.schemaVersion
-          if properties.nonEmpty then
-            tx.stage(Seq(SetProperties(t, properties)))
-          tx.replace(t, filesOp(tx, t, version, writeFiles(tx, t, schema, batches)))
-    }
+          StagedTable(t, version, created = false)
+    if properties.nonEmpty then
+      tx.stage(Seq(SetProperties(staged.table, properties)))
+    staged
+
+  end stageTable
+
+  private def stageRows(tx: StagedChanges, s: StagedTable, files: Seq[DataFile]): Unit =
+    if !s.created then
+      tx.replace(s.table, filesOp(tx, s.table, s.version, files))
+    else if files.nonEmpty then
+      tx.append(filesOp(tx, s.table, s.version, files))
+
+  /**
+    * The write `w` of files that other processes put into the database, staged in `tx`: up to the
+    * table's columns, which gives where the files go
+    */
+  private[lstore] def stageWrite(
+      tx: StagedChanges,
+      w: LogTableWrite
+  ): (LogTableLayout, Seq[DataFile] => Unit) =
+    val view         = catalog.at(tx.base)
+    val (t, addRows) =
+      if w.append then
+        val (id, row)                    = require(view, w.key)
+        val t                            = tx.ref(id)
+        def add(fs: Seq[DataFile]): Unit =
+          if fs.nonEmpty then
+            tx.append(filesOp(tx, t, row.schemaVersion, fs))
+        (t, add)
+      else
+        val s                            = stageTable(tx, view, w.key, w.schema, w.properties)
+        def add(fs: Seq[DataFile]): Unit = stageRows(tx, s, fs)
+        (s.table, add)
+    val columns = tx.overlay.schema(tx.overlayId(t))
+    val layout  = LogTableLayout(
+      s"data/${tx.tableFolder(t)}",
+      columnIds(columns, w.schema)
+        .zip(w.schema.fields)
+        .map { (id, f) =>
+          val i = id.getOrElse(
+            throw StatusCode
+              .COMMIT_CONFLICT
+              .newException(s"Column ${f.name} isn't in table ${w.key} anymore")
+          )
+          i -> columns.find(_._1 == i).get._2.dataType
+        }
+    )
+    (layout, addRows)
+
+  end stageWrite
+
+  override def whyNotOnWorkers(key: String, append: Boolean): Option[String] =
+    Option.when(inTransaction)("a transaction block writes its tables here")
+
+  override def writeTarget(
+      key: String,
+      writeId: String,
+      append: Boolean,
+      properties: Map[String, String]
+  ): TableTarget = LogTableTarget(this, key, writeId, append, properties)
+
+  /** Table `key` after a write to it committed as version `seq` outside a transaction block */
+  private[lstore] def tableAfter(key: String, seq: Long): WarehouseTable =
+    advancePinTo(seq)
+    val view      = catalog.at(seq)
+    val (id, row) = require(view, key)
+    tableAt(view, id, row)
 
   override def append(key: String, schema: Schema, batches: Seq[Batch]): WarehouseTable =
     committed(key) { (tx, view) =>

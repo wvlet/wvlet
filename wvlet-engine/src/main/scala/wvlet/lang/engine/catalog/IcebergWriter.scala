@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.SourceIO
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.vector.*
@@ -145,11 +146,13 @@ object IcebergWriter:
       commit(Parquet.newDatasetBatchWriter(path, pschema, options), pschema, schema, batches)
     catch
       case e: ParquetException =>
-        throw StatusCode
-          .NOT_IMPLEMENTED
-          .newException(s"Cannot write the Iceberg table ${path}: ${e.getMessage}", e)
+        throw failed(path, e)
 
   end write
+
+  private[catalog] def failed(path: String, e: ParquetException): WvletLangException = StatusCode
+    .NOT_IMPLEMENTED
+    .newException(s"Cannot write the Iceberg table ${path}: ${e.getMessage}", e)
 
   /** Write `batches` with `writer`, whose close commits them; an error takes its files back */
   private[catalog] def commit(

@@ -30,7 +30,7 @@ object FragmentCodec:
   val Magic: Int = 0x57564652 // "WVFR"
 
   /** The codec version; a decoder rejects another one */
-  val Version: Int = 10
+  val Version: Int = 11
 
   /**
     * The bytes of `plan`, with objects that stay in this process put into `locals`, and the Bloom
@@ -62,17 +62,28 @@ object FragmentCodec:
     r.header()
     r.plan()
 
-  /** The bytes of a schema, read by [[decodeSchema]] of the same build */
-  def encodeSchema(schema: Schema): Array[Byte] =
+  /** The bytes of a write task's sink, read by [[decodeSink]] of the same build */
+  def encodeSink(sink: WriteSink): Array[Byte] =
     val w = FragmentWriter(LocalObjects.none)
     w.header()
-    w.schema(schema)
+    w.sink(sink)
     w.result
 
-  def decodeSchema(bytes: Array[Byte]): Schema =
+  def decodeSink(bytes: Array[Byte]): WriteSink =
     val r = FragmentReader(bytes, LocalObjects.none)
     r.header()
-    r.schema()
+    r.sink()
+
+  def encodeFiles(files: Seq[WrittenFile]): Array[Byte] =
+    val w = FragmentWriter(LocalObjects.none)
+    w.header()
+    w.writtenFiles(files)
+    w.result
+
+  def decodeFiles(bytes: Array[Byte]): Seq[WrittenFile] =
+    val r = FragmentReader(bytes, LocalObjects.none)
+    r.header()
+    r.writtenFiles()
 
   /** For fragments with no Bloom filter written as an id */
   val noBlooms: Long => KeyBloom =

@@ -1,5 +1,7 @@
 package wvlet.lang.compiler.parser
 
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
 import wvlet.uni.test.UniTest
 import wvlet.lang.compiler.SourceFile
 
@@ -82,6 +84,43 @@ class SqlScannerTest extends UniTest:
     token.token shouldBe SqlToken.EOF
     token.offset shouldBe src.length
     token.length shouldBe 0
+  }
+
+  test("read a doubled quote inside a quoted name as one") {
+    val q     = "\""
+    checkTokens(s"${q}my${q}${q}col${q}", SqlToken.DOUBLE_QUOTE_STRING     -> s"my${q}col")
+    checkTokens(s"${q}${q}${q}a${q}${q}${q}", SqlToken.DOUBLE_QUOTE_STRING -> s"${q}a${q}")
+    checkTokens(s"`my``col`", SqlToken.BACK_QUOTED_IDENTIFIER              -> "my`col")
+    checkTokens(s"`a${q}b`", SqlToken.BACK_QUOTED_IDENTIFIER               -> s"a${q}b")
+    checkTokens(
+      s"${q}a${q} ${q}b${q}",
+      SqlToken.DOUBLE_QUOTE_STRING -> "a",
+      SqlToken.DOUBLE_QUOTE_STRING -> "b"
+    )
+  }
+
+  test("end a block comment at its first */") {
+    for comment <- List("/**/", "/***/", "/* a **/", "/*/ a */", "/* a * b */") do
+      checkTokens(s"${comment} 1", SqlToken.COMMENT -> comment, SqlToken.INTEGER_LITERAL -> "1")
+  }
+
+  test("report unclosed comments, names, and strings") {
+    for (text, what) <- List(
+        "/* a"  -> "comment",
+        "/*/"   -> "comment",
+        "`a``"  -> "quoted name",
+        "\"a"   -> "quoted name",
+        "'it''" -> "string literal"
+      )
+    do
+      val e = intercept[WvletLangException] {
+        SqlParser(CompilationUnit.fromSqlString(s"select 1 as x, ${text}")).parse()
+      }
+      e.getMessage shouldContain s"Unclosed ${what}"
+    val e = intercept[WvletLangException] {
+      WvletParser(CompilationUnit.fromWvletString("from [[1]] as t(a) /* note")).parse()
+    }
+    e.getMessage shouldContain "Unclosed comment"
   }
 
   test("scan >> as two GT tokens") {

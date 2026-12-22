@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ObjectVersion
 import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.FileVersion
@@ -221,10 +222,7 @@ private[distributed] class FragmentWriter(
         int(t.tableFiles)
         bool(t.catalogStats)
         bool(t.deletable)
-        opt(t.database) { d =>
-          str(d.root)
-          storeAccess(d.access)
-        }
+        opt(t.database)(database)
       case SourceDescriptor.EmptyLStore(name, path, schema, keys) =>
         str(name)
         str(path)
@@ -325,6 +323,44 @@ private[distributed] class FragmentWriter(
     int(c.id)
     str(c.name)
     str(c.dataType)
+
+  def sink(s: WriteSink): Unit =
+    str(s.dir)
+    schema(s.schema)
+    seq(s.sources)(int)
+    opt(s.compression)(str)
+    opt(s.database) { d =>
+      str(d.root)
+      opt(d.store)(database)
+      seq(d.columnIds)(int)
+      long(d.fileBytes)
+    }
+    opt(s.iceberg) { t =>
+      str(t.root)
+      str(t.marker)
+      seq(t.fieldIds)(int)
+      long(t.fileBytes)
+    }
+
+  def writtenFiles(fs: Seq[WrittenFile]): Unit =
+    seq(fs) { f =>
+      dataFile(DataFile(f.path, f.rows, f.bytes, f.stats, f.checksum))
+      opt(f.iceberg) { d =>
+        seq(d.splitOffsets)(long)
+        seq(d.columns) { c =>
+          int(c.fieldId)
+          long(c.compressedSize)
+          long(c.numValues)
+          opt(c.numNulls)(long)
+          opt(c.lower)(blob)
+          opt(c.upper)(blob)
+        }
+      }
+    }
+
+  private def database(d: ObjectDatabase): Unit =
+    str(d.root)
+    storeAccess(d.access)
 
   private def dataFile(f: DataFile): Unit =
     str(f.path)

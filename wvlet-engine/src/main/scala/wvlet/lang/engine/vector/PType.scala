@@ -339,6 +339,8 @@ object PType:
           else
             xv
         )
+      case (x: StructT, y: StructT) =>
+        commonStruct(x, y, common).getOrElse(AnyT)
       // Lists of numbers widen as their elements do. An empty list's element is Null
       case (ListT(x), ListT(y)) if x == Null || y == Null || x.isNumeric && y.isNumeric =>
         ListT(common(x, y))
@@ -347,6 +349,31 @@ object PType:
         ListT(commonValue(x, y))
       case _ =>
         AnyT
+
+  /**
+    * The struct of the fields of both, by name as in DuckDB: a field of one struct only is NULL in
+    * the other. `ofFields` gives the common type of a field. None if a field is text in one and
+    * something else in the other, or has no common type
+    */
+  private def commonStruct(
+      a: StructT,
+      b: StructT,
+      ofFields: (PType, PType) => PType
+  ): Option[StructT] =
+    def widen(x: PType, y: PType): Option[PType] =
+      (x, y) match
+        case _ if x == y || y == Null =>
+          Some(x)
+        case (Null, _) =>
+          Some(y)
+        case (Str, _) | (_, Str) | (AnyT, _) | (_, AnyT) =>
+          None
+        case _ =>
+          Some(ofFields(x, y)).filter(_ != AnyT)
+    val shared = a.fields.map((n, t) => b.field(n).fold(Some(t))((_, u) => widen(t, u)).map(n -> _))
+    Option.when(shared.forall(_.isDefined))(
+      StructT(shared.flatten ++ b.fields.filter((n, _) => a.field(n).isEmpty))
+    )
 
   /**
     * Whether lists, structs, or maps of types `a` and `b` have no common type, as DuckDB's binder
@@ -399,6 +426,8 @@ object PType:
         y
       case (x, Bool) if x.isIntegral =>
         x
+      case (x: StructT, y: StructT) if x != y =>
+        commonStruct(x, y, commonValue).getOrElse(AnyT)
       case _ =>
         commonDecimalValue(a, b)
 

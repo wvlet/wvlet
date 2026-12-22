@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.compiler.SourceIO
+import wvlet.uni.cloud.parquet.ByteSource
 import wvlet.uni.cloud.parquet.ColumnStatistics
 import wvlet.uni.cloud.parquet.DatasetFile
 import wvlet.uni.cloud.parquet.format.FileMetaData
@@ -140,6 +141,17 @@ object ParquetFooterCache:
       case _: Exception =>
         None
 
+  private lazy val directFooters: Boolean = OptimizerOptions
+    .fromSystem()
+    .isEnabled(Optimization.ParquetDirectFooter)
+
+  /** Open the local file at `path`, reading its footer */
+  private[engine] def read(path: String): ParquetFile =
+    if directFooters then
+      ParquetFooterReader.open(ByteSource.ofFile(path))
+    else
+      Parquet.open(path)
+
   /** Whether a file last modified at `mtime` was written too recently for its version to be kept */
   def isRecentWrite(mtime: Long): Boolean = isRecentWrite(mtime, System.currentTimeMillis())
 
@@ -151,14 +163,14 @@ object ParquetFooterCache:
     val stat = fileVersion(path)
     stat match
       case None =>
-        Opened(Parquet.open(path), None, false)
+        Opened(read(path), None, false)
       case Some((size, mtime)) =>
         val cached = entries.synchronized(entries.get(path))
         if cached != null && cached.size == size && cached.lastModified == mtime then
           Opened(Parquet.open(path, cached.metadata), Some(cached), true)
         else
           // Parse outside the lock, so that opening other files doesn't wait
-          val f = Parquet.open(path)
+          val f = read(path)
           if isRecentWrite(mtime) then
             entries.synchronized(Option(entries.remove(path)).foreach(old => chunks -= old.chunks))
             Opened(f, None, false)

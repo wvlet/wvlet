@@ -21,6 +21,7 @@ import wvlet.lang.api.v1.query.QueryDetail
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
+import wvlet.lang.catalog.Profile
 import wvlet.lang.engine.distributed.ClusterOptions
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ClusterWorkerConfig
@@ -39,13 +40,18 @@ class WvletServerClusterTest extends UniTest:
   private val query    =
     s"from '${lineitem}' group by l_returnflag agg l_quantity.sum as q order by l_returnflag"
 
-  private def withServer[A](mode: Option[ExecutionMode], noWorkerMillis: Long = 300)(
-      f: (QueryService, ServerCluster) => A
-  ): A = withServerJobs(mode, noWorkerMillis)((service, cluster, _) => f(service, cluster))
+  private def withServer[A](
+      mode: Option[ExecutionMode],
+      noWorkerMillis: Long = 300,
+      profile: Profile = Profile.defaultWvletProfile
+  )(f: (QueryService, ServerCluster) => A): A =
+    withServerJobs(mode, noWorkerMillis, profile)((service, cluster, _) => f(service, cluster))
 
-  private def withServerJobs[A](mode: Option[ExecutionMode], noWorkerMillis: Long = 300)(
-      f: (QueryService, ServerCluster, JobStore) => A
-  ): A =
+  private def withServerJobs[A](
+      mode: Option[ExecutionMode],
+      noWorkerMillis: Long = 300,
+      profile: Profile = Profile.defaultWvletProfile
+  )(f: (QueryService, ServerCluster, JobStore) => A): A =
     val config = ServerClusterConfig(
       "127.0.0.1",
       0,
@@ -55,6 +61,7 @@ class WvletServerClusterTest extends UniTest:
     )
     WvletServer
       .testDesign
+      .bindInstance[Profile](profile)
       .bindInstance[ServerCluster](ServerCluster(Some(config)))
       .onShutdown(_.close())
       .withSession { session =>
@@ -95,7 +102,7 @@ class WvletServerClusterTest extends UniTest:
         .launch(c, token, File(logDir, s"worker-${port}-${i}.log"))
     }
 
-  test("should write a folder on the workers, and say why other writes are not on them") {
+  test("should write folders and L-Store tables on the workers, and say why others are not") {
     val out = java.nio.file.Files.createTempDirectory("wvlet-server-cluster-write").toRealPath()
     withServer(Some(ExecutionMode.Distributed)) { (service, cluster) =>
       val workers = launch(cluster, 2)
@@ -109,10 +116,68 @@ class WvletServerClusterTest extends UniTest:
         coordinator.stats.resultRows.get() shouldBe 0L
         val count = run(service, s"from '${out}/t' select _.count as n")
         count.errors shouldBe Nil
+        run(service, s"create database '${out}/db' as w").errors shouldBe Nil
+        val returned = coordinator.stats.resultRows.get()
+        Seq("save to", "append to").foreach { write =>
+          val t = run(service, s"${rows}\n${write} w.main.t")
+          t.errors shouldBe Nil
+          t.enginePlans.exists(_.contains("Runs on the cluster")) shouldBe true
+        }
+        coordinator.stats.resultRows.get() shouldBe returned
+        val keyed = run(service, s"${rows}\nappend to w.main.t on l_orderkey")
+        keyed
+          .enginePlans
+          .exists(
+            _.contains("Runs on the local engine: workers don't delete or update rows")
+          ) shouldBe true
+        // A block's database is the first one it writes to, which this doesn't
+        run(service, s"create database '${out}/db2' as w2").errors shouldBe Nil
+        val block = run(
+          service,
+          s"""transaction {
+             |  from [[1]] as t(x) save to w.main.t if not exists
+             |  from [[1]] as t(x) save to w2.main.u
+             |}""".stripMargin
+        )
+        block.errors shouldBe Nil
         val csv = run(service, s"${rows}\nsave to '${out}/t.csv'")
         csv.errors shouldBe Nil
         csv.enginePlans.head shouldContain
-          "Runs on the local engine: workers write only folders of Parquet files"
+          "Runs on the local engine: workers write only L-Store and Iceberg tables, and folders of Parquet files"
+      finally
+        workers.foreach(_.stop())
+      end try
+    }
+  }
+
+  test("should write the Iceberg tables of a warehouse on the workers") {
+    val dir     = java.nio.file.Files.createTempDirectory("wvlet-server-warehouse").toRealPath()
+    val default = Profile.defaultWvletProfile
+    val profile = default.copy(connectors =
+      default.connectors.map(c => c.copy(properties = c.properties + ("warehouse" -> s"${dir}")))
+    )
+    withServer(Some(ExecutionMode.Distributed), profile = profile) { (service, cluster) =>
+      val workers = launch(cluster, 2)
+      try
+        val coordinator = cluster.cluster.get.coordinator
+        eventually("two workers")(coordinator.liveWorkers == 2)
+        val rows = s"from '${lineitem}' select l_orderkey, l_quantity, l_shipdate"
+        Seq("save to", "append to").foreach { write =>
+          val t = run(service, s"${rows}\n${write} items")
+          t.errors shouldBe Nil
+          t.enginePlans.exists(_.contains("Runs on the cluster")) shouldBe true
+        }
+        coordinator.stats.resultRows.get() shouldBe 0L
+        java.nio.file.Files.isDirectory(dir.resolve("main/items/metadata")) shouldBe true
+        // The table holds every row twice
+        val check = run(
+          service,
+          s"""from '${lineitem}' select l_orderkey, l_quantity, l_shipdate
+             |concat { from '${lineitem}' select l_orderkey, l_quantity, l_shipdate }
+             |except all { from items }""".stripMargin
+        )
+        check.errors shouldBe Nil
+        check.summary.resultRows shouldBe Some(0)
       finally
         workers.foreach(_.stop())
     }

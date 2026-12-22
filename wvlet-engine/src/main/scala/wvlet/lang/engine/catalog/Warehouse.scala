@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.catalog
 
+import wvlet.lang.engine.distributed.TableTarget
 import wvlet.lang.engine.vector.*
 import wvlet.uni.cloud.parquet.ParquetFilter
 
@@ -106,6 +107,23 @@ trait Warehouse:
 
   /** Deletes table `key` and its data */
   def drop(key: String): Unit
+
+  /**
+    * Why the workers of a cluster can't write the files of rows that replace those of table `key`,
+    * or with `append` are added to them
+    */
+  def whyNotOnWorkers(key: String, append: Boolean): Option[String]
+
+  /**
+    * The target of the write `writeId` to table `key`, for a write that [[whyNotOnWorkers]] allows.
+    * Without `append`, it replaces the table and sets `properties`, or creates it
+    */
+  def writeTarget(
+      key: String,
+      writeId: String,
+      append: Boolean,
+      properties: Map[String, String]
+  ): TableTarget
 
   /**
     * Called before each statement: the tables that other writers changed since the last call, to

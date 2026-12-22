@@ -46,7 +46,8 @@ class SltVerdict(
 
   /**
     * The kinds are read by `replay/run.py`: "new", "unknown", "more", and "gone", each followed by
-    * ": " and the outcome's label, "above the ceiling", "below the floor", and "unfinished"
+    * ": " and the outcome's label, "above the ceiling", "below the floor", "nothing compared", and
+    * "unfinished"
     */
   def findings: List[SltFinding] =
     def found[A](kind: String, all: Seq[A])(example: A => String): Option[SltFinding] = all
@@ -74,7 +75,9 @@ class SltVerdict(
       }
     fresh ++ listed("more")(e => times(e) > e.count) ++ listed("gone")(e => times(e) < e.count) ++
       found("above the ceiling", above)(identity) ++ found("below the floor", below)(identity) ++
-      found("unfinished", unfinished)(identity)
+      found("nothing compared", below.filter(_ => report.compared.values.sum == 0).take(1))(
+        identity
+      ) ++ found("unfinished", unfinished)(identity)
 
   end findings
 

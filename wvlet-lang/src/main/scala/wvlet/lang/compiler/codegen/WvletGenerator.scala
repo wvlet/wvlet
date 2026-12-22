@@ -133,7 +133,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     val name = expr(a.alias)
     a.columnNames match
       case Some(columns) =>
-        val cols = cl(columns.map(c => text(c.toWvletAttributeName)))
+        val cols = cl(columns.map(c => text(NameExpr.quotedName(c.name.name).toWvletAttributeName)))
         name + paren(cols)
       case None =>
         name
@@ -651,7 +651,7 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case n: NaturalJoin =>
               j.naturalKeys match
                 case Some(keys) if keys.nonEmpty =>
-                  val names = keys.map(k => text(Name.termName(k).toWvletAttributeName))
+                  val names = keys.map(k => text(NameExpr.quotedName(k).toWvletAttributeName))
                   Some(wl("on", cl(names)))
                 case _ =>
                   throw StatusCode

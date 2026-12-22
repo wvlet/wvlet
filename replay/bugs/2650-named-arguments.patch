@@ -1,28 +1,6 @@
---- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
-+++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
-@@ -2294,7 +2294,7 @@
-         val parts = List.newBuilder[Doc]
- 
-         // `=` would be a comparison in a scalar function
--        f.name.foreach(n => parts += wl(text(doubleQuoteIfNecessary(n.name)), "=>"))
-+        f.name.filter(_ => false).foreach(n => parts += wl(text(doubleQuoteIfNecessary(n.name)), "=>"))
- 
-         // Add DISTINCT if present
-         if f.isDistinct then
---- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
-+++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
-@@ -2486,7 +2486,7 @@
-               val e = expression()
-               (Some(Name.termName(i.leafName)), e, false)
-             // This case handles `arg = value` when it's parsed as Eq expression.
--            case Eq(i: Identifier, v: Expression, _) if isNamed =>
-+            case Eq(i: Identifier, v: Expression, _) =>
-               (Some(Name.termName(i.leafName)), v, false)
-             // Positional argument
-             case _ =>
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Binder.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/plan/Binder.scala
-@@ -407,9 +407,7 @@
+@@ -664,9 +664,7 @@ object Binder:
    def argOf(a: FunctionArg): Expression =
      a.name match
        case Some(n) =>
@@ -33,3 +11,24 @@
        case None =>
          a.value
  
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
+@@ -3428,6 +3428,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
+ 
+         // `=` would be a comparison in a scalar function
+         f.name
++          .filter(_ => false)
+           .foreach(n => parts += wl(text(quoteIfNecessary(n.name, dbType.identifierQuote)), "=>"))
+ 
+         // Add DISTINCT if present
+--- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
++++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/parser/SqlParser.scala
+@@ -3038,7 +3038,7 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
+               val e = expression()
+               (Some(Name.termName(i.leafName)), e, false)
+             // This case handles `arg = value` when it's parsed as Eq expression.
+-            case Eq(i: Identifier, v: Expression, _) if isNamed =>
++            case Eq(i: Identifier, v: Expression, _) =>
+               (Some(Name.termName(i.leafName)), v, false)
+             // Positional argument
+             case _ =>

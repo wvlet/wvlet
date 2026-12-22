@@ -168,6 +168,16 @@ object NameExpr:
     val q = quote.toString
     s"${q}${s.replace(q, q + q)}${q}"
 
+  /** Whether the name is made only of letters, digits, and underscores */
+  def isPlainName(s: String): Boolean = s.matches("[_a-zA-Z][_a-zA-Z0-9]*")
+
+  /** A name taken from quotes, which keeps them when it isn't a plain one */
+  def quotedName(s: String, span: Span = NoSpan): Identifier =
+    if isPlainName(s) then
+      DoubleQuotedIdentifier(s, span)
+    else
+      BackQuotedIdentifier(s, DataType.UnknownType, span)
+
   def requiresQuotation(s: String): Boolean =
     !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
 
@@ -274,6 +284,19 @@ case class BackQuotedIdentifier(
   override def toResolved(dataType: DataType): BackQuotedIdentifier = this.copy(givenDataType =
     dataType
   )
+
+  // `a.b` in quotes is one name, not the field b of a
+  override def toSQLAttributeName(quote: Char): String =
+    if NameExpr.isPlainName(unquotedValue) then
+      super.toSQLAttributeName(quote)
+    else
+      NameExpr.quoteIdentifier(unquotedValue, quote)
+
+  override def toWvletAttributeName: String =
+    if NameExpr.isPlainName(unquotedValue) then
+      super.toWvletAttributeName
+    else
+      s"`${unquotedValue}`"
 
 case class BackquoteInterpolatedIdentifier(
     prefix: NameExpr,

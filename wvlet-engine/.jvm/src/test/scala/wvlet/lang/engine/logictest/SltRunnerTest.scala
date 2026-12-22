@@ -698,10 +698,11 @@ class SltRunnerTest extends UniTest:
       List("new: rows differ" -> 2, "more: rows differ" -> 1)
     verdict(Nil, known = List(gone)) shouldBe List("gone: rows differ" -> 1)
     // A query that is rejected now is fewer compared, not a wrong result
-    verdict(
-      Seq(differs.copy(outcome = SltOutcome.Rejected("no such function"))),
-      Map("a" -> 1)
-    ) shouldBe List("below the floor" -> 1)
+    val rejected = differs.copy(outcome = SltOutcome.Rejected("no such function"))
+    verdict(Seq(rejected, differs.copy(outcome = SltOutcome.Compared)), Map("a" -> 2)) shouldBe
+      List("below the floor" -> 1)
+    verdict(Seq(rejected), Map("a" -> 1)) shouldBe
+      List("below the floor" -> 1, "nothing compared" -> 1)
     val ruled = SltOutcome.OnlyFileDiffers("x", Some("integer division"))
     verdict(Seq(differs.copy(file = "a/f.slt", outcome = ruled))) shouldBe
       List("above the ceiling" -> 1)

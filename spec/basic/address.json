@@ -1,0 +1,3 @@
+{"id":1,"address":{"city":"Oslo","geo":{"x":1}}}
+{"id":2,"address":{"city":"Rome","geo":{"x":2.5},"zip":"00100"}}
+{"id":3,"address":null}

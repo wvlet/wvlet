@@ -1,9 +1,9 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/Normalize.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/runtime/Normalize.scala
-@@ -105,7 +105,7 @@
+@@ -106,7 +106,7 @@ object FactorOr extends Rule:
          else
-           val commonExprs = branches.head.filter(c => common.contains(c.sig))
-           val rest        = branches.map(_.filterNot(c => common.contains(c.sig)))
+           val commonExprs = branches.head.filter(c => common.contains(ValueId.key(c)))
+           val rest        = branches.map(_.filterNot(c => common.contains(ValueId.key(c))))
 -          if rest.exists(_.isEmpty) then
 +          if true then
              Some(commonExprs)
