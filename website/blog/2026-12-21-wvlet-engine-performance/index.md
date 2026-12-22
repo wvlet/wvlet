@@ -36,7 +36,7 @@ add sum_disc_price / sum_base_price as disc_ratio
 order by disc_ratio desc
 ```
 
-## Building a vectorized columnar DBMS comparable to DuckDB
+## Matching DuckDB on one machine, and scaling out to two
 
 We compared the engine on the JVM with DuckDB, the reference for in-process analytics, on TPC-H and TPC-DS at scale factor 10 (SF10, about 10 GB of Parquet files). They ran on one NVIDIA DGX Spark with 20 Arm cores and 128 GB of memory, and ClickHouse and DataFusion ran on the same files as references. The chart shows each engine's geometric-mean query time divided by DuckDB's, so lower is faster:
 
@@ -44,15 +44,17 @@ We compared the engine on the JVM with DuckDB, the reference for in-process anal
 
 Wvlet returned the same rows as DuckDB for every query. To keep the comparison fair, Wvlet got no primary keys, planned only from Parquet footer statistics as DuckDB does, and counted query compilation in its time. Both engines were warmed up first, and each time is a median over 5 JVMs (commit `18ec6a57` with [#3370](https://github.com/wvlet/wvlet/pull/3370)). ClickHouse and DataFusion ran with default settings against a default DuckDB, so read their bars as references, not as a ranking. DuckDB is faster on plain scans, such as TPC-H q1, and on the first query after the JVM starts. The [engine performance page](/docs/engines/wvlet-engine-performance) describes the benchmark.
 
-The engine also handles data larger than its memory. At SF100, it completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, at 1.19x and 1.04x of DuckDB's time. The same plan also runs distributed. On two DGX Sparks, Wvlet runs all 22 TPC-H queries at SF1000, about 337 GB of Parquet per machine, in 433 seconds in total. On the same machines and files, Trino 484 takes 642 seconds and Spark 4.3.0 takes 2,081 seconds, both with their documented settings. Every engine started each query with an empty page cache.
+The engine also handles data larger than its memory. At SF100, it completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, at 1.19x and 1.04x of DuckDB's time. The same plan also runs distributed. On two DGX Sparks, Wvlet runs all 22 TPC-H queries at SF1000, about 337 GB of Parquet per machine, in 433 seconds in total. DuckDB and DataFusion don't run distributed, so we compared Wvlet with Trino and Spark on the same machines and files, both with their documented settings. Every engine started each query with an empty page cache:
+
+![Total time of the 22 TPC-H queries at SF1000 on two DGX Sparks. Wvlet takes 433 seconds, Trino 484 takes 642 seconds, and Spark 4.3.0 takes 2,081 seconds.](./sf1000-distributed.svg)
 
 The next figure shows where the engine sits in Wvlet. The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read data through Uni:
 
 ![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
-The speed doesn't come from new techniques. The columnar engine processes a batch of column values at a time and uses all cores with [morsel-driven parallelism](https://db.in.tum.de/~leis/papers/morsels.pdf). Its optimizer has about 250 rules, mostly from research papers and other engines, such as [DPccp](https://www.vldb.org/conf/2006/p930-moerkotte.pdf) join ordering, [eager aggregation](https://www.vldb.org/conf/1995/P345.PDF), and DuckDB's perfect hash joins. Wvlet adopts a technique only when other engines found it effective across workloads, and no rule targets a specific benchmark query. Each rule has its own switch, and we checked that no rule slows a TPC query down beyond run-to-run noise.
+The columnar engine processes a batch of column values at a time and uses all cores with [morsel-driven parallelism](https://db.in.tum.de/~leis/papers/morsels.pdf). Its optimizer rules include [DPccp](https://www.vldb.org/conf/2006/p930-moerkotte.pdf) join ordering, [eager aggregation](https://www.vldb.org/conf/1995/P345.PDF), and DuckDB's perfect hash joins. We adopted a technique only when other engines found it effective across workloads, so no rule targets a specific benchmark query. Each rule has its own switch, and we checked that no rule slows a TPC query down beyond run-to-run noise.
 
-Most of the gain comes from reading less data. The keys from one side of a hash join filter the scan of the other side, and rewrites such as turning a filtering join into a semi join make TPC-DS q95 10x faster. When a profile showed the engine waiting on Parquet, we fixed the reader in Uni, so any Scala application that uses Uni gets the faster reader too.
+Most of the gain comes from reading less data. The keys from one side of a hash join filter the scan of the other side, and rewrites such as turning a filtering join into a semi join make TPC-DS q95 10x faster. The Parquet and Snappy measurements led to fixes in Uni's Parquet reader, so any Scala application that uses Uni gets the faster reader too.
 
 ## One portable engine for your terminal, your browser, and your code
 
