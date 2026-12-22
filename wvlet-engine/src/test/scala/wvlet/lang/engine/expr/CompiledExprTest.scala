@@ -24,7 +24,7 @@ import scala.util.Random
   * `compiled_exprs`: random trees of every instruction the compiler covers evaluate as their
   * kernels do, with the same values, NULLs, and errors, at batch sizes around the chunk size
   */
-class CompiledExprTest extends UniTest:
+class CompiledExprTest extends UniTest with ExprOutcomes:
   private val numeric = IndexedSeq(PType.Int32, PType.Int64, PType.Float64)
   private val sizes   = Seq(0, 1, 1023, 1024, 1025, 3000)
 
@@ -537,37 +537,8 @@ class CompiledExprTest extends UniTest:
         e.children.exists(c => c.ptype == PType.Str || c.ptype == PType.BinaryT)
     ) || e.children.exists(readsBytes)
 
-  // The rows of an evaluation, or its error
-  private def outcome(e: VExpr, b: Batch): Either[String, Seq[Any]] =
-    try
-      val v = e.eval(b)
-      Right(
-        (0 until v.size).map { i =>
-          if v.isNull(i) then
-            null
-          else
-            v.get(i) match
-              case d: Double =>
-                java.lang.Double.doubleToLongBits(d)
-              case other =>
-                other
-        }
-      )
-    catch
-      case e: Exception =>
-        Left(s"${e.getClass.getName}: ${e.getMessage}")
-
-  // Equal outcomes; the JIT throws hot overflows of `Math.addExact` and the like without their
-  // messages, so a missing message matches any of the same class
-  private def same(a: Either[String, Seq[Any]], b: Either[String, Seq[Any]]): Boolean =
-    (a, b) match
-      case (Left(x), Left(y)) if x.endsWith(": null") || y.endsWith(": null") =>
-        x.takeWhile(_ != ':') == y.takeWhile(_ != ':')
-      case _ =>
-        a == b
-
   // The first row in which two outcomes differ, or the outcomes when either is an error
-  private def difference(a: Either[String, Seq[Any]], b: Either[String, Seq[Any]]): String =
+  private def difference(a: Outcome, b: Outcome): String =
     (a, b) match
       case (Right(x), Right(y)) =>
         val i = x.indices.find(i => x(i) != y(i)).getOrElse(-1)
@@ -666,12 +637,12 @@ class CompiledExprTest extends UniTest:
         VExprs.mapChildren(e, overTemps(_, values))
 
   // The rows of each output of a program, one after another, or its error
-  private def outcomes(vs: => Seq[Vec]): Either[String, Seq[Any]] =
+  private def outcomes(vs: => Seq[Vec]): Outcome =
     try
       Right(vs.flatMap(v => outcome(Materialized(v), null).toOption.get))
     catch
       case e: Exception =>
-        Left(s"${e.getClass.getName}: ${e.getMessage}")
+        Left(errorOf(e))
 
   test("evaluate programs of several outputs over shared temporaries as their kernels do") {
     val types    = numeric ++ Seq(PType.Bool, PType.Str)
@@ -734,7 +705,7 @@ class CompiledExprTest extends UniTest:
       Right(Option(f).map(_.toSeq).getOrElse(Seq(-1)))
     catch
       case e: Exception =>
-        Left(s"${e.getClass.getName}: ${e.getMessage}")
+        Left(errorOf(e))
 
   test("select the positions of the rows of a condition's TRUE values as the kernels do") {
     val rnd      = Random(43)
@@ -843,7 +814,7 @@ class CompiledExprTest extends UniTest:
       sizes.foreach { size =>
         val b = guardBatch(size)
         val o = outcome(c, b)
-        o shouldBe outcome(e, b)
+        shouldBeSame(o, outcome(e, b))
         o.isRight shouldBe true
         if size > 0 then
           // Without falling back to the kernels
@@ -858,7 +829,7 @@ class CompiledExprTest extends UniTest:
     val c   = compiles(e)
     val b   = guardBatch(100)
     val o   = outcome(c, b)
-    o shouldBe outcome(e, b)
+    shouldBeSame(o, outcome(e, b))
     o.isLeft shouldBe true
   }
 
@@ -872,7 +843,7 @@ class CompiledExprTest extends UniTest:
       case x: CaseWhen if !x.lookup =>
     }
     val b = guardBatch(2000)
-    outcome(c, b) shouldBe outcome(sw, b)
+    shouldBeSame(outcome(c, b), outcome(sw, b))
     val strs = (0 until 5).map(k =>
       (Compare(CmpOp.Eq, s, Const(k.toString, PType.Str)), Arith(ArithOp.Add, n, n, int))
     )
@@ -881,7 +852,7 @@ class CompiledExprTest extends UniTest:
     cs.tree shouldMatch {
       case x: CaseWhen if !x.lookup =>
     }
-    outcome(cs, b) shouldBe outcome(byString, b)
+    shouldBeSame(outcome(cs, b), outcome(byString, b))
   }
 
   test("keep a nested concatenation of an unpaired surrogate as a leaf") {
@@ -889,7 +860,7 @@ class CompiledExprTest extends UniTest:
     val outer = call("concat", s, inner)
     val c     = compiles(outer)
     val b     = guardBatch(100)
-    outcome(c, b) shouldBe outcome(outer, b)
+    shouldBeSame(outcome(c, b), outcome(outer, b))
   }
 
   test("encode a String-held column only as far as its substrings read") {
@@ -921,7 +892,7 @@ class CompiledExprTest extends UniTest:
       call("concat", sub(1, 1), str)
     ).foreach { e =>
       val c = compiles(e)
-      outcome(c, b) shouldBe outcome(e, b)
+      shouldBeSame(outcome(c, b), outcome(e, b))
     }
     // The unpaired surrogates lie past the prefix, so no row falls back
     (CompiledExpr.compile(call("concat", sub(1, 2), sub(2, 1))).eval(b) != null) shouldBe true
@@ -960,11 +931,11 @@ class CompiledExprTest extends UniTest:
     // Divisors without zeros except in a one-row batch
     val fine = Batch(Array(IntVec(int, Array(4, 5, 6), null), IntVec(int, Array(1, 2, 3), null)), 3)
     val zero = Batch(Array(IntVec(int, Array(4), null), IntVec(int, Array(0), null)), 1)
-    (0 until 15).foreach(_ => outcome(c, fine) shouldBe outcome(e, fine))
+    (0 until 15).foreach(_ => shouldBeSame(outcome(c, fine), outcome(e, fine)))
     c.isDisabled shouldBe false
     (0 until 2).foreach(_ => outcome(c, zero).isLeft shouldBe true)
     c.isDisabled shouldBe true
-    outcome(c, fine) shouldBe outcome(e, fine)
+    shouldBeSame(outcome(c, fine), outcome(e, fine))
   }
 
   test("let BIGINT arithmetic overflow in no NULL row, as INTEGER arithmetic does") {
