@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.SpillCompat
 import wvlet.lang.engine.exec.TaskRunner
@@ -114,10 +115,7 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
 
   def prepare(plan: RuntimePlan): ClusterPlan = coordinator.prepare(plan)
 
-  def execute(plan: ClusterPlan, cancel: ClusterCancel): IndexedSeq[Batch] = coordinator.execute(
-    plan,
-    cancel
-  )
+  def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = coordinator.run(plan, cancel)
 
   /**
     * Stop the coordinator and every worker as if the process died: a `durable` query's objects stay

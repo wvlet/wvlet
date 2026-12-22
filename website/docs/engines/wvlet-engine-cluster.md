@@ -106,7 +106,7 @@ A query that reads anything else, such as inline rows, or CSV or JSON files on S
 
 Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
 
-The server holds a query's whole result in memory before returning it. Aggregate or limit large results.
+The server returns a query's rows after its last task ends. It keeps up to 64 MB of the result in memory and the rest in a temporary file, so a result can be larger than the server's memory, but the server's disk needs room for it.
 
 ## Add and remove workers
 
