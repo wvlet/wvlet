@@ -497,7 +497,8 @@ object Lowering:
           finish,
           finishRoot,
           programs = fuse && compiledExprs,
-          rootsInPrograms = fuse && compiledExprs && !condition
+          rootsInPrograms = fuse && compiledExprs && !condition,
+          condition = condition
         )
       else
         (input, exprs.map(finishRoot.getOrElse(finish)))

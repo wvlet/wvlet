@@ -13,7 +13,9 @@
  */
 package wvlet.lang.engine.expr
 
+import wvlet.lang.engine.exec.*
 import wvlet.lang.engine.plan.VExprs
+import wvlet.lang.engine.runtime.CommonSubexpressions
 import wvlet.lang.engine.vector.*
 import wvlet.uni.test.UniTest
 
@@ -848,6 +850,211 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
     debug(s"programs ${programs}, batches without fallback ${direct}")
     (programs >= 150) shouldBe true
     (direct >= programs) shouldBe true
+  }
+
+  // `e` with each subtree equal to `o` replaced by `p`
+  private def substitute(e: VExpr, o: VExpr, p: VExpr): VExpr =
+    if e == o then
+      p
+    else if e.children.isEmpty then
+      e
+    else
+      VExprs.mapChildren(e, substitute(_, o, p))
+
+  // Roots that repeat each other's operator subtrees, so that `share` makes temporaries and columns
+  private def sharingRoots(rnd: Random, types: IndexedSeq[PType]): IndexedSeq[VExpr] =
+    val roots = mutable
+      .ArrayBuffer
+      .from(
+        (0 until 2 + rnd.nextInt(4)).map(_ =>
+          tree(types(rnd.nextInt(types.size)), 2 + rnd.nextInt(3), rnd)
+        )
+      )
+    (1 until roots.size).foreach { i =>
+      (0 until 1 + rnd.nextInt(3)).foreach { _ =>
+        val own  = operands(roots(i))
+        val pool = roots.indices.filter(_ != i).flatMap(j => operands(roots(j)) ++ Seq(roots(j)))
+        if own.nonEmpty && pool.nonEmpty then
+          val o  = own(rnd.nextInt(own.size))
+          val ps = pool.filter(p => p.ptype == o.ptype && p != o && CompiledExpr.isOp(p))
+          if ps.nonEmpty then
+            roots(i) = substitute(roots(i), o, ps(rnd.nextInt(ps.size)))
+      }
+    }
+    // A root reading a part of another, and a root that is that part
+    val parts = roots.flatMap(operands).filter(p => numeric.contains(p.ptype))
+    if parts.nonEmpty && rnd.nextBoolean() then
+      val p = parts(rnd.nextInt(parts.size))
+      roots +=
+        Arith(ArithOp.Add, Const(1.0, PType.Float64), CastExpr(p, PType.Float64), PType.Float64)
+      if rnd.nextBoolean() then
+        roots += p
+    roots.toIndexedSeq
+
+  private def cell(v: Vec, i: Int): Any =
+    if v.isNull(i) then
+      null
+    else
+      v.get(i) match
+        case d: Double =>
+          java.lang.Double.doubleToLongBits(d)
+        case other =>
+          other
+
+  // The rows of an operator's batches, or its error
+  private def drained(op: => Operator): Either[String, Seq[Seq[Any]]] =
+    try
+      Right(op.drain().flatMap(b => (0 until b.size).map(i => b.columns.toSeq.map(cell(_, i)))))
+    catch
+      case e: Exception =>
+        Left(errorOf(e))
+
+  // An error a query's values raise, not a fault of the engine's
+  private def valueError(e: String): Boolean =
+    e.startsWith("java.lang.ArithmeticException") ||
+      e.startsWith("wvlet.lang.api.WvletLangException")
+
+  // Equal rows, or value errors of both: shared parts and programs may fail on another root first
+  private def sameRows(
+      a: Either[String, Seq[Seq[Any]]],
+      b: Either[String, Seq[Seq[Any]]]
+  ): Boolean =
+    (a, b) match
+      case (Left(x), Left(y)) =>
+        valueError(x) && valueError(y)
+      case _ =>
+        a == b
+
+  // The failures over `count` random layers of `seed`, and the layers that compiled programs compute
+  private def shareAudit(seed: Int, count: Int): (Seq[String], Int) =
+    val types    = numeric ++ Seq(PType.Bool, PType.Str)
+    val rnd      = Random(seed)
+    val failures = mutable.ArrayBuffer.empty[String]
+    var layers   = 0
+    (0 until count).foreach { k =>
+      val roots   = sharingRoots(rnd, types)
+      val batches = Seq(1025, 3, 1024, 1)
+        .zipWithIndex
+        .map((n, j) => batch(n, seed * 31 + k * 7 + j))
+      val schema = Schema(
+        batches.head.columns.toIndexedSeq.zipWithIndex.map((v, i) => Field(s"c${i}", v.ptype))
+      )
+      def input: Operator                                        = BatchesOp(schema, batches)
+      def project(op: Operator, es: IndexedSeq[VExpr]): Operator = ProjectOp(
+        op,
+        es,
+        Schema(es.indices.map(i => Field(s"r${i}", es(i).ptype)))
+      )
+      def label = s"seed ${seed}, layer ${k}: ${roots.map(_.display).mkString(", ")}"
+      // A projection's expressions, as Lowering shares them with the compiler on
+      val oracle   = drained(project(input, roots))
+      val compiled = drained {
+        val (in, es) = CommonSubexpressions.share(
+          input,
+          roots,
+          finish = CompiledExpr.rewrite,
+          programs = true,
+          rootsInPrograms = true
+        )
+        if es.exists(_.isInstanceOf[CompiledOutput]) then
+          layers += 1
+        project(in, es)
+      }
+      if !sameRows(compiled, oracle) then
+        val plain = drained {
+          val (in, es) = CommonSubexpressions.share(input, roots)
+          project(in, es)
+        }
+        failures +=
+          s"projection, ${label}: share without programs ${
+              if sameRows(plain, oracle) then
+                "agrees"
+              else
+                "also differs"
+            }; ${firstDifference(compiled, oracle)}"
+      // Aggregate inputs: shared by programs, each root then compiled whole
+      val agg = drained {
+        val (in, es) = CommonSubexpressions.share(
+          input,
+          roots,
+          finish = CompiledExpr.rewrite,
+          finishRoot = Some(identity),
+          programs = true
+        )
+        project(in, es.map(CompiledExpr.rewrite))
+      }
+      if !sameRows(agg, oracle) then
+        failures += s"aggregate inputs, ${label}: ${firstDifference(agg, oracle)}"
+      // A filter over the conditions among the roots, ANDed and ORed
+      val conds = roots.filter(_.ptype == PType.Bool)
+      if conds.nonEmpty then
+        val cond = conds.reduce((a, b) =>
+          if rnd.nextBoolean() then
+            AndExpr(a, b)
+          else
+            OrExpr(a, b)
+        )
+        val keep     = Array.range(0, schema.size)
+        val expected = drained(FilterOp(input, cond))
+        val actual   = drained {
+          val (in, cs) = CommonSubexpressions.share(
+            input,
+            IndexedSeq(cond),
+            finish = CompiledExpr.rewrite,
+            finishRoot = Some(CompiledExpr.rewriteCondition),
+            programs = true,
+            condition = true
+          )
+          FilterOp(in, cs.head, keep)
+        }
+        if !sameRows(actual, expected) then
+          val plain = drained {
+            val (in, cs) = CommonSubexpressions.share(input, IndexedSeq(cond), condition = true)
+            FilterOp(in, cs.head, keep)
+          }
+          failures +=
+            s"filter ${cond.display}, seed ${seed}, layer ${k}: share without programs ${
+                if sameRows(plain, expected) then
+                  "agrees"
+                else
+                  "also differs"
+              }; ${firstDifference(actual, expected)}"
+      end if
+    }
+    (failures.toSeq, layers)
+
+  end shareAudit
+
+  private def firstDifference(
+      a: Either[String, Seq[Seq[Any]]],
+      b: Either[String, Seq[Seq[Any]]]
+  ): String =
+    (a, b) match
+      case (Right(x), Right(y)) =>
+        val i = x.indices.find(i => i >= y.size || x(i) != y(i)).getOrElse(x.size)
+        s"${x.size} rows compiled, ${y.size} by the kernels; row ${i}: ${x.lift(i)} vs ${y.lift(i)}"
+      case _ =>
+        s"${a.left.toOption.getOrElse("rows")} compiled, ${b
+            .left
+            .toOption
+            .getOrElse("rows")} by the kernels"
+
+  test(
+    "compute random layers, aggregate inputs, and filters through shared parts as the kernels do"
+  ) {
+    // COMPILED_EXPR_SHARE_SEEDS=1-500 sweeps seeds; by default one seed
+    val seeds =
+      sys.env.get("COMPILED_EXPR_SHARE_SEEDS") match
+        case Some(r) =>
+          val Array(a, b) = r.split("-").map(_.toInt)
+          a to b
+        case None =>
+          Seq(5)
+    val results  = seeds.map(shareAudit(_, 120))
+    val failures = results.flatMap(_._1)
+    failures.take(20).foreach(f => warn(f))
+    failures shouldBe Nil
+    (results.map(_._2).sum >= seeds.size * 40) shouldBe true
   }
 
   // The positions of the TRUE rows, or the error
