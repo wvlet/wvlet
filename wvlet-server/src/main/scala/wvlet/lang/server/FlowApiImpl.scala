@@ -19,6 +19,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.flow.FlowApi.*
 import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowRunLauncher
 import wvlet.lang.runner.PostgresFlowRunStore
@@ -167,13 +168,13 @@ class FlowApiImpl(
     val principal     = principalOf(attributes)
     val (r, runStore) = recordOf(request.runId, principal)
     projectRuns.authorizeTrigger(r, principal)
-    val waiting = jobs.cancelWaiting(r.runId)
+    val waiting =
+      jobs.cancelWaiting(r.runId) { job =>
+        // A resumed run keeps the record of its previous attempt
+        if runStore.get(r.runId).isEmpty then
+          runStore.save(FlowJobs.recordOf(job, FlowRunRecord.STATE_CANCELLED, Some(Instant.now())))
+      }
     if waiting.isDefined then
-      // A resumed run keeps the record of its previous attempt
-      if runStore.get(r.runId).isEmpty then
-        runStore.save(
-          FlowJobs.recordOf(waiting.get, FlowRunRecord.STATE_CANCELLED, Some(Instant.now()))
-        )
       FlowRunActionResult(
         runId = r.runId,
         accepted = true,
@@ -311,23 +312,36 @@ class FlowApiImpl(
       case e: WvletLangException =>
         FlowGraph(Nil, List(e.getMessage), project = request.project)
 
+  private def storeOf(project: Option[String]): FlowRunStore =
+    if project.isDefined then
+      projectRuns.store
+    else
+      store
+
   private def find(runId: String): Option[(FlowRunRecord, FlowRunStore)] =
     val live     = jobs.liveJob(runId)
     val recorded = stores.iterator.flatMap(s => s.get(runId).map(_ -> s)).nextOption()
     live
       .flatMap((job, started) => liveRecord(job, started, recorded.map(_._1)))
       .map { r =>
-        val runStore = recorded
-          .map(_._2)
-          .getOrElse(
-            if r.project.isDefined then
-              projectRuns.store
-            else
-              store
-          )
+        val runStore = recorded.map(_._2).getOrElse(storeOf(r.project))
         r -> runStore
       }
       .orElse(recorded)
+      .orElse {
+        // The server stopped before the run could write a record, as while it waited for a slot
+        jobs
+          .jobOf(runId)
+          .filter(_.state.isFinished)
+          .map { job =>
+            val state =
+              if job.state == JobState.CANCELED then
+                FlowRunRecord.STATE_CANCELLED
+              else
+                FlowRunRecord.STATE_FAILED
+            FlowJobs.recordOf(job, state, job.finishedAt) -> storeOf(job.spec.project)
+          }
+      }
 
   /** The run and its store, when `principal` may see it; a hidden run is not found */
   private def recordOf(runId: String, principal: Principal): (FlowRunRecord, FlowRunStore) = find(

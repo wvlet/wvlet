@@ -157,18 +157,25 @@ class FlowJobs(
   /** The runs that wait or run now, and whether each has started */
   def liveJobs: Seq[(JobInfo, Boolean)] = runs.values.asScala.map(r => (r.job, r.started)).toSeq
 
-  /** The newest known job of run `runId` */
+  /** The newest job of run `runId` */
   def jobOf(runId: String): Option[JobInfo] = liveJob(runId)
     .map(_._1)
-    .orElse(store.get(runId).filter(_.kind == JobKind.FLOW_RUN))
+    .orElse(store.latestJobOfRun(runId))
 
-  /** Drops a run that waits and returns its job; None when it has started or isn't known */
-  def cancelWaiting(runId: String): Option[JobInfo] = Option(runs.get(runId))
-    .filter(r => admission.cancel(r.job.jobId))
+  /**
+    * Drops a run that waits and returns its job; None when it has started or isn't known. `record`
+    * saves the state of the run before the run is forgotten
+    */
+  def cancelWaiting(runId: String)(record: JobInfo => Unit): Option[JobInfo] = Option(
+    runs.get(runId)
+  ).filter(r => admission.cancel(r.job.jobId))
     .map { r =>
-      runs.remove(runId, r)
-      store.write(Seq(finish(r.job, End(JobState.CANCELED))))
-      r.job
+      try
+        store.write(Seq(finish(r.job, End(JobState.CANCELED))))
+        record(r.job)
+        r.job
+      finally
+        runs.remove(runId, r)
     }
 
   /** Asks a run of this process that has started to stop */
@@ -237,17 +244,27 @@ class FlowJobs(
               )
             )
           catch
-            case NonFatal(e) =>
+            // The server is stopping: the job is LOST after the restart
+            case e: InterruptedException =>
+              throw e
+            // Fatal errors too, or the job would look as if it still ran
+            case e: Throwable =>
               warn(s"Run ${runId} of flow '${flowOf(job.spec)}' failed: ${messageOf(e)}")
               failureOf(e)
         store.write(Seq(finish(job, end)))
     catch
+      case e: InterruptedException =>
+        warn(s"Run ${runId} was stopped with the server")
+        Thread.currentThread().interrupt()
       case NonFatal(e) =>
         warn(s"Failed to record run ${runId}: ${e.getMessage}")
     finally
       runs.remove(runId, run)
       if isQueued then
         admission.finish(job.jobId)
+    end try
+
+  end execute
 
 end FlowJobs
 
@@ -345,19 +362,19 @@ object FlowJobs extends LogSupport:
     flowArgs = record.args,
     flowConcurrency = FlowScheduleConfig.fromFlow(flow).concurrency,
     runTime = record.runTimeMillis.map(Instant.ofEpochMilli),
-    // A run cancelled while it waited has nothing to go on with
-    resume = record.stages.nonEmpty,
+    // A run that ended while it waited has nothing to go on with, and holds no `concurrency:` slot
+    resume = record.stages.exists(s => s.attempts > 0 || s.startedAtMillis.isDefined),
     runAsUser = runAs.user,
     runAsOrg = runAs.org
   )
 
-  /** The record of a run that was never submitted */
-  def skippedRecord(spec: JobSpec): FlowRunRecord =
+  /** The record of a run that ends now without having run a stage */
+  def endedRecord(spec: JobSpec, state: String): FlowRunRecord =
     val now = System.currentTimeMillis()
     FlowRunRecord(
       runIdOf(spec),
       flowOf(spec),
-      FlowRunRecord.STATE_SKIPPED,
+      state,
       now,
       Some(now),
       args = spec.flowArgs,
@@ -380,8 +397,37 @@ object FlowJobs extends LogSupport:
       revision = job.spec.revision
     )
 
-  /** Runs `spec` with the flows compiled for it, and returns the record of the run */
+  /**
+    * Runs `spec` and returns the record of the run. `compile` returns its flows, the profile, and
+    * the user its stages run as, which may have changed while the run waited. A run that fails
+    * before it has a record, such as one that no longer compiles, gets one here
+    */
   def execute(
+      spec: JobSpec,
+      compile: () => (LoadedFlows, Profile, String),
+      workEnv: WorkEnv,
+      runStore: FlowRunStore,
+      taskQueue: TaskQueue,
+      options: FlowRunOptions
+  ): Option[FlowRunRecord] =
+    try
+      val (loaded, profile, user) = compile()
+      executeCompiled(
+        spec,
+        loaded,
+        profile,
+        workEnv,
+        runStore,
+        taskQueue,
+        options.withAuditUser(user)
+      )
+    catch
+      case NonFatal(e) =>
+        if runStore.get(runIdOf(spec)).isEmpty then
+          runStore.save(endedRecord(spec, FlowRunRecord.STATE_FAILED))
+        throw e
+
+  private def executeCompiled(
       spec: JobSpec,
       loaded: LoadedFlows,
       profile: Profile,
@@ -412,6 +458,6 @@ object FlowJobs extends LogSupport:
     )
     runStore.get(runId)
 
-  end execute
+  end executeCompiled
 
 end FlowJobs

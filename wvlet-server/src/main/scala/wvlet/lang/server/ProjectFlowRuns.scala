@@ -259,17 +259,18 @@ class ProjectFlowRuns(
 
   private def body(spec: JobSpec, compiled: CompiledOnce[CompiledRevision]): FlowJobs.Body =
     options =>
-      val c = compiled.get()
       // A dedicated store instance: the run outlives the call that started it
       Control.withResource(FlowRunStore.inFolder(runsFolder)) { runStore =>
         FlowJobs.execute(
           spec,
-          c.loaded,
-          c.profile,
+          () =>
+            val c = compiled.get()
+            (c.loaded, c.profile, c.principal.user)
+          ,
           workEnv,
           runStore,
           taskQueue,
-          options.withProject(c.project).withRevision(c.revision).withAuditUser(c.principal.user)
+          options.copy(project = spec.project, revision = spec.revision)
         )
       }
 
@@ -354,7 +355,7 @@ class ProjectFlowRuns(
           catch
             case e: WvletLangException if e.statusCode == StatusCode.RESOURCE_EXHAUSTED =>
               warn(s"Skipping scheduled flow ${flowName} of ${project}: ${e.getMessage}")
-              store.save(FlowJobs.skippedRecord(spec))
+              store.save(FlowJobs.endedRecord(spec, FlowRunRecord.STATE_SKIPPED))
         catch
           case NonFatal(e) =>
             warn(s"Scheduled flow ${flowName} of ${project} didn't start: ${e.getMessage}", e)

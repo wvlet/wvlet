@@ -36,6 +36,11 @@ import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.util.ULID
 
+import scala.concurrent.Await
+import scala.concurrent.Promise
+import scala.concurrent.duration.Duration
+import scala.util.Try
+
 /**
   * Reads, cancels, and retries jobs with the visibility of `listQueries`: a caller's own jobs, the
   * org's for an org admin, and all for a server admin ([[QueryService.canSee]])
@@ -44,9 +49,9 @@ class JobApiImpl(store: JobStore, access: AccessControl, queries: QueryService, 
     extends JobApi:
   // The jobs that retry requests of flow runs started, so that a request sent again starts no other
   private val flowRetries =
-    new java.util.LinkedHashMap[(Principal, ULID), JobActionResult]:
+    new java.util.LinkedHashMap[(Principal, ULID), Promise[JobActionResult]]:
       override def removeEldestEntry(
-          e: java.util.Map.Entry[(Principal, ULID), JobActionResult]
+          e: java.util.Map.Entry[(Principal, ULID), Promise[JobActionResult]]
       ): Boolean = size > JobApiImpl.MaxKeptRetries
 
   private def visibleTo(viewer: Principal)(job: JobInfo): Boolean = QueryService.canSee(
@@ -109,20 +114,25 @@ class JobApiImpl(store: JobStore, access: AccessControl, queries: QueryService, 
       job: JobInfo,
       request: JobRetryRequest,
       attributes: RequestAttributes
-  ): JobActionResult = flowRetries.synchronized {
-    val key = (principalOf(attributes), request.requestId)
-    Option(flowRetries.get(key)).getOrElse {
-      val resumed = flows.resumeRun(FlowRunRequest(FlowJobs.runIdOf(job.spec)), attributes)
-      val result  =
-        resumed.jobId match
-          case Some(jobId) =>
-            JobActionResult(jobId, JobState.QUEUED)
-          case None =>
-            throw StatusCode.INVALID_ARGUMENT.newException(resumed.message)
-      flowRetries.put(key, result)
-      result
-    }
-  }
+  ): JobActionResult =
+    val key   = (principalOf(attributes), request.requestId)
+    val mine  = Promise[JobActionResult]()
+    val first = flowRetries.synchronized(Option(flowRetries.putIfAbsent(key, mine)))
+    if first.isEmpty then
+      // Outside the lock: resuming compiles the flow
+      mine.complete(
+        Try {
+          val resumed = flows.resumeRun(FlowRunRequest(FlowJobs.runIdOf(job.spec)), attributes)
+          resumed.jobId match
+            case Some(jobId) =>
+              JobActionResult(jobId, JobState.QUEUED)
+            case None =>
+              throw StatusCode.INVALID_ARGUMENT.newException(resumed.message)
+        }
+      )
+      if mine.future.value.exists(_.isFailure) then
+        flowRetries.synchronized(flowRetries.remove(key))
+    Await.result(first.getOrElse(mine).future, Duration.Inf)
 
   private def retryStatement(
       job: JobInfo,

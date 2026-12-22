@@ -87,10 +87,10 @@ object Workload:
     }
     counts.toSeq
 
-  /** Run time of a flow run in ms, up to `nowMillis` while it runs */
   /** Whether a run still waits in a queue or runs, so that its state will change */
   def isLive(r: FlowRunSummary): Boolean = r.state == "running" || r.state == "queued"
 
+  /** Run time of a flow run in ms, up to `nowMillis` while it runs */
   def runMillis(r: FlowRunSummary, nowMillis: Long): Long =
     r.finishedAtMillis.getOrElse(nowMillis) - r.startedAtMillis
 

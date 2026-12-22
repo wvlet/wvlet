@@ -16,12 +16,14 @@ import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
+import wvlet.lang.api.v1.job.JobSpec
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.server.job.FlowJobs
 import wvlet.lang.server.job.JobAdmission
 import wvlet.lang.server.job.JobApiImpl
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.server.job.JobWrite
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueLimits
 import wvlet.lang.server.job.QueuePath
@@ -458,6 +460,7 @@ class ProjectFlowRunsTest extends UniTest:
       awaitJob(env, retried.jobId).state shouldBe JobState.FINISHED
       env.state(second.runId) shouldBe FlowRunRecord.STATE_SUCCESS
       env.job(second.runId).state shouldBe JobState.CANCELED
+      env.api.getRun(FlowRunRequest(second.runId), admin).run.jobId shouldBe Some(retried.jobId)
     }
   }
 
@@ -474,9 +477,59 @@ class ProjectFlowRunsTest extends UniTest:
       env.api.cancelRun(FlowRunRequest(first.runId), admin).accepted shouldBe true
       awaitJob(env, first.runId).state shouldBe JobState.CANCELED
       env.state(first.runId) shouldBe FlowRunRecord.STATE_CANCELLED
+      // It never held a slot, so it waits for one again
+      val resumed = env.api.resumeRun(FlowRunRequest(first.runId), admin).jobId.get
 
       env.runs.store.save(runningRecord("elsewhere").copy(state = FlowRunRecord.STATE_SUCCESS))
       awaitJob(env, second.runId).state shouldBe JobState.FINISHED
+      awaitJob(env, resumed).state shouldBe JobState.FINISHED
+      env.state(first.runId) shouldBe FlowRunRecord.STATE_SUCCESS
+    }
+  }
+
+  test("show and resume a run that ended before it had a record") {
+    withQueues { env =>
+      deploy(env, sales())
+      val spec = JobSpec(
+        project = Some("sales"),
+        revision = Some(1),
+        flow = Some("daily"),
+        flowRunId = Some("lost-run")
+      )
+      val lost = JobInfo(
+        "lost-run",
+        JobKind.FLOW_RUN,
+        JobState.QUEUED,
+        queue = "batch",
+        target = "local",
+        attemptId = "a1",
+        ownerUser = "alice",
+        spec = spec,
+        createdAt = Instant.now()
+      )
+      env
+        .store
+        .write(
+          Seq(
+            JobWrite.Create(lost),
+            JobWrite.Start("lost-run", "a1", Instant.now()),
+            JobWrite.Finish("lost-run", "a1", JobState.LOST, Instant.now())
+          )
+        )
+      env.state("lost-run") shouldBe FlowRunRecord.STATE_FAILED
+      val retried = env.jobApi.retryJob(JobRetryRequest("lost-run"), admin)
+      awaitJob(env, retried.jobId).state shouldBe JobState.FINISHED
+      env.state("lost-run") shouldBe FlowRunRecord.STATE_SUCCESS
+
+      // A fatal error ends the job, and a run without a record gets one
+      val broken =
+        env
+          .jobs
+          .submit(Principal.admin, spec.copy(flowRunId = Some("broken")))(_ =>
+            throw StackOverflowError()
+          )
+      awaitJob(env, broken.jobId).state shouldBe JobState.FAILED
+      env.state("broken") shouldBe FlowRunRecord.STATE_FAILED
     }
   }
 

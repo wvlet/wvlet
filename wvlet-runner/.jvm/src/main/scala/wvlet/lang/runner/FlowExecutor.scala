@@ -1115,18 +1115,27 @@ class FlowExecutor(
       (registry, scheduleConfig.concurrency) match
         case (Some(reg), Some(limit)) if resumeFrom.isEmpty =>
           def claim() = reg.claimRunSlot(currentRecord(finished = false), limit)
-          var claimed = claim()
-          if !claimed && waitForRunSlot then
-            workEnv.info(s"Run ${runId} waits: flow ${flow.name.name} is at its concurrency limit")
-            try
+          try
+            var claimed = claim()
+            if !claimed && waitForRunSlot then
+              workEnv.info(
+                s"Run ${runId} waits: flow ${flow.name.name} is at its concurrency limit"
+              )
               while !claimed && !cancelled do
-                eventQueue.poll(config.cancelPollIntervalMillis.max(1L), TimeUnit.MILLISECONDS)
-                claimed = claim()
-            catch
-              case e: InterruptedException =>
-                stopPools()
-                throw e
-          claimed
+                // A cancellation is an event, so it ends the wait at once
+                eventQueue.poll(config.cancelPollIntervalMillis.max(1L) * 4, TimeUnit.MILLISECONDS)
+                if !cancelled then
+                  try
+                    claimed = claim()
+                  catch
+                    // The wait may take hours, so it outlasts a store that fails for a moment
+                    case NonFatal(e) =>
+                      warn(s"Failed to claim a run slot for run ${runId}: ${e.getMessage}")
+            claimed
+          catch
+            case e: Throwable =>
+              stopPools()
+              throw e
         case _ =>
           persistSnapshot()
           true

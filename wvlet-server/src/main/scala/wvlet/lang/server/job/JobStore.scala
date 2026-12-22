@@ -192,6 +192,7 @@ class JobStore private (
           false
         else
           tx.put(indexKey(job), Bytes.empty)
+          job.spec.flowRunId.foreach(id => tx.put(runKey(id), Bytes(job.jobId)))
           put(tx, job, None)
           true
       case JobWrite.Start(jobId, attemptId, at) =>
@@ -251,6 +252,11 @@ class JobStore private (
 
   /** The job `jobId`, if the store holds it */
   def get(jobId: String): Option[JobInfo] = reading(readJob(_, jobId))
+
+  /** The newest job of flow run `runId`, if the store holds it */
+  def latestJobOfRun(runId: String): Option[JobInfo] = reading { tx =>
+    tx.get(runKey(runId)).flatMap(id => readJob(tx, id.utf8))
+  }
 
   /** What job `jobId` ran on the cluster, in order; empty until it finishes */
   def clusterQueries(jobId: String): Seq[ClusterQuery] =
@@ -381,7 +387,13 @@ class JobStore private (
         page.foreach { (k, _) =>
           val jobId = jobIdOfIndex(k)
           // A job still active is kept until it ends
-          if !readJob(tx, jobId).exists(!_.state.isFinished) then
+          val job = readJob(tx, jobId)
+          if !job.exists(!_.state.isFinished) then
+            job
+              .flatMap(_.spec.flowRunId)
+              .map(runKey)
+              .filter(rk => tx.get(rk).exists(_.utf8 == jobId))
+              .foreach(tx.delete)
             tx.delete(k)
             tx.delete(rowKey(jobId))
             tx.delete(activeKey(jobId))
@@ -453,7 +465,8 @@ object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
   val FormatVersion: Int = 3
 
-  // Version 2 has the same keys and mirrored columns, and its rows lack only optional fields
+  // Version 2 has the same mirrored columns, and lacks only optional fields and the keys of flow
+  // runs, which it didn't hold
   private val ReadableVersions = Set(2, FormatVersion)
 
   /** The folder name of the L-Store database the jobs are mirrored into */
@@ -467,6 +480,7 @@ object JobStore extends LogSupport:
   private val MaxListScan    = 10000
   private val SweepBatch     = 500
   private val RowPrefix      = Bytes("j/")
+  private val RunPrefix      = Bytes("r/")
   private val EventPrefix    = Bytes("e/")
   private val StagePrefix    = Bytes("s/")
   private val IndexPrefix    = Bytes("c/")
@@ -486,6 +500,7 @@ object JobStore extends LogSupport:
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid job id: ${jobId}")
 
   private def rowKey(jobId: String): Bytes    = RowPrefix ++ Bytes(jobId)
+  private def runKey(runId: String): Bytes    = RunPrefix ++ Bytes(runId)
   private def activeKey(jobId: String): Bytes = ActivePrefix ++ Bytes(jobId)
 
   // Newest first: the index key orders by the creation time, descending

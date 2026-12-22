@@ -242,7 +242,17 @@ class PostgresFlowRunStore(jdbcUrl: String, user: String, password: String)
               |select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
               |where (select count(*) from runs
               |       where flow_name = ? and coalesce(project, '') = ? and state = ?
-              |         and (lease_expires_at is null or lease_expires_at >= ?)) < ?""".stripMargin
+              |         and (lease_expires_at is null or lease_expires_at >= ?)) < ?
+              |on conflict(run_id) do update set
+              |  flow_name = excluded.flow_name,
+              |  state = excluded.state,
+              |  started_at = excluded.started_at,
+              |  finished_at = excluded.finished_at,
+              |  lease_expires_at = excluded.lease_expires_at,
+              |  args = excluded.args,
+              |  run_time = excluded.run_time,
+              |  project = excluded.project,
+              |  revision = excluded.revision""".stripMargin
           )
         ) { ps =>
           bindRunColumns(ps, record)

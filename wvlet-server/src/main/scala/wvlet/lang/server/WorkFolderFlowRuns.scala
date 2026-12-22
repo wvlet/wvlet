@@ -73,12 +73,11 @@ class WorkFolderFlowRuns(workEnv: WorkEnv, profile: Profile, taskQueue: TaskQueu
       Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { runStore =>
         FlowJobs.execute(
           spec,
-          compiled.get(),
-          profile,
+          () => (compiled.get(), profile, spec.runAsUser),
           workEnv,
           runStore,
           taskQueue,
-          options.withAuditUser(spec.runAsUser)
+          options
         )
       }
 
