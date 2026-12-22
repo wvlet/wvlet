@@ -288,6 +288,8 @@ class PlainSql(table: (String, String) => String):
         (s"(${query(q)})", PrimaryP)
       case E.Aggregated(a) =>
         (agg(a), PrimaryP)
+      case E.Named(_, value) =>
+        goWith(named)(value)
       case E.TryCast(x, to) =>
         (s"try_cast(${at(x, OrP)} as ${to.sql})", PrimaryP)
       case E.Window(f, args, partition, order, frame, _, ignore) =>
