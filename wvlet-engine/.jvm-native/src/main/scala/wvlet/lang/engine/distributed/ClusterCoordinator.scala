@@ -23,6 +23,8 @@ import wvlet.lang.api.v1.query.ClusterStage
 import wvlet.lang.api.v1.query.ClusterTask
 import wvlet.lang.api.v1.query.ClusterTaskStatus
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.exec.TaskRunner
 import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
@@ -564,6 +566,18 @@ class ClusterCoordinator(
           0
     here + p.children.map(bucketJoins).sum
 
+  private val lstoreTables = engine.optimizer.isEnabled(Optimization.DistributedLStoreTables)
+
+  // How workers re-open a source, or None for one that only this process reads
+  private def describe(s: TableSource): Option[SourceDescriptor] = s
+    .descriptor
+    .filter {
+      case _: SourceDescriptor.LStore | _: SourceDescriptor.EmptyLStore =>
+        lstoreTables
+      case _ =>
+        true
+    }
+
   // A stage's fragment as bytes, referring to `locals` (noted in `bound`) when it can't leave
   private def encode(
       s: QueryStage,
@@ -572,11 +586,11 @@ class ClusterCoordinator(
       blooms: KeyBloom => Option[Long] = _ => None
   ) =
     try
-      FragmentCodec.encode(s.plan, LocalObjects.none, blooms)
+      FragmentCodec.encode(s.plan, LocalObjects.none, blooms, describe)
     catch
       case e: WvletLangException if e.statusCode == StatusCode.NOT_IMPLEMENTED =>
         bound(s.id) = e.getMessage
-        FragmentCodec.encode(s.plan, locals, blooms)
+        FragmentCodec.encode(s.plan, locals, blooms, describe)
 
   // Ids of Bloom filters that workers fetch, unique across queries, retries and coordinators
   // (workers cache them by query and id, and a resumed query keeps its id)

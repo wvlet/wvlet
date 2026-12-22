@@ -56,7 +56,7 @@ class MultiProcessClusterTest extends UniTest:
     finally
       cluster.close()
 
-  test("should run TPC-H and TPC-DS on worker processes") {
+  test("should run TPC-H, also from L-Store tables, and TPC-DS on worker processes") {
     withCluster(
       ClusterOptions()
         .withWorkers(3)
@@ -73,7 +73,9 @@ class MultiProcessClusterTest extends UniTest:
           declaredKeys = true,
           accelerator = Some(ClusterAccelerator(cluster))
         ),
-        EngineConformance.tpcds("spec/tpcds", accelerator = Some(ClusterAccelerator(cluster)))
+        EngineConformance.tpcds("spec/tpcds", accelerator = Some(ClusterAccelerator(cluster))),
+        // From L-Store tables with several files, a delete file, and a renamed column
+        LogTpchTables.conformance(LogTpchTables.create(), ClusterAccelerator(cluster))
       )
       try
         val mismatches =
@@ -89,6 +91,7 @@ class MultiProcessClusterTest extends UniTest:
         suites.foreach(_.close())
       workers.forall(_.isAlive) shouldBe true
       cluster.stats.lostWorkers.get() shouldBe 0L
+      cluster.stats.processBound.get() shouldBe 0L
       cluster.stats.tasks.get() > cluster.stats.queries.get() shouldBe true
     }
   }

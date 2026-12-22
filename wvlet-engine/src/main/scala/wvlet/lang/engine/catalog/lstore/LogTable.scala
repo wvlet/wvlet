@@ -19,6 +19,7 @@ import wvlet.lang.engine.catalog.FolderFiles
 import wvlet.lang.engine.catalog.FolderListing
 import wvlet.lang.engine.catalog.ParquetFolder
 import wvlet.lang.engine.catalog.ParquetSource
+import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.WarehouseTable
 import wvlet.lang.engine.vector.*
@@ -46,6 +47,9 @@ case class LogColumn(id: Int, name: String, dataType: String):
   * `olderFiles` are the paths of the files written at a schema version whose columns differ from
   * `columns` (after a metadata-only `alter`). With any such file, every file is read by column id
   * ([[LogTable.columnMap]]): a column the file lacks reads as NULL, and a widened one is cast.
+  *
+  * `tableFiles` counts the version's files when `all` doesn't hold them ([[LogTableFiles]]).
+  * `parallelOpen` reads the files' footers in parallel when they are opened.
   */
 class LogTable(
     name: String,
@@ -58,8 +62,16 @@ class LogTable(
     all: Option[IndexedSeq[DataFile]] = None,
     query: Option[Seq[ColumnRange] => IndexedSeq[DataFile]] = None,
     sizes: Option[LogTable.SizeCheck] = None,
-    olderFiles: Set[String] = Set.empty
-) extends ParquetSource(name, location, declaredKeys = keys, files = Some(logFiles.map(_.path)))
+    olderFiles: Set[String] = Set.empty,
+    tableFiles: Option[Int] = None,
+    parallelOpen: Boolean = false
+) extends ParquetSource(
+      name,
+      location,
+      declaredKeys = keys,
+      files = Some(logFiles.map(_.path)),
+      parallelFooters = parallelOpen
+    )
     with WarehouseTable:
   override def hasNoFiles: Boolean = false
 
@@ -115,7 +127,9 @@ class LogTable(
         all,
         query,
         Some(sizeCheck),
-        olderFiles
+        olderFiles,
+        tableFiles,
+        parallelOpen
       )
 
   private def column(name: String): Option[LogColumn] = columns.find(_.name.equalsIgnoreCase(name))
@@ -154,7 +168,9 @@ class LogTable(
                 Some(allFiles),
                 query,
                 Some(sizeCheck),
-                olderFiles
+                olderFiles,
+                tableFiles,
+                parallelOpen
               )
           }
         )
@@ -163,9 +179,29 @@ class LogTable(
   end pruned
 
   override def explainDetail(indent: Int): Option[String] =
-    Option.when(logFiles.size < allFiles.size)(
-      s"${"  " * indent}catalog files: ${logFiles.size} of ${allFiles.size}"
+    Option.when(logFiles.size < versionFiles)(
+      s"${"  " * indent}catalog files: ${logFiles.size} of ${versionFiles}"
     )
+
+  private def versionFiles: Int = tableFiles.getOrElse(allFiles.size)
+
+  // A part of a table (MappedLogPart) stays with the write that reads it
+  override def descriptor: Option[SourceDescriptor] =
+    if getClass != classOf[LogTable] then
+      None
+    else
+      LogTableFiles.descriptor(
+        LogTableFiles(
+          name,
+          location,
+          columns,
+          keys,
+          logFiles.map(f => LogDataFile(f, olderFiles.contains(f.path))),
+          versionFiles,
+          catalogStats,
+          deletable = false
+        )
+      )
 
   override def estimatedRows: Option[Long] =
     if catalogStats then

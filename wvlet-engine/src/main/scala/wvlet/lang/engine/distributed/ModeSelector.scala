@@ -16,6 +16,7 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.runtime.SharedCTE
@@ -124,8 +125,10 @@ object InputSize:
   ): InputSize =
     val names = read.map(_.map(source.schema(_).name))
     val split =
+      if catalogSized(source) then
+        None
       // Only sources another process can re-open: splitting a shared result would compute it
-      if source.canSplit && source.descriptor.isDefined then
+      else if source.canSplit && source.descriptor.isDefined then
         source
           .scanSplits(ScanSpec(names, filter, footerCache = footerCache))
           .flatMap { s =>
@@ -139,6 +142,14 @@ object InputSize:
         InputSize(b, 1, 0)
       case None =>
         InputSize(0, 1, 1)
+
+  // A table whose catalog knows its files' rows is sized without opening their footers
+  private def catalogSized(source: TableSource): Boolean =
+    source match
+      case l: LogTable =>
+        l.catalogStats
+      case _ =>
+        false
 
   private def estimated(source: TableSource, read: Option[IndexedSeq[Int]]): Option[Long] =
     val fields = read.getOrElse(source.schema.fields.indices)

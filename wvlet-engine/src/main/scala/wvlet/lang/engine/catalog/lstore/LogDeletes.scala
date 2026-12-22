@@ -16,6 +16,7 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.ScanSplits
+import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.WarehousePart
 import wvlet.lang.engine.catalog.WarehouseTable
@@ -156,6 +157,44 @@ class DeleteKeyCache(maxFiles: Int = 256):
         }
         k
 
+  /** The keys of delete file `d` of the table at `location`, read by column id */
+  def keysOf(location: String, d: LogDeleteFile): DeleteKeys =
+    val path  = d.file.path
+    val names = d.keyColumns.map(_.name)
+    keysOf(
+      s"${path}:${d.keyColumns.map(_.dataType).mkString(",")}", {
+        val t = LogTable(
+          path,
+          location,
+          IndexedSeq(d.file),
+          d.keyColumns,
+          Nil,
+          Map.empty,
+          olderFiles = Set(path)
+        )
+        LogDeletes.keysOf(names, t.scan(ScanSpec(columns = Some(names))))
+      }
+    )
+
+end DeleteKeyCache
+
+/**
+  * The delete files that apply to one data file of the table at `location`, resolved and read
+  * through `cache` when the file is scanned
+  */
+class FileDeletes(location: String, cache: DeleteKeyCache, resolve: () => Seq[LogDeleteFile])
+    extends (() => AppliedDeletes):
+  /** The delete files, or why the table's schema can't read them */
+  lazy val files: Seq[LogDeleteFile] = resolve()
+
+  def apply(): AppliedDeletes = AppliedDeletes(
+    files
+      .groupBy(_.keyColumns)
+      .toSeq
+      .sortBy(_._1.map(_.id).mkString(","))
+      .map((cols, ds) => cols.map(_.name) -> ds.map(cache.keysOf(location, _)))
+  )
+
 object LogDeletes:
   /**
     * The delete files that apply to data file `f` (with row `p`): those dated after its rows, and
@@ -222,7 +261,7 @@ object LogDeletes:
 end LogDeletes
 
 /** One data file of an L-Store table, with the delete files that apply to it */
-class DeletedLogPart(base: TableSource & WarehousePart, applied: () => RowFilter)
+class DeletedLogPart(val base: TableSource & WarehousePart, val applied: () => RowFilter)
     extends WarehousePart:
   override def name: String                          = base.name
   override def schema: Schema                        = base.schema
@@ -232,7 +271,8 @@ class DeletedLogPart(base: TableSource & WarehousePart, applied: () => RowFilter
 
 /**
   * A table of a [[LogWarehouse]] with delete files: its data files, each scanned with the delete
-  * files that apply to it. It reads every file, without the statistics a [[LogTable]] plans from
+  * files that apply to it. It reads every file, without the statistics a [[LogTable]] plans from.
+  * `sizes` checks its files before the first scan
   */
 class DeletedLogTable(
     val name: String,
@@ -240,18 +280,53 @@ class DeletedLogTable(
     val schema: Schema,
     keys: Seq[Seq[String]],
     val properties: Map[String, String],
-    val parts: IndexedSeq[DeletedLogPart]
+    val parts: IndexedSeq[DeletedLogPart],
+    columns: Seq[LogColumn],
+    sizes: Option[LogTable.SizeCheck] = None
 ) extends WarehouseTable:
   override def hasNoFiles: Boolean          = false
   override def uniqueKeys: Seq[Seq[String]] = keys
 
-  override def scan(spec: ScanSpec): Iterator[Batch] = parts.iterator.flatMap(_.scan(spec))
+  override def scan(spec: ScanSpec): Iterator[Batch] =
+    sizes.foreach(_.run())
+    parts.iterator.flatMap(_.scan(spec))
 
   override def canSplit: Boolean = parts.size > 1
 
   override def scanSplits(spec: ScanSpec): Option[ScanSplits] =
-    Option.when(parts.size > 1)(ScanSplits(parts.map(p => () => p.scan(spec)), () => ()))
+    Option.when(parts.size > 1) {
+      sizes.foreach(_.run())
+      ScanSplits(parts.map(p => () => p.scan(spec)), () => ())
+    }
+
+  /** None when a part shows the rows that a change of delete files toggled ([[ToggledRows]]) */
+  override def descriptor: Option[SourceDescriptor] =
+    val files = parts.flatMap(p =>
+      (p.base, p.applied) match
+        case (m: MappedLogPart, d: FileDeletes) =>
+          Some(LogDataFile(m.logFiles.head, older = true, d.files))
+        case (l: LogPart, d: FileDeletes) =>
+          Some(LogDataFile(l.file, older = false, d.files))
+        case _ =>
+          None
+    )
+    Option
+      .when(files.size == parts.size)(
+        LogTableFiles(
+          name,
+          path,
+          columns,
+          keys,
+          files,
+          files.size,
+          catalogStats = false,
+          deletable = true
+        )
+      )
+      .flatMap(LogTableFiles.descriptor)
 
   override def explainDetail(indent: Int): Option[String] = Some(
     s"${"  " * indent}catalog files: ${parts.size}, with delete files"
   )
+
+end DeletedLogTable

@@ -8,7 +8,7 @@ description: "Run large Wvlet engine queries on several machines: start a wvlet 
 When a query reads more data than one machine handles well, a [wvlet server](../usage/remote-server.md) can split it over worker processes on several hosts. Clients don't change: they send queries to the server, and the server decides where each one runs.
 
 :::note
-Clusters are experimental. Workers read files on a local or shared file system, not on S3 or in L-Store; see [What runs on the cluster](#what-runs-on-the-cluster).
+Clusters are experimental. Workers read files and L-Store tables on a local or shared file system, not on S3; see [What runs on the cluster](#what-runs-on-the-cluster).
 :::
 
 ## Start a cluster
@@ -84,9 +84,14 @@ Runs on the local engine: local, durability none (input 1048576 bytes; local 0 m
 
 ## What runs on the cluster
 
-Workers open the data themselves: Parquet, CSV, and JSON files and Iceberg tables **on a local or shared file system**, at the path the query names. A file that exists only on the server's host fails a query sent to the cluster.
+Workers open the data themselves, **on a local or shared file system**, at the path the query names:
 
-A query that reads anything else, such as L-Store tables, inline rows, or files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
+- Parquet, CSV, and JSON files, and Iceberg tables
+- [L-Store](./wvlet-engine-lstore.md) tables, at the version the query started with, even if the table changes while it runs
+
+A file that exists only on the server's host fails a query sent to the cluster.
+
+A query that reads anything else, such as inline rows, files on S3, or L-Store databases on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
 The server holds a query's whole result in memory before returning it. Aggregate or limit large results.
 

@@ -16,12 +16,15 @@ package wvlet.lang.engine.distributed
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.DataFile
+import wvlet.lang.engine.catalog.lstore.LogColumn
 import wvlet.lang.engine.exec.SpillBlocks
 import wvlet.lang.engine.exec.SpillValues
 import wvlet.lang.engine.expr.*
 import wvlet.lang.engine.runtime.*
 import wvlet.lang.engine.runtime.CommonSubexpressions.SharedRef
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LogValue
 import wvlet.uni.cloud.parquet.ParquetFilter
 
 import java.io.ByteArrayOutputStream
@@ -30,7 +33,8 @@ import java.io.DataOutputStream
 /** Writes a plan fragment, see [[FragmentCodec]] */
 private[distributed] class FragmentWriter(
     locals: LocalObjects,
-    blooms: KeyBloom => Option[Long] = _ => None
+    blooms: KeyBloom => Option[Long] = _ => None,
+    describe: TableSource => Option[SourceDescriptor] = _.descriptor
 ):
   import FragmentTags as T
 
@@ -136,7 +140,7 @@ private[distributed] class FragmentWriter(
     bool(k.nullsFirst)
 
   private def source(s: TableSource): Unit =
-    s.descriptor match
+    describe(s) match
       case Some(d) =>
         int(T.Descriptor)
         descriptor(d)
@@ -177,9 +181,72 @@ private[distributed] class FragmentWriter(
         descriptor(source)
         str(column)
         int(buckets)
+      case SourceDescriptor.LStore(t) =>
+        str(t.name)
+        str(t.location)
+        seq(t.columns)(logColumn)
+        seq(t.keys)(k => seq(k)(str))
+        // Each delete file once: one may apply to every data file
+        val deletes = t.files.flatMap(_.deletes).distinct
+        val indexOf = deletes.zipWithIndex.toMap
+        seq(deletes) { d =>
+          dataFile(d.file)
+          seq(d.keyColumns)(logColumn)
+        }
+        seq(t.files) { f =>
+          dataFile(f.file)
+          bool(f.older)
+          seq(f.deletes)(d => int(indexOf(d)))
+        }
+        int(t.tableFiles)
+        bool(t.catalogStats)
+        bool(t.deletable)
+      case SourceDescriptor.EmptyLStore(name, path, schema, keys) =>
+        str(name)
+        str(path)
+        seq(schema.fields) { f =>
+          str(f.name)
+          ptype(f.ptype)
+          seq(f.qualifiers)(str)
+          bool(f.variant)
+        }
+        seq(keys)(k => seq(k)(str))
     end match
 
   end descriptor
+
+  private def logColumn(c: LogColumn): Unit =
+    int(c.id)
+    str(c.name)
+    str(c.dataType)
+
+  private def dataFile(f: DataFile): Unit =
+    str(f.path)
+    long(f.rows)
+    long(f.bytes)
+    seq(f.stats) { s =>
+      int(s.columnId)
+      logValue(s.min)
+      logValue(s.max)
+      long(s.nulls)
+    }
+    opt(f.checksum)(long)
+
+  private def logValue(v: LogValue): Unit =
+    int(v.ordinal)
+    v match
+      case LogValue.NullValue =>
+        ()
+      case LogValue.BoolValue(b) =>
+        bool(b)
+      case LogValue.LongValue(l) =>
+        long(l)
+      case LogValue.DoubleValue(d) =>
+        double(d)
+      case LogValue.StringValue(s) =>
+        str(s)
+      case LogValue.ArrayValue(vs) =>
+        seq(vs)(logValue)
 
   private def filter(f: ParquetFilter): Unit =
     f match

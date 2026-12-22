@@ -14,8 +14,11 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.lstore.EmptyLogTable
+import wvlet.lang.engine.catalog.lstore.LogTableFiles
 import wvlet.lang.engine.distributed.ExchangeInput
 import wvlet.lang.engine.vector.PType
+import wvlet.lang.engine.vector.Schema
 import wvlet.uni.io.IOPath
 
 /**
@@ -69,9 +72,18 @@ enum SourceDescriptor:
     */
   case Bucketed(source: SourceDescriptor, column: String, buckets: Int)
 
+  /** The files of one version of an L-Store table on a local or shared file system */
+  case LStore(files: LogTableFiles)
+
+  /** An L-Store table at `path` without data files, or whose files a scan's filter all skips */
+  case EmptyLStore(name: String, path: String, schema: Schema, keys: Seq[Seq[String]])
+
 end SourceDescriptor
 
 object SourceDescriptor:
+  /** Sources whose files and footers take time to open, which a query's tasks share */
+  type Files = Parquet | LStore
+
   /** `path` from the working directory when it is relative */
   private[catalog] def absolute(path: String): String =
     if IOPath.parse(path).isAbsolute then
@@ -79,35 +91,40 @@ object SourceDescriptor:
     else
       IOPath.currentDir.resolve(path).path
 
-  /** A new source that reads the Parquet data `p` describes */
-  def openParquet(p: Parquet): TableSource = parquetSource(p, parallelFooters = false)
+  /** A new source that reads the files `d` describes */
+  def openFiles(d: Files): TableSource = filesSource(d, parallelFooters = false)
 
-  private def parquetSource(p: Parquet, parallelFooters: Boolean): TableSource = ParquetSource(
-    p.name,
-    p.path,
-    p.footerCache,
-    p.declaredKeys,
-    p.folderFiles,
-    p.datasetFiles,
-    p.partitionRowFilters,
-    p.icebergRowGroups,
-    files = p.files,
-    parallelFooters = parallelFooters
-  )
+  private def filesSource(d: Files, parallelFooters: Boolean): TableSource =
+    d match
+      case p: Parquet =>
+        ParquetSource(
+          p.name,
+          p.path,
+          p.footerCache,
+          p.declaredKeys,
+          p.folderFiles,
+          p.datasetFiles,
+          p.partitionRowFilters,
+          p.icebergRowGroups,
+          files = p.files,
+          parallelFooters = parallelFooters
+        )
+      case LStore(files) =>
+        files.open(parallelFooters)
 
   /**
-    * A new source that reads the Parquet data `p` describes, with its folder listed (and its files
-    * opened) before it is returned, so that the tasks sharing it don't each list it. With
-    * `sharedPlanning`, a folder of plain files also selects each scan's row groups once for those
-    * tasks, reading footers in parallel ([[ParquetFolder.sharedPlanning]]). With `parallelFooters`
+    * A new source that reads the files `d` describes, with its folder listed (and its files opened)
+    * before it is returned, so that the tasks sharing it don't each list it. With `sharedPlanning`,
+    * a folder of plain files also selects each scan's row groups once for those tasks, reading
+    * footers in parallel ([[ParquetFolder.sharedPlanning]]). With `parallelFooters`
     * (`parallel_folder_footers`), the folder reads its files' footers in parallel as it opens
     */
   def openListed(
-      p: Parquet,
+      d: Files,
       sharedPlanning: Boolean = false,
       parallelFooters: Boolean = false
   ): TableSource =
-    val s = parquetSource(p, parallelFooters)
+    val s = filesSource(d, parallelFooters)
     s match
       case ps: ParquetSource =>
         ps.folder match
@@ -117,11 +134,15 @@ object SourceDescriptor:
       case _ =>
     s
 
-  /** A source that reads the data `d` describes, with its Parquet sources from `parquet` */
-  def open(d: SourceDescriptor, parquet: Parquet => TableSource = openParquet): TableSource =
+  /** A source that reads the data `d` describes, with its [[Files]] sources from `files` */
+  def open(d: SourceDescriptor, files: Files => TableSource = openFiles): TableSource =
     d match
       case p: Parquet =>
-        parquet(p)
+        files(p)
+      case l: LStore =>
+        files(l)
+      case EmptyLStore(name, path, schema, keys) =>
+        EmptyLogTable(name, path, schema, keys, Map.empty)
       case Json(name, path) =>
         JsonSource(name, path)
       case Csv(name, path) =>
@@ -137,6 +158,6 @@ object SourceDescriptor:
       case e: Exchange =>
         ExchangeInput.of(e)
       case Bucketed(source, column, buckets) =>
-        BucketedSource(open(source, parquet), column, buckets)
+        BucketedSource(open(source, files), column, buckets)
 
 end SourceDescriptor

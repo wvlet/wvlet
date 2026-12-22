@@ -71,8 +71,8 @@ class SharedSourcesTest extends UniTest:
           s.source
         case other =>
           fail(s"Not a scan: ${other}")
-    val first = source(FragmentCodec.decode(bytes, parquet = sources.open("q1", _)))
-    source(FragmentCodec.decode(bytes, parquet = sources.open("q1", _))) shouldBeTheSameInstanceAs
+    val first = source(FragmentCodec.decode(bytes, files = sources.open("q1", _)))
+    source(FragmentCodec.decode(bytes, files = sources.open("q1", _))) shouldBeTheSameInstanceAs
       first
     (source(FragmentCodec.decode(bytes)) eq first) shouldBe false
   }
