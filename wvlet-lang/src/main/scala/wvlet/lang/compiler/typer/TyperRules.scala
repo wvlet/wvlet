@@ -137,6 +137,14 @@ object TyperRules:
             case _ =>
               false
         )
+      // In the body of a model, its parameter hides a val of the same name
+      lazy val modelParam: Option[DefArg] = ctx
+        .outersIterator
+        .map(_.owner.tree)
+        .collectFirst { case m: ModelDef =>
+          m.params
+        }
+        .flatMap(_.find(_.name == id.toTermName))
       ctx.findSymbolByName(id.toTermName) match
         case Some(sym) =>
           val shadowingColumn =
@@ -155,6 +163,9 @@ object TyperRules:
               // parentheses), so an imported engine function named like a column (e.g. age)
               // must not steal its typing
               id.tpe = column.dataType
+              id
+            case None if sym.tree.isInstanceOf[ValDef] && modelParam.isDefined =>
+              id.tpe = modelParam.get.dataType
               id
             case None =>
               id.symbol = sym // Attach symbol for named reference
@@ -566,10 +577,21 @@ object TyperRules:
           dotRef.tpe = methodReturnType.getOrElse(qualifierType)
 
         case _ =>
+          // `t.s` of `from x as t`, where x also has a column t
+          def relationColumn: Option[DataType] =
+            dotRef.qualifier match
+              case id: Identifier =>
+                RelationType
+                  .findRelation(ctx.inputType, id.unquotedValue)
+                  .flatMap(_.fields.find(_.name.name == fieldName))
+                  .map(_.dataType)
+              case _ =>
+                None
           // A non-schema qualifier supports method references (e.g. primitive methods)
-          dotRef.tpe = methodReturnType.getOrElse(
-            ErrorType(s"Type ${qualifierType} does not support field access via '.'")
-          )
+          dotRef.tpe = methodReturnType
+            .orElse(relationColumn)
+            .getOrElse(ErrorType(s"Type ${qualifierType} does not support field access via '.'"))
+      end match
 
       dotRef
   }
