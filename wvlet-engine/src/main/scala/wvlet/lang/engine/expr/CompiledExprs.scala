@@ -1719,7 +1719,12 @@ object CompiledExpr:
               e
             case _ =>
               VExprs.mapChildren(e, sub)
-        def over(k: Int): Batch = Batch(b.columns ++ values.take(k), b.size)
+        // `++` keeps a deferred input's columns deferred
+        def over(k: Int): Batch =
+          if k == 0 then
+            b
+          else
+            b ++ Batch(values.take(k), b.size)
         temps.indices.foreach(k => values(k) = sub(temps(k)).eval(over(k)))
         val all = over(temps.length)
         outputs.map(o => sub(o).eval(all)).toArray
