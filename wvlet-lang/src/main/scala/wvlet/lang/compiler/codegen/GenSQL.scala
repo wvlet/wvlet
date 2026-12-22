@@ -341,21 +341,28 @@ object GenSQL extends Phase("generate-sql"):
     column.isEmpty || column == "*" || column.startsWith("<")
 
   /**
-    * The target columns of `append to` an existing table without a column list: the query's column
-    * names, so rows match the table by name. None (by position) when the names are the table's in
-    * order, none of them is a table column (rows without names), or the query's columns aren't
-    * known at compile time. Some names matching and others not is an error
+    * The target columns of `append to` a table without a column list: the query's column names, so
+    * rows match the table by name. None (by position) when the names are the table's in order, none
+    * of them is a table column (rows without names), or the query's columns aren't known at compile
+    * time. Some names matching and others not, or missing, is an error
     */
-  private def appendColumnsByName(a: AppendTo, table: Catalog.TableDef, input: Relation)(using
-      context: Context
-  ): Option[List[String]] =
+  private def appendColumnsByName(
+      a: AppendTo,
+      tableName: String,
+      tableNames: Seq[String],
+      input: Relation
+  )(using context: Context): Option[List[String]] =
     val fields         = input.relationType.fields
-    val tableNames     = table.columns.map(_.name)
     def has(n: String) = tableNames.exists(_.equalsIgnoreCase(n))
     val names          = fields.map(_.name.name)
-    if tableNames.isEmpty || fields.isEmpty || !input.relationType.isResolved ||
-      names.exists(isUnnamed)
-    then
+    // The names of a select list are known also when the types of its columns aren't
+    val isKnown =
+      input.relationType match
+        case t: DataType.ProjectedType =>
+          !names.contains("*")
+        case t =>
+          t.isResolved && !t.hasUnknownColumns
+    if tableNames.isEmpty || fields.isEmpty || !isKnown then
       None
     else if names.size == tableNames.size && names.zip(tableNames).forall(_.equalsIgnoreCase(_)) ||
       !names.exists(has)
@@ -367,8 +374,16 @@ object GenSQL extends Phase("generate-sql"):
         throw StatusCode
           .COLUMN_NOT_FOUND
           .newException(
-            s"Table ${table.fullName} has no column ${missing.mkString(", ")} (columns: ${tableNames
-                .mkString(", ")}). `append to` matches columns by name: rename the query's " +
+            s"Table ${tableName} has no column ${missing
+                .map(n =>
+                  if isUnnamed(n) then
+                    "(without a name)"
+                  else
+                    n
+                )
+                .mkString(", ")} (columns: ${tableNames.mkString(
+                ", "
+              )}). `append to` matches columns by name: rename the query's " +
               s"columns, or list the target columns as in append to ${a.targetName}(${tableNames
                   .take(names.size)
                   .mkString(", ")})",
@@ -487,10 +502,10 @@ object GenSQL extends Phase("generate-sql"):
         if a.columns.nonEmpty then
           a.columns.map(_.fullName)
         else
-          a.child.relationType.fields.map(_.name.name)
-      // Rows with unnamed columns are appended by position, as to an existing table
+          appendColumnsByName(a, fullTableName, declaredCols.map(_.columnName.leafName), a.child)
+            .getOrElse(Nil)
       val columnList =
-        if columnNames.nonEmpty && !columnNames.exists(isUnnamed) then
+        if columnNames.nonEmpty then
           s" (${columnNames.mkString(", ")})"
         else
           ""
@@ -828,7 +843,7 @@ object GenSQL extends Phase("generate-sql"):
               if a.columns.nonEmpty then
                 s" (${a.columns.map(_.fullName).mkString(", ")})"
               else
-                appendColumnsByName(a, t, save.inputRelation)
+                appendColumnsByName(a, t.fullName, t.columns.map(_.name), save.inputRelation)
                   .map(cols => s" (${cols.mkString(", ")})")
                   .getOrElse("")
             statements +=

@@ -475,10 +475,71 @@ case class Project(child: Relation, selectItems: List[Attribute], span: Span)
       case n: NamedType =>
         n
       case a =>
-        NamedType(Name.termName(a.nameExpr.leafName), a.dataType)
+        NamedType(Name.termName(Project.columnName(a, child.relationType)), a.dataType)
     },
     child.relationType
   )
+
+object Project:
+  /**
+    * The name of the column that a select item gives: its alias, or the last part of an unaliased
+    * reference such as `t.id` or `s.field`, as in SQL. A method call has no name, also without
+    * parentheses (`name.trim`)
+    */
+  private[plan] def columnName(item: Attribute, input: RelationType): String =
+    def isReference(e: Expression): Boolean =
+      e match
+        case _: ContextInputRef =>
+          false
+        case _: Identifier =>
+          true
+        case DotRef(q, n, _, _) =>
+          !n.isInstanceOf[Wildcard] && isReference(q) && !hasMethodsOnly(q)
+        case p: ParenthesizedExpression =>
+          isReference(p.child)
+        case _ =>
+          false
+
+    // Whether `e` is a value without fields. An alias of an input hides a column of its name
+    def hasMethodsOnly(e: Expression): Boolean =
+      e match
+        case p: ParenthesizedExpression =>
+          hasMethodsOnly(p.child)
+        case q: Identifier =>
+          RelationType.findRelation(input, q.leafName).isEmpty &&
+          input
+            .fields
+            .find(_.name.name.equalsIgnoreCase(q.leafName))
+            .exists(f => isPlainValue(f.dataType))
+        case _ =>
+          isPlainValue(e.dataType)
+
+    def isPlainValue(t: DataType): Boolean =
+      t match
+        case _: RelationType | _: DataType.RecordType | _: DataType.EmbeddedRecordType |
+            _: DataType.MapType | DataType.JsonType | DataType.AnyType =>
+          false
+        case _ =>
+          t.isResolved
+
+    def leafName(e: Expression): String =
+      e match
+        case p: ParenthesizedExpression =>
+          leafName(p.child)
+        case n: NameExpr =>
+          n.leafName
+        case _ =>
+          item.nameExpr.leafName
+
+    item match
+      case SingleColumn(name, e, _) if name.isEmpty && isReference(e) =>
+        leafName(e)
+      case _ =>
+        item.nameExpr.leafName
+
+  end columnName
+
+end Project
 
 /**
   * Transform a subset of columns in the input relation
@@ -802,7 +863,7 @@ case class Agg(child: Relation, keys: List[Attribute], aggExprs: List[Attribute]
       case n: NamedType =>
         n
       case a =>
-        NamedType(Name.termName(a.nameExpr.leafName), a.dataType)
+        NamedType(Name.termName(Project.columnName(a, child.relationType)), a.dataType)
     },
     child.relationType
   )

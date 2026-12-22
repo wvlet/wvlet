@@ -69,17 +69,50 @@ class TableColumnDefaultsTest extends UniTest:
     sql shouldContain "insert into"
   }
 
-  test("should append rows with unnamed columns to an auto-created table by position") {
+  test("should append rows to an auto-created table by name, or by position without names") {
     def insertOf(select: String): String =
       val sql = compileToSQL(
         "table du_plain = {\n  id: int\n  name: string\n}\n",
         s"from [[1, 'a']] as t(id, name)\n${select}\nappend to du_plain\n"
       )
       sql.linesIterator.find(_.startsWith("insert into")).getOrElse("")
-    // A qualified column and an expression have no name of their own
     insertOf("select t.id, t.name") shouldBe "insert into main.du_plain"
-    insertOf("select id + 1, name") shouldBe "insert into main.du_plain"
+    insertOf("select id + 1, upper(name)") shouldBe "insert into main.du_plain"
     insertOf("select name, id") shouldBe "insert into main.du_plain (name, id)"
+    insertOf("select t.name, t.id") shouldBe "insert into main.du_plain (name, id)"
+    insertOf("select t.name, id") shouldBe "insert into main.du_plain (name, id)"
+    // By position, an expression without a name would put the named column into another one
+    intercept[WvletLangException](insertOf("select name, id + 1")).getMessage shouldContain
+      "has no column (without a name)"
+  }
+
+  test("should append references of any form by the last part of their names") {
+    val byName = "insert into main.du_plain (name, id)"
+    for query <- List(
+        "from sql\"select 1 as id, 'a' as name\" as t\nselect t.name, t.id",
+        "from sql\"select 1 as id, 'a' as name\" as t\nselect t.name, id",
+        "from [[1, 'a']] as t(id, name)\ngroup by t.name, t.id\nselect t.name, t.id",
+        "from [[1, 'a']] as id(id, name)\nselect id.name, id.id",
+        "from [[{id: 1, name: 'a'}]] as t(s)\nselect s.name, s.id",
+        "from [[1, 'a']] as t(id, name)\nselect (name), (t.id)",
+        "from [[1, 'a']] as t(id, name)\ncross join [[2]] as u(x)\nselect t.name, t.id"
+      )
+    do
+      val sql = compileToSQL(
+        "table du_plain = {\n  id: int\n  name: string\n}\n",
+        s"${query}\nappend to du_plain\n"
+      )
+      (query, sql.linesIterator.find(_.startsWith("insert into"))) shouldBe (query, Some(byName))
+  }
+
+  test("should not name a method call by its method") {
+    val e = intercept[WvletLangException] {
+      compileToSQL(
+        "table du_plain = {\n  id: int\n  trim: string\n}\n",
+        "from [[1, 'a']] as t(id, name)\nselect id, name.trim\nappend to du_plain\n"
+      )
+    }
+    e.getMessage shouldContain "has no column (without a name)"
   }
 
   test("should propagate defaults through extends mixins") {

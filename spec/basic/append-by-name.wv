@@ -35,3 +35,40 @@ append to append_by_name_b
 from append_by_name_b
 where p = 5
 test _.rows should be [[5, 6]]
+
+-- A column selected as t.q is named q
+from [[7, 8]] as t(p, q)
+select t.q, t.p
+append to append_by_name_b
+
+from append_by_name_b
+where p in (7, 8)
+test _.rows should be [[7, 8]]
+
+-- Also when only one of the columns is qualified
+from [[17, 18]] as t(p, q)
+select q, t.p
+append to append_by_name_b
+
+from append_by_name_b
+where p in (17, 18)
+test _.rows should be [[17, 18]]
+
+-- Also when a later operator keeps the columns
+from [[27, 28]] as t(p, q)
+select t.q, t.p
+where q = 28
+append to append_by_name_b
+
+from append_by_name_b
+where p in (27, 28)
+test _.rows should be [[27, 28]]
+
+-- A keyed append reads the names of qualified columns too
+from [[27, 29]] as t(p, q)
+select t.q, t.p
+append to append_by_name_b on p
+
+from append_by_name_b
+where p in (27, 29)
+test _.rows should be [[27, 29]]
