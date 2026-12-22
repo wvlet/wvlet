@@ -3880,20 +3880,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     def parseIntervalLiteral(sign: Sign): Expression =
       val value = literal()
 
-      // A unit, singular or plural as in DuckDB (`DAY`, `days`)
-      def fieldOf(name: String): Option[IntervalField] = IntervalField
-        .unapply(name)
-        .orElse(
-          Option
-            .when(name.length > 1 && name.toLowerCase.endsWith("s"))(name.init)
-            .flatMap(IntervalField.unapply)
-        )
-
       def intervalField(): IntervalField =
         val t = consumeToken()
-        fieldOf(t.str).getOrElse(unexpected(t))
+        IntervalField.ofUnit(t.str).getOrElse(unexpected(t))
 
-      fieldOf(scanner.lookAhead().str) match
+      IntervalField.ofUnit(scanner.lookAhead().str) match
         case None =>
           // INTERVAL '1 month 2 days': the units are in the text, as in DuckDB
           val text = Cast(value, DataType.DurationType, tryCast = false, spanFrom(intervalToken))

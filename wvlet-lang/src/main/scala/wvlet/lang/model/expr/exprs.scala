@@ -967,13 +967,8 @@ case class IntervalLiteral(
 ) extends Literal:
   override def children: Seq[Expression] = Nil
   override def stringValue: String       =
-    if end.isEmpty then
-      if sign == Sign.NoSign then
-        s"'${value}' ${startField}"
-      else
-        s"${sign.symbol} '${value}' ${startField}"
-    else
-      s"${sign.symbol} between '${value}' ${startField} and ${end.get}"
+    val signPrefix = Option.when(sign != Sign.NoSign)(s"${sign.symbol} ").getOrElse("")
+    s"${signPrefix}'${value}' ${startField}${end.map(e => s" to ${e}").getOrElse("")}"
 
   override def sqlExpr: String = s"interval ${stringValue}"
 
@@ -1025,6 +1020,11 @@ object IntervalField:
   def unapply(name: String): Option[IntervalField] = IntervalField
     .values
     .find(_.name.equalsIgnoreCase(name))
+
+  /** The unit of an interval, singular or plural as in DuckDB (`DAY`, `days`) */
+  def ofUnit(name: String): Option[IntervalField] = unapply(name).orElse(
+    Option.when(name.length > 1 && name.toLowerCase.endsWith("s"))(name.init).flatMap(unapply)
+  )
 
   /** A field of EXTRACT, which also accepts Trino's abbreviations such as DOW and DAY_OF_MONTH */
   def extractField(name: String): Option[IntervalField] = unapply(name).orElse(
