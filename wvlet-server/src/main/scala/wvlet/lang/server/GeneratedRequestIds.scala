@@ -54,7 +54,7 @@ private[server] class GeneratedRequestIds(route: RPCRoute):
       try
         JSON.parse(body) match
           case o: JSONObject =>
-            JSONObject(
+            val filled = JSONObject(
               o.v
                 .map {
                   case ("request", args: JSONObject) =>
@@ -62,7 +62,11 @@ private[server] class GeneratedRequestIds(route: RPCRoute):
                   case other =>
                     other
                 }
-            ).toJSON
+            )
+            if filled == o then
+              body
+            else
+              filled.toJSON
           case _ =>
             body
       catch
