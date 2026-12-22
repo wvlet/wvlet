@@ -190,7 +190,7 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
     def in[A](f: DataInputStream => A): A = read(body)(f)
     path match
       case IndexedSeq("cluster", "register") =>
-        api.register(in(readWorker))
+        api.register(in(readRegistration))
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "heartbeat") =>
         val r = api.heartbeat(in(_.readUTF()))
@@ -246,7 +246,7 @@ final class HttpCoordinatorClient(uri: String, token: String, timeoutMillis: Lon
       reply: DataInputStream => A
   ): A = read(send(name, waitMillis)(f))(reply)
 
-  def register(worker: WorkerInfo): Unit = call("register")(writeWorker(_, worker))(_ => ())
+  def register(r: WorkerRegistration): Unit = call("register")(writeRegistration(_, r))(_ => ())
 
   def heartbeat(worker: String): HeartbeatReply =
     call("heartbeat")(_.writeUTF(worker))(readHeartbeat)

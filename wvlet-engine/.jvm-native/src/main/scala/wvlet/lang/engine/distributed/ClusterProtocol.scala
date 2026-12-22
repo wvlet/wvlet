@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.BuildInfo
+
 /** One attempt of a task, numbered from 1 */
 final case class AttemptId(query: String, stage: Int, task: Int, attempt: Int):
   def producer: ProducerTask    = ProducerTask(query, stage, task)
@@ -20,6 +22,18 @@ final case class AttemptId(query: String, stage: Int, task: Int, attempt: Int):
 
 /** A worker as the coordinator knows it: its id, and where its pages are served */
 final case class WorkerInfo(id: String, address: String)
+
+/**
+  * What a worker tells the coordinator when it joins: the build it runs, which must be the
+  * coordinator's, and its task slots and engine threads, from which a cluster with
+  * [[ClusterOptions.liveSizing]] plans its queries
+  */
+final case class WorkerRegistration(
+    worker: WorkerInfo,
+    slots: Int,
+    threads: Int,
+    build: String = BuildInfo.version
+)
 
 /**
   * A task attempt leased to a worker: everything the worker needs to run it without the rest of the
@@ -90,8 +104,11 @@ final case class HeartbeatReply(
   * directly, and a worker in another process through a client of the same calls.
   */
 trait CoordinatorApi:
-  /** A worker joins the cluster (again, after it was declared lost) */
-  def register(worker: WorkerInfo): Unit
+  /**
+    * A worker joins the cluster (again, after it was declared lost). One of another build is
+    * refused
+    */
+  def register(registration: WorkerRegistration): Unit
 
   /** The worker is alive; the reply names the queries it stops */
   def heartbeat(worker: String): HeartbeatReply

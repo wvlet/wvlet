@@ -44,6 +44,12 @@ class HttpCluster(
 
   def stats: ClusterStats = coordinator.stats
 
+  override def threads: Int =
+    if options.liveSizing then
+      coordinator.liveThreads
+    else
+      super.threads
+
   def optimizer: wvlet.lang.engine.plan.OptimizerOptions = engine.optimizer
 
   def prepare(plan: RuntimePlan): ClusterPlan = coordinator.prepare(plan)
@@ -122,6 +128,9 @@ class HttpClusterWorker(
 
   /** Page bytes spilled because consumers didn't take them in time */
   def spilledBytes: Long = worker.spilledBytes.get()
+
+  /** Task attempts running here or holding output (for tests) */
+  def liveAttempts: Int = worker.liveAttempts
 
   /** Call `f` on the task thread as each attempt starts (for tests) */
   def setOnTaskStart(f: AttemptId => Unit): Unit = worker.onTaskStart = f
