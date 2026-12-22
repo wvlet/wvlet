@@ -645,6 +645,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // StageCutterTest cuts a left build with it on and off
     Optimization.DistributedWorkerSizedBroadcast ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    // ClusterLogTablesTest plans L-Store scans with it on and off
+    Optimization.DistributedLStoreTables ->
+      "Only a distributed query's coordinator reads it, not the local plan",
     Optimization.DistributedSharedTaskSources ->
       "Only a distributed query's workers read it, not the local plan",
     // LocalExchangeSpoolTest reads pages back with it on and off, and from many threads
