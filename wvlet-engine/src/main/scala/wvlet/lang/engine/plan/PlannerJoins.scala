@@ -402,7 +402,15 @@ trait PlannerJoins:
         Field(
           left.schema(li).name,
           e.ptype,
-          left.schema(li).qualifiers.diff(lq) ++ right.schema(ri).qualifiers.diff(rq)
+          left.schema(li).qualifiers.diff(lq) ++ right.schema(ri).qualifiers.diff(rq),
+          narrow =
+            kind match
+              case JoinKind.Right =>
+                right.schema(ri).narrow
+              case JoinKind.Full =>
+                commonNarrow(Seq(left.schema(li).narrow, right.schema(ri).narrow))
+              case _ =>
+                left.schema(li).narrow
         )
       }
     // The columns of one input, whose key is left out unless the query reads it as its own
@@ -417,7 +425,10 @@ trait PlannerJoins:
           case Some(Nil) =>
             None
           case Some(names) =>
-            Some(ref -> Field(s"${BindScope.UsingKeyPrefix}${f.name}", f.ptype, names, f.variant))
+            Some(
+              ref ->
+                Field(s"${BindScope.UsingKeyPrefix}${f.name}", f.ptype, names, f.variant, f.narrow)
+            )
       }
     val columns =
       keyExprs.zip(keyFields) ++

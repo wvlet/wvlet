@@ -1050,7 +1050,25 @@ class ParquetSource(
               g.logicalType.contains(LogicalType.Variant)
             case _ =>
               false
-        Field(f.name, ParquetSource.columnPtypeOf(f), List(name), variant)
+        val narrow =
+          f match
+            case p: ParquetField.Primitive if !p.isRepeated =>
+              p.logicalType
+                .collect {
+                  case LogicalType.Integer(8, true) =>
+                    "tinyint"
+                  case LogicalType.Integer(16, true) =>
+                    "smallint"
+                  case LogicalType.Integer(8, false) =>
+                    "utinyint"
+                  case LogicalType.Integer(16, false) =>
+                    "usmallint"
+                  case LogicalType.Integer(32, false) =>
+                    "uinteger"
+                }
+            case _ =>
+              None
+        Field(f.name, ParquetSource.columnPtypeOf(f), List(name), variant, narrow)
       }
   )
 

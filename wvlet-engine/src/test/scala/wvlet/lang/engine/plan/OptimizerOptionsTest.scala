@@ -240,6 +240,7 @@ class OptimizerOptionsTest extends UniTest:
         "string_write_bytes",
         "concat_bytes",
         "substring_bytes",
+        "vector_integer_range",
         "case_map_bytes",
         "compiled_exprs",
         "parallelize",

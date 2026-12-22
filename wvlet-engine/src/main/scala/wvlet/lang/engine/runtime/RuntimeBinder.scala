@@ -82,7 +82,8 @@ class RuntimeBinder(planner: Planner):
     f.name,
     f.ptype,
     f.qualifiers,
-    f.variant
+    f.variant,
+    f.narrow
   )
 
   /** The id of a new column, unique within the query, for the optimizer's new columns too */
@@ -536,7 +537,9 @@ class RuntimeBinder(planner: Planner):
       if chain == null then
         merged
       else
-        Schema(merged.fields.zip(chain.fields).map((f, c) => Field(f.name, c.ptype)))
+        Schema(
+          merged.fields.zip(chain.fields).map((f, c) => Field(f.name, c.ptype, narrow = c.narrow))
+        )
     )
 
   private def union(rs: Seq[Relation]): RuntimePlan =
@@ -596,7 +599,7 @@ class RuntimeBinder(planner: Planner):
 
   private def requalify(p: RuntimePlan, q: String): RuntimePlan = renamed(
     p,
-    p.output.map(c => newColumn(Field(c.name, c.ptype, List(q))))
+    p.output.map(c => newColumn(Field(c.name, c.ptype, List(q), narrow = c.narrow)))
   )
 
   private def aliased(a: AliasedRelation): RuntimePlan =
@@ -622,7 +625,12 @@ class RuntimeBinder(planner: Planner):
       .output
       .zipWithIndex
       .map { (c, i) =>
-        Field(names.flatMap(_.lift(i)).getOrElse(c.name), c.ptype, List(a.alias.leafName))
+        Field(
+          names.flatMap(_.lift(i)).getOrElse(c.name),
+          c.ptype,
+          List(a.alias.leafName),
+          narrow = c.narrow
+        )
       }
     child match
       case s: RuntimePlan.Scan =>

@@ -234,7 +234,10 @@ object RowFns:
       val r       = TypeCasts.rangeNamed(str(p(0)))
       val from    = ptype(p(1))
       val tryCast = bool(p(2))
-      args => r.cast(args(0), from, tryCast)
+      if bool(p(3)) then
+        IntegerRangeKernel(r, from, tryCast)
+      else
+        args => r.cast(args(0), from, tryCast)
     },
     "timestamp_unit_cast" -> { p =>
       val u       = TypeCasts.timestampUnitNamed(str(p(0)))
