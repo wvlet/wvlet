@@ -271,10 +271,10 @@ final class CoordinatorServer(
         val loc                 = api.locate(task, avoid, wait)
         Reply.ok(writeLocation(_, loc))
       case IndexedSeq("cluster", "complete") =>
-        val (worker, attempt, stats, keys) = in(i =>
-          (i.readUTF(), readAttempt(i), readStats(i), readKeyColumns(i))
+        val (worker, attempt, stats, keys, files) = in(i =>
+          (i.readUTF(), readAttempt(i), readStats(i), readKeyColumns(i), readFiles(i))
         )
-        api.complete(worker, attempt, stats, keys)
+        api.complete(worker, attempt, stats, keys, files)
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "fail") =>
         val (worker, attempt, error, cause) = in(i =>
@@ -408,13 +408,15 @@ final class HttpCoordinatorClient(
       worker: String,
       attempt: AttemptId,
       stats: IndexedSeq[BucketStats],
-      keys: Map[Int, KeyStats]
+      keys: Map[Int, KeyStats],
+      files: Seq[WrittenFile]
   ): Unit =
     call("complete") { out =>
       out.writeUTF(worker)
       writeAttempt(out, attempt)
       writeStats(out, stats)
       writeKeyColumns(out, keys)
+      writeFiles(out, files)
     }(_ => ())
 
   def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit =

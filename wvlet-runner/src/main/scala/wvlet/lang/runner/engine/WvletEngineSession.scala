@@ -42,6 +42,7 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.ColumnNotFound
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.catalog.BenchmarkCatalogs
 import wvlet.lang.engine.catalog.CsvSource
@@ -2656,18 +2657,47 @@ class WvletEngineSession private (
       case _ =>
         saveStatement(save)
 
+  // The engine whose query writes a folder of Parquet files: with a cluster, its tasks write them
+  private def folderEngine(using Context): WvletEngine =
+    if cluster.isDefined && cpuEngine.optimizer.isEnabled(Optimization.DistributedWrites) then
+      queryEngine
+    else
+      engine
+
+  // Why the cluster's workers can't write the rows of `save`
+  private def whyNotOnWorkers(save: Save)(using ctx: Context): Option[String] =
+    val writesFolder =
+      save match
+        case s: SaveTo if s.isForFile =>
+          TableWriter.isParquetFolder(s.targetName, saveOptionsOf(s))
+        case a: AppendTo if a.isForFile =>
+          TableWriter.isParquetFolder(ctx.dataFilePath(a.targetName))
+        case _ =>
+          false
+    if !writesFolder then
+      Some("workers write only folders of Parquet files")
+    else
+      Option.when(!cpuEngine.optimizer.isEnabled(Optimization.DistributedWrites))(
+        "distributed_writes is off"
+      )
+
   // Runs a save statement
   private def saveStatement(save: Save)(using ctx: Context): Unit =
     def tableName(s: Save): String = tableKey(s.targetName)
     guarded {
-      GenSQL.bindSaveTarget(pinReads(save)) match
+      val bound = GenSQL.bindSaveTarget(pinReads(save))
+      if cluster.isDefined then
+        whyNotOnWorkers(bound).foreach(why =>
+          ctx.queryProgressMonitor.engineQueryPlaced(s"the local engine: ${why}")
+        )
+      bound match
         case s if s.isForTable && saveToHosted(s) =>
         case s: SaveTo if s.isForFile             =>
           writer
-            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s))
+            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s), folderEngine)
             .foreach(registerSchema)
         case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
-          writer.appendToFile(ctx.dataFilePath(a.targetName), a.child)
+          writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, folderEngine)
         case s: SaveTo if s.isForTable =>
           registerSchema(writer.saveTo(tableName(s), s.child, ifNotExists = s.ifNotExists))
         case a: AppendTo if a.isForTable && a.isMerge =>
@@ -2714,6 +2744,7 @@ class WvletEngineSession private (
               s"${other.nodeName} is not supported by the wvlet engine yet " +
                 "(supported: save to, append to, and delete on tables, and save to / append to a file)"
             )
+      end match
     }
 
   end saveStatement

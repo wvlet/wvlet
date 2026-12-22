@@ -77,6 +77,18 @@ private[distributed] class FragmentWriter(
 
   private def local(kind: String, o: Any): Unit = int(locals.put(kind, o))
 
+  def schema(s: Schema): Unit =
+    int(s.size)
+    s.fields
+      .foreach { f =>
+        str(f.name)
+        ptype(f.ptype)
+        int(f.qualifiers.size)
+        f.qualifiers.foreach(str)
+        bool(f.variant)
+        opt(f.narrow)(str)
+      }
+
   def ptype(t: PType): Unit =
     t match
       case PType.Decimal(p, s) =>

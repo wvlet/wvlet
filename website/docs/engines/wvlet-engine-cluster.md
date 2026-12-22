@@ -106,6 +106,16 @@ A file that exists only on the server's host fails a query sent to the cluster.
 
 A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
+Workers also write [folders of Parquet files](./wvlet-engine-tables-reference.md#folders-of-parquet-files), when the folder is on a file system that every host shares:
+
+```wvlet
+from '/data/events.parquet'
+where event_date >= '2026-12-01'
+save to '/data/recent_events/' with format: 'parquet'
+```
+
+The files appear together once every worker is done, or not at all if the query fails. If a worker doesn't share the folder, the server writes the files itself. Every other `save to` and `append to` runs on the server. The query's details say where a statement ran, and why.
+
 Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
 
 Two server options also protect the workers' memory:

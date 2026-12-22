@@ -40,10 +40,13 @@ import java.util.concurrent.atomic.AtomicReference
   * A side that fails leaves the other to finish; the query fails only when both do. Cancelling the
   * enclosing query cancels both. Both sides read the whole result before the first batch returns
   */
-class RaceOp(local: Operator, val remote: ClusterOp) extends Operator with LogSupport:
+class RaceOp(local: Operator, val remote: ClusterOp) extends WritingOperator with LogSupport:
   def schema: Schema = local.schema
 
   override def name: String = "Race"
+
+  // Only one side can commit files, so a write has no race
+  def writeRows(sink: WriteSink, commit: WriteCommit): Unit = remote.writeRows(sink, commit)
 
   override protected def extraInputs(indent: Int): Seq[String] = Seq(
     local.explain(indent),
