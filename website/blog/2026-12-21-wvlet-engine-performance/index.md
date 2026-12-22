@@ -4,7 +4,7 @@ title: 'Wvlet: From a query language to a native-speed DBMS in Scala'
 authors: [xerial]
 tags: [tech, release]
 description: Wvlet grew from a query language that compiles to SQL into a DBMS with its own query engine, written in Scala. On the JVM, the engine runs TPC-H and TPC-DS at 1.02x and 0.90x of DuckDB's query time.
-image: ./social-card.png
+image: ./social-card.jpg
 ---
 
 ![A sketch of a teal Wvlet locomotive running on a stone viaduct built on Uni. A scroll shows a flow-style Wvlet query. A gauge shows Wvlet at 1.02x of DuckDB's time on TPC-H and 0.90x on TPC-DS at SF10. The track splits to SQL for DuckDB, Trino, Snowflake, and Hive, and to the Wvlet engine on the JVM, in the browser, and as native code. Other labels read: about 250 optimizer rules, 100 GB of data in 8 GB of memory, and a better query language and a fast engine.](./visual-summary.webp)
