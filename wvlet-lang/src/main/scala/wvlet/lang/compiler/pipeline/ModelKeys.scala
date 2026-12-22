@@ -107,7 +107,11 @@ object ModelKeys:
 
   private def compatible(actual: DataType, declared: DataType): Boolean =
     declared == DataType.AnyType || !actual.isResolved || !declared.isResolved ||
-      actual.typeName == declared.typeName || TypeInference.canCoerce(actual, declared) ||
-      TypeInference.canCoerce(declared, actual)
+      actual.typeName == declared.typeName || isStruct(actual) && isStruct(declared) ||
+      TypeInference.canCoerce(actual, declared) || TypeInference.canCoerce(declared, actual)
+
+  private def isStruct(t: DataType): Boolean = Set("record", "struct", "row").contains(
+    t.typeName.name
+  )
 
 end ModelKeys

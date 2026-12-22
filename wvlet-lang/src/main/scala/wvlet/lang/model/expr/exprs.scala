@@ -1114,6 +1114,19 @@ case class RowConstructor(values: List[Expression], span: Span) extends Expressi
   override def toString: String                   = s"Row(${values.mkString(", ")})"
 
 case class StructValue(fields: List[StructField], span: Span) extends Expression:
+  override protected def structuralType: DataType = RecordType(
+    fields.map { f =>
+      val t = f.value.dataType
+      NamedType(
+        Name.termName(f.name),
+        if t.isResolved then
+          t
+        else
+          AnyType
+      )
+    }
+  )
+
   override def children: Seq[Expression] = fields
 
 case class StructField(name: String, value: Expression, span: Span) extends Expression:

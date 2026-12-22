@@ -834,6 +834,21 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     e.getMessage shouldContain "model key_broken has no column id, which user_key declares"
   }
 
+  test("build a model whose declaration has a struct column") {
+    val dir = project(keyedModels + """
+          |type located = {
+          |  id: int primary key
+          |  loc: struct
+          |}
+          |
+          |model key_located extends located with { materialized: 'view' } = {
+          |  from key_users
+          |  select id, {city: name} as loc
+          |}
+          |""".stripMargin)
+    build(dir)
+  }
+
   private val windowModels =
     """model win_events with { materialized: 'table' } = {
       |  from [[1, '2026-01-01'], [2, '2026-01-05'], [3, '2026-01-09']] as t(id, s)
