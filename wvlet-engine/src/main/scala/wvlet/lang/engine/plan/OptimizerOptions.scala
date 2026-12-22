@@ -1398,6 +1398,15 @@ enum Optimization(val name: String):
     */
   case PackedAggRouting extends Optimization("packed_agg_routing")
 
+  /**
+    * MIN, MAX, and any_value over strings held as ASCII bytes and over binary values held as bytes
+    * compare each row's bytes with its group's value in place, and build a String or Blob only for
+    * the rows that become a group's value ([[wvlet.lang.engine.exec.ByteMinMax]]). A max over a
+    * computed `to_utf8` column (s2) spent about two thirds of its CPU building a Blob per row and
+    * comparing it; q4h's string min and max, about 9% building and comparing Strings
+    */
+  case ByteMinMax extends Optimization("byte_min_max")
+
   // --- Physical: windows -----------------------------------------------------------------------
 
   /**

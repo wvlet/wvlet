@@ -84,6 +84,7 @@ trait PhysicalSteps:
     caseAggFilters = enabled(Optimization.CaseAggFilters),
     dictionaryAggFilters = enabled(Optimization.DictionaryAggFilters),
     routedAggFilters = enabled(Optimization.RoutedAggFilters),
+    byteMinMax = enabled(Optimization.ByteMinMax),
     substringInLists = enabled(Optimization.SubstringInLists),
     valueSelectivity = enabled(Optimization.StringValueSelectivity),
     columnImpliedRowFilters = enabled(Optimization.ColumnImpliedRowFilters),

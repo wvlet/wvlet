@@ -57,7 +57,8 @@ case class SortDir(ascending: Boolean, nullsFirst: Boolean)
   * the values. With `dictionaryFilter` (`dictionary_agg_filters`), the FILTER's parts over one
   * string column run once per dictionary entry ([[DictionaryPredicates.wrapShared]]). With
   * `routedFilter` (`routed_agg_filters`), such FILTERs over one column route each row to the
-  * aggregate whose FILTER its code passes, in one pass ([[RoutedAggFilters]])
+  * aggregate whose FILTER its code passes, in one pass ([[RoutedAggFilters]]). With `byteMinMax`
+  * (`byte_min_max`), MIN, MAX, and any_value compare rows held as bytes in place ([[ByteMinMax]])
   */
 case class AggCall(
     name: String,
@@ -67,7 +68,8 @@ case class AggCall(
     ptype: PType,
     order: Seq[SortDir] = Nil,
     dictionaryFilter: Boolean = false,
-    routedFilter: Boolean = false
+    routedFilter: Boolean = false,
+    byteMinMax: Boolean = false
 ) extends Identified:
   def id: ExprId = ExprId.of(
     "agg",
@@ -119,7 +121,7 @@ case class AggCall(
     val vs  = valueArgs.map(_.ptype)
     val acc = Aggregates
       .descendingQuantile(name, order, ptype)
-      .getOrElse(Aggregates.accumulator(name, vs, ptype))
+      .getOrElse(Aggregates.accumulator(name, vs, ptype, byteMinMax))
     val a =
       if distinct then
         DistinctAccumulator(acc)
@@ -314,7 +316,12 @@ object Aggregates:
       case other =>
         throw StatusCode.NOT_IMPLEMENTED.newException(s"Unsupported aggregate function: ${other}")
 
-  def accumulator(name: String, argTypes: Seq[PType], out: PType): Accumulator =
+  def accumulator(
+      name: String,
+      argTypes: Seq[PType],
+      out: PType,
+      byteMinMax: Boolean = false
+  ): Accumulator =
     name.toLowerCase match
       case "count_star" =>
         CountStar()
@@ -345,13 +352,13 @@ object Aggregates:
       case "avg" | "mean" =>
         Avg()
       case "min" =>
-        MinMax(out, isMax = false)
+        MinMax(out, isMax = false, bytes = byteMinMax)
       case "max" =>
-        MinMax(out, isMax = true)
+        MinMax(out, isMax = true, bytes = byteMinMax)
       case "any_value" =>
         // The first non-NULL value in primitive arrays: dependent_group_keys carries its
         // dropped keys this way
-        MinMax(out, isMax = false, keepFirst = true)
+        MinMax(out, isMax = false, keepFirst = true, bytes = byteMinMax)
       case "arbitrary" =>
         First(out, skipNulls = true)
       case "first" =>
@@ -813,11 +820,16 @@ object Aggregates:
     * The min or max of each group, or with `keepFirst` its first non-NULL value (any_value), held
     * as longs, doubles or objects by type
     */
-  final class MinMax(val ptype: PType, isMax: Boolean, keepFirst: Boolean = false)
-      extends SeenAccumulator:
+  final class MinMax(
+      val ptype: PType,
+      isMax: Boolean,
+      keepFirst: Boolean = false,
+      bytes: Boolean = false
+  ) extends SeenAccumulator:
     private var longs: Array[Long]     = null
     private var doubles: Array[Double] = null
     private var objs: Array[Any]       = null
+    private lazy val scratch           = ByteMinMax.Scratch()
     private val mode: Int              =
       ptype match
         case PType.Int32 | PType.Int64 | PType.Date | PType.Timestamp | PType.TimestampTz | PType
@@ -895,6 +907,10 @@ object Aggregates:
                 doubles(g) = x
                 seen(g) = true
             i += 1
+        case _
+            if bytes &&
+              ByteMinMax.update(scratch, objs, seen, capacity, groups, n, v, isMax, keepFirst) =>
+          ()
         case _ if keepFirst =>
           // Read a row's value only until its group has one
           var i = 0
