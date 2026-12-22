@@ -29,10 +29,20 @@ A rail on the left names the jobs, each a question you bring to the server, then
 
 Run-time bars compare a run with earlier runs of the same plan signature (queries), flow, or stage (its successes among the flow's last 12 runs): the shaded band is the median ± MAD (median absolute deviation) and the tick is the median. Green is within 1 MAD, amber 1 to 3 MADs slower, red more than 3 MADs slower or failed, and a striped bar is still running (a running stage's bar in Flows turns amber or red as soon as it is past its band). Median and MAD ignore a single outlier run, unlike mean and standard deviation. A band needs at least 3 earlier runs, and query history covers the kept queries only (the last hour, up to 1000 finished queries).
 
+## Cluster
+
+On a server that [coordinates a cluster](../engines/wvlet-engine-cluster.md), **Cluster** shows what every worker slot did while one query ran: the newest one, or the one you pick from the list below the chart (`#/cluster/<query id>`).
+
+- **The headline** names what holds the query: tasks waiting for slots that other queries use, a worker slower than the others, or one task far behind its stage. For a slow task it compares the input with the median, so you can tell a skewed key, which more workers won't help, from other causes.
+- **Slot rows** have one bar per task, labeled with its stage number. Point at a bar to see its task, worker, and time. Gaps are idle time, hatched bars are other queries' tasks, `↻` marks tasks that ran again, and a red band starts at a lost worker's last heartbeat.
+- **Stages of this query** opens the query's **Stages** tab.
+
+The server keeps the last hour of tasks, so older queries have stages but no bars. A task of a query you may not see shows only that the slot was busy.
+
 ## Queries
 
 - **Query list**: newest first, with filter chips counted per status, session, and profile, and a search over the query text. Each row shows its status, query, id, session, age, a time bar (amber: queued, then running), and a memory bar relative to the largest query in view. Hover a row to cancel it, open it in the editor, or copy its id; check rows to cancel several at once. **Timeline** shows the same queries as bars, one lane per session.
-- **Inspector**: click a row to see its timing, memory, errors, query text, engine plan, and generated SQL beside the list. The URL (`#/q/<query id>`) links to it.
+- **Inspector**: click a row to see its timing, memory, errors, query text, engine plan, and generated SQL beside the list. For a query that ran on a cluster, **Stages** draws its stages from the tables they read to the result, with the data moved between them, the median and slowest task time, and the stage with the slowest task marked. The URL (`#/q/<query id>`) links to it.
 - **Editor**: **New query** (or `e`) opens a Wvlet editor below the list. Runs show up in the list, and their results appear next to the editor. The editor's runs share a session id per browser tab, so a `use` statement affects only that tab.
 
 With `--auth-token`, `--api-keys`, or `--oidc-issuer`, the UI asks you to sign in. A server with `--oidc-client-id` shows **Sign in with** your identity provider: the provider signs you in and returns to the page you were on, and the UI renews the session before it expires, usually without a prompt. **Use a token** (and servers without a client id) asks for the server token or your API key instead. Either is kept until the browser tab closes; the rail shows who you are, with **Sign out**. Register the UI's address (e.g. `https://wvlet.example.com/`) as a redirect URI of the public client ([Signing in](./remote-server.md#signing-in)). Users other than admins see only their own queries, and the flow and file views need an admin.

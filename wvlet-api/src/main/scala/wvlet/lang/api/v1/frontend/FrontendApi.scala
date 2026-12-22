@@ -88,6 +88,15 @@ trait FrontendApi:
   /** Query counts, memory pool usage, and thread load of the server */
   def getClusterInfo: ClusterInfo
 
+  /**
+    * What the cluster's workers did while one query ran. Tasks of queries the caller may not see
+    * are included without their ids
+    */
+  def getClusterActivity(
+      request: ClusterActivityRequest,
+      attributes: RequestAttributes = RequestAttributes.empty
+  ): ClusterActivity
+
 end FrontendApi
 
 object FrontendApi extends RxRouterProvider:

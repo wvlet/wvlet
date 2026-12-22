@@ -1,6 +1,8 @@
 package wvlet.lang.server
 
 import wvlet.lang.BuildInfo
+import wvlet.lang.api.v1.frontend.ClusterActivity
+import wvlet.lang.api.v1.frontend.ClusterActivityRequest
 import wvlet.lang.api.v1.frontend.ClusterInfo
 import wvlet.lang.api.v1.frontend.FrontendApi
 import wvlet.lang.api.v1.frontend.FrontendApi.*
@@ -56,6 +58,16 @@ class FrontendApiImpl(queryService: QueryService, workEnv: WorkEnv, cluster: Ser
       request: QueryDetailRequest,
       attributes: RequestAttributes
   ): QueryDetail = queryService.detail(request.queryId, principalOf(attributes))
+
+  override def getClusterActivity(
+      request: ClusterActivityRequest,
+      attributes: RequestAttributes
+  ): ClusterActivity = queryService.clusterActivity(
+    request.queryId,
+    cluster.status,
+    (from, to) => cluster.cluster.fold(Nil)(_.coordinator.taskSpans(from, to)),
+    principalOf(attributes)
+  )
 
   override def getClusterInfo: ClusterInfo =
     val stats                              = queryService.stats

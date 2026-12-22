@@ -34,7 +34,7 @@ enum ClusterTaskStatus:
   * @param runMillis
   *   From the start of its last attempt until it finished, or until now
   * @param inputBytes
-  *   Bytes read from other stages (0 for a scan, and until it finished)
+  *   Bytes read from other stages (0 for a scan, and while a stage it reads is unfinished)
   */
 case class ClusterTask(
     task: Int,
@@ -104,13 +104,16 @@ object ClusterStage:
   *   Above 1 when the whole query started over after losing a worker
   * @param runMillis
   *   The time of this attempt
+  * @param earlierIds
+  *   The ids of the attempts before this one
   */
 case class ClusterQuery(
     id: String,
     attempt: Int,
     running: Boolean,
     runMillis: Long,
-    stages: Seq[ClusterStage]
+    stages: Seq[ClusterStage],
+    earlierIds: Seq[String] = Nil
 ):
   /** This query as it ended: what hadn't finished is STOPPED */
   def stopped: ClusterQuery = copy(running = false, stages = stages.map(_.stopped))

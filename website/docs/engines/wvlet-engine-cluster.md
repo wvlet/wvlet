@@ -77,6 +77,8 @@ Runs on the local engine: local, durability none (input 1048576 bytes; local 0 m
 
 ## Monitor the cluster
 
+Start with **Cluster** in the [web UI](../usage/ui.md#cluster): it shows what every slot worked on and names what holds a query back, such as a skewed key, a slow or lost worker, or other queries using the slots. For scripts and alerts:
+
 - **Workers**: `getClusterInfo` of the [monitoring API](../usage/remote-server.md#monitoring-api) lists the workers with their running tasks, memory, and last heartbeat. A lost worker stays listed for an hour.
 - **Stages of a query**: `getQueryDetail` reports each stage while the query runs. A stage whose slowest task takes much longer than the median, with much more input, is skewed. A task with more than one attempt ran again after its worker was lost.
 - **Past queries**: the [job history](../usage/remote-server.md#job-history) keeps the stages of finished queries, also after a restart. For example, `from wvlet_server.job_stages where max_task_millis > median_task_millis * 5` lists stages with a slow task.
