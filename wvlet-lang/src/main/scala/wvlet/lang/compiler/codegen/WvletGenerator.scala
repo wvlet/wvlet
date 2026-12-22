@@ -1,5 +1,6 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.DBType
 import wvlet.lang.access.Grantee
 import wvlet.lang.api.StatusCode
@@ -648,7 +649,18 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case NoJoinCriteria =>
               None
             case n: NaturalJoin =>
-              None
+              j.naturalKeys match
+                case Some(keys) if keys.nonEmpty =>
+                  val names = keys.map(k => text(Name.termName(k).toWvletAttributeName))
+                  Some(wl("on", cl(names)))
+                case _ =>
+                  throw StatusCode
+                    .NOT_IMPLEMENTED
+                    .newException(
+                      "A NATURAL join can't be converted to Wvlet without the columns of its " +
+                        "inputs. List the join columns with USING",
+                      ctx.sourceLocationAt(n.span)
+                    )
             case u: JoinOnTheSameColumns =>
               if u.columns.size == 1 then
                 Some(wl("on", expr(u.columns.head)))
@@ -1265,9 +1277,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     r match
       case j: Join =>
         j.cond match
-          case _: JoinOnTheSameColumns =>
+          case _: JoinOnTheSameColumns | _: NaturalJoin =>
             true
-          case NoJoinCriteria | _: NaturalJoin =>
+          case NoJoinCriteria =>
             // Its right side is printed last
             endsWithKeys(j.right)
           case _ =>

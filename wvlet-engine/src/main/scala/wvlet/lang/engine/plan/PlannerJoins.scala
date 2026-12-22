@@ -221,9 +221,32 @@ trait PlannerJoins:
       case u: JoinOnTheSameColumns =>
         Some(u.columns.map(_.leafName))
       case _: NaturalJoin =>
-        Some(
+        val keys =
           left.names.filter(n => !isUsingKey(n) && right.names.exists(_.equalsIgnoreCase(n))).toList
-        )
+        if keys.isEmpty then
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException("A NATURAL join needs a column that both inputs have")
+        def fieldsOf(s: Schema, key: String): Seq[Field] = s
+          .fields
+          .filter(_.name.equalsIgnoreCase(key))
+        for key <- keys do
+          val (l, r) = (fieldsOf(left, key), fieldsOf(right, key))
+          if l.size > 1 || r.size > 1 then
+            throw StatusCode
+              .NOT_IMPLEMENTED
+              .newException(
+                s"A NATURAL join on ${key}, which an input has twice, is not supported by the wvlet engine yet"
+              )
+          l.head
+            .qualifiers
+            .find(q => r.head.qualifiers.exists(_.equalsIgnoreCase(q)))
+            .foreach { q =>
+              throw StatusCode
+                .INVALID_ARGUMENT
+                .newException(s"Both inputs of a NATURAL join are named ${q}: give one an alias")
+            }
+        Some(keys)
       case _ =>
         None
 

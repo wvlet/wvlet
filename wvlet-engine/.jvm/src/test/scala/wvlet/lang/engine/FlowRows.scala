@@ -75,9 +75,15 @@ object FlowRows:
   def generated(flow: String): List[String] = duckdb(sql(flow))
 
   /** The DuckDB SQL that a flow query compiles to */
-  def sql(flow: String): String =
-    compiled(CompilationUnit.fromWvletString(flow), DBType.DuckDB)((u, c) =>
-      GenSQL.generateSQL(u)(using c)
-    )
+  def sql(flow: String): String = sqlOf(CompilationUnit.fromWvletString(flow), DBType.DuckDB)
+
+  /** The SQL of a target that a SQL query compiles to */
+  def sqlFromSql(sql: String, db: DBType = DBType.DuckDB): String = sqlOf(
+    CompilationUnit.fromSqlString(sql),
+    db
+  )
+
+  private def sqlOf(unit: CompilationUnit, db: DBType): String =
+    compiled(unit, db)((u, c) => GenSQL.generateSQL(u)(using c))
 
 end FlowRows

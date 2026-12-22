@@ -13,6 +13,12 @@
  */
 package wvlet.lang.engine
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.compiler.CompilationUnit
+import wvlet.lang.compiler.DBType
+import wvlet.lang.compiler.codegen.WvletGenerator
+import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.engine.plan.ColumnNotFound
 import wvlet.uni.test.UniTest
 
@@ -71,6 +77,89 @@ class UsingJoinKeysTest extends UniTest:
     test(s"reject ${sql}") {
       intercept[ColumnNotFound](FlowRows.engineSql(cte + sql))
     }
+
+  for sql <- List(
+      "select id, b, k from t natural join u",
+      "select id, b, k from t natural join (select 2 as b, 2 as ID) as w",
+      "select t.id, b, z from t natural left join v",
+      "select t.id, b, t.b as x, v.b as y from t natural left join v",
+      "select b, k, z from t natural right outer join v",
+      "select t.id, b, z from t natural full join v",
+      "select count(*) from t natural inner join v where z = 'p'",
+      "select k, z, m from t natural left join v natural left join (values ('p', 0)) as w(z, m)",
+      "select * from (select id from t) as t natural join (select id from u) as u",
+      "select z, k from (select * from t natural join v) as j",
+      "select t.id, c, y from t natural join ((select id, b as y from u) as u left join (values (1, 5), (9, 7)) as w(c, k) on u.y = w.c)",
+      "select x, b.id, c.k from (values (1, 5)) as a(x, k), (values (2)) as b(id) natural join (values (2, 9)) as c(id, k)",
+      "select id, k, z from (select * from t) as t natural join (select * from v) as v"
+    )
+  do
+    test(sql) {
+      val expected = FlowRows.duckdb(cte + sql)
+      FlowRows.engineSql(cte + sql) shouldBe expected
+      FlowRows.duckdb(FlowRows.sqlFromSql(cte + sql)) shouldBe expected
+    }
+
+  end for
+
+  for (sql, message) <- List(
+      "select * from (select 1 as a) as t natural join (select 1 as a) as t" -> "give one an alias",
+      "select * from (select 1 as a, 2 as a) as t natural join (select 1 as a) as u" ->
+        "which an input has twice"
+    )
+  do
+    test(s"reject ${sql}") {
+      intercept[WvletLangException](FlowRows.engineSql(sql)).getMessage shouldContain message
+    }
+
+  test("write a NATURAL join as USING for a target without it") {
+    val sql = "select * from t natural left join v"
+    FlowRows.sqlFromSql(cte + sql) shouldContain "natural left join"
+    FlowRows.sqlFromSql(cte + sql, DBType.Trino) shouldContain "using (b)"
+  }
+
+  test("list the common columns of a NATURAL join only when they are known") {
+    def trino(sql: String): String = FlowRows.sqlFromSql(sql, DBType.Trino)
+    for sql <- List(
+        "select * from (values (1, 2)) as t(id, k) join x on t.id = x.id natural join (values (1, 3)) as w(id, c)",
+        "select * from (select * from x) as p natural join (select * from y) as q"
+      )
+    do
+      intercept[WvletLangException](trino(sql)).getMessage shouldContain "unknown columns"
+    intercept[WvletLangException] {
+      trino("select * from (select 1 as a) as t natural join (select 2 as b) as u")
+    }.getMessage shouldContain "both inputs have"
+  }
+
+  test("reject a NATURAL join after a comma and another join") {
+    intercept[WvletLangException] {
+      FlowRows.engineSql(
+        cte + "select * from u, t join v on t.b = v.b natural join (select 1 as id) as w"
+      )
+    }.statusCode shouldBe StatusCode.NOT_IMPLEMENTED
+  }
+
+  test("convert a NATURAL join to a join on the common columns, or fail without them") {
+    def toFlow(sql: String): String = WvletGenerator().print(
+      ParserPhase.parseOnly(CompilationUnit.fromSqlString(sql))
+    )
+    intercept[WvletLangException](toFlow("select * from t natural join u")).statusCode shouldBe
+      StatusCode.NOT_IMPLEMENTED
+    val values = "(values (1, 5), (2, 6)) as a(id, k)"
+    for sql <- List(
+        s"select * from ${values} natural left join (values (1, 7)) as b(id, z)",
+        s"select x, b.id, c.k from (values (1, 5)) as a(x, k), (values (2)) as b(id) natural join (values (2, 9)) as c(id, k)",
+        s"select a.id, z from ${values} natural join ((values (1, 7)) as b(id, z) left join (values (7, 5)) as c(y, k) on b.z = c.y)"
+      )
+    do
+      FlowRows.engine(toFlow(sql)) shouldBe FlowRows.duckdb(sql)
+  }
+
+  test("reject a NATURAL join of inputs without a common column") {
+    intercept[WvletLangException] {
+      FlowRows.engineSql(cte + "select * from (select id from t) as t natural join v")
+    }.getMessage shouldContain "both inputs have"
+  }
 
   private val defs =
     """val t(id, k, b) = [[1, 5, 1], [2, 7, 2], [3, 8, null]]
