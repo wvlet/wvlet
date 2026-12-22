@@ -224,7 +224,7 @@ class StageCutterTest extends UniTest:
     topN(off) shouldBe 1
   }
 
-  private def sqlPlan(sql: String): RuntimePlan =
+  private def sqlPlan(sql: String, engine: WvletEngine = engine): RuntimePlan =
     val unit = CompilationUnit(SourceFile.fromString("q.sql", sql))
     val c    = Compiler(
       CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("spec/tpch"), dbType = DBType.Wvlet)
@@ -232,6 +232,27 @@ class StageCutterTest extends UniTest:
     val ctx       = c.compileSingleUnit(unit).context
     given Context = ctx
     engine.runtimePlan(GenSQL.expand(EngineTPCHBench.queryOf(unit).get, ctx))
+
+  test("should drop the aggregates nobody reads with prune_aggregates") {
+    val off = OptimizerOptions().withDisabled(Optimization.PruneAggregates)
+    // The plan still computes the sum: only the cut may drop it
+    def readsKeys(o: OptimizerOptions): Boolean = nodes(
+      StageCutter(CutOptions.of(o)).cut(
+        sqlPlan(
+          "select count(*) from (select sum(n_nationkey) as s from nation) x",
+          engine.withOptimizer(off)
+        )
+      )
+    ).exists {
+      case a: RuntimePlan.Aggregate =>
+        a.calls.exists(_.toString.contains("sum(")) &&
+        a.child.output.exists(_.name == "n_nationkey")
+      case _ =>
+        false
+    }
+    readsKeys(OptimizerOptions()) shouldBe false
+    readsKeys(off) shouldBe true
+  }
 
   test("should keep every row in the producer tasks of an OFFSET without LIMIT") {
     val stages = StageCutter(CutOptions()).cut(sqlPlan("select n_name from nation offset 5"))

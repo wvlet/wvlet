@@ -220,6 +220,18 @@ class EnginePruneColumnsTest extends UniTest:
       explain(q).contains("sum((#0") shouldBe false
     }
 
+  test("not compute an aggregate nobody reads beside a join and in a shared CTE") {
+    val t = "with t(i) as (values (2147483647::int), (1::int))"
+    rows(engine, s"${t} select t.i from t, (select sum(i * 2) as s from t) x order by t.i") shouldBe
+      Seq("1", "2147483647")
+    rows(
+      engine,
+      s"""${t}, g as (
+         |  select i % 2 as k, min(i) as a, max(i) as b, sum(i * 2) as s from t group by 1
+         |) select x.a, y.b from g x join g y on x.k = y.k""".stripMargin
+    ) shouldBe Seq("1|2147483647")
+  }
+
   test("keep the aggregates nobody reads without prune_aggregates") {
     val off = engine.withOptimizer(options.withDisabled(Optimization.PruneAggregates))
     val q   =
