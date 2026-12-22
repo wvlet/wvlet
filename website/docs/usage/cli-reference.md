@@ -35,7 +35,7 @@ wvlet [global options] <command> [command options]
 | `-t, --target <type>` | Engine: `wvlet` (default for `run` and `repl`), `duckdb` (default dialect for `compile`), `trino`, `snowflake`, ... |
 | `-p, --profile <name>` | Use a connection profile from `~/.wvlet/profiles.json` |
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
-| `--strict` | Fail compilation on typing errors (`compile`, `to_wvlet`, `run`) |
+| `--strict` | Fail compilation on typing errors and on columns that the input is known not to have (`compile`, `to_wvlet`, `run`) |
 
 ## Commands
 
@@ -55,7 +55,7 @@ wvlet compile [options] [query]
 | `-t, --target <type>` | Target database type (duckdb, trino) |
 | `--catalog <name>` | Use specific catalog |
 | `--schema <name>` | Use specific schema |
-| `--strict` | Fail compilation on typing errors |
+| `--strict` | Fail compilation on typing errors and on columns that the input is known not to have |
 
 **Examples:**
 
@@ -417,16 +417,16 @@ List the projects deployed to a wvlet server and their revisions, roll back, and
 
 ### `wvlet job`
 
-List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet server: the queries and statements it ran or runs. You see your own jobs, your org's as an org admin, and all as a server admin. Each command takes `--server <url>` or `-p <profile>` like `wvlet deploy`.
+List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet server: the queries, statements, and flow runs it ran or runs. You see your own jobs, your org's as an org admin, and all as a server admin. Each command takes `--server <url>` or `-p <profile>` like `wvlet deploy`.
 
 | Command | Description |
 |---------|-------------|
 | `wvlet job list` | Jobs, newest first: id, state, queue, owner, time, and the start of the statement. Filter with `-q <queue>` and `--state <state>` (such as `running` or `failed`); `--limit <n>` shows more than 20 |
 | `wvlet job show <id>` | One job with its times, its full statement, and its error |
 | `wvlet job cancel <id>` | Cancel a waiting or running job |
-| `wvlet job retry <id>` | Run a failed or canceled statement again as a new job, with your permissions, and print its id |
+| `wvlet job retry <id>` | Run a failed or canceled statement again, or resume a flow run, as a new job with your permissions, and print its id |
 
-`retry` works for statements sent by `wvlet run -t wvlet` and the drivers. It refuses jobs from the web UI, which may have run only a part of their text, and statements that held credentials. If the session of the original statement has ended, a catalog or schema it chose with `use` no longer applies.
+`retry` refuses queries from the web UI that ran only a part of their text, and statements that held credentials. If the session of the original statement has ended, a catalog or schema it chose with `use` no longer applies.
 
 ### `wvlet queue`
 
@@ -436,6 +436,8 @@ Show the [queues](./remote-server.md#queues) of a wvlet server, with the same co
 |---------|-------------|
 | `wvlet queue list` | Each queue with its running and waiting queries against its limits, weight, and priority. The first line is the whole server |
 | `wvlet queue show <queue>` | One queue, such as `batch/acme` |
+| `wvlet queue set <queue>` | [Change the settings](./remote-server.md#changing-limits-at-run-time) of a queue while the server runs: `--max-running <n>`, `--max-queued <n>`, `--weight <n>`, `--priority <n>`. `/` is the whole server. Server admins only |
+| `wvlet queue reset <queue>` | Go back to the configured settings. Server admins only |
 
 ### `wvlet login`
 
@@ -504,6 +506,7 @@ wvlet server [options]
 | `--memory-pool-size <size>` | Memory wvlet-engine queries may hold together before queued queries wait (default: 70% of the heap) |
 | `--low-memory-killer-delay <duration>` | How long wvlet-engine queries may stay over the memory pool size, with more than one running, before the one holding the most memory fails with `RESOURCE_EXHAUSTED`, e.g. `10s` or `off` (default: `5s`) |
 | `--allow-remote <prefix>` | Let queries read remote files under this prefix, e.g. `s3://bucket/sales/` or `https://data.example.com/`. Repeatable (default: nothing remote). See [Remote files](./remote-server.md#remote-files) |
+| `--duckdb-external-access` | Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access (default: off). See [Remote files](./remote-server.md#remote-files) |
 | `--access-policy <file>` | Check queries against the grants in this access policy file (default: none). See [Access control](./remote-server.md#access-control) |
 | `--allow-driver-install` | Let queries install a missing JDBC driver (DuckDB, Snowflake) on first use (default: off). See [Adding DuckDB or Snowflake](./install.md#adding-duckdb-or-snowflake) |
 | `--projects-dir <folder>` | Folder of the project revisions that [`wvlet deploy`](#wvlet-deploy) uploads, and of their run records and in-process tables (default: `.wvlet/projects` in the server's work folder). Back it up: it is server state, not build output |

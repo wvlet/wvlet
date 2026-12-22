@@ -15,7 +15,10 @@ package wvlet.lang.engine.distributed
 
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
+import com.sun.net.httpserver.HttpsConfigurator
+import com.sun.net.httpserver.HttpsServer
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.log.LogSupport
 
 import java.io.DataInputStream
@@ -29,6 +32,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -83,10 +87,20 @@ object ClusterHttp:
       token: ClusterToken,
       name: String,
       handle: (String, IndexedSeq[String], Map[String, String], Array[Byte]) => Reply,
-      ready: () => Boolean = () => true
+      ready: () => Boolean = () => true,
+      tls: Option[ClusterTls] = None
   ) extends AutoCloseable
       with LogSupport:
-    private val server   = HttpServer.create(InetSocketAddress(host, port), 128)
+    private val server =
+      val address = InetSocketAddress(host, port)
+      tls match
+        case Some(t) =>
+          val s = HttpsServer.create(address, 128)
+          s.setHttpsConfigurator(HttpsConfigurator(t.context))
+          s
+        case None =>
+          HttpServer.create(address, 128)
+
     private val executor = Executors.newCachedThreadPool { r =>
       val t = Thread(r, s"wvlet-${name}-http")
       t.setDaemon(true)
@@ -155,18 +169,25 @@ object ClusterHttp:
   end Server
 
   /** A client of [[Server]]s, sending the shared `token` */
-  final class Client(token: ClusterToken, connectTimeoutMillis: Long = 5_000):
-    private val client = HttpClient
-      .newBuilder()
-      .connectTimeout(Duration.ofMillis(connectTimeoutMillis))
-      .version(HttpClient.Version.HTTP_1_1)
-      .build()
+  final class Client(
+      token: ClusterToken,
+      tls: Option[ClusterTls] = None,
+      connectTimeoutMillis: Long = 5_000
+  ):
+    private val client =
+      val b = HttpClient
+        .newBuilder()
+        .connectTimeout(Duration.ofMillis(connectTimeoutMillis))
+        .version(HttpClient.Version.HTTP_1_1)
+      tls.foreach(t => b.sslContext(t.context))
+      b.build()
 
     /**
       * Send `body` to `uri` with `method`, waiting up to `timeoutMillis` for the answer. A failed
       * request throws an IOException; an answer other than 200 throws the error in its body
       */
     def send(method: String, uri: URI, body: Array[Byte], timeoutMillis: Long): Array[Byte] =
+      tls.foreach(_.refresh())
       val req = HttpRequest
         .newBuilder(uri)
         .timeout(Duration.ofMillis(timeoutMillis))
@@ -194,12 +215,20 @@ end ClusterHttp
   * Serves a [[CoordinatorApi]] to workers in other processes: `POST /cluster/<call>` with the
   * call's arguments in a [[ClusterWire]] body.
   */
-final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, token: ClusterToken)
-    extends AutoCloseable:
+final class CoordinatorServer(
+    api: CoordinatorApi,
+    host: String,
+    port: Int,
+    token: ClusterToken,
+    tls: Option[ClusterTls] = None
+) extends AutoCloseable
+    with LogSupport:
   import ClusterHttp.Reply
   import ClusterWire.*
 
-  private val server = ClusterHttp.Server(host, port, token, "coordinator", handle)
+  private val workers = ClusterHttp.Client(token, tls)
+  private val refused = ConcurrentHashMap[String, RepeatedFailure]()
+  private val server  = ClusterHttp.Server(host, port, token, "coordinator", handle, tls = tls)
 
   def boundPort: Int = server.boundPort
 
@@ -212,8 +241,20 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
     def in[A](f: DataInputStream => A): A = read(body)(f)
     path match
       case IndexedSeq("cluster", "register") =>
-        api.register(in(readRegistration))
-        Reply.ok(_ => ())
+        val r = in(readRegistration)
+        try
+          r.checkBuild()
+          checkReachable(r.worker)
+          api.register(r)
+          refused.remove(r.worker.id)
+          Reply.ok(_ => ())
+        catch
+          // Its heartbeats ask again every second
+          case e: WvletLangException if e.statusCode == StatusCode.WORKER_UNREACHABLE =>
+            refused
+              .computeIfAbsent(r.worker.id, _ => RepeatedFailure())
+              .report(e.getMessage)(warn(_))
+            Reply(500, write(writeError(_, e)))
       case IndexedSeq("cluster", "heartbeat") =>
         val (worker, load, draining) = in(i => (i.readUTF(), readLoad(i), i.readBoolean()))
         val r                        = api.heartbeat(worker, load, draining)
@@ -230,10 +271,10 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
         val loc                 = api.locate(task, avoid, wait)
         Reply.ok(writeLocation(_, loc))
       case IndexedSeq("cluster", "complete") =>
-        val (worker, attempt, stats, keys) = in(i =>
-          (i.readUTF(), readAttempt(i), readStats(i), readKeyColumns(i))
+        val (worker, attempt, stats, keys, files) = in(i =>
+          (i.readUTF(), readAttempt(i), readStats(i), readKeyColumns(i), readFiles(i))
         )
-        api.complete(worker, attempt, stats, keys)
+        api.complete(worker, attempt, stats, keys, files)
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "fail") =>
         val (worker, attempt, error, cause) = in(i =>
@@ -250,16 +291,71 @@ final class CoordinatorServer(api: CoordinatorApi, host: String, port: Int, toke
 
   end handle
 
+  // Refused as it joins: a query that reads the pages of such a worker would only fail later
+  private def checkReachable(w: WorkerInfo): Unit =
+    if tls.isDefined && !ClusterTls.isHttps(w.address) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"This cluster uses TLS, but worker ${w.id} doesn't")
+    try
+      workers.send(
+        "GET",
+        URI(s"${w.address.stripSuffix("/")}/health"),
+        Array.emptyByteArray,
+        10_000
+      )
+    catch
+      case e: Exception if !e.isInstanceOf[InterruptedException] =>
+        throw ClusterTls.certificateError(e) match
+          case Some(why) =>
+            StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"The certificate of worker ${w.id} isn't valid for ${w
+                    .address}: ${why}. Workers " + "are reached by the host name in --advertise"
+              )
+          case None =>
+            StatusCode
+              .WORKER_UNREACHABLE
+              .newException(
+                s"The server can't reach worker ${w.id} at ${w.address} (${reason(
+                    e
+                  )}). Set --advertise on the worker to a host name or address that the server and " +
+                  "the other workers can reach"
+              )
+
+  end checkReachable
+
+  private def reason(e: Exception): String =
+    val causes = Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null).take(20).toSeq
+    if causes.exists(_.isInstanceOf[java.nio.channels.UnresolvedAddressException]) then
+      "its host name doesn't resolve"
+    else
+      causes
+        .flatMap(c => Option(c.getMessage))
+        .headOption
+        .getOrElse(
+          e match
+            case _: java.net.ConnectException =>
+              "connection refused"
+            case _ =>
+              e.getClass.getSimpleName
+        )
+
   def close(): Unit = server.close()
 
 end CoordinatorServer
 
-/** A [[CoordinatorApi]] in another process, at `uri` (`http://host:port`) */
-final class HttpCoordinatorClient(uri: String, token: ClusterToken, timeoutMillis: Long = 30_000)
-    extends CoordinatorApi:
+/** A [[CoordinatorApi]] in another process, at `uri` (`http://host:port`, or https with `tls`) */
+final class HttpCoordinatorClient(
+    uri: String,
+    token: ClusterToken,
+    timeoutMillis: Long = 30_000,
+    tls: Option[ClusterTls] = None
+) extends CoordinatorApi:
   import ClusterWire.*
 
-  private val client = ClusterHttp.Client(token)
+  private val client = ClusterHttp.Client(token, tls)
   private val base   = uri.stripSuffix("/")
 
   // Sooner than other calls, so that a worker is heard again soon after a connection died
@@ -312,13 +408,15 @@ final class HttpCoordinatorClient(uri: String, token: ClusterToken, timeoutMilli
       worker: String,
       attempt: AttemptId,
       stats: IndexedSeq[BucketStats],
-      keys: Map[Int, KeyStats]
+      keys: Map[Int, KeyStats],
+      files: Seq[WrittenFile]
   ): Unit =
     call("complete") { out =>
       out.writeUTF(worker)
       writeAttempt(out, attempt)
       writeStats(out, stats)
       writeKeyColumns(out, keys)
+      writeFiles(out, files)
     }(_ => ())
 
   def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit =
@@ -357,11 +455,12 @@ final class WorkerServer(
     token: ClusterToken,
     waitMillis: Long,
     ready: () => Boolean = () => true,
-    metrics: () => String = () => OpenMetrics().result
+    metrics: () => String = () => OpenMetrics().result,
+    tls: Option[ClusterTls] = None
 ) extends AutoCloseable:
   import ClusterHttp.Reply
 
-  private val server = ClusterHttp.Server(host, port, token, "worker", handle, ready)
+  private val server = ClusterHttp.Server(host, port, token, "worker", handle, ready, tls)
 
   def boundPort: Int = server.boundPort
 
@@ -423,10 +522,10 @@ end WorkerServer
   * Fetches pages from [[WorkerServer]]s. A worker that can't be reached answers
   * [[FetchResult.UnknownAttempt]], so the consumer asks the coordinator where the task runs now
   */
-final class HttpPageTransport(token: ClusterToken, waitMillis: Long)
+final class HttpPageTransport(token: ClusterToken, waitMillis: Long, tls: Option[ClusterTls] = None)
     extends PageTransport
     with LogSupport:
-  private val client = ClusterHttp.Client(token)
+  private val client = ClusterHttp.Client(token, tls)
 
   override def probe(worker: WorkerInfo): WorkerProbe =
     val uri    = URI(worker.address)
@@ -458,6 +557,14 @@ final class HttpPageTransport(token: ClusterToken, waitMillis: Long)
           )
           ClusterWire.read(bytes)(ClusterWire.readFetch)
         catch
+          // Asking again can't help, and the coordinator still counts the worker as live
+          case e: java.io.IOException if ClusterTls.certificateError(e).isDefined =>
+            throw StatusCode
+              .QUERY_EXECUTION_FAILURE
+              .newException(
+                s"The certificate of worker ${worker.id} isn't valid for ${worker
+                    .address}: ${ClusterTls.certificateError(e).get}"
+              )
           // Unreachable, or it failed to read the attempt (e.g. its spool was dropped): the
           // consumer asks the coordinator for another attempt
           case e: Exception if !e.isInstanceOf[InterruptedException] =>

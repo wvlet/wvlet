@@ -60,7 +60,7 @@ private[compiler] object StructFields:
     renamed.copyMetadataFrom(d)
     renamed
 
-  private def ownName(name: NameExpr): NameExpr =
+  def ownName(name: NameExpr): NameExpr =
     name match
       case u: UnquotedIdentifier =>
         u.copy()

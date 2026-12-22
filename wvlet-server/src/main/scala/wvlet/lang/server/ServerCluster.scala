@@ -19,6 +19,8 @@ import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.ClusterAccelerator
 import wvlet.lang.engine.distributed.ClusterOptions
+import wvlet.lang.engine.distributed.ClusterTls
+import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.distributed.ExecutionMode
 import wvlet.lang.engine.distributed.HttpCluster
@@ -32,6 +34,8 @@ import scala.concurrent.duration.FiniteDuration
   *
   * @param token
   *   The secret workers and the coordinator send each other
+  * @param tls
+  *   The certificate files to encrypt the cluster's connections with; None for plain HTTP
   * @param mode
   *   Where wvlet-engine queries run; None chooses for each query by its input size
   */
@@ -40,7 +44,8 @@ case class ServerClusterConfig(
     port: Int,
     token: ClusterToken,
     mode: Option[ExecutionMode] = None,
-    options: ClusterOptions = ClusterOptions().withLiveSizing(true)
+    options: ClusterOptions = ClusterOptions().withLiveSizing(true),
+    tls: Option[ClusterTlsConfig] = None
 ):
   def withHost(host: String): ServerClusterConfig               = copy(host = host)
   def withPort(port: Int): ServerClusterConfig                  = copy(port = port)
@@ -48,6 +53,9 @@ case class ServerClusterConfig(
   def withMode(mode: ExecutionMode): ServerClusterConfig        = copy(mode = Some(mode))
   def noMode(): ServerClusterConfig                             = copy(mode = None)
   def withOptions(options: ClusterOptions): ServerClusterConfig = copy(options = options)
+
+  def withTls(tls: ClusterTlsConfig): ServerClusterConfig = copy(tls = Some(tls))
+  def noTls(): ServerClusterConfig                        = copy(tls = None)
 
   /** Limits of the memory queries hold on the workers ([[ClusterOptions]]); None for no limit */
   def withMemoryLimits(
@@ -61,6 +69,8 @@ case class ServerClusterConfig(
   )
 
   override def toString: String = s"ServerClusterConfig(${host}:${port}, mode: ${mode})"
+
+end ServerClusterConfig
 
 object ServerClusterConfig:
   /** The name of a mode as in `--cluster-mode` */
@@ -91,13 +101,25 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
   def start(): Unit = synchronized {
     if running.isEmpty then
       config.foreach { c =>
-        val cluster     = HttpCluster(WvletEngine(), c.options, c.host, c.port, c.token)
+        val cluster = HttpCluster(
+          WvletEngine(),
+          c.options,
+          c.host,
+          c.port,
+          c.token,
+          c.tls.map(ClusterTls(_))
+        )
         val accelerator = ClusterAccelerator(
           cluster,
           c.mode.fold(ModeOptions())(ModeOptions().withMode(_))
         )
         running = Some((cluster, accelerator))
-        info(s"Cluster workers join at ${c.host}:${cluster.boundPort}")
+        val scheme =
+          if c.tls.isDefined then
+            "https"
+          else
+            "http"
+        info(s"Cluster workers join at ${scheme}://${c.host}:${cluster.boundPort}")
       }
   }
 

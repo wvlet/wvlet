@@ -1,5 +1,6 @@
 package wvlet.lang.compiler.codegen
 
+import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.DBType
 import wvlet.lang.access.Grantee
 import wvlet.lang.api.StatusCode
@@ -648,7 +649,18 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
             case NoJoinCriteria =>
               None
             case n: NaturalJoin =>
-              None
+              j.naturalKeys match
+                case Some(keys) if keys.nonEmpty =>
+                  val names = keys.map(k => text(Name.termName(k).toWvletAttributeName))
+                  Some(wl("on", cl(names)))
+                case _ =>
+                  throw StatusCode
+                    .NOT_IMPLEMENTED
+                    .newException(
+                      "A NATURAL join can't be converted to Wvlet without the columns of its " +
+                        "inputs. List the join columns with USING",
+                      ctx.sourceLocationAt(n.span)
+                    )
             case u: JoinOnTheSameColumns =>
               if u.columns.size == 1 then
                 Some(wl("on", expr(u.columns.head)))
@@ -1265,9 +1277,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
     r match
       case j: Join =>
         j.cond match
-          case _: JoinOnTheSameColumns =>
+          case _: JoinOnTheSameColumns | _: NaturalJoin =>
             true
-          case NoJoinCriteria | _: NaturalJoin =>
+          case NoJoinCriteria =>
             // Its right side is printed last
             endsWithKeys(j.right)
           case _ =>
@@ -1566,8 +1578,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case s: StringPart =>
           text(s.stringValue)
         case i: IntervalLiteral =>
-          val s = StringLiteral.fromString(i.stringValue, i.span)
-          expr(s) + text(":duration")
+          val d = DurationText
+            .of(i)
+            .getOrElse(
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(s"${i.sqlExpr} can't be converted to Wvlet")
+            )
+          text(s"'${d}':duration")
         case d: DurationLiteral =>
           text(d.stringValue)
         case g: GenericLiteral =>
@@ -1733,6 +1751,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           wl("not", paren(wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))))
         case c: Cast if c.tryCast =>
           sqlTemplate("try_cast(", hole(c.child), s" as ${sqlTypeName(c.castType)})")
+        case Cast(s: StringLiteral, DataType.DurationType, false, _) =>
+          // INTERVAL '1 month 2 days'
+          expr(GenericLiteral(DataType.DurationType, s, s.span))
         case c: Cast =>
           // `::` cast keeps type parameters (e.g. decimal[7,2]), which `.to_xxx` cannot express
           tightOperand(c.child) + text("::") + text(c.castType.wvExpr)

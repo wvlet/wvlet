@@ -111,6 +111,7 @@ const sidebars: SidebarsConfig = {
         'usage/slack',
         'usage/remote-server',
         'engines/wvlet-engine-cluster',
+        'engines/wvlet-engine-cluster-deploy',
         {
           type: 'category',
           label: 'Language Bindings',

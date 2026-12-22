@@ -44,6 +44,12 @@ with wvlet.connect(base_dir="data") as conn:
     print(r.rows)  # [(25,)]
 ```
 
+`wvlet.query(text)` returns a `pyarrow.Table` instead (`pip install "wvlet[arrow]"`):
+
+```python
+df = wvlet.query("from 'data/nation.parquet'").to_pandas()
+```
+
 Or compile Wvlet to SQL for another engine:
 
 ```python

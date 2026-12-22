@@ -64,6 +64,8 @@ object PreprocessLocalExpr extends Phase("preprocess-local-expr") with LogSuppor
         Some(n.value)
       case p: ParenthesizedExpression =>
         integerValue(p.child)
+      case t: TypedExpression =>
+        integerValue(t.child)
       case u: ArithmeticUnaryExpr if u.sign == Sign.Negative =>
         integerValue(u.child).flatMap(v => exact(Math.negateExact(v)))
       case u: ArithmeticUnaryExpr if u.sign == Sign.Positive =>

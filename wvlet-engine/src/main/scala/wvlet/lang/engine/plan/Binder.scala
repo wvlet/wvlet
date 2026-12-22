@@ -177,11 +177,22 @@ class AggContext(
   def fresh: AggContext = AggContext(input, keyNames, keys, groupingId, strict, keySources)
 
   def outputSchema: Schema = Schema(
-    keys.indices.map(i => Field(keyNames(i), keys(i).ptype, variant = variantInput(keys(i)))) ++
+    keys
+      .indices
+      .map(i =>
+        Field(
+          keyNames(i),
+          keys(i).ptype,
+          variant = variantInput(keys(i)),
+          narrow = inputField(keys(i)).flatMap(_.narrow)
+        )
+      ) ++
       calls.map { c =>
-        val passes =
-          AggContext.passThrough.contains(c.name) && c.args.headOption.exists(variantInput)
-        Field(c.display, c.ptype, variant = passes)
+        val passed = c.args.headOption.filter(_ => AggContext.passThrough.contains(c.name))
+        val passes = passed.exists(variantInput)
+        Field(c.display, c.ptype, variant = passes).copy(narrow =
+          passed.flatMap(inputField).flatMap(_.narrow)
+        )
       }
   )
 
@@ -194,12 +205,22 @@ class AggContext(
         false
 
   /** Whether `e` reads an input column of VARIANT values as is */
-  private def variantInput(e: VExpr): Boolean =
+  private def variantInput(e: VExpr): Boolean = inputField(e).exists(_.variant)
+
+  private def inputField(e: VExpr): Option[Field] =
     e match
       case ColRef(i, _, _) if i - input.offset >= 0 && i - input.offset < input.width =>
-        input.schema(i - input.offset).variant
+        Some(input.schema(i - input.offset))
       case _ =>
-        false
+        None
+
+  /** [[Field.narrow]] of the key or call that `e`, bound over the aggregated rows, reads as is */
+  def narrowAt(e: VExpr): Option[String] =
+    e match
+      case ColRef(i, _, _) =>
+        outputSchema.fields.lift(i).flatMap(_.narrow)
+      case _ =>
+        None
 
 end AggContext
 
@@ -989,7 +1010,13 @@ class Binder(
     val distinct = f.args.exists(_.isDistinct)
     val bound    = (receiver(f) ++ args0).map(input.bindExpr)
     Aggregates.checkArgCount(name, bound.size)
-    val args  = ArgumentRules.check(name, bound)
+    val checked = ArgumentRules.check(name, bound)
+    val args    =
+      if distinct && Aggregates.isStringAgg(name) then
+        // DISTINCT compares the texts, as DuckDB does: 0.0 and -0.0 are two values
+        castTo(checked.head, PType.Str) +: checked.tail
+      else
+        checked
     val fname =
       if (name == "count") && args.isEmpty then
         "count_star"
@@ -1218,18 +1245,31 @@ class Binder(
         compare(op, left, right)
 
   /** Whether `e` names a column of `in` that holds VARIANT values */
-  private def variantColumn(in: BindScope, e: Expression): Boolean =
+  private def variantColumn(in: BindScope, e: Expression): Boolean = columnField(in, e).exists(
+    _.variant
+  )
+
+  /** The column of `in` that `e` names */
+  private def columnField(in: BindScope, e: Expression): Option[Field] =
     e match
       case i: Identifier if !subst.contains(i.leafName) =>
-        in.find(None, i.leafName).exists(_._2.variant)
+        in.find(None, i.leafName).map(_._2)
       case d: DotRef =>
         d.qualifier match
           case q: Identifier if !subst.contains(q.leafName) =>
-            in.find(Some(q.leafName), d.name.leafName).exists(_._2.variant)
+            in.find(Some(q.leafName), d.name.leafName).map(_._2)
           case _ =>
-            false
+            None
       case _ =>
-        false
+        None
+
+  /** [[Field.narrow]] of an output column */
+  def narrowTypeOf(e: Expression): Option[String] =
+    e match
+      case s: SingleColumn =>
+        narrowTypeOf(s.expr)
+      case _ =>
+        narrowRange(e).map(_.name)
 
   /** Whether `e` is a VARIANT value, whose TRY_CAST to a nested type is NULL when any part fails */
   private def isVariant(e: Expression): Boolean =
@@ -1298,13 +1338,8 @@ class Binder(
             None
       case u: ArithmeticUnaryExpr =>
         narrowRange(u.child)
-      // A column's TINYINT or SMALLINT may be only its first branch's, of a union or VALUES
       case _: Identifier | _: DotRef =>
-        try
-          TypeCasts.narrowRange(e.dataType).filter(_.min.signum == 0)
-        catch
-          case scala.util.control.NonFatal(_) =>
-            None
+        columnField(scope, e).flatMap(_.narrow).flatMap(TypeCasts.narrowRangeOf)
       case _ =>
         None
 
@@ -1343,7 +1378,13 @@ class Binder(
 
   /** `v` failing past the narrow integer type `u`, as DuckDB's arithmetic does */
   private def rangeChecked(v: VExpr, u: TypeCasts.IntegerRange): VExpr =
-    RowFns(s"narrow_${u.name}", Seq(v), u.ptype)("integer_range_cast", u.name, v.ptype, false)
+    RowFns(s"narrow_${u.name}", Seq(v), u.ptype)(
+      "integer_range_cast",
+      u.name,
+      v.ptype,
+      false,
+      vectorRanges
+    )
 
   private def castTo(e: VExpr, t: PType): VExpr =
     if e.ptype == t then
@@ -1361,6 +1402,7 @@ class Binder(
     */
   private val foldBoundConstants = planner.enabled(Optimization.FoldBoundConstants)
   private val unwrapCasts        = planner.enabled(Optimization.UnwrapCasts)
+  private val vectorRanges       = planner.enabled(Optimization.VectorIntegerRange)
   private val roundLiterals      = planner.enabled(Optimization.RoundUnwrappedLiterals)
   private val unwrapDateCasts    = planner.enabled(Optimization.UnwrapDateCasts)
 
@@ -1715,7 +1757,7 @@ class Binder(
               }cast_${r.name}",
             Seq(child),
             t
-          )("integer_range_cast", r.name, child.ptype, c.tryCast)
+          )("integer_range_cast", r.name, child.ptype, c.tryCast, vectorRanges)
         child match
           case Const(null, _) =>
             Const(null, t)

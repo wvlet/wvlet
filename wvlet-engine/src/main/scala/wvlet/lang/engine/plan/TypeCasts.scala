@@ -275,6 +275,9 @@ private[engine] object TypeCasts:
     r.min.signum == 0 || r.name == "tinyint" || r.name == "smallint"
   )
 
+  /** The range of the type with this [[IntegerRange.name]] */
+  def narrowRangeOf(name: String): Option[IntegerRange] = ranges.get(name)
+
   def integerRange(t: DataType): Option[IntegerRange] =
     t match
       case DataType.ByteType =>

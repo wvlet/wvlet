@@ -20,8 +20,6 @@ import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.query.QueryProgressMonitor
-import wvlet.lang.connector.Connector
-import wvlet.lang.connector.ConnectorFactory
 import wvlet.lang.connector.KeyedTableStore
 import wvlet.lang.connector.KeyedTransaction
 import wvlet.lang.runner.QueryExecutor
@@ -29,6 +27,7 @@ import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.runner.connector.WvletStatementClient
 import wvlet.lang.oltp.bench.O1Txn
 import wvlet.lang.oltp.bench.O1Widths
 
@@ -140,24 +139,17 @@ end O1Statements
 
 /**
   * Runs each transaction as Wvlet statement text through a [[WvletScriptRunner]], the path of the
-  * CLI, REPL, and server, with its plan cache. Each client has its own runner, query executor, and
-  * engine session (a session runs one `transaction { … }` block at a time), all on one shared OLTP
-  * connector
+  * CLI, REPL, and server, with its plan cache. Each client has its own runner and query executor on
+  * one shared `provider`, as the sessions of a server do
   */
 class WvletO1Client(
     workEnv: WorkEnv,
     oltp: ConnectorConfig,
-    shared: Connector,
+    provider: ConnectorProvider,
     statements: O1Statements,
     planCache: Boolean
 ) extends O1Client:
-  private val profile  = Profile("o1", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet"), oltp))
-  private val provider = ConnectorProvider(
-    workEnv,
-    ConnectorProvider.defaultFactories.filterNot(_.connectorType == "oltp") :+
-      WvletO1Client.SharedFactory(shared)
-  )
-
+  private val profile = Profile("o1", Seq(ConnectorConfig(name = "wvlet", `type` = "wvlet"), oltp))
   private val threads = ThreadManager()
   val runner          = WvletScriptRunner(
     workEnv,
@@ -193,26 +185,36 @@ class WvletO1Client(
     O1Attempt(committed, Some(runner.cachedPlanHits > hits))
 
   override def close(): Unit =
-    try
-      runner.close()
-    finally
-      threads.close()
-      provider.close()
+    try runner.close()
+    finally threads.close()
 
 end WvletO1Client
 
-object WvletO1Client:
-  /** Hands every client's provider the one OLTP connector, which only its owner closes */
-  class SharedFactory(shared: Connector) extends ConnectorFactory:
-    override def connectorType: String                                        = "oltp"
-    override def isEngine: Boolean                                            = false
-    override def create(config: ConnectorConfig, workEnv: WorkEnv): Connector =
-      new Connector:
-        override def name          = shared.name
-        override def connectorType = shared.connectorType
-        override def catalog       = shared.catalog
-        override def keyedTables   = shared.keyedTables
-        override def close(): Unit = ()
+/**
+  * Sends each transaction as one statement or block to the `wvlet server` at `url`, over its native
+  * query protocol. The server runs a conflicting block again by itself, so an attempt fails only
+  * once the server gave up
+  */
+class ServerO1Client(url: String, statements: O1Statements) extends O1Client:
+  private val client = WvletStatementClient(url)
+
+  /** Runs one statement and returns its rows */
+  def run(query: String): List[IndexedSeq[Any]] =
+    val r = client.execute(query)
+    try r.rows.toList
+    finally r.close()
+
+  override def attempt(txn: O1Txn): O1Attempt =
+    try
+      run(statements.of(txn))
+      O1Attempt(true)
+    catch
+      case e: Throwable if O1Client.isConflict(e) =>
+        O1Attempt(false)
+
+  override def close(): Unit = client.close()
+
+end ServerO1Client
 
 /**
   * Runs the same transactions through the keyed-table transaction API of the OLTP connector, with

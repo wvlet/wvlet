@@ -41,10 +41,12 @@ You need the [JVM CLI](../usage/install.md) on every host, at the same version, 
    wvlet run -t wvlet --host localhost --port 9090 "from '/data/lineitem.parquet' group by l_returnflag agg _.count"
    ```
 
+To run the server and the workers as services, in containers, or on Kubernetes, see [Deploying a Cluster](wvlet-engine-cluster-deploy.md).
+
 To try it on one machine, leave out `--cluster-host` and start two workers in other terminals with `--advertise localhost`.
 
 :::warning
-The cluster port and the workers' ports use plain HTTP. The token keeps strangers out, but data and the token cross the network unencrypted, so run a cluster only on a network you trust.
+By default, the cluster port and the workers' ports use plain HTTP. The token keeps strangers out, but data and the token cross the network unencrypted. On a network you don't trust, [encrypt the connections](#encrypt-the-connections).
 :::
 
 ## Choose where queries run
@@ -104,6 +106,16 @@ A file that exists only on the server's host fails a query sent to the cluster.
 
 A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
+Workers also write [folders of Parquet files](./wvlet-engine-tables-reference.md#folders-of-parquet-files), when the folder is on a file system that every host shares:
+
+```wvlet
+from '/data/events.parquet'
+where event_date >= '2026-12-01'
+save to '/data/recent_events/' with format: 'parquet'
+```
+
+The files appear together once every worker is done, or not at all if the query fails. If a worker doesn't share the folder, the server writes the files itself. Every other `save to` and `append to` runs on the server. The query's details say where a statement ran, and why.
+
 Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
 
 Two server options also protect the workers' memory:
@@ -142,6 +154,45 @@ One host can be set up wrong: a folder isn't mounted, its disk is full, or it ha
 
 To bring a worker back sooner, fix the host and restart the worker. If every worker looks bad, none is suspended.
 
+## Encrypt the connections
+
+Give the server and every worker a certificate, and all connections between them use TLS. Each host needs a certificate for the host name others reach it by: the one in the workers' `--coordinator` URL for the server, and `--advertise` for a worker.
+
+1. If you have no certificate authority for the cluster, create one. Keep `ca.key` off the cluster's hosts.
+
+   ```bash
+   openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=wvlet cluster" -keyout ca.key -out ca.crt
+   ```
+
+2. For each host, create a key and a certificate signed by the authority. For an IP address, write `IP:10.0.0.5` instead of `DNS:worker1`.
+
+   ```bash
+   openssl req -newkey rsa:3072 -nodes -subj "/CN=worker1" -keyout worker1.key -out worker1.csr
+   printf "subjectAltName=DNS:worker1" > worker1.ext
+   openssl x509 -req -in worker1.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 365 -extfile worker1.ext -out worker1.crt
+   ```
+
+3. On each host, name its files, next to the token:
+
+   ```bash
+   export WVLET_CLUSTER_TLS_CERT=/etc/wvlet/worker1.crt
+   export WVLET_CLUSTER_TLS_KEY=/etc/wvlet/worker1.key
+   export WVLET_CLUSTER_TLS_CA=/etc/wvlet/ca.crt
+   ```
+
+4. Start the server as before, and the workers with an `https` URL:
+
+   ```bash
+   wvlet cluster worker --coordinator https://<server>:9091 --advertise worker1
+   ```
+
+The files are PEM, and the key is an unencrypted PKCS #8 key (`BEGIN PRIVATE KEY`). If the certificate has intermediate certificates, append them to its file. Without `WVLET_CLUSTER_TLS_CA`, a process trusts the authorities its Java runtime trusts.
+
+- **Turning TLS on or off** needs a restart of the server and all workers. A cluster never mixes the two: it refuses a worker without a certificate.
+- **Renewing a certificate** doesn't. Replace the files, and new connections use them within about 10 seconds. To change the authority, first put the old and the new one in every host's CA file.
+- **Metrics and probes** of a worker move to `https` too.
+- This covers the traffic within the cluster. The server's own port, for the web UI and clients, still uses plain HTTP.
+
 ## Change the token
 
 Keep the token in a file to change it while the cluster runs. On every host, set `WVLET_CLUSTER_TOKEN_FILE` to the file's path instead of setting `WVLET_CLUSTER_TOKEN`. The file has one token per line: a process sends the first one and accepts all of them. It reads the file again within a second or so of a change, so nothing restarts.
@@ -155,6 +206,9 @@ Before you start the next step, check that the file has changed on every host, a
 ## Troubleshooting
 
 - **`No cluster worker is connected`**: with `--cluster-mode cluster`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
+- **`The server can't reach worker … at http://…`**: the worker can't join until the server reaches it at that address. Set `--advertise` on the worker to a host name or address that the server and the other workers can reach, and check the firewall. The worker keeps trying, so it joins by itself once a DNS name or firewall rule is in place.
+- **`Worker … got no pages from worker … at http://…`**: the server reaches that worker, but another worker, or the server for the result, has failed to for a minute. Check the name and the firewall from the host in the message.
 - **`Worker … runs wvlet X, but the coordinator runs Y`**: install the same version on every host.
-- **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and the token on both hosts.
+- **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and the token on both hosts. If the message mentions a certificate or a handshake, check the [certificates](#encrypt-the-connections).
+- **`The certificate of worker … isn't valid for https://…`**: the worker's certificate must name the host in that URL, which `--advertise` sets, and be signed by an authority in the other hosts' `WVLET_CLUSTER_TLS_CA`. A worker with such a certificate can't join. If its certificate expires later, queries that read from it fail with this message.
 - **A query fails with a missing file**: the path doesn't exist on that worker's host.

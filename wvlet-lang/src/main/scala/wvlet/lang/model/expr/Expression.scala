@@ -60,6 +60,21 @@ trait Expression extends SyntaxTreeNode with LogSupport:
       case _ =>
         fallback
 
+  /**
+    * Set the recorded type again to the one that the children give, if they give one. An array or a
+    * map of mixed values keeps its recorded type, which may be the declared one of an inlined def
+    */
+  def refreshStructuralType(): Unit =
+    structuralType match
+      case DataType.ArrayType(DataType.AnyType) =>
+        ()
+      case DataType.MapType(k, v) if k == DataType.AnyType || v == DataType.AnyType =>
+        ()
+      case t if t.isResolved =>
+        tpe = t
+      case _ =>
+        ()
+
   def isIdentifier: Boolean =
     this match
       case _: Identifier =>

@@ -2,10 +2,13 @@
 Licensed under the Apache License, Version 2.0.
 
 Model of the server's job admission (`wvlet.lang.server.job.JobQueues`): a tree of queues with
-limits on every node, weighted fair choice between siblings, and one running job per session.
+limits on every node, weighted fair choice between siblings, one running job per session, and a check
+that the engine a job runs on has room.
 
 The tree is flat here: a queue is the list of names below the root (`[]` is the root), a job waits
 in a leaf, and what a node holds is what its descendants hold. `Config` gives each node its limits.
+An admin may change the limits while jobs wait and run, so a system takes each step under the
+configuration of that moment.
 -/
 
 namespace Wvlet.JobQueue
@@ -26,6 +29,7 @@ structure Job where
   id : Nat
   session : Nat
   path : Path
+  engine : Nat := 0
   deriving DecidableEq, Repr
 
 /-- Waiting jobs, oldest first, and running jobs. -/
@@ -47,10 +51,36 @@ def fits (limit : Option Nat) (n : Nat) : Bool :=
 /-- The queues a job counts against: the root down to its leaf. -/
 def ancestors (path : Path) : List Path := (List.range (path.length + 1)).map path.take
 
-/-- Every queue on the job's path has a free slot, and its session runs nothing. -/
-def startable (cfg : Config) (running : List Job) (j : Job) : Bool :=
-  (ancestors j.path).all (fun p => fits (cfg p).maxRunning (count p running)) &&
-    !running.any (fun r => r.session == j.session)
+/--
+What the engines can take (`EngineCapacity` in Scala). Engine 0 is the server's own process.
+
+* `limit`: jobs an engine may run at once.
+* `resources`: whether the server's machine has room (memory, CPU).
+* `others`: jobs each engine runs that this tree doesn't hold: queries and the stages of flows wait
+  in trees of their own, and share the engines.
+-/
+structure Engines where
+  limit : Nat → Option Nat := fun _ => none
+  resources : Bool := true
+  others : Nat → Nat := fun _ => 0
+
+/-- The jobs engine `e` runs, inside and outside this tree. -/
+def Engines.load (eng : Engines) (running : List Job) (e : Nat) : Nat :=
+  eng.others e + running.countP (·.engine == e)
+
+/--
+Whether engine `e` takes one more job. A machine without room still runs one job of its own, since
+only running jobs release memory; jobs of other engines don't wait for the machine.
+-/
+def Engines.hasRoom (eng : Engines) (running : List Job) (e : Nat) : Bool :=
+  fits (eng.limit e) (eng.load running e) &&
+    (e != 0 || eng.resources || eng.load running 0 == 0)
+
+/-- Every queue on the job's path has a free slot, its session runs nothing, and its engine has
+room. -/
+def startable (cfg : Config) (eng : Engines) (running : List Job) (j : Job) : Bool :=
+  ((ancestors j.path).all (fun p => fits (cfg p).maxRunning (count p running)) &&
+    !running.any (fun r => r.session == j.session)) && eng.hasRoom running j.engine
 
 /--
 Whether queue `p` is served before its sibling `q`: a higher priority first, then the smaller
@@ -80,8 +110,8 @@ def descend (cfg : Config) (running : List Job) (cands : List Job) : Nat → Lis
 def depth (js : List Job) : Nat := js.foldl (fun n j => max n j.path.length) 0
 
 /-- The waiting job that starts next: the oldest one of the leaf the descent reaches. -/
-def pick (cfg : Config) (s : State) : Option Job :=
-  let cands := s.queued.filter (startable cfg s.running)
+def pick (cfg : Config) (eng : Engines) (s : State) : Option Job :=
+  let cands := s.queued.filter (startable cfg eng s.running)
   (descend cfg s.running cands (depth cands)).head?
 
 /-! ## The operations -/
@@ -92,15 +122,10 @@ def submit (cfg : Config) (j : Job) (s : State) : Option State :=
     some { s with queued := s.queued ++ [j] }
   else none
 
-/--
-Starts one job. `resources` is whether the machine has room (the memory pool is under its
-capacity); with nothing running a job starts anyway, since only running jobs release memory.
--/
-def startNext (cfg : Config) (resources : Bool) (s : State) : Option (Job × State) :=
-  if resources || s.running.isEmpty then
-    (pick cfg s).map fun j =>
-      (j, { queued := s.queued.filter (·.id != j.id), running := j :: s.running })
-  else none
+/-- Starts one job. -/
+def startNext (cfg : Config) (eng : Engines) (s : State) : Option (Job × State) :=
+  (pick cfg eng s).map fun j =>
+    (j, { queued := s.queued.filter (·.id != j.id), running := j :: s.running })
 
 def cancel (id : Nat) (s : State) : State := { s with queued := s.queued.filter (·.id != id) }
 def finish (id : Nat) (s : State) : State := { s with running := s.running.filter (·.id != id) }
@@ -259,24 +284,24 @@ theorem descend_mono (cfg : Config) (running cands : List Job) {d n : Nat} (h : 
     · subst hd; exact hx
     · exact ih (by omega) x (narrow_sub _ _ _ _ x hx)
 
-theorem pick_candidate {cfg : Config} {s : State} {j : Job} (h : pick cfg s = some j) :
-    j ∈ s.queued ∧ startable cfg s.running j = true := by
+theorem pick_candidate {cfg : Config} {eng : Engines} {s : State} {j : Job} (h : pick cfg eng s = some j) :
+    j ∈ s.queued ∧ startable cfg eng s.running j = true := by
   have := descend_sub _ _ _ _ j (List.mem_of_head? h)
   exact List.mem_filter.mp this
 
 /-- A free slot never stays empty while a job could take it. -/
-theorem pick_none_iff (cfg : Config) (s : State) :
-    pick cfg s = none ↔ ∀ j ∈ s.queued, startable cfg s.running j = false := by
+theorem pick_none_iff (cfg : Config) (eng : Engines) (s : State) :
+    pick cfg eng s = none ↔ ∀ j ∈ s.queued, startable cfg eng s.running j = false := by
   unfold pick
   constructor
   · intro h j hj
-    cases hs : startable cfg s.running j with
+    cases hs : startable cfg eng s.running j with
     | false => rfl
     | true =>
       exact absurd (List.head?_eq_none_iff.mp h)
         (descend_ne_nil _ _ _ (List.ne_nil_of_mem (List.mem_filter.mpr ⟨hj, hs⟩)) _)
   · intro h
-    have hn : s.queued.filter (startable cfg s.running) = [] := by
+    have hn : s.queued.filter (startable cfg eng s.running) = [] := by
       rw [List.filter_eq_nil_iff]; intro j hj; simp [h j hj]
     simp [hn, depth, descend]
 
@@ -284,16 +309,16 @@ theorem pick_none_iff (cfg : Config) (s : State) :
 Fairness between siblings, at every level of the tree: when `j` starts, no startable job `x` waits
 in a sibling (at depth `d + 1`, below the same queue at depth `d`) that is served before `j`'s.
 -/
-theorem pick_fair {cfg : Config} (hv : cfg.Valid) {s : State} {j x : Job} (d : Nat)
-    (h : pick cfg s = some j) (hx : x ∈ s.queued) (hs : startable cfg s.running x = true)
-    (hd : d < depth (s.queued.filter (startable cfg s.running)))
+theorem pick_fair {cfg : Config} {eng : Engines} (hv : cfg.Valid) {s : State} {j x : Job} (d : Nat)
+    (h : pick cfg eng s = some j) (hx : x ∈ s.queued) (hs : startable cfg eng s.running x = true)
+    (hd : d < depth (s.queued.filter (startable cfg eng s.running)))
     (hp : x.path.take d = j.path.take d) :
     before cfg s.running (x.path.take (d + 1)) (j.path.take (d + 1)) = false := by
   have hj := descend_mono cfg s.running _ (Nat.succ_le_of_lt hd) j (List.mem_of_head? h)
   have hj' := descend_mono cfg s.running _ (Nat.le_succ d) j hj
   have hx' := descend_queue cfg s.running _ d hj' (List.mem_filter.mpr ⟨hx, hs⟩) hp
   simp only [descend] at hj
-  cases hc : descend cfg s.running (s.queued.filter (startable cfg s.running)) d with
+  cases hc : descend cfg s.running (s.queued.filter (startable cfg eng s.running)) d with
   | nil => rw [hc] at hx'; simp at hx'
   | cons c cs =>
     rw [hc] at hj hx'
@@ -305,9 +330,9 @@ theorem pick_fair {cfg : Config} (hv : cfg.Valid) {s : State} {j x : Job} (d : N
 A queue with nothing running is never passed over for a sibling of its priority that has running
 jobs, so weights alone never starve a queue.
 -/
-theorem pick_idle_first {cfg : Config} (hv : cfg.Valid) {s : State} {j x : Job} (d : Nat)
-    (h : pick cfg s = some j) (hx : x ∈ s.queued) (hs : startable cfg s.running x = true)
-    (hd : d < depth (s.queued.filter (startable cfg s.running)))
+theorem pick_idle_first {cfg : Config} {eng : Engines} (hv : cfg.Valid) {s : State} {j x : Job} (d : Nat)
+    (h : pick cfg eng s = some j) (hx : x ∈ s.queued) (hs : startable cfg eng s.running x = true)
+    (hd : d < depth (s.queued.filter (startable cfg eng s.running)))
     (hp : x.path.take d = j.path.take d)
     (hprio : (cfg (x.path.take (d + 1))).priority = (cfg (j.path.take (d + 1))).priority)
     (hidle : count (x.path.take (d + 1)) s.running = 0) :
@@ -326,16 +351,16 @@ theorem pick_idle_first {cfg : Config} (hv : cfg.Valid) {s : State} {j x : Job} 
 With one queue (every job on the same path), the oldest startable job runs next: what the server
 did before it had queues.
 -/
-theorem pick_single (cfg : Config) (s : State) (q : Path) (h : ∀ j ∈ s.queued, j.path = q) :
-    pick cfg s = s.queued.find? (startable cfg s.running) := by
-  have key : ∀ d, descend cfg s.running (s.queued.filter (startable cfg s.running)) d =
-      s.queued.filter (startable cfg s.running) := by
+theorem pick_single (cfg : Config) (eng : Engines) (s : State) (q : Path) (h : ∀ j ∈ s.queued, j.path = q) :
+    pick cfg eng s = s.queued.find? (startable cfg eng s.running) := by
+  have key : ∀ d, descend cfg s.running (s.queued.filter (startable cfg eng s.running)) d =
+      s.queued.filter (startable cfg eng s.running) := by
     intro d
     induction d with
     | zero => rfl
     | succ d ih =>
       simp only [descend, ih]
-      cases hc : s.queued.filter (startable cfg s.running) with
+      cases hc : s.queued.filter (startable cfg eng s.running) with
       | nil => rfl
       | cons c cs =>
         have hq : ∀ x ∈ c :: cs, x.path = q := fun x hx =>
@@ -356,14 +381,14 @@ structure Sys where
   started : List Nat
 
 inductive Event where
-  | submit (session : Nat) (path : Path)
-  | start (resources : Bool)
+  | submit (session : Nat) (path : Path) (engine : Nat)
+  | start (engines : Engines)
   | cancel (id : Nat)
   | finish (id : Nat)
 
 def Event.apply (cfg : Config) : Event → Sys → Sys
-  | .submit session path, s =>
-    match JobQueue.submit cfg ⟨s.next, session, path⟩ s.state with
+  | .submit session path engine, s =>
+    match JobQueue.submit cfg ⟨s.next, session, path, engine⟩ s.state with
     | some st => { s with state := st, next := s.next + 1 }
     | none => s
   | .start r, s =>
@@ -398,21 +423,8 @@ theorem mem_ancestors {p : Path} {j : Job} (h : under p j = true) : p ∈ ancest
 theorem count_filter_le (p : Path) (f : Job → Bool) (js : List Job) :
     count p (js.filter f) ≤ count p js := List.Sublist.countP_le List.filter_sublist
 
-/-- Adding a job keeps every queue within its limit when the queues on the job's path have room. -/
-theorem within_cons {limit : Path → Option Nat} {js : List Job} {j : Job} (p : Path)
-    (h : Within (limit p) (count p js))
-    (hr : (ancestors j.path).all (fun p => fits (limit p) (count p js)) = true) :
-    Within (limit p) (count p (j :: js)) := by
-  cases hu : under p j with
-  | false => simpa [count, List.countP_cons, hu] using h
-  | true =>
-    have := Within.of_fits (List.all_eq_true.mp hr p (mem_ancestors hu))
-    simpa [count, List.countP_cons, hu] using this
-
-/-- The invariant of reachable systems. -/
-structure Inv (cfg : Config) (s : Sys) : Prop where
-  running_within : ∀ p, Within (cfg p).maxRunning (count p s.state.running)
-  queued_within : ∀ p, Within (cfg p).maxQueued (count p s.state.queued)
+/-- What holds whatever limits the steps ran under. -/
+structure Base (s : Sys) : Prop where
   sessions : (s.state.running.map (·.session)).Nodup
   queued_ids : (s.state.queued.map (·.id)).Nodup
   queued_lt : ∀ j ∈ s.state.queued, j.id < s.next
@@ -420,25 +432,19 @@ structure Inv (cfg : Config) (s : Sys) : Prop where
   started_lt : ∀ i ∈ s.started, i < s.next
   started : s.started.Nodup
 
-theorem Inv.init (cfg : Config) : Inv cfg Sys.init := by
-  constructor <;> simp [Sys.init, count, Within]
+theorem Base.init : Base Sys.init := by
+  constructor <;> simp [Sys.init]
 
-theorem Inv.step {cfg : Config} {s : Sys} (e : Event) (h : Inv cfg s) :
-    Inv cfg (e.apply cfg s) := by
+theorem Base.step {s : Sys} (cfg : Config) (e : Event) (h : Base s) : Base (e.apply cfg s) := by
   cases e with
-  | submit session path =>
+  | submit session path engine =>
     simp only [Event.apply, JobQueue.submit]
     split
     next st hst =>
       split at hst
-      next hr =>
+      next =>
         injection hst with hst; subst hst
         exact {
-          running_within := h.running_within
-          queued_within := fun p => by
-            have := within_cons (limit := fun p => (cfg p).maxQueued)
-              (j := ⟨s.next, session, path⟩) p (h.queued_within p) hr
-            simpa [count, List.countP_append, List.countP_cons, Nat.add_comm] using this
           sessions := h.sessions
           queued_ids := by
             rw [List.map_append, List.nodup_append]
@@ -464,40 +470,32 @@ theorem Inv.step {cfg : Config} {s : Sys} (e : Event) (h : Inv cfg s) :
     simp only [Event.apply, startNext]
     split
     next j st hst =>
-      split at hst
-      next =>
-        obtain ⟨j', hp, he⟩ := Option.map_eq_some_iff.mp hst
-        injection he with h1 h2; subst h1; subst h2
-        obtain ⟨hq, hs⟩ := pick_candidate hp
-        simp only [startable, Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false,
-          beq_iff_eq] at hs
-        exact {
-          running_within := fun p =>
-            within_cons (limit := fun p => (cfg p).maxRunning) p (h.running_within p) hs.1
-          queued_within := fun p => (h.queued_within p).mono (count_filter_le _ _ _)
-          sessions := by
-            simp only [List.map_cons, List.nodup_cons]
-            refine ⟨?_, h.sessions⟩
-            intro hm
-            obtain ⟨r, hr, he⟩ := List.mem_map.mp hm
-            exact hs.2 r hr he
-          queued_ids := h.queued_ids.sublist (List.filter_sublist.map _)
-          queued_lt := fun x hx => h.queued_lt x (List.mem_filter.mp hx).1
-          queued_new := fun x hx => by
-            obtain ⟨hx, hne⟩ := List.mem_filter.mp hx
-            simp only [List.mem_cons, not_or]
-            exact ⟨by simpa using hne, h.queued_new x hx⟩
-          started_lt := fun i hi => by
-            rcases List.mem_cons.mp hi with rfl | hi
-            · exact h.queued_lt _ hq
-            · exact h.started_lt i hi
-          started := List.nodup_cons.mpr ⟨h.queued_new _ hq, h.started⟩ }
-      next => cases hst
+      obtain ⟨j', hp, he⟩ := Option.map_eq_some_iff.mp hst
+      injection he with h1 h2; subst h1; subst h2
+      obtain ⟨hq, hs⟩ := pick_candidate hp
+      simp only [startable, Bool.and_eq_true, Bool.not_eq_true', List.any_eq_false,
+        beq_iff_eq] at hs
+      exact {
+        sessions := by
+          simp only [List.map_cons, List.nodup_cons]
+          refine ⟨?_, h.sessions⟩
+          intro hm
+          obtain ⟨r, hr, he⟩ := List.mem_map.mp hm
+          exact hs.1.2 r hr he
+        queued_ids := h.queued_ids.sublist (List.filter_sublist.map _)
+        queued_lt := fun x hx => h.queued_lt x (List.mem_filter.mp hx).1
+        queued_new := fun x hx => by
+          obtain ⟨hx, hne⟩ := List.mem_filter.mp hx
+          simp only [List.mem_cons, not_or]
+          exact ⟨by simpa using hne, h.queued_new x hx⟩
+        started_lt := fun i hi => by
+          rcases List.mem_cons.mp hi with rfl | hi
+          · exact h.queued_lt _ hq
+          · exact h.started_lt i hi
+        started := List.nodup_cons.mpr ⟨h.queued_new _ hq, h.started⟩ }
     next => exact h
   | cancel id =>
     exact {
-      running_within := h.running_within
-      queued_within := fun p => (h.queued_within p).mono (count_filter_le _ _ _)
       sessions := h.sessions
       queued_ids := h.queued_ids.sublist (List.filter_sublist.map _)
       queued_lt := fun x hx => h.queued_lt x (List.mem_filter.mp hx).1
@@ -506,8 +504,6 @@ theorem Inv.step {cfg : Config} {s : Sys} (e : Event) (h : Inv cfg s) :
       started := h.started }
   | finish id =>
     exact {
-      running_within := fun p => (h.running_within p).mono (count_filter_le _ _ _)
-      queued_within := h.queued_within
       sessions := h.sessions.sublist (List.filter_sublist.map _)
       queued_ids := h.queued_ids
       queued_lt := h.queued_lt
@@ -515,21 +511,128 @@ theorem Inv.step {cfg : Config} {s : Sys} (e : Event) (h : Inv cfg s) :
       started_lt := h.started_lt
       started := h.started }
 
-theorem Reachable.inv {cfg : Config} {s : Sys} (h : Reachable cfg s) : Inv cfg s := by
+/--
+A step leaves a queue running no more than before, or within its limit. So when a limit is lowered
+below what already runs, the queue only drains until it is within the new limit.
+-/
+theorem running_step (cfg : Config) (e : Event) (s : Sys) (p : Path) :
+    count p (e.apply cfg s).state.running ≤ count p s.state.running ∨
+      Within (cfg p).maxRunning (count p (e.apply cfg s).state.running) := by
+  cases e with
+  | submit session path engine =>
+    left
+    simp only [Event.apply, JobQueue.submit]
+    split
+    next st hst =>
+      split at hst
+      next => injection hst with hst; subst hst; exact Nat.le_refl _
+      next => cases hst
+    next => exact Nat.le_refl _
+  | start r =>
+    simp only [Event.apply, startNext]
+    split
+    next j st hst =>
+      obtain ⟨j', hp, he⟩ := Option.map_eq_some_iff.mp hst
+      injection he with h1 h2; subst h1; subst h2
+      obtain ⟨-, hs⟩ := pick_candidate hp
+      simp only [startable, Bool.and_eq_true] at hs
+      cases hu : under p j' with
+      | false => left; simp [count, hu]
+      | true =>
+        right
+        have := Within.of_fits (List.all_eq_true.mp hs.1.1 p (mem_ancestors hu))
+        simpa [count, List.countP_cons, hu] using this
+    next => exact .inl (Nat.le_refl _)
+  | cancel id => exact .inl (Nat.le_refl _)
+  | finish id => exact .inl (count_filter_le _ _ _)
+
+/-- A started job's engine is within its limit, whatever it runs outside this tree. -/
+theorem startNext_engine {cfg : Config} {eng : Engines} {s s' : State} {j : Job}
+    (h : startNext cfg eng s = some (j, s')) :
+    Within (eng.limit j.engine) (eng.load s'.running j.engine) := by
+  obtain ⟨j', hp, he⟩ := Option.map_eq_some_iff.mp h
+  injection he with h1 h2; subst h1; subst h2
+  obtain ⟨-, hs⟩ := pick_candidate hp
+  simp only [startable, Engines.hasRoom, Bool.and_eq_true] at hs
+  have := Within.of_fits hs.2.1
+  simpa [Engines.load, List.countP_cons, Nat.add_assoc] using this
+
+/-- Without room on the machine, a job of the server's own process starts only when none runs. -/
+theorem startNext_resources {cfg : Config} {eng : Engines} {s s' : State} {j : Job}
+    (h : startNext cfg eng s = some (j, s')) (hl : j.engine = 0) (hr : eng.resources = false) :
+    eng.load s.running 0 = 0 := by
+  obtain ⟨j', hp, he⟩ := Option.map_eq_some_iff.mp h
+  injection he with h1 h2; subst h1; subst h2
+  obtain ⟨-, hs⟩ := pick_candidate hp
+  simp only [startable, Engines.hasRoom, Bool.and_eq_true] at hs
+  simpa [hl, hr] using hs.2.2
+
+/-- As `running_step`, for the waiting jobs. -/
+theorem queued_step (cfg : Config) (e : Event) (s : Sys) (p : Path) :
+    count p (e.apply cfg s).state.queued ≤ count p s.state.queued ∨
+      Within (cfg p).maxQueued (count p (e.apply cfg s).state.queued) := by
+  cases e with
+  | submit session path engine =>
+    simp only [Event.apply, JobQueue.submit]
+    split
+    next st hst =>
+      split at hst
+      next hr =>
+        injection hst with hst; subst hst
+        cases hu : under p ⟨s.next, session, path, engine⟩ with
+        | false => left; simp [count, List.countP_append, hu]
+        | true =>
+          right
+          have := Within.of_fits (List.all_eq_true.mp hr p (mem_ancestors hu))
+          simpa [count, List.countP_append, List.countP_cons, hu] using this
+      next => cases hst
+    next => exact .inl (Nat.le_refl _)
+  | start r =>
+    left
+    simp only [Event.apply, startNext]
+    split
+    next j st hst =>
+      obtain ⟨j', -, he⟩ := Option.map_eq_some_iff.mp hst
+      injection he with h1 h2; subst h1; subst h2
+      exact count_filter_le _ _ _
+    next => exact Nat.le_refl _
+  | cancel id => exact .inl (count_filter_le _ _ _)
+  | finish id => exact .inl (Nat.le_refl _)
+
+/-- The systems reached when the limits may change before every step. -/
+inductive ReachableAny : Sys → Prop where
+  | init : ReachableAny Sys.init
+  | step {s : Sys} (cfg : Config) (e : Event) : ReachableAny s → ReachableAny (e.apply cfg s)
+
+theorem ReachableAny.base {s : Sys} (h : ReachableAny s) : Base s := by
   induction h with
-  | init => exact Inv.init cfg
-  | step e _ ih => exact ih.step e
+  | init => exact Base.init
+  | step cfg e _ ih => exact ih.step cfg e
 
-/-- No queue, at any level, ever runs more jobs than its limit. -/
+theorem Reachable.any {cfg : Config} {s : Sys} (h : Reachable cfg s) : ReachableAny s := by
+  induction h with
+  | init => exact .init
+  | step e _ ih => exact .step cfg e ih
+
+/-- While the limits stay as they are, no queue, at any level, ever runs more jobs than its limit. -/
 theorem never_over_limit {cfg : Config} {s : Sys} (h : Reachable cfg s) (p : Path) :
-    Within (cfg p).maxRunning (count p s.state.running) := h.inv.running_within p
+    Within (cfg p).maxRunning (count p s.state.running) := by
+  induction h with
+  | init => simp [Sys.init, count, Within]
+  | step e _ ih => exact (running_step cfg e _ p).elim (ih.mono ·) id
 
-/-- No job is started twice. -/
-theorem started_once {cfg : Config} {s : Sys} (h : Reachable cfg s) : s.started.Nodup :=
-  h.inv.started
+/-- Nor does it hold more waiting jobs than its limit. -/
+theorem never_over_queued {cfg : Config} {s : Sys} (h : Reachable cfg s) (p : Path) :
+    Within (cfg p).maxQueued (count p s.state.queued) := by
+  induction h with
+  | init => simp [Sys.init, count, Within]
+  | step e _ ih => exact (queued_step cfg e _ p).elim (ih.mono ·) id
+
+/-- No job is started twice, whatever happens to the limits. -/
+theorem started_once {s : Sys} (h : ReachableAny s) : s.started.Nodup := h.base.started
 
 /-- Two running jobs never share a session. -/
-theorem one_per_session {cfg : Config} {s : Sys} (h : Reachable cfg s) :
-    (s.state.running.map (·.session)).Nodup := h.inv.sessions
+theorem one_per_session {s : Sys} (h : ReachableAny s) :
+    (s.state.running.map (·.session)).Nodup := h.base.sessions
 
 end Wvlet.JobQueue

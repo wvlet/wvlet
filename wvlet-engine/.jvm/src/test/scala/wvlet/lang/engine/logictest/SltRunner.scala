@@ -650,7 +650,7 @@ class SltRunner(
         val rows   = DifferentialRunner.engineRows(result)
         Ran.Ok(
           if dialect.fileIsDuckDBs then
-            DuckDBDialect.withIntervals(rows, result.rows.map(_.toSeq).toSeq)
+            DuckDBDialect.withEngineValues(rows, result.rows.map(_.toSeq).toSeq)
           else
             rows
         )

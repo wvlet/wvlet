@@ -16,6 +16,7 @@ trait long = {
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:long): long = sql"coalesce(${this},${other})"
+  def null_if(v:any): long = sql"nullif(${this},${v})"
 
   def abs: long = sql"abs(${this})"
   def ceil: long = sql"ceil(${this})"

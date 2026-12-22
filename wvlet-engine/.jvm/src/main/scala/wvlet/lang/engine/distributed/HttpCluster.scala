@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.Optimization
@@ -33,12 +34,13 @@ class HttpCluster(
     val options: ClusterOptions,
     host: String,
     port: Int,
-    token: ClusterToken
+    token: ClusterToken,
+    tls: Option[ClusterTls] = None
 ) extends QueryCluster
     with AutoCloseable:
-  private val transport = HttpPageTransport(token, options.heartbeatMillis * 10)
+  private val transport = HttpPageTransport(token, options.heartbeatMillis * 10, tls)
   val coordinator       = ClusterCoordinator(engine, options, transport)
-  private val server    = CoordinatorServer(coordinator, host, port, token)
+  private val server    = CoordinatorServer(coordinator, host, port, token, tls)
 
   /** The port the coordinator listens on */
   def boundPort: Int = server.boundPort
@@ -58,6 +60,9 @@ class HttpCluster(
   override def accepts(plan: ClusterPlan): Boolean = plan.processBound.isEmpty
 
   def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = coordinator.run(plan, cancel)
+
+  def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = coordinator
+    .write(plan, write, cancel)
 
   def close(): Unit =
     coordinator.close()
@@ -79,8 +84,20 @@ class HttpClusterWorker(
     advertisedHost: String,
     token: ClusterToken,
     options: ClusterOptions,
-    spoolDir: Option[File]
+    spoolDir: Option[File],
+    tls: Option[ClusterTls] = None
 ) extends AutoCloseable:
+  if ClusterTls.isHttps(coordinatorUri) != tls.isDefined then
+    throw StatusCode
+      .INVALID_ARGUMENT
+      .newException(
+        if tls.isDefined then
+          s"This worker has a TLS certificate, but its coordinator isn't an https URL: ${coordinatorUri}"
+        else
+          s"A worker of ${coordinatorUri} needs a certificate of its own: set ${ClusterTlsConfig
+              .CertEnv} and ${ClusterTlsConfig.KeyEnv}"
+      )
+
   @volatile
   private var worker: ClusterWorker = null
 
@@ -96,10 +113,17 @@ class HttpClusterWorker(
     token,
     pollMillis,
     ready = () => Option(worker).exists(_.isConnected),
-    metrics = () => Option(worker).fold(OpenMetrics().result)(_.metrics)
+    metrics = () => Option(worker).fold(OpenMetrics().result)(_.metrics),
+    tls = tls
   )
 
-  val info: WorkerInfo = WorkerInfo(id, s"http://${advertisedHost}:${server.boundPort}")
+  val info: WorkerInfo =
+    val scheme =
+      if tls.isDefined then
+        "https"
+      else
+        "http"
+    WorkerInfo(id, s"${scheme}://${advertisedHost}:${server.boundPort}")
 
   private def localPages(http: PageTransport): PageTransport =
     if engine.optimizer.isEnabled(Optimization.DistributedLocalPageReads) then
@@ -121,8 +145,8 @@ class HttpClusterWorker(
     worker = ClusterWorker(
       info,
       engine,
-      HttpCoordinatorClient(coordinatorUri, token),
-      localPages(HttpPageTransport(token, pollMillis)),
+      HttpCoordinatorClient(coordinatorUri, token, tls = tls),
+      localPages(HttpPageTransport(token, pollMillis, tls)),
       options,
       spoolDir
     )

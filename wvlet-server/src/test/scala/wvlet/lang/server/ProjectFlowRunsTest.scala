@@ -11,10 +11,29 @@ import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.server.auth.Authenticator
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
+import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobRetryRequest
+import wvlet.lang.api.v1.job.JobSpec
+import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.server.job.FlowJobs
+import wvlet.lang.server.job.JobAdmission
+import wvlet.lang.server.job.JobApiImpl
+import wvlet.lang.server.job.JobStore
+import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.server.job.JobWrite
+import wvlet.lang.server.job.QueueConfig
+import wvlet.lang.server.job.QueueLimits
+import wvlet.lang.server.job.QueuePath
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.test.UniTest
 
 import java.nio.file.Files
+import java.nio.file.Path
+import java.time.Instant
+import java.time.ZonedDateTime
 import scala.collection.mutable
 
 /** Runs and schedules of deployed projects' flows, from the revisions they compile */
@@ -42,16 +61,43 @@ class ProjectFlowRunsTest extends UniTest:
       projects: ProjectStore,
       runs: ProjectFlowRuns,
       api: FlowApiImpl,
-      authorizer: RecordingAuthorizer
+      authorizer: RecordingAuthorizer,
+      store: JobStore,
+      admission: JobAdmission,
+      jobs: FlowJobs,
+      jobApi: JobApiImpl
   ):
     def close(): Unit =
       api.close()
       runs.close()
+      jobs.close()
+
+    /** Takes a slot of a queue until the returned function is called */
+    def occupy(queue: String): () => Unit =
+      val id = s"other-${queue}"
+      admission.submit(id, QueuePath.parse(queue), id)(() => ()) shouldBe None
+      admission.ready(id)
+      () => admission.finish(id)
+
+    def state(runId: String): String = api.getRun(FlowRunRequest(runId), admin).run.state
+
+    def job(jobId: String): JobInfo = jobApi.getJob(JobRequest(jobId), admin)
 
   private def withEnv[U](body: Env => U): U = withPolicyEnv(AccessControl.allowAll)(body)
 
-  private def withPolicyEnv[U](access: AccessControl)(body: Env => U): U =
-    val work = Files.createTempDirectory("wvlet-project-runs-work")
+  // Flow runs wait in `batch`, which runs one job and lets two wait
+  private def withQueues[U](body: Env => U): U =
+    withPolicyEnv(
+      AccessControl.allowAll,
+      QueueConfig.parse("""{"queues": {"batch": {"maxRunning": 1, "maxQueued": 2}},
+          |  "selectors": [{"kind": "flow_run", "queue": "batch"}]}""".stripMargin)
+    )(body)
+
+  private def withPolicyEnv[U](
+      access: AccessControl,
+      queues: QueueConfig = QueueConfig.default,
+      work: Path = Files.createTempDirectory("wvlet-project-runs-work")
+  )(body: Env => U): U =
     // A .wv file keeps the work folder's target/ in the temp folder
     Files.writeString(work.resolve("local.wv"), orders + flowFile("local_flow"))
     val workEnv    = WorkEnv(work.toString)
@@ -70,18 +116,35 @@ class ProjectFlowRunsTest extends UniTest:
     val profile = Profile.defaultDuckDBProfile
     val threads = ThreadManager()
     val queue   = TaskQueue(InMemoryItemStore())
-    val runs    = ProjectFlowRuns(projects, authorizer, workEnv, profile, threads, queue, access)
-    val env     = Env(
+    val store   = JobStore.open(JobStoreConfig(work.resolve(".wvlet/jobs").toString))
+    store.recover(Instant.now())
+    val admission  = JobAdmission(QueueLimits(Some(4), Some(100)), queues)
+    val jobs       = FlowJobs(store, admission, access, threads)
+    val runs       = ProjectFlowRuns(projects, authorizer, workEnv, profile, queue, access, jobs)
+    val workFolder = WorkFolderFlowRuns(workEnv, profile, queue, jobs)
+    val api        = FlowApiImpl(workEnv, workFolder, runs, jobs, access)
+    jobs.recover(j =>
+      if j.spec.project.isDefined then
+        runs.bodyOf(j.spec)
+      else
+        workFolder.bodyOf(j.spec)
+    )
+    val env = Env(
       projects,
       runs,
-      FlowApiImpl(workEnv, profile, threads, queue, runs, access),
-      authorizer
+      api,
+      authorizer,
+      store,
+      admission,
+      jobs,
+      JobApiImpl(store, access, queries = null, flows = api, admission)
     )
     try
       body(env)
     finally
       env.close()
       threads.close()
+      store.close()
 
   end withPolicyEnv
 
@@ -318,6 +381,218 @@ class ProjectFlowRunsTest extends UniTest:
       denied.run.state shouldBe FlowRunRecord.STATE_FAILED
       stageErrors(denied) shouldContain s"user carol may not write ${out}"
       Files.exists(out) shouldBe false
+    }
+  }
+
+  private def awaitJob(env: Env, jobId: String): JobInfo =
+    // A run shows as running until its job is forgotten, shortly after the job is stored as finished
+    awaitCondition(
+      env.job(jobId).state.isFinished && !env.jobs.liveJobs.exists(_._1.jobId == jobId)
+    )
+    env.job(jobId)
+
+  test("record a run as a job that starts at once without a queues file") {
+    withEnv { env =>
+      val flow =
+        """flow daily(segment: string = 'x') with { concurrency: 1 } = {
+          |  stage raw = from orders | add segment as s
+          |}
+          |""".stripMargin
+      deploy(env, Map("orders.wv" -> (orders + flow)))
+      val started = env.api.startRun(FlowStartRequest("daily(segment = 'a')", Some("sales")), admin)
+      started.message shouldContain "Started sales revision 1"
+      started.jobId shouldBe Some(started.runId)
+      val job = awaitJob(env, started.runId)
+      job.state shouldBe JobState.FINISHED
+      job.kind shouldBe JobKind.FLOW_RUN
+      job.spec.project shouldBe Some("sales")
+      job.spec.revision shouldBe Some(1)
+      job.spec.flowArgs shouldBe Map("segment" -> "'a'")
+      val run = env.api.getRun(FlowRunRequest(started.runId), admin).run
+      (run.state, run.jobId, run.queue) shouldBe
+        (FlowRunRecord.STATE_SUCCESS, Some(started.runId), Some("default"))
+
+      // Over the flow's limit a run is still skipped
+      env.runs.store.save(runningRecord("other-run"))
+      val skipped = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
+      awaitJob(env, skipped.runId).error.getOrElse("") shouldContain "Skipped"
+      env.state(skipped.runId) shouldBe FlowRunRecord.STATE_SKIPPED
+    }
+  }
+
+  private def runningRecord(runId: String) = FlowRunRecord(
+    runId,
+    "daily",
+    FlowRunRecord.STATE_RUNNING,
+    System.currentTimeMillis(),
+    leaseExpiresAtMillis = Some(System.currentTimeMillis() + 600000),
+    project = Some("sales"),
+    revision = Some(1)
+  )
+
+  private def sales(concurrency: String = "") = Map(
+    "orders.wv" ->
+      (orders + flowFile("daily").replace("flow daily =", s"flow daily${concurrency} ="))
+  )
+
+  test("let runs wait in their queue, and cancel, resume, and retry a waiting one") {
+    withQueues { env =>
+      deploy(env, sales())
+      val free            = env.occupy("batch")
+      def start()         = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
+      val (first, second) = (start(), start())
+      first.message shouldContain "in 'batch'"
+      env.state(first.runId) shouldBe FlowJobs.StateQueued
+      env.job(first.runId).waitingReason shouldBe Some("queue 'batch' is at 1/1 running")
+      env.api.listRuns(FlowRunListRequest(), admin).map(_.state).distinct shouldBe
+        List(FlowJobs.StateQueued)
+      intercept[WvletLangException](start()).getMessage shouldContain "queue 'batch'"
+
+      val e = intercept[ServiceException](env.api.resumeRun(FlowRunRequest(second.runId), admin))
+      e.getMessage shouldContain "already waiting"
+      env.jobApi.cancelJob(JobRequest(second.runId), admin).state shouldBe JobState.CANCELED
+      env.state(second.runId) shouldBe FlowRunRecord.STATE_CANCELLED
+
+      val request = JobRetryRequest(second.runId)
+      val retried = env.jobApi.retryJob(request, admin)
+      env.jobApi.retryJob(request, admin) shouldBe retried
+      (retried.jobId == second.runId) shouldBe false
+      env.state(second.runId) shouldBe FlowJobs.StateQueued
+
+      free()
+      awaitJob(env, first.runId).state shouldBe JobState.FINISHED
+      awaitJob(env, retried.jobId).state shouldBe JobState.FINISHED
+      env.state(second.runId) shouldBe FlowRunRecord.STATE_SUCCESS
+      env.job(second.runId).state shouldBe JobState.CANCELED
+      env.api.getRun(FlowRunRequest(second.runId), admin).run.jobId shouldBe Some(retried.jobId)
+    }
+  }
+
+  test("wait at a flow's concurrency limit with a queues file, whoever holds its slot") {
+    withQueues { env =>
+      deploy(env, sales(" with { concurrency: 1 }"))
+      // A run of another process
+      env.runs.store.save(runningRecord("elsewhere"))
+      val first  = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
+      val second = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
+      awaitCondition(env.job(first.runId).state == JobState.RUNNING)
+      Thread.sleep(700)
+      env.runs.store.get(first.runId) shouldBe None
+      env.api.cancelRun(FlowRunRequest(first.runId), admin).accepted shouldBe true
+      awaitJob(env, first.runId).state shouldBe JobState.CANCELED
+      env.state(first.runId) shouldBe FlowRunRecord.STATE_CANCELLED
+      // It never held a slot, so it waits for one again
+      val resumed = env.api.resumeRun(FlowRunRequest(first.runId), admin).jobId.get
+
+      env.runs.store.save(runningRecord("elsewhere").copy(state = FlowRunRecord.STATE_SUCCESS))
+      awaitJob(env, second.runId).state shouldBe JobState.FINISHED
+      awaitJob(env, resumed).state shouldBe JobState.FINISHED
+      env.state(first.runId) shouldBe FlowRunRecord.STATE_SUCCESS
+    }
+  }
+
+  test("run a flow's parallel stages one after another in a queue with one slot") {
+    withQueues { env =>
+      deploy(
+        env,
+        Map("orders.wv" -> (orders + """flow wide = {
+                |  stage a = from orders
+                |  stage b = from orders
+                |  stage c = from orders
+                |  stage d = merge a, b, c
+                |}
+                |""".stripMargin))
+      )
+      val run = env.api.startRun(FlowStartRequest("wide", Some("sales")), admin)
+      val job = awaitJob(env, run.runId)
+      (job.state, job.error) shouldBe (JobState.FINISHED, None)
+      env.admission.stageUsage.get(QueuePath.parse("batch")) shouldBe None
+    }
+  }
+
+  test("show and resume a run that ended before it had a record") {
+    withQueues { env =>
+      deploy(env, sales())
+      val spec = JobSpec(
+        project = Some("sales"),
+        revision = Some(1),
+        flow = Some("daily"),
+        flowRunId = Some("lost-run")
+      )
+      val lost = JobInfo(
+        "lost-run",
+        JobKind.FLOW_RUN,
+        JobState.QUEUED,
+        queue = "batch",
+        target = "local",
+        attemptId = "a1",
+        ownerUser = "alice",
+        spec = spec,
+        createdAt = Instant.now()
+      )
+      env
+        .store
+        .write(
+          Seq(
+            JobWrite.Create(lost),
+            JobWrite.Start("lost-run", "a1", Instant.now()),
+            JobWrite.Finish("lost-run", "a1", JobState.LOST, Instant.now())
+          )
+        )
+      env.state("lost-run") shouldBe FlowRunRecord.STATE_FAILED
+      val retried = env.jobApi.retryJob(JobRetryRequest("lost-run"), admin)
+      awaitJob(env, retried.jobId).state shouldBe JobState.FINISHED
+      env.state("lost-run") shouldBe FlowRunRecord.STATE_SUCCESS
+
+      // A fatal error ends the job, and a run without a record gets one
+      val broken =
+        env
+          .jobs
+          .submit(Principal.admin, spec.copy(flowRunId = Some("broken")))(_ =>
+            throw StackOverflowError()
+          )
+      awaitJob(env, broken.jobId).state shouldBe JobState.FAILED
+      env.state("broken") shouldBe FlowRunRecord.STATE_FAILED
+    }
+  }
+
+  test("skip a scheduled run when its queue is full, and keep its fire time when it waits") {
+    withQueues { env =>
+      deploy(env, Map("orders.wv" -> (orders + flowFile("daily", Some("0 2 * * *")))))
+      env.runs.reloadNow("sales")
+      val free     = env.occupy("batch")
+      val fireTime = ZonedDateTime.parse("2026-12-01T02:00:00Z")
+      (0 until 3).foreach(i => env.runs.fire("sales", "daily", fireTime.plusDays(i)))
+      val runs = env.api.listRuns(FlowRunListRequest(), admin)
+      runs.map(_.state).sorted shouldBe
+        List(FlowJobs.StateQueued, FlowJobs.StateQueued, FlowRunRecord.STATE_SKIPPED)
+      free()
+      val ran = runs.filter(_.state == FlowJobs.StateQueued)
+      ran.foreach(r => awaitJob(env, r.runId).state shouldBe JobState.FINISHED)
+      ran.map(r => env.runs.store.get(r.runId).get.runTimeMillis.get).toSet shouldBe
+        Set(0, 1).map(i => fireTime.plusDays(i).toInstant.toEpochMilli)
+    }
+  }
+
+  test("run the waiting runs of a stopped server once, in their order") {
+    val work   = Files.createTempDirectory("wvlet-project-runs-restart")
+    val queues = QueueConfig.parse("""{"queues": {"batch": {"maxRunning": 1}},
+        |  "selectors": [{"kind": "flow_run", "queue": "batch"}]}""".stripMargin)
+    val runIds =
+      withPolicyEnv(AccessControl.allowAll, queues, work) { env =>
+        deploy(env, sales())
+        env.occupy("batch")
+        val project = env.api.startRun(FlowStartRequest("daily", Some("sales")), admin)
+        val local   = env.api.startRun(FlowStartRequest("local_flow"), admin)
+        List(project.runId, local.runId)
+      }
+    withPolicyEnv(AccessControl.allowAll, queues, work) { env =>
+      val jobs = runIds.map(awaitJob(env, _))
+      jobs.map(_.state).distinct shouldBe List(JobState.FINISHED)
+      jobs.map(_.startedAt.get.toEpochMilli).sorted shouldBe jobs.map(_.startedAt.get.toEpochMilli)
+      runIds.foreach(env.state(_) shouldBe FlowRunRecord.STATE_SUCCESS)
+      env.store.events(runIds.head).map(_.state) shouldBe
+        Seq(JobState.QUEUED, JobState.QUEUED, JobState.RUNNING, JobState.FINISHED)
     }
   }
 

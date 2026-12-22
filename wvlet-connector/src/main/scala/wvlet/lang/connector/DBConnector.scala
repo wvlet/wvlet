@@ -25,6 +25,7 @@ import wvlet.lang.compiler.Name
 import wvlet.lang.compiler.QueryCancel
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.SqlConnector
+import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.model.DataType.NamedType
 import wvlet.lang.model.DataType.SchemaType
@@ -164,8 +165,13 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
   /** Run the body with a dedicated session sharing this connector's database state */
   private[lang] def withSession[U](body: DBConnection => U): U =
     val conn = newSession
-    try body(conn)
-    finally conn.close()
+    try
+      body(conn)
+    catch
+      case e: SQLException =>
+        throw DuckDBFileAccess.deniedError(e).getOrElse(e)
+    finally
+      conn.close()
 
   /**
     * Execute a DDL/DML statement on a dedicated session, exposing a cancellation handle while the
@@ -234,6 +240,48 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
         handler(rs)
     finally
       progressMonitor.close()
+
+  /** A query for the columns of `sql`, which may end with a semicolon and comments */
+  private def columnsQuery(sql: String): String =
+    val body = sql.replaceFirst("""(?s);(\s|--[^\n'"]*(\n|$)|/\*[^'"]*?\*/)*$""", "")
+    s"select * from (\n${body}\n) as __wv_columns limit 0"
+
+  private def columnsOf(rs: ResultSet): List[String] =
+    val md = rs.getMetaData
+    (1 to md.getColumnCount).map(md.getColumnLabel).toList
+
+  /** The column names of a query's result, without reading its rows */
+  private[lang] def queryColumns(sql: String): List[String] =
+    sqlConnector match
+      case Some(c) =>
+        c.execute(columnsQuery(sql))(using QueryProgressMonitor.noOp)
+          .columns
+          .map(_.name.name)
+          .toList
+      case None =>
+        runQuery(columnsQuery(sql))(columnsOf)
+
+  /** [[queryColumns]] on a session of its own, cancellable as in [[executeCancellable]] */
+  private[lang] def queryColumnsCancellable(
+      sql: String,
+      register: CancellableStatement => Unit,
+      deregister: () => Unit
+  ): List[String] =
+    sqlConnector match
+      case Some(c) =>
+        withResource(c.submit(columnsQuery(sql))(using QueryProgressMonitor.noOp)) { handle =>
+          register(() => handle.cancel())
+          try handle.await().columns.map(_.name.name).toList
+          finally deregister()
+        }
+      case None =>
+        withSession { conn =>
+          withResource(conn.createStatement()) { stmt =>
+            register(() => stmt.cancel())
+            try withResource(stmt.executeQuery(columnsQuery(sql)))(columnsOf)
+            finally deregister()
+          }
+        }
 
   override def executeUpdate(sql: String)(using progressMonitor: QueryProgressMonitor): Int =
     withStatement: stmt =>

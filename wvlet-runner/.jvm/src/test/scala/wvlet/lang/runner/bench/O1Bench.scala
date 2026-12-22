@@ -15,12 +15,11 @@ package wvlet.lang.runner.bench
 
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.compiler.WorkEnv
-import wvlet.lang.connector.Connector
 import wvlet.lang.connector.KeyedTableStore
 import wvlet.lang.oltp.Isolation
 import wvlet.lang.oltp.bench.O1Workload
 import wvlet.lang.oltp.bench.OltpBench.LongBuffer
-import wvlet.lang.oltp.connector.OltpConnectorFactory
+import wvlet.lang.runner.connector.ConnectorProvider
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.log.LogLevel
@@ -41,14 +40,21 @@ import scala.collection.mutable
   * ./sbt "runnerJVM/Test/runMain wvlet.lang.runner.bench.O1Bench --target=wvlet --workload=tpcc --clients=16 --dir=target/o1"
   * }}}
   *
-  * Options (`--name=value`): target (wvlet, api), workload (ycsb-a, ycsb-b, tpcc), clients,
-  * seconds, warmup (seconds), records (YCSB), warehouses, customers (per district), items (TPC-C),
-  * iso (si or ssi), dir (the OLTP store folder; in memory without it), plan-cache (wvlet: true or
-  * false), and fixed-width (wvlet: pad numbers so each kind of statement has one shape).
+  * The target `server` sends the same Wvlet statements over the network to the `wvlet server` at
+  * `url`, whose profile has an `oltp` connector `o1` on a store that the target `load` filled. It
+  * is the one to compare with PostgreSQL over JDBC (`PgBench`);
+  * `wvlet-oltp/scripts/pg-host-bench.sh` runs both.
+  *
+  * Options (`--name=value`): target (wvlet, api, server, load), url (server), workload (ycsb-a,
+  * ycsb-b, tpcc), clients, seconds, warmup (seconds), records (YCSB), warehouses, customers (per
+  * district), items (TPC-C), iso (si or ssi), dir (the OLTP store folder; in memory without it),
+  * plan-cache (wvlet: true or false), and fixed-width (wvlet: pad numbers so each kind of statement
+  * has one shape).
   */
 object O1Bench extends LogSupport:
   case class Options(
       target: String = "wvlet",
+      url: Option[String] = None,
       workload: String = "ycsb-a",
       clients: Int = 16,
       seconds: Int = 30,
@@ -75,6 +81,8 @@ object O1Bench extends LogSupport:
       arg.stripPrefix("--").split("=", 2) match
         case Array("target", v) =>
           o.copy(target = v)
+        case Array("url", v) =>
+          o.copy(url = Some(v))
         case Array("workload", v) =>
           o.copy(workload = v)
         case Array("clients", v) =>
@@ -142,18 +150,29 @@ object O1Bench extends LogSupport:
 
   end Result
 
-  def main(args: Array[String]): Unit = println(run(parse(args.toSeq)).report)
+  def main(args: Array[String]): Unit =
+    val o = parse(args.toSeq)
+    if o.target == "load" then
+      load(o)
+    else
+      println(run(o).report)
+
+  /** Fills the store at `dir`, for a server to open with the schema file `<dir>.sql` */
+  private def load(o: Options): Unit =
+    val dir = o.dir.getOrElse(throw IllegalArgumentException("--target=load needs --dir"))
+    FileSystem.writeString(IOPath.parse(s"${dir}.sql"), O1Workload.ddl)
+    val provider = ConnectorProvider(WorkEnv(path = ".", logLevel = LogLevel.WARN))
+    try loadOltp(provider.getConnector(oltpConfig(o)).keyedTables.get, o.newWorkload)
+    finally provider.close()
 
   /** The OLTP connector the Wvlet and API clients share, on `dir` or in memory */
-  private def openOltp(o: Options, workEnv: WorkEnv): (ConnectorConfig, Connector) =
-    val config = ConnectorConfig(
-      name = "o1",
-      `type` = "oltp",
-      properties =
-        Map("ddl" -> O1Workload.ddl, "isolation" -> o.isolation.toString.toLowerCase) ++
-          o.dir.map("path" -> _)
-    )
-    config -> OltpConnectorFactory.create(config, workEnv)
+  private def oltpConfig(o: Options): ConnectorConfig = ConnectorConfig(
+    name = "o1",
+    `type` = "oltp",
+    properties =
+      Map("ddl" -> O1Workload.ddl, "isolation" -> o.isolation.toString.toLowerCase) ++
+        o.dir.map("path" -> _)
+  )
 
   private def loadOltp(store: KeyedTableStore, workload: O1Workload): Unit = workload
     .initialRows()
@@ -175,6 +194,14 @@ object O1Bench extends LogSupport:
       }
     finally t.rollback()
 
+  /** The same condition as [[oltpConsistent]], read through the server */
+  private def serverConsistent(client: ServerO1Client): Boolean =
+    val wYtd = client.run("from o1.warehouse select w_id, w_ytd order by w_id")
+    val dYtd = client.run(
+      "from o1.district group by d_w_id agg d_ytd.sum as ytd select d_w_id, ytd order by d_w_id"
+    )
+    wYtd.nonEmpty && wYtd.map(_.map(_.toString)) == dYtd.map(_.map(_.toString))
+
   def run(o: Options): Result =
     val workload  = o.newWorkload
     val loadStart = System.nanoTime()
@@ -185,21 +212,29 @@ object O1Bench extends LogSupport:
           path = FileSystem.createTempDirectory("o1-work").toString,
           logLevel = LogLevel.WARN
         )
-        val (config, connector) = openOltp(o, workEnv)
+        val config   = oltpConfig(o)
+        val provider = ConnectorProvider(workEnv)
         try
-          val store = connector.keyedTables.get
+          val store = provider.getConnector(config).keyedTables.get
           loadOltp(store, workload)
           info(f"Loaded ${workload.name} in ${(System.nanoTime() - loadStart) / 1e9}%.1f s")
           val statements                = O1Statements(config.name, workload.widths, o.fixedWidth)
           val newClient: () => O1Client =
             if o.target == "wvlet" then
-              () => WvletO1Client(workEnv, config, connector, statements, o.planCache)
+              () => WvletO1Client(workEnv, config, provider, statements, o.planCache)
             else
               () => ApiO1Client(store)
           val r = run(o, workload, newClient)
           r.copy(consistent = Option.when(workload.isTpcc)(oltpConsistent(store, o.warehouses)))
         finally
-          connector.close()
+          provider.close()
+      case "server" =>
+        val url = o.url.getOrElse(throw IllegalArgumentException("--target=server needs --url"))
+        val statements = O1Statements("o1", workload.widths, o.fixedWidth)
+        val r          = run(o, workload, () => ServerO1Client(url, statements))
+        val checker    = ServerO1Client(url, statements)
+        try r.copy(consistent = Option.when(workload.isTpcc)(serverConsistent(checker)))
+        finally checker.close()
       case other =>
         throw IllegalArgumentException(s"Unknown target: ${other}")
     end match

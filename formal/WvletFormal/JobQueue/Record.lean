@@ -1,8 +1,9 @@
 /-
 Licensed under the Apache License, Version 2.0.
 
-Model of a job's record in the job store (`JobStore.write` and `JobStore.failInterrupted`): state
-changes are fenced by the job's attempt, and a restart ends what the previous process left.
+Model of a job's record in the job store (`JobStore.write` and `JobStore.recover`): state changes are
+fenced by the job's attempt, and a restart ends what the previous process left, except for the flow
+runs that hadn't started: they wait again, under a new attempt.
 -/
 
 namespace Wvlet.JobQueue
@@ -112,5 +113,27 @@ theorem restart_final (r : Record) (w : Write) : w.apply (restart r) = (false, r
     have h' : r.state.isFinished = false := by simpa using h
     have hf : JobState.failed.isFinished = true := rfl
     simp only [Write.apply, h', hf, and_self, ite_true]
+
+/--
+A server restart, for a flow run: one that ran is lost, since nothing tells how far it got, and one
+that waited waits again under a new attempt.
+-/
+def restartFlow (r : Record) : Record :=
+  match r.state with
+  | .queued => { r with attempt := r.attempt + 1 }
+  | .running => { r with state := .lost }
+  | _ => r
+
+/-- No report of the previous process changes a flow run after a restart. -/
+theorem restartFlow_final (r : Record) (st : JobState) :
+    (Write.start r.attempt).apply (restartFlow r) = (false, restartFlow r) ∧
+      (Write.finish r.attempt st).apply (restartFlow r) = (false, restartFlow r) := by
+  cases hs : r.state <;> simp [restartFlow, Write.apply, hs, JobState.isFinished]
+
+/-- A flow run that started before the restart never starts again. -/
+theorem restartFlow_once (r : Record) (h : r.state ≠ .queued) (ws : List Write) :
+    starts ws (restartFlow r) = 0 := by
+  apply starts_not_queued
+  cases hs : r.state <;> simp_all [restartFlow]
 
 end Wvlet.JobQueue

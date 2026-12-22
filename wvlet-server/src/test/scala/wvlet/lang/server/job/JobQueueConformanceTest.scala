@@ -89,26 +89,21 @@ class JobQueueConformanceTest extends UniTest:
 
   end extension
 
+  private def queueOf(q: Map[String, JSONValue]): (QueuePath, QueueLimits) =
+    QueuePath.parse(q.str("path")) ->
+      QueueLimits(q.intOpt("maxRunning"), q.intOpt("maxQueued"), q.int("weight"), q.int("priority"))
+
   private val trees: Map[String, Map[QueuePath, QueueLimits]] =
     fixture
       .list("trees")
       .map(obj)
       .map { t =>
-        t.str("name") ->
-          t.list("queues")
-            .map(obj)
-            .map(q =>
-              QueuePath.parse(q.str("path")) ->
-                QueueLimits(
-                  q.intOpt("maxRunning"),
-                  q.intOpt("maxQueued"),
-                  q.int("weight"),
-                  q.int("priority")
-                )
-            )
-            .toMap
+        t.str("name") -> t.list("queues").map(obj).map(queueOf).toMap
       }
       .toMap
+
+  // The model numbers its engines
+  private val engines = Vector(JobEngine.Local, JobEngine.Remote("a"), JobEngine.Remote("b"))
 
   test("queues admit and start jobs as the model does") {
     val runs = fixture.list("runs").map(obj)
@@ -116,7 +111,8 @@ class JobQueueConformanceTest extends UniTest:
     runs
       .zipWithIndex
       .foreach { (run, i) =>
-        val queues = JobQueues(trees(run.str("tree")))
+        var limits = trees(run.str("tree"))
+        val queues = JobQueues(q => limits(q))
         run
           .list("ops")
           .map(obj)
@@ -129,19 +125,27 @@ class JobQueueConformanceTest extends UniTest:
                 val full = queues.submit(
                   id.map(_.toString).getOrElse(s"rejected-${k}"),
                   QueuePath.parse(op.str("queue")),
-                  op.int("session")
+                  op.int("session"),
+                  engines(op.int("engine"))
                 )
                 id.map(_.toString).foreach(queues.ready)
                 (step, full.isEmpty) shouldBe (step, id.isDefined)
               case "dispatch" =>
-                val started = List.newBuilder[JSONValue]
-                var next    = queues.startNext(op.bool("resources"))
+                val started  = List.newBuilder[JSONValue]
+                val capacity = EngineCapacity(
+                  limitOf = e => Option.when(e == engines(1))(fixture.int("engineLimit")),
+                  hasResources = op.bool("resources")
+                )
+                var next = queues.startNext(capacity)
                 while next.isDefined do
                   started += JSONLong(next.get.toLong)
-                  next = queues.startNext(op.bool("resources"))
+                  next = queues.startNext(capacity)
                 (step, started.result()) shouldBe (step, op.list("started"))
               case "finish" =>
                 queues.finish(op.int("id").toString)
+              case "limits" =>
+                limits += queueOf(op)
+                queues.reloadLimits()
               case "cancel" =>
                 queues.cancel(op.int("id").toString)
           }
@@ -162,44 +166,47 @@ class JobQueueConformanceTest extends UniTest:
       traces
         .zipWithIndex
         .foreach { (trace, i) =>
-          val id = s"job-${i}"
-          store.write(
-            Seq(
-              JobWrite.Create(
-                JobInfo(
-                  jobId = id,
-                  kind = JobKind.QUERY,
-                  state = JobState.QUEUED,
-                  queue = "default",
-                  target = "local",
-                  attemptId = attempt(0),
-                  ownerUser = "alice",
-                  createdAt = now
+          Seq(s"job-${i}" -> JobKind.QUERY, s"flow-${i}" -> JobKind.FLOW_RUN).foreach {
+            (id, kind) =>
+              store.write(
+                Seq(
+                  JobWrite.Create(
+                    JobInfo(
+                      jobId = id,
+                      kind = kind,
+                      state = JobState.QUEUED,
+                      queue = "default",
+                      target = "local",
+                      attemptId = attempt(0),
+                      ownerUser = "alice",
+                      createdAt = now
+                    )
+                  )
                 )
               )
-            )
-          )
-          trace
-            .list("writes")
-            .map(obj)
-            .foreach { w =>
-              val write =
-                w.str("write") match
-                  case "start" =>
-                    JobWrite.Start(id, attempt(w.int("attempt")), now)
-                  case _ =>
-                    val to = JobState.fromName(w.str("to")).get
-                    JobWrite.Finish(id, attempt(w.int("attempt")), to, now)
-              (id, store.write(Seq(write))) shouldBe (id, Seq(w.bool("applied")))
-              (id, store.get(id).get.state.toString) shouldBe (id, w.str("state"))
-            }
+              trace
+                .list("writes")
+                .map(obj)
+                .foreach { w =>
+                  val write =
+                    w.str("write") match
+                      case "start" =>
+                        JobWrite.Start(id, attempt(w.int("attempt")), now)
+                      case _ =>
+                        val to = JobState.fromName(w.str("to")).get
+                        JobWrite.Finish(id, attempt(w.int("attempt")), to, now)
+                  (id, store.write(Seq(write))) shouldBe (id, Seq(w.bool("applied")))
+                  (id, store.get(id).get.state.toString) shouldBe (id, w.str("state"))
+                }
+          }
         }
-      store.failInterrupted(now)
+      store.recover(now)
       traces
         .zipWithIndex
-        .foreach((trace, i) =>
+        .foreach { (trace, i) =>
           store.get(s"job-${i}").get.state.toString shouldBe trace.str("restarted")
-        )
+          store.get(s"flow-${i}").get.state.toString shouldBe trace.str("restartedFlow")
+        }
     finally
       store.close()
     end try

@@ -36,10 +36,46 @@ class FlowInlinedTypesTest extends UniTest:
         "select if(id = 1, '0', s) from t"
       ),
       (
+        "cast a def over a val that names another val",
+        "val p = 2\nval q = p\ndef f(x: int): string = q.or_else(0)",
+        "from t\nselect replace(f(id), '2', 'b') as x",
+        "select 'b' from t"
+      ),
+      (
+        "cast a def over a val that negates another val",
+        "val p = 2\nval q = -p\ndef f(x: int): string = q",
+        "from t\nselect replace(f(id), '2', 'b') as x",
+        "select '-b' from t"
+      ),
+      (
         "cast a def that calls a def over a val",
         "val q = 0\ndef g(x: int) = q.or_else(0)\ndef f(x: int): string = g(g(x))",
         "from t\nselect f(id) as x",
         "select '0' from t"
+      ),
+      (
+        "read a val with a subquery of a table",
+        "val k = 2\nval n = (from t where id = k select id)",
+        "from t\nselect id + n as x",
+        "select id + 2 from t"
+      ),
+      (
+        "read a val with a subquery of a model",
+        "model m = {\nfrom t\nwhere id = 1\n}\nval n = (from m select s)",
+        "from t\nselect n as x",
+        "select 'x' from t"
+      ),
+      (
+        "read a val that looks a value up in a table and a model",
+        "model m = {\nfrom t\nwhere id = 1\n}\nval n = 1 in (from m select id)\nval k = 1 not in (from t select id)",
+        "from t\nselect n as x, k as y",
+        "select true, false from t"
+      ),
+      (
+        "read a val that tests whether a subquery has rows",
+        "val n = exists { from t where id = 3 }",
+        "from t\nselect n as x",
+        "select false from t"
       ),
       (
         "call a method on a column that a def returning an if computes",
@@ -72,6 +108,32 @@ class FlowInlinedTypesTest extends UniTest:
         "select id - 1 from t"
       ),
       (
+        "call methods in a chain on a model's parameter",
+        "model m(p: string, n: int) = {\nfrom t\nwhere p.or_else('x').lower = 'ab'\n" +
+          "select p.or_else(s).upper as v, n.or_else(id).abs as w\n}",
+        "from m('Ab', -3)\nselect v.lower as x, w",
+        "select 'ab', 3 from t"
+      ),
+      (
+        "call methods on a model's parameter with the name of a function",
+        "def f(k: string) = k.upper\nmodel m(f: string, lower: string) = {\nfrom t\n" +
+          "select f.or_else('x').lower as v, f(s) as w, lower.or_else('k').upper as x, s.lower as y\n}",
+        "from m('Ab', 'c')",
+        "select 'ab', upper(s), 'C', lower(s) from t"
+      ),
+      (
+        "read a model's parameter with the name of a def without arguments",
+        "def k = 1\nmodel m(k: any) = {\nfrom t\nselect id + k as v, k as w\n}",
+        "from m(5)",
+        "select id + 5, 5 from t"
+      ),
+      (
+        "call a method on the declared array of a def",
+        "def f(k: int): array[double] = [k, 2.5]",
+        "from t\nselect f(id).transform(v -> v.round(0)) as x",
+        "select list_transform([id, 2.5], lambda v: round(v, 0)) from t"
+      ),
+      (
         "call a method on a column of an alias that is also a column",
         "",
         "from t as b\nwhere b.s.lower = 'y' or b.b\nselect b.s.upper as x, b.id + 1 as y, b.b as z",
@@ -88,6 +150,72 @@ class FlowInlinedTypesTest extends UniTest:
         "model m(x: int) = {\nfrom t\nselect [id, x].transform(x -> x + 1) as v, id + x as w\n}",
         "from m(7)",
         "select [id + 1, 8], id + 7 from t"
+      ),
+      (
+        "sort by a def's constant result, not by the column at that position",
+        "def f(x: int): int = 1",
+        "from t\norder by f(id), id desc\nlimit 1",
+        "select * from t where id = 2"
+      ),
+      (
+        "sort by the constant result of a def without a return type",
+        "val c = 1\ndef f(x: int) = c\ndef g(x: int) = -2",
+        "from t\norder by f(id), g(id), id desc\nlimit 1",
+        "select * from t where id = 2"
+      ),
+      (
+        "sort by a val that a def returns",
+        "val c = 1\ndef f(x: int) = x",
+        "from t\norder by f(c), id desc\nlimit 1",
+        "select * from t where id = 2"
+      ),
+      (
+        "sort by a def without parameters",
+        "def one = 1",
+        "from t\norder by one, id desc\nlimit 1",
+        "select * from t where id = 2"
+      ),
+      (
+        "sort by the negated result of a def",
+        "def f(x: int) = 1",
+        "from t\norder by -f(id), (f(id)), id desc\nlimit 1",
+        "select * from t where id = 2"
+      ),
+      (
+        "sort by the column at the position in a val that a def computes",
+        "def f(x: int): int = 1\nval v = f(0)",
+        "from t\norder by v, id desc\nlimit 1",
+        "select * from t where id = 1"
+      ),
+      (
+        "group by a def's constant result without a name",
+        "def f(x: int) = 3",
+        "from t\ngroup by f(id)\nagg id.sum as n",
+        "select 3, sum(id) from t"
+      ),
+      (
+        "group by a def's constant result",
+        "def f(x: int): int = 3",
+        "from t\ngroup by f(id) as k\nagg id.sum as n",
+        "select 3, sum(id) from t"
+      ),
+      (
+        "call a method on the body of a def inside with",
+        "def f(x: int) = (if x = 1 then 'é' else 'b').upper",
+        "with c as {\nfrom t\nadd v = f(id)\n}\nfrom c\nselect f(id) as x, v",
+        "select if(id = 1, 'É', 'B') as x, x from t"
+      ),
+      (
+        "call a method on a column that a def computes inside with",
+        "def f(x: int) = (if x = 1 then 'A' else 'b').lower",
+        "with c as {\nfrom t\nselect f(id) as v\n}\nwith d as {\nfrom c\nselect v.upper as u\n}\nfrom d\nselect u.lower as x, u",
+        "select if(id = 1, 'a', 'b') as x, upper(x) from t"
+      ),
+      (
+        "call methods in a def on a val with a computed value",
+        "val q = 'ab'.upper\ndef f(x: int) = (q.or_else('c')).lower",
+        "from t\nselect f(id) as x",
+        "select 'ab' from t"
       )
     )
   do
@@ -99,5 +227,11 @@ class FlowInlinedTypesTest extends UniTest:
     }
 
   end for
+
+  for returnType <- List("", ": int") do
+    test(s"read a table named by the result of a def${returnType}") {
+      FlowRows.sql(s"def f(x: int)${returnType} = 2\nval v = f(0)\nfrom s`t_$${v}`") shouldContain
+        "t_2"
+    }
 
 end FlowInlinedTypesTest

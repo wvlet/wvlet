@@ -1053,7 +1053,25 @@ class ParquetSource(
               g.logicalType.contains(LogicalType.Variant)
             case _ =>
               false
-        Field(f.name, ParquetSource.columnPtypeOf(f), List(name), variant)
+        val narrow =
+          f match
+            case p: ParquetField.Primitive if !p.isRepeated =>
+              p.logicalType
+                .collect {
+                  case LogicalType.Integer(8, true) =>
+                    "tinyint"
+                  case LogicalType.Integer(16, true) =>
+                    "smallint"
+                  case LogicalType.Integer(8, false) =>
+                    "utinyint"
+                  case LogicalType.Integer(16, false) =>
+                    "usmallint"
+                  case LogicalType.Integer(32, false) =>
+                    "uinteger"
+                }
+            case _ =>
+              None
+        Field(f.name, ParquetSource.columnPtypeOf(f), List(name), variant, narrow)
       }
   )
 
@@ -2715,6 +2733,17 @@ class EngineCatalog:
     c.fallback = fallback
     c.viewColumns = viewColumns
     c.register(source)
+    c
+
+  /**
+    * A catalog with the tables, views, and user-defined functions registered now, for an owner that
+    * names tables itself ([[withNameKey]], [[withFallback]]). Later changes of either stay its own
+    */
+  def snapshot(): EngineCatalog =
+    val c = EngineCatalog()
+    tables.synchronized(c.tables ++= tables)
+    functions.synchronized(c.functions ++= functions)
+    c.viewColumns = viewColumns
     c
 
   /**

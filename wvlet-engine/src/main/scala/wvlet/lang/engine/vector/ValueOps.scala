@@ -218,6 +218,8 @@ object ValueOps:
         "NULL"
       case s: String =>
         nestedString(s)
+      case b: Blob =>
+        nestedString(b.toString)
       case other =>
         untypedText(other)
 
@@ -297,6 +299,8 @@ object ValueOps:
         "NULL"
       case s: String =>
         nestedString(s)
+      case b: Blob =>
+        nestedString(b.toString)
       case _ if isTemporalOf(x, t) =>
         nestedString(toStr(x, t))
       case _ if t.isNested && t != PType.AnyT =>

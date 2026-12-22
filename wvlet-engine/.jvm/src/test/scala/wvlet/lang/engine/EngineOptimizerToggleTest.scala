@@ -200,6 +200,8 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.WindowSemiJoins  -> "No TPC-H or TPC-DS window has such a semi join above it",
     Optimization.ReduceWindowKeys -> "No TPC-H or TPC-DS window has such keys",
     Optimization.WindowTopNPrefix -> "No TPC-H or TPC-DS window has such a rank bound",
+    // EnginePruneColumnsTest checks the plans and rows
+    Optimization.PruneAggregates -> "Every TPC-H and TPC-DS aggregate is read",
     // EnginePlanningMemoTest checks that a subquery's correlation is checked once
     Optimization.PlanningMemo ->
       "Changes how often planning checks a subquery's correlation, not the plan",
@@ -485,6 +487,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // EngineVectorUtf8Test checks that the flag reaches the to_utf8 calls, and Utf8KernelTest that
     // the kernel gives the same bytes as the row function
     Optimization.VectorUtf8 -> "Changes how to_utf8 calls compute their output, not the plan",
+    // IntegerRangeKernelTest checks that the kernel gives the values and errors of the row function
+    Optimization.VectorIntegerRange -> "Changes how range checks read their input, not the plan",
     // EngineStringBytesTest checks that the flag reaches the casts, and IntegerTextBytesTest that
     // the bytes hold the same text as the Strings
     Optimization.IntegerTextBytes ->
@@ -655,6 +659,8 @@ class EngineOptimizerToggleTest extends UniTest:
     // ClusterLocalFilesTest runs queries whose files change, with it on and off
     Optimization.DistributedLocalVersions ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    // ClusterFolderWriteTest writes with it on and off
+    Optimization.DistributedWrites -> "Only a statement on a cluster reads it, not the local plan",
     // ClusterLogTablesTest plans L-Store scans with it on and off
     Optimization.DistributedLStoreTables ->
       "Only a distributed query's coordinator reads it, not the local plan",
@@ -734,6 +740,7 @@ class EngineOptimizerToggleTest extends UniTest:
     Optimization.WindowTopNPrefix,
     Optimization.EagerJoinOrder,
     Optimization.LateColumns,
+    Optimization.PruneAggregates,
     Optimization.ReplanCTEBodies,
     Optimization.RankFilterRows,
     Optimization.SampledStringDistinct,

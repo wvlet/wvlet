@@ -24,6 +24,9 @@ Theorems:
 - `invariant_every_version`: when every check covers its reads (`Covered`), a state invariant
   every transaction keeps when run alone holds at every version of the log. Under SI without
   covering, write skew can break such an invariant.
+- `block_commits_once` / `blocks_as_attempts`: a `transaction { … }` block that runs again after a
+  conflict, as a new transaction with a new read version, commits at most once, and the history is
+  that of its submitted attempts as separate transactions, so the theorems above hold for it.
 - `resolvers_decide_same`: resolvers that each keep the writes of their own keys (any `owner`
   function onto `0..r-1`) reject exactly when one resolver over all keys would.
 - `window_decides_same`: a resolver that keeps only the writes after version `lo` decides as one
@@ -322,6 +325,84 @@ theorem invariant_every_version (window : Option Nat) (ts : List (Txn K V)) (P :
           rw [stateAt, stateAt, List.take_of_length_le hlen, List.take_of_length_le (by simp)]
         rw [this, stateAt_append_last, hw]
         exact hp t (by simp) _ (hh _)
+
+/-! ### Blocks that run again after a conflict -/
+
+/-- The history, with each entry's block, after submitting attempts in order. An attempt names the
+block it runs; a block that committed is not run again. -/
+def runBlocks (window : Option Nat) :
+    List (Nat × Txn K V × Writes K V) → List (Nat × Txn K V) → List (Nat × Txn K V × Writes K V)
+  | hist, [] => hist
+  | hist, (b, t) :: as =>
+    if b ∈ hist.map (·.1) then runBlocks window hist as
+    else match submit window (hist.map (·.2.2)) t with
+      | some ws => runBlocks window (hist ++ [(b, t, ws)]) as
+      | none => runBlocks window hist as
+
+/-- However often a block runs again, it commits at most once. -/
+theorem block_commits_once (window : Option Nat) (as : List (Nat × Txn K V)) :
+    ((runBlocks window [] as).map (·.1)).Nodup := by
+  suffices ∀ hist : List (Nat × Txn K V × Writes K V), (hist.map (·.1)).Nodup →
+      ((runBlocks window hist as).map (·.1)).Nodup from this [] (by simp)
+  induction as with
+  | nil => intro hist h; exact h
+  | cons a as ih =>
+    obtain ⟨b, t⟩ := a
+    intro hist hh
+    simp only [runBlocks]
+    split
+    · exact ih hist hh
+    · next hb =>
+      split
+      · apply ih
+        simp only [List.map_append, List.map_cons, List.map_nil]
+        refine List.nodup_append.2 ⟨hh, by simp, ?_⟩
+        intro x hx y hy hxy
+        simp only [List.mem_singleton] at hy
+        exact hb (hy ▸ hxy ▸ hx)
+      · exact ih hist hh
+
+/-- The history of blocks is the history of some of their attempts, in order, submitted as
+transactions of their own. -/
+theorem blocks_as_attempts (window : Option Nat) (as : List (Nat × Txn K V)) :
+    ∃ ts, ts.Sublist (as.map (·.2)) ∧
+      (runBlocks window [] as).map (·.2) = runHist window [] ts := by
+  suffices ∀ hist : List (Nat × Txn K V × Writes K V), ∃ ts, ts.Sublist (as.map (·.2)) ∧
+      (runBlocks window hist as).map (·.2) = runHist window (hist.map (·.2)) ts from this []
+  induction as with
+  | nil => intro hist; exact ⟨[], by simp, rfl⟩
+  | cons a as ih =>
+    obtain ⟨b, t⟩ := a
+    intro hist
+    by_cases hb : b ∈ hist.map (·.1)
+    · obtain ⟨ts, hsub, h⟩ := ih hist
+      exact ⟨ts, hsub.trans (List.sublist_cons_self _ _), by simp only [runBlocks, hb, ite_true, h]⟩
+    · have hm : (hist.map (·.2)).map (·.2) = hist.map (·.2.2) := by simp [List.map_map]
+      cases hs : submit window (hist.map (·.2.2)) t with
+      | some ws =>
+        obtain ⟨ts, hsub, h⟩ := ih (hist ++ [(b, t, ws)])
+        refine ⟨t :: ts, by simpa using hsub, ?_⟩
+        simp only [runBlocks, hb, ite_false, hs, h, runHist, hm, List.map_append, List.map_cons,
+          List.map_nil]
+      | none =>
+        obtain ⟨ts, hsub, h⟩ := ih hist
+        refine ⟨t :: ts, by simpa using hsub, ?_⟩
+        simp only [runBlocks, hb, ite_false, hs, h, runHist, hm]
+
+/-- Under SSI, blocks that run again are still serializable in commit order. -/
+theorem blocks_serializable (window : Option Nat) (as : List (Nat × Txn K V))
+    (h : ∀ a ∈ as, a.2.iso = .ssi) :
+    (runBlocks window [] as).map (·.2.2) =
+      serialLog ((runBlocks window [] as).map (·.2.1)) := by
+  obtain ⟨ts, hsub, heq⟩ := blocks_as_attempts window as
+  have hs := ssi_serializable window ts (fun t ht => by
+    obtain ⟨a, ha, rfl⟩ := List.mem_map.1 (hsub.subset ht)
+    exact h a ha)
+  have h1 := congrArg (List.map Prod.snd) heq
+  have h2 := congrArg (List.map Prod.fst) heq
+  simp only [List.map_map] at h1 h2
+  simp only [runLog] at hs
+  exact h1.trans (hs.trans (congrArg serialLog h2.symm))
 
 /-! ### Resolvers and the history window -/
 

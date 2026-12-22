@@ -64,12 +64,12 @@ For more examples and documentation, visit: https://wvlet.org/docs/bindings/pyth
 """
 
 from .compiler import WvletCompiler, CompilationError
-from .engine import connect, Connection, QueryError, QueryResult
+from .engine import connect, query, Connection, QueryError, QueryResult
 from .functions import udf, udtf
 
 __version__ = "0.1.0"
 __all__ = ["compile", "WvletCompiler", "CompilationError",
-           "connect", "Connection", "QueryError", "QueryResult", "udf", "udtf"]
+           "connect", "query", "Connection", "QueryError", "QueryResult", "udf", "udtf"]
 
 
 def compile(query: str, target: str = None) -> str:

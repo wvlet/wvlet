@@ -287,7 +287,7 @@ class QueryManagerTest extends UniTest:
         val alice = Principal("alice", org = Some("acme"))
         val q     = service.enqueue(QueryRequest(query = "select 1"), alice)
         eventually(listener.started(q.queryId))
-        val api                = QueueApiImpl(service, AccessControl.allowAll)
+        val api                = QueueApiImpl(service, limits = null, AccessControl.allowAll)
         def as(p: Principal)   = RequestAttributes.empty.updated(Authenticator.identity, p)
         def seen(p: Principal) = api.listQueues(as(p)).queues.map(i => i.path -> i.running)
 

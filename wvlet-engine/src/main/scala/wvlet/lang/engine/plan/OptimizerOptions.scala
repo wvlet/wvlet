@@ -506,6 +506,12 @@ enum Optimization(val name: String):
     */
   case ImpliedJoinEqualities extends Optimization("implied_join_equalities")
 
+  /**
+    * With [[PruneColumns]], an aggregation computes only the aggregates that the operators above
+    * use, so an overflow in another one doesn't fail the query
+    */
+  case PruneAggregates extends Optimization("prune_aggregates")
+
   // --- Estimates and join order (`Stats`, the join search) -------------------------------------
 
   /**
@@ -1618,6 +1624,13 @@ enum Optimization(val name: String):
   case SubstringBytes extends Optimization("substring_bytes")
 
   /**
+    * The range check of arithmetic and casts in TINYINT, SMALLINT, and the unsigned types scans the
+    * integers of a batch and keeps their vector ([[wvlet.lang.engine.expr.IntegerRangeKernel]])
+    * instead of boxing each row
+    */
+  case VectorIntegerRange extends Optimization("vector_integer_range")
+
+  /**
     * `lower` and `upper` over a string held as ASCII bytes map the bytes into an ASCII bytes vector
     * ([[wvlet.lang.engine.expr.AsciiBytesKernel]])
     */
@@ -2203,6 +2216,13 @@ enum Optimization(val name: String):
     * modification time), in every process, or fails. Without it, each worker reads what it finds
     */
   case DistributedLocalVersions extends Optimization("distributed_local_versions")
+
+  /**
+    * The tasks of a query that runs on a cluster write the files of `save to` and `append to` a
+    * folder of Parquet files, and the coordinator publishes them in one commit. Without it, the
+    * statement runs on the coordinator's engine
+    */
+  case DistributedWrites extends Optimization("distributed_writes")
 
 end Optimization
 

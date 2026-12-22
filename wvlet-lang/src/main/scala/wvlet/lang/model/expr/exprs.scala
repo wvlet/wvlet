@@ -17,10 +17,12 @@ import wvlet.lang.api.Span
 import wvlet.lang.api.Span.NoSpan
 import wvlet.lang.compiler.parser.SqlToken
 import wvlet.lang.compiler.Name
+import wvlet.lang.compiler.Symbol
 import wvlet.lang.compiler.TermName
 import wvlet.lang.compiler.TypeName
 import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.*
+import wvlet.lang.model.SyntaxTreeNode
 import wvlet.lang.model.expr.NameExpr.requiresQuotation
 import wvlet.lang.model.plan.*
 
@@ -117,13 +119,20 @@ sealed trait NameExpr extends Expression:
     else
       Some(f(this))
 
-  def toSQLAttributeName: String = nameParts
+  def toSQLAttributeName: String = toSQLAttributeName('"')
+
+  /**
+    * The name in SQL, with the parts that need it in `quote`, the identifier quote of the dialect
+    */
+  def toSQLAttributeName(quote: Char): String = nameParts
     .map { s =>
-      if s.startsWith("\"") && s.endsWith("\"") then
-        s
+      if s.length >= 2 && s.startsWith("\"") && s.endsWith("\"") then
+        if quote == '"' then
+          s
+        else
+          NameExpr.quoteIdentifier(s.substring(1, s.length - 1).replace("\"\"", "\""), quote)
       else if requiresQuotation(s) then
-        // Escape embedded double quotes by doubling them, as in `my"col` -> "my""col" (#1697)
-        s""""${s.replace("\"", "\"\"")}""""
+        NameExpr.quoteIdentifier(s, quote)
       else
         s
     }
@@ -153,6 +162,11 @@ object NameExpr:
   // `table`)
   private val groupingOperationNames = Set("grouping", "rollup", "cube")
   private val sqlKeywords            = SqlToken.keywords.map(_.str).toSet -- groupingOperationNames
+
+  /** `s` in `quote`, doubling the quotes in it, as in `my"col` -> "my""col" (#1697) */
+  def quoteIdentifier(s: String, quote: Char): String =
+    val q = quote.toString
+    s"${q}${s.replace(q, q + q)}${q}"
 
   def requiresQuotation(s: String): Boolean =
     !s.matches("^[\\*_a-zA-Z][_a-zA-Z0-9\\*\\.]*$") || sqlKeywords.contains(s)
@@ -437,6 +451,19 @@ case class LambdaExpr(args: List[Identifier], body: Expression, span: Span)
     extends Expression
     with UnaryExpression:
   def child = body
+
+  /**
+    * The defs whose inlining this lambda comes from, innermost first, while its call waits for the
+    * lambda to be typed
+    */
+  var inlinePath: List[Symbol] = Nil
+
+  override def copyMetadataFrom(t: SyntaxTreeNode): Unit =
+    super.copyMetadataFrom(t)
+    t match
+      case l: LambdaExpr =>
+        inlinePath = l.inlinePath
+      case _ =>
 
 case class ListExpr(exprs: List[Expression], span: Span) extends Expression:
   override def children: Seq[Expression] = exprs
@@ -955,13 +982,8 @@ case class IntervalLiteral(
 ) extends Literal:
   override def children: Seq[Expression] = Nil
   override def stringValue: String       =
-    if end.isEmpty then
-      if sign == Sign.NoSign then
-        s"'${value}' ${startField}"
-      else
-        s"${sign.symbol} '${value}' ${startField}"
-    else
-      s"${sign.symbol} between '${value}' ${startField} and ${end.get}"
+    val signPrefix = Option.when(sign != Sign.NoSign)(s"${sign.symbol} ").getOrElse("")
+    s"${signPrefix}'${value}' ${startField}${end.map(e => s" to ${e}").getOrElse("")}"
 
   override def sqlExpr: String = s"interval ${stringValue}"
 
@@ -1013,6 +1035,11 @@ object IntervalField:
   def unapply(name: String): Option[IntervalField] = IntervalField
     .values
     .find(_.name.equalsIgnoreCase(name))
+
+  /** The unit of an interval, singular or plural as in DuckDB (`DAY`, `days`) */
+  def ofUnit(name: String): Option[IntervalField] = unapply(name).orElse(
+    Option.when(name.length > 1 && name.toLowerCase.endsWith("s"))(name.init).flatMap(unapply)
+  )
 
   /** A field of EXTRACT, which also accepts Trino's abbreviations such as DOW and DAY_OF_MONTH */
   def extractField(name: String): Option[IntervalField] = unapply(name).orElse(

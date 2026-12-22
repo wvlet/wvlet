@@ -172,6 +172,15 @@ trait FlowStageRunner:
   * @param auditUser
   *   The user a run started outside a query runs for: statements sent to external engines carry
   *   `QueryAudit(auditUser, runId)` unless the caller's thread already has an audit
+  * @param waitForRunSlot
+  *   Whether a run over its flow's `concurrency:` limit waits for another run to end instead of
+  *   being skipped
+  * @param isCancelRequested
+  *   Asked regularly while the run executes, besides the run store: a store keeps no cancel request
+  *   for a run that waits for a slot and has no record yet
+  * @param stageSlots
+  *   Where stages get the slots their queries run in. Waiting for one counts neither toward a
+  *   stage's `timeout:` nor as a missed heartbeat
   */
 class FlowExecutor(
     connector: Connector,
@@ -192,7 +201,10 @@ class FlowExecutor(
     itemStore: Option[ItemStore] = None,
     project: Option[String] = None,
     revision: Option[Int] = None,
-    auditUser: Option[String] = None
+    auditUser: Option[String] = None,
+    waitForRunSlot: Boolean = false,
+    isCancelRequested: () => Boolean = () => false,
+    stageSlots: StageSlots = StageSlots.unlimited
 ) extends LogSupport:
 
   // Activity items share the task queue's store, so queue dispatch and batch admission see the
@@ -494,6 +506,20 @@ class FlowExecutor(
 
     def beat(key: (String, Int)): Unit = lastBeats.put(key, System.currentTimeMillis())
 
+    val slotWaits = ConcurrentHashMap[(String, Int), StageSlots.Wait]()
+
+    def withStageSlot[A](key: (String, Int), stage: FlowLowering.LoweredStage)(body: => A): A =
+      val wait = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
+      wait.begin()
+      val slot =
+        try
+          stageSlots.acquire(stage.stage.engine.map(_.leafName))
+        finally
+          beat(key)
+          wait.end()
+      try body
+      finally slot.close()
+
     // Stop an in-flight attempt: cancel its SQL statement server-side (best-effort) and
     // interrupt its worker thread so that the worker slot is freed immediately
     def cancelAttempt(key: (String, Int)): Unit =
@@ -594,28 +620,31 @@ class FlowExecutor(
                   beat(attemptKey)
                   reportPoll()
                   val sensorEngine = engineFor(ls)
-                  while !sensorEngine.hasRows(poll) do
+                  while !withStageSlot(attemptKey, ls)(sensorEngine.hasRows(poll)) do
                     sleepWithHeartbeat(interval)
                     beat(attemptKey)
                     reportPoll()
                 }
               // All sensors passed: the stage now does real work, no longer waiting
               eventQueue.put(SensorCleared(ls.name))
-            def materialize(stage: FlowLowering.LoweredStage): Unit = materializeStage(
-              stage,
-              stageNames,
-              tableFor,
-              routeFilters,
-              registerStatement =
-                stmt =>
-                  beat(attemptKey)
-                  activeStatements.put(attemptKey, stmt)
-              ,
-              deregisterStatement =
-                () =>
-                  activeStatements.remove(attemptKey)
-                  beat(attemptKey)
-            )
+            def materialize(stage: FlowLowering.LoweredStage): Unit =
+              withStageSlot(attemptKey, stage) {
+                materializeStage(
+                  stage,
+                  stageNames,
+                  tableFor,
+                  routeFilters,
+                  registerStatement =
+                    stmt =>
+                      beat(attemptKey)
+                      activeStatements.put(attemptKey, stmt)
+                  ,
+                  deregisterStatement =
+                    () =>
+                      activeStatements.remove(attemptKey)
+                      beat(attemptKey)
+                )
+              }
             ls.activity match
               case Some(spec) =>
                 val items = runActivityStage(
@@ -735,8 +764,13 @@ class FlowExecutor(
 
     // Rows are counted after a stage has been reported as successful, on a thread of their own: a
     // slow or hung count neither fails nor delays a stage, nor takes a worker from another one
-    val countPool     = Executors.newSingleThreadExecutor(threadFactory)
-    var pendingCounts = 0
+    val countPool         = Executors.newSingleThreadExecutor(threadFactory)
+    def stopPools(): Unit =
+      workerPool.shutdownNow()
+      timer.shutdownNow()
+      countPool.shutdownNow()
+
+    var pendingCounts                                  = 0
     def countRows(ls: FlowLowering.LoweredStage): Unit =
       if registry.isDefined then
         if activityItems.containsKey(ls.name) then
@@ -773,7 +807,7 @@ class FlowExecutor(
       timer.scheduleAtFixedRate(
         new Runnable:
           override def run(): Unit =
-            if !cancelled && reg.cancelRequested(runId) then
+            if !cancelled && (isCancelRequested() || reg.cancelRequested(runId)) then
               workEnv.info(s"Cancellation of run ${runId} was requested; cancelling")
               cancel()
         ,
@@ -960,12 +994,22 @@ class FlowExecutor(
       stageStartedAt.getOrElseUpdate(name, System.currentTimeMillis())
       runningCount += 1
       workEnv.info(s"Running stage ${name} (attempt ${attempt}/${stageConfig.retries + 1})")
+      // Attempts that wait for a slot hold the workers, so the time until a worker is free is part
+      // of the wait
+      if stageSlots ne StageSlots.unlimited then
+        val wait = StageSlots.Wait()
+        wait.begin()
+        slotWaits.put((name, attempt), wait)
       val future = workerPool.submit(
         QueryAudit.inherit(
           new Runnable:
             override def run(): Unit =
               val result =
                 try
+                  Option(slotWaits.get((name, attempt))).foreach { wait =>
+                    beat((name, attempt))
+                    wait.end()
+                  }
                   runBody(ls, tableFor(name), (name, attempt))
                   AttemptResult(ls, attempt, None, finishedAtMillis = System.currentTimeMillis())
                 catch
@@ -993,9 +1037,11 @@ class FlowExecutor(
           val check = timer.scheduleAtFixedRate(
             new Runnable:
               override def run(): Unit =
+                // Before the last beat: a wait that ends beats first
+                val waiting  = Option(slotWaits.get(key)).exists(_.isWaiting)
                 val last     = Option(lastBeats.get(key)).map(_.longValue).getOrElse(0L)
                 val sqlAlive = activeStatements.containsKey(key)
-                if !sqlAlive && System.currentTimeMillis() - last > interval then
+                if !sqlAlive && !waiting && System.currentTimeMillis() - last > interval then
                   eventQueue.put(
                     AttemptResult(
                       ls,
@@ -1020,24 +1066,37 @@ class FlowExecutor(
       stageConfig
         .timeoutMillis
         .foreach { timeout =>
-          timer.schedule(
+          val submittedAt                  = System.currentTimeMillis()
+          def timeOutIn(delay: Long): Unit = timer.schedule(
             new Runnable:
-              override def run(): Unit = eventQueue.put(
-                AttemptResult(
-                  ls,
-                  attempt,
-                  Some(
-                    StatusCode
-                      .OPERATION_TIMED_OUT
-                      .newException(s"Stage ${name} timed out after ${timeout}ms")
-                  ),
-                  timedOut = true
-                )
-              )
+              override def run(): Unit =
+                val wait      = Option(slotWaits.get((name, attempt)))
+                val waited    = wait.map(_.millis).getOrElse(0L)
+                val remaining = submittedAt + timeout + waited - System.currentTimeMillis()
+                if !activeFutures.containsKey((name, attempt)) then
+                  () // The attempt has ended
+                else if wait.exists(_.isWaiting) then
+                  timeOutIn(remaining.max(100L))
+                else if waited > 0 && remaining > 0 then
+                  timeOutIn(remaining)
+                else
+                  eventQueue.put(
+                    AttemptResult(
+                      ls,
+                      attempt,
+                      Some(
+                        StatusCode
+                          .OPERATION_TIMED_OUT
+                          .newException(s"Stage ${name} timed out after ${timeout}ms")
+                      ),
+                      timedOut = true
+                    )
+                  )
             ,
-            timeout,
+            delay,
             TimeUnit.MILLISECONDS
           )
+          timeOutIn(timeout)
         }
 
     end submitAttempt
@@ -1101,23 +1160,50 @@ class FlowExecutor(
     val slotClaimed =
       (registry, scheduleConfig.concurrency) match
         case (Some(reg), Some(limit)) if resumeFrom.isEmpty =>
-          reg.claimRunSlot(currentRecord(finished = false), limit)
+          def claim() = reg.claimRunSlot(currentRecord(finished = false), limit)
+          try
+            var claimed = claim()
+            if !claimed && waitForRunSlot then
+              workEnv.info(
+                s"Run ${runId} waits: flow ${flow.name.name} is at its concurrency limit"
+              )
+              while !claimed && !cancelled do
+                // A cancellation is an event, so it ends the wait at once
+                eventQueue.poll(config.cancelPollIntervalMillis.max(1L) * 4, TimeUnit.MILLISECONDS)
+                if !cancelled then
+                  try
+                    claimed = claim()
+                  catch
+                    // The wait may take hours, so it outlasts a store that fails for a moment
+                    case NonFatal(e) =>
+                      warn(s"Failed to claim a run slot for run ${runId}: ${e.getMessage}")
+            claimed
+          catch
+            case e: Throwable =>
+              stopPools()
+              throw e
         case _ =>
           persistSnapshot()
           true
     if !slotClaimed then
-      workEnv.info(s"Flow ${flow.name.name} reached its concurrency limit; skipping run ${runId}")
-      workerPool.shutdownNow()
-      timer.shutdownNow()
-      countPool.shutdownNow()
-      flowStages.foreach(ls => states(ls.name) = StageState.Skipped)
+      stopPools()
+      val (stageState, runState) =
+        if waitForRunSlot then
+          StageState.Cancelled -> FlowRunRecord.STATE_CANCELLED
+        else
+          StageState.Skipped -> FlowRunRecord.STATE_SKIPPED
+      workEnv.info(
+        s"Flow ${flow.name.name} is at its concurrency limit; run ${runId} is ${runState}"
+      )
+      flowStages.foreach(ls => states(ls.name) = stageState)
       registry.foreach { reg =>
-        reg.save(currentRecord(finished = true).copy(state = FlowRunRecord.STATE_SKIPPED))
+        reg.save(currentRecord(finished = true).copy(state = runState))
+        reg.clearCancelRequest(runId)
       }
       return FlowExecutionResult(
         flow.name.name,
         runId,
-        flowStages.map(ls => StageResult(ls.name, StageState.Skipped, 0))
+        flowStages.map(ls => StageResult(ls.name, stageState, 0))
       )
 
     // Bound the whole run with the flow-level timeout. The deadline is armed when the run
@@ -1235,9 +1321,7 @@ class FlowExecutor(
         case _: InterruptedException =>
           interrupted = true
     finally
-      workerPool.shutdownNow()
-      timer.shutdownNow()
-      countPool.shutdownNow()
+      stopPools()
     end try
 
     persistSnapshot(finished = true)
@@ -1869,10 +1953,17 @@ object FlowExecutor:
     * its original invocation resolved. Recorded parameters that the flow no longer declares are
     * dropped; parameters added since the run follow the regular default/missing-argument rules
     */
-  def recordedArgsOf(flow: FlowDef, record: FlowRunRecord): List[FunctionArg] =
+  def recordedArgsOf(flow: FlowDef, record: FlowRunRecord): List[FunctionArg] = argsOf(
+    flow,
+    record.args,
+    record.runId
+  )
+
+  /** The flow arguments that [[renderBindings]] rendered for run `runId` */
+  def argsOf(flow: FlowDef, rendered: Map[String, String], runId: String): List[FunctionArg] =
     val recorded = flow
       .params
-      .flatMap(p => record.args.get(p.name.name).map(v => s"${p.name.name} = ${v}"))
+      .flatMap(p => rendered.get(p.name.name).map(v => s"${p.name.name} = ${v}"))
     if recorded.isEmpty then
       Nil
     else
@@ -1893,8 +1984,7 @@ object FlowExecutor:
           throw StatusCode
             .INVALID_ARGUMENT
             .newException(
-              s"Cannot re-bind the recorded arguments of run ${record.runId} (${call}): ${e
-                  .getMessage}",
+              s"Cannot re-bind the recorded arguments of run ${runId} (${call}): ${e.getMessage}",
               e
             )
 

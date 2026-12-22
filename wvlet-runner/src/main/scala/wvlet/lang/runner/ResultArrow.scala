@@ -54,7 +54,7 @@ case class DecodedRows(columns: IndexedSeq[ResultColumn], rows: IndexedSeq[Index
   * | date                 | date32                                           |
   * | timestamp            | timestamp(us)                                    |
   * | timestamptz          | timestamp(us, UTC)                               |
-  * | interval             | utf8, as text                                    |
+  * | time, interval       | utf8, as text                                    |
   * | lists, maps, structs | utf8, as JSON text (field metadata `wvlet.json`) |
   *
   * Every field carries its Wvlet type name in the metadata key
@@ -99,7 +99,7 @@ object ResultArrow:
         field(ArrowType.Timestamp(ArrowTimeUnit.MICROSECOND, None))
       case PType.TimestampTz =>
         field(ArrowType.Timestamp(ArrowTimeUnit.MICROSECOND, Some("UTC")))
-      case PType.IntervalT | PType.BinaryT =>
+      case PType.IntervalT | PType.BinaryT | PType.TimeT =>
         field(ArrowType.Utf8)
       case _ =>
         field(ArrowType.Utf8, Map(JsonMetadataKey -> "true"))
@@ -201,6 +201,35 @@ object ResultArrow:
 
   end StreamEncoder
 
+  // Rows converted to a record batch at a time
+  private val RowChunk = 8192
+
+  /** Write the rows of `t` as Arrow IPC streams of about `targetBytes` ([[StreamEncoder]]) */
+  def encodeRows(t: TableRows, targetBytes: Long, emit: (Array[Byte], Long) => Unit): Unit =
+    val fields  = t.schema.fields
+    val encoder = StreamEncoder(
+      fields.map(_.name.name).toIndexedSeq,
+      fields.map(f => PType.fromDataType(f.dataType)).toIndexedSeq,
+      targetBytes,
+      emit
+    )
+    val rows = t
+      .positionalRows
+      .getOrElse(t.rows.map(r => fields.map(f => r.getOrElse(f.name.name, null)).toIndexedSeq))
+    rows.grouped(RowChunk).foreach(chunk => encoder.addRows(chunk.toIndexedSeq))
+    encoder.finish()
+
+  /** Write `batches` as Arrow IPC streams of about `targetBytes` ([[StreamEncoder]]) */
+  def encodeBatches(
+      schema: Schema,
+      batches: Iterator[Batch],
+      targetBytes: Long,
+      emit: (Array[Byte], Long) => Unit
+  ): Unit =
+    val encoder = StreamEncoder(schema.names, schema.types, targetBytes, emit)
+    batches.foreach(encoder.add)
+    encoder.finish()
+
   // An external value (TableRows) as the engine value of `ptype`
   private def engineValueOf(v: Any, ptype: PType): Any =
     if v == null then
@@ -219,6 +248,12 @@ object ResultArrow:
           ValueOps.toBigDecimal(v)
         case PType.Str | PType.Null | PType.IntervalT | PType.BinaryT =>
           v.toString
+        case PType.Date | PType.Timestamp | PType.TimestampTz | PType.TimeT =>
+          v match
+            case s: String =>
+              ValueOps.cast(s, PType.Str, ptype)
+            case _ =>
+              v
         case _ =>
           v
 
@@ -289,6 +324,8 @@ object ResultArrow:
         textColumn(field, n, nulls, i => values(i))
       case (PType.Str | PType.Null | PType.IntervalT | PType.BinaryT, _) =>
         textColumn(field, n, nulls, i => String.valueOf(v.get(i)))
+      case (PType.TimeT, _) =>
+        textColumn(field, n, nulls, i => String.valueOf(ValueOps.toExternal(v.get(i), ptype)))
       case _ =>
         textColumn(field, n, nulls, i => jsonOf(ValueOps.toExternal(v.get(i), ptype)))
     end match

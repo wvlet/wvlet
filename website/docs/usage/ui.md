@@ -75,6 +75,7 @@ usage: server
  --memory-pool-size:[MEMORYPOOLSIZE]  Memory wvlet-engine queries may hold together (e.g. 8GB) before queued queries wait. default: 70% of the heap
  --low-memory-killer-delay:[LOWMEMORYKILLERDELAY]  How long wvlet-engine queries may stay over the memory pool size before the largest one fails (e.g. 10s, or off). default: 5s
  --allow-remote:[ALLOWREMOTE]  Let queries read remote files under this prefix (e.g. s3://bucket/sales/ or https://data.example.com/). Repeatable. default: none
+ --duckdb-external-access       Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off
  --allow-driver-install  Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off
  --access-policy:[ACCESSPOLICY]  Check each query against the grants in this access policy file (access.json). default: none, every query may touch everything
 ```

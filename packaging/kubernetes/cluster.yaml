@@ -1,0 +1,198 @@
+# A wvlet server that coordinates a cluster, and its workers. Replace VERSION, and create the
+# secrets first: https://wvlet.org/docs/engines/wvlet-engine-cluster-deploy
+apiVersion: v1
+kind: Service
+metadata:
+  name: wvlet-server
+spec:
+  selector:
+    app: wvlet-server
+  ports:
+    - name: http
+      port: 9090
+    - name: cluster
+      port: 9091
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: wvlet-server
+spec:
+  serviceName: wvlet-server
+  # A cluster has one server
+  replicas: 1
+  selector:
+    matchLabels:
+      app: wvlet-server
+  template:
+    metadata:
+      labels:
+        app: wvlet-server
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: wvlet
+          image: ghcr.io/wvlet/wvlet:VERSION
+          args:
+            - server
+            # Job history, deployed projects, logs, and the files of L-Store tables
+            - -w
+            - /home/wvlet
+            - --host=0.0.0.0
+            - --api-keys=/etc/wvlet/access/api-keys.json
+            - --access-policy=/etc/wvlet/access/access.json
+            - --cluster-port=9091
+            - --cluster-host=0.0.0.0
+            # To read an object store:
+            # - --allow-remote=s3://my-bucket/data/
+          env:
+            - name: WVLET_CLUSTER_TOKEN_FILE
+              value: /etc/wvlet/cluster/token
+          ports:
+            - containerPort: 9090
+            - containerPort: 9091
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 9090
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 9090
+            initialDelaySeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "4"
+              memory: 16Gi
+            limits:
+              memory: 16Gi
+          volumeMounts:
+            - name: home
+              mountPath: /home/wvlet
+            - name: tmp
+              mountPath: /tmp
+            - name: cluster-token
+              mountPath: /etc/wvlet/cluster
+              readOnly: true
+            - name: access
+              mountPath: /etc/wvlet/access
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: cluster-token
+          secret:
+            secretName: wvlet-cluster-token
+        - name: access
+          secret:
+            secretName: wvlet-access
+  volumeClaimTemplates:
+    - metadata:
+        name: home
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 20Gi
+---
+# Names each worker: wvlet-worker-0.wvlet-worker, ...
+apiVersion: v1
+kind: Service
+metadata:
+  name: wvlet-worker
+spec:
+  clusterIP: None
+  # A worker joins before it is ready, and is read from while it leaves
+  publishNotReadyAddresses: true
+  selector:
+    app: wvlet-worker
+  ports:
+    - name: pages
+      port: 9092
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: wvlet-worker
+spec:
+  serviceName: wvlet-worker
+  replicas: 3
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: wvlet-worker
+  template:
+    metadata:
+      labels:
+        app: wvlet-worker
+    spec:
+      # Kubernetes stops a worker with SIGTERM, which makes it finish its tasks first. Keep this
+      # longer than --drain-seconds
+      terminationGracePeriodSeconds: 330
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+        - name: wvlet
+          image: ghcr.io/wvlet/wvlet:VERSION
+          args:
+            - cluster
+            - worker
+            - --coordinator=http://wvlet-server:9091
+            - --advertise=$(POD_NAME).wvlet-worker
+            - --port=9092
+            - --drain-seconds=300
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: WVLET_CLUSTER_TOKEN_FILE
+              value: /etc/wvlet/cluster/token
+          ports:
+            - containerPort: 9092
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 9092
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 9092
+            initialDelaySeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: "8"
+              memory: 32Gi
+            limits:
+              memory: 32Gi
+          volumeMounts:
+            # Pages and operator state that don't fit in memory
+            - name: tmp
+              mountPath: /tmp
+            - name: cluster-token
+              mountPath: /etc/wvlet/cluster
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: cluster-token
+          secret:
+            secretName: wvlet-cluster-token
+---
+# Maintenance of the Kubernetes nodes takes one worker at a time
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: wvlet-worker
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: wvlet-worker

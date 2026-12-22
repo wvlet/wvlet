@@ -193,6 +193,8 @@ object OracleSql:
         s"(${print(q)})"
       case E.Aggregated(a) =>
         agg(a)
+      case E.Named(_, value) =>
+        expr(value)
       case E.TryCast(x, to) =>
         s"try_cast(${expr(x)} as ${to.sql})"
       case E.Window(f, args, partition, order, frame, t, ignore) =>

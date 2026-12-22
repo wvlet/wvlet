@@ -72,7 +72,7 @@ object DataFileFormat:
           throw StatusCode
             .NOT_IMPLEMENTED
             .newException(
-              s"Unsupported file to write: ${path} (supported: .parquet, .csv, .tsv, .json, .jsonl, or an Iceberg table folder: save to '<dir>' with format: 'iceberg')"
+              s"Unsupported file to write: ${path} (supported: .parquet, .csv, .tsv, .json, .jsonl, a folder of Parquet files: save to '<dir>/' with format: 'parquet', or an Iceberg table folder: save to '<dir>' with format: 'iceberg')"
             )
 
 end DataFileFormat

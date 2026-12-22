@@ -21,6 +21,7 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.json.JSON
 import wvlet.uni.json.JSON.JSONArray
+import wvlet.uni.json.JSON.JSONDouble
 import wvlet.uni.json.JSON.JSONLong
 import wvlet.uni.json.JSON.JSONObject
 import wvlet.uni.json.JSON.JSONString
@@ -39,13 +40,16 @@ import scala.util.control.NonFatal
   *   a tag the client chose
   * @param source
   *   the client program, as it reports itself
+  * @param project
+  *   the deployed project of a flow run
   */
 case class JobOrigin(
     principal: Principal,
     groups: Set[String],
     kind: JobKind,
     clientTag: Option[String] = None,
-    source: Option[String] = None
+    source: Option[String] = None,
+    project: Option[String] = None
 )
 
 /**
@@ -62,7 +66,8 @@ case class QueueSelector(
     orgs: Set[String] = Set.empty,
     kinds: Set[JobKind] = Set.empty,
     clientTags: Set[String] = Set.empty,
-    sources: Set[String] = Set.empty
+    sources: Set[String] = Set.empty,
+    projects: Set[String] = Set.empty
 ):
   /** The queue of a job this rule matches; None for a job of an org queue whose owner has no org */
   def queueOf(o: JobOrigin): Option[QueuePath] =
@@ -70,7 +75,7 @@ case class QueueSelector(
       allowed.isEmpty || value.exists(allowed.contains)
     if matchesOwner(o.principal, o.groups) &&
       (kinds.isEmpty || kinds.contains(o.kind)) && any(clientTags, o.clientTag) &&
-      any(sources, o.source)
+      any(sources, o.source) && any(projects, o.project)
     then
       queueFor(o.principal)
     else
@@ -106,10 +111,19 @@ end QueueSelector
   * @param queues
   *   the settings of the configured queues; a queue named `${user}` or `${org}` describes the ones
   *   created on demand
+  * @param isConfigured
+  *   whether an admin set the queues up. Without a queues file, flow runs wait for nothing
+  * @param engines
+  *   the jobs each remote engine may run at once, by the name of its connector
+  * @param maxCpuLoad
+  *   the load per CPU ([[CpuMonitor]]) from which no more jobs start in the server's process
   */
 case class QueueConfig(
     queues: Map[QueuePath, QueueLimits] = Map(QueuePath.default -> QueueLimits()),
-    selectors: Seq[QueueSelector] = Nil
+    selectors: Seq[QueueSelector] = Nil,
+    isConfigured: Boolean = false,
+    engines: Map[String, Int] = Map.empty,
+    maxCpuLoad: Option[Double] = None
 ):
   import QueueConfig.*
 
@@ -126,6 +140,11 @@ case class QueueConfig(
         yield p / n
       }
       .headOption
+
+  /** Whether jobs can wait in `path`: a queue of this configuration without queues inside it */
+  def isLeaf(path: QueuePath): Boolean =
+    !path.isRoot &&
+      definitionOf(path).exists(d => !queues.keysIterator.exists(_.names.dropRight(1) == d.names))
 
   /** The settings of a queue other than the root */
   def limitsOf(path: QueuePath): QueueLimits = definitionOf(path)
@@ -180,7 +199,16 @@ object QueueConfig extends LogSupport:
   val default: QueueConfig = QueueConfig()
 
   private val queueKeys    = Set("maxRunning", "maxQueued", "weight", "priority", "queues")
-  private val selectorKeys = Set("queue", "user", "group", "org", "kind", "clientTag", "source")
+  private val selectorKeys = Set(
+    "queue",
+    "user",
+    "group",
+    "org",
+    "project",
+    "kind",
+    "clientTag",
+    "source"
+  )
 
   /** A user or org name as a queue name, where `/` separates queues */
   private[job] def nameOf(s: String): String = s
@@ -282,7 +310,7 @@ object QueueConfig extends LogSupport:
 
     val top =
       try
-        fields(JSON.parse(text), "the file", Set("queues", "selectors"))
+        fields(JSON.parse(text), "the file", Set("queues", "selectors", "engines", "maxCpuLoad"))
       catch
         case e: WvletLangException =>
           throw e
@@ -338,13 +366,44 @@ object QueueConfig extends LogSupport:
                     )
                 ),
                 clientTags = strings(m, "clientTag"),
-                sources = strings(m, "source")
+                sources = strings(m, "source"),
+                projects = strings(m, "project")
               )
             }
             .toSeq
         case Some(_) =>
           fail("selectors must be a list")
-    QueueConfig(queues, selectors)
+
+    val engines =
+      top.get("engines") match
+        case None =>
+          Map.empty
+        case Some(o: JSONObject) =>
+          val names = o.v.map(_._1)
+          names
+            .diff(names.distinct)
+            .headOption
+            .foreach(n => fail(s"engine '${n}' is defined twice"))
+          o.v
+            .flatMap { (name, body) =>
+              val what = s"engine '${name}'"
+              // 0 would hold every job of the engine, without a queue that says so
+              number(fields(body, what, Set("maxRunning")), "maxRunning", what, 1).map(name -> _)
+            }
+            .toMap
+        case Some(_) =>
+          fail("engines must be an object of engines by connector name")
+    val maxCpuLoad = top
+      .get("maxCpuLoad")
+      .map {
+        case JSONLong(n) if n > 0 =>
+          n.toDouble
+        case JSONDouble(d) if d > 0 =>
+          d
+        case _ =>
+          fail("maxCpuLoad must be a number above 0")
+      }
+    QueueConfig(queues, selectors, isConfigured = true, engines, maxCpuLoad)
 
   end parse
 

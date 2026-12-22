@@ -189,9 +189,11 @@ object BenchContents:
       }
     }
 
-  def writeDuckDB(out: File, conn: Connection, sql: String): Unit =
+  /** Write DuckDB's rows; a query that runs longer than `timeoutSeconds` fails (0: no limit) */
+  def writeDuckDB(out: File, conn: Connection, sql: String, timeoutSeconds: Int = 0): Unit =
     val st = conn.createStatement()
     try
+      st.setQueryTimeout(timeoutSeconds)
       val rs = st.executeQuery(sql)
       val md = rs.getMetaData
       val n  = md.getColumnCount

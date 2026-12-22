@@ -14,14 +14,15 @@
 package wvlet.lang.engine.runtime
 
 import wvlet.lang.engine.plan.Optimization
+import wvlet.lang.engine.vector.PType
 
 /**
   * Drops the columns no node above needs, by column id, in one top-down walk after
   * [[ReorderJoins]]. A node's needs are the columns its parent needs plus those its own expressions
   * read; projections drop the expressions nobody needs and scans read only the needed columns.
-  * Aggregations and windows keep their calls (but an unneeded any_value with
-  * `dependent_group_keys`), and the other leaves (VALUES, CTE reads) keep their columns. The root
-  * keeps its output.
+  * Aggregations drop the calls nobody needs with `prune_aggregates` (else only an any_value, with
+  * `dependent_group_keys`), windows keep their calls, and the other leaves (VALUES, CTE reads) keep
+  * their columns. The root keeps its output.
   *
   * The planner also runs it over a shared CTE body with the columns its readers read, so that the
   * body computes only those ([[prune]]).
@@ -90,22 +91,28 @@ object PruneColumns extends Pass:
         // The output is new columns: the input needs only the endpoints
         p.withChildren(Seq(prune(child, (src.refs ++ dst.refs).toSet, ctx, narrow, onCTE)))
       case Aggregate(child, keys, calls, columns) =>
-        // An any_value nobody needs is dropped (`dependent_group_keys` adds them for the group
-        // keys it no longer groups by): its rows are counted by the other calls and keys
-        val nk   = keys.size
-        val keep =
-          if ctx.options.isEnabled(Optimization.DependentGroupKeys) then
-            calls
-              .indices
-              .filterNot(i =>
-                calls(i).name.equalsIgnoreCase("any_value") && !needed.contains(columns(nk + i).id)
-              )
-          else
-            calls.indices
+        // The groups are those of the keys, whichever calls are computed. `dependent_group_keys`
+        // adds an any_value for each group key it no longer groups by
+        val nk                          = keys.size
+        val all                         = ctx.options.isEnabled(Optimization.PruneAggregates)
+        val anyValues                   = ctx.options.isEnabled(Optimization.DependentGroupKeys)
+        def droppable(c: AggregateCall) = all || (anyValues && c.name.equalsIgnoreCase("any_value"))
+        val keep                        = calls
+          .indices
+          .filter(i => needed.contains(columns(nk + i).id) || !droppable(calls(i)))
         val reads = (keys ++ keep.flatMap(calls(_).exprs)).flatMap(_.refs).toSet
         val c     = prune(child, reads, ctx, narrow, onCTE)
         if keep.size == calls.size then
           p.withChildren(Seq(c))
+        else if nk == 0 && keep.isEmpty then
+          // Without keys, the row itself is still needed: a row count reads no column
+          ctx.fired(name)
+          Aggregate(
+            c,
+            keys,
+            IndexedSeq(AggregateCall("count_star", Nil, false, None, PType.Int64)),
+            IndexedSeq(Column(columns.head.id, "agg:count_star()", PType.Int64))
+          )
         else
           ctx.fired(name)
           Aggregate(c, keys, keep.map(calls), columns.take(nk) ++ keep.map(i => columns(nk + i)))

@@ -14,55 +14,104 @@
 package wvlet.lang.server.job
 
 import wvlet.lang.access.AccessControl
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.api.v1.job.QueueInfo
+import wvlet.lang.api.v1.job.QueueLimitsRequest
 import wvlet.lang.api.v1.job.QueueList
 import wvlet.lang.api.v1.job.QueueRequest
 import wvlet.lang.server.QueryService
 import wvlet.lang.server.auth.Authenticator.principalOf
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceStatus
+import wvlet.uni.log.LogSupport
 
-/** Reads the queues of the [[QueryService]] for the caller */
-class QueueApiImpl(queries: QueryService, access: AccessControl) extends QueueApi:
+/**
+  * Reads the queues of the [[QueryService]] for the caller, and changes their limits for an admin
+  */
+class QueueApiImpl(queries: QueryService, limits: QueueLimitStore, access: AccessControl)
+    extends QueueApi
+    with LogSupport:
+
+  private def admission: JobAdmission = queries.admission
 
   override def listQueues(attributes: RequestAttributes): QueueList =
     val viewer = principalOf(attributes)
     val config = queries.queueConfig
-    val usage  = queries.queueUsage
-    val all    = config.queues.keySet ++ usage.keySet + QueuePath.root
     val shown  =
       if access.isAdmin(viewer) then
-        all
+        config.queues.keySet ++ admission.usage.keySet ++ admission.stageUsage.keySet ++
+          admission.changedQueues + QueuePath.root
       else
         val own = config.queuesFor(viewer, access.groupsOf(viewer))
         own.flatMap(q => q.names.inits.map(QueuePath(_)))
-    QueueList(
-      shown
-        .toSeq
-        .sortBy(_.names)(using Ordering.Implicits.seqOrdering)
-        .map { q =>
-          val limits            = queries.limitsOf(q)
-          val (running, queued) = usage.getOrElse(q, (0, 0))
-          QueueInfo(
-            path = q.toString,
-            maxRunning = limits.maxRunning,
-            maxQueued = limits.maxQueued,
-            weight = limits.weight,
-            priority = limits.priority,
-            running = running,
-            queued = queued,
-            onDemand = q.names.exists(QueueConfig.isPlaceholder)
-          )
-        }
-    )
+    QueueList(infoOf(shown.toSet))
 
-  end listQueues
+  private def infoOf(shown: Set[QueuePath]): Seq[QueueInfo] =
+    val usage  = admission.usage
+    val stages = admission.stageUsage
+    // The queue of another org or user must not be named to those who can't see it
+    val waits = admission.waitingReasons(shown.contains)
+    shown
+      .toSeq
+      .sortBy(_.names)(using Ordering.Implicits.seqOrdering)
+      .map { q =>
+        val limits                        = admission.limitsOf(q)
+        val (running, queued)             = usage.getOrElse(q, (0, 0))
+        val (runningStages, queuedStages) = stages.getOrElse(q, (0, 0))
+        QueueInfo(
+          path = q.toString,
+          maxRunning = limits.maxRunning,
+          maxQueued = limits.maxQueued,
+          weight = limits.weight,
+          priority = limits.priority,
+          running = running,
+          queued = queued,
+          onDemand = q.names.exists(QueueConfig.isPlaceholder),
+          runningStages = runningStages,
+          queuedStages = queuedStages,
+          waitingReason = waits.get(q),
+          isChanged = admission.isChanged(q)
+        )
+      }
 
   override def getQueue(request: QueueRequest, attributes: RequestAttributes): QueueInfo =
+    val path = QueuePath.parse(request.path).toString
     listQueues(attributes)
       .queues
-      .find(_.path == request.path)
+      .find(_.path == path)
       .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Queue not found: ${request.path}"))
+
+  override def setLimits(request: QueueLimitsRequest, attributes: RequestAttributes): QueueInfo =
+    val caller = principalOf(attributes)
+    if !access.isAdmin(caller) then
+      throw StatusCode
+        .PERMISSION_DENIED
+        .newException("Only server admins can change the limits of queues")
+    val path                          = QueuePath.parse(request.path)
+    def invalid(msg: String): Nothing = throw StatusCode.INVALID_ARGUMENT.newException(msg)
+    if !limits.isKnown(path) then
+      throw ServiceStatus.NOT_FOUND_U5.newException(s"Queue not found: ${request.path}")
+    def atLeast(min: Int, name: String, value: Option[Int]): Unit = value
+      .filter(_ < min)
+      .foreach(n => invalid(s"${name} must be at least ${min}: ${n}"))
+    atLeast(0, "maxRunning", request.maxRunning)
+    atLeast(1, "maxQueued", request.maxQueued)
+    atLeast(1, "weight", request.weight)
+    if path.isRoot && (request.weight.isDefined || request.priority.isDefined) then
+      invalid("The whole server has no weight and priority")
+    val changes = QueueOverride(
+      request.maxRunning,
+      request.maxQueued,
+      request.weight,
+      request.priority
+    )
+    if changes.isEmpty && !request.reset then
+      invalid("No setting to change")
+    limits.set(path, changes, request.reset)
+    info(s"${caller.user} changed queue '${path}': ${admission.limitsOf(path)}")
+    infoOf(Set(path)).head
+
+  end setLimits
 
 end QueueApiImpl

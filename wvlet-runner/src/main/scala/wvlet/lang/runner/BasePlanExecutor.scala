@@ -285,6 +285,21 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       )
 
   /**
+    * Run `body` of a transaction block of `session` with names resolving in the catalog of `block`,
+    * the block's own session, which has the tables it stages
+    */
+  protected def withBlockCatalog[A](session: WvletEngineSession, block: WvletEngineSession)(
+      body: => A
+  )(using context: Context): A =
+    val global = context.global
+    if global.defaultCatalog eq session.catalog then
+      global.defaultCatalog = block.catalog
+    try body
+    finally
+      if global.defaultCatalog eq block.catalog then
+        global.defaultCatalog = session.catalog
+
+  /**
     * Called for each result as it is produced, in execution order and including those of debug
     * blocks, so that a caller sees the results before a statement that fails
     */
@@ -341,6 +356,15 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   def setFinalQueryOutput(output: PlanExecutor.FinalQueryOutput): this.type =
     currentFinalQueryOutput = output
     this
+
+  private var inTransactionBlock = false
+
+  /**
+    * Whether the final query's rows must be kept as [[SpooledRows]] instead of going to the
+    * caller's [[ResultSink]] now: the running transaction block may still conflict and run again.
+    * The sink gets them once the block ended
+    */
+  protected def holdsFinalRows: Boolean = inTransactionBlock
 
   /** Spooled and streamed results not handed over by [[takeSpooled]] yet */
   protected val spooledResults = scala
@@ -498,7 +522,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
 
   private def executePlan(executionPlan: ExecutionPlan, context: Context): QueryResult =
     var lastResult: QueryResult = QueryResult.empty
-    val results                 = List.newBuilder[QueryResult]
+    val results                 = scala.collection.mutable.ListBuffer.empty[QueryResult]
     // Failed tests so far, which make a transaction block discard its writes
     var failedTests = 0
     val tested      = testedQueries(executionPlan)
@@ -557,6 +581,65 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
       else
         report(executeQuery(plan))
 
+    def processTransaction(block: TransactionBlock, body: ExecutionPlan)(using Context): Unit =
+      val (reportedBefore, spooledBefore) = (results.size, spooledResults.size)
+      val (failedBefore, inputBefore)     = (failedTests, lastResult)
+
+      // A block runs again after a conflict, and only its last run counts
+      def discardRun(): Unit =
+        results.dropRightInPlace(results.size - reportedBefore)
+        failedTests = failedBefore
+        lastResult = inputBefore
+        val spooled = spooledResults.drop(spooledBefore).toList
+        spooledResults.dropRightInPlace(spooled.size)
+        spooled.foreach(_.close())
+
+      // The rows of the final query that waited for the block's end
+      def sendHeldRows(): Unit =
+        finalQueryOutput match
+          case PlanExecutor.FinalQueryOutput.Consumed(sink) =>
+            spooledResults
+              .drop(spooledBefore)
+              .toList
+              .foreach {
+                case rows: SpooledRows =>
+                  val sent =
+                    try
+                      rows.consumeInto(sink)
+                    finally
+                      spooledResults -= rows
+                      rows.close()
+                  results.mapInPlace(r =>
+                    if r eq rows then
+                      sent
+                    else
+                      r
+                  )
+                  if lastResult eq rows then
+                    lastResult = sent
+                case _ =>
+              }
+          case _ =>
+
+      try
+        inTransactionBlock = true
+        try
+          executeTransaction(block) { () =>
+            discardRun()
+            process(body)
+            val passed = failedTests == failedBefore
+            if !passed && !block.rollback then
+              workEnv.warn("A test in the transaction block failed, so its writes were discarded")
+            passed
+          }
+        finally inTransactionBlock = false
+        sendHeldRows()
+      catch
+        case e: Throwable =>
+          discardRun()
+          throw e
+    end processTransaction
+
     def process(e: ExecutionPlan)(using ctx: Context): QueryResult =
       e match
         case q: ExecuteQuery if failing.exists(_ eq q) =>
@@ -605,14 +688,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
           GenSQL.bindVal(v)
           QueryResult.empty
         case ExecuteTransaction(block, body) =>
-          executeTransaction(block) { () =>
-            val failedBefore = failedTests
-            process(body)
-            val passed = failedTests == failedBefore
-            if !passed && !block.rollback then
-              workEnv.warn("A test in the transaction block failed, so its writes were discarded")
-            passed
-          }
+          processTransaction(block, body)
           QueryResult.empty
         case ExecuteFor(loop, body) =>
           val results = List.newBuilder[QueryResult]
@@ -795,3 +871,7 @@ abstract class BasePlanExecutor(val workEnv: WorkEnv) extends LogSupport with Au
   end executeCommand
 
 end BasePlanExecutor
+
+object BasePlanExecutor:
+  /** The rows of a transaction block's final query kept in memory until its commit; more spill */
+  private[runner] val HeldRowsMemoryBytes: Long = 16L << 20

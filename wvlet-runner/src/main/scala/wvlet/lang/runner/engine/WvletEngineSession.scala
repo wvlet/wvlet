@@ -42,6 +42,7 @@ import wvlet.lang.engine.EngineResult
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.plan.ColumnNotFound
+import wvlet.lang.engine.plan.Optimization
 import wvlet.lang.engine.plan.OptimizerOptions
 import wvlet.lang.engine.catalog.BenchmarkCatalogs
 import wvlet.lang.engine.catalog.CsvSource
@@ -142,8 +143,17 @@ import scala.util.control.NonFatal
   *
   * Tables of the profile's hosted catalogs (`Profile.withHostedCatalogs`) are read as
   * `<catalog>.<schema>.<table>`.
+  *
+  * Clients of a server share a session. A `transaction { … }` block runs on a session of its own
+  * ([[transaction]]): a copy of its `owner` with separate staged writes and table registrations.
   */
-class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSupport:
+class WvletEngineSession private (
+    config: ConnectorConfig,
+    baseDir: String,
+    owner: Option[WvletEngineSession]
+) extends LogSupport:
+  def this(config: ConnectorConfig, baseDir: String) = this(config, baseDir, None)
+
   private val s3Settings: S3Settings =
     val endpoint =
       property("s3Endpoint", "an http(s) URL without user info")(s =>
@@ -158,7 +168,10 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       anonymous = booleanProperty("s3Anonymous")
     )
 
-  val engine: WvletEngine = WvletEngine(baseDir = baseDir, s3 = s3Settings)
+  val engine: WvletEngine =
+    owner.fold(WvletEngine(baseDir = baseDir, s3 = s3Settings))(o =>
+      o.engine.withCatalog(o.engine.catalog.snapshot())
+    )
 
   private val catalogName = config.catalog.getOrElse(WvletEngineSession.connectorType)
   private val schemaName  = config.schema.getOrElse("main")
@@ -169,7 +182,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // The profile's hosted catalogs, by lower-case name
   private val hosted: Map[String, HostedCatalog] =
-    config.hostedCatalogs.map(c => c.name.toLowerCase -> HostedCatalog.of(c)).toMap
+    owner.fold(config.hostedCatalogs.map(c => c.name.toLowerCase -> HostedCatalog.of(c)).toMap)(
+      _.hosted
+    )
 
   // One open catalog per database id, shared by the aliases and paths of one database
   private val openCatalogs = mutable.HashMap.empty[String, LogCatalog]
@@ -247,7 +262,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     }
 
   // The folder of one L-Store database per schema (`lstoreSchemas`)
-  private val schemaDatabaseRoot: Option[String] = storageFolder("lstoreSchemas")
+  private val schemaDatabaseRoot: Option[String] =
+    owner.fold(storageFolder("lstoreSchemas"))(_.schemaDatabaseRoot)
 
   // The L-Store databases of the schemas other than the connector's, by lower-case schema name
   private val schemaDatabases = mutable.LinkedHashMap.empty[String, LogWarehouse]
@@ -258,6 +274,17 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * schema in the folder of its `lstoreSchemas` property
     */
   val warehouse: Option[Warehouse] =
+    owner.fold(openWarehouse())(
+      _.warehouse
+        .map {
+          case l: LogWarehouse =>
+            l.sibling()
+          case w =>
+            w
+        }
+    )
+
+  private def openWarehouse(): Option[Warehouse] =
     val storages = Seq(
       "warehouse"     -> storageFolder("warehouse"),
       "lstore"        -> storageFolder("lstore"),
@@ -293,7 +320,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               "only one of them"
           )
 
-  end warehouse
+  end openWarehouse
 
   // The folder name of `schema`'s L-Store database, when the schema can name one
   private def schemaFolder(schema: String): Option[String] = Some(schema.toLowerCase).filter(n =>
@@ -369,10 +396,11 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       .foreach(schemaDatabase(_, create = false))
   }
 
-  registerConfiguredTables()
-  registerBenchmarkTables()
-  registerWarehouseTables()
-  openSchemaDatabases()
+  if owner.isEmpty then
+    registerConfiguredTables()
+    registerBenchmarkTables()
+    registerWarehouseTables()
+    openSchemaDatabases()
 
   // A rejected s3Endpoint may hold keys, so it is not printed
   private def property[A](key: String, expected: String)(parse: String => Option[A]): Option[A] =
@@ -732,9 +760,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // ---- Transaction blocks ----
 
-  // Whether a transaction block is running, and the L-Store database it writes to once a write
-  // picks one
-  private var inTransaction                       = false
+  // Whether this session runs a transaction block, and the L-Store database it writes to once a
+  // write picks one
+  private def inTransaction: Boolean              = owner.isDefined
   private var transactionDb: Option[LogWarehouse] = None
 
   /** The L-Store database (alias, else folder) the running transaction block has written to */
@@ -764,58 +792,141 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         w
 
   /**
-    * Run `body` as a transaction block: its writes to one L-Store database are staged, and reads in
-    * it see them. When `body` returns true (no test failed) and `rollback` is false, they commit at
-    * one version; otherwise, or on an error, they are discarded. A conflict with a concurrent
-    * commit re-runs the block against the new version, up to
+    * Run `body` as a transaction block, on a session of its own that `body` receives and whose
+    * statements it runs: its writes to one L-Store database are staged, reads in it see them, and
+    * other users of this session don't. When `body` returns true (no test failed) and `rollback` is
+    * false, they commit at one version; otherwise, or on an error, they are discarded. A conflict
+    * with a concurrent commit re-runs the block against the new version, up to
     * [[WvletEngineSession.TransactionRetries]] times.
     */
-  def transaction(rollback: Boolean)(body: => Boolean): Unit =
+  def transaction(rollback: Boolean)(body: WvletEngineSession => Boolean): Unit =
     if inTransaction then
       throw StatusCode.SYNTAX_ERROR.newException("transaction blocks don't nest")
     def attempt(retries: Int): Unit =
-      refreshWarehouse()
-      inTransaction = true
-      transactionDb = None
+      val block   = openBlock()
       val publish =
         try
-          // Every database reads the version the block starts on, plus what the block stages
-          logWarehouses.foreach(_.beginTransaction())
-          body && !rollback
+          body(block) && !rollback
         catch
           case e: Throwable =>
             try
-              endTransaction(publish = false)
+              endBlock(block, publish = false)
             catch
               case cleanup: Throwable =>
                 e.addSuppressed(cleanup)
             throw e
       try
-        endTransaction(publish)
+        endBlock(block, publish)
       catch
         case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT && retries > 0 =>
           debug(s"Re-running the transaction block after a conflict: ${e.getMessage}")
           attempt(retries - 1)
     attempt(WvletEngineSession.TransactionRetries)
 
-  // Commits or discards what the open block staged, registers the tables as committed, then runs
-  // the after-write maintenance of a committed block once
-  private def endTransaction(publish: Boolean): Unit =
-    val db = transactionDb
-    inTransaction = false
-    transactionDb = None
+  // A session for one transaction block, reading every L-Store database at the version its staged
+  // changes are based on
+  private def openBlock(): WvletEngineSession =
+    refreshWarehouse()
+    val block = synchronized {
+      if building && logWarehouses.nonEmpty then
+        throw StatusCode
+          .NOT_IMPLEMENTED
+          .newException("A transaction block can't run while a build is open on its session")
+      val b = new WvletEngineSession(config, baseDir, Some(this))
+      b.openCatalogs ++= openCatalogs
+      b.attached ++= attached.map((alias, w) => alias -> w.sibling())
+      b.schemaDatabases ++= schemaDatabases.map((schema, w) => schema -> w.sibling())
+      b.temporaries ++= temporaries
+      b.schemas ++= schemas
+      b
+    }
+    block.catalog.addAll(catalog)
+    try
+      block.beginBlock()
+      block
+    catch
+      case e: Throwable =>
+        block.logWarehouses.filter(_.inTransaction).foreach(_.endTransaction(publish = false))
+        throw e
+
+  // The tables outside L-Store and the schemas that a block started with
+  private var inheritedTables  = Map.empty[String, TableSource]
+  private var inheritedSchemas = Set.empty[String]
+
+  private def beginBlock(): Unit =
+    // The owner's registrations may be behind the version the block starts on
+    engine.catalog.registeredTables.filter(isLogTable).foreach(t => engine.catalog.drop(t.name))
+    logWarehouses.foreach(_.beginTransactionWithTables().foreach(register))
+    inheritedTables = sessionTables
+    inheritedSchemas = schemas.toSet
+
+  private def isLogTable(t: TableSource): Boolean =
+    t.isInstanceOf[WarehouseTable] && !synchronized(temporaries(t.name.toLowerCase)) &&
+      logOf(t.name).isDefined
+
+  // The registered tables that no L-Store database holds, by lower-case name
+  private def sessionTables: Map[String, TableSource] =
+    engine.catalog.registeredTables.filterNot(isLogTable).map(t => t.name.toLowerCase -> t).toMap
+
+  // Commits or discards what `block` staged, registers the tables as committed, then runs the
+  // after-write maintenance of a committed block once
+  private def endBlock(block: WvletEngineSession, publish: Boolean): Unit =
+    val db        = block.transactionDb
     val tables    = db.map(_.stagedTables).getOrElse(Nil)
     var committed = false
     try
       try
-        try logWarehouses
+        try block
+            .logWarehouses
             .filter(w => w.inTransaction && !db.exists(_ eq w))
             .foreach(_.endTransaction(publish = false))
         finally db.foreach(w => committed = w.endTransaction(publish).isDefined)
-      finally refreshWarehouse()
+      finally
+        block.stopScriptFunctions()
+        adoptSessionTables(block)
+        if committed then
+          // Schemas created without a table, which registering tables doesn't add
+          block.catalog.listSchemaNames.foreach(addCompileSchema)
+        refreshWarehouse()
     finally
       if committed then
-        db.foreach(writer.maintain(_, tables))
+        // This session's own warehouse keeps count of what expiry is due, unless it switched branch
+        db.map(w => logWarehouses.find(_.catalog eq w.catalog).getOrElse(w))
+          .foreach(writer.maintain(_, tables))
+
+  private def addCompileSchema(name: String): Unit = catalog.createSchema(
+    Catalog.TableSchema(Some(catalogName), name),
+    Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+  )
+
+  // Takes over what `block` made that isn't part of its transaction: tables in memory, such as the
+  // summary of a flow run, and the databases of new schemas
+  private def adoptSessionTables(block: WvletEngineSession): Unit = synchronized {
+    block
+      .schemaDatabases
+      .foreach { (schema, w) =>
+        if !schemaDatabases.contains(schema) then
+          openCatalogs.getOrElseUpdate(w.catalog.id, w.catalog)
+          schemaDatabase(schema, create = false)
+      }
+    val created = block.schemas.toSet -- block.inheritedSchemas
+    schemas ++= created
+    created.foreach(addCompileSchema)
+    schemas --= block.inheritedSchemas -- block.schemas
+    val tables = block.sessionTables
+    tables.foreach { (name, t) =>
+      if !block.inheritedTables.get(name).exists(_ eq t) then
+        writer.forgetSpec(name)
+        if block.temporaries(name) then
+          registerTemporary(t)
+        else
+          register(t)
+    }
+    (block.inheritedTables.keySet -- tables.keySet).foreach { name =>
+      temporaries -= name
+      unregisterTable(name)
+    }
+  }
 
   // Statements that attach or pin databases, or name a committed version, run outside blocks
   private def outsideTransaction(what: String): Unit =
@@ -825,7 +936,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   // ---- GPU offload: the `gpu` connector property, `use gpu`, and `use cpu` ----
 
   @volatile
-  private var gpuOn: Boolean =
+  private var gpuOn: Boolean = owner.fold(gpuRequested)(_.gpuOn)
+
+  private def gpuRequested: Boolean =
     val requested = property("gpu", "true or false")(_.toBooleanOption)
     if requested.contains(true) && !Accelerators.isGpuInstalled && !Accelerators.isGpuDisabled then
       warn(
@@ -839,7 +952,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // The engine running queries on the CPU: `engine`, or a copy with other planner optimizations
   @volatile
-  private var cpuEngine: WvletEngine = engine
+  private var cpuEngine: WvletEngine = owner.fold(engine)(_.cpuEngine.withCatalog(engine.catalog))
 
   /**
     * Run the following queries with only the planner optimizations `o` enables, e.g. to compare a
@@ -851,7 +964,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
   }
 
   @volatile
-  private var cluster: Option[PlanAccelerator] = None
+  private var cluster: Option[PlanAccelerator] = owner.flatMap(_.cluster)
 
   /** Offer the queries of this session that don't use the GPU to the cluster behind `a` */
   def useCluster(a: PlanAccelerator): Unit = cluster = Some(a)
@@ -889,6 +1002,8 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
     * accelerator. Fails with the reason when the GPU can't run here. Returns a message for the user
     */
   def useDevice(device: String): String =
+    // The choice outlives the block
+    owner.foreach(_.useDevice(device))
     device match
       case WvletEngineSession.CpuDevice =>
         gpuOn = false
@@ -1512,7 +1627,9 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // Registers database `w` under `alias`
   private def install(alias: String, w: LogWarehouse): Unit =
-    attached(alias) = w
+    synchronized {
+      attached(alias) = w
+    }
     w.tables.foreach(register)
 
   // An alias must name no other catalog and no attached database
@@ -1576,7 +1693,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
 
   // The database that names without a catalog part resolve in: one imported, after `use <alias>`
   @volatile
-  private var currentDb: Option[String] = None
+  private var currentDb: Option[String] = owner.flatMap(_.currentDb)
 
   /**
     * The compile-time catalog of database `alias`, imported on this session:
@@ -2540,18 +2657,47 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
       case _ =>
         saveStatement(save)
 
+  // The engine whose query writes a folder of Parquet files: with a cluster, its tasks write them
+  private def folderEngine(using Context): WvletEngine =
+    if cluster.isDefined && cpuEngine.optimizer.isEnabled(Optimization.DistributedWrites) then
+      queryEngine
+    else
+      engine
+
+  // Why the cluster's workers can't write the rows of `save`
+  private def whyNotOnWorkers(save: Save)(using ctx: Context): Option[String] =
+    val writesFolder =
+      save match
+        case s: SaveTo if s.isForFile =>
+          TableWriter.isParquetFolder(s.targetName, saveOptionsOf(s))
+        case a: AppendTo if a.isForFile =>
+          TableWriter.isParquetFolder(ctx.dataFilePath(a.targetName))
+        case _ =>
+          false
+    if !writesFolder then
+      Some("workers write only folders of Parquet files")
+    else
+      Option.when(!cpuEngine.optimizer.isEnabled(Optimization.DistributedWrites))(
+        "distributed_writes is off"
+      )
+
   // Runs a save statement
   private def saveStatement(save: Save)(using ctx: Context): Unit =
     def tableName(s: Save): String = tableKey(s.targetName)
     guarded {
-      GenSQL.bindSaveTarget(pinReads(save)) match
+      val bound = GenSQL.bindSaveTarget(pinReads(save))
+      if cluster.isDefined then
+        whyNotOnWorkers(bound).foreach(why =>
+          ctx.queryProgressMonitor.engineQueryPlaced(s"the local engine: ${why}")
+        )
+      bound match
         case s if s.isForTable && saveToHosted(s) =>
         case s: SaveTo if s.isForFile             =>
           writer
-            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s))
+            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s), folderEngine)
             .foreach(registerSchema)
         case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
-          writer.appendToFile(ctx.dataFilePath(a.targetName), a.child)
+          writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, folderEngine)
         case s: SaveTo if s.isForTable =>
           registerSchema(writer.saveTo(tableName(s), s.child, ifNotExists = s.ifNotExists))
         case a: AppendTo if a.isForTable && a.isMerge =>
@@ -2598,6 +2744,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
               s"${other.nodeName} is not supported by the wvlet engine yet " +
                 "(supported: save to, append to, and delete on tables, and save to / append to a file)"
             )
+      end match
     }
 
   end saveStatement
@@ -3634,7 +3781,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           schemaDatabase(name, create = true)
         else
           warehouse.foreach(_.createSchema(name))
-        schemas += name.toLowerCase
+        synchronized(schemas += name.toLowerCase)
         catalog.createSchema(
           Catalog.TableSchema(Some(catalogName), name),
           Catalog.CreateMode.CREATE_IF_NOT_EXISTS
@@ -3664,7 +3811,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
             dropSchemaDatabase(name)
           else
             warehouse.foreach(_.dropSchema(name))
-          schemas -= name.toLowerCase
+          synchronized(schemas -= name.toLowerCase)
       case a: AlterTable =>
         checkNotHosted(a.table.fullName, "alter table")
         val key = tableKey(a.table.fullName)

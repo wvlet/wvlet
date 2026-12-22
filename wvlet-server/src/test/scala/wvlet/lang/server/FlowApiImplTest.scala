@@ -12,6 +12,11 @@ import wvlet.lang.runner.StageRunRecord
 import wvlet.lang.test.WvletDITest
 import wvlet.lang.access.Principal
 import wvlet.lang.server.auth.Authenticator
+import wvlet.lang.server.job.JobAdmission
+import wvlet.lang.server.job.JobStore
+import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.server.job.QueueConfig
+import wvlet.lang.server.job.QueueLimits
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceException
 
@@ -112,6 +117,9 @@ class FlowApiImplTest extends WvletDITest:
       .bindInstance[ProjectStore](ProjectStore(s"${workDir}/.wvlet/projects"))
       .bindInstance[ProjectAuthorizer](ProjectAuthorizer.allowAll)
       .bindInstance[AccessControl](AccessControl.allowAll)
+      .bindInstance[JobAdmission](JobAdmission(QueueLimits(), QueueConfig.default))
+      .bindProvider((_: WorkEnv) => JobStore.open(JobStoreConfig(s"${workDir}/.wvlet/jobs")))
+      .onShutdown(_.close())
 
   test("return the stage graph of the work folder's flows") {
     val graph = dep[FlowApi].getFlowGraph(FlowApi.FlowGraphRequest(), admin)

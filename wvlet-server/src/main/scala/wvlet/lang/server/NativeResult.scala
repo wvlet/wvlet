@@ -17,7 +17,6 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.distributed.Crc32c
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.engine.vector.Batch
-import wvlet.lang.engine.vector.PType
 import wvlet.lang.engine.vector.Schema
 import wvlet.lang.runner.ResultArrow
 import wvlet.lang.runner.ResultSink
@@ -74,19 +73,7 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
 
   /** Store the rows of a query that ran on another engine */
   def storeRows(t: TableRows, batchBytes: Long, isTruncated: Boolean): Unit =
-    val fields  = t.schema.fields
-    val types   = fields.map(f => PType.fromDataType(f.dataType)).toIndexedSeq
-    val encoder = ResultArrow.StreamEncoder(
-      fields.map(_.name.name).toIndexedSeq,
-      types,
-      batchBytes,
-      append
-    )
-    val rows = t
-      .positionalRows
-      .getOrElse(t.rows.map(r => fields.map(f => r.getOrElse(f.name.name, null)).toIndexedSeq))
-    rows.grouped(RowChunk).foreach(chunk => encoder.addRows(chunk.toIndexedSeq))
-    encoder.finish()
+    ResultArrow.encodeRows(t, batchBytes, append)
     synchronized {
       truncated = isTruncated
     }
@@ -228,9 +215,6 @@ final class NativeResult(val slug: String, folder: IOPath, memoryBudget: Long, p
 end NativeResult
 
 object NativeResult:
-  // Rows of another engine's result encoded at a time
-  private val RowChunk = 8192
-
   private val random = SecureRandom()
 
   /** A new slug: 128 random bits, URL-safe */

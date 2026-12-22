@@ -40,6 +40,10 @@ ARROW_FUNCTION_CALLBACK = ctypes.CFUNCTYPE(
     None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
     ctypes.c_void_p)
 
+# The callback type of wvlet_engine_query_arrow: (user_data, ipc_stream, size)
+ARROW_BATCH_CALLBACK = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64)
+
 
 def load_native_library() -> Tuple[Optional[ctypes.CDLL], Optional[str]]:
     """Returns (library, None), or (None, the reason it is unavailable).
@@ -70,6 +74,11 @@ def load_native_library() -> Tuple[Optional[ctypes.CDLL], Optional[str]]:
     lib.wvlet_engine_close.argtypes = [ctypes.c_int64]
     lib.wvlet_free_string.restype = None
     lib.wvlet_free_string.argtypes = [ctypes.c_void_p]
+    # Libraries before Arrow results lack this; Connection.query_arrow says so
+    if hasattr(lib, "wvlet_engine_query_arrow"):
+        lib.wvlet_engine_query_arrow.restype = ctypes.c_void_p
+        lib.wvlet_engine_query_arrow.argtypes = [
+            ctypes.c_int64, ctypes.c_char_p, ARROW_BATCH_CALLBACK, ctypes.c_void_p]
     # Libraries before user-defined functions lack these; Connection.create_function says so
     if hasattr(lib, "wvlet_engine_create_function"):
         lib.wvlet_engine_create_function.restype = ctypes.c_void_p

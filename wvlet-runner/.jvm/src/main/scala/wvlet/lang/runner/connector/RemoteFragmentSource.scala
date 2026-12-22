@@ -20,6 +20,7 @@ import wvlet.lang.compiler.codegen.KeyFilterSQL
 import wvlet.lang.compiler.connector.SqlConnector
 import wvlet.lang.compiler.query.QueryAudit
 import wvlet.lang.compiler.query.QueryProgressMonitor
+import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.connector.CatalogProvider
 import wvlet.lang.connector.Connector
 import wvlet.lang.connector.DBConnector
@@ -479,7 +480,7 @@ class JdbcFragmentSource(
       case e: Throwable =>
         running.foreach(_.close())
         conn.close()
-        throw e
+        throw DuckDBFileAccess.deniedError(e).getOrElse(e)
 
 end JdbcFragmentSource
 

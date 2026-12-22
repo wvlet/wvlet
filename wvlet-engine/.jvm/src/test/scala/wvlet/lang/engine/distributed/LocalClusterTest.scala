@@ -180,7 +180,6 @@ class LocalClusterTest extends UniTest:
         .withChunkRows(500)
         .withPageRows(100)
         .withHeartbeatMillis(20)
-        .withLeaseMillis(300)
     )
     try
       // The worker that starts the first attempt of task 1 of the first stage dies
@@ -207,7 +206,6 @@ class LocalClusterTest extends UniTest:
         .withChunkRows(500)
         .withPageRows(100)
         .withHeartbeatMillis(20)
-        .withLeaseMillis(300)
     )
     try
       // The first worker to start a task that reads an exchange dies

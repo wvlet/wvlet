@@ -13,6 +13,8 @@
  */
 package wvlet.lang.compiler.typer
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.CompilationUnit
 import wvlet.lang.compiler.Compiler
 import wvlet.lang.compiler.CompilerOptions
@@ -31,12 +33,12 @@ import scala.collection.mutable.ListBuffer
   */
 class LambdaTypingTest extends UniTest:
 
-  private def generateSQL(wv: String): String =
-    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = DBType.DuckDB))
+  private def generateSQL(wv: String, dbType: DBType = DBType.DuckDB): String =
+    val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
     val unit     = CompilationUnit.fromWvletString(wv)
     val result   = compiler.compileSingleUnit(unit)
     result.reportAllErrors
-    GenSQL.generateSQL(unit)(using result.context)
+    GenSQL.generateSQL(unit)(using result.context).replaceAll("\\s+", " ")
 
   private def compileLambdas(wv: String, dbType: DBType = DBType.DuckDB): List[LambdaExpr] =
     val compiler = Compiler(CompilerOptions(workEnv = WorkEnv("."), dbType = dbType))
@@ -135,6 +137,84 @@ class LambdaTypingTest extends UniTest:
     lambdas.size shouldBe 2
     lambdas.flatMap(_.args).forall(_.dataType.isResolved) shouldBe true
     lambdas.flatMap(_.args.map(_.leafName)).toSet shouldBe Set("x", "s")
+  }
+
+  test("choose the methods of a lambda in a def by the elements of the list it is called with") {
+    val defs = "def f(a: array) = a.transform(x -> x.length)\n"
+    generateSQL(s"${defs}select f(['ab', 'c']) as v", DBType.Trino) shouldContain "x -> length(x)"
+    generateSQL(s"${defs}select f([[1, 2], [3]]) as v", DBType.Trino) shouldContain
+      "x -> cardinality(x)"
+    generateSQL("def f(a: array) = a.transform(x -> x.upper)\nselect f(['ab']) as v") shouldContain
+      "upper(x)"
+  }
+
+  test("choose the methods of nested lambdas and reduce in a def") {
+    generateSQL(
+      "def f(a: array) = a.transform(x -> x.transform(y -> y.upper).length)\nselect f([['a']]) as v",
+      DBType.Trino
+    ) shouldContain "x -> cardinality(transform(x, y -> upper(y)))"
+    generateSQL(
+      "def f(a: array) = a.reduce(0, (acc, x) -> acc + x.length)\nselect f(['ab']) as v",
+      DBType.Trino
+    ) shouldContain "acc + length(x)"
+  }
+
+  test("choose the methods for each call of a def") {
+    val defs = "def f(a: array) = a.transform(x -> x.length)\n"
+    val sql  = generateSQL(s"${defs}select f(['ab']) as v, f([[1]]) as w", DBType.Trino)
+    sql shouldContain "transform(ARRAY['ab'], x -> length(x))"
+    sql shouldContain "transform(ARRAY[ARRAY[1]], x -> cardinality(x))"
+  }
+
+  test("choose the methods of a lambda in a def of a type") {
+    val sql = generateSQL(
+      """type array[A] = {
+        |  def length: int = sql"cardinality(${this})"
+        |  def transform(f: sql): array[any] = sql"transform(${this}, ${f})"
+        |  def lens = this.transform(x -> x.length)
+        |}
+        |select ['ab'].lens as v, [[1]].lens as w""".stripMargin,
+      DBType.Trino
+    )
+    sql shouldContain "transform(ARRAY['ab'], x -> length(x))"
+    sql shouldContain "transform(ARRAY[ARRAY[1]], x -> cardinality(x))"
+  }
+
+  test("inline defs that call each other in lambdas") {
+    val n    = 15
+    val defs = (2 to n).map(i => s"def f${i}(a: array) = a.transform(x -> f${i - 1}([x]))")
+    val sql  = generateSQL(
+      s"def f1(a: array) = a.transform(x -> x.length)\n${defs.mkString(
+          "\n"
+        )}\nselect f${n}(['ab']) as v",
+      DBType.Trino
+    )
+    sql.split("transform\\(").length - 1 shouldBe n
+    sql shouldContain "length(x)"
+  }
+
+  test("inline nested calls that take a lambda once") {
+    val calls = (1 to 25).foldLeft("a")((e, _) => s"g(${e}, x -> x + 1)")
+    val sql   = generateSQL(
+      s"def g(a: array, h: sql) = a.transform(h)\ndef f(a: array) = ${calls}\nselect f([1]) as v"
+    )
+    sql.split("list_transform\\(").length - 1 shouldBe 25
+  }
+
+  test("report defs that call themselves with a lambda or in one") {
+    List(
+      "def f(a: array) = a.transform(x -> f(x))\nselect f([[1]]) as v",
+      "def f(a: array, g: sql) = f(a, x -> x + a.length)\nselect f([1], y -> y) as v",
+      "def f(a: array) = g(a, x -> x + a.length)\ndef g(a: array, h: sql) = f(a)\nselect f([1]) as v",
+      "def f(a: array, g: sql) = sql\"list_concat(${f(a, x -> x)}, ${f(a, x -> x)})\"\nselect f([1], y -> y) as v",
+      "type string = { def g = f([this]) }\ndef f(a: array) = a.transform(x -> x.g + x.g)\nselect f(['a']) as v",
+      "def c = [1].transform(x -> c)\nselect c as v",
+      "def w(x: int): int = x\ndef g(x: int): int = w(x) over (order by g(x))\nselect g(1) as v"
+    ).foreach { wv =>
+      intercept[WvletLangException] {
+        generateSQL(wv)
+      }.statusCode shouldBe StatusCode.RECURSIVE_FUNCTION_REFERENCE
+    }
   }
 
 end LambdaTypingTest

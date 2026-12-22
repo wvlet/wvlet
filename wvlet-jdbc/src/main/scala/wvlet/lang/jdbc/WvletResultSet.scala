@@ -222,8 +222,10 @@ class WvletResultSet(rows: WvletEmbedCursor, statement: Statement | Null = null,
     else
       d.setScale(scale, java.math.RoundingMode.HALF_UP)
 
-  override def getBytes(columnIndex: Int): Array[Byte] = orNull(value(columnIndex), Values.toBytes)
-    .asInstanceOf[Array[Byte]]
+  override def getBytes(columnIndex: Int): Array[Byte] = orNull(
+    value(columnIndex),
+    Values.toBytes(_, typeName(columnIndex))
+  ).asInstanceOf[Array[Byte]]
 
   override def getDate(columnIndex: Int): java.sql.Date = orNull(value(columnIndex), Values.toDate)
     .asInstanceOf[java.sql.Date]

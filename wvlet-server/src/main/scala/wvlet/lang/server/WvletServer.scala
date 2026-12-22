@@ -1,6 +1,7 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.{StatusCode, UrlRedaction}
+import wvlet.lang.compiler.remote.DuckDBFileAccess
 import wvlet.lang.compiler.remote.{RemoteAccess, RemoteAccessPolicy}
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.api.v1.access.AccessApi
@@ -14,6 +15,7 @@ import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.engine.Accelerators
+import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
@@ -37,10 +39,12 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.lang.api.v1.job.JobApi
 import wvlet.lang.server.job.JobApiImpl
+import wvlet.lang.server.job.FlowJobs
 import wvlet.lang.server.job.JobRecorder
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
 import wvlet.lang.server.job.JobStoreConfig
+import wvlet.lang.server.job.QueueLimitStore
 import wvlet.lang.server.job.QueueApiImpl
 import wvlet.lang.server.job.QueueConfig
 import wvlet.uni.design.{Design, Session}
@@ -185,6 +189,12 @@ case class WvletServerConfig(
     )
     allowRemote: Seq[String] = Nil,
     @option(
+      prefix = "--duckdb-external-access",
+      description =
+        "Let queries on DuckDB connectors open local and remote files, attach databases, and load extensions, with the server's access. default: off"
+    )
+    duckdbExternalAccess: Boolean = false,
+    @option(
       prefix = "--allow-driver-install",
       description =
         "Let queries install a missing JDBC driver (duckdb, snowflake) on first use. default: off"
@@ -257,7 +267,8 @@ case class WvletServerConfig(
 
   /** The cluster this server coordinates, with `--cluster-port` */
   def serverClusterConfig(
-      token: => Option[ClusterToken] = ClusterToken.fromEnv()
+      token: => Option[ClusterToken] = ClusterToken.fromEnv(),
+      tls: => Option[ClusterTlsConfig] = ClusterTlsConfig.fromEnv()
   ): Option[ServerClusterConfig] =
     val mode = ServerClusterConfig.parseMode(clusterMode)
     clusterPort.map { port =>
@@ -272,7 +283,8 @@ case class WvletServerConfig(
                   .Env} or a file named by ${ClusterToken.FileEnv}"
             )
         },
-        mode
+        mode,
+        tls = tls
       ).withMemoryLimits(
         clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
         queryManagerConfig.lowMemoryKillerDelay
@@ -432,8 +444,12 @@ object WvletServer extends LogSupport:
       isServerAdmin: Principal => Boolean
   ) extends RxHttpHandler
       with LogSupport:
-    private val routeMap: Map[String, (RPCRoute, Any)] =
-      routers.flatMap(r => r.routes.map(route => route.path -> (route, r.instance))).toMap
+    private val routeMap: Map[String, (RPCRoute, Any, GeneratedRequestIds)] =
+      routers
+        .flatMap(r =>
+          r.routes.map(route => route.path -> (route, r.instance, GeneratedRequestIds(route)))
+        )
+        .toMap
 
     private val adminOnlyPaths: Set[String] = adminOnly.flatMap(_.routes.map(_.path)).toSet
 
@@ -456,12 +472,17 @@ object WvletServer extends LogSupport:
               .newException(s"${request.path} is for server admins")
               .toResponse
           )
-        case Some((route, instance)) =>
-          handleRPC(request, route, instance)
+        case Some((route, instance, ids)) =>
+          handleRPC(request, route, instance, ids)
 
-    private def handleRPC(request: Request, route: RPCRoute, instance: Any): Rx[Response] =
+    private def handleRPC(
+        request: Request,
+        route: RPCRoute,
+        instance: Any,
+        ids: GeneratedRequestIds
+    ): Rx[Response] =
       try
-        val body   = request.content.asString.getOrElse("")
+        val body   = ids.fill(request.content.asString.getOrElse(""))
         val args   = route.codec.decodeParams(body, attributes = request.attributes)
         val result = route.codec.method.call(instance, args*)
         result match
@@ -735,7 +756,7 @@ object WvletServer extends LogSupport:
     // Durable server state: a restart marks the queries it interrupted as failed
     .bindProvider[WvletServerConfig, JobStore] { (conf: WvletServerConfig) =>
       val store = JobStore.open(conf.jobStoreConfig)
-      store.failInterrupted(java.time.Instant.now())
+      store.recover(java.time.Instant.now())
       store.start()
       store
     }
@@ -770,8 +791,41 @@ object WvletServer extends LogSupport:
   // Apart from `design`, whose bytecode is near the JVM's limit for one method
   private def jobDesign: Design = Design
     .newSilentDesign
+    .add(flowJobDesign)
+    .bindSingleton[WorkFolderFlowRuns]
     .bindImpl[JobApi, JobApiImpl]
     .bindImpl[QueueApi, QueueApiImpl]
+
+  // Each part is apart because the JVM limits the size of a method
+  private def flowJobDesign: Design = Design
+    .newSilentDesign
+    .bindProvider((queries: QueryService) => queries.admission)
+    // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
+    .bindSingleton[FlowJobs]
+    .onShutdown(_.close())
+    .bindSingleton[QueueLimitStore]
+
+  // Apart from `design` for the same reason
+  private def apiDesign: Design = Design
+    .newSilentDesign
+    .bindImpl[FrontendApi, FrontendApiImpl]
+    .bindImpl[FileApi, FileApiImpl]
+    .bindImpl[FlowApi, FlowApiImpl]
+    .bindImpl[TaskApi, TaskApiImpl]
+
+  // Before schedules and requests bring new runs, the ones that waited take their places
+  private def recoverFlowRuns(session: Session): Unit =
+    session.build[QueueLimitStore].load()
+    val projectRuns    = session.build[ProjectFlowRuns]
+    val workFolderRuns = session.build[WorkFolderFlowRuns]
+    session
+      .build[FlowJobs]
+      .recover { job =>
+        if job.spec.project.isDefined then
+          projectRuns.bodyOf(job.spec)
+        else
+          workFolderRuns.bodyOf(job.spec)
+      }
 
   private def jobRouters(session: Session): Seq[RPCRouter] = Seq(
     RPCRouter.of[JobApi](session.build[JobApi]),
@@ -782,6 +836,12 @@ object WvletServer extends LogSupport:
     // Before anything can run a query or open a connector's tables. A server's queries come from
     // others, so this is never undone for the life of the process
     RemoteAccess.setProcessPolicy(config.remoteAccessPolicy)
+    DuckDBFileAccess.setProcessAllowed(config.duckdbExternalAccess)
+    if config.duckdbExternalAccess then
+      warn(
+        "Queries on DuckDB connectors may open any local or remote file with this server's access " +
+          "(--duckdb-external-access)"
+      )
     // Queries of others run no user code
     UdfPolicy.restrictProcess(UdfPolicy.server)
     JdbcDriver.setAutoInstall(config.allowDriverInstall)
@@ -814,10 +874,7 @@ object WvletServer extends LogSupport:
       .onShutdown(_.close())
       .add(connectorDesign(cluster))
       .add(queryDesign(resolvedConf, queryConfig, access, audit))
-      .bindImpl[FrontendApi, FrontendApiImpl]
-      .bindImpl[FileApi, FileApiImpl]
-      .bindImpl[FlowApi, FlowApiImpl]
-      .bindImpl[TaskApi, TaskApiImpl]
+      .add(apiDesign)
       .add(jobDesign)
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
       // Durable by default: queued and in-flight attempts survive a server restart
@@ -840,6 +897,7 @@ object WvletServer extends LogSupport:
         val accessApi   = AccessApiImpl(access, audit, session.build[ProjectStore])
         // Listening before the server is ready, so that workers can join
         session.build[ServerCluster].start()
+        recoverFlowRuns(session)
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
         // Server files and the worker protocol have no grants yet. Projects and their flow runs

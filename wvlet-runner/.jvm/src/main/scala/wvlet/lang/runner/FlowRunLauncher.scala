@@ -249,7 +249,10 @@ object FlowRunLauncher extends LogSupport:
         itemStore = itemStore,
         project = run.project,
         revision = run.revision,
-        auditUser = run.auditUser
+        auditUser = run.auditUser,
+        waitForRunSlot = run.waitForRunSlot,
+        isCancelRequested = run.isCancelRequested,
+        stageSlots = run.stageSlots
       )
       val result =
         try
@@ -282,21 +285,33 @@ end FlowRunLauncher
   * @param auditUser
   *   The user the run executes as, tagged with the run id on statements sent to external engines
   *   when the run is not started by a query
+  * @param waitForRunSlot
+  *   Whether a run over its flow's `concurrency:` limit waits instead of being skipped
+  * @param isCancelRequested
+  *   Asked regularly while the run executes, besides the run store
+  * @param stageSlots
+  *   Where the run's stages get the slots their queries run in
   */
 case class FlowRunOptions(
     runTime: Option[ZonedDateTime] = None,
     runId: Option[String] = None,
     project: Option[String] = None,
     revision: Option[Int] = None,
-    auditUser: Option[String] = None
+    auditUser: Option[String] = None,
+    waitForRunSlot: Boolean = false,
+    isCancelRequested: () => Boolean = () => false,
+    stageSlots: StageSlots = StageSlots.unlimited
 ):
-  def withRunTime(t: ZonedDateTime): FlowRunOptions = copy(runTime = Some(t))
-  def noRunTime(): FlowRunOptions                   = copy(runTime = None)
-  def withRunId(id: String): FlowRunOptions         = copy(runId = Some(id))
-  def noRunId(): FlowRunOptions                     = copy(runId = None)
-  def withProject(name: String): FlowRunOptions     = copy(project = Some(name))
-  def noProject(): FlowRunOptions                   = copy(project = None)
-  def withRevision(n: Int): FlowRunOptions          = copy(revision = Some(n))
-  def noRevision(): FlowRunOptions                  = copy(revision = None)
-  def withAuditUser(user: String): FlowRunOptions   = copy(auditUser = Some(user))
-  def noAuditUser(): FlowRunOptions                 = copy(auditUser = None)
+  def withRunTime(t: ZonedDateTime): FlowRunOptions           = copy(runTime = Some(t))
+  def noRunTime(): FlowRunOptions                             = copy(runTime = None)
+  def withRunId(id: String): FlowRunOptions                   = copy(runId = Some(id))
+  def noRunId(): FlowRunOptions                               = copy(runId = None)
+  def withProject(name: String): FlowRunOptions               = copy(project = Some(name))
+  def noProject(): FlowRunOptions                             = copy(project = None)
+  def withRevision(n: Int): FlowRunOptions                    = copy(revision = Some(n))
+  def noRevision(): FlowRunOptions                            = copy(revision = None)
+  def withAuditUser(user: String): FlowRunOptions             = copy(auditUser = Some(user))
+  def noAuditUser(): FlowRunOptions                           = copy(auditUser = None)
+  def withWaitForRunSlot(b: Boolean): FlowRunOptions          = copy(waitForRunSlot = b)
+  def withIsCancelRequested(f: () => Boolean): FlowRunOptions = copy(isCancelRequested = f)
+  def withStageSlots(slots: StageSlots): FlowRunOptions       = copy(stageSlots = slots)

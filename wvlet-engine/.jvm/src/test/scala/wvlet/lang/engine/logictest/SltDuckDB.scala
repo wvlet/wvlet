@@ -14,6 +14,7 @@
 package wvlet.lang.engine.logictest
 
 import wvlet.lang.engine.generated.Rows
+import wvlet.lang.engine.vector.Blob
 import wvlet.lang.engine.vector.Interval
 
 import java.util.regex.Pattern
@@ -338,7 +339,9 @@ object DuckDBDialect extends SltDialect:
   private def interval(months: Long, micros: Long): Any =
     ("interval", s"${months} months ${micros} microseconds")
 
-  def withIntervals(rows: Rows, values: Seq[Seq[Any]]): Rows = rows.copy(rows =
+  /** The engine's intervals and binary values as [[typed]] gives DuckDB's */
+  def withEngineValues(rows: Rows, values: Seq[Seq[Any]]): Rows = Rows(
+    rows.types.map(_.map(_.replaceFirst("^binary\\b", "blob"))),
     rows
       .rows
       .zip(values)
@@ -347,6 +350,8 @@ object DuckDBDialect extends SltDialect:
           .map {
             case (_, Interval(months, days, micros)) =>
               interval(months, days * 86400000000L + micros)
+            case (_, b: Blob) =>
+              ("blob", b.toString)
             case (v, _) =>
               v
           }

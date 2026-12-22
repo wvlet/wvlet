@@ -21,6 +21,20 @@ static int contains(const char *json, const char *s) {
   return json != NULL && strstr(json, s) != NULL;
 }
 
+/* Every Arrow IPC stream begins with the continuation marker 0xFFFFFFFF */
+static int count_arrow_bytes(void *user_data, const uint8_t *ipc_stream, int64_t size) {
+  if (size < 8 || memcmp(ipc_stream, "\xff\xff\xff\xff", 4) != 0) return 1;
+  *(int64_t *)user_data += size;
+  return 0;
+}
+
+static int stop_reading(void *user_data, const uint8_t *ipc_stream, int64_t size) {
+  (void)user_data;
+  (void)ipc_stream;
+  (void)size;
+  return 1;
+}
+
 static void *query_in_thread(void *arg) {
   int64_t engine = *(int64_t *)arg;
   char *r = wvlet_engine_query_json(engine, "from nation | agg _.count as n");
@@ -50,6 +64,16 @@ int main(void) {
   // UTF-8 in both directions
   r = wvlet_engine_query_json(engine, "select '日本語 ✓' as s");
   expect(contains(r, "[[\"日本語 ✓\"]]"), "return non-ASCII strings", r);
+  wvlet_free_string(r);
+
+  int64_t arrow_bytes = 0;
+  r = wvlet_engine_query_arrow(engine, "from nation", count_arrow_bytes, &arrow_bytes);
+  expect(contains(r, "\"success\":true") && arrow_bytes > 0, "return rows as Arrow IPC streams", r);
+  wvlet_free_string(r);
+
+  r = wvlet_engine_query_arrow(engine, "from nation", stop_reading, NULL);
+  expect(contains(r, "\"success\":false") && contains(r, "QUERY_CANCELLED"),
+         "stop an Arrow result from its callback", r);
   wvlet_free_string(r);
 
   r = wvlet_engine_query_json(engine, "from no_such_table");

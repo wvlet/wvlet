@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
@@ -271,6 +273,8 @@ class ClusterWorker(
       case e: java.io.IOException =>
         // The heartbeat registers once the coordinator answers
         warn(s"Worker ${info.id} can't reach the coordinator yet: ${e}")
+      case e: WvletLangException if e.statusCode == StatusCode.WORKER_UNREACHABLE =>
+        warn(s"${e.getMessage}. Trying again")
     heartbeat.start()
     threads.foreach(_.start())
 
@@ -403,7 +407,10 @@ class ClusterWorker(
                 lastContact = 0L
               else
                 coordinator.register(registration)
-                warn(s"Worker ${info.id} was declared lost and registered again")
+                if lastContact == 0L then
+                  info(s"Worker ${info.id} joined the cluster")
+                else
+                  warn(s"Worker ${info.id} was declared lost and registered again")
           failures.reset()
         catch
           case e: Exception if !e.isInstanceOf[InterruptedException] =>
@@ -567,14 +574,16 @@ class ClusterWorker(
       rt.check()
       stats.tasks.incrementAndGet()
       onTaskStart(a)
+      // Before the query's work, which the coordinator would repeat
+      lease.write.foreach(_.sink.check())
       val start = System.nanoTime()
       val plan  = TaskBinder.bind(
         FragmentCodec.decode(lease.fragment, lease.locals, sources(a.query), blooms(a.query)),
         slice(rt)
       )
       stats.fragmentDecodeNanos.addAndGet(System.nanoTime() - start)
-      val keys = lease.keyColumns.map(c => c -> KeyStatsCollector(c, lease.keyBloomWords))
-      runPlan(rt, out, plan, keys)
+      val keys  = lease.keyColumns.map(c => c -> KeyStatsCollector(c, lease.keyBloomWords))
+      val files = runPlan(rt, out, plan, keys)
       rt.check()
       out.signal()
       val buckets =
@@ -587,7 +596,7 @@ class ClusterWorker(
       else
         spool.foreach(sp => spilledBytes.addAndGet(sp.bytesWritten))
       val keyStats = keys.flatMap((c, k) => k.result.map(c -> _)).toMap
-      report(rt)(coordinator.complete(info.id, a, buckets, keyStats))
+      report(rt)(coordinator.complete(info.id, a, buckets, keyStats, files))
       if spills && exchangeMemory.limitBytes < Long.MaxValue then
         finished.synchronized {
           // Attempts dropped or with every page released hold nothing to spill
@@ -671,6 +680,8 @@ class ClusterWorker(
             finally helped.addAndGet(System.nanoTime() - t0)
         ,
         check = () => rt.check(),
+        reader = s"Worker ${info.id}",
+        unreachableMillis = options.leaseMillis * LocatingProducers.UnreachableLeases,
         store = options.exchangeStore,
         waitForLost = !split
       ),
@@ -698,15 +709,15 @@ class ClusterWorker(
       out: AttemptOutput,
       plan: RuntimePlan,
       keys: IndexedSeq[(Int, KeyStatsCollector)]
-  ): Unit = engine.asQuery {
+  ): Seq[WrittenFile] = engine.asQuery {
     QueryToken.asQuery { token =>
       rt.runsAs(token)
       val memory = engine.newQueryMemory(taskSpillBytes)
       rt.memory = memory
       try
         MemoryContext.withCurrent(memory) {
-          val op = engine.fragmentOperator(plan, runner)
-          try
+          val op                = engine.fragmentOperator(plan, runner)
+          def sendPages(): Unit =
             val sink = ExchangeSink(
               op.schema,
               rt.lease.output,
@@ -728,6 +739,26 @@ class ClusterWorker(
             val t0 = System.nanoTime()
             sink.finish()
             stats.sinkNanos.addAndGet(System.nanoTime() - t0)
+          end sendPages
+          def writeFiles(w: TaskWrite): Seq[WrittenFile] = w
+            .sink
+            .write(
+              w.prefix,
+              op.schema,
+              Iterator
+                .continually {
+                  rt.check()
+                  op.next()
+                }
+                .takeWhile(_ != null)
+            )
+          try
+            rt.lease.write match
+              case Some(w) =>
+                writeFiles(w)
+              case None =>
+                sendPages()
+                Nil
           catch
             case e: Throwable =>
               token.abandon()

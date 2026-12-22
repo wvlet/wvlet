@@ -19,6 +19,8 @@ import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
 import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobState
+import wvlet.lang.api.v1.job.QueueLimitsRequest
+import wvlet.lang.api.v1.job.QueueRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.lang.runner.connector.WvletStatementClient
@@ -47,10 +49,19 @@ class JobActionsTest extends WvletDITest:
     try body(rpc)
     finally rpc.close()
 
-  /** Runs a statement that fails, and returns its job once the history has its end */
-  private def failedJob(key: String, statement: String, language: Option[String] = None): JobInfo =
+  /** Runs a statement to its end, and returns its job once the history has its end */
+  private def jobOfStatement(
+      key: String,
+      statement: String,
+      language: Option[String] = None
+  ): JobInfo =
     val client = WvletStatementClient(baseUri, token = Some(key), source = Some("test"))
-    try Try(client.execute(statement, language).close())
+    // Closing a statement that still runs would cancel it
+    try Try {
+        val r = client.execute(statement, language)
+        try r.rows.foreach(_ => ())
+        finally r.close()
+      }
     finally client.close()
     awaitJob(key)(_.spec.statement.contains(statement))
 
@@ -72,7 +83,7 @@ class JobActionsTest extends WvletDITest:
   test("should run a failed statement again in its own language, as the caller") {
     // Valid only as SQL, up to the missing table
     val sql = "select count(*) from no_such_table_retry"
-    val job = failedJob(aliceKey, sql, Some("sql"))
+    val job = jobOfStatement(aliceKey, sql, Some("sql"))
     job.state shouldBe JobState.FAILED
     job.spec.language shouldBe Some("sql")
 
@@ -104,7 +115,7 @@ class JobActionsTest extends WvletDITest:
     awaitJob(aliceKey)(_.jobId == query)
     refused(aliceKey, query) shouldContain "full statement"
 
-    val done = failedJob(aliceKey, "from [[42]] as t(a) select a")
+    val done = jobOfStatement(aliceKey, "from [[42]] as t(a) select a")
     done.state shouldBe JobState.FINISHED
     refused(aliceKey, done.jobId) shouldContain "FINISHED"
     // Another user learns nothing about the job
@@ -112,11 +123,38 @@ class JobActionsTest extends WvletDITest:
   }
 
   test("should cancel only a visible job, and leave a finished one as it is") {
-    val done = failedJob(aliceKey, "from [[43]] as t(a) select a")
+    val done = jobOfStatement(aliceKey, "from [[43]] as t(a) select a")
     withRpc(aliceKey)(_.JobApi.cancelJob(JobRequest(done.jobId))).state shouldBe JobState.FINISHED
     intercept[Exception](withRpc(bobKey)(_.JobApi.cancelJob(JobRequest(done.jobId))))
       .getMessage
       .toLowerCase shouldContain "not found"
+  }
+
+  test("should let only a server admin change the limits of queues") {
+    val more = QueueLimitsRequest("default", maxRunning = Some(7), maxQueued = Some(50))
+    Seq(aliceKey, carolKey).foreach { key =>
+      intercept[Exception](withRpc(key)(_.QueueApi.setLimits(more))).getMessage shouldContain
+        "Only server admins"
+    }
+    withRpc(rootKey) { rpc =>
+      val q = rpc.QueueApi.setLimits(more)
+      (q.maxRunning, q.maxQueued, q.isChanged) shouldBe (Some(7), Some(50), true)
+      rpc.QueueApi.getQueue(QueueRequest("default")).maxRunning shouldBe Some(7)
+      def refused(r: QueueLimitsRequest) =
+        intercept[Exception](rpc.QueueApi.setLimits(r)).getMessage.toLowerCase
+      refused(QueueLimitsRequest("no_such_queue", maxRunning = Some(1))) shouldContain "not found"
+      refused(QueueLimitsRequest("default", weight = Some(0))) shouldContain "at least 1"
+      refused(QueueLimitsRequest("default", maxQueued = Some(0))) shouldContain "at least 1"
+      refused(QueueLimitsRequest("default")) shouldContain "no setting"
+      refused(QueueLimitsRequest("/", priority = Some(1))) shouldContain "whole server"
+      val before = rpc.FrontendApi.getClusterInfo.queries.maxRunning
+      rpc.QueueApi.setLimits(QueueLimitsRequest("/", maxRunning = Some(before + 1)))
+      rpc.FrontendApi.getClusterInfo.queries.maxRunning shouldBe before + 1
+      Seq("/", "default").foreach { q =>
+        rpc.QueueApi.setLimits(QueueLimitsRequest(q, reset = true)).isChanged shouldBe false
+      }
+      rpc.FrontendApi.getClusterInfo.queries.maxRunning shouldBe before
+    }
   }
 
   test("should list the queues over RPC") {

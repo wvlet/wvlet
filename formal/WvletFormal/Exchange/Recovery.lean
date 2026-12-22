@@ -84,8 +84,8 @@ structure Sys where
 
 def Sys.init : Sys := ⟨0, none, [], false, 0, 0, none, [], none⟩
 
-/-- The attempt committed for task `t`. -/
-def markerOf : List (Nat × AttemptId) → Nat → Option AttemptId
+/-- What the first marker of task `t` holds: the committed attempt. -/
+def markerOf {α : Type} : List (Nat × α) → Nat → Option α
   | [], _ => none
   | p :: ps, t => if p.1 = t then some p.2 else markerOf ps t
 
@@ -194,7 +194,7 @@ def Config.Shipping (c : Config) : Prop :=
 
 /-! ## Lemmas -/
 
-theorem markerOf_append_none (l : List (Nat × AttemptId)) (t u : Nat) (i : AttemptId)
+theorem markerOf_append_none {α : Type} (l : List (Nat × α)) (t u : Nat) (i : α)
     (h : markerOf l t = none) :
     markerOf (l ++ [(t, i)]) u = if u = t then some i else markerOf l u := by
   induction l with
@@ -214,7 +214,7 @@ theorem markerOf_append_none (l : List (Nat × AttemptId)) (t u : Nat) (i : Atte
       · simp only [List.cons_append, markerOf, hpu, ite_false]
         exact ih h
 
-theorem markerOf_append_some (l : List (Nat × AttemptId)) (t u : Nat) (i j : AttemptId)
+theorem markerOf_append_some {α : Type} (l : List (Nat × α)) (t u : Nat) (i j : α)
     (h : markerOf l u = some j) : markerOf (l ++ [(t, i)]) u = some j := by
   induction l with
   | nil => simp [markerOf] at h

@@ -26,14 +26,18 @@ Run Wvlet queries in-process on the Wvlet engine.
 """
 
 import contextlib
+import ctypes
 import json
 import os
 import threading
 import weakref
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, Union
 
 from . import functions as _udf
-from ._native import require_native_library, take_string
+from ._native import ARROW_BATCH_CALLBACK, require_native_library, take_string
+
+if TYPE_CHECKING:
+    import pyarrow
 
 
 class QueryError(Exception):
@@ -127,6 +131,44 @@ class Connection:
         columns = [(c["name"], c["type"]) for c in result.get("columns", [])]
         rows = [tuple(row) for row in result.get("rows", [])]
         return QueryResult(columns, rows)
+
+    def query_arrow(self, query: str) -> "pyarrow.Table":
+        """Runs Wvlet statements and returns the rows of the last query as a ``pyarrow.Table``.
+
+        Decimals, dates, and timestamps keep their types, and rows don't
+        become Python objects, so this suits large results and pandas or Polars. Times are
+        strings, and lists, maps, and structs are JSON text. Needs ``pyarrow``
+        (``pip install wvlet[arrow]``).
+
+        Raises
+        ------
+        QueryError
+            If the query fails to compile or run.
+        """
+        pa = _udf._arrow("query_arrow")
+        import pyarrow.ipc
+        if not hasattr(self._lib, "wvlet_engine_query_arrow"):
+            raise NotImplementedError("This wvlet native library has no Arrow results; upgrade wvlet")
+        tables = []
+        errors = []
+
+        def on_batch(_user_data, data, size):
+            try:
+                with pyarrow.ipc.open_stream(ctypes.string_at(data, size)) as reader:
+                    tables.append(reader.read_all())
+                return 0
+            except BaseException as e:
+                errors.append(e)
+                return 1
+
+        callback = ARROW_BATCH_CALLBACK(on_batch)
+        with self._locked():
+            response = take_string(self._lib.wvlet_engine_query_arrow(
+                self._handle, query.encode("utf-8"), callback, None))
+        if errors:
+            raise errors[0]
+        _check(response)
+        return pa.concat_tables(tables)
 
     def create_function(self, name: str, fn: Callable, args=None, returns=None, *,
                         kind: Optional[str] = None, deterministic: Optional[bool] = None) -> None:
@@ -267,3 +309,15 @@ def connect(base_dir: Union[str, "os.PathLike[str]", None] = None) -> Connection
         Defaults to the current directory.
     """
     return Connection(base_dir)
+
+
+def query(query: str, base_dir: Union[str, "os.PathLike[str]", None] = None) -> "pyarrow.Table":
+    """Runs Wvlet statements in a session of their own and returns a ``pyarrow.Table``.
+
+    >>> wvlet.query("from 'orders.parquet' | agg _.count as n").to_pandas()
+
+    Use :func:`connect` to run several queries over the same definitions and
+    tables. Needs ``pyarrow`` (``pip install wvlet[arrow]``).
+    """
+    with connect(base_dir) as conn:
+        return conn.query_arrow(query)

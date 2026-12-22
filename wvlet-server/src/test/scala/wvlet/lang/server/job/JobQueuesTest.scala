@@ -31,16 +31,14 @@ class JobQueuesTest extends UniTest:
     q.submit("b", QueuePath.default, 2) shouldBe None
     // Both count against the limit, though neither can start yet
     q.submit("c", QueuePath.default, 3) shouldBe Some(QueueFull(QueuePath.root, 2))
-    q.queued shouldBe 0
-    q.startNext(hasResources = true) shouldBe None
+    q.startNext(EngineCapacity()) shouldBe None
     q.cancel("a") shouldBe false
 
     q.ready("b")
-    q.queued shouldBe 1
-    q.startNext(hasResources = true) shouldBe Some("b")
+    q.startNext(EngineCapacity()) shouldBe Some("b")
     q.ready("a")
     q.finish("b")
-    q.startNext(hasResources = true) shouldBe Some("a")
+    q.startNext(EngineCapacity()) shouldBe Some("a")
   }
 
   test("should refuse a job for a queue that has queues below it") {
@@ -52,7 +50,7 @@ class JobQueuesTest extends UniTest:
     q.submit("b", QueuePath.parse("batch/y"), 2) shouldBe None
     // The refused jobs left nothing behind
     q.ready("a")
-    q.startNext(hasResources = true) shouldBe Some("a")
+    q.startNext(EngineCapacity()) shouldBe Some("a")
   }
 
 end JobQueuesTest
