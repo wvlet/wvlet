@@ -278,10 +278,12 @@ class EditorSessionTest extends UniTest:
 
   test("suggest no other engine") {
     val queries = Seq(
-      "from [[1]] as t(a)\nselect nosuch(a)"    -> "standard library function",
-      "with r as {\n  from r\n}\nfrom r"        -> "recursive CTEs",
-      "from [[1]] as t(a)\nsave as view v"      -> "save to v to keep",
-      "from [[1]] as t(a)\nselect a::time as b" -> "does not support TIME"
+      "from [[1]] as t(a)\nselect nosuch(a)"   -> "standard library function",
+      "with r as {\n  from r\n}\nfrom r"       -> "recursive CTEs",
+      "from [[1]] as t(a)\nsave as view v"     -> "save to v to keep",
+      "from [[1]] as t(a)\nselect a::bit as b" -> "does not support BIT",
+      "from range(1, 5)"                       -> "does not support the table function range",
+      "execute sql\"create index i on t(a)\""  -> "SQL statements are not supported"
     )
     withFolder() { (s, _) =>
       queries.foreach { (q, message) =>
