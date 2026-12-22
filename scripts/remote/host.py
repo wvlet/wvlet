@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -37,10 +38,14 @@ def say(*words):
 
 def leave(code):
     """Ends the run. os._exit, as a thread may be blocked on the machine lock"""
+    try:
+        sys.stdout.flush()
+    except BrokenPipeError:
+        pass  # the ssh client is gone
     for name in list(containers):
         subprocess.run(["docker", "kill", name], capture_output=True)
     shutil.rmtree(work, ignore_errors=True)
-    subprocess.run(["git", "-C", ROOT / "repo.git", "update-ref", "-d", f"refs/runs/{commit}"], capture_output=True)
+    subprocess.run(["git", "-C", ROOT / "repo.git", "update-ref", "-d", ref], capture_output=True)
     os._exit(code)
 
 
@@ -63,12 +68,22 @@ def lock_users(path):
 
 def wait_for(acquire, what):
     """Runs a blocking lock call, reporting now and then so that a closed ssh connection ends the run"""
-    done, start = threading.Event(), time.time()
-    threading.Thread(target=lambda: (acquire(), done.set()), daemon=True).start()
+    done, start, errors = threading.Event(), time.time(), []
+
+    def run():
+        try:
+            acquire()
+        except Exception as e:
+            errors.append(e)
+        done.set()
+
+    threading.Thread(target=run, daemon=True).start()
     if not done.wait(2):
         say("waiting for", what)
         while not done.wait(60):
             say(f"still waiting for {what} ({(time.time() - start) / 60:.0f} min)")
+    if errors:
+        raise errors[0]
 
 
 def take_slot(held):
@@ -142,7 +157,12 @@ def reports(source, since):
         for file in (Path(folder, f) for f in files if f.startswith("TEST-") and f.endswith(".xml")):
             if file.stat().st_mtime < since:
                 continue
-            for case in ET.parse(file).getroot().iter("testcase"):
+            try:
+                root = ET.parse(file).getroot()
+            except ET.ParseError:  # its writer was killed
+                failures.append(f"unreadable report {file.name}")
+                continue
+            for case in root.iter("testcase"):
                 tests += 1
                 skipped += case.find("skipped") is not None
                 if case.find("failure") is not None or case.find("error") is not None:
@@ -165,9 +185,17 @@ def clean_up():
             if names:
                 subprocess.run(["docker", "kill", *names], capture_output=True)
             shutil.rmtree(folder, ignore_errors=True)
+    old = time.time() - KEEP_DAYS * 86400
     for folder in (ROOT / "logs").iterdir():
-        if time.time() - folder.stat().st_mtime > KEEP_DAYS * 86400:
-            shutil.rmtree(folder, ignore_errors=True)
+        try:
+            if folder.stat().st_mtime < old:
+                shutil.rmtree(folder, ignore_errors=True)
+        except FileNotFoundError:
+            pass  # another run removed it
+    for line in sh("git", "-C", ROOT / "repo.git", "for-each-ref", "--format=%(committerdate:unix) %(refname)", "refs/runs").splitlines():
+        created, name = line.split()
+        if int(created) < old:
+            subprocess.run(["git", "-C", ROOT / "repo.git", "update-ref", "-d", name], capture_output=True)
 
 
 def keep_home(home):
@@ -207,7 +235,7 @@ def main(args):
 
     source, home = work / "source", work / "home"
     sh("git", "clone", "-q", "--no-checkout", ROOT / "repo.git", source)
-    sh("git", "-C", source, "fetch", "-q", "origin", f"refs/runs/{commit}")
+    sh("git", "-C", source, "fetch", "-q", "origin", ref)
     sh("git", "-C", source, "checkout", "-q", "--detach", commit)
     with open(ROOT / "home.lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_SH)
@@ -244,8 +272,9 @@ def main(args):
         if not succeeded:
             say(f"{step}'s errors, from {logs / step}.log:")
             show_errors(step)
-        elif failures or count == 0 and (full or re.search(r"\btest(Only|Quick)?\b(?!/)", " ".join(args))):
-            # A testOnly pattern that matches nothing succeeds in sbt
+        elif failures or count == 0 and (full or "testOnly" in " ".join(args)):
+            # A testOnly pattern that matches nothing succeeds in sbt. So does a plain test whose
+            # classes are all cached, which is fine
             say(f"{step}: " + ("failures in the reports" if failures else "no test ran"))
             succeeded = False
         ok &= succeeded
@@ -258,16 +287,18 @@ def main(args):
     return 0 if ok else 1
 
 
-commit = sys.argv[1]
+commit, ref = sys.argv[1:3]
 image = "wvlet-test:" + hashlib.sha256((BIN / "Dockerfile").read_bytes()).hexdigest()[:12]
 for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(s, lambda *_: leave(130))
 code = 1
 try:
-    code = main(sys.argv[2:])
+    code = main(sys.argv[3:])
 except subprocess.CalledProcessError as e:
     say("ERROR", " ".join(map(str, e.cmd)), e.stderr[-1500:])
 except BrokenPipeError:
     pass  # the ssh client is gone
+except Exception:
+    say("ERROR", traceback.format_exc())
 finally:
     leave(code)
