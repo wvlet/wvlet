@@ -904,7 +904,17 @@ case class DoubleLiteral(value: Double, override val stringValue: String, span: 
     with LeafExpression:
   // Statically known type, assigned at construction (issue #71)
   this.tpe = DataType.DoubleType
-  override def sqlExpr: String = value.toString
+  // SQL engines read 25.0 as a DECIMAL, and 2.5e1 as a DOUBLE
+  override def sqlExpr: String =
+    if stringValue.exists(c => c == 'e' || c == 'E') then
+      stringValue
+        .replace("_", "")
+        .stripSuffix("d")
+        .stripSuffix("D")
+        .stripSuffix("f")
+        .stripSuffix("F")
+    else
+      value.toString
 
 case class LongLiteral(value: Long, override val stringValue: String, span: Span)
     extends Literal

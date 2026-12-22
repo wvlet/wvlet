@@ -138,6 +138,8 @@ class TestEvaluatorTest extends UniTest:
     passes("_.rows should be exactly [[-9223372036854775808]]", min)
     fails("_.rows should not be exactly [[-9223372036854775808]]", min)("are the same")
     passes("_.rows should be exactly [[1e3::double]]", typed(DataType.DoubleType, 1000.0))
+    passes("_.rows should be exactly [[1e3]]", typed(DataType.DoubleType, 1000.0))
+    passes("_.rows should not be exactly [[1e0]]", typed(DataType.LongType, 1L))
     passes("_.rows should be exactly [[0.1::float]]", typed(DataType.FloatType, 0.1f))
     passes(
       "_.rows should be exactly [['2024-01-02'::date]]",
@@ -165,7 +167,6 @@ class TestEvaluatorTest extends UniTest:
       }
     val int = typed(DataType.LongType, 1L)
     for op <- Seq("should be exactly", "should not be exactly") do
-      fails(s"_.rows ${op} [[1e3]]", int)("isn't clear")
       fails(s"_.rows ${op} [['x'::double]]", int)("Unsupported cast")
       fails(s"_.rows ${op} [[1.25::decimal[10,1]]]", int)("Unsupported cast")
       fails(s"_.rows ${op} [1]", int)("must be a list")
