@@ -44,16 +44,12 @@ final case class WorkerLoad(
 )
 
 private[distributed] object ClusterProgress:
-  /**
-    * Summarize a stage from its tasks; `queued`: its tasks were given to the queue, `ended`: its
-    * query ended
-    */
+  /** Summarize a stage from its tasks; `queued`: its tasks were given to the queue */
   def stage(
       id: Int,
       label: String,
       inputs: Seq[Int],
       queued: Boolean,
-      ended: Boolean,
       tasks: IndexedSeq[ClusterTask]
   ): ClusterStage =
     import ClusterTaskStatus.*
@@ -62,8 +58,6 @@ private[distributed] object ClusterProgress:
     val status  =
       if queued && done.size == tasks.size then
         FINISHED
-      else if ended then
-        STOPPED
       else if !queued then
         PLANNED
       else if running > 0 || done.nonEmpty then

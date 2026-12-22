@@ -47,24 +47,15 @@ class OpenMetricsTest extends UniTest:
           ClusterTask(42, RUNNING, 1, Some("w"), runMillis = 1),
           ClusterTask(43, QUEUED, 0)
         )
-    val s = ClusterProgress.stage(1, "agg", Seq(0), queued = true, ended = false, tasks)
+    val s = ClusterProgress.stage(1, "agg", Seq(0), queued = true, tasks)
     s.status shouldBe RUNNING
     (s.finishedTasks, s.runningTasks, s.queuedTasks, s.retries) shouldBe (42, 1, 1, 1)
     (s.medianTaskMillis, s.maxTaskMillis) shouldBe (10L, 900L)
     (s.medianInputBytes, s.maxInputBytes) shouldBe (100L, 5000L)
     s.notableTasks.size shouldBe ClusterStage.MaxNotableTasks
     s.notableTasks.take(3).map(_.task) shouldBe Seq(41, 42, 40)
-    ClusterProgress
-      .stage(1, "agg", Nil, queued = false, ended = false, tasks.takeRight(1))
-      .status shouldBe PLANNED
-    val two = ClusterProgress.stage(
-      1,
-      "agg",
-      Nil,
-      queued = true,
-      ended = false,
-      tasks.slice(39, 41)
-    )
+    ClusterProgress.stage(1, "agg", Nil, queued = false, tasks.takeRight(1)).status shouldBe PLANNED
+    val two = ClusterProgress.stage(1, "agg", Nil, queued = true, tasks.slice(39, 41))
     (two.medianTaskMillis, two.maxTaskMillis) shouldBe (10L, 900L)
   }
 

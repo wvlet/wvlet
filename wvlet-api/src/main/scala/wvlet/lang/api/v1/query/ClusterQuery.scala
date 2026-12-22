@@ -45,7 +45,13 @@ case class ClusterTask(
     inputBytes: Long = 0,
     outputRows: Long = 0,
     outputBytes: Long = 0
-)
+):
+  /** This task once its query ended */
+  def stopped: ClusterTask =
+    if status == ClusterTaskStatus.FINISHED then
+      this
+    else
+      copy(status = ClusterTaskStatus.STOPPED)
 
 /**
   * One stage of a cluster query: the same work done by `tasks` tasks on parts of the data. Medians
@@ -73,7 +79,18 @@ case class ClusterStage(
     medianInputBytes: Long,
     maxInputBytes: Long,
     notableTasks: Seq[ClusterTask] = Nil
-)
+):
+  /** This stage once its query ended */
+  def stopped: ClusterStage =
+    if status == ClusterTaskStatus.FINISHED then
+      this
+    else
+      copy(
+        status = ClusterTaskStatus.STOPPED,
+        queuedTasks = 0,
+        runningTasks = 0,
+        notableTasks = notableTasks.map(_.stopped)
+      )
 
 object ClusterStage:
   val MaxNotableTasks: Int = 20
@@ -94,4 +111,11 @@ case class ClusterQuery(
     running: Boolean,
     runMillis: Long,
     stages: Seq[ClusterStage]
-)
+):
+  /** This query as it ended: what hadn't finished is STOPPED */
+  def stopped: ClusterQuery = copy(running = false, stages = stages.map(_.stopped))
+
+  /** Keep only the first `n` notable tasks of each stage */
+  def withNotableTasks(n: Int): ClusterQuery = copy(stages =
+    stages.map(s => s.copy(notableTasks = s.notableTasks.take(n)))
+  )

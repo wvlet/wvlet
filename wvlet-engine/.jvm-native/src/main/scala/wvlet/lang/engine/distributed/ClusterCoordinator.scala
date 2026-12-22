@@ -641,23 +641,25 @@ class ClusterCoordinator(
             .QUERY_EXECUTION_FAILURE
             .newException(s"The distributed query failed ${attempt} times: ${e.getMessage}", e)
       finally
-        cancel.progress.end(snapshot(run, number, ended = true))
+        cancel.progress.end(snapshot(run, number).stopped)
         finish(run)
     result.get
 
   end run
 
-  private def snapshot(run: QueryRun, attempt: Int, ended: Boolean = false): ClusterQuery = lock
-    .synchronized {
-      val isEnded = ended || run.isDone
-      ClusterQuery(
-        run.id,
-        attempt,
-        running = !isEnded,
-        runMillis = System.currentTimeMillis() - run.startedMillis,
-        stages = run.stageSummaries(isEnded)
-      )
-    }
+  private def snapshot(run: QueryRun, attempt: Int): ClusterQuery = lock.synchronized {
+    val q = ClusterQuery(
+      run.id,
+      attempt,
+      running = true,
+      runMillis = System.currentTimeMillis() - run.startedMillis,
+      stages = run.stageSummaries
+    )
+    if run.isDone then
+      q.stopped
+    else
+      q
+  }
 
   /** The cluster's workers and task counts now, for a server whose queries run in mode `mode` */
   def status(mode: String): WorkerCluster = lock.synchronized {
@@ -1089,7 +1091,7 @@ class ClusterCoordinator(
     private var labels = (null: StagePlan, IndexedSeq.empty[String])
 
     /** Each stage's progress. With the lock */
-    def stageSummaries(ended: Boolean): Seq[ClusterStage] =
+    def stageSummaries: Seq[ClusterStage] =
       if labels._1 ne stages then
         labels = (stages, stages.stages.map(s => QueryTimings.label(s.plan.explain)).toIndexedSeq)
       val now = System.nanoTime()
@@ -1102,7 +1104,6 @@ class ClusterCoordinator(
             labels._2(s.id),
             s.inputs.map(_.stage).distinct,
             isQueued,
-            ended,
             tasks(s.id)
               .toIndexedSeq
               .zipWithIndex
@@ -1113,8 +1114,6 @@ class ClusterCoordinator(
                   status =
                     if done then
                       ClusterTaskStatus.FINISHED
-                    else if ended then
-                      ClusterTaskStatus.STOPPED
                     else if ts.isRunning then
                       ClusterTaskStatus.RUNNING
                     else if isQueued then

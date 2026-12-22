@@ -20,6 +20,7 @@ import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobList
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobStages
 import wvlet.lang.server.QueryService
 import wvlet.lang.server.auth.Authenticator.principalOf
 import wvlet.uni.http.RequestAttributes
@@ -43,6 +44,10 @@ class JobApiImpl(store: JobStore, access: AccessControl) extends JobApi:
       .filter(visibleTo(viewer))
       // Others' jobs answer like missing ones, so their ids don't leak
       .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Job not found: ${request.jobId}"))
+
+  override def getJobStages(request: JobRequest, attributes: RequestAttributes): JobStages =
+    val job = getJob(request, attributes)
+    JobStages(job.jobId, store.clusterQueries(job.jobId))
 
   override def listJobs(request: JobListRequest, attributes: RequestAttributes): JobList = store
     .list(request, visibleTo(principalOf(attributes)))

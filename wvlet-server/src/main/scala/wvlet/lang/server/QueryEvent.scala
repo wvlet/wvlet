@@ -1,5 +1,6 @@
 package wvlet.lang.server
 
+import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.uni.log.LogSupport
@@ -43,6 +44,8 @@ enum QueryEventType:
   *   The query came over the native protocol (`POST /v1/statement`)
   * @param admin
   *   The user is a server admin principal
+  * @param clusterQueries
+  *   What ran on the server's cluster and how it ended, on COMPLETED only
   */
 case class QueryEvent(
     eventType: QueryEventType,
@@ -64,7 +67,8 @@ case class QueryEvent(
     user: Option[String] = None,
     org: Option[String] = None,
     native: Boolean = false,
-    admin: Boolean = false
+    admin: Boolean = false,
+    clusterQueries: Seq[ClusterQuery] = Nil
 )
 
 /**
@@ -75,6 +79,10 @@ case class QueryEvent(
 trait QueryEventListener extends AutoCloseable:
   def onEvent(event: QueryEvent): Unit
   override def close(): Unit = ()
+
+object QueryEvent:
+  /** Notable tasks kept per cluster stage in the event log and the job history */
+  val MaxNotableTasks: Int = 5
 
 object QueryEventListener:
   /** Drops every event */
