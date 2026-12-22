@@ -1181,6 +1181,8 @@ object GenSQL extends Phase("generate-sql"):
         isIntegerLiteral(p.child)
       case a: ArithmeticUnaryExpr =>
         isIntegerLiteral(a.child)
+      case t: TypedExpression =>
+        isIntegerLiteral(t.child)
       case _ =>
         false
 
@@ -1344,10 +1346,13 @@ object GenSQL extends Phase("generate-sql"):
     givenNames.result().foreach(checkName)
 
     val (rename, bind) = bindingRules(tableRefQualifiers.toSet)
-    // `group by v as x` groups by the value of the val, while SQL reads an integer as a position
+    // A val or a def's result is a value as a key, while SQL reads an integer as a position. A bare
+    // integer sort key is a position in Wvlet too
     val constantKey: PartialFunction[Expression, Expression] =
       case g: UnresolvedGroupingKey if !g.name.isEmpty && isIntegerLiteral(g.child) =>
         g.copy(child = Cast(g.child, DataType.LongType, false, g.child.span))
+      case s @ SortItem(t: TypedExpression, _, _, _) if isIntegerLiteral(t) =>
+        s.copy(sortKey = Cast(t, DataType.LongType, false, t.span))
     r.transformUpExpressions(rename)
       .transformUpExpressions(bind)
       .transformUpExpressions(constantKey)

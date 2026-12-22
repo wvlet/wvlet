@@ -860,7 +860,7 @@ object Typer extends Phase("typer") with LogSupport:
         val newDefs  = w
           .queryDefs
           .map { d =>
-            val resolved = prepare(d, cteScope).asInstanceOf[AliasedRelation]
+            val resolved = resolveRelation(d, cteScope).asInstanceOf[AliasedRelation]
             if !(resolved eq d) then
               changed = true
             cteScope += resolved.alias.fullName -> resolved.relationType
@@ -1602,13 +1602,18 @@ object Typer extends Phase("typer") with LogSupport:
     */
   private def typeRelation(r: Relation)(using ctx: Context): Unit =
     // First type children (bottom-up) - in place
-    r.children
-      .foreach {
-        case child: Relation =>
-          typeRelation(child)
-        case child: LogicalPlan =>
-          typePlan(child)
-      }
+    val inputs =
+      r match
+        case w: WithQuery =>
+          w.queryDefs :+ w.queryBody
+        case _ =>
+          r.children
+    inputs.foreach {
+      case child: Relation =>
+        typeRelation(child)
+      case child: LogicalPlan =>
+        typePlan(child)
+    }
 
     // Get input type from children (now typed)
     val inputType = r.inputRelationType
