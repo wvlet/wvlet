@@ -137,7 +137,7 @@ This phase also establishes scopes for packages, types, and methods so later pas
 - The Typer assigns each expression's type to its mutable `tpe` field in place; the legacy `def dataType` reports a resolved `tpe` first and falls back to a structural computation (`typedOr`).
 - Plans compute `def relationType`. Leaf/source plans also carry `schema: RelationType` in constructors; locally-scoped references (CTE aliases, flow stages) carry their relation type in `tpe`.
 - Definitions store type on their `SymbolInfo` (authoritative for `ModelDef`, seeded for `ValDef`).
-- Genuine type mismatches are collected as per-unit diagnostics (`CompilationUnit.typerErrors`); `CompilerOptions.failOnTypeErrors` turns them into compile failures.
+- Genuine type mismatches are collected as per-unit diagnostics (`CompilationUnit.typerErrors`); `CompilerOptions.failOnTypeErrors` turns them into compile failures. Columns that an input of known columns doesn't have (`MissingColumnCheck`) are warnings without it.
 
 **Name visibility (issue #93)**
 - Units declaring a named `package` are visible only within that package or through an `import`; standard-library presets and units without a package declaration are globally visible.

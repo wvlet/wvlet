@@ -151,9 +151,7 @@ object Typer extends Phase("typer") with LogSupport:
           .typerErrors
           .find(_.severity == TyperError.Severity.Error)
           .foreach { first =>
-            throw StatusCode
-              .TYPE_ERROR
-              .newException(first.message, first.sourceLocation(using context))
+            throw first.statusCode.newException(first.message, first.sourceLocation(using context))
           }
 
     // Store the typed plan in CompilationUnit
@@ -400,7 +398,9 @@ object Typer extends Phase("typer") with LogSupport:
         resolveFlowDef(f)
       // Handle Relation - propagate input type through relational operators
       case r: Relation =>
-        resolveRelation(r)
+        val resolved = resolveRelation(r)
+        MissingColumnCheck.report(resolved)
+        resolved
       // Handle ForLoop - types the body once with the loop variable in scope
       case f: ForLoop =>
         typeForLoop(f)
@@ -1049,6 +1049,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Stage bodies go through the same full resolution path as top-level queries (function
         // inlining, aggregation shorthands like `agg _.count`), with prior stage names in scope
         val newBody = s.body.map(b => resolveRelation(b, stageScope))
+        newBody.foreach(MissingColumnCheck.report(_, f.params.map(_.name.name).toSet))
         // The engine name in `stage x in <connector>` is a namespace reference
         s.engine.foreach(markNamespaceRef)
         val bodyChanged =
@@ -1243,7 +1244,9 @@ object Typer extends Phase("typer") with LogSupport:
     case p: PartialQueryApply =>
       // The inlined body is spliced above the already-resolved child and is not revisited by
       // the enclosing bottom-up traversal, so resolve and type the body recursively
-      prepareRelation(FunctionInliner.resolvePartialQuery(p))
+      val inlined = prepareRelation(FunctionInliner.resolvePartialQuery(p))
+      MissingColumnCheck.recordFragment(p, inlined)
+      inlined
     case u: UnaryRelation if hasUnresolvedUnderscore(u) =>
       val contextType = u.inputRelation.relationType
       u.transformChildExpressions { case expr: Expression =>
@@ -1419,6 +1422,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Replace with the resolved plan
         compiledUnit.resolvedPlan match
           case PackageDef(_, List(rel: Relation), _, _) =>
+            ctx.typerState.addImportedQuery(r.span)
             BracedRelation(rel, r.span)
           case other =>
             throw StatusCode
@@ -1503,6 +1507,7 @@ object Typer extends Phase("typer") with LogSupport:
       f.iterable match
         case s: SubQueryExpression =>
           val q = s.copy(query = resolveRelation(s.query))
+          MissingColumnCheck.report(q.query)
           q.copyMetadataFrom(s)
           q
         case constant if isConstantArray(constant) =>
@@ -1588,6 +1593,7 @@ object Typer extends Phase("typer") with LogSupport:
       .until
       .map { s =>
         val q = s.copy(query = resolveRelation(s.query)(using bodyCtx))
+        MissingColumnCheck.report(q.query)(using bodyCtx)
         q.copyMetadataFrom(s)
         q
       }

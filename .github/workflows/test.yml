@@ -1,16 +1,21 @@
 name: CI
 
+# main moves only to commits tested here: a pull request into main, or a push to develop. Pull
+# requests into develop run develop.yml instead. See design/testing.md
 on:
   pull_request:
-  push:
     branches:
       - main
+  push:
+    branches:
+      - develop
   workflow_dispatch:
 
-# Cancel a pull request's older run when a new commit (e.g., a rebase) arrives; other runs get a
-# group of their own (run_id), so pushes to main and tags are never cancelled or held back.
+# Cancel a pull request's older run when a new commit (e.g., a rebase) arrives. develop has one run
+# at a time: GitHub keeps only the newest waiting run, which tests everything merged meanwhile (the
+# path filters compare develop with main, not with the previous push).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -254,7 +259,7 @@ jobs:
   test_native:
     name: Scala Native
     needs: changes
-    if: ${{ needs.changes.outputs.src == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request') }}
+    if: ${{ needs.changes.outputs.src == 'true' && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     # Normally 6-10 minutes. Bounds a hang when the runner runs out of memory; see design/testing.md
     timeout-minutes: 20

@@ -25,16 +25,16 @@ import scala.collection.mutable
   *
   * @param serverLimits
   *   the limits of the whole server
-  * @param hasMemory
-  *   whether a job may start while others run
-  * @param memoryUse
-  *   how full the engine's memory is, for the reason a job waits
+  * @param shortage
+  *   what the server's machine is short of, as the reason a job waits; None when it has room
+  * @param stageEngine
+  *   the engine that runs a flow's stage, by the connector the stage names
   */
 class JobAdmission(
     serverLimits: QueueLimits,
     val config: QueueConfig,
-    hasMemory: () => Boolean = () => true,
-    memoryUse: () => String = () => ""
+    shortage: () => Option[String] = () => None,
+    stageEngine: Option[String] => JobEngine = _ => JobEngine.Local
 ):
   import JobAdmission.*
 
@@ -108,7 +108,8 @@ class JobAdmission(
 
   /** Why a waiting job doesn't run yet; None for any other job */
   def waitingReason(jobId: String): Option[String] = lock.synchronized {
-    queues.waitOf(jobId, hasMemory()).map(describe)
+    val short = shortage()
+    queues.waitOf(jobId, capacityFor(stages, short)).map(describe(_, short))
   }
 
   /**
@@ -128,15 +129,28 @@ class JobAdmission(
           )
         case _ =>
           true
-    val memory = hasMemory()
+    val short    = shortage()
+    val capacity = capacityFor(stages, short)
     queues
       .longestWaiting
       .flatMap((q, jobId) =>
-        queues.waitOf(jobId, memory).filter(isVisible).map(w => q -> describe(w))
+        queues.waitOf(jobId, capacity).filter(isVisible).map(w => q -> describe(w, short))
       )
   }
 
-  private def describe(wait: JobWait): String =
+  // What the engines can take, where `other` holds the jobs that share them
+  private def capacityFor(other: JobQueues, short: Option[String]): EngineCapacity = EngineCapacity(
+    limitOf = {
+      case JobEngine.Remote(connector) =>
+        config.engines.get(connector)
+      case _ =>
+        None
+    },
+    hasResources = short.isEmpty,
+    othersOn = other.runningOn(_)
+  )
+
+  private def describe(wait: JobWait, short: Option[String]): String =
     wait match
       case JobWait.QueueAtLimit(q, running, max) =>
         q.names.lastOption match
@@ -149,7 +163,15 @@ class JobAdmission(
       case JobWait.SessionBusy =>
         "another job of its session is running"
       case JobWait.Resources =>
-        s"the engine's memory is full${memoryUse()}"
+        short.getOrElse("the server's machine is busy")
+      case JobWait.EngineAtLimit(engine, running, max) =>
+        val name =
+          engine match
+            case JobEngine.Remote(connector) =>
+              s"engine '${connector}'"
+            case _ =>
+              "the engine"
+        s"${name} is at ${running}/${max} running"
       case JobWait.Turn =>
         "it starts once a running job ends"
 
@@ -165,19 +187,25 @@ class JobAdmission(
     *
     * @param session
     *   jobs of one session run one at a time
+    * @param engine
+    *   the engine that runs its queries
     * @param flow
     *   the flow the job runs and how many of its runs may run at once. They wait in a queue of
     *   their own below `queue`
     */
-  def submit(jobId: String, queue: QueuePath, session: Any, flow: Option[(String, Int)] = None)(
-      start: () => Unit
-  ): Option[QueueFull] = lock.synchronized {
+  def submit(
+      jobId: String,
+      queue: QueuePath,
+      session: Any,
+      flow: Option[(String, Int)] = None,
+      engine: JobEngine = JobEngine.Local
+  )(start: () => Unit): Option[QueueFull] = lock.synchronized {
     // Jobs wait in leaves only, so those without a flow limit share one beside the flows' queues
     val leaf   = queue / flow.map((name, _) => flowQueue(name)).getOrElse(OtherJobs)
     val before = flowLimits.get(leaf)
     // The queue reads its limit when its first job enters
     flow.foreach((_, limit) => flowLimits.getOrElseUpdate(leaf, limit))
-    val full = queues.submit(jobId, leaf, session)
+    val full = queues.submit(jobId, leaf, session, engine)
     if full.isEmpty then
       starts += jobId -> start
       // The newest run has the limit of the newest revision
@@ -224,11 +252,12 @@ class JobAdmission(
     * Waits until a stage of a flow run in `queue` may run its query, and returns what frees the
     * slot. An interrupt ends the wait
     */
-  def acquireStage(queue: QueuePath): AutoCloseable =
+  def acquireStage(queue: QueuePath, connector: Option[String] = None): AutoCloseable =
+    val engine  = stageEngine(connector)
     val id      = ULID.newULIDString
     val started = CountDownLatch(1)
     lock.synchronized {
-      stages.submit(id, queue, id)
+      stages.submit(id, queue, id, engine)
       stageStarts += id -> started
       stages.ready(id)
       dispatch()
@@ -252,23 +281,27 @@ class JobAdmission(
   /** The running and waiting stage queries of every queue that holds any */
   def stageUsage: Map[QueuePath, (Int, Int)] = lock.synchronized(stages.usage)
 
+  /** Starts the jobs that waited for the machine to have room, which no event tells of */
+  def poll(): Unit = lock.synchronized {
+    if queues.hasWaiting || stages.hasWaiting then
+      dispatch()
+  }
+
   /** Starts no more jobs. The stages of running ones go on */
   def close(): Unit = lock.synchronized {
     closed = true
   }
 
   private def dispatch(): Unit =
-    if !closed then
-      Iterator
-        .continually(queues.startNext(hasResources = hasMemory()))
-        .takeWhile(_.isDefined)
-        .flatten
-        .foreach(jobId => starts.remove(jobId).foreach(_.apply()))
-    Iterator
-      .continually(stages.startNext(hasResources = hasMemory()))
+    def startAll(from: JobQueues, other: JobQueues)(start: String => Unit): Unit = Iterator
+      .continually(from.startNext(capacityFor(other, shortage())))
       .takeWhile(_.isDefined)
       .flatten
-      .foreach(id => stageStarts.remove(id).foreach(_.countDown()))
+      .foreach(start)
+    // Stages first where they share an engine with other jobs: a run holds its slot until they end
+    startAll(stages, queues)(id => stageStarts.remove(id).foreach(_.countDown()))
+    if !closed then
+      startAll(queues, stages)(jobId => starts.remove(jobId).foreach(_.apply()))
 
   private def forgetIdleFlows(): Unit =
     if flowLimits.nonEmpty then

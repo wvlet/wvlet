@@ -199,7 +199,13 @@ class FlowJobs(
           .flowConcurrency
           .map(FlowRunRecord.slotKey(flowOf(job.spec), job.spec.project) -> _)
         admission
-          .submit(job.jobId, QueuePath.parse(job.queue), RunSession(runId), flow)(() => launch(run))
+          .submit(
+            job.jobId,
+            QueuePath.parse(job.queue),
+            RunSession(runId),
+            flow,
+            JobEngine.Coordinator
+          )(() => launch(run))
           .foreach { full =>
             throw StatusCode
               .RESOURCE_EXHAUSTED
@@ -221,13 +227,14 @@ class FlowJobs(
       case e: Throwable =>
         runs.remove(runId, run)
         throw e
+    end try
 
   end admit
 
   // Without a queues file, a run's stages wait for nothing, like the run itself
   private def stageSlotsOf(job: JobInfo): StageSlots =
     if isQueued then
-      () => admission.acquireStage(QueuePath.parse(job.queue))
+      connector => admission.acquireStage(QueuePath.parse(job.queue), connector)
     else
       StageSlots.unlimited
 

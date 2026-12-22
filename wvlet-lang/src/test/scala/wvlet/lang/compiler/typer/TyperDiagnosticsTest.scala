@@ -107,7 +107,10 @@ class TyperDiagnosticsTest extends UniTest:
 
   test("not report mismatches for unresolved operands") {
     // unknown_col cannot resolve, so the arithmetic and comparison must stay silent
-    compileErrors("from [[1]] as t(id) | where unknown_col + 1 > 2") shouldBe Nil
+    // about types. The missing column itself is a warning
+    compileErrors("from [[1]] as t(id) | where unknown_col + 1 > 2").map(e =>
+      (e.severity, e.message)
+    ) shouldBe List((TyperError.Severity.Warning, "Column not found: unknown_col (available: id)"))
   }
 
   test("report type mismatches with error severity") {

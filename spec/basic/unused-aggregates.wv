@@ -1,0 +1,18 @@
+-- Aggregates that nothing reads don't change the groups or the row of an aggregation
+from [[7], [1]] as t(i)
+agg (i * 2).sum as s
+| count
+test _.rows should be [[1]]
+
+from [[7], [1], [2]] as t(i)
+where i > 10
+agg (i * 2).sum as s
+| count
+test _.rows should be [[1]]
+
+from [[7], [1], [2]] as t(i)
+group by i % 2 as k
+agg (i * 2).sum as s, i.min as m
+select k, m
+order by k
+test _.rows should be [[0, 2], [1, 1]]

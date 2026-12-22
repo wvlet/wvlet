@@ -488,6 +488,12 @@ enum Optimization(val name: String):
     */
   case ImpliedJoinEqualities extends Optimization("implied_join_equalities")
 
+  /**
+    * With [[PruneColumns]], an aggregation computes only the aggregates that the operators above
+    * use, so an overflow in another one doesn't fail the query
+    */
+  case PruneAggregates extends Optimization("prune_aggregates")
+
   // --- Estimates and join order (`Stats`, the join search) -------------------------------------
 
   /**

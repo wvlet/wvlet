@@ -18,11 +18,16 @@ package wvlet.lang.runner
   * while its query or a poll of its sensor runs, not while it sleeps or waits for activities
   */
 trait StageSlots:
-  /** Waits for a free slot, and returns what gives it back. An interrupt ends the wait */
-  def acquire(): AutoCloseable
+  /**
+    * Waits for a free slot, and returns what gives it back. An interrupt ends the wait
+    *
+    * @param connector
+    *   the connector the stage names with `in`; None for the flow's engine
+    */
+  def acquire(connector: Option[String]): AutoCloseable
 
 object StageSlots:
-  val unlimited: StageSlots = () => () => ()
+  val unlimited: StageSlots = _ => () => ()
 
   /** How long one attempt of a stage has waited for slots */
   private[runner] class Wait:

@@ -89,6 +89,18 @@ abstract class WarehouseCases(property: String) extends UniTest:
 
   end inSession
 
+  test("never lose a value appended to a column saved with only nulls") {
+    val w = newWarehouse()
+    run(w, "from [[1]] as t(id)\nselect id, null as b\nsave to only_nulls")
+    try
+      run(w, "from [[2, 'x']] as s(id, b)\nappend to only_nulls")
+      run(w, "from only_nulls\nwhere b = 'x'\nselect id\ntest _.rows should be [[2]]")
+    catch
+      case e: WvletLangException =>
+        e.getMessage shouldContain "can't hold the value x"
+    run(w, "from [[3, null]] as s(id, b)\nappend to only_nulls")
+  }
+
   test("keep saved tables across sessions") {
     val w = newWarehouse()
     run(
