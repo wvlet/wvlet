@@ -100,7 +100,7 @@ At scale factors other than 1, q11's `HAVING` fraction is scaled to 0.0001 / SF 
 
 ## Distributed engine on several hosts
 
-`engine-bench dist` runs the `spec/tpch` queries on worker processes, on this host or on others over ssh, and on the local engine, and checks that both return the same rows. The data must be at the same path on every host:
+`engine-bench dist` runs the `spec/tpch` queries, or the `spec/tpcds` ones with `--suite tpcds`, on worker processes, on this host or on others over ssh, and on the local engine, and checks that both return the same rows. The data must be at the same path on every host:
 
 ```bash
 # one local worker process
@@ -114,8 +114,22 @@ engine-bench dist --data /data/tpch-sf100 --sf 100 \
 - By default, the command copies its own class path to each ssh host at the same paths with `rsync` and starts the workers on it. `--remote-command` runs another worker command instead.
 - `--disable distributed_mode_selection,distributed_race_local` keeps the queries on the cluster. Otherwise, the mode selector can run small queries on the local engine.
 - `--slots`, `--tasks`, and `--buckets` set the cluster's task slots per worker, tasks per stage, and hash buckets. `--heap` and `--jvm-opt` set the coordinator's JVM, and `--worker-jvm-opt` sets every worker's JVM.
-- Reports go to `target/distributed-bench/`: `tpch.tsv` with each query's best local and distributed times, their ratio, row count, `matched`, bucket joins, and a digest of the sorted rows, plus `progress.tsv` (written as queries finish) and `env.txt`. `--stages` adds `stages.tsv` and `tasks.tsv`, and `--explain` writes each query's stages to `<query>.plan`.
+- Reports go to `target/distributed-bench/`: `tpch.tsv` or `tpcds.tsv` with each query's best local and distributed times, their ratio, row count, `matched`, bucket joins, and a digest of the sorted rows, plus `progress.tsv` (written as queries finish) and `env.txt`. `--stages` adds `stages.tsv` and `tasks.tsv`, and `--explain` writes each query's stages to `<query>.plan`.
+- `--expected-rows <dir>` compares each query's distributed rows with DuckDB's, which `engine-bench duckdb-rows` wrote to that folder, as `--contents` does: floating-point values may differ by a relative 1e-9, and ties in the sort keys may come in another order. The result is in the `contents` column, and a mismatch fails the command. The distributed rows are kept in `rows/`.
 - `--skip-local` skips the local engine runs; then compare the `digest` column with another run's. `--before-query <command>` runs a shell command before each query's distributed runs, for example to drop the page caches on every host.
+
+On data that takes DuckDB long, write its rows once and reuse them for every cluster configuration:
+
+```bash
+engine-bench duckdb-rows --suite tpcds --data /data/tpcds-sf1000 --rows-dir /data/tpcds-sf1000-rows \
+  --memory-limit 90GB --max-temp-size 400GB
+engine-bench dist --suite tpcds --data /data/tpcds-sf1000 --skip-local \
+  --expected-rows /data/tpcds-sf1000-rows
+```
+
+- `wvlet-bench/scripts/gen_tpcds.py` generates TPC-DS as `<table>/` folders in steps, for scale factors that don't fit in DuckDB's `dsdgen`. Its header says how to build the generator it needs.
+- `duckdb-rows` skips queries whose rows are already in the folder, so a stopped run continues where it was. It also skips queries that failed before, unless `--retry` is given.
+- `duckdb.tsv` in the folder gets a line per query run: the query, its time in milliseconds, its row count (-1 on failure), and the error if DuckDB ran out of memory or passed `--timeout`.
 
 ## Runner timing probe
 
