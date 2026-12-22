@@ -1,17 +1,17 @@
 --- a/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
 +++ b/wvlet-lang/src/main/scala/wvlet/lang/compiler/codegen/SqlGenerator.scala
-@@ -1137,7 +1137,7 @@
+@@ -1629,7 +1629,7 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
        case s: SetOperation =>
          def setOperand(x: Relation, needsParens: Boolean): Doc =
            // Only the rule below puts an operand in parentheses, not the context of the operation
--          val d = query(x, SQLBlock())(using InStatement)
-+          val d = query(x, SQLBlock())(using sc)
-           if !needsParens then
-             d
-           else if dbType == DBType.Hive || SqlGenerator.startsWithCTE(x) then
-@@ -1147,12 +1147,12 @@
-           else
-             paren(d)
+-          val d     = query(x, SQLBlock())(using InStatement)
++          val d     = query(x, SQLBlock())(using sc)
+           val casts = SqlGenerator.textCasts(dbType, s, x)
+           if casts.nonEmpty then
+             // Trino doesn't cast set operation branches to a common text type as DuckDB does
+@@ -1665,12 +1665,12 @@ class SqlGenerator(config: CodeFormatterConfig)(using ctx: Context = Context.NoC
+           end if
+         end setOperand
          val rels: List[Doc] =
 -          s.children.map(SqlGenerator.unbraced) match
 +          s.children.toList match

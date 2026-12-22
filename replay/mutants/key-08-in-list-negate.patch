@@ -1,11 +1,11 @@
 --- a/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
 +++ b/wvlet-engine/src/main/scala/wvlet/lang/engine/expr/VExpr.scala
-@@ -383,7 +383,7 @@ case class InList(
-       else
-         Iterator.empty
+@@ -361,7 +361,7 @@ case class InList(
      val vs = values.iterator.map(VExpr.valueSig(_, child.ptype)) ++ nullMarker
--    s"in(${child.sig},${vs.mkString(",")},${negate})"
-+    s"in(${child.sig},${vs.mkString(",")})"
+     s"in(${child.display},${vs.mkString(",")},${negate})"
  
-   def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue, negate), Seq(child))
+-  def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue, negate), Seq(child))
++  def id: ExprId = ExprId.of("in", ptype, (IdKey.values(values), hasNullValue), Seq(child))
  
+   // Set.contains compares with Scala's `==`, which finds a NaN unequal to itself
+   private val nanValue: Boolean = values.exists {
