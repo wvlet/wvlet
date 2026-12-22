@@ -53,6 +53,7 @@ Work already filed under the goal, still open:
 ### Milestones
 
 - **D10. A cluster people can start.**
+  - Size tasks and buckets from the live workers when each query starts.
   - Host the coordinator in `wvlet server`; add the mode setting and the reason in query details.
   - Fail a query with a clear error when no worker is live within a timeout; in `auto`, run it locally.
   - Check at registration that coordinator and worker are the same build, and name both versions in the error. Today only the wire format version is compared.
@@ -70,7 +71,6 @@ Work already filed under the goal, still open:
   - Then remote Parquet files and folders, and Iceberg snapshots with delete files.
   - *Done when* TPC-H gives the same rows from L-Store, S3 Parquet, and Iceberg on several worker processes, and a file replaced during a query fails the query instead of mixing versions.
 - **D13. Workers that come and go.**
-  - Size tasks and buckets from the live workers when each query starts.
   - Drain: a worker told to stop takes no new leases, finishes its tasks, serves its pages until they are read, and leaves. SIGTERM drains up to a deadline.
   - Fix the false worker losses. Leave a worker that keeps failing tasks out of leasing, and show why.
   - *Done when* a rolling restart of every worker under load fails and retries no query.
