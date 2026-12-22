@@ -127,7 +127,10 @@ case class WvletCliCompileOption(
     catalog: Option[String] = None,
     @option(prefix = "--schema", description = "Context database schema to use")
     schema: Option[String] = None,
-    @option(prefix = "--strict", description = "Fail compilation on typing errors")
+    @option(
+      prefix = "--strict",
+      description = "Fail compilation on typing errors and missing columns"
+    )
     strict: Boolean = false
 ):
   def withWorkFolder(folder: String): WvletCliCompileOption   = copy(workFolder = folder)

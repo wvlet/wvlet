@@ -129,7 +129,12 @@ case class AliasedRelation(
                 f.dataType
             NamedType(c.name, dt)
           }
-        ProjectedType(Name.typeName(alias.leafName), typedColumns, child.relationType)
+        val name = Name.typeName(alias.leafName)
+        if columns.size < child.relationType.fields.size then
+          // The other columns keep their names
+          OpenProjectedType(name, typedColumns, child.relationType)
+        else
+          ProjectedType(name, typedColumns, child.relationType)
 
 end AliasedRelation
 
@@ -889,7 +894,8 @@ case class Pivot(
         NamedType(Name.NoName, k.dataType)
     },
     // TODO Add expanded pivotKey values as fields
-    child.relationType
+    child.relationType,
+    isPivot = true
   )
 
 case class PivotKey(name: Identifier, values: List[Literal], span: Span) extends Expression:

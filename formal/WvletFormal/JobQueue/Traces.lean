@@ -56,14 +56,17 @@ def trees : List Tree := [
 /-- A linear congruential generator, so the fixture is the same on every machine. -/
 def nextRandom (r : Nat) : Nat := (r * 1103515245 + 12345) % 2147483648
 
+/-- Engine 1 may run this many jobs; engine 2 has no limit, and engine 0 is the server's process. -/
+def engineLimit : Nat := 2
+
 /-- Starts jobs until none can start, as the dispatcher does. -/
-def dispatch (cfg : Config) (resources : Bool) : Nat → State → List Nat × State
+def dispatch (cfg : Config) (eng : Engines) : Nat → State → List Nat × State
   | 0, s => ([], s)
   | fuel + 1, s =>
-    match startNext cfg resources s with
+    match startNext cfg eng s with
     | none => ([], s)
     | some (j, s') =>
-      let (ids, s'') := dispatch cfg resources fuel s'
+      let (ids, s'') := dispatch cfg eng fuel s'
       (j.id :: ids, s'')
 
 private def nth {α} (xs : List α) (n : Nat) : Option α := xs[n % (max xs.length 1)]?
@@ -90,14 +93,16 @@ def randomOp (t : Tree) (r : Nat) (s : State) (next : Nat) : String × State × 
   if kind < 6 then
     let path := (nth t.leaves choice).getD []
     let session := r2 / 65536 % 9
+    let engine := [0, 0, 1, 1, 2][r2 / 65536 / 9 % 5]!
     let common := [("op", jstr "submit"), ("queue", jstr ("/".intercalate path)),
-      ("session", toString session)]
-    match submit t.config ⟨next, session, path⟩ s with
+      ("session", toString session), ("engine", toString engine)]
+    match submit t.config ⟨next, session, path, engine⟩ s with
     | some s' => (jobj (common ++ [("id", toString next)]), s', next + 1, t)
     | none => (jobj common, s, next, t)
   else if kind < 9 then
     let resources := r2 / 65536 % 5 != 0
-    let (ids, s') := dispatch t.config resources s.queued.length s
+    let eng : Engines := { limit := fun e => if e == 1 then some engineLimit else none, resources }
+    let (ids, s') := dispatch t.config eng s.queued.length s
     (jobj [("op", jstr "dispatch"), ("resources", jbool resources),
       ("started", jarr (ids.map toString))], s', next, t)
   else if kind < 11 then
@@ -157,7 +162,7 @@ def recordTraces : List String :=
 
 def fixture : String :=
   let runs := (trees.zipIdx).flatMap fun (t, k) => (List.range runsPerTree).map (runTrace k t)
-  "{\n  " ++ jstr "trees" ++ ": " ++ jlines (trees.map treeJson) ++
+  "{\n  " ++ jstr "engineLimit" ++ ": " ++ toString engineLimit ++ ",\n  " ++ jstr "trees" ++ ": " ++ jlines (trees.map treeJson) ++
     ",\n  " ++ jstr "runs" ++ ": " ++ jlines runs ++
     ",\n  " ++ jstr "records" ++ ": " ++ jlines recordTraces ++ "\n}\n"
 

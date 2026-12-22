@@ -175,8 +175,7 @@ class JobAdmissionTest extends UniTest:
     val admission = JobAdmission(
       QueueLimits(Some(4), Some(100)),
       QueueConfig.default,
-      hasMemory = () => free,
-      memoryUse = () => " (104% of its pool)"
+      shortage = () => Option.unless(free)("the engine's memory is full (104% of its pool)")
     )
     def submit(id: String, session: String) =
       admission.submit(id, QueuePath.default, session)(() => ()) shouldBe None
@@ -187,6 +186,47 @@ class JobAdmissionTest extends UniTest:
     submit("b1", "b")
     admission.waitingReason("a2") shouldBe Some("another job of its session is running")
     admission.waitingReason("b1") shouldBe Some("the engine's memory is full (104% of its pool)")
+
+    // Memory is free again, though no job ended
+    free = true
+    admission.poll()
+    admission.usage(QueuePath.root) shouldBe (2, 1)
+  }
+
+  test("should let jobs of remote engines start while the machine is busy, up to their limit") {
+    val trino     = JobEngine.Remote("trino")
+    val admission = JobAdmission(
+      QueueLimits(Some(10)),
+      QueueConfig.parse("""{"engines": {"trino": {"maxRunning": 2}}}"""),
+      shortage = () => Some("the server's CPUs are busy"),
+      stageEngine = _.fold(trino)(_ => JobEngine.Local)
+    )
+    val started                               = mutable.ListBuffer.empty[String]
+    def submit(id: String, engine: JobEngine) =
+      admission.submit(id, QueuePath.default, id, engine = engine)(() => started += id)
+      admission.ready(id)
+    submit("local-1", JobEngine.Local)
+    submit("local-2", JobEngine.Local)
+    submit("flow-1", JobEngine.Coordinator)
+    submit("trino-1", trino)
+    // The stages of flows and the queries share the engine
+    val stage = admission.acquireStage(QueuePath.default)
+    submit("trino-2", trino)
+    submit("snowflake-1", JobEngine.Remote("snowflake"))
+    started.toList shouldBe List("local-1", "flow-1", "trino-1", "snowflake-1")
+    admission.waitingReason("local-2") shouldBe Some("the server's CPUs are busy")
+    admission.waitingReason("trino-2") shouldBe Some("engine 'trino' is at 2/2 running")
+    stage.close()
+    started.last shouldBe "trino-2"
+
+    // A stage that names a connector counts on its engine: local-1 runs, so this one waits
+    val waiter = Thread(() => admission.acquireStage(QueuePath.default, Some("duckdb")).close())
+    waiter.start()
+    waiter.join(200)
+    waiter.isAlive shouldBe true
+    admission.finish("local-1")
+    waiter.join(10000)
+    waiter.isAlive shouldBe false
   }
 
   test("should give each org's queue the changes of the queue it is created from") {

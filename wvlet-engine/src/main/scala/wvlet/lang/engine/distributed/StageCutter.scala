@@ -71,6 +71,7 @@ final case class CutOptions(
     verifiedBroadcastLeft: Boolean = false,
     adaptiveBroadcastRows: Double = 10_000_000,
     columnPruning: Boolean = true,
+    aggregatePruning: Boolean = true,
     filteredEstimates: Option[OptimizerOptions] = Some(OptimizerOptions()),
     broadcastBytes: Long = 1L << 30,
     sharedStages: Boolean = false,
@@ -109,6 +110,7 @@ final case class CutOptions(
   def noFilteredEstimates(): CutOptions                      = copy(filteredEstimates = None)
   def withBroadcastBytes(n: Long): CutOptions                = copy(broadcastBytes = n)
   def withColumnPruning(b: Boolean): CutOptions              = copy(columnPruning = b)
+  def withAggregatePruning(b: Boolean): CutOptions           = copy(aggregatePruning = b)
   def withSharedStages(b: Boolean): CutOptions               = copy(sharedStages = b)
   def withSharedSubplans(b: Boolean): CutOptions             = copy(sharedSubplans = b)
   def withMergeJoins(b: Boolean): CutOptions                 = copy(mergeJoins = b)
@@ -143,6 +145,7 @@ object CutOptions:
     columnPruning =
       o.isEnabled(Optimization.DistributedExchangeColumnPruning) &&
         o.isEnabled(Optimization.PruneColumns),
+    aggregatePruning = o.isEnabled(Optimization.PruneAggregates),
     filteredEstimates = Option.when(o.isEnabled(Optimization.DistributedFilteredBroadcast))(o),
     sharedStages = o.isEnabled(Optimization.DistributedSharedStages),
     sharedSubplans = o.isEnabled(Optimization.DistributedSharedSubplans),
@@ -939,12 +942,18 @@ class StageCutter(options: CutOptions, broadcastAtCut: Set[Int] = Set.empty):
       PruneColumns.prune(
         inlined,
         needed.getOrElse(inlined.output.map(_.id).toSet),
-        OptimizerContext(OptimizerOptions()),
+        OptimizerContext(pruneOptions),
         narrow = true,
         onCTE = record
       )
     else
       inlined
+
+  private lazy val pruneOptions: OptimizerOptions =
+    if options.aggregatePruning then
+      OptimizerOptions()
+    else
+      OptimizerOptions().withDisabled(Optimization.PruneAggregates)
 
   // Record that reader `r` reads its `needed` columns (at least one, which carries the row count)
   private def record(r: CTERef, needed: Set[ColumnId]): Unit =

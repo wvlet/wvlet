@@ -234,7 +234,7 @@ class FlowExecutorTest extends UniTest:
     val free = java.util.concurrent.atomic.AtomicInteger(0)
     // The first slot takes longer than the stage may run
     val slots: StageSlots =
-      () =>
+      _ =>
         Thread.sleep(3000)
         () => free.incrementAndGet()
     val result = FlowExecutor(connector, workEnv, stageSlots = slots).execute(flow)(using ctx)
@@ -249,7 +249,7 @@ class FlowExecutorTest extends UniTest:
         |  stage b with { timeout: 500ms, heartbeat: 200ms } = from [[1]] as t(id)
         |}""".stripMargin)
     val slots: StageSlots =
-      () =>
+      _ =>
         Thread.sleep(1500)
         () => ()
     val config = FlowExecutorConfig().withMaxParallelism(1)
@@ -259,12 +259,27 @@ class FlowExecutorTest extends UniTest:
       List(("a", StageState.Success, 1), ("b", StageState.Success, 1))
   }
 
+  test("ask for the slot of the connector a stage names") {
+    val (flow, ctx) = compileFlow("""flow EngineSlotFlow = {
+        |  stage a = from [[1]] as t(id)
+        |  stage b in other = from [[1]] as t(id)
+        |}""".stripMargin)
+    val asked             = java.util.concurrent.ConcurrentLinkedQueue[Option[String]]()
+    val slots: StageSlots =
+      connector =>
+        asked.add(connector)
+        () => ()
+    FlowExecutor(connector, workEnv, engineResolver = Some(_ => connector), stageSlots = slots)
+      .execute(flow)(using ctx)
+    asked.toArray.toSet shouldBe Set(None, Some("other"))
+  }
+
   test("time out a stage that waited for its slot and then runs too long") {
     val (flow, ctx) = compileFlow("""flow SlowSensorFlow = {
         |  stage gate with { timeout: 300ms, poll_interval: 20ms } = from [[1]] as t(id) | wait until _.id > 5
         |}""".stripMargin)
     val slots: StageSlots =
-      () =>
+      _ =>
         Thread.sleep(30)
         () => ()
     val result = FlowExecutor(connector, workEnv, stageSlots = slots).execute(flow)(using ctx)

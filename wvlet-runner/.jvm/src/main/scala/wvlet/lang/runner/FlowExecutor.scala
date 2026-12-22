@@ -508,12 +508,12 @@ class FlowExecutor(
 
     val slotWaits = ConcurrentHashMap[(String, Int), StageSlots.Wait]()
 
-    def withStageSlot[A](key: (String, Int))(body: => A): A =
+    def withStageSlot[A](key: (String, Int), stage: FlowLowering.LoweredStage)(body: => A): A =
       val wait = slotWaits.computeIfAbsent(key, _ => StageSlots.Wait())
       wait.begin()
       val slot =
         try
-          stageSlots.acquire()
+          stageSlots.acquire(stage.stage.engine.map(_.leafName))
         finally
           beat(key)
           wait.end()
@@ -620,7 +620,7 @@ class FlowExecutor(
                   beat(attemptKey)
                   reportPoll()
                   val sensorEngine = engineFor(ls)
-                  while !withStageSlot(attemptKey)(sensorEngine.hasRows(poll)) do
+                  while !withStageSlot(attemptKey, ls)(sensorEngine.hasRows(poll)) do
                     sleepWithHeartbeat(interval)
                     beat(attemptKey)
                     reportPoll()
@@ -628,7 +628,7 @@ class FlowExecutor(
               // All sensors passed: the stage now does real work, no longer waiting
               eventQueue.put(SensorCleared(ls.name))
             def materialize(stage: FlowLowering.LoweredStage): Unit =
-              withStageSlot(attemptKey) {
+              withStageSlot(attemptKey, stage) {
                 materializeStage(
                   stage,
                   stageNames,

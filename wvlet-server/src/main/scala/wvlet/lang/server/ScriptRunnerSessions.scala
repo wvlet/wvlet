@@ -25,11 +25,13 @@ import wvlet.lang.runner.WvletScriptRunner
 import wvlet.lang.runner.WvletScriptRunnerConfig
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.connector.ConnectorProvider
+import wvlet.lang.server.job.JobEngine
 import wvlet.uni.log.LogSupport
 
 import java.util.concurrent.ConcurrentHashMap
 import scala.concurrent.duration.Duration
 import scala.jdk.CollectionConverters.*
+import scala.util.control.NonFatal
 
 /**
   * One [[WvletScriptRunner]] (compiler + query executor) per client session, so `use` statements —
@@ -108,6 +110,47 @@ class ScriptRunnerSessions(
     entry.runner
 
   end runnerFor
+
+  /** The engine that queries of `principal` choosing `profileName` start on */
+  def engineOf(profileName: Option[String], principal: Principal): JobEngine =
+    profileName.filter(_ != config.profile.name) match
+      case None =>
+        JobEngine.of(config.profile.defaultEngine)
+      case Some(name) if config.accessControl.isAdmin(principal) =>
+        // `runnerFor` reports a profile that can't be read, as the failure of the query
+        try
+          Profile.getProfile(name).fold(JobEngine.Local)(p => JobEngine.of(p.defaultEngine))
+        catch
+          case NonFatal(_) =>
+            JobEngine.Local
+      case _ =>
+        JobEngine.Local
+
+  /** The engine of a connector of the server's profile; without a name, the default one */
+  def engineOfConnector(name: Option[String]): JobEngine = JobEngine.of(
+    name
+      .flatMap(n => config.profile.connectors.find(_.name == n))
+      .getOrElse(config.profile.defaultEngine)
+  )
+
+  /** Warns of limits of the queues file that no connector of the server's profile has */
+  def checkEngines(names: Iterable[String]): Unit =
+    val remote = config
+      .profile
+      .connectors
+      .map(JobEngine.of)
+      .collect { case JobEngine.Remote(name) =>
+        name
+      }
+    names
+      .filterNot(remote.contains)
+      .foreach { n =>
+        warn(
+          s"The queues file limits engine '${n}', but the server's profile '${config
+              .profile
+              .name}' has no remote connector of that name"
+        )
+      }
 
   /** The number of live sessions (for monitoring and tests) */
   def sessionCount: Int = sessions.size()
