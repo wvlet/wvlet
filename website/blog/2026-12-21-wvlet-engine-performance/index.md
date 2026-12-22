@@ -34,7 +34,7 @@ add sum_disc_price / sum_base_price as disc_ratio
 order by disc_ratio desc
 ```
 
-## Wvlet runs TPC-H and TPC-DS at DuckDB's speed
+## Building a vectorized columnar DBMS comparable to DuckDB
 
 We compared the engine on the JVM with DuckDB, the reference for in-process analytics, on TPC-H and TPC-DS at scale factor 10 (SF10, about 10 GB of Parquet files). They ran on one NVIDIA DGX Spark with 20 Arm cores and 128 GB of memory, and ClickHouse and DataFusion ran on the same files as references. The chart shows each engine's geometric-mean query time divided by DuckDB's, so lower is faster:
 
@@ -44,9 +44,7 @@ Wvlet returned the same rows as DuckDB for every query. To keep the comparison f
 
 DuckDB is faster on plain scans, such as TPC-H q1, and on the first query after the JVM starts. At SF100, the engine completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, though it is slower than DuckDB on the queries that spill.
 
-## The speed comes from proven techniques and reading less data
-
-The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read data through Uni:
+The next figure shows where the engine sits in Wvlet. The compiler turns a query into a typed logical plan. From that plan, Wvlet either generates SQL for other engines or runs the plan on its own engines, which read data through Uni:
 
 ![Wvlet's architecture. A Wvlet query or SQL is parsed into a logical plan, then typed and rewritten into a typed logical plan. From the typed logical plan, Wvlet either generates SQL for DuckDB, Trino, Snowflake, and Hive, or converts it into a runtime plan, optimizes it into physical operators, and runs it on its columnar, distributed, graph, OLTP, and federation engines. All engines run on Uni, which provides the JVM, Scala.js, and Scala Native runtimes, the Parquet, Iceberg, Delta, and Arrow formats, compression, and S3, GCS, and Azure storage.](./architecture.png)
 
