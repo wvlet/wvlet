@@ -90,6 +90,11 @@ and `flow` without `-w` use the nearest folder holding a `wvlet.json` (see model
   "warehouse": "...", "auth": "sigv4", "region": "us-east-1" } }` (`auth`: `none`, `token`,
   `oauth2`, `sigv4`). Explore it with `show schemas in lake` and `show tables in lake.sales`. See
   https://wvlet.org/wvlet/docs/connectors/iceberg-rest
+- A Unity Catalog works the same way: `{ "name": "uc", "type": "unity", "catalog": "main",
+  "properties": { "uri": "https://...", "auth": "token", "token": "${DATABRICKS_TOKEN}" } }`
+  (`auth`: `none`, `token`, `oauth2`; `"icebergPath": "iceberg"` for the open-source server). Only
+  Iceberg tables and Delta tables with UniForm are readable. See
+  https://wvlet.org/wvlet/docs/connectors/unity-catalog
 - The wvlet engine writes Iceberg tables to local folders: `save to 'lake/t' with format: 'iceberg'`
   (`partition_by: 'c'` optional; replaces rows in a new snapshot if the table exists), and
   `append to 'lake/t'` adds a snapshot. A `wvlet` connector's `"warehouse": "dir"` keeps every

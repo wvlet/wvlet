@@ -98,4 +98,4 @@ object HostedCompileCatalog:
   /** The error of a statement that changes `c` */
   def readOnly(c: HostedCatalog): Exception = StatusCode
     .NOT_IMPLEMENTED
-    .newException(s"${c.name} is an ${c.kind}, which is read-only in Wvlet")
+    .newException(s"The ${c.kind} ${c.name} is read-only in Wvlet")

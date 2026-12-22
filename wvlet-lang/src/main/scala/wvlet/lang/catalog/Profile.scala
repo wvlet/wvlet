@@ -107,7 +107,10 @@ object ConnectorConfig:
   /** The connector type of an Iceberg REST catalog */
   val IcebergRest: String = "iceberg_rest"
 
-  val hostedCatalogTypes: Set[String] = Set(IcebergRest)
+  /** The connector type of a Unity Catalog */
+  val Unity: String = "unity"
+
+  val hostedCatalogTypes: Set[String] = Set(IcebergRest, Unity)
 
   // A profile file can't write a ConnectorConfig here, so a property of this name does nothing
   private[catalog] val HostedCatalogsKey: String = "$hostedCatalogs"

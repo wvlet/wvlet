@@ -51,6 +51,8 @@ object HostedCatalog:
     c.`type`.toLowerCase match
       case ConnectorConfig.IcebergRest =>
         IcebergRestTables.of(c)
+      case ConnectorConfig.Unity =>
+        UnityTables.of(c)
       case other =>
         throw StatusCode
           .INVALID_ARGUMENT
