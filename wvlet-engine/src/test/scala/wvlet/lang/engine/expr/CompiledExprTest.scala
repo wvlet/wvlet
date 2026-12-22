@@ -655,14 +655,18 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
       )
 
   // `e` over the values of the temporaries, as the columns of common subexpressions hold them
-  private def overTemps(e: VExpr, values: IndexedSeq[Vec]): VExpr =
+  // `e` reading each temporary as a column after the batch's (see withTemps), which a guarded
+  // part's rows gather as they do the batch's columns
+  private def overTemps(e: VExpr, base: Int): VExpr =
     e match
-      case CompiledExpr.TempRef(k, _) =>
-        Materialized(values(k))
+      case CompiledExpr.TempRef(k, t) =>
+        ColRef(base + k, t, s"temp${k}")
       case _ if e.children.isEmpty =>
         e
       case _ =>
-        VExprs.mapChildren(e, overTemps(_, values))
+        VExprs.mapChildren(e, overTemps(_, base))
+
+  private def withTemps(b: Batch, values: Seq[Vec]): Batch = Batch(b.columns ++ values, b.size)
 
   // The rows of each output of a program, one after another, or its error
   private def outcomes(vs: => Seq[Vec]): Outcome =
@@ -672,9 +676,55 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
       case e: Exception =>
         Left(errorOf(e))
 
+  private def rowsOf(v: Vec): Seq[Any] = (0 until v.size).map(v.get)
+
+  test("read a temporary inside a guarded part at its rows when a layer falls back") {
+    val long = PType.Int64
+    val x    = ColRef(0, long, "x")
+    val c    = ColRef(1, long, "c")
+    // c = 0 OR temp0 // c > 9 over temp0 = x + 1: the kernels evaluate the right side, which
+    // divides by c, over the rows where c = 0 doesn't hold only
+    val temps = IndexedSeq(Arith(ArithOp.Add, x, Const(1L, long), long))
+    val out   = OrExpr(
+      Compare(CmpOp.Eq, c, Const(0L, long)),
+      Compare(
+        CmpOp.Gt,
+        Arith(ArithOp.IntDiv, CompiledExpr.TempRef(0, long), c, long),
+        Const(9L, long)
+      )
+    )
+    val b = Batch(
+      Array(
+        LongVec(long, Array(10L, 20L, 30L, 40L), null),
+        LongVec(long, Array(0L, 2L, 0L, 5L), null)
+      ),
+      4
+    )
+    val p = CompiledExpr.compileAll(IndexedSeq(out), temps)
+    rowsOf(p.fallbackAll(b).head) shouldBe Seq(true, true, true, false)
+    rowsOf(p.evalAll(b).head) shouldBe Seq(true, true, true, false)
+  }
+
+  test("encode a String-held column whole when a temporary reads past an output's prefix") {
+    val long = PType.Int64
+    val str  = ColRef(0, PType.Str, "s")
+    // The output reads substring(s, 1, 1) only, and its temporary length(s)
+    val temps = IndexedSeq(call("length", str))
+    val out   = Arith(
+      ArithOp.Add,
+      call("length", call("substring", str, Const(1L, long), Const(1L, long))),
+      CompiledExpr.TempRef(0, long),
+      long
+    )
+    val values = Array("abcdef", "x", "", "\u00e9t\u00e9")
+    val b      = Batch(Array(StrVec(values, null)), values.length)
+    val p      = CompiledExpr.compileAll(IndexedSeq(out), temps)
+    rowsOf(p.evalAll(b).head) shouldBe Seq(7L, 2L, 0L, 4L)
+  }
+
   test("evaluate programs of several outputs over shared temporaries as their kernels do") {
     val types    = numeric ++ Seq(PType.Bool, PType.Str)
-    val rnd      = Random(31)
+    val rnd      = Random(sys.env.get("COMPILED_EXPR_LAYER_SEED").map(_.toInt).getOrElse(31))
     var programs = 0
     var direct   = 0
     (0 until 600).foreach { k =>
@@ -699,12 +749,18 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
             val b      = batch(size, k * 11 + size)
             val oracle = outcomes {
               val values = mutable.ArrayBuffer.empty[Vec]
-              temps.foreach(t => values += overTemps(t, values.toIndexedSeq).eval(b))
-              outs.map(overTemps(_, values.toIndexedSeq).eval(b))
+              val base   = b.numColumns
+              temps.foreach(t => values += overTemps(t, base).eval(withTemps(b, values.toSeq)))
+              outs.map(overTemps(_, base).eval(withTemps(b, values.toSeq)))
             }
             val p        = CompiledExpr.compileAll(outs, temps)
             val compiled = outcomes {
-              val vs = p.evalAll(b)
+              // As CompiledLayer: an empty batch evaluates by the kernels
+              val vs =
+                if size == 0 then
+                  null
+                else
+                  p.evalAll(b)
               if vs == null then
                 p.fallbackAll(b).toSeq
               else
@@ -720,6 +776,7 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
                   )}"
               )
           }
+        end if
       end if
     }
     debug(s"programs ${programs}, batches without fallback ${direct}")

@@ -1707,17 +1707,22 @@ object CompiledExpr:
         Array(fallback(b))
       else
         fellBack.remove()
+        // Temporaries as columns after the batch's, which a guarded part's rows gather as they do
+        // its leaves (a whole vector in their place would misalign them)
+        val base                 = b.numColumns
         val values               = new Array[Vec](temps.length)
         def sub(e: VExpr): VExpr =
           e match
-            case TempRef(k, _) =>
-              Materialized(values(k))
+            case TempRef(k, t) =>
+              ColRef(base + k, t, s"temp${k}")
             case _ if !hasTemp(e) =>
               e
             case _ =>
               VExprs.mapChildren(e, sub)
-        temps.indices.foreach(k => values(k) = sub(temps(k)).eval(b))
-        outputs.map(o => sub(o).eval(b)).toArray
+        def over(k: Int): Batch = Batch(b.columns ++ values.take(k), b.size)
+        temps.indices.foreach(k => values(k) = sub(temps(k)).eval(over(k)))
+        val all = over(temps.length)
+        outputs.map(o => sub(o).eval(all)).toArray
 
   end Program
 
@@ -1954,8 +1959,16 @@ object CompiledExpr:
               else
                 need = math.max(need, read)
           }
-        if isOp(tree) then
-          visit(tree)
+        // Every output and temporary reads its leaves
+        (
+          outputs ++ temps
+        ).foreach { root =>
+          if isOp(root) then
+            visit(root)
+          else if VExpr.equal(root, leaf) then
+            found = true
+            need = -1
+        }
         if !found || need < 0 || need > Int.MaxValue / 2 then
           -1
         else
