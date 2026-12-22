@@ -18,7 +18,7 @@ import wvlet.uni.test.UniTest
 
 import scala.util.Random
 
-class FusedArithTest extends UniTest:
+class FusedArithTest extends UniTest with ExprOutcomes:
   private val types = IndexedSeq(PType.Int32, PType.Int64, PType.Float64)
 
   // Small values without zero, so that most divisions succeed
@@ -132,35 +132,6 @@ class FusedArithTest extends UniTest:
                 (PType.Int32, PType.Int32)
           Arith(op, tree(l, depth - 1, rnd), tree(r, depth - 1, rnd), t)
 
-  // The rows of an evaluation, or its error
-  private def outcome(e: VExpr, b: Batch): Either[String, Seq[Any]] =
-    try
-      val v = e.eval(b)
-      Right(
-        (0 until v.size).map { i =>
-          if v.isNull(i) then
-            null
-          else
-            v.get(i) match
-              case d: Double =>
-                java.lang.Double.doubleToLongBits(d)
-              case other =>
-                other
-        }
-      )
-    catch
-      case e: Exception =>
-        Left(s"${e.getClass.getName}: ${e.getMessage}")
-
-  // Equal outcomes; the JIT throws hot overflows of `Math.addExact` and the like without their
-  // messages, so a missing message matches any of the same class
-  private def same(a: Either[String, Seq[Any]], b: Either[String, Seq[Any]]): Boolean =
-    (a, b) match
-      case (Left(x), Left(y)) if x.endsWith(": null") || y.endsWith(": null") =>
-        x.takeWhile(_ != ':') == y.takeWhile(_ != ':')
-      case _ =>
-        a == b
-
   test("evaluate random trees as their kernels do, with the same errors") {
     val rnd   = Random(11)
     var fused = 0
@@ -174,11 +145,9 @@ class FusedArithTest extends UniTest:
           f.display shouldBe e.display
           f.id shouldBe e.id
           Seq(false, true).foreach { edge =>
-            val b      = batch(edge, 2500, k)
-            val o      = outcome(f, b)
-            val kernel = outcome(e, b)
-            if !same(o, kernel) then
-              o shouldBe kernel
+            val b = batch(edge, 2500, k)
+            val o = outcome(f, b)
+            shouldBeSame(o, outcome(e, b))
             if o.isRight then
               ok += 1
           }
@@ -214,7 +183,7 @@ class FusedArithTest extends UniTest:
     val b = Batch(Array(DoubleVec(Array(1.0, 3.0, 5.0, -1.0, -3.0), null)), 5)
     outcome(f, b) shouldBe Right(Seq(0, 2, 2, 0, -2))
     val big = Batch(Array(DoubleVec(Array(1.0, 1e10), null)), 2)
-    outcome(f, big) shouldBe outcome(e, big)
+    shouldBeSame(outcome(f, big), outcome(e, big))
     outcome(f, big).isLeft shouldBe true
   }
 
