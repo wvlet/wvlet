@@ -50,7 +50,7 @@ final class FolderTarget(
   /** Whether the files join those of the folder, whose columns they must have */
   val adds: Boolean = append && !isEmpty(root)
 
-  def prepare(): Unit =
+  override def prepare(): Unit =
     FileSystem.createDirectory(attempts)
     if FileSystem.isDirectory(root) then
       // Now, not after the query
@@ -176,7 +176,7 @@ final class FolderTarget(
   def delete(paths: Seq[String]): Unit = paths.foreach(FileSystem.deleteIfExists(_))
 
   /** Remove the hidden folder, once the write ended */
-  def close(): Unit =
+  override def close(): Unit =
     if FileSystem.exists(staging) then
       FileSystem.deleteRecursively(staging)
 

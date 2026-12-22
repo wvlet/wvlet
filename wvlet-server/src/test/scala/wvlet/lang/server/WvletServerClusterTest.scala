@@ -95,7 +95,7 @@ class WvletServerClusterTest extends UniTest:
         .launch(c, token, File(logDir, s"worker-${port}-${i}.log"))
     }
 
-  test("should write a folder on the workers, and say why other writes are not on them") {
+  test("should write folders and L-Store tables on the workers, and say why others are not") {
     val out = java.nio.file.Files.createTempDirectory("wvlet-server-cluster-write").toRealPath()
     withServer(Some(ExecutionMode.Distributed)) { (service, cluster) =>
       val workers = launch(cluster, 2)
@@ -109,12 +109,37 @@ class WvletServerClusterTest extends UniTest:
         coordinator.stats.resultRows.get() shouldBe 0L
         val count = run(service, s"from '${out}/t' select _.count as n")
         count.errors shouldBe Nil
+        run(service, s"create database '${out}/db' as w").errors shouldBe Nil
+        val returned = coordinator.stats.resultRows.get()
+        Seq("save to", "append to").foreach { write =>
+          val t = run(service, s"${rows}\n${write} w.main.t")
+          t.errors shouldBe Nil
+          t.enginePlans.exists(_.contains("Runs on the cluster")) shouldBe true
+        }
+        coordinator.stats.resultRows.get() shouldBe returned
+        val keyed = run(service, s"${rows}\nappend to w.main.t on l_orderkey")
+        keyed
+          .enginePlans
+          .exists(
+            _.contains("Runs on the local engine: workers don't delete or update rows")
+          ) shouldBe true
+        // A block's database is the first one it writes to, which this doesn't
+        run(service, s"create database '${out}/db2' as w2").errors shouldBe Nil
+        val block = run(
+          service,
+          s"""transaction {
+             |  from [[1]] as t(x) save to w.main.t if not exists
+             |  from [[1]] as t(x) save to w2.main.u
+             |}""".stripMargin
+        )
+        block.errors shouldBe Nil
         val csv = run(service, s"${rows}\nsave to '${out}/t.csv'")
         csv.errors shouldBe Nil
         csv.enginePlans.head shouldContain
-          "Runs on the local engine: workers write only folders of Parquet files"
+          "Runs on the local engine: workers write only L-Store tables and folders of Parquet files"
       finally
         workers.foreach(_.stop())
+      end try
     }
   }
 

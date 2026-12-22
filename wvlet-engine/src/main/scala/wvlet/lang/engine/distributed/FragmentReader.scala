@@ -195,7 +195,7 @@ private[distributed] class FragmentReader(
             int(),
             bool(),
             bool(),
-            opt(ObjectDatabase(str(), storeAccess()))
+            opt(database())
           )
         )
       case 7 =>
@@ -261,6 +261,21 @@ private[distributed] class FragmentReader(
   private def objectVersion(): ObjectVersion = ObjectVersion(long(), opt(str()), opt(str()))
 
   private def logColumn(): LogColumn = LogColumn(int(), str(), str())
+
+  def sink(): WriteSink = WriteSink(
+    str(),
+    schema(),
+    seq(int()),
+    opt(str()),
+    opt(DatabaseSink(str(), opt(database()), seq(int()), long()))
+  )
+
+  def writtenFiles(): Seq[WrittenFile] = seq {
+    val f = dataFile()
+    WrittenFile(f.path, f.rows, f.bytes, f.stats, f.checksum)
+  }
+
+  private def database(): ObjectDatabase = ObjectDatabase(str(), storeAccess())
 
   private def dataFile(): DataFile = DataFile(
     str(),

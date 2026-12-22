@@ -15,24 +15,41 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.engine.TableWriter
 import wvlet.lang.engine.catalog.DataFileWriter
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.lstore.ColumnStatistics
+import wvlet.lang.engine.catalog.lstore.LogDatabases
+import wvlet.lang.engine.catalog.lstore.LogFiles
+import wvlet.lang.engine.catalog.lstore.LogProtocol
+import wvlet.lang.engine.catalog.lstore.LogTable
+import wvlet.lang.engine.exec.MemoryContext
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.LocalLogStorage
+import wvlet.lang.lstore.LogStorage
 import wvlet.uni.io.FileSystem
 
 /**
   * How each task of a write turns its rows into data files: Parquet files in the folder `dir`, with
-  * the columns of `schema`, each read from the query's column at `sources` and cast to its type
+  * the columns of `schema`, each read from the query's column at `sources` and cast to its type.
+  * With `database`, `dir` is a folder in that L-Store database
   */
 final case class WriteSink(
     dir: String,
     schema: Schema,
     sources: IndexedSeq[Int],
-    compression: Option[String] = None
+    compression: Option[String] = None,
+    database: Option[DatabaseSink] = None
 ):
   /** Fail unless this process sees the folder, which only the coordinator creates */
   def check(): Unit =
-    if !FileSystem.isDirectory(dir) then
-      throw WriteFolderMissing(s"The folder of the write isn't visible: ${dir}")
+    val (folder, visible) =
+      database match
+        case Some(d) =>
+          (d.root, d.isVisible)
+        case None =>
+          (dir, FileSystem.isDirectory(dir))
+    if !visible then
+      throw WriteFolderMissing(s"The folder of the write isn't visible: ${folder}")
 
   /** Write `batches`, with the columns of `from`, to files named by `prefix`: none without rows */
   def write(prefix: String, from: Schema, batches: Iterator[Batch]): Seq[WrittenFile] =
@@ -40,29 +57,30 @@ final case class WriteSink(
     if !rows.hasNext then
       Nil
     else
-      // Writing the file would create a folder that the coordinator already deleted
+      // Writing a file would create a folder that the coordinator already deleted
       check()
-      val path       = s"${dir}/${prefix}0.parquet"
-      var count      = 0L
       val order      = sources.toArray
       val noDefaults = IndexedSeq.fill[Any](schema.size)(null)
-      try
-        writeFile(
-          path,
-          rows.map { b =>
-            count += b.size
-            TableWriter.castBatch(b, from, schema, order, noDefaults)
-          }
-        )
-        Seq(WrittenFile(path, count, FileSystem.info(path).size))
-      catch
-        case e: Throwable =>
+      val cast       = rows.map(b => TableWriter.castBatch(b, from, schema, order, noDefaults))
+      database match
+        case Some(d) =>
+          d.write(s"${dir}/${prefix}", schema, cast)
+        case None =>
+          val path  = s"${dir}/${prefix}0.parquet"
+          var count = 0L
           try
-            FileSystem.deleteIfExists(path)
+            writeFile(
+              path,
+              cast.map { b =>
+                count += b.size
+                b
+              }
+            )
+            Seq(WrittenFile(path, count, FileSystem.info(path).size))
           catch
-            case d: Exception =>
-              e.addSuppressed(d)
-          throw e
+            case e: Throwable =>
+              WriteSink.suppressing(e)(FileSystem.deleteIfExists(path))
+              throw e
 
   /** Write one file, also without rows */
   def writeFile(path: String, batches: Iterator[Batch]): Unit = DataFileWriter.write(
@@ -82,6 +100,89 @@ object WriteSink:
     schema.fields.indices,
     compression
   )
+
+  // Clean up after `e`, which the caller throws whether this works or not
+  private[distributed] def suppressing(e: Throwable)(cleanup: => Unit): Unit =
+    try
+      cleanup
+    catch
+      case d: Exception =>
+        e.addSuppressed(d)
+
+end WriteSink
+
+/**
+  * The L-Store database at `root` that a [[WriteSink]] writes table files to, on the object store
+  * `store` unless it is a folder. `columnIds` are the table's ids of the sink's columns. A task
+  * starts another file once one has `fileBytes`. A file for an object store is held in memory until
+  * it is put, so it also ends early when the task's memory runs short
+  */
+final case class DatabaseSink(
+    root: String,
+    store: Option[ObjectDatabase],
+    columnIds: IndexedSeq[Int],
+    fileBytes: Long = DatabaseSink.DefaultFileBytes
+):
+  private[distributed] def isVisible: Boolean =
+    store.isDefined || FileSystem.exists(s"${root}/${LogProtocol.path(1)}")
+
+  /** Write `rows`, which aren't empty, to files whose paths in the database start with `prefix` */
+  private[distributed] def write(
+      prefix: String,
+      schema: Schema,
+      rows: Iterator[Batch]
+  ): Seq[WrittenFile] =
+    val storage = store.fold[LogStorage](LocalLogStorage(root))(LogDatabases.storage)
+    val files   = Vector.newBuilder[WrittenFile]
+    var paths   = List.empty[String]
+    try
+      while rows.hasNext do
+        val path = s"${prefix}${paths.size}.parquet"
+        paths ::= path
+        files += writeOne(storage, path, schema, rows)
+      files.result()
+    catch
+      case e: Throwable =>
+        WriteSink.suppressing(e)(storage.deleteAll(paths))
+        throw e
+
+  private def writeOne(
+      storage: LogStorage,
+      path: String,
+      schema: Schema,
+      rows: Iterator[Batch]
+  ): WrittenFile =
+    val stats                          = ColumnStatistics.Collector(schema, columnIds.map(Some(_)))
+    var written                        = 0L
+    var bytes: LogFiles.ChecksumStream = null
+    val memory                         = MemoryContext.current.child()
+    // The buffer's spare room, and its copy when it is put
+    def fits: Boolean =
+      bytes.size < fileBytes &&
+        (store.isEmpty || memory.tryReserve(3 * bytes.size - memory.reservedBytes))
+    try
+      storage.putStream(path) { out =>
+        bytes = LogFiles.ChecksumStream(out)
+        val part =
+          new Iterator[Batch]:
+            def hasNext: Boolean = (written == 0 || fits) && rows.hasNext
+            def next(): Batch    =
+              val b = rows.next()
+              stats.add(b)
+              written += b.size
+              b
+        // The writer closes `bytes`, which closes `out`
+        DataFileWriter.writeParquet(bytes, schema, part, columnIds.map(LogTable.fieldIdOf))
+      }
+    finally memory.release()
+    WrittenFile(path, written, bytes.size, stats.result, Some(bytes.checksum))
+
+  end writeOne
+
+end DatabaseSink
+
+object DatabaseSink:
+  val DefaultFileBytes: Long = 128L << 20
 
 /** A process doesn't see the folder that a write's files go to */
 final class WriteFolderMissing(message: String) extends Exception(message)

@@ -122,10 +122,13 @@ object LogDatabases:
     * Read the files of the database `d`, as the process that described them did, without opening
     * its catalog. This process's remote access policy still applies
     */
-  def attach(d: ObjectDatabase): Unit =
+  def attach(d: ObjectDatabase): Unit = storage(d)
+
+  /** The storage of the database `d`, reached as [[attach]] tells */
+  private[engine] def storage(d: ObjectDatabase): LogStorage =
     val uri = objectUri(d.root)
     RemoteAccess.check(uri.toString)
-    connect(d.root, uri, d.access)
+    new ObjectLogStorage(connect(d.root, uri, d.access), uri, LogCatalog.parallelCalls)
 
   /**
     * `d` with the region, endpoint, and account that this process resolved from its environment, so

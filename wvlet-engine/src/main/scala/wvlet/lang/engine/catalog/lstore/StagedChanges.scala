@@ -39,7 +39,8 @@ class StagedChanges private (
     val txId: String,
     val branch: String,
     val base: Long,
-    val author: String
+    val author: String,
+    trial: Boolean = false
 ):
   private var overlayState       = Overlay(catalog.at(base))
   private var ops                = Vector.empty[CatalogOp]
@@ -257,6 +258,8 @@ class StagedChanges private (
     */
   def commit(): CommitResult =
     checkOpen()
+    if trial then
+      throw StatusCode.UNEXPECTED_STATE.newException(s"Trial changes ${txId} can't commit")
     val result = committedSeq
       .map(CommitResult.Committed(_))
       .getOrElse {
@@ -302,11 +305,12 @@ class StagedChanges private (
 
   private def close(): Unit =
     closed = true
-    catalog.storage.delete(stagingPath)
+    if !trial then
+      catalog.storage.delete(stagingPath)
 
   // Garbage collection discards a changeset untouched for its grace period, and its files with it
   private def checkNotDiscarded(): Unit =
-    if ops.nonEmpty && catalog.storage.read(stagingPath).isEmpty then
+    if !trial && ops.nonEmpty && catalog.storage.read(stagingPath).isEmpty then
       closed = true
       throw StatusCode
         .UNEXPECTED_STATE
@@ -332,9 +336,14 @@ class StagedChanges private (
 
   // The staged changeset as a one-transaction batch: the batch id holds the branch, and its time
   // the base version
-  private def persist(o: Seq[CatalogOp], c: Seq[CatalogCondition]): Unit = catalog
-    .storage
-    .put(stagingPath, LogBatchCodec.encode(LogBatch(branch, txId, base, Seq(transactionOf(o, c)))))
+  private def persist(o: Seq[CatalogOp], c: Seq[CatalogCondition]): Unit =
+    if !trial then
+      catalog
+        .storage
+        .put(
+          stagingPath,
+          LogBatchCodec.encode(LogBatch(branch, txId, base, Seq(transactionOf(o, c))))
+        )
 
 end StagedChanges
 
@@ -348,6 +357,23 @@ object StagedChanges:
         .INVALID_ARGUMENT
         .newException(s"Stage changes of branch ${branch} on that branch, not ${catalog.branch}")
     StagedChanges(catalog, ULID.newULIDString, branch, catalog.head, author)
+
+  /** New staged changes of transaction `txId` on version `base`, which the catalog has applied */
+  private[lstore] def at(catalog: LogCatalog, txId: String, base: Long): StagedChanges =
+    StagedChanges(catalog, txId, catalog.branch, base, "wvlet")
+
+  /**
+    * Changes that only show what transaction `txId` would do to the latest version: they are never
+    * stored, and can't commit
+    */
+  private[lstore] def trial(catalog: LogCatalog, txId: String): StagedChanges = StagedChanges(
+    catalog,
+    txId,
+    catalog.branch,
+    catalog.head,
+    "wvlet",
+    trial = true
+  )
 
   /** The transaction ids of changesets staged and neither committed nor discarded */
   def pending(catalog: LogCatalog): Seq[String] = catalog

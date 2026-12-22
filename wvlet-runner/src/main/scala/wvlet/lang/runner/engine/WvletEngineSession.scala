@@ -2657,35 +2657,68 @@ class WvletEngineSession private (
       case _ =>
         saveStatement(save)
 
-  // The engine whose query writes a folder of Parquet files: with a cluster, its tasks write them
-  private def folderEngine(using Context): WvletEngine =
+  // The engine whose query writes a table or folder: with a cluster, its tasks write the files
+  private def writeEngine(using Context): WvletEngine =
     if cluster.isDefined && cpuEngine.optimizer.isEnabled(Optimization.DistributedWrites) then
       queryEngine
     else
       engine
 
+  // The engine whose query writes a table. A transaction block stages its tables here
+  private def tableWriteEngine(using Context): WvletEngine =
+    if inTransaction then
+      engine
+    else
+      writeEngine
+
   // Why the cluster's workers can't write the rows of `save`
   private def whyNotOnWorkers(save: Save)(using ctx: Context): Option[String] =
-    val writesFolder =
+    val hosted = save.isForTable && hostedOf(save.targetName).isDefined
+    val why    =
       save match
-        case s: SaveTo if s.isForFile =>
-          TableWriter.isParquetFolder(s.targetName, saveOptionsOf(s))
-        case a: AppendTo if a.isForFile =>
-          TableWriter.isParquetFolder(ctx.dataFilePath(a.targetName))
+        case s if hosted =>
+          Some("workers write only L-Store tables and folders of Parquet files")
+        // Asking the writer for its table's database would pick the block's
+        case s if s.isForTable && inTransaction =>
+          Some("a transaction block writes its tables here")
+        case s: SaveTo if s.isForTable =>
+          writer.whyNotOnWorkers(tableKey(s.targetName), append = false)
+        case a: AppendTo if a.isForTable && !a.isMerge && a.keyColumns.isEmpty =>
+          writer.whyNotOnWorkers(tableKey(a.targetName), append = true)
+        case s: SaveTo
+            if s.isForFile && TableWriter.isParquetFolder(s.targetName, saveOptionsOf(s)) =>
+          None
+        case a: AppendTo
+            if a.isForFile && TableWriter.isParquetFolder(ctx.dataFilePath(a.targetName)) =>
+          None
+        case _: Delete =>
+          Some("workers don't delete or update rows")
+        case a: AppendTo if a.isForTable =>
+          Some("workers don't delete or update rows")
         case _ =>
-          false
-    if !writesFolder then
-      Some("workers write only folders of Parquet files")
-    else
+          Some("workers write only L-Store tables and folders of Parquet files")
+    why.orElse(
       Option.when(!cpuEngine.optimizer.isEnabled(Optimization.DistributedWrites))(
         "distributed_writes is off"
       )
+    )
+
+  end whyNotOnWorkers
 
   // Runs a save statement
   private def saveStatement(save: Save)(using ctx: Context): Unit =
     def tableName(s: Save): String = tableKey(s.targetName)
     guarded {
       val bound = GenSQL.bindSaveTarget(pinReads(save))
+      bound match
+        // Appending to a declared table that doesn't exist yet creates it from the declaration
+        case a: AppendTo
+            if a.isForTable && !a.isMerge && hostedOf(a.targetName).isEmpty &&
+              engine.catalog.find(tableName(a)).isEmpty =>
+          TableBindings
+            .declarationFor(a.targetName)
+            .foreach(d => writer.createTable(tableName(a), tableSpecOf(a.targetName, d.columns)))
+        case _ =>
       if cluster.isDefined then
         whyNotOnWorkers(bound).foreach(why =>
           ctx.queryProgressMonitor.engineQueryPlaced(s"the local engine: ${why}")
@@ -2694,12 +2727,12 @@ class WvletEngineSession private (
         case s if s.isForTable && saveToHosted(s) =>
         case s: SaveTo if s.isForFile             =>
           writer
-            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s), folderEngine)
+            .saveToFile(ctx.dataFilePath(s.targetName), s.child, saveOptionsOf(s), writeEngine)
             .foreach(registerSchema)
         case a: AppendTo if a.isForFile && a.columns.isEmpty && a.keyColumns.isEmpty =>
-          writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, folderEngine)
+          writer.appendToFile(ctx.dataFilePath(a.targetName), a.child, writeEngine)
         case s: SaveTo if s.isForTable =>
-          registerSchema(writer.saveTo(tableName(s), s.child, ifNotExists = s.ifNotExists))
+          registerSchema(writer.saveTo(tableName(s), s.child, s.ifNotExists, tableWriteEngine))
         case a: AppendTo if a.isForTable && a.isMerge =>
           registerSchema(
             writer.mergeInto(
@@ -2711,17 +2744,13 @@ class WvletEngineSession private (
             )
           )
         case a: AppendTo if a.isForTable =>
-          // Appending to a declared table that doesn't exist yet creates it from the declaration
-          if engine.catalog.find(tableName(a)).isEmpty then
-            TableBindings
-              .declarationFor(a.targetName)
-              .foreach(d => writer.createTable(tableName(a), tableSpecOf(a.targetName, d.columns)))
           registerSchema(
             writer.appendTo(
               tableName(a),
               a.child,
               columns = a.columns.map(_.leafName),
-              keys = a.keyColumns.map(_.leafName)
+              keys = a.keyColumns.map(_.leafName),
+              writeEngine = tableWriteEngine
             )
           )
         case d: Delete if d.isForTable =>

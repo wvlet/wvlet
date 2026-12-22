@@ -13,6 +13,11 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.StoreAccess
+import wvlet.lang.engine.catalog.lstore.ColumnStats
+import wvlet.lang.lstore.LogValue
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.engine.vector.*
@@ -72,11 +77,38 @@ class ClusterWireTest extends UniTest:
     )
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(write = Some(write)))
       .write shouldBe Some(write)
+    val s3    = StoreAccess(S3Settings(Some("eu-west-1"), None, pathStyle = true), Some("etl"))
+    val table = write.copy(sink =
+      write
+        .sink
+        .copy(database =
+          Some(
+            DatabaseSink(
+              "s3://b/db",
+              Some(ObjectDatabase("s3://b/db", s3)),
+              IndexedSeq(4, 1, 2),
+              9L
+            )
+          )
+        )
+    )
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(write = Some(table)))
+      .write shouldBe Some(table)
   }
 
   test("should send the files of a write task") {
     val files = Seq(WrittenFile("/shared/w-0-1-0.parquet", 10L, 1L << 33))
     roundTrip(ClusterWire.writeFiles, ClusterWire.readFiles)(files) shouldBe files
+    val ofTable = files.map(
+      _.copy(
+        stats = Seq(
+          ColumnStats(1, LogValue.LongValue(3L), LogValue.LongValue(9L), 0L),
+          ColumnStats(2, LogValue.StringValue("a"), LogValue.NullValue, 4L)
+        ),
+        checksum = Some(77L)
+      )
+    )
+    roundTrip(ClusterWire.writeFiles, ClusterWire.readFiles)(ofTable) shouldBe ofTable
   }
 
   test("should send a worker's registration") {

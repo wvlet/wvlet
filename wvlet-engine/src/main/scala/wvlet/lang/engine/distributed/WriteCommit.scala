@@ -14,45 +14,23 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
-import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.log.LogSupport
 
 import scala.util.control.NonFatal
 
-/** A data file that a write task finished, at `path` in its target */
-final case class WrittenFile(path: String, rows: Long, bytes: Long)
-
-/** The target's answer to a commit */
-enum PublishResult:
-  case Committed
-
-  /**
-    * The commit isn't in the target and won't be: another writer's commit came first, or the target
-    * can't take it. Only for an answer of the target; an error without one is [[Unknown]]
-    */
-  case Refused(error: WvletLangException)
-
-  /** No answer: the commit may be in the target or not */
-  case Unknown(reason: String)
-
-/** Where one distributed write puts its files and commits them (a folder, or a table) */
-trait WriteTarget:
-  /** The target's version now, which [[publish]] checks its commit against */
-  def version(): Long
-
-  /** Make `files` the target's rows, or add them, in one commit that records this write's id */
-  def publish(base: Long, files: Seq[WrittenFile]): PublishResult
-
-  /** Whether a commit of this write is in the target */
-  def landed(): Boolean
-
-  /**
-    * The files of this write, committed or not. It may list other files too, which are left alone
-    */
-  def files(): Seq[String]
-
-  def delete(paths: Seq[String]): Unit
+/**
+  * A data file that a write task finished, at `path` in its target. A file of an L-Store table has
+  * the statistics and the checksum that its catalog keeps
+  */
+final case class WrittenFile(
+    path: String,
+    rows: Long,
+    bytes: Long,
+    stats: Seq[ColumnStats] = Nil,
+    checksum: Option[Long] = None
+)
 
 /** Names of a write's data files: `<write id>-<task>-<attempt>-<part>` and an extension */
 object WriteFiles:
