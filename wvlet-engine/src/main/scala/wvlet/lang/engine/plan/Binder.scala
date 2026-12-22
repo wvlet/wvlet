@@ -2591,7 +2591,16 @@ class Binder(
       escape: Option[Expression],
       negate: Boolean
   ): VExpr =
-    val l = bind(left)
+    // As DuckDB: LIKE takes text, and casts nothing to it
+    def requireText(v: VExpr): VExpr =
+      v.ptype match
+        case PType.Str | PType.AnyT | PType.Null =>
+          v
+        case t =>
+          throw StatusCode
+            .INVALID_ARGUMENT
+            .newException(s"LIKE needs text, but got a value of type ${t.name}. Cast it to varchar")
+    val l = requireText(bind(left))
     // None for a NULL escape, which makes every result NULL
     val esc: Option[String] =
       escape.map(bindExpr) match
@@ -2609,7 +2618,7 @@ class Binder(
             .newException("Invalid escape string. Escape string must be empty or one character")
         case Some(_) =>
           throw StatusCode.NOT_IMPLEMENTED.newException("The escape of LIKE must be a constant")
-    (bind(right), esc) match
+    (requireText(bind(right)), esc) match
       case (Const(null, _), _) | (_, None) =>
         Const(null, PType.Bool)
       case (Const(p: String, _), Some(e)) =>

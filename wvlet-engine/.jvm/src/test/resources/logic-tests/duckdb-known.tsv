@@ -311,9 +311,7 @@ decimal types, rounding and precision	function/numeric/test_round_double_exact_m
 decimal types, rounding and precision	types/decimal/test_decimal.test	54	rows differ	e8bf4dd91e6d	1
 errors of functions are not raised	binder/test_string_alias.test	13	the engine accepts what must fail	a4914af6e1f0	1
 functions without such arguments are accepted	aggregate/aggregates/test_binned_histogram.test	257	the engine accepts what must fail	75dfda14534a	1
-functions without such arguments are accepted	function/list/list_distinct.test	48	the engine accepts what must fail	bb6e1a51ca8a	1
 functions without such arguments are accepted	function/string/test_contains.test	135	the engine accepts what must fail	308421e33275	1
-functions without such arguments are accepted	peg_parser/fuzzer/new_parser_failure_0076.test	60	the engine accepts what must fail	4f1c65362dce	1
 hash() returns other values	function/generic/hash_func.test	242	rows differ	e641d3116bdd	1
 hash() returns other values	sql_export/call_values.test	181	rows differ	73b10ebd4a9e	1
 hash() returns other values	function/generic/hash_func.test	41	rows differ	2e964e8e32ca	1
