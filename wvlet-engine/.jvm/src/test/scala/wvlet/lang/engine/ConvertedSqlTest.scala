@@ -159,6 +159,17 @@ class ConvertedSqlTest extends UniTest:
     "SELECT TRY_CAST(sum(d) AS INTEGER) FROM t",
     "SELECT TRY_CAST(s AS INTEGER) IS DISTINCT FROM a FROM t",
     "SELECT - TRY_CAST(s AS INTEGER) + 1 FROM t",
+    // Intervals
+    "SELECT date '1998-12-01' - interval '90' day FROM t",
+    "SELECT date '1998-12-01' + interval '3' month, date '1998-12-01' + interval 2 weeks FROM t",
+    "SELECT date '1998-12-01' + interval '-3' month, date '1998-12-01' - interval '1' quarter FROM t",
+    "SELECT date '1998-12-01' + interval '1.5' day, date '1998-12-01' + interval '1.5' second FROM t",
+    "SELECT date '1998-12-01' + interval '1 month 2 days' FROM t",
+    "SELECT date '1998-12-01' + interval '1.5 days' FROM t",
+    "SELECT date '1998-12-01' + (- interval '1 month 2 days') FROM t",
+    "SELECT date '1998-12-01' + interval '2 days 03:04:05' FROM t",
+    "SELECT date '1998-12-01' + CAST('1 year' AS INTERVAL) FROM t",
+    "SELECT date '1998-12-01' + a * interval '2' hour FROM t",
     // Braces inside a hole
     "SELECT a FROM t WHERE a IS DISTINCT FROM (SELECT max(w) FROM (values (3)) v(w))",
     "SELECT TRY_CAST((SELECT max(w) FROM (values ('5')) v(w)) AS INTEGER) FROM t",

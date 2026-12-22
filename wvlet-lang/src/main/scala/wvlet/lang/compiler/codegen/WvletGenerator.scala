@@ -1578,8 +1578,14 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
         case s: StringPart =>
           text(s.stringValue)
         case i: IntervalLiteral =>
-          val s = StringLiteral.fromString(i.stringValue, i.span)
-          expr(s) + text(":duration")
+          val d = DurationText
+            .of(i)
+            .getOrElse(
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(s"${i.sqlExpr} can't be converted to Wvlet")
+            )
+          text(s"'${d}':duration")
         case d: DurationLiteral =>
           text(d.stringValue)
         case g: GenericLiteral =>
@@ -1745,6 +1751,9 @@ class WvletGenerator(config: CodeFormatterConfig = CodeFormatterConfig())(using
           wl("not", paren(wl(operand(b.e), "between", operand(b.a), "and", operand(b.b))))
         case c: Cast if c.tryCast =>
           sqlTemplate("try_cast(", hole(c.child), s" as ${sqlTypeName(c.castType)})")
+        case Cast(s: StringLiteral, DataType.DurationType, false, _) =>
+          // INTERVAL '1 month 2 days'
+          expr(GenericLiteral(DataType.DurationType, s, s.span))
         case c: Cast =>
           // `::` cast keeps type parameters (e.g. decimal[7,2]), which `.to_xxx` cannot express
           tightOperand(c.child) + text("::") + text(c.castType.wvExpr)
