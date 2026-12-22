@@ -80,6 +80,7 @@ private[cli] class ThreadQueries extends REPLQueries with LogSupport:
       )
       if cancelled.get() then
         task.get().cancel(true)
+        stop.get()()
       Some(task.get().get())
     catch
       case e: CancellationException =>

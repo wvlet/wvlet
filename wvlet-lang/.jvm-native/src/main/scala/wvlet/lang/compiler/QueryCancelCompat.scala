@@ -60,48 +60,89 @@ trait QueryCancelCompat:
     else
       val current = QueryCancelCompat.RunningStatement()
       statement.set(current)
-      try body(current)
-      finally statement.remove()
+      try
+        body(current)
+      finally
+        current.end()
+        statement.remove()
 
   /**
     * Run `body`, which waits for a statement an interrupt doesn't stop, such as DuckDB's over JDBC:
-    * when the query is stopped ([[runStoppable]]), `cancel` cancels that statement. The statements
-    * that clean up after a stopped query run to their end
+    * when the query is stopped ([[runStoppable]]), `cancel` cancels that statement. Run the
+    * statements that clean up after a query in [[runCleanup]]
     */
   def onStop[A](cancel: () => Unit)(body: => A): A =
     val running = QueryCancelCompat.statement.get()
     if running == null then
       body
     else
-      val outer = running.cancel
-      running.cancel = cancel
+      val outer = running.replaceCancel(cancel)
       try
         // Stopped before `cancel` was set
         if Thread.currentThread().isInterrupted then
           throw QueryCancel.cancelled()
-        if running.stopped then
-          running.cancel = () => ()
         body
       finally
-        running.cancel = outer
+        running.replaceCancel(outer)
+
+  /**
+    * Run `body`, which cleans up after a query, to its end even when the query was stopped. The
+    * thread's interrupt is cleared meanwhile
+    */
+  def runCleanup[A](body: => A): A =
+    val statement   = QueryCancelCompat.statement
+    val running     = statement.get()
+    val interrupted = Thread.interrupted()
+    statement.remove()
+    try
+      body
+    finally
+      if running != null then
+        statement.set(running)
+      if interrupted then
+        Thread.currentThread().interrupt()
 
 end QueryCancelCompat
 
 object QueryCancelCompat:
   /** The statement that the query of [[QueryCancelCompat.runStoppable]] waits for */
   final private class RunningStatement extends (() => Unit):
-    @volatile
-    var cancel: () => Unit = () => ()
+    private var cancel: () => Unit = () => ()
+    private var stopping           = false
+    private var ended              = false
 
-    @volatile
-    var stopped = false
+    // Under the lock of `apply`'s thread, so that a late cancel can't reach another query's
+    // statement on the same connection
+    def replaceCancel(c: () => Unit): () => Unit = synchronized {
+      val previous = cancel
+      cancel = c
+      previous
+    }
 
-    override def apply(): Unit =
-      stopped = true
-      try
-        cancel()
-      catch
-        case NonFatal(_) =>
+    def end(): Unit = synchronized {
+      ended = true
+      notifyAll()
+    }
+
+    /** Cancel until the query ends: a statement that hasn't started yet ignores its cancel */
+    override def apply(): Unit = synchronized {
+      if !stopping then
+        stopping = true
+        val t = Thread(() => cancelUntilEnd(), "wvlet-query-stop")
+        t.setDaemon(true)
+        t.start()
+    }
+
+    private def cancelUntilEnd(): Unit = synchronized {
+      while !ended do
+        try
+          cancel()
+        catch
+          case NonFatal(_) =>
+        wait(100)
+    }
+
+  end RunningStatement
 
   private val statement = ThreadLocal[RunningStatement]()
 
@@ -124,10 +165,7 @@ object QueryCancelCompat:
         expired = true
         // Interrupt first: a statement about to start then sees it (onStop)
         caller.interrupt()
-        // Again until the query ends: a statement that hasn't started yet ignores its cancel
-        while !finished do
-          stop()
-          lock.wait(100)
+        stop()
     }
 
     /** Stop the timer. Returns whether it interrupted the caller, and clears that interrupt */
