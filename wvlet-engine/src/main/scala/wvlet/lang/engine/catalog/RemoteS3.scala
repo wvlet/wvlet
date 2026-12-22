@@ -31,7 +31,7 @@ import wvlet.uni.http.Response
   * takes no condition, so the channel below it adds `If-Match` (S3 doesn't require that header to
   * be signed) and checks the version of each answer.
   */
-private[catalog] object RemoteS3:
+private[engine] object RemoteS3:
   // One per settings, so that a credentials provider keeps what it resolved
   private val configs = scala.collection.mutable.HashMap.empty[S3Settings, S3Config]
   // The region of a bucket that isn't in the configured one
@@ -42,10 +42,13 @@ private[catalog] object RemoteS3:
     configs.getOrElseUpdate(
       s, {
         val base     = S3Config.default.withPathStyle(s.pathStyle)
-        val endpoint = s
-          .endpoint
-          .orElse(sys.env.get("AWS_ENDPOINT_URL_S3").filter(_.nonEmpty))
-          .orElse(sys.env.get("AWS_ENDPOINT_URL").filter(_.nonEmpty))
+        val endpoint =
+          if s.resolved then
+            s.endpoint
+          else
+            s.endpoint
+              .orElse(sys.env.get("AWS_ENDPOINT_URL_S3").filter(_.nonEmpty))
+              .orElse(sys.env.get("AWS_ENDPOINT_URL").filter(_.nonEmpty))
         val withEndpoint = endpoint.fold(base)(base.withEndpoint)
         // Resolved once: it reads ~/.aws/config
         val region = s.region.getOrElse(withEndpoint.resolvedRegion)
@@ -57,6 +60,14 @@ private[catalog] object RemoteS3:
       }
     )
   }
+
+  /**
+    * `s` with the region and endpoint this process uses, so that a process with another AWS
+    * environment reaches the same service
+    */
+  def resolved(s: S3Settings): S3Settings =
+    val c = config(s)
+    s.copy(region = c.region, endpoint = c.endpoint, resolved = true)
 
   /** Use `c` for the settings `s`: for tests, which must not sign with the user's credentials */
   private[engine] def setConfig(s: S3Settings, c: S3Config): Unit = configs.synchronized(

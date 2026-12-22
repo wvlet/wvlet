@@ -61,8 +61,9 @@ jobs:
               - '**.sbt'
               - SCALA_VERSION
               - 'wvlet-lstore/**'
-              - 'wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/lstore/**'
+              - 'wvlet-engine/src/main/scala/wvlet/lang/engine/catalog/**'
               - 'wvlet-engine/.jvm/src/test/scala/wvlet/lang/engine/catalog/lstore/**'
+              - 'wvlet-engine/**/distributed/**'
             highlighters:
               - '.github/workflows/test.yml'
               - 'highlightjs-wvlet/**'

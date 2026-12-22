@@ -29,12 +29,16 @@ import wvlet.lang.compiler.remote.RemoteLocation
   *   address objects as `endpoint/bucket/key` instead of `bucket.endpoint/key`
   * @param anonymous
   *   send unsigned requests, for public buckets
+  * @param resolved
+  *   these are the settings that another process resolved, so an unset endpoint is AWS's, whatever
+  *   this process's environment says
   */
 case class S3Settings(
     region: Option[String] = None,
     endpoint: Option[String] = None,
     pathStyle: Boolean = false,
-    anonymous: Boolean = false
+    anonymous: Boolean = false,
+    resolved: Boolean = false
 ):
   def withRegion(r: String): S3Settings     = copy(region = Some(r))
   def noRegion(): S3Settings                = copy(region = None)
@@ -42,6 +46,7 @@ case class S3Settings(
   def noEndpoint(): S3Settings              = copy(endpoint = None)
   def withPathStyle(b: Boolean): S3Settings = copy(pathStyle = b)
   def withAnonymous(b: Boolean): S3Settings = copy(anonymous = b)
+  def withResolved(b: Boolean): S3Settings  = copy(resolved = b)
 
 object S3Settings:
   val default: S3Settings = S3Settings()

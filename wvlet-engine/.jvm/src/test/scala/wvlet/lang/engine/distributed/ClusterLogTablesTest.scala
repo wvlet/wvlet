@@ -19,10 +19,16 @@ import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.engine.EngineTPCHBench
 import wvlet.lang.engine.WvletEngine
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.RemoteS3
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.ScanSpec
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableSource
+import wvlet.lang.engine.catalog.lstore.DatabaseStoreOptions
 import wvlet.lang.engine.catalog.lstore.DeletedLogTable
+import wvlet.lang.engine.catalog.lstore.LogDatabases
 import wvlet.lang.engine.catalog.lstore.LogTable
 import wvlet.lang.engine.catalog.lstore.LogWarehouse
 import wvlet.lang.engine.plan.Optimization
@@ -31,6 +37,7 @@ import wvlet.lang.engine.runtime.Column
 import wvlet.lang.engine.runtime.ColumnId
 import wvlet.lang.engine.runtime.RuntimePlan
 import wvlet.lang.engine.vector.*
+import wvlet.lang.lstore.MemoryObjectStore
 import wvlet.uni.cloud.parquet.ParquetFilter
 import wvlet.uni.test.UniTest
 
@@ -134,6 +141,73 @@ class ClusterLogTablesTest extends UniTest:
     rowsOf(pruned).map(_.head) shouldBe Seq(4L, 5L)
     pruned.explainDetail(0).get shouldContain "1 of 2"
     rowsOf(shipped(t.pruned(ParquetFilter.col("id") >= 100L))) shouldBe Nil
+  }
+
+  test("should read a database on an object store, reached as the server reaches it") {
+    LogDatabases.setStore("s3://cluster-lstore", MemoryObjectStore())
+    val root    = s"s3://cluster-lstore/${System.nanoTime()}"
+    val options = DatabaseStoreOptions
+      .default
+      .withProfile("analytics")
+      .withRegion("eu-west-1")
+      .withEndpoint("https://s3.example.com")
+      .withPathStyle(true)
+    val w = new LogWarehouse(root, LogWarehouse.create(root, options))
+    w.replace("t", schema, rows(1, 2, 3))
+    w.append("t", schema, rows(4, 5))
+    val keys = Batch(Array(Vec.fromValues(PType.Int64, Seq(1L))), 1)
+    w.create("empty", schema, Map.empty, replace = false)
+    w.refresh()
+    val plain = shipped(w.table("t"))
+    rowsOf(plain).map(_.head) shouldBe Seq(1L, 2L, 3L, 4L, 5L)
+    plain.descriptor match
+      case Some(SourceDescriptor.LStore(files)) =>
+        files.database shouldBe
+          Some(
+            ObjectDatabase(
+              root,
+              StoreAccess(
+                S3Settings(
+                  Some("eu-west-1"),
+                  Some("https://s3.example.com"),
+                  pathStyle = true,
+                  resolved = true
+                ),
+                Some("analytics")
+              )
+            )
+          )
+      case other =>
+        fail(s"Not an L-Store descriptor: ${other}")
+    rowsOf(shipped(w.table("empty"))) shouldBe Nil
+    w.upsertByKey("t", schema, Seq("id"), Seq(keys), Nil)
+    w.refresh()
+    withCluster(w) { (e, cluster) =>
+      withPlan(e) { p =>
+        val plan = cluster.prepare(p)
+        plan.processBound shouldBe Map.empty
+        result(cluster, plan).map(_.head) shouldBe Seq(2L, 3L, 4L, 5L)
+      }
+    }
+  }
+
+  test("should keep the service that the server reached, whatever a worker's environment says") {
+    val aws = RemoteS3.resolved(S3Settings().withRegion("eu-west-1"))
+    aws.resolved shouldBe true
+    aws.region shouldBe Some("eu-west-1")
+    RemoteS3.config(aws).endpoint shouldBe aws.endpoint
+    LogDatabases.setStore("gs://cluster-lstore", MemoryObjectStore())
+    val root = s"gs://cluster-lstore/${System.nanoTime()}"
+    val w    = new LogWarehouse(root, LogWarehouse.create(root))
+    w.replace("t", schema, rows(1, 2))
+    w.refresh()
+    val back = shipped(w.table("t"))
+    rowsOf(back).map(_.head) shouldBe Seq(1L, 2L)
+    back.descriptor match
+      case Some(SourceDescriptor.LStore(files)) =>
+        files.database.flatMap(_.access.endpoint).isDefined shouldBe true
+      case other =>
+        fail(s"Not an L-Store descriptor: ${other}")
   }
 
   test("should read the version a query planned with while the table changes") {

@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.DataFile
 import wvlet.lang.engine.catalog.lstore.LogColumn
@@ -201,6 +202,10 @@ private[distributed] class FragmentWriter(
         int(t.tableFiles)
         bool(t.catalogStats)
         bool(t.deletable)
+        opt(t.database) { d =>
+          str(d.root)
+          storeAccess(d.access)
+        }
       case SourceDescriptor.EmptyLStore(name, path, schema, keys) =>
         str(name)
         str(path)
@@ -214,6 +219,15 @@ private[distributed] class FragmentWriter(
     end match
 
   end descriptor
+
+  private def storeAccess(a: StoreAccess): Unit =
+    opt(a.s3.region)(str)
+    opt(a.s3.endpoint)(str)
+    bool(a.s3.pathStyle)
+    bool(a.s3.anonymous)
+    bool(a.s3.resolved)
+    opt(a.profile)(str)
+    opt(a.endpoint)(str)
 
   private def logColumn(c: LogColumn): Unit =
     int(c.id)
