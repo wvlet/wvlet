@@ -17,6 +17,7 @@ import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.router.RxRouter
 import wvlet.uni.http.router.RxRouterProvider
+import wvlet.uni.util.ULID
 
 import java.time.Instant
 
@@ -122,6 +123,12 @@ case class JobInfo(
 case class JobRequest(jobId: String)
 
 /**
+  * Which job [[JobApi.retryJob]] runs again. The same `requestId` starts one job however often it
+  * is sent, so a client may resend a request whose answer was lost
+  */
+case class JobRetryRequest(jobId: String, requestId: ULID = ULID.newULID)
+
+/**
   * Filters of [[JobApi.listJobs]]. `pageToken` is the `nextPageToken` of the previous page
   */
 case class JobListRequest(
@@ -184,11 +191,11 @@ trait JobApi:
 
   /**
     * Run a FAILED, CANCELED, or LOST statement again as a new job of the caller, in the queue the
-    * rules choose for the caller. Read the result with `getQueryInfo`. Fails for a job whose text
-    * isn't known in full: one from the web UI, or with credentials that were redacted
+    * rules choose for the caller. Read the result's first rows with `getQueryInfo`. Fails for a job
+    * whose text isn't known in full: one from the web UI, or with credentials that were redacted
     */
   def retryJob(
-      request: JobRequest,
+      request: JobRetryRequest,
       attributes: RequestAttributes = RequestAttributes.empty
   ): JobActionResult
 

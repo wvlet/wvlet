@@ -22,6 +22,7 @@ import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobList
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobStages
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.query.QueryRequest
@@ -57,21 +58,27 @@ class JobApiImpl(store: JobStore, access: AccessControl, queries: QueryService) 
   override def listJobs(request: JobListRequest, attributes: RequestAttributes): JobList = store
     .list(request, visibleTo(principalOf(attributes)))
 
+  // A cancelled query is CANCELED in QueryService before its worker reports it to the store
+  private def stateOf(job: JobInfo): JobState = queries
+    .liveStatusOf(job.jobId)
+    .flatMap(s => JobState.fromName(s.toString))
+    .getOrElse(job.state)
+
   override def cancelJob(request: JobRequest, attributes: RequestAttributes): JobActionResult =
     val job = getJob(request, attributes)
-    if job.state.isFinished then
-      JobActionResult(job.jobId, job.state)
-    else
-      // Queries run in QueryService, whose status is ahead of the job store's
-      val status = queries.cancel(job.jobId, principalOf(attributes)).status
-      JobActionResult(job.jobId, JobState.fromName(status.toString).getOrElse(JobState.CANCELED))
+    if !stateOf(job).isFinished then
+      queries.cancel(job.jobId, principalOf(attributes))
+    JobActionResult(job.jobId, stateOf(job))
 
-  override def retryJob(request: JobRequest, attributes: RequestAttributes): JobActionResult =
-    val job                          = getJob(request, attributes)
+  override def retryJob(request: JobRetryRequest, attributes: RequestAttributes): JobActionResult =
+    val job   = getJob(JobRequest(request.jobId), attributes)
+    val state = stateOf(job)
+
     def refuse(why: String): Nothing =
       throw StatusCode.INVALID_ARGUMENT.newException(s"Job ${job.jobId} can't be retried: ${why}")
-    if !job.state.isFinished || job.state == JobState.FINISHED then
-      refuse(s"it is ${job.state}")
+
+    if !state.isFinished || state == JobState.FINISHED then
+      refuse(s"it is ${state}")
     (job.spec.statement, job.spec.language) match
       case (Some(statement), Some(language)) =>
         val response = queries.enqueue(
@@ -79,8 +86,10 @@ class JobApiImpl(store: JobStore, access: AccessControl, queries: QueryService) 
             query = statement,
             querySelection = QuerySelection.All,
             profile = job.spec.profile,
-            maxRows = Some(queries.config.resultRowCap),
+            // Kept in memory for whoever looks at the retry
+            maxRows = Some(JobApiImpl.RetryMaxRows),
             sessionId = job.spec.sessionId,
+            requestId = request.requestId,
             language = Some(language)
           ),
           principalOf(attributes)
@@ -89,4 +98,10 @@ class JobApiImpl(store: JobStore, access: AccessControl, queries: QueryService) 
       case _ =>
         refuse("the job history doesn't have the full statement it ran. Submit it again")
 
+  end retryJob
+
 end JobApiImpl
+
+object JobApiImpl:
+  /** Rows of its result a retried statement keeps */
+  val RetryMaxRows: Int = 10000

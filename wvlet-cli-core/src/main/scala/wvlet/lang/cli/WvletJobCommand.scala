@@ -16,8 +16,10 @@ package wvlet.lang.cli
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobList
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.runner.connector.WvletServerClient
 import wvlet.uni.cli.launcher.argument
@@ -58,7 +60,9 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       )
     WvletJobCommand.withClient(server) { client =>
       val jobs =
-        client.JobApi.listJobs(JobListRequest(states = states, queue = queue, limit = limit)).jobs
+        WvletJobCommand.firstJobs(limit, JobListRequest(states = states, queue = queue))(
+          client.JobApi.listJobs(_)
+        )
       if jobs.isEmpty then
         println("No jobs found")
       jobs.foreach(j => println(WvletJobCommand.describe(j)))
@@ -92,13 +96,30 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       id: String
   ): Unit =
     WvletJobCommand.withClient(server) { client =>
-      val r = client.JobApi.retryJob(JobRequest(id))
+      val r = client.JobApi.retryJob(JobRetryRequest(id))
       println(s"${r.jobId}\t${r.state}")
     }
 
 end WvletJobCommand
 
 object WvletJobCommand:
+  /**
+    * The first `limit` jobs over the pages of `fetch`. A page may hold fewer jobs than asked for,
+    * even none, and still have a next one: the server reads a bounded number of jobs per page
+    */
+  def firstJobs(limit: Int, request: JobListRequest)(
+      fetch: JobListRequest => JobList
+  ): Seq[JobInfo] =
+    def ask(n: Int, token: Option[String]) = fetch(
+      request.copy(limit = n.min(JobListRequest.MaxLimit), pageToken = token)
+    )
+    var page = ask(limit, None)
+    var jobs = page.jobs
+    while jobs.size < limit && page.nextPageToken.isDefined do
+      page = ask(limit - jobs.size, page.nextPageToken)
+      jobs ++= page.jobs
+    jobs
+
   private val HeadLength = 80
 
   /** Run `body` with an RPC client of the server the options name */

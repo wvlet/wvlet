@@ -47,8 +47,8 @@ enum QueryEventType:
   * @param queue
   *   The queue the query was submitted to
   * @param language
-  *   The language of a query that `query` holds in full, set only on CREATED: a statement of the
-  *   native protocol, which always runs whole, without redacted credentials
+  *   The language of a query that `query` holds in full, set only on CREATED: the whole text ran as
+  *   a statement of the native protocol does, and no credentials were redacted
   * @param clusterQueries
   *   What ran on the server's cluster and how it ended, on COMPLETED only
   */

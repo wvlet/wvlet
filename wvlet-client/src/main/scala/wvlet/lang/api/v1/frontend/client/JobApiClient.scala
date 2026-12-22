@@ -19,6 +19,7 @@ import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobList
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobStages
 import wvlet.uni.http.*
 import wvlet.uni.http.rpc.RPCClient
@@ -49,7 +50,7 @@ object JobApiClient:
       Seq(request)
     )
 
-    def retryJob(request: JobRequest): JobActionResult = rpc.callSync(
+    def retryJob(request: JobRetryRequest): JobActionResult = rpc.callSync(
       client,
       "retryJob",
       Seq(request)
@@ -78,7 +79,7 @@ object JobApiClient:
       Seq(request)
     )
 
-    def retryJob(request: JobRequest): Rx[JobActionResult] = rpc.callAsync(
+    def retryJob(request: JobRetryRequest): Rx[JobActionResult] = rpc.callAsync(
       client,
       "retryJob",
       Seq(request)

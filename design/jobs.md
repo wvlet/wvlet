@@ -51,8 +51,8 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 
 ## Actions
 
-- `cancelJob` and `retryJob` act on jobs the caller can see. A cancel goes to `QueryService`, whose state is ahead of the store's. A retry is a new job owned by the caller, checked against the caller's grants and queue rules, so it never lends the owner's access.
-- `JobSpec.language` is set only when the row holds exactly what ran: a native statement (always the whole text) without redacted credentials. `retryJob` needs it. An RPC query may have run a selected part of its text or a debug run, which the row doesn't tell, so it can't be retried.
+- `cancelJob` and `retryJob` act on jobs the caller can see. A cancel goes to `QueryService`, whose state is ahead of the store's. A retry is a new job owned by the caller, checked against the caller's grants and queue rules, so it never lends the owner's access. `JobRetryRequest.requestId` deduplicates a request that an HTTP client resends.
+- `JobSpec.language` is set only when the row holds exactly what ran: the whole text, run as native statements run (`QuerySelection.All`, `isDebugRun`), without redacted credentials. `retryJob` needs it. An RPC query may have run a selected part of its text or a debug run, which the row doesn't tell, so it can't be retried.
 
 ## Tests
 

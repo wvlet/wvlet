@@ -17,6 +17,7 @@ import wvlet.lang.api.v1.frontend.FrontendRPC
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobRequest
+import wvlet.lang.api.v1.job.JobRetryRequest
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.runner.connector.WvletServerClient
@@ -76,7 +77,7 @@ class JobActionsTest extends WvletDITest:
     job.spec.language shouldBe Some("sql")
 
     // Carol is the admin of alice's org
-    val retried = withRpc(carolKey)(_.JobApi.retryJob(JobRequest(job.jobId)))
+    val retried = withRpc(carolKey)(_.JobApi.retryJob(JobRetryRequest(job.jobId)))
     retried.state shouldBe JobState.QUEUED
     (retried.jobId == job.jobId) shouldBe false
     val again = awaitJob(carolKey)(_.jobId == retried.jobId)
@@ -84,11 +85,16 @@ class JobActionsTest extends WvletDITest:
     again.spec.statement shouldBe Some(sql)
     again.state shouldBe JobState.FAILED
     again.statusCode shouldBe job.statusCode
+
+    // A retry can be retried, and resending a request starts no second job
+    val request = JobRetryRequest(again.jobId)
+    val first   = withRpc(carolKey)(_.JobApi.retryJob(request))
+    withRpc(carolKey)(_.JobApi.retryJob(request)).jobId shouldBe first.jobId
   }
 
   test("should refuse to retry a job whose full text isn't known or that finished") {
     def refused(key: String, id: String): String =
-      intercept[Exception](withRpc(key)(_.JobApi.retryJob(JobRequest(id)))).getMessage
+      intercept[Exception](withRpc(key)(_.JobApi.retryJob(JobRetryRequest(id)))).getMessage
 
     // An RPC query may have run a part of its text only
     val query =

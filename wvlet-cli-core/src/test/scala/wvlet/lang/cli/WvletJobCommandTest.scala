@@ -15,6 +15,8 @@ package wvlet.lang.cli
 
 import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.api.v1.job.JobList
+import wvlet.lang.api.v1.job.JobListRequest
 import wvlet.lang.api.v1.job.JobSpec
 import wvlet.lang.api.v1.job.JobState
 import wvlet.lang.api.v1.job.QueueInfo
@@ -43,6 +45,22 @@ class WvletJobCommandTest extends UniTest:
   test("should print a job on one line") {
     WvletJobCommand.describe(job) shouldBe
       "20261222_000000_00001_abcde\tFAILED\tbatch/acme\talice\t1970-01-01 00:00:00 UTC\tfrom t select a"
+  }
+
+  test("should read pages until it has enough jobs, past a page without any") {
+    val pages = Map(
+      None       -> JobList(Seq(job), Some("p2")),
+      Some("p2") -> JobList(Nil, Some("p3")),
+      Some("p3") -> JobList(Seq(job, job), Some("p4"))
+    )
+    var asked = List.empty[Int]
+    WvletJobCommand
+      .firstJobs(3, JobListRequest()) { r =>
+        asked = asked :+ r.limit
+        pages(r.pageToken)
+      }
+      .size shouldBe 3
+    asked shouldBe List(3, 2, 2)
   }
 
   test("should show a job's statement as written, and leave out what it lacks") {

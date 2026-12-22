@@ -22,6 +22,7 @@ import wvlet.lang.api.v1.query.QueryList
 import wvlet.lang.api.v1.query.QueryListRequest
 import wvlet.lang.api.v1.query.QueryRequest
 import wvlet.lang.api.v1.query.QueryResult as ApiQueryResult
+import wvlet.lang.api.v1.query.QuerySelection
 import wvlet.lang.api.v1.query.QueryStatus
 import wvlet.lang.api.v1.query.QueryStatus.QUEUED
 import wvlet.lang.api.v1.query.QuerySummary
@@ -404,6 +405,11 @@ class QueryService(
     val visible = Option(submittedMap.get(queryId)).exists(s => canSee(viewer, s.principal))
     if !visible then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Query not found: ${queryId}")
+
+  /** The status of a query this server still holds, which is ahead of the job history's */
+  def liveStatusOf(queryId: String): Option[QueryStatus] = Option(queryMap.get(queryId)).map(
+    _.status
+  )
 
   /**
     * Best-effort cancellation: the query's terminal status becomes CANCELED right away (later
@@ -906,9 +912,10 @@ class QueryService(
       admin = s.principal.isAdmin,
       queue = Some(s.queue.toString),
       language =
-        Option.when(s.native.isDefined && query.contains(s.request.query))(
-          s.request.language.getOrElse("wvlet")
-        ),
+        Option.when(
+          s.request.querySelection == QuerySelection.All && s.request.isDebugRun &&
+            query.contains(s.request.query)
+        )(s.request.language.getOrElse("wvlet")),
       clusterQueries =
         if eventType == QueryEventType.COMPLETED then
           // A cancelled query completes before its tasks stop
