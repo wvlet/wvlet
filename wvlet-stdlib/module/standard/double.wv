@@ -25,6 +25,7 @@ trait double = {
   def to_string in bigquery: string = sql"cast(${this} as string)"
 
   def or_else(other:double): double = sql"coalesce(${this},${other})"
+  def null_if(v:any): double = sql"nullif(${this},${v})"
 
   -- @example (-3.5).abs
   def abs: double = sql"abs(${this})"

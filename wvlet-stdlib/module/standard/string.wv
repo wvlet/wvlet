@@ -18,6 +18,7 @@ trait string = {
   -- if the string is null, return the default value
   -- @example from [['a'], [null]] as t(s) select s.or_else('-')
   def or_else(other:string): string = sql"coalesce(${this},${other})"
+  def null_if(v:any): string = sql"nullif(${this},${v})"
 
   -- TODO: Decide how to handle infix operators
   -- def +(other:string): string = sql"${this} || ${other}"

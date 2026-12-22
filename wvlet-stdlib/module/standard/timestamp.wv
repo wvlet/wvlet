@@ -21,6 +21,7 @@ trait timestamp = {
   def week: int = sql"extract(week from ${this})"
 
   def or_else(other:timestamp): timestamp = sql"coalesce(${this},${other})"
+  def null_if(v:any): timestamp = sql"nullif(${this},${v})"
 
   -- @example '2024-03-15 10:30:45'.to_timestamp.to_date
   def to_date: date = sql"cast(${this} as date)"
