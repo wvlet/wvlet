@@ -84,9 +84,15 @@ object LogBranches:
 
   /**
     * Creates branch `name` from `parent` at `forkSeq`, which the caller checked is committed on the
-    * parent. Fails when the name is taken
+    * parent. Fails when the name is taken. The id holds `now` as the branch's creation time
     */
-  def create(storage: LogStorage, name: String, parent: String, forkSeq: Long): LogBranch =
+  def create(
+      storage: LogStorage,
+      name: String,
+      parent: String,
+      forkSeq: Long,
+      now: Long = System.currentTimeMillis()
+  ): LogBranch =
     checkName(name)
     if name == Main then
       throw StatusCode.INVALID_ARGUMENT.newException("Branch main exists already")
@@ -97,7 +103,8 @@ object LogBranches:
         Main
       else
         require(storage, parent).id
-    val branch = LogBranch(name, ULID.newULIDString, parent, parentId, forkSeq)
+    // Not `newULIDString`, whose own clock drifts from the wall clock that times the commits
+    val branch = LogBranch(name, ULID.ofMillis(now).toString, parent, parentId, forkSeq)
     // The id makes the bytes this create's own, so a retry that finds them reports success
     if !storage.putOwnIfAbsent(metadataPath(name), encode(branch)) then
       throw StatusCode.INVALID_ARGUMENT.newException(s"Branch ${name} exists already")

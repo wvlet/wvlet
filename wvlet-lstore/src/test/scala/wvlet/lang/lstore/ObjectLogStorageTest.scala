@@ -20,6 +20,7 @@ import wvlet.lang.lstore.KeyValueLog.*
 import wvlet.uni.cloud.storage.ObjectUri
 import wvlet.uni.cloud.storage.StorageException
 import wvlet.uni.test.UniTest
+import wvlet.uni.util.ULID
 
 import java.io.IOException
 
@@ -213,6 +214,14 @@ class ObjectLogStorageTest extends UniTest:
     LogBranches.read(db, "dev") shouldBe Some(b)
     intercept[WvletLangException](LogBranches.create(db, "dev", LogBranches.Main, 0))
       .getMessage shouldContain "exists already"
+  }
+
+  test("should time a new branch by the clock that times commits") {
+    val db  = MemoryLogStorage()
+    val now = 1764547200000L
+    val ids = Seq("a", "b").map(n => LogBranches.create(db, n, LogBranches.Main, 0, now).id)
+    ids.map(ULID(_).epochMillis) shouldBe Seq(now, now)
+    ids.distinct.size shouldBe 2
   }
 
   test("should put the same bytes at the same seq when a failed put did not land") {

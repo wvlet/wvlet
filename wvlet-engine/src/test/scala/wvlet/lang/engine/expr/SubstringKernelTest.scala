@@ -78,9 +78,11 @@ class SubstringKernelTest extends UniTest:
   }
 
   test("should leave negative lengths and non-constant arguments to the row function") {
-    SubstringKernel.rewrite(substring(1, -1)) shouldBe substring(1, -1)
+    // Compared as one instance: two lookups may hold different closures, which are never equal
+    val negative = substring(1, -1)
+    SubstringKernel.rewrite(negative) shouldBeTheSameInstanceAs negative
     intercept[Exception] {
-      results(SubstringKernel.rewrite(substring(1, -1)))
+      results(SubstringKernel.rewrite(negative))
     }
     val dynamic =
       ScalarFunctions
