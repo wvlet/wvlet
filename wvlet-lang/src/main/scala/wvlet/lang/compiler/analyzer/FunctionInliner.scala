@@ -37,6 +37,7 @@ import wvlet.lang.model.DataType
 import wvlet.lang.model.DataType.TypeParameter
 import wvlet.lang.model.DataType.UnknownType
 import wvlet.lang.model.DataType.VarArgType
+import wvlet.lang.model.Type.FunctionType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
 
@@ -620,7 +621,9 @@ object FunctionInliner extends ContextLogSupport:
     * still shadows the def. Engine-native defs stay plain SQL references, and members of a type
     * (which need a receiver) are never expanded
     */
-  def inlineBareFunction(id: Identifier)(using context: Context): Option[Expression] =
+  def inlineBareFunction(id: Identifier, activeFunctions: List[Symbol] = Nil)(using
+      context: Context
+  ): Option[Expression] =
     val symbolInfos = context
       .findAllSymbolsByName(id.toTermName)
       .filter(_ => TyperRules.modelParameterType(id.toTermName).isEmpty)
@@ -632,7 +635,7 @@ object FunctionInliner extends ContextLogSupport:
         m.ft.args.isEmpty && m.body.isDefined && !isEngineNative(m) &&
         !m.owner.symbolInfo.isInstanceOf[TypeSymbolInfo]
       }
-      .map(m => inlineFunctionBody(id, m, Nil))
+      .map(m => inlineFunctionBody(id, m, Nil, activeFunctions))
 
   /**
     * Inline the body of the function definition, substituting `this` and function arguments.
@@ -692,7 +695,8 @@ object FunctionInliner extends ContextLogSupport:
         case _ =>
           base
 
-    def bind(e: Expression, args: List[(TermName, Expression)]): Expression =
+    def bind(definition: Expression, args: List[(TermName, Expression)]): Expression =
+      val e     = withOwnLambdas(definition)
       val names = StructFields.nonReferences(e)
       e.transformUpExpression {
         case th: This =>
@@ -834,6 +838,14 @@ object FunctionInliner extends ContextLogSupport:
     def visit(e: Expression, lambdaParams: Set[String]): Expression =
       def visitChildren(x: Expression): Expression = x.mapChildExpressions(visit(_, lambdaParams))
 
+      /** Inline the calls left in an inlined body, other than one that waits for the Typer */
+      def visitInlined(x: Expression): Expression =
+        x match
+          case f: FunctionApply if takesUntypedLambda(f) =>
+            f
+          case _ =>
+            visitChildren(x)
+
       def withInlinedReceiver(d: DotRef): DotRef =
         val q = visit(d.qualifier, lambdaParams)
         if q eq d.qualifier then
@@ -854,43 +866,74 @@ object FunctionInliner extends ContextLogSupport:
             if inlined eq ref then
               ref
             else
-              visitChildren(inlined)
+              visitInlined(inlined)
           case _ =>
             ref
+
+      def inlineCall(f: FunctionApply): Expression =
+        val (call, typed) =
+          f.base match
+            case d: DotRef =>
+              val base = withInlinedReceiver(d)
+              val call =
+                if base eq d then
+                  f
+                else
+                  f.copy(base = base)
+              (call, call.copy(base = withValType(base)))
+            case _ =>
+              (f, f)
+        val inlined =
+          findFunctionDef(typed) match
+            case Some(m: MethodSymbolInfo) =>
+              inlineFunctionApply(call, m, activeFunctions)
+            case _ =>
+              call
+        if inlined eq call then
+          call.mapChildExpressions {
+            case d: DotRef if d eq call.base =>
+              inlineRef(d)
+            case other =>
+              visit(other, lambdaParams)
+          }
+        else
+          visitInlined(inlined)
 
       e match
         case l: LambdaExpr =>
           l.mapChildExpressions(visit(_, lambdaParams ++ l.args.map(_.leafName)))
         case d: DotRef =>
           inlineRef(withInlinedReceiver(d))
-        case f: FunctionApply =>
-          val (call, typed) =
+        case f: FunctionApply if takesUntypedLambda(f) =>
+          // The Typer types the lambda by the list it is called with, so the call stays for its next
+          // round, which continues from the path kept in the lambda
+          val args = f
+            .args
+            .map { a =>
+              a.value match
+                case l: LambdaExpr =>
+                  if l.inlinePath.isEmpty then
+                    l.inlinePath = activeFunctions
+                  a
+                case _ =>
+                  visit(a, lambdaParams) match
+                    case fa: FunctionArg =>
+                      fa
+                    case _ =>
+                      a
+            }
+          val base =
             f.base match
               case d: DotRef =>
-                val base = withInlinedReceiver(d)
-                val call =
-                  if base eq d then
-                    f
-                  else
-                    f.copy(base = base)
-                (call, call.copy(base = withValType(base)))
-              case _ =>
-                (f, f)
-          val inlined =
-            findFunctionDef(typed) match
-              case Some(m: MethodSymbolInfo) =>
-                inlineFunctionApply(call, m, activeFunctions)
-              case _ =>
-                call
-          if inlined eq call then
-            call.mapChildExpressions {
-              case d: DotRef if d eq call.base =>
-                inlineRef(d)
+                withInlinedReceiver(d)
               case other =>
-                visit(other, lambdaParams)
-            }
+                other
+          if (base eq f.base) && args.lazyZip(f.args).forall(_ eq _) then
+            f
           else
-            visitChildren(inlined)
+            f.copy(base = base, args = args)
+        case f: FunctionApply =>
+          inlineCall(f)
         case other =>
           visitChildren(other)
       end match
@@ -899,6 +942,45 @@ object FunctionInliner extends ContextLogSupport:
     visit(e, Set.empty)
 
   end inlineNestedCalls
+
+  /**
+    * `e` with a copy of each lambda, as the Typer sets the types of its parameters in place, and
+    * they differ between the calls of a def
+    */
+  private def withOwnLambdas(e: Expression): Expression = e.transformExpression {
+    case l: LambdaExpr =>
+      l.transformUpExpression {
+        case i: Identifier =>
+          StructFields.ownName(i)
+        case own: LambdaExpr =>
+          // The body of a def in a type is typed before it is called
+          own.tpe = DataType.UnknownType
+          own
+      }
+  }
+
+  /** The defs that the call `f`, found in a part inlined from `enclosing`, comes from */
+  def inlinePathOf(f: FunctionApply, enclosing: List[Symbol]): List[Symbol] = f
+    .args
+    .map(_.value)
+    .collectFirst {
+      case l: LambdaExpr if l.inlinePath.nonEmpty =>
+        l.inlinePath
+    }
+    .getOrElse(enclosing)
+
+  private def takesUntypedLambda(f: FunctionApply): Boolean = f
+    .args
+    .map(_.value)
+    .exists {
+      case l: LambdaExpr =>
+        !isTyped(l)
+      case _ =>
+        false
+    }
+
+  /** Whether the Typer visited the lambda, which leaves parameters of unknown types unresolved */
+  def isTyped(l: LambdaExpr): Boolean = l.tpe.isInstanceOf[FunctionType]
 
   /** The type of the val that `e` names, which the body of a def reads before it is typed */
   private def valTypeOf(e: Expression, lambdaParams: Set[String])(using

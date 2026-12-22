@@ -95,7 +95,8 @@ object Typer extends Phase("typer") with LogSupport:
 
   /**
     * The maximum number of function-resolution rounds per relation. Each round resolves at least
-    * one link of a chained method call, so chains longer than this are exceedingly unlikely
+    * one link of a chained method call, so chains longer than this are exceedingly unlikely. Defs
+    * that call each other in lambdas take a round for each level, which comes on top
     */
   private inline val maxFunctionResolutionRounds = 10
 
@@ -685,9 +686,17 @@ object Typer extends Phase("typer") with LogSupport:
     // to a fixpoint
     var current = prepared
     if needsFunctionResolution(current) then
-      var continue = true
-      var rounds   = 0
-      while continue && rounds < maxFunctionResolutionRounds do
+      var continue         = true
+      var rounds           = 0
+      def lambdaDepth: Int =
+        var depth = 0
+        current.traverseExpressions { case l: LambdaExpr =>
+          depth = depth.max(l.inlinePath.size)
+        }
+        depth
+      while continue &&
+        (rounds < maxFunctionResolutionRounds || rounds < maxFunctionResolutionRounds + lambdaDepth)
+      do
         rounds += 1
         // Inline function applications, bare member references, and native function
         // references in a single bottom-up pass. A FunctionApply and its base DotRef are
@@ -704,6 +713,8 @@ object Typer extends Phase("typer") with LogSupport:
           t.targetType,
           t.span
         )
+        // The defs that the visited expression was inlined from in the earlier rounds
+        var inlinePath: List[Symbol] = Nil
         // A bare integer or val as written is a position, but the result of a def is a value
         def inlineKey(key: Expression): Expression =
           inlineExpr(key) match
@@ -713,6 +724,11 @@ object Typer extends Phase("typer") with LogSupport:
               k
         def inlineExpr(e: Expression): Expression =
           e match
+            case l: LambdaExpr if l.inlinePath.nonEmpty && !(l.inlinePath eq inlinePath) =>
+              val enclosing = inlinePath
+              inlinePath = l.inlinePath
+              try inlineExpr(l)
+              finally inlinePath = enclosing
             case w @ WindowApply(t: TypedExpression, _, _, _) =>
               // Before the children, which would cast the body inside the window
               inlineExpr(hoistDeclaredType(w, t))
@@ -760,7 +776,7 @@ object Typer extends Phase("typer") with LogSupport:
                   f.copy(base = newBase, args = newArgs, window = newWindow, filter = newFilter)
                 else
                   f
-              FunctionInliner.resolveFunctionApply(fa)
+              FunctionInliner.resolveFunctionApply(fa, FunctionInliner.inlinePathOf(fa, inlinePath))
             case d: DotRef =>
               val q  = inlineExpr(d.qualifier)
               val nd =
@@ -770,7 +786,7 @@ object Typer extends Phase("typer") with LogSupport:
                   d.copy(qualifier = q)
               FunctionInliner.findFunctionDef(nd, bareMember = true) match
                 case Some(m) =>
-                  FunctionInliner.inlineFunctionBody(nd, m, Nil)
+                  FunctionInliner.inlineFunctionBody(nd, m, Nil, inlinePath)
                 case _ =>
                   nd
             case c: SingleColumn =>
@@ -813,7 +829,7 @@ object Typer extends Phase("typer") with LogSupport:
                     .findNativeFunction(ctx, id.fullName)
                     .orElse {
                       if expandBareDefs then
-                        FunctionInliner.inlineBareFunction(id)(using ctx)
+                        FunctionInliner.inlineBareFunction(id, inlinePath)(using ctx)
                       else
                         None
                     }
