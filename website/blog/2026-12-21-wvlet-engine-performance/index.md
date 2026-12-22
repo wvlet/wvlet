@@ -7,7 +7,7 @@ description: Wvlet's own query engine runs TPC-H and TPC-DS at about DuckDB's sp
 image: ./social-card.png
 ---
 
-[Wvlet](https://wvlet.org/wvlet/) is an open-source query language that you write in the order the data flows, and read from top to bottom. SQL, by contrast, makes you read a query inside out. The `select` list that you write first runs near the end, and each step after an aggregation wraps the query in one more subquery:
+[Wvlet](https://wvlet.org/wvlet/) is an open-source query language that redesigns SQL: you write a query in the order the data flows, and read it from top to bottom. SQL, by contrast, makes you read a query inside out. The `select` list that you write first runs near the end, and each step after an aggregation wraps the query in one more subquery:
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
 
