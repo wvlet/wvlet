@@ -1158,6 +1158,8 @@ class Binder(
     // Text elements cast to JSON are kept once they parse, as DuckDB
     if elem == DataType.JsonType && from == PType.Str then
       RowFns("json_list_cast", Seq(cast), listType)("json_list_cast", c.tryCast)
+    else if elem == DataType.JsonType && from == PType.BinaryT then
+      RowFns("json_list_cast", Seq(child), listType)("json_list_cast", c.tryCast)
     else
       cast
 
