@@ -38,6 +38,7 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.lang.api.v1.job.JobApi
 import wvlet.lang.server.job.JobApiImpl
+import wvlet.lang.server.job.FlowJobs
 import wvlet.lang.server.job.JobRecorder
 import wvlet.lang.server.job.JobStore
 import wvlet.lang.api.v1.job.QueueApi
@@ -742,7 +743,7 @@ object WvletServer extends LogSupport:
     // Durable server state: a restart marks the queries it interrupted as failed
     .bindProvider[WvletServerConfig, JobStore] { (conf: WvletServerConfig) =>
       val store = JobStore.open(conf.jobStoreConfig)
-      store.failInterrupted(java.time.Instant.now())
+      store.recover(java.time.Instant.now())
       store.start()
       store
     }
@@ -777,8 +778,41 @@ object WvletServer extends LogSupport:
   // Apart from `design`, whose bytecode is near the JVM's limit for one method
   private def jobDesign: Design = Design
     .newSilentDesign
+    // Flow runs share the queues of the queries. Closed first, so that waiting runs stay waiting
+    .bindProvider {
+      (
+          store: JobStore,
+          queries: QueryService,
+          access: AccessControl,
+          threadManager: ThreadManager
+      ) =>
+        FlowJobs(store, queries.admission, access, threadManager)
+    }
+    .onShutdown(_.close())
+    .bindSingleton[WorkFolderFlowRuns]
     .bindImpl[JobApi, JobApiImpl]
     .bindImpl[QueueApi, QueueApiImpl]
+
+  // Apart from `design` for the same reason
+  private def apiDesign: Design = Design
+    .newSilentDesign
+    .bindImpl[FrontendApi, FrontendApiImpl]
+    .bindImpl[FileApi, FileApiImpl]
+    .bindImpl[FlowApi, FlowApiImpl]
+    .bindImpl[TaskApi, TaskApiImpl]
+
+  // Before schedules and requests bring new runs, the ones that waited take their places
+  private def recoverFlowRuns(session: Session): Unit =
+    val projectRuns    = session.build[ProjectFlowRuns]
+    val workFolderRuns = session.build[WorkFolderFlowRuns]
+    session
+      .build[FlowJobs]
+      .recover { job =>
+        if job.spec.project.isDefined then
+          projectRuns.bodyOf(job.spec)
+        else
+          workFolderRuns.bodyOf(job.spec)
+      }
 
   private def jobRouters(session: Session): Seq[RPCRouter] = Seq(
     RPCRouter.of[JobApi](session.build[JobApi]),
@@ -827,10 +861,7 @@ object WvletServer extends LogSupport:
       .onShutdown(_.close())
       .add(connectorDesign(cluster))
       .add(queryDesign(resolvedConf, queryConfig, access, audit))
-      .bindImpl[FrontendApi, FrontendApiImpl]
-      .bindImpl[FileApi, FileApiImpl]
-      .bindImpl[FlowApi, FlowApiImpl]
-      .bindImpl[TaskApi, TaskApiImpl]
+      .add(apiDesign)
       .add(jobDesign)
       .add(projectDesign(resolvedConf.resolvedProjectsDir, access))
       // Durable by default: queued and in-flight attempts survive a server restart
@@ -853,6 +884,7 @@ object WvletServer extends LogSupport:
         val accessApi   = AccessApiImpl(access, audit, session.build[ProjectStore])
         // Listening before the server is ready, so that workers can join
         session.build[ServerCluster].start()
+        recoverFlowRuns(session)
         session.build[ProjectFlowRuns].start()
         val staticApi = session.build[StaticContentApi]
         // Server files and the worker protocol have no grants yet. Projects and their flow runs

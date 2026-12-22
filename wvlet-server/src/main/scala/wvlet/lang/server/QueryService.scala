@@ -906,9 +906,9 @@ class QueryService(
       queue = Some(s.queue.toString),
       language =
         Option.when(
-          s.request.querySelection == QuerySelection.All && s.request.isDebugRun &&
-            query.contains(s.request.query)
+          s.request.querySelection == QuerySelection.All && query.contains(s.request.query)
         )(s.request.language.getOrElse("wvlet")),
+      debugRun = s.request.isDebugRun,
       clusterQueries =
         if eventType == QueryEventType.COMPLETED then
           // A cancelled query completes before its tasks stop

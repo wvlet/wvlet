@@ -49,7 +49,7 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
 
   // The first call loads the list; later ones only while a listed run is in flight
   override protected def refresh(): Unit =
-    if runs.get.forall(_.exists(_.state == "running")) then
+    if runs.get.forall(_.exists(Workload.isLive)) then
       load()
 
   // Numbers loads, so a slow response for an older filter never replaces a newer one
@@ -74,11 +74,11 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
   private def showRuns(lst: List[FlowRunSummary]): Unit =
     loadError := None
     runs      := Some(lst)
-    // Terminal runs never change, so only a still-running selection is re-fetched
+    // Terminal runs never change, so only a live selection is re-fetched
     selectedRun
       .get
       .foreach(d =>
-        if d.run.state == "running" then
+        if Workload.isLive(d.run) then
           showRun(d.run.runId)
       )
 
@@ -122,7 +122,7 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
           "failed"
         case "cancelled" =>
           "canceled"
-        case "waiting" =>
+        case "waiting" | "queued" =>
           "queued"
         case _ =>
           "other"
@@ -211,7 +211,7 @@ class FlowRunsPage(conn: ServerConnection) extends Polling:
           stateBadge(detail.run.state),
           // Cancel applies to in-flight runs, resume to failed or cancelled ones
           detail.run.state match
-            case "running" =>
+            case "running" | "queued" =>
               actionButton("Cancel", "cancel", detail.run.runId)
             case "failed" | "cancelled" =>
               actionButton("Resume", "resume", detail.run.runId)

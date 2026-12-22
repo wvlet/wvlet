@@ -105,6 +105,12 @@ class JobAdmission(
     dropped
   }
 
+  /** Drops a job that isn't [[ready]] yet */
+  def withdraw(jobId: String): Unit = lock.synchronized {
+    queues.ready(jobId)
+    cancel(jobId)
+  }
+
   /** Frees the slots and the session of a running job, and starts the jobs that waited for them */
   def finish(jobId: String): Unit = lock.synchronized {
     queues.finish(jobId)

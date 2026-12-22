@@ -60,12 +60,25 @@ object JobState:
   * @param language
   *   the statement's language (`wvlet`, `sql`, or `auto`), known only for a statement that ran
   *   whole and is kept as it was sent, so that [[JobApi.retryJob]] can run it again
+  * @param debugRun
+  *   whether the statement's `test` expressions are evaluated
   * @param project
-  *   the deployed project of a flow run
+  *   the deployed project of a flow run; None for a flow of the server's work folder
   * @param revision
   *   the project revision a flow run compiles
   * @param flow
   *   the flow a flow run runs
+  * @param flowRunId
+  *   the id of the run, with which `FlowApi` shows its stages. Resuming a run is a new job of the
+  *   same run
+  * @param flowArgs
+  *   the flow's arguments, each as a wvlet literal
+  * @param flowConcurrency
+  *   how many runs of the flow may run at once
+  * @param runTime
+  *   the logical time of the run (`run_time`), for a run that a schedule fired
+  * @param resume
+  *   whether the job goes on with a run that ended before, skipping its successful stages
   * @param runAsUser
   *   the principal the job runs as
   * @param runAsOrg
@@ -74,11 +87,17 @@ object JobState:
 case class JobSpec(
     statement: Option[String] = None,
     language: Option[String] = None,
+    debugRun: Boolean = true,
     profile: Option[String] = None,
     sessionId: Option[String] = None,
     project: Option[String] = None,
     revision: Option[Int] = None,
     flow: Option[String] = None,
+    flowRunId: Option[String] = None,
+    flowArgs: Map[String, String] = Map.empty,
+    flowConcurrency: Option[Int] = None,
+    runTime: Option[Instant] = None,
+    resume: Boolean = false,
     runAsUser: String = "",
     runAsOrg: Option[String] = None
 )
@@ -87,7 +106,7 @@ case class JobSpec(
   * A job as the job store holds it.
   *
   * @param jobId
-  *   the job's id; for queries and statements, the query id
+  *   the job's id; the query id of a query or statement, the run id of a flow run's first job
   * @param queue
   *   the queue the job was admitted through
   * @param target
@@ -190,9 +209,11 @@ trait JobApi:
   ): JobActionResult
 
   /**
-    * Run a FAILED, CANCELED, or LOST statement again as a new job of the caller, in the queue the
-    * rules choose for the caller. Read the result's first rows with `getQueryInfo`. Fails for a job
-    * whose text isn't known in full: one from the web UI, or with credentials that were redacted
+    * Run a FAILED, CANCELED, or LOST job again as a new job of the caller, in the queue the rules
+    * choose for the caller. Of a statement, read the result's first rows with `getQueryInfo`; a
+    * flow run goes on from the stages that succeeded, as `FlowApi.resumeRun` does. Fails for a
+    * statement whose text isn't known in full: one that ran a part of its text, or with credentials
+    * that were redacted
     */
   def retryJob(
       request: JobRetryRequest,

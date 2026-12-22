@@ -112,9 +112,10 @@ A queue has these settings, all optional:
 | `queues` | Queues inside this one. Name one `${user}` or `${org}` to create a queue per user or org. A queue beside it, such as `"acme": {"maxRunning": 5}`, sets the limits of that one user or org (org names in lowercase) |
 
 - `--max-running-queries` and `--max-queued-queries` still limit all queues together. A queue's unused share goes to the others.
-- The first selector whose conditions all match decides the queue. Conditions are `user`, `group`, `org`, `kind` (`query` or `statement`), `clientTag`, and `source`, each a value or a list of values. A query that no selector matches goes to `default`, which you can also configure.
+- The first selector whose conditions all match decides the queue. Conditions are `user`, `group`, `org`, `project` (the deployed project of a flow run), `kind` (`query`, `statement`, or `flow_run`), `clientTag`, and `source`, each a value or a list of values. A query that no selector matches goes to `default`, which you can also configure.
 - A selector names a queue without queues inside it, such as `batch/${org}`.
 - Clients send `clientTag` and `source` with a query to describe it, so use them to sort work, not to protect a queue: anyone can send any value. `wvlet run` sends `--client-tag` and the source `wvlet-cli`, the JDBC driver the source `wvlet-jdbc`, and the web UI's editors `wvlet-ui`. `user`, `group`, and `org` come from the [signed-in user](#users-and-sign-in).
+- With a queues file, [flow runs](../syntax/flow.md) that the server starts wait in the queues too, and each takes a slot while it runs. A run over its flow's `concurrency:` limit waits for its turn instead of being skipped, and a scheduled run is skipped when its queue is full. Give flows a queue of their own, such as `{"kind": "flow_run", "queue": "flows"}`, so that long runs don't take the slots of queries. Without a queues file, flow runs start at once and don't count against `--max-running-queries`.
 - A client may also ask for a `queue` by name (`wvlet run -t wvlet -q batch`). It gets it only if one of the selectors would send that query there; otherwise the query fails with `PERMISSION_DENIED`.
 - The server reads the file when it starts, and doesn't start if the file has a mistake, such as an unknown setting.
 
@@ -122,10 +123,10 @@ A queue has these settings, all optional:
 
 ## Job history
 
-Every query and native-protocol statement the server runs is a job, recorded in a job store under `--jobs-dir` (default: `.wvlet/jobs` in the server's work folder). Unlike the query list, which keeps finished queries for an hour, the job history survives restarts.
+Every query, native-protocol statement, and flow run the server runs is a job, recorded in a job store under `--jobs-dir` (default: `.wvlet/jobs` in the server's work folder). Unlike the query list, which keeps finished queries for an hour, the job history survives restarts.
 
-- A job has the query's id, a kind (`query` or `statement`), an owner, a [queue](#queues), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`.
-- When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again.
+- A job has the query's id, a kind (`query`, `statement`, or `flow_run`), an owner, a [queue](#queues), and a state: `QUEUED`, `RUNNING`, then `FINISHED`, `FAILED`, or `CANCELED`. The first job of a flow run has the run's id, and resuming a run is a new job.
+- When the server restarts, the queries and statements it was running or had queued are marked `FAILED` with `SERVER_RESTARTED`. They are not run again: clients submit them again. Flow runs that were waiting keep waiting and run after the restart. One that was running is marked `LOST`; resume it to go on from the stages that succeeded.
 - [`wvlet job`](./cli-reference.md#wvlet-job) lists, shows, cancels, and retries jobs from the command line.
 - `JobApi.getJob` and `JobApi.listJobs` read the history, and `JobApi.getJobStages` what a finished job ran on the [cluster](../engines/wvlet-engine-cluster.md) (stages, retries, and task times), with the same visibility as the query list: your own jobs, your org's as an org admin, and all as a server admin.
 - Finished jobs are deleted after `--job-retention` (default: `90d`).

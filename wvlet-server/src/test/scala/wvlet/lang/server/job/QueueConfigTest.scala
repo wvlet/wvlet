@@ -61,6 +61,22 @@ class QueueConfigTest extends UniTest:
     source = source
   )
 
+  test("should choose the queue of a flow run by its project, and know where jobs can wait") {
+    val c = QueueConfig.parse(
+      """{"queues": {"etl": {"queues": {"${org}": {}}}, "other": {}},
+        |  "selectors": [{"project": "sales", "queue": "etl/${org}"}, {"kind": "flow_run", "queue": "other"}]}"""
+        .stripMargin
+    )
+    val run = origin(org = Some("acme")).copy(kind = JobKind.FLOW_RUN)
+    c.select(run.copy(project = Some("sales"))).toString shouldBe "etl/acme"
+    c.select(run).toString shouldBe "other"
+    // Queries have no project
+    c.select(origin(org = Some("acme"))).toString shouldBe "default"
+    Seq("etl/acme" -> true, "other" -> true, "default" -> true, "etl" -> false, "gone" -> false)
+      .foreach((path, leaf) => (path, c.isLeaf(QueuePath.parse(path))) shouldBe (path, leaf))
+    (c.isConfigured, QueueConfig.default.isConfigured) shouldBe (true, false)
+  }
+
   test("should send a job to the queue of the first matching rule, else to default") {
     val tag = Some("nightly")
     config.select(origin()).toString shouldBe "default"

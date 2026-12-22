@@ -18,22 +18,20 @@ import wvlet.lang.access.Principal
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.flow.FlowApi
 import wvlet.lang.api.v1.flow.FlowApi.*
-import wvlet.lang.catalog.Profile
+import wvlet.lang.api.v1.job.JobInfo
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.runner.FlowRunLauncher
-import wvlet.lang.runner.FlowRunOptions
 import wvlet.lang.runner.PostgresFlowRunStore
-import wvlet.lang.runner.activity.TaskQueue
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.StageRunRecord
-import wvlet.lang.runner.ThreadManager
 import wvlet.lang.server.auth.Authenticator.principalOf
-import wvlet.uni.control.Control
+import wvlet.lang.server.job.FlowJobs
 import wvlet.uni.http.RequestAttributes
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.log.LogSupport
-import wvlet.uni.util.ULID
+
+import java.time.Instant
 
 /**
   * [[FlowApi]] over the flow run stores of the server: the store of its working folder, and the
@@ -41,7 +39,8 @@ import wvlet.uni.util.ULID
   * session (every store backend reads fresh state on every list/get, so runs written by other
   * processes — CLI runs, scheduler daemons — stay visible) and closed with the DI session. Cancel
   * and resume mutations follow the same store/launcher paths as `wvlet flow session`, so the web UI
-  * and the CLI observe identical semantics.
+  * and the CLI observe identical semantics. Runs that wait in a queue ([[FlowJobs]]) have no record
+  * yet, or that of their previous attempt, and are shown as queued.
   *
   * Each call runs as the request's principal: runs of projects it can't see
   * ([[ProjectFlowRuns.canSee]]) and of the work folder, unless it is a server admin, are hidden as
@@ -50,10 +49,9 @@ import wvlet.uni.util.ULID
   */
 class FlowApiImpl(
     workEnv: WorkEnv,
-    profile: Profile,
-    threadManager: ThreadManager,
-    taskQueue: TaskQueue,
+    workFolderRuns: WorkFolderFlowRuns,
     projectRuns: ProjectFlowRuns,
+    jobs: FlowJobs,
     accessControl: AccessControl
 ) extends FlowApi
     with AutoCloseable
@@ -72,10 +70,36 @@ class FlowApiImpl(
   override def close(): Unit = store.close()
 
   /** All recorded runs, most recent first. A shared Postgres store is both stores at once */
-  private def allRuns: List[FlowRunRecord] = stores
-    .flatMap(_.list())
-    .distinctBy(_.runId)
-    .sortBy(r => (-r.startedAtMillis, r.runId))
+  private def allRuns: List[FlowRunRecord] =
+    // Read before the records: a run that starts in between is in one of them, or both
+    val live     = jobs.liveJobs
+    val recorded = stores.flatMap(_.list()).distinctBy(_.runId)
+    val byId     = recorded.iterator.map(r => r.runId -> r).toMap
+    val shown    = live.flatMap((job, started) =>
+      liveRecord(job, started, byId.get(FlowJobs.runIdOf(job.spec)))
+    )
+    (shown ++ recorded).distinctBy(_.runId).toList.sortBy(r => (-r.startedAtMillis, r.runId))
+
+  // What a run that waits or just started looks like; None once its own record tells more. Until its
+  // job has ended, a run whose record is final still runs: it can't be resumed yet, and a resumed
+  // run shows the record of its previous attempt first
+  private def liveRecord(
+      job: JobInfo,
+      started: Boolean,
+      recorded: Option[FlowRunRecord]
+  ): Option[FlowRunRecord] =
+    if !started then
+      Some(
+        FlowJobs
+          .recordOf(job, FlowJobs.StateQueued)
+          .copy(stages = recorded.map(_.stages).getOrElse(Nil))
+      )
+    else
+      Option.when(recorded.forall(_.isTerminal)) {
+        FlowJobs
+          .recordOf(job, FlowRunRecord.STATE_RUNNING)
+          .copy(stages = recorded.map(_.stages).getOrElse(Nil))
+      }
 
   /** A filter of the runs `principal` may see, deciding once per project */
   private def visibleTo(principal: Principal): FlowRunRecord => Boolean =
@@ -143,29 +167,50 @@ class FlowApiImpl(
     val principal     = principalOf(attributes)
     val (r, runStore) = recordOf(request.runId, principal)
     projectRuns.authorizeTrigger(r, principal)
-    if r.isTerminal then
+    val waiting = jobs.cancelWaiting(r.runId)
+    if waiting.isDefined then
+      // A resumed run keeps the record of its previous attempt
+      if runStore.get(r.runId).isEmpty then
+        runStore.save(
+          FlowJobs.recordOf(waiting.get, FlowRunRecord.STATE_CANCELLED, Some(Instant.now()))
+        )
+      FlowRunActionResult(
+        runId = r.runId,
+        accepted = true,
+        message = s"Cancelled run ${r.runId} before it started",
+        jobId = waiting.map(_.jobId)
+      )
+    else if r.isTerminal && r.state != FlowJobs.StateQueued then
       FlowRunActionResult(
         runId = r.runId,
         accepted = false,
         message = s"Run ${r.runId} is already ${r.state}"
       )
     else
-      runStore.requestCancel(r.runId)
+      jobs.requestCancel(r.runId)
+      if runStore.get(r.runId).isDefined then
+        runStore.requestCancel(r.runId)
       FlowRunActionResult(
         runId = r.runId,
         accepted = true,
         message = s"Requested cancellation of run ${r.runId}"
       )
 
+  end cancelRun
+
   override def resumeRun(
       request: FlowRunRequest,
       attributes: RequestAttributes
   ): FlowRunActionResult =
-    val principal = principalOf(attributes)
-    val (r, _)    = recordOf(request.runId, principal)
+    val principal     = principalOf(attributes)
+    val (r, runStore) = recordOf(request.runId, principal)
     projectRuns.authorizeTrigger(r, principal)
     val now = System.currentTimeMillis()
     r.state match
+      case FlowJobs.StateQueued =>
+        throw ServiceStatus
+          .INVALID_REQUEST_U1
+          .newException(s"Run ${r.runId} is already waiting to start")
       // A stale running record belongs to a crashed process and can be resumed
       case FlowRunRecord.STATE_RUNNING if !r.isStaleAt(now) =>
         throw ServiceStatus
@@ -185,20 +230,25 @@ class FlowApiImpl(
                 .runId} was skipped (its dependency was not satisfied); start a new run instead"
           )
       case _ if r.project.isDefined =>
-        val c = projectRuns.resumeRun(r, principal)
+        // A cancel that arrived as the previous attempt ended must not stop this one
+        runStore.clearCancelRequest(r.runId)
+        val (c, job) = projectRuns.resumeRun(r, principal)
         FlowRunActionResult(
           runId = r.runId,
           accepted = true,
           message =
             s"Resuming run ${r.runId} of flow '${r.flowName}' of ${c.project} revision ${c
-                .revision} in the background"
+                .revision} ${whereOf(job)}",
+          jobId = Some(job.jobId)
         )
       case _ =>
-        launchWorkFolderRun(r.flowName, r.runId, principal, resumeFrom = Some(r))
+        runStore.clearCancelRequest(r.runId)
+        val job = workFolderRuns.resumeRun(r, principal)
         FlowRunActionResult(
           runId = r.runId,
           accepted = true,
-          message = s"Resuming run ${r.runId} of flow '${r.flowName}' in the background"
+          message = s"Resuming run ${r.runId} of flow '${r.flowName}' ${whereOf(job)}",
+          jobId = Some(job.jobId)
         )
     end match
 
@@ -211,28 +261,36 @@ class FlowApiImpl(
     val principal = principalOf(attributes)
     request.project match
       case Some(project) =>
-        val (c, flowName, runId) = projectRuns.startRun(project, request.flow, principal)
-        FlowRunActionResult(
-          runId = runId,
-          accepted = true,
-          message = s"Started ${c.project} revision ${c.revision}: ${flowName} run ${runId}"
-        )
+        val (c, job) = projectRuns.startRun(project, request.flow, principal, request.queue)
+        startedResult(job, s"${c.project} revision ${c.revision}: ")
       case None =>
         requireWorkFolderAdmin(principal)
-        val (flowName, args) = invalidRequestOnError(FlowRunLauncher.parseFlowCall(request.flow))
-        val runId            = ULID.newULIDString
-        launchWorkFolderRun(
-          flowName,
-          runId,
-          principal,
-          args = args,
-          run = FlowRunOptions().withRunId(runId)
-        )
-        FlowRunActionResult(
-          runId = runId,
-          accepted = true,
-          message = s"Started ${flowName} run ${runId}"
-        )
+        startedResult(workFolderRuns.startRun(request.flow, principal, request.queue), "")
+
+  // Whether the run just submitted waits
+  private def isWaiting(job: JobInfo): Boolean = jobs
+    .liveJob(FlowJobs.runIdOf(job.spec))
+    .exists((_, started) => !started)
+
+  private def whereOf(job: JobInfo): String =
+    if isWaiting(job) then
+      s"once queue '${job.queue}' has room"
+    else
+      "in the background"
+
+  private def startedResult(job: JobInfo, of: String): FlowRunActionResult =
+    val run  = s"${of}${FlowJobs.flowOf(job.spec)} run ${FlowJobs.runIdOf(job.spec)}"
+    val text =
+      if isWaiting(job) then
+        s"Queued ${run} in '${job.queue}'"
+      else
+        s"Started ${run}"
+    FlowRunActionResult(
+      runId = FlowJobs.runIdOf(job.spec),
+      accepted = true,
+      message = text,
+      jobId = Some(job.jobId)
+    )
 
   override def getFlowGraph(request: FlowGraphRequest, attributes: RequestAttributes): FlowGraph =
     val principal = principalOf(attributes)
@@ -253,60 +311,23 @@ class FlowApiImpl(
       case e: WvletLangException =>
         FlowGraph(Nil, List(e.getMessage), project = request.project)
 
-  /**
-    * Run a flow of the work folder in the background. It compiles first, so unknown flows and
-    * compile errors fail the call instead of the run (an RPC must not block for a whole flow). Its
-    * statements to external engines are tagged with `principal`'s user and the run id
-    */
-  private def launchWorkFolderRun(
-      flowName: String,
-      runId: String,
-      principal: Principal,
-      resumeFrom: Option[FlowRunRecord] = None,
-      args: List[wvlet.lang.model.expr.FunctionArg] = Nil,
-      run: FlowRunOptions = FlowRunOptions()
-  ): Unit =
-    val loaded = invalidRequestOnError {
-      val l = FlowRunLauncher.loadFlows(workEnv.path, workEnv, Some(profile))
-      l.find(flowName)
-      l
-    }
-    threadManager.runBackgroundTask { () =>
-      try
-        // A dedicated store instance: the background run outlives this RPC call and must
-        // not race the session-scoped store's lifecycle
-        Control.withResource(FlowRunStore.forWorkEnv(workEnv)) { runStore =>
-          FlowRunLauncher.execute(
-            loaded,
-            flowName,
-            profile,
-            workEnv,
-            runStore,
-            resumeFrom = resumeFrom,
-            args = args,
-            // Activity stages dispatch to the workers polling this server
-            taskQueue = Some(taskQueue),
-            run = run.withAuditUser(principal.user)
+  private def find(runId: String): Option[(FlowRunRecord, FlowRunStore)] =
+    val live     = jobs.liveJob(runId)
+    val recorded = stores.iterator.flatMap(s => s.get(runId).map(_ -> s)).nextOption()
+    live
+      .flatMap((job, started) => liveRecord(job, started, recorded.map(_._1)))
+      .map { r =>
+        val runStore = recorded
+          .map(_._2)
+          .getOrElse(
+            if r.project.isDefined then
+              projectRuns.store
+            else
+              store
           )
-        }
-      catch
-        case e: Throwable =>
-          warn(s"Run ${runId} of flow '${flowName}' failed: ${e.getMessage}")
-    }
-
-  end launchWorkFolderRun
-
-  private def invalidRequestOnError[A](body: => A): A =
-    try
-      body
-    catch
-      case e: WvletLangException =>
-        throw ServiceStatus.INVALID_REQUEST_U1.newException(e.getMessage, e)
-
-  private def find(runId: String): Option[(FlowRunRecord, FlowRunStore)] = stores
-    .iterator
-    .flatMap(s => s.get(runId).map(_ -> s))
-    .nextOption()
+        r -> runStore
+      }
+      .orElse(recorded)
 
   /** The run and its store, when `principal` may see it; a hidden run is not found */
   private def recordOf(runId: String, principal: Principal): (FlowRunRecord, FlowRunStore) = find(
@@ -314,20 +335,24 @@ class FlowApiImpl(
   ).filter((r, _) => canSee(r.project, principal))
     .getOrElse(throw ServiceStatus.NOT_FOUND_U5.newException(s"Flow run '${runId}' is not found"))
 
-  private def toSummary(r: FlowRunRecord, nowMillis: Long): FlowRunSummary = FlowRunSummary(
-    runId = r.runId,
-    flowName = r.flowName,
-    flowCall = r.flowCallForm,
-    state = r.effectiveStateAt(nowMillis),
-    startedAtMillis = r.startedAtMillis,
-    finishedAtMillis = r.finishedAtMillis,
-    runTimeMillis = r.runTimeMillis,
-    // A stale run is reported as failed, so its leftover cancel marker is no longer pending
-    cancelRequested =
-      !r.isTerminal && !r.isStaleAt(nowMillis) && stores.exists(_.cancelRequested(r.runId)),
-    project = r.project,
-    revision = r.revision
-  )
+  private def toSummary(r: FlowRunRecord, nowMillis: Long): FlowRunSummary =
+    val job = jobs.jobOf(r.runId)
+    FlowRunSummary(
+      runId = r.runId,
+      flowName = r.flowName,
+      flowCall = r.flowCallForm,
+      state = r.effectiveStateAt(nowMillis),
+      startedAtMillis = r.startedAtMillis,
+      finishedAtMillis = r.finishedAtMillis,
+      runTimeMillis = r.runTimeMillis,
+      // A stale run is reported as failed, so its leftover cancel marker is no longer pending
+      cancelRequested =
+        !r.isTerminal && !r.isStaleAt(nowMillis) && stores.exists(_.cancelRequested(r.runId)),
+      project = r.project,
+      revision = r.revision,
+      jobId = job.map(_.jobId),
+      queue = job.map(_.queue)
+    )
 
 end FlowApiImpl
 

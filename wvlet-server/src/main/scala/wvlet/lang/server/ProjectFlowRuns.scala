@@ -19,27 +19,27 @@ import wvlet.lang.access.Grantee
 import wvlet.lang.access.Principal
 import wvlet.lang.access.Privilege
 import wvlet.lang.access.SecurableObject
+import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.api.v1.job.JobInfo
+import wvlet.lang.api.v1.job.JobSpec
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletProject
-import wvlet.lang.model.expr.FunctionArg
 import wvlet.lang.runner.CronSchedule
 import wvlet.lang.runner.FlowRunLauncher
 import wvlet.lang.runner.FlowRunLauncher.LoadedFlows
-import wvlet.lang.runner.FlowRunOptions
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.FlowScheduleConfig
 import wvlet.lang.runner.FlowScheduler
 import wvlet.lang.runner.ScheduledFlow
-import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.TaskQueue
+import wvlet.lang.server.job.FlowJobs
 import wvlet.uni.control.Control
 import wvlet.uni.http.ServiceStatus
 import wvlet.uni.io.FileSystem
 import wvlet.uni.log.LogSupport
-import wvlet.uni.util.ULID
 
 import java.nio.file.Path
 import java.time.ZonedDateTime
@@ -50,8 +50,8 @@ import scala.util.control.NonFatal
 
 /**
   * Runs the flows of deployed projects from their revisions: compiles a revision, starts and
-  * resumes its runs in the background, and schedules the flows of every active revision with one
-  * [[FlowScheduler]] per project, reloaded whenever a deploy or rollback activates a revision.
+  * resumes its runs as jobs ([[FlowJobs]]), and schedules the flows of every active revision with
+  * one [[FlowScheduler]] per project, reloaded whenever a deploy or rollback activates a revision.
   *
   * Revision folders are never written. Run records go to `<projects-dir>/.runs/`, and in-process
   * engine tables to `<projects-dir>/<name>/lstore/`, both durable unlike the server's `target/`.
@@ -64,9 +64,9 @@ class ProjectFlowRuns(
     authorizer: ProjectAuthorizer,
     workEnv: WorkEnv,
     profile: Profile,
-    threadManager: ThreadManager,
     taskQueue: TaskQueue,
-    accessControl: AccessControl
+    accessControl: AccessControl,
+    jobs: FlowJobs
 ) extends AutoCloseable
     with LogSupport:
   import ProjectFlowRuns.*
@@ -182,30 +182,31 @@ class ProjectFlowRuns(
 
   /**
     * Start a run of a flow of the project's active revision for `principal`, who needs
-    * [[authorizeTrigger]]. Compiles before returning, so an unknown flow fails the call; the run
-    * executes in the background
+    * [[authorizeTrigger]]. Compiles before returning, so an unknown flow or a wrong argument fails
+    * the call; the run executes in the background
     */
   def startRun(
       project: String,
       flowCall: String,
-      principal: Principal
-  ): (CompiledRevision, String, String) =
+      principal: Principal,
+      queue: Option[String] = None
+  ): (CompiledRevision, JobInfo) =
     authorizeTrigger(project, principal)
     val (flowName, args) = invalidRequestOnError(FlowRunLauncher.parseFlowCall(flowCall))
     val compiled         = compile(project)
-    invalidRequestOnError(compiled.find(flowName))
-    val runId = ULID.newULIDString
-    launch(project, () => compiled, flowName, args, run = FlowRunOptions().withRunId(runId))
-    (compiled, flowName, runId)
+    val spec             = invalidRequestOnError {
+      val (_, flow) = compiled.find(flowName)
+      FlowJobs.newRun(flow, args, compiled.principal)
+    }
+    (compiled, submit(spec, compiled, principal, queue))
 
   /** Resume a run of a project with the revision the run recorded, for `principal` */
-  def resumeRun(record: FlowRunRecord, principal: Principal): CompiledRevision =
+  def resumeRun(record: FlowRunRecord, principal: Principal): (CompiledRevision, JobInfo) =
     val project = record.project.get
     authorizeTrigger(record, principal)
-    val compiled = compile(project, record.revision)
-    invalidRequestOnError(compiled.find(record.flowName))
-    launch(project, () => compiled, record.flowName, Nil, resumeFrom = Some(record))
-    compiled
+    val compiled  = compile(project, record.revision)
+    val (_, flow) = invalidRequestOnError(compiled.find(record.flowName))
+    (compiled, submit(FlowJobs.resumedRun(flow, record, compiled.principal), compiled, principal))
 
   /** Check that `principal` may resume or cancel a run of a project (see [[authorizeTrigger]]) */
   def authorizeTrigger(record: FlowRunRecord, principal: Principal): Unit = record
@@ -239,35 +240,38 @@ class ProjectFlowRuns(
     import scala.jdk.CollectionConverters.*
     schedules.asScala.view.mapValues(_.scheduler.scheduledFlows.map(_.name)).toMap
 
-  // `compiled` is called in the background task, so a scheduled run compiles off the ticker thread
-  private def launch(
-      project: String,
-      compiled: () => CompiledRevision,
-      flowName: String,
-      args: List[FunctionArg],
-      resumeFrom: Option[FlowRunRecord] = None,
-      run: FlowRunOptions = FlowRunOptions()
-  ): Unit = threadManager.runBackgroundTask { () =>
-    try
-      val c = compiled()
+  /** The body of a waiting run that a previous server process submitted */
+  def bodyOf(spec: JobSpec): FlowJobs.Body = body(spec, CompiledOnce(() => compileFor(spec)))
+
+  private def compileFor(spec: JobSpec): CompiledRevision = compile(spec.project.get, spec.revision)
+
+  private def submit(
+      runSpec: JobSpec,
+      compiled: CompiledRevision,
+      owner: Principal,
+      queue: Option[String] = None
+  ): JobInfo =
+    val spec = runSpec.copy(project = Some(compiled.project), revision = Some(compiled.revision))
+    val once = CompiledOnce(() => compileFor(spec), Some(compiled))
+    val job  = jobs.submit(owner, spec, queue)(body(spec, once))
+    once.dropIfWaiting(jobs, job)
+    job
+
+  private def body(spec: JobSpec, compiled: CompiledOnce[CompiledRevision]): FlowJobs.Body =
+    options =>
+      val c = compiled.get()
       // A dedicated store instance: the run outlives the call that started it
       Control.withResource(FlowRunStore.inFolder(runsFolder)) { runStore =>
-        FlowRunLauncher.execute(
+        FlowJobs.execute(
+          spec,
           c.loaded,
-          flowName,
           c.profile,
           workEnv,
           runStore,
-          resumeFrom = resumeFrom,
-          args = args,
-          taskQueue = Some(taskQueue),
-          run = run.withProject(c.project).withRevision(c.revision).withAuditUser(c.principal.user)
+          taskQueue,
+          options.withProject(c.project).withRevision(c.revision).withAuditUser(c.principal.user)
         )
       }
-    catch
-      case e: Throwable =>
-        warn(s"Run of flow '${flowName}' of ${project} failed: ${e.getMessage}", e)
-  }
 
   /** Reload a project's schedules from its active revision, in the background */
   def reload(project: String): Unit =
@@ -334,18 +338,26 @@ class ProjectFlowRuns(
         }
     }
 
-  private def fire(project: String, flowName: String, fireTime: ZonedDateTime): Unit =
+  private[server] def fire(project: String, flowName: String, fireTime: ZonedDateTime): Unit =
     Option(schedules.get(project)).flatMap(_.compiled.get()) match
       case Some(c) =>
         authorizer.authorize(ProjectAccess(project, ProjectAction.Trigger))
-        // Compiled again for each run: the run-as principal and its grants may have changed
-        launch(
-          project,
-          () => compile(project, Some(c.revision)),
-          flowName,
-          Nil,
-          run = FlowRunOptions().withRunTime(fireTime)
-        )
+        try
+          val (_, flow) = c.find(flowName)
+          // The project's run-as principal and its grants may have changed since the last run
+          val owner = runAsOf(project, c.revision)
+          val spec  = FlowJobs
+            .newRun(flow, Nil, owner, runTime = Some(fireTime.toInstant))
+            .copy(project = Some(project), revision = Some(c.revision))
+          try
+            jobs.submit(owner, spec)(body(spec, CompiledOnce(() => compileFor(spec))))
+          catch
+            case e: WvletLangException if e.statusCode == StatusCode.RESOURCE_EXHAUSTED =>
+              warn(s"Skipping scheduled flow ${flowName} of ${project}: ${e.getMessage}")
+              store.save(FlowJobs.skippedRecord(spec))
+        catch
+          case NonFatal(e) =>
+            warn(s"Scheduled flow ${flowName} of ${project} didn't start: ${e.getMessage}", e)
       case None =>
         warn(s"Skipping scheduled flow ${flowName} of ${project}: no compiled revision")
 
@@ -368,7 +380,8 @@ object ProjectFlowRuns:
   /** The L-Store folder of a project's in-process engine tables */
   val LStoreFolder: String = "lstore"
 
-  private def invalidRequestOnError[A](body: => A): A =
+  /** Reports an error of the caller's request as such, instead of as a server error */
+  private[server] def invalidRequestOnError[A](body: => A): A =
     try
       body
     catch

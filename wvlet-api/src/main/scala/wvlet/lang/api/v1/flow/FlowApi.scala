@@ -105,8 +105,14 @@ object FlowApi extends RxRouterProvider:
     *   A flow name, or a flow call with arguments like `daily(segment = 'a')`
     * @param project
     *   The deployed project whose active revision defines the flow; None: the server's work folder
+    * @param queue
+    *   The server queue to wait in, when its rules allow it; the rules choose one otherwise
     */
-  case class FlowStartRequest(flow: String, project: Option[String] = None)
+  case class FlowStartRequest(
+      flow: String,
+      project: Option[String] = None,
+      queue: Option[String] = None
+  )
 
   /**
     * @param project
@@ -124,10 +130,10 @@ object FlowApi extends RxRouterProvider:
     * @param flowCall
     *   The flow call form of the run including its recorded arguments, e.g. `F(segment = 'a')`
     * @param state
-    *   The observable run state (running, success, failed, cancelled, or skipped); a running record
-    *   whose liveness lease expired is reported as failed
+    *   The observable run state (queued, running, success, failed, cancelled, or skipped); a
+    *   running record whose liveness lease expired is reported as failed
     * @param startedAtMillis
-    *   Epoch millis when the run started
+    *   Epoch millis when the run started, or was submitted while it is queued
     * @param finishedAtMillis
     *   Epoch millis when the run reached a terminal state
     * @param runTimeMillis
@@ -140,6 +146,10 @@ object FlowApi extends RxRouterProvider:
     *   The deployed project whose flow ran; None for runs of a work folder
     * @param revision
     *   The project revision the run compiled
+    * @param jobId
+    *   The job of the run in the server's job history, when it has one
+    * @param queue
+    *   The queue of that job
     */
   case class FlowRunSummary(
       runId: String,
@@ -152,7 +162,9 @@ object FlowApi extends RxRouterProvider:
       cancelRequested: Boolean = false,
       stages: List[StageRunInfo] = Nil,
       project: Option[String] = None,
-      revision: Option[Int] = None
+      revision: Option[Int] = None,
+      jobId: Option[String] = None,
+      queue: Option[String] = None
   )
 
   /**
@@ -198,8 +210,15 @@ object FlowApi extends RxRouterProvider:
     *   outcomes such as cancelling a terminal run or resuming a succeeded one
     * @param message
     *   Human-readable description of what happened
+    * @param jobId
+    *   The job a start or resume submitted
     */
-  case class FlowRunActionResult(runId: String, accepted: Boolean, message: String)
+  case class FlowRunActionResult(
+      runId: String,
+      accepted: Boolean,
+      message: String,
+      jobId: Option[String] = None
+  )
 
   /**
     * A stage of a flow definition
