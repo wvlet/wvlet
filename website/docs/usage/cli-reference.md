@@ -487,6 +487,7 @@ wvlet server [options]
 | `--cluster-port <port>` | Coordinate a cluster: [workers](../engines/wvlet-engine-cluster.md) join on this port with the token in `WVLET_CLUSTER_TOKEN` (default: no cluster) |
 | `--cluster-host <address>` | Address the cluster port listens on, e.g. `0.0.0.0` for workers on other hosts (default: `127.0.0.1`) |
 | `--cluster-mode <mode>` | Where wvlet-engine queries run: `auto` (large ones on the cluster), `local`, or `cluster` (default: `auto`) |
+| `--cluster-max-query-memory <size>` | Memory one query may hold on all workers together, e.g. `64GB`, before it fails with `RESOURCE_EXHAUSTED` (default: no limit) |
 
 **Examples:**
 

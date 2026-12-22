@@ -251,6 +251,21 @@ class WvletServerClusterTest extends UniTest:
     }.getMessage shouldContain "auto, local, or cluster"
     c.copy(clusterMode = "cluster").serverClusterConfig(Some(token)).flatMap(_.mode) shouldBe
       Some(ExecutionMode.Distributed)
+    // The limit of a query in the server's process isn't one for all workers
+    val limited =
+      c.copy(maxQueryMemory = Some("2GB"), clusterMaxQueryMemory = Some("64GB"))
+        .serverClusterConfig(Some(token))
+        .get
+        .options
+    limited.queryMemoryBytes shouldBe Some(64L << 30)
+    limited.lowMemoryKillMillis shouldBe Some(5_000L)
+    val unlimited =
+      c.copy(maxQueryMemory = Some("2GB"), lowMemoryKillerDelay = Some("off"))
+        .serverClusterConfig(Some(token))
+        .get
+        .options
+    unlimited.queryMemoryBytes shouldBe None
+    unlimited.lowMemoryKillMillis shouldBe None
     WvletServerConfig().serverClusterConfig(None) shouldBe None
     c.serverClusterConfig(Some(token)).get.toString.contains(token) shouldBe false
   }

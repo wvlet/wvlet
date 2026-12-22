@@ -35,13 +35,24 @@ final class ClusterProgress:
     val last = Some(query)
     read = () => last
 
-/** Memory and spool use a worker reports with each heartbeat */
+/**
+  * Memory and spool use a worker reports with each heartbeat. `queryBytes` is what each query's
+  * tasks and buffered output pages hold there
+  */
 final case class WorkerLoad(
     heapUsedBytes: Long = 0,
     heapMaxBytes: Long = 0,
     exchangeBytes: Long = 0,
-    spilledBytes: Long = 0
-)
+    spilledBytes: Long = 0,
+    queryBytes: Map[String, Long] = Map.empty
+):
+  /** Whether queries hold more than a process can keep beside what the engine doesn't count */
+  def isShortOfMemory: Boolean =
+    heapMaxBytes > 0 && queryBytes.values.sum > heapMaxBytes * WorkerLoad.QueryShareOfHeap
+
+object WorkerLoad:
+  // As a server's default memory pool
+  final val QueryShareOfHeap = 0.7
 
 private[distributed] object ClusterProgress:
   /** Summarize a stage from its tasks; `queued`: its tasks were given to the queue */
