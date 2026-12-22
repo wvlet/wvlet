@@ -24,6 +24,8 @@ import wvlet.lang.engine.distributed.HttpCluster
 import wvlet.lang.engine.distributed.ModeOptions
 import wvlet.uni.log.LogSupport
 
+import scala.concurrent.duration.FiniteDuration
+
 /**
   * The cluster a server coordinates.
   *
@@ -45,6 +47,17 @@ case class ServerClusterConfig(
   def withMode(mode: ExecutionMode): ServerClusterConfig        = copy(mode = Some(mode))
   def noMode(): ServerClusterConfig                             = copy(mode = None)
   def withOptions(options: ClusterOptions): ServerClusterConfig = copy(options = options)
+
+  /** Limits of the memory queries hold on the workers ([[ClusterOptions]]); None for no limit */
+  def withMemoryLimits(
+      maxQueryMemory: Option[Long],
+      lowMemoryKillerDelay: Option[FiniteDuration]
+  ): ServerClusterConfig = withOptions(
+    options.copy(
+      queryMemoryBytes = maxQueryMemory,
+      lowMemoryKillMillis = lowMemoryKillerDelay.map(_.toMillis)
+    )
+  )
 
   override def toString: String = s"ServerClusterConfig(${host}:${port}, mode: ${mode})"
 

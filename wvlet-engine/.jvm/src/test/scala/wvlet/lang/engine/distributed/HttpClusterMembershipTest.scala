@@ -340,6 +340,113 @@ class HttpClusterMembershipTest extends UniTest:
     }
   }
 
+  private val gb = 1L << 30
+
+  // Queries on workers that lease nothing and only say what the queries hold there
+  private def withIdleWorkers(o: ClusterOptions, queries: Int)(
+      f: (HttpCluster, Seq[(String, CompletableFuture[?])]) => Unit
+  ): Unit =
+    // No process answers for them, so the coordinator must not find them silent
+    withCluster(o.withHeartbeatMillis(20_000).withLeaseMillis(60_000)) { cluster =>
+      Seq("w1", "w2").foreach(id =>
+        cluster
+          .coordinator
+          .register(WorkerRegistration(WorkerInfo(id, s"http://${id}"), slots = 1, threads = 1))
+      )
+      val started = (0 until queries).map { _ =>
+        val op     = clusterOp(cluster, "q6")
+        val cancel = ClusterCancel()
+        val result = CompletableFuture.supplyAsync(() => cluster.run(op.plan, cancel))
+        eventually(cancel.progress.current.isDefined)
+        (cancel, result)
+      }
+      try f(cluster, started.map((c, r) => c.progress.current.get.id -> r))
+      finally started.foreach(_._1.cancel())
+    }
+
+  private def holds(cluster: HttpCluster, worker: String, bytes: (String, Long)*): Unit = cluster
+    .coordinator
+    .heartbeat(worker, WorkerLoad(heapMaxBytes = 10 * gb, queryBytes = bytes.toMap), false)
+
+  private def failureOf(r: CompletableFuture[?]): WvletLangException =
+    intercept[java.util.concurrent.ExecutionException](r.get(10, TimeUnit.SECONDS)).getCause match
+      case e: WvletLangException =>
+        e
+      case e =>
+        throw e
+
+  test("should fail a query that holds more than its limit over all workers") {
+    withIdleWorkers(options.withQueryMemoryBytes(3 * gb), queries = 2) { (cluster, queries) =>
+      val Seq((big, bigResult), (small, smallResult)) = queries
+      holds(cluster, "w1", big -> 2 * gb, small -> gb)
+      bigResult.isDone shouldBe false
+      holds(cluster, "w2", big -> 2 * gb)
+      val e = failureOf(bigResult)
+      e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+      e.getMessage shouldContain "it holds 4096 MB on 2 workers"
+      smallResult.isDone shouldBe false
+      cluster.stats.queryRetries.get() shouldBe 0L
+    }
+  }
+
+  test("should fail the query holding the most on a worker that stays short of memory") {
+    withIdleWorkers(options.withLowMemoryKillMillis(100), queries = 3) { (cluster, queries) =>
+      val Seq((a, aResult), (b, bResult), (c, cResult)) = queries
+      def report(): Unit                                =
+        // The most of all workers is c's, but not on the one that is short of memory
+        holds(cluster, "w1", a -> 5 * gb, b -> 4 * gb)
+        holds(cluster, "w2", c -> 6 * gb)
+      report()
+      Seq(aResult, bResult, cResult).exists(_.isDone) shouldBe false
+      Thread.sleep(150)
+      report()
+      failureOf(aResult).getMessage shouldContain "killed to free memory"
+      // Its tasks are still stopping
+      report()
+      bResult.isDone shouldBe false
+      holds(cluster, "w1", b -> 8 * gb)
+      failureOf(bResult).statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+      // The last query is left to its own limit
+      holds(cluster, "w2", c -> 9 * gb)
+      Thread.sleep(150)
+      holds(cluster, "w2", c -> 9 * gb)
+      cResult.isDone shouldBe false
+      cluster.stats.memoryKills.get() shouldBe 2L
+    }
+  }
+
+  test("should not fail a query for the last report of a worker that went silent") {
+    withIdleWorkers(options.withLowMemoryKillMillis(50), queries = 2) { (cluster, queries) =>
+      val Seq((a, aResult), (b, bResult)) = queries
+      holds(cluster, "w1", a -> 8 * gb)
+      Thread.sleep(150)
+      holds(cluster, "w2", b -> gb)
+      Seq(aResult, bResult).exists(_.isDone) shouldBe false
+      cluster.stats.memoryKills.get() shouldBe 0L
+    }
+  }
+
+  test("should count what a worker's tasks hold against the limit") {
+    withCluster(options.withQueryMemoryBytes(1)) { cluster =>
+      val w = worker(cluster, "w1", 2)
+      try
+        // A heartbeat has to come while a task holds memory
+        var stopped = false
+        eventually {
+          if !stopped then
+            try
+              cluster.execute(clusterOp(cluster, "q3").plan)
+            catch
+              case e: WvletLangException =>
+                e.statusCode shouldBe StatusCode.RESOURCE_EXHAUSTED
+                stopped = true
+          stopped
+        }
+      finally
+        w.close()
+    }
+  }
+
   test("should report a running query's stages, its retried tasks, and the workers") {
     val done =
       loseWorker("q3") { (q, status) =>

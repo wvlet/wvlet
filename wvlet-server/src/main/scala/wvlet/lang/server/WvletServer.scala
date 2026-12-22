@@ -221,7 +221,13 @@ case class WvletServerConfig(
       description =
         "Where wvlet-engine queries run: auto (large ones on the cluster), local, or cluster. default:auto"
     )
-    clusterMode: String = "auto"
+    clusterMode: String = "auto",
+    @option(
+      prefix = "--cluster-max-query-memory",
+      description =
+        "Memory one query may hold on all cluster workers together (e.g. 64GB) before it fails. default: no limit"
+    )
+    clusterMaxQueryMemory: Option[String] = None
 ):
   lazy val workEnv: WorkEnv = WorkEnv(path = workDir)
 
@@ -260,6 +266,9 @@ case class WvletServerConfig(
               )
           },
         mode
+      ).withMemoryLimits(
+        clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
+        queryManagerConfig.lowMemoryKillerDelay
       )
     }
 

@@ -337,6 +337,9 @@ class ClusterWorker(
     @volatile
     var stopped = false
 
+    @volatile
+    var memory: MemoryContext = MemoryContext.NoOp
+
     def stop(): Unit = stopped = true
 
     def check(): Unit =
@@ -449,9 +452,17 @@ class ClusterWorker(
 
   private def load(): WorkerLoad =
     val rt    = Runtime.getRuntime
-    val bytes = outputs.values.asScala.map(_.buffer.memoryBytes).sum
+    val pages = outputs.asScala.toSeq.map((a, o) => a.query -> o.buffer.memoryBytes)
+    val tasks = running.asScala.toSeq.map((a, t) => a.query -> t.memory.reservedBytes)
+    val bytes = pages.map(_._2).sum
     stats.exchangePeakBytes.accumulateAndGet(bytes, math.max)
-    WorkerLoad(rt.totalMemory() - rt.freeMemory(), rt.maxMemory(), bytes, spilledBytes.get())
+    WorkerLoad(
+      rt.totalMemory() - rt.freeMemory(),
+      rt.maxMemory(),
+      bytes,
+      spilledBytes.get(),
+      (pages ++ tasks).groupMapReduce(_._1)(_._2)(_ + _).filter(_._2 > 0)
+    )
 
   // Readers that came before their attempt's lease reached a task thread
   private val earlyReaders = ConcurrentHashMap[AttemptId, IndexedSeq[Set[String]]]()
@@ -678,6 +689,7 @@ class ClusterWorker(
   ): Unit = engine.asQuery {
     QueryToken.asQuery { token =>
       val memory = engine.newQueryMemory(taskSpillBytes)
+      rt.memory = memory
       try
         MemoryContext.withCurrent(memory) {
           val op = engine.fragmentOperator(plan, runner)

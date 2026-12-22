@@ -79,7 +79,9 @@ import scala.collection.mutable
   * and leave, as a server's), each query's slots, tasks, and buckets come from the workers live
   * when it is planned, instead of `workers`. A query fails once no worker has been live for
   * `noWorkerMillis` of its run. The coordinator keeps up to `resultMemoryBytes` of a query's result
-  * in memory, and the rest in a file
+  * in memory, and the rest in a file. A query whose tasks and exchange pages hold more than
+  * `queryMemoryBytes` over all workers fails, and so does the one that holds the most on workers
+  * short of memory for `lowMemoryKillMillis`, while others run
   */
 final case class ClusterOptions(
     workers: Int = 2,
@@ -114,7 +116,9 @@ final case class ClusterOptions(
     taskTimings: Boolean = false,
     liveSizing: Boolean = false,
     noWorkerMillis: Long = 60_000,
-    resultMemoryBytes: Long = 64L << 20
+    resultMemoryBytes: Long = 64L << 20,
+    queryMemoryBytes: Option[Long] = None,
+    lowMemoryKillMillis: Option[Long] = None
 ):
   require(
     workers > 0 && slots.forall(_ > 0),
@@ -163,6 +167,10 @@ final case class ClusterOptions(
   def withLiveSizing(b: Boolean): ClusterOptions              = copy(liveSizing = b)
   def withNoWorkerMillis(ms: Long): ClusterOptions            = copy(noWorkerMillis = ms)
   def withResultMemoryBytes(bytes: Long): ClusterOptions      = copy(resultMemoryBytes = bytes)
+  def withQueryMemoryBytes(bytes: Long): ClusterOptions       = copy(queryMemoryBytes = Some(bytes))
+  def noQueryMemoryBytes(): ClusterOptions                    = copy(queryMemoryBytes = None)
+  def withLowMemoryKillMillis(ms: Long): ClusterOptions       = copy(lowMemoryKillMillis = Some(ms))
+  def noLowMemoryKillMillis(): ClusterOptions                 = copy(lowMemoryKillMillis = None)
 
   /** Task threads per worker ([[resolved]] sets it) */
   def taskSlots: Int = slots.getOrElse(2)
@@ -240,6 +248,7 @@ final class ClusterStats:
   val tasks               = AtomicLong()
   val taskRetries         = AtomicLong()
   val lostWorkers         = AtomicLong()
+  val memoryKills         = AtomicLong()
   val processBound        = AtomicLong()
   val stagesPlanned       = AtomicLong()
   val pages               = AtomicLong()
@@ -884,6 +893,12 @@ class ClusterCoordinator(
         case Some(w) if !w.gone =>
           w.contacted()
           w.load = load
+          w.loadMillis = w.lastHeartbeat
+          if !load.isShortOfMemory then
+            w.shortSince = 0L
+          else if w.shortSince == 0L then
+            w.shortSince = w.loadMillis
+          limitMemory()
           if draining && !w.draining then
             w.drainingSince = w.lastHeartbeat
             info(s"Worker ${w.info.id} is draining")
@@ -1207,6 +1222,12 @@ class ClusterCoordinator(
           .getOrElse("failed")}"
 
     var load = WorkerLoad()
+
+    // When its last heartbeat reported `load`
+    var loadMillis = 0L
+
+    // When its heartbeats began to say it is short of memory (0: the last one didn't)
+    var shortSince = 0L
 
     var lost = false
 
@@ -2175,6 +2196,72 @@ class ClusterCoordinator(
     end readResult
 
   end QueryRun
+
+  // What each query holds on `on`, by the workers' last heartbeats
+  private def queryBytes(on: Iterable[WorkerState]): Map[String, Long] =
+    on.toSeq.flatMap(_.load.queryBytes).groupMapReduce(_._1)(_._2)(_ + _)
+
+  /** Fail the queries that hold too much memory on the workers. With the lock */
+  private def limitMemory(): Unit =
+    def mb(bytes: Long): String = s"${bytes >> 20} MB"
+    val live                    = workers.values.filter(!_.gone)
+    options
+      .queryMemoryBytes
+      .foreach { limit =>
+        val held = queryBytes(live)
+        runs
+          .filter(r => !r.isDone && held.getOrElse(r.id, 0L) > limit)
+          .foreach { r =>
+            r.fail(
+              StatusCode
+                .RESOURCE_EXHAUSTED
+                .newException(
+                  s"Query exceeded its memory limit of ${mb(limit)} on the cluster: it holds ${mb(
+                      held(r.id)
+                    )} on ${live.count(_.load.queryBytes.contains(r.id))} workers"
+                ),
+              retry = false
+            )
+          }
+      }
+    options
+      .lowMemoryKillMillis
+      .foreach { delay =>
+        // A silent worker's last report says nothing about its memory now
+        val since =
+          System.currentTimeMillis() -
+            options.heartbeatMillis * ClusterCoordinator.ProbeAfterHeartbeats
+        val short = live.filter(w =>
+          w.loadMillis >= since && w.shortSince != 0L && w.loadMillis - w.shortSince >= delay
+        )
+        val held    = queryBytes(short)
+        val running = runs.filter(!_.isDone)
+        // One at a time: a failed query frees its memory once its tasks stop
+        val freeing = held.keysIterator.exists(id => !running.exists(_.id == id))
+        if short.nonEmpty && running.sizeIs > 1 && !freeing then
+          running
+            .filter(r => held.contains(r.id))
+            .maxByOption(r => held(r.id))
+            .foreach { r =>
+              stats.memoryKills.incrementAndGet()
+              warn(
+                s"Query ${r.id} is stopped to free memory on ${short.map(_.info.id).mkString(", ")}"
+              )
+              r.fail(
+                StatusCode
+                  .RESOURCE_EXHAUSTED
+                  .newException(
+                    s"Query was killed to free memory: it held ${mb(
+                        held(r.id)
+                      )}, the most of ${running
+                        .size} queries, on cluster workers short of memory for more than ${delay} ms. " +
+                      "Retry when fewer queries run, or add workers"
+                  ),
+                retry = false
+              )
+            }
+      }
+  end limitMemory
 
   private def monitorLoop(): Unit =
     try
