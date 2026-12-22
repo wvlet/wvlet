@@ -14,6 +14,7 @@ import wvlet.lang.compiler.OS
 import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.connector.JdbcDriver
 import wvlet.lang.runner.engine.Accelerators
+import wvlet.lang.engine.distributed.ClusterTlsConfig
 import wvlet.lang.engine.distributed.ClusterToken
 import wvlet.lang.engine.exec.MemoryPool
 import wvlet.lang.runner.activity.{ItemStores, TaskQueue}
@@ -257,7 +258,8 @@ case class WvletServerConfig(
 
   /** The cluster this server coordinates, with `--cluster-port` */
   def serverClusterConfig(
-      token: => Option[ClusterToken] = ClusterToken.fromEnv()
+      token: => Option[ClusterToken] = ClusterToken.fromEnv(),
+      tls: => Option[ClusterTlsConfig] = ClusterTlsConfig.fromEnv()
   ): Option[ServerClusterConfig] =
     val mode = ServerClusterConfig.parseMode(clusterMode)
     clusterPort.map { port =>
@@ -272,7 +274,8 @@ case class WvletServerConfig(
                   .Env} or a file named by ${ClusterToken.FileEnv}"
             )
         },
-        mode
+        mode,
+        tls = tls
       ).withMemoryLimits(
         clusterMaxQueryMemory.map(QueryManagerConfig.parseBytes),
         queryManagerConfig.lowMemoryKillerDelay

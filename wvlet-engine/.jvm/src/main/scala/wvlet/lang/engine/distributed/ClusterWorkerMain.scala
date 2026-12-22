@@ -174,7 +174,7 @@ object ClusterWorkerMain extends LogSupport:
                     .FileEnv}"
               )
           }
-    val worker = start(config, token)
+    val worker = start(config, token, ClusterTlsConfig.fromEnv().map(ClusterTls(_)))
     println(s"wvlet-worker ${worker.info.id} ${worker.info.address}")
     System.out.flush()
     sys.addShutdownHook(worker.close())
@@ -221,7 +221,11 @@ object ClusterWorkerMain extends LogSupport:
     * (with `distributed_sized_tasks`, a slot per 2 threads), so no worker leases more than its
     * share of a stage's tasks
     */
-  def start(config: ClusterWorkerConfig, token: ClusterToken): HttpClusterWorker =
+  def start(
+      config: ClusterWorkerConfig,
+      token: ClusterToken,
+      tls: Option[ClusterTls] = None
+  ): HttpClusterWorker =
     val id      = config.resolvedId
     val engine  = WvletEngine()
     val options = ClusterOptions()
@@ -240,7 +244,8 @@ object ClusterWorkerMain extends LogSupport:
       config.advertisedHost.getOrElse(ClusterWorkerConfig.localHostName),
       token,
       options,
-      spool
+      spool,
+      tls
     )
     config
       .haltOnTask
