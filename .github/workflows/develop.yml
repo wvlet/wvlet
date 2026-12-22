@@ -4,6 +4,8 @@ name: Develop
 # merge, one run at a time. See design/testing.md
 on:
   pull_request:
+    # edited: moving a pull request from main to develop starts no other event
+    types: [opened, synchronize, reopened, edited]
     branches:
       - develop
       # Not develop/**: git can't hold develop and develop/<name> at once
