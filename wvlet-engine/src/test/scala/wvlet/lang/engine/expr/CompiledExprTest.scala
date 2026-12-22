@@ -1005,18 +1005,12 @@ class CompiledExprTest extends UniTest with ExprOutcomes:
             programs = true,
             condition = true
           )
-          if in eq input then
-            FilterOp(in, cs.head)
-          else
-            FilterOp(in, cs.head, keep)
+          FilterOp(in, cs.head, keep)
         }
         if !sameRows(actual, expected) then
           val plain = drained {
             val (in, cs) = CommonSubexpressions.share(input, IndexedSeq(cond), condition = true)
-            if in eq input then
-              FilterOp(in, cs.head)
-            else
-              FilterOp(in, cs.head, keep)
+            FilterOp(in, cs.head, keep)
           }
           failures +=
             s"filter ${cond.display}, seed ${seed}, layer ${k}: share without programs ${

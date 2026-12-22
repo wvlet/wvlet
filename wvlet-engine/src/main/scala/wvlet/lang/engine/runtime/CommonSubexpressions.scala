@@ -399,7 +399,7 @@ object CommonSubexpressions:
     // AND / OR (`guarded`), which runs only where the left doesn't decide ([[Guarded]]), a part
     // that can fail counts as conditional. So does an AND or OR of a filter condition's top-level
     // ones (`selected`): Selection runs an AND's right side only where its left is TRUE, but a
-    // column of it would run the right side where the left is NULL too
+    // column of it (or of an OR over it) would run the right side where the left is NULL too
     def visit(
         e: VExpr,
         conditional: Boolean,
