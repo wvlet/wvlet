@@ -14,6 +14,8 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.ObjectVersion
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableSource
@@ -216,18 +218,42 @@ private[distributed] class FragmentWriter(
           bool(f.variant)
         }
         seq(keys)(k => seq(k)(str))
+      case r: SourceDescriptor.RemoteParquet =>
+        str(r.name)
+        str(r.path)
+        s3Settings(r.s3)
+        bool(r.footerCache)
+        seq(r.declaredKeys)(k => seq(k)(str))
+        opt(r.file)(objectVersion)
+        seq(r.listings) { l =>
+          str(l.prefix)
+          bool(l.recursive)
+          seq(l.entries) { (name, version) =>
+            str(name)
+            opt(version)(objectVersion)
+          }
+        }
+        opt(r.allowed)(ps => seq(ps)(str))
     end match
 
   end descriptor
 
   private def storeAccess(a: StoreAccess): Unit =
-    opt(a.s3.region)(str)
-    opt(a.s3.endpoint)(str)
-    bool(a.s3.pathStyle)
-    bool(a.s3.anonymous)
-    bool(a.s3.resolved)
+    s3Settings(a.s3)
     opt(a.profile)(str)
     opt(a.endpoint)(str)
+
+  private def s3Settings(s: S3Settings): Unit =
+    opt(s.region)(str)
+    opt(s.endpoint)(str)
+    bool(s.pathStyle)
+    bool(s.anonymous)
+    bool(s.resolved)
+
+  private def objectVersion(v: ObjectVersion): Unit =
+    long(v.size)
+    opt(v.etag)(str)
+    opt(v.lastModified)(str)
 
   private def logColumn(c: LogColumn): Unit =
     int(c.id)

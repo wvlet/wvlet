@@ -32,6 +32,16 @@ import wvlet.uni.rx.Rx
 import scala.collection.mutable
 
 /**
+  * One listing of an object store by a query: each object under `prefix` with its version, or None
+  * for a folder
+  */
+case class RemoteListing(
+    prefix: String,
+    recursive: Boolean,
+    entries: IndexedSeq[(String, Option[ObjectVersion])]
+)
+
+/**
   * A remote dataset as one query reads it: a glob of Parquet files on an object store, or an
   * Iceberg table on https or S3. The table's folder is resolved to one metadata file once, and what
   * its metadata names is read once, so that the schema and every scan of the query read one
@@ -43,7 +53,12 @@ import scala.collection.mutable
   * name. Requests that uni sends from its own threads run as part of the query that last called
   * into the table, so that a cancel stops them
   */
-private[catalog] final class RemoteTable(path: String, s3: S3Settings, fileScans: Boolean = false):
+private[catalog] final class RemoteTable(
+    path: String,
+    s3: S3Settings,
+    fileScans: Boolean = false,
+    known: Seq[RemoteListing] = Nil
+):
   private val loc = RemoteFiles.validate(path)
 
   /** Whether the dataset is an Iceberg table, rather than a glob or folder of files */
@@ -80,7 +95,8 @@ private[catalog] final class RemoteTable(path: String, s3: S3Settings, fileScans
       (
         RemoteTable.Snapshot(
           RemoteFiles.GuardedStore(store),
-          Option.when(readsFiles)(RemoteTable.S3Pins(pins, s3))
+          Option.when(readsFiles)(RemoteTable.S3Pins(pins, s3)),
+          known
         ),
         path
       )
@@ -104,6 +120,24 @@ private[catalog] final class RemoteTable(path: String, s3: S3Settings, fileScans
     Option.when(readsFiles && vs.nonEmpty && vs.forall(_._2.exists(_.strongETag.isDefined)))(
       vs.map((p, v) => (p, v.get))
     )
+
+  /**
+    * What this query listed of a glob on S3, only `files` (paths of the dataset's files) and
+    * folders, for another process to read the same versions; None when a file's version has no
+    * strong ETag
+    */
+  def listingsOf(files: Seq[String]): Option[Seq[RemoteListing]] =
+    opened._1 match
+      case s: RemoteTable.Snapshot
+          if readsFiles && !isTable &&
+            files.forall(f => pins.expected(f).exists(_.strongETag.isDefined)) =>
+        val names = files.map(f => ObjectUri.parse(f).toString).toSet
+        Some(
+          s.listings
+            .map(l => l.copy(entries = l.entries.filter((n, v) => v.isEmpty || names.contains(n))))
+        )
+      case _ =>
+        None
 
   /**
     * Data file `name` (a path of the dataset's files), pinned to one version for the query. The
@@ -419,11 +453,47 @@ private[catalog] object RemoteTable:
   /**
     * A store of one query: what is listed, and the files of `metadata/` (version hint, metadata,
     * manifests), are read once, so that every open of the table finds the same snapshot. With
-    * `pins`, each data file is read at one version too
+    * `pins`, each data file is read at one version too. With `known` listings of another process's
+    * snapshot, nothing else is listed
     */
-  private[catalog] class Snapshot(store: ReadOnlyStore, pins: Option[S3Pins]) extends PinningStore:
+  private[catalog] class Snapshot(
+      store: ReadOnlyStore,
+      pins: Option[S3Pins],
+      known: Seq[RemoteListing] = Nil
+  ) extends PinningStore:
     private val listed = mutable.Map.empty[(String, Boolean), Seq[ObjectInfo]]
     private val whole  = mutable.Map.empty[String, Array[Byte]]
+
+    known.foreach { l =>
+      val infos = l
+        .entries
+        .map { (name, version) =>
+          val uri = ObjectUri.parse(name)
+          version match
+            case Some(v) =>
+              ObjectInfo(uri, v.size, v.etag, v.lastModified)
+            case None =>
+              ObjectInfo(uri, 0L, isDirectory = true)
+        }
+      pins.foreach(p => infos.foreach(p.expect))
+      listed((l.prefix, l.recursive)) = infos
+    }
+
+    /** What was listed so far */
+    def listings: Seq[RemoteListing] = synchronized(listed.toSeq)
+      .map { case ((prefix, recursive), infos) =>
+        RemoteListing(
+          prefix,
+          recursive,
+          infos
+            .map(i =>
+              i.uri.toString ->
+                Option.when(!i.isDirectory)(ObjectVersion(i.size, i.etag, i.lastModified))
+            )
+            .toIndexedSeq
+        )
+      }
+      .sortBy(l => (l.prefix, l.recursive))
 
     private def isData(uri: ObjectUri): Boolean = pins.isDefined && !uri.key.contains("metadata/")
 
@@ -448,6 +518,10 @@ private[catalog] object RemoteTable:
       RemoteAccess.check(uri.toString)
       val key = (uri.toString, recursive)
       synchronized(listed.get(key)).getOrElse {
+        if known.nonEmpty then
+          throw StatusCode
+            .UNEXPECTED_STATE
+            .newException(s"${RemoteFiles.display(uri.toString)} is not in the query's listing")
         val l = store.list(uri, recursive)
         pins.foreach(p => l.foreach(p.expect))
         synchronized(listed.getOrElseUpdate(key, l))

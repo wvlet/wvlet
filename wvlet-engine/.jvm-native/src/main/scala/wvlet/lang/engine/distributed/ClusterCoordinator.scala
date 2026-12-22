@@ -568,12 +568,16 @@ class ClusterCoordinator(
 
   private val lstoreTables = engine.optimizer.isEnabled(Optimization.DistributedLStoreTables)
 
+  private val remoteFiles = engine.optimizer.isEnabled(Optimization.DistributedRemoteFiles)
+
   // How workers re-open a source, or None for one that only this process reads
   private def describe(s: TableSource): Option[SourceDescriptor] = s
     .descriptor
     .filter {
       case _: SourceDescriptor.LStore | _: SourceDescriptor.EmptyLStore =>
         lstoreTables
+      case _: SourceDescriptor.RemoteParquet =>
+        remoteFiles
       case _ =>
         true
     }

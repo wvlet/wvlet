@@ -62,12 +62,13 @@ private[engine] object RemoteS3:
   }
 
   /**
-    * `s` with the region and endpoint this process uses, so that a process with another AWS
-    * environment reaches the same service
+    * `s` with the region and endpoint this process uses (the region that `bucket` was found in,
+    * when none was chosen), so that a process with another AWS environment reaches the same service
     */
-  def resolved(s: S3Settings): S3Settings =
-    val c = config(s)
-    s.copy(region = c.region, endpoint = c.endpoint, resolved = true)
+  def resolved(s: S3Settings, bucket: Option[String] = None): S3Settings =
+    val c     = config(s)
+    val moved = bucket.filter(_ => mayMove(s)).flatMap(b => regions.synchronized(regions.get(b)))
+    s.copy(region = moved.orElse(c.region), endpoint = c.endpoint, resolved = true)
 
   /** Use `c` for the settings `s`: for tests, which must not sign with the user's credentials */
   private[engine] def setConfig(s: S3Settings, c: S3Config): Unit = configs.synchronized(

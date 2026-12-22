@@ -35,6 +35,9 @@ object RemoteAccessPolicy:
   /** For a server, which reads on behalf of others: only the paths under `prefixes` */
   final class AllowPrefixes private[RemoteAccessPolicy] (prefixes: Seq[RemoteLocation])
       extends RemoteAccessPolicy:
+    /** The prefixes, from which [[allowPrefixes]] makes this policy in another process */
+    def paths: Seq[String] = prefixes.map(_.display)
+
     override def allows(l: RemoteLocation): Boolean = prefixes.exists(p =>
       p.scheme == l.scheme && p.host == l.host && p.port == l.port && l.path.startsWith(p.path)
     )
@@ -92,8 +95,10 @@ object RemoteAccess:
   def check(path: String): RemoteLocation = check(RemoteLocation.parse(path))
 
   /** `l`, or PERMISSION_DENIED when this process may not read it */
-  def check(l: RemoteLocation): RemoteLocation =
-    val p = processPolicy
+  def check(l: RemoteLocation): RemoteLocation = check(l, processPolicy)
+
+  /** `l`, or PERMISSION_DENIED when `p` doesn't allow it */
+  def check(l: RemoteLocation, p: RemoteAccessPolicy): RemoteLocation =
     if p.allows(l) then
       l
     else

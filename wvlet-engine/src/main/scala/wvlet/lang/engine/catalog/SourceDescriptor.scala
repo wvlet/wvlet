@@ -79,11 +79,28 @@ enum SourceDescriptor:
   /** An L-Store table at `path` without data files, or whose files a scan's filter all skips */
   case EmptyLStore(name: String, path: String, schema: Schema, keys: Seq[Seq[String]])
 
+  /**
+    * A Parquet file on https or S3 at the version `file`, or a glob on S3 as `listings` tell its
+    * files' versions. A process that opens it reads those versions or fails, with its own
+    * credentials. It follows a redirect only to the prefixes `allowed`, when the server has such a
+    * policy
+    */
+  case RemoteParquet(
+      name: String,
+      path: String,
+      s3: S3Settings,
+      footerCache: Boolean,
+      declaredKeys: Seq[Seq[String]],
+      file: Option[ObjectVersion],
+      listings: Seq[RemoteListing],
+      allowed: Option[Seq[String]] = None
+  )
+
 end SourceDescriptor
 
 object SourceDescriptor:
   /** Sources whose files and footers take time to open, which a query's tasks share */
-  type Files = Parquet | LStore
+  type Files = Parquet | RemoteParquet | LStore
 
   /** `path` from the working directory when it is relative; a remote path is kept */
   private[catalog] def absolute(path: String): String =
@@ -110,6 +127,8 @@ object SourceDescriptor:
           files = p.files,
           parallelFooters = parallelFooters
         )
+      case r: RemoteParquet =>
+        ParquetSource.ofRemote(r)
       case LStore(files) =>
         files.open(parallelFooters)
 
@@ -140,6 +159,8 @@ object SourceDescriptor:
     d match
       case p: Parquet =>
         files(p)
+      case r: RemoteParquet =>
+        files(r)
       case l: LStore =>
         files(l)
       case EmptyLStore(name, path, schema, keys) =>
