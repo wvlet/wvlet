@@ -60,6 +60,8 @@ class ClusterTokenTest extends UniTest:
       ClusterToken.fromEnv(Map.empty) shouldBe None
       ClusterToken.fromEnv(Map(env)).map(_.current) shouldBe Some("e")
       ClusterToken.fromEnv(Map(file)).map(_.current) shouldBe Some("f")
+      // A template may set the variable it doesn't use to nothing
+      ClusterToken.fromEnv(Map(file, ClusterToken.Env -> "")).map(_.current) shouldBe Some("f")
       Seq(
         Map(env, file),
         Map(ClusterToken.Env     -> " "),

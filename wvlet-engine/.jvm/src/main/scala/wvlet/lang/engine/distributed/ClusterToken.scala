@@ -20,6 +20,7 @@ import wvlet.uni.log.LogSupport
 
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
 
 import scala.util.control.NonFatal
 
@@ -61,9 +62,13 @@ object ClusterToken extends LogSupport:
     @volatile
     private var failing = false
 
+    private val reading = AtomicBoolean(false)
+
     protected def tokens: Seq[String] =
-      if System.nanoTime() - readAt > reloadMillis * 1_000_000L then
-        readAt = System.nanoTime()
+      // One reader at a time: a slow one must not bring older tokens back
+      if System.nanoTime() - readAt > reloadMillis * 1_000_000L &&
+        reading.compareAndSet(false, true)
+      then
         try
           last = read()
           failing = false
@@ -72,6 +77,9 @@ object ClusterToken extends LogSupport:
             if !failing then
               warn(s"Keeping the cluster token read before: ${e.getMessage}")
             failing = true
+        finally
+          readAt = System.nanoTime()
+          reading.set(false)
       last
 
     private def read(): Seq[String] =
@@ -105,7 +113,7 @@ object ClusterToken extends LogSupport:
 
   /** The token set by [[Env]] or [[FileEnv]] */
   def fromEnv(env: Map[String, String] = sys.env): Option[ClusterToken] =
-    (env.get(Env), env.get(FileEnv).filter(_.nonEmpty)) match
+    (env.get(Env).filter(_.nonEmpty), env.get(FileEnv).filter(_.nonEmpty)) match
       case (Some(_), Some(_)) =>
         throw StatusCode.INVALID_ARGUMENT.newException(s"Set ${Env} or ${FileEnv}, not both")
       case (token, file) =>

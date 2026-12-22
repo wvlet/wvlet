@@ -147,10 +147,10 @@ To bring a worker back sooner, fix the host and restart the worker. If every wor
 Keep the token in a file to change it while the cluster runs. On every host, set `WVLET_CLUSTER_TOKEN_FILE` to the file's path instead of setting `WVLET_CLUSTER_TOKEN`. The file has one token per line: a process sends the first one and accepts all of them. It reads the file again within a second or so of a change, so nothing restarts.
 
 1. Add the new token as the second line on every host.
-2. Once every host has it, move it to the first line on every host.
+2. Move the new token to the first line on every host, and give it to the scrapers of the workers' `/metrics`.
 3. Remove the old token from every host.
 
-Finish each step on all hosts before you start the next one, or some requests are refused and queries can fail. Make the file readable only by the user that runs Wvlet. If the file is empty or can't be read, a running process keeps the tokens it has, and a new one doesn't start.
+Before you start the next step, check that the file has changed on every host, and then wait a few seconds. Otherwise some requests are refused and queries can fail. A mounted Kubernetes secret can take a minute or more to change. Make the file readable only by the user that runs Wvlet. If the file is empty or can't be read, a running process keeps the tokens it has, and a new one doesn't start.
 
 ## Troubleshooting
 
