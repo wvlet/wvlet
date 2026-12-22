@@ -443,8 +443,12 @@ object WvletServer extends LogSupport:
       isServerAdmin: Principal => Boolean
   ) extends RxHttpHandler
       with LogSupport:
-    private val routeMap: Map[String, (RPCRoute, Any)] =
-      routers.flatMap(r => r.routes.map(route => route.path -> (route, r.instance))).toMap
+    private val routeMap: Map[String, (RPCRoute, Any, GeneratedRequestIds)] =
+      routers
+        .flatMap(r =>
+          r.routes.map(route => route.path -> (route, r.instance, GeneratedRequestIds(route)))
+        )
+        .toMap
 
     private val adminOnlyPaths: Set[String] = adminOnly.flatMap(_.routes.map(_.path)).toSet
 
@@ -467,12 +471,17 @@ object WvletServer extends LogSupport:
               .newException(s"${request.path} is for server admins")
               .toResponse
           )
-        case Some((route, instance)) =>
-          handleRPC(request, route, instance)
+        case Some((route, instance, ids)) =>
+          handleRPC(request, route, instance, ids)
 
-    private def handleRPC(request: Request, route: RPCRoute, instance: Any): Rx[Response] =
+    private def handleRPC(
+        request: Request,
+        route: RPCRoute,
+        instance: Any,
+        ids: GeneratedRequestIds
+    ): Rx[Response] =
       try
-        val body   = request.content.asString.getOrElse("")
+        val body   = ids.fill(request.content.asString.getOrElse(""))
         val args   = route.codec.decodeParams(body, attributes = request.attributes)
         val result = route.codec.method.call(instance, args*)
         result match
