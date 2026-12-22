@@ -32,6 +32,10 @@ import wvlet.uni.test.UniTest
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.sql.DriverManager
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import scala.jdk.CollectionConverters.*
 import scala.util.Using
 import scala.util.control.NonFatal
@@ -272,6 +276,62 @@ class LogIcebergExportTest extends UniTest:
 
   end for
 
+  // Two racing first exports of a table: one of the first version claims metadata version 1, one of
+  // the latest claims 2. The latter starts once the other
+  // made its claim, and waits for it to finish before its put of `pauseAt`
+  private def firstExports(pauseAt: String): Unit =
+    val root = newRoot()
+    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    val s    = schemaOf(a)
+    w.replace("t", s, batchOf(s, Seq(0L)))
+    w.refresh()
+    val first = w.catalog.head
+    w.append("t", s, batchOf(s, Seq(1L)))
+    w.refresh()
+    val oldStorage = HookedStorage(LogDatabases.storage(root))
+    val newStorage = HookedStorage(LogDatabases.storage(root))
+    val older      = new LogWarehouse(root, LogCatalog.open(oldStorage))
+    val newer      = new LogWarehouse(root, LogCatalog.open(newStorage))
+    val paused     = CountDownLatch(1)
+    val resume     = CountDownLatch(1)
+    newStorage.beforePut = Some { path =>
+      if path.endsWith(pauseAt) then
+        newStorage.beforePut = None
+        paused.countDown()
+        resume.await(30, TimeUnit.SECONDS)
+    }
+    val pool   = Executors.newSingleThreadExecutor()
+    var latest = Option.empty[Future[IcebergExportResult]]
+    try
+      oldStorage.afterClaim = Some { path =>
+        if path.endsWith("/1-m0.avro") then
+          oldStorage.afterClaim = None
+          latest = Some(pool.submit[IcebergExportResult](() => newer.exportIceberg("t")))
+          paused.await(30, TimeUnit.SECONDS) shouldBe true
+      }
+      older.exportIceberg("t", Some(first))
+      resume.countDown()
+      latest.get.get(30, TimeUnit.SECONDS)
+    finally
+      resume.countDown()
+      pool.shutdownNow()
+
+    val e    = IcebergExport.read(w.catalog.database, "", "t").get
+    val hint = text(w, "iceberg/t/metadata/version-hint.text").trim
+    hint shouldBe e.metadataVersion.toString
+    text(w, s"iceberg/t/metadata/v${hint}.metadata.json") shouldContain
+      s"\"wvlet.lstore.version\":\"${e.version}\""
+
+  end firstExports
+
+  test("keep the metadata of a newer first export that hasn't written its hint") {
+    firstExports("version-hint.text")
+  }
+
+  test("record a first export in export.json after an older one replaced it") {
+    firstExports("v2.metadata.json")
+  }
+
   test("sweep export metadata no export names once past the grace period") {
     val root = newRoot()
     val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
@@ -433,10 +493,13 @@ private class HookedStorage(underlying: LogStorage) extends LogStorage:
   override def list(prefix: String, after: Option[String], limit: Int): Seq[String] = underlying
     .list(prefix, after, limit)
 
-  override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean = underlying.putIfAbsent(
-    path,
-    bytes
-  )
+  @volatile
+  var afterClaim: Option[String => Unit] = None
+
+  override def putIfAbsent(path: String, bytes: Array[Byte]): Boolean =
+    val created = underlying.putIfAbsent(path, bytes)
+    afterClaim.foreach(_(path))
+    created
 
   override def put(path: String, bytes: Array[Byte]): Unit =
     beforePut.foreach(_(path))

@@ -386,11 +386,11 @@ object IcebergExport:
       storage.deleteAll(Seq(folder + metadataPath, folder + listName))
       return Left(current)
     storage.put(folder + VersionHint, n.toString.getBytes(StandardCharsets.UTF_8))
-    if prev.nonEmpty then
-      storage.put(folder + ExportFile, state.encode)
+    // Also without a replaced export: a racing one may have written export.json since
+    storage.put(folder + ExportFile, state.encode)
     // The replaced export's claim stays until garbage collection, so claims above n stay dense
     prev
-      .filter(_.metadataVersion != n)
+      .filter(_.metadataVersion < n)
       .foreach(p => storage.deleteAll(metadataFiles(p).filterNot(isClaim).map(folder + _)))
     // An export above n may have finished before this hint, and deleted the metadata of n that
     // another export of the same version wrote: retry above the newest claim. One without metadata
