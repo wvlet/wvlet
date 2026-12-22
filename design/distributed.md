@@ -152,6 +152,20 @@ A task is *replayable* when every attempt over its fragment and splits produces 
 - Abandoned attempts' prefixes are deleted after the query, or by a sweep under `durable` (see [Coordinator recovery](#coordinator-recovery)).
 - To re-split a task (out of memory, or skew), the coordinator first claims the task's marker with a *superseded* record, so no old attempt can commit, then schedules the finer tasks under new task ids. The finer tasks number their pages afresh, so a task is re-split only while no consumer has fetched a page of it; otherwise its consumers restart too.
 
+## Distributed writes
+
+The contract for `save to`, CTAS, and `append to` whose result is written by cluster tasks. `WriteCommit` (`distributed/WriteCommit.scala`) is the coordinator's side of it, and a `WriteTarget` is a folder or table that files are committed to. No statement uses it yet: the coordinator still writes every result (see [Scope of v1](#scope-of-v1)).
+
+- The last stage of a write writes data files into the target's storage. A file is named `<write id>-<task>-<attempt>-<part>`, and `WriteCommit.start` never gives an attempt number twice in a write, also when the query runs again. So a late attempt can't overwrite a file that another attempt wrote.
+- An attempt reports its files when it finishes, with its [task commit](#task-commit), and the first attempt of a task wins. The coordinator keeps the list, so a committed write task doesn't run again when its worker is lost. Two attempts may cut the same rows into different files, so the files of two attempts are never mixed.
+- Once every task committed, the coordinator reads the target's version (`begin`) and publishes the committed attempts' files in one commit. It never lists the storage to find what to publish.
+- Conflicts are checked from `begin`, not from the start of the query, as for a result that the coordinator writes: an append lands after any other commit, and a replace fails with `COMMIT_CONFLICT` when another commit changed the target since.
+- A failure or a cancel ends the write until `begin`. After it, only the target decides the outcome.
+- A commit whose answer was lost may be in the target. The commit records the write id, so the coordinator asks the target for it before sending the commit again, and deletes no file of the current run until it knows. A `WriteTarget` answers `Refused` only when the target itself said no; any other error counts as a lost answer. By the time `landed` answers, an earlier request must have landed or never land.
+- `cleanup` deletes the files that the commit doesn't name and can't come to name. A late attempt may write one more file after it. No reader sees that file, and the target's own orphan cleanup removes it. That cleanup must spare the files of a running write, which no commit names yet, by their age.
+- A query that writes isn't resumed after its coordinator is lost.
+- Model: `WvletFormal/Exchange/Write.lean` proves that the target takes the write at most once, with the files of exactly one attempt per task, all of them readable; that a failed write leaves the target unchanged; and that a replace never drops a commit it didn't see. It shows that attempt names, publishing only committed attempts, keeping files while the outcome is unknown, and looking up a lost commit are each needed. `WriteConformanceTest` replays its traces against `WriteCommit`.
+
 ## Leases and retry
 
 - Workers pull tasks from the coordinator and hold a lease renewed by heartbeat, using the lease and fencing model of `ItemStore` / `TaskQueue` / `TaskApi` (its Lean model is in [formal verification](formal-verification.md)). Tasks are sized from data (row-group bytes, measured bucket bytes), many more than workers.
@@ -306,7 +320,7 @@ Under `durable`, a query's coordinator state lives in the exchange's object stor
 - Workers are plain processes started over ssh.
 - Queries share a cluster's slots (fair leases, under [Leases and retry](#leases-and-retry)); `QueryService` admission limits how many run at once.
 - Under `durable`, the coordinator's state (the stage DAG, re-planning decisions, and task commits) lives in the same object store as the exchange, as `putIfAbsent` objects, so a new coordinator rebuilds it from a listing. No separate database or catalog log is needed.
-- `save to` and CTAS run their reads distributed and write the result on the coordinator.
+- `save to`, CTAS, and `append to` run their reads distributed and write the result on the coordinator, until [distributed writes](#distributed-writes) are wired in.
 
 ## Tests
 
