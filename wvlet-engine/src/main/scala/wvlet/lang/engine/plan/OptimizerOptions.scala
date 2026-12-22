@@ -2172,6 +2172,13 @@ enum Optimization(val name: String):
     */
   case DistributedRemoteFiles extends Optimization("distributed_remote_files")
 
+  /**
+    * A query planned for a cluster reads each Parquet file, folder, glob, or Iceberg table on a
+    * local or shared file system at the version it had when planning started (each file's size and
+    * modification time), in every process, or fails. Without it, each worker reads what it finds
+    */
+  case DistributedLocalVersions extends Optimization("distributed_local_versions")
+
 end Optimization
 
 object Optimization:

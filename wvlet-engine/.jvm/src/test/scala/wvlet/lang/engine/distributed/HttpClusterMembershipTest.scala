@@ -76,7 +76,7 @@ class HttpClusterMembershipTest extends UniTest:
 
   private def clusterOp(cluster: HttpCluster, query: String): ClusterOp =
     withQuery(query) { q =>
-      val p = engine.runtimePlan(q)
+      val p = engine.withAccelerator(ClusterAccelerator(cluster)).runtimePlan(q)
       ClusterOp(cluster, cluster.prepare(p), p.schema)
     }
 

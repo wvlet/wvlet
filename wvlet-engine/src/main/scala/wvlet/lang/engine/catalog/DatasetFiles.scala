@@ -197,7 +197,7 @@ private[catalog] final class DatasetFiles(
     picked.foreach { i =>
       val ds = dataset.withFiles(Seq(files(i)))
       try
-        val it   = ds.readBatches(options)
+        val it   = LocalSnapshot.guardedIterator(ds.readBatches(options))
         var rows = 0L
         while rows < share && it.hasNext do
           val b = ParquetSource.toBatch(it.next(), cols, types, dictionaryCodes = true)
@@ -244,7 +244,8 @@ private[catalog] final class DatasetFiles(
       () =>
         val ds = dataset.withFiles(Seq(f))
         ParquetSource.closing(
-          ds.readBatches(options)
+          LocalSnapshot
+            .guardedIterator(ds.readBatches(options))
             .map(
               ParquetSource.toBatch(
                 _,

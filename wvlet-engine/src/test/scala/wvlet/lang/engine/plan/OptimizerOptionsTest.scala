@@ -310,7 +310,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_local_page_reads",
         "distributed_provisional_join_filters",
         "distributed_lstore_tables",
-        "distributed_remote_files"
+        "distributed_remote_files",
+        "distributed_local_versions"
       )
   }
 

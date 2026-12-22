@@ -572,6 +572,8 @@ class ClusterCoordinator(
 
   private val remoteFiles = engine.optimizer.isEnabled(Optimization.DistributedRemoteFiles)
 
+  private val localVersions = engine.optimizer.isEnabled(Optimization.DistributedLocalVersions)
+
   // How workers re-open a source, or None for one that only this process reads
   private def describe(s: TableSource): Option[SourceDescriptor] =
     def ships(d: SourceDescriptor): Boolean =
@@ -582,6 +584,8 @@ class ClusterCoordinator(
           lstoreTables
         case _: SourceDescriptor.RemoteParquet =>
           remoteFiles
+        case p: SourceDescriptor.Parquet =>
+          p.versions.isDefined || !localVersions
         case _ =>
           true
     s.descriptor.filter(ships)

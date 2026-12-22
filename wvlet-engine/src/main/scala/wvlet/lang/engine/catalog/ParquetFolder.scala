@@ -71,6 +71,8 @@ private[catalog] case class FolderListing(
   *   per file, the folder columns it holds under another name or type: each one's name in the file
   *   and its type there, cast to the folder's type on read (a catalog that tracks columns by id,
   *   [[ParquetFolder.mapped]]); empty when every file holds its columns by the folder's names
+  * @param pinned
+  *   whether the files are read at the versions of a [[LocalSnapshot]]
   */
 private[catalog] final class ParquetFolder(
     val files: IndexedSeq[ParquetSource],
@@ -80,7 +82,8 @@ private[catalog] final class ParquetFolder(
     missing: IndexedSeq[Set[String]],
     evolved: Boolean,
     table: Boolean = false,
-    columnMaps: IndexedSeq[Map[String, (String, PType)]] = IndexedSeq.empty
+    columnMaps: IndexedSeq[Map[String, (String, PType)]] = IndexedSeq.empty,
+    pinned: Boolean = false
 ) extends FolderFiles:
   // An Iceberg table's deletes may change while its files don't
   override def reusable: Boolean = !table
@@ -194,8 +197,9 @@ private[catalog] final class ParquetFolder(
     * has a row filter, read one row group after another as [[scanSplits]] splits them
     */
   override def scanFiles(spec: ScanSpec): Option[Iterator[Batch]] =
-    if mapped then
-      // Read file by file as a schema-evolved folder's splits: uni's dataset reader matches by name
+    if mapped || pinned && (listing.isPartitioned || evolved) then
+      // Read file by file as a schema-evolved folder's splits: uni's dataset reader matches a
+      // mapped folder's columns by name, and reads a pinned folder's files without its fast reads
       Some(
         partitionSplits(spec) match
           case Some(s) =>
@@ -634,7 +638,7 @@ private[catalog] object ParquetFolder:
     * `evolved`, a file may hold only some of the columns. With `parallelFooters`
     * (`parallel_folder_footers`), the files' footers are read in parallel. With `fileFooterCache`
     * (`folder_file_footer_cache`), the files read their footers through [[ParquetFooterCache]] even
-    * without `footerCache`
+    * without `footerCache`. With `local`, the files are the snapshot's, at its versions
     */
   def open(
       name: String,
@@ -647,7 +651,8 @@ private[catalog] object ParquetFolder:
       table: Boolean = false,
       reuse: IndexedSeq[ParquetSource] = IndexedSeq.empty,
       parallelFooters: Boolean = false,
-      fileFooterCache: Boolean = processFileFooterCache
+      fileFooterCache: Boolean = processFileFooterCache,
+      local: Option[LocalSnapshot] = None
   ): Option[ParquetFolder] =
     // The dataset's columns are the files' columns, then the partition keys
     val k           = listing.keys.size
@@ -663,7 +668,20 @@ private[catalog] object ParquetFolder:
         if reuse.nonEmpty then
           reuse
         else
-          listing.files.map((p, _) => ParquetSource(name, p, footerCache || fileFooterCache))
+          listing
+            .files
+            .map((p, _) =>
+              ParquetSource(
+                name,
+                if local.isDefined then
+                  LocalSnapshot.pathOf(p)
+                else
+                  p
+                ,
+                footerCache || fileFooterCache,
+                local = local
+              )
+            )
       if parallelFooters && reuse.isEmpty then
         TaskRunner.inParallel(TaskRunner.default, files.size) { i =>
           try
@@ -676,7 +694,16 @@ private[catalog] object ParquetFolder:
       val folder =
         if files.forall(f => f.isSingleFile && f.columnTypes == fileColumns) then
           Some(
-            ParquetFolder(files, listing, dataset, schema, files.map(_ => Set.empty), false, table)
+            ParquetFolder(
+              files,
+              listing,
+              dataset,
+              schema,
+              files.map(_ => Set.empty),
+              false,
+              table,
+              pinned = local.isDefined
+            )
           )
         else if evolved &&
           files.forall(f => f.isSingleFile && f.columnTypes.forall(fileColumns.contains))
@@ -691,7 +718,8 @@ private[catalog] object ParquetFolder:
               schema,
               files.map(f => names.toSet -- f.columnTypes.map(_._1)),
               evolved = true,
-              table
+              table,
+              pinned = local.isDefined
             )
           )
         else

@@ -853,8 +853,32 @@ class Planner(
 
   private val remoteTexts = mutable.HashMap.empty[(String, S3Settings), RemoteText.Source]
 
+  // The sources of this query's local files, by path, when other processes read them too
+  private val localSources = mutable.LinkedHashMap.empty[String, ParquetSource]
+
+  private val pinsLocalFiles = accelerator.exists(_.pinsLocalFiles)
+
+  private def pinnedLocal(p: ParquetSource): ParquetSource = localSources.synchronized {
+    // A file list may give its table's path to another list
+    val key = (p.path +: p.files.getOrElse(Nil)).mkString("\n")
+    localSources.get(key) match
+      case Some(first) =>
+        p.pinnedAs(first)
+      case None =>
+        val s = p.pinned()
+        // One file under two paths, such as a glob's: both read one version
+        localSources
+          .valuesIterator
+          .flatMap(_.conflict(s))
+          .foreach(f => throw ParquetSource.changed(f))
+        localSources.put(key, s)
+        s
+  }
+
   private def pinned(s: TableSource): TableSource =
     s match
+      case p: ParquetSource if pinsLocalFiles && p.isPinnable =>
+        pinnedLocal(p)
       case t: RemoteText.Source =>
         remoteTexts.synchronized {
           val first = remoteTexts.getOrElseUpdate((t.path, t.s3), t.forQuery)

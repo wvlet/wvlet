@@ -648,6 +648,9 @@ class EngineOptimizerToggleTest extends UniTest:
     // ClusterRemoteFilesTest plans scans of remote files with it on and off
     Optimization.DistributedRemoteFiles ->
       "Only a distributed query's coordinator reads it, not the local plan",
+    // ClusterLocalFilesTest runs queries whose files change, with it on and off
+    Optimization.DistributedLocalVersions ->
+      "Only a distributed query's coordinator reads it, not the local plan",
     // ClusterLogTablesTest plans L-Store scans with it on and off
     Optimization.DistributedLStoreTables ->
       "Only a distributed query's coordinator reads it, not the local plan",

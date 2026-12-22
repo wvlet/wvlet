@@ -53,6 +53,12 @@ trait PlanAccelerator:
   def joinsScalarSubqueries: Boolean = false
 
   /**
+    * Whether other processes read a query's local files, so that the planner holds each to the
+    * version it has when planning starts (`distributed_local_versions`)
+    */
+  def pinsLocalFiles: Boolean = false
+
+  /**
     * Whether to offer the subtrees of `root`, a plan the planner is about to lower, at all. False
     * runs the whole plan on the CPU as if there were no accelerator, with the plan-time CTE
     * re-planning of [[recomputesSharedCTEs]] too (a cluster choosing the local engine for a small
