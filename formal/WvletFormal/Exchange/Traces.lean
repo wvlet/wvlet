@@ -15,11 +15,15 @@ test can replay them. Pages carry their seq as content (deterministic output).
 - `recoveries`: coordinator crashes and restarts, decisions, attempts (zombies included), writes,
   commits, losses, sweeps, and the final read of a durable query (`Recovery`), plus the scripted
   runs of `Recovery.Necessity`, with whether each event was accepted and the state after it.
+- `writes`: a distributed write's attempts, files, commits, re-runs, lost answers, concurrent
+  writers, and cleanups (`Write`), plus the scripted runs of `Write.Necessity`, with whether each
+  event was accepted and the state after it.
 -/
 import WvletFormal.Exchange.Necessity
 import WvletFormal.Exchange.Recovery
 import WvletFormal.Exchange.Replan
 import WvletFormal.Exchange.SplitJoin
+import WvletFormal.Exchange.Write
 
 namespace Wvlet.Exchange.Traces
 
@@ -271,13 +275,124 @@ def scripted : List String :=
 
 end Rec
 
+/-! ## Write walks -/
+
+namespace Wr
+
+open Write
+
+def eventJson : Write.Event → String
+  | .start t => jobj [("event", jstr "start"), ("task", jnat t)]
+  | .write r => jobj [("event", jstr "write"), ("run", jnat r)]
+  | .commit r => jobj [("event", jstr "commit"), ("run", jnat r)]
+  | .lose r => jobj [("event", jstr "lose"), ("run", jnat r)]
+  | .rerun => jobj [("event", jstr "rerun")]
+  | .fail => jobj [("event", jstr "fail")]
+  | .other b => jobj [("event", jstr "other"), ("replaces", jbool b)]
+  | .begin => jobj [("event", jstr "begin")]
+  | .publish o => jobj [("event", jstr "publish"), ("outcome", jstr o.name)]
+  | .cleanup => jobj [("event", jstr "cleanup")]
+
+def fileJson (f : File) : String := jnats [f.task, f.attempt, f.part]
+
+def entryJson : Entry → String
+  | .other => jstr "other"
+  | .file f => fileJson f
+
+/-- The view is what a reader of the target sees; `version` counts its commits. -/
+def sysJson (c : Write.Config) (s : Write.Sys) : String :=
+  jobj [("phase", jstr s.phase.name),
+    ("markers", jarr (s.markers.map fun (t, a, n) => jnats [t, a, n])),
+    ("store", jarr (s.store.map fun (f, w) => jarr [fileJson f, jnat w])),
+    ("version", jnat s.log.length), ("commits", jnat (s.log.countP Commit.isMine)),
+    ("view", jarr ((view c.mode s.log).map entryJson))]
+
+def writeTraceJson (name : String) (c : Write.Config) (events : List Write.Event) : String :=
+  let (_, steps) := events.foldl (init := (Write.Sys.init, ([] : List String))) fun (s, acc) e =>
+    let (ok, s') := e.apply c s
+    (s', acc ++ [jobj [("event", eventJson e), ("accepted", jbool ok), ("state", sysJson c s')]])
+  jobj [("name", jstr name), ("mode", jstr c.mode.name), ("tasks", jnat c.tasks),
+    ("steps", jarr steps)]
+
+/-- Pick the next event from the state and a random number: mostly one that makes progress. -/
+def pick (c : Write.Config) (s : Write.Sys) (r : Nat) : Write.Event :=
+  let k := (r / 32) % (max s.runs.length 1)
+  let busy := (s.runs.findIdx? fun x => x.alive && !x.done).getD k
+  let open? := ((List.range c.tasks).find? fun t => (s.marker t).isNone).getD ((r / 32) % c.tasks)
+  let o : Outcome := match (r / 32) % 4 with
+    | 0 => .answerLost
+    | 1 => .requestLost
+    | _ => .answered
+  if s.phase = .running then
+    match r % 24 with
+    | 0 | 1 | 2 | 3 | 4 => .start open?
+    | 5 | 6 | 7 | 8 => .write busy
+    | 9 => .write k
+    | 10 | 11 | 12 | 13 => .commit busy
+    | 14 => .commit k
+    | 15 => .lose k
+    | 16 => if (r / 32) % 3 = 0 then .rerun else .begin
+    | 17 => if (r / 32) % 6 = 0 then .fail else .begin
+    | 18 => .other ((r / 32) % 2 = 0)
+    | 19 => .cleanup
+    | 20 => .publish o
+    | _ => .begin
+  else
+    match r % 12 with
+    | 0 | 1 | 2 => .write k
+    | 3 => .commit k
+    | 4 => .other ((r / 32) % 2 = 0)
+    | 5 | 6 => .cleanup
+    | 7 => if (r / 32) % 2 = 0 then .rerun else .fail
+    | 8 => .start open?
+    | _ => .publish o
+
+def walk (c : Write.Config) (seed len : Nat) : List Write.Event :=
+  let rec go : Nat → Nat → Write.Sys → List Write.Event
+    | 0, _, _ => []
+    | k + 1, r, s =>
+      let r' := lcg r
+      let e := pick c s (r' / 65536)
+      e :: go k r' (e.step c s)
+  go len seed Write.Sys.init
+
+def walks : List String :=
+  [Mode.append, .replace].flatMap fun m =>
+    (List.range 60).map fun i =>
+      let c : Write.Config := { tasks := 1 + i % 3, mode := m }
+      writeTraceJson s!"write-walk-{m.name}-{i}" c (walk c (i * 7001 + 13) 40)
+
+def scripted : List String :=
+  [Mode.append, .replace].flatMap fun m =>
+    let c : Write.Config := { Necessity.append1 with mode := m }
+    [ writeTraceJson s!"write-late-{m.name}" c Necessity.lateRun,
+      writeTraceJson s!"write-two-attempts-{m.name}" c Necessity.twoAttemptsRun,
+      writeTraceJson s!"write-lost-answer-cleanup-{m.name}" c Necessity.lostAnswerCleanupRun,
+      writeTraceJson s!"write-resend-{m.name}" c Necessity.resendRun,
+      writeTraceJson s!"write-concurrent-{m.name}" c Necessity.concurrentRun,
+      writeTraceJson s!"write-duplicate-commit-{m.name}" c
+        [.start 0, .write 0, .write 0, .commit 0, .commit 0, .lose 0, .commit 0, .begin, .fail,
+          .publish .answered, .publish .answered, .cleanup],
+      writeTraceJson s!"write-rerun-{m.name}" c
+        [.start 0, .write 0, .commit 0, .start 0, .rerun, .start 0, .write 1, .commit 1, .write 1,
+          .cleanup, .begin, .write 1, .commit 1, .publish .answered, .cleanup],
+      writeTraceJson s!"write-cancel-{m.name}" c
+        [.start 0, .write 0, .fail, .cleanup, .write 0, .commit 0, .begin, .publish .answered,
+          .cleanup],
+      writeTraceJson s!"write-lost-request-{m.name}" c
+        [.start 0, .commit 0, .begin, .publish .requestLost, .other false, .cleanup,
+          .publish .answered, .cleanup] ]
+
+end Wr
+
 def fixture : String :=
   "{\n" ++
   "  \"generatedBy\": \"formal: lake exe exchange-traces (do not edit by hand)\",\n" ++
   "  \"walks\": " ++ jarrayLines (scripted ++ walks) ++ ",\n" ++
   "  \"replans\": " ++ jarrayLines replans ++ ",\n" ++
   "  \"joinSplits\": " ++ jarrayLines joinSplits ++ ",\n" ++
-  "  \"recoveries\": " ++ jarrayLines (Rec.scripted ++ Rec.walks) ++ "\n" ++
+  "  \"recoveries\": " ++ jarrayLines (Rec.scripted ++ Rec.walks) ++ ",\n" ++
+  "  \"writes\": " ++ jarrayLines (Wr.scripted ++ Wr.walks) ++ "\n" ++
   "}\n"
 
 end Wvlet.Exchange.Traces
