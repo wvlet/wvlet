@@ -340,7 +340,18 @@ class ClusterWorker(
     @volatile
     var memory: MemoryContext = MemoryContext.NoOp
 
-    def stop(): Unit = stopped = true
+    @volatile
+    private var token: QueryToken = null
+
+    /** End the task, also inside an operator that reads its whole input before its first batch */
+    def stop(): Unit =
+      stopped = true
+      Option(token).foreach(_.abandon())
+
+    /** Have [[stop]] stop the operators run under `t` */
+    def runsAs(t: QueryToken): Unit =
+      token = t
+      check()
 
     def check(): Unit =
       if stopped || !alive then
@@ -361,7 +372,8 @@ class ClusterWorker(
   private def helpLeaf(): Boolean =
     coordinator.lease(info.id, leafOnly = true, 0) match
       case Some(l) =>
-        run(l)
+        // Stopping the waiting task, maybe of another query, must not stop this one
+        QueryToken.withCurrent(null)(run(l))
         true
       case None =>
         false
@@ -688,6 +700,7 @@ class ClusterWorker(
       keys: IndexedSeq[(Int, KeyStatsCollector)]
   ): Unit = engine.asQuery {
     QueryToken.asQuery { token =>
+      rt.runsAs(token)
       val memory = engine.newQueryMemory(taskSpillBytes)
       rt.memory = memory
       try

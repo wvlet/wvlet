@@ -523,6 +523,49 @@ class HttpClusterMembershipTest extends UniTest:
       cluster.close()
   }
 
+  private def clusterOpOf(cluster: HttpCluster, query: String): ClusterOp =
+    val unit   = CompilationUnit.fromWvletString(query)
+    val result = compiler.compileSingleUnit(unit)
+    if result.hasFailures then
+      throw result.failureException
+    given Context = result.context
+    val q         = GenSQL.expand(EngineTPCHBench.queryOf(unit).get, summon[Context])
+    val p         = engine.withAccelerator(ClusterAccelerator(cluster)).runtimePlan(q)
+    ClusterOp(cluster, cluster.prepare(p), p.schema)
+
+  test("should stop a task that reads its whole input before its first batch") {
+    withCluster(options) { cluster =>
+      val w = worker(cluster, "w1", 2)
+      try
+        // 3.6 billion pairs, counted within the first stage
+        val op = clusterOpOf(
+          cluster,
+          """from lineitem as a
+            |cross join lineitem as b
+            |where a.l_partkey + b.l_suppkey > 0
+            |select a.l_quantity * b.l_quantity as x
+            |agg x.sum as total""".stripMargin
+        )
+        val cancel  = ClusterCancel()
+        val started = CountDownLatch(1)
+        w.setOnTaskStart(_ => started.countDown())
+        val result = CompletableFuture.supplyAsync(() => cluster.run(op.plan, cancel))
+        started.await(10, TimeUnit.SECONDS) shouldBe true
+        Thread.sleep(500)
+        w.liveAttempts > 0 shouldBe true
+        result.isDone shouldBe false
+        val t0 = System.nanoTime()
+        cancel.cancel()
+        eventually(w.liveAttempts == 0)
+        (System.nanoTime() - t0) / 1_000_000 < 3_000 shouldBe true
+        // The worker's slots take the next query
+        rows(EngineResult(op.schema, cluster.execute(clusterOp(cluster, "q6").plan))).size shouldBe
+          1
+      finally
+        w.close()
+    }
+  }
+
   test("should stop the workers' tasks when the query is cancelled") {
     withCluster(options) { cluster =>
       val w = worker(cluster, "w1", 2)
