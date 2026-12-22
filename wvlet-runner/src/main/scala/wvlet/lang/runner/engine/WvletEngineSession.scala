@@ -883,12 +883,20 @@ class WvletEngineSession private (
       finally
         block.stopScriptFunctions()
         adoptSessionTables(block)
+        if committed then
+          // Schemas created without a table, which registering tables doesn't add
+          block.catalog.listSchemaNames.foreach(addCompileSchema)
         refreshWarehouse()
     finally
       if committed then
         // This session's own warehouse keeps count of what expiry is due, unless it switched branch
         db.map(w => logWarehouses.find(_.catalog eq w.catalog).getOrElse(w))
           .foreach(writer.maintain(_, tables))
+
+  private def addCompileSchema(name: String): Unit = catalog.createSchema(
+    Catalog.TableSchema(Some(catalogName), name),
+    Catalog.CreateMode.CREATE_IF_NOT_EXISTS
+  )
 
   // Takes over what `block` made that isn't part of its transaction: tables in memory, such as the
   // summary of a flow run, and the databases of new schemas
@@ -900,13 +908,9 @@ class WvletEngineSession private (
           openCatalogs.getOrElseUpdate(w.catalog.id, w.catalog)
           schemaDatabase(schema, create = false)
       }
-    (block.schemas.toSet -- block.inheritedSchemas).foreach { s =>
-      schemas += s
-      catalog.createSchema(
-        Catalog.TableSchema(Some(catalogName), s),
-        Catalog.CreateMode.CREATE_IF_NOT_EXISTS
-      )
-    }
+    val created = block.schemas.toSet -- block.inheritedSchemas
+    schemas ++= created
+    created.foreach(addCompileSchema)
     schemas --= block.inheritedSchemas -- block.schemas
     val tables = block.sessionTables
     tables.foreach { (name, t) =>
@@ -3746,7 +3750,7 @@ class WvletEngineSession private (
           schemaDatabase(name, create = true)
         else
           warehouse.foreach(_.createSchema(name))
-        schemas += name.toLowerCase
+        synchronized(schemas += name.toLowerCase)
         catalog.createSchema(
           Catalog.TableSchema(Some(catalogName), name),
           Catalog.CreateMode.CREATE_IF_NOT_EXISTS
@@ -3776,7 +3780,7 @@ class WvletEngineSession private (
             dropSchemaDatabase(name)
           else
             warehouse.foreach(_.dropSchema(name))
-          schemas -= name.toLowerCase
+          synchronized(schemas -= name.toLowerCase)
       case a: AlterTable =>
         checkNotHosted(a.table.fullName, "alter table")
         val key = tableKey(a.table.fullName)

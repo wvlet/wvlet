@@ -99,6 +99,9 @@ class ConcurrentTransactionTest extends UniTest:
 
     compiler.setDefaultSchema("main")
 
+    /** The schemas that statements compile against */
+    def compileSchemas: Seq[String] = compiler.getDefaultCatalog.listSchemaNames
+
     def run(statement: String): Seq[String] =
       val unit   = CompilationUnit.fromWvletString(statement)
       val result = compiler.compileSingleUnit(unit)
@@ -305,6 +308,22 @@ class ConcurrentTransactionTest extends UniTest:
         c.run("from orders select n") shouldBe Seq(s"${10 + n}")
         c.run("from items agg _.count as c") shouldBe Seq(s"${rounds + 1}")
       }
+    }
+  }
+
+  test("should create the schemas of committed blocks only") {
+    withLStore { (a, b, _) =>
+      intercept[WvletLangException] {
+        a.run(
+          "transaction {\n  create schema s\n  from [[1]] as t(x)\n  test _.size should be 9\n}"
+        )
+      }
+      b.compileSchemas.contains("s") shouldBe false
+      a.run("transaction {\n  create schema s\n}")
+      b.compileSchemas.contains("s") shouldBe true
+      b.run("from [[1]] as t(id) save to s.events")
+      a.run("from s.events select id") shouldBe Seq("1")
+      intercept[WvletLangException](b.run("create schema s"))
     }
   }
 

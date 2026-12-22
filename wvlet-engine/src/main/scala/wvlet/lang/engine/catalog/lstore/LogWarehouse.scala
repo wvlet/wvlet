@@ -142,18 +142,24 @@ class LogWarehouse(
     * pinned version, so another thread can commit through it while this one has a block open
     */
   def sibling(): LogWarehouse =
-    new LogWarehouse(
-      root,
-      catalog,
-      defaultSchema,
-      alias,
-      schemaKeys,
-      nestedSchemas,
-      maxInlineFileBytes,
-      compactionBytes,
-      expiryBytes,
-      expiryFiles
-    )
+    val w =
+      new LogWarehouse(
+        root,
+        catalog,
+        defaultSchema,
+        alias,
+        schemaKeys,
+        nestedSchemas,
+        maxInlineFileBytes,
+        compactionBytes,
+        expiryBytes,
+        expiryFiles
+      )
+    w.blockTables = blockTables
+    w
+
+  // The tables that the last transaction block of this warehouse and its siblings started with
+  private var blockTables = LogWarehouse.BlockTables()
 
   private val withSchemas = nestedSchemas && !schemaKeys
 
@@ -2597,7 +2603,29 @@ class LogWarehouse(
   def beginTransactionWithTables(): Seq[WarehouseTable] = synchronized {
     beginTransaction()
     staged.foreach(tx => pinned = tx.base)
-    tables
+    val c    = catalog
+    val view = c.at(pinned)
+    // Listing a table's files is the cost of a block on a large database, so a table unchanged
+    // since an earlier block is reused
+    val before = blockTables.last
+    val now    =
+      visibleTables(view)
+        .map { (id, row) =>
+          val changedAt = view.change(id).map(_.lastChangeSeq)
+          val key       = keyOf(view, row)
+          id ->
+            before
+              .get(id)
+              .filter(t =>
+                (t.catalog eq c) && changedAt.contains(t.changedAt) && t.table.name == key
+              )
+              .getOrElse(
+                LogWarehouse.BlockTable(c, changedAt.getOrElse(-1L), tableAt(view, id, row))
+              )
+        }
+        .toMap
+    blockTables.last = now
+    now.values.map(_.table).toSeq
   }
 
   /**
@@ -3050,6 +3078,12 @@ class LogWarehouse(
 end LogWarehouse
 
 object LogWarehouse:
+  // A table as of the version of `catalog` that last changed it
+  private case class BlockTable(catalog: LogCatalog, changedAt: Long, table: WarehouseTable)
+
+  private class BlockTables:
+    @volatile
+    var last: Map[LogId, BlockTable] = Map.empty
 
   /** What `resolve ... using` takes for a path in conflict: one side's version, or a file */
   enum ResolveUsing:
