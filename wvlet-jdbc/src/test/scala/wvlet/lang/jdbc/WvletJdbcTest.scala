@@ -102,6 +102,18 @@ class WvletJdbcTest extends UniTest:
     }
   }
 
+  test("should read the bytes of a binary value") {
+    withConnection() { c =>
+      val bytes = (0 to 255).map(_.toByte)
+      val hex   = bytes.map(b => f"${b & 0xff}%02x").mkString
+      val rs    = c.createStatement().executeQuery(s"select from_hex('${hex}') as b, '\\x41ü' as s")
+      rs.next() shouldBe true
+      rs.getBytes(1).toSeq shouldBe bytes
+      rs.getObject(1, classOf[Array[Byte]]).toSeq shouldBe bytes
+      rs.getBytes(2).toSeq shouldBe "\\x41ü".getBytes("UTF-8").toSeq
+    }
+  }
+
   test("should run Wvlet text in auto mode, and keep its definitions") {
     withConnection() { c =>
       val s = c.createStatement()

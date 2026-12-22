@@ -21,3 +21,9 @@ class BlobTextTest extends UniTest:
     val sql = s"select from_hex('${hex}')::varchar as s"
     FlowRows.engineSql(sql) shouldBe FlowRows.duckdb(sql)
   }
+
+  test("quote a binary value in the text of a list as DuckDB does") {
+    val sql =
+      "select [encode('it''s'), encode('ab'), encode('a b,c')]::varchar as l, [[encode('ü')]]::varchar as n"
+    FlowRows.engineSql(sql) shouldBe FlowRows.duckdb(sql)
+  }
