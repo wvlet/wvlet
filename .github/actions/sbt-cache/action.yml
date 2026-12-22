@@ -21,8 +21,9 @@ runs:
           ~/.ivy2/cache
           ~/.sbt
           !~/.sbt/*.lock
-        key: sbt-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.sbt', 'project/build.properties', 'project/**.scala', 'SCALA_VERSION') }}
+        key: sbt-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.sbt', 'project/build.properties', 'project/**.scala', 'SCALA_VERSION') }}
         restore-keys: |
+          sbt-v2-${{ runner.os }}-${{ runner.arch }}-
           sbt-v1-${{ runner.os }}-${{ runner.arch }}-
     - name: Save sbt cache
       if: ${{ inputs.save == 'true' }}
@@ -33,4 +34,4 @@ runs:
           ~/.ivy2/cache
           ~/.sbt
           !~/.sbt/*.lock
-        key: sbt-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.sbt', 'project/build.properties', 'project/**.scala', 'SCALA_VERSION') }}
+        key: sbt-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/*.sbt', 'project/build.properties', 'project/**.scala', 'SCALA_VERSION') }}
