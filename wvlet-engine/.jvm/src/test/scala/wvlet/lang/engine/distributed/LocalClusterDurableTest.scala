@@ -63,7 +63,6 @@ class LocalClusterDurableTest extends UniTest:
     .withChunkRows(500)
     .withPageRows(100)
     .withHeartbeatMillis(20)
-    .withLeaseMillis(300)
     .withDurability(ExchangeDurability.Durable)
     .withExchangeStore(ExchangeStore(store, root).withSegmentBytes(4096))
 
