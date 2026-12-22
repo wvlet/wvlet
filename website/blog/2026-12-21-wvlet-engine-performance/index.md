@@ -7,6 +7,8 @@ description: Wvlet's own query engine, written in Scala, runs TPC-H and TPC-DS a
 image: ./social-card.png
 ---
 
+![A sketch of a teal Wvlet locomotive running on a stone viaduct built on Uni. A scroll shows a flow-style Wvlet query. A gauge shows Wvlet at 1.02x of DuckDB's time on TPC-H and 0.90x on TPC-DS at SF10. The track splits to SQL for DuckDB, Trino, Snowflake, and Hive, and to the Wvlet engine on the JVM, in the browser, and as native code. Other labels read: about 250 optimizer rules, 100 GB of data in 8 GB of memory, and a better query language and a fast engine.](./visual-summary.jpg)
+
 [Wvlet](https://wvlet.org/wvlet/) is an open-source query language that redesigns SQL. You write a Wvlet query in the order that the data flows, so you read it from top to bottom. A SQL query reads inside out. Its `select` list comes first but runs near the end, and each step after an aggregation wraps the query in another subquery:
 
 ![A query based on TPC-H Q1 in Wvlet and in the SQL that Wvlet generates from it. Each Wvlet line maps to the processing steps in order: read lineitem, filter by ship date, aggregate, filter by count, add a column, and sort. In the SQL, red arrows show that the select lists, written first, run at the aggregate and add-column steps.](./written-vs-processing-order.png)
@@ -62,6 +64,8 @@ A fast engine also needs a fast Parquet reader. Each time a profile showed the e
 
 DuckDB is slightly faster on TPC-H as a whole. Its lead is largest in two cases. The first is a scan with little other work, such as TPC-H q1, where Wvlet takes 2.2x of DuckDB's time. The second is the first query after the JVM starts, because the JVM must compile the engine's code first.
 
+At SF100, the engine also completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, and returns the same rows as DuckDB. It is slower than DuckDB on the queries that spill.
+
 ## One portable engine for your terminal, your browser, and your code
 
 Because the engine is built on Uni, the same code runs as a JVM program, as JavaScript, and as a native library. Wvlet uses all three, so you can run a query wherever your data and code already are.
@@ -109,4 +113,4 @@ See [Language Bindings](/docs/bindings/) for the status of each binding. To buil
 
 ## What's next
 
-These results show that a portable DBMS can run at native speed. You don't have to choose between a better query language and a fast engine. So far, we have measured the engine on the TPC benchmarks only. Next, we will run it on more kinds of workloads and data. Try it in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), or run `brew install wvlet/wvlet/wvlet` and query your own Parquet files.
+These results show that a portable DBMS can run at native speed. You don't have to choose between a better query language and a fast engine. The same plan also runs distributed: on two DGX Sparks, Wvlet runs all 22 TPC-H queries at SF1000, about 337 GB of Parquet per machine. We will write about distributed execution in a separate post. So far, we have measured the engine on the TPC benchmarks only. Next, we will run it on more kinds of workloads and data. Try it in the [Wvlet Playground](https://wvlet.org/wvlet/playground/), or run `brew install wvlet/wvlet/wvlet` and query your own Parquet files.
