@@ -755,9 +755,9 @@ object WvletServer extends LogSupport:
       profile.checkServedCatalogs()
     val authenticators = resolvedConf.loadAuthenticators()
     resolvedConf.checkAuthentication(authenticators, access)
-    // Without a policy nothing is checked, so there is nothing to audit
     val cluster = resolvedConf.serverClusterConfig()
-    val audit   = AccessAuditLog(Option.when(!access.isAllowAll)(resolvedConf.accessEventLogFolder))
+    // Without a policy nothing is checked, so there is nothing to audit
+    val audit = AccessAuditLog(Option.when(!access.isAllowAll)(resolvedConf.accessEventLogFolder))
     Design
       .newSilentDesign
       .bindInstance[WvletServerConfig](resolvedConf)

@@ -128,6 +128,15 @@ class WvletServerClusterTest extends UniTest:
       d.summary.status shouldBe QueryStatus.FINISHED
       d.enginePlans.head shouldContain "Runs on the local engine"
       d.enginePlans.head shouldContain "no live worker"
+
+      // The reason is the whole query's, not that of the subquery planned before it
+      def bytes(q: String): Long =
+        val plan = run(service, q).enginePlans.last
+        "input (\\d+) bytes".r.findFirstMatchIn(plan).get.group(1).toLong
+      val region = File("spec/tpch/data/region.parquet").getAbsolutePath
+      val small  = s"from '${region}' select min(r_regionkey) as m"
+      val whole  = s"from '${lineitem}' where l_orderkey > (${small}) select max(l_orderkey) as m"
+      bytes(whole) > bytes(small) * 10 shouldBe true
     }
   }
 

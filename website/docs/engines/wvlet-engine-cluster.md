@@ -8,12 +8,12 @@ description: "Run large Wvlet engine queries on several machines: start a wvlet 
 When a query reads more data than one machine handles well, a [wvlet server](../usage/remote-server.md) can split it over worker processes on several hosts. Clients don't change: they send queries to the server, and the server decides where each one runs.
 
 :::note
-Clusters are experimental. Workers read local or shared Parquet files only; see [What runs on the cluster](#what-runs-on-the-cluster).
+Clusters are experimental. Workers read files on a local or shared file system, not on S3 or in L-Store; see [What runs on the cluster](#what-runs-on-the-cluster).
 :::
 
 ## Start a cluster
 
-You need the [JVM CLI](../usage/install.md) on every host, at the same version, and the Parquet files at the same path on every host (a shared file system, or a copy on each).
+You need the [JVM CLI](../usage/install.md) on every host, at the same version, and your data files at the same path on every host (a shared file system, or a copy on each).
 
 1. Choose a token. The server and the workers use it to recognize each other.
 
@@ -49,7 +49,7 @@ The cluster port and the workers' ports use plain HTTP. The token keeps stranger
 
 ## Choose where queries run
 
-`--cluster-mode` applies to every query of the server on the Wvlet engine:
+`--cluster-mode` applies to every query that clients send to the server and that runs on the Wvlet engine. Flow runs always stay on the server.
 
 | Mode | Queries run |
 |------|-------------|
@@ -69,7 +69,9 @@ Runs on the local engine: local, durability none (input 1048576 bytes; local 0 m
 
 ## What runs on the cluster
 
-Workers open tables themselves, so they run queries over **Parquet files and folders on a local or shared file system**. A query that reads anything else, such as L-Store tables, inline rows, or files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
+Workers open the data themselves: Parquet, CSV, and JSON files and Iceberg tables **on a local or shared file system**, at the path the query names. A file that exists only on the server's host fails a query sent to the cluster.
+
+A query that reads anything else, such as L-Store tables, inline rows, or files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
 The server holds a query's whole result in memory before returning it. Aggregate or limit large results.
 
