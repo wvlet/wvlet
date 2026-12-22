@@ -158,44 +158,47 @@ class JobQueueConformanceTest extends UniTest:
       traces
         .zipWithIndex
         .foreach { (trace, i) =>
-          val id = s"job-${i}"
-          store.write(
-            Seq(
-              JobWrite.Create(
-                JobInfo(
-                  jobId = id,
-                  kind = JobKind.QUERY,
-                  state = JobState.QUEUED,
-                  queue = "default",
-                  target = "local",
-                  attemptId = attempt(0),
-                  ownerUser = "alice",
-                  createdAt = now
+          Seq(s"job-${i}" -> JobKind.QUERY, s"flow-${i}" -> JobKind.FLOW_RUN).foreach {
+            (id, kind) =>
+              store.write(
+                Seq(
+                  JobWrite.Create(
+                    JobInfo(
+                      jobId = id,
+                      kind = kind,
+                      state = JobState.QUEUED,
+                      queue = "default",
+                      target = "local",
+                      attemptId = attempt(0),
+                      ownerUser = "alice",
+                      createdAt = now
+                    )
+                  )
                 )
               )
-            )
-          )
-          trace
-            .list("writes")
-            .map(obj)
-            .foreach { w =>
-              val write =
-                w.str("write") match
-                  case "start" =>
-                    JobWrite.Start(id, attempt(w.int("attempt")), now)
-                  case _ =>
-                    val to = JobState.fromName(w.str("to")).get
-                    JobWrite.Finish(id, attempt(w.int("attempt")), to, now)
-              (id, store.write(Seq(write))) shouldBe (id, Seq(w.bool("applied")))
-              (id, store.get(id).get.state.toString) shouldBe (id, w.str("state"))
-            }
+              trace
+                .list("writes")
+                .map(obj)
+                .foreach { w =>
+                  val write =
+                    w.str("write") match
+                      case "start" =>
+                        JobWrite.Start(id, attempt(w.int("attempt")), now)
+                      case _ =>
+                        val to = JobState.fromName(w.str("to")).get
+                        JobWrite.Finish(id, attempt(w.int("attempt")), to, now)
+                  (id, store.write(Seq(write))) shouldBe (id, Seq(w.bool("applied")))
+                  (id, store.get(id).get.state.toString) shouldBe (id, w.str("state"))
+                }
+          }
         }
-      store.failInterrupted(now)
+      store.recover(now)
       traces
         .zipWithIndex
-        .foreach((trace, i) =>
+        .foreach { (trace, i) =>
           store.get(s"job-${i}").get.state.toString shouldBe trace.str("restarted")
-        )
+          store.get(s"flow-${i}").get.state.toString shouldBe trace.str("restartedFlow")
+        }
     finally
       store.close()
     end try

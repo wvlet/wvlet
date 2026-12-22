@@ -47,10 +47,19 @@ class JobActionsTest extends WvletDITest:
     try body(rpc)
     finally rpc.close()
 
-  /** Runs a statement that fails, and returns its job once the history has its end */
-  private def failedJob(key: String, statement: String, language: Option[String] = None): JobInfo =
+  /** Runs a statement to its end, and returns its job once the history has its end */
+  private def jobOfStatement(
+      key: String,
+      statement: String,
+      language: Option[String] = None
+  ): JobInfo =
     val client = WvletStatementClient(baseUri, token = Some(key), source = Some("test"))
-    try Try(client.execute(statement, language).close())
+    // Closing a statement that still runs would cancel it
+    try Try {
+        val r = client.execute(statement, language)
+        try r.rows.foreach(_ => ())
+        finally r.close()
+      }
     finally client.close()
     awaitJob(key)(_.spec.statement.contains(statement))
 
@@ -72,7 +81,7 @@ class JobActionsTest extends WvletDITest:
   test("should run a failed statement again in its own language, as the caller") {
     // Valid only as SQL, up to the missing table
     val sql = "select count(*) from no_such_table_retry"
-    val job = failedJob(aliceKey, sql, Some("sql"))
+    val job = jobOfStatement(aliceKey, sql, Some("sql"))
     job.state shouldBe JobState.FAILED
     job.spec.language shouldBe Some("sql")
 
@@ -104,7 +113,7 @@ class JobActionsTest extends WvletDITest:
     awaitJob(aliceKey)(_.jobId == query)
     refused(aliceKey, query) shouldContain "full statement"
 
-    val done = failedJob(aliceKey, "from [[42]] as t(a) select a")
+    val done = jobOfStatement(aliceKey, "from [[42]] as t(a) select a")
     done.state shouldBe JobState.FINISHED
     refused(aliceKey, done.jobId) shouldContain "FINISHED"
     // Another user learns nothing about the job
@@ -112,7 +121,7 @@ class JobActionsTest extends WvletDITest:
   }
 
   test("should cancel only a visible job, and leave a finished one as it is") {
-    val done = failedJob(aliceKey, "from [[43]] as t(a) select a")
+    val done = jobOfStatement(aliceKey, "from [[43]] as t(a) select a")
     withRpc(aliceKey)(_.JobApi.cancelJob(JobRequest(done.jobId))).state shouldBe JobState.FINISHED
     intercept[Exception](withRpc(bobKey)(_.JobApi.cancelJob(JobRequest(done.jobId))))
       .getMessage

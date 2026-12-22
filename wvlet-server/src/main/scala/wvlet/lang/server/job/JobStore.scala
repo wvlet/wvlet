@@ -94,6 +94,12 @@ enum JobWrite:
       clusterQueries: Seq[ClusterQuery] = Nil
   )
 
+  /**
+    * Lets a job that a stopped server left QUEUED wait again, in `queue` and under a new attempt,
+    * so that no report of the old one applies
+    */
+  case Requeue(jobId: String, attemptId: String, newAttemptId: String, queue: String)
+
 /**
   * One stage a job ran on the cluster, as `job_stages` holds it. `part` counts the job's cluster
   * queries from 0; the fields up to `queryMillis` are of that cluster query
@@ -186,6 +192,7 @@ class JobStore private (
           false
         else
           tx.put(indexKey(job), Bytes.empty)
+          job.spec.flowRunId.foreach(id => tx.put(runKey(id), Bytes(job.jobId)))
           put(tx, job, None)
           true
       case JobWrite.Start(jobId, attemptId, at) =>
@@ -216,6 +223,10 @@ class JobStore private (
             val s = JobStage(jobId, part, q.id, q.attempt, q.runMillis, stage)
             tx.put(stageKey(jobId, part, stage.id), Bytes(stageWeaver.toJson(s)))
         applied
+      case JobWrite.Requeue(jobId, attemptId, newAttemptId, queue) =>
+        update(tx, jobId, attemptId) { j =>
+          Option.when(j.state == JobState.QUEUED)(j.copy(attemptId = newAttemptId, queue = queue))
+        }
 
   private def update(tx: Transaction, jobId: String, attemptId: String)(
       f: JobInfo => Option[JobInfo]
@@ -241,6 +252,11 @@ class JobStore private (
 
   /** The job `jobId`, if the store holds it */
   def get(jobId: String): Option[JobInfo] = reading(readJob(_, jobId))
+
+  /** The newest job of flow run `runId`, if the store holds it */
+  def latestJobOfRun(runId: String): Option[JobInfo] = reading { tx =>
+    tx.get(runKey(runId)).flatMap(id => readJob(tx, id.utf8))
+  }
 
   /** What job `jobId` ran on the cluster, in order; empty until it finishes */
   def clusterQueries(jobId: String): Seq[ClusterQuery] =
@@ -324,27 +340,36 @@ class JobStore private (
   }
 
   /**
-    * Ends the queued and running queries and statements a previous server process left: they depend
-    * on its in-memory sessions and results, so they are FAILED with SERVER_RESTARTED, not run
-    * again. Returns how many were ended
+    * Ends the jobs a previous server process left, except for queued flow runs, which can still
+    * run. Queries and statements depend on its in-memory sessions and results, so they are FAILED,
+    * and a flow run that had started is LOST: it can be resumed, but never goes on by itself.
+    * Returns how many were ended
     */
-  def failInterrupted(at: Instant): Int =
-    val left = active().filter(j => j.kind == JobKind.QUERY || j.kind == JobKind.STATEMENT)
-    if left.nonEmpty then
-      write(
-        left.map(j =>
-          JobWrite.Finish(
-            j.jobId,
-            j.attemptId,
-            JobState.FAILED,
-            at,
-            Some(StatusCode.SERVER_RESTARTED.name),
-            Some("The server restarted before the job finished")
-          )
+  def recover(at: Instant): Int =
+    val ends = active().flatMap { j =>
+      val end =
+        (j.kind, j.state) match
+          case (JobKind.FLOW_RUN, JobState.QUEUED) =>
+            None
+          case (JobKind.FLOW_RUN, _) =>
+            Some(JobState.LOST -> "The server stopped while the run was in progress")
+          case _ =>
+            Some(JobState.FAILED -> "The server restarted before the job finished")
+      end.map((state, message) =>
+        JobWrite.Finish(
+          j.jobId,
+          j.attemptId,
+          state,
+          at,
+          Some(StatusCode.SERVER_RESTARTED.name),
+          Some(message)
         )
       )
-      info(s"Marked ${left.size} jobs of the previous server process as failed")
-    left.size
+    }
+    if ends.nonEmpty then
+      write(ends)
+      info(s"Ended ${ends.size} jobs that the previous server process left")
+    ends.size
 
   /**
     * Deletes finished jobs created before `now` minus the retention, with their events and stages.
@@ -362,7 +387,13 @@ class JobStore private (
         page.foreach { (k, _) =>
           val jobId = jobIdOfIndex(k)
           // A job still active is kept until it ends
-          if !readJob(tx, jobId).exists(!_.state.isFinished) then
+          val job = readJob(tx, jobId)
+          if !job.exists(!_.state.isFinished) then
+            job
+              .flatMap(_.spec.flowRunId)
+              .map(runKey)
+              .filter(rk => tx.get(rk).exists(_.utf8 == jobId))
+              .foreach(tx.delete)
             tx.delete(k)
             tx.delete(rowKey(jobId))
             tx.delete(activeKey(jobId))
@@ -432,7 +463,11 @@ end JobStore
 
 object JobStore extends LogSupport:
   /** The version of the store's layout and row encoding; another version moves the store aside */
-  val FormatVersion: Int = 2
+  val FormatVersion: Int = 3
+
+  // Version 2 has the same mirrored columns, and lacks only optional fields and the keys of flow
+  // runs, which it didn't hold
+  private val ReadableVersions = Set(2, FormatVersion)
 
   /** The folder name of the L-Store database the jobs are mirrored into */
   val MirrorDatabase: String = "wvlet_server"
@@ -445,6 +480,7 @@ object JobStore extends LogSupport:
   private val MaxListScan    = 10000
   private val SweepBatch     = 500
   private val RowPrefix      = Bytes("j/")
+  private val RunPrefix      = Bytes("r/")
   private val EventPrefix    = Bytes("e/")
   private val StagePrefix    = Bytes("s/")
   private val IndexPrefix    = Bytes("c/")
@@ -464,6 +500,7 @@ object JobStore extends LogSupport:
       throw StatusCode.INVALID_ARGUMENT.newException(s"Invalid job id: ${jobId}")
 
   private def rowKey(jobId: String): Bytes    = RowPrefix ++ Bytes(jobId)
+  private def runKey(runId: String): Bytes    = RunPrefix ++ Bytes(runId)
   private def activeKey(jobId: String): Bytes = ActivePrefix ++ Bytes(jobId)
 
   // Newest first: the index key orders by the creation time, descending
@@ -689,7 +726,7 @@ object JobStore extends LogSupport:
       StoreLock.openWith(config.dir) {
         val aside =
           readFormat(dir) match
-            case Some(v) if v == FormatVersion =>
+            case Some(v) if ReadableVersions.contains(v) =>
               None
             case None if !FileSystem.exists(dir / "store") =>
               None
@@ -698,7 +735,7 @@ object JobStore extends LogSupport:
                 moveAside(
                   dir,
                   s"format version ${other.map(_.toString).getOrElse("unknown")}, " +
-                    s"this build reads ${FormatVersion}"
+                    s"this build reads ${ReadableVersions.toSeq.sorted.mkString(" and ")}"
                 )
               )
         val (store, aside2) =

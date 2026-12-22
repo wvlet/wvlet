@@ -417,16 +417,16 @@ List the projects deployed to a wvlet server and their revisions, roll back, and
 
 ### `wvlet job`
 
-List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet server: the queries and statements it ran or runs. You see your own jobs, your org's as an org admin, and all as a server admin. Each command takes `--server <url>` or `-p <profile>` like `wvlet deploy`.
+List, cancel, and retry the [jobs](./remote-server.md#job-history) of a wvlet server: the queries, statements, and flow runs it ran or runs. You see your own jobs, your org's as an org admin, and all as a server admin. Each command takes `--server <url>` or `-p <profile>` like `wvlet deploy`.
 
 | Command | Description |
 |---------|-------------|
 | `wvlet job list` | Jobs, newest first: id, state, queue, owner, time, and the start of the statement. Filter with `-q <queue>` and `--state <state>` (such as `running` or `failed`); `--limit <n>` shows more than 20 |
 | `wvlet job show <id>` | One job with its times, its full statement, and its error |
 | `wvlet job cancel <id>` | Cancel a waiting or running job |
-| `wvlet job retry <id>` | Run a failed or canceled statement again as a new job, with your permissions, and print its id |
+| `wvlet job retry <id>` | Run a failed or canceled statement again, or resume a flow run, as a new job with your permissions, and print its id |
 
-`retry` works for statements sent by `wvlet run -t wvlet` and the drivers. It refuses jobs from the web UI, which may have run only a part of their text, and statements that held credentials. If the session of the original statement has ended, a catalog or schema it chose with `use` no longer applies.
+`retry` refuses queries from the web UI that ran only a part of their text, and statements that held credentials. If the session of the original statement has ended, a catalog or schema it chose with `use` no longer applies.
 
 ### `wvlet queue`
 

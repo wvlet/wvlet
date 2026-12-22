@@ -1,10 +1,10 @@
 # Jobs
 
-A job is the unit of work the server runs on someone's behalf. [`JobStore`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobStore.scala) keeps the durable record of every job; the plan and its later phases (queues, flow runs, resource-aware admission, remote targets) are in [plans/2026-12-14-job-queues.md](../plans/2026-12-14-job-queues.md). The API types are in [`JobApi`](../wvlet-api/src/main/scala/wvlet/lang/api/v1/job/JobApi.scala).
+A job is the unit of work the server runs on someone's behalf. [`JobStore`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobStore.scala) keeps the durable record of every job; the plan and its later phases (resource-aware admission, remote targets) are in [plans/2026-12-14-job-queues.md](../plans/2026-12-14-job-queues.md). The API types are in [`JobApi`](../wvlet-api/src/main/scala/wvlet/lang/api/v1/job/JobApi.scala).
 
 ## Model
 
-- Kinds: `query` (RPC `submitQuery`), `statement` (`POST /v1/statement`), `flow_run`. Today only queries and statements become jobs; their job id is the query id. Flow runs stay in `FlowRunStore` and outside `--max-running-queries` until they become jobs.
+- Kinds: `query` (RPC `submitQuery`), `statement` (`POST /v1/statement`), `flow_run`. The job id of a query or statement is the query id, that of a run's first job the run id. Resuming a run is a new job of the same run (`JobSpec.flowRunId`).
 - States: `QUEUED → RUNNING → FINISHED | FAILED | CANCELED`, a queued job may end without running, and `LOST` is for a running job whose runner stopped without a result. A finished job never changes again.
 - Every state change is a fenced transaction (`JobWrite`): it applies only to the job's current `attemptId` and only along those edges, so a late, repeated, or stale report is a no-op (the `TaskQueue` rule). Don't add a write that changes a job without checking both.
 - A job records `queue`, `target` (`local`: this server's process), and a `JobSpec` that is self-contained: the statement, profile, session, project, revision, flow, and run-as principal. A future target runs a whole job outside the server (a container per job on AWS Lambda, ECS, or Kubernetes) from the spec alone, leasing and heartbeating its attempt through `JobApi` as activity workers do through `TaskApi`. Keep in-memory server state (session `use`, result slugs) out of the spec's contract.
@@ -17,6 +17,17 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 - Limits may change while jobs wait and run (`JobQueues.reloadLimits`): a queue over a lowered limit keeps its jobs and only drains.
 - A flow with a `concurrency:` limit gets a queue of its own (`flow:<name>`) below the queue its runs go to, limited to that number. The queue's other jobs share one unnamed leaf beside it, so jobs still wait in leaves only.
 - The rules, "no job starts twice", and the fencing of `JobStore` are modeled in Lean (`formal/WvletFormal/JobQueue`): change the model first ([formal verification](formal-verification.md)). Gate: `./sbt "server/testOnly *JobQueueConformanceTest *JobAdmissionTest"`.
+
+## Flow runs
+
+- [`FlowJobs`](../wvlet-server/src/main/scala/wvlet/lang/server/job/FlowJobs.scala) submits every run the server starts, resumes, or fires. `FlowRunStore` keeps the run's stages and results; the job says who waits where, and ends as the run's record does. Runs of other processes and of `run flow` statements are not jobs.
+- Only with a queues file (`QueueConfig.isConfigured`) do runs wait and take slots. Without one they start at once and count against nothing, and a run over `concurrency:` is skipped, as with the local CLI.
+- `concurrency:` has two gates with a queues file: the flow's own queue, and `claimRunSlot` in the run store, where the executor waits (`waitForRunSlot`) for runs of other processes.
+- Unlike queries, a run is written to the store before its submission returns, and as started before it starts: a queued run survives a restart (`JobWrite.Requeue` gives it a new attempt), so a run must never look queued once it ran. A run that ended without a run record (the server stopped while it waited in `claimRunSlot`) is shown from its job, so it can still be resumed. Close `FlowJobs` before the thread pool, or waiting runs start during the shutdown.
+- One run never executes twice at once: `FlowJobs.runs` holds a run id until its job ended, and until then `FlowApi` shows the run as running even if its record is final.
+- A run that has to wait drops what it compiled at submission and compiles again when it starts, a project's run from its recorded revision.
+- A run belongs to its caller, a scheduled one to the project's run-as principal. A schedule that finds its queue full saves a `skipped` run.
+- Gate: `./sbt "server/testOnly *ProjectFlowRunsTest *FlowApiImplTest *WvletServerFlowAccessTest"`.
 
 ## Queue rules
 
@@ -36,13 +47,13 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 
 - [`JobRecorder`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobRecorder.scala) is a `QueryEventListener`: CREATED creates the job with a new attempt, STARTED and COMPLETED move it. Query state stays in `QueryService`; the job store doesn't gate anything.
 - Writes go through one writer thread, several events per transaction, so a query never waits for the store's sync. Events are enqueued with `offer`: `onEvent` runs on query workers whose interrupt flag a cancel may have set, and a blocking `put` would throw there and lose the worker. A server crash may drop the newest unsynced changes; the restart rule below covers them.
-- On start, `failInterrupted` ends every unfinished query and statement as `FAILED` with `SERVER_RESTARTED`: they depend on in-memory sessions and result slugs, so they are never re-run.
+- On start, `recover` ends every unfinished query and statement as `FAILED` with `SERVER_RESTARTED`: they depend on in-memory sessions and result slugs, so they are never re-run. A flow run that had started becomes `LOST`, to be resumed by a person; one that waited goes on waiting.
 
 ## Storage
 
 - `--jobs-dir` (default `<work>/.wvlet/jobs`, durable server state like `--projects-dir`, never under the disposable `target/`): `store/` (the OLTP store), `wvlet_server/` (its L-Store mirror), `format.json`, and `LOCK`. One process opens a folder; `WvletServer.testDesign` gives each test server its own.
-- OLTP keys: `j/<id>` the job row (JSON of `JobInfo`), `e/<id>/<seq>` its events, `s/<id>/<part><stage>` its cluster stages (both 8-byte numbers), `c/<descending created millis><id>` the newest-first list index, `a/<id>` the unfinished jobs. A job id may not contain `/`.
-- `format.json` records `JobStore.FormatVersion`. A change to the keys, the row encoding, or the mirrored schemas bumps it. A store of another version, or one that fails to open, moves with its mirror to `unreadable-<time>/` and an empty store starts: the mirror can't follow a new store (`oltp_mirror` rejects a cut at or below its version), so they move together. Losing queued flow runs this way is accepted before 1.0.
+- OLTP keys: `j/<id>` the job row (JSON of `JobInfo`), `e/<id>/<seq>` its events, `s/<id>/<part><stage>` its cluster stages (both 8-byte numbers), `c/<descending created millis><id>` the newest-first list index, `a/<id>` the unfinished jobs, `r/<run id>` the newest job of a flow run. A job id may not contain `/`.
+- `format.json` records `JobStore.FormatVersion`. A change to the keys, the row encoding, or the mirrored schemas bumps it. Version 3 added queued flow runs that wait again after a restart; it reads version 2 in place (`ReadableVersions`, tested with a store the last version 2 build wrote). A store of any other version, or one that fails to open, moves with its mirror to `unreadable-<time>/` and an empty store starts: the mirror can't follow a new store (`oltp_mirror` rejects a cut at or below its version), so they move together. Losing queued flow runs this way is accepted before 1.0.
 - The mirror (`MirrorSubscriber`, source `wvlet_server.jobs`) cuts every 5 s and at close into tables `jobs` (current row per job), `job_events` (one row per change, keyed `<id>/<seq>`), and `job_stages` (one row per cluster stage, keyed `<id>/<part>/<stage>`). Its database is named `wvlet_server` because `system.*` is reserved by the engine. A mirror that fails to open only warns; the store still records.
 - Retention: a sweep (at start, then hourly) deletes finished jobs created before `--job-retention` (default 90 days) with their events and stages; the mirror carries the deletes. Unfinished jobs are kept.
 
@@ -53,8 +64,8 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 
 ## Actions
 
-- `cancelJob` and `retryJob` act on jobs the caller can see. A cancel goes to `QueryService`, whose state is ahead of the store's. A retry is a new job owned by the caller, checked against the caller's grants and queue rules, so it never lends the owner's access. `JobRetryRequest.requestId` deduplicates a request that an HTTP client resends.
-- `JobSpec.language` is set only when the row holds exactly what ran: the whole text, run as native statements run (`QuerySelection.All`, `isDebugRun`), without redacted credentials. `retryJob` needs it. An RPC query may have run a selected part of its text or a debug run, which the row doesn't tell, so it can't be retried.
+- `cancelJob` and `retryJob` act on jobs the caller can see. For a flow run they are `FlowApi.cancelRun` and `resumeRun`, with the permissions those check. A cancel goes to `QueryService`, whose state is ahead of the store's. A retry is a new job owned by the caller, checked against the caller's grants and queue rules, so it never lends the owner's access. `JobRetryRequest.requestId` deduplicates a request that an HTTP client resends.
+- `JobSpec.language` is set only when the row holds the whole text that ran (`QuerySelection.All`), without redacted credentials, and `debugRun` tells how it ran. `retryJob` needs it: a query that ran a selected part of its text can't be retried.
 
 ## Tests
 

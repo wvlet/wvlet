@@ -360,7 +360,7 @@ Two flags cover scripting and missed windows:
 - `--once`: evaluate the schedules once against the current minute, run the matching flows, and exit. Use this to drive wvlet schedules from an external scheduler such as system cron.
 - `--catchup`: on startup, trigger every scheduled flow whose most recent fire time has no recorded run at or after it (e.g. the fire was missed while the daemon was down). The catch-up run binds the **missed** fire time as its `run_time`/`run_date`, so the run computes the window it originally missed. Without this flag, missed windows are skipped silently. Combine with `--once` for a one-shot catch-up run.
 
-`concurrency: N` is enforced through the run store whenever a flow starts (scheduler, CLI, or `run flow`): a run atomically claims one of the flow's N slots and is recorded as `skipped` when all slots are taken by running runs. With the `sqlite` run store the claim is transactional across processes.
+`concurrency: N` is enforced through the run store whenever a flow starts (scheduler, CLI, or `run flow`): a run atomically claims one of the flow's N slots and is recorded as `skipped` when all slots are taken by running runs. With the `sqlite` run store the claim is transactional across processes. On a server with a [queues file](../usage/remote-server.md#queues), a run over the limit waits for its turn instead of being skipped.
 
 ### Schedules and dependencies together {#combined-schedule-and-dependency}
 
@@ -587,7 +587,7 @@ A server runs the flows of [deployed projects](./model-pipelines.md#deploy). Wit
 
 `wvlet server -w <folder>` serves a **Flow Runs** page next to the query editor: recent runs with state badges, per-run stage states, attempts, and errors, and a flow-name filter. The page reads the same run store as the `wvlet flow session` commands, so runs triggered from the CLI or a scheduler daemon on the same working folder appear as they happen, and the list auto-refreshes while a run is in flight.
 
-A selected run also offers **Cancel** (for running runs) and **Resume** (for failed or cancelled runs) buttons, each with a confirmation step. They follow the same semantics as `wvlet flow session cancel`/`resume`: cancellation is requested through the shared run store, so it reaches runs owned by other processes, and a resumed flow is recompiled from the server's working folder and re-executed in the background with its recorded arguments.
+A selected run also offers **Cancel** (for queued and running runs) and **Resume** (for failed or cancelled runs) buttons, each with a confirmation step. They follow the same semantics as `wvlet flow session cancel`/`resume`: cancellation is requested through the shared run store, so it reaches runs owned by other processes, and a resumed flow is recompiled from the server's working folder and re-executed in the background with its recorded arguments.
 
 ## Reference
 

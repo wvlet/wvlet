@@ -28,6 +28,20 @@ import java.time.Instant
 /** The output of `wvlet job` and `wvlet queue`, and the queue options of `wvlet run` */
 class WvletJobCommandTest extends UniTest:
 
+  test("should show which flow a flow run job ran") {
+    val run = job.copy(
+      kind = JobKind.FLOW_RUN,
+      spec = JobSpec(
+        project = Some("sales"),
+        revision = Some(3),
+        flow = Some("daily"),
+        flowRunId = Some("r1")
+      )
+    )
+    WvletJobCommand.describe(run) shouldContain "sales@3: flow daily"
+    WvletJobCommand.details(run) shouldContain "run:       r1"
+  }
+
   private val job = JobInfo(
     jobId = "20261222_000000_00001_abcde",
     kind = JobKind.STATEMENT,

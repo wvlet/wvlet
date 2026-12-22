@@ -47,8 +47,10 @@ enum QueryEventType:
   * @param queue
   *   The queue the query was submitted to
   * @param language
-  *   The language of a query that `query` holds in full, set only on CREATED: the whole text ran as
-  *   a statement of the native protocol does, and no credentials were redacted
+  *   The language of a query that `query` holds in full, set only on CREATED: the whole text ran,
+  *   and no credentials were redacted
+  * @param debugRun
+  *   Whether the query's `test` expressions are evaluated
   * @param clusterQueries
   *   What ran on the server's cluster and how it ended, on COMPLETED only
   */
@@ -75,6 +77,7 @@ case class QueryEvent(
     admin: Boolean = false,
     queue: Option[String] = None,
     language: Option[String] = None,
+    debugRun: Boolean = true,
     clusterQueries: Seq[ClusterQuery] = Nil
 )
 

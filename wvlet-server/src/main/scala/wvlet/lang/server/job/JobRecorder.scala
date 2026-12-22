@@ -172,6 +172,7 @@ object JobRecorder:
       spec = JobSpec(
         statement = e.query,
         language = e.language,
+        debugRun = e.debugRun,
         profile = e.profile,
         sessionId = e.sessionId,
         runAsUser = user,

@@ -22,8 +22,13 @@ import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.test.UniTest
 
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.time.Duration
 import java.time.Instant
+import java.util.zip.ZipInputStream
+import scala.util.Using
 
 class JobStoreTest extends UniTest:
   private val base = IOPath.of("target", "job-store-test")
@@ -122,7 +127,7 @@ class JobStoreTest extends UniTest:
           JobWrite.Create(job("admins", user = "admin", org = None).copy(ownerAdmin = true))
         )
       )
-      val api              = JobApiImpl(s, AccessControl.allowAll, queries = null)
+      val api              = JobApiImpl(s, AccessControl.allowAll, queries = null, flows = null)
       def as(p: Principal) = RequestAttributes.empty.updated(Authenticator.identity, p)
       val alice            = as(Principal("alice", org = Some("a")))
       // A user named like the admin isn't the admin
@@ -151,15 +156,80 @@ class JobStoreTest extends UniTest:
     }
     withStore(config) { s =>
       s.movedAside shouldBe None
-      s.failInterrupted(t0.plusSeconds(10)) shouldBe 2
+      s.recover(t0.plusSeconds(10)) shouldBe 2
       Seq("queued", "running").foreach { id =>
         val j = s.get(id).get
         j.state shouldBe JobState.FAILED
         j.statusCode shouldBe Some(StatusCode.SERVER_RESTARTED.name)
       }
       s.get("done").get.state shouldBe JobState.CANCELED
-      s.failInterrupted(t0.plusSeconds(20)) shouldBe 0
+      s.recover(t0.plusSeconds(20)) shouldBe 0
     }
+  }
+
+  test("should keep waiting flow runs over a restart, and mark the ones that ran as lost") {
+    val config = newConfig()
+    withStore(config) { s =>
+      s.write(
+        Seq(
+          JobWrite.Create(job("waiting", kind = JobKind.FLOW_RUN)),
+          JobWrite.Create(job("running", kind = JobKind.FLOW_RUN)),
+          JobWrite.Start("running", "running-a1", t0)
+        )
+      )
+    }
+    withStore(config) { s =>
+      s.recover(t0.plusSeconds(10)) shouldBe 1
+      s.get("running").get.state shouldBe JobState.LOST
+      s.active().map(_.jobId) shouldBe Seq("waiting")
+      s.write(
+        Seq(
+          JobWrite.Requeue("waiting", "waiting-a1", "a2", "batch"),
+          JobWrite.Start("waiting", "waiting-a1", t0)
+        )
+      ) shouldBe Seq(true, false)
+      val j = s.get("waiting").get
+      (j.state, j.attemptId, j.queue) shouldBe (JobState.QUEUED, "a2", "batch")
+      s.write(
+        Seq(JobWrite.Start("waiting", "a2", t0), JobWrite.Requeue("waiting", "a2", "a3", "default"))
+      ) shouldBe Seq(true, false)
+    }
+  }
+
+  test("should go on with a store of format version 2, history and mirror included") {
+    val config = newConfig()
+    // Written by the last build of version 2: job `done` FAILED, and job `running`
+    Using.resource(
+      ZipInputStream(getClass.getResourceAsStream("/wvlet/lang/server/job/job-store-v2.zip"))
+    ) { zip =>
+      Iterator
+        .continually(zip.getNextEntry)
+        .takeWhile(_ != null)
+        .filterNot(_.isDirectory)
+        .foreach { e =>
+          val file = Path.of(config.dir, e.getName)
+          Files.createDirectories(file.getParent)
+          Files.copy(zip, file, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+    val keep = config.withRetention(Duration.ofDays(36500))
+    withStore(keep) { s =>
+      s.movedAside shouldBe None
+      val done = s.get("done").get
+      done.state shouldBe JobState.FAILED
+      done.spec.language shouldBe Some("wvlet")
+      // Statements that could be retried before still can, as they ran
+      done.spec.debugRun shouldBe true
+      s.events("done").size shouldBe 3
+      s.recover(t0.plusSeconds(10)) shouldBe 1
+      s.write(Seq(JobWrite.Create(job("new", t0.plusSeconds(20))))) shouldBe Seq(true)
+      s.list(JobListRequest(), _ => true).jobs.map(_.jobId).toSet shouldBe
+        Set("new", "done", "running")
+      s.cut().isDefined shouldBe true
+    }
+    FileSystem.readString(IOPath.parse(config.dir) / "format.json") shouldContain
+      s"${JobStore.FormatVersion}"
+    withStore(keep)(_.movedAside shouldBe None)
   }
 
   private def clusterQuery(id: String, stages: Int): ClusterQuery = ClusterQuery(
@@ -207,7 +277,7 @@ class JobStoreTest extends UniTest:
     withStore(config) { s =>
       s.clusterQueries("q1") shouldBe ran
       s.clusterQueries("q10") shouldBe Nil
-      val api              = JobApiImpl(s, AccessControl.allowAll, queries = null)
+      val api              = JobApiImpl(s, AccessControl.allowAll, queries = null, flows = null)
       def as(user: String) = RequestAttributes
         .empty
         .updated(Authenticator.identity, Principal(user, org = Some("a")))

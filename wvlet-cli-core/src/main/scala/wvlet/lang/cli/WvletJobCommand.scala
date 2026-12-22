@@ -71,7 +71,7 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
   @command(description = "Show one job with its statement and error")
   def show(
       server: WvletProjectServerOption,
-      @argument(description = "Job id: the id of its query")
+      @argument(description = "Job id: the id of its query or flow run")
       id: String
   ): Unit =
     WvletJobCommand.withClient(server) { client =>
@@ -89,7 +89,9 @@ class WvletJobCommand(opts: WvletCliGlobalOption):
       println(s"${r.jobId}\t${r.state}")
     }
 
-  @command(description = "Run a failed or canceled statement again as a new job")
+  @command(description =
+    "Run a failed or canceled statement again, or resume a flow run, as a new job"
+  )
   def retry(
       server: WvletProjectServerOption,
       @argument(description = "Job id")
@@ -129,9 +131,18 @@ object WvletJobCommand:
     try body(client)
     finally client.close()
 
+  // The flow of a flow run, with the revision of its project
+  private def flowOf(j: JobInfo): Option[String] = j
+    .spec
+    .flow
+    .map { f =>
+      val of = j.spec.project.map(p => s"${p}${j.spec.revision.map(r => s"@${r}").getOrElse("")}: ")
+      s"${of.getOrElse("")}flow ${f}"
+    }
+
   /** One line of `wvlet job list` */
   def describe(j: JobInfo): String =
-    val statement = j.spec.statement.getOrElse("").trim.replaceAll("\\s+", " ")
+    val statement = j.spec.statement.orElse(flowOf(j)).getOrElse("").trim.replaceAll("\\s+", " ")
     val head      =
       if statement.length > HeadLength then
         s"${statement.take(HeadLength)}..."
@@ -162,6 +173,8 @@ object WvletJobCommand:
       "finished"  -> time(j.finishedAt),
       "rows"      -> j.resultRows.map(_.toString),
       "error"     -> error,
+      "flow"      -> flowOf(j),
+      "run"       -> j.spec.flowRunId,
       "statement" -> j.spec.statement
     ).collect { case (k, Some(v)) =>
         s"${k}:".padTo(11, ' ') + v

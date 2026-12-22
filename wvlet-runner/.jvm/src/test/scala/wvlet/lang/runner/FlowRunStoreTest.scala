@@ -104,6 +104,17 @@ class FlowRunStoreTest extends UniTest:
     }
   }
 
+  test("claim a slot for a run that was cancelled before it ran") {
+    withStores { (kind, store) =>
+      store.save(record("run1", "FlowA", FlowRunRecord.STATE_CANCELLED, 100L))
+      val again = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 200L)
+      store.claimRunSlot(again, concurrencyLimit = 0) shouldBe false
+      store.get("run1").get.state shouldBe FlowRunRecord.STATE_CANCELLED
+      store.claimRunSlot(again, concurrencyLimit = 1) shouldBe true
+      store.get("run1").get.state shouldBe FlowRunRecord.STATE_RUNNING
+    }
+  }
+
   test("claim run slots up to the concurrency limit") {
     withStores { (kind, store) =>
       val first = record("run1", "FlowA", FlowRunRecord.STATE_RUNNING, 100L)
