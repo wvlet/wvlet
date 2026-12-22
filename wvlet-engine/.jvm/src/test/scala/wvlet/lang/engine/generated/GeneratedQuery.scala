@@ -101,6 +101,9 @@ enum E(val t: T):
   /** An aggregate call in an expression of the only select item of a subquery without GROUP BY */
   case Aggregated(a: Agg) extends E(a.t)
 
+  /** An expression that flow writes by a name or a method; SQL writes out its value */
+  case Named(form: Form, value: E) extends E(value.t)
+
   def children: List[E] =
     this match
       case InQuery(e, _, _) =>
@@ -113,6 +116,8 @@ enum E(val t: T):
         Nil
       case Aggregated(a) =>
         a.exprs
+      case Named(_, e) =>
+        List(e)
       case Cmp(_, l, r) =>
         List(l, r)
       case And(l, r) =>
@@ -148,6 +153,8 @@ enum E(val t: T):
         InQuery(e, q, n)
       case (TryCast(_, to), List(e)) =>
         TryCast(e, to)
+      case (Named(form, _), List(e)) =>
+        Named(form, e)
       case (Aggregated(a), cs) =>
         Aggregated(a.copy(arg = a.arg.map(_ => cs.head), filter = a.filter.map(_ => cs.last)))
       case (Window(f, args, partition, order, frame, wt, ignore), cs) =>
@@ -257,6 +264,8 @@ enum E(val t: T):
         "aggregate in an expression"
       case TryCast(_, _) =>
         "try_cast"
+      case Named(form, _) =>
+        form.feature
       case Window(f, _, _, _, frame, _, ignore) =>
         s"${f}${
             if ignore then
@@ -671,13 +680,13 @@ case class Query(
 
   end mapSources
 
-  private def isValidIn(outer: Set[(String, String)]): Boolean =
-    val scope                  = outer ++ from.columns.map(c => c.rel -> c.name)
+  private def isValidIn(outer: Set[E.Col]): Boolean =
+    val scope                  = outer ++ from.columns
     val outs                   = outputs.map(_.name)
     def inScope(e: E): Boolean =
       var ok = true
       e.foreach {
-        case E.Col(rel, name, _, _) if !scope((rel, name)) =>
+        case c: E.Col if !scope(c) =>
           ok = false
         case _ =>
       }
@@ -691,12 +700,12 @@ case class Query(
         case Source.Shared(_, q, _) =>
           q.isValid
         case Source.Join(k, l, r, on) =>
-          val cols = s.columns.map(c => c.rel -> c.name).toSet
+          val cols = s.columns.toSet
           validSource(l) && validSource(r) &&
           on.forall { e =>
             var ok = true
             e.foreach {
-              case E.Col(rel, name, _, _) if !cols((rel, name)) =>
+              case c: E.Col if !cols(c) =>
                 ok = false
               case _ =>
             }

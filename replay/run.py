@@ -330,20 +330,24 @@ def run_generated(log, timeout):
     """The counts of the suite's report on the tree as it is, its exit code, whether the report is
     complete, and an example"""
     out = TREE / "target" / "generated-queries"
-    for f in ("report.txt", "damaged.txt"):
+    reports = ("report.txt", "damaged.txt", "flow-report.txt")
+    for f in reports:
         (out / f).unlink(missing_ok=True)
     code = sbt(
-        ["engineJVM/testOnly *GeneratedQueryTest"], log, timeout, {"WVLET_DIFF_FULL": "1"}
+        ["engineJVM/testOnly *GeneratedQueryTest *GeneratedFlowTest"],
+        log,
+        timeout,
+        {"WVLET_DIFF_FULL": "1"},
     )
-    texts = [(out / f).read_text() if (out / f).exists() else None for f in ("report.txt", "damaged.txt")]
+    texts = [(out / f).read_text() if (out / f).exists() else None for f in reports]
     found = {}
     for label in ("rows differ", "one side fails", "timed out"):
-        n = re.findall(rf"^  \w+/\w+: (\d+) {label}$", texts[0] or "", re.M)
+        n = re.findall(rf"^  \w+/\w+: (\d+) {label}$", f"{texts[0]}\n{texts[2]}", re.M)
         found[label] = sum(map(int, n))
     for label in ("only DuckDB rejects", "other rows"):
         n = re.findall(rf"^  [\w ]+: (\d+) {label}$", texts[1] or "", re.M)
         found[f"damaged: {label}"] = sum(map(int, n))
-    example = re.search(r"^seed [\s\S]*?(?=\n\n|\Z)", texts[0] or "", re.M)
+    example = re.search(r"^seed [\s\S]*?(?=\n\n|\Z)", f"{texts[0]}\n{texts[2]}", re.M)
     example = example.group(0)[:3000] if example else (texts[1] or "")[:2000]
     return found, code, all(t is not None for t in texts), example
 
