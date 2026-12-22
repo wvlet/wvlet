@@ -44,7 +44,7 @@ We compared Wvlet on the JVM with DuckDB on TPC-H and TPC-DS at scale factor 10 
 
 Wvlet returned the same rows as DuckDB for every query. To keep the comparison fair, Wvlet got no primary keys, planned only from Parquet footer statistics as DuckDB does, and counted query compilation in its time. Both engines were warmed up first, and each time is a median over 5 JVMs (commit `18ec6a57` with [#3370](https://github.com/wvlet/wvlet/pull/3370)). ClickHouse and DataFusion ran with default settings against a default DuckDB, so read their bars as references, not as a ranking. DuckDB is faster on plain scans, such as TPC-H q1, and on the first query after the JVM starts. The [engine performance page](/docs/engines/wvlet-engine-performance) describes the benchmark.
 
-The engine also handles data larger than its memory. At SF100, it completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, at 1.19x and 1.04x of DuckDB's time. The same plan also runs distributed. On two DGX Sparks, Wvlet runs all 22 TPC-H queries at SF1000, about 337 GB of Parquet per machine, in 433 seconds in total. DuckDB and DataFusion don't run distributed, so we compared Wvlet with Trino and Spark on the same machines and files, both with their documented settings. Every engine started each query with an empty page cache:
+Wvlet also handles data larger than its memory. At SF100, it completes all 22 TPC-H and 99 TPC-DS queries in an 8 GB heap by spilling to disk, at 1.19x and 1.04x of DuckDB's time. The same plan also runs distributed. On two DGX Sparks, Wvlet runs all 22 TPC-H queries at SF1000, about 337 GB of Parquet per machine, in 433 seconds in total. DuckDB and DataFusion don't run distributed, so we compared Wvlet with Trino and Spark on the same machines and files, both with their documented settings. Every engine started each query with an empty page cache:
 
 ![Total time of the 22 TPC-H queries at SF1000 on two DGX Sparks. Wvlet takes 433 seconds, Trino 484 takes 642 seconds, and Spark 4.3.0 takes 2,081 seconds.](./sf1000-distributed.svg)
 
@@ -58,7 +58,7 @@ Most of the gain comes from reading less data. The keys from one side of a hash 
 
 ## One portable engine for your terminal, your browser, and your code
 
-To try the engine on an Apple silicon Mac or Linux, install `wvlet` with Homebrew and start the REPL with `wv`. It comes with TPC-H data, and each query ends with `;`:
+To try Wvlet on an Apple silicon Mac or Linux, install `wvlet` with Homebrew and start the REPL with `wv`. It comes with TPC-H data, and each query ends with `;`:
 
 ```bash
 brew install wvlet/wvlet/wvlet
