@@ -508,13 +508,18 @@ object CdpAudienceRules:
   // The share of wide audiences' conditions drawn from the catalog kinds
   private val catalogShare: Double = 0.25
 
-  private def catalogFamily(
+  // What a counting condition counts: its events or its order lines. Conditions over one count
+  // overlap whatever attribute they test, so a group never has two of them
+  private def countFamily(
       kind: String,
-      attribute: String,
       source: String,
       eventType: String,
       windowSec: Long
-  ): String = s"c:${kind}/${attribute}/${source}/${eventType}/${windowSec}"
+  ): String =
+    if kind == "order_lines" then
+      s"l:${windowSec}"
+    else
+      s"e:${source}/${eventType}/${windowSec}"
 
   // A generated audience: its rules, estimated share, key, and the families of its conditions
   private case class Pick(
@@ -674,7 +679,7 @@ object CdpAudienceRules:
           (a, g, k) => events(a, g, k, c.eventSource, c.eventType, c.windowSec, c.minCount),
           share(c),
           s"e:${c.eventSource}/${c.eventType}/${c.windowSec}/${c.minCount}",
-          s"e:${c.eventSource}/${c.eventType}/${c.windowSec}"
+          countFamily(c.kind, c.eventSource, c.eventType, c.windowSec)
         )
       )
     val sourced = eventsOf(anySource = false)
@@ -684,7 +689,7 @@ object CdpAudienceRules:
       .filter(c => c.kind == kind && usable(c))
       .sortBy(c => (c.attribute, c.value, c.eventSource, c.eventType, c.windowSec, c.minCount))
       .map { c =>
-        val family = catalogFamily(c.kind, c.attribute, c.eventSource, c.eventType, c.windowSec)
+        val family = countFamily(c.kind, c.eventSource, c.eventType, c.windowSec)
         Cond(
           (a, g, k) =>
             reference(
@@ -700,7 +705,7 @@ object CdpAudienceRules:
               c.minCount
             ),
           share(c),
-          s"${family}/${c.value}/${c.minCount}",
+          s"c:${c.kind}/${c.attribute}/${c.value}/${family}/${c.minCount}",
           family
         )
       }
@@ -889,10 +894,8 @@ object CdpAudienceRules:
         r.kind match
           case "attribute" =>
             s"a:${r.attribute}"
-          case "events" =>
-            s"e:${r.eventSource}/${r.eventType}/${r.windowSec}"
-          case k if catalogKinds.contains(k) =>
-            catalogFamily(k, r.attribute, r.eventSource, r.eventType, r.windowSec)
+          case k if k == "events" || catalogKinds.contains(k) =>
+            countFamily(k, r.eventSource, r.eventType, r.windowSec)
           case _ =>
             s"r:${r.ref}"
       def replace(r: CdpAudienceRule, by: CdpAudienceRule): Seq[CdpAudienceRule] = rules.map(x =>

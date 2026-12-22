@@ -1616,13 +1616,19 @@ class CdpBenchArm(
   end applyRuleChanges
 
   /** Candidate conditions for generated audiences, counted over the snapshot at the origin */
-  def audienceCandidates(): Seq[CdpAudienceCandidate] = rows(
-    s"from cdp_audience_candidates(${initEpoch.cutoff})"
-  ).map { r =>
-    def s(i: Int): String = Option(r(i)).map(_.toString).getOrElse("")
-    def l(i: Int): Long   = Option(r(i)).map(_.toString.toLong).getOrElse(0L)
-    CdpAudienceCandidate(s(0), s(1), s(2), s(3), s(4), l(5), l(6), l(7))
-  }
+  def audienceCandidates(): Seq[CdpAudienceCandidate] =
+    val models =
+      if run.segmentComplexity.isSimple then
+        Seq("cdp_audience_candidates")
+      else
+        Seq("cdp_audience_candidates", "cdp_catalog_candidates")
+    models
+      .flatMap(m => rows(s"from ${m}(${initEpoch.cutoff})"))
+      .map { r =>
+        def s(i: Int): String = Option(r(i)).map(_.toString).getOrElse("")
+        def l(i: Int): Long   = Option(r(i)).map(_.toString.toLong).getOrElse(0L)
+        CdpAudienceCandidate(s(0), s(1), s(2), s(3), s(4), l(5), l(6), l(7))
+      }
 
   /** The source simulator lands the epoch's arrivals; not part of the measured workload */
   def offer(e: CdpEpoch): Unit =
