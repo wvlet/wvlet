@@ -452,16 +452,10 @@ abstract class ScannerBase[Token](sourceFile: SourceFile, config: ScannerConfig)
       if ch == '+' || ch == '-' then
         putChar(ch)
         nextChar()
-      if '0' <= ch && ch <= '9' || isNumberSeparator(ch) then
+      while '0' <= ch && ch <= '9' || isNumberSeparator(ch) do
         putChar(ch)
         nextChar()
-        if ch == '+' || ch == '-' then
-          putChar(ch)
-          nextChar()
-        while '0' <= ch && ch <= '9' || isNumberSeparator(ch) do
-          putChar(ch)
-          nextChar()
-        checkNoTrailingNumberSeparator()
+      checkNoTrailingNumberSeparator()
       tokenType = tokenTypeInfo.expLiteral
     if ch == 'd' || ch == 'D' then
       putChar(ch)

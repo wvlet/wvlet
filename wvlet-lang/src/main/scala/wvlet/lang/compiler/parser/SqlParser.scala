@@ -3986,7 +3986,10 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
       case SqlToken.DECIMAL_LITERAL =>
         DecimalLiteral(removeUnderscore(t.str), t.str, spanFrom(t))
       case SqlToken.EXP_LITERAL =>
-        DecimalLiteral(t.str, t.str, spanFrom(t))
+        val value = removeUnderscore(t.str)
+          .toDoubleOption
+          .getOrElse(unexpected(t, "The exponent of a number has no digits"))
+        DoubleLiteral(value, t.str, spanFrom(t))
       case SqlToken.SINGLE_QUOTE_STRING =>
         SingleQuoteString(t.str, spanFrom(t))
       case SqlToken.DOUBLE_QUOTE_STRING =>
@@ -3995,6 +3998,8 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
         TripleQuoteString(t.str, spanFrom(t))
       case _ =>
         unexpected(t)
+
+  end literal
 
   /**
     * As DuckDB, reject an ORDER BY key that is a constant other than a position, which sorts
@@ -4011,8 +4016,11 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     key match
       case l: LongLiteral if positional && l.value < 1 =>
         unexpected(l, "ORDER term out of range: a position starts at 1")
-      case ArithmeticUnaryExpr(Sign.Negative, l @ (_: LongLiteral | _: DecimalLiteral), _)
-          if positional =>
+      case ArithmeticUnaryExpr(
+            Sign.Negative,
+            l @ (_: LongLiteral | _: DecimalLiteral | _: DoubleLiteral),
+            _
+          ) if positional =>
         unexpected(l, "ORDER term out of range: a position starts at 1")
       case _: LongLiteral =>
         ()
