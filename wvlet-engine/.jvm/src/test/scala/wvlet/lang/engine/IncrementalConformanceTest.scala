@@ -50,17 +50,18 @@ import scala.util.Using
 /**
   * Replays the traces of the Lean model of incremental models (formal/WvletFormal/Incremental/,
   * exported by `lake exe incremental-traces`). The model proves that the delta of a query with
-  * linear operators and inner joins over the file diff of its sources, applied to the model's table
-  * by whole-row match, equals a full rebuild. For each traced source change and query, this test
-  * takes the file diff with [[FileDiff]], runs the delta plan ([[IncrementalDelta.terms]]) over the
-  * added and the retired rows on the engine, with the sources' old and new versions, cancels them
-  * with [[ZSet.consolidate]], and applies the change to the model's table files with
-  * [[RowDeletes]]: each step must match the model, a failed apply included. For an aggregation or
-  * `distinct` ([[KeyedDelta]]), it takes the keys of the changed input rows from the delta plan of
-  * the operator's keyed input, recomputes the rows of those keys over the new sources with the key
-  * filter, and, for an insert-only change of aggregates that merge, merges the stored rows with the
-  * aggregates of the inserted rows ([[KeyedChange.merge]]). For a moved time window, it runs the
-  * window's terms ([[ContextWindow.terms]]) at the new time over the sources' old versions.
+  * linear operators and inner and left joins over the file diff of its sources, applied to the
+  * model's table by whole-row match, equals a full rebuild. For each traced source change and
+  * query, this test takes the file diff with [[FileDiff]], runs the delta plan's adding and
+  * removing terms ([[IncrementalDelta.terms]]) on the engine, with the sources' old and new
+  * versions, cancels them with [[ZSet.consolidate]], and applies the change to the model's table
+  * files with [[RowDeletes]]: each step must match the model, a failed apply included. For an
+  * aggregation, `distinct`, or window functions ([[KeyedDelta]]), it takes the keys of the changed
+  * input rows from the delta plan of the operator's keyed input, recomputes the rows of those keys
+  * over the new sources with the key filter, and, for an insert-only change of aggregates that
+  * merge, merges the stored rows with the aggregates of the inserted rows ([[KeyedChange.merge]]).
+  * For a moved time window, it runs the window's terms ([[ContextWindow.terms]]) at the new time
+  * over the sources' old versions.
   */
 class IncrementalConformanceTest extends UniTest:
 
@@ -142,7 +143,22 @@ class IncrementalConformanceTest extends UniTest:
     "three_way_join" ->
       "select s0.c1 as c0, t.c0 as c1 from s0 join s1 on s0.c0 = s1.c1 join s1 as t on s0.c0 = t.c1",
     "join_union" ->
-      "select s0.c1 as c0, s1.c0 as c1 from s0 join s1 on s0.c0 = s1.c1 union all select c0, c1 from s1"
+      "select s0.c1 as c0, s1.c0 as c1 from s0 join s1 on s0.c0 = s1.c1 union all select c0, c1 from s1",
+    "left_join" -> "select s0.c1 as c0, s1.c0 as c1 from s0 left join s1 on s0.c0 = s1.c1",
+    "left_join_unmatched" ->
+      "select s0.c0, s0.c1 from s0 left join s1 on s0.c0 = s1.c1 where s1.c1 is null",
+    "left_join_chain" ->
+      "select s1.c0 as c0, t.c0 as c1 from s0 left join s1 on s0.c0 = s1.c1 left join s1 as t on s1.c0 = t.c0",
+    "left_join_right_join" ->
+      "select s0.c1 as c0, j.c0 as c1 from s0 left join (select s0.c0 as c0, s1.c0 as c1 from s0 join s1 on s0.c0 = s1.c1) as j on s0.c0 = j.c0",
+    "left_join_right_left_join" ->
+      "select s1.c1 as c0, j.c0 as c1 from s1 left join (select s0.c1 as c0, s1.c0 as c1 from s0 left join s1 on s0.c0 = s1.c1) as j on s1.c0 = j.c0",
+    "left_join_self" ->
+      "select a.c0 as c0, b.c0 as c1 from s0 as a left join s0 as b on a.c0 = b.c0 and a.c1 > b.c1",
+    "left_join_then_join" ->
+      "select s1.c0 as c0, t.c0 as c1 from s0 left join s1 on s0.c0 = s1.c1 join s1 as t on s0.c0 = t.c1",
+    "left_join_union_values" ->
+      "select s0.c1 as c0, s1.c0 as c1 from s0 left join s1 on s0.c0 = s1.c1 union all select a as c0, b as c1 from (values (7, 7), (8, null)) as v(a, b)"
   )
 
   private val aggQueries = Map(
@@ -151,7 +167,15 @@ class IncrementalConformanceTest extends UniTest:
       "select c0, count(*) as n, sum(c1) as s, max(c1) as m from s0 group by c0 having count(*) >= 2",
     "group_join" ->
       "select s1.c0 as c0, count(*) as n, sum(s0.c1) as s from s0 join s1 on s0.c0 = s1.c1 group by s1.c0",
-    "distinct" -> "select distinct c1 from s0"
+    "group_left_join" ->
+      "select s1.c0 as c0, count(*) as n, sum(s0.c1) as s from s0 left join s1 on s0.c0 = s1.c1 group by s1.c0",
+    "distinct"    -> "select distinct c1 from s0",
+    "window_rank" ->
+      "select c0, c1, rank() over (partition by c0 order by c1 desc nulls last) as r from s0",
+    "window_first" ->
+      "select c0, c1, r from (select c0, c1, rank() over (partition by c0 order by c1 desc nulls last) as r from s0) where r = 1",
+    "window_left_join" ->
+      "select c0, c1, rank() over (partition by c0 order by c1 desc nulls last) as r from (select s0.c0 as c0, s1.c0 as c1 from s0 left join s1 on s0.c0 = s1.c1)"
   )
 
   // Compiles a SQL query and gives its plan with the compilation's context
@@ -165,23 +189,27 @@ class IncrementalConformanceTest extends UniTest:
     GenSQL.expand(r, ctx)
   )
 
-  // Runs each term of the delta plan of `q`, its changed scans reading table <source>_<side>, and
-  // the others <source>_old, <source>_new, or <source>_none
+  // Runs the terms of the delta plan of `q` that add rows (side "plus") or remove them ("minus"),
+  // its changed scans reading table <source>_plus or <source>_minus, and the others <source>_old,
+  // <source>_new, or <source>_none
   private def terms(q: Relation, side: String, changed: Set[String])(using Context): Seq[ZSet.Row] =
     IncrementalDelta
       .terms(
         q,
-        changed.contains,
+        (name, _) => changed.contains(name),
         (name, read) =>
           read match
-            case DeltaRead.Change =>
-              Some(s"${name}_${side}")
+            case DeltaRead.Inserted =>
+              Some(s"${name}_plus")
+            case DeltaRead.Deleted =>
+              Some(s"${name}_minus")
             case DeltaRead.Old =>
               Some(s"${name}_old")
             case DeltaRead.New =>
               Some(s"${name}_new")
             case DeltaRead.Empty =>
-              Some(s"${name}_none")
+              Some(s"${name}_none"),
+        plus = side == "plus"
       )
       .flatMap(t => ZSet.rowsOf(execute(t).batches))
 
@@ -258,9 +286,9 @@ class IncrementalConformanceTest extends UniTest:
   private val cases = arr(fixture("cases")).map(obj)
 
   test("the fixture has traces") {
-    cases.size shouldBe 78
+    cases.size shouldBe 150
     arr(fixture("keyed")).size shouldBe 6
-    arr(fixture("window")).size shouldBe 12
+    arr(fixture("window")).size shouldBe 18
     arr(fixture("changesets")).size shouldBe 7
   }
 
@@ -544,7 +572,11 @@ class IncrementalConformanceTest extends UniTest:
     "window_over_join" ->
       "select s0.c1 as c0, s1.c0 as c1 from s0 join s1 on s0.c0 = s1.c1 where s0.c0 > extract(day from now())",
     "window_union" ->
-      "select c0, c1 from s0 where c0 > extract(day from now()) union all select c0, c1 from s1"
+      "select c0, c1 from s0 where c0 > extract(day from now()) union all select c0, c1 from s1",
+    "window_left_side" ->
+      "select s0.c1 as c0, s1.c0 as c1 from (select c0, c1 from s0 where c0 > extract(day from now())) as s0 left join s1 on s0.c0 = s1.c1",
+    "window_over_left_join" ->
+      "select s0.c1 as c0, s1.c0 as c1 from s0 left join s1 on s0.c0 = s1.c1 where s0.c0 > extract(day from now())"
   )
 
   // A day of January 2026, in epoch microseconds

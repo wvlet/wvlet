@@ -114,3 +114,91 @@ model rc_recent_kinds with { materialized: 'incremental' } = {
   group by kind
   agg _.count as n
 }
+
+-- Left join, both sides changing
+model rc_left_regions with { materialized: 'incremental' } = {
+  from rc_orders left join rc_customers on rc_orders.customer = rc_customers.customer
+  select rc_orders.id, rc_customers.region, rc_orders.amount
+}
+
+-- The rows of a left join without a match
+model rc_unknown_customers with { materialized: 'incremental' } = {
+  from rc_orders as o
+  left join rc_customers as c on o.customer = c.customer
+  where c.customer is null
+  select o.id, o.customer
+}
+
+-- A chain of left joins, one over an incremental model of the same build and one of a source with
+-- itself on an inequality too
+model rc_left_chain with { materialized: 'incremental' } = {
+  from rc_orders as o
+  left join rc_by_kind as k on o.kind = k.kind
+  left join rc_orders as p on o.customer = p.customer and p.id < o.id
+  select o.id, k.total, p.id as earlier_id
+}
+
+-- A left join whose right side is a left join
+model rc_left_nested with { materialized: 'incremental' } = {
+  from rc_customers as c
+  left join {
+    from rc_orders as o
+    left join rc_big as b on o.id = b.id
+    select o.customer, o.id, b.doubled
+  } as x on c.customer = x.customer
+  select c.customer, x.id, x.doubled
+}
+
+-- An aggregation over a left join
+model rc_region_counts with { materialized: 'incremental' } = {
+  from rc_orders left join rc_customers on rc_orders.customer = rc_customers.customer
+  group by rc_customers.region
+  agg _.count as n, amount.sum as total
+}
+
+-- The same merged into the stored groups, unless a change on the right side retires unmatched rows
+model rc_kind_counts with { materialized: 'incremental' } = {
+  from rc_orders as o left join rc_customers as c on o.customer = c.customer
+  group by kind
+  agg _.count as n, region.count as known
+}
+
+model rc_match_count with { materialized: 'incremental' } = {
+  from rc_orders as o left join rc_customers as c on o.customer = c.customer
+  select count(*) as n, count(region) as known
+}
+
+-- A left join with constant rows, in a union all with constant rows
+model rc_named_kinds with { materialized: 'incremental' } = {
+  from rc_orders as o
+  left join [['a', 'first'], ['b', 'second']] as n(kind, name) on o.kind = n.kind
+  select o.id, n.name
+  concat {
+    from [[0, 'none']] as z(id, name)
+    select id::long as id, name
+  }
+}
+
+-- Window functions recomputed by partition
+model rc_ranked with { materialized: 'incremental' } = {
+  from rc_orders
+  select customer, id, amount,
+    row_number() over (partition by customer order by amount desc, id) as pos,
+    sum(amount) over (partition by customer, kind) as kind_total
+}
+
+-- The first row of each partition of a left join
+model rc_latest with { materialized: 'incremental' } = {
+  from rc_orders left join rc_customers on rc_orders.customer = rc_customers.customer
+  select rc_customers.region, rc_orders.id,
+    row_number() over (partition by region order by rc_orders.day desc, rc_orders.id) as pos
+  where pos = 1
+  select region, id
+}
+
+-- A time window on the left side of a left join
+model rc_recent_regions with { materialized: 'incremental' } = {
+  from rc_orders as o left join rc_customers as c on o.customer = c.customer
+  where o.day > current_date - '3 days':duration
+  select o.id, c.region
+}

@@ -406,19 +406,22 @@ end IncrementalSources
 
 /**
   * How a source scan of a delta term reads its source: at the version the model last read (`Old`),
-  * at the version the build reads (`New`), its change (`Change`), or no rows (`Empty`)
+  * at the version the build reads (`New`), the rows its change inserted (`Inserted`) or deleted
+  * (`Deleted`), or no rows (`Empty`)
   */
 enum DeltaRead:
   case Old
   case New
-  case Change
+  case Inserted
+  case Deleted
   case Empty
 
 /**
   * The delta rules of incremental models (DBSP's Z-set algebra, `formal/WvletFormal/Incremental/`).
   * Linear operators (scans, filters, deterministic projections, and `union all`) pass a change
-  * through, and an inner join is bilinear: Δ(L ⋈ R) = ΔL ⋈ R_new + L_old ⋈ ΔR. The delta plan is a
-  * list of ordinary queries ([[terms]]), one per scan of a changed source
+  * through, an inner join is bilinear: Δ(L ⋈ R) = ΔL ⋈ R_new + L_old ⋈ ΔR, and a left join is
+  * linear in its left side: Δ(L ⟕ R) = ΔL ⟕ R_new + (L_old ⟕ R_new − L_old ⟕ R_old). The delta plan
+  * is a list of ordinary queries ([[terms]]), each adding or removing rows
   */
 object IncrementalDelta:
 
@@ -432,6 +435,9 @@ object IncrementalDelta:
           Some(s"reading ${t.name.fullName} ${t.pin.get.wvlet}")
         case _: TableScan | _: TableRef | _: EmptyRelation =>
           None
+        // Constant rows are a source that never changes
+        case v: Values =>
+          v.rows.flatMap(exprRule(_)).headOption
         case f: Filter =>
           exprRule(f.filterExpr).orElse(rel(f.child))
         case p @ (
@@ -446,7 +452,7 @@ object IncrementalDelta:
           rel(u.left).orElse(rel(u.right))
         case c: Concat =>
           rel(c.left).orElse(rel(c.right))
-        case j: Join if isInnerJoin(j) =>
+        case j: Join if hasJoinRule(j) =>
           joinCond(j.cond).orElse(rel(j.left)).orElse(rel(j.right))
         case w @ (_: Query | _: BracedRelation | _: AliasedRelation | _: NamedRelation) =>
           rel(w.asInstanceOf[UnaryRelation].child)
@@ -462,7 +468,8 @@ object IncrementalDelta:
         case _ =>
           None
 
-    // A key-local operator at the top (an aggregation or `distinct`) needs a delta rule for its input
+    // A key-local operator at the top (an aggregation, `distinct`, or partitioned windows) needs a
+    // delta rule for its input
     KeyedDelta.of(body) match
       case Some(Right(k)) =>
         rel(k.input)
@@ -475,11 +482,25 @@ object IncrementalDelta:
 
   /**
     * Why expression `e` has no delta rule: a window function, a subquery, or an aggregation, unless
-    * `allowAggregates` (the items of an aggregation)
+    * `allowAggregates` (the items of an aggregation). With `allowWindows` (the items of a
+    * projection keyed by its windows' partitions), the operands of a window function need the rule
     */
-  private[pipeline] def exprRule(e: Expression, allowAggregates: Boolean = false): Option[String] =
+  private[pipeline] def exprRule(
+      e: Expression,
+      allowAggregates: Boolean = false,
+      allowWindows: Boolean = false
+  ): Option[String] =
     def expr(e: Expression): Option[String] =
       e match
+        case w: WindowApply if allowWindows =>
+          (AggregationFunctions.operandsOf(w.base).getOrElse(List(w.base)) :+ w.window)
+            .flatMap(expr)
+            .headOption
+        case f: FunctionApply if allowWindows && f.window.isDefined =>
+          (
+            AggregationFunctions.operandsOf(f.copy(window = None)).getOrElse(f.args ++ f.filter) ++
+              f.window
+          ).flatMap(expr).headOption
         case _: WindowApply =>
           Some("a window function")
         case f: FunctionApply if f.window.isDefined =>
@@ -505,12 +526,15 @@ object IncrementalDelta:
           e.children.flatMap(expr).headOption
     expr(e)
 
-  // Inner and cross joins are bilinear. Outer joins add unmatched rows, and an asof join picks one
-  // match per row, so neither is
-  private def isInnerJoin(j: Join): Boolean =
+  end exprRule
+
+  // Inner and cross joins are bilinear, and a left join is linear in its left side. Right and full
+  // joins, and an asof join, which picks one match per row, have no rule
+  private def hasJoinRule(j: Join): Boolean =
     !j.asof && (
       j.joinType match
-        case JoinType.InnerJoin | JoinType.CrossJoin | JoinType.ImplicitJoin =>
+        case JoinType.InnerJoin | JoinType.CrossJoin | JoinType.ImplicitJoin | JoinType
+              .LeftOuterJoin =>
           true
         case _ =>
           false
@@ -527,52 +551,103 @@ object IncrementalDelta:
         None
 
   /**
-    * The delta plan of `body`, whose operators all have a delta rule ([[noDeltaRule]]): one query
-    * per scan of a source that `changed` holds, each reading that scan's change. The scans on the
-    * right side of each join it is in read the new version of their sources, those on the left side
-    * the old version, and those on the other side of each `union all` no rows. `replace` gives the
-    * table a scan of a source reads, or None to keep the scan
+    * The terms of the delta plan of `body`, whose operators all have a delta rule
+    * ([[noDeltaRule]]), that add rows (`plus`) or that remove them: ordinary queries, whose results
+    * are the inserted or the deleted rows of the query, before cancelling the rows both sides share
+    * (`terms` in the Lean model). A scan of a source gives a term reading its inserted rows, which
+    * adds, and one reading its deleted rows, which removes, each when `changed` says the source has
+    * such rows. In a term, the scans on the right side of each join it is in read the new version
+    * of their sources, those on the left side the old version, and those on the other side of each
+    * `union all` no rows. A left join whose right side changed adds its old left side joined with
+    * the new right side and removes it joined with the old one, for the left rows the change can
+    * affect ([[LeftJoinRestriction]]). `replace` gives the table a scan of a source reads, or None
+    * to keep the scan
     */
   def terms(
       body: Relation,
-      changed: String => Boolean,
-      replace: (String, DeltaRead) => Option[String]
+      changed: (String, Boolean) => Boolean,
+      replace: (String, DeltaRead) => Option[String],
+      plus: Boolean
   ): List[Relation] =
-    def reading(r: Relation, read: DeltaRead): Relation        = substitute(r, replace(_, read))
-    def withChild(u: UnaryRelation, child: Relation): Relation = u
-      .transformChildren {
-        case c if c eq u.child =>
-          child
-      }
-      .asInstanceOf[Relation]
-    def termsOf(r: Relation): List[Relation] =
+    def reading(r: Relation, read: DeltaRead): Relation =
+      if read == DeltaRead.Empty then
+        noRows(r, replace(_, read))
+      else
+        substitute(r, replace(_, read))
+    // Each term, and whether it adds rows
+    def termsOf(r: Relation): List[(Boolean, Relation)] =
+      def each(terms: List[(Boolean, Relation)])(f: Relation => Relation) = terms.map((p, t) =>
+        (p, f(t))
+      )
       r match
         case s if scanOf(s).nonEmpty =>
-          if changed(scanOf(s).get) then
-            List(reading(s, DeltaRead.Change))
-          else
-            Nil
+          List(true -> DeltaRead.Inserted, false -> DeltaRead.Deleted).collect {
+            case (p, read) if changed(scanOf(s).get, p) =>
+              (p, reading(s, read))
+          }
+        case j: Join if j.joinType == JoinType.LeftOuterJoin =>
+          val right = termsOf(j.right).map(_._2)
+          each(termsOf(j.left))(t => j.copy(left = t, right = reading(j.right, DeltaRead.New))) ++ {
+            if right.isEmpty then
+              Nil
+            else
+              val old  = reading(j.left, DeltaRead.Old)
+              val left = LeftJoinRestriction.of(j, right).fold(old)(f => Filter(old, f, j.span))
+              List(
+                true  -> j.copy(left = left, right = reading(j.right, DeltaRead.New)),
+                false -> j.copy(left = left, right = reading(j.right, DeltaRead.Old))
+              )
+          }
         case j: Join =>
-          termsOf(j.left).map(t => j.copy(left = t, right = reading(j.right, DeltaRead.New))) ++
-            termsOf(j.right).map(t => j.copy(left = reading(j.left, DeltaRead.Old), right = t))
+          each(termsOf(j.left))(t => j.copy(left = t, right = reading(j.right, DeltaRead.New))) ++
+            each(termsOf(j.right))(t => j.copy(left = reading(j.left, DeltaRead.Old), right = t))
         case u: Union =>
-          termsOf(u.left).map(t => u.copy(left = t, right = reading(u.right, DeltaRead.Empty))) ++
-            termsOf(u.right).map(t => u.copy(left = reading(u.left, DeltaRead.Empty), right = t))
+          each(termsOf(u.left))(t => u.copy(left = t, right = reading(u.right, DeltaRead.Empty))) ++
+            each(termsOf(u.right))(t => u.copy(left = reading(u.left, DeltaRead.Empty), right = t))
         case c: Concat =>
-          termsOf(c.left).map(t => c.copy(left = t, right = reading(c.right, DeltaRead.Empty))) ++
-            termsOf(c.right).map(t => c.copy(left = reading(c.left, DeltaRead.Empty), right = t))
+          each(termsOf(c.left))(t => c.copy(left = t, right = reading(c.right, DeltaRead.Empty))) ++
+            each(termsOf(c.right))(t => c.copy(left = reading(c.left, DeltaRead.Empty), right = t))
         case u: UnaryRelation =>
-          termsOf(u.child).map(withChild(u, _))
+          each(termsOf(u.child))(withChild(u, _))
         case _ =>
           Nil
+      end match
+    end termsOf
 
-    termsOf(body)
+    termsOf(body).collect {
+      case (p, t) if p == plus =>
+        t
+    }
 
   end terms
 
+  /** `u` over `child` instead of its own */
+  private[pipeline] def withChild(u: UnaryRelation, child: Relation): Relation = u
+    .transformChildren {
+      case c if c eq u.child =>
+        child
+    }
+    .asInstanceOf[Relation]
+
+  /**
+    * `r` without rows, for its schema: its scans read the empty tables `empty` gives, and a filter
+    * drops the constant rows of `values`, which no scan holds
+    */
+  def noRows(r: Relation, empty: String => Option[String]): Relation =
+    var constant = false
+    r.traverse { case _: Values =>
+      constant = true
+    }
+    val scans = substitute(r, empty)
+    if constant then
+      Filter(scans, FalseLiteral(r.span), r.span)
+    else
+      scans
+
   /**
     * The changed sources that a term of the delta plan reads at the old version: those on the left
-    * side of a join whose right side scans a changed source
+    * side of a join whose right side scans a changed source, and for a left join, those on that
+    * right side too
     */
   def oldReads(body: Relation, changed: String => Boolean): Set[String] =
     def scans(r: Relation): List[String] =
@@ -584,8 +659,11 @@ object IncrementalDelta:
       b.result()
     val reads = Set.newBuilder[String]
     body.traverse { case j: Join =>
-      if scans(j.right).exists(changed) then
+      val right = scans(j.right).filter(changed)
+      if right.nonEmpty then
         reads ++= scans(j.left).filter(changed)
+        if j.joinType == JoinType.LeftOuterJoin then
+          reads ++= right
     }
     reads.result()
 
@@ -623,8 +701,6 @@ object IncrementalDelta:
         "order by"
       case _: Limit | _: Offset =>
         "limit"
-      case _: Values =>
-        "values"
       case other =>
         other.nodeName
 

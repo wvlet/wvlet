@@ -510,7 +510,9 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
       |}
       |""".stripMargin
 
-  test("apply the changes of both sides of inner joins, self-joins, and their downstream models") {
+  test(
+    "apply the changes of both sides of inner and left joins, self-joins, and their downstream models"
+  ) {
     val dir = project(joinModels)
     build(dir)
     val models = List("inc_names", "inc_big", "inc_named", "inc_pairs", "inc_left")
@@ -528,8 +530,7 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     // An upstream model's change passes to the join reading it in the same build
     actionOf(appended, "inc_named") shouldBe Some("incremental (2 changes)")
     actionOf(appended, "inc_pairs") shouldBe Some("incremental (1 change)")
-    actionOf(appended, "inc_left") shouldBe
-      Some("full (inc_orders, inc_customers changed, left join has no delta rule)")
+    actionOf(appended, "inc_left") shouldBe Some("incremental (2 changes)")
     idsOf(dir, "inc_names") shouldContain "[1, 2, 3, 4, 5]"
     idsOf(dir, "inc_pairs") shouldContain "[103, 204]"
 
@@ -542,6 +543,8 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     val deleted = build(dir, models)
     actionOf(deleted, "inc_names") shouldBe Some("incremental (2 changes)")
     actionOf(deleted, "inc_big") shouldBe Some("incremental (1 change)")
+    // The orders of the deleted customer stay, without its name
+    actionOf(deleted, "inc_left") shouldBe Some("incremental (5 changes)")
     // Read from the upstream model's version before this build's write
     actionOf(deleted, "inc_named") shouldBe Some("incremental (2 changes)")
     idsOf(dir, "inc_named") shouldContain "[2, 4, 5]"
@@ -554,6 +557,31 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     val incremental = ids
     build(dir, models, fullRefresh = true)
     ids shouldBe incremental
+  }
+
+  test("count a row once when the right side of a left join gains its match") {
+    val dir = project("""model lj_orders with { materialized: 'table' } = {
+        |  from [[1, 10], [2, 20], [3, 30]] as t(id, customer_id)
+        |}
+        |
+        |model lj_customers with { materialized: 'table' } = {
+        |  from [[10, 'a']] as t(customer_id, name)
+        |}
+        |
+        |model lj_counts with { materialized: 'incremental' } = {
+        |  from lj_orders as o left join lj_customers as c on o.customer_id = c.customer_id
+        |  select count(*) as id, count(name) as named
+        |}
+        |""".stripMargin)
+    build(dir)
+    // Only an insert, but order 2 loses its row without a customer: the stored count can't merge
+    runOn(dir, "from [[20, 'b']] as t(customer_id, name)\nappend to d.main.lj_customers")
+    actionOf(build(dir, List("lj_counts")), "lj_counts") shouldBe Some("incremental (2 changes)")
+    idsOf(dir, "lj_counts") shouldContain "[3]"
+    // An insert on the left side merges
+    runOn(dir, "from [[4, 20]] as t(id, customer_id)\nappend to d.main.lj_orders")
+    actionOf(build(dir, List("lj_counts")), "lj_counts") shouldBe Some("incremental (2 changes)")
+    idsOf(dir, "lj_counts") shouldContain "[4]"
   }
 
   test("print the incremental action of a join model with --dry-run") {

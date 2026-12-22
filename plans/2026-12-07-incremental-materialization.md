@@ -161,6 +161,7 @@ Lane: **Standard**, approved by the user on 2026-12-07. It adds model syntax and
 5. Linear and per-group aggregates, `distinct`, `model ... extends` keys with keyed apply, the context-function class, and the time-window filter rule.
 6. The randomized checker, the cdp-bench arm, and the docs.
    - Revised on 2026-12-11: split into 6a (the randomized checker, `spec/incremental/`) and 6c (the docs). The user deferred 6b, the cdp-bench arm `L2-auto`: most `L0` Flows use outer joins, window functions, or repeated unification passes, which have no delta rule yet, so the arm would rebuild nearly every output. It follows delta rules for outer joins and partitioned windows.
+   - Revised on 2026-12-22: the user lifted the hold on 6b. Left joins, partitioned windows, and constant rows have delta rules; right and full joins keep rebuilding, as no cdp-bench Flow uses them.
 7. Remove `subscribe()`, `Incrementalize`'s old rules, and the `IncrementalTableScan` and `IncrementalAppend` nodes. Rewrite the front-page example.
 
 ## Alternatives and Why Not?

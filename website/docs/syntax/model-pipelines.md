@@ -203,6 +203,21 @@ model sales_by_day with { materialized: 'incremental' } = {
 - A filter on the aggregated rows (`having`, or `where` after `agg`) and a projection that keeps the group keys work the same way.
 - A model reading an aggregation model in the same build receives only the changed groups.
 
+### Window functions
+
+Window functions with `partition by` are refreshed by partition:
+
+```wvlet
+model latest_orders with { materialized: 'incremental' } = {
+  from orders
+  select customer_id, order_id, amount,
+    row_number() over (partition by customer_id order by order_date desc, order_id) as pos
+  where pos = 1
+}
+```
+
+The build recomputes the partitions whose rows changed and leaves the others as they are. Keep the `partition by` columns in the output. When windows have different partitions, keep a column they all share. Add a unique column to `order by`, as above: rows that tie can come out in any order, in an incremental build as in a full one.
+
 ### Time windows
 
 A build reads `current_date`, `current_timestamp`, and `now()` as the time it started, and records that time with the model. In one filter, they define a time window that moves with each build:
@@ -214,11 +229,11 @@ model recent_orders with { materialized: 'incremental' } = {
 }
 ```
 
-When the window moves, for example on the next day, the build deletes the rows that left the window and inserts the rows that entered it, along with any change to the sources, without rebuilding the model. A build on the same day finds nothing to do (`no data`) when the sources didn't change. The filter can come before an aggregation, so a model can count the orders of the last 7 days by day or by customer; only the groups whose rows entered or left the window change. A model that uses these functions in more than one filter, outside a filter (for example `add current_date as built_on`), or in a filter after an aggregation is rebuilt on every build.
+When the window moves, for example on the next day, the build deletes the rows that left the window and inserts the rows that entered it, along with any change to the sources, without rebuilding the model. A build on the same day finds nothing to do (`no data`) when the sources didn't change. The filter can come before an aggregation, so a model can count the orders of the last 7 days by day or by customer; only the groups whose rows entered or left the window change. A model that uses these functions in more than one filter, outside a filter (for example `add current_date as built_on`), in a filter after an aggregation, or on the right side of a left join is rebuilt on every build.
 
 ### When a model rebuilds
 
-Outer joins, window functions, nested aggregations, subqueries, `order by`, and `limit` still rebuild the model when a source changes, with the reason shown, for example `full (orders changed, left join has no delta rule)`. A model also rebuilds:
+Right and full joins, window functions without `partition by`, nested aggregations, subqueries, `order by`, and `limit` rebuild the model when a source changes, with the reason shown, for example `full (orders changed, full join has no delta rule)`. To avoid a rebuild for nested aggregations, split them into one incremental model per aggregation. A model also rebuilds:
 
 - When an upstream `table` model was rebuilt in the same build.
 - When a refresh would read more than half as much data as a rebuild (`too many changes`).
@@ -469,7 +484,7 @@ Unknown keys print a warning, so older `wvlet` releases can read manifests that 
 |-----|-------|
 | Models and `ref()` | `model` definitions referenced by name, type-checked at compile time |
 | Materializations: view, table, ephemeral | `with { materialized: ... }` |
-| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner join, aggregation, and `distinct` queries, with no `is_incremental()` filters to write. Outer joins and window functions are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
+| Incremental models | [`materialized: 'incremental'`](#incremental-models), skipped while their sources are unchanged and refreshed with only the changed rows for scan, filter, projection, inner and left join, aggregation, `distinct`, and partitioned window queries, with no `is_incremental()` filters to write. Right and full joins are rebuilt for now. Keyed upserts with [`append to t on keys`](table-management.md#keyed-append-insert-or-update) |
 | `dbt build --select` | `wvlet build -s` |
 | Sources | [`table` declarations](types.md#declaring-table-schemas) bound to `catalog.schema`. Freshness checks are planned |
 | Seeds | `from 'file.csv'` with [`save to t if not exists`](table-management.md#seeding-a-table-once) |

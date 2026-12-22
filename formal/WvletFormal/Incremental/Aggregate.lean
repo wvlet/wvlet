@@ -1,14 +1,17 @@
 /-
 Licensed under the Apache License, Version 2.0.
 
-The delta rules of aggregations and `distinct` (DBSP, VLDB '23; Enzyme), as `wvlet build`
-refreshes `materialized: 'incremental'` models that group their rows.
+The delta rules of aggregations, `distinct`, and partitioned window functions (DBSP, VLDB '23;
+Enzyme), as `wvlet build` refreshes `materialized: 'incremental'` models that group their rows.
 
 An aggregation is not linear, but it is local to its keys (`KeyLocal`): the output rows of a key
 depend only on the input rows of that key. Grouping (`groupAgg`, one row `(k, f group)` per key)
 and `distinct` (`dedup`, a row is its own key) are key-local (`groupAgg_local`, `dedup_local`), and
-so is a filter of their output (`filter_local`), such as `having`. Their input is a query with a
-delta rule (`ZSet.lean`, `Join.lean`), whose change `dz` the build computes as before.
+so is a filter of their output (`filter_local`), such as `having`. Window functions partitioned by a
+key are key-local too (`partitioned_local`): a row's values depend only on the rows of its
+partition, and the row keeps its key. Windows with different partitions share the key of the
+columns they have in common, as every partition lies in one group of those. Their input is a query
+with a delta rule (`ZSet.lean`, `Join.lean`), whose change `dz` the build computes as before.
 
 - Recompute (`recompute_correct`): the keys of the input rows whose weight changed (`ck`) are the
   only keys whose output rows can change. The build evaluates the operator over the new input for
@@ -230,6 +233,58 @@ theorem dedup_invariant : CountInvariant (dedup (α := α)) := by
   simp only [count_dedup, mem_of_sameCounts h b]
 
 end Distinct
+
+section Partition
+
+variable {α β κ : Type} [DecidableEq α] [DecidableEq β] [DecidableEq κ]
+
+/-- An operator that computes the rows of each key from the input rows of that key: windows. -/
+def partitioned (key : α → κ) (g : κ → List α → List β) (xs : List α) : List β :=
+  (dedup (xs.map key)).flatMap fun k => g k (group key xs k)
+
+omit [DecidableEq α] in
+private theorem count_flatMap_keys (outKey : β → κ) (h : κ → List β)
+    (hk : ∀ k, ∀ b ∈ h k, outKey b = k) (L : List κ) (hn : L.Nodup) (b : β) :
+    (L.flatMap h).count b = if outKey b ∈ L then (h (outKey b)).count b else 0 := by
+  induction L with
+  | nil => simp
+  | cons k L ih =>
+    rw [List.nodup_cons] at hn
+    rw [List.flatMap_cons, List.count_append, ih hn.2]
+    by_cases hb : outKey b = k
+    · subst hb; simp [hn.1]
+    · have : (h k).count b = 0 := List.count_eq_zero.mpr fun hm => hb (hk k b hm)
+      simp [this, hb]
+
+omit [DecidableEq α] in
+theorem count_partitioned (key : α → κ) (outKey : β → κ) (g : κ → List α → List β)
+    (hk : ∀ k ys, ∀ b ∈ g k ys, outKey b = k) (xs : List α) (b : β) :
+    (partitioned key g xs).count b =
+      if outKey b ∈ xs.map key then (g (outKey b) (group key xs (outKey b))).count b else 0 := by
+  unfold partitioned
+  rw [count_flatMap_keys outKey (fun k => g k (group key xs k)) (fun k => hk k _) _ (nodup_dedup _)]
+  simp only [mem_dedup]
+
+omit [DecidableEq α] in
+/-- Window functions are key-local when every row keeps the key its windows are partitioned by. -/
+theorem partitioned_local (key : α → κ) (outKey : β → κ) (g : κ → List α → List β)
+    (hk : ∀ k ys, ∀ b ∈ g k ys, outKey b = k) : KeyLocal (partitioned key g) key outKey := by
+  intro xs b
+  rw [count_partitioned key outKey g hk, count_partitioned key outKey g hk, group_filter]
+  simp only [mem_keys_filter]
+
+/-- Window functions that depend only on the rows of their partition, not on their order. -/
+theorem partitioned_invariant (key : α → κ) (outKey : β → κ) (g : κ → List α → List β)
+    (hk : ∀ k ys, ∀ b ∈ g k ys, outKey b = k)
+    (hg : ∀ k xs ys, SameCounts xs ys → SameCounts (g k xs) (g k ys)) :
+    CountInvariant (partitioned key g) := by
+  intro xs ys h b
+  have hgroup : SameCounts (group key xs (outKey b)) (group key ys (outKey b)) :=
+    sameCounts_filter h _
+  rw [count_partitioned key outKey g hk, count_partitioned key outKey g hk, hg _ _ _ hgroup b]
+  simp only [mem_keys_of_sameCounts key h]
+
+end Partition
 
 section Merge
 

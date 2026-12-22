@@ -10,15 +10,19 @@ files of each source at the recorded version (`before`) and the current one (`af
 appends to the groups of existing rows, a delete by a rewritten file, a compaction that merges files
 with a new row, a replaced table, and no change. The linear queries are a scan, a filter, a
 projection, and a `union all` of both sources (`ZSet.lean`); the join queries (`Join.lean`) are an inner join, a self-join, a filter and
-projection over a join, a three-way join, and a join in a `union all`. A join's delta is its terms
-(`JQuery.terms`) run over the added rows and over the retired rows. The fixture records the retired
+projection over a join, a three-way join, a join in a `union all`, and left joins: one, its rows
+without a match (an antijoin), a chain of two, one whose right side is a join, one whose right side
+is a left join, one of a source with itself, one on the left of an inner join, and one in a `union
+all` with constant rows. A join's delta is its signed terms (`JQuery.terms`): the added ones minus
+the subtracted ones. The fixture records the retired
 and added file ids of each source, the consolidated change of the query over the sources' changes
 (`delta`), and the apply of that change to the model's table at the old result (split into two
 files) and to a table missing its first row, which fails when the change deletes that row's last
 copy.
 
 The aggregation queries (`Aggregate.lean`) are a grouping with count, sum, and max, the same with
-`having`, a grouping over a join, and `distinct`. Their cases also record the keys of the input rows
+`having`, a grouping over a join, one over a left join, `distinct`, and window functions: `rank`
+partitioned by c0, its first rows (a filter over it), and a window over a left join. Their cases also record the keys of the input rows
 whose weight changed (`keys`), the change of recomputing those keys (`delta`), and, for an
 insert-only change of a grouping whose aggregates all merge, the merge of the stored rows with the
 aggregates of the inserted rows (`merged`).
@@ -49,7 +53,8 @@ transaction, paired by the first column, and the net change.
 
 The window cases (`Window.lean`) move the time of a filter `c0 > t`, where `t` is the day of the
 month of `now()`, from `old` to `new`, with the sources unchanged: a filter on `s0`, the
-filter on one side of a join, the filter over a join, and the filter in a `union all`. The filter is
+filter on one side of a join, the filter over a join, the filter in a `union all`, the filter on the
+left side of a left join, and the filter over a left join. The filter is
 the placeholder source 2, read through the delta plan's terms (`window_terms`) over the rows
 entering the window and over the rows leaving it.
 -/
@@ -112,7 +117,21 @@ def eqv (x y : Option Int) : Bool :=
 /-- `s0 join s1 on s0.c0 = s1.c1`, keeping every column. -/
 def joinKey (a b : Row) : Option Row := if eqv (col a 0) (col b 1) then some (a ++ b) else none
 
-/-- Queries with inner joins and their SQL text over `s0` and `s1`. -/
+/-- The row of a left row without a match: NULL right columns. -/
+def pad2 (a : Row) : Row := a ++ [none, none]
+
+/-- `a.c1 > b.c1`; a NULL doesn't pass. -/
+def gtCol (a b : Row) : Bool :=
+  match col a 1, col b 1 with | some x, some y => decide (x > y) | _, _ => false
+
+/-- `a.c0 = b.c0`, keeping every column. -/
+def joinFirst (a b : Row) : Option Row := if eqv (col a 0) (col b 0) then some (a ++ b) else none
+
+/-- `select s0.c0, s1.c0 as c1 from s0 join s1 on s0.c0 = s1.c1` -/
+def joined : JQuery Nat Row :=
+  .project (fun r => [col r 0, col r 2]) (.join joinKey (.scan 0) (.scan 1))
+
+/-- Queries with inner and left joins and their SQL text over `s0` and `s1`. -/
 def joinQueries : List (String × JQuery Nat Row) :=
   [("join", .project (fun r => [col r 1, col r 2]) (.join joinKey (.scan 0) (.scan 1))),
    ("self_join", .join (fun a b => if eqv (col a 1) (col b 1) then some [col a 0, col b 0] else none)
@@ -123,7 +142,27 @@ def joinQueries : List (String × JQuery Nat Row) :=
         else none)
       (.join joinKey (.scan 0) (.scan 1)) (.scan 1)),
    ("join_union", .unionAll (.project (fun r => [col r 1, col r 2])
-      (.join joinKey (.scan 0) (.scan 1))) (.scan 1))]
+      (.join joinKey (.scan 0) (.scan 1))) (.scan 1)),
+   ("left_join", .project (fun r => [col r 1, col r 2]) (.leftJoin joinKey pad2 (.scan 0) (.scan 1))),
+   ("left_join_unmatched", .project (fun r => [col r 0, col r 1])
+      (.filter (fun r => (col r 3).isNone) (.leftJoin joinKey pad2 (.scan 0) (.scan 1)))),
+   ("left_join_chain", .project (fun r => [col r 2, col r 4])
+      (.leftJoin (fun x c => if eqv (col x 2) (col c 0) then some (x ++ c) else none) pad2
+        (.leftJoin joinKey pad2 (.scan 0) (.scan 1)) (.scan 1))),
+   ("left_join_right_join", .project (fun r => [col r 1, col r 2])
+      (.leftJoin joinFirst pad2 (.scan 0) joined)),
+   ("left_join_right_left_join", .project (fun r => [col r 1, col r 2])
+      (.leftJoin joinFirst pad2 (.scan 1)
+        (.project (fun r => [col r 1, col r 2]) (.leftJoin joinKey pad2 (.scan 0) (.scan 1))))),
+   ("left_join_self", .project (fun r => [col r 0, col r 2])
+      (.leftJoin (fun a b => if eqv (col a 0) (col b 0) && gtCol a b then some (a ++ b) else none) pad2
+        (.scan 0) (.scan 0))),
+   ("left_join_then_join", .project (fun r => [col r 2, col r 4])
+      (.join (fun x c => if eqv (col x 0) (col c 1) then some (x ++ c) else none)
+        (.leftJoin joinKey pad2 (.scan 0) (.scan 1)) (.scan 1))),
+   ("left_join_union_values", .unionAll
+      (.project (fun r => [col r 1, col r 2]) (.leftJoin joinKey pad2 (.scan 0) (.scan 1)))
+      (.scan 3))]
 
 def r (a b : Option Int) : Row := [a, b]
 
@@ -158,7 +197,13 @@ def changes : List (String × List (File Row) × List (File Row) × List (File R
       [⟨1, [r (some 1) (some 10)]⟩], [⟨1, [r (some 1) (some 10)]⟩],
       [g1], [g1])]
 
-def envOf (a b : List Row) : Nat → List Row := fun s => if s = 0 then a else if s = 1 then b else []
+/-- Sources `s0`, `s1`, and the constant rows `[[7, 7], [8, NULL]]` as source 3. -/
+def envOf (a b : List Row) : Nat → List Row := fun s =>
+  if s = 0 then a else if s = 1 then b
+  else if s = 3 then [[some 7, some 7], [some 8, none]] else []
+
+/-- The changed rows of `s0` and `s1`; constant rows never change. -/
+def changeEnv (a b : List Row) : Nat → List Row := fun s => if s = 0 then a else if s = 1 then b else []
 
 def zenvOf (a b : ZSet Row) : Nat → ZSet Row := fun s =>
   if s = 0 then a else if s = 1 then b else []
@@ -198,20 +243,24 @@ def caseJson (c : String × List (File Row) × List (File Row) × List (File Row
     (change (rowsOf (added b1 a1)) (rowsOf (retired b1 a1)))) q.2
   caseJsonOf c q.1 old new (consolidate dz)
 
-/-- A join query's case: its terms over the added rows minus its terms over the retired rows. -/
+/-- The rows of the added and of the subtracted delta terms of a query over a change. -/
+def sidesOf (c : String × List (File Row) × List (File Row) × List (File Row) × List (File Row))
+    (q : JQuery Nat Row) : List Row × List Row :=
+  let (_, b0, a0, b1, a1) := c
+  let env := JQuery.termEnv (envOf (rowsOf b0) (rowsOf b1)) (envOf (rowsOf a0) (rowsOf a1))
+    (changeEnv (rowsOf (added b0 a0)) (rowsOf (added b1 a1)))
+    (changeEnv (rowsOf (retired b0 a0)) (rowsOf (retired b1 a1)))
+  (evalSide env true (JQuery.terms q), evalSide env false (JQuery.terms q))
+
+/-- A join query's case: its added terms minus its subtracted terms. -/
 def joinCaseJson (c : String × List (File Row) × List (File Row) × List (File Row) ×
     List (File Row)) (q : String × JQuery Nat Row) : String :=
   let (_, b0, a0, b1, a1) := c
-  let oldEnv := envOf (rowsOf b0) (rowsOf b1)
-  let newEnv := envOf (rowsOf a0) (rowsOf a1)
-  let plus := evalAll (JQuery.termEnv oldEnv newEnv (envOf (rowsOf (added b0 a0)) (rowsOf (added b1 a1))))
-    (JQuery.terms q.2)
-  let minus := evalAll (JQuery.termEnv oldEnv newEnv
-    (envOf (rowsOf (retired b0 a0)) (rowsOf (retired b1 a1)))) (JQuery.terms q.2)
-  caseJsonOf c q.1 (JQuery.eval oldEnv q.2) (JQuery.eval newEnv q.2)
-    (consolidate (change plus minus))
+  let (plus, minus) := sidesOf c q.2
+  caseJsonOf c q.1 (JQuery.eval (envOf (rowsOf b0) (rowsOf b1)) q.2)
+    (JQuery.eval (envOf (rowsOf a0) (rowsOf a1)) q.2) (consolidate (change plus minus))
 
-/-- An aggregation or `distinct` over a query with a delta rule. -/
+/-- An aggregation, `distinct`, or window functions over a query with a delta rule. -/
 structure AggQuery where
   input : JQuery Nat Row
   /-- The key of an input row. -/
@@ -243,6 +292,18 @@ def key0 (r : Row) : Row := [col r 0]
 
 def atLeast2 (r : Row) : Bool := match col r 1 with | some n => decide (n ≥ 2) | none => false
 
+/-- Orders c1 descending, NULLs last. -/
+def before (x y : Option Int) : Bool :=
+  match x, y with
+  | some a, some b => decide (a > b)
+  | some _, none => true
+  | none, _ => false
+
+/-- `rank() over (partition by c0 order by c1 desc nulls last)` added to the rows of a partition. -/
+def rankRows (g : List Row) : List Row :=
+  g.map fun a => [col a 0, col a 1,
+    some (((g.filter fun b => before (col b 1) (col a 1)).length : Int) + 1)]
+
 /-- Aggregation queries and their SQL text over `s0` and `s1`. -/
 def aggQueries : List (String × AggQuery) :=
   [("group_sum", ⟨.scan 0, key0, groupRows key0 countSumMax, key0,
@@ -251,7 +312,16 @@ def aggQueries : List (String × AggQuery) :=
       key0, none⟩),
    ("group_join", ⟨.join joinKey (.scan 0) (.scan 1), fun r => [col r 2],
       groupRows (fun r => [col r 2]) countSum, key0, some (countSum, mergeCountSum)⟩),
-   ("distinct", ⟨.project (fun r => [col r 1]) (.scan 0), id, dedup, id, none⟩)]
+   ("group_left_join", ⟨.leftJoin joinKey pad2 (.scan 0) (.scan 1), fun r => [col r 2],
+      groupRows (fun r => [col r 2]) countSum, key0, none⟩),
+   ("distinct", ⟨.project (fun r => [col r 1]) (.scan 0), id, dedup, id, none⟩),
+   ("window_rank", ⟨.scan 0, key0, partitioned key0 (fun _ => rankRows), key0, none⟩),
+   ("window_first", ⟨.scan 0, key0,
+      fun xs => (partitioned key0 (fun _ => rankRows) xs).filter (fun r => col r 2 == some 1),
+      key0, none⟩),
+   ("window_left_join", ⟨.project (fun r => [col r 0, col r 2])
+      (.leftJoin joinKey pad2 (.scan 0) (.scan 1)), key0, partitioned key0 (fun _ => rankRows),
+      key0, none⟩)]
 
 def noneRetired (c : String × List (File Row) × List (File Row) × List (File Row) ×
     List (File Row)) : Bool :=
@@ -265,11 +335,7 @@ def aggCaseJson (c : String × List (File Row) × List (File Row) × List (File 
   let a := q.2
   let oldEnv := envOf (rowsOf b0) (rowsOf b1)
   let newEnv := envOf (rowsOf a0) (rowsOf a1)
-  let ts := JQuery.terms a.input
-  let plus := evalAll (JQuery.termEnv oldEnv newEnv (envOf (rowsOf (added b0 a0))
-    (rowsOf (added b1 a1)))) ts
-  let minus := evalAll (JQuery.termEnv oldEnv newEnv (envOf (rowsOf (retired b0 a0))
-    (rowsOf (retired b1 a1)))) ts
+  let (plus, minus) := sidesOf c a.input
   let dz := consolidate (change plus minus)
   let ck := dedup (dz.map fun e => a.key e.1)
   let old := a.op (JQuery.eval oldEnv a.input)
@@ -324,7 +390,12 @@ def windowQueries : List (String × (List Row → List Row → List Row) × JQue
      .project (fun r => [col r 1, col r 2]) (.join joinKey (.scan 2) (.scan 1))),
    ("window_over_join", (fun a b => JQuery.eval (envOf a b) (.join joinKey (.scan 0) (.scan 1))),
      .project (fun r => [col r 1, col r 2]) (.scan 2)),
-   ("window_union", (fun a _ => a), .unionAll (.scan 2) (.scan 1))]
+   ("window_union", (fun a _ => a), .unionAll (.scan 2) (.scan 1)),
+   ("window_left_side", (fun a _ => a),
+     .project (fun r => [col r 1, col r 2]) (.leftJoin joinKey pad2 (.scan 2) (.scan 1))),
+   ("window_over_left_join",
+     (fun a b => JQuery.eval (envOf a b) (.leftJoin joinKey pad2 (.scan 0) (.scan 1))),
+     .project (fun r => [col r 1, col r 2]) (.scan 2))]
 
 def windowRows0 : List Row :=
   [r (some 1) (some 10), r (some 3) (some 30), r (some 3) (some 31), r (some 5) (some 50),
@@ -345,8 +416,9 @@ def windowJson (q : String × (List Row → List Row → List Row) × JQuery Nat
   let entering := xs.filter fun a => after t1 a && !after t0 a
   let leaving := xs.filter fun a => after t0 a && !after t1 a
   let ts := JQuery.terms query
-  let plus := evalAll (JQuery.termEnv oldEnv newEnv (envOf3 [] [] entering)) ts
-  let minus := evalAll (JQuery.termEnv oldEnv newEnv (envOf3 [] [] leaving)) ts
+  let env := JQuery.termEnv oldEnv newEnv (envOf3 [] [] entering) (envOf3 [] [] leaving)
+  let plus := evalSide env true ts
+  let minus := evalSide env false ts
   jobj [("window", jstr name), ("s0", jrows windowRows0), ("s1", jrows windowRows1),
     ("old", toString t0), ("new", toString t1),
     ("old_rows", jrows (JQuery.eval oldEnv query)), ("new_rows", jrows (JQuery.eval newEnv query)),

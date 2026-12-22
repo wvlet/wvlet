@@ -11,6 +11,7 @@ import wvlet.lang.model.plan.PackageDef
 import wvlet.lang.model.plan.AliasedRelation
 import wvlet.lang.model.plan.Query
 import wvlet.lang.model.plan.Relation
+import wvlet.lang.model.expr.InRelation
 import wvlet.lang.model.plan.TableRef
 import wvlet.uni.test.UniTest
 
@@ -49,8 +50,56 @@ class IncrementalDeltaTest extends UniTest:
     noDeltaRule("select t.x, u.y from t, u where t.x = u.x") shouldBe None
   }
 
+  test("have delta rules for left joins and constant rows") {
+    noDeltaRule("from t left join u on t.x = u.x") shouldBe None
+    noDeltaRule("from t left join u on t.x = u.x where u.x is null") shouldBe None
+    noDeltaRule("from t left join u on t.x = u.x left join v on u.y = v.y") shouldBe None
+    noDeltaRule("from t left join u on t.x = u.x group by t.x agg _.count as n") shouldBe None
+    noDeltaRule("from [[1]] as v(x)") shouldBe None
+    noDeltaRule("from t join [[1]] as v(x) on t.x = v.x") shouldBe None
+  }
+
+  test("have a delta rule for window functions partitioned by columns the output keeps") {
+    val rank = "row_number() over (partition by x order by y) as rn"
+    noDeltaRule(s"from t select x, ${rank}") shouldBe None
+    noDeltaRule(s"from t select x, y, ${rank}\nwhere rn = 1\nselect x, y") shouldBe None
+    noDeltaRule("from t select x, y, sum(z) over (partition by x, y) as s") shouldBe None
+    // Every window lies in one group of the columns all of them are partitioned by
+    keyed(
+      "from t select x, y, rank() over (partition by x order by z) as a, rank() over (partition by y, x order by z) as b"
+    ).keyNames shouldBe List("x")
+    val key = Some("a window function without its partition keys in the output")
+    noDeltaRule(s"from t select y, ${rank}") shouldBe key
+    noDeltaRule(s"from t select y as x, ${rank}") shouldBe key
+    noDeltaRule(
+      "from t select x, y, rank() over (partition by x order by z) as a, rank() over (partition by y order by z) as b"
+    ) shouldBe key
+    noDeltaRule(
+      "from t select x, rank() over (partition by x order by y) as a, rank() over (order by y) as b"
+    ) shouldBe Some("a window function")
+    // A key selected without an alias has its column's name
+    keyed("from t join u on t.x = u.y select t.z, rank() over (partition by z order by w) as r")
+      .keyNames shouldBe List("z")
+    // A field of a struct column isn't the column of the same name
+    noDeltaRule(
+      "from [[1, {x: 5}]] as v(x, s) select x, rank() over (partition by s.x order by x) as r"
+    ) shouldBe Some("a window function")
+    noDeltaRule(s"from t select x, ${rank}\nselect rn") shouldBe
+      Some("a projection that drops or changes group keys")
+    noDeltaRule(s"from t group by x, y agg _.count as n\nselect x, y, ${rank}") shouldBe
+      Some("aggregation")
+  }
+
+  test("use a declared primary key for rows, not for groups") {
+    KeyedDelta.usesDeclaredKey(queryOf("from t where x > 1")) shouldBe true
+    KeyedDelta.usesDeclaredKey(queryOf("from t group by x agg _.count as n")) shouldBe false
+    KeyedDelta.usesDeclaredKey(queryOf("from t select distinct x")) shouldBe false
+    val rank = "from t select x, y, rank() over"
+    KeyedDelta.usesDeclaredKey(queryOf(s"${rank} (partition by x order by y) as r")) shouldBe true
+    KeyedDelta.usesDeclaredKey(queryOf(s"${rank} (order by y) as r")) shouldBe true
+  }
+
   test("name the operator that has no delta rule yet") {
-    noDeltaRule("from t left join u on t.x = u.x") shouldBe Some("left join")
     noDeltaRule("from t right join u on t.x = u.x") shouldBe Some("right join")
     noDeltaRule("from t full join u on t.x = u.x") shouldBe Some("full join")
     noDeltaRule("from t group by x agg _.count as n\ngroup by n agg _.count as c") shouldBe
@@ -69,7 +118,6 @@ class IncrementalDeltaTest extends UniTest:
       Some("a window function")
     noDeltaRule("from t where x in (from u select x)") shouldBe Some("a subquery")
     noDeltaRule("from t at version 3") shouldBe Some("reading t at version 3")
-    noDeltaRule("from [[1]] as v(x)") shouldBe Some("values")
   }
 
   test("have delta rules for aggregations and distinct over queries with delta rules") {
@@ -124,8 +172,17 @@ class IncrementalDeltaTest extends UniTest:
   }
 
   // The source each scan of a delta term reads, in plan order, as <source>_<read>
-  private def termReads(wv: String, changed: Set[String]): List[List[String]] = IncrementalDelta
-    .terms(queryOf(wv), changed.contains, (name, read) => Some(s"${name}_${read}"))
+  private def termReads(
+      wv: String,
+      changed: Set[String],
+      plus: Boolean = true
+  ): List[List[String]] = IncrementalDelta
+    .terms(
+      queryOf(wv),
+      (name, _) => changed.contains(name),
+      (name, read) => Some(s"${name}_${read}"),
+      plus
+    )
     .map { t =>
       val refs = List.newBuilder[String]
       t.traverse { case r: TableRef =>
@@ -136,14 +193,62 @@ class IncrementalDeltaTest extends UniTest:
 
   test("read the change of one scan per term, the new right side and the old left side") {
     termReads("from t join u on t.x = u.x", Set("t", "u")) shouldBe
-      List(List("t_Change", "u_New"), List("t_Old", "u_Change"))
-    termReads("from t join u on t.x = u.x", Set("u")) shouldBe List(List("t_Old", "u_Change"))
+      List(List("t_Inserted", "u_New"), List("t_Old", "u_Inserted"))
+    termReads("from t join u on t.x = u.x", Set("u")) shouldBe List(List("t_Old", "u_Inserted"))
     // A self-join: each scan of t is a term
     termReads("from t as a join t as b on a.x = b.x", Set("t")) shouldBe
-      List(List("t_Change", "t_New"), List("t_Old", "t_Change"))
+      List(List("t_Inserted", "t_New"), List("t_Old", "t_Inserted"))
     // The other side of a union all reads no rows
     termReads("from t join u on t.x = u.x\nconcat { from u }", Set("u")) shouldBe
-      List(List("t_Old", "u_Change", "u_Empty"), List("t_Empty", "u_Empty", "u_Change"))
+      List(List("t_Old", "u_Inserted", "u_Empty"), List("t_Empty", "u_Empty", "u_Inserted"))
+  }
+
+  test("read the deleted rows of a source in the terms removing rows") {
+    termReads("from t join u on t.x = u.x", Set("t", "u"), plus = false) shouldBe
+      List(List("t_Deleted", "u_New"), List("t_Old", "u_Deleted"))
+  }
+
+  test("join the old left side with the new and the old right side when it changed") {
+    val q = "from t left join u on t.x = u.x"
+    termReads(q, Set("t")) shouldBe List(List("t_Inserted", "u_New"))
+    // The old left side is filtered by the keys of the changed right rows
+    val changedKeys = List("u_Inserted", "u_Deleted")
+    termReads(q, Set("t", "u")) shouldBe
+      List(List("t_Inserted", "u_New"), "t_Old" :: changedKeys ::: List("u_New"))
+    termReads(q, Set("t", "u"), plus = false) shouldBe
+      List(List("t_Deleted", "u_New"), "t_Old" :: changedKeys ::: List("u_Old"))
+    // Constant rows on the other side of a union all are dropped
+    termReads("from t\nconcat { from [[1, 2]] as v(x, y) }", Set("t")) shouldBe
+      List(List("t_Inserted"))
+  }
+
+  test("read only the left rows that a changed right side can affect") {
+    def restricted(cond: String): Int =
+      IncrementalDelta
+        .terms(
+          queryOf(
+            s"from { from [[1, 2]] as v(x, y) } as t left join { from u select x::int as x, z::int as z } as r on ${cond}"
+          ),
+          (name, _) => name == "u",
+          (_, _) => None,
+          plus = true
+        )
+        .map { t =>
+          var n = 0
+          t.traverseExpressions { case _: InRelation =>
+            n += 1
+          }
+          n
+        }
+        .sum
+    restricted("t.x = r.x") shouldBe 1
+    restricted("r.x + 1 = t.x and t.y = r.z") shouldBe 2
+    // Only the equality filters
+    restricted("t.x = r.x and t.y > r.z") shouldBe 1
+    // Nothing to filter by: every left row is read
+    restricted("t.x > r.x") shouldBe 0
+    restricted("t.x + r.x = 3") shouldBe 0
+    restricted("t.x = r.x or t.y = r.z") shouldBe 0
   }
 
   test("read the old version of changed sources left of a join with a changed right side") {
@@ -155,6 +260,10 @@ class IncrementalDeltaTest extends UniTest:
     oldReads("from t join u on t.x = u.x", Set("t", "u")) shouldBe Set("t")
     oldReads("from t join u on t.x = u.x join v on u.y = v.y", Set("t", "v")) shouldBe Set("t")
     oldReads("from t as a join t as b on a.x = b.x", Set("t")) shouldBe Set("t")
+    // A left join reads its changed right side at the old version too
+    oldReads("from t left join u on t.x = u.x", Set("t")) shouldBe Set.empty
+    oldReads("from t left join u on t.x = u.x", Set("u")) shouldBe Set("u")
+    oldReads("from t left join u on t.x = u.x", Set("t", "u")) shouldBe Set("t", "u")
   }
 
   test("rebuild fully when the changed bytes exceed the fraction of the source bytes") {
