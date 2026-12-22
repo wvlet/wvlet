@@ -202,3 +202,22 @@ model rc_recent_regions with { materialized: 'incremental' } = {
   where o.day > current_date - '3 days':duration
   select o.id, c.region
 }
+
+-- No delta rule: rebuilt on every change, passing the rows that differ to the models reading it
+model rc_largest with { materialized: 'incremental' } = {
+  from rc_orders
+  order by amount desc, id
+  limit 4
+}
+
+model rc_largest_regions with { materialized: 'incremental' } = {
+  from rc_largest as l
+  left join rc_customers as c on l.customer = c.customer
+  select l.id, c.region, l.amount
+}
+
+model rc_largest_kinds with { materialized: 'incremental' } = {
+  from rc_largest
+  group by kind
+  agg _.count as n, amount.sum as total
+}

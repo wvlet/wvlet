@@ -2589,9 +2589,16 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         case Some(delta) =>
           applyDelta(s.child, key, delta, model.key)
         case None if refresh.action != RefreshAction.NoData =>
-          saveStatement(s)
+          val diffed =
+            refresh.action match
+              case RefreshAction.Full(_, true) =>
+                applyDifference(s.child, key)
+              case _ =>
+                false
+          if !diffed then
+            saveStatement(s)
+            synchronized(buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt)
           checkUniqueKey(s.child, key, model)
-          synchronized(buildChanges(key.toLowerCase) = WvletEngineSession.BuildChange.Rebuilt)
           refresh.action
         case None =>
           refresh.action
@@ -2629,6 +2636,49 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                 s"${model.key.mkString(", ")}, which its primary key requires to be unique"
             )
         }
+
+  // Rebuilds a model whose table is as its last build left it by running its full query and applying
+  // the rows that differ from the table's. False, writing nothing, when the columns differ or the
+  // query returns many more rows than the table holds, as the comparison holds both in memory
+  private def applyDifference(body: Relation, key: String)(using Context): Boolean =
+    val stored  = run(KeyedDelta.scanOf(key, body.span))
+    val maxRows = math.max(stored.rowCount * 4, 1000000L).min(Int.MaxValue - 1).toInt
+    val result  = head(body, maxRows)
+    def columnsOf(schema: Schema) = schema.fields.map(f => (f.name.toLowerCase, f.ptype))
+    def rowsOf(r: EngineResult)   = ZSet.rowsOf(r.batches)
+    val comparable                =
+      result.rowCount <= maxRows && columnsOf(result.schema) == columnsOf(stored.schema)
+    if comparable then
+      applyRows(key, result.schema, ZSet.consolidate(rowsOf(result), rowsOf(stored)), Nil)
+    comparable
+
+  // Applies the changed rows of a model (in `schema`, deletes with negative weights) to its table
+  // `key`, and records them for the models of this build that read it
+  private def applyRows(
+      key: String,
+      schema: Schema,
+      changes: Seq[(ZSet.Row, Long)],
+      keyColumns: List[String]
+  )(using Context): Unit =
+    val (inserted, deleted) = changes.partition(_._2 > 0)
+    val insert              = ZSet.batchOf(schema, ZSet.copiesOf(inserted))
+    val before = logOf(key).flatMap(_.tableState(key)).map(_.lastFileChange).getOrElse(-1L)
+    guarded(
+      registerSchema(
+        writer.applyChanges(
+          key,
+          schema,
+          Seq(insert),
+          deleted.map((r, w) => r -> -w),
+          keys = keyColumns
+        )
+      )
+    )
+    synchronized(buildChanges(key.toLowerCase) =
+      WvletEngineSession
+        .BuildChange
+        .Applied(before, schema, insert, ZSet.batchOf(schema, ZSet.copiesOf(deleted)))
+    )
 
   // Runs the delta plan of a model, the terms adding rows and those removing them, cancels the rows
   // both share, and applies the rest to table `key`. A model ending in an aggregation, `distinct`,
@@ -2712,30 +2762,13 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
                 ZSet.rowsOf(minus.flatMap(_.batches))
               )
             )
-      val (inserted, deleted) = changes.partition(_._2 > 0)
-      val insert              = ZSet.batchOf(schema, ZSet.copiesOf(inserted))
-      val before = logOf(key).flatMap(_.tableState(key)).map(_.lastFileChange).getOrElse(-1L)
-      guarded(
-        registerSchema(
-          writer.applyChanges(
-            key,
-            schema,
-            Seq(insert),
-            deleted.map((r, w) => r -> -w),
-            // An aggregation's deletes are its stored rows, applied by whole row
-            keys =
-              if KeyedDelta.usesDeclaredKey(body) then
-                keyColumns
-              else
-                Nil
-          )
-        )
-      )
-      synchronized(buildChanges(key.toLowerCase) =
-        WvletEngineSession
-          .BuildChange
-          .Applied(before, schema, insert, ZSet.batchOf(schema, ZSet.copiesOf(deleted)))
-      )
+      // An aggregation's deletes are its stored rows, applied by whole row
+      val byKey =
+        if KeyedDelta.usesDeclaredKey(body) then
+          keyColumns
+        else
+          Nil
+      applyRows(key, schema, changes, byKey)
       RefreshAction.Incremental(Some(changes.map(_._2.abs).sum))
     finally
       // Unregister only: the file diffs and old versions are views of warehouse tables, which must
@@ -2905,7 +2938,14 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
         val written  =
           upstream.map((k, a) => k.toLowerCase -> a) ++
             synchronized(buildChanges.toMap).map((k, c) => k -> c.action)
-        def full(reason: String) = (RefreshAction.Full(reason), None)
+        // The table still holds the rows of its last build, so a rebuild can write the difference
+        val diffable =
+          !build.fullRefresh && model.hasReaders &&
+            recorded.exists(r =>
+              r.rules == IncrementalState.RulesVersion && r.fingerprint == model.fingerprint &&
+                table.map(tableVersionOf).contains(r.table)
+            ) && db.exists(_.tableBytes(key) <= build.rebuildDiffMaxBytes)
+        def full(reason: String) = (RefreshAction.Full(reason, diffable), None)
         val (action, delta)      =
           recorded match
             case _ if build.fullRefresh =>
@@ -3048,7 +3088,7 @@ class WvletEngineSession(config: ConnectorConfig, baseDir: String) extends LogSu
           Right((unchanged, 0L))
         else
           (written.get(s.name), passed) match
-            case (Some(_: RefreshAction.Full), _) =>
+            case (Some(RefreshAction.Full(_, false)), _) =>
               Left(s"${name} was rebuilt")
             case (_, Some(WvletEngineSession.BuildChange.Applied(was, schema, ins, del)))
                 if was == recorded.lastFileChange =>

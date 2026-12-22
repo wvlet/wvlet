@@ -14,8 +14,10 @@ class IncrementalRandomCheckTest extends UniTest with IncrementalBuildSupport:
 
   private val modelsFile = "spec/incremental/models.wv"
   private val sources    = Set("rc_orders", "rc_customers")
-  private val seeds      = Seq(1L, 2L, 3L)
-  private val steps      = 8
+  // The models without a delta rule, which other models read
+  private val rebuilt = Set("rc_largest")
+  private val seeds   = Seq(1L, 2L, 3L)
+  private val steps   = 8
 
   // Epoch microseconds of a day of January 2026 (2026-01-01 is epoch day 20454)
   private def day(d: Int): Long = (20453L + d) * 86400L * 1000000L
@@ -141,7 +143,7 @@ class IncrementalRandomCheckTest extends UniTest with IncrementalBuildSupport:
         names.size shouldBe true
     }
     // A model that only ever rebuilds would match a full rebuild without testing its delta rule
-    unapplied.toMap shouldBe Map.empty
+    unapplied.keySet.toSet shouldBe rebuilt
   }
 
 end IncrementalRandomCheckTest

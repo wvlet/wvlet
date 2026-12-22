@@ -31,12 +31,16 @@ import scala.util.hashing.MurmurHash3
   *   model fully
   * @param key
   *   The `primary key` columns of the declarations the model extends: its change is applied by key
+  * @param hasReaders
+  *   Whether other incremental models read it. Rebuilding such a model writes only the rows that
+  *   differ, which its readers then take as its change
   */
 case class IncrementalModel(
     name: String,
     targetName: String,
     fingerprint: String,
-    key: List[String] = Nil
+    key: List[String] = Nil,
+    hasReaders: Boolean = false
 )
 
 /**
@@ -48,6 +52,9 @@ case class IncrementalModel(
   *   exceed this fraction of the sources' bytes, and `fullRebuildMinBytes`
   * @param fullRebuildMinBytes
   *   Changes of fewer bytes are always applied incrementally: reading them costs little anyway
+  * @param rebuildDiffMaxBytes
+  *   A rebuilt model with readers is compared with its stored table, both held in memory, when the
+  *   table has at most this many bytes. A larger one is replaced
   * @param contextMicros
   *   The time the models' context functions read (`current_date`, `now()`), in epoch microseconds.
   *   None reads the time the build started
@@ -57,6 +64,7 @@ case class IncrementalBuild(
     fullRefresh: Boolean = false,
     fullRebuildFraction: Double = IncrementalBuild.DefaultFullRebuildFraction,
     fullRebuildMinBytes: Long = IncrementalBuild.DefaultFullRebuildMinBytes,
+    rebuildDiffMaxBytes: Long = IncrementalBuild.DefaultRebuildDiffMaxBytes,
     contextMicros: Option[Long] = None
 ):
   def isEmpty: Boolean = models.isEmpty
@@ -69,6 +77,7 @@ case class IncrementalBuild(
   def noFullRefresh(): IncrementalBuild                       = copy(fullRefresh = false)
   def withFullRebuildFraction(f: Double): IncrementalBuild    = copy(fullRebuildFraction = f)
   def withFullRebuildMinBytes(n: Long): IncrementalBuild      = copy(fullRebuildMinBytes = n)
+  def withRebuildDiffMaxBytes(n: Long): IncrementalBuild      = copy(rebuildDiffMaxBytes = n)
   def withContextMicros(t: Long): IncrementalBuild            = copy(contextMicros = Some(t))
   def noContextMicros(): IncrementalBuild                     = copy(contextMicros = None)
 
@@ -81,6 +90,7 @@ object IncrementalBuild:
 
   val DefaultFullRebuildFraction: Double = 0.5
   val DefaultFullRebuildMinBytes: Long   = 8L * 1024 * 1024
+  val DefaultRebuildDiffMaxBytes: Long   = 32L * 1024 * 1024
 
 /** What a build does with an incremental model, shown next to the model in the build result */
 enum RefreshAction:
@@ -93,8 +103,11 @@ enum RefreshAction:
     */
   case Incremental(changes: Option[Long])
 
-  /** The model is rebuilt from its full query, for the given reason */
-  case Full(reason: String)
+  /**
+    * The model is rebuilt from its full query, for the given reason. With `diffed`, only the rows
+    * that differ from its table are written, and models reading it take them as its change
+    */
+  case Full(reason: String, diffed: Boolean = false)
 
   def describe: String =
     this match
@@ -109,8 +122,10 @@ enum RefreshAction:
           })"
       case Incremental(None) =>
         "incremental"
-      case Full(reason) =>
+      case Full(reason, _) =>
         s"full (${reason})"
+
+end RefreshAction
 
 /**
   * The refresh state of an incremental model, stored as table properties of its L-Store table in

@@ -435,7 +435,8 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     val skipped = build(dir, models)
     actionOf(skipped, "y_a") shouldBe
       Some("full (the last build's write to main.y_events is unconfirmed)")
-    actionOf(skipped, "y_ids") shouldBe Some("full (marts.y_a was rebuilt)")
+    // The rebuild of marts.y_a found no row that differs
+    actionOf(skipped, "y_ids") shouldBe Some("incremental (0 changes)")
     val unchanged = build(dir, models)
     actionOf(unchanged, "y_a") shouldBe Some("no data")
     actionOf(unchanged, "y_ids") shouldBe Some("no data")
@@ -582,6 +583,58 @@ class IncrementalBuildTest extends UniTest with IncrementalBuildSupport:
     runOn(dir, "from [[4, 20]] as t(id, customer_id)\nappend to d.main.lj_orders")
     actionOf(build(dir, List("lj_counts")), "lj_counts") shouldBe Some("incremental (2 changes)")
     idsOf(dir, "lj_counts") shouldContain "[4]"
+  }
+
+  test("pass the difference of a rebuilt model to the models reading it") {
+    // `order by ... limit` has no delta rule
+    val dir = project("""model rd_src with { materialized: 'table' } = {
+        |  from [[1, 'a'], [2, 'b'], [3, 'c']] as t(id, name)
+        |}
+        |
+        |model rd_top with { materialized: 'incremental' } = {
+        |  from rd_src
+        |  order by id desc
+        |  limit 3
+        |}
+        |
+        |model rd_named with { materialized: 'incremental' } = {
+        |  from rd_top
+        |  select id, name
+        |}
+        |
+        |model rd_last with { materialized: 'incremental' } = {
+        |  from rd_src
+        |  order by id desc
+        |  limit 1
+        |}
+        |""".stripMargin)
+    build(dir)
+    val models = List("rd_top", "rd_named", "rd_last")
+    runOn(dir, "from [[4, 'd']] as t(id, name)\nappend to d.main.rd_src")
+    val reason  = "full (rd_src changed, limit has no delta rule)"
+    val workEnv = WorkEnv(dir)
+    ModelBuildPlan
+      .plan(dir, workEnv, models, DBType.Wvlet)
+      .dryRunActions(
+        WvletBuildOption(workFolder = dir).resolveProfile,
+        workEnv,
+        fullRefresh = false
+      )
+      .get("rd_named")
+      .map(_.describe) shouldBe Some("incremental")
+    val result = build(dir, models)
+    actionOf(result, "rd_top") shouldBe Some(reason)
+    // Row 4 entered the top 3 and row 1 left it
+    actionOf(result, "rd_named") shouldBe Some("incremental (2 changes)")
+    actionOf(result, "rd_last") shouldBe Some(reason)
+    idsOf(dir, "rd_top") shouldContain "[2, 3, 4]"
+    idsOf(dir, "rd_named") shouldContain "[2, 3, 4]"
+    idsOf(dir, "rd_last") shouldContain "[4]"
+    // The next builds start from the state of the rebuild
+    actionOf(build(dir, models), "rd_named") shouldBe Some("no data")
+    actionOf(build(dir, models, fullRefresh = true), "rd_named") shouldBe
+      Some("full (--full-refresh)")
+    idsOf(dir, "rd_named") shouldContain "[2, 3, 4]"
   }
 
   test("print the incremental action of a join model with --dry-run") {
