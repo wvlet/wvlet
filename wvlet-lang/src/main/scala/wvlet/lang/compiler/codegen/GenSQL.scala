@@ -352,7 +352,9 @@ object GenSQL extends Phase("generate-sql"):
     t match
       case a: DataType.AliasedType =>
         columnNamesOf(a.baseType)
-      case c: DataType.ConcatType if c.inputTypes.exists(columnNamesOf(_).isEmpty) =>
+      // Databases order the columns of a merged join differently: see joinColumnNamesOf
+      case c: DataType.ConcatType
+          if c.mergedColumns.isDefined || c.inputTypes.exists(columnNamesOf(_).isEmpty) =>
         None
       case a: DataType.AggregationType if !a.isResolved =>
         None
@@ -362,8 +364,18 @@ object GenSQL extends Phase("generate-sql"):
         Some(names)
 
   /** The output column names of a query, with the stars over known columns expanded */
-  private def outputColumnNamesOf(r: Relation): Option[List[String]] =
+  private def outputColumnNamesOf(r: Relation)(using ctx: Context): Option[List[String]] =
     r match
+      case j: Join =>
+        joinColumnNamesOf(j)
+      case w: WithQuery =>
+        outputColumnNamesOf(w.queryBody)
+      case AliasedRelation(_, _, Some(columns), _) =>
+        Some(columns.map(_.name.name))
+      case a: AliasedRelation =>
+        outputColumnNamesOf(a.child)
+      case n: NamedRelation =>
+        outputColumnNamesOf(n.child)
       case p: Project =>
         val names = p
           .selectItems
@@ -382,6 +394,37 @@ object GenSQL extends Phase("generate-sql"):
         outputColumnNamesOf(u.child)
       case _ =>
         columnNamesOf(r.relationType)
+
+  /**
+    * The columns of `select *` over a join. A join on the same columns gives them once: in their
+    * place in the left input on DuckDB, and before all others on Trino, as in standard SQL
+    */
+  private def joinColumnNamesOf(j: Join)(using ctx: Context): Option[List[String]] =
+    val keys =
+      j.cond match
+        case c: JoinOnTheSameColumns =>
+          Some(c.columns.map(_.leafName))
+        case _ =>
+          j.naturalKeys
+    for
+      left  <- outputColumnNamesOf(j.left)
+      right <- outputColumnNamesOf(j.right)
+      names <-
+        (j.cond, keys) match
+          case (_: NaturalJoin, None) =>
+            None
+          case (_, None) =>
+            Some(left ++ right)
+          case (_, Some(ks)) =>
+            def isKey(n: String) = ks.exists(_.equalsIgnoreCase(n))
+            ctx.dbType match
+              case DBType.DuckDB =>
+                Some(left ++ right.filterNot(isKey))
+              case DBType.Trino =>
+                Some(ks ++ left.filterNot(isKey) ++ right.filterNot(isKey))
+              case _ =>
+                None
+    yield names
 
   /**
     * The target columns of `append to` a table without a column list: the query's column names, so

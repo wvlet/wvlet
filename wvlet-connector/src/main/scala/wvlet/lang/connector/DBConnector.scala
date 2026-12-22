@@ -241,26 +241,47 @@ trait DBConnector(val dbType: DBType, workEnv: WorkEnv)
     finally
       progressMonitor.close()
 
-  /**
-    * The column names of a query's result, without reading its rows. `newSession` asks on a session
-    * of its own, as [[executeCancellable]] runs statements
-    */
-  private[lang] def queryColumns(sql: String, newSession: Boolean = false): List[String] =
-    val query = s"select * from (\n${sql.stripTrailing.stripSuffix(";")}\n) as __wv_columns limit 0"
-    def columnsOf(rs: ResultSet): List[String] =
-      val md = rs.getMetaData
-      (1 to md.getColumnCount).map(md.getColumnLabel).toList
+  /** A query for the columns of `sql`, which may end with a semicolon and comments */
+  private def columnsQuery(sql: String): String =
+    val body = sql.replaceFirst("""(?s);(\s|--[^\n'"]*(\n|$)|/\*[^'"]*?\*/)*$""", "")
+    s"select * from (\n${body}\n) as __wv_columns limit 0"
+
+  private def columnsOf(rs: ResultSet): List[String] =
+    val md = rs.getMetaData
+    (1 to md.getColumnCount).map(md.getColumnLabel).toList
+
+  /** The column names of a query's result, without reading its rows */
+  private[lang] def queryColumns(sql: String): List[String] =
     sqlConnector match
       case Some(c) =>
-        c.execute(query)(using QueryProgressMonitor.noOp).columns.map(_.name.name).toList
-      case None if newSession =>
-        withSession { conn =>
-          withResource(conn.createStatement()) { stmt =>
-            withResource(stmt.executeQuery(query))(columnsOf)
-          }
+        c.execute(columnsQuery(sql))(using QueryProgressMonitor.noOp)
+          .columns
+          .map(_.name.name)
+          .toList
+      case None =>
+        runQuery(columnsQuery(sql))(columnsOf)
+
+  /** [[queryColumns]] on a session of its own, cancellable as in [[executeCancellable]] */
+  private[lang] def queryColumnsCancellable(
+      sql: String,
+      register: CancellableStatement => Unit,
+      deregister: () => Unit
+  ): List[String] =
+    sqlConnector match
+      case Some(c) =>
+        withResource(c.submit(columnsQuery(sql))(using QueryProgressMonitor.noOp)) { handle =>
+          register(() => handle.cancel())
+          try handle.await().columns.map(_.name.name).toList
+          finally deregister()
         }
       case None =>
-        runQuery(query)(columnsOf)
+        withSession { conn =>
+          withResource(conn.createStatement()) { stmt =>
+            register(() => stmt.cancel())
+            try withResource(stmt.executeQuery(columnsQuery(sql)))(columnsOf)
+            finally deregister()
+          }
+        }
 
   override def executeUpdate(sql: String)(using progressMonitor: QueryProgressMonitor): Int =
     withStatement: stmt =>

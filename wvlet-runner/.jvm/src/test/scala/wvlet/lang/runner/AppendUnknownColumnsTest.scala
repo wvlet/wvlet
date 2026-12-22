@@ -61,6 +61,7 @@ class AppendUnknownColumnsTest extends UniTest:
       "from sql\"select 20 as q, 10 as p\"",
       "from sql\"select 20 as q, 10 as p;\"",
       "from sql\"select 20 as q, 10 as p -- a comment\"",
+      "from sql\"select 20 as q, 10 as p; -- a comment\"",
       "from sql\"with a as (select 20 as q, 10 as p) select * from a order by q\"",
       "from sql\"select 20 as q, 10 as p\"\nselect *",
       "from sql\"select 20 as q, 10 as p\" as r\nselect r.*",
@@ -77,6 +78,34 @@ class AppendUnknownColumnsTest extends UniTest:
           |from append_raw_${i}
           |order by p""".stripMargin))
       (source, rows) shouldBe (source, List(List("0", "1"), List("10", "20")))
+  }
+
+  test("append raw SQL by name in a flow stage") {
+    lastRows(run("""from [[0, 1]] as t(p, q)
+        |save to append_raw_flow
+        |
+        |flow append_raw_stage = {
+        |  stage s1 = from sql"select 20 as q, 10 as p"
+        |    append to append_raw_flow
+        |}
+        |
+        |run flow append_raw_stage
+        |
+        |from append_raw_flow
+        |order by p""".stripMargin)) shouldBe List(List("0", "1"), List("10", "20"))
+  }
+
+  test("append rows joined on the same columns in the order the database returns them") {
+    lastRows(run("""from [[0, 0, 0]] as t(y, x, k)
+        |save to append_raw_joined
+        |
+        |from [[1, 2]] as a(x, k)
+        |join [[2, 3]] as b(k, y) on k
+        |select *
+        |append to append_raw_joined
+        |
+        |from append_raw_joined
+        |where k = 2""".stripMargin)) shouldBe List(List("3", "1", "2"))
   }
 
   test("append raw SQL to a declared table that doesn't exist yet by name") {

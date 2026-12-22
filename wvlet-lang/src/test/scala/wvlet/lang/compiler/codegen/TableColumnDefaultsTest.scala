@@ -136,7 +136,9 @@ class TableColumnDefaultsTest extends UniTest:
         s"${values}\nselect *",
         s"${values}\nselect t.*",
         s"${values}\ncross join [[2]] as u(x)\nselect t.*",
-        s"${values}\nselect *\nwhere id > 0"
+        s"${values}\nselect *\nwhere id > 0",
+        s"with x as { ${values} }\nfrom x\nselect *",
+        "from sql\"select 'a', 1\" as t(name, id)"
       )
     do
       val sql = compileToSQL(
@@ -145,6 +147,20 @@ class TableColumnDefaultsTest extends UniTest:
       )
       (query, sql.linesIterator.find(_.startsWith("insert into"))) shouldBe
         (query, Some("insert into main.du_plain (name, id)"))
+  }
+
+  test("should append a join on the same columns in the order the database returns them") {
+    def insertOf(dbType: DBType): Option[String] = compileToSQL(
+      "table du_joined = {\n  y: int\n  x: int\n  k: int\n}\n",
+      """from [[1, 2]] as a(x, k)
+        |join [[2, 3]] as b(k, y) on k
+        |select *
+        |append to du_joined
+        |""".stripMargin,
+      dbType
+    ).linesIterator.find(_.startsWith("insert into")).map(_.replaceFirst(".*\\(", "("))
+    insertOf(DBType.DuckDB) shouldBe Some("(x, k, y)")
+    insertOf(DBType.Trino) shouldBe Some("(k, x, y)")
   }
 
   test("should not name a method call by its method") {
