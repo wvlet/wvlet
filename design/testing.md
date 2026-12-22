@@ -132,6 +132,21 @@ bench/run.py wait <name>                                   # fetch runs.tsv and 
 - Plain `test` in engine, lang, and runner can skip classes as cached; run gates and spec classes with `testOnly`.
 - Python SDK: quick tests run on every PR; full wheel tests run on tags, PRs labeled `test-wheels`, and a weekly schedule. Add the label for platform-specific changes.
 
+## Tests on another machine
+
+`scripts/remote-test` runs the tests of the working tree, uncommitted files included, on the ssh host named by `WVLET_TEST_HOST`. The host needs Linux, Docker, git, and Python 3. Use it before merging a PR into `develop`, and for suites too heavy for a laptop. No check requires it, so work goes on when the host is down.
+
+```bash
+export WVLET_TEST_HOST=<ssh host>
+scripts/remote-test 'runnerJVM/testOnly *FlowTest'   # sbt commands
+scripts/remote-test --full                           # format, compile, and CI's three "Scala 3" jobs
+```
+
+- `--full` compiles once, then runs the shards side by side with the selections of `test.yml`. It doesn't cover Scala.js, Scala Native, or the docs, which only full CI runs. Sources that passed aren't run again without `--force`.
+- Each step runs in a container without credentials, with a copy of the sources and of the caches. The containers can reach the network, the local one included, so don't run code you wouldn't run on the host, such as a PR from a fork.
+- `config.json` in the host's folder (`~/wvlet-test`) sets `lock` and `slots`. Test runs hold the lock file shared (`flock -s`), up to `slots` at a time, and a benchmark holds it alone (`flock <lock> <command>`). A test run doesn't overtake a benchmark that waits. Don't wrap `remote-test` in `flock`.
+- An ARM host skips what has no ARM binaries. A pass there doesn't replace full CI.
+
 ## Test tiers
 
 Where a test runs depends on what only it can find and on what it costs:

@@ -933,6 +933,7 @@ lazy val runner = crossProject(JVMPlatform, JSPlatform, NativePlatform)
         "io.zonky.test"          % "embedded-postgres"                         % "2.2.3"  % Test,
         "io.zonky.test.postgres" % "embedded-postgres-binaries-darwin-arm64v8" % "19.0.0" % Test,
         "io.zonky.test.postgres" % "embedded-postgres-binaries-linux-amd64"    % "19.0.0" % Test,
+        "io.zonky.test.postgres" % "embedded-postgres-binaries-linux-arm64v8" % "19.0.0" % Test,
         // trino-jdbc removed in PR-D: TrinoConnector now talks the Trino REST protocol via uni's
         // HttpSyncClient (see wvlet-lang's TrinoSqlConnector). trino-testing stays in test scope
         // for the in-process TestingTrinoServer — that artifact doesn't pull in trino-jdbc.
