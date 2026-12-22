@@ -275,4 +275,42 @@ class LocalClusterTest extends UniTest:
     builds.head < probes.head shouldBe true
   }
 
+  test("should not let a long query's queued tasks hold up a short query") {
+    // The number of the long query's tasks that started after the short one came, before it ended
+    def longTasksMeanwhile(o: OptimizerOptions): Int =
+      val e       = engine(o)
+      val cluster = LocalCluster(e, ClusterOptions().withWorkers(1).withSlots(1).withTasks(16))
+      try
+        val dist    = e.withAccelerator(ClusterAccelerator(cluster))
+        val started = java.util.concurrent.CountDownLatch(1)
+        val both    = java.util.concurrent.CountDownLatch(1)
+        cluster.setOnTaskStart { (_, _, _, _) =>
+          started.countDown()
+          both.await(30, java.util.concurrent.TimeUnit.SECONDS)
+        }
+        val long = java.util.concurrent.CompletableFuture.supplyAsync(() => rows(dist, "q9"))
+        started.await(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe true
+        val short = java.util.concurrent.CompletableFuture.supplyAsync(() => rows(dist, "q6"))
+        eventually(cluster.coordinator.status("auto").runningQueries == 2)
+        both.countDown()
+        short.get(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe rows(engine(), "q6")
+        long.get(30, java.util.concurrent.TimeUnit.SECONDS) shouldBe rows(engine(), "q9")
+        val spans = cluster.coordinator.taskSpans(0, Long.MaxValue)
+        val ids   = spans.map(_.clusterQueryId).distinct
+        ids.size shouldBe 2
+        val shortEnd = spans.lastIndexWhere(_.clusterQueryId == ids(1))
+        spans.take(shortEnd).count(_.clusterQueryId == ids.head) - 1
+      finally
+        cluster.close()
+      end try
+    end longTasksMeanwhile
+
+    val fair   = longTasksMeanwhile(OptimizerOptions())
+    val unfair = longTasksMeanwhile(
+      OptimizerOptions().withDisabled(Optimization.DistributedFairLeases)
+    )
+    debug(s"${fair} of the long query's tasks ran first with fair leases, ${unfair} without")
+    fair < unfair / 2 shouldBe true
+  }
+
 end LocalClusterTest
