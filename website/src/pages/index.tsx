@@ -338,7 +338,11 @@ function FlowSection(): React.ReactNode {
         </p>
       </div>
       <Window title="wv — interactive REPL">
-        <img className={styles.demo} src={useBaseUrl('/img/demo.gif')} alt="Wvlet REPL demo query" />
+        <img
+          className={styles.demo}
+          src={useBaseUrl('/img/demo.gif')}
+          alt="Building a query line by line in the Wvlet shell, checking rows midway, and saving the result to Parquet"
+        />
       </Window>
     </section>
   );
