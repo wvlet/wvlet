@@ -185,7 +185,7 @@ class GroupedRowMethodTest extends UniTest:
   }
 
   test("resolve methods in the body of a function called in an aggregation") {
-    val f = "def magnitude(x: long): long = x.abs\n"
+    val f = "def magnitude(x: int): int = x.abs\n"
     Seq(
       "magnitude(n).sum"             -> "sum(abs(n))",
       "n.count_if(magnitude(n) > 5)" -> "count(case when abs(n) > 5 then 1 end)"

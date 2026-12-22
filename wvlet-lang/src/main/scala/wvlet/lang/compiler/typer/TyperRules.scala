@@ -80,7 +80,7 @@ object TyperRules:
     */
   def literalRules(using ctx: Context): PartialFunction[Expression, Expression] = {
     case lit: LongLiteral =>
-      lit.tpe = LongType
+      lit.tpe = lit.integerType
       lit
 
     case lit: DoubleLiteral =>
@@ -207,7 +207,13 @@ object TyperRules:
       op.tpe = unaryType(op.child.tpe)
       op
     case op: ArithmeticBinaryExpr =>
-      op.tpe = arithmeticType(op.exprType, op.left.tpe, op.right.tpe, ctx.compilationUnit.isSQL)
+      op.tpe = arithmeticType(
+        op.exprType,
+        op.left.tpe,
+        op.right.tpe,
+        ctx.compilationUnit.isSQL,
+        ctx.dbType.hasExactDivision
+      )
       op
     case op: Eq =>
       op.tpe = equalityType(op.left.tpe, op.right.tpe)
@@ -245,13 +251,15 @@ object TyperRules:
     * fixed order so that no later rule can hide an earlier one: operand errors propagate, then an
     * operand that is not typed yet defers the result, and only then do the value rules apply. The
     * Lean model proves that the result does not depend on operand order, except for subtraction and
-    * division, and that numeric arithmetic types as [[TypeInference.unify]]
+    * division, and that numeric arithmetic types as [[TypeInference.unify]], but for an exact `/`
+    * ([[DBType.hasExactDivision]]), which is a floating-point number
     */
   def arithmeticType(
       op: BinaryExprType,
       leftTpe: Type,
       rightTpe: Type,
-      sql: Boolean = false
+      sql: Boolean = false,
+      exactDivision: Boolean = false
   ): Type =
     (op, leftTpe, rightTpe) match
       // Propagate operand errors
@@ -273,6 +281,12 @@ object TyperRules:
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
       case (BinaryExprType.Add, StringType, r) if isInstant(r) =>
         ErrorType(s"Type error in ${op}: ${leftTpe} ${op} ${rightTpe}")
+      case (BinaryExprType.Divide, l, r)
+          if exactDivision && isNumberOrNull(l) && isNumberOrNull(r) =>
+        if (l == FloatType || r == FloatType) && l != DoubleType && r != DoubleType then
+          FloatType
+        else
+          DoubleType
       case (_, l, r) =>
         temporalType(op, l, r).getOrElse(otherArithmeticType(op, l, r))
 
@@ -287,6 +301,8 @@ object TyperRules:
       // FLOAT with a decimal stays FLOAT (32-bit), as in DuckDB
       case (_, _: DecimalType, FloatType) | (_, FloatType, _: DecimalType) =>
         FloatType
+      case (_, _: DecimalType, DoubleType) | (_, DoubleType, _: DecimalType) =>
+        DoubleType
       case (_, d: DecimalType, r) if isNumericOrNull(r) =>
         d
       case (_, l, d: DecimalType) if isNumericOrNull(l) =>
@@ -306,7 +322,17 @@ object TyperRules:
       case _ =>
         false
 
-  private def isTemporal(t: Type): Boolean = isInstant(t) || t == DurationType
+  /** A time of day without a time zone, of any precision */
+  private def isTime(t: Type): Boolean =
+    t match
+      case TimestampType(TimestampField.TIME, false, _) =>
+        true
+      case _ =>
+        false
+
+  private def isTemporal(t: Type): Boolean = isInstant(t) || isTime(t) || t == DurationType
+
+  private def isNumberOrNull(t: Type): Boolean = t.isInstanceOf[DecimalType] || isNumericOrNull(t)
 
   private def isDays(t: Type): Boolean = t == IntType || t == LongType
 
@@ -314,14 +340,13 @@ object TyperRules:
 
   /**
     * Date arithmetic: days added to a date, the days between two dates, the duration between two
-    * points in time, durations added to them, and durations scaled by a number. NULL takes the
-    * other operand's type
+    * points in time, durations added to them and to a time of day, the timestamp of a date and a
+    * time, and durations scaled by a number. NULL takes the other operand's type
     */
   private def temporalType(op: BinaryExprType, l: Type, r: Type): Option[Type] =
     val add                        = op == BinaryExprType.Add
     val sub                        = op == BinaryExprType.Subtract
-    def isNumber(t: Type): Boolean =
-      t.isInstanceOf[DecimalType] || isNumericOrNull(t) && t != NullType
+    def isNumber(t: Type): Boolean = isNumberOrNull(t) && t != NullType
     if op == BinaryExprType.Multiply &&
       (l == DurationType && isNumber(r) || isNumber(l) && r == DurationType)
     then
@@ -348,8 +373,15 @@ object TyperRules:
         .orElse(Some(plainTimestamp))
     else if l == DurationType && r == DurationType then
       Some(DurationType)
+    else if isTime(l) && r == DurationType then
+      Some(l)
+    else if add && l == DurationType && isTime(r) then
+      Some(r)
+    else if add && (l == DateType && isTime(r) || isTime(l) && r == DateType) then
+      Some(plainTimestamp)
     else
       None
+    end if
 
   end temporalType
 
@@ -415,10 +447,12 @@ object TyperRules:
       // String comparisons
       case (StringType, StringType) =>
         BooleanType
-      // Dates and timestamps compare with each other and with strings, which hold dates
-      case (l, r) if isInstant(l) && (isInstant(r) || r == StringType) =>
+      // Dates and timestamps compare with each other, and like times with strings that hold them
+      case (l, r) if isInstant(l) && isInstant(r) =>
         BooleanType
-      case (StringType, r) if isInstant(r) =>
+      case (l, StringType) if isInstant(l) || isTime(l) =>
+        BooleanType
+      case (StringType, r) if isInstant(r) || isTime(r) =>
         BooleanType
       // Same types (for custom types that support ordering)
       case (l, r) if l == r && l != BooleanType =>

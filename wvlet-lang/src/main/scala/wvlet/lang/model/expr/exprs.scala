@@ -684,7 +684,7 @@ case class ArithmeticBinaryExpr(
           case DataType.BooleanType =>
             DataType.LongType
           case DataType.IntType =>
-            DataType.IntType
+            DataType.LongType
           case DataType.LongType =>
             DataType.LongType
           case DataType.FloatType =>
@@ -920,8 +920,15 @@ case class LongLiteral(value: Long, override val stringValue: String, span: Span
     extends Literal
     with LeafExpression:
   // Statically known type, assigned at construction (issue #71)
-  this.tpe = DataType.LongType
+  this.tpe = integerType
   override def sqlExpr: String = value.toString
+
+  /** The type engines read a number of this size as: 5 is an int, 3000000000 a long */
+  def integerType: DataType =
+    if value.isValidInt then
+      DataType.IntType
+    else
+      DataType.LongType
 
 case class GenericLiteral(literalType: DataType, value: Literal, span: Span)
     extends Literal

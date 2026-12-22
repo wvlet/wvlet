@@ -143,6 +143,8 @@ object DataTypeParser extends LogSupport:
           DataType.getPrimitiveType("varchar")
         else
           VarcharType(params.headOption)
+      case "time" if params.size <= 1 =>
+        TimestampType(TimestampField.TIME, withTimeZone = false, params.headOption)
       case "array" if params.size == 1 =>
         ArrayType(elem(params(0)))
       case "map" if params.size == 2 =>

@@ -56,6 +56,17 @@ enum DBType(
         false
 
   /**
+    * True if `/` of two integers has a fraction: 7 / 2 is 3.5, not 3. It is typed as a DOUBLE,
+    * though Snowflake, MySQL, and Oracle return a decimal
+    */
+  def hasExactDivision: Boolean =
+    this match
+      case DBType.Trino | DBType.PostgreSQL | DBType.Redshift | DBType.SQLite | DBType.SQLServer =>
+        false
+      case _ =>
+        true
+
+  /**
     * The db_context name of this engine in the standard library, used to select `def ... in
     * <context>` function variants. The in-memory catalog follows the DuckDB dialect; the wvlet
     * columnar engine has its own `wvlet` context, which inherits the `duckdb` variants

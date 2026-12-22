@@ -789,9 +789,10 @@ Round down to the nearest integer
 
 Remainder of dividing this value by the divisor (SQL mod)
 
-<StdlibMeta on={"T: int, long, decimal"} />
+<StdlibMeta on={"T: int, long, double, decimal"} />
 
 - `17.mod(5)` → `2`
+- `7.5.to_double.mod(2)` → `1.5`
 - `10.5.mod(3)` → `1.5`
 
 </StdlibFn>
@@ -840,7 +841,7 @@ Bitwise exclusive OR of the two longs
 
 <StdlibMeta on={"long"} />
 
-- `12.to_long.xor(10)` → `6`
+- `12.xor(10)` → `6`
 
 </StdlibFn>
 
