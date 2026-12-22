@@ -994,12 +994,22 @@ class FlowExecutor(
       stageStartedAt.getOrElseUpdate(name, System.currentTimeMillis())
       runningCount += 1
       workEnv.info(s"Running stage ${name} (attempt ${attempt}/${stageConfig.retries + 1})")
+      // Attempts that wait for a slot hold the workers, so the time until a worker is free is part
+      // of the wait
+      if stageSlots ne StageSlots.unlimited then
+        val wait = StageSlots.Wait()
+        wait.begin()
+        slotWaits.put((name, attempt), wait)
       val future = workerPool.submit(
         QueryAudit.inherit(
           new Runnable:
             override def run(): Unit =
               val result =
                 try
+                  Option(slotWaits.get((name, attempt))).foreach { wait =>
+                    beat((name, attempt))
+                    wait.end()
+                  }
                   runBody(ls, tableFor(name), (name, attempt))
                   AttemptResult(ls, attempt, None, finishedAtMillis = System.currentTimeMillis())
                 catch
@@ -1027,9 +1037,10 @@ class FlowExecutor(
           val check = timer.scheduleAtFixedRate(
             new Runnable:
               override def run(): Unit =
+                // Before the last beat: a wait that ends beats first
+                val waiting  = Option(slotWaits.get(key)).exists(_.isWaiting)
                 val last     = Option(lastBeats.get(key)).map(_.longValue).getOrElse(0L)
                 val sqlAlive = activeStatements.containsKey(key)
-                val waiting  = Option(slotWaits.get(key)).exists(_.isWaiting)
                 if !sqlAlive && !waiting && System.currentTimeMillis() - last > interval then
                   eventQueue.put(
                     AttemptResult(
