@@ -189,11 +189,9 @@ class AggContext(
       ) ++
       calls.map { c =>
         val passed = c.args.headOption.filter(_ => AggContext.passThrough.contains(c.name))
-        Field(
-          c.display,
-          c.ptype,
-          variant = passed.exists(variantInput),
-          narrow = passed.flatMap(inputField).flatMap(_.narrow)
+        val passes = passed.exists(variantInput)
+        Field(c.display, c.ptype, variant = passes).copy(narrow =
+          passed.flatMap(inputField).flatMap(_.narrow)
         )
       }
   )
