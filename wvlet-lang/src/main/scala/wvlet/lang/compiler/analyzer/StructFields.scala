@@ -16,8 +16,8 @@ package wvlet.lang.compiler.analyzer
 import wvlet.lang.model.expr.*
 
 /**
-  * The names of the fields of structs (`p.a`). They aren't references, even when a val or a
-  * parameter has the name: the field would be looked up by what replaced it
+  * The names of fields (`p.a`) and of string interpolators (`s"..."`). They aren't references, even
+  * when a val or a parameter has the name: the field would be looked up by what replaced it
   */
 private[compiler] object StructFields:
 
@@ -56,17 +56,29 @@ private[compiler] object StructFields:
 
   /** The reference with a name that is a node of its own, as names may be shared */
   private def withOwnName(d: DotRef): DotRef =
-    val name =
-      d.name match
-        case u: UnquotedIdentifier =>
-          u.copy()
-        case b: BackQuotedIdentifier =>
-          b.copy()
-        case other =>
-          other
-    val renamed = d.copy(name = name)
+    val renamed = d.copy(name = ownName(d.name))
     renamed.copyMetadataFrom(d)
     renamed
+
+  private def ownName(name: NameExpr): NameExpr =
+    name match
+      case u: UnquotedIdentifier =>
+        u.copy()
+      case b: BackQuotedIdentifier =>
+        b.copy()
+      case other =>
+        other
+
+  /** The names in an expression that aren't references: fields, methods, and interpolators */
+  def nonReferences(e: Expression): java.util.IdentityHashMap[Expression, Expression] =
+    val names = java.util.IdentityHashMap[Expression, Expression]()
+    e.traverseExpressions {
+      case d: DotRef =>
+        names.put(d.name, d.name)
+      case s: InterpolatedString =>
+        names.put(s.prefix, s.prefix)
+    }
+    names
 
   /** Give each name of a field a node of its own, as names may be shared, and remember it */
   class Names(bound: Identifier => Option[Expression]):
@@ -79,6 +91,23 @@ private[compiler] object StructFields:
         val renamed = withOwnName(d)
         nodes.put(renamed.name, renamed.name)
         renamed
+      // A name bound to another name renames the column
+      case d: DotRef if isBoundToValue(d.name) =>
+        val renamed = withOwnName(d)
+        nodes.put(renamed.name, renamed.name)
+        renamed
+      case s: InterpolatedString if isBoundToValue(s.prefix) =>
+        val renamed = s.copy(prefix = ownName(s.prefix))
+        renamed.copyMetadataFrom(s)
+        nodes.put(renamed.prefix, renamed.prefix)
+        renamed
+
+    private def isBoundToValue(name: NameExpr): Boolean =
+      name match
+        case i: Identifier =>
+          bound(i).exists(!_.isInstanceOf[NameExpr])
+        case _ =>
+          false
 
   end Names
 

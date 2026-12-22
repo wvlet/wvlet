@@ -3592,25 +3592,32 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
   def excludeColumnExpr(input: Relation): ExcludeColumnsFromRelation = node {
     val t     = consume(WvletToken.EXCLUDE)
-    val items = List.newBuilder[Identifier]
+    val items = columnList()
+    ExcludeColumnsFromRelation(input, items, spanFrom(t))
+  }
 
-    def nextItem: Unit =
-      val t = scanner.lookAhead()
-      t.token match
+  /**
+    * Items separated by commas; a trailing comma is allowed. An item needs a comma before it, since
+    * a name on the next line applies a query fragment
+    */
+  private def commaSeparated[A](canStart: WvletToken => Boolean)(item: () => A): List[A] =
+    val t = scanner.lookAhead().token
+    if t == WvletToken.COMMA then
+      consume(WvletToken.COMMA)
+      commaSeparated(canStart)(item)
+    else if t.isQueryDelimiter || !canStart(t) then
+      Nil
+    else
+      val first = item()
+      scanner.lookAhead().token match
         case WvletToken.COMMA =>
           consume(WvletToken.COMMA)
-          nextItem
-        case token if WvletToken.isQueryDelimiter(token) =>
-        // finish
-        case t if t.tokenType == TokenType.Keyword =>
-        // finish
+          first :: commaSeparated(canStart)(item)
         case _ =>
-          items += identifierSingle()
-          nextItem
+          List(first)
 
-    nextItem
-    ExcludeColumnsFromRelation(input, items.result(), spanFrom(t))
-  }
+  private def columnList(): List[Identifier] =
+    commaSeparated(_.tokenType != TokenType.Keyword)(() => identifierSingle())
 
   /**
     * `rename` after a query is both the column-rename operator (`rename col as alias`) and the head
@@ -3704,24 +3711,8 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
 
     val isLeftShift = toLeftOrRight(defaultLeft = true)
 
-    val items = List.newBuilder[Identifier]
-
-    def nextItem: Unit =
-      val t = scanner.lookAhead()
-      t.token match
-        case WvletToken.COMMA =>
-          consume(WvletToken.COMMA)
-          nextItem
-        case token if WvletToken.isQueryDelimiter(token) =>
-        // finish
-        case t if t.tokenType == TokenType.Keyword =>
-        // finish
-        case _ =>
-          items += identifierSingle()
-          nextItem
-
-    nextItem
-    ShiftColumns(input, isLeftShift, items.result(), spanFrom(t))
+    val items = columnList()
+    ShiftColumns(input, isLeftShift, items, spanFrom(t))
   }
 
   def groupByExpr(input: Relation): GroupBy = node {
@@ -3869,24 +3860,11 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
   }
 
   def groupByItemList(): List[GroupingKey] =
-    val t = scanner.lookAhead()
-    t.token match
-      case id if id.isIdentifier =>
-        val item = selectItem()
-        val key  = UnresolvedGroupingKey(item.nameExpr, item.expr, spanFrom(t))
-        key :: groupByItemList()
-      case WvletToken.COMMA =>
-        consume(WvletToken.COMMA)
-        groupByItemList()
-      case t if t.tokenType == TokenType.Keyword =>
-        Nil
-      case t if t.isQueryDelimiter =>
-        Nil
-      case _ =>
-        // expression only
-        val e   = expression()
-        val key = UnresolvedGroupingKey(EmptyName, e, e.span)
-        key :: groupByItemList()
+    commaSeparated(_.canStartSelectItem) { () =>
+      val t    = scanner.lookAhead()
+      val item = selectItem()
+      UnresolvedGroupingKey(item.nameExpr, item.expr, spanFrom(t))
+    }
 
   def selectExpr(input: Relation): Relation = node {
     val t             = consume(WvletToken.SELECT)
@@ -3908,28 +3886,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         proj
   }
 
-  def selectItems(): List[Attribute] =
-    val t = scanner.lookAhead()
-    t.token match
-      case WvletToken.COMMA =>
-        // Support consuming trailing comma
-        consume(WvletToken.COMMA)
-        selectItems()
-      case token if WvletToken.isQueryDelimiter(token) =>
-        Nil
-      case t if !t.canStartSelectItem =>
-        Nil
-      case _ =>
-        val item = selectItem()
-        scanner.lookAhead().token match
-          case WvletToken.COMMA =>
-            consume(WvletToken.COMMA)
-            item :: selectItems()
-          case _ =>
-            List(item)
-    end match
-
-  end selectItems
+  def selectItems(): List[Attribute] = commaSeparated(_.canStartSelectItem)(() => selectItem())
 
   /**
     * True if the next tokens are `x is`: `x is null` is also parsed as Eq, but it tests x and

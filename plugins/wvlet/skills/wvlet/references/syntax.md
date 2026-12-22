@@ -68,7 +68,7 @@ shift full_name                        -- move to the left
 test _.columns should be ['full_name', 'key', 'id', 'given_name', 'family']
 ```
 
-`shift to right c` moves columns to the right end.
+`shift to right c` moves columns to the right end. Separate the columns of `exclude`, `shift`, and `group by` with commas: `exclude a, b`.
 
 ## Aggregation
 
@@ -93,6 +93,7 @@ test _.rows should be [['eu', 1, 50, 1, 'a'], ['us', 2, 70, 2, 'b']]
 
 - `group by` keys come first in the output; `agg` appends the aggregations.
 - After `group by`, `_1`, `_2`, ... refer to the grouping keys.
+- A named key can be any expression: `group by (k + 1) as y`, `group by if k > 4 then 'a' else 'b' as z`.
 - `where` after `agg` filters groups (SQL `HAVING`).
 - A row method may come before the aggregation: `price.round(0).sum`, `name.lower.count_distinct`.
 - Other aggregations: `x.avg`, `x.min`, `x.max`, `x.to_array`, `x.min_by(y)`; any SQL

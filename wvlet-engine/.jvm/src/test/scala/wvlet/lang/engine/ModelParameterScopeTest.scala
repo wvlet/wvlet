@@ -18,7 +18,6 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.*
 import wvlet.lang.compiler.codegen.GenSQL
 import wvlet.lang.compiler.planner.ExecutionPlanner
-import wvlet.lang.compiler.transform.ExpressionEvaluator
 import wvlet.lang.engine.generated.DifferentialRunner
 import wvlet.lang.engine.generated.DuckDB
 import wvlet.lang.engine.generated.Ran
@@ -56,23 +55,6 @@ class ModelParameterScopeTest extends UniTest:
           fail(s"${other}\n${sql}")
     finally conn.close()
 
-  private def defineVals(plan: ExecutionPlan)(using ctx: Context): Unit =
-    plan match
-      case ExecuteTasks(tasks) =>
-        tasks.foreach(defineVals)
-      case ExecuteValDef(v) =>
-        val expr = ExpressionEvaluator.eval(v.expr)
-        v.symbol.symbolInfo = ValSymbolInfo(
-          ctx.owner,
-          v.symbol,
-          v.name,
-          expr.dataType,
-          expr,
-          ctx.compilationUnit
-        )
-        ctx.enter(v.symbol)
-      case _ =>
-
   private def compiled[A](lib: String, flow: String, db: DBType)(
       body: (CompilationUnit, Context) => A
   ): A =
@@ -98,7 +80,7 @@ class ModelParameterScopeTest extends UniTest:
   private def engine(lib: String, flow: String): List[String] =
     compiled(lib, flow, DBType.Wvlet) { (unit, context) =>
       given Context = context
-      defineVals(ExecutionPlanner.plan(unit, context))
+      FlowRows.defineVals(ExecutionPlanner.plan(unit, context))
       engineRows(EngineTPCHBench.queryOf(unit).get)
     }
 

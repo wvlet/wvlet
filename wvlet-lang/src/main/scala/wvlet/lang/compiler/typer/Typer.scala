@@ -429,10 +429,12 @@ object Typer extends Phase("typer") with LogSupport:
             }
         )
         val typedValDef =
-          if newExpr eq v.expr then
+          // The inlined functions may call native ones, too
+          val resolved = evalNatives(resolveCalls(newExpr))
+          if resolved eq v.expr then
             v
           else
-            val copied = v.copy(expr = newExpr)
+            val copied = v.copy(expr = resolved)
             // A case-class copy does not carry over the mutable symbol/comment fields
             copied.copyMetadataFrom(v)
             copied
@@ -443,13 +445,22 @@ object Typer extends Phase("typer") with LogSupport:
           .transformUpExpression { case t: TypedExpression =>
             FunctionInliner.declaredReturnCast(t).getOrElse(t)
           }
-        if castExpr eq typedValDef.expr then
-          typedValDef
-        else
-          val copied = typedValDef.copy(expr = castExpr)
-          copied.copyMetadataFrom(typedValDef)
-          TyperRules.typeStatement(copied)
-          copied
+        val done =
+          if castExpr eq typedValDef.expr then
+            typedValDef
+          else
+            val copied = typedValDef.copy(expr = castExpr)
+            copied.copyMetadataFrom(typedValDef)
+            TyperRules.typeStatement(copied)
+            copied
+        // Where the val is read, its methods are looked up by its type
+        done.symbol.symbolInfo match
+          case info: ValSymbolInfo
+              if !info.dataType.isResolved && !info.dataType.isInstanceOf[SchemaType] &&
+                done.expr.dataType.isResolved =>
+            done.symbol.symbolInfo = info.copy(tpe = done.expr.dataType)
+          case _ =>
+        done
       case u: UseSchema =>
         // The name in `use <schema>` is a namespace reference, not a value expression: mark it
         // typed so it doesn't surface as an unresolved expression
@@ -615,6 +626,26 @@ object Typer extends Phase("typer") with LogSupport:
     * after model expansion
     */
   def resolveRelation(r: Relation)(using ctx: Context): Relation = resolveRelation(r, Map.empty)
+
+  /**
+    * Inline the function and method calls of an expression that reads no columns, as a query does
+    */
+  private def resolveCalls(e: Expression)(using ctx: Context): Expression =
+    val hasCalls = (e :: e.collectSubExpressions).exists {
+      case _: FunctionApply | _: DotRef =>
+        true
+      case _ =>
+        false
+    }
+    if !hasCalls then
+      e
+    else
+      val item = SingleColumn(NameExpr.EmptyName, e, e.span)
+      resolveRelation(Project(EmptyRelation(e.span), List(item), e.span)) match
+        case Project(_, List(c: SingleColumn), _) =>
+          c.expr
+        case _ =>
+          e
 
   /**
     * Scope-taking variant of resolveRelation. The scope carries locally-defined relation names
@@ -1005,6 +1036,24 @@ object Typer extends Phase("typer") with LogSupport:
           else
             typeExpression(item)
         }
+      case (agg: Agg, _) =>
+        val (keyCtx, aggCtx) =
+          ctx.inputType match
+            case a: DataType.AggregationType =>
+              // The keys share their nodes with those of the group by, which read the rows
+              (ctx.withInputType(a.valueType), ctx.withInputType(a.ofAggregates))
+            case _ =>
+              (ctx, ctx)
+        agg
+          .keys
+          .foreach {
+            case key @ SingleColumn(_, i: Identifier, _) if i.leafName.startsWith("_") =>
+              // _1, not replaced by the key yet
+              typeExpression(key)
+            case key =>
+              typeExpression(key)(using keyCtx)
+          }
+        agg.aggExprs.foreach(typeExpression(_)(using aggCtx))
       case _ =>
         rel.childExpressions.foreach(typeExpression)
 

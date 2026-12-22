@@ -77,7 +77,7 @@ Keywords are lower-case. Each operator takes the output of the previous line as 
 | `add` | Add a computed column on the right; `add to left` puts it first | `add amount * 1.1 as with_tax`, `add to left id * 100 as key` |
 | `exclude` | Drop columns | `exclude status, amount` |
 | `rename` | Rename a column | `rename amount as price` |
-| `shift` | Move columns to the left | `shift amount` |
+| `shift` | Move columns to the left; separate columns with commas, also in `exclude` and `group by` | `shift amount, status` |
 | `group by` | Group rows by keys | `group by customer_id` |
 | `agg` | Add aggregations to the group keys | `agg _.count as n, amount.sum as total` |
 | `where` after `agg` | Filter groups | `where total > 100` |

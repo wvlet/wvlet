@@ -49,6 +49,10 @@ private[typer] object GroupedOperands:
     ctx.inputType match
       case grouped: AggregationType =>
         e match
+          case t: TypedExpression =>
+            // The inlined body of a function of row values, which is cast to the declared type
+            typeExpr(t.child, rowContext(grouped))
+            true
           case WindowApply(base @ FunctionApply(d: DotRef, _, _, _, _, _), _, _, _)
               if AggregationFunctions.operandsOf(d).isDefined =>
             typeWindowCall(e, base, d, typeExpr)

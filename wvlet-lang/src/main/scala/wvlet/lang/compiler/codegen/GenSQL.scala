@@ -76,17 +76,7 @@ object GenSQL extends Phase("generate-sql"):
         case ExecuteSave(save, queryPlan) =>
           statements ++= generateSaveSQL(save, ctx)
         case ExecuteValDef(v) =>
-          // TODO Refactor this with QueryExecutor
-          val expr = ExpressionEvaluator.eval(v.expr)(using ctx)
-          v.symbol.symbolInfo = ValSymbolInfo(
-            ctx.owner,
-            v.symbol,
-            v.name,
-            expr.dataType,
-            expr,
-            ctx.compilationUnit
-          )
-          ctx.enter(v.symbol)
+          bindVal(v)
         case ExecuteFor(f, body) =>
           // Without an engine, only constant array iterables can be unrolled into SQL
           loopArrayValues(f.iterable)(using ctx) match
@@ -526,6 +516,23 @@ object GenSQL extends Phase("generate-sql"):
             None
       case _ =>
         None
+
+  /** Bind a val to its value, in which the vals before it are replaced by theirs */
+  def bindVal(v: ValDef)(using ctx: Context): Unit =
+    val (rename, bind) = bindingRules(Set(v.name.name))
+    val expr           = ExpressionEvaluator
+      .eval(v.expr)
+      .transformUpExpression(rename)
+      .transformUpExpression(bind)
+    v.symbol.symbolInfo = ValSymbolInfo(
+      ctx.owner,
+      v.symbol,
+      v.name,
+      expr.dataType,
+      expr,
+      ctx.compilationUnit
+    )
+    ctx.enter(v.symbol)
 
   /**
     * Create the context of one for-loop iteration: a child context where the loop variable is bound
@@ -1106,6 +1113,44 @@ object GenSQL extends Phase("generate-sql"):
         case _ =>
           i
 
+  @scala.annotation.tailrec
+  private def isIntegerLiteral(e: Expression): Boolean =
+    e match
+      case _: LongLiteral =>
+        true
+      case p: ParenthesizedExpression =>
+        isIntegerLiteral(p.child)
+      case a: ArithmeticUnaryExpr =>
+        isIntegerLiteral(a.child)
+      case _ =>
+        false
+
+  /**
+    * Two rules to apply in order: the first gives the names that aren't references a node of their
+    * own, and the second replaces the names bound in the context, other than excludedNames, by
+    * their values
+    */
+  private def bindingRules(excludedNames: Set[String])(using
+      ctx: Context
+  ): (PartialFunction[Expression, Expression], PartialFunction[Expression, Expression]) =
+    val names = StructFields.Names {
+      case i if excludedNames.contains(i.leafName) =>
+        None
+      case i =>
+        ctx
+          .scope
+          .lookupSymbol(Name.termName(i.leafName))
+          .map(_.symbolInfo)
+          .collect { case v: ValSymbolInfo =>
+            v.expr
+          }
+    }
+    val bind = contextBindingRule(excludedNames)
+    names.rename -> {
+      case e: Expression if !names.contains(e) && bind.isDefinedAt(e) =>
+        bind(e)
+    }
+
   /**
     * A model parameter can't be named like a column of the input it is read over: a name in the
     * body would be both. Over an input of unknown schema (`sql"..."`, a table missing from the
@@ -1208,6 +1253,9 @@ object GenSQL extends Phase("generate-sql"):
       case g: UnresolvedGroupingKey =>
         givenNames += g.name
         g
+      case a: Alias =>
+        givenNames += a.nameExpr
+        a
       case d: DotRef =>
         d.qualifier match
           case i: Identifier =>
@@ -1236,24 +1284,14 @@ object GenSQL extends Phase("generate-sql"):
     }
     givenNames.result().foreach(checkName)
 
-    val fields = StructFields.Names {
-      case i if tableRefQualifiers.contains(i.leafName) =>
-        None
-      case i =>
-        ctx
-          .scope
-          .lookupSymbol(Name.termName(i.leafName))
-          .map(_.symbolInfo)
-          .collect { case v: ValSymbolInfo =>
-            v.expr
-          }
-    }
-    val bind = contextBindingRule(tableRefQualifiers.toSet)
-    r.transformUpExpressions(fields.rename)
-      .transformUpExpressions {
-        case e: Expression if !fields.contains(e) && bind.isDefinedAt(e) =>
-          bind(e)
-      }
+    val (rename, bind) = bindingRules(tableRefQualifiers.toSet)
+    // `group by v as x` groups by the value of the val, while SQL reads an integer as a position
+    val constantKey: PartialFunction[Expression, Expression] =
+      case g: UnresolvedGroupingKey if !g.name.isEmpty && isIntegerLiteral(g.child) =>
+        g.copy(child = Cast(g.child, DataType.LongType, false, g.child.span))
+    r.transformUpExpressions(rename)
+      .transformUpExpressions(bind)
+      .transformUpExpressions(constantKey)
       .asInstanceOf[Relation]
   end substituteContextBindings
 
