@@ -119,7 +119,7 @@ class WvletCli(opts: WvletCliGlobalOption) extends WvletCliCommands:
         UniTerminal(workEnv, TerminalIO.default)
       else
         HeadlessTerminal()
-    val repl = WvletREPL(runner, terminal)
+    val repl = WvletREPL(runner, terminal, opt.timeoutMillis)
     REPLCompat.runToEnd(repl.start(scripts)) {
       try repl.close()
       finally runner.close()

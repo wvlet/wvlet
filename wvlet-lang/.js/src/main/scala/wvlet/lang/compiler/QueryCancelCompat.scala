@@ -53,6 +53,30 @@ trait QueryCancelCompat:
   /** Whether the user asked to cancel the running query */
   def isRequested: Boolean = load(RequestedSlot) == 1 && load(ArmedSlot) == 1
 
+  // The running query's timeout and when it ends, in milliseconds
+  private var timeout: Option[(Long, Double)] = None
+
+  /** Stop a query past its timeout */
+  protected def checkTimeout(): Unit =
+    timeout match
+      case Some((millis, deadline)) if js.Date.now() >= deadline =>
+        throw QueryCancel.timedOut(millis)
+      case _ =>
+
+  /**
+    * Run `body`, which fails at its first [[QueryCancel.check]] after `timeoutMillis`. A DuckDB
+    * statement blocks the event loop and checks nothing, so it is stopped only when it ends
+    */
+  protected def runWithin[A](timeoutMillis: Long)(body: => A): A =
+    val outer = timeout
+    timeout = Some((timeoutMillis, js.Date.now() + timeoutMillis))
+    try
+      val result = body
+      checkTimeout()
+      result
+    finally
+      timeout = outer
+
   /** The shared buffer that holds the flag, to hand to the watcher thread */
   def sharedBuffer: js.Any = buffer
 
