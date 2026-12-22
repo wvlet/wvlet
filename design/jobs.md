@@ -9,6 +9,13 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 - Every state change is a fenced transaction (`JobWrite`): it applies only to the job's current `attemptId` and only along those edges, so a late, repeated, or stale report is a no-op (the `TaskQueue` rule). Don't add a write that changes a job without checking both.
 - A job records `queue` (`default` for now), `target` (`local`: this server's process), and a `JobSpec` that is self-contained: the statement, profile, session, project, revision, flow, and run-as principal. A future target runs a whole job outside the server (a container per job on AWS Lambda, ECS, or Kubernetes) from the spec alone, leasing and heartbeating its attempt through `JobApi` as activity workers do through `TaskApi`. Keep in-memory server state (session `use`, result slugs) out of the spec's contract.
 
+## Admission
+
+- [`JobQueues`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobQueues.scala) picks the next waiting job over a tree of queues. Jobs wait in leaves and count against `maxRunning` and `maxQueued` of every queue up to the root. From the root down it serves the queue with a job to start by `priority`, then the smallest `running / weight`, then the longest wait; within a leaf the oldest job whose session is idle goes first. A queue without a job that can start never holds a slot.
+- With one slot to share, `running / weight` always ties, so siblings are served by waiting time: weights matter from two slots up.
+- It only decides: `QueryService` calls it under its lock and runs the jobs. Today every query is in `default` under a root limited by `--max-running-queries` and `--max-queued-queries`, which is the same order as one queue (`pick_single`).
+- The rules, "no job starts twice", and the fencing of `JobStore` are modeled in Lean (`formal/WvletFormal/JobQueue`): change the model first ([formal verification](formal-verification.md)). Gate: `./sbt "server/testOnly *JobQueueConformanceTest"`.
+
 ## Cluster stages
 
 - COMPLETED carries what the query ran on the cluster (`QueryEvent.clusterQueries`, at most `QueryEvent.MaxNotableTasks` tasks per stage), and `JobWrite.Finish` stores one row per stage in the same transaction, so a rejected finish stores none. What hadn't finished is `STOPPED`: a cancelled query completes before its tasks stop. A job a crash interrupted has no stages.
@@ -16,7 +23,7 @@ A job is the unit of work the server runs on someone's behalf. [`JobStore`](../w
 
 ## Recording
 
-- [`JobRecorder`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobRecorder.scala) is a `QueryEventListener`: CREATED creates the job with a new attempt, STARTED and COMPLETED move it. Admission, limits, and query state stay in `QueryService`; the job store doesn't gate anything yet.
+- [`JobRecorder`](../wvlet-server/src/main/scala/wvlet/lang/server/job/JobRecorder.scala) is a `QueryEventListener`: CREATED creates the job with a new attempt, STARTED and COMPLETED move it. Query state stays in `QueryService`; the job store doesn't gate anything.
 - Writes go through one writer thread, several events per transaction, so a query never waits for the store's sync. Events are enqueued with `offer`: `onEvent` runs on query workers whose interrupt flag a cancel may have set, and a blocking `put` would throw there and lose the worker. A server crash may drop the newest unsynced changes; the restart rule below covers them.
 - On start, `failInterrupted` ends every unfinished query and statement as `FAILED` with `SERVER_RESTARTED`: they depend on in-memory sessions and result slugs, so they are never re-run.
 

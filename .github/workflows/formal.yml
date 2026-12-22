@@ -39,6 +39,8 @@ on:
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
       - 'wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/**'
+      - 'wvlet-server/src/main/scala/wvlet/lang/server/job/**'
+      - 'wvlet-server/src/test/resources/wvlet/lang/server/job/**'
   push:
     branches:
       - main
@@ -58,6 +60,7 @@ on:
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/distributed/**'
       - 'wvlet-engine/.jvm/src/test/resources/wvlet/lang/engine/incremental/**'
       - 'wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/**'
+      - 'wvlet-server/src/test/resources/wvlet/lang/server/job/**'
   workflow_dispatch:
 
 jobs:
@@ -193,3 +196,8 @@ jobs:
           lake exe oltp-traces
           git diff --exit-code -- ../wvlet-oltp/.jvm/src/test/resources/wvlet/lang/oltp/ \
             || (echo "::error::The OLTP conformance fixture is stale. Run 'cd formal && lake exe oltp-traces' and commit the result." && exit 1)
+      - name: Check job queue conformance fixture freshness
+        run: |
+          lake exe job-queue-traces
+          git diff --exit-code -- ../wvlet-server/src/test/resources/wvlet/lang/server/job/ \
+            || (echo "::error::The job queue conformance fixture is stale. Run 'cd formal && lake exe job-queue-traces' and commit the result." && exit 1)

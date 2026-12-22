@@ -31,6 +31,9 @@ import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
+import wvlet.lang.server.job.JobQueues
+import wvlet.lang.server.job.QueueLimits
+import wvlet.lang.server.job.QueuePath
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.log.LogSupport
@@ -106,7 +109,6 @@ class QueryService(
       seq: Long,
       request: QueryRequest,
       principal: Principal,
-      sessionKey: SessionKey,
       createdAt: Instant,
       recorder: QueryRecorder,
       // The result of a query submitted over the native protocol
@@ -174,17 +176,21 @@ class QueryService(
   private var nextSeq = 0L
 
   // Guarded by `lock`
-  private val lock   = Object()
-  private val queued = java.util.LinkedHashMap[String, Submitted]()
+  private val lock = Object()
+  // Which waiting query starts next, and how many wait and run
+  private val queues = JobQueues {
+    case QueuePath.root =>
+      QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries))
+    case _ =>
+      QueueLimits()
+  }
+
   // Dispatched query -> its worker thread, once the worker picks the query up
-  private val running      = mutable.HashMap.empty[String, Option[Thread]]
-  private val busySessions = mutable.HashSet.empty[SessionKey]
-  private val finished     = mutable.Queue.empty[(String, Instant)]
+  private val running  = mutable.HashMap.empty[String, Option[Thread]]
+  private val finished = mutable.Queue.empty[(String, Instant)]
   // Retries are deduplicated per principal, so a request id can't reach another user's query
   private val requestIndex = mutable.HashMap.empty[(Principal, ULID), String]
   private val requestOf    = mutable.HashMap.empty[String, (Principal, ULID)]
-  // Admitted, but not yet in `queued` while their CREATED event goes out
-  private var admitting = 0
 
   // Results of an earlier run of the server have no query to serve them for
   FileSystem.deleteRecursively(resultFolder)
@@ -201,7 +207,7 @@ class QueryService(
 
   /** Current running, queued, and kept finished query counts */
   def stats: QueryServiceStats = lock.synchronized {
-    QueryServiceStats(running = running.size, queued = queued.size, finished = finished.size)
+    QueryServiceStats(running = running.size, queued = queues.queued, finished = finished.size)
   }
 
   /**
@@ -241,15 +247,18 @@ class QueryService(
           debug(s"Request ${request.requestId} was already submitted as query ${existing}")
           Left(existing)
         case None =>
-          val waiting = queued.size + admitting
-          if waiting >= config.maxQueuedQueries then
-            throw StatusCode
-              .RESOURCE_EXHAUSTED
-              .newException(
-                s"Too many queued queries (${waiting}). Retry after running queries finish"
-              )
           val queryId = idGenerator.next()
-          val info    = QueryInfo(
+          val session = sessionKeyOf(request, principal)
+          queues
+            .submit(queryId, QueuePath.default, session)
+            .foreach { full =>
+              throw StatusCode
+                .RESOURCE_EXHAUSTED
+                .newException(
+                  s"Too many queued queries (${full.queued}). Retry after running queries finish"
+                )
+            }
+          val info = QueryInfo(
             queryId = queryId,
             pageToken = "0",
             status = QUEUED,
@@ -261,7 +270,6 @@ class QueryService(
             nextSeq,
             request,
             principal,
-            sessionKeyOf(request, principal),
             now,
             QueryRecorder(),
             Option.when(native)(
@@ -278,7 +286,6 @@ class QueryService(
           queryMap.put(queryId, info)
           requestIndex += requestKey -> queryId
           requestOf += queryId       -> requestKey
-          admitting += 1
           Right((s, info))
       end match
     }
@@ -295,8 +302,7 @@ class QueryService(
         // its completion
         emit(event(QueryEventType.CREATED, s, info, query = Some(s.shownQuery)))
         lock.synchronized {
-          admitting -= 1
-          queued.put(s.queryId, s)
+          queues.ready(s.queryId)
           dispatch()
         }
         (QueryResponse(queryId = s.queryId, requestId = request.requestId), s.native)
@@ -371,7 +377,7 @@ class QueryService(
   def cancel(queryId: String, viewer: Principal = Principal.admin): QueryInfo =
     requireVisible(queryId, viewer)
     val dropped = lock.synchronized {
-      Option(queued.remove(queryId))
+      Option.when(queues.cancel(queryId))(submittedMap.get(queryId))
     }
     val now      = Instant.now()
     val canceled =
@@ -625,25 +631,17 @@ class QueryService(
 
   /** Start queued queries while slots and memory are free; the caller holds `lock` */
   private def dispatch(): Unit =
-    var more = !workers.isShutdown
-    while more && running.size < config.maxRunningQueries &&
-      (running.isEmpty || !memoryPool.isOverCapacity)
-    do
-      val it   = queued.values().iterator()
-      var next = Option.empty[Submitted]
-      while next.isEmpty && it.hasNext do
-        val s = it.next()
-        if !busySessions.contains(s.sessionKey) then
-          next = Some(s)
-      next match
-        case Some(s) =>
-          queued.remove(s.queryId)
-          busySessions += s.sessionKey
-          running += s.queryId -> None
+    if !workers.isShutdown then
+      Iterator
+        .continually(queues.startNext(hasResources = !memoryPool.isOverCapacity))
+        .takeWhile(_.isDefined)
+        .flatten
+        .foreach { queryId =>
+          running += queryId -> None
+          val s              = submittedMap.get(queryId)
           val task: Runnable = () => runAndRelease(s)
           workers.execute(task)
-        case None =>
-          more = false
+        }
 
   private def runAndRelease(s: Submitted): Unit =
     lock.synchronized(running(s.queryId) = Some(Thread.currentThread()))
@@ -664,7 +662,7 @@ class QueryService(
         running -= s.queryId
         // An interrupt from a cancel that landed after the statement returned must not leak
         Thread.interrupted()
-        busySessions -= s.sessionKey
+        queues.finish(s.queryId)
         markFinished(s.queryId, now)
         dispatch()
       }
