@@ -25,7 +25,7 @@ class HttpBloomFetchTest extends UniTest:
 
   private object Api extends CoordinatorApi:
     def register(r: WorkerRegistration): Unit                                         = ()
-    def heartbeat(worker: String): HeartbeatReply                                     = ???
+    def heartbeat(worker: String, load: WorkerLoad): HeartbeatReply                   = ???
     def lease(worker: String, leafOnly: Boolean, waitMillis: Long): Option[TaskLease] = None
     def locate(task: ProducerTask, avoid: Int, waitMillis: Long): ProducerLocation    = ???
     def complete(

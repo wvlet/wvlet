@@ -14,6 +14,7 @@
 package wvlet.lang.server
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.compiler.QueryPlacement
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.distributed.ClusterAccelerator
@@ -48,6 +49,14 @@ case class ServerClusterConfig(
   override def toString: String = s"ServerClusterConfig(${host}:${port}, mode: ${mode})"
 
 object ServerClusterConfig:
+  /** The name of a mode as in `--cluster-mode` */
+  def modeName(mode: ExecutionMode): String =
+    mode match
+      case ExecutionMode.Distributed =>
+        "cluster"
+      case other =>
+        other.toString.toLowerCase
+
   /** Parse `--cluster-mode`; None for `auto` */
   def parseMode(s: String): Option[ExecutionMode] =
     val placement = QueryPlacement
@@ -80,6 +89,11 @@ class ServerCluster(config: Option[ServerClusterConfig]) extends AutoCloseable w
 
   /** The running cluster */
   def cluster: Option[HttpCluster] = synchronized(running.map(_._1))
+
+  /** The workers and tasks of the running cluster */
+  def status: Option[WorkerCluster] = cluster.map(
+    _.coordinator.status(config.flatMap(_.mode).fold("auto")(ServerClusterConfig.modeName))
+  )
 
   /** What engine sessions offer their queries to; starts the cluster */
   def accelerator: Option[ClusterAccelerator] = synchronized {

@@ -57,47 +57,52 @@ final case class QueryTimings(
     slots: Int
 ):
   /** Each stage's [[StageSkew]], in stage order */
-  def skew: IndexedSeq[StageSkew] =
-    def median(xs: IndexedSeq[Long]): Long = xs.sorted.apply(xs.size / 2)
-    tasks
-      .groupBy(_.stage)
-      .toIndexedSeq
-      .sortBy(_._1)
-      .map { (stage, ts) =>
-        val ends = ts.map(_.committedNanos).sorted
-        val tail =
-          if ts.size > 1 then
-            (ends(ends.size - 2), ends.last)
-          else
-            (ts.head.leasedNanos, ts.head.committedNanos)
-        val span    = tail._2 - tail._1
-        val running =
-          if span <= 0 then
-            slots.toDouble
-          else
-            tasks
-              .map(t =>
-                math.max(0L, math.min(t.committedNanos, tail._2) - math.max(t.leasedNanos, tail._1))
-              )
-              .sum
-              .toDouble / span
-        StageSkew(
-          stage,
-          labels.lift(stage).getOrElse(""),
-          ts.size,
-          ts.map(_.nanos).max / 1e6,
-          median(ts.map(_.nanos)) / 1e6,
-          ts.map(_.inputBytes).max,
-          median(ts.map(_.inputBytes)),
-          math.max(0.0, slots - running)
-        )
-      }
+  def skew: IndexedSeq[StageSkew] = tasks
+    .groupBy(_.stage)
+    .toIndexedSeq
+    .sortBy(_._1)
+    .map { (stage, ts) =>
+      val ends = ts.map(_.committedNanos).sorted
+      val tail =
+        if ts.size > 1 then
+          (ends(ends.size - 2), ends.last)
+        else
+          (ts.head.leasedNanos, ts.head.committedNanos)
+      val span    = tail._2 - tail._1
+      val running =
+        if span <= 0 then
+          slots.toDouble
+        else
+          tasks
+            .map(t =>
+              math.max(0L, math.min(t.committedNanos, tail._2) - math.max(t.leasedNanos, tail._1))
+            )
+            .sum
+            .toDouble / span
+      StageSkew(
+        stage,
+        labels.lift(stage).getOrElse(""),
+        ts.size,
+        ts.map(_.nanos).max / 1e6,
+        QueryTimings.median(ts.map(_.nanos)) / 1e6,
+        ts.map(_.inputBytes).max,
+        QueryTimings.median(ts.map(_.inputBytes)),
+        math.max(0.0, slots - running)
+      )
+    }
 
   end skew
 
 end QueryTimings
 
 object QueryTimings:
+  /** The lower median, so that of two values the larger one still stands out; 0 without values */
+  def median(xs: IndexedSeq[Long]): Long =
+    if xs.isEmpty then
+      0L
+    else
+      xs.sorted.apply((xs.size - 1) / 2)
+
   /** A stage's label from its EXPLAIN text: its top operator, and the source its flow starts at */
   def label(explain: String): String =
     def op(line: String): String = line.trim.stripPrefix("↓ ").stripPrefix("↙ ").takeWhile(_ != '(')

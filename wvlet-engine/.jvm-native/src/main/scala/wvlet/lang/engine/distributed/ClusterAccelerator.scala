@@ -14,6 +14,7 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.exec.Operator
 import wvlet.lang.engine.exec.QueryToken
 import wvlet.lang.engine.exec.TaskRunner
@@ -62,7 +63,7 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
 
   private val planning = ThreadLocal[Planning]()
 
-  override def reportPlacement(report: String => Unit)(
+  override def reportPlacement(monitor: QueryProgressMonitor)(
       plan: => (Operator, Option[RuntimePlan])
   ): Operator =
     val outer = planning.get()
@@ -70,7 +71,12 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
     planning.set(p)
     try
       val (op, root) = plan
-      root.foreach(r => placement(p, r, op).foreach(report))
+      root.foreach(r => placement(p, r, op).foreach(monitor.engineQueryPlaced))
+      clusterOps(op).foreach { c =>
+        // Not the operator, which holds the plan
+        val progress = c.progress
+        monitor.clusterQueryPlanned(() => progress.current)
+      }
       op
     finally
       if outer == null then
@@ -78,13 +84,16 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
       else
         planning.set(outer)
 
+  private def clusterOps(o: Operator): Seq[ClusterOp] =
+    o match
+      case c: ClusterOp =>
+        Seq(c)
+      case r: RaceOp =>
+        Seq(r.remote)
+      case _ =>
+        (o.children ++ o.sharedInputs).flatMap(clusterOps).distinct
+
   private def placement(p: Planning, root: RuntimePlan, op: Operator): Option[String] =
-    def uses(o: Operator): Boolean =
-      o match
-        case _: ClusterOp | _: RaceOp =>
-          true
-        case _ =>
-          (o.children ++ o.sharedInputs).exists(uses)
     val decided = Option(p.decisions.get(root))
     val why     = decided.fold("")(d => s": ${d.explain}")
     val cannot  =
@@ -96,7 +105,7 @@ class ClusterAccelerator(cluster: QueryCluster, modes: ModeOptions = ModeOptions
         Some(s"the cluster${why}")
       case _: RaceOp =>
         Some(s"the cluster and the local engine at once${why}")
-      case _ if uses(op) =>
+      case _ if clusterOps(op).nonEmpty =>
         Some(s"the cluster in part${cannot}")
       case _ if decided.exists(_.mode == ExecutionMode.Local) =>
         Some(s"the local engine${why}")
@@ -161,6 +170,9 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
     extends Operator:
   private var rows: Iterator[Batch] = null
 
+  /** The stages of this query while and after it runs */
+  val progress: ClusterProgress = ClusterProgress()
+
   override def name: String = s"Distributed[${plan.stages.stages.size} stages]"
 
   override protected def extraInputs(indent: Int): Seq[String] = Seq(
@@ -177,7 +189,7 @@ class ClusterOp(val cluster: QueryCluster, val plan: ClusterPlan, val schema: Sc
 
   // Cancelling the enclosing query stops the cluster's tasks
   private def execute(): IndexedSeq[Batch] =
-    val cancel = ClusterCancel()
+    val cancel = ClusterCancel(progress)
     val hook   = Option(QueryToken.current).map(_.onCancel(() => cancel.cancel()))
     try cluster.execute(plan, cancel)
     finally hook.foreach(_.close())

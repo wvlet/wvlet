@@ -14,6 +14,7 @@
 package wvlet.lang.engine.runtime
 
 import wvlet.lang.compiler.QueryPlacement
+import wvlet.lang.compiler.query.QueryProgressMonitor
 import wvlet.lang.engine.exec.Operator
 
 /**
@@ -73,11 +74,12 @@ trait PlanAccelerator:
 
   /**
     * Plan a query with `plan`, which returns its operators and the root plan they were lowered
-    * from, then `report` where it runs and why, for query details. An accelerator that has nothing
-    * to say reports nothing
+    * from, then tell `monitor` where it runs and why, for query details. An accelerator that has
+    * nothing to say reports nothing
     */
-  def reportPlacement(report: String => Unit)(plan: => (Operator, Option[RuntimePlan])): Operator =
-    plan._1
+  def reportPlacement(monitor: QueryProgressMonitor)(
+      plan: => (Operator, Option[RuntimePlan])
+  ): Operator = plan._1
 
   /** This accelerator for a session that chose where its queries run (`use device cluster`) */
   def withPlacement(p: QueryPlacement): PlanAccelerator = this

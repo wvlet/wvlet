@@ -467,9 +467,9 @@ object WvletServer extends LogSupport:
   end MultiRpcHandler
 
   /**
-    * Authenticate RPC (POST) requests and set the caller's [[Principal]] on them. Other requests
-    * pass untouched, so the web UI's static assets load before sign-in. Without authenticators
-    * (loopback and no token) every caller is the admin, as before identities
+    * Authenticate RPC (POST) requests and metrics scrapes, and set the caller's [[Principal]] on
+    * them. Other requests pass untouched, so the web UI's static assets load before sign-in.
+    * Without authenticators (loopback and no token) every caller is the admin, as before identities
     */
   private[server] def withAuthentication(
       rpc: RxHttpHandler,
@@ -485,7 +485,7 @@ object WvletServer extends LogSupport:
       val filter = AuthFilter(Authenticator.identity, Authenticator.chain(authenticators))
         .withRealm("wvlet")
       request =>
-        if request.method != HttpMethod.POST then
+        if request.method != HttpMethod.POST && !ServerMetrics.isScrape(request) then
           rpc.handle(request)
         else
           filter(request, rpc).map { resp =>
@@ -707,9 +707,10 @@ object WvletServer extends LogSupport:
       store
     }
     .onShutdown(_.close())
+    .bindSingleton[QueryCounters]
     // Explicit provider: the config, listener, and id generator have no DI bindings. Events go
     // to JSON lines next to the server log and to the job store
-    .bindProvider { (sessions: ScriptRunnerSessions, jobs: JobStore) =>
+    .bindProvider { (sessions: ScriptRunnerSessions, jobs: JobStore, counters: QueryCounters) =>
       // Set when the service starts, not when the design is built: every in-process engine the
       // sessions create from now on shares the server's pool
       val memoryPool = queryConfig.newMemoryPool()
@@ -720,7 +721,8 @@ object WvletServer extends LogSupport:
         queryConfig,
         QueryEventListener.all(
           JsonLinesQueryEventLogger(resolvedConf.queryEventLogFolder),
-          JobRecorder(jobs)
+          JobRecorder(jobs),
+          counters
         ),
         QueryIdGenerator(),
         memoryPool,
@@ -812,18 +814,27 @@ object WvletServer extends LogSupport:
         )
         if authenticators.nonEmpty then
           info(s"RPC requests need a bearer token: ${authenticators.mkString(", ")}")
-        val statements         = StatementHandler(session.build[QueryService])
+        val statements       = StatementHandler(session.build[QueryService])
+        val cluster          = session.build[ServerCluster]
+        val counters         = session.build[QueryCounters]
+        def scrape(): String = ServerMetrics.render(
+          frontendApi.getClusterInfo,
+          counters,
+          cluster.cluster.map(_.coordinator.stats)
+        )
         val api: RxHttpHandler =
           request =>
             if StatementHandler.handles(request.path) then
               statements.handle(request)
+            else if ServerMetrics.isScrape(request) then
+              Rx.single(ServerMetrics.response(scrape()))
             else
               rpc.handle(request)
         val handler = withLoginConfig(
           withStaticFallback(withAuthentication(api, authenticators), staticApi),
           resolvedConf.loginConfig
         )
-        httpServerConfig(port, handler, resolvedConf.host).start()
+        httpServerConfig(port, ServerMetrics.withHealth(handler), resolvedConf.host).start()
       }
       .onShutdown(_.stop())
 

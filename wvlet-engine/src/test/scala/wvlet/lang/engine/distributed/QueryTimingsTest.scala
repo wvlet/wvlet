@@ -36,7 +36,7 @@ class QueryTimingsTest extends UniTest:
     s0.medianMillis shouldBe 10.0
     s0.ratio shouldBe 4.0
     s0.maxInputBytes shouldBe 4000L
-    s0.medianInputBytes shouldBe 300L
+    s0.medianInputBytes shouldBe 200L
     // From 10 to 40 ms only the slow task runs: 3 of 4 slots idle
     s0.idleSlots shouldBe 3.0
     // A one-task stage's tail is the task itself

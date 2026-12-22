@@ -148,6 +148,42 @@ class WvletServerIdentityTest extends WvletDITest:
     withRpc(Some(rootKey))(_.FileApi.listFiles(FileRequest(".")))
   }
 
+  test("answer probes without a token, and metrics to signed-in callers only") {
+    def get(path: String, key: Option[String] = None): (Int, String) =
+      val b = java
+        .net
+        .http
+        .HttpRequest
+        .newBuilder(java.net.URI(s"http://localhost:${dep[HttpServer].localPort}${path}"))
+      key.foreach(k => b.header("Authorization", s"Bearer ${k}"))
+      val r = java
+        .net
+        .http
+        .HttpClient
+        .newHttpClient()
+        .send(b.build(), java.net.http.HttpResponse.BodyHandlers.ofString())
+      if path == "/metrics" && r.statusCode() == 200 then
+        r.headers().firstValue("Content-Type").get() shouldContain "application/openmetrics-text"
+      (r.statusCode(), r.body())
+
+    get("/health")._1 shouldBe 200
+    get("/ready")._1 shouldBe 200
+    val (refused, body) = get("/metrics")
+    refused shouldBe 401
+    body.contains("wvlet_queries") shouldBe false
+    get("/metrics", Some("not-a-key"))._1 shouldBe 401
+
+    awaitStatus(aliceKey, submit(aliceKey)) shouldBe QueryStatus.FINISHED
+    val (ok, text) = get("/metrics", Some(aliceKey))
+    ok shouldBe 200
+    "wvlet_queries_ended_total\\{status=\"finished\"\\} [1-9]"
+      .r
+      .findFirstIn(text)
+      .isDefined shouldBe true
+    text shouldContain "wvlet_queries_queued "
+    text.endsWith("# EOF\n") shouldBe true
+  }
+
 end WvletServerIdentityTest
 
 object WvletServerIdentityTest:
