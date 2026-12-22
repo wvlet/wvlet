@@ -125,6 +125,9 @@ private[catalog] final class LocalSnapshot private (
   (known.map(_.files) ++ seed.values).foreach(_.foreach((p, v) => versions.put(p, v)))
   seed.foreach((dir, fs) => listed.put(dir, fs))
 
+  // Before any file was looked at
+  private val takenAt = System.currentTimeMillis()
+
   private def isParquetFile: Boolean = files.isEmpty && ParquetSource.isFilePath(path)
 
   // The version of file `p`: as listed, or as first seen, before it is read
@@ -137,8 +140,11 @@ private[catalog] final class LocalSnapshot private (
   /** The version of the single file `p` that this query reads, None when there is no such file */
   def version(p: String): Option[FileVersion] = versionOf(p)
 
-  /** What `body` reads of file `p`, after checking that `p` still has the version of this query */
-  def checked[A](p: String)(body: => A): A =
+  /**
+    * What `body` reads of file `p`, after checking that `p` still has the version of this query. If
+    * it doesn't, what `body` opened goes to `discard`
+    */
+  def checked[A](p: String, discard: A => Unit = (_: A) => ())(body: => A): A =
     val v             = versionOf(p)
     def check(): Unit =
       if v.exists(x => !FileVersion.of(p).contains(x)) then
@@ -151,7 +157,12 @@ private[catalog] final class LocalSnapshot private (
           // A file replaced under the read may fail in any way
           check()
           throw e
-    check()
+    try
+      check()
+    catch
+      case e: Exception =>
+        discard(a)
+        throw e
     a
 
   /** `it`, reading file `p`, each element [[checked]] */
@@ -177,30 +188,46 @@ private[catalog] final class LocalSnapshot private (
   private def take(): Unit =
     if isParquetFile then
       versionOf(path)
-    else if files.isDefined then
-      stats(files.get)
     else
+      files.foreach { fs =>
+        val vs = stats(fs)
+        fs.indices
+          .find(i => vs(i).isEmpty)
+          .foreach(i => throw StatusCode.FILE_NOT_FOUND.newException(s"No such file: ${fs(i)}"))
+      }
       dataset
 
-  private def stats(ps: IndexedSeq[String]): Unit =
-    TaskRunner.inParallel(TaskRunner.default, ps.size)(i => versionOf(ps(i)))
+  private def stats(ps: IndexedSeq[String]): IndexedSeq[Option[FileVersion]] =
+    TaskRunner.inParallel(TaskRunner.default, ps.size)(i => versionOf(ps(i))).toIndexedSeq
+
+  /** The files that the query may read, among all that share their folders */
+  private def readFiles: Set[String] =
+    if isParquetFile then
+      Set(path)
+    else
+      (dataset.files.iterator.map(f => pathOf(f.path)) ++ whole.asScala).toSet
 
   /**
-    * Whether every file read so far, and every listing, is still as this snapshot has it. Not when
-    * a file was written so recently that a later write might keep its time
+    * Whether the files the query may read are still as this snapshot has them, and no file came to
+    * or left their folders. Never when one was written shortly before this snapshot was taken: a
+    * later write may have kept its time
     */
   private def isCurrent(fresh: Map[String, IndexedSeq[(String, FileVersion)]]): Boolean =
-    val all = versions.asScala.toIndexedSeq
-    all.nonEmpty && !all.exists(f => ParquetFooterCache.isRecentWrite(f._2.lastModified)) &&
-    listed.asScala.forall((d, fs) => fresh.get(d).contains(fs)) && {
-      val seen = fresh.valuesIterator.flatten.map(_._1).toSet
-      val rest = all.filterNot(f => seen(f._1))
-      TaskRunner
-        .inParallel(TaskRunner.default, rest.size)(i =>
-          FileVersion.of(rest(i)._1).contains(rest(i)._2)
-        )
-        .forall(identity)
-    }
+    val mine                                         = readFiles.toIndexedSeq
+    def names(fs: IndexedSeq[(String, FileVersion)]) = fs.map(_._1).toSet
+    lazy val now                                     = fresh.valuesIterator.flatten.toMap
+    mine.nonEmpty &&
+    mine.forall(p =>
+      Option(versions.get(p)).exists(v =>
+        !ParquetFooterCache.isRecentWrite(v.lastModified, takenAt)
+      )
+    ) && listed.asScala.forall((d, fs) => fresh.get(d).exists(names(_) == names(fs))) &&
+    TaskRunner
+      .inParallel(TaskRunner.default, mine.size) { i =>
+        val p = mine(i)
+        now.get(p).orElse(FileVersion.of(p)).contains(versions.get(p))
+      }
+      .forall(identity)
 
   /** This snapshot when nothing changed since it was taken, or else a new one */
   def renewed(): LocalSnapshot =
@@ -211,12 +238,9 @@ private[catalog] final class LocalSnapshot private (
       taken(LocalSnapshot(path, files, None, fresh))
 
   /** A file that this snapshot and `other` read at different versions */
-  def conflict(other: LocalSnapshot): Option[String] = versions
-    .asScala
-    .collectFirst {
-      case (p, v) if Option(other.versions.get(p)).exists(_ != v) =>
-        p
-    }
+  def conflict(other: LocalSnapshot): Option[String] =
+    val theirs = other.readFiles
+    readFiles.find(p => theirs(p) && versions.get(p) != other.versions.get(p))
 
   // The dataset, opened once. A folder's Hive partition keys are typed by their values
   private lazy val dataset: ParquetDataset = guarded {
@@ -249,8 +273,16 @@ private[catalog] final class LocalSnapshot private (
     // A table's files aren't listed, and its workers may each read others of them
     if known.isEmpty then
       stats(ds.files.map(f => pathOf(f.path)))
-    ds
+    if ds.files.exists(_.size < 0) then
+      // A file list, whose sizes uni leaves unknown for objects
+      withSizes(ds)
+    else
+      ds
   }
+
+  private def withSizes(ds: ParquetDataset): ParquetDataset =
+    val sized = ds.files.map(f => f.copy(size = versionOf(pathOf(f.path)).fold(f.size)(_.size)))
+    ds.withFiles(sized)
 
   private lazy val isDelta: Boolean =
     known match
@@ -368,19 +400,14 @@ private[catalog] object LocalSnapshot:
 
   private def pathOf(uri: ObjectUri): String = pathOf(uri.toString)
 
-  private def uriOf(path: String): String = s"${Root}${path.replace('\\', '/').stripPrefix("/")}"
+  private def uriOf(path: String): String = s"${Root}${path.stripPrefix("/")}"
 
   private def isMetadataFile(p: String): Boolean =
     p.endsWith(".metadata.json") || p.endsWith(".metadata.json.gz")
 
   /** What `path` (or the list `files`) holds now, for one query. The versions are taken here */
   def of(path: String, files: Option[IndexedSeq[String]]): LocalSnapshot = taken(
-    LocalSnapshot(
-      SourceDescriptor.absolute(path),
-      files.map(_.map(SourceDescriptor.absolute)),
-      None,
-      Map.empty
-    )
+    LocalSnapshot(absolute(path), files.map(_.map(absolute)), None, Map.empty)
   )
 
   private def taken(s: LocalSnapshot): LocalSnapshot =
@@ -389,7 +416,15 @@ private[catalog] object LocalSnapshot:
 
   /** The versions that another process planned with */
   def at(path: String, files: Option[IndexedSeq[String]], known: LocalVersions): LocalSnapshot =
-    LocalSnapshot(path, files, Some(known), Map.empty)
+    LocalSnapshot(absolute(path), files.map(_.map(absolute)), Some(known), Map.empty)
+
+  /**
+    * `path` as listings name it: absolute, without empty and `.` segments. `..` stays, as it may
+    * follow a symbolic link
+    */
+  def absolute(path: String): String =
+    val p = IOPath.parse(SourceDescriptor.absolute(path))
+    IOPath(p.segments.filter(_ != "."), p.isAbsolute).posixPath
 
   /** The files under `dir`, which ends with a slash, hidden ones included, with their versions */
   private def listFiles(dir: String): IndexedSeq[(String, FileVersion)] =

@@ -527,8 +527,9 @@ class ParquetSource(
 
   /**
     * A source for one query that reads these local files at the versions they have now, whichever
-    * process reads them, or fails (`distributed_local_versions`). This source itself for an Iceberg
-    * table with files outside its location, which only this process then reads
+    * process reads them, or fails (`distributed_local_versions`). This source itself for a table
+    * that uni opens only from a file system, such as an Iceberg table with files outside its
+    * location or a Delta table that lists `file:` URIs, which only this process then reads
     */
   private[engine] def pinned(): ParquetSource =
     val last = lastPinned
@@ -547,9 +548,11 @@ class ParquetSource(
         lastPinned = s
         s
     catch
-      // Not one that says a file changed: its table would then be read at no fixed version
-      case e: WvletLangException
-          if e.getCause.isInstanceOf[ParquetException] && ParquetSource.readsUnpinned(path) =>
+      // The snapshot's own error, that a file changed or is missing: without a snapshot, the files
+      // would be read at no fixed version
+      case e: WvletLangException if e.getCause == null =>
+        throw e
+      case e: Exception if ParquetSource.readsUnpinned(path) =>
         this
 
   /** This source, reading the versions that `other`, a [[pinned]] source of its path, does */
@@ -971,12 +974,14 @@ class ParquetSource(
     if isRemote then
       remoteFile.open(cached)
     else
-      reading {
+      def open() =
         if cached then
           ParquetFooterCache.open(path)
         else
           ParquetFooterCache.Opened(Parquet.open(path), None, false)
-      }
+      local.fold(open())(
+        _.checked(filePath, (o: ParquetFooterCache.Opened) => o.file.close())(open())
+      )
 
   /**
     * What `body` reads of the single file. Every read of its data goes through here, so that a
@@ -985,7 +990,7 @@ class ParquetSource(
   private def reading[A](body: => A): A = local.fold(body)(_.checked(filePath)(body))
 
   // The single file as its snapshot names it
-  private lazy val filePath: String = SourceDescriptor.absolute(path)
+  private lazy val filePath: String = LocalSnapshot.absolute(path)
 
   private def rowGroup(f: ParquetFile, g: Int, options: ParquetReadOptions): ColumnBatch = reading(
     f.readRowGroup(g, options)
@@ -2159,16 +2164,14 @@ object ParquetSource:
           if Option(e.getMessage).exists(_.startsWith("No Parquet files found")) =>
         throw StatusCode.FILE_NOT_FOUND.newException(e.getMessage, e)
 
-  // Whether the local Iceberg table at `path` opens without a snapshot
+  // Whether what is at the local `path` opens without a snapshot
   private def readsUnpinned(path: String): Boolean =
-    isIcebergPath(path) && {
-      try
-        openLocalDataset(path).close()
-        true
-      catch
-        case _: Exception =>
-          false
-    }
+    try
+      openLocalDataset(path).close()
+      true
+    catch
+      case _: Exception =>
+        false
 
   /** The error of a query whose local file at `path` was replaced while it ran */
   private[engine] def changed(path: String): Exception = LocalSnapshot.changed(path)

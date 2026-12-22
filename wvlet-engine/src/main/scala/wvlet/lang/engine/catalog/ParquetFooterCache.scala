@@ -141,7 +141,10 @@ object ParquetFooterCache:
         None
 
   /** Whether a file last modified at `mtime` was written too recently for its version to be kept */
-  def isRecentWrite(mtime: Long): Boolean = System.currentTimeMillis() - mtime < RecentWriteMillis
+  def isRecentWrite(mtime: Long): Boolean = isRecentWrite(mtime, System.currentTimeMillis())
+
+  /** [[isRecentWrite]] for a version that was seen at `now` */
+  def isRecentWrite(mtime: Long, now: Long): Boolean = now - mtime < RecentWriteMillis
 
   /** Open the local Parquet file at `path`, reusing its cached footer when the file is unchanged */
   def open(path: String): Opened =

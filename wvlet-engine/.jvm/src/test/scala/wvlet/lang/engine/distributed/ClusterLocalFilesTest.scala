@@ -300,7 +300,7 @@ class ClusterLocalFilesTest extends UniTest:
           """{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}
             |{"metaData":{"id":"t","format":{"provider":"parquet","options":{}},"schemaString":"{\"type\":\"struct\",\"fields\":[{\"name\":\"id\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}},{\"name\":\"v\",\"type\":\"long\",\"nullable\":true,\"metadata\":{}}]}","partitionColumns":[],"configuration":{}}}
             |""".stripMargin
-      val size = Files.size(t.resolve(file))
+      val size = Files.size(t.resolve(file.stripPrefix("file://")))
       val log  = t.resolve(f"_delta_log/${version}%020d.json")
       Files.createDirectories(log.getParent)
       Files.writeString(
@@ -317,6 +317,13 @@ class ClusterLocalFilesTest extends UniTest:
     withPlan(t.toString) { (_, run) =>
       replace(t.resolve("part-1.parquet"))
       shouldFailAsChanged("Delta data file")(run())
+    }
+    write(t.resolve("part-1.parquet"), PerFile, 0)
+    // As a shallow clone lists its files, which uni doesn't read from an object store
+    add(3, s"file://${folder().resolve("part-3.parquet")}")
+    withPlan(t.toString) { (plan, run) =>
+      plan.processBound.values.mkString shouldContain "ParquetSource"
+      run().size shouldBe 4 * PerFile
     }
   }
 
@@ -406,6 +413,61 @@ class ClusterLocalFilesTest extends UniTest:
     replace(file)
     pinned(file.toString).conflict(all) shouldBe Some(file.toString)
     pinned(d.resolve("part-1.parquet").toString).conflict(all) shouldBe None
+  }
+
+  test("should read a path however it is spelled") {
+    val d = folder()
+    Seq(s"${d.getParent}//${d.getFileName}", s"${d}/./", s"${d}/../${d.getFileName}").foreach { p =>
+      withPlan(p) { (plan, run) =>
+        s"${p}: ${plan.processBound}" shouldBe s"${p}: Map()"
+        run().size shouldBe 4 * PerFile
+      }
+    }
+    // Two names of one file
+    val file  = d.resolve("part-0.parquet")
+    val first = pinned(s"${d}/.//part-0.parquet")
+    replace(file)
+    pinned(file.toString).conflict(first) shouldBe Some(file.toString)
+  }
+
+  test("should not mind other files that change in a folder it reads") {
+    val d    = folder()
+    val log  = d.resolve("app.log")
+    val glob = s"${d}/part-{0,1}.parquet"
+    Files.writeString(log, "a")
+    age(d)
+    val s     = ParquetSource("t", glob)
+    val first = s.pinned()
+    rowsOf(first) shouldBe 2 * PerFile
+    Files.writeString(log, "ab")
+    replace(d.resolve("part-3.parquet"))
+    s.pinned() shouldBeTheSameInstanceAs first
+    pinned(s"${d}/part-{1,2}.parquet").conflict(first) shouldBe None
+    pinned(d.toString).conflict(first) shouldBe None
+  }
+
+  test("should not reuse a version pinned shortly after a file was written") {
+    val d = folder()
+    val s = ParquetSource("t", d.toString)
+    write(d.resolve("part-0.parquet"), 0, 1)
+    val first = s.pinned()
+    (s.pinned() eq first) shouldBe false
+  }
+
+  test("should read a list of files, and name one that is missing") {
+    val d            = folder()
+    def list(n: Int) = ParquetSource(
+      "t",
+      d.toString,
+      files = Some((0 until n).map(i => d.resolve(s"part-${i}.parquet").toString))
+    )
+    val s = list(3).pinned()
+    rowsOf(s) shouldBe 3 * PerFile
+    s.descriptor.map(o => rowsOf(SourceDescriptor.open(o))) shouldBe Some(3 * PerFile)
+    val e = intercept[WvletLangException](list(5).pinned())
+    e.getMessage shouldContain "No such file"
+    replace(d.resolve("part-2.parquet"))
+    shouldFailAsChanged("file list")(rowsOf(s))
   }
 
   test("should follow symbolic links to the files they name") {
