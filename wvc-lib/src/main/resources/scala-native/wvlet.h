@@ -39,6 +39,21 @@ WVLET_API int64_t wvlet_engine_open(const char *config_json);
  * to later calls, and a later definition of a name replaces the earlier one. */
 WVLET_API char *wvlet_engine_query_json(int64_t engine, const char *query);
 
+/* Receives a part of a query result: `size` bytes at `ipc_stream`, valid only
+ * during the call, are a complete Apache Arrow IPC stream (schema, record
+ * batches, end-of-stream marker). Return 0 to go on, or another value to stop
+ * reading, which fails the query with QUERY_CANCELLED. */
+typedef int (*wvlet_arrow_batch_callback)(void *user_data, const uint8_t *ipc_stream,
+                                          int64_t size);
+
+/* Run Wvlet statements as wvlet_engine_query_json does, passing the rows of the
+ * last query to `callback` as Arrow instead of JSON. The callback is called on
+ * this thread, in row order, at least once for a query that succeeds, and must
+ * not close the engine. Returns {"success":true} or an error response. */
+WVLET_API char *wvlet_engine_query_arrow(int64_t engine, const char *query,
+                                         wvlet_arrow_batch_callback callback,
+                                         void *user_data);
+
 /* User-defined functions: the host computes them for queries of one engine.
  *
  * The engine calls a function's callback once per batch of rows, from its own

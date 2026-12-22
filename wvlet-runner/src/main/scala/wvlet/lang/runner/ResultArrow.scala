@@ -201,6 +201,35 @@ object ResultArrow:
 
   end StreamEncoder
 
+  // Rows converted to a record batch at a time
+  private val RowChunk = 8192
+
+  /** Write the rows of `t` as Arrow IPC streams of about `targetBytes` ([[StreamEncoder]]) */
+  def encodeRows(t: TableRows, targetBytes: Long, emit: (Array[Byte], Long) => Unit): Unit =
+    val fields  = t.schema.fields
+    val encoder = StreamEncoder(
+      fields.map(_.name.name).toIndexedSeq,
+      fields.map(f => PType.fromDataType(f.dataType)).toIndexedSeq,
+      targetBytes,
+      emit
+    )
+    val rows = t
+      .positionalRows
+      .getOrElse(t.rows.map(r => fields.map(f => r.getOrElse(f.name.name, null)).toIndexedSeq))
+    rows.grouped(RowChunk).foreach(chunk => encoder.addRows(chunk.toIndexedSeq))
+    encoder.finish()
+
+  /** Write `batches` as Arrow IPC streams of about `targetBytes` ([[StreamEncoder]]) */
+  def encodeBatches(
+      schema: Schema,
+      batches: Iterator[Batch],
+      targetBytes: Long,
+      emit: (Array[Byte], Long) => Unit
+  ): Unit =
+    val encoder = StreamEncoder(schema.names, schema.types, targetBytes, emit)
+    batches.foreach(encoder.add)
+    encoder.finish()
+
   // An external value (TableRows) as the engine value of `ptype`
   private def engineValueOf(v: Any, ptype: PType): Any =
     if v == null then

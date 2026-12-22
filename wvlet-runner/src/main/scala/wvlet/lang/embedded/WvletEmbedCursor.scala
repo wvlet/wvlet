@@ -32,7 +32,8 @@ class WvletEmbedCursor private[lang] (
     val columns: IndexedSeq[WvletEmbedColumn],
     source: Iterator[IndexedSeq[Any]],
     onClose: () => Unit,
-    onCancel: () => Unit = () => ()
+    onCancel: () => Unit = () => (),
+    arrowWriter: ((Array[Byte], Long) => Unit) => Unit = _ => ()
 ) extends Iterator[IndexedSeq[Any]]
     with AutoCloseable:
   @volatile
@@ -72,6 +73,11 @@ class WvletEmbedCursor private[lang] (
   def toResult: WvletEmbedResult =
     try WvletEmbedResult(columns, read(source.toIndexedSeq))
     finally close()
+
+  /** Pass every row of an unread cursor to `emit` as Arrow IPC streams with their row counts */
+  private[embedded] def writeArrow(emit: (Array[Byte], Long) => Unit): Unit = read(
+    arrowWriter(emit)
+  )
 
   /**
     * Stop a streaming cursor's query between reads: the next read fails with `QUERY_CANCELLED`. A

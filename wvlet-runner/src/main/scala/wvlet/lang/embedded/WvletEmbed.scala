@@ -27,6 +27,7 @@ import wvlet.lang.compiler.WorkEnv
 import wvlet.lang.compiler.WvletEngineFunctionNames
 import wvlet.lang.compiler.udf.UdfPolicy
 import wvlet.lang.engine.udf.UserFunction
+import wvlet.lang.engine.vector.Schema
 import wvlet.lang.compiler.parser.ParserPhase
 import wvlet.lang.compiler.planner.ExecutionPlanner
 import wvlet.lang.api.Span
@@ -45,6 +46,7 @@ import wvlet.lang.runner.PlanExecutor
 import wvlet.lang.runner.PlanResult
 import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
+import wvlet.lang.runner.ResultArrow
 import wvlet.lang.runner.TableRows
 import wvlet.lang.runner.SpooledRows
 import wvlet.lang.runner.StreamedRows
@@ -248,6 +250,23 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
       else
         PlanExecutor.FinalQueryOutput.Spooled(resultMemoryBytes, resultSpillDirectory)
     execute(text, language, output, cancelled)
+
+  /**
+    * Compile and run statements as [[query]] does, passing the rows of the last query to `emit` as
+    * Apache Arrow: each call gets a self-contained Arrow IPC stream (schema, record batches, and
+    * the end-of-stream marker) and its row count. `emit` is called at least once, so an empty
+    * result has its schema. Types are listed in [[wvlet.lang.runner.ResultArrow]]. An exception of
+    * `emit` stops the reading and is thrown
+    *
+    * @throws WvletLangException
+    *   as [[query]] does
+    */
+  def queryArrow(text: String, language: QueryLanguage = QueryLanguage.Wvlet)(
+      emit: (Array[Byte], Long) => Unit
+  ): Unit =
+    val cursor = openQuery(text, language)
+    try cursor.writeArrow(emit)
+    finally cursor.close()
 
   private def execute(
       text: String,
@@ -467,14 +486,32 @@ class WvletEmbed private (val baseDir: String, profile: Option[Profile]) extends
           () =>
             openCursors.synchronized(openCursors -= cursor)
             s.close()
+          ,
+          arrowWriter = s.writeArrow(WvletEmbed.arrowBatchBytes, _)
         )
         openCursors.synchronized(openCursors += cursor)
         cursor
       case Some(t: TableRows) =>
         val r = WvletEmbedResult.fromTableRows(t)
-        WvletEmbedCursor(r.columns, r.rows.iterator, () => ())
+        WvletEmbedCursor(
+          r.columns,
+          r.rows.iterator,
+          () => (),
+          arrowWriter = ResultArrow.encodeRows(t, WvletEmbed.arrowBatchBytes, _)
+        )
       case _ =>
-        WvletEmbedCursor(IndexedSeq.empty, Iterator.empty, () => ())
+        WvletEmbedCursor(
+          IndexedSeq.empty,
+          Iterator.empty,
+          () => (),
+          arrowWriter =
+            ResultArrow.encodeBatches(
+              Schema(IndexedSeq.empty),
+              Iterator.empty,
+              WvletEmbed.arrowBatchBytes,
+              _
+            )
+        )
 
   // Column names and Wvlet type names of the kept models, listed as views in information_schema
   private val modelColumns = mutable.LinkedHashMap.empty[String, Seq[(String, String)]]
@@ -534,6 +571,9 @@ object WvletEmbed:
     * form; the rest of the rows go to a temporary file
     */
   val resultMemoryBytes: Long = 64L << 20
+
+  /** The size at which [[WvletEmbed.queryArrow]] ends an Arrow IPC stream and starts the next */
+  private val arrowBatchBytes: Long = 16L << 20
 
   private[lang] val otherQueryRows = 100
 

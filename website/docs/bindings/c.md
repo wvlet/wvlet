@@ -40,6 +40,7 @@ The library is written to `target/out/native0.5/scala-<version>/wvc-lib/` as `li
 | --- | --- |
 | `wvlet_engine_open(config_json)` | An engine handle (> 0), or 0 for an invalid config. `config_json` is `{"baseDir":"data"}` or `NULL`. |
 | `wvlet_engine_query_json(engine, query)` | Runs Wvlet statements and returns a JSON response with the rows of the last query. |
+| `wvlet_engine_query_arrow(engine, query, callback, user_data)` | Runs Wvlet statements and passes the rows of the last query to `callback` as [Arrow IPC streams](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format), one complete stream per call. Returns a JSON response without rows. |
 | `wvlet_engine_close(engine)` | 0, or -1 for an unknown or closed handle. |
 | `wvlet_free_string(str)` | Releases a string that the library returned. |
 

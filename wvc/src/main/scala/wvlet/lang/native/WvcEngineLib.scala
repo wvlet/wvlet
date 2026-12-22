@@ -86,6 +86,42 @@ object WvcEngineLib extends LogSupport:
   }
 
   /**
+    * Run Wvlet statements and pass the rows of the last query to `callback` (a
+    * `wvlet_arrow_batch_callback`) as Arrow IPC streams. Returns `{"success":true}` or an error
+    * JSON
+    */
+  @exported("wvlet_internal_engine_query_arrow")
+  def engineQueryArrow(
+      handle: Long,
+      query: CString,
+      callback: Ptr[Byte],
+      userData: Ptr[Byte]
+  ): CString = respond {
+    val engine = engineOf(handle)
+    if query == null || callback == null then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException("An Arrow query needs a query text and a callback")
+    engine.queryArrow(fromCString(query, StandardCharsets.UTF_8)) { (stream, _) =>
+      // The GC may run during the blocking call, so the host reads a copy outside its heap
+      val data = stdlib.malloc(stream.length.toCSize)
+      try
+        string.memcpy(data, stream.at(0), stream.length.toCSize)
+        if WvcUdfExtern.wvlet_internal_call_arrow_batch(
+            callback,
+            userData,
+            data,
+            stream.length.toLong
+          ) != 0
+        then
+          throw StatusCode.QUERY_CANCELLED.newException("The caller stopped reading the result")
+      finally
+        stdlib.free(data)
+    }
+    """{"success":true}"""
+  }
+
+  /**
     * Register a user-defined function that the host computes with `callback` (a
     * `wvlet_function_callback`), declared by a [[JsonUserFunction]] spec. Returns
     * `{"success":true}` or an error JSON
@@ -183,6 +219,15 @@ end WvcEngineLib
 /** The C side of user-defined function calls, in `scala-native/wvlet_udf.c` */
 @extern
 private object WvcUdfExtern:
+  // Blocking for the reason below
+  @blocking
+  def wvlet_internal_call_arrow_batch(
+      callback: Ptr[Byte],
+      userData: Ptr[Byte],
+      data: Ptr[Byte],
+      size: Long
+  ): CInt = extern
+
   // Blocking: the host's callback may wait (e.g. for Python's GIL), and the GC must not wait for it
   @blocking
   def wvlet_internal_call_function(

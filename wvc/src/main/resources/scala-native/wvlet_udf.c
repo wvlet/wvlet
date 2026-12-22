@@ -22,6 +22,9 @@ typedef struct wvlet_function_call {
 typedef void (*wvlet_function_callback)(void *user_data, const char *batch_json,
                                         wvlet_function_call *call);
 
+typedef int (*wvlet_arrow_batch_callback)(void *user_data, const uint8_t *ipc_stream,
+                                          int64_t size);
+
 static char *wvlet_udf_copy(const char *s) {
     if (s == NULL) return NULL;
     size_t n = strlen(s) + 1;
@@ -169,4 +172,10 @@ char *wvlet_internal_call_arrow_function(void *callback, void *user_data,
 void wvlet_internal_arrow_release(struct ArrowArray *array, struct ArrowSchema *schema) {
     if (array != NULL && array->release != NULL) array->release(array);
     if (schema != NULL && schema->release != NULL) schema->release(schema);
+}
+
+// Passes one Arrow IPC stream of a query result to the host
+int wvlet_internal_call_arrow_batch(void *callback, void *user_data, const uint8_t *data,
+                                    int64_t size) {
+    return ((wvlet_arrow_batch_callback)callback)(user_data, data, size);
 }

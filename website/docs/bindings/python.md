@@ -27,6 +27,22 @@ with wvlet.connect(base_dir="data") as conn:
 - A failed query raises `wvlet.QueryError`, with `status_code` (such as `TABLE_NOT_FOUND`), `message`, and the `line` and `column` of a compile error.
 - Threads can share a connection; its queries run one at a time. Open one connection per thread to run queries in parallel.
 
+## Arrow and DataFrames
+
+`wvlet.query()` runs a query and returns a [`pyarrow.Table`](https://arrow.apache.org/docs/python/generated/pyarrow.Table.html), which pandas, Polars, and DuckDB read directly:
+
+```python
+import wvlet
+
+t = wvlet.query("from 'orders.parquet' select o_orderdate, o_totalprice")
+df = t.to_pandas()
+```
+
+- `wvlet.query(text, base_dir=None)` opens a session for this one call. To keep definitions and tables between queries, call `conn.query_arrow(text)` on a connection.
+- Decimals, dates, and timestamps keep their types (`decimal128`, `date32`, `timestamp`). Lists, maps, and structs are JSON text.
+- Rows don't become Python objects, so prefer it to `conn.query()` for large results. The whole result is read into memory.
+- Install `pyarrow` with `pip install "wvlet[arrow]"`. Without it, `conn.query()` still works.
+
 ## User-defined functions
 
 Register a Python function on a connection, and later queries call it like a built-in function:

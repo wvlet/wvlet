@@ -38,7 +38,7 @@ Issues = "https://github.com/wvlet/wvlet/issues"
 dev = [
     "pytest>=6.0",
 ]
-# Vectorized user-defined functions (kind="arrow")
+# Arrow results (wvlet.query) and vectorized user-defined functions (kind="arrow")
 arrow = [
     "pyarrow>=14",
 ]

@@ -107,3 +107,49 @@ def test_threads_share_a_connection(conn):
 
 def test_compile_and_engine_share_the_library():
     assert "select" in wvlet.compile("select 1 as x").lower()
+
+
+def test_arrow_results_keep_types(conn):
+    pa = pytest.importorskip("pyarrow")
+    t = conn.query_arrow(
+        "from 'orders.parquet' select o_orderkey, o_totalprice, o_orderdate, o_comment order by o_orderkey limit 3")
+    assert isinstance(t, pa.Table)
+    assert t.num_rows == 3
+    assert t.column_names == ["o_orderkey", "o_totalprice", "o_orderdate", "o_comment"]
+    assert pa.types.is_date32(t.schema.field("o_orderdate").type)
+    rows = conn.query(
+        "from 'orders.parquet' select o_orderkey, o_orderdate order by o_orderkey limit 3").rows
+    assert [(r["o_orderkey"], r["o_orderdate"].isoformat()) for r in t.to_pylist()] == rows
+
+
+def test_arrow_result_of_every_row(conn):
+    pytest.importorskip("pyarrow")
+    n, total = conn.query("from 'lineitem.parquet' agg _.count as n, l_orderkey.sum as s").rows[0]
+    t = conn.query_arrow("from 'lineitem.parquet'")
+    assert t.num_rows == n
+    assert sum(t["l_orderkey"].to_pylist()) == int(total)
+
+
+def test_arrow_result_with_nulls_and_no_rows(conn):
+    pa = pytest.importorskip("pyarrow")
+    t = conn.query_arrow("from [[1, 'a'], [null, null]] as t(id, name)")
+    assert t.to_pydict() == {"id": [1, None], "name": ["a", None]}
+    empty = conn.query_arrow("from [[1, 'a']] as t(id, name) where id > 1")
+    assert empty.num_rows == 0
+    assert empty.schema.names == ["id", "name"]
+    assert conn.query_arrow("model m = { from [[1]] as t(id) }").num_columns == 0
+    assert pa.types.is_string(t.schema.field("name").type)
+
+
+def test_arrow_query_errors(conn):
+    pytest.importorskip("pyarrow")
+    with pytest.raises(QueryError) as e:
+        conn.query_arrow("from no_such_table")
+    assert e.value.status_code == "TABLE_NOT_FOUND"
+    assert conn.query("select 1 as x").rows == [(1,)]
+
+
+def test_module_level_query():
+    pytest.importorskip("pyarrow")
+    t = wvlet.query("from 'nation.parquet' | agg _.count as n", base_dir=TPCH_DATA)
+    assert t.to_pydict() == {"n": [25]}
