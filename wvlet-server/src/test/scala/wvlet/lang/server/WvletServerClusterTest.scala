@@ -13,6 +13,7 @@
  */
 package wvlet.lang.server
 
+import wvlet.lang.access.Principal
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.api.v1.query.ClusterTaskStatus
@@ -116,6 +117,37 @@ class WvletServerClusterTest extends UniTest:
         eventually("the job history")(jobs.clusterQueries(d.summary.queryId).nonEmpty)
         jobs.clusterQueries(d.summary.queryId) shouldBe
           d.clusterQueries.map(_.withNotableTasks(QueryEvent.MaxNotableTasks))
+
+        // What each worker's slot did, for the Cluster view
+        def spans(from: Long, to: Long)  = coordinator.taskSpans(from, to)
+        def activity(id: Option[String]) = service.clusterActivity(id, cluster.status, spans)
+        val shown                        = activity(None)
+        shown.query.map(_.queryId) shouldBe Some(d.summary.queryId)
+        shown.spans.size shouldBe c.stages.map(_.tasks).sum
+        shown.spans.forall(_.clusterQueryId == c.id) shouldBe true
+        shown.spans.map(_.status).toSet shouldBe Set(ClusterTaskStatus.FINISHED)
+        shown.spans.map(_.startedMillis).min >= shown.fromMillis shouldBe true
+        shown.spans.flatMap(_.endedMillis).max <= shown.toMillis shouldBe true
+
+        // Another user sees none of it, and only anonymous tasks next to their own query
+        val other = Principal("someone-else")
+        service.clusterActivity(None, cluster.status, spans, other).query shouldBe None
+        intercept[WvletLangException] {
+          service.clusterActivity(Some(d.summary.queryId), cluster.status, spans, other)
+        }
+        val theirs = service.enqueue(QueryRequest(query = query), other).queryId
+        eventually("the other user's query")(service.detail(theirs).summary.status.isFinished)
+        val mixed = service.clusterActivity(
+          Some(theirs),
+          cluster.status,
+          // As if the first query's tasks ran at the same time
+          (_, to) => spans(0, to).map(_.copy(endedMillis = Some(to))),
+          other
+        )
+        mixed.recentQueries.map(_.queryId) shouldBe Seq(theirs)
+        val hidden = mixed.spans.filter(_.clusterQueryId.isEmpty)
+        hidden.size shouldBe shown.spans.size
+        hidden.map(s => (s.stage, s.task)).toSet shouldBe Set((-1, -1))
         cluster.status.get.mode shouldBe "cluster"
         cluster.status.get.workers.count(_.live) shouldBe 2
 

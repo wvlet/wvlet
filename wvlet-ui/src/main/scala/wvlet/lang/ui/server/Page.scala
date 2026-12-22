@@ -43,6 +43,9 @@ enum Page:
   /** Recorded flow runs */
   case Runs
 
+  /** What the cluster's slots did while the query `selected`, or the newest one, ran */
+  case Cluster(selected: Option[String] = None)
+
   /** Who holds which privilege on each object, with `selected` (`kind/name`) open */
   case Access(selected: Option[String] = None)
 
@@ -68,6 +71,10 @@ enum Page:
         s"#/q/${URIUtils.encodeURIComponent(id)}"
       case Runs =>
         "#/runs"
+      case Cluster(None) =>
+        "#/cluster"
+      case Cluster(Some(id)) =>
+        s"#/cluster/${URIUtils.encodeURIComponent(id)}"
       case Access(None) =>
         "#/access"
       case Access(Some(key)) =>
@@ -99,6 +106,10 @@ object Page:
         Explore
       case "runs" :: _ =>
         Runs
+      case "cluster" :: id :: _ =>
+        Cluster(Some(URIUtils.decodeURIComponent(id)))
+      case "cluster" :: Nil =>
+        Cluster(None)
       case "access" :: "audit" :: Nil =>
         Audit
       case "access" :: kind :: name :: _ =>

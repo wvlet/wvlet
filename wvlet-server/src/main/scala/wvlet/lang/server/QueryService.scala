@@ -1,6 +1,10 @@
 package wvlet.lang.server
 
 import wvlet.lang.access.{AccessControl, Principal}
+import wvlet.lang.api.v1.frontend.ClusterActivity
+import wvlet.lang.api.v1.frontend.ClusterTaskSpan
+import wvlet.lang.api.v1.frontend.WorkerCluster
+import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.UrlRedaction
 import wvlet.lang.api.SourceLocation
 import wvlet.lang.api.StatusCode
@@ -478,6 +482,77 @@ class QueryService(
       r.createdAfter.forall(t => !s.createdAt.isBefore(t)) &&
       r.createdBefore.forall(t => s.createdAt.isBefore(t)) &&
       text.forall(t => s.lowerQuery.contains(t))
+
+  /**
+    * What the cluster did while `queryId` ran, or while the newest cluster query did. `spans` reads
+    * the tasks of all queries between two times; those of queries hidden from `viewer` lose their
+    * ids
+    */
+  def clusterActivity(
+      queryId: Option[String],
+      cluster: Option[WorkerCluster],
+      spans: (Long, Long) => Seq[ClusterTaskSpan],
+      viewer: Principal = Principal.admin
+  ): ClusterActivity =
+    queryId.foreach(requireVisible(_, viewer))
+    val now     = Instant.now()
+    val visible = mutable.ArrayBuffer.empty[(QuerySummary, Seq[ClusterQuery])]
+    submittedMap.forEach { (id, s) =>
+      val info = queryMap.get(id)
+      if info != null && canSee(viewer, s.principal) then
+        val parts = s.recorder.clusterQueries
+        if parts.nonEmpty then
+          visible += summaryOf(s, info, now) -> parts
+    }
+    val newest = visible.sortBy((q, _) => -q.createdAt.toEpochMilli).toSeq
+    val shown  =
+      queryId match
+        case Some(id) =>
+          newest.find(_._1.queryId == id)
+        case None =>
+          newest.find((q, _) => !q.status.isFinished).orElse(newest.headOption)
+    val base = ClusterActivity(
+      cluster = cluster,
+      recentQueries = newest.map(_._1).take(ClusterActivity.MaxRecentQueries)
+    )
+    shown.fold(base) { (q, parts) =>
+      def ids(ps: Seq[ClusterQuery]) = ps.flatMap(p => p.id +: p.earlierIds).toSet
+      val known                      = ids(newest.flatMap(_._2))
+      val started                    = q.startedAt.getOrElse(q.createdAt).toEpochMilli
+      val to                         = q.completedAt.getOrElse(now).toEpochMilli
+      val during                     = spans(started, to)
+      val own                        = ids(parts)
+      val kept                       =
+        if during.size <= ClusterActivity.MaxSpans then
+          during
+        else
+          during
+            // Without a running task its slot would look idle
+            .sortBy(s =>
+              (
+                s.endedMillis.isDefined,
+                !own.contains(s.clusterQueryId),
+                s.startedMillis - s.endedMillis.getOrElse(to)
+              )
+            )
+            .take(ClusterActivity.MaxSpans)
+            .sortBy(_.startedMillis)
+      base.copy(
+        query = Some(q),
+        parts = parts,
+        fromMillis = started,
+        toMillis = to,
+        spans = kept.map(s =>
+          if known.contains(s.clusterQueryId) then
+            s
+          else
+            s.copy(clusterQueryId = "", stage = -1, task = -1)
+        ),
+        omittedSpans = during.size - kept.size
+      )
+    }
+
+  end clusterActivity
 
   /**
     * The query's text, SQL, engine plans, errors, and memory

@@ -204,7 +204,7 @@ The tag records identity only: Snowflake and Trino still authorize the service c
 
 ## Monitoring API
 
-The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendApi/<method>` with a JSON `{"request": {...}}` body) reports what it runs; the [web UI](./ui.md) polls it about once a second:
+The server's `FrontendApi` (uni RPC: `POST /wvlet.lang.api.v1.frontend.FrontendApi/<method>` with the parameters by name in a JSON `{"request": {...}}` body, such as `{"request": {"request": {"limit": 10}}}` for `listQueries` and `{"request": {}}` for `getClusterInfo`) reports what it runs; the [web UI](./ui.md) polls it about once a second:
 
 - `listQueries` lists running, queued, and kept finished queries, newest first. Filter by `statuses`, `sessionId`, `profile`, `createdAfter` / `createdBefore`, and `text` (case-insensitive); page with `limit` (default 100, at most 1000) and the response's `nextPageToken`. Each entry has the status, session, profile, the first 200 characters of the query, times, queued and run milliseconds (up to now while waiting or running), result rows, the first error, and memory.
 - `getQueryDetail` returns one query's full text, the SQL it sent to DuckDB or Trino, the in-process engine's physical plan of each statement (with where it ran, on a server with a [cluster](../engines/wvlet-engine-cluster.md)), its errors, and memory. For what ran on the cluster, `clusterQueries` has each stage's status, tasks, retries, output, and the median and maximum of its tasks' time and input. Memory is the bytes held now and the peak of one statement. `memory.tracked` is false for queries on other engines, which the server does not count. Result rows stay in `getQueryInfo`.

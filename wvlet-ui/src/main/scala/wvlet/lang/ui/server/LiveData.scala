@@ -34,6 +34,9 @@ import java.time.Instant
   */
 class LiveData(val conn: ServerConnection):
   val cluster: RxVar[Option[ClusterInfo]] = Rx.variable(None)
+
+  /** Whether this server has a cluster of workers */
+  val hasCluster: RxVar[Boolean]          = Rx.variable(false)
   val history: RxVar[Vector[ClusterInfo]] = Rx.variable(Vector.empty)
   val queries: RxVar[Seq[QuerySummary]]   = Rx.variable(Nil)
   val loaded: RxVar[Boolean]              = Rx.variable(false)
@@ -83,7 +86,9 @@ class LiveData(val conn: ServerConnection):
       .map { c =>
         error   := None
         cluster := Some(c)
-        history := (history.get :+ c).takeRight(LiveData.HistorySize)
+        if hasCluster.get != c.cluster.isDefined then
+          hasCluster := c.cluster.isDefined
+        history      := (history.get :+ c).takeRight(LiveData.HistorySize)
         recompute()
       }
       .recover { case e: Throwable =>

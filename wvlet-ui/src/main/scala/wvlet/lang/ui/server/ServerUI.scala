@@ -50,7 +50,7 @@ class ServerUI(conn: ServerConnection) extends Polling:
 
   override protected def refresh(): Unit = live.refresh(full =
     Page.current.get match
-      case Page.Console(_) | Page.Runs =>
+      case Page.Console(_) | Page.Runs | Page.Cluster(_) =>
         false
       case _ =>
         true
@@ -67,8 +67,9 @@ class ServerUI(conn: ServerConnection) extends Polling:
 
   private def selected(target: Page, current: Page): Boolean =
     (target, current) match
-      case (Page.Console(_), Page.Console(_)) | (Page.Agents(_), Page.Agents(_)) |
-          (Page.Access(_), Page.Access(_)) | (Page.Access(_), Page.Audit) =>
+      case (Page.Cluster(_), Page.Cluster(_)) | (Page.Console(_), Page.Console(_)) |
+          (Page.Agents(_), Page.Agents(_)) | (Page.Access(_), Page.Access(_)) |
+          (Page.Access(_), Page.Audit) =>
         true
       case _ =>
         target == current
@@ -172,7 +173,15 @@ class ServerUI(conn: ServerConnection) extends Polling:
           navItem(Page.Access(), r, "Access", "Who can reach what?", "access"),
           div(cls -> "wv-rail__label", "Drill down"),
           navItem(Page.Console(), r, "Queries", "Every kept query", "queries"),
-          navItem(Page.Runs, r, "Flow runs", "Every recorded run", "runs")
+          navItem(Page.Runs, r, "Flow runs", "Every recorded run", "runs"),
+          live
+            .hasCluster
+            .map {
+              case true =>
+                navItem(Page.Cluster(), r, "Cluster", "What is holding work back?", "cluster")
+              case false =>
+                span()
+            }
         )
       },
     div(cls -> "wv-grow"),
@@ -234,6 +243,15 @@ class ServerUI(conn: ServerConnection) extends Polling:
         ExploreView(notebook)
       case Page.Runs =>
         FlowRunsPage(conn)
+      case Page.Cluster(sel) =>
+        ClusterView(
+          conn,
+          sel,
+          openStages =
+            id =>
+              state.tab := "stages"
+              Page.go(Page.Console(Some(id)))
+        )
       case Page.Console(_) =>
         WorkloadConsole(state, editor)
       case Page.Access(sel) =>

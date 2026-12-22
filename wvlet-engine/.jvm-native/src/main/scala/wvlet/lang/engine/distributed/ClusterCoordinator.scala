@@ -17,6 +17,7 @@ import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
 import wvlet.lang.BuildInfo
 import wvlet.lang.api.v1.frontend.ClusterWorker as WorkerInfoSummary
+import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.api.v1.frontend.WorkerCluster
 import wvlet.lang.api.v1.query.ClusterQuery
 import wvlet.lang.api.v1.query.ClusterStage
@@ -629,6 +630,8 @@ class ClusterCoordinator(
     stats.queries.incrementAndGet()
     var attempt = 1
     var result  = Option.empty[IndexedSeq[Batch]]
+    // The runs before this one, whose tasks belong to the same query
+    var failedIds = Seq.empty[String]
     while result.isEmpty do
       if cancel.isCancelled then
         throw ClusterCancel.cancelled()
@@ -639,8 +642,9 @@ class ClusterCoordinator(
         else
           None
       )
-      val number = attempt
-      cancel.progress.follow(() => snapshot(run, number))
+      val number  = attempt
+      val earlier = failedIds
+      cancel.progress.follow(() => snapshot(run, number, earlier))
       cancel.onCancel(() => run.fail(ClusterCancel.cancelled(), retry = false))
       try
         result = Some(run.readResult())
@@ -649,31 +653,50 @@ class ClusterCoordinator(
         case e: RetryQuery if attempt < options.queryAttempts =>
           warn(s"Running query ${run.id} again: ${e.getMessage}")
           stats.queryRetries.incrementAndGet()
+          failedIds :+= run.id
           attempt += 1
         case e: RetryQuery =>
           throw StatusCode
             .QUERY_EXECUTION_FAILURE
             .newException(s"The distributed query failed ${attempt} times: ${e.getMessage}", e)
       finally
-        cancel.progress.end(snapshot(run, number).stopped)
+        cancel.progress.end(snapshot(run, number, earlier).stopped)
         finish(run)
+    end while
     result.get
 
   end run
 
-  private def snapshot(run: QueryRun, attempt: Int): ClusterQuery = lock.synchronized {
-    val q = ClusterQuery(
-      run.id,
-      attempt,
-      running = true,
-      runMillis = System.currentTimeMillis() - run.startedMillis,
-      stages = run.stageSummaries
-    )
-    if run.isDone then
-      q.stopped
-    else
-      q
+  // Recent attempts of all queries, in the order they started
+  private val attempts = mutable.ArrayDeque.empty[Attempt]
+
+  // With the lock
+  private def remember(a: Attempt): Unit =
+    attempts += a
+    val old = System.currentTimeMillis() - ClusterCoordinator.AttemptsKeptMillis
+    while attempts.size > ClusterCoordinator.AttemptsKept || attempts.head.endedBefore(old) do
+      attempts.removeHead()
+
+  /** The attempts of all queries that ran between two times, in the order they started */
+  def taskSpans(fromMillis: Long, toMillis: Long): IndexedSeq[ClusterTaskSpan] = lock.synchronized {
+    attempts.iterator.filter(_.overlaps(fromMillis, toMillis)).map(_.span).toIndexedSeq
   }
+
+  private def snapshot(run: QueryRun, attempt: Int, earlier: Seq[String]): ClusterQuery = lock
+    .synchronized {
+      val q = ClusterQuery(
+        run.id,
+        attempt,
+        running = true,
+        runMillis = System.currentTimeMillis() - run.startedMillis,
+        stages = run.stageSummaries,
+        earlierIds = earlier
+      )
+      if run.isDone then
+        q.stopped
+      else
+        q
+    }
 
   /** The cluster's workers and task counts now, for a server whose queries run in mode `mode` */
   def status(mode: String): WorkerCluster = lock.synchronized {
@@ -898,6 +921,16 @@ class ClusterCoordinator(
                   null
               run.commit(ts, w, on, st, k)
           }
+          // It ended even if another attempt's output is used
+          ts.attemptOf(attempt.attempt)
+            .foreach { a =>
+              a.end(
+                if ts.committed == a.number then
+                  ClusterTaskStatus.FINISHED
+                else
+                  ClusterTaskStatus.STOPPED
+              )
+            }
           if !run.isDone then
             run.advance()
         }
@@ -944,6 +977,9 @@ class ClusterCoordinator(
         timings = Some(run.timings(liveStates.map(_.slots).sum))
       if !run.isDone then
         run.fail(StatusCode.QUERY_CANCELLED.newException(s"Query ${run.id} ended"), retry = false)
+      run
+        .tasks
+        .foreach(_.foreach(ts => Option(ts.current).foreach(_.end(ClusterTaskStatus.STOPPED))))
       runs -= run
       queue.filterInPlace(_.run ne run)
       ended += run.id
@@ -984,8 +1020,43 @@ class ClusterCoordinator(
     val readerUpdates = mutable.LinkedHashMap.empty[AttemptId, IndexedSeq[Set[String]]]
 
   /** One attempt of a task, on a worker */
-  private final class Attempt(val number: Int, val worker: WorkerState):
+  private final class Attempt(
+      val number: Int,
+      val worker: WorkerState,
+      query: String,
+      stage: Int,
+      task: Int
+  ):
     var lost = false
+
+    private val startedMillis = System.currentTimeMillis()
+    // 0 while it runs
+    private var endedMillis = 0L
+    private var status      = ClusterTaskStatus.RUNNING
+
+    /** It ended now, unless it did before. With the lock */
+    def end(s: ClusterTaskStatus): Unit =
+      if endedMillis == 0L then
+        endedMillis = math.max(System.currentTimeMillis(), startedMillis)
+        status = s
+
+    def endedBefore(millis: Long): Boolean = endedMillis != 0L && endedMillis < millis
+
+    def overlaps(from: Long, to: Long): Boolean = startedMillis <= to && !endedBefore(from)
+
+    def span: ClusterTaskSpan = ClusterTaskSpan(
+      worker.info.id,
+      query,
+      stage,
+      task,
+      number,
+      status,
+      lost,
+      startedMillis,
+      Option.when(endedMillis != 0L)(endedMillis)
+    )
+
+  end Attempt
 
   private final class TaskState:
     var attempts = 0
@@ -1085,7 +1156,9 @@ class ClusterCoordinator(
     /** Whether the result still depends on a worker, instead of only on pages in the store */
     def needsWorkers: Boolean = !(durable && queued(stages.root.id) && committed(stages.root.id))
 
-    // The bytes the committed task `ts` read from other stages. With the lock
+    private def readsCommitted(ts: TaskState): Boolean = ts.reads.keys.forall(committed)
+
+    // The bytes `ts` reads from other stages. With the lock
     private def readBytes(ts: TaskState): Long =
       if ts.inputBytes >= 0 then
         ts.inputBytes
@@ -1146,7 +1219,7 @@ class ClusterCoordinator(
                       (now - ts.leasedNanos) / 1_000_000L
                   ,
                   inputBytes =
-                    if done then
+                    if done || ts.isRunning && readsCommitted(ts) then
                       readBytes(ts)
                     else
                       0L
@@ -1314,6 +1387,7 @@ class ClusterCoordinator(
       // A superseded attempt's commit has no lease time here
       ts.committedNanos =
         if ts.current != null && ts.current.number == attempt then
+          ts.current.end(ClusterTaskStatus.FINISHED)
           System.nanoTime()
         else
           0L
@@ -1724,7 +1798,8 @@ class ClusterCoordinator(
       val ts = tasks(stage)(task)
       ts.attempts += 1
       val number = journal.fold(ts.attempts)(_.attempt(epoch, ts.attempts))
-      ts.current = Attempt(number, w)
+      ts.current = Attempt(number, w, id, stage, task)
+      remember(ts.current)
       ts.leasedNanos = System.nanoTime()
       val s   = stages.stages(stage)
       val ins = inputs(stage, task)
@@ -1802,6 +1877,14 @@ class ClusterCoordinator(
               lock.wait(options.heartbeatMillis)
           }
           check()
+        else
+          // A worker reports a task after its last page, so the result can be here first
+          val until = System.currentTimeMillis() + ClusterCoordinator.LastReportMillis
+          lock.synchronized {
+            def left = until - System.currentTimeMillis()
+            while tasks(root.id).exists(_.isRunning) && failure == null && !closed && left > 0 do
+              lock.wait(left.max(1L))
+          }
         resultRead = true
         rows
       catch
@@ -1883,6 +1966,7 @@ class ClusterCoordinator(
         ts.committedOn = null
       if a != null && (a.worker eq w) && !a.lost && run.needs(s.id) then
         a.lost = true
+        a.end(ClusterTaskStatus.STOPPED)
         if ts.committed == a.number && !run.durable then
           ts.committed = -1
         if run.durable && ts.committed >= 0 then
@@ -1909,6 +1993,13 @@ end ClusterCoordinator
 object ClusterCoordinator:
   /** How long a lost worker stays listed ([[ClusterCoordinator.status]]) */
   final val LostWorkerKeptMillis: Long = 60L * 60 * 1000
+
+  /** How long, and how many, ended attempts are remembered ([[ClusterCoordinator.taskSpans]]) */
+  final val AttemptsKeptMillis: Long = 60L * 60 * 1000
+  final val AttemptsKept             = 20_000
+
+  /** How long a finished result waits for the root tasks' own reports, which carry their counts */
+  final val LastReportMillis: Long = 500L
 
   /**
     * The fewest words (512 KB) of a Bloom filter that fragments name by id for workers to fetch
