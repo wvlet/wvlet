@@ -262,3 +262,23 @@ html.plugin-docs .markdown > h2 {
 .navbar__link {
   white-space: nowrap;
 }
+
+/* Full-size view of a clicked page image (src/clientModules/imageZoom.ts) */
+.wv-image-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  background: rgba(0, 0, 0, 0.8);
+  cursor: zoom-out;
+}
+
+.wv-image-zoom img {
+  max-width: 100%;
+  max-height: 100%;
+  background: white;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+}

@@ -145,7 +145,11 @@ const config: Config = {
     mermaid: true,
   },
   themes: ['@docusaurus/theme-mermaid'],
-  clientModules: ['./src/clientModules/diagramGradients.ts', './src/clientModules/reloadOnStaleChunk.ts'],
+  clientModules: [
+    './src/clientModules/diagramGradients.ts',
+    './src/clientModules/reloadOnStaleChunk.ts',
+    './src/clientModules/imageZoom.ts',
+  ],
 
   plugins: [
     ['@docusaurus/plugin-client-redirects', {redirects: docRedirects}],
@@ -188,6 +192,7 @@ const config: Config = {
         },
         blog: {
           showReadingTime: true,
+          beforeDefaultRemarkPlugins: [wvletResults],
           feedOptions: {
             type: ['rss', 'atom'],
             xslt: true,
