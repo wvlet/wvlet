@@ -32,7 +32,8 @@ class HttpBloomFetchTest extends UniTest:
         worker: String,
         attempt: AttemptId,
         stats: IndexedSeq[BucketStats],
-        keys: Map[Int, KeyStats]
+        keys: Map[Int, KeyStats],
+        files: Seq[WrittenFile]
     ): Unit = ()
 
     def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit = ()

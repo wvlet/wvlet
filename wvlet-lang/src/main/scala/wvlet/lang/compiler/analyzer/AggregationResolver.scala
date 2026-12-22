@@ -324,6 +324,9 @@ object AggregationResolver extends ContextLogSupport:
         findAggShorthand(aggFunctions, nd, None)
           .map(m => FunctionInliner.inlineFunctionBody(nd, m, Nil))
           .getOrElse(nd)
+      case l: LambdaExpr if !FunctionInliner.isTyped(l) =>
+        // A lambda of a def inlined in this round: its methods depend on the parameters' types
+        l
       case w: WindowApply =>
         w.mapChildExpressions(c =>
           resolveAggregationExpr(aggFunctions, inner, c, windowBase = c eq w.base)

@@ -18,6 +18,7 @@ import com.sun.net.httpserver.HttpServer
 import com.sun.net.httpserver.HttpsConfigurator
 import com.sun.net.httpserver.HttpsServer
 import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.uni.log.LogSupport
 
 import java.io.DataInputStream
@@ -31,6 +32,7 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.charset.StandardCharsets
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 /**
@@ -219,11 +221,14 @@ final class CoordinatorServer(
     port: Int,
     token: ClusterToken,
     tls: Option[ClusterTls] = None
-) extends AutoCloseable:
+) extends AutoCloseable
+    with LogSupport:
   import ClusterHttp.Reply
   import ClusterWire.*
 
-  private val server = ClusterHttp.Server(host, port, token, "coordinator", handle, tls = tls)
+  private val workers = ClusterHttp.Client(token, tls)
+  private val refused = ConcurrentHashMap[String, RepeatedFailure]()
+  private val server  = ClusterHttp.Server(host, port, token, "coordinator", handle, tls = tls)
 
   def boundPort: Int = server.boundPort
 
@@ -237,9 +242,19 @@ final class CoordinatorServer(
     path match
       case IndexedSeq("cluster", "register") =>
         val r = in(readRegistration)
-        tls.foreach(t => checkCertificate(r.worker, t))
-        api.register(r)
-        Reply.ok(_ => ())
+        try
+          r.checkBuild()
+          checkReachable(r.worker)
+          api.register(r)
+          refused.remove(r.worker.id)
+          Reply.ok(_ => ())
+        catch
+          // Its heartbeats ask again every second
+          case e: WvletLangException if e.statusCode == StatusCode.WORKER_UNREACHABLE =>
+            refused
+              .computeIfAbsent(r.worker.id, _ => RepeatedFailure())
+              .report(e.getMessage)(warn(_))
+            Reply(500, write(writeError(_, e)))
       case IndexedSeq("cluster", "heartbeat") =>
         val (worker, load, draining) = in(i => (i.readUTF(), readLoad(i), i.readBoolean()))
         val r                        = api.heartbeat(worker, load, draining)
@@ -256,10 +271,10 @@ final class CoordinatorServer(
         val loc                 = api.locate(task, avoid, wait)
         Reply.ok(writeLocation(_, loc))
       case IndexedSeq("cluster", "complete") =>
-        val (worker, attempt, stats, keys) = in(i =>
-          (i.readUTF(), readAttempt(i), readStats(i), readKeyColumns(i))
+        val (worker, attempt, stats, keys, files) = in(i =>
+          (i.readUTF(), readAttempt(i), readStats(i), readKeyColumns(i), readFiles(i))
         )
-        api.complete(worker, attempt, stats, keys)
+        api.complete(worker, attempt, stats, keys, files)
         Reply.ok(_ => ())
       case IndexedSeq("cluster", "fail") =>
         val (worker, attempt, error, cause) = in(i =>
@@ -277,24 +292,55 @@ final class CoordinatorServer(
   end handle
 
   // Refused as it joins: a query that reads the pages of such a worker would only fail later
-  private def checkCertificate(w: WorkerInfo, tls: ClusterTls): Unit =
-    def refuse(why: String) = StatusCode.INVALID_ARGUMENT.newException(why)
-    if !ClusterTls.isHttps(w.address) then
-      throw refuse(s"This cluster uses TLS, but worker ${w.id} doesn't")
+  private def checkReachable(w: WorkerInfo): Unit =
+    if tls.isDefined && !ClusterTls.isHttps(w.address) then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(s"This cluster uses TLS, but worker ${w.id} doesn't")
     try
-      ClusterHttp
-        .Client(token, Some(tls))
-        .send("GET", URI(s"${w.address.stripSuffix("/")}/health"), Array.emptyByteArray, 10_000)
+      workers.send(
+        "GET",
+        URI(s"${w.address.stripSuffix("/")}/health"),
+        Array.emptyByteArray,
+        10_000
+      )
     catch
-      case e: java.io.IOException =>
-        ClusterTls
-          .certificateError(e)
-          .foreach { why =>
-            throw refuse(
-              s"The certificate of worker ${w.id} isn't valid for ${w.address}: ${why}. Workers " +
-                "are reached by the host name in --advertise"
-            )
-          }
+      case e: Exception if !e.isInstanceOf[InterruptedException] =>
+        throw ClusterTls.certificateError(e) match
+          case Some(why) =>
+            StatusCode
+              .INVALID_ARGUMENT
+              .newException(
+                s"The certificate of worker ${w.id} isn't valid for ${w
+                    .address}: ${why}. Workers " + "are reached by the host name in --advertise"
+              )
+          case None =>
+            StatusCode
+              .WORKER_UNREACHABLE
+              .newException(
+                s"The server can't reach worker ${w.id} at ${w.address} (${reason(
+                    e
+                  )}). Set --advertise on the worker to a host name or address that the server and " +
+                  "the other workers can reach"
+              )
+
+  end checkReachable
+
+  private def reason(e: Exception): String =
+    val causes = Iterator.iterate[Throwable](e)(_.getCause).takeWhile(_ != null).take(20).toSeq
+    if causes.exists(_.isInstanceOf[java.nio.channels.UnresolvedAddressException]) then
+      "its host name doesn't resolve"
+    else
+      causes
+        .flatMap(c => Option(c.getMessage))
+        .headOption
+        .getOrElse(
+          e match
+            case _: java.net.ConnectException =>
+              "connection refused"
+            case _ =>
+              e.getClass.getSimpleName
+        )
 
   def close(): Unit = server.close()
 
@@ -362,13 +408,15 @@ final class HttpCoordinatorClient(
       worker: String,
       attempt: AttemptId,
       stats: IndexedSeq[BucketStats],
-      keys: Map[Int, KeyStats]
+      keys: Map[Int, KeyStats],
+      files: Seq[WrittenFile]
   ): Unit =
     call("complete") { out =>
       out.writeUTF(worker)
       writeAttempt(out, attempt)
       writeStats(out, stats)
       writeKeyColumns(out, keys)
+      writeFiles(out, files)
     }(_ => ())
 
   def fail(worker: String, attempt: AttemptId, error: Throwable, cause: TaskFailure): Unit =

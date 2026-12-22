@@ -97,6 +97,12 @@ private[distributed] class FragmentReader(
 
   private def local[A](): A = locals.get(int()).asInstanceOf[A]
 
+  def schema(): Schema = Schema(
+    IndexedSeq.fill(int())(
+      Field(str(), ptype(), List.fill(int())(str()), bool(), Option.when(bool())(str()))
+    )
+  )
+
   def ptype(): PType =
     int() match
       case T.TDecimal =>

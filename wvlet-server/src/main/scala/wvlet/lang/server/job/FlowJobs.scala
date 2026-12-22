@@ -127,28 +127,30 @@ class FlowJobs(
     * Submits the runs that waited when the previous server process stopped, in their order. Call it
     * before new runs arrive
     */
-  def recover(bodyOf: JobInfo => Body): Unit = store
-    .active()
-    .filter(j => j.kind == JobKind.FLOW_RUN && j.state == JobState.QUEUED)
-    .sortBy(j => (j.createdAt, j.jobId))
-    .foreach { j =>
-      // The queues file may have changed since
-      val queue =
-        if admission.config.isLeaf(QueuePath.parse(j.queue)) then
-          j.queue
-        else
-          JobRecorder.DefaultQueue
-      val next = j.copy(attemptId = ULID.newULIDString, queue = queue)
-      try
-        admit(next, bodyOf(j)) {
-          store.write(Seq(JobWrite.Requeue(j.jobId, j.attemptId, next.attemptId, queue)))
-        }
-        info(s"Run ${runIdOf(j.spec)} of flow '${flowOf(j.spec)}' waits again after the restart")
-      catch
-        case NonFatal(e) =>
-          warn(s"Run ${runIdOf(j.spec)} can't wait again after the restart: ${e.getMessage}")
-          store.write(Seq(finish(j, failureOf(e))))
-    }
+  def recover(bodyOf: JobInfo => Body): Unit = admission.acceptingAll {
+    store
+      .active()
+      .filter(j => j.kind == JobKind.FLOW_RUN && j.state == JobState.QUEUED)
+      .sortBy(j => (j.createdAt, j.jobId))
+      .foreach { j =>
+        // The queues file may have changed since
+        val queue =
+          if admission.config.isLeaf(QueuePath.parse(j.queue)) then
+            j.queue
+          else
+            JobRecorder.DefaultQueue
+        val next = j.copy(attemptId = ULID.newULIDString, queue = queue)
+        try
+          admit(next, bodyOf(j)) {
+            store.write(Seq(JobWrite.Requeue(j.jobId, j.attemptId, next.attemptId, queue)))
+          }
+          info(s"Run ${runIdOf(j.spec)} of flow '${flowOf(j.spec)}' waits again after the restart")
+        catch
+          case NonFatal(e) =>
+            warn(s"Run ${runIdOf(j.spec)} can't wait again after the restart: ${e.getMessage}")
+            store.write(Seq(finish(j, failureOf(e))))
+      }
+  }
 
   /** The run `runId`, while it waits or runs, and whether it has started */
   def liveJob(runId: String): Option[(JobInfo, Boolean)] = Option(runs.get(runId)).map(r =>
@@ -197,7 +199,13 @@ class FlowJobs(
           .flowConcurrency
           .map(FlowRunRecord.slotKey(flowOf(job.spec), job.spec.project) -> _)
         admission
-          .submit(job.jobId, QueuePath.parse(job.queue), RunSession(runId), flow)(() => launch(run))
+          .submit(
+            job.jobId,
+            QueuePath.parse(job.queue),
+            RunSession(runId),
+            flow,
+            JobEngine.Coordinator
+          )(() => launch(run))
           .foreach { full =>
             throw StatusCode
               .RESOURCE_EXHAUSTED
@@ -219,13 +227,14 @@ class FlowJobs(
       case e: Throwable =>
         runs.remove(runId, run)
         throw e
+    end try
 
   end admit
 
   // Without a queues file, a run's stages wait for nothing, like the run itself
   private def stageSlotsOf(job: JobInfo): StageSlots =
     if isQueued then
-      () => admission.acquireStage(QueuePath.parse(job.queue))
+      connector => admission.acquireStage(QueuePath.parse(job.queue), connector)
     else
       StageSlots.unlimited
 

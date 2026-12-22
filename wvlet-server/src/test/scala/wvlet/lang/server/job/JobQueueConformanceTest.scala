@@ -102,6 +102,9 @@ class JobQueueConformanceTest extends UniTest:
       }
       .toMap
 
+  // The model numbers its engines
+  private val engines = Vector(JobEngine.Local, JobEngine.Remote("a"), JobEngine.Remote("b"))
+
   test("queues admit and start jobs as the model does") {
     val runs = fixture.list("runs").map(obj)
     runs.size shouldBe 160
@@ -122,16 +125,21 @@ class JobQueueConformanceTest extends UniTest:
                 val full = queues.submit(
                   id.map(_.toString).getOrElse(s"rejected-${k}"),
                   QueuePath.parse(op.str("queue")),
-                  op.int("session")
+                  op.int("session"),
+                  engines(op.int("engine"))
                 )
                 id.map(_.toString).foreach(queues.ready)
                 (step, full.isEmpty) shouldBe (step, id.isDefined)
               case "dispatch" =>
-                val started = List.newBuilder[JSONValue]
-                var next    = queues.startNext(op.bool("resources"))
+                val started  = List.newBuilder[JSONValue]
+                val capacity = EngineCapacity(
+                  limitOf = e => Option.when(e == engines(1))(fixture.int("engineLimit")),
+                  hasResources = op.bool("resources")
+                )
+                var next = queues.startNext(capacity)
                 while next.isDefined do
                   started += JSONLong(next.get.toLong)
-                  next = queues.startNext(op.bool("resources"))
+                  next = queues.startNext(capacity)
                 (step, started.result()) shouldBe (step, op.list("started"))
               case "finish" =>
                 queues.finish(op.int("id").toString)

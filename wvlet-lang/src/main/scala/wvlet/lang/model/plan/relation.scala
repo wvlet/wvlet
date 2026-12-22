@@ -129,7 +129,12 @@ case class AliasedRelation(
                 f.dataType
             NamedType(c.name, dt)
           }
-        ProjectedType(Name.typeName(alias.leafName), typedColumns, child.relationType)
+        val name = Name.typeName(alias.leafName)
+        if columns.size < child.relationType.fields.size then
+          // The other columns keep their names
+          OpenProjectedType(name, typedColumns, child.relationType)
+        else
+          ProjectedType(name, typedColumns, child.relationType)
 
 end AliasedRelation
 
@@ -484,7 +489,7 @@ object Project:
   /**
     * The name of the column that a select item gives: its alias, or the last part of an unaliased
     * reference such as `t.id` or `s.field`, as in SQL. A method call has no name, also without
-    * parentheses (`name.trim`)
+    * parentheses (`name.trim`). `t.*` is `*`, as an unqualified star is
     */
   private[plan] def columnName(item: Attribute, input: RelationType): String =
     def isReference(e: Expression): Boolean =
@@ -532,6 +537,8 @@ object Project:
           item.nameExpr.leafName
 
     item match
+      case SingleColumn(name, DotRef(_, w: Wildcard, _, _), _) if name.isEmpty =>
+        w.leafName
       case SingleColumn(name, e, _) if name.isEmpty && isReference(e) =>
         leafName(e)
       case _ =>
@@ -887,7 +894,8 @@ case class Pivot(
         NamedType(Name.NoName, k.dataType)
     },
     // TODO Add expanded pivotKey values as fields
-    child.relationType
+    child.relationType,
+    isPivot = true
   )
 
 case class PivotKey(name: Identifier, values: List[Literal], span: Span) extends Expression:

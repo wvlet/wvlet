@@ -99,6 +99,7 @@ class OptimizerOptionsTest extends UniTest:
         "eager_distinct",
         "outer_count_pushdown",
         "implied_join_equalities",
+        "prune_aggregates",
         "prefix_like_selectivity",
         "eager_join_order",
         "constant_list_selectivity",
@@ -313,7 +314,8 @@ class OptimizerOptionsTest extends UniTest:
         "distributed_provisional_join_filters",
         "distributed_lstore_tables",
         "distributed_remote_files",
-        "distributed_local_versions"
+        "distributed_local_versions",
+        "distributed_writes"
       )
   }
 

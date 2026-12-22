@@ -106,6 +106,16 @@ A file that exists only on the server's host fails a query sent to the cluster.
 
 A query that reads anything else, such as inline rows, or CSV or JSON files on S3, runs on the server, or runs there in part. The plan names what a worker can't run.
 
+Workers also write [folders of Parquet files](./wvlet-engine-tables-reference.md#folders-of-parquet-files), when the folder is on a file system that every host shares:
+
+```wvlet
+from '/data/events.parquet'
+where event_date >= '2026-12-01'
+save to '/data/recent_events/' with format: 'parquet'
+```
+
+The files appear together once every worker is done, or not at all if the query fails. If a worker doesn't share the folder, the server writes the files itself. Every other `save to` and `append to` runs on the server. The query's details say where a statement ran, and why.
+
 Queries that run at the same time share the slots evenly: a free slot goes to the query with the fewest running tasks. A short query still waits for a running task to end before it gets its first slot.
 
 Two server options also protect the workers' memory:
@@ -196,6 +206,8 @@ Before you start the next step, check that the file has changed on every host, a
 ## Troubleshooting
 
 - **`No cluster worker is connected`**: with `--cluster-mode cluster`, a query fails after 60 seconds without a worker. Start one, or use `auto`.
+- **`The server can't reach worker … at http://…`**: the worker can't join until the server reaches it at that address. Set `--advertise` on the worker to a host name or address that the server and the other workers can reach, and check the firewall. The worker keeps trying, so it joins by itself once a DNS name or firewall rule is in place.
+- **`Worker … got no pages from worker … at http://…`**: the server reaches that worker, but another worker, or the server for the result, has failed to for a minute. Check the name and the firewall from the host in the message.
 - **`Worker … runs wvlet X, but the coordinator runs Y`**: install the same version on every host.
 - **A worker keeps logging `heartbeat failed`**: it can't reach the server, or its token differs. Check `--cluster-host`, the firewall, and the token on both hosts. If the message mentions a certificate or a handshake, check the [certificates](#encrypt-the-connections).
 - **`The certificate of worker … isn't valid for https://…`**: the worker's certificate must name the host in that URL, which `--advertise` sets, and be signed by an authority in the other hosts' `WVLET_CLUSTER_TLS_CA`. A worker with such a certificate can't join. If its certificate expires later, queries that read from it fail with this message.

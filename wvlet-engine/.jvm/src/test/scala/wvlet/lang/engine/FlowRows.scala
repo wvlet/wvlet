@@ -44,7 +44,7 @@ object FlowRows:
           throw IllegalStateException(s"${other}\n${sql}")
     finally conn.close()
 
-  private def compiled[A](unit: CompilationUnit, db: DBType)(
+  private[engine] def compiled[A](unit: CompilationUnit, db: DBType)(
       body: (CompilationUnit, Context) => A
   ): A =
     val r = Compiler(CompilerOptions(sourceFolders = Nil, workEnv = WorkEnv("."), dbType = db))

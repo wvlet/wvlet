@@ -84,8 +84,15 @@ case class QueryExecutorConfig(
     rowLimit: Int = 40,
     finalQueryAllRows: Boolean = false,
     taskQueue: Option[TaskQueue] = None,
-    itemStore: Option[ItemStore] = None
+    itemStore: Option[ItemStore] = None,
+    oltpBlockRetries: Int = 0
 ):
+  /**
+    * Run a `transaction { … }` block of only OLTP statements again when its commit conflicts, up to
+    * `n` times. With 0, the default, the conflict goes to the caller
+    */
+  def withOltpBlockRetries(n: Int): QueryExecutorConfig = copy(oltpBlockRetries = n)
+
   /** Return every row of a statement's last query; its other queries keep the row limit */
   def withFinalQueryAllRows(b: Boolean): QueryExecutorConfig = copy(finalQueryAllRows = b)
 
@@ -116,6 +123,10 @@ class QueryExecutor(
     (finalQueryOutput, needsExactTotal) match
       case (s: FinalQueryOutput.Spooled, false) =>
         withFinalSpool(s)(executeQueryAllRows(plan))
+      case (FinalQueryOutput.Consumed(_), false) if holdsFinalRows =>
+        withFinalSpool(FinalQueryOutput.Spooled(BasePlanExecutor.HeldRowsMemoryBytes))(
+          executeQuery(plan)
+        )
       case (FinalQueryOutput.Consumed(sink), false) =>
         // Other engines return at most the row limit, as rows
         finalSink = Some(sink)
@@ -478,6 +489,14 @@ class QueryExecutor(
       case _ =>
         None
 
+  /** The column names of a SQL query on the active connector, without reading its rows */
+  private def queryColumns(sql: String): List[String] =
+    try
+      activeDBConnector.queryColumns(sql)
+    catch
+      case e: SQLException =>
+        throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
+
   override protected def runStatements(sqls: List[String])(using context: Context): Unit =
     if activeEngineSession.isDefined then
       throw WvletEngineSession.sqlNotSupported(sqls)
@@ -492,14 +511,39 @@ class QueryExecutor(
         case e: SQLException =>
           throw StatusCode.SYNTAX_ERROR.newException(s"${e.getMessage}\n[sql]\n${sql}", e)
 
-  override protected def executeTransaction(
-      block: TransactionBlock
-  )(body: () => Boolean)(using context: Context): Unit =
+  override protected def executeTransaction(block: TransactionBlock)(body: () => Boolean)(using
+      context: Context
+  ): Unit =
+    lazy val mayRunAgain      = readsAndWritesOnlyKeyedTables(block)
+    def run(rerun: Int): Unit =
+      // The rejected commit of this run. Any other error, also a conflict, ends the block
+      var rejected: Option[Throwable] = None
+      try
+        runTransaction(block, e => rejected = Some(e))(body)
+      catch
+        case e: Throwable
+            if rejected.exists(_ eq e) && rerun < config.oltpBlockRetries && mayRunAgain =>
+          debug(s"Running the transaction block again after a conflict: ${e.getMessage}")
+          QueryExecutor.waitBeforeRerun(rerun)
+          run(rerun + 1)
+    run(0)
+
+  /** Runs `block` once, passing the error of a commit rejected by a conflict to `onRejected` */
+  private def runTransaction(block: TransactionBlock, onRejected: Throwable => Unit)(
+      body: () => Boolean
+  )(using context: Context): Unit =
+    def commitBlock(keyed: KeyedBlock): Unit =
+      try
+        keyed.commit()
+      catch
+        case e: WvletLangException if e.statusCode == StatusCode.COMMIT_CONFLICT =>
+          onRejected(e)
+          throw e
     activeEngineSession match
       case Some(session) =>
         val engine = activeEngine
         session.transaction(block.rollback) { blockSession =>
-          // Each run of the block (L-Store re-runs it on a conflict) reads OLTP stores afresh
+          // Each run of the block reads OLTP stores afresh
           val keyed = KeyedBlock()
           keyedBlock = Some(keyed)
           blockConnector = Some(engine -> WvletEngineConnector(engine, blockSession))
@@ -507,7 +551,7 @@ class QueryExecutor(
             val commit = withBlockCatalog(session, blockSession)(body()) && !block.rollback
             if commit then
               keyed.checkOneStore(blockSession.writesDatabase)
-              keyed.commit()
+              commitBlock(keyed)
             commit
           finally
             keyedBlock = None
@@ -521,10 +565,13 @@ class QueryExecutor(
         keyedBlock = Some(keyed)
         try
           if body() && !block.rollback then
-            keyed.commit()
+            commitBlock(keyed)
         finally
           keyedBlock = None
           keyed.rollback()
+    end match
+
+  end runTransaction
 
   /**
     * Fails a write that isn't to an OLTP table inside a `transaction { … }` block that started
@@ -543,8 +590,8 @@ class QueryExecutor(
   /**
     * The OLTP transactions of a running `transaction { … }` block, one per store, begun when the
     * block first reads or writes the store. Every statement of the block reads and writes in it, so
-    * the block sees its own writes and commits them at its end. A conflict fails the block with
-    * `COMMIT_CONFLICT`; unlike L-Store blocks, it isn't re-run
+    * the block sees its own writes and commits them at its end. A conflict fails that run of the
+    * block with `COMMIT_CONFLICT`
     */
   private class KeyedBlock(val onlyKeyedWrites: Boolean = false):
     private val txns    = scala.collection.mutable.LinkedHashMap.empty[String, KeyedTransaction]
@@ -680,7 +727,7 @@ class QueryExecutor(
         // Engines without local file output (e.g. Trino) hand the rows to the engine's writers
         executeSaveToLocalFile(s)
       case _ =>
-        val statements = GenSQL.generateSaveSQL(save, context)
+        val statements = GenSQL.generateSaveSQL(save, context, Some(queryColumns))
         runStatements(statements)
         QueryResult.empty
 
@@ -706,7 +753,18 @@ class QueryExecutor(
       case _ =>
         touchesOnlyKeyedTablesIn(statement)
 
-  private def touchesOnlyKeyedTablesIn(statement: LogicalPlan): Boolean =
+  /**
+    * Whether every statement of `block` is a query or a write on keyed-table stores alone, so that
+    * running it again repeats no other effect. Unlike [[touchesOnlyKeyedTables]], which is about
+    * reusing plans, its statements may hold subqueries
+    */
+  private def readsAndWritesOnlyKeyedTables(block: TransactionBlock): Boolean =
+    block.body.nonEmpty && block.body.forall(touchesOnlyKeyedTablesIn(_, allowSubqueries = true))
+
+  private def touchesOnlyKeyedTablesIn(
+      statement: LogicalPlan,
+      allowSubqueries: Boolean = false
+  ): Boolean =
     var only = statement.isInstanceOf[Query] || statement.isInstanceOf[Save]
     def keyedTable(source: String, table: String): Boolean = keyedStoreOf(source).exists(
       _.table(table).isDefined
@@ -721,7 +779,7 @@ class QueryExecutor(
         only = false
     }
     statement.traverseExpressions {
-      case e if e.productIterator.exists(_.isInstanceOf[LogicalPlan]) =>
+      case e if !allowSubqueries && e.productIterator.exists(_.isInstanceOf[LogicalPlan]) =>
         only = false
     }
     only
@@ -2403,6 +2461,23 @@ class QueryExecutor(
 end QueryExecutor
 
 object QueryExecutor:
+  /**
+    * Wait before running a conflicting block again, for a random time whose bound doubles with each
+    * run, so that blocks on the same rows spread out. A cancel ends the wait and the query
+    */
+  private def waitBeforeRerun(rerun: Int): Unit =
+    val boundMicros = 500L << rerun.min(6)
+    try
+      Thread.sleep(
+        java
+          .time
+          .Duration
+          .ofNanos(java.util.concurrent.ThreadLocalRandom.current().nextLong(boundMicros) * 1000L)
+      )
+    catch
+      case _: InterruptedException =>
+        throw QueryCancel.cancelled()
+
   /**
     * Rows a statement may read from a Trino or Snowflake connector into the wvlet engine, unless
     * the connector's profile entry sets `maxRemoteRows` (0 turns the limit off)

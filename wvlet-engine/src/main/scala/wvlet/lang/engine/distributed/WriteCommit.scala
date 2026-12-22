@@ -15,6 +15,7 @@ package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
 import wvlet.lang.api.WvletLangException
+import wvlet.lang.engine.exec.RemoteCall
 import wvlet.uni.log.LogSupport
 
 import scala.util.control.NonFatal
@@ -82,6 +83,7 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
   import WriteCommit.*
 
   private var current = Phase.Running
+  private var planned = tasks
   private var next    = 0
   // Attempts below this number belong to an earlier run of the query
   private var floor     = 0
@@ -98,7 +100,7 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
     * task has committed or the write no longer runs
     */
   def start(task: Int): Option[Int] = synchronized {
-    Option.when(current == Phase.Running && task < tasks && !committed.contains(task)) {
+    Option.when(current == Phase.Running && task < planned && !committed.contains(task)) {
       val attempt = next
       next += 1
       attempt
@@ -118,6 +120,16 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
         true
       case None =>
         false
+  }
+
+  /**
+    * This run of the query has `n` write tasks, known once its last stage is queued, before any of
+    * them commits. In the model, a run with fewer tasks than another commits the others without
+    * files
+    */
+  def plan(n: Int): Unit = synchronized {
+    if current == Phase.Running && committed.isEmpty then
+      planned = n
   }
 
   /** The query starts over: attempts started before can't commit. False once publishing began */
@@ -140,7 +152,7 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
   /** Read the version the commit is checked against. False unless every task has committed */
   def begin(): Boolean =
     val begins = synchronized {
-      val ready = current == Phase.Running && (0 until tasks).forall(committed.contains)
+      val ready = current == Phase.Running && (0 until planned).forall(committed.contains)
       if ready then
         current = Phase.Publishing
       ready
@@ -196,6 +208,34 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
   end publish
 
   /**
+    * Publish the committed files once every task has committed, asking the target again while it
+    * gives no answer, or throw why they aren't in it
+    */
+  def commit(): Unit =
+    if !begin() then
+      throw StatusCode
+        .UNEXPECTED_STATE
+        .newException(
+          s"Write ${writeId} can't commit while ${phase}, with ${committedTasks.size} tasks"
+        )
+    var tries  = 1
+    var result = publish()
+    while result.isInstanceOf[PublishResult.Unknown] && tries < PublishTries do
+      RemoteCall.pause(PublishRetryMillis * tries)
+      tries += 1
+      result = publish()
+    result match
+      case PublishResult.Committed  =>
+      case PublishResult.Refused(e) =>
+        throw e
+      case PublishResult.Unknown(reason) =>
+        throw StatusCode
+          .QUERY_EXECUTION_FAILURE
+          .newException(
+            s"The write's commit got no answer (${reason}): look at the target before running it again"
+          )
+
+  /**
     * Delete the files of this write that its commit doesn't name and can't come to name. It may run
     * again, for the files that late attempts wrote since
     */
@@ -223,6 +263,9 @@ final class WriteCommit(val writeId: String, target: WriteTarget, tasks: Int) ex
 end WriteCommit
 
 object WriteCommit:
+  private final val PublishTries       = 5
+  private final val PublishRetryMillis = 200L
+
   /** A task's committed attempt and the files it wrote */
   final case class Committed(attempt: Int, files: Seq[WrittenFile])
 

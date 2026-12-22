@@ -54,6 +54,29 @@ class ClusterWireTest extends UniTest:
       .keyBloomWords shouldBe 1024
     roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(inputsCommitted = true))
       .inputsCommitted shouldBe true
+    // The task writes files, with columns cast to the target's types
+    val write = TaskWrite(
+      "w-3-7-",
+      WriteSink(
+        "/shared/.t.w/attempts",
+        Schema(
+          IndexedSeq(
+            Field("id", PType.Int64),
+            Field("amount", PType.Decimal(12, 2)),
+            Field("tags", PType.ListT(PType.Str), List("t"), variant = true, narrow = Some("x"))
+          )
+        ),
+        IndexedSeq(2, 0, 1),
+        Some("zstd")
+      )
+    )
+    roundTrip(ClusterWire.writeLease, ClusterWire.readLease)(l.copy(write = Some(write)))
+      .write shouldBe Some(write)
+  }
+
+  test("should send the files of a write task") {
+    val files = Seq(WrittenFile("/shared/w-0-1-0.parquet", 10L, 1L << 33))
+    roundTrip(ClusterWire.writeFiles, ClusterWire.readFiles)(files) shouldBe files
   }
 
   test("should send a worker's registration") {

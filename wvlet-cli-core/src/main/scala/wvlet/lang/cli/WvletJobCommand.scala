@@ -155,7 +155,7 @@ object WvletJobCommand:
       j.ownerUser,
       WvletProjectCommand.utcTime(j.createdAt.toEpochMilli),
       head
-    ).mkString("\t")
+    ).appendedAll(j.waitingReason.map(r => s"waiting: ${r}")).mkString("\t")
 
   /** The text of `wvlet job show` */
   def details(j: JobInfo): String =
@@ -168,6 +168,7 @@ object WvletJobCommand:
       "queue"     -> Some(j.queue),
       "owner"     -> Some(j.ownerUser),
       "org"       -> j.ownerOrg,
+      "waiting"   -> j.waitingReason,
       "created"   -> time(Some(j.createdAt)),
       "started"   -> time(j.startedAt),
       "finished"  -> time(j.finishedAt),

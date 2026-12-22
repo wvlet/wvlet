@@ -89,6 +89,23 @@ class WvletJobCommandTest extends UniTest:
       QueueInfo("batch", maxRunning = Some(4), weight = 2, running = 3, queued = 7)
     ) shouldBe "batch\t3/4 running\t7 queued\tweight 2\tpriority 0"
     WvletQueueCommand.describe(QueueInfo("")) shouldContain "(all)"
+    val waiting = "queue 'batch' is at 4/4 running"
+    val line    = WvletQueueCommand.describe(
+      QueueInfo(
+        "batch",
+        maxRunning = Some(4),
+        running = 4,
+        queued = 1,
+        runningStages = 2,
+        waitingReason = Some(waiting),
+        isChanged = true
+      )
+    )
+    line shouldContain "stages 2/4 running, 0 queued\tchanged"
+    line shouldContain s"waiting: ${waiting}"
+    val queued = job.copy(state = JobState.QUEUED, waitingReason = Some(waiting))
+    WvletJobCommand.describe(queued) shouldContain s"waiting: ${waiting}"
+    WvletJobCommand.details(queued) shouldContain waiting
   }
 
   test("should refuse a queue for a query that no server runs") {

@@ -21,6 +21,7 @@ import wvlet.lang.server.WvletServerConfig
 import wvlet.uni.io.FileSystem
 import wvlet.uni.io.IOPath
 import wvlet.uni.io.WriteMode
+import wvlet.lang.catalog.ConnectorConfig
 import wvlet.uni.test.UniTest
 
 class QueueConfigTest extends UniTest:
@@ -164,8 +165,30 @@ class QueueConfigTest extends UniTest:
     ).statusCode shouldBe StatusCode.FILE_NOT_FOUND
   }
 
+  test("should read the limits of remote engines and of the CPU load") {
+    val c = QueueConfig.parse("""{"engines": {"trino": {"maxRunning": 8}}, "maxCpuLoad": 1.5}""")
+    (c.engines, c.maxCpuLoad) shouldBe (Map("trino" -> 8), Some(1.5))
+    QueueConfig.parse("""{"maxCpuLoad": 2}""").maxCpuLoad shouldBe Some(2.0)
+  }
+
+  test("should tell the engines in the server's process from remote ones") {
+    def engine(tpe: String, host: Option[String] = None) = JobEngine.of(
+      ConnectorConfig(name = "c", `type` = tpe, host = host)
+    )
+    engine("wvlet") shouldBe JobEngine.Local
+    engine("duckdb") shouldBe JobEngine.Local
+    // Has no connector, so it runs on the DuckDB in the process
+    engine("hive") shouldBe JobEngine.Local
+    engine("wvlet", Some("example.com")) shouldBe JobEngine.Remote("c")
+    engine("trino", Some("example.com")) shouldBe JobEngine.Remote("c")
+    engine("snowflake") shouldBe JobEngine.Remote("c")
+  }
+
   test("should refuse a file with a mistake instead of ignoring it") {
     Seq(
+      """{"maxCpuLoad": 0}"""                      -> "maxCpuLoad must be",
+      """{"engines": {"t": {"maxRunning": 0}}}"""  -> "maxRunning of engine 't'",
+      """{"engines": {"t": {"weight": 1}}}"""      -> "unknown key 'weight'",
       """{"queue": {}}"""                          -> "unknown key 'queue'",
       """{"queues": {"a": {"maxRuning": 1}}}"""    -> "unknown key 'maxRuning'",
       """{"queues": {"a": {"weight": 0}}}"""       -> "at least 1",

@@ -22,9 +22,10 @@ import wvlet.uni.test.UniTest
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
-  * An [[HttpCluster]] that loses a worker: once its heartbeats stop for the lease, its replayable
+  * An [[HttpCluster]] that loses a worker: once its address refuses connections, its replayable
   * leaf tasks run again on the others, and consumers skip the pages they already read; a lost
-  * consumer task runs the query again. Results still match DuckDB.
+  * consumer task runs the query again. Results still match DuckDB. The lease is the default one: a
+  * short lease would also count a healthy worker that a loaded host holds up as lost.
   */
 class HttpClusterFaultTest extends UniTest:
 
@@ -45,7 +46,6 @@ class HttpClusterFaultTest extends UniTest:
     .withPageRows(100)
     .withChunkRows(500)
     .withHeartbeatMillis(20)
-    .withLeaseMillis(300)
 
   private def withCluster[A](f: (HttpCluster, IndexedSeq[HttpClusterWorker]) => A): A =
     // Stage 0, whose task a test kills, is a probe side that distributed_adaptive_broadcast

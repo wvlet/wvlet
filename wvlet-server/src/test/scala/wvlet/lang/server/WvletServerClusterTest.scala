@@ -95,6 +95,29 @@ class WvletServerClusterTest extends UniTest:
         .launch(c, token, File(logDir, s"worker-${port}-${i}.log"))
     }
 
+  test("should write a folder on the workers, and say why other writes are not on them") {
+    val out = java.nio.file.Files.createTempDirectory("wvlet-server-cluster-write").toRealPath()
+    withServer(Some(ExecutionMode.Distributed)) { (service, cluster) =>
+      val workers = launch(cluster, 2)
+      try
+        val coordinator = cluster.cluster.get.coordinator
+        eventually("two workers")(coordinator.liveWorkers == 2)
+        val rows = s"from '${lineitem}' select l_orderkey, l_quantity"
+        val d    = run(service, s"${rows}\nsave to '${out}/t/' with format: 'parquet'")
+        d.errors shouldBe Nil
+        d.enginePlans.head shouldContain "Runs on the cluster"
+        coordinator.stats.resultRows.get() shouldBe 0L
+        val count = run(service, s"from '${out}/t' select _.count as n")
+        count.errors shouldBe Nil
+        val csv = run(service, s"${rows}\nsave to '${out}/t.csv'")
+        csv.errors shouldBe Nil
+        csv.enginePlans.head shouldContain
+          "Runs on the local engine: workers write only folders of Parquet files"
+      finally
+        workers.foreach(_.stop())
+    }
+  }
+
   test("should run queries on the worker processes that joined, and say so in query details") {
     withServerJobs(Some(ExecutionMode.Distributed)) { (service, cluster, jobs) =>
       val workers = launch(cluster, 2)

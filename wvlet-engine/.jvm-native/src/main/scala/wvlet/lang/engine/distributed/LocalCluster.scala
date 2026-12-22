@@ -13,6 +13,7 @@
  */
 package wvlet.lang.engine.distributed
 
+import wvlet.lang.api.v1.frontend.ClusterTaskSpan
 import wvlet.lang.engine.SpooledResult
 import wvlet.lang.engine.WvletEngine
 import wvlet.lang.engine.exec.SpillCompat
@@ -117,6 +118,9 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
 
   def run(plan: ClusterPlan, cancel: ClusterCancel): SpooledResult = coordinator.run(plan, cancel)
 
+  def write(plan: ClusterPlan, write: ClusterWrite, cancel: ClusterCancel): Unit = coordinator
+    .write(plan, write, cancel)
+
   /**
     * Stop the coordinator and every worker as if the process died: a `durable` query's objects stay
     * for another cluster to [[ClusterCoordinator.resume]] (for tests)
@@ -137,6 +141,10 @@ class LocalCluster(engine: WvletEngine, clusterOptions: ClusterOptions = Cluster
   def setOnAttemptStart(f: (AttemptId, Int) => Unit): Unit = workers
     .zipWithIndex
     .foreach((w, i) => w.onTaskStart = a => f(a, i))
+
+  /** The task attempts that ran between two times ([[ClusterCoordinator.taskSpans]]) */
+  def taskSpans(fromMillis: Long, toMillis: Long): IndexedSeq[ClusterTaskSpan] = coordinator
+    .taskSpans(fromMillis, toMillis)
 
   /** Task attempts running or holding output on any worker (for tests) */
   def liveAttempts: Int = workers.map(_.liveAttempts).sum

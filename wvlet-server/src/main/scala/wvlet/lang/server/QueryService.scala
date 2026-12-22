@@ -33,7 +33,9 @@ import wvlet.lang.runner.QueryResult
 import wvlet.lang.runner.QueryResultList
 import wvlet.lang.runner.TableRows
 import wvlet.lang.api.v1.job.JobKind
+import wvlet.lang.server.job.CpuMonitor
 import wvlet.lang.server.job.JobAdmission
+import wvlet.lang.server.job.JobEngine
 import wvlet.lang.server.job.JobOrigin
 import wvlet.lang.server.job.QueueConfig
 import wvlet.lang.server.job.QueueLimits
@@ -126,8 +128,8 @@ class QueryService(
     // The text as others see it: a URL in it may be presigned
     lazy val shownQuery: String = UrlRedaction.redact(request.query)
 
-  private val workers: ExecutorService = Executors.newFixedThreadPool(
-    config.maxRunningQueries,
+  // Unbounded, since admission bounds the queries, whose limit an admin may raise
+  private val workers: ExecutorService = Executors.newCachedThreadPool(
     ThreadUtil.newDaemonThreadFactory("wvlet-query-service")
   )
 
@@ -185,8 +187,54 @@ class QueryService(
   val admission: JobAdmission = JobAdmission(
     QueueLimits(Some(config.maxRunningQueries), Some(config.maxQueuedQueries)),
     queueConfig,
-    hasMemory = () => !memoryPool.isOverCapacity
+    shortage = () => shortage,
+    stageEngine = sessions.engineOfConnector
   )
+
+  // Without a queues file every query waits for the machine's memory, wherever it runs
+  private def engineOf(profile: Option[String], principal: Principal): JobEngine =
+    if queueConfig.isConfigured then
+      sessions.engineOf(profile, principal)
+    else
+      JobEngine.Local
+
+  private def shortage: Option[String] =
+    if memoryPool.isOverCapacity then
+      val percent = memoryPool.reservedBytes * 100 / memoryPool.capacityBytes.max(1L)
+      Some(s"the engine's memory is full (${percent}% of its pool)")
+    else
+      queueConfig
+        .maxCpuLoad
+        .flatMap(max =>
+          CpuMonitor
+            .load
+            .filter(_ >= max)
+            .map(load => f"the server's CPUs are busy (load ${load}%.1f of ${max}%.1f per CPU)")
+        )
+
+  sessions.checkEngines(queueConfig.engines.keys)
+
+  // Nothing tells when memory or CPUs are free again while no job ends
+  private val resourceTimer: Option[ScheduledExecutorService] =
+    Option.when(queueConfig.isConfigured) {
+      val t = Executors.newSingleThreadScheduledExecutor(
+        ThreadUtil.newDaemonThreadFactory("wvlet-resource-monitor")
+      )
+      val check: Runnable =
+        () =>
+          try
+            admission.poll()
+          catch
+            case NonFatal(e) =>
+              warn(s"Starting waiting jobs failed: ${e.getMessage}", e)
+      t.scheduleWithFixedDelay(
+        check,
+        QueryService.ResourceCheckMillis,
+        QueryService.ResourceCheckMillis,
+        TimeUnit.MILLISECONDS
+      )
+      t
+    }
 
   private val lock = admission.lock
   // Queries that may start and wait for a slot. This and the maps below are guarded by `lock`
@@ -204,6 +252,7 @@ class QueryService(
   override def close(): Unit =
     admission.close()
     killerTimer.foreach(_.shutdownNow())
+    resourceTimer.foreach(_.shutdownNow())
     idleSweeper.shutdownNow()
     workers.shutdownNow()
     // Let interrupted workers report their completion before the listener closes
@@ -266,7 +315,9 @@ class QueryService(
   ): (QueryResponse, Option[NativeResult]) =
     val now        = Instant.now()
     val requestKey = (principal, request.requestId)
-    val admitted   = lock.synchronized {
+    // Reads the profile file, so not under the lock
+    val engine   = engineOf(request.profile, principal)
+    val admitted = lock.synchronized {
       evictFinished(now)
       requestIndex.get(requestKey) match
         case Some(existing) =>
@@ -277,7 +328,7 @@ class QueryService(
           val queryId = idGenerator.next()
           val session = sessionKeyOf(request, principal)
           admission
-            .submit(queryId, queue, session)(() => start(queryId))
+            .submit(queryId, queue, session, engine = engine)(() => start(queryId))
             .foreach { full =>
               val where =
                 if full.queue.isRoot then
@@ -976,3 +1027,6 @@ object QueryService:
 
   /** How often the low-memory killer's timer checks the pool */
   val KillerCheckMillis: Long = 500L
+
+  /** How often jobs waiting for memory or CPUs are looked at while nothing else starts them */
+  private val ResourceCheckMillis: Long = 1000L

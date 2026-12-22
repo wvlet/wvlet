@@ -69,6 +69,114 @@ class EngineBenchMainTest extends UniTest:
       DistBenchOption(data = "spec/tpch", workers = "sh:h@a").validate()
     )
     DistBenchOption(data = "spec/tpch", workers = "local@a,ssh:h@b,ssh:h2").validate()
+    intercept[WvletLangException](DistBenchOption(data = "spec/tpch", suite = "scan").validate())
+    intercept[WvletLangException](
+      DistBenchOption(data = "spec/tpch", expectedRows = "no-such-dir").validate()
+    )
+    // The distributed rows would replace the expected ones
+    val out = Files.createTempDirectory(Paths.get("target"), "dist-rows-test")
+    Files.createDirectory(out.resolve("rows"))
+    intercept[WvletLangException](
+      DistBenchOption(
+        data = "spec/tpch",
+        expectedRows = out.resolve("rows").toString,
+        outDir = out.toString
+      ).validate()
+    ).getMessage shouldContain "distributed rows"
+    intercept[WvletLangException](DuckDBRowsOption(data = "spec/tpch").validate())
+  }
+
+  test("compile every query of the distributed suites and reject an unknown one") {
+    def names(suite: String, queries: String*) = DistributedBench
+      .queriesOf(DistributedBench.suiteOf(suite), queries, 1.0)
+      .map(_.name)
+    names("tpch") shouldBe (1 to 22).map(i => s"q${i}")
+    names("tpcds") shouldBe (1 to 99).map(i => f"q${i}%02d")
+    names("tpcds", "q14", "q02") shouldBe Seq("q02", "q14")
+    intercept[WvletLangException](names("tpcds", "q2"))
+  }
+
+  test("keep DuckDB's rows once and compare a cluster's rows with them") {
+    val out  = Files.createTempDirectory(Paths.get("target"), "duckdb-rows-test")
+    val rows = out.resolve("rows").toString
+    def duckdbRows(queries: String): Unit = EngineBenchMain.run(
+      Seq(
+        "duckdb-rows",
+        "--data",
+        "spec/tpch/data",
+        "--sf",
+        "0.01",
+        "--queries",
+        queries,
+        "--rows-dir",
+        rows,
+        "--in-process"
+      )
+    )
+    duckdbRows("q1")
+    // q1 has its rows, so only q6 runs
+    duckdbRows("q1,q6")
+    val tsv = Files.readAllLines(out.resolve("rows/duckdb.tsv"))
+    tsv.size shouldBe 2
+    tsv.get(0).split("\t", -1).toSeq.patch(1, Nil, 1) shouldBe Seq("q1", "4", "")
+    // A query that DuckDB couldn't finish isn't tried again
+    Files.writeString(out.resolve("rows/duckdb.tsv"), "q14\t9\t-1\tout of memory\n")
+    duckdbRows("q14")
+    Files.exists(out.resolve("rows/q14.rows")) shouldBe false
+
+    def dist(outDir: String): Unit = EngineBenchMain.run(
+      Seq(
+        "dist",
+        "--data",
+        "spec/tpch/data",
+        "--sf",
+        "0.01",
+        "--queries",
+        "q1,q3,q6",
+        "--runs",
+        "0",
+        "--skip-local",
+        "--disable",
+        "distributed_mode_selection,distributed_race_local",
+        "--worker-jvm-opt=-Xmx1g",
+        "--slots",
+        "2",
+        "--expected-rows",
+        rows,
+        "--out-dir",
+        out.resolve(outDir).toString,
+        "--in-process"
+      )
+    )
+    def contents(outDir: String): Seq[String] =
+      val lines = Files.readAllLines(out.resolve(s"${outDir}/tpch.tsv"))
+      (1 until lines.size).map(i => lines.get(i).split("\t", -1).last)
+    dist("same")
+    contents("same") shouldBe Seq("match", "not_compared", "match")
+
+    val q6 = out.resolve("rows/q6.rows")
+    Files.writeString(q6, Files.readString(q6).replaceAll("\nn[0-9]+", "\nn7"))
+    intercept[BenchFailed](dist("differ")).getMessage shouldContain "q6"
+    contents("differ") shouldBe Seq("match", "not_compared", "MISMATCH")
+  }
+
+  test("give up a DuckDB query at the timeout") {
+    val conn = java.sql.DriverManager.getConnection("jdbc:duckdb:")
+    val out  = Files.createTempFile(Paths.get("target"), "duckdb-timeout", ".rows").toFile
+    try
+      intercept[java.sql.SQLException](
+        BenchContents.writeDuckDB(
+          out,
+          conn,
+          "select count(*) from range(10000000) a, range(10000000) b where a.range % 7 = b.range % 5",
+          timeoutSeconds = 1
+        )
+      )
+      // The connection still runs the next query
+      BenchContents.writeDuckDB(out, conn, "select 1 as x")
+      BenchContents.read(out).rows shouldBe IndexedSeq(IndexedSeq("n1"))
+    finally
+      conn.close()
   }
 
   test("expand the fair preset, keeping options given on the command line") {

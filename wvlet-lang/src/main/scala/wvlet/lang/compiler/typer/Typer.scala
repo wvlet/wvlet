@@ -44,6 +44,7 @@ import wvlet.lang.compiler.analyzer.TypeClasses
 import wvlet.lang.compiler.TypeClassMapping
 import wvlet.lang.compiler.transform.FlowParams
 import wvlet.lang.model.expr.ArithmeticBinaryExpr
+import wvlet.lang.model.expr.ArithmeticUnaryExpr
 import wvlet.lang.model.expr.CaseExpr
 import wvlet.lang.model.expr.IfExpr
 import wvlet.lang.model.expr.ParenthesizedExpression
@@ -95,7 +96,8 @@ object Typer extends Phase("typer") with LogSupport:
 
   /**
     * The maximum number of function-resolution rounds per relation. Each round resolves at least
-    * one link of a chained method call, so chains longer than this are exceedingly unlikely
+    * one link of a chained method call, so chains longer than this are exceedingly unlikely. Defs
+    * that call each other in lambdas take a round for each level, which comes on top
     */
   private inline val maxFunctionResolutionRounds = 10
 
@@ -149,9 +151,7 @@ object Typer extends Phase("typer") with LogSupport:
           .typerErrors
           .find(_.severity == TyperError.Severity.Error)
           .foreach { first =>
-            throw StatusCode
-              .TYPE_ERROR
-              .newException(first.message, first.sourceLocation(using context))
+            throw first.statusCode.newException(first.message, first.sourceLocation(using context))
           }
 
     // Store the typed plan in CompilationUnit
@@ -398,7 +398,9 @@ object Typer extends Phase("typer") with LogSupport:
         resolveFlowDef(f)
       // Handle Relation - propagate input type through relational operators
       case r: Relation =>
-        resolveRelation(r)
+        val resolved = resolveRelation(r)
+        MissingColumnCheck.report(resolved)
+        resolved
       // Handle ForLoop - types the body once with the loop variable in scope
       case f: ForLoop =>
         typeForLoop(f)
@@ -642,7 +644,8 @@ object Typer extends Phase("typer") with LogSupport:
     */
   private def resolveCalls(e: Expression)(using ctx: Context): Expression =
     val hasCalls = (e :: e.collectSubExpressions).exists {
-      case _: FunctionApply | _: DotRef =>
+      case _: FunctionApply | _: DotRef | _: SubQueryExpression | _: InRelation | _: NotInRelation |
+          _: TupleInRelation | _: TupleNotInRelation =>
         true
       case _ =>
         false
@@ -651,7 +654,7 @@ object Typer extends Phase("typer") with LogSupport:
       // The parser knows no type for these
       val isUntyped = (e :: e.collectSubExpressions).exists {
         case _: IfExpr | _: CaseExpr | _: ParenthesizedExpression | _: ArithmeticBinaryExpr |
-            _: TypedExpression =>
+            _: TypedExpression | _: Identifier | _: ArithmeticUnaryExpr =>
           true
         case _ =>
           false
@@ -685,9 +688,17 @@ object Typer extends Phase("typer") with LogSupport:
     // to a fixpoint
     var current = prepared
     if needsFunctionResolution(current) then
-      var continue = true
-      var rounds   = 0
-      while continue && rounds < maxFunctionResolutionRounds do
+      var continue         = true
+      var rounds           = 0
+      def lambdaDepth: Int =
+        var depth = 0
+        current.traverseExpressions { case l: LambdaExpr =>
+          depth = depth.max(l.inlinePath.size)
+        }
+        depth
+      while continue &&
+        (rounds < maxFunctionResolutionRounds || rounds < maxFunctionResolutionRounds + lambdaDepth)
+      do
         rounds += 1
         // Inline function applications, bare member references, and native function
         // references in a single bottom-up pass. A FunctionApply and its base DotRef are
@@ -704,6 +715,8 @@ object Typer extends Phase("typer") with LogSupport:
           t.targetType,
           t.span
         )
+        // The defs that the visited expression was inlined from in the earlier rounds
+        var inlinePath: List[Symbol] = Nil
         // A bare integer or val as written is a position, but the result of a def is a value
         def inlineKey(key: Expression): Expression =
           inlineExpr(key) match
@@ -713,6 +726,11 @@ object Typer extends Phase("typer") with LogSupport:
               k
         def inlineExpr(e: Expression): Expression =
           e match
+            case l: LambdaExpr if l.inlinePath.nonEmpty && !(l.inlinePath eq inlinePath) =>
+              val enclosing = inlinePath
+              inlinePath = l.inlinePath
+              try inlineExpr(l)
+              finally inlinePath = enclosing
             case w @ WindowApply(t: TypedExpression, _, _, _) =>
               // Before the children, which would cast the body inside the window
               inlineExpr(hoistDeclaredType(w, t))
@@ -760,7 +778,7 @@ object Typer extends Phase("typer") with LogSupport:
                   f.copy(base = newBase, args = newArgs, window = newWindow, filter = newFilter)
                 else
                   f
-              FunctionInliner.resolveFunctionApply(fa)
+              FunctionInliner.resolveFunctionApply(fa, FunctionInliner.inlinePathOf(fa, inlinePath))
             case d: DotRef =>
               val q  = inlineExpr(d.qualifier)
               val nd =
@@ -770,7 +788,7 @@ object Typer extends Phase("typer") with LogSupport:
                   d.copy(qualifier = q)
               FunctionInliner.findFunctionDef(nd, bareMember = true) match
                 case Some(m) =>
-                  FunctionInliner.inlineFunctionBody(nd, m, Nil)
+                  FunctionInliner.inlineFunctionBody(nd, m, Nil, inlinePath)
                 case _ =>
                   nd
             case c: SingleColumn =>
@@ -813,7 +831,7 @@ object Typer extends Phase("typer") with LogSupport:
                     .findNativeFunction(ctx, id.fullName)
                     .orElse {
                       if expandBareDefs then
-                        FunctionInliner.inlineBareFunction(id)(using ctx)
+                        FunctionInliner.inlineBareFunction(id, inlinePath)(using ctx)
                       else
                         None
                     }
@@ -1031,6 +1049,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Stage bodies go through the same full resolution path as top-level queries (function
         // inlining, aggregation shorthands like `agg _.count`), with prior stage names in scope
         val newBody = s.body.map(b => resolveRelation(b, stageScope))
+        newBody.foreach(MissingColumnCheck.report(_, f.params.map(_.name.name).toSet))
         // The engine name in `stage x in <connector>` is a namespace reference
         s.engine.foreach(markNamespaceRef)
         val bodyChanged =
@@ -1225,7 +1244,9 @@ object Typer extends Phase("typer") with LogSupport:
     case p: PartialQueryApply =>
       // The inlined body is spliced above the already-resolved child and is not revisited by
       // the enclosing bottom-up traversal, so resolve and type the body recursively
-      prepareRelation(FunctionInliner.resolvePartialQuery(p))
+      val inlined = prepareRelation(FunctionInliner.resolvePartialQuery(p))
+      MissingColumnCheck.recordFragment(p, inlined)
+      inlined
     case u: UnaryRelation if hasUnresolvedUnderscore(u) =>
       val contextType = u.inputRelation.relationType
       u.transformChildExpressions { case expr: Expression =>
@@ -1401,6 +1422,7 @@ object Typer extends Phase("typer") with LogSupport:
         // Replace with the resolved plan
         compiledUnit.resolvedPlan match
           case PackageDef(_, List(rel: Relation), _, _) =>
+            ctx.typerState.addImportedQuery(r.span)
             BracedRelation(rel, r.span)
           case other =>
             throw StatusCode
@@ -1485,6 +1507,7 @@ object Typer extends Phase("typer") with LogSupport:
       f.iterable match
         case s: SubQueryExpression =>
           val q = s.copy(query = resolveRelation(s.query))
+          MissingColumnCheck.report(q.query)
           q.copyMetadataFrom(s)
           q
         case constant if isConstantArray(constant) =>
@@ -1570,6 +1593,7 @@ object Typer extends Phase("typer") with LogSupport:
       .until
       .map { s =>
         val q = s.copy(query = resolveRelation(s.query)(using bodyCtx))
+        MissingColumnCheck.report(q.query)(using bodyCtx)
         q.copyMetadataFrom(s)
         q
       }

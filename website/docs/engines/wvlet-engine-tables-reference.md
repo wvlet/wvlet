@@ -49,7 +49,7 @@ CSV and TSV files are read as follows:
 
 Options of `save to '<path>' with`:
 
-- `format`: `parquet`, `csv`, `tsv`, or `json`, overriding the extension; `iceberg` for an Iceberg table
+- `format`: `parquet` (a path that ends with `/` is a [folder](#folders-of-parquet-files)), `csv`, `tsv`, or `json`, overriding the extension; `iceberg` for an Iceberg table
 - `compression` (Parquet and Iceberg): `snappy`, `zstd`, `gzip`, `brotli`, `lz4`, or `uncompressed`
 - `header` (CSV, default `true`) and `delimiter` (CSV)
 - `partition_by` (Iceberg): comma-separated columns
@@ -57,6 +57,15 @@ Options of `save to '<path>' with`:
 `append to '<path>'` matches columns by position and creates the file when it doesn't exist. Appending to a Parquet file rewrites the file, so prefer an Iceberg table for frequent appends. Files are written to local paths only.
 
 ## Folders of Parquet files
+
+`save to '<dir>/' with format: 'parquet'` writes a folder of Parquet files. The slash at the end makes it a folder instead of a single file. On a [cluster](wvlet-engine-cluster.md), workers that share the folder's file system write the files in parallel.
+
+- `save to` needs a new or empty folder, and `compression` is the only other option. To replace rows, use an Iceberg table.
+- `append to '<dir>/'` adds files in a sub-folder, matches columns by position, and casts them to the folder's types. It creates the folder when it doesn't exist. Folders with Hive partitions can't be appended to.
+- All rows of a statement appear at once, or none if it fails. While it runs, its files are in a hidden folder next to `<dir>`, named `.<dir>.<id>`. If the process is killed, delete that folder yourself.
+- Read the folder with `from '<dir>'`. A glob `<dir>/*.parquet` misses the appended sub-folders: use `<dir>/**/*.parquet` in other tools.
+
+To read a folder:
 
 - **Hive partitions**: `key=value/` sub-folders become columns, and a filter or join on one reads only the matching partitions. A key is a `long` or a `date` (`yyyy-MM-dd`) when all its values are, and a string otherwise. `__HIVE_DEFAULT_PARTITION__` is NULL.
 - **Added columns**: a file without a column reads it as NULL. Columns of the same name must have the same type.

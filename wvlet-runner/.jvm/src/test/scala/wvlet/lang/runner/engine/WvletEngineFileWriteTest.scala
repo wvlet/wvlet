@@ -13,6 +13,8 @@
  */
 package wvlet.lang.runner.engine
 
+import wvlet.lang.api.StatusCode
+import wvlet.lang.api.WvletLangException
 import wvlet.lang.catalog.ConnectorConfig
 import wvlet.lang.catalog.Profile
 import wvlet.lang.compiler.CompilationUnit
@@ -90,6 +92,36 @@ class WvletEngineFileWriteTest extends UniTest:
                         |from 'out/new.parquet'
                         |test _.rows should be [[3, 'c']]""".stripMargin)
     result.getError.foreach(e => throw e)
+  }
+
+  test("save and append to a folder of Parquet files") {
+    val result = run(s"""from [[1, 'a']] as t(id, name)
+                        |save to 'out/folder/' with format: 'parquet', compression: 'zstd'
+                        |
+                        |from [[2, 'b']] as t(id, name)
+                        |append to 'out/folder/'
+                        |
+                        |from [[3, 'c']] as t(id, name)
+                        |append to 'out/folder'
+                        |
+                        |from [[4, 'd']] as t(id, name)
+                        |append to 'out/new-folder/'
+                        |
+                        |from 'out/folder'
+                        |order by id
+                        |test _.rows should be [[1, 'a'], [2, 'b'], [3, 'c']]
+                        |
+                        |from 'out/new-folder'
+                        |test _.rows should be [[4, 'd']]""".stripMargin)
+    result.getError.foreach(e => throw e)
+    val error = intercept[WvletLangException] {
+      run("""from [[5, 'e']] as t(id, name)
+            |save to 'out/folder/' with format: 'parquet'""".stripMargin)
+        .getError
+        .foreach(e => throw e)
+    }
+    error.statusCode shouldBe StatusCode.COMMIT_CONFLICT
+    error.getMessage shouldContain "the folder has files"
   }
 
   test("append rows to a CSV file without rewriting the existing text") {

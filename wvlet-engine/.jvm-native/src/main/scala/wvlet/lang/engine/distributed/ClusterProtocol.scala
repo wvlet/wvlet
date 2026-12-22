@@ -35,7 +35,21 @@ final case class WorkerRegistration(
     slots: Int,
     threads: Int,
     build: String = BuildInfo.version
-)
+):
+  /**
+    * Refuse a worker of another build: fragments and pages have no format of their own across
+    * builds
+    */
+  def checkBuild(): Unit =
+    if build != BuildInfo.version then
+      throw StatusCode
+        .INVALID_ARGUMENT
+        .newException(
+          s"Worker ${worker.id} runs wvlet ${build}, but the coordinator runs ${BuildInfo
+              .version}: install the same version on every host"
+        )
+
+end WorkerRegistration
 
 /**
   * A task attempt leased to a worker: everything the worker needs to run it without the rest of the
@@ -68,10 +82,15 @@ final case class TaskLease(
     keyColumns: IndexedSeq[Int] = IndexedSeq.empty,
     keyBloomWords: Int = 0,
     // Every task of every input stage had committed when the task was leased
-    inputsCommitted: Boolean = false
+    inputsCommitted: Boolean = false,
+    // The task writes its rows to files instead of returning them
+    write: Option[TaskWrite] = None
 ):
   /** The consumer id this attempt's task reads its inputs as */
   def consumer: String = ClusterCoordinator.consumerId(attempt.stage, attempt.task)
+
+/** The files of a write's task attempt: their sink, and what their names start with */
+final case class TaskWrite(prefix: String, sink: WriteSink)
 
 /** Where a producer task's pages can be fetched now */
 enum ProducerLocation:
@@ -115,6 +134,8 @@ enum TaskFailure(val fault: Option[String]):
   case Access      extends TaskFailure(Some("wasn't allowed to read the data"))
   case Memory      extends TaskFailure(Some("ran out of memory"))
   case Environment extends TaskFailure(Some("can't load a part of Wvlet or its setup"))
+  // The coordinator writes the rows itself then
+  case NoWriteFolder extends TaskFailure(None)
 
 object TaskFailure:
   def of(e: Throwable): TaskFailure = Iterator
@@ -129,6 +150,8 @@ object TaskFailure:
     e match
       case _: ProducerLost | _: CoordinatorUnreachable =>
         LostInput
+      case _: WriteFolderMissing =>
+        NoWriteFolder
       case _: java.nio.file.AccessDeniedException =>
         Access
       case _: java.io.IOException | _: java.io.UncheckedIOException =>
@@ -199,13 +222,15 @@ trait CoordinatorApi:
 
   /**
     * The attempt finished with `stats` per output bucket, and the keys of its lease's `keyColumns`
-    * (those of integer values); the first attempt of a task to complete commits
+    * (those of integer values), and the `files` of a [[TaskWrite]]; the first attempt of a task to
+    * complete commits
     */
   def complete(
       worker: String,
       attempt: AttemptId,
       stats: IndexedSeq[BucketStats],
-      keys: Map[Int, KeyStats]
+      keys: Map[Int, KeyStats],
+      files: Seq[WrittenFile]
   ): Unit
 
   /** The attempt failed with `error`; `cause` says whether the query may run again */
@@ -281,9 +306,11 @@ final class ProducerLost(task: ProducerTask)
 /**
   * The producers of a consumer's exchange inputs, found through the coordinator: each fetcher reads
   * the attempt [[CoordinatorApi.locate]] names now. An attempt that answers
-  * [[FetchResult.UnknownAttempt]] (its worker died) is avoided until the coordinator names another.
-  * While a task has no live attempt, `help` may run other work and says whether it did; `check`
-  * throws when the consumer must stop. A [[ProducerLocation.Stored]] attempt is read from `store`.
+  * [[FetchResult.UnknownAttempt]] (its worker died) is avoided until the coordinator names another,
+  * and asked again while the coordinator still counts it as live (a dropped connection). When it
+  * gives `reader` no pages for `unreachableMillis`, the read fails. While a task has no live
+  * attempt, `help` may run other work and says whether it did; `check` throws when the consumer
+  * must stop. A [[ProducerLocation.Stored]] attempt is read from `store`.
   */
 final class LocatingProducers(
     api: CoordinatorApi,
@@ -292,30 +319,45 @@ final class LocatingProducers(
     waitMillis: Long,
     help: () => Boolean,
     check: () => Unit,
+    reader: String,
+    unreachableMillis: Long,
     store: Option[ExchangeStore] = None,
     waitForLost: Boolean = true
 ) extends ExchangeProducers:
-  private val avoid = java.util.concurrent.ConcurrentHashMap[ProducerTask, Integer]()
+  import LocatingProducers.*
+
+  // The attempts whose last fetch failed
+  private val failed = java.util.concurrent.ConcurrentHashMap[ProducerTask, FailedFetches]()
 
   def fetcher(task: ProducerTask): PageFetcher =
     var loc: ProducerLocation = null
     var wait                  = 0L
+    var waited                = false
     while loc == null do
       check()
-      val lost = Option(avoid.get(task)).fold(0)(_.intValue)
-      api.locate(task, lost, wait) match
+      val last = Option(failed.get(task))
+      api.locate(task, last.fold(0)(_.attempt), wait) match
         case at: ProducerLocation.At =>
           loc = at
         case s: ProducerLocation.Stored =>
           loc = s
-        case ProducerLocation.Wait if !waitForLost =>
-          throw ProducerLost(task)
         case ProducerLocation.Wait =>
-          wait =
-            if help() then
-              0L
-            else
-              waitMillis
+          last.map(f => f -> api.locate(task, 0, 0)) match
+            case Some((f, at: ProducerLocation.At)) if waited || at.attempt != f.attempt =>
+              if at.attempt == f.attempt then
+                checkReachable(f, at.worker)
+              loc = at
+            case Some((_, _: ProducerLocation.At)) if !waitForLost =>
+              wait = waitMillis
+            case _ if !waitForLost =>
+              throw ProducerLost(task)
+            case _ =>
+              wait =
+                if help() then
+                  0L
+                else
+                  waitMillis
+          waited = true
         case _: ProducerLocation.Stopped =>
           check()
           throw TaskStopped()
@@ -338,15 +380,34 @@ final class LocatingProducers(
 
   end fetcher
 
+  private def checkReachable(f: FailedFetches, worker: WorkerInfo): Unit =
+    val millis = (System.nanoTime() - f.sinceNanos) / 1_000_000L
+    if f.count >= MinFailedFetches && millis >= unreachableMillis then
+      throw StatusCode
+        .WORKER_UNREACHABLE
+        .newException(
+          s"${reader} got no pages from worker ${worker.id} at ${worker.address} for ${millis /
+              1000} s, although that worker is in the cluster. Check that every host can reach " +
+            "this address, which --advertise sets on the worker"
+        )
+
   private def live(task: ProducerTask, at: ProducerLocation.At): PageFetcher =
     val f = transport.fetcher(at.worker, task, at.attempt, consumer)
     new PageFetcher:
       def fetch(bucket: Int, token: Long, maxBytes: Long): FetchResult =
         f.fetch(bucket, token, maxBytes) match
           case FetchResult.UnknownAttempt =>
-            avoid.put(task, at.attempt)
+            failed.compute(
+              task,
+              (_, f) =>
+                if f != null && f.attempt == at.attempt then
+                  f.copy(count = f.count + 1)
+                else
+                  FailedFetches(at.attempt, System.nanoTime(), 1)
+            )
             FetchResult.UnknownAttempt
           case r =>
+            failed.remove(task)
             r
 
       override def fetchStarts(buckets: IndexedSeq[Int], maxBytes: Long): IndexedSeq[FetchResult] =
@@ -355,3 +416,16 @@ final class LocatingProducers(
       override def done(): Unit = f.done()
 
 end LocatingProducers
+
+object LocatingProducers:
+  /**
+    * Leases for which fetches may fail before a read does: longer than a paused worker keeps its
+    * own, so that a lost worker's tasks run again first
+    */
+  final val UnreachableLeases = 6
+
+  // A reader that ran other tasks between two fetches hasn't tried for all that time
+  private final val MinFailedFetches = 5
+
+  /** `count` fetches in a row from `attempt` failed since `sinceNanos` */
+  private case class FailedFetches(attempt: Int, sinceNanos: Long, count: Int)

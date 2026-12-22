@@ -513,7 +513,7 @@ class EngineBenchMain:
 
   @command(description = "Show the commands", isDefault = true)
   def help: Unit = println(
-    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|dist> [options] (--help for options)"
+    "Usage: engine-bench <tpch|tpcds|window|scan|mixed|runner|dist|duckdb-rows> [options] (--help for options)"
   )
 
   @command(description = "Time spec/tpch on the engine and DuckDB over the same Parquet files")
@@ -597,15 +597,27 @@ class EngineBenchMain:
     }
 
   @command(description =
-    "Time spec/tpch on worker processes on several hosts against the local engine, checking " +
-      "that the rows match (reports in target/distributed-bench)"
+    "Time spec/tpch or spec/tpcds on worker processes on several hosts against the local engine, " +
+      "checking that the rows match (reports in target/distributed-bench)"
   )
   def dist(opts: DistBenchOption, jvm: JvmOption): Unit =
-    requireRepoRoot("spec/tpch")
+    requireRepoRoot(DistributedBench.suiteOf(opts.suite).specPath)
     require(jvm.jvms == 1, s"dist runs in one JVM: leave out --jvms (got ${jvm.jvms})")
     opts.validate()
     BenchJvms.runOrLaunch(jvm, None) {
-      DistributedTPCHBench.run(opts, commandLines)
+      DistributedBench.run(opts, commandLines)
+    }
+
+  @command(description =
+    "Run spec/tpch or spec/tpcds on DuckDB and keep each query's rows, for dist --expected-rows. " +
+      "Queries whose rows are already there are skipped, so a stopped run can continue"
+  )
+  def `duckdb-rows`(opts: DuckDBRowsOption, jvm: JvmOption): Unit =
+    requireRepoRoot(DistributedBench.suiteOf(opts.suite).specPath)
+    require(jvm.jvms == 1, s"duckdb-rows runs in one JVM: leave out --jvms (got ${jvm.jvms})")
+    opts.validate()
+    BenchJvms.runOrLaunch(jvm, None) {
+      DuckDBRows.run(opts)
     }
 
   private def commandLines: Seq[String] =

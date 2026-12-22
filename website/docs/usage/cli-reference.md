@@ -35,7 +35,7 @@ wvlet [global options] <command> [command options]
 | `-t, --target <type>` | Engine: `wvlet` (default for `run` and `repl`), `duckdb` (default dialect for `compile`), `trino`, `snowflake`, ... |
 | `-p, --profile <name>` | Use a connection profile from `~/.wvlet/profiles.json` |
 | `--catalog <name>`, `--schema <name>` | Override the default engine's catalog and schema |
-| `--strict` | Fail compilation on typing errors (`compile`, `to_wvlet`, `run`) |
+| `--strict` | Fail compilation on typing errors and on columns that the input is known not to have (`compile`, `to_wvlet`, `run`) |
 
 ## Commands
 
@@ -55,7 +55,7 @@ wvlet compile [options] [query]
 | `-t, --target <type>` | Target database type (duckdb, trino) |
 | `--catalog <name>` | Use specific catalog |
 | `--schema <name>` | Use specific schema |
-| `--strict` | Fail compilation on typing errors |
+| `--strict` | Fail compilation on typing errors and on columns that the input is known not to have |
 
 **Examples:**
 
@@ -436,6 +436,8 @@ Show the [queues](./remote-server.md#queues) of a wvlet server, with the same co
 |---------|-------------|
 | `wvlet queue list` | Each queue with its running and waiting queries against its limits, weight, and priority. The first line is the whole server |
 | `wvlet queue show <queue>` | One queue, such as `batch/acme` |
+| `wvlet queue set <queue>` | [Change the settings](./remote-server.md#changing-limits-at-run-time) of a queue while the server runs: `--max-running <n>`, `--max-queued <n>`, `--weight <n>`, `--priority <n>`. `/` is the whole server. Server admins only |
+| `wvlet queue reset <queue>` | Go back to the configured settings. Server admins only |
 
 ### `wvlet login`
 

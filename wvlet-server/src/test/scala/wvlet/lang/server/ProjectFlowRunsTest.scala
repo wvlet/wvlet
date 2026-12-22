@@ -137,7 +137,7 @@ class ProjectFlowRunsTest extends UniTest:
       store,
       admission,
       jobs,
-      JobApiImpl(store, access, queries = null, flows = api)
+      JobApiImpl(store, access, queries = null, flows = api, admission)
     )
     try
       body(env)
@@ -385,7 +385,10 @@ class ProjectFlowRunsTest extends UniTest:
   }
 
   private def awaitJob(env: Env, jobId: String): JobInfo =
-    awaitCondition(env.job(jobId).state.isFinished)
+    // A run shows as running until its job is forgotten, shortly after the job is stored as finished
+    awaitCondition(
+      env.job(jobId).state.isFinished && !env.jobs.liveJobs.exists(_._1.jobId == jobId)
+    )
     env.job(jobId)
 
   test("record a run as a job that starts at once without a queues file") {
@@ -440,6 +443,7 @@ class ProjectFlowRunsTest extends UniTest:
       val (first, second) = (start(), start())
       first.message shouldContain "in 'batch'"
       env.state(first.runId) shouldBe FlowJobs.StateQueued
+      env.job(first.runId).waitingReason shouldBe Some("queue 'batch' is at 1/1 running")
       env.api.listRuns(FlowRunListRequest(), admin).map(_.state).distinct shouldBe
         List(FlowJobs.StateQueued)
       intercept[WvletLangException](start()).getMessage shouldContain "queue 'batch'"

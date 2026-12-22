@@ -27,7 +27,7 @@ import java.io.DataOutputStream
   * of another build is rejected, as fragments are.
   */
 object ClusterWire:
-  final val Version: Int = 8
+  final val Version: Int = 9
 
   /** Write a message with `f` */
   def write(f: DataOutputStream => Unit): Array[Byte] =
@@ -233,6 +233,43 @@ object ClusterWire:
     l.keyColumns.foreach(out.writeInt)
     out.writeInt(l.keyBloomWords)
     out.writeBoolean(l.inputsCommitted)
+    out.writeBoolean(l.write.isDefined)
+    l.write.foreach(writeTaskWrite(out, _))
+
+  private def writeTaskWrite(out: DataOutputStream, w: TaskWrite): Unit =
+    out.writeUTF(w.prefix)
+    writeText(out, w.sink.dir)
+    val schema = FragmentCodec.encodeSchema(w.sink.schema)
+    out.writeInt(schema.length)
+    out.write(schema)
+    writeInts(out, w.sink.sources)
+    out.writeUTF(w.sink.compression.getOrElse(""))
+
+  private def readTaskWrite(in: DataInputStream): TaskWrite =
+    val prefix = in.readUTF()
+    val dir    = readText(in)
+    val schema = new Array[Byte](in.readInt())
+    in.readFully(schema)
+    TaskWrite(
+      prefix,
+      WriteSink(
+        dir,
+        FragmentCodec.decodeSchema(schema),
+        readInts(in),
+        Some(in.readUTF()).filter(_.nonEmpty)
+      )
+    )
+
+  def writeFiles(out: DataOutputStream, files: Seq[WrittenFile]): Unit =
+    out.writeInt(files.size)
+    files.foreach { f =>
+      writeText(out, f.path)
+      out.writeLong(f.rows)
+      out.writeLong(f.bytes)
+    }
+
+  def readFiles(in: DataInputStream): Seq[WrittenFile] =
+    IndexedSeq.fill(in.readInt())(WrittenFile(readText(in), in.readLong(), in.readLong()))
 
   def readLease(in: DataInputStream): TaskLease =
     val attempt  = readAttempt(in)
@@ -261,8 +298,11 @@ object ClusterWire:
       Some(in.readInt()).filter(_ >= 0),
       IndexedSeq.fill(in.readInt())(in.readInt()),
       in.readInt(),
-      in.readBoolean()
+      in.readBoolean(),
+      Option.when(in.readBoolean())(readTaskWrite(in))
     )
+
+  end readLease
 
   def writeStats(out: DataOutputStream, stats: IndexedSeq[BucketStats]): Unit =
     out.writeInt(stats.size)
