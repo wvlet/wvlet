@@ -98,8 +98,7 @@ class ExplainAnalyzeTest extends UniTest:
       java.nio.file.Files.createDirectories(java.nio.file.Path.of(dir, s"p=${p}"))
       output(engine, s"from [[1], [2]] as t(id) save to '${dir}/p=${p}/data.parquet'")
     }
-    output(engine, s"explain analyze from '${dir}' where p >= 2") shouldContain
-      "row groups 2 of 3"
+    output(engine, s"explain analyze from '${dir}' where p >= 2") shouldContain "row groups 2 of 3"
   }
 
   test("should keep analyze usable as a name") {
