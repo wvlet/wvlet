@@ -290,7 +290,9 @@ object RowFns:
         val t = ptype(p(0))
         x =>
           x(0) match
-            case v @ (_: Seq[?] | _: scala.collection.Map[?, ?] | _: java.math.BigDecimal) =>
+            case v @ (
+                  _: Seq[?] | _: scala.collection.Map[?, ?] | _: java.math.BigDecimal | _: Blob
+                ) =>
               JsonText.of(v, t)
             case v =>
               ValueOps.toStr(v)

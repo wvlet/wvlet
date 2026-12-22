@@ -71,8 +71,11 @@ object Encoding extends DigestCompatImpl:
   /** URL-safe Base64 (- and _ for + and /) with = padding, as Trino's to_base64url */
   def toBase64Url(bytes: Array[Byte]): String = java.util.Base64.getUrlEncoder.encodeToString(bytes)
 
+  /** The bytes of a base64 string, whose length must be a multiple of 4 as in DuckDB */
   def fromBase64(s: String): Array[Byte] =
     try
+      if s.length % 4 != 0 then
+        throw IllegalArgumentException("length")
       java.util.Base64.getDecoder.decode(s)
     catch
       case _: IllegalArgumentException =>

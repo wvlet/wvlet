@@ -1563,6 +1563,8 @@ class Binder(
         Const(s.value, PType.Str)
       case g: GenericLiteral =>
         genericConst(g)
+      case b: BinaryLiteral =>
+        Const(Blob.wrap(Encoding.unhex(b.hex)), PType.BinaryT)
       case t: TimestampLiteral =>
         Const(ValueOps.parseTimestamp(t.value), PType.Timestamp)
       case i: IntervalLiteral =>
@@ -1740,9 +1742,10 @@ class Binder(
     child match
       case _ if c.castType == DataType.JsonType && child.ptype == PType.Str =>
         RowFns("json_cast", Seq(child), PType.Str)("json_cast", c.tryCast)
-      // A list, struct, map, or DECIMAL cast to JSON is its JSON text, as to_json
+      // A list, struct, map, DECIMAL, or binary cast to JSON is its JSON text, as to_json
       case _
-          if c.castType == DataType.JsonType && (child.ptype.isNested || child.ptype.isDecimal) =>
+          if c.castType == DataType.JsonType &&
+            (child.ptype.isNested || child.ptype.isDecimal || child.ptype == PType.BinaryT) =>
         RowFns("nested_json", Seq(child), PType.Str)("nested_json", child.ptype)
       case _ if range.nonEmpty =>
         val r = range.get
