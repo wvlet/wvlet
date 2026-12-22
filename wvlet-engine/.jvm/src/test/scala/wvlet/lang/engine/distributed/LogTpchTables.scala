@@ -38,7 +38,10 @@ object LogTpchTables:
 
   def create(): LogWarehouse =
     val root = newRoot()
-    val w    = new LogWarehouse(root, LogWarehouse.openOrCreate(root))
+    fill(new LogWarehouse(root, LogWarehouse.openOrCreate(root)))
+
+  /** Write the tables into the new database `w` */
+  def fill(w: LogWarehouse): LogWarehouse =
     EngineTPCHBench
       .tables
       .foreach { t =>
@@ -75,7 +78,7 @@ object LogTpchTables:
     w.refresh()
     w
 
-  end create
+  end fill
 
   def register(e: WvletEngine, w: LogWarehouse): Unit = w.tables.foreach(e.catalog.register)
 

@@ -16,15 +16,20 @@ package wvlet.lang.engine.catalog.lstore
 import wvlet.lang.api.StatusCode
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
+import wvlet.lang.engine.catalog.ObjectDatabase
 import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.RemoteS3
 import wvlet.lang.engine.catalog.S3Settings
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.lstore.LocalLogStorage
 import wvlet.lang.lstore.LogStorage
 import wvlet.lang.lstore.ObjectLogStorage
 import wvlet.uni.cloud.AwsCredentialsProvider
+import wvlet.uni.cloud.storage.AzureConfig
+import wvlet.uni.cloud.storage.GcsConfig
 import wvlet.uni.cloud.storage.ObjectStore
 import wvlet.uni.cloud.storage.ObjectUri
+import wvlet.uni.cloud.storage.StorageException
 
 /**
   * How to reach an L-Store database on an object store. Credentials are never given here: `profile`
@@ -107,10 +112,47 @@ object LogDatabases:
             "A server opens object-store databases with its own S3 settings; " +
               s"${DatabaseStoreOptions.names.mkString(", ")} are not accepted from a query"
           )
-      val store = storeFor(uri, options, s3)
-      ObjectDatabases.register(uri.toString, store)
-      ObjectDatabases.register(root, store)
-      new ObjectLogStorage(store, uri, LogCatalog.parallelCalls)
+      new ObjectLogStorage(
+        connect(root, uri, accessOf(uri, options, s3)),
+        uri,
+        LogCatalog.parallelCalls
+      )
+
+  /**
+    * Read the files of the database `d`, as the process that described them did, without opening
+    * its catalog. This process's remote access policy still applies
+    */
+  def attach(d: ObjectDatabase): Unit =
+    val uri = objectUri(d.root)
+    RemoteAccess.check(uri.toString)
+    connect(d.root, uri, d.access)
+
+  /**
+    * `d` with the region, endpoint, and account that this process resolved from its environment, so
+    * that a process with another environment reaches the same service
+    */
+  private[lstore] def resolved(d: ObjectDatabase): ObjectDatabase =
+    val a = d.access
+    d.copy(access =
+      objectUri(d.root).scheme match
+        case "s3" =>
+          a.withS3(RemoteS3.resolved(a.s3))
+        case "gs" =>
+          a.withEndpoint(a.endpoint.getOrElse(GcsConfig.default.resolvedEndpoint))
+        case _ =>
+          try
+            a.withEndpoint(a.endpoint.getOrElse(AzureConfig.default.resolvedEndpoint))
+          catch
+            // No account is set here: the worker's own environment names one
+            case _: StorageException =>
+              a
+    )
+
+  private def connect(root: String, uri: ObjectUri, access: StoreAccess): ObjectStore =
+    val store = storeFor(uri, access)
+    ObjectDatabases.register(uri.toString, store, access)
+    ObjectDatabases.register(root, store, access)
+    store
 
   // The folder URI without a trailing `/`; `azure://` is spelled `az://`
   private def objectUri(root: String): ObjectUri =
@@ -134,23 +176,19 @@ object LogDatabases:
     u.copy(scheme = scheme, key = u.key.stripSuffix("/"))
 
   // One client per bucket and settings, reused by every open of its databases
-  private val stores = scala
-    .collection
-    .mutable
-    .HashMap
-    .empty[(String, DatabaseStoreOptions, S3Settings), ObjectStore]
+  private val stores = scala.collection.mutable.HashMap.empty[(String, StoreAccess), ObjectStore]
 
-  private def storeFor(uri: ObjectUri, o: DatabaseStoreOptions, s3: S3Settings): ObjectStore =
+  private def storeFor(uri: ObjectUri, access: StoreAccess): ObjectStore =
     val bucket = s"${uri.scheme}://${uri.bucket}"
     synchronized {
       testStores.get(bucket) match
         case Some(store) =>
           store
         case None =>
-          stores.getOrElseUpdate((bucket, o, s3), serviceStore(uri, o, s3))
+          stores.getOrElseUpdate((bucket, access), serviceStore(uri, access))
     }
 
-  private def serviceStore(uri: ObjectUri, o: DatabaseStoreOptions, s3: S3Settings): ObjectStore =
+  private def accessOf(uri: ObjectUri, o: DatabaseStoreOptions, s3: S3Settings): StoreAccess =
     uri.scheme match
       case "s3" =>
         val settings =
@@ -159,8 +197,7 @@ object LogDatabases:
             s => o.endpoint.fold(s)(s.withEndpoint),
             s => o.pathStyle.fold(s)(s.withPathStyle)
           ).foldLeft(s3)((s, f) => f(s))
-        val c = RemoteS3.config(settings)
-        ObjectStore.s3(o.profile.fold(c)(p => c.withCredentials(AwsCredentialsProvider.profile(p))))
+        StoreAccess(settings, o.profile)
       case other =>
         if !o.isEmpty then
           throw StatusCode
@@ -169,9 +206,20 @@ object LogDatabases:
               s"Options ${DatabaseStoreOptions.names.mkString(", ")} are for s3:// databases; " +
                 s"${other}:// uses its default credentials"
             )
-        if other == "gs" then
-          ObjectStore.gcs()
-        else
-          ObjectStore.azure()
+        StoreAccess()
+
+  private def serviceStore(uri: ObjectUri, access: StoreAccess): ObjectStore =
+    uri.scheme match
+      case "s3" =>
+        val c = RemoteS3.config(access.s3)
+        ObjectStore.s3(
+          access.profile.fold(c)(p => c.withCredentials(AwsCredentialsProvider.profile(p)))
+        )
+      case "gs" =>
+        ObjectStore.gcs(access.endpoint.fold(GcsConfig.default)(GcsConfig.default.withEndpoint))
+      case _ =>
+        ObjectStore.azure(
+          access.endpoint.fold(AzureConfig.default)(AzureConfig.default.withEndpoint)
+        )
 
 end LogDatabases

@@ -14,7 +14,10 @@
 package wvlet.lang.engine.distributed
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.S3Settings
 import wvlet.lang.engine.catalog.SourceDescriptor
+import wvlet.lang.engine.catalog.StoreAccess
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.catalog.lstore.ColumnStats
 import wvlet.lang.engine.catalog.lstore.DataFile
@@ -179,7 +182,8 @@ private[distributed] class FragmentReader(
             seq(LogDataFile(dataFile(), bool(), seq(deletes(int())))),
             int(),
             bool(),
-            bool()
+            bool(),
+            opt(ObjectDatabase(str(), storeAccess()))
           )
         )
       case 7 =>
@@ -191,6 +195,12 @@ private[distributed] class FragmentReader(
         )
       case tag =>
         throw StatusCode.UNEXPECTED_STATE.newException(s"Unknown source descriptor tag ${tag}")
+
+  private def storeAccess(): StoreAccess = StoreAccess(
+    S3Settings(opt(str()), opt(str()), bool(), bool(), bool()),
+    opt(str()),
+    opt(str())
+  )
 
   private def logColumn(): LogColumn = LogColumn(int(), str(), str())
 

@@ -14,6 +14,7 @@
 package wvlet.lang.engine.catalog
 
 import wvlet.lang.api.StatusCode
+import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.engine.catalog.lstore.EmptyLogTable
 import wvlet.lang.engine.catalog.lstore.LogTableFiles
 import wvlet.lang.engine.distributed.ExchangeInput
@@ -72,7 +73,7 @@ enum SourceDescriptor:
     */
   case Bucketed(source: SourceDescriptor, column: String, buckets: Int)
 
-  /** The files of one version of an L-Store table on a local or shared file system */
+  /** The files of one version of an L-Store table on a file system or an object store */
   case LStore(files: LogTableFiles)
 
   /** An L-Store table at `path` without data files, or whose files a scan's filter all skips */
@@ -84,9 +85,9 @@ object SourceDescriptor:
   /** Sources whose files and footers take time to open, which a query's tasks share */
   type Files = Parquet | LStore
 
-  /** `path` from the working directory when it is relative */
+  /** `path` from the working directory when it is relative; a remote path is kept */
   private[catalog] def absolute(path: String): String =
-    if IOPath.parse(path).isAbsolute then
+    if RemoteAccess.isRemote(path) || IOPath.parse(path).isAbsolute then
       path
     else
       IOPath.currentDir.resolve(path).path

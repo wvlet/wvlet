@@ -13,6 +13,8 @@
  */
 package wvlet.lang.engine.catalog.lstore
 
+import wvlet.lang.engine.catalog.ObjectDatabase
+import wvlet.lang.engine.catalog.ObjectDatabases
 import wvlet.lang.engine.catalog.SourceDescriptor
 import wvlet.lang.engine.catalog.TableSource
 import wvlet.lang.engine.vector.*
@@ -32,8 +34,9 @@ case class LogDataFile(file: DataFile, older: Boolean, deletes: Seq[LogDeleteFil
 /**
   * The files of one version of an L-Store table as values, from which another process reads exactly
   * that version without opening the catalog: a commit, compaction, or schema change after the query
-  * was planned changes none of them. `tableFiles` counts the version's data files before pruning.
-  * With `deletable`, the table has delete files, and is read as a [[DeletedLogTable]]
+  * was planned changes none of them. `database` is the database when it is on an object store.
+  * `tableFiles` counts the version's data files before pruning. With `deletable`, the table has
+  * delete files, and is read as a [[DeletedLogTable]]
   */
 case class LogTableFiles(
     name: String,
@@ -43,7 +46,8 @@ case class LogTableFiles(
     files: IndexedSeq[LogDataFile],
     tableFiles: Int,
     catalogStats: Boolean,
-    deletable: Boolean
+    deletable: Boolean,
+    database: Option[ObjectDatabase] = None
 ):
   /**
     * A new source that reads these files. It checks their sizes before it first reads one, so a
@@ -51,6 +55,7 @@ case class LogTableFiles(
     * it reads the files' footers in parallel as it opens them
     */
   def open(parallelFooters: Boolean = false): TableSource =
+    database.foreach(LogDatabases.attach)
     if deletable then
       val cache = DeleteKeyCache()
       val parts = files.map { f =>
@@ -85,6 +90,9 @@ case class LogTableFiles(
         tableFiles = Some(tableFiles),
         parallelOpen = parallelFooters
       )
+    end if
+
+  end open
 
 end LogTableFiles
 
@@ -117,10 +125,11 @@ object LogTableFiles:
   /**
     * The descriptor of the files `t` with absolute paths and only the statistics that a
     * [[LogTable]] plans from (null counts, and integer and date bounds), since every task decodes
-    * them; None for a database on an object store, which a worker has no credentials for
+    * them; None for a database on an object store that this process didn't open
     */
   private[lstore] def descriptor(t: LogTableFiles): Option[SourceDescriptor] =
-    Option.when(!RemoteAccess.isRemote(t.location)) {
+    val database = ObjectDatabases.databaseOf(t.location).map(LogDatabases.resolved)
+    Option.when(database.isDefined || !RemoteAccess.isRemote(t.location)) {
       def absolute(f: DataFile): DataFile = f.copy(
         path = SourceDescriptor.absolute(f.path),
         stats =
@@ -132,6 +141,7 @@ object LogTableFiles:
       SourceDescriptor.LStore(
         t.copy(
           location = SourceDescriptor.absolute(t.location),
+          database = database,
           files = t
             .files
             .map(f =>
@@ -143,5 +153,7 @@ object LogTableFiles:
         )
       )
     }
+
+  end descriptor
 
 end LogTableFiles
