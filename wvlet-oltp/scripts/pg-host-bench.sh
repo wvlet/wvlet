@@ -162,13 +162,10 @@ server_stop() {
 
 server_start() { # isolation; serves the store at ${work}/o1-store as the oltp connector o1
   mkdir -p "${work}/home/.wvlet" "${work}/server"
-  local ddl
-  ddl=$(sed -n '/val ddl/,/stripMargin/p' wvlet-oltp/.jvm/src/test/scala/wvlet/lang/oltp/bench/O1Workload.scala \
-    | grep -E '^ *\|' | sed 's/^ *|//' | tr '\n' ' ')
   cat > "${work}/home/.wvlet/profiles.json" <<JSON
 {"profiles": [{"name": "o1", "connectors": [
   {"name": "wvlet", "type": "wvlet", "default": true},
-  {"name": "o1", "type": "oltp", "properties": {"ddl": "${ddl}", "path": "${work}/o1-store", "isolation": "$1"}}]}]}
+  {"name": "o1", "type": "oltp", "properties": {"schema": "${work}/o1-store.sql", "path": "${work}/o1-store", "isolation": "$1"}}]}]}
 JSON
   "${JAVA}" ${JVM_OPTS} -Duser.home="${work}/home" -cp "$(cat "${SERVER_CLASSPATH:-${out}/classpath-server}")" \
     wvlet.lang.server.WvletServerMain -p "${SERVER_PORT}" -w "${work}/server" --profile o1 \
@@ -211,7 +208,7 @@ o1-server() { # O1 over the network: a server and a client process on one host, 
       done
     done
   done
-  rm -rf "${work}/o1-store" "${work}/server" "${work}/home"
+  rm -rf "${work}/o1-store" "${work}/o1-store.sql" "${work}/server" "${work}/home"
 }
 
 mirror() { # O2: mirror lag at several cut intervals

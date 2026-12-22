@@ -157,8 +157,10 @@ object O1Bench extends LogSupport:
     else
       println(run(o).report)
 
-  /** Fills the store at `dir` with the workload's tables, for a server to open */
+  /** Fills the store at `dir`, for a server to open with the schema file `<dir>.sql` */
   private def load(o: Options): Unit =
+    val dir = o.dir.getOrElse(throw IllegalArgumentException("--target=load needs --dir"))
+    FileSystem.writeString(IOPath.parse(s"${dir}.sql"), O1Workload.ddl)
     val provider = ConnectorProvider(WorkEnv(path = ".", logLevel = LogLevel.WARN))
     try loadOltp(provider.getConnector(oltpConfig(o)).keyedTables.get, o.newWorkload)
     finally provider.close()
