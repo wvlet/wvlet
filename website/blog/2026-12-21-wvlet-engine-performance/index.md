@@ -1,9 +1,9 @@
 ---
 slug: wvlet-engine-performance
-title: 'Wvlet: a new DBMS in Scala that runs at native speed like DuckDB'
+title: 'Wvlet: From a query language to a native-speed DBMS in Scala'
 authors: [xerial]
 tags: [tech, release]
-description: Wvlet's own query engine, written in Scala, runs TPC-H and TPC-DS at 1.02x and 0.90x of DuckDB's query time on the JVM. The same engine runs in your browser, in Python, and as a native library.
+description: Wvlet grew from a query language that compiles to SQL into a DBMS with its own query engine, written in Scala. On the JVM, the engine runs TPC-H and TPC-DS at 1.02x and 0.90x of DuckDB's query time.
 image: ./social-card.png
 ---
 
