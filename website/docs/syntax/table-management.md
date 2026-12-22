@@ -128,7 +128,7 @@ append to users on user_id
 - Add `and <condition>` to a clause to apply it to some rows only. Clauses are tried in order, and the first one whose condition holds applies. Rows that no clause applies to stay as they are, so without a `when unmatched` clause nothing is inserted.
 - In the clauses, `new.<column>` is the incoming row and `<table>.<column>` is the table row. A bare column name works when only one of the two rows has that column.
 
-The table must exist. A merge fails when several incoming rows match one table row. Connectors run it as `MERGE INTO`, and SQL `MERGE INTO` statements run as the same merge. `when missing` runs on the Wvlet engine and DuckDB, but not on Trino or Snowflake, which have no `WHEN NOT MATCHED BY SOURCE`.
+The table must exist. A merge fails when several incoming rows match one table row. With access control, a keyed append needs `write` on the table, and a merge also needs `read`. Connectors run it as `MERGE INTO`, and SQL `MERGE INTO` statements run as the same merge. `when missing` runs on the Wvlet engine and DuckDB, but not on Trino or Snowflake, which have no `WHEN NOT MATCHED BY SOURCE`.
 
 ## Delete rows
 

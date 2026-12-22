@@ -14,6 +14,7 @@
 package wvlet.lang.compiler.transform
 
 import wvlet.lang.api.Span.NoSpan
+import wvlet.lang.api.StatusCode
 import wvlet.lang.model.DataType
 import wvlet.lang.model.expr.*
 import wvlet.lang.model.plan.*
@@ -50,6 +51,7 @@ object MergePlan:
       sourceColumns: Seq[String],
       identity: Seq[String]
   ): Relation =
+    checkAssignments(alias, clauses, targetColumns)
     def name(s: String): Identifier           = UnquotedIdentifier(s, NoSpan)
     def ref(q: String, c: String): Expression = DotRef(
       name(q),
@@ -165,6 +167,31 @@ object MergePlan:
         Option.when(sourceColumns.exists(_.equalsIgnoreCase(column)))(None)
       case MergeAction.Insert(a) =>
         assigned(a).map(Some(_))
+
+  /** Fails on an update or insert of a column table `table` lacks, or of one column twice */
+  def checkAssignments(table: String, clauses: Seq[MergeClause], targetColumns: Seq[String]): Unit =
+    clauses
+      .flatMap(_.action.assignments)
+      .foreach { a =>
+        if !targetColumns.exists(_.equalsIgnoreCase(a.target.leafName)) then
+          throw StatusCode
+            .COLUMN_NOT_FOUND
+            .newException(s"Column ${a.target.leafName} is not found in ${table}")
+      }
+    clauses.foreach { c =>
+      c.action
+        .assignments
+        .groupBy(_.target.leafName.toLowerCase)
+        .collectFirst {
+          case (n, as) if as.size > 1 =>
+            n
+        }
+        .foreach { n =>
+          throw StatusCode
+            .SYNTAX_ERROR
+            .newException(s"Column ${n} is assigned twice in a when ${c.kind.keyword} clause")
+        }
+    }
 
   /** Whether `clause` writes table column `column`, so an inserted row doesn't take its default */
   def writes(clause: MergeClause, column: String, sourceColumns: Seq[String]): Boolean =

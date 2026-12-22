@@ -644,6 +644,9 @@ object AccessCheck extends Phase("access-check"):
           saveTarget(s.target, Privilege.write, s.span)
         case a: AppendTo if a.keyColumns.nonEmpty =>
           saveTarget(a.target, Privilege.write, a.span)
+          // when clauses read the table row
+          if a.isMerge then
+            writeTarget(a.target, Privilege.read, a.span)
         case a: AppendTo =>
           saveTarget(a.target, Privilege.append, a.span)
         case i: InsertInto =>

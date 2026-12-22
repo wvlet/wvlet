@@ -459,6 +459,18 @@ class PlanExecutorWvletEngineTest extends UniTest:
     e.getMessage shouldContain "Several incoming rows"
   }
 
+  test("fail a merge that assigns a column the table lacks") {
+    val e = intercept[WvletLangException] {
+      run("""from [[1, 'a']] as t(id, name)
+          |save to merge_typo
+          |
+          |from [[1, 'x']] as t(id, name)
+          |append to merge_typo on id
+          |  when matched then update nmae = new.name""".stripMargin)
+    }
+    e.getMessage shouldContain "nmae"
+  }
+
   test("fail a keyed append when several incoming rows match one table row") {
     val e = intercept[WvletLangException] {
       run("""from [[1, 'a']] as t(id, name)

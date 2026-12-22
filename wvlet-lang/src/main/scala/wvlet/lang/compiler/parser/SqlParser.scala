@@ -1520,7 +1520,15 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
     val targetAlias = optionalAlias().map(_.leafName).getOrElse(target.leafName)
     consume(SqlToken.USING)
     val source      = relationPrimary()
-    val sourceAlias = optionalAlias().map(_.leafName)
+    val sourceAlias = optionalAlias()
+      .map(_.leafName)
+      .orElse(
+        source match
+          case r: TableRef =>
+            Some(r.name.leafName)
+          case _ =>
+            None
+      )
     consume(SqlToken.ON)
     val on                                = expression()
     def rename(e: Expression): Expression = e.transformUpExpression {
@@ -1607,6 +1615,13 @@ class SqlParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends L
             consume(SqlToken.L_PAREN)
             val values = expressionList().map(rename)
             consume(SqlToken.R_PAREN)
+            if columns.isEmpty then
+              throw StatusCode
+                .NOT_IMPLEMENTED
+                .newException(
+                  "MERGE INSERT VALUES needs a column list: INSERT (c1, c2) VALUES (...)",
+                  at.sourceLocation
+                )
             if columns.size != values.size then
               throw StatusCode
                 .SYNTAX_ERROR

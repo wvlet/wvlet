@@ -74,4 +74,12 @@ class SqlUpdateParserTest extends UniTest:
     }
   }
 
+  test("should take the source table's name as its MERGE alias by default") {
+    parse("merge into users using staged on users.id = staged.id when matched then delete") match
+      case a: AppendTo =>
+        a.keyColumns.map(_.leafName) shouldBe List("id")
+      case other =>
+        fail(s"Unexpected plan: ${other}")
+  }
+
 end SqlUpdateParserTest

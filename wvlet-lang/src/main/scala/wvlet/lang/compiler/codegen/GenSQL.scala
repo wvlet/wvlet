@@ -414,15 +414,18 @@ object GenSQL extends Phase("generate-sql"):
       throw StatusCode
         .NOT_IMPLEMENTED
         .newException("Hive allows at most two when matched clauses", a.sourceLocation)
+    MergePlan.checkAssignments(fullTableName, a.mergeClauses, columns)
     val gen                          = sqlGeneratorFor(dbType)
     val src                          = "__wv_new"
-    val alias                        = a.mergeAlias
+    val alias                        = "__wv_t"
     val keys                         = a.keyColumns.map(_.leafName)
     val source                       = a.child.relationType.fields.map(_.name.name)
     def print(e: Expression): String = gen.print(
       e.transformUpExpression {
         case d @ DotRef(q: Identifier, n, t, sp) if q.leafName == MergePlan.SourceAlias =>
           DotRef(UnquotedIdentifier(src, q.span), n, t, sp)
+        case d @ DotRef(q: Identifier, n, t, sp) if q.leafName.equalsIgnoreCase(a.mergeAlias) =>
+          DotRef(UnquotedIdentifier(alias, q.span), n, t, sp)
       }
     )
     def assignments(a: List[UpdateAssignment]): String = a

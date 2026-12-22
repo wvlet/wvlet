@@ -1955,7 +1955,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         val target  = literalOrQualifiedName()
         val columns = appendColumnList()
         val keys    = appendKeyColumns()
-        val clauses = mergeClauses(keys)
+        val clauses = mergeClauses(keys, columns)
         AppendTo(blockQuery(), target, columns, spanFrom(t), keyColumns = keys, clauses)
       case _ =>
         unexpected(t)
@@ -3023,7 +3023,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
         val target: StringLiteral | QualifiedName = literalOrQualifiedName()
         val columns                               = appendColumnList()
         val keys                                  = appendKeyColumns()
-        val clauses                               = mergeClauses(keys)
+        val clauses                               = mergeClauses(keys, columns)
         flowOrBlock(child =>
           AppendTo(child, target, columns, spanFrom(t), keyColumns = keys, clauses)
         )
@@ -3074,7 +3074,7 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
     * The `when matched|unmatched|missing [and cond] then update ... | delete | insert [...]`
     * clauses after the keys of a keyed append
     */
-  private def mergeClauses(keys: List[NameExpr]): List[MergeClause] =
+  private def mergeClauses(keys: List[NameExpr], columns: List[NameExpr]): List[MergeClause] =
     val clauses = List.newBuilder[MergeClause]
     while keys.nonEmpty && scanner.lookAhead().token == WvletToken.WHEN do
       val t    = consume(WvletToken.WHEN)
@@ -3119,6 +3119,13 @@ class WvletParser(unit: CompilationUnit, isContextUnit: Boolean = false) extends
             unexpected(at)
       val clause = MergeClause(kind, cond, action, spanFrom(t))
       MergeClause.validate(clause)
+      if columns.nonEmpty then
+        throw StatusCode
+          .SYNTAX_ERROR
+          .newException(
+            "A merge takes no column list: name the columns in update or insert",
+            clause.sourceLocationOfCompilationUnit
+          )
       clauses += clause
     end while
     clauses.result()
