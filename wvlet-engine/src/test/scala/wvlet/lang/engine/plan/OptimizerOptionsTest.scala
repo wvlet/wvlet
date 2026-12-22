@@ -87,6 +87,7 @@ class OptimizerOptionsTest extends UniTest:
         "window_semi_joins",
         "reduce_window_keys",
         "prune_columns",
+        "prune_aggregates",
         "or_implied_filters",
         "left_group_key_semi_joins",
         "eager_aggregation",

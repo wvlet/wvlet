@@ -383,6 +383,12 @@ enum Optimization(val name: String):
   case PruneColumns extends Optimization("prune_columns")
 
   /**
+    * With [[PruneColumns]], an aggregation computes only the aggregates that the operators above
+    * use, so an overflow in another one doesn't fail the query
+    */
+  case PruneAggregates extends Optimization("prune_aggregates")
+
+  /**
     * With `push_down_filters`, an `or` condition of an inner join tree that reads several inputs
     * also filters each input by the `or`, over its branches, of the conjuncts that read only that
     * input, when every branch has one (TPC-H q19's part filter, q7's nation names). The `or` stays,

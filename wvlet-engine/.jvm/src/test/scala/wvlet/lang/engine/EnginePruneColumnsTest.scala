@@ -62,7 +62,10 @@ class EnginePruneColumnsTest extends UniTest:
       RuntimeBinder(planner).bind(r)
     }
 
-  private def pruned(p: RuntimePlan): (RuntimePlan, Optimizer) =
+  private def pruned(
+      p: RuntimePlan,
+      options: OptimizerOptions = options
+  ): (RuntimePlan, Optimizer) =
     val opt = Optimizer.only(PruneColumns, options)
     val out = opt.run(p)
     debug(out.explain)
@@ -109,18 +112,19 @@ class EnginePruneColumnsTest extends UniTest:
     o.firedRules shouldBe Map("prune_columns" -> 2)
   }
 
-  test("keep the calls of an aggregation") {
-    val (p, _) = pruned(bound("""from lineitem
+  test("drop the calls of an aggregation that nothing reads") {
+    val plan = bound("""from lineitem
               |group by l_orderkey
               |agg l_quantity.sum as s, l_extendedprice.max as m
-              |select l_orderkey""".stripMargin))
+              |select l_orderkey""".stripMargin)
     def calls(p: RuntimePlan): Option[Int] =
       p match
         case Aggregate(_, _, calls, _) =>
           Some(calls.size)
         case other =>
           other.children.iterator.flatMap(calls).nextOption()
-    calls(p) shouldBe Some(2)
+    calls(pruned(plan)._1) shouldBe Some(0)
+    calls(pruned(plan, options.withDisabled(Optimization.PruneAggregates))._1) shouldBe Some(2)
   }
 
   test("leave a plan unchanged when every column is read") {
@@ -196,6 +200,32 @@ class EnginePruneColumnsTest extends UniTest:
          |where l_quantity = (select max(l_quantity) from t)""".stripMargin
     sharedBody(explain(query)).mkString("\n") shouldContain "l_comment"
     sameRows(query)
+  }
+
+  for (name, query, expected) <- List(
+      ("a grouped aggregation", "select i % 2 as k, sum(i * 2) as s from t group by 1", 1),
+      ("an aggregation without keys", "select sum(i * 2) as s from t", 1),
+      ("an aggregation without keys or rows", "select sum(i * 2) as s from t where i < 0", 1),
+      (
+        "an empty grouped aggregation",
+        "select i, sum(i * 2) as s from t where i < 0 group by i",
+        0
+      ),
+      ("one of two aggregates", "select max(i) as m, sum(i * 2) as s from t having max(i) > 0", 1)
+    )
+  do
+    test(s"not compute the aggregates nobody reads in ${name}") {
+      val q = s"with t(i) as (values (2147483647::int), (1::int)) select count(*) from (${query}) x"
+      rows(engine, q) shouldBe Seq(expected.toString)
+      explain(q).contains("sum((#0") shouldBe false
+    }
+
+  test("keep the aggregates nobody reads without prune_aggregates") {
+    val off = engine.withOptimizer(options.withDisabled(Optimization.PruneAggregates))
+    val q   =
+      "with t(i) as (values (2147483647::int), (1::int)) " +
+        "select count(*) from (select sum(i * 2) as s from t) x"
+    intercept[Exception](rows(off, q)).getMessage shouldContain "overflow"
   }
 
 end EnginePruneColumnsTest
