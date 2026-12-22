@@ -62,7 +62,7 @@ statement : importStatement
           | showCommand
           | executeCommand
           | 'describe' relationPrimary
-          | 'explain' (query | strInterpolation)   # sql"..." for raw SQL
+          | 'explain' 'analyze'? (query | strInterpolation)   # sql"..." for raw SQL
           | useStatement
           | createStatement
           | dropStatement

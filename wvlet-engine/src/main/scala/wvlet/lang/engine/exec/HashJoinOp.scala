@@ -1010,6 +1010,7 @@ class HashJoinOp(
   ).withLateGather(lateGather)
     .withUnmatchedOnly(unmatchedOnly)
     .withBoundedOutput(boundedOutput, outputRows)
+    .withStatsOf(this)
 
   override def close(): Unit =
     probing = null
@@ -1207,7 +1208,7 @@ class HashJoinOp(
   private var nextPartition        = 0
   private var partJoin: HashJoinOp = null
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if !built then
       buildTable()
     var out: Batch = null
@@ -1249,7 +1250,7 @@ class HashJoinOp(
     end while
     out
 
-  end next
+  end nextBatch
 
   private def probeOrRoute(probe: Batch): Batch =
     val s = joinBuild.spillState

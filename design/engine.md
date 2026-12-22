@@ -182,6 +182,13 @@ This page owns how `wvlet-engine` plans and executes Wvlet relations, and the ga
 - Engine tests check rows against DuckDB through generated SQL (`EngineConformance.compare`), by value and class (integers of any width are one class, except inside lists, maps, and structs), with fixed rows where DuckDB evaluates a form differently (for example `sample`, `describe`).
 - Shared engine tests also run on `engineJS` and `engineNative`, daily rather than on PRs ([test tiers](testing.md#test-tiers)), so run them locally after changing or adding them, the engine's `.js`, `.native`, or `.jvm-native` sources, or number and text formatting; Scala.js prints `-0.0` as `0`.
 
+## Explain and profiles
+
+- `explain` and `explain analyze` put a `QueryProfile` on the query's `QueryToken`; operators made under it carry an `OperatorStats`. Every other query pays one null check per batch.
+- An operator implements `nextBatch()`; `Operator.next()` is final and counts around it. Times are self times: an input's pull counts for the input, a pool task for the operator that submitted it, and waiting for nothing, so the times add up to the threads' busy time.
+- Code that copies an operator for a part of the input, or rebuilds it in a pass, keeps the stats with `copies`, `withStatsOf`, or `replacing`; work outside `next()` is wrapped in `charge`. Otherwise its time shows as hidden, or the operator as "not run".
+- Gate: `EngineExplainAnalyzeTest` checks that the lines of TPC-H plans add up to 100% of the operator time.
+
 ## Golden plans
 
 - Physical plans of spec/tpch and spec/tpcds are golden files under `spec/engine-plans/` (TPC-DS at SF0.1, TPC-H on the tiny `spec/tpch/data`). `EnginePlanGoldenTest` fails on drift.

@@ -20,6 +20,7 @@ import wvlet.lang.api.WvletLangException
 import wvlet.lang.compiler.remote.RemoteAccess
 import wvlet.lang.compiler.remote.RemoteAccessPolicy
 import wvlet.lang.compiler.remote.RemoteLocation
+import wvlet.lang.engine.exec.OperatorStats
 import wvlet.lang.engine.exec.RemoteCall
 import wvlet.lang.engine.exec.ScanDecodeBudget
 import wvlet.lang.engine.exec.TaskRunner
@@ -1572,6 +1573,7 @@ class ParquetSource(
         }
         val meta = f.rowGroups
         val read = cols.toSet
+        ParquetSource.recordRead(f, groups, read)
         Some(
           ScanSplits(
             parts,
@@ -1597,6 +1599,13 @@ class ParquetSource(
       )
     finally
       f.close()
+
+  /** [[ParquetSource.recordRead]] of the row groups that [[selectedRowGroups]] returned */
+  private[catalog] def recordRead(spec: ScanSpec, groups: Seq[(Int, Long, Long)]): Unit =
+    if OperatorStats.isCounting then
+      val f = openForScan(spec)
+      try ParquetSource.recordRead(f, groups.map(_._1), readOptions(spec)._1.toSet)
+      finally f.close()
 
   /** The single file, opened for a scan with `spec` */
   def openForScan(spec: ScanSpec): ParquetFile = openFile(spec.footerCache).file
@@ -1627,6 +1636,8 @@ class ParquetSource(
       val f                   = openFile(spec.footerCache).file
       val it: Iterator[Batch] =
         try
+          if OperatorStats.isCounting then
+            ParquetSource.recordRead(f, ParquetSource.selectRowGroups(f, spec, options), cols.toSet)
           parallelDecode(f, spec, cols, options) match
             case Some(b) =>
               Iterator.single(b)
@@ -1967,6 +1978,15 @@ object ParquetSource:
         groups.filter(g => DecimalStats.mayMatch(filter, f.schema, meta(g)))
       case _ =>
         groups
+
+  /** Row groups `groups` of `f` are read for `cols` by a query that may be profiled */
+  private[catalog] def recordRead(f: ParquetFile, groups: Seq[Int], cols: Set[String]): Unit =
+    if OperatorStats.isCounting then
+      val meta  = f.rowGroups
+      val bytes = groups.map { g =>
+        meta(g).columns.filter(c => cols(c.path.head)).map(_.totalCompressedSize).sum
+      }
+      OperatorStats.recordRowGroups(groups.size, meta.size, bytes.sum)
 
   /** The columns, their engine types, and uni read options of a scan over `schema` */
   def readOptions(schema: Schema, spec: ScanSpec): (Seq[String], Seq[PType], ParquetReadOptions) =

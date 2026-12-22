@@ -288,14 +288,14 @@ object Parallelizer:
       case f: FilterOp =>
         pipeline(f.child, runner).map { p =>
           SpilledGroupFilter.install(f, p.scan)
-          p.map(x => FilterOp(x, f.cond, f.keep).withSettingsOf(f))
+          p.map(f.copies(x => FilterOp(x, f.cond, f.keep).withSettingsOf(f)))
         }
       case s: PercentageSampleOp =>
-        pipeline(s.child, runner).map(_.map(s.withChild).copy(sampled = true))
+        pipeline(s.child, runner).map(_.map(s.copies(s.withChild)).copy(sampled = true))
       case pr: ProjectOp =>
         pipeline(pr.child, runner).map(
           _.map(
-            x => ProjectOp(x, pr.exprs, pr.schema).withDenseSelected(pr.denseSelected),
+            pr.copies(x => ProjectOp(x, pr.exprs, pr.schema).withDenseSelected(pr.denseSelected)),
             // Selecting, renaming, or adding constant columns (grouping sets) is not worth a task
             work =
               !pr
@@ -323,10 +323,12 @@ object Parallelizer:
             runtimeFilters = j.runtimeFilters,
             nullsEqual = j.nullsEqual,
             exclude = j.exclude
-          ).withFlagsOf(j)
+          ).withFlagsOf(j).withStatsOf(j)
           BuildKeyMatch.bind(template, j.prefilters)
           val shared = p.copy(
-            prepare = p.prepare :+ buildStep(j.right, () => template.joinBuild.ensureBuilt()),
+            prepare =
+              p.prepare :+
+                buildStep(j.right, () => template.charge(template.joinBuild.ensureBuilt())),
             close = p.close :+ (() => template.right.close()),
             // The build is read by this pipeline's parts and tail only
             done = p.done :+ (() => template.joinBuild.free()),
@@ -453,7 +455,15 @@ object Parallelizer:
               )
               override def sharedInputs: Seq[Operator] = Seq(right)
           p.copy(
-              prepare = p.prepare :+ buildStep(j.right, () => rows = memory.materialize(right)),
+              prepare =
+                p.prepare :+
+                  buildStep(
+                    j.right,
+                    () =>
+                      j.charge {
+                        rows = memory.materialize(right)
+                      }
+                  ),
               close = p.close :+ (() => right.close()),
               done =
                 p.done :+ { () =>
@@ -465,10 +475,12 @@ object Parallelizer:
             )
             // The right rows count once, above: a copy on the calling thread must not count them
             // again under the query's context
-            .map(x =>
-              MemoryContext.withCurrent(MemoryContext.NoOp)(
-                NestedLoopJoinOp(x, shared, None, JoinKind.Cross, j.schema).withBoundedOutput(
-                  j.boundedOutput
+            .map(
+              j.copies(x =>
+                MemoryContext.withCurrent(MemoryContext.NoOp)(
+                  NestedLoopJoinOp(x, shared, None, JoinKind.Cross, j.schema).withBoundedOutput(
+                    j.boundedOutput
+                  )
                 )
               )
             )
@@ -827,7 +839,7 @@ object Parallelizer:
       case s: SetOpOp if convertsToJoin(s) =>
         rewrite(setOpJoin(s, runner), runner)
       case _ =>
-        rewriteOp(op, runner)
+        rewriteOp(op, runner).replacing(op)
 
   /**
     * The input of sample `s`, an unfiltered scan of a table under projections, over only the rows
@@ -1190,6 +1202,8 @@ private[plan] object TwoPhaseAgg:
         PartialAggSkip()
       else
         null
+    // What every copy of the partial aggregation counts for, in a profiled query
+    val counted = OperatorStats.copies(OperatorStats.forNewOperator())
     // The partial aggregation over a tail's rows
     def tailPartial(x: Operator): Operator = HashAggOp(x, a.keys, partialAggs, partialSchema)
       .withKeyOptions(streamPackAggKeys, longDecimalKeys)
@@ -1204,7 +1218,7 @@ private[plan] object TwoPhaseAgg:
     val partial = MorselOp(
       segments.map(s =>
         s.copy(pipeline =
-          x =>
+          counted(x =>
             HashAggOp(
               s.pipeline(x),
               a.keys,
@@ -1223,16 +1237,17 @@ private[plan] object TwoPhaseAgg:
               .withLongGroupTables(longGroupTables)
               .withSortedGroupRuns(sortedGroupRuns)
               .withStringKeyBytes(a.stringKeyBytes)
+          )
         )
       ),
       partialSchema,
       runner,
       prepare,
       release,
-      tails.map(_.map(tailPartial)),
+      tails.map(_.map(counted(tailPartial))),
       buildRows,
       done,
-      spillTails.map(_.map(tailPartial)),
+      spillTails.map(_.map(counted(tailPartial))),
       spilled
     )
     def col(i: Int): VExpr = ColRef(i, partialSchema(i).ptype, partialSchema(i).name)

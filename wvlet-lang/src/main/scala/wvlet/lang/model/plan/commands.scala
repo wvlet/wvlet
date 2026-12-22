@@ -28,7 +28,9 @@ case class ExplainPlan(
     analyze: Boolean = false,
     verbose: Boolean = false,
     span: Span
-) extends Command
+) extends Command:
+  // Resolved and checked as the query it explains, which `explain analyze` runs
+  override def children: List[LogicalPlan] = List(child)
 
 /**
   * `use <name>` (a shorthand resolved at execution time) or `use schema <name>` (`explicit`, always

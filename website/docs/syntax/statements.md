@@ -208,7 +208,8 @@ These statements show what a query does without changing its result:
 | Statement | Description | Use case |
 | --- | --- | --- |
 | `describe table`, `describe query`, `query describe` | Show the column names and types | Understanding output columns |
-| `explain query` | Show the logical plan | Query optimization |
+| `explain query` | Show the query plan | Query optimization |
+| `explain analyze query` | Run the query and show each operator's rows and time | [Finding what is slow](#find-out-why-a-query-is-slow) |
 | `explain sql"..."` | Explain raw SQL | SQL debugging |
 | `debug { query }` | Run extra operators on the rows of a line, without changing the query's result | Debugging |
 
@@ -220,7 +221,7 @@ describe
 where column_name like '%name%'
 ```
 
-`explain` prints the plan of a query, one operator per line, with the position of each in the source:
+`explain` prints the plan of a query instead of its result. On the Wvlet engine, it is the plan the engine would run, with the number of rows it expects from each operator. The engine still computes the scalar subqueries and shared CTEs that it needs to choose a plan. On other connectors, it is the logical plan, one operator per line, with the position of each in the source:
 
 ```wvlet
 explain from nation where n_regionkey = 1
@@ -237,6 +238,46 @@ debug {
 group by o_orderstatus
 agg _.count
 ```
+
+### Find out why a query is slow
+
+`explain analyze` runs a query on the Wvlet engine, drops its rows, and prints the plan with what each operator did:
+
+```wvlet
+explain analyze
+from 'orders.parquet' as o
+join 'customer.parquet' as c on o.o_custkey = c.c_custkey
+where o.o_orderstatus = 'F'
+group by c.c_mktsegment
+agg _.count as n
+```
+
+```
+Returned 5 rows in 871.2 ms: planning 688.8 ms, execution 182.4 ms
+Operator time 237.9 ms on up to 18 thread(s), peak memory 9.6 MB
+Operators run while planning (subqueries, statistics), not shown below: 1.0 ms (0.4%)
+
+Scan[orders](columns=o_custkey,o_orderstatus filter=Compare(o_orderstatus,Eq,F) join_filter=o_custkey) -> [o_custkey:long, o_orderstatus:string]
+    rows 1,500,000 (estimated 1,500,000), time 42.3 ms (17.8%), row groups 1 of 1 (7.2 MB)
+↓ Filter((#1=lit(F:string)), keep=0) -> [o_custkey:long]
+    rows 730,953 (estimated 730,953), time 25.5 ms (10.7%)
+  Scan[customer](columns=c_custkey,c_mktsegment) -> [c_custkey:long, c_mktsegment:string]
+      rows 150,000 (estimated 150,000), time 13.0 ms (5.4%), row groups 1 of 1 (0.7 MB)
+  ↓ Morsel[parallelism=18] -> [c_custkey:long, c_mktsegment:string]
+      rows 150,000 (estimated 150,000), time 1.1 ms (0.5%)
+↙ HashJoin[Inner](#0 = #0) -> [o_custkey:long, c_custkey:long, c_mktsegment:string]
+    rows 730,953 (estimated 730,953), time 119.5 ms (50.2%)
+...
+```
+
+The data flows down: a line marked `↓` reads the line above it, and a line marked `↙` also reads the indented lines above it, such as the smaller side of a join. To read the numbers:
+
+- **planning** includes reading the files' statistics and compiling on the first run. A later query on the same files in the same session plans faster.
+- **rows** is what the operator returned, and `estimated` what the planner expected. A large difference early in the plan often explains a poor join order.
+- **time** is the time the engine's threads spent in that operator alone, without its inputs. It adds up over threads, so the times sum to the operator time at the top, not to the elapsed time. Start with the largest percentage.
+- **row groups** shows how much of a Parquet file a scan read. When a filter still reads every row group, sort the file by the filtered column when you write it, so that the engine can skip the others.
+
+`explain analyze` works on queries over the Wvlet engine's own tables and files. It runs in the current process, even in a session that uses a cluster.
 
 ## Check results with test
 

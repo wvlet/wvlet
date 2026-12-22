@@ -79,7 +79,7 @@ class ReachableOp(
     minParallelRows
   )
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if result == null then
       result = walks()
     if result.hasNext then

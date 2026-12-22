@@ -71,6 +71,10 @@ object ColumnPruner:
   private def sorted(cols: mutable.BitSet): Array[Int] = cols.toArray.sorted
 
   private def prune(op: Operator, needed: Array[Int])(using mode: Mode): (Operator, Array[Int]) =
+    val (pruned, kept) = pruneOp(op, needed)
+    (pruned.replacing(op), kept)
+
+  private def pruneOp(op: Operator, needed: Array[Int])(using mode: Mode): (Operator, Array[Int]) =
     val required =
       if mode.pruneColumns then
         needed
@@ -292,7 +296,7 @@ object ColumnPruner:
         identity(other)
     end match
 
-  end prune
+  end pruneOp
 
   private def leftOnly(kind: JoinKind): Boolean = kind.outputsProbeOnly
 

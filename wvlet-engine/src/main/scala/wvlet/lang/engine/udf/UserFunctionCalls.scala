@@ -97,7 +97,7 @@ class UserTableFunctionOp(
 
   private val types = schema.types.takeRight(fn.columns.size)
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     var out: Batch = null
     while out == null do
       val in = child.next()

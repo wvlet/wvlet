@@ -96,8 +96,8 @@ class ClusterRaceTest extends UniTest:
       // Under load the local side could finish before a cluster task starts: it waits for one
       val local =
         new Operator:
-          def schema: Schema = q3.schema
-          def next(): Batch  =
+          def schema: Schema               = q3.schema
+          protected def nextBatch(): Batch =
             started.await(10, TimeUnit.SECONDS)
             q3.next()
           override def close(): Unit = q3.close()
@@ -121,8 +121,8 @@ class ClusterRaceTest extends UniTest:
       val closed = AtomicBoolean(false)
       val local  =
         new Operator:
-          def schema: Schema = remote.schema
-          def next(): Batch  =
+          def schema: Schema               = remote.schema
+          protected def nextBatch(): Batch =
             while true do
               QueryToken.check()
               Thread.sleep(5)
@@ -148,8 +148,8 @@ class ClusterRaceTest extends UniTest:
       val remote = clusterOp(e, cluster)
       val local  =
         new Operator:
-          def schema: Schema = remote.schema
-          def next(): Batch  =
+          def schema: Schema               = remote.schema
+          protected def nextBatch(): Batch =
             while true do
               QueryToken.check()
               Thread.sleep(5)

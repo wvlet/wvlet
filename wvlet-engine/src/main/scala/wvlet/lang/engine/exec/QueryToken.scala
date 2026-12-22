@@ -29,6 +29,24 @@ final class QueryToken private (private val parent: QueryToken):
   @volatile
   private var owner = Thread.currentThread()
 
+  /**
+    * Set to have the query's operators profiled; a query inside another one is part of its profile
+    */
+  @volatile
+  private[engine] var profile: QueryProfile =
+    if parent == null then
+      null
+    else
+      parent.profile
+
+  /** Set to report the query's progress while it runs */
+  @volatile
+  private[engine] var progress: QueryProgress =
+    if parent == null then
+      null
+    else
+      parent.progress
+
   /** Make the current thread the query's owner, for a query run in steps on several threads */
   private[engine] def adopt(): Unit = owner = Thread.currentThread()
 
@@ -100,6 +118,8 @@ final class QueryToken private (private val parent: QueryToken):
       cancel()
     if isStopped then
       throw error()
+    if progress != null then
+      progress.reportIfDue()
 
   private def error(): WvletLangException =
     if isCancelled then
@@ -149,8 +169,11 @@ object QueryToken:
     val t = ambient.get()
     if t == null then
       task
-    else
+    else if t.profile == null then
       () => withCurrent(t)(task())
+    else
+      val counted = OperatorStats.inherit(task)
+      () => withCurrent(t)(counted())
 
   /**
     * Stop here if the current thread's query was cancelled or failed. Called per batch, and every
@@ -171,7 +194,7 @@ object QueryToken:
     var result: Option[A] = None
     while result.isEmpty do
       try
-        result = Some(wait())
+        result = Some(OperatorStats.waiting(wait()))
       catch
         case e: InterruptedException =>
           val t = ambient.get()

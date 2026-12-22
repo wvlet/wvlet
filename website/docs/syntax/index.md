@@ -163,7 +163,8 @@ The [standard library](./stdlib.md#aggregate) lists the rest.
 | [`test condition`](./test-syntax.md) | Assert test conditions | Testing queries |
 | [`debug { query }`](./statements.md#inspect-a-query) | Debug intermediate results | Debugging |
 | [`describe`](./statements.md#inspect-a-query) | Show query schema | Understanding output columns |
-| [`explain query`](./statements.md#inspect-a-query) | Show logical plan | Query optimization |
+| [`explain query`](./statements.md#inspect-a-query) | Show the query plan | Query optimization |
+| [`explain analyze query`](./statements.md#find-out-why-a-query-is-slow) | Run the query and show each operator's rows and time | Finding what is slow |
 | [`explain sql"..."`](./statements.md#inspect-a-query) | Explain raw SQL | SQL debugging |
 | [`\| function(args)`](./data-models.md#functions-and-query-fragments) | Apply a table function or query fragment | Custom transformations |
 

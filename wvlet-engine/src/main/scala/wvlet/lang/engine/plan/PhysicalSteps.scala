@@ -54,6 +54,7 @@ trait PhysicalSteps:
     accelerator = accelerator.filter(a =>
       offload && enabled(Optimization.GpuOffload) && !cpuRoot && a.offers(p)
     ),
+    estimates = Option.when(QueryProfile.current != null)(options),
     footerCache = enabled(Optimization.ParquetFooterCache),
     windowTopN = enabled(Optimization.WindowTopN),
     windowKernels = enabled(Optimization.RunningWindowKernels),

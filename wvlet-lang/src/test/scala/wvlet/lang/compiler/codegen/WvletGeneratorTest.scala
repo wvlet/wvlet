@@ -34,6 +34,14 @@ class WvletGeneratorTest extends UniTest:
     print(printed) shouldBe printed
   }
 
+  test("should round-trip explain and explain analyze") {
+    for q <- Seq("explain from t", "explain analyze from t") do
+      val printed = print(q)
+      printed.linesIterator.next() shouldContain q.stripSuffix(" from t")
+      printed.contains("analyze") shouldBe q.contains("analyze")
+      print(printed) shouldBe printed
+  }
+
   test("should keep a step after describe parseable") {
     val printed = print("from t\ndescribe\n| is_adult")
     printed shouldContain "| is_adult"

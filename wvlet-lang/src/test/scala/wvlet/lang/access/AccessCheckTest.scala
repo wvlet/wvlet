@@ -127,6 +127,18 @@ class AccessCheckTest extends UniTest:
     e.getMessage shouldContain "sales.raw.events"
   }
 
+  test("should check the query of an explain, which explain analyze runs") {
+    for wv <- Seq("explain from raw.events", "explain analyze from raw.events") do
+      failure(newCompiler(bob), wv).statusCode shouldBe StatusCode.PERMISSION_DENIED
+    failure(newCompiler(alice), "explain analyze from raw.events").statusCode shouldBe
+      StatusCode.TABLE_NOT_FOUND
+    failure(newCompiler(alice), "explain analyze sql\"select * from raw.events\"")
+      .statusCode shouldBe StatusCode.PERMISSION_DENIED
+    newCompiler(alice)
+      .compileSingleUnit(CompilationUnit.fromWvletString("explain analyze from daily"))
+      .hasFailures shouldBe false
+  }
+
   test("should check workspace statements as writes and reads of the table of their name") {
     // bob has usage on schema raw, but no create, write, read, or ownership there
     for wv <- Seq(

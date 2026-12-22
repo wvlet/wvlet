@@ -75,7 +75,7 @@ class ConnectedComponentsOp(
     minParallelRows
   )
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if result == null then
       result = components()
     if result.hasNext then

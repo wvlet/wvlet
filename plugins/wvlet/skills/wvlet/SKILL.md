@@ -91,7 +91,7 @@ The usual order is `from` → `where` → `add` → `group by` → `agg` → `wh
 | `concat`, `intersect`, `except` | `concat { from archived_orders }` |
 | `pivot`, `unpivot` | `pivot on month group by k agg v.sum` |
 | `with` | `with paid as { from orders where status = 'paid' } from paid` |
-| `describe`, `show`, `explain` | `describe orders`, `show tables`, `explain from orders` |
+| `describe`, `show`, `explain` | `describe orders`, `show tables`, `explain from orders`, `explain analyze from orders` (runs it; rows and time per operator) |
 | `save to`, `append to`, `delete`, `update` | `from t save to 'out.parquet'`, `append to log` |
 | `test`, `debug` | `test _.size should be 3`, `test _.rows should be {[2], [1]}` (any order), `test _.rows should be exactly [[1]]` (with types), `test _.error should contain 'text'` (the query must fail) |
 

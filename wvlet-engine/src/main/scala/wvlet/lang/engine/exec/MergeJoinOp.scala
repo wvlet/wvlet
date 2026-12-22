@@ -117,7 +117,7 @@ class MergeJoinOp(
       if emitsRightUnmatched then
         out += rightOnly(b)
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     while out.isEmpty && !finished do
       step()
     if out.isEmpty then

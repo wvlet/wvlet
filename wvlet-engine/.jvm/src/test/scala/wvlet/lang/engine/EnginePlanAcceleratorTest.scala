@@ -45,7 +45,7 @@ class EnginePlanAcceleratorTest extends UniTest:
 
   private class StubOp(inner: Operator) extends Operator:
     def schema: Schema                   = inner.schema
-    def next(): Batch                    = inner.next()
+    protected def nextBatch(): Batch     = inner.next()
     override def children: Seq[Operator] = Seq(inner)
     override def name: String            = "Stub"
 

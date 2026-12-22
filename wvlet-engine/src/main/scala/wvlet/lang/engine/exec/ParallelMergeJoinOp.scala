@@ -187,7 +187,7 @@ class ParallelMergeJoinOp(
             case Some(e) =>
               bs.iterator.flatMap(filtered(_, e))
         }
-      val op = seg.pipeline(IteratorOp(scan.schema, () => rows, scan.name))
+      val op = seg.pipeline(IteratorOp(scan.schema, () => rows, scan.name).withStatsOf(scan))
       // Gathered once per batch, as a morsel's output is, before the merge slices it
       IteratorOp(
         op.schema,
@@ -199,8 +199,8 @@ class ParallelMergeJoinOp(
 
   private def start(): Unit =
     started = true
-    val ls = left.scan.source.scanSplits(left.scan.spec)
-    val rs = right.scan.source.scanSplits(right.scan.spec)
+    val ls = left.scan.charge(left.scan.source.scanSplits(left.scan.spec))
+    val rs = right.scan.charge(right.scan.source.scanSplits(right.scan.spec))
     opened ++= ls ++= rs
     (ls, rs) match
       case (Some(l), Some(r)) =>
@@ -407,7 +407,7 @@ class ParallelMergeJoinOp(
       r.resume()
       nextTask += 1
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if !started then
       start()
     if serial != null then

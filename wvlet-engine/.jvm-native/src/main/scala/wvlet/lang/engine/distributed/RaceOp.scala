@@ -56,7 +56,7 @@ class RaceOp(local: Operator, val remote: ClusterOp) extends Operator with LogSu
   /** The side whose rows were returned (Local or Distributed), or null before the race ends */
   def winner: ExecutionMode = won.get()
 
-  def next(): Batch =
+  protected def nextBatch(): Batch =
     if rows == null then
       started = true
       rows = race().iterator
