@@ -251,7 +251,8 @@ object FlowRunLauncher extends LogSupport:
         revision = run.revision,
         auditUser = run.auditUser,
         waitForRunSlot = run.waitForRunSlot,
-        isCancelRequested = run.isCancelRequested
+        isCancelRequested = run.isCancelRequested,
+        stageSlots = run.stageSlots
       )
       val result =
         try
@@ -288,6 +289,8 @@ end FlowRunLauncher
   *   Whether a run over its flow's `concurrency:` limit waits instead of being skipped
   * @param isCancelRequested
   *   Asked regularly while the run executes, besides the run store
+  * @param stageSlots
+  *   Where the run's stages get the slots their queries run in
   */
 case class FlowRunOptions(
     runTime: Option[ZonedDateTime] = None,
@@ -296,7 +299,8 @@ case class FlowRunOptions(
     revision: Option[Int] = None,
     auditUser: Option[String] = None,
     waitForRunSlot: Boolean = false,
-    isCancelRequested: () => Boolean = () => false
+    isCancelRequested: () => Boolean = () => false,
+    stageSlots: StageSlots = StageSlots.unlimited
 ):
   def withRunTime(t: ZonedDateTime): FlowRunOptions           = copy(runTime = Some(t))
   def noRunTime(): FlowRunOptions                             = copy(runTime = None)
@@ -310,3 +314,4 @@ case class FlowRunOptions(
   def noAuditUser(): FlowRunOptions                           = copy(auditUser = None)
   def withWaitForRunSlot(b: Boolean): FlowRunOptions          = copy(waitForRunSlot = b)
   def withIsCancelRequested(f: () => Boolean): FlowRunOptions = copy(isCancelRequested = f)
+  def withStageSlots(slots: StageSlots): FlowRunOptions       = copy(stageSlots = slots)

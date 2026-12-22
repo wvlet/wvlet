@@ -35,6 +35,7 @@ import wvlet.lang.runner.FlowRunOptions
 import wvlet.lang.runner.FlowRunRecord
 import wvlet.lang.runner.FlowRunStore
 import wvlet.lang.runner.FlowScheduleConfig
+import wvlet.lang.runner.StageSlots
 import wvlet.lang.runner.ThreadManager
 import wvlet.lang.runner.activity.TaskQueue
 import wvlet.uni.http.ServiceStatus
@@ -221,6 +222,13 @@ class FlowJobs(
 
   end admit
 
+  // Without a queues file, a run's stages wait for nothing, like the run itself
+  private def stageSlotsOf(job: JobInfo): StageSlots =
+    if isQueued then
+      () => admission.acquireStage(QueuePath.parse(job.queue))
+    else
+      StageSlots.unlimited
+
   private def launch(run: Run): Unit =
     run.started = true
     try
@@ -241,6 +249,7 @@ class FlowJobs(
                 FlowRunOptions()
                   .withWaitForRunSlot(isQueued)
                   .withIsCancelRequested(() => run.cancelRequested)
+                  .withStageSlots(stageSlotsOf(job))
               )
             )
           catch

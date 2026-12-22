@@ -487,6 +487,25 @@ class ProjectFlowRunsTest extends UniTest:
     }
   }
 
+  test("run a flow's parallel stages one after another in a queue with one slot") {
+    withQueues { env =>
+      deploy(
+        env,
+        Map("orders.wv" -> (orders + """flow wide = {
+                |  stage a = from orders
+                |  stage b = from orders
+                |  stage c = from orders
+                |  stage d = merge a, b, c
+                |}
+                |""".stripMargin))
+      )
+      val run = env.api.startRun(FlowStartRequest("wide", Some("sales")), admin)
+      val job = awaitJob(env, run.runId)
+      (job.state, job.error) shouldBe (JobState.FINISHED, None)
+      env.admission.stageUsage.get(QueuePath.parse("batch")) shouldBe None
+    }
+  }
+
   test("show and resume a run that ended before it had a record") {
     withQueues { env =>
       deploy(env, sales())
