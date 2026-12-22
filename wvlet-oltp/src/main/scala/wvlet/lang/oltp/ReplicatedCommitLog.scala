@@ -167,14 +167,15 @@ class ReplicatedCommitLog private (
         done = true
     val through = writer.archived
     // A node that holds no log of this epoch up to the cut may hold an older epoch's records there,
-    // which can differ from the archive's
+    // which can differ from the archive's. Checked on the sender, after the deliveries sent before:
+    // a check here would skip a node that is still taking them
     nodes
       .indices
-      .filter(i => writer.tookBy(i) >= through)
       .foreach { i =>
         senders(i).execute { () =>
           try
-            nodes(i).truncateBefore(through + 1)
+            if writer.tookBy(i) >= through then
+              nodes(i).truncateBefore(through + 1)
           catch
             case e: Throwable =>
               warn(s"Node ${nodes(i).id} could not drop versions up to ${through}: ${e}")

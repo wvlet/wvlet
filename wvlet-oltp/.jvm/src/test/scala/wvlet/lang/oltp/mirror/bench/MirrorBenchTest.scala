@@ -18,7 +18,14 @@ import wvlet.uni.test.UniTest
 class MirrorBenchTest extends UniTest:
   test("should report subscriber lag and L-Store commits per cut") {
     val r = MirrorBench.run(
-      MirrorBench.Options(clients = 2, seconds = 2, records = 500, cutMillis = 200)
+      // A background compaction can commit during a cut and count toward its L-Store commits
+      MirrorBench.Options(
+        clients = 2,
+        seconds = 2,
+        records = 500,
+        cutMillis = 200,
+        inlineCompaction = true
+      )
     )
     debug(r.report)
     (r.commits > 0L) shouldBe true

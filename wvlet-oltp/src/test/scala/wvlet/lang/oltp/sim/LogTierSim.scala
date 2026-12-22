@@ -297,6 +297,8 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
     // When the request in flight to each node was sent, or -1
     private val inflight = Array.fill(nodeCount)(-1L)
     private val timeout  = 20000L
+    // The truncate each node gets once it took this epoch's log up to it, or 0
+    private val truncates = Array.fill(nodeCount)(0L)
 
     def isServing: Boolean = phase == Phase.Serving
     def isStopped: Boolean = phase == Phase.Stopped
@@ -390,6 +392,7 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
             loop.note(s"${name} fenced by epoch ${p}")
             phase = Phase.Stopped
           case _ =>
+            sendTruncate(i)
             tryAck()
             pump()
 
@@ -431,11 +434,16 @@ class LogTierSim(loop: SimLoop, net: SimNet, val faults: LogFaults, nodeCount: I
           else
             done = true
         val through = writer.archived
-        nodes
-          .filter(nd => writer.tookBy(nd.id) >= through)
-          .foreach { nd =>
-            net.send(name, nd.name, s"truncate ${through + 1}")(onTruncate(nd.id, through + 1))
-          }
+        nodes.foreach { nd =>
+          truncates(nd.id) = through + 1
+          sendTruncate(nd.id)
+        }
+
+    private def sendTruncate(i: Int): Unit =
+      val v = truncates(i)
+      if v > 0 && writer.tookBy(i) >= v - 1 then
+        truncates(i) = 0
+        net.send(name, nodes(i).name, s"truncate ${v}")(onTruncate(i, v))
 
   end SimWriter
 
